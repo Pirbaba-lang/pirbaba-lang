@@ -30,3 +30,27 @@ jobs:
             echo "$example exited with $code"
             test "$code" -eq 42
           done
+
+  aarch64:
+    name: AArch64 backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install cross assembler and qemu
+        run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu qemu-user
+      - name: Build ARM backend and run program under qemu
+        shell: bash
+        run: |
+          make -C asm
+          asm/ferroc stage1/arm.f /tmp/arm.s
+          as runtime.s -o /tmp/rt.o
+          as /tmp/arm.s -o /tmp/arm.o
+          ld /tmp/rt.o /tmp/arm.o -o /tmp/ferroc-arm
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/armprog.f
+          /tmp/ferroc-arm /tmp/armprog.f > /tmp/armprog.s
+          aarch64-linux-gnu-as /tmp/armprog.s -o /tmp/armprog.o
+          aarch64-linux-gnu-ld /tmp/armprog.o -o /tmp/armprog
+          code=0
+          qemu-aarch64 /tmp/armprog || code=$?
+          echo "aarch64 program exited with $code"
+          test "$code" -eq 42
