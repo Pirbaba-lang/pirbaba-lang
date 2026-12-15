@@ -9,14 +9,15 @@ the whole toolchain is assembly + syscalls.
 > project.** What exists today is the working spine — source → asm
 > compiler → assembly → assembler/linker → running binary — with
 > control flow, mutation, lexical scopes, bounds-checked arrays,
-> references, slices and a first lexical borrow checker. Heap
-> ownership, unsafe hardware access and self-hosting are next.
+> references, slices, a first lexical borrow checker, and an
+> unsafe escape hatch with raw pointers and volatile MMIO access.
+> Heap ownership and self-hosting are next.
 
 ## Run it
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 128 end-to-end tests
+$ make -C asm test            # 145 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -38,7 +39,9 @@ ferrum/
 │   ├── helpers.f        # a helper function called from main
 │   ├── control_flow.f   # loop, break/continue, let mut
 │   ├── arrays.f         # bounds-checked [i64; N] arrays
-│   └── references.f     # references, slices, borrow checker
+│   ├── references.f     # references, slices, borrow checker
+│   └── unsafe.f         # unsafe, raw pointers, MMIO
+├── learning/            # বাংলায় শেখার পাতা (HTML/CSS/JS, updated every commit)
 └── asm/
     ├── ferroc.s         # THE COMPILER (pure x86-64 asm, syscalls only)
     ├── Makefile         # make / make test / make clean
@@ -83,7 +86,7 @@ Key ideas (full list in `asm/README-ASM.md`):
   Rust — conservative, never unsound).
 - **All compiler state lives in memory globals.** After any `call`,
   reload from memory; values that must survive recursion are pushed
-  on the stack. That discipline is what makes a 3,747-line asm
+  on the stack. That discipline is what makes a 4,536-line asm
   program tractable.
 
 ### A program looks like:
@@ -115,7 +118,7 @@ fn main() -> i64 {
 - Functions with up to 6 argument registers, calls (incl. nesting,
   recursion, forward references and call statements); signatures are
   checked, so unknown functions and wrong argument counts/types are
-  compile errors. Functions return `i64` only for now
+  compile errors. Functions return `i64` or a raw pointer
 - References `&i64` / `&mut i64` and slices `&[i64]` / `&mut [i64]`:
   borrow a scalar, an element (`&mut a[i]`), a whole array (`&a`) or
   a subslice (`&a[1..3]`, `&a[1..]`, `&a[..2]`); dereference with
@@ -134,21 +137,35 @@ fn main() -> i64 {
   message and exit 1 instead of touching memory. Literal length must
   match the declared type; whole-array assignment and using an array
   as an `i64` are compile errors
+- `unsafe { }` escape hatch: raw pointers `*i64` / `*mut i64`
+  (`&raw x`, `&raw mut a[i]`), integer-to-pointer casts
+  (`0x1000 as *mut i64`, hex literals included), pointer arithmetic
+  (`p.add(n)`, `p += 1`), unchecked indexing (`p[i]`,
+  `a.get_unchecked(i)`) and volatile MMIO access
+  (`volatile_read(p)` / `volatile_write(p, v)`) — every one of
+  these is a compile error outside `unsafe`, so dangerous code is
+  small, visible and auditable. Creating a raw pointer is safe;
+  dereferencing it is your responsibility
 - `//` and nested `/* */` comments; division/remainder by zero trap
+
+## শেখো বাংলায় — learn Ferrum in Bangla
+
+`learning/index.html` is a Bangla learning site (HTML/CSS/JS, works
+offline) that explains every part of Ferrum with stories a
+10-year-old can follow: what each thing is, code, line-by-line
+meaning, a try-it and a quiz. **It is updated in every commit** —
+no feature ships without its lesson. Just open the file in a browser.
 
 ## Roadmap — memory safety first
 
-1. **Unsafe escape hatch** — `unsafe { }`, raw pointers, MMIO and
-   inline assembly, explicit and auditable only. Unchecked indexing
-   only ever lives here.
-2. **More types & aggregates** — `i32`/`u8`/`bool` as real distinct
+1. **More types & aggregates** — `i32`/`u8`/`bool` as real distinct
    types, structs, enums/`Option<T>`, `match`, `for`, strings.
-3. **Ownership & heap** — explicit allocator, `Box`/`Vec`/`String`
+2. **Ownership & heap** — explicit allocator, `Box`/`Vec`/`String`
    in an opt-in std, deterministic drop. Still no GC, ever.
-4. **Compiler completeness** — exact frame sizing (the current slice
+3. **Compiler completeness** — exact frame sizing (the current slice
    reserves a fixed 256 bytes = 32 i64 slots), stack arguments
-   beyond 6 registers, error positions, modules.
-5. **Self-hosting — the endgame.** Ferrum will be written by Ferrum
+   beyond 6 registers, error positions, modules, inline assembly.
+4. **Self-hosting — the endgame.** Ferrum will be written by Ferrum
    itself: rewrite the compiler in Ferrum source, compile it with
    the asm `ferroc` (stage 0), then have that compiler compile
    itself (stage 1 → stage 2) until the asm version is only the

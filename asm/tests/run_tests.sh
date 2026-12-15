@@ -86,6 +86,7 @@ check_file 42 "$ASM_DIR/../examples/helpers.f"
 check_file 42 "$ASM_DIR/../examples/control_flow.f"
 check_file 42 "$ASM_DIR/../examples/arrays.f"
 check_file 42 "$ASM_DIR/../examples/references.f"
+check_file 42 "$ASM_DIR/../examples/unsafe.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -954,6 +955,139 @@ fn f() -> &i64 {
     return &x;
 }
 fn main() -> i64 { return 0; }
+EOF
+
+# ---- unsafe, raw pointers and MMIO -----------------------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 40;
+    let p: *mut i64 = &raw mut x;
+    unsafe {
+        *p += 2;
+    }
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let p: *i64 = &raw x;
+    return unsafe { *p };
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 3] = [10, 20, 12];
+    let p: *mut i64 = &raw mut a;
+    unsafe {
+        volatile_write(p.add(1), 20);
+        return volatile_read(p) + p[1] + a.get_unchecked(2);
+    }
+}
+EOF
+check 42 <<'EOF'
+fn reg() -> *mut i64 {
+    return unsafe { 0x1000 as *mut i64 };
+}
+fn main() -> i64 {
+    let p: *mut i64 = reg();
+    return unsafe { (p as i64) - 0x1000 + 42 };
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 2] = [0, 0];
+    let mut p: *mut i64 = &raw mut a;
+    unsafe {
+        p += 1;
+        *p = 42;
+    }
+    return a[1];
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 0;
+    let p: *mut i64 = &raw mut x;
+    unsafe {
+        volatile_write(p, 42);
+    }
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [40, 2];
+    let s: &[i64] = &a;
+    return unsafe { s.get_unchecked(0) + s.get_unchecked(1) };
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let addr: i64 = 0x2a;
+    let p: *i64 = unsafe { addr as *i64 };
+    return unsafe { (p as i64) };
+}
+EOF
+# Raw-pointer operations outside unsafe must be compile errors.
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let p: *i64 = &raw x;
+    return *p;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let p: *mut i64 = 0x1000 as *mut i64;
+    return 42;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 1;
+    let p: *i64 = &raw x;
+    unsafe {
+        *p = 42;
+    }
+    return x;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 1] = [42];
+    return a.get_unchecked(0);
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 0;
+    let p: *mut i64 = &raw mut x;
+    volatile_write(p, 42);
+    return x;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 2] = [1, 2];
+    let p: *mut i64 = &raw mut a;
+    let q: *mut i64 = p.add(1);
+    return unsafe { *q };
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let p: *i64 = &raw x;
+    return p;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let p: *mut i64 = &raw mut x;
+    return unsafe { *p };
+}
 EOF
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------

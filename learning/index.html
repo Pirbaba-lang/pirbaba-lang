@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ferrum শেখো — বাংলায় সহজ করে</title>
+  <meta name="description" content="১০ বছরের বাচ্চাও বুঝতে পারবে এমন সহজ বাংলায় Ferrum প্রোগ্রামিং ভাষা শেখার জায়গা।">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-text">
+      <p class="badge">🌱 বাংলায় শেখো · খেলতে খেলতে</p>
+      <h1>Ferrum শেখো</h1>
+      <p class="lead">
+        Ferrum হলো কম্পিউটারকে কথা বলার একটা নতুন ভাষা।
+        এখানে প্রতিটা জিনিস গল্প আর উদাহরণ দিয়ে বোঝানো হয়েছে —
+        যাতে <strong>১০ বছরের বাচ্চাও</strong> পড়ে বুঝতে পারে।
+      </p>
+      <div class="hero-buttons">
+        <a class="button primary" href="#lesson">▶ প্রথম পাঠ শুরু করো</a>
+        <a class="button" href="#updates">🆕 নতুন কী এলো?</a>
+      </div>
+      <p class="promise">
+        📌 কথা দিলাম: Ferrum-এ যতবার নতুন কিছু যোগ হবে (প্রতি কমিটে),
+        এই শেখার পাতাটাও সঙ্গে সঙ্গে আপডেট হবে।
+      </p>
+    </div>
+    <div class="hero-card" aria-label="Ferrum কীভাবে কাজ করে">
+      <h2>এক নজরে Ferrum</h2>
+      <ol class="flow">
+        <li><span>✍️</span> তুমি Ferrum কোড লেখো</li>
+        <li><span>🤖</span> <code>ferroc</code> সেটা অনুবাদ করে</li>
+        <li><span>⚙️</span> কম্পিউটারের ভাষা (assembly) তৈরি হয়</li>
+        <li><span>🚀</span> আসল প্রোগ্রাম চলে, উত্তর দেয় <code>42</code></li>
+      </ol>
+      <pre><code>fn main() -&gt; i64 {
+    return 42;
+}</code></pre>
+    </div>
+  </header>
+
+  <main>
+    <section class="toolbar" aria-label="পাঠ খোঁজা ও অগ্রগতি">
+      <label class="search">
+        🔎
+        <input id="search" type="search" placeholder="পাঠ খুঁজো… যেমন: অ্যারে, ধার, unsafe">
+      </label>
+      <div class="progress-wrap">
+        <div class="progress-label">তোমার অগ্রগতি: <strong id="progressText">০%</strong></div>
+        <div class="progress"><div id="progressBar"></div></div>
+      </div>
+      <button id="fontButton" class="button small" type="button">🔠 বড় অক্ষর</button>
+    </section>
+
+    <div class="layout">
+      <nav class="sidebar" aria-label="সব পাঠ">
+        <h2>📚 সব পাঠ</h2>
+        <div id="lessonList"></div>
+      </nav>
+
+      <article id="lesson" class="lesson" aria-live="polite"></article>
+    </div>
+
+    <section id="updates" class="updates">
+      <h2>🆕 নতুন কী এলো? (প্রতি কমিটের খবর)</h2>
+      <p>
+        Ferrum প্রতিদিন একটু একটু করে বড় হচ্ছে। নতুন কিছু এলেই
+        এখানে সহজ বাংলায় লিখে দেওয়া হবে — কোনটা কী, কেন লাগবে,
+        আর কোন পাঠে সেটা শিখতে পারবে।
+      </p>
+      <div id="updateList"></div>
+    </section>
+
+    <section class="big-dream">
+      <h2>🌳 সবচেয়ে বড় স্বপ্ন: Ferrum নিজেই নিজেকে বানাবে</h2>
+      <p>
+        এখন Ferrum-এর অনুবাদক (<code>ferroc</code>) লেখা আছে assembly দিয়ে —
+        এটা হলো <strong>বীজ</strong>। একদিন Ferrum ভাষা দিয়েই নতুন অনুবাদক লেখা হবে,
+        বীজ থেকে গাছ হবে, আর সেই গাছ নিজের বীজ নিজেই বানাবে।
+        একে বলে <strong>self-hosting</strong>।
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <p>🧠⛽ Ferrum শেখার পাতা · HTML + CSS + JavaScript দিয়ে বানানো · কোনো ইন্টারনেট লাগবে না, ফাইল খুললেই চলবে।</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

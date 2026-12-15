@@ -10,14 +10,17 @@
 #   1. advance()      the LEXER   -- characters -> one "current token"
 #   2. parse_*()      the PARSER  -- recursive descent, one function
 #                                    per grammar rule (grammar below)
-#   3. type + borrow  i64, [i64; N] arrays, &i64 / &mut i64 and
-#                     &[i64] / &mut [i64] slices are tracked in the
-#                     variable table.  A signature pre-scan types
-#                     calls; a lexical borrow checker rejects
-#                     conflicting borrows, mutation through shared
-#                     references, use-after-move of &mut, and
-#                     dangling references.  Every index is
-#                     bounds-checked.
+#   3. type + borrow  i64, [i64; N] arrays, &i64 / &mut i64,
+#                     &[i64] / &mut [i64] slices and *i64 / *mut i64
+#                     raw pointers are tracked in the variable table.
+#                     A signature pre-scan types calls; a lexical
+#                     borrow checker rejects conflicting borrows,
+#                     mutation through shared references,
+#                     use-after-move of &mut, and dangling references.
+#                     Safe indexing is bounds-checked; raw-pointer
+#                     deref/arithmetic, volatile MMIO access,
+#                     get_unchecked and integer-to-pointer casts are
+#                     gated behind `unsafe { }`.
 #   4. emit helpers   CODEGEN     -- the parser appends x86-64 asm text
 #                                    to out_buf *as it parses*
 #                                    ("single pass": no AST is built)
@@ -42,8 +45,9 @@
 #     share the budget), max 32 live vars, max 64 functions
 #   * max 6 argument registers (a slice takes two), identifiers up
 #     to 63 chars, source up to 64 KiB
-#   * i64, [i64; N] arrays, references and slices; functions return
-#     i64 only for now, so references cannot escape a call yet
+#   * i64, [i64; N] arrays, references, slices and raw pointers;
+#     functions return i64 or a raw pointer, so references still
+#     cannot escape a call yet
 # =====================================================================
 
     .intel_syntax noprefix
@@ -621,7 +625,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 16
+    cmp r12, 19
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -644,12 +648,70 @@ advance:
 
 .Ladv_digit:
     xor ebx, ebx                # rbx = the accumulating value
+    mov rax, [src_pos]          # 0x... hex literal (MMIO addresses)
+    lea rcx, [src_buf]
+    cmp byte ptr [rcx+rax], '0'
+    jne .Ladv_digit_loop
+    inc rax
+    cmp rax, [src_len]
+    jae .Ladv_digit_loop
+    cmp byte ptr [rcx+rax], 'x'
+    je .Ladv_hex
+    cmp byte ptr [rcx+rax], 'X'
+    jne .Ladv_digit_loop
+.Ladv_hex:
+    add qword ptr [src_pos], 2
+    xor r12d, r12d              # hex digits read
+.Ladv_hex_loop:
+    mov rax, [src_pos]
+    cmp rax, [src_len]
+    jae .Ladv_hex_done
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    cmp al, '_'
+    je .Ladv_hex_skip
+    cmp al, '0'
+    jb .Ladv_hex_done
+    cmp al, '9'
+    jbe .Ladv_hex_digit
+    cmp al, 'a'
+    jb .Ladv_hex_upper
+    cmp al, 'f'
+    ja .Ladv_hex_done
+    sub eax, 87                 # 'a' -> 10
+    jmp .Ladv_hex_accum
+.Ladv_hex_upper:
+    cmp al, 'A'
+    jb .Ladv_hex_done
+    cmp al, 'F'
+    ja .Ladv_hex_done
+    sub eax, 55                 # 'A' -> 10
+    jmp .Ladv_hex_accum
+.Ladv_hex_digit:
+    sub eax, 48
+.Ladv_hex_accum:
+    mov r8d, eax
+    mov rax, 576460752303423487 # i64::MAX >> 4
+    cmp rbx, rax
+    ja .Ladv_int_too_large
+    shl rbx, 4
+    add rbx, r8
+    inc r12
+.Ladv_hex_skip:
+    inc qword ptr [src_pos]
+    jmp .Ladv_hex_loop
+.Ladv_hex_done:
+    test r12, r12
+    jz .Ladv_bad_char           # bare 0x with no digits
+    jmp .Ladv_digit_done
 .Ladv_digit_loop:
     mov rax, [src_pos]
     cmp rax, [src_len]
     jae .Ladv_digit_done
     lea rcx, [src_buf]
     movzx eax, byte ptr [rcx+rax]
+    cmp al, '_'
+    je .Ladv_digit_skip
     cmp al, '0'
     jb .Ladv_digit_done
     cmp al, '9'
@@ -665,6 +727,9 @@ advance:
 .Ladv_digit_accum:
     imul rbx, rbx, 10
     add rbx, r8
+    inc qword ptr [src_pos]
+    jmp .Ladv_digit_loop
+.Ladv_digit_skip:
     inc qword ptr [src_pos]
     jmp .Ladv_digit_loop
 .Ladv_digit_done:
@@ -756,11 +821,14 @@ register_var:
     jae .Lreg_fail
     test r15, r15
     jnz .Lreg_have_offset
-    mov rax, 1                  # scalar / reference slots
+    mov rax, 1                  # scalar / reference / raw-pointer slots
     cmp r13, 1
     je .Lreg_array_slots
     cmp r13, 4
-    jb .Lreg_slots
+    je .Lreg_slice_slots
+    cmp r13, 5
+    jne .Lreg_slots
+.Lreg_slice_slots:
     mov rax, 2                  # slice fat pointer: ptr + len
     jmp .Lreg_slots
 .Lreg_array_slots:
@@ -1003,6 +1071,14 @@ check_ref_use:
     jmp fail
 .Lcru_conflict:
     lea rdi, [msg_borrow_conflict]
+    jmp fail
+
+check_unsafe:                   # raw-pointer operations gate here
+    cmp qword ptr [unsafe_depth], 0
+    je .Lcu_fail
+    ret
+.Lcu_fail:
+    lea rdi, [msg_unsafe_required]
     jmp fail
 
 # ---------------------------------------------------------------------
@@ -1307,12 +1383,32 @@ emit_jump:                      # rdi = jump template, rsi = label id
 parse_type:
     cmp qword ptr [tok_kind], '&'
     je .Lpt_ref
+    cmp qword ptr [tok_kind], '*'
+    je .Lpt_raw_ptr
     cmp qword ptr [tok_kind], '['
     je .Lpt_array
     lea rdi, [s_i64]
     call expect_kw
     call advance
     mov qword ptr [type_kind], 0
+    mov qword ptr [type_len], 1
+    ret
+.Lpt_raw_ptr:
+    call advance                # consume '*'
+    push 0                      # mutable flag
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpt_raw_target
+    mov qword ptr [rsp], 1
+    call advance
+.Lpt_raw_target:
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    pop rax
+    add rax, 6                  # *i64 / *mut i64
+    mov [type_kind], rax
     mov qword ptr [type_len], 1
     ret
 .Lpt_ref:
@@ -1399,12 +1495,16 @@ lookup_fn:
     lea rax, [fn_param_counts]
     mov rax, [rax+r12*8]
     mov [sig_param_count], rax
+    lea rax, [fn_return_kinds]
+    mov rax, [rax+r12*8]
+    mov [sig_return_kind], rax
     mov rax, r12
     pop r12
     pop rbx
     ret
 .Llf_notfound:
     mov qword ptr [sig_param_count], 0
+    mov qword ptr [sig_return_kind], 0
     mov rax, -1
     pop r12
     pop rbx
@@ -1438,6 +1538,8 @@ scan_signatures:
     cmp rax, 0
     jl .Lss_no_main
     cmp qword ptr [sig_param_count], 0
+    jne .Lss_no_main
+    cmp qword ptr [sig_return_kind], 0
     jne .Lss_no_main
     mov qword ptr [src_pos], 0
     ret
@@ -1497,7 +1599,10 @@ scan_one_signature:
     inc qword ptr [rsp+8]
     inc qword ptr [rsp]
     cmp qword ptr [type_kind], 4
-    jb .Lsos_reg_check
+    je .Lsos_slice_reg
+    cmp qword ptr [type_kind], 5
+    jne .Lsos_reg_check
+.Lsos_slice_reg:
     inc qword ptr [rsp]         # slice takes a second register
 .Lsos_reg_check:
     cmp qword ptr [rsp+8], 6
@@ -1517,11 +1622,19 @@ scan_one_signature:
     call advance
     call parse_type
     cmp qword ptr [type_kind], 0
+    je .Lsos_return_ok
+    cmp qword ptr [type_kind], 6
+    je .Lsos_return_ok
+    cmp qword ptr [type_kind], 7
     jne .Lsos_return_type
+.Lsos_return_ok:
     pop rax                     # register slots
     pop rax                     # param count
     mov rcx, [fn_count]
     lea rdx, [fn_param_counts]
+    mov [rdx+rcx*8], rax
+    lea rdx, [fn_return_kinds]
+    mov rax, [type_kind]
     mov [rdx+rcx*8], rax
     inc qword ptr [fn_count]
     ret
@@ -1632,7 +1745,10 @@ parse_fn:
     call emit_store_arg
     inc qword ptr [param_idx]
     cmp qword ptr [type_kind], 4
-    jb .Lpf_param_stored
+    je .Lpf_slice_param
+    cmp qword ptr [type_kind], 5
+    jne .Lpf_param_stored
+.Lpf_slice_param:
     mov rdi, [rsp]
     sub rdi, 8                  # slice length slot
     mov rsi, [param_idx]
@@ -1653,7 +1769,15 @@ parse_fn:
     call advance
     call parse_type
     cmp qword ptr [type_kind], 0
+    je .Lpf_return_ok
+    cmp qword ptr [type_kind], 6
+    je .Lpf_return_ok
+    cmp qword ptr [type_kind], 7
     jne .Lpf_return_type
+.Lpf_return_ok:
+    mov rax, [type_kind]
+    mov [fn_return_kind], rax
+    mov qword ptr [unsafe_depth], 0
     call parse_block
     lea rdi, [s_fallthrough]    # xor eax,eax / leave / ret
     call out_s
@@ -1814,6 +1938,10 @@ parse_stmt_inner:
     je .Lps_ident              # assignment or call statement
     cmp qword ptr [tok_kind], 258
     jne .Lps_fail
+    lea rdi, [s_kw_unsafe]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lps_unsafe
     lea rdi, [s_kw_let]
     call tok_is_kw
     test eax, eax
@@ -1845,6 +1973,12 @@ parse_stmt_inner:
     jmp .Lps_fail
 .Lps_empty:
     call advance
+    ret
+.Lps_unsafe:
+    call advance                # consume 'unsafe'
+    inc qword ptr [unsafe_depth]
+    call parse_block
+    dec qword ptr [unsafe_depth]
     ret
 .Lps_let:
     call advance
@@ -1878,10 +2012,18 @@ parse_stmt_inner:
     cmp qword ptr [let_kind], 1
     je .Lps_let_array_init
     # Reference / slice binding: the borrow is owned by this
-    # variable and released when its scope ends.
+    # variable and released when its scope ends.  Raw pointers
+    # own no borrow; dereferencing them needs unsafe.
+    cmp qword ptr [let_kind], 6
+    jae .Lps_let_ptr_init
     mov rdi, [let_kind]
     mov esi, 1                  # let-owned borrow context
     call parse_ref_expr
+    jmp .Lps_let_ref_register
+.Lps_let_ptr_init:
+    mov rdi, [let_kind]
+    call parse_ptr_expr
+.Lps_let_ref_register:
     push qword ptr [expr_origin]
     push qword ptr [expr_mode]  # stack: [mode][origin]
     lea rdi, [let_name]
@@ -1902,7 +2044,10 @@ parse_stmt_inner:
     mov rdi, rax
     call emit_store_rax         # pointer slot
     cmp qword ptr [let_kind], 4
-    jb .Lps_let_ref_stored
+    je .Lps_let_slice_store
+    cmp qword ptr [let_kind], 5
+    jne .Lps_let_ref_stored
+.Lps_let_slice_store:
     mov rdi, [rsp]
     sub rdi, 8                  # slice length slot
     call emit_store_rdx
@@ -1955,7 +2100,14 @@ parse_stmt_inner:
     jmp fail
 .Lps_return:
     call advance
+    cmp qword ptr [fn_return_kind], 0
+    jne .Lps_return_ptr
     call parse_expr
+    jmp .Lps_return_emit
+.Lps_return_ptr:
+    mov rdi, [fn_return_kind]
+    call parse_ptr_expr
+.Lps_return_emit:
     lea rdi, [s_leave_ret]
     call out_s
     mov edi, ';'
@@ -2020,6 +2172,8 @@ parse_stmt_inner:
     je .Lps_undefined
     cmp qword ptr [found_kind], 1
     je .Lps_array_assign
+    cmp qword ptr [found_kind], 6
+    jae .Lps_ptr_assign
     cmp qword ptr [found_kind], 0
     jne .Lps_ref_assign
     cmp qword ptr [found_mut], 0
@@ -2078,6 +2232,54 @@ parse_stmt_inner:
     call expect_kind
     call advance
     ret
+.Lps_ptr_assign:                # raw-pointer binding; op on stack
+    cmp qword ptr [found_mut], 0
+    je .Lps_immutable
+    push rax                    # offset
+    push qword ptr [found_kind] # stack: [kind][off][op]
+    cmp qword ptr [rsp+16], '='
+    je .Lps_ptr_assign_plain
+    cmp qword ptr [rsp+16], 266 # '+='
+    je .Lps_ptr_assign_compound
+    cmp qword ptr [rsp+16], 267 # '-='
+    jne .Lps_fail
+.Lps_ptr_assign_compound:
+    call check_unsafe           # pointer arithmetic is unsafe
+    mov rdi, [rsp+8]
+    call emit_mov_var           # old pointer -> rax
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call advance                # consume the assignment operator
+    call parse_expr             # element count -> rax
+    lea rdi, [s_shl3_rax]       # elements -> bytes
+    call out_s
+    lea rdi, [s_mov_pop]        # rcx = byte count, rax = pointer
+    call out_s
+    dec qword ptr [depth]
+    cmp qword ptr [rsp+16], 266
+    jne .Lps_ptr_assign_sub
+    lea rdi, [s_add]
+    jmp .Lps_ptr_assign_emit
+.Lps_ptr_assign_sub:
+    lea rdi, [s_sub]
+.Lps_ptr_assign_emit:
+    call out_s
+    jmp .Lps_ptr_assign_store
+.Lps_ptr_assign_plain:
+    call advance                # consume '='
+    mov rdi, [rsp]
+    call parse_ptr_expr
+.Lps_ptr_assign_store:
+    mov rdi, [rsp+8]
+    call emit_store_rax
+    pop rax                     # kind
+    pop rax                     # offset
+    pop rax                     # operator
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
 .Lps_index_assign:              # IDENT '[' expr ']' assign_op expr ';'
     lea rdi, [assign_name]
     call lookup_var
@@ -2089,7 +2291,14 @@ parse_stmt_inner:
     je .Lpia_mut_ok
     cmp qword ptr [found_kind], 4
     je .Lps_slice_assign_shared
+    cmp qword ptr [found_kind], 7
+    je .Lpia_ptr_mut
+    cmp qword ptr [found_kind], 6
+    je .Lps_write_const_ptr
     jmp .Lps_index_scalar
+.Lpia_ptr_mut:
+    call check_unsafe           # unchecked raw index write
+    jmp .Lpia_mut_ok
 .Lpia_array_mut:
     cmp qword ptr [found_mut], 0
     je .Lps_immutable
@@ -2118,6 +2327,8 @@ parse_stmt_inner:
     call emit_bounds_rax        # panic before the RHS runs
     jmp .Lpia_bounds_done
 .Lpia_slice_bounds:
+    cmp qword ptr [rsp+16], 7
+    je .Lpia_bounds_done        # raw pointer: no bounds check
     mov rdi, [rsp+32]
     sub rdi, 8                  # slice length slot
     call emit_slice_bounds_rax
@@ -2135,9 +2346,15 @@ parse_stmt_inner:
     call emit_array_load        # old element -> rax
     jmp .Lpia_old_done
 .Lpia_slice_old:
+    cmp qword ptr [rsp+16], 7
+    je .Lpia_ptr_old
     mov rdi, [rsp+8]
     mov esi, 5
     call check_ref_use
+    jmp .Lpia_slice_old_load
+.Lpia_ptr_old:
+    call check_unsafe
+.Lpia_slice_old_load:
     mov rdi, [rsp+32]
     call emit_slice_load        # old element -> rax
 .Lpia_old_done:
@@ -2153,9 +2370,14 @@ parse_stmt_inner:
     call check_write_place      # RHS may have borrowed the array
     jmp .Lpia_write_checked
 .Lpia_slice_write_check:
+    cmp qword ptr [rsp+16], 7
+    je .Lpia_ptr_write_check
     mov rdi, [rsp+8]
     mov esi, 5
     call check_ref_use
+    jmp .Lpia_write_checked
+.Lpia_ptr_write_check:
+    call check_unsafe
 .Lpia_write_checked:
     cmp qword ptr [rsp], '='
     je .Lpia_store
@@ -2222,11 +2444,19 @@ parse_stmt_inner:
     je .Lps_undefined
     cmp qword ptr [found_kind], 2
     je .Lps_deref_assign_shared
+    cmp qword ptr [found_kind], 6
+    je .Lps_write_const_ptr
+    cmp qword ptr [found_kind], 7
+    je .Lpda_ptr_ok
     cmp qword ptr [found_kind], 3
     jne .Lps_type_mismatch
     mov rdi, [found_index]
     mov esi, 3
     call check_ref_use
+    jmp .Lpda_kind_ok
+.Lpda_ptr_ok:
+    call check_unsafe           # raw deref write
+.Lpda_kind_ok:
     mov rax, [tok_kind]
     cmp rax, '='
     je .Lpda_op_ok
@@ -2239,15 +2469,16 @@ parse_stmt_inner:
     lea rdi, [assign_name]
     call lookup_var             # reload offset/index after checks
     push rax                    # ptr-slot offset
-    push qword ptr [found_index] # stack: [index][off][op]
-    mov rdi, [rsp+8]
+    push qword ptr [found_index]
+    push qword ptr [found_kind] # stack: [kind][index][off][op]
+    mov rdi, [rsp+16]
     call emit_mov_var           # pointer -> rax
     lea rdi, [s_push_rax]       # keep it across the RHS
     call out_s
     inc qword ptr [depth]
-    cmp qword ptr [rsp+16], '='
+    cmp qword ptr [rsp+24], '='
     je .Lpda_plain
-    mov rdi, [rsp+8]
+    mov rdi, [rsp+16]
     call emit_mov_var
     lea rdi, [s_deref_rax]      # old value -> rax
     call out_s
@@ -2257,15 +2488,18 @@ parse_stmt_inner:
 .Lpda_plain:
     call advance                # consume the assignment operator
     call parse_expr             # right-hand side -> rax
-    mov rdi, [rsp]
+    cmp qword ptr [rsp], 7
+    je .Lpda_ptr_checked
+    mov rdi, [rsp+8]
     mov esi, 3
     call check_ref_use          # RHS may have reborrowed it
-    cmp qword ptr [rsp+16], '='
+.Lpda_ptr_checked:
+    cmp qword ptr [rsp+24], '='
     je .Lpda_store
     lea rdi, [s_mov_pop]        # rcx = rhs, rax = old value
     call out_s
     dec qword ptr [depth]
-    mov rax, [rsp+16]
+    mov rax, [rsp+24]
     cmp rax, 266
     je .Lpda_add
     cmp rax, 267
@@ -2298,6 +2532,7 @@ parse_stmt_inner:
     mov edi, ';'
     call expect_kind
     call advance
+    pop rax                     # kind
     pop rax                     # index
     pop rax                     # offset
     pop rax                     # operator
@@ -2310,6 +2545,9 @@ parse_stmt_inner:
     jmp fail
 .Lps_slice_assign_shared:
     lea rdi, [msg_slice_assign_shared]
+    jmp fail
+.Lps_write_const_ptr:
+    lea rdi, [msg_write_const_ptr]
     jmp fail
 .Lps_deref_assign_shared:
     lea rdi, [msg_deref_assign_shared]
@@ -2324,7 +2562,26 @@ parse_stmt_inner:
     lea rdi, [save_name]
     lea rsi, [assign_name]
     call copy_name
+    lea rdi, [save_name]
+    call lookup_fn
+    cmp rax, 0
+    jge .Lps_call_stmt_go
+    lea rdi, [save_name]
+    lea rsi, [s_volatile_read]
+    call str_eq
+    test eax, eax
+    jnz .Lps_intrinsic_stmt
+    lea rdi, [save_name]
+    lea rsi, [s_volatile_write]
+    call str_eq
+    test eax, eax
+    jz .Lps_call_stmt_go        # parse_call reports undefined fn
+.Lps_intrinsic_stmt:
+    call .Lpat_intrinsic
+    jmp .Lps_call_stmt_semi
+.Lps_call_stmt_go:
     call parse_call             # current token is '('; result discarded
+.Lps_call_stmt_semi:
     mov edi, ';'
     call expect_kind
     call advance
@@ -2919,6 +3176,352 @@ parse_borrow_place:
     lea rdi, [msg_unexpected]
     jmp fail
 
+# parse_ptr_expr(rdi=expected kind 6/7): raw-pointer value -> rax.
+# Sources: &raw place, a raw-pointer variable (Copy), a call
+# returning a raw pointer, p.add(n)/p.sub(n) (unsafe), an integer
+# cast `addr as *mut i64` (unsafe -- this is how MMIO addresses
+# enter), or an unsafe block.  Creating a raw pointer is safe;
+# dereferencing it is not.
+parse_ptr_expr:
+    push rdi                    # expected kind
+    mov qword ptr [expr_origin], -1
+    mov qword ptr [expr_mode], 0
+    lea rdi, [s_kw_unsafe]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpptr_unsafe
+    cmp qword ptr [tok_kind], '&'
+    je .Lpptr_raw
+    cmp qword ptr [tok_kind], 257
+    je .Lpptr_ident
+    # Integer cast: expr as *i64 / *mut i64, unsafe only.
+    call parse_expr
+    lea rdi, [s_kw_as]
+    call expect_kw
+    call advance
+    call parse_type
+    cmp qword ptr [type_kind], 6
+    je .Lpptr_cast_ok
+    cmp qword ptr [type_kind], 7
+    jne .Lpptr_mismatch
+.Lpptr_cast_ok:
+    call check_unsafe
+    mov rax, [type_kind]
+    mov [expr_kind], rax
+    jmp .Lpptr_check
+.Lpptr_unsafe:
+    call advance                # consume 'unsafe'
+    mov edi, '{'
+    call expect_kind
+    call advance
+    inc qword ptr [unsafe_depth]
+    mov rdi, [rsp]
+    call parse_ptr_expr
+    dec qword ptr [unsafe_depth]
+    mov edi, '}'
+    call expect_kind
+    call advance
+    pop rax                     # inner call already checked the kind
+    ret
+.Lpptr_raw:
+    call parse_raw_place
+    jmp .Lpptr_check
+.Lpptr_ident:
+    call parse_ptr_ident
+.Lpptr_check:
+    mov rax, [expr_kind]
+    cmp rax, [rsp]
+    je .Lpptr_ok
+    cmp qword ptr [rsp], 6
+    jne .Lpptr_mismatch
+    cmp rax, 7                  # *mut i64 where *i64 expected
+    jne .Lpptr_mismatch
+.Lpptr_ok:
+    pop rax
+    ret
+.Lpptr_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+
+parse_ptr_ident:
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    cmp qword ptr [tok_kind], '('
+    je .Lppi_call
+    cmp qword ptr [tok_kind], '.'
+    je .Lppi_method
+    lea rdi, [s_kw_as]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lppi_cast
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lppi_undefined
+    cmp qword ptr [found_kind], 6
+    je .Lppi_copy
+    cmp qword ptr [found_kind], 7
+    jne .Lppi_mismatch
+.Lppi_copy:
+    push rax
+    push qword ptr [found_kind]
+    mov rdi, [rsp+8]
+    call emit_mov_var
+    pop rax
+    mov [expr_kind], rax
+    pop rax
+    ret
+.Lppi_call:
+    lea rdi, [borrow_name]
+    call lookup_fn
+    cmp rax, 0
+    jl .Lppi_undefined_fn
+    cmp qword ptr [sig_return_kind], 6
+    je .Lppi_call_ok
+    cmp qword ptr [sig_return_kind], 7
+    jne .Lppi_mismatch
+.Lppi_call_ok:
+    push qword ptr [sig_return_kind]
+    lea rdi, [save_name]
+    lea rsi, [borrow_name]
+    call copy_name
+    call parse_call
+    pop rax
+    mov [expr_kind], rax
+    ret
+.Lppi_method:                   # p.add(n) / p.sub(n), unsafe only
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lppi_undefined
+    cmp qword ptr [found_kind], 6
+    je .Lppi_method_ok
+    cmp qword ptr [found_kind], 7
+    jne .Lppi_mismatch
+.Lppi_method_ok:
+    push rax                    # ptr-slot offset
+    push qword ptr [found_kind] # stack: [kind][off]
+    call advance                # consume '.'
+    cmp qword ptr [tok_kind], 257
+    jne .Lppi_fail
+    lea rdi, [tok_name]
+    lea rsi, [s_add_name]
+    call str_eq
+    test eax, eax
+    jnz .Lppi_add
+    lea rdi, [tok_name]
+    lea rsi, [s_sub_name]
+    call str_eq
+    test eax, eax
+    jz .Lppi_fail
+    push 1                      # subtract flag; stack [sub][kind][off]
+    jmp .Lppi_method_args
+.Lppi_add:
+    push 0
+.Lppi_method_args:
+    call advance                # consume method name
+    mov edi, '('
+    call expect_kind
+    call advance
+    call parse_expr             # element count -> rax
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    lea rdi, [s_mov_rax_rcx]    # count -> rcx
+    call out_s
+    mov rdi, [rsp+16]
+    call emit_mov_var           # pointer -> rax
+    cmp qword ptr [rsp], 0
+    jne .Lppi_sub_emit
+    lea rdi, [s_ptr_add]
+    jmp .Lppi_emit_done
+.Lppi_sub_emit:
+    lea rdi, [s_ptr_sub]
+.Lppi_emit_done:
+    call out_s
+    pop rax                     # subtract flag
+    pop rax
+    mov [expr_kind], rax
+    pop rax                     # offset
+    ret
+.Lppi_cast:                     # scalar_var as *i64 / *mut i64
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lppi_undefined
+    cmp qword ptr [found_kind], 0
+    jne .Lppi_mismatch
+    push rax
+    mov rdi, [found_index]
+    call check_read_place
+    pop rdi
+    call emit_mov_var
+    call advance                # consume 'as'
+    call parse_type
+    cmp qword ptr [type_kind], 6
+    je .Lppi_cast_ok
+    cmp qword ptr [type_kind], 7
+    jne .Lppi_mismatch
+.Lppi_cast_ok:
+    call check_unsafe
+    mov rax, [type_kind]
+    mov [expr_kind], rax
+    ret
+.Lppi_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lppi_undefined_fn:
+    lea rdi, [msg_undefined_fn]
+    jmp fail
+.Lppi_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lppi_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_raw_place: '&raw' / '&raw mut' place -> raw pointer in rax.
+# No borrow is taken: the pointer may alias anything, which is why
+# dereferencing it requires unsafe.  Element indexes are still
+# bounds-checked at creation.
+parse_raw_place:
+    call advance                # consume '&'
+    lea rdi, [s_kw_raw]
+    call expect_kw
+    call advance
+    push 0                      # mutable flag
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lprp_place
+    mov qword ptr [rsp], 1
+    call advance
+.Lprp_place:
+    cmp qword ptr [tok_kind], 257
+    jne .Lprp_fail
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    cmp qword ptr [tok_kind], '['
+    je .Lprp_indexed
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lprp_undefined
+    cmp qword ptr [found_kind], 6
+    jae .Lprp_fail              # &raw of a raw pointer needs **T
+    cmp qword ptr [rsp], 0
+    je .Lprp_whole_mut_ok
+    cmp qword ptr [found_kind], 0
+    je .Lprp_whole_mut_binding
+    cmp qword ptr [found_kind], 1
+    je .Lprp_whole_mut_binding
+    cmp qword ptr [found_kind], 3
+    je .Lprp_whole_mut_ok
+    cmp qword ptr [found_kind], 5
+    je .Lprp_whole_mut_ok
+    jmp .Lprp_mut_through_shared
+.Lprp_whole_mut_binding:
+    cmp qword ptr [found_mut], 0
+    je .Lprp_borrow_immutable
+.Lprp_whole_mut_ok:
+    push rax                    # offset
+    push qword ptr [found_kind] # stack: [kind][off][mut]
+    mov rax, [rsp+16]
+    add rax, 6
+    mov [expr_kind], rax
+    cmp qword ptr [rsp], 2
+    jae .Lprp_whole_load
+    mov rdi, [rsp+8]
+    call emit_lea_var           # scalar / array element 0 address
+    jmp .Lprp_whole_done
+.Lprp_whole_load:
+    mov rdi, [rsp+8]
+    call emit_mov_var           # reference/slice target pointer
+.Lprp_whole_done:
+    pop rax
+    pop rax
+    pop rax                     # mutable flag
+    ret
+.Lprp_indexed:
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lprp_undefined
+    cmp qword ptr [found_kind], 1
+    je .Lprp_indexed_array
+    cmp qword ptr [found_kind], 4
+    je .Lprp_indexed_slice
+    cmp qword ptr [found_kind], 5
+    je .Lprp_indexed_slice
+    jmp .Lprp_index_scalar
+.Lprp_indexed_array:
+    cmp qword ptr [rsp], 0
+    je .Lprp_indexed_ok
+    cmp qword ptr [found_mut], 0
+    je .Lprp_borrow_immutable
+    jmp .Lprp_indexed_ok
+.Lprp_indexed_slice:
+    cmp qword ptr [rsp], 0
+    je .Lprp_indexed_ok
+    cmp qword ptr [found_kind], 5
+    jne .Lprp_mut_through_shared
+.Lprp_indexed_ok:
+    push rax                    # offset
+    push qword ptr [found_len]
+    push qword ptr [found_kind] # stack: [kind][len][off][mut]
+    call advance                # consume '['
+    call parse_expr             # index -> rax
+    mov edi, ']'
+    call expect_kind
+    call advance
+    cmp qword ptr [rsp], 1
+    jne .Lprp_slice_bounds
+    mov rdi, [rsp+8]
+    call emit_bounds_rax
+    jmp .Lprp_bounds_done
+.Lprp_slice_bounds:
+    mov rdi, [rsp+16]
+    sub rdi, 8
+    call emit_slice_bounds_rax
+.Lprp_bounds_done:
+    mov rax, [rsp+24]
+    add rax, 6
+    mov [expr_kind], rax
+    cmp qword ptr [rsp], 1
+    jne .Lprp_slice_ptr
+    mov rdi, [rsp+16]
+    call emit_lea_elem
+    jmp .Lprp_indexed_done
+.Lprp_slice_ptr:
+    mov rdi, [rsp+16]
+    call emit_lea_slice_elem
+.Lprp_indexed_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax                     # mutable flag
+    ret
+.Lprp_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lprp_borrow_immutable:
+    lea rdi, [msg_borrow_immutable]
+    jmp fail
+.Lprp_mut_through_shared:
+    lea rdi, [msg_mut_through_shared]
+    jmp fail
+.Lprp_index_scalar:
+    lea rdi, [msg_index_scalar]
+    jmp fail
+.Lprp_fail:
+    lea rdi, [msg_raw_place]
+    jmp fail
+
 parse_expr:
     jmp parse_or
 
@@ -3151,14 +3754,23 @@ parse_unary:
     cmp qword ptr [found_kind], 2
     je .Lpun_deref_ok
     cmp qword ptr [found_kind], 3
+    je .Lpun_deref_ok
+    cmp qword ptr [found_kind], 6
+    je .Lpun_deref_ptr
+    cmp qword ptr [found_kind], 7
     jne .Lpun_mismatch
+.Lpun_deref_ptr:
+    call check_unsafe           # raw deref read
 .Lpun_deref_ok:
     push rax                    # ptr-slot offset
     push qword ptr [found_kind]
     push qword ptr [found_index]
+    cmp qword ptr [rsp+8], 6
+    jae .Lpun_deref_checked
     mov rdi, [rsp]
     mov rsi, [rsp+8]
     call check_ref_use
+.Lpun_deref_checked:
     mov rdi, [rsp+16]
     call emit_mov_var           # pointer -> rax
     lea rdi, [s_deref_rax]      # *pointer -> rax
@@ -3217,6 +3829,10 @@ parse_atom:
     je .Lpat_keyword
     jmp .Lpat_fail
 .Lpat_keyword:
+    lea rdi, [s_kw_unsafe]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpat_unsafe_expr
     lea rdi, [s_kw_true]
     call tok_is_kw
     test eax, eax
@@ -3227,6 +3843,18 @@ parse_atom:
     jz .Lpat_fail
     xor edi, edi
     call emit_mov_imm
+    call advance
+    ret
+.Lpat_unsafe_expr:              # unsafe { expr }
+    call advance                # consume 'unsafe'
+    mov edi, '{'
+    call expect_kind
+    call advance
+    inc qword ptr [unsafe_depth]
+    call parse_expr
+    dec qword ptr [unsafe_depth]
+    mov edi, '}'
+    call expect_kind
     call advance
     ret
 .Lpat_true:
@@ -3252,11 +3880,89 @@ parse_atom:
     call copy_name
     call advance
     cmp qword ptr [tok_kind], '('
-    je parse_call
+    je .Lpat_call_or_intrinsic
     cmp qword ptr [tok_kind], '['
     je .Lpat_index
     cmp qword ptr [tok_kind], '.'
     je .Lpat_len
+    lea rdi, [s_kw_as]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpat_ptr_cast
+    jmp .Lpat_var
+.Lpat_call_or_intrinsic:
+    lea rdi, [save_name]
+    call lookup_fn
+    cmp rax, 0
+    jl .Lpat_intrinsic
+    cmp qword ptr [sig_return_kind], 0
+    jne .Lpat_ptr_as_scalar     # raw pointer used as an i64 value
+    jmp parse_call
+.Lpat_intrinsic:                # volatile_read(p) / volatile_write(p, v)
+    lea rdi, [save_name]
+    lea rsi, [s_volatile_read]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_volatile_read
+    lea rdi, [save_name]
+    lea rsi, [s_volatile_write]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_volatile_write
+    jmp parse_call              # reports the undefined function
+.Lpat_volatile_read:
+    call advance                # consume '('
+    mov edi, 6                  # *i64 expected (*mut coerces)
+    call parse_ptr_expr
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    lea rdi, [s_deref_rax]      # volatile load: the compiler never
+    call out_s                  # reorders or caches memory access
+    ret
+.Lpat_volatile_write:
+    call advance                # consume '('
+    mov edi, 7                  # *mut i64 required
+    call parse_ptr_expr
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    mov edi, ','
+    call expect_kind
+    call advance
+    call parse_expr             # value -> rax
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    lea rdi, [s_pop_rcx]        # pointer -> rcx
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_store_deref_rcx]
+    call out_s
+    xor edi, edi                # volatile_write returns 0
+    call emit_mov_imm
+    ret
+.Lpat_ptr_cast:                 # raw_pointer as i64
+    lea rdi, [save_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpat_undefined
+    cmp qword ptr [found_kind], 6
+    je .Lpat_ptr_cast_ok
+    cmp qword ptr [found_kind], 7
+    jne .Lpat_fail
+.Lpat_ptr_cast_ok:
+    push rax
+    mov rdi, [rsp]
+    call emit_mov_var
+    pop rax
+    call advance                # consume 'as'
+    call parse_type
+    cmp qword ptr [type_kind], 0
+    jne .Lpat_fail
+    ret
 .Lpat_var:
     lea rdi, [save_name]
     call lookup_var
@@ -3265,7 +3971,11 @@ parse_atom:
     cmp qword ptr [found_kind], 1
     je .Lpat_array_as_scalar
     cmp qword ptr [found_kind], 4
-    jae .Lpat_slice_as_scalar
+    je .Lpat_slice_as_scalar
+    cmp qword ptr [found_kind], 5
+    je .Lpat_slice_as_scalar
+    cmp qword ptr [found_kind], 6
+    jae .Lpat_ptr_as_scalar
     cmp qword ptr [found_kind], 0
     jne .Lpat_ref_as_scalar
     push rax
@@ -3282,7 +3992,15 @@ parse_atom:
     cmp qword ptr [found_kind], 1
     je .Lpat_index_ok
     cmp qword ptr [found_kind], 4
-    jb .Lpat_index_scalar
+    je .Lpat_index_ok
+    cmp qword ptr [found_kind], 5
+    je .Lpat_index_ok
+    cmp qword ptr [found_kind], 6
+    je .Lpat_index_ptr
+    cmp qword ptr [found_kind], 7
+    jne .Lpat_index_scalar
+.Lpat_index_ptr:
+    call check_unsafe           # unchecked raw index read
 .Lpat_index_ok:
     push rax                    # base / ptr-slot offset
     push qword ptr [found_len]
@@ -3303,12 +4021,15 @@ parse_atom:
     call emit_array_load
     jmp .Lpat_index_done
 .Lpat_index_slice:
+    cmp qword ptr [rsp+8], 6
+    jae .Lpat_index_ptr_load
     mov rdi, [rsp]
     mov rsi, [rsp+8]
     call check_ref_use
     mov rdi, [rsp+24]
     sub rdi, 8                  # slice length slot
     call emit_slice_bounds_rax
+.Lpat_index_ptr_load:
     mov rdi, [rsp+24]
     call emit_slice_load
 .Lpat_index_done:
@@ -3325,7 +4046,9 @@ parse_atom:
     cmp qword ptr [found_kind], 1
     je .Lpat_len_ok
     cmp qword ptr [found_kind], 4
-    jb .Lpat_len_scalar
+    je .Lpat_len_ok
+    cmp qword ptr [found_kind], 5
+    jne .Lpat_len_scalar
 .Lpat_len_ok:
     push rax                    # offset
     push qword ptr [found_len]
@@ -3338,7 +4061,37 @@ parse_atom:
     lea rsi, [s_len]
     call str_eq
     test eax, eax
+    jnz .Lpat_len_method
+    lea rdi, [tok_name]
+    lea rsi, [s_get_unchecked]
+    call str_eq
+    test eax, eax
     jz .Lpat_fail
+    # get_unchecked(i): no bounds check, unsafe only.
+    call advance
+    mov edi, '('
+    call expect_kind
+    call advance
+    call parse_expr             # index -> rax
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    cmp qword ptr [rsp+8], 1
+    jne .Lpat_unchecked_slice
+    mov rdi, [rsp]
+    call check_read_place
+    mov rdi, [rsp+24]
+    call emit_array_load
+    jmp .Lpat_len_done
+.Lpat_unchecked_slice:
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    call check_ref_use
+    mov rdi, [rsp+24]
+    call emit_slice_load
+    jmp .Lpat_len_done
+.Lpat_len_method:
     call advance
     mov edi, '('
     call expect_kind
@@ -3377,6 +4130,9 @@ parse_atom:
     jmp fail
 .Lpat_slice_as_scalar:
     lea rdi, [msg_slice_as_scalar]
+    jmp fail
+.Lpat_ptr_as_scalar:
+    lea rdi, [msg_ptr_as_scalar]
     jmp fail
 .Lpat_index_scalar:
     lea rdi, [msg_index_scalar]
@@ -3435,15 +4191,25 @@ parse_call:
     inc qword ptr [rsp+8]       # register slots++
     jmp .Lpat_arg_done
 .Lpat_ref_arg:
+    cmp qword ptr [rsp], 6
+    jae .Lpat_ptr_arg
     mov rdi, [rsp]
     xor esi, esi                # temporary borrow context
     call parse_ref_expr         # pointer -> rax, slice len -> rdx
+    jmp .Lpat_ref_arg_done
+.Lpat_ptr_arg:
+    mov rdi, [rsp]
+    call parse_ptr_expr         # raw pointer -> rax
+.Lpat_ref_arg_done:
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
     inc qword ptr [rsp+8]       # register slots++
     cmp qword ptr [rsp], 4
-    jb .Lpat_arg_done
+    je .Lpat_slice_arg
+    cmp qword ptr [rsp], 5
+    jne .Lpat_arg_done
+.Lpat_slice_arg:
     lea rdi, [s_push_rdx]       # slice length is the next register
     call out_s
     inc qword ptr [depth]
@@ -3559,12 +4325,24 @@ msg_ref_as_scalar: .asciz "error: reference used as an i64 value (dereference it
 msg_slice_as_scalar: .asciz "error: slice used as an i64 value (index it or use .len())\n"
 msg_ref_assign: .asciz "error: cannot assign to a whole reference or slice yet (declare a new binding)\n"
 msg_array_param: .asciz "error: arrays cannot be parameters yet (pass a slice: &[i64] or &mut [i64])\n"
-msg_return_type: .asciz "error: functions return i64 only for now (references cannot escape yet)\n"
+msg_return_type: .asciz "error: functions return i64 or a raw pointer for now (references cannot escape yet)\n"
 msg_main_missing: .asciz "error: program must define fn main() -> i64\n"
 msg_too_many_fns: .asciz "error: too many functions (max 64)\n"
 msg_ref_to_ref: .asciz "error: reference to a reference is not supported yet (use &*name to reborrow)\n"
 msg_deref_assign_shared: .asciz "error: cannot assign through a shared reference\n"
 msg_slice_assign_shared: .asciz "error: cannot assign through a shared slice\n"
+msg_unsafe_required: .asciz "error: this operation requires an unsafe block\n"
+msg_ptr_as_scalar: .asciz "error: raw pointer used as an i64 value (dereference it in unsafe, or cast with as i64)\n"
+msg_write_const_ptr: .asciz "error: cannot assign through a *i64 raw pointer (use *mut i64)\n"
+msg_raw_place: .asciz "error: &raw needs a place (variable, array, or element)\n"
+s_kw_unsafe: .asciz "unsafe"
+s_kw_raw:    .asciz "raw"
+s_kw_as:     .asciz "as"
+s_volatile_read: .asciz "volatile_read"
+s_volatile_write: .asciz "volatile_write"
+s_get_unchecked: .asciz "get_unchecked"
+s_add_name:  .asciz "add"
+s_sub_name:  .asciz "sub"
 
 s_kw_fn:     .asciz "fn"
 s_kw_let:    .asciz "let"
@@ -3656,6 +4434,12 @@ s_lea_slice_elem_suf: .asciz "(%rbp), %rcx\n    lea (%rcx,%rax,8), %rax\n"
 s_range_end_check: .asciz "    cmp %rax, %rcx\n    ja _ferro_panic\n    mov %rax, %rdx\n    sub %rcx, %rdx\n"
 s_range_bounds_rax: .asciz ", %rax\n    ja _ferro_panic\n"
 s_range_slice_bounds_suf: .asciz "(%rbp), %rax\n    ja _ferro_panic\n"
+s_ptr_add:    .asciz "    lea (%rax,%rcx,8), %rax\n"
+s_ptr_sub:    .asciz "    neg %rcx\n    lea (%rax,%rcx,8), %rax\n"
+s_ptr_index_load: .asciz "    mov (%rcx,%rax,8), %rax\n"
+s_ptr_index_store: .asciz "    mov %rax, (%rdx,%rcx,8)\n"
+s_shl3_rax:   .asciz "    shl $3, %rax\n"
+s_mov_rax_rcx: .asciz "    mov %rax, %rcx\n"
 s_range_ptr_suf: .asciz "(%rbp), %rax\n    lea (%rax,%rcx,8), %rax\n"
 s_range_slice_ptr_suf: .asciz "(%rbp), %rax\n    lea (%rax,%rcx,8), %rax\n"
 s_pop_pre:    .asciz "    pop "
@@ -3670,6 +4454,7 @@ kw_table:
     .quad s_i64, s_kw_i32, s_kw_u8, s_kw_bool
     .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
     .quad s_kw_loop, s_kw_true, s_kw_false
+    .quad s_kw_unsafe, s_kw_raw, s_kw_as
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
@@ -3697,6 +4482,7 @@ var_borrow_mode: .skip 256      # 0=none 1=shared 2=mutable
 var_moved:  .skip 256           # 1 = &mut moved away, unusable
 fn_param_counts: .skip 512      # 64 qwords
 fn_param_kinds: .skip 3072      # 64 functions x 6 param kinds
+fn_return_kinds: .skip 512      # 64 qwords: 0=i64 6=*i64 7=*mut i64
 temp_origins: .skip 512         # 64 temporary borrows
 temp_modes: .skip 512
 loop_starts: .skip 256          # 32 nested loops x start label
@@ -3731,6 +4517,9 @@ ref_expected: .skip 8
 ref_context: .skip 8             # 0=temporary borrow 1=let-owned
 temp_depth: .skip 8
 scope_i:    .skip 8
+unsafe_depth: .skip 8
+fn_return_kind: .skip 8
+sig_return_kind: .skip 8
 let_mut:    .skip 8
 let_kind:   .skip 8
 let_len:    .skip 8
