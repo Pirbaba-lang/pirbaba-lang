@@ -53,7 +53,7 @@ purpose; that refusal is what keeps the rest achievable.
 
 ## Where Ferrum stands (verified 2026-12-15)
 
-The assembly seed compiler `asm/ferroc.s` is ~6,057 lines, with 161
+The assembly seed compiler `asm/ferroc.s` is ~6,166 lines, with 166
 end-to-end tests and CI. Landed since the roadmap was drafted:
 `unsafe` + raw pointers + volatile MMIO, and structs / enums /
 exhaustive `match` (including the `Option { Some(i64), None }`
@@ -61,7 +61,7 @@ pattern).
 
 | Area | Works today | Missing |
 | --- | --- | --- |
-| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 161 tests, CI, Bangla learning page updated every commit | Own assembler/linker, source positions in errors |
+| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 166 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
 | Types | `i64`, `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`, `&mut [i64]`, `*i64`, `*mut i64`, structs (`i64` fields, by-reference params), enums (tag + `i64` payload, by value) | `u8`, `i32`, `bool`, `usize`, tuples, strings, generics, nested fields |
 | Control flow | `if`, `while`, `loop`, `break`, `continue`, recursion, short-circuit `&&`/`\|\|`, exhaustive `match` | `for` |
 | Functions | Up to 6 register arguments, forward calls, `i64` or raw-pointer return | Stack arguments, other return types, generics |
@@ -138,7 +138,7 @@ Bangla learning update.
 
 | Phase | Must deliver | Rough effort | Status |
 | --- | --- | --- | --- |
-| 0. Charter and spec | Charter with tiers/non-goals; memory model and grammar v0; decision log; accept-and-reject test format with expected error text; line/column in every error | 2–4 weeks | This file + `AGENTS.md`; error positions next |
+| 0. Charter and spec | Charter with tiers/non-goals; memory model and grammar v0; decision log; accept-and-reject test format with expected error text; line/column in every error | 2–4 weeks | This file + `AGENTS.md`; error line/column landed 2026-12-15 |
 | 1. Seed language | Distinct `u8`/`i32`/`u64`/`usize`/`bool` with `as` casts, bitwise ops and shifts; exact frame sizing and stack arguments; `unsafe`, raw pointers, `syscall` intrinsic, minimal inline asm; structs, enums, `match`, `for`; byte/string slices; constants and statics; simple modules; bump allocator. Stage 1 uses arenas + index handles, so no generics needed yet | 3–6 months | unsafe/MMIO, structs/enums/`match` done |
 | 2. Self-hosting | Lexer, parser to AST, checker and codegen in Ferrum; differential tests (stage 1 output = stage 0 output on the corpus); self-compile to the fixed point; asm frozen as seed; front end as a library | 4–8 months | Not started |
 | 3. Types and ownership | Monomorphized generics + small traits; `Option`, `Result`, `?`; exhaustive `match`; moves and `Drop`; `Box`/`Vec`/`String` in `alloc`; MIR + non-lexical borrow checker; reference returns, lifetime elision, explicit lifetimes; `unsafe`-audit command | 8–14 months | Not started |
@@ -198,8 +198,8 @@ debug info.
 
 - [x] Adopt this roadmap; reword requirement 5 (stage 0 is
   assembly, the rest is Ferrum) in `AGENTS.md`.
-- [ ] Line and column positions in every `ferroc` error; tests
-  assert on error text, not only exit codes.
+- [x] Line and column positions in every `ferroc` error; tests
+  assert on error text, not only exit codes. (2026-12-15)
 - [ ] `u8`, `bool` and `usize` as real distinct types, with `as`
   casts, bitwise operators and shifts; overflow traps in safe code.
 - [ ] Exact frame sizing, then stack arguments beyond six registers.

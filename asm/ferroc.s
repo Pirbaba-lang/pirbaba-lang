@@ -145,7 +145,9 @@ _start:
 
 # ---------------------------------------------------------------------
 # fail(rdi=msg): print msg to stderr, exit 1.   fail2: exit 2.
-# Never returns.
+# Never returns. When a token position is known (pos_valid), the
+# message gains a " (line L, column C)" suffix pointing at the
+# start of the current token (tok_pos) -- roadmap Phase 0.
 # ---------------------------------------------------------------------
 fail:
     mov r8, rdi                 # r8 survives the write syscall
@@ -153,18 +155,113 @@ fail:
 .Lfail_len:
     movzx eax, byte ptr [r8+rcx]
     test al, al
-    jz .Lfail_write
+    jz .Lfail_trim
     inc rcx
     jmp .Lfail_len
+.Lfail_trim:
+    cmp qword ptr [pos_valid], 0
+    je .Lfail_write
+    test rcx, rcx
+    jz .Lfail_write
+    cmp byte ptr [r8+rcx-1], 10 # drop the trailing newline; the
+    jne .Lfail_write            # location suffix adds its own
+    dec rcx
 .Lfail_write:
     mov edi, 2                  # stderr
     mov rsi, r8
     mov rdx, rcx
     mov eax, 1
     syscall
+    cmp qword ptr [pos_valid], 0
+    je .Lfail_exit
+    # line/column of tok_pos: scan src_buf[0..tok_pos]
+    mov r12, 1                  # line
+    mov r13, 1                  # column
+    xor ecx, ecx                # i
+    lea rbx, [src_buf]
+.Lfail_scan:
+    cmp rcx, [tok_pos]
+    jae .Lfail_suffix
+    cmp rcx, [src_len]
+    jae .Lfail_suffix
+    cmp byte ptr [rbx+rcx], 10
+    je .Lfail_newline
+    inc r13
+    jmp .Lfail_next
+.Lfail_newline:
+    inc r12
+    mov r13, 1
+.Lfail_next:
+    inc rcx
+    jmp .Lfail_scan
+.Lfail_suffix:
+    sub rsp, 80                 # suffix buffer; r9 = write cursor
+    mov r9, rsp
+    lea rsi, [msg_loc_line]     # " (line "
+    call .Lfail_copy
+    mov rax, r12
+    call .Lfail_num
+    lea rsi, [msg_loc_col]      # ", column "
+    call .Lfail_copy
+    mov rax, r13
+    call .Lfail_num
+    mov byte ptr [r9], ')'
+    inc r9
+    mov byte ptr [r9], 10
+    inc r9
+    mov edi, 2
+    mov rsi, rsp
+    mov rdx, r9
+    sub rdx, rsp
+    mov eax, 1
+    syscall
+    add rsp, 80
+.Lfail_exit:
     mov edi, 1
     mov eax, 60
     syscall
+# .Lfail_copy(rsi=NUL-terminated): append at r9, advance r9.
+.Lfail_copy:
+    movzx eax, byte ptr [rsi]
+    test al, al
+    jz .Lfail_copy_done
+    mov byte ptr [r9], al
+    inc r9
+    inc rsi
+    jmp .Lfail_copy
+.Lfail_copy_done:
+    ret
+# .Lfail_num(rax=value): append decimal text at r9, advance r9.
+.Lfail_num:
+    push rbx
+    push rcx
+    push rdx
+    sub rsp, 32
+    lea rbx, [rsp+32]           # digits are built backwards
+    mov ecx, 10
+.Lfail_num_loop:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    dec rbx
+    mov byte ptr [rbx], dl
+    test rax, rax
+    jnz .Lfail_num_loop
+.Lfail_num_copy:
+    lea rcx, [rsp+32]
+    cmp rbx, rcx
+    jae .Lfail_num_done
+    movzx eax, byte ptr [rbx]
+    mov byte ptr [r9], al
+    inc r9
+    inc rbx
+    jmp .Lfail_num_copy
+.Lfail_num_done:
+    add rsp, 32
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
 
 fail2:
     mov r8, rdi
@@ -398,6 +495,9 @@ advance:
     inc qword ptr [src_pos]
     jmp .Ladv_comment
 .Ladv_block_comment:
+    mov rax, [src_pos]
+    mov [tok_pos], rax          # unterminated-comment errors point here
+    mov qword ptr [pos_valid], 1
     add qword ptr [src_pos], 2
     mov ebx, 1                  # block comments nest, like Rust's
 .Ladv_block_loop:
@@ -443,6 +543,8 @@ advance:
     # ---- one real token ----
 .Ladv_char:
     mov rax, [src_pos]
+    mov [tok_pos], rax          # error positions point at this token
+    mov qword ptr [pos_valid], 1
     cmp rax, [src_len]
     jae .Ladv_eof
     lea rcx, [src_buf]
@@ -751,6 +853,9 @@ advance:
     call fail
 
 .Ladv_eof:
+    mov rax, [src_pos]
+    mov [tok_pos], rax
+    mov qword ptr [pos_valid], 1
     mov qword ptr [tok_kind], 0
 .Ladv_ret:
     pop r12
@@ -5764,6 +5869,8 @@ parse_call:
 # =====================================================================
     .section .rodata
 msg_usage:      .asciz "usage: ferroc <input.f> <output.s>\n"
+msg_loc_line:   .asciz " (line "
+msg_loc_col:    .asciz ", column "
 msg_open_in:    .asciz "error: cannot open input file\n"
 msg_read:       .asciz "error: cannot read input file\n"
 msg_src_big:    .asciz "error: source file too large (max 65536 bytes)\n"
@@ -6013,6 +6120,8 @@ src_pos:    .skip 8
 out_len:    .skip 8
 tok_kind:   .skip 8
 tok_val:    .skip 8
+tok_pos:    .skip 8             # byte offset where the current token starts
+pos_valid:  .skip 8             # 1 once the lexer has produced a token
 depth:      .skip 8
 var_count:  .skip 8
 frame_slots: .skip 8

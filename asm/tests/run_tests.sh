@@ -58,6 +58,18 @@ check_fails() {
     else PASS=$((PASS + 1)); fi
 }
 
+# check_fails_with <substring> -- compiler must reject the source on
+# stdin AND its error message must contain the substring (used for
+# error-text + line/column position assertions, roadmap Phase 0)
+check_fails_with() {
+    local needle="$1"
+    cat > "$TMP/prog.f"
+    if "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "compiler accepted an invalid program (wanted error: $needle)"
+    elif grep -qF "$needle" "$TMP/err"; then PASS=$((PASS + 1));
+    else report_fail "error should contain '$needle', got: $(cat "$TMP/err")"; fi
+}
+
 # check_panic -- the program must compile, then panic at runtime:
 # exit 1 with the bounds-check message on stderr
 check_panic() {
@@ -1225,6 +1237,37 @@ check_fails <<'EOF'
 struct Point { x: i64 }
 struct Point { y: i64 }
 fn main() -> i64 { return 42; }
+EOF
+
+# ---- error positions: line/column in every compiler error ----------
+check_fails_with "error: undefined variable (line 3," <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 1;
+    return y;
+}
+EOF
+check_fails_with "error: unexpected character (line 1, column 29)" <<'EOF'
+fn main() -> i64 { return 1 $ 2; }
+EOF
+check_fails_with "error: unterminated block comment (line 2, column 1)" <<'EOF'
+fn main() -> i64 { return 42; }
+/* never closed
+EOF
+check_fails_with "cannot assign to immutable variable" <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 1;
+    x = 2;
+    return x;
+}
+EOF
+check_fails_with "match is not exhaustive (add the missing variants or _) (line 6," <<'EOF'
+enum Shape { Circle(i64), Empty }
+fn main() -> i64 {
+    let s: Shape = Shape::Empty;
+    return match s {
+        Shape::Circle(r) => r,
+    };
+}
 EOF
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
