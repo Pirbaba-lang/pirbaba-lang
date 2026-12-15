@@ -127,6 +127,40 @@ fn expand_mods(src: i64, src_len: i64, exp: i64, path: i64) -> i64 {
     return 0 - 1;
 }
 
+// Peephole optimizer: remove push/pop pairs of the same register
+// and mov %rax, %rax.  Returns the new length.
+fn match_at(base: i64, pos: i64, pat: &str) -> bool {
+    let mut i: i64 = 0;
+    while i < pat.len() {
+        if byte_at(base, pos + i) != pat[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn peephole(base: i64, len: i64) -> i64 {
+    let mut read: i64 = 0;
+    let mut write: i64 = 0;
+    while read < len {
+        let mut skip: i64 = 0;
+        if match_at(base, read, "    push %rax\n    pop %rax\n") { skip = 27; }
+        if match_at(base, read, "    push %rcx\n    pop %rcx\n") { skip = 27; }
+        if match_at(base, read, "    push %rdx\n    pop %rdx\n") { skip = 27; }
+        if match_at(base, read, "    mov %rax, %rax\n") { skip = 19; }
+        if match_at(base, read, "    mov %rcx, %rcx\n") { skip = 19; }
+        if skip > 0 {
+            read += skip;
+        } else {
+            byte_put(base, write, byte_at(base, read));
+            write += 1;
+            read += 1;
+        }
+    }
+    return write;
+}
+
 fn main(argc: i64, argv: *mut i64) -> i64 {
     if argc < 2 {
         write_str("usage: ferroc1 <file.f>\n");
@@ -188,7 +222,8 @@ fn main(argc: i64, argv: *mut i64) -> i64 {
             write_str("error: parse failed\n");
             return 1;
         }
-        syscall(1, 1, out as i64, p.out_len);
+        let opt_len: i64 = peephole(out as i64, p.out_len);
+        syscall(1, 1, out as i64, opt_len);
         return 0;
     }
 }
