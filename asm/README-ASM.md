@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 210 end-to-end tests: compile, link, run, check exit code
+$ make test       # 211 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -64,7 +64,7 @@ of `ferroc.s`):
   `var_moved`). Lookup scans newest-first (shadowing); leaving a
   block releases borrows owned by its variables, then restores
   `var_count` and `frame_slots`, freeing slots for sibling blocks.
-- Arrays: `[i64; N]` takes N of the frame's 32 i64 slots, element 0
+- Arrays: `[i64; N]` takes N of the frame's 256 i64 slots, element 0
   at the lowest address (`[rbp - var_off + i*8]`). Every index emits
   `cmp $N, %rax` / `jae _ferro_panic` — unsigned, so negative indexes
   panic too. Array literals reserve slots first and register the
@@ -102,9 +102,11 @@ parentheses; calls (nested/recursive/forward, plus call statements);
 
 ## Current limits (marked in `ferroc.s`)
 
-- Fixed 256-byte frame per function: 32 i64 slots shared by scalars,
-  array elements, references and slice fat pointers; max 32 live
-  vars, max 32 nested loops, max 64 functions.
+- Exact frame sizing: each function's prologue reserves only the
+  slots it uses (16-byte aligned, patched after the body is parsed);
+  budget 256 i64 slots shared by scalars, array elements,
+  references and fat pointers; max 128 live vars, max 32 nested
+  loops, max 64 functions.
 - Max 6 argument registers (stack args TODO; a slice takes two),
   identifiers ≤63 chars, source ≤64 KiB, generated assembly ≤1 MiB.
 - Types today: `i64`, distinct `bool` (kind 12; conditions require

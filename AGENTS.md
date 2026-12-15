@@ -130,7 +130,7 @@ above (especially 1–4) always win if anything here conflicts.
 
 - Compiler: `asm/ferroc.s` (~6,537 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (210 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (211 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
@@ -165,7 +165,7 @@ above (especially 1–4) always win if anything here conflicts.
   panics), binary `0b` literals, error line/column positions,
   `< > <= >= == !=`, short-circuit `&&`/`||`, `true`/`false`,
   calls (nested/recursive/call statements), `//` and nested
-  `/* */` comments. Frame budget: 32 i64 slots per function shared
+  `/* */` comments. Frame budget: 256 i64 slots (exact-sized per function) per function shared
   by scalars, array elements, references and slice fat pointers.
 - **Full memory safety is NOT implemented yet.** Bounds checking,
   mutability, scope checking, a lexical (pre-NLL) borrow checker and
