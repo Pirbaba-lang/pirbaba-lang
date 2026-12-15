@@ -303,13 +303,13 @@ is_ident_start:
     mov eax, edi
     cmp al, '_'
     je .Lis_yes
+    cmp al, 'A'                 # uppercase first: type names (Point)
+    jb .Lis_no
+    cmp al, 'Z'
+    jbe .Lis_yes
     cmp al, 'a'
     jb .Lis_no
     cmp al, 'z'
-    jbe .Lis_yes
-    cmp al, 'A'
-    jb .Lis_no
-    cmp al, 'Z'
     jbe .Lis_yes
 .Lis_no:
     xor eax, eax
@@ -531,10 +531,19 @@ advance:
     jmp .Ladv_bad_char          # single '|' is reserved for future syntax
 .Ladv_check_dot:
     cmp r8b, '.'
-    jne .Ladv_symbol
+    jne .Ladv_check_colon
     cmp r9b, '.'
     je .Ladv_dotdot
-    jmp .Ladv_symbol            # single '.' is .len()
+    jmp .Ladv_symbol            # single '.' is .len() / field access
+.Ladv_check_colon:
+    cmp r8b, ':'
+    jne .Ladv_symbol
+    cmp r9b, ':'
+    je .Ladv_coloncolon
+    jmp .Ladv_symbol            # single ':' is a type annotation
+.Ladv_coloncolon:
+    mov eax, 272                # '::' enum variant path
+    jmp .Ladv_two_char
 .Ladv_arrow:
     mov eax, 259
     jmp .Ladv_two_char
@@ -625,7 +634,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 19
+    cmp r12, 22
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -827,7 +836,14 @@ register_var:
     cmp r13, 4
     je .Lreg_slice_slots
     cmp r13, 5
+    je .Lreg_slice_slots
+    cmp r13, 9
+    je .Lreg_slice_slots        # enum: tag + payload
+    cmp r13, 8
     jne .Lreg_slots
+    lea rax, [struct_field_counts]
+    mov rax, [rax+r14*8]        # struct slots = field count
+    jmp .Lreg_slots
 .Lreg_slice_slots:
     mov rax, 2                  # slice fat pointer: ptr + len
     jmp .Lreg_slots
@@ -1387,12 +1403,37 @@ parse_type:
     je .Lpt_raw_ptr
     cmp qword ptr [tok_kind], '['
     je .Lpt_array
+    cmp qword ptr [tok_kind], 257
+    je .Lpt_named
     lea rdi, [s_i64]
     call expect_kw
     call advance
     mov qword ptr [type_kind], 0
     mov qword ptr [type_len], 1
     ret
+.Lpt_named:                     # struct or enum type name
+    lea rdi, [type_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [type_name]
+    call lookup_struct
+    cmp rax, 0
+    jl .Lpt_named_enum
+    mov qword ptr [type_kind], 8
+    mov [type_len], rax
+    ret
+.Lpt_named_enum:
+    lea rdi, [type_name]
+    call lookup_enum
+    cmp rax, 0
+    jl .Lpt_unknown_type
+    mov qword ptr [type_kind], 9
+    mov [type_len], rax
+    ret
+.Lpt_unknown_type:
+    lea rdi, [msg_unknown_type]
+    jmp fail
 .Lpt_raw_ptr:
     call advance                # consume '*'
     push 0                      # mutable flag
@@ -1423,6 +1464,8 @@ parse_type:
 .Lpt_ref_target:
     cmp qword ptr [tok_kind], '['
     je .Lpt_slice
+    cmp qword ptr [tok_kind], 257
+    je .Lpt_ref_struct
     lea rdi, [s_i64]
     call expect_kw
     call advance
@@ -1430,6 +1473,20 @@ parse_type:
     add rax, 2                  # &i64 / &mut i64
     mov [type_kind], rax
     mov qword ptr [type_len], 1
+    ret
+.Lpt_ref_struct:                # &Struct / &mut Struct; mut flag on stack
+    lea rdi, [type_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [type_name]
+    call lookup_struct
+    cmp rax, 0
+    jl .Lpt_unknown_type
+    mov [type_len], rax
+    pop rax
+    add rax, 10                 # &Struct / &mut Struct
+    mov [type_kind], rax
     ret
 .Lpt_slice:
     call advance                # consume '['
@@ -1516,8 +1573,408 @@ lookup_fn:
 # before codegen.  Bodies are skipped token by token; `fn` cannot
 # appear inside a body because it is a keyword and nesting is not
 # in the grammar.  Resets src_pos for the real parse.
+# ---- struct / enum type tables -------------------------------------
+# kind 8 = struct value (var_len = struct index, slots = fields)
+# kind 9 = enum value   (var_len = enum index, slots = tag+payload)
+# kind 10/11 = &Struct / &mut Struct (var_len = struct index)
+lookup_struct:                  # rdi=name -> rax=index or -1
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.Lls_loop:
+    cmp r12, [struct_count]
+    jae .Lls_notfound
+    mov rcx, r12
+    shl rcx, 6
+    lea rdi, [struct_names]
+    add rdi, rcx
+    mov rsi, rbx
+    call str_eq
+    test eax, eax
+    jnz .Lls_found
+    inc r12
+    jmp .Lls_loop
+.Lls_found:
+    mov rax, r12
+    jmp .Lls_done
+.Lls_notfound:
+    mov rax, -1
+.Lls_done:
+    pop r12
+    pop rbx
+    ret
+
+lookup_enum:                    # rdi=name -> rax=index or -1
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.Lle_loop:
+    cmp r12, [enum_count]
+    jae .Lle_notfound
+    mov rcx, r12
+    shl rcx, 6
+    lea rdi, [enum_names]
+    add rdi, rcx
+    mov rsi, rbx
+    call str_eq
+    test eax, eax
+    jnz .Lle_found
+    inc r12
+    jmp .Lle_loop
+.Lle_found:
+    mov rax, r12
+    jmp .Lle_done
+.Lle_notfound:
+    mov rax, -1
+.Lle_done:
+    pop r12
+    pop rbx
+    ret
+
+find_field:                     # rdi=struct idx, rsi=name -> rax=field/-1
+    push rbx
+    push r12
+    push r13
+    mov r13, rdi
+    mov rbx, rsi
+    xor r12d, r12d
+.Lff_loop:
+    lea rax, [struct_field_counts]
+    cmp r12, [rax+r13*8]
+    jae .Lff_notfound
+    mov rcx, r13
+    shl rcx, 9                  # struct slot = 8 fields x 64 bytes
+    mov rax, r12
+    shl rax, 6
+    add rcx, rax
+    lea rdi, [struct_field_names]
+    add rdi, rcx
+    mov rsi, rbx
+    call str_eq
+    test eax, eax
+    jnz .Lff_found
+    inc r12
+    jmp .Lff_loop
+.Lff_found:
+    mov rax, r12
+    jmp .Lff_done
+.Lff_notfound:
+    mov rax, -1
+.Lff_done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+find_variant:                   # rdi=enum idx, rsi=name -> rax=variant/-1
+    push rbx
+    push r12
+    push r13
+    mov r13, rdi
+    mov rbx, rsi
+    xor r12d, r12d
+.Lfv_loop:
+    lea rax, [enum_variant_counts]
+    cmp r12, [rax+r13*8]
+    jae .Lfv_notfound
+    mov rcx, r13
+    shl rcx, 9
+    mov rax, r12
+    shl rax, 6
+    add rcx, rax
+    lea rdi, [enum_variant_names]
+    add rdi, rcx
+    mov rsi, rbx
+    call str_eq
+    test eax, eax
+    jnz .Lfv_found
+    inc r12
+    jmp .Lfv_loop
+.Lfv_found:
+    mov rax, r12
+    jmp .Lfv_done
+.Lfv_notfound:
+    mov rax, -1
+.Lfv_done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# parse_struct_decl: 'struct' IDENT '{' (IDENT ':' 'i64' ',')* '}'
+# With decl_register=1 (signature scan) the type is recorded; with 0
+# (real parse) the declaration is only skipped, already recorded.
+parse_struct_decl:
+    call advance                # consume 'struct'
+    cmp qword ptr [tok_kind], 257
+    jne .Lpsd_fail
+    lea rdi, [type_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    push -1                     # type index
+    cmp qword ptr [decl_register], 0
+    je .Lpsd_body
+    lea rdi, [type_name]
+    call lookup_struct
+    cmp rax, 0
+    jge .Lpsd_duplicate
+    lea rdi, [type_name]
+    call lookup_enum
+    cmp rax, 0
+    jge .Lpsd_duplicate
+    cmp qword ptr [struct_count], 16
+    jae .Lpsd_too_many
+    mov rax, [struct_count]
+    mov [rsp], rax
+    shl rax, 6
+    lea rdi, [struct_names]
+    add rdi, rax
+    lea rsi, [type_name]
+    call copy_name
+    inc qword ptr [struct_count]
+.Lpsd_body:
+    mov edi, '{'
+    call expect_kind
+    call advance
+    push 0                      # field count; stack [count][index]
+.Lpsd_loop:
+    cmp qword ptr [tok_kind], '}'
+    je .Lpsd_done
+    cmp qword ptr [tok_kind], 257
+    jne .Lpsd_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov edi, ':'
+    call expect_kind
+    call advance
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    cmp qword ptr [decl_register], 0
+    je .Lpsd_counted
+    cmp qword ptr [rsp], 8
+    jae .Lpsd_too_many
+    # duplicate field?  (field table count not stored yet, scan ours)
+    push 0                      # scan index
+.Lpsd_dup_loop:
+    mov rax, [rsp]
+    cmp rax, [rsp+8]
+    jae .Lpsd_dup_ok
+    mov rcx, [rsp+16]           # type index
+    shl rcx, 9
+    mov rax, [rsp]
+    shl rax, 6
+    add rcx, rax
+    lea rdi, [struct_field_names]
+    add rdi, rcx
+    lea rsi, [field_name]
+    call str_eq
+    test eax, eax
+    jnz .Lpsd_duplicate
+    inc qword ptr [rsp]
+    jmp .Lpsd_dup_loop
+.Lpsd_dup_ok:
+    pop rax
+    mov rcx, [rsp+8]
+    shl rcx, 9
+    mov rax, [rsp]
+    shl rax, 6
+    add rcx, rax
+    lea rdi, [struct_field_names]
+    add rdi, rcx
+    lea rsi, [field_name]
+    call copy_name
+.Lpsd_counted:
+    inc qword ptr [rsp]
+    cmp qword ptr [tok_kind], ','
+    jne .Lpsd_loop
+    call advance
+    jmp .Lpsd_loop
+.Lpsd_done:
+    call advance                # consume '}'
+    cmp qword ptr [rsp], 0
+    je .Lpsd_fail               # empty struct not supported yet
+    cmp qword ptr [decl_register], 0
+    je .Lpsd_ret
+    mov rcx, [rsp+8]
+    lea rdx, [struct_field_counts]
+    mov rax, [rsp]
+    mov [rdx+rcx*8], rax
+.Lpsd_ret:
+    pop rax
+    pop rax
+    ret
+.Lpsd_duplicate:
+    lea rdi, [msg_duplicate_type]
+    jmp fail
+.Lpsd_too_many:
+    lea rdi, [msg_too_many_types]
+    jmp fail
+.Lpsd_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_enum_decl: 'enum' IDENT '{' (IDENT ('(' 'i64' ')')? ',')* '}'
+parse_enum_decl:
+    call advance                # consume 'enum'
+    cmp qword ptr [tok_kind], 257
+    jne .Lped_fail
+    lea rdi, [type_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    push -1                     # type index
+    cmp qword ptr [decl_register], 0
+    je .Lped_body
+    lea rdi, [type_name]
+    call lookup_enum
+    cmp rax, 0
+    jge .Lped_duplicate
+    lea rdi, [type_name]
+    call lookup_struct
+    cmp rax, 0
+    jge .Lped_duplicate
+    cmp qword ptr [enum_count], 16
+    jae .Lped_too_many
+    mov rax, [enum_count]
+    mov [rsp], rax
+    shl rax, 6
+    lea rdi, [enum_names]
+    add rdi, rax
+    lea rsi, [type_name]
+    call copy_name
+    inc qword ptr [enum_count]
+.Lped_body:
+    mov edi, '{'
+    call expect_kind
+    call advance
+    push 0                      # variant count; stack [count][index]
+.Lped_loop:
+    cmp qword ptr [tok_kind], '}'
+    je .Lped_done
+    cmp qword ptr [tok_kind], 257
+    jne .Lped_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    push 0                      # payload flag; stack [pay][count][idx]
+    cmp qword ptr [tok_kind], '('
+    jne .Lped_no_payload
+    call advance
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    mov edi, ')'
+    call expect_kind
+    call advance
+    mov qword ptr [rsp], 1
+.Lped_no_payload:
+    cmp qword ptr [decl_register], 0
+    je .Lped_counted
+    cmp qword ptr [rsp+8], 8
+    jae .Lped_too_many
+    push 0                      # duplicate scan index
+.Lped_dup_loop:
+    mov rax, [rsp]
+    cmp rax, [rsp+16]
+    jae .Lped_dup_ok
+    mov rcx, [rsp+24]
+    shl rcx, 9
+    mov rax, [rsp]
+    shl rax, 6
+    add rcx, rax
+    lea rdi, [enum_variant_names]
+    add rdi, rcx
+    lea rsi, [field_name]
+    call str_eq
+    test eax, eax
+    jnz .Lped_duplicate
+    inc qword ptr [rsp]
+    jmp .Lped_dup_loop
+.Lped_dup_ok:
+    pop rax
+    mov rcx, [rsp+16]
+    shl rcx, 9
+    mov rax, [rsp+8]
+    shl rax, 6
+    add rcx, rax
+    lea rdi, [enum_variant_names]
+    add rdi, rcx
+    lea rsi, [field_name]
+    call copy_name
+    mov rcx, [rsp+16]
+    shl rcx, 3
+    add rcx, [rsp+8]
+    lea rdx, [enum_variant_payload]
+    mov rax, [rsp]
+    mov [rdx+rcx*8], rax
+.Lped_counted:
+    pop rax                     # payload flag
+    inc qword ptr [rsp]
+    cmp qword ptr [tok_kind], ','
+    jne .Lped_loop
+    call advance
+    jmp .Lped_loop
+.Lped_done:
+    call advance                # consume '}'
+    cmp qword ptr [rsp], 0
+    je .Lped_fail
+    cmp qword ptr [decl_register], 0
+    je .Lped_ret
+    mov rcx, [rsp+8]
+    lea rdx, [enum_variant_counts]
+    mov rax, [rsp]
+    mov [rdx+rcx*8], rax
+.Lped_ret:
+    pop rax
+    pop rax
+    ret
+.Lped_duplicate:
+    lea rdi, [msg_duplicate_type]
+    jmp fail
+.Lped_too_many:
+    lea rdi, [msg_too_many_types]
+    jmp fail
+.Lped_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
 scan_signatures:
     mov qword ptr [fn_count], 0
+    mov qword ptr [struct_count], 0
+    mov qword ptr [enum_count], 0
+    # Pass 1: collect struct/enum declarations wherever they appear,
+    # so function signatures can use them regardless of order.
+    mov qword ptr [decl_register], 1
+    mov qword ptr [src_pos], 0
+    call advance
+.Lss_type_loop:
+    cmp qword ptr [tok_kind], 0
+    je .Lss_types_done
+    lea rdi, [s_kw_struct]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lss_struct_decl
+    lea rdi, [s_kw_enum]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lss_enum_decl
+    call advance
+    jmp .Lss_type_loop
+.Lss_struct_decl:
+    call parse_struct_decl
+    jmp .Lss_type_loop
+.Lss_enum_decl:
+    call parse_enum_decl
+    jmp .Lss_type_loop
+.Lss_types_done:
+    mov qword ptr [decl_register], 0
     mov qword ptr [src_pos], 0
     call advance
 .Lss_loop:
@@ -1590,20 +2047,27 @@ scan_one_signature:
     call parse_type
     cmp qword ptr [type_kind], 1
     je .Lsos_array_param
+    cmp qword ptr [type_kind], 8
+    je .Lsos_struct_param
     mov rax, [fn_count]
     imul rax, 6
     add rax, [rsp+8]
     lea rcx, [fn_param_kinds]
     mov rdx, [type_kind]
     mov [rcx+rax*8], rdx
+    lea rcx, [fn_param_types]
+    mov rdx, [type_len]
+    mov [rcx+rax*8], rdx
     inc qword ptr [rsp+8]
     inc qword ptr [rsp]
     cmp qword ptr [type_kind], 4
     je .Lsos_slice_reg
     cmp qword ptr [type_kind], 5
+    je .Lsos_slice_reg
+    cmp qword ptr [type_kind], 9
     jne .Lsos_reg_check
 .Lsos_slice_reg:
-    inc qword ptr [rsp]         # slice takes a second register
+    inc qword ptr [rsp]         # slice/enum takes a second register
 .Lsos_reg_check:
     cmp qword ptr [rsp+8], 6
     ja .Lsos_too_many_args
@@ -1647,6 +2111,9 @@ scan_one_signature:
 .Lsos_array_param:
     lea rdi, [msg_array_param]
     jmp fail
+.Lsos_struct_param:
+    lea rdi, [msg_struct_param]
+    jmp fail
 .Lsos_too_many_args:
     lea rdi, [msg_too_many_args]
     jmp fail
@@ -1667,7 +2134,21 @@ parse_program:
 .Lpp_loop:
     cmp qword ptr [tok_kind], 0
     je .Lpp_done
+    lea rdi, [s_kw_struct]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpp_struct_decl
+    lea rdi, [s_kw_enum]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpp_enum_decl
     call parse_fn
+    jmp .Lpp_loop
+.Lpp_struct_decl:
+    call parse_struct_decl      # already recorded in the scan
+    jmp .Lpp_loop
+.Lpp_enum_decl:
+    call parse_enum_decl
     jmp .Lpp_loop
 .Lpp_done:
     lea rdi, [s_gnu_stack]      # no executable-stack warning from ld
@@ -1729,6 +2210,8 @@ parse_fn:
     call parse_type
     cmp qword ptr [type_kind], 1
     je .Lpf_array_param
+    cmp qword ptr [type_kind], 8
+    je .Lpf_struct_param
     lea rdi, [save_name]
     call lookup_var
     cmp qword ptr [found], 0
@@ -1747,6 +2230,8 @@ parse_fn:
     cmp qword ptr [type_kind], 4
     je .Lpf_slice_param
     cmp qword ptr [type_kind], 5
+    je .Lpf_slice_param
+    cmp qword ptr [type_kind], 9
     jne .Lpf_param_stored
 .Lpf_slice_param:
     mov rdi, [rsp]
@@ -1784,6 +2269,9 @@ parse_fn:
     ret
 .Lpf_array_param:
     lea rdi, [msg_array_param]
+    jmp fail
+.Lpf_struct_param:
+    lea rdi, [msg_struct_param]
     jmp fail
 .Lpf_return_type:
     lea rdi, [msg_return_type]
@@ -2011,11 +2499,19 @@ parse_stmt_inner:
     je .Lps_let_scalar_init
     cmp qword ptr [let_kind], 1
     je .Lps_let_array_init
+    cmp qword ptr [let_kind], 8
+    je .Lps_let_struct_init
+    cmp qword ptr [let_kind], 9
+    je .Lps_let_enum_init
     # Reference / slice binding: the borrow is owned by this
     # variable and released when its scope ends.  Raw pointers
     # own no borrow; dereferencing them needs unsafe.
     cmp qword ptr [let_kind], 6
-    jae .Lps_let_ptr_init
+    je .Lps_let_ptr_init
+    cmp qword ptr [let_kind], 7
+    je .Lps_let_ptr_init
+    mov rax, [let_len]
+    mov [ref_expected_type], rax
     mov rdi, [let_kind]
     mov esi, 1                  # let-owned borrow context
     call parse_ref_expr
@@ -2055,6 +2551,12 @@ parse_stmt_inner:
     pop rax
     pop rax
     pop rax
+    jmp .Lps_let_semi
+.Lps_let_struct_init:
+    call parse_struct_let
+    jmp .Lps_let_semi
+.Lps_let_enum_init:
+    call parse_enum_let
     jmp .Lps_let_semi
 .Lps_let_scalar_init:
     call parse_expr
@@ -2157,6 +2659,8 @@ parse_stmt_inner:
     je .Lps_call_stmt
     cmp qword ptr [tok_kind], '['
     je .Lps_index_assign
+    cmp qword ptr [tok_kind], '.'
+    je .Lps_field_assign
     mov rax, [tok_kind]
     cmp rax, '='
     je .Lps_assign
@@ -2172,8 +2676,14 @@ parse_stmt_inner:
     je .Lps_undefined
     cmp qword ptr [found_kind], 1
     je .Lps_array_assign
+    cmp qword ptr [found_kind], 8
+    je .Lps_struct_assign
+    cmp qword ptr [found_kind], 9
+    je .Lps_enum_assign
     cmp qword ptr [found_kind], 6
-    jae .Lps_ptr_assign
+    je .Lps_ptr_assign
+    cmp qword ptr [found_kind], 7
+    je .Lps_ptr_assign
     cmp qword ptr [found_kind], 0
     jne .Lps_ref_assign
     cmp qword ptr [found_mut], 0
@@ -2232,6 +2742,293 @@ parse_stmt_inner:
     call expect_kind
     call advance
     ret
+.Lps_struct_assign:             # p = Point { ... } / p = q; op on stack
+    cmp qword ptr [rsp], '='
+    jne .Lps_fail
+    cmp qword ptr [found_mut], 0
+    je .Lps_immutable
+    push rax                    # target offset
+    push qword ptr [found_index]
+    push qword ptr [found_len]  # struct type
+    push qword ptr [var_count]
+    push qword ptr [frame_slots]
+    push qword ptr [let_kind]
+    push qword ptr [let_len]
+    push qword ptr [let_mut]
+    # stack: [let_mut][let_len][let_kind][slots][vars][type][index][off][op]
+    lea rdi, [let_name]
+    lea rsi, [assign_name]
+    call copy_name
+    mov qword ptr [let_mut], 0
+    mov qword ptr [let_kind], 8
+    mov rax, [rsp+40]
+    mov [let_len], rax
+    call advance                # consume '='
+    call parse_struct_let       # temporary shadow binding holds RHS
+    lea rdi, [assign_name]
+    call lookup_var
+    push rax                    # temp base; target off now at rsp+64
+    mov rdi, [rsp+56]           # target index
+    call check_write_place
+    push 0                      # field counter
+.Lps_sa_copy:
+    lea rax, [struct_field_counts]
+    mov rcx, [rsp+56]
+    mov rax, [rax+rcx*8]
+    cmp [rsp], rax
+    jae .Lps_sa_done
+    mov rdi, [rsp+8]
+    mov rax, [rsp]
+    shl rax, 3
+    sub rdi, rax
+    call emit_mov_var
+    mov rdi, [rsp+72]
+    mov rax, [rsp]
+    shl rax, 3
+    sub rdi, rax
+    call emit_store_rax
+    inc qword ptr [rsp]
+    jmp .Lps_sa_copy
+.Lps_sa_done:
+    pop rax                     # counter
+    pop rax                     # temp base
+    pop rax
+    mov [let_mut], rax
+    pop rax
+    mov [let_len], rax
+    pop rax
+    mov [let_kind], rax
+    pop rax
+    mov [frame_slots], rax
+    pop rax
+    mov [var_count], rax
+    pop rax                     # type
+    pop rax                     # index
+    pop rax                     # offset
+    pop rax                     # operator
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
+.Lps_enum_assign:               # s = Shape::Circle(1) / s = t; op on stack
+    cmp qword ptr [rsp], '='
+    jne .Lps_fail
+    cmp qword ptr [found_mut], 0
+    je .Lps_immutable
+    push rax
+    push qword ptr [found_index]
+    push qword ptr [found_len]
+    push qword ptr [var_count]
+    push qword ptr [frame_slots]
+    push qword ptr [let_kind]
+    push qword ptr [let_len]
+    push qword ptr [let_mut]
+    lea rdi, [let_name]
+    lea rsi, [assign_name]
+    call copy_name
+    mov qword ptr [let_mut], 0
+    mov qword ptr [let_kind], 9
+    mov rax, [rsp+40]
+    mov [let_len], rax
+    call advance
+    call parse_enum_let
+    lea rdi, [assign_name]
+    call lookup_var
+    push rax                    # temp base; target off at rsp+64
+    mov rdi, [rsp+56]
+    call check_write_place
+    mov rdi, [rsp]
+    call emit_mov_var           # tag
+    mov rdi, [rsp+64]
+    call emit_store_rax
+    mov rdi, [rsp]
+    sub rdi, 8
+    call emit_mov_var           # payload
+    mov rdi, [rsp+64]
+    sub rdi, 8
+    call emit_store_rax
+    pop rax
+    pop rax
+    mov [let_mut], rax
+    pop rax
+    mov [let_len], rax
+    pop rax
+    mov [let_kind], rax
+    pop rax
+    mov [frame_slots], rax
+    pop rax
+    mov [var_count], rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
+.Lps_field_assign:              # p.x = expr / r.x += expr
+    lea rdi, [assign_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lps_undefined
+    cmp qword ptr [found_kind], 8
+    je .Lps_fa_kind_ok
+    cmp qword ptr [found_kind], 10
+    je .Lps_fa_shared
+    cmp qword ptr [found_kind], 11
+    jne .Lps_fail
+.Lps_fa_kind_ok:
+    push rax                    # base / ptr-slot offset
+    push qword ptr [found_kind]
+    push qword ptr [found_len]  # struct type
+    push qword ptr [found_index]
+    push qword ptr [found_mut]  # [mut][index][type][kind][off]
+    call advance                # consume '.'
+    cmp qword ptr [tok_kind], 257
+    jne .Lps_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov rdi, [rsp+16]
+    lea rsi, [field_name]
+    call find_field
+    cmp rax, 0
+    jl .Lps_unknown_field
+    push rax                    # field; [field][mut][index][type][kind][off]
+    mov rax, [tok_kind]
+    cmp rax, '='
+    je .Lps_fa_op_ok
+    cmp rax, 266
+    jb .Lps_fail
+    cmp rax, 270
+    ja .Lps_fail
+.Lps_fa_op_ok:
+    push qword ptr [tok_kind]   # [op][field][mut][index][type][kind][off]
+    cmp qword ptr [rsp+40], 8
+    jne .Lps_fa_ref_check
+    cmp qword ptr [rsp+16], 0
+    je .Lps_immutable
+    jmp .Lps_fa_checked
+.Lps_fa_ref_check:
+    mov rdi, [rsp+24]
+    mov rsi, [rsp+40]
+    call check_ref_use
+.Lps_fa_checked:
+    cmp qword ptr [rsp], '='
+    je .Lps_fa_plain
+    # compound: load old field value and push it
+    cmp qword ptr [rsp+40], 8
+    jne .Lps_fa_old_ref
+    mov rdi, [rsp+24]
+    call check_read_place
+    mov rdi, [rsp+48]
+    mov rax, [rsp+8]
+    shl rax, 3
+    sub rdi, rax
+    call emit_mov_var
+    jmp .Lps_fa_old_done
+.Lps_fa_old_ref:
+    mov rdi, [rsp+48]
+    call emit_mov_var           # struct pointer
+    lea rdi, [s_field_load_pre]
+    call out_s
+    mov rdi, [rsp+8]
+    shl rdi, 3
+    call out_int
+    lea rdi, [s_field_load_suf]
+    call out_s
+.Lps_fa_old_done:
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+.Lps_fa_plain:
+    call advance                # consume assignment operator
+    call parse_expr             # RHS -> rax
+    cmp qword ptr [rsp+40], 8
+    jne .Lps_fa_write_ref
+    mov rdi, [rsp+24]
+    call check_write_place
+    jmp .Lps_fa_combine
+.Lps_fa_write_ref:
+    mov rdi, [rsp+24]
+    mov rsi, [rsp+40]
+    call check_ref_use
+.Lps_fa_combine:
+    cmp qword ptr [rsp], '='
+    je .Lps_fa_store
+    lea rdi, [s_mov_pop]        # rcx = rhs, rax = old value
+    call out_s
+    dec qword ptr [depth]
+    mov rax, [rsp]
+    cmp rax, 266
+    je .Lps_fa_add
+    cmp rax, 267
+    je .Lps_fa_sub
+    cmp rax, 268
+    je .Lps_fa_mul
+    cmp rax, 269
+    je .Lps_fa_div
+    lea rdi, [s_mod]
+    jmp .Lps_fa_emit
+.Lps_fa_add:
+    lea rdi, [s_add]
+    jmp .Lps_fa_emit
+.Lps_fa_sub:
+    lea rdi, [s_sub]
+    jmp .Lps_fa_emit
+.Lps_fa_mul:
+    lea rdi, [s_imul]
+    jmp .Lps_fa_emit
+.Lps_fa_div:
+    lea rdi, [s_div]
+.Lps_fa_emit:
+    call out_s
+.Lps_fa_store:
+    cmp qword ptr [rsp+40], 8
+    jne .Lps_fa_store_ref
+    mov rdi, [rsp+48]
+    mov rax, [rsp+8]
+    shl rax, 3
+    sub rdi, rax
+    call emit_store_rax
+    jmp .Lps_fa_done
+.Lps_fa_store_ref:
+    lea rdi, [s_push_rax]       # keep value while loading pointer
+    call out_s
+    inc qword ptr [depth]
+    mov rdi, [rsp+48]
+    call emit_mov_var           # struct pointer -> rax
+    lea rdi, [s_mov_rax_rcx]
+    call out_s
+    lea rdi, [s_pop_rax]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_field_store_pre]
+    call out_s
+    mov rdi, [rsp+8]
+    shl rdi, 3
+    call out_int
+    lea rdi, [s_field_store_suf]
+    call out_s
+.Lps_fa_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
+.Lps_fa_shared:
+    lea rdi, [msg_field_assign_shared]
+    jmp fail
+.Lps_unknown_field:
+    lea rdi, [msg_unknown_field]
+    jmp fail
 .Lps_ptr_assign:                # raw-pointer binding; op on stack
     cmp qword ptr [found_mut], 0
     je .Lps_immutable
@@ -2774,8 +3571,14 @@ parse_ref_expr:
     jmp .Lpre_mismatch
 .Lpre_check_slice:
     cmp qword ptr [rsp+8], 4
-    jne .Lpre_mismatch
+    jne .Lpre_check_struct
     cmp rax, 5                  # &mut [i64] where &[i64] expected
+    je .Lpre_ok
+    jmp .Lpre_mismatch
+.Lpre_check_struct:
+    cmp qword ptr [rsp+8], 10
+    jne .Lpre_mismatch
+    cmp rax, 11                 # &mut Struct where &Struct expected
     jne .Lpre_mismatch
 .Lpre_ok:
     pop rax
@@ -2796,17 +3599,20 @@ parse_ref_var:
     je .Lprv_undefined
     cmp qword ptr [found_kind], 2
     jb .Lprv_mismatch
-    # Category must match: reference vs slice.
-    cmp qword ptr [ref_expected], 4
-    jae .Lprv_expect_slice
-    cmp qword ptr [found_kind], 4
-    jae .Lprv_mismatch
-    jmp .Lprv_category_ok
-.Lprv_expect_slice:
-    cmp qword ptr [found_kind], 4
-    jb .Lprv_mismatch
+    push rax                    # offset (category check clobbers rax)
+    # Category must match: &i64 vs slice vs &Struct (+ type index).
+    mov rax, [ref_expected]
+    and rax, -2
+    mov rcx, [found_kind]
+    and rcx, -2
+    cmp rax, rcx
+    jne .Lprv_mismatch
+    cmp qword ptr [ref_expected], 10
+    jb .Lprv_category_ok
+    mov rax, [found_len]
+    cmp rax, [ref_expected_type]
+    jne .Lprv_mismatch
 .Lprv_category_ok:
-    push rax                    # offset (check_ref_use clobbers rax)
     push qword ptr [found_kind]
     push qword ptr [found_index]
     mov rax, [found_index]
@@ -2818,7 +3624,10 @@ parse_ref_var:
     mov rdi, [rsp+24]
     call emit_mov_var           # pointer -> rax
     cmp qword ptr [rsp+16], 4
-    jb .Lprv_loaded
+    je .Lprv_slice_len
+    cmp qword ptr [rsp+16], 5
+    jne .Lprv_loaded
+.Lprv_slice_len:
     mov rdi, [rsp+24]
     sub rdi, 8
     call emit_load_rdx_var      # slice length -> rdx
@@ -2827,11 +3636,15 @@ parse_ref_var:
     je .Lprv_mut_source
     cmp qword ptr [rsp+16], 5
     je .Lprv_mut_source
+    cmp qword ptr [rsp+16], 11
+    je .Lprv_mut_source
     # Shared source: copy.  A let copy takes its own shared borrow
     # on the origin; a call-argument copy rides the existing one.
     cmp qword ptr [ref_expected], 3
     je .Lprv_mut_through_shared
     cmp qword ptr [ref_expected], 5
+    je .Lprv_mut_through_shared
+    cmp qword ptr [ref_expected], 11
     je .Lprv_mut_through_shared
     mov rax, [rsp+16]
     mov [expr_kind], rax
@@ -2851,6 +3664,8 @@ parse_ref_var:
     cmp qword ptr [ref_expected], 3
     je .Lprv_move
     cmp qword ptr [ref_expected], 5
+    je .Lprv_move
+    cmp qword ptr [ref_expected], 11
     je .Lprv_move
     # &mut where & is expected.
     mov rax, [rsp+16]
@@ -2935,8 +3750,11 @@ parse_borrow_place:
     call lookup_var
     cmp qword ptr [found], 0
     je .Lpbp_undefined
+    cmp qword ptr [found_kind], 8
+    je .Lpbp_whole_kind_ok
     cmp qword ptr [found_kind], 2
     jae .Lpbp_ref_to_ref
+.Lpbp_whole_kind_ok:
     cmp qword ptr [rsp], 0
     je .Lpbp_whole_mut_ok
     cmp qword ptr [found_mut], 0
@@ -2952,11 +3770,23 @@ parse_borrow_place:
     call finish_borrow
     cmp qword ptr [rsp+16], 1
     je .Lpbp_whole_array
+    cmp qword ptr [rsp+16], 8
+    je .Lpbp_whole_struct
     mov rax, [rsp+32]
     add rax, 2
     mov [expr_kind], rax
     mov rdi, [rsp+24]
     call emit_lea_var
+    jmp .Lpbp_whole_done
+.Lpbp_whole_struct:
+    mov rax, [rsp+8]
+    cmp rax, [ref_expected_type]
+    jne .Lpbp_mismatch
+    mov rax, [rsp+32]
+    add rax, 10
+    mov [expr_kind], rax
+    mov rdi, [rsp+24]
+    call emit_lea_var           # struct base address -> rax
     jmp .Lpbp_whole_done
 .Lpbp_whole_array:
     mov rax, [rsp+32]
@@ -2999,6 +3829,8 @@ parse_borrow_place:
     je .Lpbp_mut_through_shared
     cmp qword ptr [rsp+8], 4
     je .Lpbp_mut_through_shared
+    cmp qword ptr [rsp+8], 10
+    je .Lpbp_mut_through_shared
 .Lpbp_reborrow_mut_ok:
     mov rax, [rsp+8]
     and rax, -2                 # category base: 2 or 4
@@ -3011,7 +3843,10 @@ parse_borrow_place:
     mov rdi, [rsp+16]
     call emit_mov_var           # pointer -> rax
     cmp qword ptr [rsp+8], 4
-    jb .Lpbp_reborrow_done
+    je .Lpbp_reborrow_slice
+    cmp qword ptr [rsp+8], 5
+    jne .Lpbp_reborrow_done
+.Lpbp_reborrow_slice:
     mov rdi, [rsp+16]
     sub rdi, 8
     call emit_load_rdx_var      # slice length -> rdx
@@ -3029,7 +3864,9 @@ parse_borrow_place:
     cmp qword ptr [found_kind], 1
     je .Lpbp_indexed_array
     cmp qword ptr [found_kind], 4
-    jae .Lpbp_indexed_slice
+    je .Lpbp_indexed_slice
+    cmp qword ptr [found_kind], 5
+    je .Lpbp_indexed_slice
     jmp .Lpbp_index_scalar
 .Lpbp_indexed_array:
     cmp qword ptr [rsp], 0
@@ -3522,6 +4359,553 @@ parse_raw_place:
     lea rdi, [msg_raw_place]
     jmp fail
 
+# parse_struct_let: initializer for `let p: Point = Point { ... };`
+# or a copy `let q: Point = p;`.  Slots are reserved first and the
+# name registered after, like array literals.
+parse_struct_let:
+    lea rax, [struct_field_counts]
+    mov rcx, [let_len]
+    mov rax, [rax+rcx*8]        # field count
+    add rax, [frame_slots]
+    cmp rax, 32
+    ja .Lpsl_frame_full
+    mov [frame_slots], rax
+    shl rax, 3
+    push rax                    # base offset (field 0 slot)
+    cmp qword ptr [tok_kind], 257
+    jne .Lpsl_fail
+    lea rdi, [tok_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpsl_literal
+    cmp qword ptr [found_kind], 8
+    jne .Lpsl_literal
+    mov rax, [found_len]
+    cmp rax, [let_len]
+    jne .Lpsl_mismatch
+    push rax                    # src offset placeholder, fixed below
+    lea rdi, [tok_name]
+    call lookup_var
+    mov [rsp], rax              # src base offset
+    push qword ptr [found_index]
+    call advance                # consume source name
+    mov rdi, [rsp]
+    call check_read_place
+    pop rax                     # index
+    push 0                      # field counter; [i][src][base]
+.Lpsl_copy_loop:
+    lea rax, [struct_field_counts]
+    mov rcx, [let_len]
+    mov rax, [rax+rcx*8]
+    cmp [rsp], rax
+    jae .Lpsl_copy_done
+    mov rdi, [rsp+8]
+    mov rax, [rsp]
+    shl rax, 3
+    sub rdi, rax
+    call emit_mov_var
+    mov rdi, [rsp+16]
+    mov rax, [rsp]
+    shl rax, 3
+    sub rdi, rax
+    call emit_store_rax
+    inc qword ptr [rsp]
+    jmp .Lpsl_copy_loop
+.Lpsl_copy_done:
+    pop rax
+    pop rax
+    jmp .Lpsl_register
+.Lpsl_literal:
+    lea rdi, [tok_name]
+    call lookup_struct
+    cmp rax, [let_len]
+    jne .Lpsl_mismatch
+    call advance                # consume type name
+    mov edi, '{'
+    call expect_kind
+    call advance
+    push 0                      # seen-field mask; [mask][base]
+.Lpsl_field_loop:
+    cmp qword ptr [tok_kind], '}'
+    je .Lpsl_fields_done
+    cmp qword ptr [tok_kind], 257
+    jne .Lpsl_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov rdi, [let_len]
+    lea rsi, [field_name]
+    call find_field
+    cmp rax, 0
+    jl .Lpsl_unknown_field
+    push rax                    # field index; [field][mask][base]
+    mov rcx, rax
+    mov rax, 1
+    shl rax, cl
+    test rax, [rsp+8]
+    jnz .Lpsl_duplicate_field
+    or [rsp+8], rax
+    mov edi, ':'
+    call expect_kind
+    call advance
+    call parse_expr             # field value -> rax
+    mov rdi, [rsp+16]
+    mov rax, [rsp]
+    shl rax, 3
+    sub rdi, rax
+    call emit_store_rax
+    pop rax                     # field index
+    cmp qword ptr [tok_kind], ','
+    jne .Lpsl_field_loop
+    call advance
+    jmp .Lpsl_field_loop
+.Lpsl_fields_done:
+    call advance                # consume '}'
+    lea rax, [struct_field_counts]
+    mov rcx, [let_len]
+    mov rcx, [rax+rcx*8]
+    mov rax, 1
+    shl rax, cl
+    dec rax                     # all-fields mask
+    cmp rax, [rsp]
+    jne .Lpsl_missing_field
+    pop rax                     # mask
+.Lpsl_register:
+    lea rdi, [let_name]
+    mov rsi, [let_mut]
+    mov edx, 8
+    mov rcx, [let_len]
+    pop r8                      # base offset
+    call register_var
+    ret
+.Lpsl_frame_full:
+    lea rdi, [msg_frame_full]
+    jmp fail
+.Lpsl_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lpsl_unknown_field:
+    lea rdi, [msg_unknown_field]
+    jmp fail
+.Lpsl_duplicate_field:
+    lea rdi, [msg_duplicate_field]
+    jmp fail
+.Lpsl_missing_field:
+    lea rdi, [msg_missing_field]
+    jmp fail
+.Lpsl_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_enum_let: `let s: Shape = Shape::Circle(42);` / `Shape::Empty`
+# or a copy of another enum value.  Layout: tag slot, payload slot.
+parse_enum_let:
+    mov rax, [frame_slots]
+    add rax, 2
+    cmp rax, 32
+    ja .Lpel_frame_full
+    mov [frame_slots], rax
+    shl rax, 3
+    push rax                    # base offset (tag slot)
+    cmp qword ptr [tok_kind], 257
+    jne .Lpel_fail
+    lea rdi, [tok_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpel_literal
+    cmp qword ptr [found_kind], 9
+    jne .Lpel_literal
+    mov rax, [found_len]
+    cmp rax, [let_len]
+    jne .Lpel_mismatch
+    lea rdi, [tok_name]
+    call lookup_var
+    push rax                    # src base; [src][base]
+    push qword ptr [found_index]
+    call advance
+    mov rdi, [rsp]
+    call check_read_place
+    pop rax
+    mov rdi, [rsp]
+    call emit_mov_var           # tag
+    mov rdi, [rsp+8]
+    call emit_store_rax
+    mov rdi, [rsp]
+    sub rdi, 8
+    call emit_mov_var           # payload
+    mov rdi, [rsp+8]
+    sub rdi, 8
+    call emit_store_rax
+    pop rax                     # src
+    jmp .Lpel_register
+.Lpel_literal:
+    lea rdi, [tok_name]
+    call lookup_enum
+    cmp rax, [let_len]
+    jne .Lpel_mismatch
+    call advance                # consume enum name
+    mov edi, 272                # '::'
+    call expect_kind
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lpel_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov rdi, [let_len]
+    lea rsi, [field_name]
+    call find_variant
+    cmp rax, 0
+    jl .Lpel_unknown_variant
+    push rax                    # tag; [tag][base]
+    mov rcx, [let_len]
+    shl rcx, 3
+    add rcx, rax
+    lea rdx, [enum_variant_payload]
+    cmp qword ptr [rdx+rcx*8], 0
+    je .Lpel_no_payload
+    mov edi, '('
+    call expect_kind
+    call advance
+    call parse_expr             # payload -> rax
+    mov edi, ')'
+    call expect_kind
+    call advance
+    jmp .Lpel_store
+.Lpel_no_payload:
+    xor edi, edi
+    call emit_mov_imm           # payload = 0
+.Lpel_store:
+    mov rdi, [rsp+8]
+    sub rdi, 8
+    call emit_store_rax         # payload slot
+    pop rdi                     # tag
+    call emit_mov_imm
+    mov rdi, [rsp]
+    call emit_store_rax         # tag slot
+.Lpel_register:
+    lea rdi, [let_name]
+    mov rsi, [let_mut]
+    mov edx, 9
+    mov rcx, [let_len]
+    pop r8                      # base offset
+    call register_var
+    ret
+.Lpel_frame_full:
+    lea rdi, [msg_frame_full]
+    jmp fail
+.Lpel_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lpel_unknown_variant:
+    lea rdi, [msg_unknown_variant]
+    jmp fail
+.Lpel_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_enum_value(rdi=enum type index): an enum variable or literal
+# as a call argument.  Tag -> rax, payload -> rdx.
+parse_enum_value:
+    push rdi                    # expected type
+    cmp qword ptr [tok_kind], 257
+    jne .Lpev_fail
+    lea rdi, [tok_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpev_literal
+    cmp qword ptr [found_kind], 9
+    jne .Lpev_literal
+    mov rax, [found_len]
+    cmp rax, [rsp]
+    jne .Lpev_mismatch
+    lea rdi, [tok_name]
+    call lookup_var
+    push rax                    # base offset; [base][type]
+    push qword ptr [found_index]
+    call advance
+    mov rdi, [rsp]
+    call check_read_place
+    pop rax
+    mov rdi, [rsp]
+    sub rdi, 8
+    call emit_load_rdx_var      # payload -> rdx
+    mov rdi, [rsp]
+    call emit_mov_var           # tag -> rax
+    pop rax
+    pop rax
+    ret
+.Lpev_literal:
+    lea rdi, [tok_name]
+    call lookup_enum
+    cmp rax, [rsp]
+    jne .Lpev_mismatch
+    call advance
+    mov edi, 272
+    call expect_kind
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lpev_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov rdi, [rsp]
+    lea rsi, [field_name]
+    call find_variant
+    cmp rax, 0
+    jl .Lpev_unknown_variant
+    push rax                    # tag; [tag][type]
+    mov rcx, [rsp+8]
+    shl rcx, 3
+    add rcx, rax
+    lea rdx, [enum_variant_payload]
+    cmp qword ptr [rdx+rcx*8], 0
+    je .Lpev_no_payload
+    mov edi, '('
+    call expect_kind
+    call advance
+    call parse_expr             # payload -> rax
+    mov edi, ')'
+    call expect_kind
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    pop rdi                     # tag
+    call emit_mov_imm
+    lea rdi, [s_pop_rdx]
+    call out_s
+    dec qword ptr [depth]
+    pop rax
+    ret
+.Lpev_no_payload:
+    xor edi, edi
+    call emit_mov_rdx_imm       # payload = 0
+    pop rdi                     # tag
+    call emit_mov_imm
+    pop rax
+    ret
+.Lpev_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lpev_unknown_variant:
+    lea rdi, [msg_unknown_variant]
+    jmp fail
+.Lpev_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_match: match enum_var { Enum::Variant(binding) => expr,
+# Enum::Variant => expr, _ => expr } -- exhaustive, yields i64.
+parse_match:
+    call advance                # consume 'match'
+    cmp qword ptr [tok_kind], 257
+    jne .Lmatch_scrutinee
+    lea rdi, [tok_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lmatch_scrutinee
+    cmp qword ptr [found_kind], 9
+    jne .Lmatch_scrutinee
+    push rax                    # base offset
+    push qword ptr [found_index]
+    push qword ptr [found_len]  # enum type; [type][index][base]
+    call advance                # consume scrutinee name
+    mov rdi, [rsp+8]
+    call check_read_place
+    mov edi, '{'
+    call expect_kind
+    call advance
+    call new_label
+    push rax                    # end label
+    push 0                      # covered-variant mask
+    push 0                      # wildcard seen
+    # stack: [wild][mask][end][type][index][base]
+.Lmatch_arm_loop:
+    cmp qword ptr [tok_kind], '}'
+    je .Lmatch_done
+    cmp qword ptr [tok_kind], 257
+    jne .Lmatch_fail
+    lea rdi, [tok_name]
+    lea rsi, [s_underscore]
+    call str_eq
+    test eax, eax
+    jnz .Lmatch_wildcard
+    # Enum::Variant pattern
+    lea rdi, [tok_name]
+    call lookup_enum
+    cmp rax, [rsp+24]
+    jne .Lmatch_mismatch
+    call advance
+    mov edi, 272
+    call expect_kind
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lmatch_fail
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov rdi, [rsp+24]
+    lea rsi, [field_name]
+    call find_variant
+    cmp rax, 0
+    jl .Lmatch_unknown_variant
+    push rax                    # tag; [tag][wild][mask][end][type][idx][base]
+    mov rcx, rax
+    mov rax, 1
+    shl rax, cl
+    test rax, [rsp+16]
+    jnz .Lmatch_duplicate_arm
+    or [rsp+16], rax
+    # optional payload binding
+    push 0                      # has binding; [bind][tag]...
+    cmp qword ptr [tok_kind], '('
+    jne .Lmatch_no_binding
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lmatch_fail
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov edi, ')'
+    call expect_kind
+    call advance
+    mov qword ptr [rsp], 1
+    # binding only on payload variants
+    mov rcx, [rsp+40]
+    shl rcx, 3
+    add rcx, [rsp+8]
+    lea rdx, [enum_variant_payload]
+    cmp qword ptr [rdx+rcx*8], 0
+    je .Lmatch_fail
+.Lmatch_no_binding:
+    mov edi, '='
+    call expect_kind
+    call advance
+    mov edi, '>'
+    call expect_kind
+    call advance
+    # test the tag, jump around this arm when it differs
+    call new_label
+    push rax                    # arm label
+    call new_label
+    push rax                    # next label; [next][arm][bind][tag][wild][mask][end][type][idx][base]
+    mov rdi, [rsp+72]
+    call emit_mov_var           # tag -> rax
+    lea rdi, [s_cmp_imm_rax]
+    call out_s
+    mov rdi, [rsp+24]
+    call out_int
+    lea rdi, [s_cmp_imm_rax_suf]
+    call out_s
+    lea rdi, [s_je_tag_label]
+    mov rsi, [rsp+8]
+    call emit_jump
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp]
+    call emit_jump
+    mov rdi, [rsp+8]
+    call emit_label
+    cmp qword ptr [rsp+16], 0
+    je .Lmatch_arm_expr
+    # bind payload into a fresh scoped slot
+    push qword ptr [var_count]
+    push qword ptr [frame_slots] # [slots][vars][next][arm][bind][tag][wild][mask][end][type][idx][base]
+    lea rdi, [borrow_name]
+    xor esi, esi
+    xor edx, edx
+    mov ecx, 1
+    xor r8d, r8d
+    call register_var           # rax = binding offset
+    push rax
+    mov rdi, [rsp+96]
+    sub rdi, 8
+    call emit_mov_var           # payload -> rax
+    pop rdi
+    call emit_store_rax
+    call parse_expr
+    pop rax
+    mov [frame_slots], rax
+    pop rax
+    mov [var_count], rax
+    jmp .Lmatch_arm_end
+.Lmatch_arm_expr:
+    call parse_expr
+.Lmatch_arm_end:
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp+48]
+    call emit_jump
+    mov rdi, [rsp]
+    call emit_label
+    pop rax                     # next
+    pop rax                     # arm
+    pop rax                     # binding
+    pop rax                     # tag
+    jmp .Lmatch_arm_sep
+.Lmatch_wildcard:
+    call advance                # consume '_'
+    mov qword ptr [rsp], 1
+    mov edi, '='
+    call expect_kind
+    call advance
+    mov edi, '>'
+    call expect_kind
+    call advance
+    call parse_expr
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp+16]
+    call emit_jump
+.Lmatch_arm_sep:
+    cmp qword ptr [tok_kind], ','
+    jne .Lmatch_arm_loop
+    call advance
+    jmp .Lmatch_arm_loop
+.Lmatch_done:
+    call advance                # consume '}'
+    cmp qword ptr [rsp], 0
+    jne .Lmatch_exhaustive
+    lea rax, [enum_variant_counts]
+    mov rcx, [rsp+24]
+    mov rcx, [rax+rcx*8]
+    mov rax, 1
+    shl rax, cl
+    dec rax
+    cmp rax, [rsp+8]
+    jne .Lmatch_not_exhaustive
+.Lmatch_exhaustive:
+    mov rdi, [rsp+16]
+    call emit_label
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    ret
+.Lmatch_scrutinee:
+    lea rdi, [msg_match_scrutinee]
+    jmp fail
+.Lmatch_not_exhaustive:
+    lea rdi, [msg_match_exhaustive]
+    jmp fail
+.Lmatch_unknown_variant:
+    lea rdi, [msg_unknown_variant]
+    jmp fail
+.Lmatch_duplicate_arm:
+    lea rdi, [msg_duplicate_field]
+    jmp fail
+.Lmatch_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lmatch_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
 parse_expr:
     jmp parse_or
 
@@ -3829,6 +5213,10 @@ parse_atom:
     je .Lpat_keyword
     jmp .Lpat_fail
 .Lpat_keyword:
+    lea rdi, [s_kw_match]
+    call tok_is_kw
+    test eax, eax
+    jnz parse_match
     lea rdi, [s_kw_unsafe]
     call tok_is_kw
     test eax, eax
@@ -3975,7 +5363,13 @@ parse_atom:
     cmp qword ptr [found_kind], 5
     je .Lpat_slice_as_scalar
     cmp qword ptr [found_kind], 6
-    jae .Lpat_ptr_as_scalar
+    je .Lpat_ptr_as_scalar
+    cmp qword ptr [found_kind], 7
+    je .Lpat_ptr_as_scalar
+    cmp qword ptr [found_kind], 8
+    je .Lpat_struct_as_scalar
+    cmp qword ptr [found_kind], 9
+    je .Lpat_enum_as_scalar
     cmp qword ptr [found_kind], 0
     jne .Lpat_ref_as_scalar
     push rax
@@ -4048,6 +5442,12 @@ parse_atom:
     cmp qword ptr [found_kind], 4
     je .Lpat_len_ok
     cmp qword ptr [found_kind], 5
+    je .Lpat_len_ok
+    cmp qword ptr [found_kind], 8
+    je .Lpat_len_ok
+    cmp qword ptr [found_kind], 10
+    je .Lpat_len_ok
+    cmp qword ptr [found_kind], 11
     jne .Lpat_len_scalar
 .Lpat_len_ok:
     push rax                    # offset
@@ -4057,6 +5457,12 @@ parse_atom:
     call advance                # consume '.'
     cmp qword ptr [tok_kind], 257
     jne .Lpat_fail
+    cmp qword ptr [rsp+8], 8    # struct value: field access
+    je .Lpat_field
+    cmp qword ptr [rsp+8], 10   # &Struct: field access
+    je .Lpat_field
+    cmp qword ptr [rsp+8], 11   # &mut Struct: field access
+    je .Lpat_field
     lea rdi, [tok_name]
     lea rsi, [s_len]
     call str_eq
@@ -4119,6 +5525,50 @@ parse_atom:
     pop rax
     pop rax
     ret
+.Lpat_field:                    # p.x / r.x -- stack [index][kind][len][off]
+    lea rdi, [field_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov rdi, [rsp+16]           # struct type index
+    lea rsi, [field_name]
+    call find_field
+    cmp rax, 0
+    jl .Lpat_unknown_field
+    push rax                    # field index; [field][index][kind][len][off]
+    cmp qword ptr [rsp+16], 8
+    jne .Lpat_field_ref
+    mov rdi, [rsp+8]
+    call check_read_place
+    mov rdi, [rsp+32]
+    mov rax, [rsp]
+    shl rax, 3
+    sub rdi, rax
+    call emit_mov_var
+    jmp .Lpat_field_done
+.Lpat_field_ref:
+    mov rdi, [rsp+8]
+    mov rsi, [rsp+16]
+    call check_ref_use
+    mov rdi, [rsp+32]
+    call emit_mov_var           # struct pointer -> rax
+    lea rdi, [s_field_load_pre]
+    call out_s
+    mov rdi, [rsp]
+    shl rdi, 3
+    call out_int
+    lea rdi, [s_field_load_suf]
+    call out_s
+.Lpat_field_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    ret
+.Lpat_unknown_field:
+    lea rdi, [msg_unknown_field]
+    jmp fail
 .Lpat_undefined:
     lea rdi, [msg_undefined_var]
     jmp fail
@@ -4133,6 +5583,12 @@ parse_atom:
     jmp fail
 .Lpat_ptr_as_scalar:
     lea rdi, [msg_ptr_as_scalar]
+    jmp fail
+.Lpat_struct_as_scalar:
+    lea rdi, [msg_struct_as_scalar]
+    jmp fail
+.Lpat_enum_as_scalar:
+    lea rdi, [msg_enum_as_scalar]
     jmp fail
 .Lpat_index_scalar:
     lea rdi, [msg_index_scalar]
@@ -4168,6 +5624,10 @@ parse_call:
     add rdi, rax
     lea rsi, [save_name]
     call copy_name
+    mov rax, [call_depth]
+    lea rcx, [ref_type_stack]
+    mov rdx, [ref_expected_type]
+    mov [rcx+rax*8], rdx
     inc qword ptr [call_depth]
     call advance                # consume '('
     cmp qword ptr [tok_kind], ')'
@@ -4179,6 +5639,10 @@ parse_call:
     mov rax, [rsp+48]
     imul rax, 6
     add rax, [rsp+8]
+    lea rcx, [fn_param_types]
+    mov rdx, [rcx+rax*8]
+    mov [sig_param_type], rdx
+    mov [ref_expected_type], rdx
     lea rcx, [fn_param_kinds]
     mov rax, [rcx+rax*8]        # expected kind for this argument
     push rax                    # stack shifts by one slot
@@ -4191,11 +5655,19 @@ parse_call:
     inc qword ptr [rsp+8]       # register slots++
     jmp .Lpat_arg_done
 .Lpat_ref_arg:
+    cmp qword ptr [rsp], 9
+    je .Lpat_enum_arg
     cmp qword ptr [rsp], 6
-    jae .Lpat_ptr_arg
+    je .Lpat_ptr_arg
+    cmp qword ptr [rsp], 7
+    je .Lpat_ptr_arg
     mov rdi, [rsp]
     xor esi, esi                # temporary borrow context
     call parse_ref_expr         # pointer -> rax, slice len -> rdx
+    jmp .Lpat_ref_arg_done
+.Lpat_enum_arg:
+    mov rdi, [sig_param_type]
+    call parse_enum_value       # tag -> rax, payload -> rdx
     jmp .Lpat_ref_arg_done
 .Lpat_ptr_arg:
     mov rdi, [rsp]
@@ -4208,6 +5680,8 @@ parse_call:
     cmp qword ptr [rsp], 4
     je .Lpat_slice_arg
     cmp qword ptr [rsp], 5
+    je .Lpat_slice_arg
+    cmp qword ptr [rsp], 9
     jne .Lpat_arg_done
 .Lpat_slice_arg:
     lea rdi, [s_push_rdx]       # slice length is the next register
@@ -4263,6 +5737,10 @@ parse_call:
     call out_s
 .Lpat_nopad2:
     dec qword ptr [call_depth]
+    mov rax, [call_depth]
+    lea rcx, [ref_type_stack]
+    mov rax, [rcx+rax*8]
+    mov [ref_expected_type], rax
     pop rax                     # register slots
     pop rax                     # argument count
     pop rdi                     # temporary-borrow checkpoint
@@ -4338,6 +5816,22 @@ msg_raw_place: .asciz "error: &raw needs a place (variable, array, or element)\n
 s_kw_unsafe: .asciz "unsafe"
 s_kw_raw:    .asciz "raw"
 s_kw_as:     .asciz "as"
+s_kw_struct: .asciz "struct"
+s_kw_enum:   .asciz "enum"
+s_kw_match:  .asciz "match"
+msg_duplicate_type: .asciz "error: duplicate type definition\n"
+msg_unknown_type: .asciz "error: unknown type\n"
+msg_unknown_field: .asciz "error: unknown struct field\n"
+msg_unknown_variant: .asciz "error: unknown enum variant\n"
+msg_missing_field: .asciz "error: struct literal is missing a field\n"
+msg_duplicate_field: .asciz "error: duplicate field in struct literal\n"
+msg_match_exhaustive: .asciz "error: match is not exhaustive (add the missing variants or _)\n"
+msg_match_scrutinee: .asciz "error: match needs an enum value\n"
+msg_struct_as_scalar: .asciz "error: struct used as an i64 value (read a field instead)\n"
+msg_enum_as_scalar: .asciz "error: enum used as an i64 value (match on it instead)\n"
+msg_field_assign_shared: .asciz "error: cannot assign a field through a shared reference\n"
+msg_too_many_types: .asciz "error: too many struct/enum types or fields/variants\n"
+msg_struct_param: .asciz "error: structs are passed by reference (use &Struct or &mut Struct)\n"
 s_volatile_read: .asciz "volatile_read"
 s_volatile_write: .asciz "volatile_write"
 s_get_unchecked: .asciz "get_unchecked"
@@ -4440,6 +5934,16 @@ s_ptr_index_load: .asciz "    mov (%rcx,%rax,8), %rax\n"
 s_ptr_index_store: .asciz "    mov %rax, (%rdx,%rcx,8)\n"
 s_shl3_rax:   .asciz "    shl $3, %rax\n"
 s_mov_rax_rcx: .asciz "    mov %rax, %rcx\n"
+s_field_load_pre: .asciz "    mov "
+s_field_load_suf: .asciz "(%rax), %rax\n"
+s_field_store_pre: .asciz "    mov %rax, "
+s_field_store_suf: .asciz "(%rcx)\n"
+s_cmp_imm_rax: .asciz "    cmp $"
+s_cmp_imm_rax_suf: .asciz ", %rax\n"
+s_je_tag_label: .asciz "    je .Lferrum_"
+s_pop_rdx:    .asciz "    pop %rdx\n"
+s_pop_rax:    .asciz "    pop %rax\n"
+s_underscore: .asciz "_"
 s_range_ptr_suf: .asciz "(%rbp), %rax\n    lea (%rax,%rcx,8), %rax\n"
 s_range_slice_ptr_suf: .asciz "(%rbp), %rax\n    lea (%rax,%rcx,8), %rax\n"
 s_pop_pre:    .asciz "    pop "
@@ -4455,6 +5959,7 @@ kw_table:
     .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
     .quad s_kw_loop, s_kw_true, s_kw_false
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
+    .quad s_kw_struct, s_kw_enum, s_kw_match
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
@@ -4467,6 +5972,8 @@ let_name:   .skip 64
 save_name:  .skip 64
 assign_name: .skip 64
 borrow_name: .skip 64
+type_name:  .skip 64
+field_name: .skip 64
 var_names:  .skip 2048          # 32 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
 fn_names:   .skip 4096          # 64 functions x 64 bytes
@@ -4483,6 +5990,15 @@ var_moved:  .skip 256           # 1 = &mut moved away, unusable
 fn_param_counts: .skip 512      # 64 qwords
 fn_param_kinds: .skip 3072      # 64 functions x 6 param kinds
 fn_return_kinds: .skip 512      # 64 qwords: 0=i64 6=*i64 7=*mut i64
+fn_param_types: .skip 3072      # struct/enum type index per param
+struct_names: .skip 1024        # 16 structs x 64-byte names
+struct_field_counts: .skip 128  # 16 qwords
+struct_field_names: .skip 8192  # 16 structs x 8 fields x 64 bytes
+enum_names: .skip 1024          # 16 enums x 64-byte names
+enum_variant_counts: .skip 128  # 16 qwords
+enum_variant_names: .skip 8192  # 16 enums x 8 variants x 64 bytes
+enum_variant_payload: .skip 1024 # 16x8 qwords: 1 = carries an i64
+ref_type_stack: .skip 512       # saved ref_expected_type per call depth
 temp_origins: .skip 512         # 64 temporary borrows
 temp_modes: .skip 512
 loop_starts: .skip 256          # 32 nested loops x start label
@@ -4520,6 +6036,11 @@ scope_i:    .skip 8
 unsafe_depth: .skip 8
 fn_return_kind: .skip 8
 sig_return_kind: .skip 8
+struct_count: .skip 8
+enum_count: .skip 8
+decl_register: .skip 8
+sig_param_type: .skip 8
+ref_expected_type: .skip 8
 let_mut:    .skip 8
 let_kind:   .skip 8
 let_len:    .skip 8

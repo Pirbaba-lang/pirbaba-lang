@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 145 end-to-end tests: compile, link, run, check exit code
+$ make test       # 161 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -30,7 +30,7 @@ $ ./forty_two; echo "exit=$?"; 42
 
 ## How it works
 
-`ferroc.s` (~4,536 lines) is **single-pass** after a signature
+`ferroc.s` (~6,057 lines) is **single-pass** after a signature
 pre-scan: there is no AST in memory. The parser emits assembly text
 into an output buffer as it walks the source — far simpler in bare
 asm than building tree nodes.
@@ -120,8 +120,8 @@ parentheses; calls (nested/recursive/forward, plus call statements);
 
 ## Roadmap — memory safety first, in asm
 
-1. `i32`/`u8`/`bool` as distinct types, structs, enums/`Option<T>`,
-   `match`, `for`, strings.
+1. `i32`/`u8`/`bool` as distinct types, generics (`Option<T>`),
+   nested struct/enum fields, `for`, strings.
 2. Explicit heap ownership (`Box`/`Vec`/`String` in opt-in std),
    deterministic drop, reference return types with lifetimes.
 3. Exact frame sizing; stack arguments beyond 6 registers; error
