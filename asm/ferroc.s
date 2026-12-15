@@ -10,10 +10,14 @@
 #   1. advance()      the LEXER   -- characters -> one "current token"
 #   2. parse_*()      the PARSER  -- recursive descent, one function
 #                                    per grammar rule (grammar below)
-#   3. (type checker) scalar values are i64; [i64; N] arrays are
-#                     tracked in the variable table (kind/length) and
-#                     every index is bounds-checked.  Full type and
-#                     borrow checking is still TODO.
+#   3. type + borrow  i64, [i64; N] arrays, &i64 / &mut i64 and
+#                     &[i64] / &mut [i64] slices are tracked in the
+#                     variable table.  A signature pre-scan types
+#                     calls; a lexical borrow checker rejects
+#                     conflicting borrows, mutation through shared
+#                     references, use-after-move of &mut, and
+#                     dangling references.  Every index is
+#                     bounds-checked.
 #   4. emit helpers   CODEGEN     -- the parser appends x86-64 asm text
 #                                    to out_buf *as it parses*
 #                                    ("single pass": no AST is built)
@@ -34,17 +38,20 @@
 #
 # Limits of the current slice (documented in README-ASM.md):
 #   * fixed 256-byte stack frame per function: 32 i64 slots of locals
-#     (scalars and array elements share the budget), max 32 live vars
-#   * max 6 args, identifiers up to 63 chars, source up to 64 KiB
-#   * i64 and [i64; N] arrays; references and the borrow checker are
-#     still future work, so arrays cannot yet cross function calls
+#     (scalars, array elements, references and slice fat pointers
+#     share the budget), max 32 live vars, max 64 functions
+#   * max 6 argument registers (a slice takes two), identifiers up
+#     to 63 chars, source up to 64 KiB
+#   * i64, [i64; N] arrays, references and slices; functions return
+#     i64 only for now, so references cannot escape a call yet
 # =====================================================================
 
     .intel_syntax noprefix
 
 # Token kinds: 0=EOF, 256=INT, 257=IDENT, 258=KEYWORD, 259=ARROW,
 # 260='==', 261='!=', 262='<=', 263='>=', 264='&&', 265='||',
-# 266='+=', 267='-=', 268='*=', 269='/=', 270='%='; otherwise the
+# 266='+=', 267='-=', 268='*=', 269='/=', 270='%=', 271='..';
+# otherwise the
 # ASCII code of the symbol itself ('+', '(', ...).
 
     .text
@@ -511,13 +518,19 @@ advance:
     jne .Ladv_check_or
     cmp r9b, '&'
     je .Ladv_andand
-    jmp .Ladv_bad_char          # single '&' is reserved for references
+    jmp .Ladv_symbol            # single '&' starts a borrow / ref type
 .Ladv_check_or:
     cmp r8b, '|'
-    jne .Ladv_symbol
+    jne .Ladv_check_dot
     cmp r9b, '|'
     je .Ladv_oror
     jmp .Ladv_bad_char          # single '|' is reserved for future syntax
+.Ladv_check_dot:
+    cmp r8b, '.'
+    jne .Ladv_symbol
+    cmp r9b, '.'
+    je .Ladv_dotdot
+    jmp .Ladv_symbol            # single '.' is .len()
 .Ladv_arrow:
     mov eax, 259
     jmp .Ladv_two_char
@@ -553,6 +566,9 @@ advance:
     jmp .Ladv_two_char
 .Ladv_percent_assign:
     mov eax, 270
+    jmp .Ladv_two_char
+.Ladv_dotdot:
+    mov eax, 271
 .Ladv_two_char:
     mov [tok_kind], rax
     mov [tok_val], rax
@@ -718,7 +734,9 @@ tok_is_kw:
 # inner scopes and lets sibling blocks reuse their slots.
 # ---------------------------------------------------------------------
 # register_var(rdi=name, rsi=mutable, rdx=kind, rcx=len, r8=offset)
-#   kind 0 = i64 scalar, kind 1 = [i64; len] array.
+#   kind 0=i64, 1=[i64; len], 2=&i64, 3=&mut i64, 4=&[i64],
+#   5=&mut [i64].  A slice is a fat pointer: ptr slot at var_off,
+#   length slot at var_off-8.
 #   offset 0 = allocate frame slots here; nonzero = caller already
 #   reserved the slots (array literals store elements before the
 #   name enters scope).  Returns rax = offset.
@@ -738,9 +756,14 @@ register_var:
     jae .Lreg_fail
     test r15, r15
     jnz .Lreg_have_offset
-    mov rax, 1                  # scalar slots
-    test r13, r13
-    jz .Lreg_slots
+    mov rax, 1                  # scalar / reference slots
+    cmp r13, 1
+    je .Lreg_array_slots
+    cmp r13, 4
+    jb .Lreg_slots
+    mov rax, 2                  # slice fat pointer: ptr + len
+    jmp .Lreg_slots
+.Lreg_array_slots:
     mov rax, r14                # array slots = length
 .Lreg_slots:
     mov rcx, [frame_slots]
@@ -766,6 +789,16 @@ register_var:
     mov [rdx+rcx*8], r13
     lea rdx, [var_lens]
     mov [rdx+rcx*8], r14
+    lea rdx, [var_shared_borrows]
+    mov qword ptr [rdx+rcx*8], 0
+    lea rdx, [var_mut_borrowed]
+    mov qword ptr [rdx+rcx*8], 0
+    lea rdx, [var_borrow_origin]
+    mov qword ptr [rdx+rcx*8], -1
+    lea rdx, [var_borrow_mode]
+    mov qword ptr [rdx+rcx*8], 0
+    lea rdx, [var_moved]
+    mov qword ptr [rdx+rcx*8], 0
     inc qword ptr [var_count]
     mov rax, r15
     pop r15
@@ -804,6 +837,7 @@ lookup_var:
     jmp .Llv_loop
 .Llv_found:
     mov qword ptr [found], 1
+    mov [found_index], r12
     lea rax, [var_muts]
     mov rax, [rax+r12*8]
     mov [found_mut], rax
@@ -818,6 +852,7 @@ lookup_var:
     jmp .Llv_done
 .Llv_notfound:
     mov qword ptr [found], 0
+    mov qword ptr [found_index], -1
     mov qword ptr [found_mut], 0
     mov qword ptr [found_kind], 0
     mov qword ptr [found_len], 0
@@ -826,6 +861,149 @@ lookup_var:
     pop r12
     pop rbx
     ret
+
+# ---------------------------------------------------------------------
+# Borrow checker (lexical, like pre-NLL Rust -- conservative).
+# Every place tracks active shared borrows and whether a mutable
+# borrow is active.  A reference variable records the place it
+# borrows (origin) and the mode; leaving its scope releases it.
+# Temporary borrows (call arguments, *&x) live on a temp stack and
+# are released after the call / statement / condition.
+# Rules: many & XOR one &mut; no direct read while &mut is active;
+# no direct write while any borrow is active; &mut moves, & copies.
+# ---------------------------------------------------------------------
+acquire_borrow:                 # rdi=origin index, rsi=mode 1/2
+    cmp rdi, 0
+    jl .Lab_done
+    cmp rsi, 2
+    je .Lab_mut
+    lea rax, [var_mut_borrowed]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lab_conflict
+    lea rax, [var_shared_borrows]
+    inc qword ptr [rax+rdi*8]
+    ret
+.Lab_mut:
+    lea rax, [var_shared_borrows]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lab_conflict
+    lea rax, [var_mut_borrowed]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lab_conflict
+    mov qword ptr [rax+rdi*8], 1
+.Lab_done:
+    ret
+.Lab_conflict:
+    lea rdi, [msg_borrow_conflict]
+    jmp fail
+
+release_borrow:                 # rdi=origin index, rsi=mode 1/2
+    cmp rdi, 0
+    jl .Lrb_done
+    cmp rsi, 2
+    je .Lrb_mut
+    lea rax, [var_shared_borrows]
+    cmp qword ptr [rax+rdi*8], 0
+    je .Lrb_done
+    dec qword ptr [rax+rdi*8]
+    ret
+.Lrb_mut:
+    lea rax, [var_mut_borrowed]
+    mov qword ptr [rax+rdi*8], 0
+.Lrb_done:
+    ret
+
+temp_push:                      # rdi=origin, rsi=mode (release later)
+    cmp rdi, 0
+    jl .Ltp_done
+    mov rax, [temp_depth]
+    cmp rax, 64
+    jae .Ltp_fail
+    lea rcx, [temp_origins]
+    mov [rcx+rax*8], rdi
+    lea rcx, [temp_modes]
+    mov [rcx+rax*8], rsi
+    inc qword ptr [temp_depth]
+.Ltp_done:
+    ret
+.Ltp_fail:
+    lea rdi, [msg_borrow_conflict]
+    jmp fail
+
+release_temps:                  # rdi=checkpoint depth
+    push rbx
+    mov rbx, rdi
+.Lrt_loop:
+    mov rax, [temp_depth]
+    cmp rax, rbx
+    jbe .Lrt_done
+    dec rax
+    mov [temp_depth], rax
+    lea rcx, [temp_origins]
+    mov rdi, [rcx+rax*8]
+    lea rcx, [temp_modes]
+    mov rsi, [rcx+rax*8]
+    call release_borrow
+    jmp .Lrt_loop
+.Lrt_done:
+    pop rbx
+    ret
+
+check_read_place:               # rdi=var index: no read under &mut
+    cmp rdi, 0
+    jl .Lcrp_done
+    lea rax, [var_mut_borrowed]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcrp_conflict
+.Lcrp_done:
+    ret
+.Lcrp_conflict:
+    lea rdi, [msg_borrow_conflict]
+    jmp fail
+
+check_write_place:              # rdi=var index: no write under borrow
+    cmp rdi, 0
+    jl .Lcwp_done
+    lea rax, [var_shared_borrows]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcwp_conflict
+    lea rax, [var_mut_borrowed]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcwp_conflict
+.Lcwp_done:
+    ret
+.Lcwp_conflict:
+    lea rdi, [msg_borrow_conflict]
+    jmp fail
+
+# check_ref_use(rdi=var index, rsi=kind): moved &mut is dead; a
+# &mut with an active reborrow is frozen until the reborrow ends.
+check_ref_use:
+    lea rax, [var_moved]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcru_moved
+    cmp rsi, 3
+    je .Lcru_mut
+    cmp rsi, 5
+    je .Lcru_mut
+    lea rax, [var_mut_borrowed]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcru_conflict
+    ret
+.Lcru_mut:
+    lea rax, [var_shared_borrows]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcru_conflict
+    lea rax, [var_mut_borrowed]
+    cmp qword ptr [rax+rdi*8], 0
+    jne .Lcru_conflict
+    ret
+.Lcru_moved:
+    lea rdi, [msg_use_moved]
+    jmp fail
+.Lcru_conflict:
+    lea rdi, [msg_borrow_conflict]
+    jmp fail
 
 # ---------------------------------------------------------------------
 # Code-emit helpers.  Each appends assembly text for one instruction.
@@ -903,6 +1081,116 @@ emit_array_store:               # rdi = base offset; index in rcx,
     call out_s
     ret
 
+emit_lea_var:                   # rdi = offset -> lea -<off>(%rbp), %rax
+    push rdi
+    lea rdi, [s_lea_var]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_rbracket_nl]
+    call out_s
+    ret
+
+emit_mov_rdx_imm:               # rdi = value -> mov $<v>, %rdx
+    push rdi
+    lea rdi, [s_mov_rdx_imm]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_mov_rdx_suf]
+    call out_s
+    ret
+
+emit_store_rdx:                 # rdi = offset -> mov %rdx, -<off>(%rbp)
+    push rdi
+    lea rdi, [s_store_rdx_pre]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_store_rax]
+    call out_s
+    ret
+
+emit_load_rdx_var:              # rdi = offset -> mov -<off>(%rbp), %rdx
+    push rdi
+    lea rdi, [s_mov_var]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_load_rdx_suf]
+    call out_s
+    ret
+
+emit_slice_bounds_rax:          # rdi = length-slot offset; index in rax
+    push rdi
+    lea rdi, [s_cmp_var_pre]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_slice_bounds_suf]
+    call out_s
+    ret
+
+emit_range_bounds_rax:          # rdi = length; end in rax, end<=len ok
+    push rdi
+    lea rdi, [s_cmp_imm]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_range_bounds_rax]
+    call out_s
+    ret
+
+emit_range_slice_bounds_rax:    # rdi = length-slot offset; end in rax
+    push rdi
+    lea rdi, [s_cmp_var_pre]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_range_slice_bounds_suf]
+    call out_s
+    ret
+
+emit_slice_load:                # rdi = ptr-slot offset; index in rax
+    push rdi
+    lea rdi, [s_slice_load_pre]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_slice_load_suf]
+    call out_s
+    ret
+
+emit_slice_store:               # rdi = ptr-slot offset; index in rcx,
+    push rdi                    # value in rax
+    lea rdi, [s_slice_load_pre]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_slice_store_suf]
+    call out_s
+    ret
+
+emit_lea_elem:                  # rdi = base offset; index in rax
+    push rdi
+    lea rdi, [s_lea_var]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_lea_elem_suf]
+    call out_s
+    ret
+
+emit_lea_slice_elem:            # rdi = ptr-slot offset; index in rax
+    push rdi
+    lea rdi, [s_slice_load_pre]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_lea_slice_elem_suf]
+    call out_s
+    ret
+
 emit_store_arg:                 # rdi = offset, rsi = arg index (0..5)
     cmp rsi, 6
     jae .Luea_fail
@@ -974,12 +1262,13 @@ emit_jump:                      # rdi = jump template, rsi = label id
 # Grammar:
 #   program    := fn_decl+
 #   fn_decl    := 'fn' IDENT '(' params? ')' '->' 'i64' block
-#   param      := 'mut'? IDENT ':' 'i64'
+#   param      := 'mut'? IDENT ':' type   (arrays by slice, not value)
 #   block      := '{' stmt* '}'
 #   stmt       := block
 #               | 'let' 'mut'? IDENT ':' type '=' initializer ';'
 #               | IDENT assign_op expr ';'      (mutable vars only)
 #               | IDENT '[' expr ']' assign_op expr ';'
+#               | '*' IDENT assign_op expr ';'  (through &mut only)
 #               | IDENT '(' args? ')' ';'       (call statement)
 #               | 'if' expr block ('else' (block | if_stmt))?
 #               | 'while' expr block
@@ -987,25 +1276,278 @@ emit_jump:                      # rdi = jump template, rsi = label id
 #               | 'break' ';' | 'continue' ';'
 #               | 'return' expr ';' | ';'
 #   type       := 'i64' | '[' 'i64' ';' INT ']'
+#               | '&' 'mut'? 'i64' | '&' 'mut'? '[' 'i64' ']'
 #   initializer:= expr                          (scalar)
 #               | '[' (expr (',' expr)* ','?)? ']'   (array list)
 #               | '[' expr ';' INT ']'          (array repeat)
+#               | ref_expr                      (reference / slice)
+#   ref_expr   := borrow | IDENT                (copy & / move &mut)
+#               | '(' ref_expr ')'
+#   borrow     := '&' 'mut'? IDENT              (scalar or whole array)
+#               | '&' 'mut'? IDENT '[' expr ']' (element)
+#               | '&' 'mut'? IDENT '[' expr? '..' expr? ']' (subslice)
+#               | '&' 'mut'? '*' IDENT          (reborrow)
 #   assign_op  := '=' | '+=' | '-=' | '*=' | '/=' | '%='
-#   expr       := or_expr               (loosest)
+#   expr       := or_expr               (loosest, always i64)
 #   or_expr    := and_expr ('||' and_expr)*       (short-circuit)
 #   and_expr   := comparison ('&&' comparison)*   (short-circuit)
 #   comparison := add (('<'|'>'|'<='|'>='|'=='|'!=') add)*
 #   add        := mul (('+'|'-') mul)*
 #   mul        := unary (('*'|'/'|'%') unary)*
-#   unary      := ('-'|'!'|'+') unary | atom
+#   unary      := ('-'|'!'|'+') unary | '*' borrow | '*' IDENT | atom
 #   atom       := INT | 'true' | 'false' | IDENT
 #               | IDENT '[' expr ']'            (bounds-checked)
-#               | IDENT '.' 'len' '(' ')'
+#               | IDENT '.' 'len' '(' ')'       (array or slice)
 #               | IDENT '(' args? ')' | '(' expr ')'
 # =====================================================================
 
+# parse_type: current token starts a type; sets type_kind/type_len
+# and advances past it.  Kinds: 0=i64 1=[i64;N] 2=&i64 3=&mut i64
+# 4=&[i64] 5=&mut [i64].
+parse_type:
+    cmp qword ptr [tok_kind], '&'
+    je .Lpt_ref
+    cmp qword ptr [tok_kind], '['
+    je .Lpt_array
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    mov qword ptr [type_kind], 0
+    mov qword ptr [type_len], 1
+    ret
+.Lpt_ref:
+    call advance                # consume '&'
+    push 0                      # mutable flag
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpt_ref_target
+    mov qword ptr [rsp], 1
+    call advance
+.Lpt_ref_target:
+    cmp qword ptr [tok_kind], '['
+    je .Lpt_slice
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    pop rax
+    add rax, 2                  # &i64 / &mut i64
+    mov [type_kind], rax
+    mov qword ptr [type_len], 1
+    ret
+.Lpt_slice:
+    call advance                # consume '['
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    mov edi, ']'
+    call expect_kind
+    call advance
+    pop rax
+    add rax, 4                  # &[i64] / &mut [i64]
+    mov [type_kind], rax
+    mov qword ptr [type_len], 0
+    ret
+.Lpt_array:
+    call advance                # consume '['
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
+    mov edi, ';'
+    call expect_kind
+    call advance
+    cmp qword ptr [tok_kind], 256
+    jne .Lpt_fail
+    mov rax, [tok_val]
+    cmp rax, 32
+    ja .Lpt_too_large
+    mov [type_len], rax
+    mov qword ptr [type_kind], 1
+    call advance
+    mov edi, ']'
+    call expect_kind
+    call advance
+    ret
+.Lpt_too_large:
+    lea rdi, [msg_array_too_large]
+    jmp fail
+.Lpt_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# lookup_fn(rdi=name) -> rax = signature index or -1;
+# sets sig_param_count when found.
+lookup_fn:
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.Llf_loop:
+    cmp r12, [fn_count]
+    jae .Llf_notfound
+    mov rcx, r12
+    shl rcx, 6
+    lea rdi, [fn_names]
+    add rdi, rcx
+    mov rsi, rbx
+    call str_eq
+    test eax, eax
+    jnz .Llf_found
+    inc r12
+    jmp .Llf_loop
+.Llf_found:
+    lea rax, [fn_param_counts]
+    mov rax, [rax+r12*8]
+    mov [sig_param_count], rax
+    mov rax, r12
+    pop r12
+    pop rbx
+    ret
+.Llf_notfound:
+    mov qword ptr [sig_param_count], 0
+    mov rax, -1
+    pop r12
+    pop rbx
+    ret
+
+# scan_signatures: first pass over the token stream collecting every
+# fn signature, so calls can be type-checked (including forward and
+# recursive calls) and duplicate / missing-main errors are caught
+# before codegen.  Bodies are skipped token by token; `fn` cannot
+# appear inside a body because it is a keyword and nesting is not
+# in the grammar.  Resets src_pos for the real parse.
+scan_signatures:
+    mov qword ptr [fn_count], 0
+    mov qword ptr [src_pos], 0
+    call advance
+.Lss_loop:
+    cmp qword ptr [tok_kind], 0
+    je .Lss_done
+    lea rdi, [s_kw_fn]
+    call tok_is_kw
+    test eax, eax
+    jz .Lss_skip
+    call scan_one_signature
+    jmp .Lss_loop
+.Lss_skip:
+    call advance
+    jmp .Lss_loop
+.Lss_done:
+    lea rdi, [s_main]
+    call lookup_fn
+    cmp rax, 0
+    jl .Lss_no_main
+    cmp qword ptr [sig_param_count], 0
+    jne .Lss_no_main
+    mov qword ptr [src_pos], 0
+    ret
+.Lss_no_main:
+    lea rdi, [msg_main_missing]
+    jmp fail
+
+scan_one_signature:
+    call advance                # consume 'fn'
+    cmp qword ptr [tok_kind], 257
+    jne .Lsos_fail
+    lea rdi, [fn_name]
+    lea rsi, [tok_name]
+    call copy_name
+    lea rdi, [fn_name]
+    call lookup_fn
+    cmp rax, 0
+    jge .Lsos_duplicate
+    cmp qword ptr [fn_count], 64
+    jae .Lsos_too_many
+    mov rax, [fn_count]
+    shl rax, 6
+    lea rdi, [fn_names]
+    add rdi, rax
+    lea rsi, [fn_name]
+    call copy_name
+    call advance                # consume name
+    mov edi, '('
+    call expect_kind
+    call advance
+    push 0                      # param count
+    push 0                      # register slots; stack [regs][count]
+    cmp qword ptr [tok_kind], ')'
+    je .Lsos_params_done
+.Lsos_param_loop:
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lsos_param_name
+    call advance
+.Lsos_param_name:
+    cmp qword ptr [tok_kind], 257
+    jne .Lsos_fail
+    call advance
+    mov edi, ':'
+    call expect_kind
+    call advance
+    call parse_type
+    cmp qword ptr [type_kind], 1
+    je .Lsos_array_param
+    mov rax, [fn_count]
+    imul rax, 6
+    add rax, [rsp+8]
+    lea rcx, [fn_param_kinds]
+    mov rdx, [type_kind]
+    mov [rcx+rax*8], rdx
+    inc qword ptr [rsp+8]
+    inc qword ptr [rsp]
+    cmp qword ptr [type_kind], 4
+    jb .Lsos_reg_check
+    inc qword ptr [rsp]         # slice takes a second register
+.Lsos_reg_check:
+    cmp qword ptr [rsp+8], 6
+    ja .Lsos_too_many_args
+    cmp qword ptr [rsp], 6
+    ja .Lsos_too_many_args
+    cmp qword ptr [tok_kind], ','
+    jne .Lsos_params_done
+    call advance
+    jmp .Lsos_param_loop
+.Lsos_params_done:
+    mov edi, ')'
+    call expect_kind
+    call advance
+    mov edi, 259                # ARROW
+    call expect_kind
+    call advance
+    call parse_type
+    cmp qword ptr [type_kind], 0
+    jne .Lsos_return_type
+    pop rax                     # register slots
+    pop rax                     # param count
+    mov rcx, [fn_count]
+    lea rdx, [fn_param_counts]
+    mov [rdx+rcx*8], rax
+    inc qword ptr [fn_count]
+    ret
+.Lsos_duplicate:
+    lea rdi, [msg_duplicate_fn]
+    jmp fail
+.Lsos_too_many:
+    lea rdi, [msg_too_many_fns]
+    jmp fail
+.Lsos_array_param:
+    lea rdi, [msg_array_param]
+    jmp fail
+.Lsos_too_many_args:
+    lea rdi, [msg_too_many_args]
+    jmp fail
+.Lsos_return_type:
+    lea rdi, [msg_return_type]
+    jmp fail
+.Lsos_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
 parse_program:
     mov qword ptr [label_counter], 0
+    mov qword ptr [temp_depth], 0
+    call scan_signatures
     call advance
     lea rdi, [s_text]
     call out_s
@@ -1071,23 +1613,33 @@ parse_fn:
     mov edi, ':'
     call expect_kind
     call advance
-    lea rdi, [s_i64]
-    call expect_kw
-    call advance
+    call parse_type
+    cmp qword ptr [type_kind], 1
+    je .Lpf_array_param
     lea rdi, [save_name]
     call lookup_var
     cmp qword ptr [found], 0
     jne .Lpf_dup_param
     lea rdi, [save_name]
     mov rsi, [param_mut]
-    xor edx, edx                # kind 0 = scalar
-    mov ecx, 1
-    xor r8d, r8d                # allocate the slot here
+    mov rdx, [type_kind]
+    mov rcx, [type_len]
+    xor r8d, r8d                # allocate the slot(s) here
     call register_var           # rax = this param's offset
+    push rax                    # offset survives emit calls
     mov rdi, rax
     mov rsi, [param_idx]
     call emit_store_arg
     inc qword ptr [param_idx]
+    cmp qword ptr [type_kind], 4
+    jb .Lpf_param_stored
+    mov rdi, [rsp]
+    sub rdi, 8                  # slice length slot
+    mov rsi, [param_idx]
+    call emit_store_arg
+    inc qword ptr [param_idx]
+.Lpf_param_stored:
+    pop rax
     cmp qword ptr [tok_kind], ','
     jne .Lpf_params_done
     call advance
@@ -1099,13 +1651,19 @@ parse_fn:
     mov edi, 259                # ARROW
     call expect_kind
     call advance
-    lea rdi, [s_i64]
-    call expect_kw
-    call advance
+    call parse_type
+    cmp qword ptr [type_kind], 0
+    jne .Lpf_return_type
     call parse_block
     lea rdi, [s_fallthrough]    # xor eax,eax / leave / ret
     call out_s
     ret
+.Lpf_array_param:
+    lea rdi, [msg_array_param]
+    jmp fail
+.Lpf_return_type:
+    lea rdi, [msg_return_type]
+    jmp fail
 .Lpf_dup_param:
     lea rdi, [msg_duplicate_param]
     jmp fail
@@ -1131,6 +1689,26 @@ parse_block:
     jmp .Lpb_loop
 .Lpb_done:
     call advance
+    # Release borrows owned by variables leaving this scope,
+    # newest first.  A moved &mut releases through its new owner.
+    mov rax, [var_count]
+    mov [scope_i], rax
+.Lpb_release_loop:
+    mov rax, [scope_i]
+    cmp rax, [rsp+8]            # saved var_count
+    jbe .Lpb_released
+    dec rax
+    mov [scope_i], rax
+    lea rcx, [var_moved]
+    cmp qword ptr [rcx+rax*8], 0
+    jne .Lpb_release_loop
+    lea rcx, [var_borrow_origin]
+    mov rdi, [rcx+rax*8]
+    lea rcx, [var_borrow_mode]
+    mov rsi, [rcx+rax*8]
+    call release_borrow
+    jmp .Lpb_release_loop
+.Lpb_released:
     pop rax
     mov [frame_slots], rax
     pop rax
@@ -1215,11 +1793,23 @@ parse_array_literal:
     lea rdi, [msg_unexpected]
     jmp fail
 
+# parse_stmt wraps one statement: temporary borrows created inside
+# it (call arguments already released by parse_call, *&x, ...) end
+# when the statement ends.
 parse_stmt:
+    push qword ptr [temp_depth]
+    call parse_stmt_inner
+    pop rdi
+    call release_temps
+    ret
+
+parse_stmt_inner:
     cmp qword ptr [tok_kind], '{'
     je parse_block              # nested block = nested scope
     cmp qword ptr [tok_kind], ';'
     je .Lps_empty
+    cmp qword ptr [tok_kind], '*'
+    je .Lps_deref_assign
     cmp qword ptr [tok_kind], 257
     je .Lps_ident              # assignment or call statement
     cmp qword ptr [tok_kind], 258
@@ -1275,39 +1865,53 @@ parse_stmt:
     mov edi, ':'
     call expect_kind
     call advance
-    cmp qword ptr [tok_kind], '['
-    je .Lps_let_array_type
-    lea rdi, [s_i64]
-    call expect_kw
-    call advance
-    mov qword ptr [let_kind], 0
-    mov qword ptr [let_len], 1
-    jmp .Lps_let_eq
-.Lps_let_array_type:            # '[' 'i64' ';' INT ']'
-    call advance
-    lea rdi, [s_i64]
-    call expect_kw
-    call advance
-    mov edi, ';'
-    call expect_kind
-    call advance
-    cmp qword ptr [tok_kind], 256
-    jne .Lps_fail
-    mov rax, [tok_val]
-    cmp rax, 32
-    ja .Lps_array_too_large
+    call parse_type
+    mov rax, [type_kind]
+    mov [let_kind], rax
+    mov rax, [type_len]
     mov [let_len], rax
-    mov qword ptr [let_kind], 1
-    call advance
-    mov edi, ']'
-    call expect_kind
-    call advance
-.Lps_let_eq:
     mov edi, '='
     call expect_kind
     call advance
     cmp qword ptr [let_kind], 0
-    jne .Lps_let_array_init
+    je .Lps_let_scalar_init
+    cmp qword ptr [let_kind], 1
+    je .Lps_let_array_init
+    # Reference / slice binding: the borrow is owned by this
+    # variable and released when its scope ends.
+    mov rdi, [let_kind]
+    mov esi, 1                  # let-owned borrow context
+    call parse_ref_expr
+    push qword ptr [expr_origin]
+    push qword ptr [expr_mode]  # stack: [mode][origin]
+    lea rdi, [let_name]
+    mov rsi, [let_mut]
+    mov rdx, [let_kind]
+    mov rcx, [let_len]
+    xor r8d, r8d
+    call register_var           # in scope only AFTER its initializer
+    mov rcx, [var_count]
+    dec rcx
+    lea rdx, [var_borrow_origin]
+    mov r8, [rsp+8]
+    mov [rdx+rcx*8], r8
+    lea rdx, [var_borrow_mode]
+    mov r8, [rsp]
+    mov [rdx+rcx*8], r8
+    push rax                    # offset; stack: [off][mode][origin]
+    mov rdi, rax
+    call emit_store_rax         # pointer slot
+    cmp qword ptr [let_kind], 4
+    jb .Lps_let_ref_stored
+    mov rdi, [rsp]
+    sub rdi, 8                  # slice length slot
+    call emit_store_rdx
+.Lps_let_ref_stored:
+    pop rax
+    pop rax
+    pop rax
+    jmp .Lps_let_semi
+.Lps_let_scalar_init:
     call parse_expr
     lea rdi, [let_name]
     mov rsi, [let_mut]
@@ -1414,14 +2018,19 @@ parse_stmt:
     call lookup_var
     cmp qword ptr [found], 0
     je .Lps_undefined
+    cmp qword ptr [found_kind], 1
+    je .Lps_array_assign
     cmp qword ptr [found_kind], 0
-    jne .Lps_array_assign
+    jne .Lps_ref_assign
     cmp qword ptr [found_mut], 0
     je .Lps_immutable
-    push rax                    # variable offset; stack: [off][op]
-    cmp qword ptr [rsp+8], '='
+    push rax                    # variable offset
+    push qword ptr [found_index] # stack: [index][off][op]
+    cmp qword ptr [rsp+16], '='
     je .Lps_assign_plain
-    mov rdi, [rsp]              # compound: load old value, push it,
+    mov rdi, [rsp]
+    call check_read_place       # compound reads the old value
+    mov rdi, [rsp+8]            # compound: load old value, push it,
     call emit_mov_var           # then evaluate the right-hand side
     lea rdi, [s_push_rax]
     call out_s
@@ -1429,12 +2038,14 @@ parse_stmt:
 .Lps_assign_plain:
     call advance                # consume the assignment operator
     call parse_expr
-    cmp qword ptr [rsp+8], '='
+    mov rdi, [rsp]
+    call check_write_place      # RHS may have borrowed the target
+    cmp qword ptr [rsp+16], '='
     je .Lps_assign_store
     lea rdi, [s_mov_pop]        # rcx = rhs, rax = old value
     call out_s
     dec qword ptr [depth]
-    mov rax, [rsp+8]
+    mov rax, [rsp+16]
     cmp rax, 266
     je .Lps_assign_add
     cmp rax, 267
@@ -1459,6 +2070,7 @@ parse_stmt:
 .Lps_assign_emit:
     call out_s
 .Lps_assign_store:
+    pop rax                     # variable index
     pop rdi                     # variable offset
     call emit_store_rax
     pop rax                     # discard the operator
@@ -1472,11 +2084,20 @@ parse_stmt:
     cmp qword ptr [found], 0
     je .Lps_undefined
     cmp qword ptr [found_kind], 1
-    jne .Lps_index_scalar
+    je .Lpia_array_mut
+    cmp qword ptr [found_kind], 5
+    je .Lpia_mut_ok
+    cmp qword ptr [found_kind], 4
+    je .Lps_slice_assign_shared
+    jmp .Lps_index_scalar
+.Lpia_array_mut:
     cmp qword ptr [found_mut], 0
     je .Lps_immutable
-    push rax                    # base offset
-    push qword ptr [found_len]  # stack: [len][off]
+.Lpia_mut_ok:
+    push rax                    # base / ptr-slot offset
+    push qword ptr [found_len]
+    push qword ptr [found_kind]
+    push qword ptr [found_index] # stack: [index][kind][len][off]
     call advance                # consume '['
     call parse_expr             # index -> rax
     mov edi, ']'
@@ -1490,22 +2111,52 @@ parse_stmt:
     cmp rax, 270
     ja .Lps_fail
 .Lpia_op_ok:
-    push qword ptr [tok_kind]   # stack: [op][len][off]
-    mov rdi, [rsp+8]
+    push qword ptr [tok_kind]   # stack: [op][index][kind][len][off]
+    cmp qword ptr [rsp+16], 1
+    jne .Lpia_slice_bounds
+    mov rdi, [rsp+24]
     call emit_bounds_rax        # panic before the RHS runs
+    jmp .Lpia_bounds_done
+.Lpia_slice_bounds:
+    mov rdi, [rsp+32]
+    sub rdi, 8                  # slice length slot
+    call emit_slice_bounds_rax
+.Lpia_bounds_done:
     lea rdi, [s_push_rax]       # keep the checked index
     call out_s
     inc qword ptr [depth]
     cmp qword ptr [rsp], '='
     je .Lpia_plain
-    mov rdi, [rsp+16]
+    cmp qword ptr [rsp+16], 1
+    jne .Lpia_slice_old
+    mov rdi, [rsp+8]
+    call check_read_place
+    mov rdi, [rsp+32]
     call emit_array_load        # old element -> rax
+    jmp .Lpia_old_done
+.Lpia_slice_old:
+    mov rdi, [rsp+8]
+    mov esi, 5
+    call check_ref_use
+    mov rdi, [rsp+32]
+    call emit_slice_load        # old element -> rax
+.Lpia_old_done:
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
 .Lpia_plain:
     call advance                # consume the assignment operator
     call parse_expr             # right-hand side -> rax
+    cmp qword ptr [rsp+16], 1
+    jne .Lpia_slice_write_check
+    mov rdi, [rsp+8]
+    call check_write_place      # RHS may have borrowed the array
+    jmp .Lpia_write_checked
+.Lpia_slice_write_check:
+    mov rdi, [rsp+8]
+    mov esi, 5
+    call check_ref_use
+.Lpia_write_checked:
     cmp qword ptr [rsp], '='
     je .Lpia_store
     lea rdi, [s_mov_pop]        # rcx = rhs, rax = old element
@@ -1539,17 +2190,132 @@ parse_stmt:
     lea rdi, [s_pop_rcx]        # checked index -> rcx
     call out_s
     dec qword ptr [depth]
-    mov rdi, [rsp+16]
+    cmp qword ptr [rsp+16], 1
+    jne .Lpia_slice_store
+    mov rdi, [rsp+32]
     call emit_array_store
+    jmp .Lpia_stored
+.Lpia_slice_store:
+    mov rdi, [rsp+32]
+    call emit_slice_store
+.Lpia_stored:
     mov edi, ';'
     call expect_kind
     call advance
     pop rax                     # op
+    pop rax                     # index
+    pop rax                     # kind
     pop rax                     # len
     pop rax                     # offset
     ret
+.Lps_deref_assign:              # '*' IDENT assign_op expr ';'
+    call advance                # consume '*'
+    cmp qword ptr [tok_kind], 257
+    jne .Lps_fail
+    lea rdi, [assign_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [assign_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lps_undefined
+    cmp qword ptr [found_kind], 2
+    je .Lps_deref_assign_shared
+    cmp qword ptr [found_kind], 3
+    jne .Lps_type_mismatch
+    mov rdi, [found_index]
+    mov esi, 3
+    call check_ref_use
+    mov rax, [tok_kind]
+    cmp rax, '='
+    je .Lpda_op_ok
+    cmp rax, 266
+    jb .Lps_fail
+    cmp rax, 270
+    ja .Lps_fail
+.Lpda_op_ok:
+    push qword ptr [tok_kind]   # operator
+    lea rdi, [assign_name]
+    call lookup_var             # reload offset/index after checks
+    push rax                    # ptr-slot offset
+    push qword ptr [found_index] # stack: [index][off][op]
+    mov rdi, [rsp+8]
+    call emit_mov_var           # pointer -> rax
+    lea rdi, [s_push_rax]       # keep it across the RHS
+    call out_s
+    inc qword ptr [depth]
+    cmp qword ptr [rsp+16], '='
+    je .Lpda_plain
+    mov rdi, [rsp+8]
+    call emit_mov_var
+    lea rdi, [s_deref_rax]      # old value -> rax
+    call out_s
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+.Lpda_plain:
+    call advance                # consume the assignment operator
+    call parse_expr             # right-hand side -> rax
+    mov rdi, [rsp]
+    mov esi, 3
+    call check_ref_use          # RHS may have reborrowed it
+    cmp qword ptr [rsp+16], '='
+    je .Lpda_store
+    lea rdi, [s_mov_pop]        # rcx = rhs, rax = old value
+    call out_s
+    dec qword ptr [depth]
+    mov rax, [rsp+16]
+    cmp rax, 266
+    je .Lpda_add
+    cmp rax, 267
+    je .Lpda_sub
+    cmp rax, 268
+    je .Lpda_mul
+    cmp rax, 269
+    je .Lpda_div
+    lea rdi, [s_mod]
+    jmp .Lpda_emit
+.Lpda_add:
+    lea rdi, [s_add]
+    jmp .Lpda_emit
+.Lpda_sub:
+    lea rdi, [s_sub]
+    jmp .Lpda_emit
+.Lpda_mul:
+    lea rdi, [s_imul]
+    jmp .Lpda_emit
+.Lpda_div:
+    lea rdi, [s_div]
+.Lpda_emit:
+    call out_s
+.Lpda_store:
+    lea rdi, [s_pop_rcx]        # pointer -> rcx
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_store_deref_rcx]
+    call out_s
+    mov edi, ';'
+    call expect_kind
+    call advance
+    pop rax                     # index
+    pop rax                     # offset
+    pop rax                     # operator
+    ret
 .Lps_array_assign:
     lea rdi, [msg_array_assign]
+    jmp fail
+.Lps_ref_assign:
+    lea rdi, [msg_ref_assign]
+    jmp fail
+.Lps_slice_assign_shared:
+    lea rdi, [msg_slice_assign_shared]
+    jmp fail
+.Lps_deref_assign_shared:
+    lea rdi, [msg_deref_assign_shared]
+    jmp fail
+.Lps_type_mismatch:
+    lea rdi, [msg_type_mismatch]
     jmp fail
 .Lps_index_scalar:
     lea rdi, [msg_index_scalar]
@@ -1576,7 +2342,10 @@ parse_stmt:
 # parse_if: 'if' expr block ('else' (block | if_stmt))?
 parse_if:
     call advance                # consume 'if'
+    push qword ptr [temp_depth]
     call parse_expr
+    pop rdi
+    call release_temps          # condition borrows end before body
     call new_label
     push rax                    # else label
     lea rdi, [s_je_label]
@@ -1644,7 +2413,10 @@ parse_while:
     push rax                    # end label; stack: [end][start]
     mov rdi, [rsp+8]
     call emit_label             # start:
+    push qword ptr [temp_depth]
     call parse_expr
+    pop rdi
+    call release_temps          # condition borrows end before body
     lea rdi, [s_je_label]
     mov rsi, [rsp]
     call emit_jump              # condition == 0 -> end
@@ -1684,6 +2456,468 @@ parse_loop:
     pop rax
     pop rax
     ret
+
+# finish_borrow(rdi=origin, rsi=mode): acquire the borrow and
+# either record it as a temporary (call arg / expression) or leave
+# it for the let binding to own.  Sets expr_origin / expr_mode.
+finish_borrow:
+    push rdi
+    push rsi                    # stack: [mode][origin]
+    call acquire_borrow
+    cmp qword ptr [ref_context], 0
+    jne .Lfb_owned
+    mov rdi, [rsp+8]
+    mov rsi, [rsp]
+    call temp_push
+.Lfb_owned:
+    pop rax
+    mov [expr_mode], rax
+    pop rax
+    mov [expr_origin], rax
+    ret
+
+# parse_ref_expr(rdi=expected kind, rsi=context): parse a reference
+# or slice value.  Pointer lands in rax; slice length in rdx.
+# & copies, &mut moves; &mut coerces to & (reborrow as a call
+# argument, move-and-downgrade as a let binding).
+parse_ref_expr:
+    mov [ref_expected], rdi
+    mov [ref_context], rsi
+    push rdi
+    push rsi                    # stack: [context][expected]
+    cmp qword ptr [tok_kind], '&'
+    je .Lpre_borrow
+    cmp qword ptr [tok_kind], 257
+    je .Lpre_var
+    cmp qword ptr [tok_kind], '('
+    je .Lpre_paren
+    jmp .Lpre_mismatch
+.Lpre_borrow:
+    call parse_borrow_place
+    jmp .Lpre_check
+.Lpre_var:
+    call parse_ref_var
+    jmp .Lpre_check
+.Lpre_paren:
+    call advance
+    mov rdi, [rsp+8]
+    mov rsi, [rsp]
+    call parse_ref_expr
+    mov edi, ')'
+    call expect_kind
+    call advance
+.Lpre_check:
+    mov rax, [expr_kind]
+    cmp rax, [rsp+8]
+    je .Lpre_ok
+    cmp qword ptr [rsp+8], 2
+    jne .Lpre_check_slice
+    cmp rax, 3                  # &mut i64 where &i64 expected
+    je .Lpre_ok
+    jmp .Lpre_mismatch
+.Lpre_check_slice:
+    cmp qword ptr [rsp+8], 4
+    jne .Lpre_mismatch
+    cmp rax, 5                  # &mut [i64] where &[i64] expected
+    jne .Lpre_mismatch
+.Lpre_ok:
+    pop rax
+    pop rax
+    ret
+.Lpre_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+
+parse_ref_var:
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lprv_undefined
+    cmp qword ptr [found_kind], 2
+    jb .Lprv_mismatch
+    # Category must match: reference vs slice.
+    cmp qword ptr [ref_expected], 4
+    jae .Lprv_expect_slice
+    cmp qword ptr [found_kind], 4
+    jae .Lprv_mismatch
+    jmp .Lprv_category_ok
+.Lprv_expect_slice:
+    cmp qword ptr [found_kind], 4
+    jb .Lprv_mismatch
+.Lprv_category_ok:
+    push rax                    # offset (check_ref_use clobbers rax)
+    push qword ptr [found_kind]
+    push qword ptr [found_index]
+    mov rax, [found_index]
+    lea rcx, [var_borrow_origin]
+    push qword ptr [rcx+rax*8]  # stack: [origin][index][kind][off]
+    mov rdi, [rsp+8]
+    mov rsi, [rsp+16]
+    call check_ref_use
+    mov rdi, [rsp+24]
+    call emit_mov_var           # pointer -> rax
+    cmp qword ptr [rsp+16], 4
+    jb .Lprv_loaded
+    mov rdi, [rsp+24]
+    sub rdi, 8
+    call emit_load_rdx_var      # slice length -> rdx
+.Lprv_loaded:
+    cmp qword ptr [rsp+16], 3
+    je .Lprv_mut_source
+    cmp qword ptr [rsp+16], 5
+    je .Lprv_mut_source
+    # Shared source: copy.  A let copy takes its own shared borrow
+    # on the origin; a call-argument copy rides the existing one.
+    cmp qword ptr [ref_expected], 3
+    je .Lprv_mut_through_shared
+    cmp qword ptr [ref_expected], 5
+    je .Lprv_mut_through_shared
+    mov rax, [rsp+16]
+    mov [expr_kind], rax
+    mov qword ptr [expr_mode], 1
+    cmp qword ptr [ref_context], 0
+    je .Lprv_shared_temp
+    mov rdi, [rsp]
+    mov esi, 1
+    call acquire_borrow
+    mov rax, [rsp]
+    mov [expr_origin], rax
+    jmp .Lprv_done
+.Lprv_shared_temp:
+    mov qword ptr [expr_origin], -1
+    jmp .Lprv_done
+.Lprv_mut_source:
+    cmp qword ptr [ref_expected], 3
+    je .Lprv_move
+    cmp qword ptr [ref_expected], 5
+    je .Lprv_move
+    # &mut where & is expected.
+    mov rax, [rsp+16]
+    dec rax
+    mov [expr_kind], rax
+    cmp qword ptr [ref_context], 0
+    jne .Lprv_downgrade_move
+    # Call argument: shared reborrow, source stays usable after.
+    mov rdi, [rsp+8]
+    mov esi, 1
+    call acquire_borrow
+    mov rdi, [rsp+8]
+    mov esi, 1
+    call temp_push
+    mov rax, [rsp+8]
+    mov [expr_origin], rax
+    mov qword ptr [expr_mode], 1
+    jmp .Lprv_done
+.Lprv_downgrade_move:
+    mov rax, [rsp+8]
+    lea rcx, [var_moved]
+    mov qword ptr [rcx+rax*8], 1
+    mov rax, [rsp]
+    mov [expr_origin], rax
+    mov qword ptr [expr_mode], 2
+    jmp .Lprv_done
+.Lprv_move:
+    mov rax, [rsp+8]
+    lea rcx, [var_moved]
+    mov qword ptr [rcx+rax*8], 1
+    mov rax, [rsp+16]
+    mov [expr_kind], rax
+    mov rax, [rsp]
+    mov [expr_origin], rax
+    mov qword ptr [expr_mode], 2
+    cmp qword ptr [ref_context], 0
+    jne .Lprv_done
+    mov rdi, [rsp]              # borrow ends when the call returns
+    mov esi, 2
+    call temp_push
+.Lprv_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    ret
+.Lprv_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lprv_mut_through_shared:
+    lea rdi, [msg_mut_through_shared]
+    jmp fail
+.Lprv_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+
+# parse_borrow_place: current token is '&'.  Borrows a scalar, a
+# whole array (as a slice), an element, a subslice range, or
+# reborrows through an existing reference with &*name / &mut *name.
+parse_borrow_place:
+    call advance                # consume '&'
+    push 0                      # mutable flag
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpbp_place
+    mov qword ptr [rsp], 1
+    call advance
+.Lpbp_place:
+    cmp qword ptr [tok_kind], '*'
+    je .Lpbp_reborrow
+    cmp qword ptr [tok_kind], 257
+    jne .Lpbp_fail
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    cmp qword ptr [tok_kind], '['
+    je .Lpbp_indexed
+    # Whole-place borrow: &x, &mut x, &array, &mut array.
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpbp_undefined
+    cmp qword ptr [found_kind], 2
+    jae .Lpbp_ref_to_ref
+    cmp qword ptr [rsp], 0
+    je .Lpbp_whole_mut_ok
+    cmp qword ptr [found_mut], 0
+    je .Lpbp_borrow_immutable
+.Lpbp_whole_mut_ok:
+    push rax                    # offset
+    push qword ptr [found_kind]
+    push qword ptr [found_len]
+    push qword ptr [found_index] # [index][len][kind][off][mut]
+    mov rdi, [rsp]
+    mov rsi, [rsp+32]
+    inc rsi                     # mode: 1 shared, 2 mutable
+    call finish_borrow
+    cmp qword ptr [rsp+16], 1
+    je .Lpbp_whole_array
+    mov rax, [rsp+32]
+    add rax, 2
+    mov [expr_kind], rax
+    mov rdi, [rsp+24]
+    call emit_lea_var
+    jmp .Lpbp_whole_done
+.Lpbp_whole_array:
+    mov rax, [rsp+32]
+    add rax, 4
+    mov [expr_kind], rax
+    mov rdi, [rsp+24]
+    call emit_lea_var           # element 0 address -> rax
+    mov rdi, [rsp+8]
+    call emit_mov_rdx_imm       # length -> rdx
+.Lpbp_whole_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax                     # mutable flag
+    ret
+.Lpbp_reborrow:
+    call advance                # consume '*'
+    cmp qword ptr [tok_kind], 257
+    jne .Lpbp_fail
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpbp_undefined
+    cmp qword ptr [found_kind], 2
+    jb .Lpbp_mismatch
+    push rax                    # offset (check_ref_use clobbers rax)
+    push qword ptr [found_kind]
+    push qword ptr [found_index] # stack: [index][kind][off][mut]
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    call check_ref_use
+    cmp qword ptr [rsp+24], 0
+    je .Lpbp_reborrow_mut_ok
+    cmp qword ptr [rsp+8], 2
+    je .Lpbp_mut_through_shared
+    cmp qword ptr [rsp+8], 4
+    je .Lpbp_mut_through_shared
+.Lpbp_reborrow_mut_ok:
+    mov rax, [rsp+8]
+    and rax, -2                 # category base: 2 or 4
+    add rax, [rsp+24]
+    mov [expr_kind], rax
+    mov rdi, [rsp]
+    mov rsi, [rsp+24]
+    inc rsi
+    call finish_borrow          # borrow of the source reference
+    mov rdi, [rsp+16]
+    call emit_mov_var           # pointer -> rax
+    cmp qword ptr [rsp+8], 4
+    jb .Lpbp_reborrow_done
+    mov rdi, [rsp+16]
+    sub rdi, 8
+    call emit_load_rdx_var      # slice length -> rdx
+.Lpbp_reborrow_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax                     # mutable flag
+    ret
+.Lpbp_indexed:
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpbp_undefined
+    cmp qword ptr [found_kind], 1
+    je .Lpbp_indexed_array
+    cmp qword ptr [found_kind], 4
+    jae .Lpbp_indexed_slice
+    jmp .Lpbp_index_scalar
+.Lpbp_indexed_array:
+    cmp qword ptr [rsp], 0
+    je .Lpbp_indexed_ok
+    cmp qword ptr [found_mut], 0
+    je .Lpbp_borrow_immutable
+    jmp .Lpbp_indexed_ok
+.Lpbp_indexed_slice:
+    cmp qword ptr [rsp], 0
+    je .Lpbp_indexed_ok
+    cmp qword ptr [found_kind], 5
+    jne .Lpbp_mut_through_shared
+.Lpbp_indexed_ok:
+    push rax                    # offset
+    push qword ptr [found_len]
+    push qword ptr [found_kind]
+    push qword ptr [found_index] # [index][kind][len][off][mut]
+    call advance                # consume '['
+    cmp qword ptr [tok_kind], 271
+    je .Lpbp_range_no_start
+    call parse_expr             # element index or range start
+    cmp qword ptr [tok_kind], 271
+    je .Lpbp_range
+    # Element borrow: &a[i] / &mut s[i], bounds-checked.
+    mov edi, ']'
+    call expect_kind
+    call advance
+    cmp qword ptr [rsp+8], 1
+    jne .Lpbp_elem_slice_bounds
+    mov rdi, [rsp+16]
+    call emit_bounds_rax
+    jmp .Lpbp_elem_bounds_done
+.Lpbp_elem_slice_bounds:
+    mov rdi, [rsp+24]
+    sub rdi, 8
+    call emit_slice_bounds_rax
+.Lpbp_elem_bounds_done:
+    mov rax, [rsp+32]
+    add rax, 2
+    mov [expr_kind], rax
+    mov rdi, [rsp]
+    mov rsi, [rsp+32]
+    inc rsi
+    call finish_borrow
+    cmp qword ptr [rsp+8], 1
+    jne .Lpbp_elem_slice_ptr
+    mov rdi, [rsp+24]
+    call emit_lea_elem
+    jmp .Lpbp_indexed_done
+.Lpbp_elem_slice_ptr:
+    mov rdi, [rsp+24]
+    call emit_lea_slice_elem
+    jmp .Lpbp_indexed_done
+.Lpbp_range_no_start:
+    xor edi, edi
+    call emit_mov_imm           # start = 0
+.Lpbp_range:
+    lea rdi, [s_push_rax]       # keep the range start
+    call out_s
+    inc qword ptr [depth]
+    call advance                # consume '..'
+    cmp qword ptr [tok_kind], ']'
+    je .Lpbp_range_no_end
+    call parse_expr             # range end -> rax
+    jmp .Lpbp_range_end_done
+.Lpbp_range_no_end:
+    cmp qword ptr [rsp+8], 1
+    jne .Lpbp_range_slice_len
+    mov rdi, [rsp+16]
+    call emit_mov_imm           # end = array length
+    jmp .Lpbp_range_end_done
+.Lpbp_range_slice_len:
+    mov rdi, [rsp+24]
+    sub rdi, 8
+    call emit_mov_var           # end = slice length
+.Lpbp_range_end_done:
+    mov edi, ']'
+    call expect_kind
+    call advance
+    cmp qword ptr [rsp+8], 1
+    jne .Lpbp_range_slice_bounds
+    mov rdi, [rsp+16]
+    call emit_range_bounds_rax  # end <= length, unsigned
+    jmp .Lpbp_range_bounds_done
+.Lpbp_range_slice_bounds:
+    mov rdi, [rsp+24]
+    sub rdi, 8
+    call emit_range_slice_bounds_rax
+.Lpbp_range_bounds_done:
+    lea rdi, [s_pop_rcx]        # start -> rcx
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_range_end_check] # start <= end, len = end-start -> rdx
+    call out_s
+    mov rax, [rsp+32]
+    add rax, 4
+    mov [expr_kind], rax
+    mov rdi, [rsp]
+    mov rsi, [rsp+32]
+    inc rsi
+    call finish_borrow
+    cmp qword ptr [rsp+8], 1
+    jne .Lpbp_range_slice_ptr
+    lea rdi, [s_lea_var]
+    call out_s
+    mov rdi, [rsp+24]
+    call out_int
+    lea rdi, [s_range_ptr_suf]
+    call out_s
+    jmp .Lpbp_indexed_done
+.Lpbp_range_slice_ptr:
+    lea rdi, [s_mov_var]
+    call out_s
+    mov rdi, [rsp+24]
+    call out_int
+    lea rdi, [s_range_ptr_suf]
+    call out_s
+.Lpbp_indexed_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax                     # mutable flag
+    ret
+.Lpbp_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lpbp_ref_to_ref:
+    lea rdi, [msg_ref_to_ref]
+    jmp fail
+.Lpbp_borrow_immutable:
+    lea rdi, [msg_borrow_immutable]
+    jmp fail
+.Lpbp_mut_through_shared:
+    lea rdi, [msg_mut_through_shared]
+    jmp fail
+.Lpbp_index_scalar:
+    lea rdi, [msg_index_scalar]
+    jmp fail
+.Lpbp_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lpbp_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
 
 parse_expr:
     jmp parse_or
@@ -1892,7 +3126,69 @@ parse_unary:
     je .Lpun_not
     cmp qword ptr [tok_kind], '+'
     je .Lpun_plus
+    cmp qword ptr [tok_kind], '*'
+    je .Lpun_deref
+    cmp qword ptr [tok_kind], '&'
+    je .Lpun_borrow_as_scalar
     jmp parse_atom
+.Lpun_borrow_as_scalar:
+    lea rdi, [msg_ref_as_scalar]
+    jmp fail
+.Lpun_deref:
+    call advance                # consume '*'
+    cmp qword ptr [tok_kind], '&'
+    je .Lpun_deref_borrow
+    cmp qword ptr [tok_kind], 257
+    jne .Lpun_fail
+    lea rdi, [borrow_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [borrow_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpun_undefined
+    cmp qword ptr [found_kind], 2
+    je .Lpun_deref_ok
+    cmp qword ptr [found_kind], 3
+    jne .Lpun_mismatch
+.Lpun_deref_ok:
+    push rax                    # ptr-slot offset
+    push qword ptr [found_kind]
+    push qword ptr [found_index]
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    call check_ref_use
+    mov rdi, [rsp+16]
+    call emit_mov_var           # pointer -> rax
+    lea rdi, [s_deref_rax]      # *pointer -> rax
+    call out_s
+    pop rax
+    pop rax
+    pop rax
+    ret
+.Lpun_deref_borrow:             # *&x / *&mut x / *&a[i]
+    push qword ptr [ref_expected]
+    push qword ptr [ref_context]
+    mov edi, 2                  # &i64 expected (&mut coerces)
+    xor esi, esi                # temporary borrow
+    call parse_ref_expr
+    lea rdi, [s_deref_rax]
+    call out_s
+    pop rax
+    mov [ref_context], rax
+    pop rax
+    mov [ref_expected], rax
+    ret
+.Lpun_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lpun_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lpun_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
 .Lpun_neg:
     call advance
     call parse_unary
@@ -1966,9 +3262,16 @@ parse_atom:
     call lookup_var
     cmp qword ptr [found], 0
     je .Lpat_undefined
+    cmp qword ptr [found_kind], 1
+    je .Lpat_array_as_scalar
+    cmp qword ptr [found_kind], 4
+    jae .Lpat_slice_as_scalar
     cmp qword ptr [found_kind], 0
-    jne .Lpat_array_as_scalar
-    mov rdi, rax
+    jne .Lpat_ref_as_scalar
+    push rax
+    mov rdi, [found_index]
+    call check_read_place       # no direct read under &mut
+    pop rdi
     call emit_mov_var
     ret
 .Lpat_index:                    # IDENT '[' expr ']' -- bounds-checked
@@ -1977,18 +3280,40 @@ parse_atom:
     cmp qword ptr [found], 0
     je .Lpat_undefined
     cmp qword ptr [found_kind], 1
-    jne .Lpat_index_scalar
-    push rax                    # base offset
-    push qword ptr [found_len]  # stack: [len][off]
+    je .Lpat_index_ok
+    cmp qword ptr [found_kind], 4
+    jb .Lpat_index_scalar
+.Lpat_index_ok:
+    push rax                    # base / ptr-slot offset
+    push qword ptr [found_len]
+    push qword ptr [found_kind]
+    push qword ptr [found_index] # stack: [index][kind][len][off]
     call advance                # consume '['
     call parse_expr             # index -> rax
     mov edi, ']'
     call expect_kind
     call advance
+    cmp qword ptr [rsp+8], 1
+    jne .Lpat_index_slice
     mov rdi, [rsp]
+    call check_read_place
+    mov rdi, [rsp+16]
     call emit_bounds_rax
-    mov rdi, [rsp+8]
+    mov rdi, [rsp+24]
     call emit_array_load
+    jmp .Lpat_index_done
+.Lpat_index_slice:
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    call check_ref_use
+    mov rdi, [rsp+24]
+    sub rdi, 8                  # slice length slot
+    call emit_slice_bounds_rax
+    mov rdi, [rsp+24]
+    call emit_slice_load
+.Lpat_index_done:
+    pop rax
+    pop rax
     pop rax
     pop rax
     ret
@@ -1998,8 +3323,14 @@ parse_atom:
     cmp qword ptr [found], 0
     je .Lpat_undefined
     cmp qword ptr [found_kind], 1
-    jne .Lpat_len_scalar
+    je .Lpat_len_ok
+    cmp qword ptr [found_kind], 4
+    jb .Lpat_len_scalar
+.Lpat_len_ok:
+    push rax                    # offset
     push qword ptr [found_len]
+    push qword ptr [found_kind]
+    push qword ptr [found_index] # stack: [index][kind][len][off]
     call advance                # consume '.'
     cmp qword ptr [tok_kind], 257
     jne .Lpat_fail
@@ -2015,14 +3346,37 @@ parse_atom:
     mov edi, ')'
     call expect_kind
     call advance
-    pop rdi
+    cmp qword ptr [rsp+8], 1
+    jne .Lpat_len_slice
+    mov rdi, [rsp]
+    call check_read_place
+    mov rdi, [rsp+16]
     call emit_mov_imm
+    jmp .Lpat_len_done
+.Lpat_len_slice:
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    call check_ref_use
+    mov rdi, [rsp+24]
+    sub rdi, 8                  # slice length slot
+    call emit_mov_var
+.Lpat_len_done:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
     ret
 .Lpat_undefined:
     lea rdi, [msg_undefined_var]
     jmp fail
 .Lpat_array_as_scalar:
     lea rdi, [msg_array_as_scalar]
+    jmp fail
+.Lpat_ref_as_scalar:
+    lea rdi, [msg_ref_as_scalar]
+    jmp fail
+.Lpat_slice_as_scalar:
+    lea rdi, [msg_slice_as_scalar]
     jmp fail
 .Lpat_index_scalar:
     lea rdi, [msg_index_scalar]
@@ -2035,8 +3389,21 @@ parse_atom:
     jmp fail
 
 # parse_call: save_name holds the callee, current token is '('.
-# Emits the call; the return value lands in rax.
+# The signature pre-scan types every argument; temporary borrows
+# live until the call returns.  Emits the call; result in rax.
 parse_call:
+    lea rdi, [save_name]
+    call lookup_fn
+    cmp rax, 0
+    jl .Lpcall_undefined
+    push rax                    # signature index
+    push qword ptr [sig_param_count]
+    push qword ptr [ref_expected]
+    push qword ptr [ref_context]
+    push qword ptr [temp_depth] # borrow checkpoint for this call
+    push 0                      # argument count
+    push 0                      # register slots used
+    # stack: [regs][argc][temp][ctx][expected][params][sig]
     mov rax, [call_depth]       # stash the callee name in its nesting slot
     cmp rax, 64
     jae .Lpat_fail
@@ -2047,15 +3414,43 @@ parse_call:
     call copy_name
     inc qword ptr [call_depth]
     call advance                # consume '('
-    push 0                      # host-stack slot: this call's arg count
     cmp qword ptr [tok_kind], ')'
     je .Lpat_args_done
 .Lpat_arg_loop:
-    call parse_expr
+    mov rax, [rsp+8]
+    cmp rax, [rsp+40]
+    jae .Lpcall_arg_count       # more arguments than parameters
+    mov rax, [rsp+48]
+    imul rax, 6
+    add rax, [rsp+8]
+    lea rcx, [fn_param_kinds]
+    mov rax, [rcx+rax*8]        # expected kind for this argument
+    push rax                    # stack shifts by one slot
+    cmp rax, 0
+    jne .Lpat_ref_arg
+    call parse_expr             # scalar argument -> rax
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
-    inc qword ptr [rsp]         # arg_count++
+    inc qword ptr [rsp+8]       # register slots++
+    jmp .Lpat_arg_done
+.Lpat_ref_arg:
+    mov rdi, [rsp]
+    xor esi, esi                # temporary borrow context
+    call parse_ref_expr         # pointer -> rax, slice len -> rdx
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    inc qword ptr [rsp+8]       # register slots++
+    cmp qword ptr [rsp], 4
+    jb .Lpat_arg_done
+    lea rdi, [s_push_rdx]       # slice length is the next register
+    call out_s
+    inc qword ptr [depth]
+    inc qword ptr [rsp+8]
+.Lpat_arg_done:
+    pop rax                     # expected kind
+    inc qword ptr [rsp+8]       # arg_count++
     cmp qword ptr [tok_kind], ','
     jne .Lpat_args_done
     call advance
@@ -2064,9 +3459,9 @@ parse_call:
     mov edi, ')'
     call expect_kind
     call advance
-    mov rax, [rsp]
-    cmp rax, 6
-    ja .Lpat_fail               # >6 args: stack args are a TODO
+    mov rax, [rsp+8]
+    cmp rax, [rsp+40]
+    jne .Lpcall_arg_count       # fewer arguments than parameters
     mov rax, [rsp]
     dec rax
     mov [tmp_i], rax            # pop args into regs, right to left
@@ -2102,8 +3497,23 @@ parse_call:
     call out_s
 .Lpat_nopad2:
     dec qword ptr [call_depth]
-    pop rax                     # discard the arg-count slot
+    pop rax                     # register slots
+    pop rax                     # argument count
+    pop rdi                     # temporary-borrow checkpoint
+    call release_temps          # argument borrows end at return
+    pop rax
+    mov [ref_context], rax
+    pop rax
+    mov [ref_expected], rax
+    pop rax                     # parameter count
+    pop rax                     # signature index
     ret
+.Lpcall_undefined:
+    lea rdi, [msg_undefined_fn]
+    jmp fail
+.Lpcall_arg_count:
+    lea rdi, [msg_arg_count]
+    jmp fail
 
 # =====================================================================
 # DATA
@@ -2136,7 +3546,25 @@ msg_array_len: .asciz "error: array literal length does not match the declared t
 msg_array_assign: .asciz "error: cannot assign to a whole array (assign an element instead)\n"
 msg_array_as_scalar: .asciz "error: array used as an i64 value (index it or use .len())\n"
 msg_index_scalar: .asciz "error: cannot index a non-array value\n"
-msg_len_scalar: .asciz "error: .len() is only available on arrays\n"
+msg_len_scalar: .asciz "error: .len() is only available on arrays and slices\n"
+msg_duplicate_fn: .asciz "error: duplicate function definition\n"
+msg_undefined_fn: .asciz "error: undefined function\n"
+msg_arg_count: .asciz "error: wrong number of arguments\n"
+msg_type_mismatch: .asciz "error: type mismatch\n"
+msg_borrow_conflict: .asciz "error: borrow conflict (value is already borrowed)\n"
+msg_borrow_immutable: .asciz "error: cannot borrow an immutable value as mutable (declare it with let mut)\n"
+msg_use_moved: .asciz "error: use of moved mutable reference\n"
+msg_mut_through_shared: .asciz "error: cannot borrow as mutable through a shared reference\n"
+msg_ref_as_scalar: .asciz "error: reference used as an i64 value (dereference it with *)\n"
+msg_slice_as_scalar: .asciz "error: slice used as an i64 value (index it or use .len())\n"
+msg_ref_assign: .asciz "error: cannot assign to a whole reference or slice yet (declare a new binding)\n"
+msg_array_param: .asciz "error: arrays cannot be parameters yet (pass a slice: &[i64] or &mut [i64])\n"
+msg_return_type: .asciz "error: functions return i64 only for now (references cannot escape yet)\n"
+msg_main_missing: .asciz "error: program must define fn main() -> i64\n"
+msg_too_many_fns: .asciz "error: too many functions (max 64)\n"
+msg_ref_to_ref: .asciz "error: reference to a reference is not supported yet (use &*name to reborrow)\n"
+msg_deref_assign_shared: .asciz "error: cannot assign through a shared reference\n"
+msg_slice_assign_shared: .asciz "error: cannot assign through a shared slice\n"
 
 s_kw_fn:     .asciz "fn"
 s_kw_let:    .asciz "let"
@@ -2155,8 +3583,9 @@ s_kw_loop:   .asciz "loop"
 s_kw_true:   .asciz "true"
 s_kw_false:  .asciz "false"
 s_len:       .asciz "len"
+s_main:      .asciz "main"
 
-sym_chars:   .asciz "+-*/%(){}[];:,=<>!."
+sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&"
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
@@ -2209,6 +3638,26 @@ s_bounds_rcx: .asciz ", %rcx\n    jae _ferro_panic\n"
 s_array_load_suf: .asciz "(%rbp,%rax,8), %rax\n"
 s_array_store_suf: .asciz "(%rbp,%rcx,8)\n"
 s_pop_rcx:    .asciz "    pop %rcx\n"
+s_lea_var:    .asciz "    lea -"
+s_mov_rdx_imm: .asciz "    mov $"
+s_mov_rdx_suf: .asciz ", %rdx\n"
+s_store_rdx_pre: .asciz "    mov %rdx, -"
+s_load_rdx_suf: .asciz "(%rbp), %rdx\n"
+s_push_rdx:   .asciz "    push %rdx\n"
+s_deref_rax:  .asciz "    mov (%rax), %rax\n"
+s_store_deref_rcx: .asciz "    mov %rax, (%rcx)\n"
+s_cmp_var_pre: .asciz "    cmp -"
+s_slice_bounds_suf: .asciz "(%rbp), %rax\n    jae _ferro_panic\n"
+s_slice_load_pre: .asciz "    mov -"
+s_slice_load_suf: .asciz "(%rbp), %rcx\n    mov (%rcx,%rax,8), %rax\n"
+s_slice_store_suf: .asciz "(%rbp), %rdx\n    mov %rax, (%rdx,%rcx,8)\n"
+s_lea_elem_suf: .asciz "(%rbp,%rax,8), %rax\n"
+s_lea_slice_elem_suf: .asciz "(%rbp), %rcx\n    lea (%rcx,%rax,8), %rax\n"
+s_range_end_check: .asciz "    cmp %rax, %rcx\n    ja _ferro_panic\n    mov %rax, %rdx\n    sub %rcx, %rdx\n"
+s_range_bounds_rax: .asciz ", %rax\n    ja _ferro_panic\n"
+s_range_slice_bounds_suf: .asciz "(%rbp), %rax\n    ja _ferro_panic\n"
+s_range_ptr_suf: .asciz "(%rbp), %rax\n    lea (%rax,%rcx,8), %rax\n"
+s_range_slice_ptr_suf: .asciz "(%rbp), %rax\n    lea (%rax,%rcx,8), %rax\n"
 s_pop_pre:    .asciz "    pop "
 s_call_pre:   .asciz "    call "
 s_pad_sub:    .asciz "    sub $8, %rsp\n"
@@ -2232,12 +3681,24 @@ fn_name:    .skip 64
 let_name:   .skip 64
 save_name:  .skip 64
 assign_name: .skip 64
+borrow_name: .skip 64
 var_names:  .skip 2048          # 32 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
+fn_names:   .skip 4096          # 64 functions x 64 bytes
 var_offs:   .skip 256           # 32 qwords
-var_muts:   .skip 256           # 32 qwords: 1 = mutable
-var_kinds:  .skip 256           # 32 qwords: 0 = i64, 1 = [i64; N]
+var_muts:   .skip 256           # 32 qwords: 1 = mutable binding
+var_kinds:  .skip 256           # 32 qwords: 0=i64 1=array 2=&i64
+                                # 3=&mut i64 4=&[i64] 5=&mut [i64]
 var_lens:   .skip 256           # 32 qwords: array length (1 for i64)
+var_shared_borrows: .skip 256   # active shared borrows of this place
+var_mut_borrowed: .skip 256     # 1 = an active &mut borrow exists
+var_borrow_origin: .skip 256    # place this reference borrows, or -1
+var_borrow_mode: .skip 256      # 0=none 1=shared 2=mutable
+var_moved:  .skip 256           # 1 = &mut moved away, unusable
+fn_param_counts: .skip 512      # 64 qwords
+fn_param_kinds: .skip 3072      # 64 functions x 6 param kinds
+temp_origins: .skip 512         # 64 temporary borrows
+temp_modes: .skip 512
 loop_starts: .skip 256          # 32 nested loops x start label
 loop_ends:  .skip 256           # 32 nested loops x end label
 
@@ -2257,6 +3718,19 @@ found:      .skip 8
 found_mut:  .skip 8
 found_kind: .skip 8
 found_len:  .skip 8
+found_index: .skip 8
+type_kind:  .skip 8
+type_len:   .skip 8
+fn_count:   .skip 8
+sig_index:  .skip 8
+sig_param_count: .skip 8
+expr_kind:  .skip 8
+expr_origin: .skip 8
+expr_mode:  .skip 8
+ref_expected: .skip 8
+ref_context: .skip 8             # 0=temporary borrow 1=let-owned
+temp_depth: .skip 8
+scope_i:    .skip 8
 let_mut:    .skip 8
 let_kind:   .skip 8
 let_len:    .skip 8

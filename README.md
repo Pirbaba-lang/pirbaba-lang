@@ -8,16 +8,15 @@ the whole toolchain is assembly + syscalls.
 > Honest framing: **"as safe as Rust and as fast as C" is a multi-year
 > project.** What exists today is the working spine — source → asm
 > compiler → assembly → assembler/linker → running binary — with
-> control flow, mutation, lexical scopes, short-circuit logic and
-> bounds-checked arrays. References and the borrow checker (the
-> genuinely hard part of "safe as Rust") are next, in the assembly
-> compiler itself.
+> control flow, mutation, lexical scopes, bounds-checked arrays,
+> references, slices and a first lexical borrow checker. Heap
+> ownership, unsafe hardware access and self-hosting are next.
 
 ## Run it
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 91 end-to-end tests
+$ make -C asm test            # 128 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -38,7 +37,8 @@ ferrum/
 │   ├── forty_two.f      # let bindings + return
 │   ├── helpers.f        # a helper function called from main
 │   ├── control_flow.f   # loop, break/continue, let mut
-│   └── arrays.f         # bounds-checked [i64; N] arrays
+│   ├── arrays.f         # bounds-checked [i64; N] arrays
+│   └── references.f     # references, slices, borrow checker
 └── asm/
     ├── ferroc.s         # THE COMPILER (pure x86-64 asm, syscalls only)
     ├── Makefile         # make / make test / make clean
@@ -56,7 +56,7 @@ which is much simpler in bare asm:
 |---|---|---|
 | 1. Lexer | `advance()` | characters → one "current token" in globals |
 | 2. Parser + codegen | `parse_*()` | tokens → asm text appended to `out_buf` |
-| 3. Checks | `lookup_var()` etc. | undefined/immutable variables, scopes, array types, arg counts |
+| 3. Checks | signature scan, `lookup_var()`, borrow checker | typed calls, scopes, array/reference/slice types, borrow conflicts |
 | 4. Emit helpers | `out_s`/`out_int`/`emit_*` | instruction templates → output buffer |
 | 5. Assemble+link | `as` + `ld` (via `build.sh`) | asm → binary with `runtime.s` |
 
@@ -70,12 +70,20 @@ Key ideas (full list in `asm/README-ASM.md`):
   stack slots. Arrays occupy consecutive slots with element 0 at the
   lowest address, and every `a[i]` emits an unsigned compare against
   the length plus `jae _ferro_panic` (so negative indexes panic too).
-- **Calls:** args evaluated, pushed, popped into `%rdi %rsi %rdx %rcx
-  %r8 %r9` (max 6). A `depth` counter tracks scratch pushes so `%rsp`
-  stays 16-byte aligned across emitted calls.
+- **Calls:** a signature pre-scan types every argument (including
+  forward calls). Args are evaluated, pushed, popped into
+  `%rdi %rsi %rdx %rcx %r8 %r9` (max 6 registers; a slice is a fat
+  pointer and takes two). A `depth` counter tracks scratch pushes so
+  `%rsp` stays 16-byte aligned across emitted calls.
+- **Borrow checker:** each place tracks active shared borrows and
+  whether a `&mut` borrow is active. Many `&` XOR one `&mut`; direct
+  reads are rejected under `&mut`, direct writes under any borrow,
+  `&` copies and `&mut` moves. Borrows end at scope exit, call
+  return, statement end or condition end (lexical, like pre-NLL
+  Rust — conservative, never unsound).
 - **All compiler state lives in memory globals.** After any `call`,
   reload from memory; values that must survive recursion are pushed
-  on the stack. That discipline is what makes a 2,275-line asm
+  on the stack. That discipline is what makes a 3,747-line asm
   program tractable.
 
 ### A program looks like:
@@ -104,8 +112,21 @@ fn main() -> i64 {
   nested blocks with lexical scope and shadowing
 - `+ - * / %`, `< > <= >= == !=`, short-circuit `&&` / `||`, unary
   `-` / `!` / `+`, `true` / `false`, correct precedence and parentheses
-- Functions with up to 6 `i64` arguments, calls (incl. nesting,
-  recursion and call statements)
+- Functions with up to 6 argument registers, calls (incl. nesting,
+  recursion, forward references and call statements); signatures are
+  checked, so unknown functions and wrong argument counts/types are
+  compile errors. Functions return `i64` only for now
+- References `&i64` / `&mut i64` and slices `&[i64]` / `&mut [i64]`:
+  borrow a scalar, an element (`&mut a[i]`), a whole array (`&a`) or
+  a subslice (`&a[1..3]`, `&a[1..]`, `&a[..2]`); dereference with
+  `*r`, assign through `&mut`, index and `.len()` slices with the
+  same bounds checks as arrays, reborrow with `&*m` / `&mut *m`, and
+  pass slices/references across function calls. The lexical borrow
+  checker rejects conflicting borrows, mutation through shared
+  references, borrowing an immutable value as `&mut`, and
+  use-after-move of a `&mut`. References cannot escape a function
+  yet (no reference return types), so dangling references are
+  rejected by construction
 - Fixed-size `[i64; N]` arrays: list literals `[10, 20, 12]`, repeat
   literals `[0; 4]`, `.len()`, element assignment/compound assignment
   on `let mut` arrays. **Every index is bounds-checked** — reads and
@@ -117,26 +138,29 @@ fn main() -> i64 {
 
 ## Roadmap — memory safety first
 
-1. **References, slices & borrow checker (in `ferroc.s`)** —
-   `&T`/`&mut T`, `&[i64]` so arrays can cross function calls,
-   ownership and move semantics, dangling-reference rejection. The
-   hard core of "safe as Rust".
-2. **Unsafe escape hatch** — `unsafe { }`, raw pointers, MMIO and
+1. **Unsafe escape hatch** — `unsafe { }`, raw pointers, MMIO and
    inline assembly, explicit and auditable only. Unchecked indexing
    only ever lives here.
-3. **More types & aggregates** — `i32`/`u8`/`bool` as real distinct
-   types, structs, enums/`Option<T>`, `match`, `for`.
+2. **More types & aggregates** — `i32`/`u8`/`bool` as real distinct
+   types, structs, enums/`Option<T>`, `match`, `for`, strings.
+3. **Ownership & heap** — explicit allocator, `Box`/`Vec`/`String`
+   in an opt-in std, deterministic drop. Still no GC, ever.
 4. **Compiler completeness** — exact frame sizing (the current slice
    reserves a fixed 256 bytes = 32 i64 slots), stack arguments
-   beyond 6, error positions, function-signature checking.
-5. **Self-hosting** — port `ferroc.s` to Ferrum source, compiled by
-   `ferroc` itself bootstrapped from the asm version. The milestone.
+   beyond 6 registers, error positions, modules.
+5. **Self-hosting — the endgame.** Ferrum will be written by Ferrum
+   itself: rewrite the compiler in Ferrum source, compile it with
+   the asm `ferroc` (stage 0), then have that compiler compile
+   itself (stage 1 → stage 2) until the asm version is only the
+   bootstrap seed. Feature priority serves this: slices/strings,
+   structs/enums/`match`, file/syscall std, modules and dynamic
+   collections are what writing the compiler in Ferrum needs.
 
 ## Adding a feature: the recipe
 
 1. **Lexer** (`advance()`) — only if it needs new tokens.
 2. **Parser** (`parse_*`) — a new case, or a new function per grammar rule.
-3. **Checks** — slot/arg checks near `lookup_var()`; borrow rules
-   will extend this into `ferroc.s`'s checker section.
+3. **Checks** — slot/arg checks near `lookup_var()` and the borrow
+   checker section in `ferroc.s`.
 4. **Codegen** — emit via the `emit_*` helpers / instruction templates.
 5. **Test** — one case in `asm/tests/run_tests.sh` checking the exit code.

@@ -85,6 +85,7 @@ check_file 42 "$ASM_DIR/../examples/forty_two.f"
 check_file 42 "$ASM_DIR/../examples/helpers.f"
 check_file 42 "$ASM_DIR/../examples/control_flow.f"
 check_file 42 "$ASM_DIR/../examples/arrays.f"
+check_file 42 "$ASM_DIR/../examples/references.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -670,6 +671,289 @@ fn main() -> i64 {
     let a: [i64; 2] = [40, 2];
     return id(a);
 }
+EOF
+
+# ---- references, slices and the borrow checker -----------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let r: &i64 = &x;
+    return *r;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 40;
+    {
+        let m: &mut i64 = &mut x;
+        *m += 2;
+    }
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 21;
+    let r: &i64 = &x;
+    let r2: &i64 = r;
+    return *r + *r2;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 40;
+    {
+        let m: &mut i64 = &mut x;
+        let m2: &mut i64 = m;
+        *m2 += 2;
+    }
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 40;
+    {
+        let m: &mut i64 = &mut x;
+        {
+            let r: &i64 = &*m;
+        }
+        *m += 2;
+    }
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn sum(s: &[i64]) -> i64 {
+    let mut total: i64 = 0;
+    let mut i: i64 = 0;
+    while i < s.len() {
+        total += s[i];
+        i += 1;
+    }
+    return total;
+}
+fn main() -> i64 {
+    let a: [i64; 4] = [10, 20, 5, 7];
+    return sum(&a);
+}
+EOF
+check 42 <<'EOF'
+fn fill(s: &mut [i64]) -> i64 {
+    s[0] = 20;
+    s[1] += 22;
+    return s.len();
+}
+fn main() -> i64 {
+    let mut a: [i64; 2] = [0, 0];
+    let n: i64 = fill(&mut a);
+    return a[0] + a[1] + n - 2;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 4] = [1, 20, 22, 4];
+    let part: &[i64] = &a[1..3];
+    return part[0] + part[1] + part.len() - 2;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 4] = [1, 20, 22, 4];
+    let tail: &[i64] = &a[1..];
+    let head: &[i64] = &tail[..2];
+    let empty: &[i64] = &a[4..4];
+    return head[0] + head[1] + empty.len();
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 3] = [1, 40, 1];
+    {
+        let m: &mut i64 = &mut a[1];
+        *m += 2;
+    }
+    return a[1];
+}
+EOF
+check 42 <<'EOF'
+fn read(r: &i64) -> i64 { return *r; }
+fn main() -> i64 {
+    let mut x: i64 = 40;
+    let m: &mut i64 = &mut x;
+    let v: i64 = read(m);
+    *m += 2;
+    return v + 2;
+}
+EOF
+check 42 <<'EOF'
+fn bump(r: &mut i64) -> i64 {
+    *r += 1;
+    return 0;
+}
+fn main() -> i64 {
+    let mut x: i64 = 41;
+    let m: &mut i64 = &mut x;
+    let z: i64 = bump(m);
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 0;
+    while *&x < 42 {
+        x += 1;
+    }
+    return x;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    return later(40) + 2;
+}
+fn later(x: i64) -> i64 { return x; }
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [1, 2];
+    let s: &[i64] = &a;
+    return s[2];
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [1, 2];
+    let s: &[i64] = &a[1..3];
+    return s.len();
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [1, 2];
+    let s: &[i64] = &a[2..1];
+    return s.len();
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 2] = [1, 2];
+    let m: &mut i64 = &mut a[5];
+    return *m;
+}
+EOF
+# Borrow conflicts and type errors must be compile errors.
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 1;
+    let r: &i64 = &x;
+    x = 42;
+    return *r;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 1;
+    let m: &mut i64 = &mut x;
+    return x + *m;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 1;
+    let a: &mut i64 = &mut x;
+    let b: &mut i64 = &mut x;
+    return *a + *b;
+}
+EOF
+check_fails <<'EOF'
+fn f(a: &mut i64, b: &i64) -> i64 { return *b; }
+fn main() -> i64 {
+    let mut x: i64 = 1;
+    return f(&mut x, &x);
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 1;
+    let m: &mut i64 = &mut x;
+    return *m;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 1;
+    let r: &i64 = &x;
+    *r = 42;
+    return x;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 1] = [1];
+    let s: &[i64] = &a;
+    s[0] = 42;
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 40;
+    let m: &mut i64 = &mut x;
+    let m2: &mut i64 = m;
+    return *m + *m2;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let r: &i64 = &x;
+    let m: &mut i64 = &mut *r;
+    return *m;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    let r: &i64 = &x;
+    return r;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 1] = [42];
+    let s: &[i64] = &a;
+    return s;
+}
+EOF
+check_fails <<'EOF'
+fn nope() -> i64 { return 1; }
+fn nope() -> i64 { return 2; }
+fn main() -> i64 { return nope(); }
+EOF
+check_fails <<'EOF'
+fn f() -> i64 { return 42; }
+EOF
+check_fails <<'EOF'
+fn main() -> i64 { return missing(1); }
+EOF
+check_fails <<'EOF'
+fn f(a: i64) -> i64 { return a; }
+fn main() -> i64 { return f(1, 2); }
+EOF
+check_fails <<'EOF'
+fn f(a: &i64) -> i64 { return *a; }
+fn main() -> i64 { return f(42); }
+EOF
+check_fails <<'EOF'
+fn f(a: [i64; 2]) -> i64 { return a[0]; }
+fn main() -> i64 { return 42; }
+EOF
+check_fails <<'EOF'
+fn f() -> &i64 {
+    let x: i64 = 42;
+    return &x;
+}
+fn main() -> i64 { return 0; }
 EOF
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
