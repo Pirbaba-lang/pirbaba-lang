@@ -118,6 +118,7 @@ check_file 42 "$ASM_DIR/../examples/structs.f"
 check_file 42 "$ASM_DIR/../examples/bitwise.f"
 check_file 42 "$ASM_DIR/../examples/bool.f"
 check_file 42 "$ASM_DIR/../examples/hello.f"
+check_file 42 "$ASM_DIR/../examples/types.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1543,6 +1544,44 @@ fn deep(n: i64) -> i64 {
     return deep(n - 1) + a[63];
 }
 fn main() -> i64 { return deep(100); }
+EOF
+
+# ---- u8 and usize ----------------------------------------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut b: u8 = 250;
+    b += 5;
+    let n: usize = (0 - 1) as usize;
+    if b == 255 && n > 0 && (n as i64) == 0 - 1 {
+        return 42;
+    }
+    return 0;
+}
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 {
+    let b: u8 = 255;
+    return (b + 1) as i64;
+}
+EOF
+check_fails_with "out of range for u8" <<'EOF'
+fn main() -> i64 {
+    let b: u8 = 256;
+    return b as i64;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let b: u8 = 10;
+    let x: i64 = 5;
+    return b + x;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let n: usize = 5;
+    return n;
+}
 EOF
 
 # ---- error positions: line/column in every compiler error ----------
