@@ -1,6 +1,6 @@
 # Pirba — a start
 
-A tiny compiler that turns `.pir` source into a real x86-64 Linux binary,
+A tiny compiler that turns `.prr` source into a real x86-64 Linux binary,
 emitting assembly directly (no LLVM, no C, no libc). **The compiler
 itself is written in hand-written x86-64 assembly** (`asm/pirbac.s`) —
 the whole toolchain is assembly + syscalls.
@@ -18,7 +18,7 @@ the whole toolchain is assembly + syscalls.
 ```console
 $ make -C asm                 # as + ld pirbac.s -> asm/pirbac
 $ make -C asm test            # 238 end-to-end tests
-$ asm/build.sh examples/forty_two.pir ./forty_two
+$ asm/build.sh examples/forty_two.prr ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
 exit=42
@@ -26,7 +26,7 @@ exit=42
 
 The program's answer is its **exit code** (the OS keeps the low 8 bits,
 so answers are shown modulo 256). Or stop halfway and look at the
-generated assembly: `asm/pirbac examples/forty_two.pir out.s`.
+generated assembly: `asm/pirbac examples/forty_two.prr out.s`.
 
 ## Layout
 
@@ -35,12 +35,12 @@ pirba/
 ├── runtime.s            # hand-written runtime: _start, exit syscall,
 │                        # _pirba_panic (prints message, exits 1)
 ├── examples/
-│   ├── forty_two.pir      # let bindings + return
-│   ├── helpers.pir        # a helper function called from main
-│   ├── control_flow.pir   # loop, break/continue, let mut
-│   ├── arrays.pir         # bounds-checked [i64; N] arrays
-│   ├── references.pir     # references, slices, borrow checker
-│   └── unsafe.pir         # unsafe, raw pointers, MMIO
+│   ├── forty_two.prr      # let bindings + return
+│   ├── helpers.prr        # a helper function called from main
+│   ├── control_flow.prr   # loop, break/continue, let mut
+│   ├── arrays.prr         # bounds-checked [i64; N] arrays
+│   ├── references.prr     # references, slices, borrow checker
+│   └── unsafe.prr         # unsafe, raw pointers, MMIO
 ├── learning/            # বাংলায় শেখার পাতা (HTML/CSS/JS, updated every commit)
 └── asm/
     ├── pirbac.s         # THE COMPILER (pure x86-64 asm, syscalls only)
@@ -168,14 +168,14 @@ fn main() -> i64 {
   precedence; shift counts ≥ 64 or negative panic instead of
   masking), plus binary literals (`0b1010`, underscores allowed)
   alongside hex. Errors carry line/column positions
-- Include-style modules: a `mod util;` line splices `util.pir`
+- Include-style modules: a `mod util;` line splices `util.prr`
   (beside the input file) into the program; modules may include
   modules. See `examples/modules/`
 - String literals and `&str`: `"Hi Pirba!\n"` with escapes,
   `.len()`, bounds-checked byte indexing `s[0]`, pass-by-value fat
   pointers; bytes live in `.rodata`
 - `syscall(num, a1, a2, a3)` intrinsic inside `unsafe` — direct
-  kernel access with no libc; `examples/hello.pir` writes
+  kernel access with no libc; `examples/hello.prr` writes
   `Hi Pirba!` through a Pirba-written `write` wrapper
 - Integer overflow traps: `+ - *`, unary `-` and `INT_MIN / -1`
   panic with a message instead of wrapping silently (wrapping

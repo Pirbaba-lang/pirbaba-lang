@@ -1,4 +1,4 @@
-// stage1/codegen.pir -- output buffer for emitted assembly text.
+// stage1/codegen.prr -- output buffer for emitted assembly text.
 
 struct Out {
     base: i64,

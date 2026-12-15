@@ -1,4 +1,4 @@
-// std/string.pir -- owned growable string, written in Pirba.
+// std/string.prr -- owned growable string, written in Pirba.
 // Include with:  mod ../../std/string;
 
 struct String {

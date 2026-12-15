@@ -1,4 +1,4 @@
-// std/alloc.pir -- bump (arena) allocator, written in Pirba.
+// std/alloc.prr -- bump (arena) allocator, written in Pirba.
 //
 // The roadmap's allocation model: no GC, no hidden allocator.
 // An arena owns one mmap'd region; allocation bumps a cursor,

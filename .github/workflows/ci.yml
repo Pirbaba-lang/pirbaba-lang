@@ -22,8 +22,8 @@ jobs:
         shell: bash
         run: |
           set -u
-          for example in examples/*.pir; do
-            name="$(basename "$example" .pir)"
+          for example in examples/*.prr; do
+            name="$(basename "$example" .prr)"
             asm/build.sh "$example" "/tmp/pirba-$name"
             code=0
             "/tmp/pirba-$name" || code=$?
@@ -42,12 +42,12 @@ jobs:
         shell: bash
         run: |
           make -C asm
-          asm/pirbac stage1/arm.pir /tmp/arm.s
+          asm/pirbac stage1/arm.prr /tmp/arm.s
           as runtime.s -o /tmp/rt.o
           as /tmp/arm.s -o /tmp/arm.o
           ld /tmp/rt.o /tmp/arm.o -o /tmp/pirbac-arm
-          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/armprog.pir
-          /tmp/pirbac-arm /tmp/armprog.pir > /tmp/armprog.s
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/armprog.prr
+          /tmp/pirbac-arm /tmp/armprog.prr > /tmp/armprog.s
           aarch64-linux-gnu-as /tmp/armprog.s -o /tmp/armprog.o
           aarch64-linux-gnu-ld /tmp/armprog.o -o /tmp/armprog
           code=0
@@ -66,12 +66,12 @@ jobs:
         shell: bash
         run: |
           make -C asm
-          asm/pirbac stage1/riscv.pir /tmp/rv.s
+          asm/pirbac stage1/riscv.prr /tmp/rv.s
           as runtime.s -o /tmp/rt.o
           as /tmp/rv.s -o /tmp/rv.o
           ld /tmp/rt.o /tmp/rv.o -o /tmp/pirbac-riscv
-          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/rvprog.pir
-          /tmp/pirbac-riscv /tmp/rvprog.pir > /tmp/rvprog.s
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/rvprog.prr
+          /tmp/pirbac-riscv /tmp/rvprog.prr > /tmp/rvprog.s
           riscv64-linux-gnu-as /tmp/rvprog.s -o /tmp/rvprog.o
           riscv64-linux-gnu-ld /tmp/rvprog.o -o /tmp/rvprog
           code=0
@@ -90,11 +90,11 @@ jobs:
         shell: bash
         run: |
           make -C asm
-          asm/pirbac stage1/wasm.pir /tmp/w.s
+          asm/pirbac stage1/wasm.prr /tmp/w.s
           as runtime.s -o /tmp/rt.o
           as /tmp/w.s -o /tmp/w.o
           ld /tmp/rt.o /tmp/w.o -o /tmp/pirbac-wasm
-          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/wprog.pir
-          /tmp/pirbac-wasm /tmp/wprog.pir > /tmp/wprog.wat
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/wprog.prr
+          /tmp/pirbac-wasm /tmp/wprog.prr > /tmp/wprog.wat
           wat2wasm /tmp/wprog.wat -o /tmp/wprog.wasm
           node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync('/tmp/wprog.wasm')).then(r=>{const v=Number(r.instance.exports.main());console.log('wasm main returned',v);process.exit(v===42?0:1)})"

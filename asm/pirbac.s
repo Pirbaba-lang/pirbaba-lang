@@ -2,8 +2,8 @@
 # pirbac.s -- the Pirba compiler, written in hand-written x86-64 asm.
 #
 # No libc, syscalls only.  This one assembly file assembles (as + ld)
-# into a standalone compiler binary that reads a .pir file and writes a
-# .s file:  pirbac input.pir output.s
+# into a standalone compiler binary that reads a .prr file and writes a
+# .s file:  pirbac input.prr output.s
 #
 # Pipeline inside this file (stages fused where asm makes fusion
 # cheaper -- the parser emits code as it goes, single pass):
@@ -62,7 +62,7 @@
     .global _start
 
 # ---------------------------------------------------------------------
-# _start: pirbac <input.pir> <output.s>
+# _start: pirbac <input.prr> <output.s>
 #   stack at entry: [rsp]=argc, [rsp+8]=argv[0], [rsp+16]=argv[1], ...
 # ---------------------------------------------------------------------
 _start:
@@ -2577,7 +2577,7 @@ scan_one_signature:
     jmp fail
 
 # expand_mods: include-style modules.  A line `mod name;` is
-# replaced by the contents of name.pir beside the input file.
+# replaced by the contents of name.prr beside the input file.
 # Repeated passes (max 8) allow modules to include modules.
 expand_mods:
     push rbx
@@ -2734,7 +2734,7 @@ expand_mods:
     lea rdi, [msg_src_big]
     call fail
 
-# lem_splice_module: append <input-dir>/<mod_name>.pir to exp_buf.
+# lem_splice_module: append <input-dir>/<mod_name>.prr to exp_buf.
 lem_splice_module:
     push rbx
     push r12
@@ -2776,7 +2776,7 @@ lem_splice_module:
 .Lem_path_ext:
     mov byte ptr [rdi+rcx], '.'
     mov byte ptr [rdi+rcx+1], 'p'
-    mov byte ptr [rdi+rcx+2], 'i'
+    mov byte ptr [rdi+rcx+2], 'r'
     mov byte ptr [rdi+rcx+3], 'r'
     mov byte ptr [rdi+rcx+4], 0
     # open + read append
@@ -7996,13 +7996,13 @@ parse_call:
 # DATA
 # =====================================================================
     .section .rodata
-msg_usage:      .asciz "usage: pirbac <input.pir> <output.s>\n"
+msg_usage:      .asciz "usage: pirbac <input.prr> <output.s>\n"
 msg_loc_line:   .asciz " (line "
 msg_loc_col:    .asciz ", column "
 msg_open_in:    .asciz "error: cannot open input file\n"
 msg_read:       .asciz "error: cannot read input file\n"
 msg_src_big:    .asciz "error: source file too large (max 262144 bytes)\n"
-msg_mod_open: .asciz "error: cannot open module file (mod name; needs name.pir beside the input)\n"
+msg_mod_open: .asciz "error: cannot open module file (mod name; needs name.prr beside the input)\n"
 msg_mod_syntax: .asciz "error: malformed mod declaration (want: mod name;)\n"
 msg_dup_const: .asciz "error: duplicate constant name\n"
 msg_out_big:    .asciz "error: generated assembly too large\n"
