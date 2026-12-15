@@ -831,7 +831,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 28
+    cmp r12, 30
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -2319,6 +2319,18 @@ scan_signatures:
 .Lss_loop:
     cmp qword ptr [tok_kind], 0
     je .Lss_done
+    lea rdi, [s_kw_impl]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lss_impl
+    lea rdi, [s_kw_trait]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lss_trait
+    cmp qword ptr [tok_kind], '}'
+    jne .Lss_fn_check
+    mov byte ptr [impl_prefix], 0
+.Lss_fn_check:
     lea rdi, [s_kw_fn]
     call tok_is_kw
     test eax, eax
@@ -2326,6 +2338,54 @@ scan_signatures:
     call scan_one_signature
     jmp .Lss_loop
 .Lss_skip:
+    call advance
+    jmp .Lss_loop
+.Lss_impl:
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lss_loop
+    lea rdi, [impl_prefix]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [s_kw_for]
+    call tok_is_kw
+    test eax, eax
+    jz .Lss_impl_brace
+    call advance
+    lea rdi, [impl_prefix]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+.Lss_impl_brace:
+    cmp qword ptr [tok_kind], '{'
+    je .Lss_loop
+    call advance
+    jmp .Lss_impl_brace
+.Lss_trait:
+    call advance
+.Lss_trait_brace:
+    cmp qword ptr [tok_kind], '{'
+    je .Lss_trait_body
+    call advance
+    jmp .Lss_trait_brace
+.Lss_trait_body:
+    push 0
+.Lss_trait_loop:
+    cmp qword ptr [tok_kind], '{'
+    jne .Lss_trait_not_open
+    inc qword ptr [rsp]
+.Lss_trait_not_open:
+    cmp qword ptr [tok_kind], '}'
+    jne .Lss_trait_next
+    dec qword ptr [rsp]
+    cmp qword ptr [rsp], 0
+    je .Lss_trait_done
+.Lss_trait_next:
+    call advance
+    jmp .Lss_trait_loop
+.Lss_trait_done:
+    pop rax
     call advance
     jmp .Lss_loop
 .Lss_done:
@@ -2346,6 +2406,37 @@ scan_signatures:
     lea rdi, [msg_main_missing]
     jmp fail
 
+# apply_impl_prefix: fn_name = impl_prefix + '_' + fn_name if set
+apply_impl_prefix:
+    cmp byte ptr [impl_prefix], 0
+    je .Laip_done
+    lea rdi, [tmp_name]
+    lea rsi, [fn_name]
+    call copy_name
+    lea rdi, [fn_name]
+    lea rsi, [impl_prefix]
+    call copy_name
+    lea rcx, [fn_name]
+.Lap_len:
+    cmp byte ptr [rcx], 0
+    je .Lap_us
+    inc rcx
+    jmp .Lap_len
+.Lap_us:
+    mov byte ptr [rcx], '_'
+    inc rcx
+    lea rdx, [tmp_name]
+.Lap_copy:
+    mov al, [rdx]
+    mov [rcx], al
+    test al, al
+    jz .Laip_done
+    inc rcx
+    inc rdx
+    jmp .Lap_copy
+.Laip_done:
+    ret
+
 scan_one_signature:
     call advance                # consume 'fn'
     cmp qword ptr [tok_kind], 257
@@ -2353,6 +2444,7 @@ scan_one_signature:
     lea rdi, [fn_name]
     lea rsi, [tok_name]
     call copy_name
+    call apply_impl_prefix
     lea rdi, [fn_name]
     call lookup_fn
     cmp rax, 0
@@ -2877,6 +2969,14 @@ parse_program:
     call tok_is_kw
     test eax, eax
     jnz .Lpp_const_decl
+    lea rdi, [s_kw_impl]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpp_impl
+    lea rdi, [s_kw_trait]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpp_trait
     call parse_fn
     jmp .Lpp_loop
 .Lpp_struct_decl:
@@ -2887,6 +2987,60 @@ parse_program:
     jmp .Lpp_loop
 .Lpp_const_decl:
     call parse_const_decl
+    jmp .Lpp_loop
+.Lpp_impl:
+    call advance
+    lea rdi, [impl_prefix]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [s_kw_for]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpp_impl_brace
+    call advance
+    lea rdi, [impl_prefix]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+.Lpp_impl_brace:
+    mov edi, '{'
+    call expect_kind
+    call advance
+.Lpp_impl_loop:
+    cmp qword ptr [tok_kind], '}'
+    je .Lpp_impl_done
+    call parse_fn
+    jmp .Lpp_impl_loop
+.Lpp_impl_done:
+    call advance
+    mov byte ptr [impl_prefix], 0
+    jmp .Lpp_loop
+.Lpp_trait:
+    call advance
+.Lpp_trait_brace:
+    cmp qword ptr [tok_kind], '{'
+    je .Lpp_trait_body
+    call advance
+    jmp .Lpp_trait_brace
+.Lpp_trait_body:
+    push 0
+.Lpp_trait_loop:
+    cmp qword ptr [tok_kind], '{'
+    jne .Lpp_trait_not_open
+    inc qword ptr [rsp]
+.Lpp_trait_not_open:
+    cmp qword ptr [tok_kind], '}'
+    jne .Lpp_trait_next
+    dec qword ptr [rsp]
+    cmp qword ptr [rsp], 0
+    je .Lpp_trait_done
+.Lpp_trait_next:
+    call advance
+    jmp .Lpp_trait_loop
+.Lpp_trait_done:
+    pop rax
+    call advance
     jmp .Lpp_loop
 .Lpp_done:
     call emit_string_pool
@@ -2957,6 +3111,7 @@ parse_fn:
     lea rdi, [fn_name]
     lea rsi, [tok_name]
     call copy_name
+    call apply_impl_prefix
     call advance                # consume name
     mov edi, '('
     call expect_kind
@@ -7260,7 +7415,7 @@ parse_atom:
     lea rsi, [field_name]
     call find_field
     cmp rax, 0
-    jl .Lpat_unknown_field
+    jl .Lpat_method_call
     push rax                    # field index; [field][index][kind][len][off]
     cmp qword ptr [rsp+16], 8
     jne .Lpat_field_ref
@@ -7272,6 +7427,44 @@ parse_atom:
     sub rdi, rax
     call emit_mov_var
     jmp .Lpat_field_done
+.Lpat_method_call:
+    cmp qword ptr [tok_kind], '('
+    jne .Lpat_unknown_field
+    mov rax, [rsp+16]
+    shl rax, 6
+    lea rsi, [struct_names]
+    add rsi, rax
+    lea rdi, [save_name]
+    call copy_name
+    lea rcx, [save_name]
+.Lmeth_len:
+    cmp byte ptr [rcx], 0
+    je .Lmeth_us
+    inc rcx
+    jmp .Lmeth_len
+.Lmeth_us:
+    mov byte ptr [rcx], '_'
+    inc rcx
+    lea rdx, [field_name]
+.Lmeth_copy:
+    mov al, [rdx]
+    mov [rcx], al
+    test al, al
+    jz .Lmeth_done
+    inc rcx
+    inc rdx
+    jmp .Lmeth_copy
+.Lmeth_done:
+    mov rax, [rsp+24]
+    mov [method_self_off], rax
+    mov rax, [rsp+8]
+    mov [method_self], rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    call parse_call
+    ret
 .Lpat_field_ref:
     mov rdi, [rsp+8]
     mov rsi, [rsp+16]
@@ -7394,6 +7587,24 @@ parse_call:
     mov [rcx+rax*8], rdx
     inc qword ptr [call_depth]
     call advance                # consume '('
+    cmp qword ptr [method_self], 0
+    je .Lpc_no_self
+    cmp qword ptr [method_self], 8
+    jne .Lpc_self_ref
+    mov rdi, [method_self_off]
+    call emit_lea_var
+    jmp .Lpc_self_push
+.Lpc_self_ref:
+    mov rdi, [method_self_off]
+    call emit_mov_var
+.Lpc_self_push:
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    mov qword ptr [rsp+8], 1    # argc
+    mov qword ptr [rsp], 1      # regs
+    mov qword ptr [method_self], 0
+.Lpc_no_self:
     cmp qword ptr [tok_kind], ')'
     je .Lpat_args_done
 .Lpat_arg_loop:
@@ -7725,6 +7936,8 @@ s_kw_as:     .asciz "as"
 s_kw_struct: .asciz "struct"
 s_kw_const:  .asciz "const"
 s_kw_defer:  .asciz "defer"
+s_kw_impl:   .asciz "impl"
+s_kw_trait:  .asciz "trait"
 s_kw_enum:   .asciz "enum"
 s_kw_match:  .asciz "match"
 s_kw_str:    .asciz "str"
@@ -7924,7 +8137,7 @@ kw_table:
     .quad s_kw_loop, s_kw_true, s_kw_false, s_kw_for, s_kw_in
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
     .quad s_kw_struct, s_kw_enum, s_kw_match, s_kw_str, s_kw_const
-    .quad s_kw_defer
+    .quad s_kw_defer, s_kw_impl, s_kw_trait
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
@@ -7945,6 +8158,10 @@ type_name:  .skip 64
 field_name: .skip 64
 var_names:  .skip 8192          # 128 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
+impl_prefix: .skip 64
+method_self_off: .skip 8
+method_self: .skip 8
+tmp_name: .skip 64
 defer_names: .skip 2048         # 32 x 64
 defer_offs: .skip 256
 defer_count: .skip 8

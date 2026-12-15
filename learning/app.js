@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Trait, impl আর method call এলো!",
+    body: "trait Bump { ... } impl Bump for Counter { fn bump(self: &mut Counter, ...) } — তারপর c.bump(2) লিখলেই হয়। টেস্ট 232টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "defer এলো — scope শেষে নিজে নিজে cleanup!",
     body: "defer cleanup(&mut c); লিখলেই scope বা return-এর সময় cleanup নিজে চলে। std/string.f-এ owned String-ও এলো। টেস্ট 231টা।",
   },

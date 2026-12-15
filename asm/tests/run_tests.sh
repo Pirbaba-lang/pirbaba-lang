@@ -1709,6 +1709,22 @@ fn main() -> i64 {
 }
 EOF
 
+# ---- trait / impl / method calls -------------------------------------
+check 42 <<'EOF'
+struct Counter { n: i64 }
+trait Bump { fn bump(self: &mut Counter, by: i64) -> i64; }
+impl Bump for Counter {
+    fn bump(self: &mut Counter, by: i64) -> i64 {
+        self.n += by;
+        return self.n;
+    }
+}
+fn main() -> i64 {
+    let mut c: Counter = Counter { n: 40 };
+    return c.bump(2);
+}
+EOF
+
 # ---- stage 1: Ferrum-written lexer tokenizes a file ------------------
 "$FERROC" "$ASM_DIR/../stage1/lex_main.f" "$TMP/lex.s" 2>/dev/null \
     && true && as "$TMP/lex.s" -o "$TMP/lex.o" \
