@@ -1,14 +1,14 @@
-# Ferrum roadmap
+# Pirba roadmap
 
 Adopted 2026-12-15 from the user's roadmap document (Muhammad Yaseen),
-with the "where Ferrum stands" section updated to the verified state
+with the "where Pirba stands" section updated to the verified state
 on that date. This file is the long-range plan; `AGENTS.md` holds the
 locked requirements and the current-state snapshot, and the Bangla
 learning page (`learning/`) explains every landed slice.
 
 ## Vision and positioning
 
-Ferrum's defensible claim is one language you can audit from the
+Pirba's defensible claim is one language you can audit from the
 first instruction to the last: memory-safe by default,
 hardware-capable by explicit opt-in, and bootstrapped from a few
 thousand lines of assembly.
@@ -35,7 +35,7 @@ small enough to read end to end, is the open lane.
 
 **What "all-rounder" means: domains in tiers**
 
-| Domain | What it needs from Ferrum | Tier | First usable |
+| Domain | What it needs from Pirba | Tier | First usable |
 | --- | --- | --- | --- |
 | Embedded and bare metal | `core` only, MMIO, inline asm, RISC-V and ARM backends | Tier 1 | Phase 5 |
 | Kernels and drivers | Layout control, interrupts, linker scripts, safe wrappers over `unsafe` | Tier 1 | Phase 5 |
@@ -51,9 +51,9 @@ Tier 1 domains must work at 1.0. Tier 2 domains are reached through
 extra backends and C interop after 1.0. Non-goals are refused on
 purpose; that refusal is what keeps the rest achievable.
 
-## Where Ferrum stands (verified 2026-12-15)
+## Where Pirba stands (verified 2026-12-15)
 
-The assembly seed compiler `asm/ferroc.s` is ~6,537 lines, with 230
+The assembly seed compiler `asm/pirbac.s` is ~6,537 lines, with 230
 end-to-end tests and CI. Landed since the roadmap was drafted:
 `unsafe` + raw pointers + volatile MMIO, and structs / enums /
 exhaustive `match` (including the `Option { Some(i64), None }`
@@ -61,7 +61,7 @@ pattern).
 
 | Area | Works today | Missing |
 | --- | --- | --- |
-| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 238 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
+| Toolchain | `pirbac` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 238 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
 | Types | `i64`, `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`, `&mut [i64]`, `*i64`, `*mut i64`, structs (`i64` fields, by-reference params), enums (tag + `i64` payload, by value) | `u8`, `i32`, `bool`, `usize`, tuples, strings, generics, nested fields |
 | Control flow | `if`, `while`, `loop`, `break`, `continue`, recursion, short-circuit `&&`/`\|\|`, exhaustive `match` | `for` |
 | Functions | Up to 6 register arguments, forward calls, `i64` or raw-pointer return | Stack arguments, other return types, generics |
@@ -75,9 +75,9 @@ cannot carry the whole language: generics need monomorphization,
 non-lexical borrow checking needs a control-flow graph, and a
 second target needs an IR between parser and assembly. The asm
 compiler's job is therefore to be the seed, not the final compiler:
-grow it only as far as the subset a compiler written in Ferrum
+grow it only as far as the subset a compiler written in Pirba
 needs, then freeze it. Requirement 5 is read accordingly: **stage 0
-is assembly; stage 1 onward is Ferrum.**
+is assembly; stage 1 onward is Pirba.**
 
 ## Design decisions (decision log)
 
@@ -113,9 +113,9 @@ code (requirement 4: retarget only codegen).
 
 **Bootstrap chain**
 
-1. Stage 0: `ferroc`, the assembly compiler. Frozen once it can
+1. Stage 0: `pirbac`, the assembly compiler. Frozen once it can
    build stage 1.
-2. Stage 1: the compiler rewritten in Ferrum, built by stage 0.
+2. Stage 1: the compiler rewritten in Pirba, built by stage 0.
 3. Stage 2: stage 1 compiles its own source.
 4. Stage 3: stage 2 compiles the source again. Stages 2 and 3 must
    be byte-identical; that fixed point is the proof of self-hosting.
@@ -128,11 +128,11 @@ checker.
 
 Each phase ends in a gate that is a passing test, not a feeling. A
 phase starts when the gate above it has passed. Phase 2 is the
-pivot: after it, every new feature is written in Ferrum instead of
+pivot: after it, every new feature is written in Pirba instead of
 assembly. Effort is the roadmap author's estimate for one part-time
 developer (roughly 3.5 to 7 years total; phases 4–7 can overlap
 with contributors). Work proceeds slice after slice under the
-user's don't-stop order (2026-12-15) until Ferrum is genuinely
+user's don't-stop order (2026-12-15) until Pirba is genuinely
 number one; every slice lands with tests, a CI verdict, and a
 Bangla learning update.
 
@@ -140,12 +140,12 @@ Bangla learning update.
 | --- | --- | --- | --- |
 | 0. Charter and spec | Charter with tiers/non-goals; memory model and grammar v0; decision log; accept-and-reject test format with expected error text; line/column in every error | 2–4 weeks | This file + `AGENTS.md`; error line/column landed 2026-12-15 |
 | 1. Seed language | Distinct `u8`/`i32`/`u64`/`usize`/`bool` with `as` casts, bitwise ops and shifts; exact frame sizing and stack arguments; `unsafe`, raw pointers, `syscall` intrinsic, minimal inline asm; structs, enums, `match`, `for`; byte/string slices; constants and statics; simple modules; bump allocator. Stage 1 uses arenas + index handles, so no generics needed yet | 3–6 months | unsafe/MMIO, structs/enums/`match`, error positions, bitwise/shifts, distinct `bool`, overflow trap, `syscall` intrinsic, string literals/``syscall` intrinsic donestr` done |
-| 2. Self-hosting | Lexer, parser to AST, checker and codegen in Ferrum; differential tests (stage 1 output = stage 0 output on the corpus); self-compile to the fixed point; asm frozen as seed; front end as a library | 4–8 months | Not started |
+| 2. Self-hosting | Lexer, parser to AST, checker and codegen in Pirba; differential tests (stage 1 output = stage 0 output on the corpus); self-compile to the fixed point; asm frozen as seed; front end as a library | 4–8 months | Not started |
 | 3. Types and ownership | Monomorphized generics + small traits; `Option`, `Result`, `?`; exhaustive `match`; moves and `Drop`; `Box`/`Vec`/`String` in `alloc`; MIR + non-lexical borrow checker; reference returns, lifetime elision, explicit lifetimes; `unsafe`-audit command | 8–14 months | Not started |
 | 4. Backend and speed | SSA IR; inlining, constant folding, dead-code removal, bounds-check elimination; register allocation; own assembler and ELF writer; benchmark suite against C in CI; minimal debug info | 6–12 months | Not started |
 | 5. Targets and FFI | AArch64 and RISC-V backends; freestanding target; WebAssembly; `extern "C"`, `repr(C)`, linking existing objects; Windows/macOS system layers | 6–10 months | Not started |
 | 6. Concurrency and std | Threads on `clone` + futex; atomics with a defined memory model; `Send`/`Sync` checks; channels and mutexes; `HashMap`/`BTreeMap`; formatting, io, fs, net, time; `#[test]` framework | 6–12 months | Not started |
-| 7. Tooling and ecosystem | `ferrum build/run/test/fmt/doc/check`; package manager with lockfile and content hashes; language server; reproducible builds; documentation book | 6–12 months | Not started |
+| 7. Tooling and ecosystem | `pirba build/run/test/fmt/doc/check`; package manager with lockfile and content hashes; language server; reproducible builds; documentation book | 6–12 months | Not started |
 | 8. Stabilize 1.0 | Spec freeze, editions policy, published compatibility suite, security review of `unsafe` in `std`, migration guides | 3–6 months | Not started |
 
 **Parallel tracks** (optional for 1.0, none may delay a phase gate):
@@ -167,14 +167,14 @@ the target, not the code.
 | `std` | io, fs, net, threads, time, process, arguments, formatting | The `sys` layer | CLI tools, servers |
 | `sys` | Syscall wrappers on Linux; system-library bindings on Windows/macOS | The target OS | `std` only |
 
-**Toolchain rules:** one `ferrum` binary (`build`, `run`, `test`,
+**Toolchain rules:** one `pirba` binary (`build`, `run`, `test`,
 `fmt`, `doc`, `check`, `pkg`, plus an `unsafe` audit);
 deterministic, byte-identical builds; packages with a manifest,
 lockfile, content hashes and vendoring by default, no package code
 running during a build; C interop without a shim (`extern "C"`,
 `repr(C)`, linking `.o`/`.a`, generated headers); formatter and
 language server reuse the front-end library; **no Python** —
-tooling is Ferrum and shell.
+tooling is Pirba and shell.
 
 ## Risks and scope control
 
@@ -197,14 +197,14 @@ debug info.
 ## Next steps (in order)
 
 - [x] Adopt this roadmap; reword requirement 5 (stage 0 is
-  assembly, the rest is Ferrum) in `AGENTS.md`.
-- [x] Line and column positions in every `ferroc` error; tests
+  assembly, the rest is Pirba) in `AGENTS.md`.
+- [x] Line and column positions in every `pirbac` error; tests
   assert on error text, not only exit codes. (2026-12-15)
 - [ ] `u8`, `bool` and `usize` as real distinct types, with `as`
   casts, bitwise operators and shifts; overflow traps in safe code.
 - [ ] Exact frame sizing, then stack arguments beyond six registers.
 - [ ] `syscall` intrinsic; write `read`/`write`/`exit` wrappers in
-  Ferrum itself.
+  Pirba itself.
 - [ ] Byte/string slices (`&[u8]`, string literals) toward writing
   the stage 1 compiler.
 - [ ] Memory-model page: what is checked, what traps, what is

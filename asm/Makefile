@@ -1,17 +1,17 @@
-# Build the assembly-written Ferrum compiler.
+# Build the assembly-written Pirba compiler.
 AS := as
 LD := ld
 
-all: ferroc
+all: pirbac
 
-ferroc: ferroc.s
-	$(AS) ferroc.s -o ferroc.o
-	$(LD) ferroc.o -o ferroc
+pirbac: pirbac.s
+	$(AS) pirbac.s -o pirbac.o
+	$(LD) pirbac.o -o pirbac
 
-test: ferroc
+test: pirbac
 	./tests/run_tests.sh
 
 clean:
-	rm -f ferroc ferroc.o
+	rm -f pirbac pirbac.o
 
 .PHONY: all test clean

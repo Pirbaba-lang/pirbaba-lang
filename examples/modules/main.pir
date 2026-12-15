@@ -1,4 +1,4 @@
-// Include-style modules: `mod util;` splices util.f (beside this
+// Include-style modules: `mod util;` splices util.pir (beside this
 // file) into the program before compilation.
 mod util;
 

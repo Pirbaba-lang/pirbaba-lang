@@ -1,4 +1,4 @@
-// std/io.f -- output helpers written in Ferrum (syscalls, no libc).
+// std/io.pir -- output helpers written in Pirba (syscalls, no libc).
 // Include with:  mod ../../std/io;   (path relative to input)
 
 fn write_str(s: &str) -> i64 {

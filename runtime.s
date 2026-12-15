@@ -1,4 +1,4 @@
-# runtime.s -- Ferrum runtime (x86-64 System V, Linux, no libc)
+# runtime.s -- Pirba runtime (x86-64 System V, Linux, no libc)
 #
 # `_start` is the real ELF entry point (the kernel jumps here).
 # It aligns the stack, calls `main` (defined in generated code),
@@ -18,8 +18,8 @@ _start:
 
 # Panic: bounds-check failures jump here.  Prints a message to stderr
 # and exits with status 1 (like a Rust panic, minus the unwinding).
-        .global _ferro_panic
-_ferro_panic:
+        .global _pirba_panic
+_pirba_panic:
         mov     $2, %rdi            # fd = stderr
         lea     panic_msg(%rip), %rsi
         mov     $(panic_end - panic_msg), %rdx
@@ -30,8 +30,8 @@ _ferro_panic:
         syscall
 
 # Shift-count panic: << / >> with a count >= 64 or negative.
-        .global _ferro_panic_shift
-_ferro_panic_shift:
+        .global _pirba_panic_shift
+_pirba_panic_shift:
         mov     $2, %rdi
         lea     panic_shift_msg(%rip), %rsi
         mov     $(panic_shift_end - panic_shift_msg), %rdx
@@ -43,8 +43,8 @@ _ferro_panic_shift:
 
 # Overflow panic: safe arithmetic (+ - * unary -, INT_MIN / -1)
 # traps instead of wrapping silently.
-        .global _ferro_panic_overflow
-_ferro_panic_overflow:
+        .global _pirba_panic_overflow
+_pirba_panic_overflow:
         mov     $2, %rdi
         lea     panic_overflow_msg(%rip), %rsi
         mov     $(panic_overflow_end - panic_overflow_msg), %rdx

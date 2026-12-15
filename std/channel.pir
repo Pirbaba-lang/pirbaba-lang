@@ -1,4 +1,4 @@
-// std/channel.f -- mutex + single-slot channel, written in Ferrum.
+// std/channel.pir -- mutex + single-slot channel, written in Pirba.
 // Built on atomic_cas (lock cmpxchg) and atomic_add.
 // A channel is two i64 cells: [value, full]; pass &raw mut ch.
 mod ../../std/thread;

@@ -1,5 +1,5 @@
 // Talking to the kernel directly: string literals, the syscall
-// intrinsic (unsafe) and Ferrum-written wrappers.  No libc.
+// intrinsic (unsafe) and Pirba-written wrappers.  No libc.
 fn print(s: &str) -> i64 {
     unsafe {
         return syscall(1, 1, (s as *i64) as i64, s.len());
@@ -7,8 +7,8 @@ fn print(s: &str) -> i64 {
 }
 
 fn main() -> i64 {
-    let n: i64 = print("Hi Ferrum!\n");
-    if n == 11 {
+    let n: i64 = print("Hi Pirba!\n");
+    if n == 10 {
         return 42;
     }
     return 0;

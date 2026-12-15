@@ -1,9 +1,9 @@
 # =====================================================================
-# ferroc.s -- the Ferrum compiler, written in hand-written x86-64 asm.
+# pirbac.s -- the Pirba compiler, written in hand-written x86-64 asm.
 #
 # No libc, syscalls only.  This one assembly file assembles (as + ld)
-# into a standalone compiler binary that reads a .f file and writes a
-# .s file:  ferroc input.f output.s
+# into a standalone compiler binary that reads a .pir file and writes a
+# .s file:  pirbac input.pir output.s
 #
 # Pipeline inside this file (stages fused where asm makes fusion
 # cheaper -- the parser emits code as it goes, single pass):
@@ -62,7 +62,7 @@
     .global _start
 
 # ---------------------------------------------------------------------
-# _start: ferroc <input.f> <output.s>
+# _start: pirbac <input.pir> <output.s>
 #   stack at entry: [rsp]=argc, [rsp+8]=argv[0], [rsp+16]=argv[1], ...
 # ---------------------------------------------------------------------
 _start:
@@ -1588,13 +1588,13 @@ emit_pop_reg:                   # rdi = arg index ->  pop <argreg>
     lea rdi, [msg_too_many_args]
     jmp fail
 
-# Control-flow labels are .Lferrum_<n>, unique across the whole program.
+# Control-flow labels are .Lpirba_<n>, unique across the whole program.
 new_label:                      # -> rax = fresh label id
     inc qword ptr [label_counter]
     mov rax, [label_counter]
     ret
 
-emit_label:                     # rdi = label id -> ".Lferrum_<id>:\n"
+emit_label:                     # rdi = label id -> ".Lpirba_<id>:\n"
     push rdi
     lea rdi, [s_label_pre]
     call out_s
@@ -1608,7 +1608,7 @@ emit_label:                     # rdi = label id -> ".Lferrum_<id>:\n"
 
 emit_jump:                      # rdi = jump template, rsi = label id
     push rsi
-    call out_s                  # template ends with ".Lferrum_"
+    call out_s                  # template ends with ".Lpirba_"
     pop rdi
     call out_int
     mov edi, 10
@@ -2577,7 +2577,7 @@ scan_one_signature:
     jmp fail
 
 # expand_mods: include-style modules.  A line `mod name;` is
-# replaced by the contents of name.f beside the input file.
+# replaced by the contents of name.pir beside the input file.
 # Repeated passes (max 8) allow modules to include modules.
 expand_mods:
     push rbx
@@ -2734,7 +2734,7 @@ expand_mods:
     lea rdi, [msg_src_big]
     call fail
 
-# lem_splice_module: append <input-dir>/<mod_name>.f to exp_buf.
+# lem_splice_module: append <input-dir>/<mod_name>.pir to exp_buf.
 lem_splice_module:
     push rbx
     push r12
@@ -2775,8 +2775,10 @@ lem_splice_module:
     jmp .Lem_path_copy_name
 .Lem_path_ext:
     mov byte ptr [rdi+rcx], '.'
-    mov byte ptr [rdi+rcx+1], 'f'
-    mov byte ptr [rdi+rcx+2], 0
+    mov byte ptr [rdi+rcx+1], 'p'
+    mov byte ptr [rdi+rcx+2], 'i'
+    mov byte ptr [rdi+rcx+3], 'r'
+    mov byte ptr [rdi+rcx+4], 0
     # open + read append
     lea rdi, [mod_path]
     xor esi, esi
@@ -3298,7 +3300,7 @@ emit_defers:
     call out_int
     lea rdi, [s_lea_rdi]
     call out_s
-    lea rdi, [s_call_ferrum]
+    lea rdi, [s_call_pirba]
     call out_s
     mov rax, [defer_count]
     shl rax, 6
@@ -7994,13 +7996,13 @@ parse_call:
 # DATA
 # =====================================================================
     .section .rodata
-msg_usage:      .asciz "usage: ferroc <input.f> <output.s>\n"
+msg_usage:      .asciz "usage: pirbac <input.pir> <output.s>\n"
 msg_loc_line:   .asciz " (line "
 msg_loc_col:    .asciz ", column "
 msg_open_in:    .asciz "error: cannot open input file\n"
 msg_read:       .asciz "error: cannot read input file\n"
 msg_src_big:    .asciz "error: source file too large (max 262144 bytes)\n"
-msg_mod_open: .asciz "error: cannot open module file (mod name; needs name.f beside the input)\n"
+msg_mod_open: .asciz "error: cannot open module file (mod name; needs name.pir beside the input)\n"
 msg_mod_syntax: .asciz "error: malformed mod declaration (want: mod name;)\n"
 msg_dup_const: .asciz "error: duplicate constant name\n"
 msg_out_big:    .asciz "error: generated assembly too large\n"
@@ -8128,7 +8130,7 @@ s_r9:  .asciz "%r9"
 
 # Emitted-program instruction templates.  NOTE: the *output* of this
 # compiler is AT&T-syntax asm (like runtime.s, so plain `as file.s`
-# accepts it), even though ferroc.s itself is Intel syntax.
+# accepts it), even though pirbac.s itself is Intel syntax.
 s_text:       .asciz ".text\n"
 s_globl:      .asciz ".global "
 s_prologue:   .asciz "    push %rbp\n    mov %rsp, %rbp\n    sub $"
@@ -8156,11 +8158,11 @@ s_rbracket_nl: .asciz "(%rbp), %rax\n"
 s_rbracket_rcx: .asciz "(%rbp), %rcx\n"
 s_push_rax:   .asciz "    push %rax\n"
 s_mov_pop:    .asciz "    mov %rax, %rcx\n    pop %rax\n"
-s_add:        .asciz "    add %rcx, %rax\n    jo _ferro_panic_overflow\n"
-s_sub:        .asciz "    sub %rcx, %rax\n    jo _ferro_panic_overflow\n"
-s_imul:       .asciz "    imul %rcx, %rax\n    jo _ferro_panic_overflow\n"
-s_div:        .asciz "    cmp $-1, %rcx\n    jne 1f\n    movabs $-9223372036854775808, %rdx\n    cmp %rdx, %rax\n    je _ferro_panic_overflow\n1:\n    cqto\n    idiv %rcx\n"
-s_mod:        .asciz "    cmp $-1, %rcx\n    jne 1f\n    movabs $-9223372036854775808, %rdx\n    cmp %rdx, %rax\n    je _ferro_panic_overflow\n1:\n    cqto\n    idiv %rcx\n    mov %rdx, %rax\n"
+s_add:        .asciz "    add %rcx, %rax\n    jo _pirba_panic_overflow\n"
+s_sub:        .asciz "    sub %rcx, %rax\n    jo _pirba_panic_overflow\n"
+s_imul:       .asciz "    imul %rcx, %rax\n    jo _pirba_panic_overflow\n"
+s_div:        .asciz "    cmp $-1, %rcx\n    jne 1f\n    movabs $-9223372036854775808, %rdx\n    cmp %rdx, %rax\n    je _pirba_panic_overflow\n1:\n    cqto\n    idiv %rcx\n"
+s_mod:        .asciz "    cmp $-1, %rcx\n    jne 1f\n    movabs $-9223372036854775808, %rdx\n    cmp %rdx, %rax\n    je _pirba_panic_overflow\n1:\n    cqto\n    idiv %rcx\n    mov %rdx, %rax\n"
 s_setl:       .asciz "    cmp %rcx, %rax\n    setl %al\n    movzbq %al, %rax\n"
 s_setg:       .asciz "    cmp %rcx, %rax\n    setg %al\n    movzbq %al, %rax\n"
 s_setle:      .asciz "    cmp %rcx, %rax\n    setle %al\n    movzbq %al, %rax\n"
@@ -8174,31 +8176,31 @@ s_setne:      .asciz "    cmp %rcx, %rax\n    setne %al\n    movzbq %al, %rax\n"
 s_and:        .asciz "    and %rcx, %rax\n"
 s_or:         .asciz "    or %rcx, %rax\n"
 s_xor:        .asciz "    xor %rcx, %rax\n"
-s_shl:        .asciz "    cmp $64, %rcx\n    jae _ferro_panic_shift\n    sal %cl, %rax\n"
-s_shr:        .asciz "    cmp $64, %rcx\n    jae _ferro_panic_shift\n    sar %cl, %rax\n"
+s_shl:        .asciz "    cmp $64, %rcx\n    jae _pirba_panic_shift\n    sal %cl, %rax\n"
+s_shr:        .asciz "    cmp $64, %rcx\n    jae _pirba_panic_shift\n    sar %cl, %rax\n"
 s_bitnot:     .asciz "    not %rax\n"
-s_neg:        .asciz "    neg %rax\n    jo _ferro_panic_overflow\n"
+s_neg:        .asciz "    neg %rax\n    jo _pirba_panic_overflow\n"
 s_not:        .asciz "    test %rax, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_to_bool:    .asciz "    test %rax, %rax\n    setne %al\n    movzbq %al, %rax\n"
 s_to_u8:      .asciz "    movzbq %al, %rax\n"
-s_u8_check:   .asciz "    cmp $255, %rax\n    ja _ferro_panic_overflow\n"
+s_u8_check:   .asciz "    cmp $255, %rax\n    ja _pirba_panic_overflow\n"
 s_xor_rax:    .asciz "    xor %eax, %eax\n"
 s_mov_one:    .asciz "    mov $1, %rax\n"
-s_label_pre:  .asciz ".Lferrum_"
-s_jmp_label:  .asciz "    jmp .Lferrum_"
-s_je_label:   .asciz "    test %rax, %rax\n    je .Lferrum_"
-s_jge_label:  .asciz "    jge .Lferrum_"
-s_inc_rax:    .asciz "    add $1, %rax\n    jo _ferro_panic_overflow\n"
+s_label_pre:  .asciz ".Lpirba_"
+s_jmp_label:  .asciz "    jmp .Lpirba_"
+s_je_label:   .asciz "    test %rax, %rax\n    je .Lpirba_"
+s_jge_label:  .asciz "    jge .Lpirba_"
+s_inc_rax:    .asciz "    add $1, %rax\n    jo _pirba_panic_overflow\n"
 s_cmp_rcx_rax: .asciz "    cmp %rcx, %rax\n"
-s_jne_label:  .asciz "    test %rax, %rax\n    jne .Lferrum_"
+s_jne_label:  .asciz "    test %rax, %rax\n    jne .Lpirba_"
 s_cmp_imm:    .asciz "    cmp $"
 s_cmpq_imm:   .asciz "    cmpq $"
 s_comma_neg:  .asciz ", -"
 s_rbp_nl:     .asciz "(%rbp)\n"
-s_je_only:    .asciz "    je .Lferrum_"
+s_je_only:    .asciz "    je .Lpirba_"
 s_nl:         .asciz "\n"
-s_bounds_rax: .asciz ", %rax\n    jae _ferro_panic\n"
-s_bounds_rcx: .asciz ", %rcx\n    jae _ferro_panic\n"
+s_bounds_rax: .asciz ", %rax\n    jae _pirba_panic\n"
+s_bounds_rcx: .asciz ", %rcx\n    jae _pirba_panic\n"
 s_array_load_suf: .asciz "(%rbp,%rax,8), %rax\n"
 s_array_store_suf: .asciz "(%rbp,%rcx,8)\n"
 s_pop_rcx:    .asciz "    pop %rcx\n"
@@ -8207,7 +8209,7 @@ s_syscall6:   .asciz "    pop %r9\n    pop %r8\n    pop %r10\n    pop %rdx\n    
 s_lea_var:    .asciz "    lea -"
 s_lea_neg:    .asciz "    lea -"
 s_lea_rdi:    .asciz "(%rbp), %rdi\n"
-s_call_ferrum: .asciz "    call "
+s_call_pirba: .asciz "    call "
 s_mov_rdx_imm: .asciz "    mov $"
 s_mov_rdx_suf: .asciz ", %rdx\n"
 s_store_rdx_pre: .asciz "    mov %rdx, -"
@@ -8216,15 +8218,15 @@ s_push_rdx:   .asciz "    push %rdx\n"
 s_deref_rax:  .asciz "    mov (%rax), %rax\n"
 s_store_deref_rcx: .asciz "    mov %rax, (%rcx)\n"
 s_cmp_var_pre: .asciz "    cmp -"
-s_slice_bounds_suf: .asciz "(%rbp), %rax\n    jae _ferro_panic\n"
+s_slice_bounds_suf: .asciz "(%rbp), %rax\n    jae _pirba_panic\n"
 s_slice_load_pre: .asciz "    mov -"
 s_slice_load_suf: .asciz "(%rbp), %rcx\n    mov (%rcx,%rax,8), %rax\n"
 s_slice_store_suf: .asciz "(%rbp), %rdx\n    mov %rax, (%rdx,%rcx,8)\n"
 s_lea_elem_suf: .asciz "(%rbp,%rax,8), %rax\n"
 s_lea_slice_elem_suf: .asciz "(%rbp), %rcx\n    lea (%rcx,%rax,8), %rax\n"
-s_range_end_check: .asciz "    cmp %rax, %rcx\n    ja _ferro_panic\n    mov %rax, %rdx\n    sub %rcx, %rdx\n"
-s_range_bounds_rax: .asciz ", %rax\n    ja _ferro_panic\n"
-s_range_slice_bounds_suf: .asciz "(%rbp), %rax\n    ja _ferro_panic\n"
+s_range_end_check: .asciz "    cmp %rax, %rcx\n    ja _pirba_panic\n    mov %rax, %rdx\n    sub %rcx, %rdx\n"
+s_range_bounds_rax: .asciz ", %rax\n    ja _pirba_panic\n"
+s_range_slice_bounds_suf: .asciz "(%rbp), %rax\n    ja _pirba_panic\n"
 s_ptr_add:    .asciz "    lea (%rax,%rcx,8), %rax\n"
 s_ptr_sub:    .asciz "    neg %rcx\n    lea (%rax,%rcx,8), %rax\n"
 s_ptr_index_load: .asciz "    mov (%rcx,%rax,8), %rax\n"
@@ -8237,7 +8239,7 @@ s_field_store_pre: .asciz "    mov %rax, "
 s_field_store_suf: .asciz "(%rcx)\n"
 s_cmp_imm_rax: .asciz "    cmp $"
 s_cmp_imm_rax_suf: .asciz ", %rax\n"
-s_je_tag_label: .asciz "    je .Lferrum_"
+s_je_tag_label: .asciz "    je .Lpirba_"
 s_pop_rdx:    .asciz "    pop %rdx\n"
 s_pop_rax:    .asciz "    pop %rax\n"
 s_underscore: .asciz "_"

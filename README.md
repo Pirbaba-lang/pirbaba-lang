@@ -1,8 +1,8 @@
-# Ferrum — a start
+# Pirba — a start
 
-A tiny compiler that turns `.f` source into a real x86-64 Linux binary,
+A tiny compiler that turns `.pir` source into a real x86-64 Linux binary,
 emitting assembly directly (no LLVM, no C, no libc). **The compiler
-itself is written in hand-written x86-64 assembly** (`asm/ferroc.s`) —
+itself is written in hand-written x86-64 assembly** (`asm/pirbac.s`) —
 the whole toolchain is assembly + syscalls.
 
 > Honest framing: **"as safe as Rust and as fast as C" is a multi-year
@@ -16,9 +16,9 @@ the whole toolchain is assembly + syscalls.
 ## Run it
 
 ```console
-$ make -C asm                 # as + ld ferroc.s -> asm/ferroc
+$ make -C asm                 # as + ld pirbac.s -> asm/pirbac
 $ make -C asm test            # 238 end-to-end tests
-$ asm/build.sh examples/forty_two.f ./forty_two
+$ asm/build.sh examples/forty_two.pir ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
 exit=42
@@ -26,31 +26,31 @@ exit=42
 
 The program's answer is its **exit code** (the OS keeps the low 8 bits,
 so answers are shown modulo 256). Or stop halfway and look at the
-generated assembly: `asm/ferroc examples/forty_two.f out.s`.
+generated assembly: `asm/pirbac examples/forty_two.pir out.s`.
 
 ## Layout
 
 ```
-ferrum/
+pirba/
 ├── runtime.s            # hand-written runtime: _start, exit syscall,
-│                        # _ferro_panic (prints message, exits 1)
+│                        # _pirba_panic (prints message, exits 1)
 ├── examples/
-│   ├── forty_two.f      # let bindings + return
-│   ├── helpers.f        # a helper function called from main
-│   ├── control_flow.f   # loop, break/continue, let mut
-│   ├── arrays.f         # bounds-checked [i64; N] arrays
-│   ├── references.f     # references, slices, borrow checker
-│   └── unsafe.f         # unsafe, raw pointers, MMIO
+│   ├── forty_two.pir      # let bindings + return
+│   ├── helpers.pir        # a helper function called from main
+│   ├── control_flow.pir   # loop, break/continue, let mut
+│   ├── arrays.pir         # bounds-checked [i64; N] arrays
+│   ├── references.pir     # references, slices, borrow checker
+│   └── unsafe.pir         # unsafe, raw pointers, MMIO
 ├── learning/            # বাংলায় শেখার পাতা (HTML/CSS/JS, updated every commit)
 └── asm/
-    ├── ferroc.s         # THE COMPILER (pure x86-64 asm, syscalls only)
+    ├── pirbac.s         # THE COMPILER (pure x86-64 asm, syscalls only)
     ├── Makefile         # make / make test / make clean
-    ├── build.sh         # ferroc + as + ld glue
+    ├── build.sh         # pirbac + as + ld glue
     ├── tests/run_tests.sh
     └── README-ASM.md    # compiler internals, conventions, limits
 ```
 
-## How the compiler works (read `asm/ferroc.s` top to bottom)
+## How the compiler works (read `asm/pirbac.s` top to bottom)
 
 Single pass — no AST is built; the parser emits assembly as it parses,
 which is much simpler in bare asm:
@@ -72,7 +72,7 @@ Key ideas (full list in `asm/README-ASM.md`):
   results always land in `%rax`. A call can clobber registers, never
   stack slots. Arrays occupy consecutive slots with element 0 at the
   lowest address, and every `a[i]` emits an unsigned compare against
-  the length plus `jae _ferro_panic` (so negative indexes panic too).
+  the length plus `jae _pirba_panic` (so negative indexes panic too).
 - **Calls:** a signature pre-scan types every argument (including
   forward calls). Args are evaluated, pushed, popped into
   `%rdi %rsi %rdx %rcx %r8 %r9` (first 6 in registers, the rest on the stack; a slice is a fat
@@ -92,7 +92,7 @@ Key ideas (full list in `asm/README-ASM.md`):
 ### A program looks like:
 
 ```
-// Ferrum — bounds-checked arrays. a[3] would panic, not read memory.
+// Pirba — bounds-checked arrays. a[3] would panic, not read memory.
 fn main() -> i64 {
     let mut a: [i64; 3] = [10, 20, 5];
     a[2] += 7;
@@ -168,24 +168,24 @@ fn main() -> i64 {
   precedence; shift counts ≥ 64 or negative panic instead of
   masking), plus binary literals (`0b1010`, underscores allowed)
   alongside hex. Errors carry line/column positions
-- Include-style modules: a `mod util;` line splices `util.f`
+- Include-style modules: a `mod util;` line splices `util.pir`
   (beside the input file) into the program; modules may include
   modules. See `examples/modules/`
-- String literals and `&str`: `"Hi Ferrum!\n"` with escapes,
+- String literals and `&str`: `"Hi Pirba!\n"` with escapes,
   `.len()`, bounds-checked byte indexing `s[0]`, pass-by-value fat
   pointers; bytes live in `.rodata`
 - `syscall(num, a1, a2, a3)` intrinsic inside `unsafe` — direct
-  kernel access with no libc; `examples/hello.f` writes
-  `Hi Ferrum!` through a Ferrum-written `write` wrapper
+  kernel access with no libc; `examples/hello.pir` writes
+  `Hi Pirba!` through a Pirba-written `write` wrapper
 - Integer overflow traps: `+ - *`, unary `-` and `INT_MIN / -1`
   panic with a message instead of wrapping silently (wrapping
   operations will be explicit, per the roadmap decision log)
 - `//` and nested `/* */` comments; division/remainder by zero trap
 
-## শেখো বাংলায় — learn Ferrum in Bangla
+## শেখো বাংলায় — learn Pirba in Bangla
 
 `learning/index.html` is a Bangla learning site (HTML/CSS/JS, works
-offline) that explains every part of Ferrum with stories a
+offline) that explains every part of Pirba with stories a
 10-year-old can follow: what each thing is, code, line-by-line
 meaning, a try-it and a quiz. **It is updated in every commit** —
 no feature ships without its lesson. Just open the file in a browser.
@@ -202,7 +202,7 @@ gate. In short:
    `u8`/`bool`/`usize` + bitwise/shifts, exact frame sizing + stack
    arguments, `syscall` intrinsic, strings, modules. Still no GC,
    ever.
-2. **Self-hosting (Phase 2, the pivot)** — Ferrum written by Ferrum
+2. **Self-hosting (Phase 2, the pivot)** — Pirba written by Pirba
    itself: stage 0 asm seed → stage 1 → stage 2 → byte-identical
    fixed point.
 3. **Types, ownership, backend (Phases 3–4)** — generics,
@@ -217,6 +217,6 @@ gate. In short:
 1. **Lexer** (`advance()`) — only if it needs new tokens.
 2. **Parser** (`parse_*`) — a new case, or a new function per grammar rule.
 3. **Checks** — slot/arg checks near `lookup_var()` and the borrow
-   checker section in `ferroc.s`.
+   checker section in `pirbac.s`.
 4. **Codegen** — emit via the `emit_*` helpers / instruction templates.
 5. **Test** — one case in `asm/tests/run_tests.sh` checking the exit code.

@@ -1,4 +1,4 @@
-// stage1/arm.f -- RISC-V backend subset, written in Ferrum.
+// stage1/arm.pir -- RISC-V backend subset, written in Pirba.
 // Compiles: fn main() -> i64 { let/return/if/while, + - * comparisons }
 // Emits RISC-V assembly; _start exits with main's return value.
 mod ../std/io;
@@ -287,7 +287,7 @@ fn r_stmt(p: &mut RvParser) -> i64 {
 
 fn main(argc: i64, argv: *mut i64) -> i64 {
     if argc < 2 {
-        write_str("usage: ferroc-riscv <file.f>\n");
+        write_str("usage: pirbac-riscv <file.pir>\n");
         return 1;
     }
     let mut arena: Arena = Arena { base: 0, cap: 0, used: 0 };

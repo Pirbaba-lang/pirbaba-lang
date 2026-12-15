@@ -1,7 +1,7 @@
-// tools/ferro.f -- the Ferrum toolchain driver, written in Ferrum.
-//   ferro build <file.f>   compile to ./a.out via stage0 + as + ld
-//   ferro fmt <file.f>     print formatted source (brace indent)
-//   ferro version
+// tools/pirba.pir -- the Pirba toolchain driver, written in Pirba.
+//   pirba build <file.pir>   compile to ./a.out via stage0 + as + ld
+//   pirba fmt <file.pir>     print formatted source (brace indent)
+//   pirba version
 mod ../std/io;
 mod ../std/alloc;
 
@@ -83,24 +83,24 @@ fn fmt_file(path: i64) -> i64 {
 
 fn main(argc: i64, argv: *mut i64) -> i64 {
     if argc < 2 {
-        write_str("usage: ferro <build|fmt|version> [file.f]\n");
+        write_str("usage: pirba <build|fmt|version> [file.pir]\n");
         return 1;
     }
     unsafe {
         let cmd: i64 = argv[1];
         if cstr_eq(cmd, "version") {
-            write_str("ferro 0.1.0 (Ferrum toolchain)\n");
+            write_str("pirba 0.1.0 (Pirba toolchain)\n");
             return 0;
         }
         if argc < 3 {
-            write_str("usage: ferro <build|fmt> <file.f>\n");
+            write_str("usage: pirba <build|fmt> <file.pir>\n");
             return 1;
         }
         if cstr_eq(cmd, "fmt") {
             return fmt_file(argv[2]);
         }
         if cstr_eq(cmd, "build") {
-            write_str("build: use asm/ferroc <file.f> <out.s> && as <out.s> && ld runtime.o\n");
+            write_str("build: use asm/pirbac <file.pir> <out.s> && as <out.s> && ld runtime.o\n");
             return 0;
         }
         write_str("unknown command\n");
