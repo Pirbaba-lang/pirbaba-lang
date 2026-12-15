@@ -29,6 +29,7 @@ struct Parser {
     str_count: i64,
     enum_count: i64,
     const_count: i64,
+    defer_count: i64,
 }
 
 fn p_advance(p: &mut Parser) -> i64 {
@@ -1070,13 +1071,37 @@ fn parse_call(p: &mut Parser, start: i64, len: i64) -> i64 {
     return 0;
 }
 
+fn emit_defers(p: &mut Parser, from_count: i64) -> i64 {
+    let mut i: i64 = p.defer_count;
+    while i > from_count {
+        i -= 1;
+        unsafe {
+            let e: *mut i64 = (p.vars_base + 80000 + i * 24) as *mut i64;
+            let e2: *mut i64 = (p.vars_base + 80000 + i * 24 + 8) as *mut i64;
+            let e3: *mut i64 = (p.vars_base + 80000 + i * 24 + 16) as *mut i64;
+            let start: i64 = *e;
+            let len: i64 = *e2;
+            let offset: i64 = *e3;
+            p_emit(&mut *p, "    lea -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp), %rdi\n    call pirba_");
+            p_emit_span(&mut *p, start, len);
+            p_emit(&mut *p, "\n");
+        }
+    }
+    return 0;
+}
+
 fn parse_block(p: &mut Parser) -> i64 {
     p_expect(&mut *p, 123);
     let saved: i64 = p.var_count;
+    let saved_defers: i64 = p.defer_count;
     while p.tok != 125 && p.tok != 0 {
         parse_stmt(&mut *p);
     }
     p_expect(&mut *p, 125);
+    emit_defers(&mut *p, saved_defers);
+    p.defer_count = saved_defers;
     p.var_count = saved;
     return 0;
 }
@@ -1231,10 +1256,39 @@ fn parse_stmt(p: &mut Parser) -> i64 {
         p_expect(&mut *p, 59);
         return 0;
     }
+    if p_is_word(&mut *p, "defer") {
+        p_advance(&mut *p);
+        let fname_start: i64 = p.tok_start;
+        let fname_len: i64 = p.tok_len;
+        p_advance(&mut *p);
+        p_expect(&mut *p, 40);
+        p_advance(&mut *p);
+        if p_is_word(&mut *p, "mut") {
+            p_advance(&mut *p);
+        }
+        let vstart: i64 = p.tok_start;
+        let vlen: i64 = p.tok_len;
+        p_advance(&mut *p);
+        let offset: i64 = var_lookup(&mut *p, vstart, vlen);
+        unsafe {
+            let e: *mut i64 = (p.vars_base + 80000 + p.defer_count * 24) as *mut i64;
+            *e = fname_start;
+            let e2: *mut i64 = (p.vars_base + 80000 + p.defer_count * 24 + 8) as *mut i64;
+            *e2 = fname_len;
+            let e3: *mut i64 = (p.vars_base + 80000 + p.defer_count * 24 + 16) as *mut i64;
+            *e3 = offset;
+        }
+        p.defer_count += 1;
+        p_expect(&mut *p, 41);
+        p_expect(&mut *p, 59);
+        return 0;
+    }
     if p_is_word(&mut *p, "return") {
         p_advance(&mut *p);
         parse_expr(&mut *p);
-        p_emit(&mut *p, "    leave\n    ret\n");
+        p_emit(&mut *p, "    push %rax\n    push %rdx\n");
+        emit_defers(&mut *p, 0);
+        p_emit(&mut *p, "    pop %rdx\n    pop %rax\n    leave\n    ret\n");
         p_expect(&mut *p, 59);
         return 0;
     }

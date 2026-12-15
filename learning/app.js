@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1-এ defer এলো!",
+    body: "Pirba-তে লেখা compiler এখন defer বোঝে — block শেষে আর return-এর আগে cleanup নিজে নিজে চলে। Self-hosting প্রমাণ অটুট।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "নতুন নাম: Pirba!",
     body: "ভাষার নাম এখন Pirba, ফাইলের শেষে .pir, compiler-এর নাম pirbac, toolchain pirba। Repo-ও এখন pirba নামে।",
   },
