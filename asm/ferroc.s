@@ -2332,7 +2332,7 @@ scan_one_signature:
     call lookup_fn
     cmp rax, 0
     jge .Lsos_duplicate
-    cmp qword ptr [fn_count], 64
+    cmp qword ptr [fn_count], 256
     jae .Lsos_too_many
     mov rax, [fn_count]
     shl rax, 6
@@ -7523,7 +7523,7 @@ msg_ref_assign: .asciz "error: cannot assign to a whole reference or slice yet (
 msg_array_param: .asciz "error: arrays cannot be parameters yet (pass a slice: &[i64] or &mut [i64])\n"
 msg_return_type: .asciz "error: functions return i64, bool or a raw pointer for now (references cannot escape yet)\n"
 msg_main_missing: .asciz "error: program must define fn main() -> i64\n"
-msg_too_many_fns: .asciz "error: too many functions (max 64)\n"
+msg_too_many_fns: .asciz "error: too many functions (max 256)\n"
 msg_ref_to_ref: .asciz "error: reference to a reference is not supported yet (use &*name to reborrow)\n"
 msg_deref_assign_shared: .asciz "error: cannot assign through a shared reference\n"
 msg_slice_assign_shared: .asciz "error: cannot assign through a shared slice\n"
@@ -7747,7 +7747,7 @@ type_name:  .skip 64
 field_name: .skip 64
 var_names:  .skip 8192          # 128 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
-fn_names:   .skip 4096          # 64 functions x 64 bytes
+fn_names:   .skip 16384         # 256 functions x 64 bytes
 var_offs:   .skip 1024           # 32 qwords
 var_muts:   .skip 1024           # 32 qwords: 1 = mutable binding
 var_kinds:  .skip 1024           # 32 qwords: 0=i64 1=array 2=&i64
@@ -7758,10 +7758,10 @@ var_mut_borrowed: .skip 1024     # 1 = an active &mut borrow exists
 var_borrow_origin: .skip 1024    # place this reference borrows, or -1
 var_borrow_mode: .skip 1024      # 0=none 1=shared 2=mutable
 var_moved:  .skip 1024           # 1 = &mut moved away, unusable
-fn_param_counts: .skip 512      # 64 qwords
-fn_param_kinds: .skip 8192      # 64 functions x 6 param kinds
-fn_return_kinds: .skip 512      # 64 qwords: 0=i64 6=*i64 7=*mut i64
-fn_param_types: .skip 8192      # struct/enum type index per param
+fn_param_counts: .skip 2048     # 256 qwords
+fn_param_kinds: .skip 32768     # 256 functions x 16 param kinds
+fn_return_kinds: .skip 2048     # 256 qwords
+fn_param_types: .skip 32768     # struct/enum type index per param
 struct_names: .skip 1024        # 16 structs x 64-byte names
 struct_field_counts: .skip 128  # 16 qwords
 struct_field_names: .skip 32768 # 16 structs x 32 fields x 64 bytes

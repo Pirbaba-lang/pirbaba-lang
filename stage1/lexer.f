@@ -101,6 +101,7 @@ fn lx_two_char(a: i64, b: i64) -> i64 {
     if a == 58 && b == 58 { return 272; }
     if a == 60 && b == 60 { return 273; }
     if a == 62 && b == 62 { return 274; }
+    if a == 61 && b == 62 { return 276; }
     return 0;
 }
 
@@ -117,6 +118,26 @@ fn lx_next(lx: &mut Lexer) -> i64 {
     let c: i64 = lx_peek(lx);
     if is_digit(c) {
         let mut value: i64 = 0;
+        if c == 48 && (lx_peek2(lx) == 120 || lx_peek2(lx) == 98) {
+            let mut base: i64 = 2;
+            if lx_peek2(lx) == 120 { base = 16; }
+            lx.pos += 2;
+            loop {
+                let d: i64 = lx_peek(lx);
+                let mut digit: i64 = 0 - 1;
+                if is_digit(d) { digit = d - 48; }
+                if d >= 97 && d <= 102 { digit = d - 87; }
+                if d >= 65 && d <= 70 { digit = d - 55; }
+                if digit < 0 || digit >= base {
+                    break;
+                }
+                value = value * base + digit;
+                lx.pos += 1;
+            }
+            lx.tok_val = value;
+            lx.tok_len = lx.pos - lx.tok_start;
+            return 256;
+        }
         while is_digit(lx_peek(lx)) || lx_peek(lx) == 95 {
             if lx_peek(lx) != 95 {
                 value = value * 10 + (lx_peek(lx) - 48);
