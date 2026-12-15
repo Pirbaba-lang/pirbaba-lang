@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1 parity বাড়ল!",
+    body: "Ferrum-এ লেখা compiler এখন atomic_add, call_ptr আর function-address বোঝে — thread-এর ভিত্তি stage1-এও। Self-hosting প্রমাণ অটুট।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "LSP server এলো!",
     body: "tools/lsp.f — Ferrum-এ লেখা language server: initialize-এ capabilities দেয়, shutdown/exit বোঝে। Editor integration-এর শুরু। টেস্ট 237টা।",
   },
