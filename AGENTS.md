@@ -55,8 +55,11 @@ in the user's own words across this project's history:
    target-specific code (MMIO addresses, inline asm) is explicit
    target-gated `unsafe` code per requirement 2, so portable
    programs remain portable.
-5. **The compiler is fully written in assembly.** Hand-written x86-64
-   asm (`asm/ferroc.s`), syscalls only. **No Python anywhere in this
+5. **Stage 0 is assembly; stage 1 onward is Ferrum** (roadmap,
+   adopted 2026-12-15). The bootstrap seed is hand-written x86-64
+   asm (`asm/ferroc.s`), syscalls only, grown only as far as the
+   subset the Ferrum-written compiler needs, then frozen.
+   **No Python anywhere in this
    project** — the old Python prototype was deliberately deleted.
    Do not reintroduce Python (or other scripting glue) for the compiler,
    build, or tests. Build/test = `make -C asm` + shell tests.
@@ -170,22 +173,19 @@ above (especially 1–4) always win if anything here conflicts.
 - Learning: `learning/` Bangla HTML/CSS/JS site (17 lessons),
   updated in every commit per the working rule below.
 
-## Roadmap (memory safety first, in this order)
+## Roadmap
 
-1. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
-   types, generics (`Option<T>`), nested struct/enum fields, `for`,
-   strings.
-   Still NO garbage collector at any step.
-2. Ownership & heap: explicit allocator, `Box`/`Vec`/`String` in
-   opt-in std, deterministic drop, reference returns with lifetimes.
-3. Completeness & ecosystem: exact frame sizing, stack args >6
-   registers, error positions, inline assembly, retargetable
-   codegen backend, C-ABI FFI + module/package system, opt-in std +
-   built-in tooling, and `Send`/`Sync` concurrency markers when
-   threads arrive.
-4. Self-hosting (the endgame, requirement 6): rewrite the compiler
-   in Ferrum, bootstrap stage 0 (asm) → stage 1 → stage 2
-   self-compile.
+The full phased roadmap (vision, domain tiers, decision log,
+phases 0–8 with gates, risks, next steps) lives in `ROADMAP.md`,
+adopted from the user's roadmap document on 2026-12-15. In short:
+Phase 0 charter/spec → Phase 1 seed language (distinct
+`u8`/`bool`/`usize`, bitwise/shifts, error positions, exact frames
++ stack args, `syscall` intrinsic, strings, modules) → Phase 2
+self-hosting (the pivot) → Phase 3 generics/ownership/NLL →
+Phase 4 SSA backend + speed → Phase 5 targets/FFI → Phase 6
+concurrency/std → Phase 7 tooling/ecosystem → Phase 8 stabilize
+1.0. Still NO garbage collector at any step. Update `ROADMAP.md`'s
+status column as slices land.
 
 ## Working rules
 
@@ -217,6 +217,10 @@ above (especially 1–4) always win if anything here conflicts.
   `updates` saying what arrived, why it matters, and which lesson
   teaches it. No commit ships a feature the learning page does not
   explain. See `learning/README.md`.
+  **Design rule (user, 2026-12-15): no emoji anywhere in
+  `learning/` — SVG icons only — and keep the design premium**
+  (dark iron/forge theme, copper accent, refined type and spacing;
+  still simple enough for a 10-year-old to read).
 - Keep artifacts clean: no `*.o`, generated binaries, or `__pycache__`
   left in the tree (`.gitignore` covers them; `asm/ferroc` is the
   one built binary that may stay).

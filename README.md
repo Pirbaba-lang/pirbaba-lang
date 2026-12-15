@@ -167,21 +167,25 @@ no feature ships without its lesson. Just open the file in a browser.
 
 ## Roadmap — memory safety first
 
-1. **More types & aggregates** — `i32`/`u8`/`bool` as real distinct
-   types, generics (`Option<T>`), nested struct/enum fields, `for`,
-   strings.
-2. **Ownership & heap** — explicit allocator, `Box`/`Vec`/`String`
-   in an opt-in std, deterministic drop. Still no GC, ever.
-3. **Compiler completeness** — exact frame sizing (the current slice
-   reserves a fixed 256 bytes = 32 i64 slots), stack arguments
-   beyond 6 registers, error positions, modules, inline assembly.
-4. **Self-hosting — the endgame.** Ferrum will be written by Ferrum
-   itself: rewrite the compiler in Ferrum source, compile it with
-   the asm `ferroc` (stage 0), then have that compiler compile
-   itself (stage 1 → stage 2) until the asm version is only the
-   bootstrap seed. Feature priority serves this: slices/strings,
-   structs/enums/`match`, file/syscall std, modules and dynamic
-   collections are what writing the compiler in Ferrum needs.
+The full phased roadmap lives in [ROADMAP.md](ROADMAP.md): the
+four-part claim (safe by default, explicit hardware control, a
+small trusted base, one source at every scale), domain tiers,
+design decisions, and phases 0–8, each ending in a passing-test
+gate. In short:
+
+1. **Seed language (Phase 1)** — error positions, distinct
+   `u8`/`bool`/`usize` + bitwise/shifts, exact frame sizing + stack
+   arguments, `syscall` intrinsic, strings, modules. Still no GC,
+   ever.
+2. **Self-hosting (Phase 2, the pivot)** — Ferrum written by Ferrum
+   itself: stage 0 asm seed → stage 1 → stage 2 → byte-identical
+   fixed point.
+3. **Types, ownership, backend (Phases 3–4)** — generics,
+   `Option`/`Result`, drop, non-lexical borrow checker, SSA IR and
+   measured speed against C.
+4. **Targets, concurrency, tooling, 1.0 (Phases 5–8)** — AArch64/
+   RISC-V, C FFI, threads with `Send`/`Sync`, `std`, package
+   manager, spec freeze.
 
 ## Adding a feature: the recipe
 
