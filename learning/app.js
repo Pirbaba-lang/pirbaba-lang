@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "defer এলো — scope শেষে নিজে নিজে cleanup!",
+    body: "defer cleanup(&mut c); লিখলেই scope বা return-এর সময় cleanup নিজে চলে। std/string.f-এ owned String-ও এলো। টেস্ট 231টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Generics, Result আর ? এলো!",
     body: "enum Result<T, E> { Ok(T), Err(E) } এখন কাজ করে, function Result ফেরত দিতে পারে, আর ? দিলে error নিজে নিজে উপরে উঠে যায়। std/vec.f-এ Vec-ও এলো। টেস্ট বেড়ে 230টা।",
   },

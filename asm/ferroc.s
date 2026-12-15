@@ -831,7 +831,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 27
+    cmp r12, 28
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -3117,6 +3117,37 @@ patch_frame_size:
     lea rdi, [msg_unexpected]
     jmp fail
 
+# emit_defers(rdi=from_count): call deferred fns newest-first
+# down to from_count, each with &mut var in rdi.
+emit_defers:
+    push rbx
+    mov rbx, rdi
+.Led_loop:
+    cmp qword ptr [defer_count], rbx
+    jbe .Led_done
+    dec qword ptr [defer_count]
+    lea rdi, [s_lea_neg]
+    call out_s
+    mov rax, [defer_count]
+    lea rcx, [defer_offs]
+    mov rdi, [rcx+rax*8]
+    call out_int
+    lea rdi, [s_lea_rdi]
+    call out_s
+    lea rdi, [s_call_ferrum]
+    call out_s
+    mov rax, [defer_count]
+    shl rax, 6
+    lea rdi, [defer_names]
+    add rdi, rax
+    call out_s
+    lea rdi, [s_nl]
+    call out_s
+    jmp .Led_loop
+.Led_done:
+    pop rbx
+    ret
+
 # parse_block: '{' stmt* '}' with lexical scope.  Variables declared
 # inside stop existing at the closing brace (the scope snapshot of
 # var_count + frame_slots is restored).
@@ -3126,6 +3157,7 @@ parse_block:
     call advance
     push qword ptr [var_count]  # scope snapshot, restored at '}'
     push qword ptr [frame_slots]
+    push qword ptr [defer_count]
 .Lpb_loop:
     cmp qword ptr [tok_kind], '}'
     je .Lpb_done
@@ -3141,7 +3173,7 @@ parse_block:
     mov [scope_i], rax
 .Lpb_release_loop:
     mov rax, [scope_i]
-    cmp rax, [rsp+8]            # saved var_count
+    cmp rax, [rsp+16]           # saved var_count
     jbe .Lpb_released
     dec rax
     mov [scope_i], rax
@@ -3155,6 +3187,8 @@ parse_block:
     call release_borrow
     jmp .Lpb_release_loop
 .Lpb_released:
+    pop rdi
+    call emit_defers
     pop rax
     mov [frame_slots], rax
     call note_frame_slots
@@ -3271,6 +3305,10 @@ parse_stmt_inner:
     call tok_is_kw
     test eax, eax
     jnz .Lps_let
+    lea rdi, [s_kw_defer]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lps_defer
     lea rdi, [s_kw_return]
     call tok_is_kw
     test eax, eax
@@ -3455,6 +3493,47 @@ parse_stmt_inner:
 .Lps_frame_full:
     lea rdi, [msg_frame_full]
     jmp fail
+.Lps_defer:
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lps_fail
+    mov rax, [defer_count]
+    shl rax, 6
+    lea rdi, [defer_names]
+    add rdi, rax
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov edi, '('
+    call expect_kind
+    call advance
+    mov edi, '&'
+    call expect_kind
+    call advance
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lps_defer_var
+    call advance
+.Lps_defer_var:
+    cmp qword ptr [tok_kind], 257
+    jne .Lps_fail
+    lea rdi, [tok_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lps_fail
+    mov rcx, [defer_count]
+    lea rdx, [defer_offs]
+    mov [rdx+rcx*8], rax
+    inc qword ptr [defer_count]
+    call advance
+    mov edi, ')'
+    call expect_kind
+    call advance
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
 .Lps_return:
     call advance
     cmp qword ptr [fn_return_kind], 0
@@ -3479,6 +3558,16 @@ parse_stmt_inner:
     mov rdi, [fn_return_kind]
     call parse_ptr_expr
 .Lps_return_emit:
+    lea rdi, [s_push_rax]
+    call out_s
+    lea rdi, [s_push_rdx]
+    call out_s
+    xor edi, edi
+    call emit_defers
+    lea rdi, [s_pop_rdx]
+    call out_s
+    lea rdi, [s_pop_rax]
+    call out_s
     lea rdi, [s_leave_ret]
     call out_s
     mov edi, ';'
@@ -7635,6 +7724,7 @@ s_kw_raw:    .asciz "raw"
 s_kw_as:     .asciz "as"
 s_kw_struct: .asciz "struct"
 s_kw_const:  .asciz "const"
+s_kw_defer:  .asciz "defer"
 s_kw_enum:   .asciz "enum"
 s_kw_match:  .asciz "match"
 s_kw_str:    .asciz "str"
@@ -7771,6 +7861,9 @@ s_pop_rcx:    .asciz "    pop %rcx\n"
 s_syscall:    .asciz "    pop %rdx\n    pop %rsi\n    pop %rdi\n    pop %rax\n    syscall\n"
 s_syscall6:   .asciz "    pop %r9\n    pop %r8\n    pop %r10\n    pop %rdx\n    pop %rsi\n    pop %rdi\n    pop %rax\n    syscall\n"
 s_lea_var:    .asciz "    lea -"
+s_lea_neg:    .asciz "    lea -"
+s_lea_rdi:    .asciz "(%rbp), %rdi\n"
+s_call_ferrum: .asciz "    call "
 s_mov_rdx_imm: .asciz "    mov $"
 s_mov_rdx_suf: .asciz ", %rdx\n"
 s_store_rdx_pre: .asciz "    mov %rdx, -"
@@ -7831,6 +7924,7 @@ kw_table:
     .quad s_kw_loop, s_kw_true, s_kw_false, s_kw_for, s_kw_in
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
     .quad s_kw_struct, s_kw_enum, s_kw_match, s_kw_str, s_kw_const
+    .quad s_kw_defer
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
@@ -7851,6 +7945,9 @@ type_name:  .skip 64
 field_name: .skip 64
 var_names:  .skip 8192          # 128 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
+defer_names: .skip 2048         # 32 x 64
+defer_offs: .skip 256
+defer_count: .skip 8
 fn_names:   .skip 16384         # 256 functions x 64 bytes
 var_offs:   .skip 1024           # 32 qwords
 var_muts:   .skip 1024           # 32 qwords: 1 = mutable binding
