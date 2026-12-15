@@ -1437,6 +1437,53 @@ fn main() -> i64 {
 }
 EOF
 
+# ---- string literals and &str ---------------------------------------
+check 42 <<'EOF'
+fn first(s: &str) -> i64 { return s[0]; }
+fn main() -> i64 {
+    let msg: &str = "Ferrum";
+    let copy: &str = msg;
+    if copy.len() == 6 && first(msg) == 70 && msg[5] == 109 {
+        return 42;
+    }
+    return 0;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let s: &str = "a\tb\n\"q\"\\";
+    if s.len() == 8 && s[1] == 9 && s[3] == 10 && s[4] == 34 {
+        return 42;
+    }
+    return 0;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let empty: &str = "";
+    return empty.len() + 42;
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let s: &str = "hi";
+    return s[2];
+}
+EOF
+check_fails_with "unterminated string" <<'EOF'
+fn main() -> i64 {
+    let s: &str = "oops;
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let s: &str = "hi";
+    s[0] = 65;
+    return 0;
+}
+EOF
+
 # ---- error positions: line/column in every compiler error ----------
 check_fails_with "error: undefined variable (line 3," <<'EOF'
 fn main() -> i64 {

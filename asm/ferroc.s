@@ -550,6 +550,8 @@ advance:
     lea rcx, [src_buf]
     movzx eax, byte ptr [rcx+rax]
     mov r8d, eax                # r8 = the char (helpers preserve r8)
+    cmp al, '"'
+    je .Ladv_string
     mov edi, eax
     call is_ident_start
     test eax, eax
@@ -721,6 +723,88 @@ advance:
     lea rdi, [msg_bad_char]
     call fail
 
+# String literal: bytes go into str_pool, token kind 275 with
+# tok_val = pool entry index.  Escapes: \n \t \r \\ \" \0.
+.Ladv_string:
+    cmp qword ptr [str_count], 256
+    jae .Ladv_string_too_many
+    inc qword ptr [src_pos]     # consume opening quote
+    mov rax, [str_count]
+    lea rcx, [str_offsets]
+    mov rdx, [str_pool_len]
+    mov [rcx+rax*8], rdx
+    xor ebx, ebx                # bytes in this literal
+.Ladv_string_loop:
+    mov rax, [src_pos]
+    cmp rax, [src_len]
+    jae .Ladv_string_unterminated
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    cmp al, '"'
+    je .Ladv_string_done
+    cmp al, 10                  # raw newline ends nothing: error
+    je .Ladv_string_unterminated
+    cmp al, 92                  # backslash escape
+    je .Ladv_string_escape
+    jmp .Ladv_string_store
+.Ladv_string_escape:
+    inc qword ptr [src_pos]
+    mov rax, [src_pos]
+    cmp rax, [src_len]
+    jae .Ladv_string_unterminated
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    cmp al, 'n'
+    je .Ladv_esc_n
+    cmp al, 't'
+    je .Ladv_esc_t
+    cmp al, 'r'
+    je .Ladv_esc_r
+    cmp al, '0'
+    je .Ladv_esc_0
+    cmp al, 92
+    je .Ladv_string_store
+    cmp al, '"'
+    je .Ladv_string_store
+    lea rdi, [msg_bad_escape]
+    call fail
+.Ladv_esc_n:
+    mov eax, 10
+    jmp .Ladv_string_store
+.Ladv_esc_t:
+    mov eax, 9
+    jmp .Ladv_string_store
+.Ladv_esc_r:
+    mov eax, 13
+    jmp .Ladv_string_store
+.Ladv_esc_0:
+    xor eax, eax
+.Ladv_string_store:
+    mov rcx, [str_pool_len]
+    cmp rcx, 65536
+    jae .Ladv_string_too_many
+    lea rdx, [str_pool]
+    mov [rdx+rcx], al
+    inc qword ptr [str_pool_len]
+    inc rbx
+    inc qword ptr [src_pos]
+    jmp .Ladv_string_loop
+.Ladv_string_done:
+    inc qword ptr [src_pos]     # consume closing quote
+    mov rax, [str_count]
+    lea rcx, [str_lens]
+    mov [rcx+rax*8], rbx
+    mov [tok_val], rax
+    inc qword ptr [str_count]
+    mov qword ptr [tok_kind], 275
+    jmp .Ladv_ret
+.Ladv_string_unterminated:
+    lea rdi, [msg_unterminated_string]
+    call fail
+.Ladv_string_too_many:
+    lea rdi, [msg_string_too_large]
+    call fail
+
 .Ladv_word:
     xor ebx, ebx                # rbx = characters read so far
 .Ladv_word_loop:
@@ -746,7 +830,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 22
+    cmp r12, 23
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -988,6 +1072,8 @@ register_var:
     je .Lreg_slice_slots
     cmp r13, 9
     je .Lreg_slice_slots        # enum: tag + payload
+    cmp r13, 15
+    je .Lreg_slice_slots        # &str fat pointer: ptr + len
     cmp r13, 8
     jne .Lreg_slots
     lea rax, [struct_field_counts]
@@ -1625,6 +1711,18 @@ parse_type:
     je .Lpt_slice
     cmp qword ptr [tok_kind], 257
     je .Lpt_ref_struct
+    lea rdi, [s_kw_str]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpt_ref_i64
+    cmp qword ptr [rsp], 0     # &mut str does not exist
+    jne .Lpt_fail
+    call advance
+    pop rax
+    mov qword ptr [type_kind], 15
+    mov qword ptr [type_len], 0
+    ret
+.Lpt_ref_i64:
     lea rdi, [s_i64]
     call expect_kw
     call advance
@@ -2224,6 +2322,8 @@ scan_one_signature:
     cmp qword ptr [type_kind], 5
     je .Lsos_slice_reg
     cmp qword ptr [type_kind], 9
+    je .Lsos_slice_reg
+    cmp qword ptr [type_kind], 15
     jne .Lsos_reg_check
 .Lsos_slice_reg:
     inc qword ptr [rsp]         # slice/enum takes a second register
@@ -2312,8 +2412,63 @@ parse_program:
     call parse_enum_decl
     jmp .Lpp_loop
 .Lpp_done:
+    call emit_string_pool
     lea rdi, [s_gnu_stack]      # no executable-stack warning from ld
     call out_s
+    ret
+
+# emit_string_pool: .rodata bytes for every string literal seen.
+emit_string_pool:
+    cmp qword ptr [str_count], 0
+    je .Lesp_done
+    lea rdi, [s_rodata]
+    call out_s
+    mov qword ptr [tmp_i], 0
+.Lesp_entry:
+    mov rax, [tmp_i]
+    cmp rax, [str_count]
+    jae .Lesp_done
+    lea rdi, [s_str_label]
+    call out_s
+    mov rdi, [tmp_i]
+    call out_int
+    lea rdi, [s_str_colon]
+    call out_s
+    mov rax, [tmp_i]
+    lea rcx, [str_lens]
+    cmp qword ptr [rcx+rax*8], 0
+    jne .Lesp_bytes
+    xor edi, edi                # empty string still needs a label byte
+    call out_int
+    jmp .Lesp_entry_done
+.Lesp_bytes:
+    mov qword ptr [tmp_off], 0
+.Lesp_byte:
+    mov rax, [tmp_i]
+    lea rcx, [str_lens]
+    mov rax, [rcx+rax*8]
+    cmp [tmp_off], rax
+    jae .Lesp_entry_done
+    cmp qword ptr [tmp_off], 0
+    je .Lesp_no_comma
+    lea rdi, [s_comma]
+    call out_s
+.Lesp_no_comma:
+    mov rax, [tmp_i]
+    lea rcx, [str_offsets]
+    mov rax, [rcx+rax*8]
+    add rax, [tmp_off]
+    lea rcx, [str_pool]
+    movzx edi, byte ptr [rcx+rax]
+    call out_int
+    inc qword ptr [tmp_off]
+    jmp .Lesp_byte
+.Lesp_entry_done:
+    lea rdi, [s_newline]
+    call out_s
+    inc qword ptr [tmp_i]
+    jmp .Lesp_entry
+.Lesp_done:
     ret
 
 parse_fn:
@@ -2393,6 +2548,8 @@ parse_fn:
     cmp qword ptr [type_kind], 5
     je .Lpf_slice_param
     cmp qword ptr [type_kind], 9
+    je .Lpf_slice_param
+    cmp qword ptr [type_kind], 15
     jne .Lpf_param_stored
 .Lpf_slice_param:
     mov rdi, [rsp]
@@ -2709,6 +2866,8 @@ parse_stmt_inner:
     cmp qword ptr [let_kind], 4
     je .Lps_let_slice_store
     cmp qword ptr [let_kind], 5
+    je .Lps_let_slice_store
+    cmp qword ptr [let_kind], 15
     jne .Lps_let_ref_stored
 .Lps_let_slice_store:
     mov rdi, [rsp]
@@ -3750,9 +3909,33 @@ parse_ref_expr:
     je .Lpre_borrow
     cmp qword ptr [tok_kind], 257
     je .Lpre_var
+    cmp qword ptr [tok_kind], 275
+    je .Lpre_string
     cmp qword ptr [tok_kind], '('
     je .Lpre_paren
     jmp .Lpre_mismatch
+.Lpre_string:                   # "literal" as &str: ptr -> rax, len -> rdx
+    cmp qword ptr [rsp+8], 15
+    jne .Lpre_mismatch
+    lea rdi, [s_lea_str_pre]
+    call out_s
+    mov rdi, [tok_val]
+    call out_int
+    lea rdi, [s_lea_str_suf]
+    call out_s
+    lea rdi, [s_mov_len_rdx]
+    call out_s
+    mov rax, [tok_val]
+    lea rcx, [str_lens]
+    mov rdi, [rcx+rax*8]
+    call out_int
+    lea rdi, [s_mov_len_rdx_suf]
+    call out_s
+    mov qword ptr [expr_kind], 15
+    mov qword ptr [expr_origin], -1
+    mov qword ptr [expr_mode], 0
+    call advance
+    jmp .Lpre_check
 .Lpre_borrow:
     call parse_borrow_place
     jmp .Lpre_check
@@ -3816,6 +3999,8 @@ parse_ref_var:
     jne .Lprv_mismatch
     cmp qword ptr [ref_expected], 10
     jb .Lprv_category_ok
+    cmp qword ptr [ref_expected], 11
+    ja .Lprv_category_ok
     mov rax, [found_len]
     cmp rax, [ref_expected_type]
     jne .Lprv_mismatch
@@ -3833,6 +4018,8 @@ parse_ref_var:
     cmp qword ptr [rsp+16], 4
     je .Lprv_slice_len
     cmp qword ptr [rsp+16], 5
+    je .Lprv_slice_len
+    cmp qword ptr [rsp+16], 15
     jne .Lprv_loaded
 .Lprv_slice_len:
     mov rdi, [rsp+24]
@@ -4403,7 +4590,10 @@ parse_ptr_ident:
     cmp qword ptr [found], 0
     je .Lppi_undefined
     cmp qword ptr [found_kind], 0
+    je .Lppi_cast_load
+    cmp qword ptr [found_kind], 15
     jne .Lppi_mismatch
+.Lppi_cast_load:
     push rax
     mov rdi, [found_index]
     call check_read_place
@@ -5821,7 +6011,24 @@ parse_atom:
     je .Lpat_ptr_cast_ok
     cmp qword ptr [found_kind], 7
     je .Lpat_ptr_cast_ok
+    cmp qword ptr [found_kind], 15
+    je .Lpat_str_cast_ok
     jmp .Lpat_var               # scalar var: parse_cast handles 'as'
+.Lpat_str_cast_ok:              # &str var as *i64 (unsafe: raw bytes)
+    call check_unsafe
+    push rax
+    mov rdi, [rsp]
+    call emit_mov_var           # string pointer -> rax
+    pop rax
+    call advance                # consume 'as'
+    call parse_type
+    cmp qword ptr [type_kind], 6
+    je .Lpat_str_cast_done
+    cmp qword ptr [type_kind], 7
+    jne .Lpat_fail
+.Lpat_str_cast_done:
+    mov qword ptr [scalar_kind], 0
+    ret
 .Lpat_ptr_cast_ok:
     push rax
     mov rdi, [rsp]
@@ -5877,6 +6084,8 @@ parse_atom:
     je .Lpat_index_ok
     cmp qword ptr [found_kind], 5
     je .Lpat_index_ok
+    cmp qword ptr [found_kind], 15
+    je .Lpat_index_ok
     cmp qword ptr [found_kind], 6
     je .Lpat_index_ptr
     cmp qword ptr [found_kind], 7
@@ -5904,6 +6113,8 @@ parse_atom:
     call emit_array_load
     jmp .Lpat_index_done
 .Lpat_index_slice:
+    cmp qword ptr [rsp+8], 15
+    je .Lpat_index_str
     cmp qword ptr [rsp+8], 6
     jae .Lpat_index_ptr_load
     mov rdi, [rsp]
@@ -5912,6 +6123,21 @@ parse_atom:
     mov rdi, [rsp+24]
     sub rdi, 8                  # slice length slot
     call emit_slice_bounds_rax
+    jmp .Lpat_index_ptr_load
+.Lpat_index_str:
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    call check_ref_use
+    mov rdi, [rsp+24]
+    sub rdi, 8                  # string length slot
+    call emit_slice_bounds_rax
+    lea rdi, [s_byte_load_pre]
+    call out_s
+    mov rdi, [rsp+24]
+    call out_int
+    lea rdi, [s_byte_load_mid]
+    call out_s
+    jmp .Lpat_index_done
 .Lpat_index_ptr_load:
     mov rdi, [rsp+24]
     call emit_slice_load
@@ -5938,6 +6164,8 @@ parse_atom:
     cmp qword ptr [found_kind], 10
     je .Lpat_len_ok
     cmp qword ptr [found_kind], 11
+    je .Lpat_len_ok
+    cmp qword ptr [found_kind], 15
     jne .Lpat_len_scalar
 .Lpat_len_ok:
     push rax                    # offset
@@ -6181,6 +6409,8 @@ parse_call:
     cmp qword ptr [rsp], 5
     je .Lpat_slice_arg
     cmp qword ptr [rsp], 9
+    je .Lpat_slice_arg
+    cmp qword ptr [rsp], 15
     jne .Lpat_arg_done
 .Lpat_slice_arg:
     lea rdi, [s_push_rdx]       # slice length is the next register
@@ -6286,6 +6516,9 @@ msg_duplicate_param: .asciz "error: duplicate parameter name\n"
 msg_ident_too_long: .asciz "error: identifier too long (max 63 characters)\n"
 msg_int_too_large: .asciz "error: integer literal too large for i64\n"
 msg_unterminated_comment: .asciz "error: unterminated block comment\n"
+msg_unterminated_string: .asciz "error: unterminated string literal\n"
+msg_bad_escape: .asciz "error: unknown escape in string literal\n"
+msg_string_too_large: .asciz "error: too many/too large string literals\n"
 msg_too_many_loops: .asciz "error: loops nested too deeply (max 32)\n"
 msg_frame_full: .asciz "error: function frame full (max 32 i64 slots of locals)\n"
 msg_array_too_large: .asciz "error: array too large (max 32 elements)\n"
@@ -6325,6 +6558,7 @@ s_kw_as:     .asciz "as"
 s_kw_struct: .asciz "struct"
 s_kw_enum:   .asciz "enum"
 s_kw_match:  .asciz "match"
+s_kw_str:    .asciz "str"
 msg_duplicate_type: .asciz "error: duplicate type definition\n"
 msg_unknown_type: .asciz "error: unknown type\n"
 msg_unknown_field: .asciz "error: unknown struct field\n"
@@ -6466,6 +6700,17 @@ s_call_pre:   .asciz "    call "
 s_pad_sub:    .asciz "    sub $8, %rsp\n"
 s_pad_add:    .asciz "    add $8, %rsp\n"
 s_gnu_stack:  .asciz ".section .note.GNU-stack,\"\",@progbits\n"
+s_rodata:     .asciz "    .section .rodata\n"
+s_str_label:  .asciz ".Lstr_"
+s_str_colon:  .asciz ":\n    .byte "
+s_comma:      .asciz ","
+s_newline:    .asciz "\n"
+s_lea_str_pre: .asciz "    lea .Lstr_"
+s_lea_str_suf: .asciz "(%rip), %rax\n"
+s_mov_len_rdx: .asciz "    mov $"
+s_mov_len_rdx_suf: .asciz ", %rdx\n"
+s_byte_load_pre: .asciz "    mov -"
+s_byte_load_mid: .asciz "(%rbp), %rcx\n    movzbq (%rcx,%rax), %rax\n"
 
     .data
 kw_table:
@@ -6474,7 +6719,7 @@ kw_table:
     .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
     .quad s_kw_loop, s_kw_true, s_kw_false
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
-    .quad s_kw_struct, s_kw_enum, s_kw_match
+    .quad s_kw_struct, s_kw_enum, s_kw_match, s_kw_str
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
@@ -6569,6 +6814,11 @@ param_idx:  .skip 8
 param_mut:  .skip 8
 label_counter: .skip 8
 loop_depth: .skip 8
+str_pool:   .skip 65536
+str_pool_len: .skip 8
+str_count:  .skip 8
+str_offsets: .skip 2048         # 256 string literals
+str_lens:   .skip 2048
 tmp_off:    .skip 8
 tmp_idx:    .skip 8
 tmp_i:      .skip 8
