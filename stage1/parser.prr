@@ -309,6 +309,10 @@ fn parse_type1(p: &mut Parser) -> i64 {
     }
     if p.tok == 38 {
         p_advance(&mut *p);
+        if p.tok == 39 {
+            p_advance(&mut *p);
+            p_advance(&mut *p);
+        }
         let mut mut_flag: i64 = 0;
         if p_is_word(&mut *p, "mut") {
             mut_flag = 1;
@@ -1107,6 +1111,7 @@ fn parse_call(p: &mut Parser, start: i64, len: i64) -> i64 {
     let is_syscall6: bool = p_tok_is(p.lx_base, start, len, "syscall6");
     let is_atomic: bool = p_tok_is(p.lx_base, start, len, "atomic_add");
     let is_callptr: bool = p_tok_is(p.lx_base, start, len, "call_ptr");
+    let is_cas: bool = p_tok_is(p.lx_base, start, len, "atomic_cas");
     p_advance(&mut *p);
     let mut argc: i64 = 0;
     if p.tok != 41 {
@@ -1135,6 +1140,11 @@ fn parse_call(p: &mut Parser, start: i64, len: i64) -> i64 {
     if is_atomic {
         p_emit(&mut *p, "    pop %rax\n    pop %rcx\n    lock xadd %rax, (%rcx)\n");
         p.depth -= 2;
+        return 0;
+    }
+    if is_cas {
+        p_emit(&mut *p, "    pop %rdx\n    pop %rax\n    pop %rcx\n    lock cmpxchg %rdx, (%rcx)\n    sete %al\n    movzbq %al, %rax\n");
+        p.depth -= 3;
         return 0;
     }
     if is_callptr {
@@ -1587,18 +1597,35 @@ fn parse_stmt(p: &mut Parser) -> i64 {
             p_expect(&mut *p, 59);
             return 0;
         }
-        if p.tok == 266 || p.tok == 267 {
+        if p.tok >= 266 && p.tok <= 270 {
             let op: i64 = p.tok;
             p_advance(&mut *p);
             parse_expr(&mut *p);
             let offset: i64 = var_lookup(&mut *p, start, len);
             if op == 266 {
                 p_emit(&mut *p, "    add %rax, -");
-            } else {
+                p_emit_int(&mut *p, offset);
+                p_emit(&mut *p, "(%rbp)\n");
+            } else if op == 267 {
                 p_emit(&mut *p, "    sub %rax, -");
+                p_emit_int(&mut *p, offset);
+                p_emit(&mut *p, "(%rbp)\n");
+            } else {
+                p_emit(&mut *p, "    mov %rax, %rcx\n    mov -");
+                p_emit_int(&mut *p, offset);
+                p_emit(&mut *p, "(%rbp), %rax\n");
+                if op == 268 {
+                    p_emit(&mut *p, "    imul %rcx, %rax\n");
+                } else {
+                    p_emit(&mut *p, "    cqo\n    idiv %rcx\n");
+                    if op == 270 {
+                        p_emit(&mut *p, "    mov %rdx, %rax\n");
+                    }
+                }
+                p_emit(&mut *p, "    mov %rax, -");
+                p_emit_int(&mut *p, offset);
+                p_emit(&mut *p, "(%rbp)\n");
             }
-            p_emit_int(&mut *p, offset);
-            p_emit(&mut *p, "(%rbp)\n");
             p_expect(&mut *p, 59);
             return 0;
         }
@@ -1715,6 +1742,7 @@ fn parse_fn1(p: &mut Parser) -> i64 {
     let len: i64 = p.tok_len;
     let is_main: bool = p_tok_is(p.lx_base, start, len, "main");
     p_advance(&mut *p);
+    skip_generics1(&mut *p);
     p_expect(&mut *p, 40);
     p.var_count = 0;
     p.frame_slots = 0;

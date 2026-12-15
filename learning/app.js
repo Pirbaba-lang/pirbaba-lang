@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1-এ lifetime, atomic_cas, *= /= %=!",
+    body: "এক batch-এ তিন feature: &'a lifetime syntax, atomic_cas, আর compound *= /= %=। Self-hosting প্রমাণ অটুট।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Extension এখন .prr!",
     body: "Pirba ফাইলের শেষে এখন .prr (আগে .pir ছিল)। দুই compiler-ই module খুঁজতে .prr ব্যবহার করে।",
   },
