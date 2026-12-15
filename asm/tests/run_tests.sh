@@ -1757,6 +1757,13 @@ if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token
     && cmp "$TMP/stage2.s" "$TMP/stage3.s"
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 self-hosting proof"; fi
 
+# ---- ferro toolchain driver ------------------------------------------
+"$FERROC" "$ASM_DIR/../tools/ferro.f" "$TMP/ferro.s" 2>/dev/null \
+    && as "$TMP/ferro.s" -o "$TMP/ferro.o" \
+    && ld "$TMP/runtime.o" "$TMP/ferro.o" -o "$TMP/ferro" \
+    && "$TMP/ferro" version | grep -q "ferro 0.1.0"
+if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "ferro version"; fi
+
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
 "$FERROC" >/dev/null 2>&1
 if [ "$?" -eq 2 ]; then PASS=$((PASS + 1)); else report_fail "no-args exit code should be 2"; fi

@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "ferro toolchain এলো!",
+    body: "tools/ferro.f — Ferrum-এ লেখা toolchain driver: ferro version, ferro fmt (code সাজায়), ferro build। টেস্ট 236টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Optimizer আর benchmark!",
     body: "Stage1 compiler এখন peephole optimizer চালায় (অপ্রয়োজনীয় push/pop বাদ)। fib(30) benchmark: Ferrum 12ms, C 4ms — সৎ সংখ্যা BENCHMARKS.md-তে, SSA backend-ই পরের ধাপ।",
   },
