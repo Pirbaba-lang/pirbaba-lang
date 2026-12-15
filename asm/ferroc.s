@@ -1047,6 +1047,18 @@ tok_is_kw:
 #   offset 0 = allocate frame slots here; nonzero = caller already
 #   reserved the slots (array literals store elements before the
 #   name enters scope).  Returns rax = offset.
+note_frame_slots:               # track the high-water mark for exact frames
+    push rax
+    push rcx
+    mov rax, [frame_slots]
+    cmp rax, [max_frame_slots]
+    jbe .Lnfs_done
+    mov [max_frame_slots], rax
+.Lnfs_done:
+    pop rcx
+    pop rax
+    ret
+
 register_var:
     push rbx
     push r12
@@ -1059,7 +1071,7 @@ register_var:
     mov r14, rcx
     mov r15, r8
     mov rax, [var_count]
-    cmp rax, 32
+    cmp rax, 128
     jae .Lreg_fail
     test r15, r15
     jnz .Lreg_have_offset
@@ -1087,9 +1099,10 @@ register_var:
 .Lreg_slots:
     mov rcx, [frame_slots]
     add rcx, rax
-    cmp rcx, 32
+    cmp rcx, 256
     ja .Lreg_frame_full
     mov [frame_slots], rcx
+    call note_frame_slots
     mov r15, rcx
     shl r15, 3                  # offset = frame_slots * 8
 .Lreg_have_offset:
@@ -1769,7 +1782,7 @@ parse_type:
     cmp qword ptr [tok_kind], 256
     jne .Lpt_fail
     mov rax, [tok_val]
-    cmp rax, 32
+    cmp rax, 128
     ja .Lpt_too_large
     mov [type_len], rax
     mov qword ptr [type_kind], 1
@@ -2496,10 +2509,17 @@ parse_fn:
     call out_ch
     mov edi, 10
     call out_ch
-    lea rdi, [s_prologue]       # push rbp / mov rbp,rsp / sub rsp,256
+    lea rdi, [s_prologue]       # push rbp / mov rbp,rsp / sub $<exact>
+    call out_s
+    mov rax, [out_len]
+    mov [frame_patch_pos], rax  # 20 placeholder digits, patched later
+    lea rdi, [s_prologue_digits]
+    call out_s
+    lea rdi, [s_prologue_suf]
     call out_s
     mov qword ptr [var_count], 0
     mov qword ptr [frame_slots], 0
+    mov qword ptr [max_frame_slots], 0
     mov qword ptr [depth], 0
     mov qword ptr [param_idx], 0
     mov qword ptr [loop_depth], 0
@@ -2584,8 +2604,30 @@ parse_fn:
     mov [fn_return_kind], rax
     mov qword ptr [unsafe_depth], 0
     call parse_block
+    call patch_frame_size
     lea rdi, [s_fallthrough]    # xor eax,eax / leave / ret
     call out_s
+    ret
+
+# patch_frame_size: write align16(max_frame_slots*8) into the 20
+# placeholder digits of this function's prologue (right-aligned).
+patch_frame_size:
+    mov rax, [max_frame_slots]
+    shl rax, 3
+    add rax, 15
+    and rax, -16
+    lea rcx, [out_buf]
+    add rcx, [frame_patch_pos]
+    add rcx, 19                 # last digit position
+.Lpfs_digit:
+    xor edx, edx
+    mov r8, 10
+    div r8                      # rax = quotient, rdx = remainder
+    add dl, '0'
+    mov [rcx], dl
+    dec rcx
+    test rax, rax
+    jnz .Lpfs_digit
     ret
 .Lpf_array_param:
     lea rdi, [msg_array_param]
@@ -2643,6 +2685,7 @@ parse_block:
 .Lpb_released:
     pop rax
     mov [frame_slots], rax
+    call note_frame_slots
     pop rax
     mov [var_count], rax
     ret
@@ -2910,9 +2953,10 @@ parse_stmt_inner:
     jne .Lps_array_literal
     mov rax, [frame_slots]      # reserve the array's frame slots,
     add rax, [let_len]          # but register the name only after
-    cmp rax, 32                 # the literal (see parse_array_literal)
+    cmp rax, 256
     ja .Lps_frame_full
     mov [frame_slots], rax
+    call note_frame_slots
     shl rax, 3
     mov [let_base], rax         # offset of element 0
     call parse_array_literal
@@ -3158,6 +3202,7 @@ parse_stmt_inner:
     mov [let_kind], rax
     pop rax
     mov [frame_slots], rax
+    call note_frame_slots
     pop rax
     mov [var_count], rax
     pop rax                     # type
@@ -3214,6 +3259,7 @@ parse_stmt_inner:
     mov [let_kind], rax
     pop rax
     mov [frame_slots], rax
+    call note_frame_slots
     pop rax
     mov [var_count], rax
     pop rax
@@ -3969,6 +4015,7 @@ parse_for:
     pop rax
     pop rax
     mov [frame_slots], rax
+    call note_frame_slots
     pop rax
     mov [var_count], rax
     ret
@@ -4867,9 +4914,10 @@ parse_struct_let:
     mov rcx, [let_len]
     mov rax, [rax+rcx*8]        # field count
     add rax, [frame_slots]
-    cmp rax, 32
+    cmp rax, 256
     ja .Lpsl_frame_full
     mov [frame_slots], rax
+    call note_frame_slots
     shl rax, 3
     push rax                    # base offset (field 0 slot)
     cmp qword ptr [tok_kind], 257
@@ -5004,9 +5052,10 @@ parse_struct_let:
 parse_enum_let:
     mov rax, [frame_slots]
     add rax, 2
-    cmp rax, 32
+    cmp rax, 256
     ja .Lpel_frame_full
     mov [frame_slots], rax
+    call note_frame_slots
     shl rax, 3
     push rax                    # base offset (tag slot)
     cmp qword ptr [tok_kind], 257
@@ -5335,6 +5384,7 @@ parse_match:
     call check_i64_expr
     pop rax
     mov [frame_slots], rax
+    call note_frame_slots
     pop rax
     mov [var_count], rax
     jmp .Lmatch_arm_end
@@ -6712,7 +6762,9 @@ s_r9:  .asciz "%r9"
 # accepts it), even though ferroc.s itself is Intel syntax.
 s_text:       .asciz ".text\n"
 s_globl:      .asciz ".global "
-s_prologue:   .asciz "    push %rbp\n    mov %rsp, %rbp\n    sub $256, %rsp\n"
+s_prologue:   .asciz "    push %rbp\n    mov %rsp, %rbp\n    sub $"
+s_prologue_digits: .asciz "                    "
+s_prologue_suf: .asciz ", %rsp\n"
 s_fallthrough: .asciz "    xor %eax, %eax\n    leave\n    ret\n"
 s_leave_ret:  .asciz "    leave\n    ret\n"
 s_mov_imm:    .asciz "    mov $"
@@ -6837,19 +6889,19 @@ assign_name: .skip 64
 borrow_name: .skip 64
 type_name:  .skip 64
 field_name: .skip 64
-var_names:  .skip 2048          # 32 entries x 64 bytes
+var_names:  .skip 8192          # 128 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
 fn_names:   .skip 4096          # 64 functions x 64 bytes
-var_offs:   .skip 256           # 32 qwords
-var_muts:   .skip 256           # 32 qwords: 1 = mutable binding
-var_kinds:  .skip 256           # 32 qwords: 0=i64 1=array 2=&i64
+var_offs:   .skip 1024           # 32 qwords
+var_muts:   .skip 1024           # 32 qwords: 1 = mutable binding
+var_kinds:  .skip 1024           # 32 qwords: 0=i64 1=array 2=&i64
                                 # 3=&mut i64 4=&[i64] 5=&mut [i64]
-var_lens:   .skip 256           # 32 qwords: array length (1 for i64)
-var_shared_borrows: .skip 256   # active shared borrows of this place
-var_mut_borrowed: .skip 256     # 1 = an active &mut borrow exists
-var_borrow_origin: .skip 256    # place this reference borrows, or -1
-var_borrow_mode: .skip 256      # 0=none 1=shared 2=mutable
-var_moved:  .skip 256           # 1 = &mut moved away, unusable
+var_lens:   .skip 1024           # 32 qwords: array length (1 for i64)
+var_shared_borrows: .skip 1024   # active shared borrows of this place
+var_mut_borrowed: .skip 1024     # 1 = an active &mut borrow exists
+var_borrow_origin: .skip 1024    # place this reference borrows, or -1
+var_borrow_mode: .skip 1024      # 0=none 1=shared 2=mutable
+var_moved:  .skip 1024           # 1 = &mut moved away, unusable
 fn_param_counts: .skip 512      # 64 qwords
 fn_param_kinds: .skip 3072      # 64 functions x 6 param kinds
 fn_return_kinds: .skip 512      # 64 qwords: 0=i64 6=*i64 7=*mut i64
@@ -6893,7 +6945,9 @@ sig_index:  .skip 8
 sig_param_count: .skip 8
 expr_kind:  .skip 8
 scalar_kind: .skip 8            # kind of last scalar expr: 0=i64 12=bool
-cast_suppressed: .skip 8        # 1 while parsing `addr as *mut i64`
+cast_suppressed: .skip 8
+max_frame_slots: .skip 8
+frame_patch_pos: .skip 8        # 1 while parsing `addr as *mut i64`
 expr_origin: .skip 8
 expr_mode:  .skip 8
 ref_expected: .skip 8

@@ -680,13 +680,14 @@ fn main() -> i64 {
 EOF
 check_fails <<'EOF'
 fn main() -> i64 {
-    let a: [i64; 33] = [0; 33];
+    let a: [i64; 129] = [0; 129];
     return a[0];
 }
 EOF
 check_fails <<'EOF'
 fn main() -> i64 {
-    let a: [i64; 32] = [0; 32];
+    let a: [i64; 128] = [0; 128];
+    let b: [i64; 128] = [0; 128];
     let x: i64 = 42;
     return x;
 }
@@ -1532,6 +1533,16 @@ fn main() -> i64 {
     }
     return i;
 }
+EOF
+
+# ---- exact frames and the larger frame budget -----------------------
+check 42 <<'EOF'
+fn deep(n: i64) -> i64 {
+    let a: [i64; 64] = [0; 64];
+    if n == 0 { return 42; }
+    return deep(n - 1) + a[63];
+}
+fn main() -> i64 { return deep(100); }
 EOF
 
 # ---- error positions: line/column in every compiler error ----------
