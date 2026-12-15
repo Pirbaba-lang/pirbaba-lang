@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "LSP server এলো!",
+    body: "tools/lsp.f — Ferrum-এ লেখা language server: initialize-এ capabilities দেয়, shutdown/exit বোঝে। Editor integration-এর শুরু। টেস্ট 237টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "WebAssembly backend এলো!",
     body: "stage1/wasm.f Ferrum থেকে WAT বানায়; CI-তে wat2wasm + Node দিয়ে চালিয়ে main() == 42 প্রমাণ হয়। এখন চার target: x86-64, AArch64, RISC-V, Wasm!",
   },

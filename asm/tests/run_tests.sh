@@ -1764,6 +1764,13 @@ if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 self-hostin
     && "$TMP/ferro" version | grep -q "ferro 0.1.0"
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "ferro version"; fi
 
+# ---- LSP server -------------------------------------------------------
+"$FERROC" "$ASM_DIR/../tools/lsp.f" "$TMP/lsp.s" 2>/dev/null \
+    && as "$TMP/lsp.s" -o "$TMP/lsp.o" \
+    && ld "$TMP/runtime.o" "$TMP/lsp.o" -o "$TMP/ferrum-lsp" \
+    && printf '{"method":"initialize"}' | "$TMP/ferrum-lsp" | grep -q "ferrum-lsp"
+if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "lsp initialize"; fi
+
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
 "$FERROC" >/dev/null 2>&1
 if [ "$?" -eq 2 ]; then PASS=$((PASS + 1)); else report_fail "no-args exit code should be 2"; fi
