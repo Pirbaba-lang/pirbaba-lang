@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "AArch64 backend শুরু!",
+    body: "stage1/arm.f — Ferrum-এ লেখা ARM64 backend (let/return/if/while, যোগ-বিয়োগ-গুণ, তুলনা)। CI-তে qemu-aarch64 দিয়ে চালিয়ে 42 exit প্রমাণ হয়।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "ferro toolchain এলো!",
     body: "tools/ferro.f — Ferrum-এ লেখা toolchain driver: ferro version, ferro fmt (code সাজায়), ferro build। টেস্ট 236টা।",
   },
