@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 235 end-to-end tests: compile, link, run, check exit code
+$ make test       # 236 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
