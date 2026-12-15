@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 211 end-to-end tests
+$ make -C asm test            # 217 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -155,6 +155,11 @@ fn main() -> i64 {
   forget a variant (and no `_`) and it does not compile. The
   `Option { Some(i64), None }` pattern works today; generics
   (`Option<T>`) come later. Fields/payloads are `i64` for now
+- `u8` (0..=255) and `usize` (pointer-sized, unsigned) are
+  distinct integer types: literals coerce with a range check
+  (`let b: u8 = 256;` is a compile error), mixing kinds needs an
+  explicit `as` cast, `u8` arithmetic overflow traps, unsigned
+  comparisons for both
 - `bool` is a distinct type: `true`/`false`, comparisons and
   `&&`/`||`/`!` produce it, `if`/`while` conditions require it
   (`if 1` is a compile error), functions take and return it, and

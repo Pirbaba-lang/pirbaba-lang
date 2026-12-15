@@ -830,7 +830,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 25
+    cmp r12, 26
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -1657,9 +1657,27 @@ parse_type:
     lea rdi, [s_kw_bool]
     call tok_is_kw
     test eax, eax
-    jz .Lpt_i64
+    jz .Lpt_u8
     call advance
     mov qword ptr [type_kind], 12
+    mov qword ptr [type_len], 1
+    ret
+.Lpt_u8:
+    lea rdi, [s_kw_u8]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpt_usize
+    call advance
+    mov qword ptr [type_kind], 13
+    mov qword ptr [type_len], 1
+    ret
+.Lpt_usize:
+    lea rdi, [s_kw_usize]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpt_i64
+    call advance
+    mov qword ptr [type_kind], 14
     mov qword ptr [type_len], 1
     ret
 .Lpt_i64:
@@ -2363,6 +2381,10 @@ scan_one_signature:
     je .Lsos_return_ok
     cmp qword ptr [type_kind], 12
     je .Lsos_return_ok
+    cmp qword ptr [type_kind], 13
+    je .Lsos_return_ok
+    cmp qword ptr [type_kind], 14
+    je .Lsos_return_ok
     cmp qword ptr [type_kind], 7
     jne .Lsos_return_type
 .Lsos_return_ok:
@@ -2596,6 +2618,10 @@ parse_fn:
     cmp qword ptr [type_kind], 6
     je .Lpf_return_ok
     cmp qword ptr [type_kind], 12
+    je .Lpf_return_ok
+    cmp qword ptr [type_kind], 13
+    je .Lpf_return_ok
+    cmp qword ptr [type_kind], 14
     je .Lpf_return_ok
     cmp qword ptr [type_kind], 7
     jne .Lpf_return_type
@@ -2868,6 +2894,10 @@ parse_stmt_inner:
     je .Lps_let_scalar_init
     cmp qword ptr [let_kind], 12
     je .Lps_let_scalar_init
+    cmp qword ptr [let_kind], 13
+    je .Lps_let_scalar_init
+    cmp qword ptr [let_kind], 14
+    je .Lps_let_scalar_init
     cmp qword ptr [let_kind], 1
     je .Lps_let_array_init
     cmp qword ptr [let_kind], 8
@@ -2933,9 +2963,8 @@ parse_stmt_inner:
     jmp .Lps_let_semi
 .Lps_let_scalar_init:
     call parse_expr
-    mov rax, [let_kind]
-    cmp rax, [scalar_kind]
-    jne .Lps_let_kind_mismatch
+    mov rdi, [let_kind]
+    call check_scalar_coerce
     lea rdi, [let_name]
     mov rsi, [let_mut]
     mov rdx, [let_kind]
@@ -2985,12 +3014,15 @@ parse_stmt_inner:
     cmp qword ptr [fn_return_kind], 0
     je .Lps_return_scalar
     cmp qword ptr [fn_return_kind], 12
+    je .Lps_return_scalar
+    cmp qword ptr [fn_return_kind], 13
+    je .Lps_return_scalar
+    cmp qword ptr [fn_return_kind], 14
     jne .Lps_return_ptr
 .Lps_return_scalar:
     call parse_expr
-    mov rax, [fn_return_kind]
-    cmp rax, [scalar_kind]
-    jne .Lps_let_kind_mismatch
+    mov rdi, [fn_return_kind]
+    call check_scalar_coerce
     jmp .Lps_return_emit
 .Lps_return_ptr:
     mov rdi, [fn_return_kind]
@@ -3073,6 +3105,10 @@ parse_stmt_inner:
     cmp qword ptr [found_kind], 0
     je .Lps_scalar_assign
     cmp qword ptr [found_kind], 12
+    je .Lps_scalar_assign
+    cmp qword ptr [found_kind], 13
+    je .Lps_scalar_assign
+    cmp qword ptr [found_kind], 14
     jne .Lps_ref_assign
 .Lps_scalar_assign:
     cmp qword ptr [found_mut], 0
@@ -3093,16 +3129,16 @@ parse_stmt_inner:
     call parse_expr
     lea rdi, [assign_name]      # kind check: plain assign needs the
     call lookup_var             # same kind; compound is i64 only
-    cmp qword ptr [rsp+16], '='
-    je .Lps_assign_kind
-    cmp qword ptr [found_kind], 0
-    jne .Lps_let_kind_mismatch
-    call check_i64_expr
+    cmp qword ptr [found_kind], 12
+    je .Lps_assign_bool
+    mov rdi, [found_kind]
+    call check_scalar_coerce    # plain and compound alike
     jmp .Lps_assign_checked
-.Lps_assign_kind:
-    mov rax, [found_kind]
-    cmp rax, [scalar_kind]
+.Lps_assign_bool:
+    cmp qword ptr [rsp+16], '='
     jne .Lps_let_kind_mismatch
+    mov rdi, [found_kind]
+    call check_scalar_coerce
 .Lps_assign_checked:
     mov rdi, [rsp]
     call check_write_place      # RHS may have borrowed the target
@@ -3135,6 +3171,9 @@ parse_stmt_inner:
     lea rdi, [s_div]
 .Lps_assign_emit:
     call out_s
+    cmp qword ptr [found_kind], 13
+    jne .Lps_assign_store
+    call emit_u8_check
 .Lps_assign_store:
     pop rax                     # variable index
     pop rdi                     # variable offset
@@ -5468,7 +5507,10 @@ parse_match:
 # type: no implicit conversion either way, cast with `as`.
 check_i64_expr:
     cmp qword ptr [scalar_kind], 0
+    je .Lcie_ok
+    cmp qword ptr [scalar_kind], 16
     jne .Lcie_fail
+.Lcie_ok:
     ret
 .Lcie_fail:
     lea rdi, [msg_expected_i64]
@@ -5481,6 +5523,68 @@ check_bool_expr:
 .Lcbe_fail:
     lea rdi, [msg_expected_bool]
     jmp fail
+
+# Integer kinds: 0=i64 13=u8 14=usize 16=unspecified literal.
+# Literals coerce to the other operand's / the expected kind,
+# with a range check for u8.
+check_int_expr:
+    cmp qword ptr [scalar_kind], 12
+    je .Lcie_fail
+    ret
+
+binop_kind:                     # rdi=left kind, rsi=left literal value
+    cmp qword ptr [scalar_kind], 12
+    je .Lcie_fail
+    cmp rdi, 16
+    je .Lbk_left_lit
+    cmp qword ptr [scalar_kind], 16
+    je .Lbk_right_lit
+    cmp rdi, [scalar_kind]
+    jne .Lbk_mismatch
+    mov rax, rdi
+    ret
+.Lbk_left_lit:
+    mov rax, [scalar_kind]
+    cmp rax, 13
+    jne .Lbk_done
+    cmp rsi, 255
+    ja .Lbk_range
+    jmp .Lbk_done
+.Lbk_right_lit:
+    mov rax, rdi
+    cmp rax, 13
+    jne .Lbk_set
+    cmp qword ptr [expr_lit_val], 255
+    ja .Lbk_range
+.Lbk_set:
+    mov [scalar_kind], rax
+.Lbk_done:
+    ret
+.Lbk_mismatch:
+    lea rdi, [msg_type_mismatch]
+    jmp fail
+.Lbk_range:
+    lea rdi, [msg_literal_range]
+    jmp fail
+
+check_scalar_coerce:            # rdi = expected scalar kind
+    cmp [scalar_kind], rdi
+    je .Lcsc_ok
+    cmp qword ptr [scalar_kind], 16
+    jne .Lbk_mismatch
+    cmp rdi, 12
+    je .Lbk_mismatch
+    cmp rdi, 13
+    jne .Lcsc_ok
+    cmp qword ptr [expr_lit_val], 255
+    ja .Lbk_range
+.Lcsc_ok:
+    ret
+
+emit_u8_check:                  # trap if rax is outside 0..=255
+    lea rdi, [s_u8_check]
+    call out_s
+    ret
 
 parse_expr:
     jmp parse_or
@@ -5576,33 +5680,48 @@ parse_comparison:
 .Lpc_op:
     mov rax, [tok_val]
     push rax                    # operator must survive the right operand
-    push qword ptr [scalar_kind] # left kind; stack: [left][op]
+    push qword ptr [scalar_kind] # left kind
+    push qword ptr [expr_lit_val] # stack: [lit][left][op]
     call advance
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
     call parse_bitor
-    # kind check: ==/!= need matching kinds (i64 or bool);
-    # ordering (< > <= >=) is i64 only.  Result is bool.
-    cmp qword ptr [rsp+8], 260
+    # kind check: ==/!= need matching kinds (int or bool, literals
+    # coerce); ordering needs matching integer kinds and uses
+    # unsigned setcc for u8/usize.  Result is bool.
+    cmp qword ptr [rsp+16], 260
     je .Lpc_eq_kinds
-    cmp qword ptr [rsp+8], 261
+    cmp qword ptr [rsp+16], 261
     je .Lpc_eq_kinds
-    cmp qword ptr [rsp], 0
-    jne .Lpc_kind_fail
-    cmp qword ptr [scalar_kind], 0
-    jne .Lpc_kind_fail
+    pop rsi
+    pop rdi
+    call binop_kind             # rax = operand kind (bool fails)
+    push rax
     jmp .Lpc_kinds_ok
 .Lpc_eq_kinds:
-    mov rax, [rsp]
-    cmp rax, [scalar_kind]
+    cmp qword ptr [rsp+8], 12
+    je .Lpc_eq_bool
+    cmp qword ptr [scalar_kind], 12
+    je .Lpc_mismatch
+    pop rsi
+    pop rdi
+    call binop_kind
+    push rax
+    jmp .Lpc_kinds_ok
+.Lpc_eq_bool:
+    cmp qword ptr [scalar_kind], 12
     jne .Lpc_mismatch
+    pop rax
+    pop rax
+    push 12
 .Lpc_kinds_ok:
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
-    pop rax                     # discard left kind
+    pop rcx                     # operand kind
     pop rax                     # the operator, again
+    push rcx                    # stack: [kind]
     cmp rax, '<'
     je .Lpc_lt
     cmp rax, '>'
@@ -5613,13 +5732,34 @@ parse_comparison:
     je .Lpc_ne
     cmp rax, 262
     je .Lpc_le
+    cmp qword ptr [rsp], 13
+    je .Lpc_ge_u
+    cmp qword ptr [rsp], 14
+    je .Lpc_ge_u
     lea rdi, [s_setge]
     jmp .Lpc_emit
+.Lpc_ge_u:
+    lea rdi, [s_setae]
+    jmp .Lpc_emit
 .Lpc_lt:
+    cmp qword ptr [rsp], 13
+    je .Lpc_lt_u
+    cmp qword ptr [rsp], 14
+    je .Lpc_lt_u
     lea rdi, [s_setl]
     jmp .Lpc_emit
+.Lpc_lt_u:
+    lea rdi, [s_setb]
+    jmp .Lpc_emit
 .Lpc_gt:
+    cmp qword ptr [rsp], 13
+    je .Lpc_gt_u
+    cmp qword ptr [rsp], 14
+    je .Lpc_gt_u
     lea rdi, [s_setg]
+    jmp .Lpc_emit
+.Lpc_gt_u:
+    lea rdi, [s_seta]
     jmp .Lpc_emit
 .Lpc_eq:
     lea rdi, [s_sete]
@@ -5628,9 +5768,17 @@ parse_comparison:
     lea rdi, [s_setne]
     jmp .Lpc_emit
 .Lpc_le:
+    cmp qword ptr [rsp], 13
+    je .Lpc_le_u
+    cmp qword ptr [rsp], 14
+    je .Lpc_le_u
     lea rdi, [s_setle]
+    jmp .Lpc_emit
+.Lpc_le_u:
+    lea rdi, [s_setbe]
 .Lpc_emit:
     call out_s
+    pop rax                     # discard operand kind
     mov qword ptr [scalar_kind], 12
     jmp .Lpc_loop
 .Lpc_kind_fail:
@@ -5651,18 +5799,28 @@ parse_bitor:
 .Lpbo_loop:
     cmp qword ptr [tok_kind], '|'
     jne .Lpbo_done
-    call check_i64_expr
+    call check_int_expr
+    push qword ptr [scalar_kind]
+    push qword ptr [expr_lit_val]
     call advance
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
     call parse_bitxor
-    call check_i64_expr
+    pop rsi
+    pop rdi
+    call binop_kind
+    push rax
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
     lea rdi, [s_or]
     call out_s
+    pop rax
+    cmp rax, 13
+    jne .Lbitor_no_u8
+    call emit_u8_check
+.Lbitor_no_u8:
     jmp .Lpbo_loop
 .Lpbo_done:
     ret
@@ -5672,18 +5830,28 @@ parse_bitxor:
 .Lpbx_loop:
     cmp qword ptr [tok_kind], '^'
     jne .Lpbx_done
-    call check_i64_expr
+    call check_int_expr
+    push qword ptr [scalar_kind]
+    push qword ptr [expr_lit_val]
     call advance
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
     call parse_bitand
-    call check_i64_expr
+    pop rsi
+    pop rdi
+    call binop_kind
+    push rax
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
     lea rdi, [s_xor]
     call out_s
+    pop rax
+    cmp rax, 13
+    jne .Lbitxor_no_u8
+    call emit_u8_check
+.Lbitxor_no_u8:
     jmp .Lpbx_loop
 .Lpbx_done:
     ret
@@ -5693,18 +5861,28 @@ parse_bitand:
 .Lpba_loop:
     cmp qword ptr [tok_kind], '&'
     jne .Lpba_done
-    call check_i64_expr
+    call check_int_expr
+    push qword ptr [scalar_kind]
+    push qword ptr [expr_lit_val]
     call advance
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
     call parse_shift
-    call check_i64_expr
+    pop rsi
+    pop rdi
+    call binop_kind
+    push rax
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
     lea rdi, [s_and]
     call out_s
+    pop rax
+    cmp rax, 13
+    jne .Lbitand_no_u8
+    call emit_u8_check
+.Lbitand_no_u8:
     jmp .Lpba_loop
 .Lpba_done:
     ret
@@ -5718,18 +5896,27 @@ parse_shift:
     cmp rax, 274                # '>>'
     jne .Lpsh_done
 .Lpsh_op:
-    call check_i64_expr
+    call check_int_expr
+    push qword ptr [scalar_kind]
+    push qword ptr [expr_lit_val]
     push rax                    # operator survives the right operand
     call advance
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
     call parse_add
-    call check_i64_expr
+    pop r8
+    pop rsi
+    pop rdi
+    push r8
+    call binop_kind
+    push rax
     lea rdi, [s_mov_pop]        # rax = left, rcx = shift count
     call out_s
     dec qword ptr [depth]
+    pop r9
     pop rax
+    push r9
     cmp rax, 273
     je .Lpsh_left
     lea rdi, [s_shr]
@@ -5738,6 +5925,10 @@ parse_shift:
     lea rdi, [s_shl]
 .Lpsh_emit:
     call out_s
+    pop rax
+    cmp rax, 13
+    jne .Lpsh_loop
+    call emit_u8_check
     jmp .Lpsh_loop
 .Lpsh_done:
     ret
@@ -5751,7 +5942,9 @@ parse_add:
     cmp rax, '-'
     jne .Lpa_done
 .Lpa_op:
-    call check_i64_expr
+    call check_int_expr
+    push qword ptr [scalar_kind]
+    push qword ptr [expr_lit_val]
     mov rax, [tok_val]
     push rax
     call advance
@@ -5759,11 +5952,18 @@ parse_add:
     call out_s
     inc qword ptr [depth]
     call parse_mul
-    call check_i64_expr
+    pop r8
+    pop rsi
+    pop rdi
+    push r8
+    call binop_kind
+    push rax
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
+    pop r9
     pop rax
+    push r9
     cmp al, '+'
     je .Lpa_add
     lea rdi, [s_sub]
@@ -5772,6 +5972,10 @@ parse_add:
     lea rdi, [s_add]
 .Lpa_emit:
     call out_s
+    pop rax
+    cmp rax, 13
+    jne .Lpa_loop
+    call emit_u8_check
     jmp .Lpa_loop
 .Lpa_done:
     ret
@@ -5787,7 +5991,9 @@ parse_mul:
     cmp rax, '%'
     jne .Lpm_done
 .Lpm_op:
-    call check_i64_expr
+    call check_int_expr
+    push qword ptr [scalar_kind]
+    push qword ptr [expr_lit_val]
     mov rax, [tok_val]
     push rax
     call advance
@@ -5795,11 +6001,18 @@ parse_mul:
     call out_s
     inc qword ptr [depth]
     call parse_cast
-    call check_i64_expr
+    pop r8
+    pop rsi
+    pop rdi
+    push r8
+    call binop_kind
+    push rax
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
+    pop r9
     pop rax
+    push r9
     cmp al, '*'
     je .Lpm_mul
     cmp al, '%'
@@ -5813,6 +6026,10 @@ parse_mul:
     lea rdi, [s_mod]
 .Lpm_emit:
     call out_s
+    pop rax
+    cmp rax, 13
+    jne .Lpm_loop
+    call emit_u8_check
     jmp .Lpm_loop
 .Lpm_done:
     ret
@@ -5828,28 +6045,48 @@ parse_cast:
     call tok_is_kw
     test eax, eax
     jz .Lpcast_done
-    cmp qword ptr [scalar_kind], 0
-    je .Lpcast_ok
     cmp qword ptr [scalar_kind], 12
+    je .Lpcast_ok
+    cmp qword ptr [scalar_kind], 13
+    je .Lpcast_ok
+    cmp qword ptr [scalar_kind], 14
+    je .Lpcast_ok
+    cmp qword ptr [scalar_kind], 16
+    je .Lpcast_ok
+    cmp qword ptr [scalar_kind], 0
     jne .Lpcast_fail
 .Lpcast_ok:
     push qword ptr [scalar_kind]
     call advance                # consume 'as'
     call parse_type
     pop rax                     # source kind
-    cmp qword ptr [type_kind], 0
-    je .Lpcast_to_i64
     cmp qword ptr [type_kind], 12
+    je .Lpcast_to_bool
+    cmp qword ptr [type_kind], 13
+    je .Lpcast_to_u8
+    cmp qword ptr [type_kind], 0
+    je .Lpcast_to_kind
+    cmp qword ptr [type_kind], 14
     jne .Lpcast_fail
-    test rax, rax
-    jnz .Lpcast_bool_done       # bool as bool: already 0/1
+.Lpcast_to_kind:
+    mov rax, [type_kind]
+    mov [scalar_kind], rax
+    jmp .Lpcast_loop
+.Lpcast_to_u8:
+    cmp rax, 13
+    je .Lpcast_u8_done
+    lea rdi, [s_to_u8]          # truncating cast, like Rust `as`
+    call out_s
+.Lpcast_u8_done:
+    mov qword ptr [scalar_kind], 13
+    jmp .Lpcast_loop
+.Lpcast_to_bool:
+    cmp rax, 12
+    je .Lpcast_bool_done
     lea rdi, [s_to_bool]
     call out_s
 .Lpcast_bool_done:
     mov qword ptr [scalar_kind], 12
-    jmp .Lpcast_loop
-.Lpcast_to_i64:
-    mov qword ptr [scalar_kind], 0
     jmp .Lpcast_loop
 .Lpcast_fail:
     lea rdi, [msg_type_mismatch]
@@ -5946,6 +6183,7 @@ parse_unary:
     call check_i64_expr
     lea rdi, [s_neg]
     call out_s
+    mov qword ptr [scalar_kind], 0
     ret
 .Lpun_not:
     call advance
@@ -5958,14 +6196,24 @@ parse_unary:
 .Lpun_bitnot:
     call advance
     call parse_unary
-    call check_i64_expr
+    call check_int_expr
     lea rdi, [s_bitnot]
     call out_s
+    cmp qword ptr [scalar_kind], 13
+    je .Lpun_bitnot_u8
+    cmp qword ptr [scalar_kind], 16
+    jne .Lpun_bitnot_done
+    mov qword ptr [scalar_kind], 0
+    ret
+.Lpun_bitnot_u8:
+    lea rdi, [s_to_u8]
+    call out_s
+.Lpun_bitnot_done:
     ret
 .Lpun_plus:
     call advance
     call parse_unary
-    call check_i64_expr
+    call check_int_expr
     ret
 
 parse_atom:
@@ -6020,10 +6268,12 @@ parse_atom:
     mov qword ptr [scalar_kind], 12
     ret
 .Lpat_int:
-    mov rdi, [tok_val]
+    mov rax, [tok_val]
+    mov [expr_lit_val], rax
+    mov rdi, rax
     call emit_mov_imm
     call advance
-    mov qword ptr [scalar_kind], 0
+    mov qword ptr [scalar_kind], 16
     ret
 .Lpat_paren:
     call advance
@@ -6060,6 +6310,10 @@ parse_atom:
     cmp qword ptr [sig_return_kind], 0
     je .Lpat_call_scalar
     cmp qword ptr [sig_return_kind], 12
+    je .Lpat_call_scalar
+    cmp qword ptr [sig_return_kind], 13
+    je .Lpat_call_scalar
+    cmp qword ptr [sig_return_kind], 14
     jne .Lpat_ptr_as_scalar     # raw pointer used as a scalar value
 .Lpat_call_scalar:
     push qword ptr [sig_return_kind]
@@ -6208,6 +6462,10 @@ parse_atom:
     cmp qword ptr [found_kind], 0
     je .Lpat_var_ok
     cmp qword ptr [found_kind], 12
+    je .Lpat_var_ok
+    cmp qword ptr [found_kind], 13
+    je .Lpat_var_ok
+    cmp qword ptr [found_kind], 14
     jne .Lpat_ref_as_scalar
 .Lpat_var_ok:
     push rax
@@ -6516,12 +6774,15 @@ parse_call:
     cmp rax, 0
     je .Lpat_scalar_arg
     cmp rax, 12
+    je .Lpat_scalar_arg
+    cmp rax, 13
+    je .Lpat_scalar_arg
+    cmp rax, 14
     jne .Lpat_ref_arg
 .Lpat_scalar_arg:
     call parse_expr             # scalar argument -> rax
-    mov rax, [rsp]              # expected kind must match
-    cmp rax, [scalar_kind]
-    jne .Lpat_arg_mismatch
+    mov rdi, [rsp]              # expected kind (literals coerce)
+    call check_scalar_coerce
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
@@ -6680,6 +6941,7 @@ msg_arg_count: .asciz "error: wrong number of arguments\n"
 msg_type_mismatch: .asciz "error: type mismatch\n"
 msg_expected_bool: .asciz "error: expected bool (conditions and &&/||/! need bool, not i64)\n"
 msg_expected_i64: .asciz "error: expected i64 (bool is its own type; cast with 'as i64')\n"
+msg_literal_range: .asciz "error: integer literal out of range for u8\n"
 msg_borrow_conflict: .asciz "error: borrow conflict (value is already borrowed)\n"
 msg_borrow_immutable: .asciz "error: cannot borrow an immutable value as mutable (declare it with let mut)\n"
 msg_use_moved: .asciz "error: use of moved mutable reference\n"
@@ -6734,6 +6996,7 @@ s_i64:       .asciz "i64"
 s_kw_i32:    .asciz "i32"
 s_kw_u8:     .asciz "u8"
 s_kw_bool:   .asciz "bool"
+s_kw_usize:  .asciz "usize"
 s_kw_while:  .asciz "while"
 s_kw_mut:    .asciz "mut"
 s_kw_break:  .asciz "break"
@@ -6787,6 +7050,10 @@ s_setl:       .asciz "    cmp %rcx, %rax\n    setl %al\n    movzbq %al, %rax\n"
 s_setg:       .asciz "    cmp %rcx, %rax\n    setg %al\n    movzbq %al, %rax\n"
 s_setle:      .asciz "    cmp %rcx, %rax\n    setle %al\n    movzbq %al, %rax\n"
 s_setge:      .asciz "    cmp %rcx, %rax\n    setge %al\n    movzbq %al, %rax\n"
+s_setb:       .asciz "    cmp %rcx, %rax\n    setb %al\n    movzbq %al, %rax\n"
+s_seta:       .asciz "    cmp %rcx, %rax\n    seta %al\n    movzbq %al, %rax\n"
+s_setbe:      .asciz "    cmp %rcx, %rax\n    setbe %al\n    movzbq %al, %rax\n"
+s_setae:      .asciz "    cmp %rcx, %rax\n    setae %al\n    movzbq %al, %rax\n"
 s_sete:       .asciz "    cmp %rcx, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_setne:      .asciz "    cmp %rcx, %rax\n    setne %al\n    movzbq %al, %rax\n"
 s_and:        .asciz "    and %rcx, %rax\n"
@@ -6798,6 +7065,8 @@ s_bitnot:     .asciz "    not %rax\n"
 s_neg:        .asciz "    neg %rax\n    jo _ferro_panic_overflow\n"
 s_not:        .asciz "    test %rax, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_to_bool:    .asciz "    test %rax, %rax\n    setne %al\n    movzbq %al, %rax\n"
+s_to_u8:      .asciz "    movzbq %al, %rax\n"
+s_u8_check:   .asciz "    cmp $255, %rax\n    ja _ferro_panic_overflow\n"
 s_xor_rax:    .asciz "    xor %eax, %eax\n"
 s_mov_one:    .asciz "    mov $1, %rax\n"
 s_label_pre:  .asciz ".Lferrum_"
@@ -6870,7 +7139,7 @@ s_byte_load_mid: .asciz "(%rbp), %rcx\n    movzbq (%rcx,%rax), %rax\n"
     .data
 kw_table:
     .quad s_kw_fn, s_kw_let, s_kw_return, s_kw_if, s_kw_else
-    .quad s_i64, s_kw_i32, s_kw_u8, s_kw_bool
+    .quad s_i64, s_kw_i32, s_kw_u8, s_kw_bool, s_kw_usize
     .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
     .quad s_kw_loop, s_kw_true, s_kw_false, s_kw_for, s_kw_in
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
@@ -6944,7 +7213,8 @@ fn_count:   .skip 8
 sig_index:  .skip 8
 sig_param_count: .skip 8
 expr_kind:  .skip 8
-scalar_kind: .skip 8            # kind of last scalar expr: 0=i64 12=bool
+scalar_kind: .skip 8
+expr_lit_val: .skip 8            # kind of last scalar expr: 0=i64 12=bool
 cast_suppressed: .skip 8
 max_frame_slots: .skip 8
 frame_patch_pos: .skip 8        # 1 while parsing `addr as *mut i64`
