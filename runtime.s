@@ -8,8 +8,10 @@
         .text
         .global _start
 _start:
+        mov     (%rsp), %rdi        # argc
+        lea     8(%rsp), %rsi       # argv (array of char*)
         and     $-16, %rsp          # 16-byte stack alignment required by the ABI
-        call    main                # %rax <- main() return value
+        call    main                # %rax <- main(argc, argv) return value
         mov     %rax, %rdi          # exit code = main's return value (OS keeps low 8 bits)
         mov     $60, %rax           # SYS_exit
         syscall

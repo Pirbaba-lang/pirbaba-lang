@@ -2309,7 +2309,10 @@ scan_signatures:
     cmp rax, 0
     jl .Lss_no_main
     cmp qword ptr [sig_param_count], 0
+    je .Lss_main_ok
+    cmp qword ptr [sig_param_count], 2
     jne .Lss_no_main
+.Lss_main_ok:
     cmp qword ptr [sig_return_kind], 0
     jne .Lss_no_main
     mov qword ptr [src_pos], 0
