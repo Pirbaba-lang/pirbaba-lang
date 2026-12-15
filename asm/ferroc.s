@@ -830,7 +830,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 23
+    cmp r12, 25
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -2772,6 +2772,10 @@ parse_stmt_inner:
     call tok_is_kw
     test eax, eax
     jnz parse_loop
+    lea rdi, [s_kw_for]
+    call tok_is_kw
+    test eax, eax
+    jnz parse_for
     lea rdi, [s_kw_break]
     call tok_is_kw
     test eax, eax
@@ -3875,6 +3879,98 @@ parse_loop:
     call emit_label             # end:
     pop rax
     pop rax
+    ret
+
+# parse_for: 'for' name 'in' start '..' end block.
+# The loop variable is a fresh immutable i64 per the scope; the end
+# value is evaluated once into a hidden slot.  continue jumps to
+# the increment, break to the end.
+parse_for:
+    call advance                # consume 'for'
+    cmp qword ptr [tok_kind], 257
+    jne .Lps_fail
+    lea rdi, [let_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    lea rdi, [s_kw_in]
+    call expect_kw
+    call advance
+    push qword ptr [var_count]  # scope snapshot
+    push qword ptr [frame_slots]
+    call parse_expr             # start -> rax
+    call check_i64_expr
+    lea rdi, [let_name]
+    xor esi, esi                # immutable loop variable
+    xor edx, edx
+    mov ecx, 1
+    xor r8d, r8d
+    call register_var
+    push rax                    # i offset; [i][slots][vars]
+    mov rdi, rax
+    call emit_store_rax
+    mov edi, 271                # '..'
+    call expect_kind
+    call advance
+    call parse_expr             # end -> rax (evaluated once)
+    call check_i64_expr
+    lea rdi, [s_for_end_name]
+    xor esi, esi
+    xor edx, edx
+    mov ecx, 1
+    xor r8d, r8d
+    call register_var
+    push rax                    # end offset; [end][i][slots][vars]
+    mov rdi, rax
+    call emit_store_rax
+    call new_label
+    push rax                    # cond label
+    call new_label
+    push rax                    # incr label
+    call new_label
+    push rax                    # end label; [end][incr][cond][endoff][i][slots][vars]
+    mov rdi, [rsp+16]
+    call emit_label             # cond:
+    mov rdi, [rsp+32]           # i -> rax
+    call emit_mov_var
+    lea rdi, [s_byte_load_pre]  # mov -<endoff>(%rbp), %rcx
+    call out_s
+    mov rdi, [rsp+24]
+    call out_int
+    lea rdi, [s_rbracket_rcx]
+    call out_s
+    lea rdi, [s_cmp_rcx_rax]    # i >= end -> done
+    call out_s
+    lea rdi, [s_jge_label]
+    mov rsi, [rsp]
+    call emit_jump
+    mov rdi, [rsp+8]            # continue -> incr
+    mov rsi, [rsp]
+    call enter_loop
+    call parse_block
+    call exit_loop
+    mov rdi, [rsp+8]
+    call emit_label             # incr:
+    mov rdi, [rsp+32]
+    call emit_mov_var
+    lea rdi, [s_inc_rax]
+    call out_s
+    mov rdi, [rsp+32]
+    call emit_store_rax
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp+16]
+    call emit_jump              # back to cond
+    mov rdi, [rsp]
+    call emit_label             # end:
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    pop rax
+    mov [frame_slots], rax
+    pop rax
+    mov [var_count], rax
     ret
 
 # finish_borrow(rdi=origin, rsi=mode): acquire the borrow and
@@ -6593,6 +6689,9 @@ s_kw_mut:    .asciz "mut"
 s_kw_break:  .asciz "break"
 s_kw_continue: .asciz "continue"
 s_kw_loop:   .asciz "loop"
+s_kw_for:    .asciz "for"
+s_kw_in:     .asciz "in"
+s_for_end_name: .asciz ".for_end"
 s_kw_true:   .asciz "true"
 s_kw_false:  .asciz "false"
 s_len:       .asciz "len"
@@ -6624,6 +6723,7 @@ s_store_rax:  .asciz "(%rbp)\n"
 s_mov_pre:    .asciz "    mov "
 s_comma_minus: .asciz ", -"
 s_rbracket_nl: .asciz "(%rbp), %rax\n"
+s_rbracket_rcx: .asciz "(%rbp), %rcx\n"
 s_push_rax:   .asciz "    push %rax\n"
 s_mov_pop:    .asciz "    mov %rax, %rcx\n    pop %rax\n"
 s_add:        .asciz "    add %rcx, %rax\n    jo _ferro_panic_overflow\n"
@@ -6651,6 +6751,9 @@ s_mov_one:    .asciz "    mov $1, %rax\n"
 s_label_pre:  .asciz ".Lferrum_"
 s_jmp_label:  .asciz "    jmp .Lferrum_"
 s_je_label:   .asciz "    test %rax, %rax\n    je .Lferrum_"
+s_jge_label:  .asciz "    jge .Lferrum_"
+s_inc_rax:    .asciz "    add $1, %rax\n    jo _ferro_panic_overflow\n"
+s_cmp_rcx_rax: .asciz "    cmp %rcx, %rax\n"
 s_jne_label:  .asciz "    test %rax, %rax\n    jne .Lferrum_"
 s_cmp_imm:    .asciz "    cmp $"
 s_bounds_rax: .asciz ", %rax\n    jae _ferro_panic\n"
@@ -6717,7 +6820,7 @@ kw_table:
     .quad s_kw_fn, s_kw_let, s_kw_return, s_kw_if, s_kw_else
     .quad s_i64, s_kw_i32, s_kw_u8, s_kw_bool
     .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
-    .quad s_kw_loop, s_kw_true, s_kw_false
+    .quad s_kw_loop, s_kw_true, s_kw_false, s_kw_for, s_kw_in
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
     .quad s_kw_struct, s_kw_enum, s_kw_match, s_kw_str
 arg_regs:

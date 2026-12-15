@@ -1484,6 +1484,56 @@ fn main() -> i64 {
 }
 EOF
 
+# ---- for loops over ranges ------------------------------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for i in 1..10 {
+        total += i;
+    }
+    return total - 3;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut n: i64 = 0;
+    for i in 0..100 {
+        if i % 2 == 0 { continue; }
+        n += 1;
+        if n == 42 { break; }
+    }
+    return n;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    for i in 5..5 {
+        total += 1;
+    }
+    for j in 10..0 {
+        total += 1;
+    }
+    return total + 42;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    for i in 0..10 {
+        i = 5;
+    }
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    for i in 0..10 {
+        let x: i64 = i;
+    }
+    return i;
+}
+EOF
+
 # ---- error positions: line/column in every compiler error ----------
 check_fails_with "error: undefined variable (line 3," <<'EOF'
 fn main() -> i64 {
