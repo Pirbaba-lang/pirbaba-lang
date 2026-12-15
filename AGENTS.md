@@ -128,13 +128,13 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~6,316 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/ferroc.s` (~6,537 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (175 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (187 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
-- Language subset today: `i64`, `[i64; N]` arrays (list/repeat
+- Language subset today: `i64`, distinct `bool` (conditions require it, explicit `as` casts), `[i64; N]` arrays (list/repeat
   literals, `.len()`, bounds-checked index reads/writes incl.
   negative indexes, element compound assignment, literal-length and
   whole-array/array-as-scalar compile errors), `&i64`/`&mut i64`
@@ -172,7 +172,7 @@ above (especially 1–4) always win if anything here conflicts.
   an `unsafe` escape hatch exist, but there is no
   heap/ownership/drop, no reference return types or lifetimes, and
   no inline assembly yet. Do not tell the user otherwise.
-- Learning: `learning/` Bangla HTML/CSS/JS site (18 lessons),
+- Learning: `learning/` Bangla HTML/CSS/JS site (19 lessons),
   updated in every commit per the working rule below.
 
 ## Roadmap

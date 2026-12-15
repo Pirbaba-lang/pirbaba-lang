@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 175 end-to-end tests: compile, link, run, check exit code
+$ make test       # 187 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -107,9 +107,10 @@ parentheses; calls (nested/recursive/forward, plus call statements);
   vars, max 32 nested loops, max 64 functions.
 - Max 6 argument registers (stack args TODO; a slice takes two),
   identifiers ≤63 chars, source ≤64 KiB, generated assembly ≤1 MiB.
-- No types beyond `i64`, `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`,
-  `&mut [i64]`, `*i64`, `*mut i64` yet (`true`/`false` and comparisons are i64 1/0 until
-  `bool` becomes a distinct type). Functions return `i64` or a raw pointer, so
+- Types today: `i64`, distinct `bool` (kind 12; conditions require
+  it, explicit `as` casts), `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`,
+  `&mut [i64]`, `*i64`, `*mut i64`, structs/enums. Functions return
+  `i64`, `bool` or a raw pointer, so
   references still cannot escape a call; whole-reference assignment and
   reference-to-reference are not supported yet. The borrow checker
   is lexical (pre-NLL style): a borrow lives to the end of its
