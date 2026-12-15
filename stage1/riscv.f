@@ -196,7 +196,7 @@ fn r_stmt(p: &mut RvParser) -> i64 {
         }
         r_advance(&mut *p);
         r_expr(&mut *p);
-        let offset: i64 = (p.var_count + 1) * 8;
+        let offset: i64 = (p.var_count + 1) * 8 + 16;
         unsafe {
             let e: *mut i64 = (p.vars_base + p.var_count * 24) as *mut i64;
             *e = start;
