@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 145 end-to-end tests
+$ make -C asm test            # 161 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -86,7 +86,7 @@ Key ideas (full list in `asm/README-ASM.md`):
   Rust — conservative, never unsound).
 - **All compiler state lives in memory globals.** After any `call`,
   reload from memory; values that must survive recursion are pushed
-  on the stack. That discipline is what makes a 4,536-line asm
+  on the stack. That discipline is what makes a 6,057-line asm
   program tractable.
 
 ### A program looks like:
@@ -146,6 +146,15 @@ fn main() -> i64 {
   these is a compile error outside `unsafe`, so dangerous code is
   small, visible and auditable. Creating a raw pointer is safe;
   dereferencing it is your responsibility
+- Structs, enums and `match`: `struct Point { x: i64, y: i64 }` with
+  named-field literals (every field required, any order), field
+  reads/writes (`p.x`, `p.y += 1`), copying and whole-struct
+  assignment, and `&Point` / `&mut Point` parameters under the same
+  borrow checker. `enum Shape { Circle(i64), Empty }` values are a
+  tag plus payload, pass by value, and `match` is **exhaustive** —
+  forget a variant (and no `_`) and it does not compile. The
+  `Option { Some(i64), None }` pattern works today; generics
+  (`Option<T>`) come later. Fields/payloads are `i64` for now
 - `//` and nested `/* */` comments; division/remainder by zero trap
 
 ## শেখো বাংলায় — learn Ferrum in Bangla
@@ -159,7 +168,8 @@ no feature ships without its lesson. Just open the file in a browser.
 ## Roadmap — memory safety first
 
 1. **More types & aggregates** — `i32`/`u8`/`bool` as real distinct
-   types, structs, enums/`Option<T>`, `match`, `for`, strings.
+   types, generics (`Option<T>`), nested struct/enum fields, `for`,
+   strings.
 2. **Ownership & heap** — explicit allocator, `Box`/`Vec`/`String`
    in an opt-in std, deterministic drop. Still no GC, ever.
 3. **Compiler completeness** — exact frame sizing (the current slice

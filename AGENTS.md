@@ -125,9 +125,9 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~4,536 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/ferroc.s` (~6,057 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (145 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (161 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
@@ -140,6 +140,13 @@ above (especially 1–4) always win if anything here conflicts.
   `&mut` moves, lexical borrow checker: many `&` XOR one `&mut`, no
   direct read under `&mut`, no direct write under any borrow, no
   mutation through shared references, no use-after-move),
+  structs (`struct Point { x: i64, y: i64 }`, named-field literals,
+  field read/write, copy/whole-assign, `&Point`/`&mut Point` params
+  under the borrow checker; fields are `i64` for now, structs pass
+  by reference only), enums (`enum Shape { Circle(i64), Empty }`,
+  tag+payload, pass by value) with exhaustive `match` (missing
+  variant without `_` is a compile error; `Option { Some(i64),
+  None }` pattern works, generics later),
   `unsafe { }` escape hatch with `*i64`/`*mut i64` raw pointers
   (`&raw`/`&raw mut` places, `addr as *mut i64` casts incl. hex
   literals, `p.add(n)`/`p += n` arithmetic, unchecked `p[i]` and
@@ -160,13 +167,14 @@ above (especially 1–4) always win if anything here conflicts.
   an `unsafe` escape hatch exist, but there is no
   heap/ownership/drop, no reference return types or lifetimes, and
   no inline assembly yet. Do not tell the user otherwise.
-- Learning: `learning/` Bangla HTML/CSS/JS site (15 lessons),
+- Learning: `learning/` Bangla HTML/CSS/JS site (17 lessons),
   updated in every commit per the working rule below.
 
 ## Roadmap (memory safety first, in this order)
 
 1. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
-   types, structs, enums/`Option<T>`, `match`, `for`, strings.
+   types, generics (`Option<T>`), nested struct/enum fields, `for`,
+   strings.
    Still NO garbage collector at any step.
 2. Ownership & heap: explicit allocator, `Box`/`Vec`/`String` in
    opt-in std, deterministic drop, reference returns with lifetimes.
@@ -181,6 +189,12 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Working rules
 
+- **Don't-stop order (user, 2026-12-15): work continues slice after
+  slice until Ferrum is genuinely number one** — "kaj cholte thakbe
+  jotokkhon na eita ekdom 1 number moto hocche". Each verified slice
+  merges to main and the next roadmap slice starts without waiting
+  for a fresh order; report every slice's local tests and CI verdict
+  as it lands. Only a user stop order pauses this.
 - The compiler is `asm/ferroc.s`; programs compile `.f` → `.s` →
   (`as`/`ld` + `runtime.s`) → native binary. Emitted asm must stay
   AT&T syntax so plain `as file.s` accepts it (like `runtime.s`).

@@ -87,6 +87,7 @@ check_file 42 "$ASM_DIR/../examples/control_flow.f"
 check_file 42 "$ASM_DIR/../examples/arrays.f"
 check_file 42 "$ASM_DIR/../examples/references.f"
 check_file 42 "$ASM_DIR/../examples/unsafe.f"
+check_file 42 "$ASM_DIR/../examples/structs.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1088,6 +1089,142 @@ fn main() -> i64 {
     let p: *mut i64 = &raw mut x;
     return unsafe { *p };
 }
+EOF
+
+# ---- structs, enums, match -------------------------------------------
+check 42 <<'EOF'
+struct Point { x: i64, y: i64 }
+fn main() -> i64 {
+    let p: Point = Point { y: 22, x: 20 };
+    return p.x + p.y;
+}
+EOF
+check 42 <<'EOF'
+struct Point { x: i64, y: i64 }
+fn main() -> i64 {
+    let mut p: Point = Point { x: 1, y: 2 };
+    p.x = 20;
+    p.y += 20;
+    return p.x + p.y;
+}
+EOF
+check 42 <<'EOF'
+struct Point { x: i64, y: i64 }
+fn sum(p: &Point) -> i64 { return p.x + p.y; }
+fn bump(p: &mut Point) -> i64 { p.y += 1; return p.y; }
+fn main() -> i64 {
+    let mut p: Point = Point { x: 20, y: 21 };
+    let a: i64 = sum(&p);
+    let b: i64 = bump(&mut p);
+    return a + b - 21;
+}
+EOF
+check 42 <<'EOF'
+struct Point { x: i64, y: i64 }
+fn main() -> i64 {
+    let p: Point = Point { x: 20, y: 22 };
+    let q: Point = p;
+    let mut r: Point = Point { x: 0, y: 0 };
+    r = q;
+    return r.x + r.y;
+}
+EOF
+check 42 <<'EOF'
+enum Shape { Circle(i64), Square(i64), Empty }
+fn area(s: Shape) -> i64 {
+    return match s {
+        Shape::Circle(r) => r * 3,
+        Shape::Square(side) => side * side,
+        Shape::Empty => 0,
+    };
+}
+fn main() -> i64 {
+    let s: Shape = Shape::Square(6);
+    return area(s) + area(Shape::Empty) + 6;
+}
+EOF
+check 42 <<'EOF'
+enum Option { Some(i64), None }
+fn unwrap_or(o: Option, d: i64) -> i64 {
+    return match o {
+        Option::Some(v) => v,
+        Option::None => d,
+    };
+}
+fn main() -> i64 {
+    return unwrap_or(Option::Some(40), 0) + unwrap_or(Option::None, 2);
+}
+EOF
+check 42 <<'EOF'
+enum Shape { Circle(i64), Empty }
+fn main() -> i64 {
+    let mut s: Shape = Shape::Empty;
+    s = Shape::Circle(42);
+    return match s {
+        Shape::Circle(r) => r,
+        _ => 0,
+    };
+}
+EOF
+check_fails <<'EOF'
+struct Point { x: i64, y: i64 }
+fn main() -> i64 {
+    let p: Point = Point { x: 1 };
+    return p.x;
+}
+EOF
+check_fails <<'EOF'
+struct Point { x: i64 }
+fn main() -> i64 {
+    let p: Point = Point { x: 1 };
+    return p.z;
+}
+EOF
+check_fails <<'EOF'
+enum Shape { Circle(i64), Empty }
+fn main() -> i64 {
+    let s: Shape = Shape::Empty;
+    return match s {
+        Shape::Circle(r) => r,
+    };
+}
+EOF
+check_fails <<'EOF'
+enum Shape { Empty }
+fn main() -> i64 {
+    let s: Shape = Shape::Circle(1);
+    return 42;
+}
+EOF
+check_fails <<'EOF'
+struct Point { x: i64 }
+fn f(p: &Point) -> i64 {
+    p.x = 1;
+    return p.x;
+}
+fn main() -> i64 {
+    let p: Point = Point { x: 1 };
+    return f(&p);
+}
+EOF
+check_fails <<'EOF'
+struct Point { x: i64 }
+fn main() -> i64 {
+    let mut p: Point = Point { x: 1 };
+    let r: &Point = &p;
+    p.x = 2;
+    return r.x;
+}
+EOF
+check_fails <<'EOF'
+struct Point { x: i64 }
+fn f(p: Point) -> i64 { return p.x; }
+fn main() -> i64 { return 42; }
+EOF
+check_fails <<'EOF'
+struct Point { x: i64 }
+struct Point { y: i64 }
+fn main() -> i64 { return 42; }
 EOF
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
