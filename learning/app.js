@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1 compiler এখন reference, string, unsafe-ও বোঝে!",
+    body: "Ferrum-এ লেখা compiler এখন &mut struct, &str, raw pointer, unsafe আর syscall compile করতে পারে — Hi ছাপিয়ে 42 ফেরত দেয়, CI-তে প্রমাণিত।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Stage1 compiler এখন array আর struct-ও বোঝে!",
     body: "Ferrum-এ লেখা compiler এখন array, struct, field, for loop, break/continue compile করতে পারে। নিজের source নিজে compile করার পথে আরেক ধাপ।",
   },
