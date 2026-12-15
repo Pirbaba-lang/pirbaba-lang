@@ -23,6 +23,9 @@ fn thread_spawn(fn_addr: i64, arg: i64) -> i64 {
         }
         while started == 0 {
         }
+        // Give the child time to load fn/arg from the shared frame
+        // before this frame is reused by the parent's next call.
+        thread_sleep_ms(5);
         return tid;
     }
 }
