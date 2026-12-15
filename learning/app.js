@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Thread আর atomic এলো!",
+    body: "std/thread.f দিয়ে আসল OS thread (clone syscall), atomic_add দিয়ে নিরাপদে shared counter বাড়ানো। উদাহরণে thread 40-কে 42 বানায়। টেস্ট 235টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Lifetime আর Box এলো!",
     body: "fn first<'a>(s: &'a [i64]) — lifetime লেখা যায়। std/box.f-এ heap Box, defer দিয়ে free। টেস্ট 234টা।",
   },

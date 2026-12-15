@@ -61,7 +61,7 @@ pattern).
 
 | Area | Works today | Missing |
 | --- | --- | --- |
-| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 234 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
+| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 235 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
 | Types | `i64`, `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`, `&mut [i64]`, `*i64`, `*mut i64`, structs (`i64` fields, by-reference params), enums (tag + `i64` payload, by value) | `u8`, `i32`, `bool`, `usize`, tuples, strings, generics, nested fields |
 | Control flow | `if`, `while`, `loop`, `break`, `continue`, recursion, short-circuit `&&`/`\|\|`, exhaustive `match` | `for` |
 | Functions | Up to 6 register arguments, forward calls, `i64` or raw-pointer return | Stack arguments, other return types, generics |

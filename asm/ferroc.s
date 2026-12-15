@@ -4534,6 +4534,16 @@ parse_stmt_inner:
     lea rsi, [s_syscall6_name]
     call str_eq
     test eax, eax
+    jnz .Lps_intrinsic_stmt
+    lea rdi, [save_name]
+    lea rsi, [s_atomic_add]
+    call str_eq
+    test eax, eax
+    jnz .Lps_intrinsic_stmt
+    lea rdi, [save_name]
+    lea rsi, [s_call_ptr]
+    call str_eq
+    test eax, eax
     jz .Lps_call_stmt_go        # parse_call reports undefined fn
 .Lps_intrinsic_stmt:
     call .Lpat_intrinsic
@@ -7077,6 +7087,16 @@ parse_atom:
     call str_eq
     test eax, eax
     jnz .Lpat_syscall6
+    lea rdi, [save_name]
+    lea rsi, [s_atomic_add]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_atomic_add
+    lea rdi, [save_name]
+    lea rsi, [s_call_ptr]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_call_ptr
     jmp parse_call              # reports the undefined function
 .Lpat_volatile_read:
     call advance                # consume '('
@@ -7113,6 +7133,50 @@ parse_atom:
     call out_s
     xor edi, edi                # volatile_write returns 0
     call emit_mov_imm
+    mov qword ptr [scalar_kind], 0
+    ret
+.Lpat_atomic_add:
+    call advance
+    mov edi, 7
+    call parse_ptr_expr
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    mov edi, ','
+    call expect_kind
+    call advance
+    call parse_expr
+    call check_i64_expr
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    lea rdi, [s_pop_rcx]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_lock_xadd]
+    call out_s
+    mov qword ptr [scalar_kind], 0
+    ret
+.Lpat_call_ptr:
+    call advance
+    call parse_expr
+    call check_i64_expr
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    mov edi, ','
+    call expect_kind
+    call advance
+    call parse_expr
+    call check_i64_expr
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    lea rdi, [s_call_ptr_emit]
+    call out_s
+    dec qword ptr [depth]
     mov qword ptr [scalar_kind], 0
     ret
 .Lpat_syscall6:                 # syscall6(num, a1..a6) -> i64, unsafe
@@ -7234,6 +7298,19 @@ parse_atom:
     call emit_mov_var
     ret
 .Lpat_const_or_undefined:
+    lea rdi, [save_name]
+    call lookup_fn
+    cmp rax, 0
+    jl .Lpat_not_fn_addr
+    lea rdi, [s_lea_fn_pre]
+    call out_s
+    lea rdi, [save_name]
+    call out_s
+    lea rdi, [s_lea_str_suf]
+    call out_s
+    mov qword ptr [scalar_kind], 0
+    ret
+.Lpat_not_fn_addr:
     lea rdi, [save_name]
     call lookup_const
     cmp rax, 0
@@ -7967,6 +8044,10 @@ s_volatile_read: .asciz "volatile_read"
 s_volatile_write: .asciz "volatile_write"
 s_syscall_name: .asciz "syscall"
 s_syscall6_name: .asciz "syscall6"
+s_atomic_add: .asciz "atomic_add"
+s_call_ptr:   .asciz "call_ptr"
+s_lock_xadd:  .asciz "    lock xadd %rax, (%rcx)\n"
+s_call_ptr_emit: .asciz "    mov %rax, %rdi\n    pop %rcx\n    call *%rcx\n"
 s_get_unchecked: .asciz "get_unchecked"
 s_add_name:  .asciz "add"
 s_sub_name:  .asciz "sub"
@@ -8132,6 +8213,7 @@ s_str_colon:  .asciz ":\n    .byte "
 s_comma:      .asciz ","
 s_newline:    .asciz "\n"
 s_lea_str_pre: .asciz "    lea .Lstr_"
+s_lea_fn_pre: .asciz "    lea "
 s_lea_str_suf: .asciz "(%rip), %rax\n"
 s_mov_len_rdx: .asciz "    mov $"
 s_mov_len_rdx_suf: .asciz ", %rdx\n"
