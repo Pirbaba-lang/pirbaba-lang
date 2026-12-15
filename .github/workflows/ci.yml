@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test Ferrum
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Build the assembly compiler and run the test suite
+        run: make -C asm test
+
+      - name: Build and run every example
+        shell: bash
+        run: |
+          set -u
+          for example in examples/*.f; do
+            name="$(basename "$example" .f)"
+            asm/build.sh "$example" "/tmp/ferrum-$name"
+            "/tmp/ferrum-$name"
+            code=$?
+            echo "$example exited with $code"
+            test "$code" -eq 42
+          done

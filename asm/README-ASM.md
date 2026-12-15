@@ -6,14 +6,16 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 `runtime.s`). Assembling it needs only `as` and `ld`.
 
 > Status: the working spine end-to-end — `.f` → `ferroc` → `.s` →
-> `as`/`ld` → running binary. Memory safety (bounds-checked arrays,
-> borrow checker) is the next work, done directly in this compiler.
+> `as`/`ld` → running binary — now with control flow, mutation,
+> lexical scopes and short-circuit logic. Memory safety
+> (bounds-checked arrays, borrow checker) is the next work, done
+> directly in this compiler.
 
 ## Build & use
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 22 end-to-end tests: compile, link, run, check exit code
+$ make test       # 58 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -28,7 +30,7 @@ $ ./forty_two; echo "exit=$?"; 42
 
 ## How it works
 
-`ferroc.s` (~1,100 lines) is **single-pass**: there is no AST in
+`ferroc.s` (~1,850 lines) is **single-pass**: there is no AST in
 memory. The parser emits assembly text into an output buffer as it
 walks the source — far simpler in bare asm than building tree nodes.
 
@@ -36,7 +38,7 @@ walks the source — far simpler in bare asm than building tree nodes.
 |---|---|---|
 | Lexer | `advance()` | chars → current token (`tok_kind`/`tok_val`/`tok_name`) |
 | Parser | `parse_fn`, `parse_stmt`, `parse_expr`, … | recursive descent, one function per grammar rule |
-| Checks | `lookup_var()`, arg-count checks in `parse_atom` | undefined names, >6 args, >32 vars |
+| Checks | `lookup_var()`, statement checks | undefined/immutable names, scopes, loop context, >6 args, >32 live vars |
 | Codegen | `emit_*` helpers + `out_s`/`out_int` | appends asm text to `out_buf` |
 
 Conventions that make hand-written asm survivable (also at the top
@@ -50,34 +52,53 @@ of `ferroc.s`):
   `call_depth`, so `add(add(1,2), 3)` restores the right callee name.
 - `depth` counts scratch pushes in the *emitted* program, so the
   compiler can emit the `sub $8, %rsp` alignment pad around calls.
+- Control-flow labels are `.Lferrum_<n>` from one program-wide counter.
+  Label ids that must survive parsing a nested block live on the
+  compiler's own stack; the innermost loop's start/end labels live in
+  `loop_starts`/`loop_ends` so `break`/`continue` can find them.
+- Variables carry a mutability flag (`var_muts`). Lookup scans
+  newest-first (shadowing); leaving a block restores `var_count`,
+  ending inner scopes and freeing their slots for sibling blocks.
 - No libc: file I/O and errors are raw `open`/`read`/`write`/`exit`
   syscalls. Syscalls clobber only `rcx`/`r11`.
 
 ## Language subset (current)
 
-`i64`; `fn` with ≤6 params; `let`; `return`; unary `-`;
-`+ - * / < >` with precedence and parentheses; calls (nested/recursive);
-`//` comments.
+`i64`; `fn` with ≤6 params (`mut` params allowed); `let` / `let mut`;
+assignment and compound assignment; `if`/`else if`/`else`, `while`,
+`loop`, `break`, `continue`; nested blocks, lexical scope, shadowing;
+`return`; unary `-`/`!`/`+`; `+ - * / %`, `< > <= >= == !=`,
+short-circuit `&&`/`||`, `true`/`false`, with precedence and
+parentheses; calls (nested/recursive, plus call statements);
+`//` and nested `/* */` comments.
 
-## v1 limits (marked in `ferroc.s`)
+## Current limits (marked in `ferroc.s`)
 
-- Fixed 256-byte frame per function, max 32 vars per function.
-- Max 6 args (stack args TODO), identifiers ≤63 chars, source ≤64 KiB.
-- No `if`/`while` yet (keywords lex; parser rejects them).
-- No types beyond `i64`; no arrays/references yet — so no borrow
-  checking yet. The runtime `_ferro_panic` handler (message + exit 1)
-  is already in place for the bounds checks that come next.
-- Errors are one generic line (`error: unexpected token`), no positions yet.
+- Fixed 256-byte frame per function, max 32 live vars per function,
+  max 32 nested loops.
+- Max 6 args (stack args TODO), identifiers ≤63 chars, source ≤64 KiB,
+  generated assembly ≤1 MiB.
+- No types beyond `i64` yet (`true`/`false` and comparisons are
+  i64 1/0 until `bool` becomes a distinct type); no arrays/references
+  yet — so no borrow checking yet. The runtime `_ferro_panic` handler
+  (message + exit 1) is already in place for the bounds checks that
+  come next.
+- Function signatures are not yet checked across calls (an unknown
+  callee fails at link time, not compile time).
+- Errors are specific one-liners (undefined variable, immutable
+  assignment, break outside a loop, …) but carry no source positions yet.
 
 ## Roadmap — memory safety first, in asm
 
-1. `if/else` + `while` + assignment/`let mut` — label counter, emit jumps.
-2. Bounds-checked arrays — `a[i]` emits a compare + `jae _ferro_panic`;
+1. Bounds-checked arrays — `a[i]` emits a compare + `jae _ferro_panic`;
    variable-sized slots in the frame allocator.
-3. Borrow checker in `ferroc.s` — `&T`/`&mut T`, deref, move semantics,
+2. Borrow checker in `ferroc.s` — `&T`/`&mut T`, deref, move semantics,
    conflict checks at borrow/mutation points. The hard core of
    "safe as Rust", designed directly in assembly.
-4. `i32`/`u8`/`bool`, structs, enums/`Option<T>`, slices.
-5. Exact frame sizing; stack arguments beyond 6; error positions.
+3. `unsafe { }`, raw pointers, MMIO, inline assembly — explicit only.
+4. `i32`/`u8`/`bool` as distinct types, structs, enums/`Option<T>`,
+   slices, `match`, `for`.
+5. Exact frame sizing; stack arguments beyond 6; error positions;
+   function-signature checking.
 6. Self-hosting: port `ferroc.s` to Ferrum source compiled by `ferroc`
    itself, bootstrapped by the current asm version.

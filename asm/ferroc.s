@@ -31,16 +31,19 @@
 #     (not this compiler's own stack).  It drives 16-byte alignment
 #     padding around emitted `call`s.
 #
-# Limits of v1 (deliberate, documented in README-ASM.md):
-#   * fixed 256-byte stack frame per function, max 32 vars per fn
+# Limits of the current slice (documented in README-ASM.md):
+#   * fixed 256-byte stack frame per function, max 32 live vars per fn
 #   * max 6 args, identifiers up to 63 chars, source up to 64 KiB
-#   * i64 only; no if/while yet (keywords lex, parser rejects them)
+#   * i64 only; control flow and mutation exist, but arrays, references
+#     and the borrow checker are still future work
 # =====================================================================
 
     .intel_syntax noprefix
 
 # Token kinds: 0=EOF, 256=INT, 257=IDENT, 258=KEYWORD, 259=ARROW,
-# otherwise the ASCII code of the symbol itself ('+', '(', ...).
+# 260='==', 261='!=', 262='<=', 263='>=', 264='&&', 265='||',
+# 266='+=', 267='-=', 268='*=', 269='/=', 270='%='; otherwise the
+# ASCII code of the symbol itself ('+', '(', ...).
 
     .text
     .global _start
@@ -174,7 +177,7 @@ fail2:
 # ---------------------------------------------------------------------
 out_ch:
     mov rax, [out_len]
-    cmp rax, 131072
+    cmp rax, 1048576
     jae .Loutch_big
     lea rcx, [out_buf]
     mov byte ptr [rcx+rax], dil
@@ -319,6 +322,20 @@ is_ident_char:
     mov eax, 1
     ret
 
+# peek_next() -> rax = char after src_pos, or 0 at EOF.
+# Preserves rbx, r8, r9 and r12 (the lexer's working registers).
+peek_next:
+    mov rax, [src_pos]
+    inc rax
+    cmp rax, [src_len]
+    jae .Lpeek_eof
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    ret
+.Lpeek_eof:
+    xor eax, eax
+    ret
+
 # =====================================================================
 # STAGE 1: THE LEXER -- advance() loads the next token into globals:
 #   tok_kind (0 EOF / 256 INT / 257 IDENT / 258 KW / 259 ARROW / ASCII)
@@ -346,12 +363,14 @@ advance:
     je .Ladv_ws
     cmp al, '/'
     jne .Ladv_char
-    mov rdi, [src_pos]          # '/' -- comment only if next char is '/'
+    mov rdi, [src_pos]          # '/' starts a comment only before '/' or '*'
     inc rdi
     cmp rdi, [src_len]
     jae .Ladv_char
     lea rcx, [src_buf]
     movzx eax, byte ptr [rcx+rdi]
+    cmp al, '*'
+    je .Ladv_block_comment
     cmp al, '/'
     jne .Ladv_char
     add qword ptr [src_pos], 2
@@ -365,6 +384,45 @@ advance:
     je .Ladv_skip
     inc qword ptr [src_pos]
     jmp .Ladv_comment
+.Ladv_block_comment:
+    add qword ptr [src_pos], 2
+    mov ebx, 1                  # block comments nest, like Rust's
+.Ladv_block_loop:
+    mov rax, [src_pos]
+    cmp rax, [src_len]
+    jae .Ladv_unterminated_comment
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    mov r8d, eax                # current char
+    mov rdi, [src_pos]
+    inc rdi
+    cmp rdi, [src_len]
+    jae .Ladv_block_next
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rdi]
+    cmp r8b, '/'
+    jne .Ladv_block_close
+    cmp al, '*'
+    jne .Ladv_block_next
+    inc ebx
+    add qword ptr [src_pos], 2
+    jmp .Ladv_block_loop
+.Ladv_block_close:
+    cmp r8b, '*'
+    jne .Ladv_block_next
+    cmp al, '/'
+    jne .Ladv_block_next
+    dec ebx
+    add qword ptr [src_pos], 2
+    test ebx, ebx
+    jz .Ladv_skip
+    jmp .Ladv_block_loop
+.Ladv_block_next:
+    inc qword ptr [src_pos]
+    jmp .Ladv_block_loop
+.Ladv_unterminated_comment:
+    lea rdi, [msg_unterminated_comment]
+    call fail
 .Ladv_ws:
     inc qword ptr [src_pos]
     jmp .Ladv_skip
@@ -389,19 +447,114 @@ advance:
     jmp .Ladv_digit
 
 .Ladv_sym_or_arrow:
+    call peek_next              # rax = next char, or 0 at EOF; r8 survives
+    mov r9d, eax
     cmp r8b, '-'
+    jne .Ladv_check_plus
+    cmp r9b, '>'
+    je .Ladv_arrow
+    cmp r9b, '='
+    je .Ladv_minus_assign
+    jmp .Ladv_symbol
+.Ladv_check_plus:
+    cmp r8b, '+'
+    jne .Ladv_check_star
+    cmp r9b, '='
+    je .Ladv_plus_assign
+    jmp .Ladv_symbol
+.Ladv_check_star:
+    cmp r8b, '*'
+    jne .Ladv_check_slash
+    cmp r9b, '='
+    je .Ladv_star_assign
+    jmp .Ladv_symbol
+.Ladv_check_slash:
+    cmp r8b, '/'
+    jne .Ladv_check_percent
+    cmp r9b, '='
+    je .Ladv_slash_assign
+    jmp .Ladv_symbol
+.Ladv_check_percent:
+    cmp r8b, '%'
+    jne .Ladv_check_eq
+    cmp r9b, '='
+    je .Ladv_percent_assign
+    jmp .Ladv_symbol
+.Ladv_check_eq:
+    cmp r8b, '='
+    jne .Ladv_check_bang
+    cmp r9b, '='
+    je .Ladv_eqeq
+    jmp .Ladv_symbol
+.Ladv_check_bang:
+    cmp r8b, '!'
+    jne .Ladv_check_lt
+    cmp r9b, '='
+    je .Ladv_ne
+    jmp .Ladv_symbol
+.Ladv_check_lt:
+    cmp r8b, '<'
+    jne .Ladv_check_gt
+    cmp r9b, '='
+    je .Ladv_le
+    jmp .Ladv_symbol
+.Ladv_check_gt:
+    cmp r8b, '>'
+    jne .Ladv_check_and
+    cmp r9b, '='
+    je .Ladv_ge
+    jmp .Ladv_symbol
+.Ladv_check_and:
+    cmp r8b, '&'
+    jne .Ladv_check_or
+    cmp r9b, '&'
+    je .Ladv_andand
+    jmp .Ladv_bad_char          # single '&' is reserved for references
+.Ladv_check_or:
+    cmp r8b, '|'
     jne .Ladv_symbol
-    mov rax, [src_pos]          # '-' '>' = ARROW?
-    inc rax
-    cmp rax, [src_len]
-    jae .Ladv_symbol
-    lea rcx, [src_buf]
-    movzx eax, byte ptr [rcx+rax]
-    cmp al, '>'
-    jne .Ladv_symbol
+    cmp r9b, '|'
+    je .Ladv_oror
+    jmp .Ladv_bad_char          # single '|' is reserved for future syntax
+.Ladv_arrow:
+    mov eax, 259
+    jmp .Ladv_two_char
+.Ladv_eqeq:
+    mov eax, 260
+    jmp .Ladv_two_char
+.Ladv_ne:
+    mov eax, 261
+    jmp .Ladv_two_char
+.Ladv_le:
+    mov eax, 262
+    jmp .Ladv_two_char
+.Ladv_ge:
+    mov eax, 263
+    jmp .Ladv_two_char
+.Ladv_andand:
+    mov eax, 264
+    jmp .Ladv_two_char
+.Ladv_oror:
+    mov eax, 265
+    jmp .Ladv_two_char
+.Ladv_plus_assign:
+    mov eax, 266
+    jmp .Ladv_two_char
+.Ladv_minus_assign:
+    mov eax, 267
+    jmp .Ladv_two_char
+.Ladv_star_assign:
+    mov eax, 268
+    jmp .Ladv_two_char
+.Ladv_slash_assign:
+    mov eax, 269
+    jmp .Ladv_two_char
+.Ladv_percent_assign:
+    mov eax, 270
+.Ladv_two_char:
+    mov [tok_kind], rax
+    mov [tok_val], rax
     add qword ptr [src_pos], 2
-    mov qword ptr [tok_kind], 259
-    mov qword ptr [tok_val], 0
     jmp .Ladv_ret
 
 .Ladv_symbol:
@@ -438,6 +591,8 @@ advance:
     call is_ident_char          # preserves rbx and r8
     test eax, eax
     jz .Ladv_word_done
+    cmp rbx, 63
+    jae .Ladv_ident_too_long
     lea rcx, [tok_name]
     mov byte ptr [rcx+rbx], r8b
     inc rbx
@@ -448,7 +603,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 9
+    cmp r12, 16
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -465,6 +620,10 @@ advance:
     mov qword ptr [tok_kind], 258
     jmp .Ladv_ret
 
+.Ladv_ident_too_long:
+    lea rdi, [msg_ident_too_long]
+    call fail
+
 .Ladv_digit:
     xor ebx, ebx                # rbx = the accumulating value
 .Ladv_digit_loop:
@@ -478,14 +637,26 @@ advance:
     cmp al, '9'
     ja .Ladv_digit_done
     sub eax, 48                 # ASCII -> numeric digit
+    mov r8d, eax                # keep the digit across the bound check
+    mov rax, 922337203685477580 # floor(i64::MAX / 10)
+    cmp rbx, rax
+    ja .Ladv_int_too_large
+    jb .Ladv_digit_accum
+    cmp r8, 7                   # i64::MAX ends in 7
+    ja .Ladv_int_too_large
+.Ladv_digit_accum:
     imul rbx, rbx, 10
-    add rbx, rax
+    add rbx, r8
     inc qword ptr [src_pos]
     jmp .Ladv_digit_loop
 .Ladv_digit_done:
     mov [tok_val], rbx
     mov qword ptr [tok_kind], 256
     jmp .Ladv_ret
+
+.Ladv_int_too_large:
+    lea rdi, [msg_int_too_large]
+    call fail
 
 .Ladv_eof:
     mov qword ptr [tok_kind], 0
@@ -523,13 +694,29 @@ expect_kw:
     lea rdi, [msg_unexpected]
     jmp fail
 
+# tok_is_kw(rdi=name) -> rax = 1 if the current token is that keyword.
+tok_is_kw:
+    cmp qword ptr [tok_kind], 258
+    jne .Ltokkw_no
+    mov rsi, rdi
+    lea rdi, [tok_name]
+    jmp str_eq
+.Ltokkw_no:
+    xor eax, eax
+    ret
+
 # ---------------------------------------------------------------------
 # Variable slots for the function being compiled.
 # var i (0-based) lives at [rbp - (i+1)*8]; offsets stored positive.
+# Lookup scans newest-first, so a later `let` shadows an earlier one.
+# Leaving a block truncates var_count, which ends those variables'
+# scopes and lets sibling blocks reuse their slots.
 # ---------------------------------------------------------------------
-register_var:                   # rdi=name -> rax = offset (8, 16, ...)
+register_var:                   # rdi=name, rsi=mutable -> rax = offset
     push rbx
+    push r12
     mov rbx, rdi
+    mov r12, rsi
     mov rax, [var_count]
     cmp rax, 32
     jae .Lreg_fail
@@ -544,7 +731,10 @@ register_var:                   # rdi=name -> rax = offset (8, 16, ...)
     mov rcx, [var_count]
     lea rdx, [var_offs]
     mov [rdx+rcx*8], rax
+    lea rdx, [var_muts]
+    mov [rdx+rcx*8], r12
     inc qword ptr [var_count]
+    pop r12
     pop rbx
     ret                         # rax = offset
 .Lreg_fail:
@@ -552,13 +742,14 @@ register_var:                   # rdi=name -> rax = offset (8, 16, ...)
     jmp fail
 
 lookup_var:                     # rdi=name -> rax = offset, or 0 if absent
-    push rbx
+    push rbx                    # also sets found_mut for the match
     push r12
     mov rbx, rdi
-    xor r12d, r12d              # i
+    mov r12, [var_count]        # scan newest-first for shadowing
 .Llv_loop:
-    cmp r12, [var_count]
-    jae .Llv_notfound
+    test r12, r12
+    jz .Llv_notfound
+    dec r12
     mov rcx, r12
     shl rcx, 6
     lea rdi, [var_names]
@@ -567,13 +758,16 @@ lookup_var:                     # rdi=name -> rax = offset, or 0 if absent
     call str_eq
     test eax, eax
     jnz .Llv_found
-    inc r12
     jmp .Llv_loop
 .Llv_found:
+    lea rax, [var_muts]
+    mov rax, [rax+r12*8]
+    mov [found_mut], rax
     lea rax, [var_offs]
     mov rax, [rax+r12*8]
     jmp .Llv_done
 .Llv_notfound:
+    mov qword ptr [found_mut], 0
     xor eax, eax
 .Llv_done:
     pop r12
@@ -652,22 +846,63 @@ emit_pop_reg:                   # rdi = arg index ->  pop <argreg>
     lea rdi, [msg_too_many_args]
     jmp fail
 
+# Control-flow labels are .Lferrum_<n>, unique across the whole program.
+new_label:                      # -> rax = fresh label id
+    inc qword ptr [label_counter]
+    mov rax, [label_counter]
+    ret
+
+emit_label:                     # rdi = label id -> ".Lferrum_<id>:\n"
+    push rdi
+    lea rdi, [s_label_pre]
+    call out_s
+    pop rdi
+    call out_int
+    mov edi, ':'
+    call out_ch
+    mov edi, 10
+    call out_ch
+    ret
+
+emit_jump:                      # rdi = jump template, rsi = label id
+    push rsi
+    call out_s                  # template ends with ".Lferrum_"
+    pop rdi
+    call out_int
+    mov edi, 10
+    call out_ch
+    ret
+
 # =====================================================================
 # STAGES 2+4: PARSER, emitting asm as it goes (single pass).
 # Grammar:
 #   program    := fn_decl+
-#   fn_decl    := 'fn' IDENT '(' params? ')' '->' 'i64' '{' stmt* '}'
-#   stmt       := 'let' IDENT ':' 'i64' '=' expr ';'
-#               | 'return' expr ';'
-#   expr       := comparison            (loosest)
-#   comparison := add (('<'|'>') add)*
+#   fn_decl    := 'fn' IDENT '(' params? ')' '->' 'i64' block
+#   param      := 'mut'? IDENT ':' 'i64'
+#   block      := '{' stmt* '}'
+#   stmt       := block
+#               | 'let' 'mut'? IDENT ':' 'i64' '=' expr ';'
+#               | IDENT assign_op expr ';'      (mutable vars only)
+#               | IDENT '(' args? ')' ';'       (call statement)
+#               | 'if' expr block ('else' (block | if_stmt))?
+#               | 'while' expr block
+#               | 'loop' block
+#               | 'break' ';' | 'continue' ';'
+#               | 'return' expr ';' | ';'
+#   assign_op  := '=' | '+=' | '-=' | '*=' | '/=' | '%='
+#   expr       := or_expr               (loosest)
+#   or_expr    := and_expr ('||' and_expr)*       (short-circuit)
+#   and_expr   := comparison ('&&' comparison)*   (short-circuit)
+#   comparison := add (('<'|'>'|'<='|'>='|'=='|'!=') add)*
 #   add        := mul (('+'|'-') mul)*
-#   mul        := unary (('*'|'/') unary)*
-#   unary      := '-' unary | atom
-#   atom       := INT | IDENT | IDENT '(' args? ')' | '(' expr ')'
+#   mul        := unary (('*'|'/'|'%') unary)*
+#   unary      := ('-'|'!'|'+') unary | atom
+#   atom       := INT | 'true' | 'false' | IDENT
+#               | IDENT '(' args? ')' | '(' expr ')'
 # =====================================================================
 
 parse_program:
+    mov qword ptr [label_counter], 0
     call advance
     lea rdi, [s_text]
     call out_s
@@ -677,6 +912,8 @@ parse_program:
     call parse_fn
     jmp .Lpp_loop
 .Lpp_done:
+    lea rdi, [s_gnu_stack]      # no executable-stack warning from ld
+    call out_s
     ret
 
 parse_fn:
@@ -709,9 +946,18 @@ parse_fn:
     mov qword ptr [var_count], 0
     mov qword ptr [depth], 0
     mov qword ptr [param_idx], 0
+    mov qword ptr [loop_depth], 0
     cmp qword ptr [tok_kind], ')'
     je .Lpf_params_done
 .Lpf_param_loop:
+    mov qword ptr [param_mut], 0
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpf_param_name
+    mov qword ptr [param_mut], 1
+    call advance
+.Lpf_param_name:
     cmp qword ptr [tok_kind], 257
     jne .Lpf_fail
     lea rdi, [save_name]
@@ -725,6 +971,11 @@ parse_fn:
     call expect_kw
     call advance
     lea rdi, [save_name]
+    call lookup_var
+    test rax, rax
+    jnz .Lpf_dup_param
+    lea rdi, [save_name]
+    mov rsi, [param_mut]
     call register_var           # rax = this param's offset
     mov rdi, rax
     mov rsi, [param_idx]
@@ -744,39 +995,91 @@ parse_fn:
     lea rdi, [s_i64]
     call expect_kw
     call advance
-    mov edi, '{'
-    call expect_kind
-    call advance
-.Lpf_body_loop:
-    cmp qword ptr [tok_kind], '}'
-    je .Lpf_body_done
-    call parse_stmt
-    jmp .Lpf_body_loop
-.Lpf_body_done:
-    call advance
+    call parse_block
     lea rdi, [s_fallthrough]    # xor eax,eax / leave / ret
     call out_s
     ret
+.Lpf_dup_param:
+    lea rdi, [msg_duplicate_param]
+    jmp fail
 .Lpf_fail:
     lea rdi, [msg_unexpected]
     jmp fail
 
+# parse_block: '{' stmt* '}' with lexical scope.  Variables declared
+# inside stop existing at the closing brace (var_count is restored).
+parse_block:
+    mov edi, '{'
+    call expect_kind
+    call advance
+    push qword ptr [var_count]  # scope snapshot, restored at '}'
+.Lpb_loop:
+    cmp qword ptr [tok_kind], '}'
+    je .Lpb_done
+    cmp qword ptr [tok_kind], 0
+    je .Lpb_fail
+    call parse_stmt
+    jmp .Lpb_loop
+.Lpb_done:
+    call advance
+    pop rax
+    mov [var_count], rax
+    ret
+.Lpb_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
 parse_stmt:
+    cmp qword ptr [tok_kind], '{'
+    je parse_block              # nested block = nested scope
+    cmp qword ptr [tok_kind], ';'
+    je .Lps_empty
+    cmp qword ptr [tok_kind], 257
+    je .Lps_ident              # assignment or call statement
     cmp qword ptr [tok_kind], 258
     jne .Lps_fail
-    lea rdi, [tok_name]
-    lea rsi, [s_kw_let]
-    call str_eq
+    lea rdi, [s_kw_let]
+    call tok_is_kw
     test eax, eax
     jnz .Lps_let
-    lea rdi, [tok_name]
-    lea rsi, [s_kw_return]
-    call str_eq
+    lea rdi, [s_kw_return]
+    call tok_is_kw
     test eax, eax
     jnz .Lps_return
+    lea rdi, [s_kw_if]
+    call tok_is_kw
+    test eax, eax
+    jnz parse_if
+    lea rdi, [s_kw_while]
+    call tok_is_kw
+    test eax, eax
+    jnz parse_while
+    lea rdi, [s_kw_loop]
+    call tok_is_kw
+    test eax, eax
+    jnz parse_loop
+    lea rdi, [s_kw_break]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lps_break
+    lea rdi, [s_kw_continue]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lps_continue
     jmp .Lps_fail
+.Lps_empty:
+    call advance
+    ret
 .Lps_let:
     call advance
+    push 0                      # mutable flag, survives the initializer
+    lea rdi, [s_kw_mut]
+    call tok_is_kw
+    test eax, eax
+    jz .Lps_let_name
+    mov qword ptr [rsp], 1
+    call advance
+.Lps_let_name:
     cmp qword ptr [tok_kind], 257
     jne .Lps_fail
     lea rdi, [let_name]
@@ -794,12 +1097,14 @@ parse_stmt:
     call advance
     call parse_expr
     lea rdi, [let_name]
+    mov rsi, [rsp]
     call register_var           # in scope only AFTER its initializer
     mov rdi, rax
     call emit_store_rax
     mov edi, ';'
     call expect_kind
     call advance
+    pop rax                     # discard the mutable flag
     ret
 .Lps_return:
     call advance
@@ -810,12 +1115,313 @@ parse_stmt:
     call expect_kind
     call advance
     ret
+.Lps_break:
+    cmp qword ptr [loop_depth], 0
+    je .Lps_break_outside
+    call advance
+    mov edi, ';'
+    call expect_kind
+    call advance
+    mov rax, [loop_depth]
+    dec rax
+    lea rcx, [loop_ends]
+    mov rsi, [rcx+rax*8]
+    lea rdi, [s_jmp_label]
+    call emit_jump
+    ret
+.Lps_continue:
+    cmp qword ptr [loop_depth], 0
+    je .Lps_continue_outside
+    call advance
+    mov edi, ';'
+    call expect_kind
+    call advance
+    mov rax, [loop_depth]
+    dec rax
+    lea rcx, [loop_starts]
+    mov rsi, [rcx+rax*8]
+    lea rdi, [s_jmp_label]
+    call emit_jump
+    ret
+.Lps_break_outside:
+    lea rdi, [msg_break_outside]
+    jmp fail
+.Lps_continue_outside:
+    lea rdi, [msg_continue_outside]
+    jmp fail
+.Lps_ident:
+    lea rdi, [assign_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    cmp qword ptr [tok_kind], '('
+    je .Lps_call_stmt
+    mov rax, [tok_kind]
+    cmp rax, '='
+    je .Lps_assign
+    cmp rax, 266                # '+='
+    jb .Lps_fail
+    cmp rax, 270                # '%='
+    ja .Lps_fail
+.Lps_assign:
+    push qword ptr [tok_kind]   # assignment operator
+    lea rdi, [assign_name]
+    call lookup_var
+    test rax, rax
+    jz .Lps_undefined
+    cmp qword ptr [found_mut], 0
+    je .Lps_immutable
+    push rax                    # variable offset; stack: [off][op]
+    cmp qword ptr [rsp+8], '='
+    je .Lps_assign_plain
+    mov rdi, [rsp]              # compound: load old value, push it,
+    call emit_mov_var           # then evaluate the right-hand side
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+.Lps_assign_plain:
+    call advance                # consume the assignment operator
+    call parse_expr
+    cmp qword ptr [rsp+8], '='
+    je .Lps_assign_store
+    lea rdi, [s_mov_pop]        # rcx = rhs, rax = old value
+    call out_s
+    dec qword ptr [depth]
+    mov rax, [rsp+8]
+    cmp rax, 266
+    je .Lps_assign_add
+    cmp rax, 267
+    je .Lps_assign_sub
+    cmp rax, 268
+    je .Lps_assign_mul
+    cmp rax, 269
+    je .Lps_assign_div
+    lea rdi, [s_mod]
+    jmp .Lps_assign_emit
+.Lps_assign_add:
+    lea rdi, [s_add]
+    jmp .Lps_assign_emit
+.Lps_assign_sub:
+    lea rdi, [s_sub]
+    jmp .Lps_assign_emit
+.Lps_assign_mul:
+    lea rdi, [s_imul]
+    jmp .Lps_assign_emit
+.Lps_assign_div:
+    lea rdi, [s_div]
+.Lps_assign_emit:
+    call out_s
+.Lps_assign_store:
+    pop rdi                     # variable offset
+    call emit_store_rax
+    pop rax                     # discard the operator
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
+.Lps_call_stmt:
+    lea rdi, [save_name]
+    lea rsi, [assign_name]
+    call copy_name
+    call parse_call             # current token is '('; result discarded
+    mov edi, ';'
+    call expect_kind
+    call advance
+    ret
+.Lps_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lps_immutable:
+    lea rdi, [msg_assign_immutable]
+    jmp fail
 .Lps_fail:
     lea rdi, [msg_unexpected]
     jmp fail
 
+# parse_if: 'if' expr block ('else' (block | if_stmt))?
+parse_if:
+    call advance                # consume 'if'
+    call parse_expr
+    call new_label
+    push rax                    # else label
+    lea rdi, [s_je_label]
+    mov rsi, [rsp]
+    call emit_jump              # condition == 0 -> else / end
+    call parse_block
+    lea rdi, [s_kw_else]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpif_no_else
+    call new_label
+    push rax                    # end label; stack: [end][else]
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp]
+    call emit_jump              # then-branch jumps over the else
+    mov rdi, [rsp+8]
+    call emit_label             # else:
+    call advance                # consume 'else'
+    lea rdi, [s_kw_if]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpif_else_block
+    call parse_if               # else-if chain
+    jmp .Lpif_end
+.Lpif_else_block:
+    call parse_block
+.Lpif_end:
+    mov rdi, [rsp]
+    call emit_label             # end:
+    pop rax
+    pop rax
+    ret
+.Lpif_no_else:
+    mov rdi, [rsp]
+    call emit_label
+    pop rax
+    ret
+
+# enter_loop(rdi=start label, rsi=end label): record the innermost
+# loop so break/continue know where to jump.  exit_loop undoes it.
+enter_loop:
+    mov rax, [loop_depth]
+    cmp rax, 32
+    jae .Leloop_fail
+    lea rcx, [loop_starts]
+    mov [rcx+rax*8], rdi
+    lea rcx, [loop_ends]
+    mov [rcx+rax*8], rsi
+    inc qword ptr [loop_depth]
+    ret
+.Leloop_fail:
+    lea rdi, [msg_too_many_loops]
+    jmp fail
+
+exit_loop:
+    dec qword ptr [loop_depth]
+    ret
+
+# parse_while: 'while' expr block.  continue re-tests the condition.
+parse_while:
+    call advance                # consume 'while'
+    call new_label
+    push rax                    # start label
+    call new_label
+    push rax                    # end label; stack: [end][start]
+    mov rdi, [rsp+8]
+    call emit_label             # start:
+    call parse_expr
+    lea rdi, [s_je_label]
+    mov rsi, [rsp]
+    call emit_jump              # condition == 0 -> end
+    mov rdi, [rsp+8]
+    mov rsi, [rsp]
+    call enter_loop
+    call parse_block
+    call exit_loop
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp+8]
+    call emit_jump              # back to the condition
+    mov rdi, [rsp]
+    call emit_label             # end:
+    pop rax
+    pop rax
+    ret
+
+# parse_loop: 'loop' block -- runs until break/return.
+parse_loop:
+    call advance                # consume 'loop'
+    call new_label
+    push rax                    # start label
+    call new_label
+    push rax                    # end label; stack: [end][start]
+    mov rdi, [rsp+8]
+    call emit_label             # start:
+    mov rdi, [rsp+8]
+    mov rsi, [rsp]
+    call enter_loop
+    call parse_block
+    call exit_loop
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp+8]
+    call emit_jump
+    mov rdi, [rsp]
+    call emit_label             # end:
+    pop rax
+    pop rax
+    ret
+
 parse_expr:
-    jmp parse_comparison
+    jmp parse_or
+
+# Short-circuit operators: the right side runs only when needed, so
+# `0 && (1 / 0)` and `1 || (1 / 0)` never trap.  Results are 0/1.
+parse_or:
+    call parse_and
+.Lpor_loop:
+    cmp qword ptr [tok_kind], 265   # '||'
+    jne .Lpor_done
+    call advance
+    call new_label
+    push rax                    # true label
+    call new_label
+    push rax                    # end label; stack: [end][true]
+    lea rdi, [s_jne_label]
+    mov rsi, [rsp+8]
+    call emit_jump              # left != 0 -> true, skip the right side
+    call parse_and
+    lea rdi, [s_jne_label]
+    mov rsi, [rsp+8]
+    call emit_jump
+    lea rdi, [s_xor_rax]
+    call out_s                  # both sides false -> 0
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp]
+    call emit_jump
+    mov rdi, [rsp+8]
+    call emit_label             # true:
+    lea rdi, [s_mov_one]
+    call out_s
+    mov rdi, [rsp]
+    call emit_label             # end:
+    pop rax
+    pop rax
+    jmp .Lpor_loop
+.Lpor_done:
+    ret
+
+parse_and:
+    call parse_comparison
+.Lpand_loop:
+    cmp qword ptr [tok_kind], 264   # '&&'
+    jne .Lpand_done
+    call advance
+    call new_label
+    push rax                    # false label
+    call new_label
+    push rax                    # end label; stack: [end][false]
+    lea rdi, [s_je_label]
+    mov rsi, [rsp+8]
+    call emit_jump              # left == 0 -> false, skip the right side
+    call parse_comparison
+    lea rdi, [s_je_label]
+    mov rsi, [rsp+8]
+    call emit_jump
+    lea rdi, [s_mov_one]
+    call out_s                  # both sides true -> 1
+    lea rdi, [s_jmp_label]
+    mov rsi, [rsp]
+    call emit_jump
+    mov rdi, [rsp+8]
+    call emit_label             # false:
+    lea rdi, [s_xor_rax]
+    call out_s
+    mov rdi, [rsp]
+    call emit_label             # end:
+    pop rax
+    pop rax
+    jmp .Lpand_loop
+.Lpand_done:
+    ret
 
 parse_comparison:
     call parse_add
@@ -824,7 +1430,11 @@ parse_comparison:
     cmp rax, '<'
     je .Lpc_op
     cmp rax, '>'
-    jne .Lpc_done
+    je .Lpc_op
+    cmp rax, 260                # '=='
+    jb .Lpc_done
+    cmp rax, 263                # '>='
+    ja .Lpc_done
 .Lpc_op:
     mov rax, [tok_val]
     push rax                    # operator must survive the right operand
@@ -837,12 +1447,32 @@ parse_comparison:
     call out_s
     dec qword ptr [depth]
     pop rax                     # the operator, again
-    cmp al, '<'
+    cmp rax, '<'
     je .Lpc_lt
-    lea rdi, [s_setg]
+    cmp rax, '>'
+    je .Lpc_gt
+    cmp rax, 260
+    je .Lpc_eq
+    cmp rax, 261
+    je .Lpc_ne
+    cmp rax, 262
+    je .Lpc_le
+    lea rdi, [s_setge]
     jmp .Lpc_emit
 .Lpc_lt:
     lea rdi, [s_setl]
+    jmp .Lpc_emit
+.Lpc_gt:
+    lea rdi, [s_setg]
+    jmp .Lpc_emit
+.Lpc_eq:
+    lea rdi, [s_sete]
+    jmp .Lpc_emit
+.Lpc_ne:
+    lea rdi, [s_setne]
+    jmp .Lpc_emit
+.Lpc_le:
+    lea rdi, [s_setle]
 .Lpc_emit:
     call out_s
     jmp .Lpc_loop
@@ -888,6 +1518,8 @@ parse_mul:
     cmp rax, '*'
     je .Lpm_op
     cmp rax, '/'
+    je .Lpm_op
+    cmp rax, '%'
     jne .Lpm_done
 .Lpm_op:
     mov rax, [tok_val]
@@ -903,10 +1535,15 @@ parse_mul:
     pop rax
     cmp al, '*'
     je .Lpm_mul
+    cmp al, '%'
+    je .Lpm_mod
     lea rdi, [s_div]
     jmp .Lpm_emit
 .Lpm_mul:
     lea rdi, [s_imul]
+    jmp .Lpm_emit
+.Lpm_mod:
+    lea rdi, [s_mod]
 .Lpm_emit:
     call out_s
     jmp .Lpm_loop
@@ -915,14 +1552,27 @@ parse_mul:
 
 parse_unary:
     cmp qword ptr [tok_kind], '-'
-    jne .Lpun_atom
+    je .Lpun_neg
+    cmp qword ptr [tok_kind], '!'
+    je .Lpun_not
+    cmp qword ptr [tok_kind], '+'
+    je .Lpun_plus
+    jmp parse_atom
+.Lpun_neg:
     call advance
     call parse_unary
     lea rdi, [s_neg]
     call out_s
     ret
-.Lpun_atom:
-    jmp parse_atom
+.Lpun_not:
+    call advance
+    call parse_unary
+    lea rdi, [s_not]
+    call out_s
+    ret
+.Lpun_plus:
+    call advance
+    jmp parse_unary
 
 parse_atom:
     mov rax, [tok_kind]
@@ -932,7 +1582,27 @@ parse_atom:
     je .Lpat_ident
     cmp rax, '('
     je .Lpat_paren
+    cmp rax, 258                # KEYWORD: only true/false are values
+    je .Lpat_keyword
     jmp .Lpat_fail
+.Lpat_keyword:
+    lea rdi, [s_kw_true]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpat_true
+    lea rdi, [s_kw_false]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpat_fail
+    xor edi, edi
+    call emit_mov_imm
+    call advance
+    ret
+.Lpat_true:
+    mov edi, 1
+    call emit_mov_imm
+    call advance
+    ret
 .Lpat_int:
     mov rdi, [tok_val]
     call emit_mov_imm
@@ -952,7 +1622,25 @@ parse_atom:
     call advance                # '(' means call; anything else: variable
     cmp qword ptr [tok_kind], '('
     jne .Lpat_var
-    # ---- function call ----
+    jmp parse_call
+.Lpat_var:
+    lea rdi, [save_name]
+    call lookup_var
+    test rax, rax
+    jz .Lpat_undefined
+    mov rdi, rax
+    call emit_mov_var
+    ret
+.Lpat_undefined:
+    lea rdi, [msg_undefined_var]
+    jmp fail
+.Lpat_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_call: save_name holds the callee, current token is '('.
+# Emits the call; the return value lands in rax.
+parse_call:
     mov rax, [call_depth]       # stash the callee name in its nesting slot
     cmp rax, 64
     jae .Lpat_fail
@@ -1020,17 +1708,6 @@ parse_atom:
     dec qword ptr [call_depth]
     pop rax                     # discard the arg-count slot
     ret
-.Lpat_var:
-    lea rdi, [save_name]
-    call lookup_var
-    test rax, rax
-    jz .Lpat_fail
-    mov rdi, rax
-    call emit_mov_var
-    ret
-.Lpat_fail:
-    lea rdi, [msg_unexpected]
-    jmp fail
 
 # =====================================================================
 # DATA
@@ -1046,7 +1723,16 @@ msg_write:      .asciz "error: cannot write output file\n"
 msg_bad_char:   .asciz "error: unexpected character\n"
 msg_unexpected: .asciz "error: unexpected token\n"
 msg_too_many_args: .asciz "error: too many arguments (max 6)\n"
-msg_too_many_vars: .asciz "error: too many variables in one function (max 32)\n"
+msg_too_many_vars: .asciz "error: too many live variables in one function (max 32)\n"
+msg_undefined_var: .asciz "error: undefined variable\n"
+msg_assign_immutable: .asciz "error: cannot assign to immutable variable (declare it with let mut)\n"
+msg_break_outside: .asciz "error: break outside of a loop\n"
+msg_continue_outside: .asciz "error: continue outside of a loop\n"
+msg_duplicate_param: .asciz "error: duplicate parameter name\n"
+msg_ident_too_long: .asciz "error: identifier too long (max 63 characters)\n"
+msg_int_too_large: .asciz "error: integer literal too large for i64\n"
+msg_unterminated_comment: .asciz "error: unterminated block comment\n"
+msg_too_many_loops: .asciz "error: loops nested too deeply (max 32)\n"
 
 s_kw_fn:     .asciz "fn"
 s_kw_let:    .asciz "let"
@@ -1057,8 +1743,15 @@ s_i64:       .asciz "i64"
 s_kw_i32:    .asciz "i32"
 s_kw_u8:     .asciz "u8"
 s_kw_bool:   .asciz "bool"
+s_kw_while:  .asciz "while"
+s_kw_mut:    .asciz "mut"
+s_kw_break:  .asciz "break"
+s_kw_continue: .asciz "continue"
+s_kw_loop:   .asciz "loop"
+s_kw_true:   .asciz "true"
+s_kw_false:  .asciz "false"
 
-sym_chars:   .asciz "+-*/(){};:,=<>"
+sym_chars:   .asciz "+-*/%(){};:,=<>!"
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
@@ -1090,31 +1783,50 @@ s_add:        .asciz "    add %rcx, %rax\n"
 s_sub:        .asciz "    sub %rcx, %rax\n"
 s_imul:       .asciz "    imul %rcx, %rax\n"
 s_div:        .asciz "    cqto\n    idiv %rcx\n"
+s_mod:        .asciz "    cqto\n    idiv %rcx\n    mov %rdx, %rax\n"
 s_setl:       .asciz "    cmp %rcx, %rax\n    setl %al\n    movzbq %al, %rax\n"
 s_setg:       .asciz "    cmp %rcx, %rax\n    setg %al\n    movzbq %al, %rax\n"
+s_setle:      .asciz "    cmp %rcx, %rax\n    setle %al\n    movzbq %al, %rax\n"
+s_setge:      .asciz "    cmp %rcx, %rax\n    setge %al\n    movzbq %al, %rax\n"
+s_sete:       .asciz "    cmp %rcx, %rax\n    sete %al\n    movzbq %al, %rax\n"
+s_setne:      .asciz "    cmp %rcx, %rax\n    setne %al\n    movzbq %al, %rax\n"
 s_neg:        .asciz "    neg %rax\n"
+s_not:        .asciz "    test %rax, %rax\n    sete %al\n    movzbq %al, %rax\n"
+s_xor_rax:    .asciz "    xor %eax, %eax\n"
+s_mov_one:    .asciz "    mov $1, %rax\n"
+s_label_pre:  .asciz ".Lferrum_"
+s_jmp_label:  .asciz "    jmp .Lferrum_"
+s_je_label:   .asciz "    test %rax, %rax\n    je .Lferrum_"
+s_jne_label:  .asciz "    test %rax, %rax\n    jne .Lferrum_"
 s_pop_pre:    .asciz "    pop "
 s_call_pre:   .asciz "    call "
 s_pad_sub:    .asciz "    sub $8, %rsp\n"
 s_pad_add:    .asciz "    add $8, %rsp\n"
+s_gnu_stack:  .asciz ".section .note.GNU-stack,\"\",@progbits\n"
 
     .data
 kw_table:
     .quad s_kw_fn, s_kw_let, s_kw_return, s_kw_if, s_kw_else
     .quad s_i64, s_kw_i32, s_kw_u8, s_kw_bool
+    .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
+    .quad s_kw_loop, s_kw_true, s_kw_false
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
     .bss
 src_buf:    .skip 65536
-out_buf:    .skip 131072
+out_buf:    .skip 1048576
 tok_name:   .skip 64
 fn_name:    .skip 64
 let_name:   .skip 64
 save_name:  .skip 64
+assign_name: .skip 64
 var_names:  .skip 2048          # 32 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
 var_offs:   .skip 256           # 32 qwords
+var_muts:   .skip 256           # 32 qwords: 1 = mutable
+loop_starts: .skip 256          # 32 nested loops x start label
+loop_ends:  .skip 256           # 32 nested loops x end label
 
 in_path:    .skip 8
 out_path:   .skip 8
@@ -1127,8 +1839,12 @@ tok_kind:   .skip 8
 tok_val:    .skip 8
 depth:      .skip 8
 var_count:  .skip 8
+found_mut:  .skip 8
 call_depth: .skip 8
 param_idx:  .skip 8
+param_mut:  .skip 8
+label_counter: .skip 8
+loop_depth: .skip 8
 tmp_off:    .skip 8
 tmp_idx:    .skip 8
 tmp_i:      .skip 8
