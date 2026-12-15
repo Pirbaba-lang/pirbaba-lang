@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 217 end-to-end tests
+$ make -C asm test            # 220 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -75,7 +75,7 @@ Key ideas (full list in `asm/README-ASM.md`):
   the length plus `jae _ferro_panic` (so negative indexes panic too).
 - **Calls:** a signature pre-scan types every argument (including
   forward calls). Args are evaluated, pushed, popped into
-  `%rdi %rsi %rdx %rcx %r8 %r9` (max 6 registers; a slice is a fat
+  `%rdi %rsi %rdx %rcx %r8 %r9` (first 6 in registers, the rest on the stack; a slice is a fat
   pointer and takes two). A `depth` counter tracks scratch pushes so
   `%rsp` stays 16-byte aligned across emitted calls.
 - **Borrow checker:** each place tracks active shared borrows and
@@ -115,7 +115,7 @@ fn main() -> i64 {
   nested blocks with lexical scope and shadowing
 - `+ - * / %`, `< > <= >= == !=`, short-circuit `&&` / `||`, unary
   `-` / `!` / `+`, `true` / `false`, correct precedence and parentheses
-- Functions with up to 6 argument registers, calls (incl. nesting,
+- Functions with up to 16 argument slots (6 registers + stack), calls (incl. nesting,
   recursion, forward references and call statements); signatures are
   checked, so unknown functions and wrong argument counts/types are
   compile errors. Functions return `i64` or a raw pointer

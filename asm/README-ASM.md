@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 217 end-to-end tests: compile, link, run, check exit code
+$ make test       # 220 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -89,7 +89,7 @@ bounds-checked index reads/writes, element compound assignment),
 lexical borrow checking), `unsafe { }` with `*i64` / `*mut i64`
 raw pointers (`&raw` places, `addr as *mut i64` casts, hex
 literals, `p.add(n)`, unchecked indexing, `volatile_read` /
-`volatile_write` MMIO — all gated behind `unsafe`); `fn` with ≤6 argument registers (`mut`
+`volatile_write` MMIO — all gated behind `unsafe`); `fn` with ≤16 argument slots (`mut`
 params allowed, signatures checked); `let` / `let mut`; assignment
 and compound assignment; `if`/`else if`/`else`, `while`, `loop`,
 `break`, `continue`; nested blocks, lexical scope, shadowing;
@@ -107,7 +107,7 @@ parentheses; calls (nested/recursive/forward, plus call statements);
   budget 256 i64 slots shared by scalars, array elements,
   references and fat pointers; max 128 live vars, max 32 nested
   loops, max 64 functions.
-- Max 6 argument registers (stack args TODO; a slice takes two),
+- Max 16 argument slots: 6 registers + stack args (a slice takes two),
   identifiers ≤63 chars, source ≤64 KiB, generated assembly ≤1 MiB.
 - Types today: `i64`, distinct `bool` (kind 12; conditions require
   it, explicit `as` casts), `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`,
