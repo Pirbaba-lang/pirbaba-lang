@@ -272,6 +272,24 @@ fn field_find(p: &mut Parser, type_idx: i64, start: i64, len: i64) -> i64 {
 }
 
 // Parse a type; sets p.type_kind / p.type_aux.
+fn skip_generics1(p: &mut Parser) -> i64 {
+    if p.tok != 60 {
+        return 0;
+    }
+    let mut depth: i64 = 0;
+    loop {
+        if p.tok == 60 { depth += 1; }
+        if p.tok == 62 {
+            depth -= 1;
+            if depth == 0 {
+                p_advance(&mut *p);
+                return 0;
+            }
+        }
+        p_advance(&mut *p);
+    }
+}
+
 fn parse_type1(p: &mut Parser) -> i64 {
     p.type_kind = 0;
     p.type_aux = 0;
@@ -333,6 +351,7 @@ fn parse_type1(p: &mut Parser) -> i64 {
     let idx: i64 = struct_find(&mut *p, start, len);
     let eidx: i64 = enum_find(&mut *p, start, len);
     p_advance(&mut *p);
+    skip_generics1(&mut *p);
     if idx >= 0 {
         p.type_kind = 8;
         p.type_aux = idx;
@@ -1584,6 +1603,7 @@ fn parse_enum_decl1(p: &mut Parser) -> i64 {
     enum_set(&mut *p, idx, 0, start);
     enum_set(&mut *p, idx, 1, len);
     p_advance(&mut *p);
+    skip_generics1(&mut *p);
     p_expect(&mut *p, 123);
     let mut count: i64 = 0;
     while p.tok != 125 {

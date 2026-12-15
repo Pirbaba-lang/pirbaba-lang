@@ -130,7 +130,7 @@ above (especially 1–4) always win if anything here conflicts.
 
 - Compiler: `asm/ferroc.s` (~6,537 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (228 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (230 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.

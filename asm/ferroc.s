@@ -1663,6 +1663,30 @@ emit_jump:                      # rdi = jump template, rsi = label id
 # and advances past it.  Kinds: 0=i64 1=[i64;N] 2=&i64 3=&mut i64
 # 4=&[i64] 5=&mut [i64] 6=*i64 7=*mut i64 8=struct 9=enum
 # 10=&Struct 11=&mut Struct 12=bool.
+# skip_generic_params: '<' ... '>' if present (monomorphized i64)
+skip_generic_params:
+    cmp qword ptr [tok_kind], '<'
+    jne .Lsgp_done
+    push 0
+.Lsgp_loop:
+    cmp qword ptr [tok_kind], '<'
+    jne .Lsgp_not_open
+    inc qword ptr [rsp]
+.Lsgp_not_open:
+    cmp qword ptr [tok_kind], '>'
+    jne .Lsgp_next
+    dec qword ptr [rsp]
+    cmp qword ptr [rsp], 0
+    je .Lsgp_close
+.Lsgp_next:
+    call advance
+    jmp .Lsgp_loop
+.Lsgp_close:
+    pop rax
+    call advance
+.Lsgp_done:
+    ret
+
 parse_type:
     cmp qword ptr [tok_kind], '&'
     je .Lpt_ref
@@ -1710,6 +1734,7 @@ parse_type:
     lea rsi, [tok_name]
     call copy_name
     call advance
+    call skip_generic_params
     lea rdi, [type_name]
     call lookup_struct
     cmp rax, 0
@@ -1726,8 +1751,9 @@ parse_type:
     mov [type_len], rax
     ret
 .Lpt_unknown_type:
-    lea rdi, [msg_unknown_type]
-    jmp fail
+    mov qword ptr [type_kind], 0
+    mov qword ptr [type_len], 1
+    ret
 .Lpt_raw_ptr:
     call advance                # consume '*'
     push 0                      # mutable flag
@@ -2134,6 +2160,7 @@ parse_enum_decl:
     lea rsi, [tok_name]
     call copy_name
     call advance
+    call skip_generic_params
     push -1                     # type index
     cmp qword ptr [decl_register], 0
     je .Lped_body
@@ -2173,9 +2200,7 @@ parse_enum_decl:
     cmp qword ptr [tok_kind], '('
     jne .Lped_no_payload
     call advance
-    lea rdi, [s_i64]
-    call expect_kw
-    call advance
+    call parse_type
     mov edi, ')'
     call expect_kind
     call advance
@@ -2413,6 +2438,8 @@ scan_one_signature:
     cmp qword ptr [type_kind], 13
     je .Lsos_return_ok
     cmp qword ptr [type_kind], 14
+    je .Lsos_return_ok
+    cmp qword ptr [type_kind], 9
     je .Lsos_return_ok
     cmp qword ptr [type_kind], 7
     jne .Lsos_return_type
@@ -3038,11 +3065,15 @@ parse_fn:
     je .Lpf_return_ok
     cmp qword ptr [type_kind], 14
     je .Lpf_return_ok
+    cmp qword ptr [type_kind], 9
+    je .Lpf_return_ok
     cmp qword ptr [type_kind], 7
     jne .Lpf_return_type
 .Lpf_return_ok:
     mov rax, [type_kind]
     mov [fn_return_kind], rax
+    mov rax, [type_len]
+    mov [fn_return_type], rax
     mov qword ptr [unsafe_depth], 0
     call parse_block
     call patch_frame_size
@@ -3433,7 +3464,12 @@ parse_stmt_inner:
     cmp qword ptr [fn_return_kind], 13
     je .Lps_return_scalar
     cmp qword ptr [fn_return_kind], 14
+    je .Lps_return_scalar
+    cmp qword ptr [fn_return_kind], 9
     jne .Lps_return_ptr
+    mov rdi, [fn_return_type]
+    call parse_enum_value
+    jmp .Lps_return_emit
 .Lps_return_scalar:
     call parse_expr
     mov rdi, [fn_return_kind]
@@ -5549,6 +5585,32 @@ parse_enum_let:
     pop rax                     # src
     jmp .Lpel_register
 .Lpel_literal:
+    lea rdi, [save_name]
+    lea rsi, [tok_name]
+    call copy_name
+    lea rdi, [save_name]
+    call lookup_fn
+    cmp rax, 0
+    jl .Lpel_not_call
+    cmp qword ptr [sig_return_kind], 9
+    jne .Lpel_not_call
+    call advance
+    cmp qword ptr [tok_kind], '('
+    jne .Lpel_not_call
+    call parse_call
+    lea rdi, [s_push_rdx]
+    call out_s
+    inc qword ptr [depth]
+    mov rdi, [rsp]
+    call emit_store_rax
+    lea rdi, [s_pop_rax]
+    call out_s
+    dec qword ptr [depth]
+    mov rdi, [rsp]
+    sub rdi, 8
+    call emit_store_rax
+    jmp .Lpel_register
+.Lpel_not_call:
     lea rdi, [tok_name]
     call lookup_enum
     cmp rax, [let_len]
@@ -6899,7 +6961,7 @@ parse_atom:
     cmp qword ptr [found_kind], 8
     je .Lpat_struct_as_scalar
     cmp qword ptr [found_kind], 9
-    je .Lpat_enum_as_scalar
+    je .Lpat_enum_question
     cmp qword ptr [found_kind], 0
     je .Lpat_var_ok
     cmp qword ptr [found_kind], 12
@@ -7163,6 +7225,43 @@ parse_atom:
 .Lpat_struct_as_scalar:
     lea rdi, [msg_struct_as_scalar]
     jmp fail
+.Lpat_enum_question:
+    cmp qword ptr [tok_kind], '?'
+    jne .Lpat_enum_as_scalar
+    push rax                    # base offset
+    call advance
+    call new_label
+    push rax                    # ok label; [label][base]
+    lea rdi, [s_cmpq_imm]
+    call out_s
+    xor edi, edi
+    call out_int
+    lea rdi, [s_comma_neg]
+    call out_s
+    mov rdi, [rsp+8]
+    call out_int
+    lea rdi, [s_rbp_nl]
+    call out_s
+    lea rdi, [s_je_only]
+    call out_s
+    mov rdi, [rsp]
+    call out_int
+    lea rdi, [s_nl]
+    call out_s
+    mov rdi, [rsp+8]
+    call emit_mov_var           # tag -> rax
+    mov rdi, [rsp+8]
+    sub rdi, 8
+    call emit_load_rdx_var      # payload -> rdx
+    lea rdi, [s_leave_ret]
+    call out_s
+    pop rdi
+    call emit_label
+    pop rdi
+    sub rdi, 8
+    call emit_mov_var           # payload -> rax
+    mov qword ptr [scalar_kind], 0
+    ret
 .Lpat_enum_as_scalar:
     lea rdi, [msg_enum_as_scalar]
     jmp fail
@@ -7583,7 +7682,7 @@ s_kw_false:  .asciz "false"
 s_len:       .asciz "len"
 s_main:      .asciz "main"
 
-sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&|^~"
+sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&|^~?"
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
@@ -7659,6 +7758,11 @@ s_inc_rax:    .asciz "    add $1, %rax\n    jo _ferro_panic_overflow\n"
 s_cmp_rcx_rax: .asciz "    cmp %rcx, %rax\n"
 s_jne_label:  .asciz "    test %rax, %rax\n    jne .Lferrum_"
 s_cmp_imm:    .asciz "    cmp $"
+s_cmpq_imm:   .asciz "    cmpq $"
+s_comma_neg:  .asciz ", -"
+s_rbp_nl:     .asciz "(%rbp)\n"
+s_je_only:    .asciz "    je .Lferrum_"
+s_nl:         .asciz "\n"
 s_bounds_rax: .asciz ", %rax\n    jae _ferro_panic\n"
 s_bounds_rcx: .asciz ", %rcx\n    jae _ferro_panic\n"
 s_array_load_suf: .asciz "(%rbp,%rax,8), %rax\n"
@@ -7815,6 +7919,7 @@ temp_depth: .skip 8
 scope_i:    .skip 8
 unsafe_depth: .skip 8
 fn_return_kind: .skip 8
+fn_return_type: .skip 8
 sig_return_kind: .skip 8
 struct_count: .skip 8
 const_count: .skip 8
