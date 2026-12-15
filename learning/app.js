@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1 compiler এখন array আর struct-ও বোঝে!",
+    body: "Ferrum-এ লেখা compiler এখন array, struct, field, for loop, break/continue compile করতে পারে। নিজের source নিজে compile করার পথে আরেক ধাপ।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Stage1 compiler এখন fib-ও compile করে!",
     body: "Ferrum-এ লেখা compiler এখন variable, if/else, while, function call আর recursion বোঝে। Fibonacci প্রোগ্রাম compile করে চালালে 42 আসে — CI-তে প্রমাণিত।",
   },
