@@ -974,7 +974,9 @@ fn parse_atom(p: &mut Parser) -> i64 {
         if offset == 0 {
             let cval: i64 = const_find(&mut *p, start, len);
             if cval == 0 - 9223372036854775807 {
-                p.failed = 1;
+                p_emit(&mut *p, "    lea ferrum_");
+                p_emit_span(&mut *p, start, len);
+                p_emit(&mut *p, "(%rip), %rax\n");
                 return 0;
             }
             p_emit(&mut *p, "    mov $");
@@ -995,6 +997,8 @@ fn parse_atom(p: &mut Parser) -> i64 {
 fn parse_call(p: &mut Parser, start: i64, len: i64) -> i64 {
     let is_syscall: bool = p_tok_is(p.lx_base, start, len, "syscall");
     let is_syscall6: bool = p_tok_is(p.lx_base, start, len, "syscall6");
+    let is_atomic: bool = p_tok_is(p.lx_base, start, len, "atomic_add");
+    let is_callptr: bool = p_tok_is(p.lx_base, start, len, "call_ptr");
     p_advance(&mut *p);
     let mut argc: i64 = 0;
     if p.tok != 41 {
@@ -1018,6 +1022,16 @@ fn parse_call(p: &mut Parser, start: i64, len: i64) -> i64 {
     if is_syscall {
         p_emit(&mut *p, "    pop %rdx\n    pop %rsi\n    pop %rdi\n    pop %rax\n    syscall\n");
         p.depth -= 4;
+        return 0;
+    }
+    if is_atomic {
+        p_emit(&mut *p, "    pop %rax\n    pop %rcx\n    lock xadd %rax, (%rcx)\n");
+        p.depth -= 2;
+        return 0;
+    }
+    if is_callptr {
+        p_emit(&mut *p, "    pop %rdi\n    pop %rcx\n    call *%rcx\n");
+        p.depth -= 2;
         return 0;
     }
     if is_syscall6 {
