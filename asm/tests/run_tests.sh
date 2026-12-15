@@ -121,6 +121,7 @@ check_file 42 "$ASM_DIR/../examples/hello.f"
 check_file 42 "$ASM_DIR/../examples/types.f"
 check_file 42 "$ASM_DIR/../examples/modules/main.f"
 check_file 42 "$ASM_DIR/../examples/arena/main.f"
+check_file 42 "$ASM_DIR/../examples/vec/main.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1671,6 +1672,27 @@ fn main() -> i64 {
     let s: Shape = Shape::Empty;
     return match s {
         Shape::Circle(r) => r,
+    };
+}
+EOF
+
+# ---- generics, Result, ? ---------------------------------------------
+check 42 <<'EOF'
+enum Result<T, E> { Ok(T), Err(E) }
+fn divide(a: i64, b: i64) -> Result<i64, i64> {
+    if b == 0 { return Result::Err(7); }
+    return Result::Ok(a / b);
+}
+fn compute() -> Result<i64, i64> {
+    let r: Result<i64, i64> = divide(84, 2);
+    let v: i64 = r?;
+    return Result::Ok(v);
+}
+fn main() -> i64 {
+    let r: Result<i64, i64> = compute();
+    return match r {
+        Result::Ok(v) => v,
+        Result::Err(e) => e,
     };
 }
 EOF
