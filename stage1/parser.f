@@ -27,6 +27,8 @@ struct Parser {
     loop_end: i64,
     struct_count: i64,
     str_count: i64,
+    enum_count: i64,
+    const_count: i64,
 }
 
 fn p_advance(p: &mut Parser) -> i64 {
@@ -329,10 +331,14 @@ fn parse_type1(p: &mut Parser) -> i64 {
     let start: i64 = p.tok_start;
     let len: i64 = p.tok_len;
     let idx: i64 = struct_find(&mut *p, start, len);
+    let eidx: i64 = enum_find(&mut *p, start, len);
     p_advance(&mut *p);
     if idx >= 0 {
         p.type_kind = 8;
         p.type_aux = idx;
+    } else if eidx >= 0 {
+        p.type_kind = 9;
+        p.type_aux = eidx;
     }
     return 0;
 }
@@ -345,10 +351,73 @@ fn type_slots(p: &mut Parser) -> i64 {
         let aux: i64 = p.type_aux;
         return struct_field_count(&mut *p, aux);
     }
-    if p.type_kind == 4 || p.type_kind == 5 || p.type_kind == 15 {
+    if p.type_kind == 4 || p.type_kind == 5 || p.type_kind == 15
+        || p.type_kind == 9 {
         return 2;
     }
     return 1;
+}
+
+// Enum registry at vars_base + 60000, same layout as structs.
+fn enum_entry(p: &mut Parser, idx: i64, field: i64) -> i64 {
+    unsafe {
+        let e: *mut i64 = (p.vars_base + 60000 + idx * 280 + field * 8) as *mut i64;
+        return *e;
+    }
+}
+
+fn enum_set(p: &mut Parser, idx: i64, field: i64, value: i64) -> i64 {
+    unsafe {
+        let e: *mut i64 = (p.vars_base + 60000 + idx * 280 + field * 8) as *mut i64;
+        *e = value;
+    }
+    return 0;
+}
+
+fn enum_find(p: &mut Parser, start: i64, len: i64) -> i64 {
+    let mut i: i64 = 0;
+    while i < p.enum_count {
+        if enum_entry(&mut *p, i, 1) == len {
+            let name_start: i64 = enum_entry(&mut *p, i, 0);
+            if span_eq(&mut *p, name_start, start, len) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return 0 - 1;
+}
+
+fn variant_find(p: &mut Parser, type_idx: i64, start: i64, len: i64) -> i64 {
+    let count: i64 = enum_entry(&mut *p, type_idx, 2);
+    let mut i: i64 = 0;
+    while i < count {
+        if enum_entry(&mut *p, type_idx, 4 + i * 2) == len {
+            let name_start: i64 = enum_entry(&mut *p, type_idx, 3 + i * 2);
+            if span_eq(&mut *p, name_start, start, len) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return 0 - 1;
+}
+
+// Constants at vars_base + 70000, stride 24: [start, len, value]
+fn const_find(p: &mut Parser, start: i64, len: i64) -> i64 {
+    let mut i: i64 = 0;
+    while i < p.const_count {
+        unsafe {
+            let e: *mut i64 = (p.vars_base + 70000 + i * 24) as *mut i64;
+            let e2: *mut i64 = (p.vars_base + 70000 + i * 24 + 8) as *mut i64;
+            if *e2 == len && span_eq(&mut *p, *e, start, len) {
+                let e3: *mut i64 = (p.vars_base + 70000 + i * 24 + 16) as *mut i64;
+                return *e3;
+            }
+        }
+        i += 1;
+    }
+    return 0 - 9223372036854775807;
 }
 
 // String literal pool: spans at vars_base + 50000, stride 16.
@@ -470,7 +539,7 @@ fn parse_ref_value(p: &mut Parser) -> i64 {
         let idx: i64 = var_find(&mut *p, start, len);
         if idx >= 0 {
             let kind: i64 = var_entry(&mut *p, idx, 3);
-            if kind == 4 || kind == 5 || kind == 15 {
+            if kind == 4 || kind == 5 || kind == 15 || kind == 9 {
                 let offset: i64 = var_entry(&mut *p, idx, 2);
                 let saved_pos: i64 = p.lx_pos;
                 let saved_tok: i64 = p.tok;
@@ -542,15 +611,52 @@ fn parse_and(p: &mut Parser) -> i64 {
     return 0;
 }
 
+fn parse_bitwise(p: &mut Parser, level: i64) -> i64 {
+    if level == 0 {
+        parse_add(&mut *p);
+        return 0;
+    }
+    parse_bitwise(&mut *p, level - 1);
+    loop {
+        let op: i64 = p.tok;
+        let mut mine: bool = false;
+        if level == 1 && (op == 273 || op == 274) { mine = true; }
+        if level == 2 && op == 38 { mine = true; }
+        if level == 3 && op == 94 { mine = true; }
+        if level == 4 && op == 124 { mine = true; }
+        if !mine {
+            break;
+        }
+        p_advance(&mut *p);
+        p_emit(&mut *p, "    push %rax\n");
+        p.depth += 1;
+        parse_bitwise(&mut *p, level - 1);
+        p_emit(&mut *p, "    mov %rax, %rcx\n    pop %rax\n");
+        p.depth -= 1;
+        if op == 38 {
+            p_emit(&mut *p, "    and %rcx, %rax\n");
+        } else if op == 94 {
+            p_emit(&mut *p, "    xor %rcx, %rax\n");
+        } else if op == 124 {
+            p_emit(&mut *p, "    or %rcx, %rax\n");
+        } else if op == 273 {
+            p_emit(&mut *p, "    shl %cl, %rax\n");
+        } else {
+            p_emit(&mut *p, "    sar %cl, %rax\n");
+        }
+    }
+    return 0;
+}
+
 fn parse_cmp(p: &mut Parser) -> i64 {
-    parse_add(&mut *p);
+    parse_bitwise(&mut *p, 4);
     if p.tok == 260 || p.tok == 261 || p.tok == 60 || p.tok == 62
         || p.tok == 262 || p.tok == 263 {
         let op: i64 = p.tok;
         p_advance(&mut *p);
         p_emit(&mut *p, "    push %rax\n");
         p.depth += 1;
-        parse_add(&mut *p);
+        parse_bitwise(&mut *p, 4);
         p_emit(&mut *p, "    mov %rax, %rcx\n    pop %rax\n");
         p.depth -= 1;
         p_emit(&mut *p, "    cmp %rcx, %rax\n");
@@ -683,6 +789,66 @@ fn parse_atom(p: &mut Parser) -> i64 {
         p_expect(&mut *p, 41);
         return 0;
     }
+    if p_is_word(&mut *p, "match") {
+        p_advance(&mut *p);
+        let vs: i64 = p.tok_start;
+        let vl: i64 = p.tok_len;
+        p_advance(&mut *p);
+        let vidx: i64 = var_find(&mut *p, vs, vl);
+        let voffset: i64 = var_entry(&mut *p, vidx, 2);
+        let vaux: i64 = var_entry(&mut *p, vidx, 4);
+        p_expect(&mut *p, 123);
+        let end_label: i64 = p_new_label(&mut *p);
+        while p.tok != 125 {
+            if p.tok == 95 {
+                p_advance(&mut *p);
+                p_expect(&mut *p, 276);
+                parse_expr(&mut *p);
+                p_emit_jump(&mut *p, "jmp", end_label);
+            } else {
+                p_advance(&mut *p);
+                p_expect(&mut *p, 272);
+                let ns: i64 = p.tok_start;
+                let nl: i64 = p.tok_len;
+                p_advance(&mut *p);
+                let tag: i64 = variant_find(&mut *p, vaux, ns, nl);
+                let next_label: i64 = p_new_label(&mut *p);
+                p_emit(&mut *p, "    cmpq $");
+                p_emit_int(&mut *p, tag);
+                p_emit(&mut *p, ", -");
+                p_emit_int(&mut *p, voffset);
+                p_emit(&mut *p, "(%rbp)\n");
+                p_emit_jump(&mut *p, "jne", next_label);
+                let saved_vars: i64 = p.var_count;
+                if p.tok == 40 {
+                    p_advance(&mut *p);
+                    let bs: i64 = p.tok_start;
+                    let bl: i64 = p.tok_len;
+                    p_advance(&mut *p);
+                    p_expect(&mut *p, 41);
+                    p.type_kind = 0;
+                    p.type_aux = 0;
+                    let boff: i64 = var_add(&mut *p, bs, bl);
+                    p_emit(&mut *p, "    mov -");
+                    p_emit_int(&mut *p, voffset - 8);
+                    p_emit(&mut *p, "(%rbp), %rax\n    mov %rax, -");
+                    p_emit_int(&mut *p, boff);
+                    p_emit(&mut *p, "(%rbp)\n");
+                }
+                p_expect(&mut *p, 276);
+                parse_expr(&mut *p);
+                p.var_count = saved_vars;
+                p_emit_jump(&mut *p, "jmp", end_label);
+                p_emit_label(&mut *p, next_label);
+            }
+            if p.tok == 44 {
+                p_advance(&mut *p);
+            }
+        }
+        p_expect(&mut *p, 125);
+        p_emit_label(&mut *p, end_label);
+        return 0;
+    }
     if p.tok == 257 {
         if p_is_word(&mut *p, "true") {
             p_emit(&mut *p, "    mov $1, %rax\n");
@@ -710,7 +876,7 @@ fn parse_atom(p: &mut Parser) -> i64 {
             parse_expr(&mut *p);
             p_expect(&mut *p, 93);
             if vkind == 1 {
-                p_emit(&mut *p, "    cmp $");
+                p_emit(&mut *p, "    cmpq $");
                 p_emit_int(&mut *p, alen);
                 p_emit(&mut *p, ", %rax\n    jae _ferro_panic\n    mov -");
                 p_emit_int(&mut *p, offset);
@@ -740,7 +906,20 @@ fn parse_atom(p: &mut Parser) -> i64 {
             let aux: i64 = var_entry(&mut *p, idx, 4);
             p_advance(&mut *p);
             let vkind: i64 = var_entry(&mut *p, idx, 3);
-            if p_is_word(&mut *p, "len") {
+            let saved_pos2: i64 = p.lx_pos;
+            let saved_tok2: i64 = p.tok;
+            let saved_val2: i64 = p.tok_val;
+            let saved_start2: i64 = p.tok_start;
+            let saved_len2: i64 = p.tok_len;
+            let is_len_word: bool = p_is_word(&mut *p, "len");
+            p_advance(&mut *p);
+            let is_len_call: bool = is_len_word && p.tok == 40;
+            p.lx_pos = saved_pos2;
+            p.tok = saved_tok2;
+            p.tok_val = saved_val2;
+            p.tok_start = saved_start2;
+            p.tok_len = saved_len2;
+            if is_len_call {
                 p_advance(&mut *p);
                 p_expect(&mut *p, 40);
                 p_expect(&mut *p, 41);
@@ -774,7 +953,14 @@ fn parse_atom(p: &mut Parser) -> i64 {
         }
         let offset: i64 = var_lookup(&mut *p, start, len);
         if offset == 0 {
-            p.failed = 1;
+            let cval: i64 = const_find(&mut *p, start, len);
+            if cval == 0 - 9223372036854775807 {
+                p.failed = 1;
+                return 0;
+            }
+            p_emit(&mut *p, "    mov $");
+            p_emit_int(&mut *p, cval);
+            p_emit(&mut *p, ", %rax\n");
             return 0;
         }
         p_emit(&mut *p, "    mov -");
@@ -967,6 +1153,26 @@ fn parse_stmt(p: &mut Parser) -> i64 {
                 }
             }
             p_expect(&mut *p, 125);
+        } else if kind == 9 {
+            p_advance(&mut *p);
+            p_expect(&mut *p, 272);
+            let vs: i64 = p.tok_start;
+            let vl: i64 = p.tok_len;
+            p_advance(&mut *p);
+            let tag: i64 = variant_find(&mut *p, aux, vs, vl);
+            p_emit(&mut *p, "    mov $");
+            p_emit_int(&mut *p, tag);
+            p_emit(&mut *p, ", %rax\n    mov %rax, -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp)\n");
+            if p.tok == 40 {
+                p_advance(&mut *p);
+                parse_expr(&mut *p);
+                p_expect(&mut *p, 41);
+                p_emit(&mut *p, "    mov %rax, -");
+                p_emit_int(&mut *p, offset - 8);
+                p_emit(&mut *p, "(%rbp)\n");
+            }
         } else if kind == 4 || kind == 5 || kind == 15 {
             parse_ref_value(&mut *p);
             p_emit(&mut *p, "    mov %rax, -");
@@ -1163,7 +1369,7 @@ fn parse_stmt(p: &mut Parser) -> i64 {
             p_advance(&mut *p);
             parse_expr(&mut *p);
             p_expect(&mut *p, 93);
-            p_emit(&mut *p, "    cmp $");
+            p_emit(&mut *p, "    cmpq $");
             p_emit_int(&mut *p, alen);
             p_emit(&mut *p, ", %rax\n    jae _ferro_panic\n    push %rax\n");
             p.depth += 1;
@@ -1370,12 +1576,82 @@ fn parse_struct_decl1(p: &mut Parser) -> i64 {
     return 0;
 }
 
+fn parse_enum_decl1(p: &mut Parser) -> i64 {
+    p_expect_word(&mut *p, "enum");
+    let idx: i64 = p.enum_count;
+    let start: i64 = p.tok_start;
+    let len: i64 = p.tok_len;
+    enum_set(&mut *p, idx, 0, start);
+    enum_set(&mut *p, idx, 1, len);
+    p_advance(&mut *p);
+    p_expect(&mut *p, 123);
+    let mut count: i64 = 0;
+    while p.tok != 125 {
+        let vs: i64 = p.tok_start;
+        let vl: i64 = p.tok_len;
+        enum_set(&mut *p, idx, 3 + count * 2, vs);
+        enum_set(&mut *p, idx, 4 + count * 2, vl);
+        count += 1;
+        p_advance(&mut *p);
+        if p.tok == 40 {
+            p_advance(&mut *p);
+            parse_type1(&mut *p);
+            p_expect(&mut *p, 41);
+        }
+        if p.tok == 44 {
+            p_advance(&mut *p);
+        }
+    }
+    enum_set(&mut *p, idx, 2, count);
+    p.enum_count += 1;
+    p_expect(&mut *p, 125);
+    return 0;
+}
+
+fn parse_const_decl1(p: &mut Parser) -> i64 {
+    p_expect_word(&mut *p, "const");
+    let start: i64 = p.tok_start;
+    let len: i64 = p.tok_len;
+    p_advance(&mut *p);
+    p_expect(&mut *p, 58);
+    parse_type1(&mut *p);
+    p_expect(&mut *p, 61);
+    let mut sign: i64 = 1;
+    if p.tok == 45 {
+        sign = 0 - 1;
+        p_advance(&mut *p);
+    }
+    let mut value: i64 = p.tok_val;
+    if p_is_word(&mut *p, "true") {
+        value = 1;
+    }
+    if p_is_word(&mut *p, "false") {
+        value = 0;
+    }
+    p_advance(&mut *p);
+    p_expect(&mut *p, 59);
+    unsafe {
+        let e: *mut i64 = (p.vars_base + 70000 + p.const_count * 24) as *mut i64;
+        *e = start;
+        let e2: *mut i64 = (p.vars_base + 70000 + p.const_count * 24 + 8) as *mut i64;
+        *e2 = len;
+        let e3: *mut i64 = (p.vars_base + 70000 + p.const_count * 24 + 16) as *mut i64;
+        *e3 = sign * value;
+    }
+    p.const_count += 1;
+    return 0;
+}
+
 fn parse_program1(p: &mut Parser) -> i64 {
     p_advance(&mut *p);
     p_emit(&mut *p, ".text\n");
     while p.tok != 0 {
         if p_is_word(&mut *p, "struct") {
             parse_struct_decl1(&mut *p);
+        } else if p_is_word(&mut *p, "enum") {
+            parse_enum_decl1(&mut *p);
+        } else if p_is_word(&mut *p, "const") {
+            parse_const_decl1(&mut *p);
         } else {
             parse_fn1(&mut *p);
         }

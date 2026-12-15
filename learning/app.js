@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "SELF-HOSTING প্রমাণিত — Ferrum নিজেকে নিজে compile করে!",
+    body: "Ferrum-এ লেখা compiler নিজের source compile করে stage-2 বানায়, stage-2 আবার একই source compile করে হুবহু একই assembly বানায় — byte-identical। বীজ থেকে গাছ, গাছ থেকে আবার বীজ। CI-তে প্রতিবার প্রমাণ হয়।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Stage1 compiler এখন reference, string, unsafe-ও বোঝে!",
     body: "Ferrum-এ লেখা compiler এখন &mut struct, &str, raw pointer, unsafe আর syscall compile করতে পারে — Hi ছাপিয়ে 42 ফেরত দেয়, CI-তে প্রমাণিত।",
   },
