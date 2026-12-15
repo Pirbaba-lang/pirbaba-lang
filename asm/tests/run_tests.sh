@@ -120,6 +120,7 @@ check_file 42 "$ASM_DIR/../examples/bool.f"
 check_file 42 "$ASM_DIR/../examples/hello.f"
 check_file 42 "$ASM_DIR/../examples/types.f"
 check_file 42 "$ASM_DIR/../examples/modules/main.f"
+check_file 42 "$ASM_DIR/../examples/arena/main.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'

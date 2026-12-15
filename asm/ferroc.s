@@ -4237,6 +4237,11 @@ parse_stmt_inner:
     lea rsi, [s_syscall_name]
     call str_eq
     test eax, eax
+    jnz .Lps_intrinsic_stmt
+    lea rdi, [save_name]
+    lea rsi, [s_syscall6_name]
+    call str_eq
+    test eax, eax
     jz .Lps_call_stmt_go        # parse_call reports undefined fn
 .Lps_intrinsic_stmt:
     call .Lpat_intrinsic
@@ -6749,6 +6754,11 @@ parse_atom:
     call str_eq
     test eax, eax
     jnz .Lpat_syscall
+    lea rdi, [save_name]
+    lea rsi, [s_syscall6_name]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_syscall6
     jmp parse_call              # reports the undefined function
 .Lpat_volatile_read:
     call advance                # consume '('
@@ -6787,9 +6797,16 @@ parse_atom:
     call emit_mov_imm
     mov qword ptr [scalar_kind], 0
     ret
+.Lpat_syscall6:                 # syscall6(num, a1..a6) -> i64, unsafe
+    call check_unsafe
+    call advance
+    push 7                      # total; stack [total]
+    push 7                      # remaining
+    jmp .Lpat_syscall_arg
 .Lpat_syscall:                  # syscall(num, a1, a2, a3) -> i64, unsafe
     call check_unsafe
     call advance                # consume '('
+    push 4
     push 4                      # arguments left to parse
 .Lpat_syscall_arg:
     call parse_expr
@@ -6809,9 +6826,18 @@ parse_atom:
     mov edi, ')'
     call expect_kind
     call advance
+    pop rax                     # total argument count
+    cmp rax, 7
+    je .Lpat_syscall6_emit
     lea rdi, [s_syscall]        # pop rdx/rsi/rdi/rax, then syscall
     call out_s
     sub qword ptr [depth], 4
+    mov qword ptr [scalar_kind], 0
+    ret
+.Lpat_syscall6_emit:
+    lea rdi, [s_syscall6]
+    call out_s
+    sub qword ptr [depth], 7
     mov qword ptr [scalar_kind], 0
     ret
 .Lpat_ptr_cast:                 # raw_pointer as i64
@@ -7526,6 +7552,7 @@ msg_struct_param: .asciz "error: structs are passed by reference (use &Struct or
 s_volatile_read: .asciz "volatile_read"
 s_volatile_write: .asciz "volatile_write"
 s_syscall_name: .asciz "syscall"
+s_syscall6_name: .asciz "syscall6"
 s_get_unchecked: .asciz "get_unchecked"
 s_add_name:  .asciz "add"
 s_sub_name:  .asciz "sub"
@@ -7635,6 +7662,7 @@ s_array_load_suf: .asciz "(%rbp,%rax,8), %rax\n"
 s_array_store_suf: .asciz "(%rbp,%rcx,8)\n"
 s_pop_rcx:    .asciz "    pop %rcx\n"
 s_syscall:    .asciz "    pop %rdx\n    pop %rsi\n    pop %rdi\n    pop %rax\n    syscall\n"
+s_syscall6:   .asciz "    pop %r9\n    pop %r8\n    pop %r10\n    pop %rdx\n    pop %rsi\n    pop %rdi\n    pop %rax\n    syscall\n"
 s_lea_var:    .asciz "    lea -"
 s_mov_rdx_imm: .asciz "    mov $"
 s_mov_rdx_suf: .asciz ", %rdx\n"
