@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1 compiler এখন fib-ও compile করে!",
+    body: "Ferrum-এ লেখা compiler এখন variable, if/else, while, function call আর recursion বোঝে। Fibonacci প্রোগ্রাম compile করে চালালে 42 আসে — CI-তে প্রমাণিত।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Ferrum compiler এখন Ferrum-এই প্রোগ্রাম compile করে!",
     body: "stage1/ferroc1.f: parser আর code generator-ও Ferrum-এ লেখা। এখন ছোট arithmetic প্রোগ্রাম compile করে চালানো যায় — (6+1)*6 = 42। ধীরে ধীরে পুরো ভাষা আসবে। টেস্ট বেড়ে 228টা।",
   },

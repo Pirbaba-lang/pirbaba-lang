@@ -1686,12 +1686,12 @@ if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token
 "$FERROC" "$ASM_DIR/../stage1/ferroc1.f" "$TMP/f1.s" 2>/dev/null \
     && as "$TMP/f1.s" -o "$TMP/f1.o" \
     && ld "$TMP/runtime.o" "$TMP/f1.o" -o "$TMP/ferroc1" \
-    && printf 'fn main() -> i64 { return (6 + 1) * 6; }\n' > "$TMP/prog.f" \
+    && printf 'fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); } fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 0; while i < 10 { t += fib(i); i += 1; } if t == 88 { return 42; } return t; }\n' > "$TMP/prog.f" \
     && "$TMP/ferroc1" "$TMP/prog.f" > "$TMP/prog.s" \
     && as "$TMP/prog.s" -o "$TMP/prog.o" \
     && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog" \
     && "$TMP/prog"
-if [ "$?" -eq 42 ]; then PASS=$((PASS + 1)); else report_fail "stage1 compiler arithmetic program"; fi
+if [ "$?" -eq 42 ]; then PASS=$((PASS + 1)); else report_fail "stage1 compiler fib program"; fi
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
 "$FERROC" >/dev/null 2>&1

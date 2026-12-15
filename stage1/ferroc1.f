@@ -19,6 +19,7 @@ fn main(argc: i64, argv: *mut i64) -> i64 {
     }
     let src: *mut i64 = arena_alloc(&mut arena, 262144);
     let out: *mut i64 = arena_alloc(&mut arena, 1048576);
+    let vars: *mut i64 = arena_alloc(&mut arena, 65536);
     unsafe {
         let path: i64 = argv[1];
         let fd: i64 = syscall(2, path, 0, 0);
@@ -42,6 +43,11 @@ fn main(argc: i64, argv: *mut i64) -> i64 {
             out_len: 0,
             out_cap: 1048576,
             failed: 0,
+            vars_base: vars as i64,
+            var_count: 0,
+            frame_slots: 0,
+            label_counter: 0,
+            depth: 0,
         };
         let failed: i64 = parse_program1(&mut p);
         if failed != 0 {
