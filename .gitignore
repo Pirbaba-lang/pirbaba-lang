@@ -1,0 +1,8 @@
+*.o
+*.s
+!runtime.s
+!asm/ferroc.s
+examples/forty_two
+examples/helpers
+asm/ferroc
+asm/runtime.o

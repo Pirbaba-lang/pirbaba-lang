@@ -1,0 +1,35 @@
+# runtime.s -- Ferrum runtime (x86-64 System V, Linux, no libc)
+#
+# `_start` is the real ELF entry point (the kernel jumps here).
+# It aligns the stack, calls `main` (defined in generated code),
+# and hands main's return value to the `exit` syscall.
+# There is no allocator yet -- that comes later.
+
+        .text
+        .global _start
+_start:
+        and     $-16, %rsp          # 16-byte stack alignment required by the ABI
+        call    main                # %rax <- main() return value
+        mov     %rax, %rdi          # exit code = main's return value (OS keeps low 8 bits)
+        mov     $60, %rax           # SYS_exit
+        syscall
+
+# Panic: bounds-check failures jump here.  Prints a message to stderr
+# and exits with status 1 (like a Rust panic, minus the unwinding).
+        .global _ferro_panic
+_ferro_panic:
+        mov     $2, %rdi            # fd = stderr
+        lea     panic_msg(%rip), %rsi
+        mov     $(panic_end - panic_msg), %rdx
+        mov     $1, %rax            # SYS_write
+        syscall
+        mov     $1, %rdi            # exit status 1
+        mov     $60, %rax           # SYS_exit
+        syscall
+
+        .section .rodata
+panic_msg:
+        .ascii  "panic: array index out of bounds\n"
+panic_end:
+
+        .section .note.GNU-stack,"",@progbits
