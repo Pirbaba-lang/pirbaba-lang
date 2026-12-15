@@ -116,6 +116,7 @@ check_file 42 "$ASM_DIR/../examples/references.f"
 check_file 42 "$ASM_DIR/../examples/unsafe.f"
 check_file 42 "$ASM_DIR/../examples/structs.f"
 check_file 42 "$ASM_DIR/../examples/bitwise.f"
+check_file 42 "$ASM_DIR/../examples/bool.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -133,13 +134,13 @@ EOF
 
 # ---- comparisons and unary minus ------------------------------------
 check 1 <<'EOF'
-fn main() -> i64 { return 3 < 5; }
+fn main() -> i64 { return (3 < 5) as i64; }
 EOF
 check 0 <<'EOF'
-fn main() -> i64 { return 5 < 3; }
+fn main() -> i64 { return (5 < 3) as i64; }
 EOF
 check 1 <<'EOF'
-fn main() -> i64 { return 7 > 2 + 3; }
+fn main() -> i64 { return (7 > 2 + 3) as i64; }
 EOF
 check 42 <<'EOF'
 fn main() -> i64 { return -5 + 47; }
@@ -325,8 +326,8 @@ EOF
 # ---- richer operators --------------------------------------------------
 check 42 <<'EOF'
 fn main() -> i64 {
-    return 38 + (3 <= 3) + (4 >= 5) + (5 == 5)
-              + (6 != 6) + (7 > 6) + (8 < 9);
+    return 38 + (3 <= 3) as i64 + (4 >= 5) as i64 + (5 == 5) as i64
+              + (6 != 6) as i64 + (7 > 6) as i64 + (8 < 9) as i64;
 }
 EOF
 check 42 <<'EOF'
@@ -337,13 +338,13 @@ fn main() -> i64 {
 EOF
 check 42 <<'EOF'
 fn main() -> i64 {
-    if 0 && 1 / 0 == 0 { return 0; }
+    if false && 1 / 0 == 0 { return 0; }
     return 42;
 }
 EOF
 check 42 <<'EOF'
 fn main() -> i64 {
-    if 1 || 1 / 0 == 0 { return 42; }
+    if true || 1 / 0 == 0 { return 42; }
     return 0;
 }
 EOF
@@ -366,7 +367,7 @@ EOF
 check 42 <<'EOF'
 fn add(a: i64, b: i64) -> i64 { return a + b; }
 fn main() -> i64 {
-    return add(21, (1 && add(1, 1)) + 20);
+    return add(21, (true && add(1, 1) == 2) as i64 + 20);
 }
 EOF
 check 42 <<'EOF'
@@ -1294,6 +1295,75 @@ fn main() -> i64 { return 0b; }
 EOF
 check_fails <<'EOF'
 fn main() -> i64 { return 0b102; }
+EOF
+
+# ---- distinct bool type ---------------------------------------------
+check 42 <<'EOF'
+fn negate(b: bool) -> bool { return !b; }
+fn main() -> i64 {
+    let mut flag: bool = false;
+    flag = negate(flag);
+    let n: i64 = 5 as bool as i64;
+    if flag && n == 1 { return 42; }
+    return 0;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut i: i64 = 0;
+    let mut go: bool = true;
+    while go {
+        i += 1;
+        go = i < 42;
+    }
+    return i;
+}
+EOF
+check_fails_with "expected bool" <<'EOF'
+fn main() -> i64 {
+    if 1 { return 42; }
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let b: bool = 1;
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let n: i64 = true;
+    return n;
+}
+EOF
+check_fails_with "expected i64" <<'EOF'
+fn main() -> i64 { return true + 1; }
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    if !1 { return 42; }
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    if 1 && true { return 42; }
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 { return true; }
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    if true < false { return 42; }
+    return 0;
+}
+EOF
+check_fails <<'EOF'
+fn take(b: bool) -> i64 { return b as i64; }
+fn main() -> i64 { return take(1); }
 EOF
 
 # ---- error positions: line/column in every compiler error ----------
