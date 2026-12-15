@@ -130,7 +130,7 @@ above (especially 1–4) always win if anything here conflicts.
 
 - Compiler: `asm/ferroc.s` (~6,537 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (217 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (220 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
@@ -154,7 +154,7 @@ above (especially 1–4) always win if anything here conflicts.
   (`&raw`/`&raw mut` places, `addr as *mut i64` casts incl. hex
   literals, `p.add(n)`/`p += n` arithmetic, unchecked `p[i]` and
   `get_unchecked`, `volatile_read`/`volatile_write` MMIO — all
-  compile errors outside `unsafe`), `fn` (≤6 argument registers, a
+  compile errors outside `unsafe`), `fn` (≤16 argument slots, a
   slice takes two; `mut` params; signatures pre-scanned and checked
   incl. forward calls; return type `i64` or a raw pointer),
   `let`/`let mut`, assignment + compound assignment (immutable

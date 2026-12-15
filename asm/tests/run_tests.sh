@@ -1584,6 +1584,35 @@ fn main() -> i64 {
 }
 EOF
 
+# ---- stack arguments beyond six registers ---------------------------
+check 42 <<'EOF'
+fn sum10(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64,
+         g: i64, h: i64, i: i64, j: i64) -> i64 {
+    return a + b + c + d + e + f + g + h + i + j;
+}
+fn main() -> i64 {
+    return sum10(1, 2, 3, 4, 5, 6, 7, 8, 0 - 1, 7)
+         + sum10(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+EOF
+check 42 <<'EOF'
+fn pick(a: i64, b: i64, c: i64, d: i64, e: i64, s: &[i64]) -> i64 {
+    return a + s[0] + s.len();
+}
+fn main() -> i64 {
+    let xs: [i64; 3] = [30, 1, 2];
+    return pick(9, 0, 0, 0, 0, &xs);
+}
+EOF
+check 42 <<'EOF'
+fn seven(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 {
+    return g;
+}
+fn main() -> i64 {
+    return seven(0, 0, 0, 0, 0, 0, seven(0, 0, 0, 0, 0, 0, 42));
+}
+EOF
+
 # ---- error positions: line/column in every compiler error ----------
 check_fails_with "error: undefined variable (line 3," <<'EOF'
 fn main() -> i64 {

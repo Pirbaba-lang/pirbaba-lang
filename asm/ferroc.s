@@ -1531,9 +1531,9 @@ emit_lea_slice_elem:            # rdi = ptr-slot offset; index in rax
     call out_s
     ret
 
-emit_store_arg:                 # rdi = offset, rsi = arg index (0..5)
+emit_store_arg:                 # rdi = offset, rsi = arg slot index
     cmp rsi, 6
-    jae .Luea_fail
+    jae .Luea_stack_arg
     mov [tmp_off], rdi
     mov [tmp_idx], rsi
     lea rdi, [s_mov_pre]        # "    mov "
@@ -1549,9 +1549,26 @@ emit_store_arg:                 # rdi = offset, rsi = arg index (0..5)
     lea rdi, [s_store_rax]      # "(%rbp)\n"
     call out_s
     ret
-.Luea_fail:
-    lea rdi, [msg_too_many_args]
-    jmp fail
+.Luea_stack_arg:                # slot >= 6: at 16+(slot-6)*8(%rbp)
+    mov [tmp_off], rdi
+    mov rax, rsi
+    sub rax, 6
+    shl rax, 3
+    add rax, 16
+    mov [tmp_idx], rax
+    lea rdi, [s_mov_pre]
+    call out_s
+    mov rdi, [tmp_idx]
+    call out_int
+    lea rdi, [s_rbp_rax]
+    call out_s
+    lea rdi, [s_mov_rax_minus]
+    call out_s
+    mov rdi, [tmp_off]
+    call out_int
+    lea rdi, [s_store_rax]
+    call out_s
+    ret
 
 emit_pop_reg:                   # rdi = arg index ->  pop <argreg>
     cmp rdi, 6
@@ -2338,7 +2355,7 @@ scan_one_signature:
     cmp qword ptr [type_kind], 8
     je .Lsos_struct_param
     mov rax, [fn_count]
-    imul rax, 6
+    imul rax, 16
     add rax, [rsp+8]
     lea rcx, [fn_param_kinds]
     mov rdx, [type_kind]
@@ -2359,9 +2376,9 @@ scan_one_signature:
 .Lsos_slice_reg:
     inc qword ptr [rsp]         # slice/enum takes a second register
 .Lsos_reg_check:
-    cmp qword ptr [rsp+8], 6
+    cmp qword ptr [rsp+8], 16
     ja .Lsos_too_many_args
-    cmp qword ptr [rsp], 6
+    cmp qword ptr [rsp], 16
     ja .Lsos_too_many_args
     cmp qword ptr [tok_kind], ','
     jne .Lsos_params_done
@@ -6762,7 +6779,7 @@ parse_call:
     cmp rax, [rsp+40]
     jae .Lpcall_arg_count       # more arguments than parameters
     mov rax, [rsp+48]
-    imul rax, 6
+    imul rax, 16
     add rax, [rsp+8]
     lea rcx, [fn_param_types]
     mov rdx, [rcx+rax*8]
@@ -6838,6 +6855,8 @@ parse_call:
     mov rax, [rsp+8]
     cmp rax, [rsp+40]
     jne .Lpcall_arg_count       # fewer arguments than parameters
+    cmp qword ptr [rsp], 6
+    ja .Lpat_stack_args
     mov rax, [rsp]
     dec rax
     mov [tmp_i], rax            # pop args into regs, right to left
@@ -6849,6 +6868,108 @@ parse_call:
     dec qword ptr [depth]
     dec qword ptr [tmp_i]
     jmp .Lpat_pop_loop
+.Lpat_stack_args:
+    # Slots > 6: all args are pushed (arg N on top).  Load the six
+    # register args from their stack slots, copy stack args down
+    # to rsp.. in order, adjust rsp for 16-byte alignment, and
+    # clean up after the call.  [rsp] = total slots N.
+    mov rax, [depth]
+    sub rax, [rsp]              # depth before arguments
+    mov rcx, [rsp]
+    sub rcx, 6                  # S = stack slots
+    add rax, rcx
+    and rax, 1                  # pad = (depth0 + S) odd ? 1 : 0
+    push rax                    # [pad] over call stack
+    lea rdi, [s_sub_rsp_pre]    # scratch area below the pushed args
+    call out_s
+    mov rax, [rsp+8]
+    sub rax, 6
+    add rax, [rsp]
+    shl rax, 3
+    mov rdi, rax
+    call out_int
+    lea rdi, [s_add_rsp_suf]
+    call out_s
+    mov qword ptr [tmp_i], 0
+.Lpat_sa_reg_loop:
+    cmp qword ptr [tmp_i], 6
+    jae .Lpat_sa_copy_init
+    lea rdi, [s_mov_pre]
+    call out_s
+    mov rax, [rsp+8]            # N
+    dec rax
+    sub rax, [tmp_i]
+    mov rcx, [rsp+8]
+    sub rcx, 6
+    add rcx, [rsp]
+    add rax, rcx
+    shl rax, 3
+    mov rdi, rax
+    call out_int
+    lea rdi, [s_rsp_comma]
+    call out_s
+    mov rax, [tmp_i]
+    lea rcx, [arg_regs]
+    mov rdi, [rcx+rax*8]
+    call out_s
+    mov edi, 10
+    call out_ch
+    inc qword ptr [tmp_i]
+    jmp .Lpat_sa_reg_loop
+.Lpat_sa_copy_init:
+    mov rax, [rsp+8]
+    dec rax
+    mov [tmp_i], rax            # k = N-1 down to 6
+.Lpat_sa_copy_loop:
+    cmp qword ptr [tmp_i], 6
+    jb .Lpat_sa_pad
+    lea rdi, [s_mov_pre]
+    call out_s
+    mov rax, [rsp+8]
+    dec rax
+    sub rax, [tmp_i]
+    mov rcx, [rsp+8]
+    sub rcx, 6
+    add rcx, [rsp]
+    add rax, rcx
+    shl rax, 3
+    mov rdi, rax
+    call out_int
+    lea rdi, [s_rsp_r10]
+    call out_s
+    lea rdi, [s_mov_r10_rsp]
+    call out_s
+    mov rax, [tmp_i]
+    sub rax, 6
+    add rax, [rsp]              # + pad
+    shl rax, 3
+    mov rdi, rax
+    call out_int
+    lea rdi, [s_rsp_nl]
+    call out_s
+    dec qword ptr [tmp_i]
+    jmp .Lpat_sa_copy_loop
+.Lpat_sa_pad:
+    cmp qword ptr [rsp], 0
+    je .Lpat_sa_done
+    lea rdi, [s_add_rsp_pre]
+    call out_s
+    mov edi, 8
+    call out_int
+    lea rdi, [s_add_rsp_suf]
+    call out_s
+.Lpat_sa_done:
+    pop rax                     # pad
+    mov rcx, [rsp]              # N
+    mov rdx, rcx
+    sub rcx, 6                  # S
+    add rdx, rcx
+    shl rdx, 3
+    mov [call_cleanup_bytes], rdx
+    add rcx, rax
+    mov [call_cleanup_slots], rcx
+    sub qword ptr [depth], 6
+    add [depth], rax
 .Lpat_pops_done:
     mov rax, [depth]            # 16-byte alignment for the call
     and rax, 1
@@ -6872,6 +6993,19 @@ parse_call:
     lea rdi, [s_pad_add]
     call out_s
 .Lpat_nopad2:
+    cmp qword ptr [call_cleanup_bytes], 0
+    je .Lpat_no_cleanup
+    lea rdi, [s_add_rsp_pre]
+    call out_s
+    mov rdi, [call_cleanup_bytes]
+    call out_int
+    lea rdi, [s_add_rsp_suf]
+    call out_s
+    mov rax, [call_cleanup_slots]
+    sub [depth], rax
+    mov qword ptr [call_cleanup_bytes], 0
+    mov qword ptr [call_cleanup_slots], 0
+.Lpat_no_cleanup:
     dec qword ptr [call_depth]
     mov rax, [call_depth]
     lea rcx, [ref_type_stack]
@@ -6913,7 +7047,7 @@ msg_open_out:   .asciz "error: cannot create output file\n"
 msg_write:      .asciz "error: cannot write output file\n"
 msg_bad_char:   .asciz "error: unexpected character\n"
 msg_unexpected: .asciz "error: unexpected token\n"
-msg_too_many_args: .asciz "error: too many arguments (max 6)\n"
+msg_too_many_args: .asciz "error: too many arguments (max 16 slots)\n"
 msg_too_many_vars: .asciz "error: too many live variables in one function (max 32)\n"
 msg_undefined_var: .asciz "error: undefined variable\n"
 msg_assign_immutable: .asciz "error: cannot assign to immutable variable (declare it with let mut)\n"
@@ -7037,6 +7171,15 @@ s_store_pre:  .asciz "    mov %rax, -"
 s_store_rax:  .asciz "(%rbp)\n"
 s_mov_pre:    .asciz "    mov "
 s_comma_minus: .asciz ", -"
+s_rbp_rax:    .asciz "(%rbp), %rax\n"
+s_mov_rax_minus: .asciz "    mov %rax, -"
+s_rsp_comma:  .asciz "(%rsp), "
+s_rsp_r10:    .asciz "(%rsp), %r10\n"
+s_mov_r10_rsp: .asciz "    mov %r10, "
+s_rsp_nl:     .asciz "(%rsp)\n"
+s_add_rsp_pre: .asciz "    add $"
+s_sub_rsp_pre: .asciz "    sub $"
+s_add_rsp_suf: .asciz ", %rsp\n"
 s_rbracket_nl: .asciz "(%rbp), %rax\n"
 s_rbracket_rcx: .asciz "(%rbp), %rcx\n"
 s_push_rax:   .asciz "    push %rax\n"
@@ -7172,9 +7315,9 @@ var_borrow_origin: .skip 1024    # place this reference borrows, or -1
 var_borrow_mode: .skip 1024      # 0=none 1=shared 2=mutable
 var_moved:  .skip 1024           # 1 = &mut moved away, unusable
 fn_param_counts: .skip 512      # 64 qwords
-fn_param_kinds: .skip 3072      # 64 functions x 6 param kinds
+fn_param_kinds: .skip 8192      # 64 functions x 6 param kinds
 fn_return_kinds: .skip 512      # 64 qwords: 0=i64 6=*i64 7=*mut i64
-fn_param_types: .skip 3072      # struct/enum type index per param
+fn_param_types: .skip 8192      # struct/enum type index per param
 struct_names: .skip 1024        # 16 structs x 64-byte names
 struct_field_counts: .skip 128  # 16 qwords
 struct_field_names: .skip 8192  # 16 structs x 8 fields x 64 bytes
@@ -7214,7 +7357,9 @@ sig_index:  .skip 8
 sig_param_count: .skip 8
 expr_kind:  .skip 8
 scalar_kind: .skip 8
-expr_lit_val: .skip 8            # kind of last scalar expr: 0=i64 12=bool
+expr_lit_val: .skip 8
+call_cleanup_bytes: .skip 8
+call_cleanup_slots: .skip 8
 cast_suppressed: .skip 8
 max_frame_slots: .skip 8
 frame_patch_pos: .skip 8        # 1 while parsing `addr as *mut i64`
