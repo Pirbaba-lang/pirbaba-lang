@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Optimizer আর benchmark!",
+    body: "Stage1 compiler এখন peephole optimizer চালায় (অপ্রয়োজনীয় push/pop বাদ)। fib(30) benchmark: Ferrum 12ms, C 4ms — সৎ সংখ্যা BENCHMARKS.md-তে, SSA backend-ই পরের ধাপ।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Thread আর atomic এলো!",
     body: "std/thread.f দিয়ে আসল OS thread (clone syscall), atomic_add দিয়ে নিরাপদে shared counter বাড়ানো। উদাহরণে thread 40-কে 42 বানায়। টেস্ট 235টা।",
   },
