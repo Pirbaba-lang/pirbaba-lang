@@ -3572,6 +3572,11 @@ parse_stmt_inner:
     lea rsi, [s_volatile_write]
     call str_eq
     test eax, eax
+    jnz .Lps_intrinsic_stmt
+    lea rdi, [save_name]
+    lea rsi, [s_syscall_name]
+    call str_eq
+    test eax, eax
     jz .Lps_call_stmt_go        # parse_call reports undefined fn
 .Lps_intrinsic_stmt:
     call .Lpat_intrinsic
@@ -5737,6 +5742,11 @@ parse_atom:
     call str_eq
     test eax, eax
     jnz .Lpat_volatile_write
+    lea rdi, [save_name]
+    lea rsi, [s_syscall_name]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_syscall
     jmp parse_call              # reports the undefined function
 .Lpat_volatile_read:
     call advance                # consume '('
@@ -5773,6 +5783,33 @@ parse_atom:
     call out_s
     xor edi, edi                # volatile_write returns 0
     call emit_mov_imm
+    mov qword ptr [scalar_kind], 0
+    ret
+.Lpat_syscall:                  # syscall(num, a1, a2, a3) -> i64, unsafe
+    call check_unsafe
+    call advance                # consume '('
+    push 4                      # arguments left to parse
+.Lpat_syscall_arg:
+    call parse_expr
+    call check_i64_expr
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    dec qword ptr [rsp]
+    cmp qword ptr [rsp], 0
+    je .Lpat_syscall_done
+    mov edi, ','
+    call expect_kind
+    call advance
+    jmp .Lpat_syscall_arg
+.Lpat_syscall_done:
+    pop rax                     # discard the counter
+    mov edi, ')'
+    call expect_kind
+    call advance
+    lea rdi, [s_syscall]        # pop rdx/rsi/rdi/rax, then syscall
+    call out_s
+    sub qword ptr [depth], 4
     mov qword ptr [scalar_kind], 0
     ret
 .Lpat_ptr_cast:                 # raw_pointer as i64
@@ -6303,6 +6340,7 @@ msg_too_many_types: .asciz "error: too many struct/enum types or fields/variants
 msg_struct_param: .asciz "error: structs are passed by reference (use &Struct or &mut Struct)\n"
 s_volatile_read: .asciz "volatile_read"
 s_volatile_write: .asciz "volatile_write"
+s_syscall_name: .asciz "syscall"
 s_get_unchecked: .asciz "get_unchecked"
 s_add_name:  .asciz "add"
 s_sub_name:  .asciz "sub"
@@ -6386,6 +6424,7 @@ s_bounds_rcx: .asciz ", %rcx\n    jae _ferro_panic\n"
 s_array_load_suf: .asciz "(%rbp,%rax,8), %rax\n"
 s_array_store_suf: .asciz "(%rbp,%rcx,8)\n"
 s_pop_rcx:    .asciz "    pop %rcx\n"
+s_syscall:    .asciz "    pop %rdx\n    pop %rsi\n    pop %rdi\n    pop %rax\n    syscall\n"
 s_lea_var:    .asciz "    lea -"
 s_mov_rdx_imm: .asciz "    mov $"
 s_mov_rdx_suf: .asciz ", %rdx\n"

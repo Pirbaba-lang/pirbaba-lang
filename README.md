@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 194 end-to-end tests
+$ make -C asm test            # 199 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -163,6 +163,9 @@ fn main() -> i64 {
   precedence; shift counts ≥ 64 or negative panic instead of
   masking), plus binary literals (`0b1010`, underscores allowed)
   alongside hex. Errors carry line/column positions
+- `syscall(num, a1, a2, a3)` intrinsic inside `unsafe` — direct
+  kernel access with no libc; `examples/hello.f` writes
+  `Hi Ferrum!` through a Ferrum-written `write` wrapper
 - Integer overflow traps: `+ - *`, unary `-` and `INT_MIN / -1`
   panic with a message instead of wrapping silently (wrapping
   operations will be explicit, per the roadmap decision log)

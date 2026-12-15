@@ -117,6 +117,7 @@ check_file 42 "$ASM_DIR/../examples/unsafe.f"
 check_file 42 "$ASM_DIR/../examples/structs.f"
 check_file 42 "$ASM_DIR/../examples/bitwise.f"
 check_file 42 "$ASM_DIR/../examples/bool.f"
+check_file 42 "$ASM_DIR/../examples/hello.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1402,6 +1403,37 @@ fn main() -> i64 {
     let mut x: i64 = 9223372036854775807;
     x += 1;
     return x;
+}
+EOF
+
+# ---- syscall intrinsic ----------------------------------------------
+check 42 <<'EOF'
+fn getpid() -> i64 {
+    unsafe {
+        return syscall(39, 0, 0, 0);
+    }
+}
+fn main() -> i64 {
+    if getpid() > 0 { return 42; }
+    return 0;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    unsafe {
+        syscall(60, 42, 0, 0);
+    }
+    return 0;
+}
+EOF
+check_fails_with "unsafe" <<'EOF'
+fn main() -> i64 { return syscall(39, 0, 0, 0); }
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    unsafe {
+        return syscall(39, 0, 0);
+    }
 }
 EOF
 
