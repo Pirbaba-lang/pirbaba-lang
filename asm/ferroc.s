@@ -4541,6 +4541,11 @@ parse_stmt_inner:
     test eax, eax
     jnz .Lps_intrinsic_stmt
     lea rdi, [save_name]
+    lea rsi, [s_atomic_cas]
+    call str_eq
+    test eax, eax
+    jnz .Lps_intrinsic_stmt
+    lea rdi, [save_name]
     lea rsi, [s_call_ptr]
     call str_eq
     test eax, eax
@@ -7093,6 +7098,11 @@ parse_atom:
     test eax, eax
     jnz .Lpat_atomic_add
     lea rdi, [save_name]
+    lea rsi, [s_atomic_cas]
+    call str_eq
+    test eax, eax
+    jnz .Lpat_atomic_cas
+    lea rdi, [save_name]
     lea rsi, [s_call_ptr]
     call str_eq
     test eax, eax
@@ -7156,6 +7166,35 @@ parse_atom:
     dec qword ptr [depth]
     lea rdi, [s_lock_xadd]
     call out_s
+    mov qword ptr [scalar_kind], 0
+    ret
+ .Lpat_atomic_cas:
+    call advance
+    mov edi, 7
+    call parse_ptr_expr
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    mov edi, ','
+    call expect_kind
+    call advance
+    call parse_expr
+    call check_i64_expr
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    mov edi, ','
+    call expect_kind
+    call advance
+    call parse_expr
+    call check_i64_expr
+    mov edi, ')'
+    call expect_kind
+    call advance
+    call check_unsafe
+    lea rdi, [s_atomic_cas_emit]
+    call out_s
+    sub qword ptr [depth], 2
     mov qword ptr [scalar_kind], 0
     ret
 .Lpat_call_ptr:
@@ -8045,8 +8084,10 @@ s_volatile_write: .asciz "volatile_write"
 s_syscall_name: .asciz "syscall"
 s_syscall6_name: .asciz "syscall6"
 s_atomic_add: .asciz "atomic_add"
+s_atomic_cas: .asciz "atomic_cas"
 s_call_ptr:   .asciz "call_ptr"
 s_lock_xadd:  .asciz "    lock xadd %rax, (%rcx)\n"
+s_atomic_cas_emit: .asciz "    mov %rax, %rdx\n    pop %rax\n    pop %rcx\n    lock cmpxchg %rdx, (%rcx)\n    sete %al\n    movzbq %al, %rax\n"
 s_call_ptr_emit: .asciz "    mov %rax, %rdi\n    pop %rcx\n    call *%rcx\n"
 s_get_unchecked: .asciz "get_unchecked"
 s_add_name:  .asciz "add"

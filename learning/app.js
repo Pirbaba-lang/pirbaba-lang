@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Mutex আর channel এলো!",
+    body: "atomic_cas intrinsic (lock cmpxchg) আর std/channel.f — এক thread পাঠায়, আরেক thread পায়। টেস্ট 238টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Stage1 parity বাড়ল!",
     body: "Ferrum-এ লেখা compiler এখন atomic_add, call_ptr আর function-address বোঝে — thread-এর ভিত্তি stage1-এও। Self-hosting প্রমাণ অটুট।",
   },

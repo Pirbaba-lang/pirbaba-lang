@@ -124,6 +124,7 @@ check_file 42 "$ASM_DIR/../examples/arena/main.f"
 check_file 42 "$ASM_DIR/../examples/vec/main.f"
 check_file 42 "$ASM_DIR/../examples/box/main.f"
 check_file 42 "$ASM_DIR/../examples/thread/main.f"
+check_file 42 "$ASM_DIR/../examples/channel/main.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
