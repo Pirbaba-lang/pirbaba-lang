@@ -1366,6 +1366,45 @@ fn take(b: bool) -> i64 { return b as i64; }
 fn main() -> i64 { return take(1); }
 EOF
 
+# ---- integer overflow traps -----------------------------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    let max: i64 = 9223372036854775807;
+    return max - max + 42;
+}
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 { return 9223372036854775807 + 1; }
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 {
+    let min: i64 = 0 - 9223372036854775807 - 1;
+    return min - 1;
+}
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 { return 4611686018427387904 * 2; }
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 {
+    let min: i64 = 0 - 9223372036854775807 - 1;
+    return -min;
+}
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 {
+    let min: i64 = 0 - 9223372036854775807 - 1;
+    return min / (0 - 1);
+}
+EOF
+check_panic_with "panic: integer overflow" <<'EOF'
+fn main() -> i64 {
+    let mut x: i64 = 9223372036854775807;
+    x += 1;
+    return x;
+}
+EOF
+
 # ---- error positions: line/column in every compiler error ----------
 check_fails_with "error: undefined variable (line 3," <<'EOF'
 fn main() -> i64 {

@@ -39,6 +39,19 @@ _ferro_panic_shift:
         mov     $60, %rax
         syscall
 
+# Overflow panic: safe arithmetic (+ - * unary -, INT_MIN / -1)
+# traps instead of wrapping silently.
+        .global _ferro_panic_overflow
+_ferro_panic_overflow:
+        mov     $2, %rdi
+        lea     panic_overflow_msg(%rip), %rsi
+        mov     $(panic_overflow_end - panic_overflow_msg), %rdx
+        mov     $1, %rax
+        syscall
+        mov     $1, %rdi
+        mov     $60, %rax
+        syscall
+
         .section .rodata
 panic_msg:
         .ascii  "panic: array index out of bounds\n"
@@ -46,5 +59,8 @@ panic_end:
 panic_shift_msg:
         .ascii  "panic: shift count out of range\n"
 panic_shift_end:
+panic_overflow_msg:
+        .ascii  "panic: integer overflow\n"
+panic_overflow_end:
 
         .section .note.GNU-stack,"",@progbits

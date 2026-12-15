@@ -53,7 +53,7 @@ purpose; that refusal is what keeps the rest achievable.
 
 ## Where Ferrum stands (verified 2026-12-15)
 
-The assembly seed compiler `asm/ferroc.s` is ~6,537 lines, with 187
+The assembly seed compiler `asm/ferroc.s` is ~6,537 lines, with 194
 end-to-end tests and CI. Landed since the roadmap was drafted:
 `unsafe` + raw pointers + volatile MMIO, and structs / enums /
 exhaustive `match` (including the `Option { Some(i64), None }`
@@ -61,7 +61,7 @@ pattern).
 
 | Area | Works today | Missing |
 | --- | --- | --- |
-| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 187 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
+| Toolchain | `ferroc` in hand-written asm, syscalls only; `as`/`ld` + `runtime.s`; 194 tests, CI, Bangla learning page updated every commit; errors carry line/column | Own assembler/linker |
 | Types | `i64`, `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`, `&mut [i64]`, `*i64`, `*mut i64`, structs (`i64` fields, by-reference params), enums (tag + `i64` payload, by value) | `u8`, `i32`, `bool`, `usize`, tuples, strings, generics, nested fields |
 | Control flow | `if`, `while`, `loop`, `break`, `continue`, recursion, short-circuit `&&`/`\|\|`, exhaustive `match` | `for` |
 | Functions | Up to 6 register arguments, forward calls, `i64` or raw-pointer return | Stack arguments, other return types, generics |
