@@ -10,9 +10,10 @@
 #   1. advance()      the LEXER   -- characters -> one "current token"
 #   2. parse_*()      the PARSER  -- recursive descent, one function
 #                                    per grammar rule (grammar below)
-#   3. (type checker) values are all i64 by construction in v1; the
-#                     undefined-variable check lives in lookup_var().
-#                     Full type/borrow checking is still TODO.
+#   3. (type checker) scalar values are i64; [i64; N] arrays are
+#                     tracked in the variable table (kind/length) and
+#                     every index is bounds-checked.  Full type and
+#                     borrow checking is still TODO.
 #   4. emit helpers   CODEGEN     -- the parser appends x86-64 asm text
 #                                    to out_buf *as it parses*
 #                                    ("single pass": no AST is built)
@@ -32,10 +33,11 @@
 #     padding around emitted `call`s.
 #
 # Limits of the current slice (documented in README-ASM.md):
-#   * fixed 256-byte stack frame per function, max 32 live vars per fn
+#   * fixed 256-byte stack frame per function: 32 i64 slots of locals
+#     (scalars and array elements share the budget), max 32 live vars
 #   * max 6 args, identifiers up to 63 chars, source up to 64 KiB
-#   * i64 only; control flow and mutation exist, but arrays, references
-#     and the borrow checker are still future work
+#   * i64 and [i64; N] arrays; references and the borrow checker are
+#     still future work, so arrays cannot yet cross function calls
 # =====================================================================
 
     .intel_syntax noprefix
@@ -707,42 +709,83 @@ tok_is_kw:
 
 # ---------------------------------------------------------------------
 # Variable slots for the function being compiled.
-# var i (0-based) lives at [rbp - (i+1)*8]; offsets stored positive.
+# The frame holds 32 i64 slots.  A scalar takes one slot; an
+# [i64; N] array takes N.  var_off is the positive offset of the
+# scalar / of array element 0, so element i is at
+# [rbp - var_off + i*8] -- ascending addresses, ready for slices.
 # Lookup scans newest-first, so a later `let` shadows an earlier one.
-# Leaving a block truncates var_count, which ends those variables'
-# scopes and lets sibling blocks reuse their slots.
+# Leaving a block restores var_count and frame_slots, which ends
+# inner scopes and lets sibling blocks reuse their slots.
 # ---------------------------------------------------------------------
-register_var:                   # rdi=name, rsi=mutable -> rax = offset
+# register_var(rdi=name, rsi=mutable, rdx=kind, rcx=len, r8=offset)
+#   kind 0 = i64 scalar, kind 1 = [i64; len] array.
+#   offset 0 = allocate frame slots here; nonzero = caller already
+#   reserved the slots (array literals store elements before the
+#   name enters scope).  Returns rax = offset.
+register_var:
     push rbx
     push r12
+    push r13
+    push r14
+    push r15
     mov rbx, rdi
     mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    mov r15, r8
     mov rax, [var_count]
     cmp rax, 32
     jae .Lreg_fail
+    test r15, r15
+    jnz .Lreg_have_offset
+    mov rax, 1                  # scalar slots
+    test r13, r13
+    jz .Lreg_slots
+    mov rax, r14                # array slots = length
+.Lreg_slots:
+    mov rcx, [frame_slots]
+    add rcx, rax
+    cmp rcx, 32
+    ja .Lreg_frame_full
+    mov [frame_slots], rcx
+    mov r15, rcx
+    shl r15, 3                  # offset = frame_slots * 8
+.Lreg_have_offset:
+    mov rax, [var_count]
     shl rax, 6                  # entry = var_names + count*64
     lea rdi, [var_names]
     add rdi, rax
     mov rsi, rbx
     call copy_name
-    mov rax, [var_count]
-    inc rax
-    shl rax, 3                  # offset = (count+1)*8
     mov rcx, [var_count]
     lea rdx, [var_offs]
-    mov [rdx+rcx*8], rax
+    mov [rdx+rcx*8], r15
     lea rdx, [var_muts]
     mov [rdx+rcx*8], r12
+    lea rdx, [var_kinds]
+    mov [rdx+rcx*8], r13
+    lea rdx, [var_lens]
+    mov [rdx+rcx*8], r14
     inc qword ptr [var_count]
+    mov rax, r15
+    pop r15
+    pop r14
+    pop r13
     pop r12
     pop rbx
-    ret                         # rax = offset
+    ret
 .Lreg_fail:
     lea rdi, [msg_too_many_vars]
     jmp fail
+.Lreg_frame_full:
+    lea rdi, [msg_frame_full]
+    jmp fail
 
-lookup_var:                     # rdi=name -> rax = offset, or 0 if absent
-    push rbx                    # also sets found_mut for the match
+# lookup_var(rdi=name) -> rax = offset; sets found / found_mut /
+# found_kind / found_len.  Check `found`, not rax: a zero-length
+# array at the frame base legitimately has offset 0.
+lookup_var:
+    push rbx
     push r12
     mov rbx, rdi
     mov r12, [var_count]        # scan newest-first for shadowing
@@ -760,14 +803,24 @@ lookup_var:                     # rdi=name -> rax = offset, or 0 if absent
     jnz .Llv_found
     jmp .Llv_loop
 .Llv_found:
+    mov qword ptr [found], 1
     lea rax, [var_muts]
     mov rax, [rax+r12*8]
     mov [found_mut], rax
+    lea rax, [var_kinds]
+    mov rax, [rax+r12*8]
+    mov [found_kind], rax
+    lea rax, [var_lens]
+    mov rax, [rax+r12*8]
+    mov [found_len], rax
     lea rax, [var_offs]
     mov rax, [rax+r12*8]
     jmp .Llv_done
 .Llv_notfound:
+    mov qword ptr [found], 0
     mov qword ptr [found_mut], 0
+    mov qword ptr [found_kind], 0
+    mov qword ptr [found_len], 0
     xor eax, eax
 .Llv_done:
     pop r12
@@ -804,6 +857,49 @@ emit_store_rax:                 # rdi = offset   ->  mov [rbp-<off>], rax
     pop rdi
     call out_int
     lea rdi, [s_store_rax]
+    call out_s
+    ret
+
+# Bounds check: index in rax (or rcx), length in rdi.  The unsigned
+# compare catches negative indexes too (they are huge unsigned).
+# Failure jumps to the runtime panic handler: message + exit 1.
+emit_bounds_rax:                # rdi = length
+    push rdi
+    lea rdi, [s_cmp_imm]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_bounds_rax]
+    call out_s
+    ret
+
+emit_bounds_rcx:                # rdi = length
+    push rdi
+    lea rdi, [s_cmp_imm]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_bounds_rcx]
+    call out_s
+    ret
+
+emit_array_load:                # rdi = base offset; index in rax
+    push rdi                    # -> mov -<off>(%rbp,%rax,8), %rax
+    lea rdi, [s_mov_var]
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_array_load_suf]
+    call out_s
+    ret
+
+emit_array_store:               # rdi = base offset; index in rcx,
+    push rdi                    # value in rax
+    lea rdi, [s_store_pre]      # -> mov %rax, -<off>(%rbp,%rcx,8)
+    call out_s
+    pop rdi
+    call out_int
+    lea rdi, [s_array_store_suf]
     call out_s
     ret
 
@@ -881,14 +977,19 @@ emit_jump:                      # rdi = jump template, rsi = label id
 #   param      := 'mut'? IDENT ':' 'i64'
 #   block      := '{' stmt* '}'
 #   stmt       := block
-#               | 'let' 'mut'? IDENT ':' 'i64' '=' expr ';'
+#               | 'let' 'mut'? IDENT ':' type '=' initializer ';'
 #               | IDENT assign_op expr ';'      (mutable vars only)
+#               | IDENT '[' expr ']' assign_op expr ';'
 #               | IDENT '(' args? ')' ';'       (call statement)
 #               | 'if' expr block ('else' (block | if_stmt))?
 #               | 'while' expr block
 #               | 'loop' block
 #               | 'break' ';' | 'continue' ';'
 #               | 'return' expr ';' | ';'
+#   type       := 'i64' | '[' 'i64' ';' INT ']'
+#   initializer:= expr                          (scalar)
+#               | '[' (expr (',' expr)* ','?)? ']'   (array list)
+#               | '[' expr ';' INT ']'          (array repeat)
 #   assign_op  := '=' | '+=' | '-=' | '*=' | '/=' | '%='
 #   expr       := or_expr               (loosest)
 #   or_expr    := and_expr ('||' and_expr)*       (short-circuit)
@@ -898,6 +999,8 @@ emit_jump:                      # rdi = jump template, rsi = label id
 #   mul        := unary (('*'|'/'|'%') unary)*
 #   unary      := ('-'|'!'|'+') unary | atom
 #   atom       := INT | 'true' | 'false' | IDENT
+#               | IDENT '[' expr ']'            (bounds-checked)
+#               | IDENT '.' 'len' '(' ')'
 #               | IDENT '(' args? ')' | '(' expr ')'
 # =====================================================================
 
@@ -944,6 +1047,7 @@ parse_fn:
     lea rdi, [s_prologue]       # push rbp / mov rbp,rsp / sub rsp,256
     call out_s
     mov qword ptr [var_count], 0
+    mov qword ptr [frame_slots], 0
     mov qword ptr [depth], 0
     mov qword ptr [param_idx], 0
     mov qword ptr [loop_depth], 0
@@ -972,10 +1076,13 @@ parse_fn:
     call advance
     lea rdi, [save_name]
     call lookup_var
-    test rax, rax
-    jnz .Lpf_dup_param
+    cmp qword ptr [found], 0
+    jne .Lpf_dup_param
     lea rdi, [save_name]
     mov rsi, [param_mut]
+    xor edx, edx                # kind 0 = scalar
+    mov ecx, 1
+    xor r8d, r8d                # allocate the slot here
     call register_var           # rax = this param's offset
     mov rdi, rax
     mov rsi, [param_idx]
@@ -1007,12 +1114,14 @@ parse_fn:
     jmp fail
 
 # parse_block: '{' stmt* '}' with lexical scope.  Variables declared
-# inside stop existing at the closing brace (var_count is restored).
+# inside stop existing at the closing brace (the scope snapshot of
+# var_count + frame_slots is restored).
 parse_block:
     mov edi, '{'
     call expect_kind
     call advance
     push qword ptr [var_count]  # scope snapshot, restored at '}'
+    push qword ptr [frame_slots]
 .Lpb_loop:
     cmp qword ptr [tok_kind], '}'
     je .Lpb_done
@@ -1023,9 +1132,86 @@ parse_block:
 .Lpb_done:
     call advance
     pop rax
+    mov [frame_slots], rax
+    pop rax
     mov [var_count], rax
     ret
 .Lpb_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# parse_array_literal: current token is '['; let_len / let_base are
+# set and the frame slots are reserved.  Stores each element as it
+# parses.  List form [a, b, c] (trailing comma allowed) or repeat
+# form [value; N] (value evaluated once, stored to every element).
+parse_array_literal:
+    call advance                # consume '['
+    cmp qword ptr [tok_kind], ']'
+    je .Lpal_empty
+    call parse_expr             # first element / repeat value
+    cmp qword ptr [tok_kind], ';'
+    je .Lpal_repeat
+    mov rdi, [let_base]         # element 0
+    call emit_store_rax
+    push 1                      # element count so far
+.Lpal_list_loop:
+    cmp qword ptr [tok_kind], ','
+    jne .Lpal_list_done
+    call advance
+    cmp qword ptr [tok_kind], ']'
+    je .Lpal_list_done          # trailing comma
+    call parse_expr
+    mov rax, [rsp]
+    cmp rax, [let_len]
+    jae .Lpal_len_mismatch
+    shl rax, 3
+    mov rdi, [let_base]
+    sub rdi, rax                # element count offset
+    call emit_store_rax
+    inc qword ptr [rsp]
+    jmp .Lpal_list_loop
+.Lpal_list_done:
+    mov edi, ']'
+    call expect_kind
+    call advance
+    pop rax
+    cmp rax, [let_len]
+    jne .Lpal_len_mismatch
+    ret
+.Lpal_empty:
+    call advance
+    cmp qword ptr [let_len], 0
+    jne .Lpal_len_mismatch
+    ret
+.Lpal_repeat:
+    call advance                # consume ';'
+    cmp qword ptr [tok_kind], 256
+    jne .Lpal_fail
+    mov rax, [tok_val]
+    cmp rax, [let_len]
+    jne .Lpal_len_mismatch
+    call advance
+    mov edi, ']'
+    call expect_kind
+    call advance
+    push 0                      # element index; value stays in
+.Lpal_repeat_loop:              # the emitted program's rax
+    mov rax, [rsp]
+    cmp rax, [let_len]
+    jae .Lpal_repeat_done
+    shl rax, 3
+    mov rdi, [let_base]
+    sub rdi, rax
+    call emit_store_rax
+    inc qword ptr [rsp]
+    jmp .Lpal_repeat_loop
+.Lpal_repeat_done:
+    pop rax
+    ret
+.Lpal_len_mismatch:
+    lea rdi, [msg_array_len]
+    jmp fail
+.Lpal_fail:
     lea rdi, [msg_unexpected]
     jmp fail
 
@@ -1072,12 +1258,12 @@ parse_stmt:
     ret
 .Lps_let:
     call advance
-    push 0                      # mutable flag, survives the initializer
+    mov qword ptr [let_mut], 0
     lea rdi, [s_kw_mut]
     call tok_is_kw
     test eax, eax
     jz .Lps_let_name
-    mov qword ptr [rsp], 1
+    mov qword ptr [let_mut], 1
     call advance
 .Lps_let_name:
     cmp qword ptr [tok_kind], 257
@@ -1089,23 +1275,80 @@ parse_stmt:
     mov edi, ':'
     call expect_kind
     call advance
+    cmp qword ptr [tok_kind], '['
+    je .Lps_let_array_type
     lea rdi, [s_i64]
     call expect_kw
     call advance
-    mov edi, '='
-    call expect_kind
+    mov qword ptr [let_kind], 0
+    mov qword ptr [let_len], 1
+    jmp .Lps_let_eq
+.Lps_let_array_type:            # '[' 'i64' ';' INT ']'
     call advance
-    call parse_expr
-    lea rdi, [let_name]
-    mov rsi, [rsp]
-    call register_var           # in scope only AFTER its initializer
-    mov rdi, rax
-    call emit_store_rax
+    lea rdi, [s_i64]
+    call expect_kw
+    call advance
     mov edi, ';'
     call expect_kind
     call advance
-    pop rax                     # discard the mutable flag
+    cmp qword ptr [tok_kind], 256
+    jne .Lps_fail
+    mov rax, [tok_val]
+    cmp rax, 32
+    ja .Lps_array_too_large
+    mov [let_len], rax
+    mov qword ptr [let_kind], 1
+    call advance
+    mov edi, ']'
+    call expect_kind
+    call advance
+.Lps_let_eq:
+    mov edi, '='
+    call expect_kind
+    call advance
+    cmp qword ptr [let_kind], 0
+    jne .Lps_let_array_init
+    call parse_expr
+    lea rdi, [let_name]
+    mov rsi, [let_mut]
+    xor edx, edx
+    mov ecx, 1
+    xor r8d, r8d
+    call register_var           # in scope only AFTER its initializer
+    mov rdi, rax
+    call emit_store_rax
+    jmp .Lps_let_semi
+.Lps_let_array_init:
+    cmp qword ptr [tok_kind], '['
+    jne .Lps_array_literal
+    mov rax, [frame_slots]      # reserve the array's frame slots,
+    add rax, [let_len]          # but register the name only after
+    cmp rax, 32                 # the literal (see parse_array_literal)
+    ja .Lps_frame_full
+    mov [frame_slots], rax
+    shl rax, 3
+    mov [let_base], rax         # offset of element 0
+    call parse_array_literal
+    lea rdi, [let_name]
+    mov rsi, [let_mut]
+    mov edx, 1
+    mov rcx, [let_len]
+    mov r8, [let_base]
+    call register_var
+.Lps_let_semi:
+    mov edi, ';'
+    call expect_kind
+    call advance
     ret
+.Lps_array_too_large:
+    lea rdi, [msg_array_too_large]
+    jmp fail
+.Lps_array_literal:
+    lea rdi, [msg_array_literal]
+    jmp fail
+.Lps_frame_full:
+    lea rdi, [msg_frame_full]
+    jmp fail
 .Lps_return:
     call advance
     call parse_expr
@@ -1156,6 +1399,8 @@ parse_stmt:
     call advance
     cmp qword ptr [tok_kind], '('
     je .Lps_call_stmt
+    cmp qword ptr [tok_kind], '['
+    je .Lps_index_assign
     mov rax, [tok_kind]
     cmp rax, '='
     je .Lps_assign
@@ -1167,8 +1412,10 @@ parse_stmt:
     push qword ptr [tok_kind]   # assignment operator
     lea rdi, [assign_name]
     call lookup_var
-    test rax, rax
-    jz .Lps_undefined
+    cmp qword ptr [found], 0
+    je .Lps_undefined
+    cmp qword ptr [found_kind], 0
+    jne .Lps_array_assign
     cmp qword ptr [found_mut], 0
     je .Lps_immutable
     push rax                    # variable offset; stack: [off][op]
@@ -1219,6 +1466,94 @@ parse_stmt:
     call expect_kind
     call advance
     ret
+.Lps_index_assign:              # IDENT '[' expr ']' assign_op expr ';'
+    lea rdi, [assign_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lps_undefined
+    cmp qword ptr [found_kind], 1
+    jne .Lps_index_scalar
+    cmp qword ptr [found_mut], 0
+    je .Lps_immutable
+    push rax                    # base offset
+    push qword ptr [found_len]  # stack: [len][off]
+    call advance                # consume '['
+    call parse_expr             # index -> rax
+    mov edi, ']'
+    call expect_kind
+    call advance
+    mov rax, [tok_kind]
+    cmp rax, '='
+    je .Lpia_op_ok
+    cmp rax, 266
+    jb .Lps_fail
+    cmp rax, 270
+    ja .Lps_fail
+.Lpia_op_ok:
+    push qword ptr [tok_kind]   # stack: [op][len][off]
+    mov rdi, [rsp+8]
+    call emit_bounds_rax        # panic before the RHS runs
+    lea rdi, [s_push_rax]       # keep the checked index
+    call out_s
+    inc qword ptr [depth]
+    cmp qword ptr [rsp], '='
+    je .Lpia_plain
+    mov rdi, [rsp+16]
+    call emit_array_load        # old element -> rax
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+.Lpia_plain:
+    call advance                # consume the assignment operator
+    call parse_expr             # right-hand side -> rax
+    cmp qword ptr [rsp], '='
+    je .Lpia_store
+    lea rdi, [s_mov_pop]        # rcx = rhs, rax = old element
+    call out_s
+    dec qword ptr [depth]
+    mov rax, [rsp]
+    cmp rax, 266
+    je .Lpia_add
+    cmp rax, 267
+    je .Lpia_sub
+    cmp rax, 268
+    je .Lpia_mul
+    cmp rax, 269
+    je .Lpia_div
+    lea rdi, [s_mod]
+    jmp .Lpia_emit
+.Lpia_add:
+    lea rdi, [s_add]
+    jmp .Lpia_emit
+.Lpia_sub:
+    lea rdi, [s_sub]
+    jmp .Lpia_emit
+.Lpia_mul:
+    lea rdi, [s_imul]
+    jmp .Lpia_emit
+.Lpia_div:
+    lea rdi, [s_div]
+.Lpia_emit:
+    call out_s
+.Lpia_store:
+    lea rdi, [s_pop_rcx]        # checked index -> rcx
+    call out_s
+    dec qword ptr [depth]
+    mov rdi, [rsp+16]
+    call emit_array_store
+    mov edi, ';'
+    call expect_kind
+    call advance
+    pop rax                     # op
+    pop rax                     # len
+    pop rax                     # offset
+    ret
+.Lps_array_assign:
+    lea rdi, [msg_array_assign]
+    jmp fail
+.Lps_index_scalar:
+    lea rdi, [msg_index_scalar]
+    jmp fail
 .Lps_call_stmt:
     lea rdi, [save_name]
     lea rsi, [assign_name]
@@ -1619,20 +1954,81 @@ parse_atom:
     lea rdi, [save_name]
     lea rsi, [tok_name]
     call copy_name
-    call advance                # '(' means call; anything else: variable
+    call advance
     cmp qword ptr [tok_kind], '('
-    jne .Lpat_var
-    jmp parse_call
+    je parse_call
+    cmp qword ptr [tok_kind], '['
+    je .Lpat_index
+    cmp qword ptr [tok_kind], '.'
+    je .Lpat_len
 .Lpat_var:
     lea rdi, [save_name]
     call lookup_var
-    test rax, rax
-    jz .Lpat_undefined
+    cmp qword ptr [found], 0
+    je .Lpat_undefined
+    cmp qword ptr [found_kind], 0
+    jne .Lpat_array_as_scalar
     mov rdi, rax
     call emit_mov_var
     ret
+.Lpat_index:                    # IDENT '[' expr ']' -- bounds-checked
+    lea rdi, [save_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpat_undefined
+    cmp qword ptr [found_kind], 1
+    jne .Lpat_index_scalar
+    push rax                    # base offset
+    push qword ptr [found_len]  # stack: [len][off]
+    call advance                # consume '['
+    call parse_expr             # index -> rax
+    mov edi, ']'
+    call expect_kind
+    call advance
+    mov rdi, [rsp]
+    call emit_bounds_rax
+    mov rdi, [rsp+8]
+    call emit_array_load
+    pop rax
+    pop rax
+    ret
+.Lpat_len:                      # IDENT '.' 'len' '(' ')'
+    lea rdi, [save_name]
+    call lookup_var
+    cmp qword ptr [found], 0
+    je .Lpat_undefined
+    cmp qword ptr [found_kind], 1
+    jne .Lpat_len_scalar
+    push qword ptr [found_len]
+    call advance                # consume '.'
+    cmp qword ptr [tok_kind], 257
+    jne .Lpat_fail
+    lea rdi, [tok_name]
+    lea rsi, [s_len]
+    call str_eq
+    test eax, eax
+    jz .Lpat_fail
+    call advance
+    mov edi, '('
+    call expect_kind
+    call advance
+    mov edi, ')'
+    call expect_kind
+    call advance
+    pop rdi
+    call emit_mov_imm
+    ret
 .Lpat_undefined:
     lea rdi, [msg_undefined_var]
+    jmp fail
+.Lpat_array_as_scalar:
+    lea rdi, [msg_array_as_scalar]
+    jmp fail
+.Lpat_index_scalar:
+    lea rdi, [msg_index_scalar]
+    jmp fail
+.Lpat_len_scalar:
+    lea rdi, [msg_len_scalar]
     jmp fail
 .Lpat_fail:
     lea rdi, [msg_unexpected]
@@ -1733,6 +2129,14 @@ msg_ident_too_long: .asciz "error: identifier too long (max 63 characters)\n"
 msg_int_too_large: .asciz "error: integer literal too large for i64\n"
 msg_unterminated_comment: .asciz "error: unterminated block comment\n"
 msg_too_many_loops: .asciz "error: loops nested too deeply (max 32)\n"
+msg_frame_full: .asciz "error: function frame full (max 32 i64 slots of locals)\n"
+msg_array_too_large: .asciz "error: array too large (max 32 elements)\n"
+msg_array_literal: .asciz "error: array initializer must be an array literal\n"
+msg_array_len: .asciz "error: array literal length does not match the declared type\n"
+msg_array_assign: .asciz "error: cannot assign to a whole array (assign an element instead)\n"
+msg_array_as_scalar: .asciz "error: array used as an i64 value (index it or use .len())\n"
+msg_index_scalar: .asciz "error: cannot index a non-array value\n"
+msg_len_scalar: .asciz "error: .len() is only available on arrays\n"
 
 s_kw_fn:     .asciz "fn"
 s_kw_let:    .asciz "let"
@@ -1750,8 +2154,9 @@ s_kw_continue: .asciz "continue"
 s_kw_loop:   .asciz "loop"
 s_kw_true:   .asciz "true"
 s_kw_false:  .asciz "false"
+s_len:       .asciz "len"
 
-sym_chars:   .asciz "+-*/%(){};:,=<>!"
+sym_chars:   .asciz "+-*/%(){}[];:,=<>!."
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
@@ -1798,6 +2203,12 @@ s_label_pre:  .asciz ".Lferrum_"
 s_jmp_label:  .asciz "    jmp .Lferrum_"
 s_je_label:   .asciz "    test %rax, %rax\n    je .Lferrum_"
 s_jne_label:  .asciz "    test %rax, %rax\n    jne .Lferrum_"
+s_cmp_imm:    .asciz "    cmp $"
+s_bounds_rax: .asciz ", %rax\n    jae _ferro_panic\n"
+s_bounds_rcx: .asciz ", %rcx\n    jae _ferro_panic\n"
+s_array_load_suf: .asciz "(%rbp,%rax,8), %rax\n"
+s_array_store_suf: .asciz "(%rbp,%rcx,8)\n"
+s_pop_rcx:    .asciz "    pop %rcx\n"
 s_pop_pre:    .asciz "    pop "
 s_call_pre:   .asciz "    call "
 s_pad_sub:    .asciz "    sub $8, %rsp\n"
@@ -1825,6 +2236,8 @@ var_names:  .skip 2048          # 32 entries x 64 bytes
 call_names: .skip 4096          # 64 nesting slots x 64 bytes
 var_offs:   .skip 256           # 32 qwords
 var_muts:   .skip 256           # 32 qwords: 1 = mutable
+var_kinds:  .skip 256           # 32 qwords: 0 = i64, 1 = [i64; N]
+var_lens:   .skip 256           # 32 qwords: array length (1 for i64)
 loop_starts: .skip 256          # 32 nested loops x start label
 loop_ends:  .skip 256           # 32 nested loops x end label
 
@@ -1839,7 +2252,15 @@ tok_kind:   .skip 8
 tok_val:    .skip 8
 depth:      .skip 8
 var_count:  .skip 8
+frame_slots: .skip 8
+found:      .skip 8
 found_mut:  .skip 8
+found_kind: .skip 8
+found_len:  .skip 8
+let_mut:    .skip 8
+let_kind:   .skip 8
+let_len:    .skip 8
+let_base:   .skip 8
 call_depth: .skip 8
 param_idx:  .skip 8
 param_mut:  .skip 8

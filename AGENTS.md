@@ -118,41 +118,46 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~1,850 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/ferroc.s` (~2,275 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (58 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (91 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
-  (prints `panic: array index out of bounds`, exits 1). The panic
-  handler exists but **nothing emits it yet**.
-- Language subset today: `i64`, `fn` (≤6 args, `mut` params),
+  (prints `panic: array index out of bounds`, exits 1). Array bounds
+  checks jump to it.
+- Language subset today: `i64`, `[i64; N]` arrays (list/repeat
+  literals, `.len()`, bounds-checked index reads/writes incl.
+  negative indexes, element compound assignment, literal-length and
+  whole-array/array-as-scalar compile errors; arrays are local only
+  until references/slices exist), `fn` (≤6 args, `mut` params),
   `let`/`let mut`, assignment + compound assignment (immutable
   assignment is a compile error), `if`/`else if`/`else`, `while`,
   `loop`, `break`/`continue`, nested blocks with lexical scope and
   shadowing, `return`, unary `-`/`!`/`+`, `+ - * / %`,
   `< > <= >= == !=`, short-circuit `&&`/`||`, `true`/`false`,
   calls (nested/recursive/call statements), `//` and nested
-  `/* */` comments.
-- **Memory safety is NOT implemented yet** beyond that subset having
-  no pointers/arrays/heap at all, plus mutability/scope checking.
-  There is no borrow checker, no `&T`/`&mut T`, no bounds-checked
-  arrays, and no `unsafe`/raw-pointer/hardware access yet.
+  `/* */` comments. Frame budget: 32 i64 slots per function shared
+  by scalars and array elements.
+- **Full memory safety is NOT implemented yet.** Bounds-checked
+  arrays, mutability and scope checking exist, but there is no
+  borrow checker, no `&T`/`&mut T`, no slices, no heap/ownership,
+  and no `unsafe`/raw-pointer/hardware access yet.
   Do not tell the user otherwise.
 
 ## Roadmap (memory safety first, in this order)
 
-1. Bounds-checked arrays: `a[i]` emits a compare + `jae _ferro_panic`.
-2. Borrow checker in `ferroc.s`: references, deref, ownership/moves,
-   conflict checks. Still NO garbage collector at any step.
-3. Unsafe escape hatch & hardware control: `unsafe { }` blocks,
+1. References, slices and the borrow checker in `ferroc.s`:
+   `&T`/`&mut T`, `&[i64]`, deref, ownership/moves, conflict checks.
+   Still NO garbage collector at any step.
+2. Unsafe escape hatch & hardware control: `unsafe { }` blocks,
    raw pointers / `get_unchecked`, inline assembly, memory-mapped
    hardware access — explicit and auditable only (requirement 2).
-4. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
-   types, structs, enums/`Option<T>`, slices, `match`, `for`.
-5. Completeness & ecosystem: exact frame sizing, stack args >6,
+3. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
+   types, structs, enums/`Option<T>`, `match`, `for`.
+4. Completeness & ecosystem: exact frame sizing, stack args >6,
    error positions, function-signature checking, retargetable codegen
    backend, C-ABI FFI + module/package system, opt-in std + built-in
    tooling, and `Send`/`Sync` concurrency markers when threads arrive.
-6. Self-hosting: port `ferroc.s` to Ferrum source.
+5. Self-hosting: port `ferroc.s` to Ferrum source.
 
 ## Working rules
 
