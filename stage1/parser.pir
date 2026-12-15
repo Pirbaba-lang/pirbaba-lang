@@ -883,6 +883,46 @@ fn parse_atom(p: &mut Parser) -> i64 {
         let start: i64 = p.tok_start;
         let len: i64 = p.tok_len;
         p_advance(&mut *p);
+        if p.tok == 272 {
+            let eidx: i64 = enum_find(&mut *p, start, len);
+            p_advance(&mut *p);
+            let vs: i64 = p.tok_start;
+            let vl: i64 = p.tok_len;
+            p_advance(&mut *p);
+            let tag: i64 = variant_find(&mut *p, eidx, vs, vl);
+            if p.tok == 40 {
+                p_advance(&mut *p);
+                parse_expr(&mut *p);
+                p_expect(&mut *p, 41);
+                p_emit(&mut *p, "    mov %rax, %rdx\n");
+            } else {
+                p_emit(&mut *p, "    xor %edx, %edx\n");
+            }
+            p_emit(&mut *p, "    mov $");
+            p_emit_int(&mut *p, tag);
+            p_emit(&mut *p, ", %rax\n");
+            return 0;
+        }
+        if p.tok == 63 {
+            p_advance(&mut *p);
+            let idx: i64 = var_find(&mut *p, start, len);
+            let offset: i64 = var_entry(&mut *p, idx, 2);
+            let ok_label: i64 = p_new_label(&mut *p);
+            p_emit(&mut *p, "    cmpq $0, -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp)\n");
+            p_emit_jump(&mut *p, "je", ok_label);
+            p_emit(&mut *p, "    mov -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp), %rax\n    mov -");
+            p_emit_int(&mut *p, offset - 8);
+            p_emit(&mut *p, "(%rbp), %rdx\n    leave\n    ret\n");
+            p_emit_label(&mut *p, ok_label);
+            p_emit(&mut *p, "    mov -");
+            p_emit_int(&mut *p, offset - 8);
+            p_emit(&mut *p, "(%rbp), %rax\n");
+            return 0;
+        }
         if p.tok == 40 {
             parse_call(&mut *p, start, len);
             return 0;
@@ -1211,7 +1251,52 @@ fn parse_stmt(p: &mut Parser) -> i64 {
                 }
             }
             p_expect(&mut *p, 125);
+        } else if kind == 9 && p.tok != 257 {
+            parse_expr(&mut *p);
+            p_emit(&mut *p, "    mov %rax, -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp)\n    mov %rdx, -");
+            p_emit_int(&mut *p, offset - 8);
+            p_emit(&mut *p, "(%rbp)\n");
         } else if kind == 9 {
+            // literal, call, or enum variable: peek for ::
+            let saved_pos3: i64 = p.lx_pos;
+            let saved_tok3: i64 = p.tok;
+            let saved_val3: i64 = p.tok_val;
+            let saved_start3: i64 = p.tok_start;
+            let saved_len3: i64 = p.tok_len;
+            p_advance(&mut *p);
+            let is_literal: bool = p.tok == 272;
+            p.lx_pos = saved_pos3;
+            p.tok = saved_tok3;
+            p.tok_val = saved_val3;
+            p.tok_start = saved_start3;
+            p.tok_len = saved_len3;
+            if !is_literal {
+                let vs2: i64 = p.tok_start;
+                let vl2: i64 = p.tok_len;
+                p_advance(&mut *p);
+                if p.tok == 40 {
+                    parse_call(&mut *p, vs2, vl2);
+                    p_emit(&mut *p, "    mov %rax, -");
+                    p_emit_int(&mut *p, offset);
+                    p_emit(&mut *p, "(%rbp)\n    mov %rdx, -");
+                    p_emit_int(&mut *p, offset - 8);
+                    p_emit(&mut *p, "(%rbp)\n");
+                } else {
+                    let vidx2: i64 = var_find(&mut *p, vs2, vl2);
+                    let voff2: i64 = var_entry(&mut *p, vidx2, 2);
+                    p_emit(&mut *p, "    mov -");
+                    p_emit_int(&mut *p, voff2);
+                    p_emit(&mut *p, "(%rbp), %rax\n    mov %rax, -");
+                    p_emit_int(&mut *p, offset);
+                    p_emit(&mut *p, "(%rbp)\n    mov -");
+                    p_emit_int(&mut *p, voff2 - 8);
+                    p_emit(&mut *p, "(%rbp), %rax\n    mov %rax, -");
+                    p_emit_int(&mut *p, offset - 8);
+                    p_emit(&mut *p, "(%rbp)\n");
+                }
+            } else {
             p_advance(&mut *p);
             p_expect(&mut *p, 272);
             let vs: i64 = p.tok_start;
@@ -1230,6 +1315,7 @@ fn parse_stmt(p: &mut Parser) -> i64 {
                 p_emit(&mut *p, "    mov %rax, -");
                 p_emit_int(&mut *p, offset - 8);
                 p_emit(&mut *p, "(%rbp)\n");
+            }
             }
         } else if kind == 4 || kind == 5 || kind == 15 {
             parse_ref_value(&mut *p);
