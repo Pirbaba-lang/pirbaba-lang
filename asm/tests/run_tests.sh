@@ -1675,6 +1675,13 @@ fn main() -> i64 {
 }
 EOF
 
+# ---- stage 1: Ferrum-written lexer tokenizes a file ------------------
+"$FERROC" "$ASM_DIR/../stage1/lex_main.f" "$TMP/lex.s" 2>/dev/null \
+    && true && as "$TMP/lex.s" -o "$TMP/lex.o" \
+    && ld "$TMP/runtime.o" "$TMP/lex.o" -o "$TMP/lex_main" \
+    && [ "$("$TMP/lex_main" "$ASM_DIR/../examples/forty_two.f")" = "27" ]
+if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token count"; fi
+
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
 "$FERROC" >/dev/null 2>&1
 if [ "$?" -eq 2 ]; then PASS=$((PASS + 1)); else report_fail "no-args exit code should be 2"; fi
