@@ -27,9 +27,24 @@ _ferro_panic:
         mov     $60, %rax           # SYS_exit
         syscall
 
+# Shift-count panic: << / >> with a count >= 64 or negative.
+        .global _ferro_panic_shift
+_ferro_panic_shift:
+        mov     $2, %rdi
+        lea     panic_shift_msg(%rip), %rsi
+        mov     $(panic_shift_end - panic_shift_msg), %rdx
+        mov     $1, %rax
+        syscall
+        mov     $1, %rdi
+        mov     $60, %rax
+        syscall
+
         .section .rodata
 panic_msg:
         .ascii  "panic: array index out of bounds\n"
 panic_end:
+panic_shift_msg:
+        .ascii  "panic: shift count out of range\n"
+panic_shift_end:
 
         .section .note.GNU-stack,"",@progbits

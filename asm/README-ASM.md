@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 166 end-to-end tests: compile, link, run, check exit code
+$ make test       # 175 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -93,7 +93,9 @@ literals, `p.add(n)`, unchecked indexing, `volatile_read` /
 params allowed, signatures checked); `let` / `let mut`; assignment
 and compound assignment; `if`/`else if`/`else`, `while`, `loop`,
 `break`, `continue`; nested blocks, lexical scope, shadowing;
-`return`; unary `-`/`!`/`+`/`*`; `+ - * / %`, `< > <= >= == !=`,
+`return`; unary `-`/`!`/`+`/`*`/`~`; `+ - * / %`, bitwise
+`& | ^`, shifts `<< >>` (count ≥64/negative panics via
+`_ferro_panic_shift`), binary `0b` literals, `< > <= >= == !=`,
 short-circuit `&&`/`||`, `true`/`false`, with precedence and
 parentheses; calls (nested/recursive/forward, plus call statements);
 `//` and nested `/* */` comments.

@@ -54,8 +54,8 @@
 
 # Token kinds: 0=EOF, 256=INT, 257=IDENT, 258=KEYWORD, 259=ARROW,
 # 260='==', 261='!=', 262='<=', 263='>=', 264='&&', 265='||',
-# 266='+=', 267='-=', 268='*=', 269='/=', 270='%=', 271='..';
-# otherwise the
+# 266='+=', 267='-=', 268='*=', 269='/=', 270='%=', 271='..',
+# 272='::', 273='<<', 274='>>'; otherwise the
 # ASCII code of the symbol itself ('+', '(', ...).
 
     .text
@@ -612,12 +612,16 @@ advance:
     jne .Ladv_check_gt
     cmp r9b, '='
     je .Ladv_le
+    cmp r9b, '<'
+    je .Ladv_shl
     jmp .Ladv_symbol
 .Ladv_check_gt:
     cmp r8b, '>'
     jne .Ladv_check_and
     cmp r9b, '='
     je .Ladv_ge
+    cmp r9b, '>'
+    je .Ladv_shr
     jmp .Ladv_symbol
 .Ladv_check_and:
     cmp r8b, '&'
@@ -630,7 +634,7 @@ advance:
     jne .Ladv_check_dot
     cmp r9b, '|'
     je .Ladv_oror
-    jmp .Ladv_bad_char          # single '|' is reserved for future syntax
+    jmp .Ladv_symbol            # single '|' is bitwise or
 .Ladv_check_dot:
     cmp r8b, '.'
     jne .Ladv_check_colon
@@ -681,6 +685,12 @@ advance:
     jmp .Ladv_two_char
 .Ladv_percent_assign:
     mov eax, 270
+    jmp .Ladv_two_char
+.Ladv_shl:
+    mov eax, 273                # '<<'
+    jmp .Ladv_two_char
+.Ladv_shr:
+    mov eax, 274                # '>>'
     jmp .Ladv_two_char
 .Ladv_dotdot:
     mov eax, 271
@@ -769,7 +779,41 @@ advance:
     cmp byte ptr [rcx+rax], 'x'
     je .Ladv_hex
     cmp byte ptr [rcx+rax], 'X'
+    je .Ladv_hex
+    cmp byte ptr [rcx+rax], 'b'
+    je .Ladv_binary
+    cmp byte ptr [rcx+rax], 'B'
     jne .Ladv_digit_loop
+.Ladv_binary:
+    add qword ptr [src_pos], 2
+    xor r12d, r12d              # binary digits read
+.Ladv_bin_loop:
+    mov rax, [src_pos]
+    cmp rax, [src_len]
+    jae .Ladv_bin_done
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    cmp al, '_'
+    je .Ladv_bin_skip
+    cmp al, '0'
+    jb .Ladv_bin_done
+    cmp al, '1'
+    ja .Ladv_bin_done
+    sub eax, 48
+    mov r8d, eax
+    mov rax, 4611686018427387903 # i64::MAX >> 1
+    cmp rbx, rax
+    ja .Ladv_int_too_large
+    shl rbx, 1
+    add rbx, r8
+    inc r12
+.Ladv_bin_skip:
+    inc qword ptr [src_pos]
+    jmp .Ladv_bin_loop
+.Ladv_bin_done:
+    test r12, r12
+    jz .Ladv_bad_char           # bare 0b with no digits
+    jmp .Ladv_digit_done
 .Ladv_hex:
     add qword ptr [src_pos], 2
     xor r12d, r12d              # hex digits read
@@ -5085,7 +5129,7 @@ parse_and:
     ret
 
 parse_comparison:
-    call parse_add
+    call parse_bitor
 .Lpc_loop:
     mov rax, [tok_kind]
     cmp rax, '<'
@@ -5103,7 +5147,7 @@ parse_comparison:
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
-    call parse_add
+    call parse_bitor
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
@@ -5138,6 +5182,98 @@ parse_comparison:
     call out_s
     jmp .Lpc_loop
 .Lpc_done:
+    ret
+
+# Bitwise precedence (Rust-like): | loosest, then ^, then &, then
+# << >>, then + -.  All sit above comparisons, below && / ||.
+# Shift counts >= 64 (or negative) panic at runtime instead of
+# silently masking like raw x86 -- no undefined behavior in safe code.
+parse_bitor:
+    call parse_bitxor
+.Lpbo_loop:
+    cmp qword ptr [tok_kind], '|'
+    jne .Lpbo_done
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_bitxor
+    lea rdi, [s_mov_pop]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_or]
+    call out_s
+    jmp .Lpbo_loop
+.Lpbo_done:
+    ret
+
+parse_bitxor:
+    call parse_bitand
+.Lpbx_loop:
+    cmp qword ptr [tok_kind], '^'
+    jne .Lpbx_done
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_bitand
+    lea rdi, [s_mov_pop]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_xor]
+    call out_s
+    jmp .Lpbx_loop
+.Lpbx_done:
+    ret
+
+parse_bitand:
+    call parse_shift
+.Lpba_loop:
+    cmp qword ptr [tok_kind], '&'
+    jne .Lpba_done
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_shift
+    lea rdi, [s_mov_pop]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_and]
+    call out_s
+    jmp .Lpba_loop
+.Lpba_done:
+    ret
+
+parse_shift:
+    call parse_add
+.Lpsh_loop:
+    mov rax, [tok_kind]
+    cmp rax, 273                # '<<'
+    je .Lpsh_op
+    cmp rax, 274                # '>>'
+    jne .Lpsh_done
+.Lpsh_op:
+    push rax                    # operator survives the right operand
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_add
+    lea rdi, [s_mov_pop]        # rax = left, rcx = shift count
+    call out_s
+    dec qword ptr [depth]
+    pop rax
+    cmp rax, 273
+    je .Lpsh_left
+    lea rdi, [s_shr]
+    jmp .Lpsh_emit
+.Lpsh_left:
+    lea rdi, [s_shl]
+.Lpsh_emit:
+    call out_s
+    jmp .Lpsh_loop
+.Lpsh_done:
     ret
 
 parse_add:
@@ -5216,6 +5352,8 @@ parse_unary:
     je .Lpun_neg
     cmp qword ptr [tok_kind], '!'
     je .Lpun_not
+    cmp qword ptr [tok_kind], '~'
+    je .Lpun_bitnot
     cmp qword ptr [tok_kind], '+'
     je .Lpun_plus
     cmp qword ptr [tok_kind], '*'
@@ -5300,6 +5438,12 @@ parse_unary:
     call advance
     call parse_unary
     lea rdi, [s_not]
+    call out_s
+    ret
+.Lpun_bitnot:
+    call advance
+    call parse_unary
+    lea rdi, [s_bitnot]
     call out_s
     ret
 .Lpun_plus:
@@ -5964,7 +6108,7 @@ s_kw_false:  .asciz "false"
 s_len:       .asciz "len"
 s_main:      .asciz "main"
 
-sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&"
+sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&|^~"
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
@@ -6003,6 +6147,12 @@ s_setle:      .asciz "    cmp %rcx, %rax\n    setle %al\n    movzbq %al, %rax\n"
 s_setge:      .asciz "    cmp %rcx, %rax\n    setge %al\n    movzbq %al, %rax\n"
 s_sete:       .asciz "    cmp %rcx, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_setne:      .asciz "    cmp %rcx, %rax\n    setne %al\n    movzbq %al, %rax\n"
+s_and:        .asciz "    and %rcx, %rax\n"
+s_or:         .asciz "    or %rcx, %rax\n"
+s_xor:        .asciz "    xor %rcx, %rax\n"
+s_shl:        .asciz "    cmp $64, %rcx\n    jae _ferro_panic_shift\n    sal %cl, %rax\n"
+s_shr:        .asciz "    cmp $64, %rcx\n    jae _ferro_panic_shift\n    sar %cl, %rax\n"
+s_bitnot:     .asciz "    not %rax\n"
 s_neg:        .asciz "    neg %rax\n"
 s_not:        .asciz "    test %rax, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_xor_rax:    .asciz "    xor %eax, %eax\n"

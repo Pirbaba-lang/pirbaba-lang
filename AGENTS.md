@@ -128,9 +128,9 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~6,057 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/ferroc.s` (~6,316 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (166 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (175 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
@@ -160,7 +160,9 @@ above (especially 1–4) always win if anything here conflicts.
   `let`/`let mut`, assignment + compound assignment (immutable
   assignment is a compile error), `if`/`else if`/`else`, `while`,
   `loop`, `break`/`continue`, nested blocks with lexical scope and
-  shadowing, `return`, unary `-`/`!`/`+`/`*`, `+ - * / %`,
+  shadowing, `return`, unary `-`/`!`/`+`/`*`/`~`, `+ - * / %`,
+  bitwise `& | ^` and shifts `<< >>` (shift count ≥64/negative
+  panics), binary `0b` literals, error line/column positions,
   `< > <= >= == !=`, short-circuit `&&`/`||`, `true`/`false`,
   calls (nested/recursive/call statements), `//` and nested
   `/* */` comments. Frame budget: 32 i64 slots per function shared
@@ -170,7 +172,7 @@ above (especially 1–4) always win if anything here conflicts.
   an `unsafe` escape hatch exist, but there is no
   heap/ownership/drop, no reference return types or lifetimes, and
   no inline assembly yet. Do not tell the user otherwise.
-- Learning: `learning/` Bangla HTML/CSS/JS site (17 lessons),
+- Learning: `learning/` Bangla HTML/CSS/JS site (18 lessons),
   updated in every commit per the working rule below.
 
 ## Roadmap
