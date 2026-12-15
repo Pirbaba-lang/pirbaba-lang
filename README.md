@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 161 end-to-end tests
+$ make -C asm test            # 175 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -155,6 +155,10 @@ fn main() -> i64 {
   forget a variant (and no `_`) and it does not compile. The
   `Option { Some(i64), None }` pattern works today; generics
   (`Option<T>`) come later. Fields/payloads are `i64` for now
+- Bitwise operators `& | ^ ~` and shifts `<< >>` (Rust-like
+  precedence; shift counts ≥ 64 or negative panic instead of
+  masking), plus binary literals (`0b1010`, underscores allowed)
+  alongside hex. Errors carry line/column positions
 - `//` and nested `/* */` comments; division/remainder by zero trap
 
 ## শেখো বাংলায় — learn Ferrum in Bangla

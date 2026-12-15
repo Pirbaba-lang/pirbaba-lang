@@ -54,8 +54,8 @@
 
 # Token kinds: 0=EOF, 256=INT, 257=IDENT, 258=KEYWORD, 259=ARROW,
 # 260='==', 261='!=', 262='<=', 263='>=', 264='&&', 265='||',
-# 266='+=', 267='-=', 268='*=', 269='/=', 270='%=', 271='..';
-# otherwise the
+# 266='+=', 267='-=', 268='*=', 269='/=', 270='%=', 271='..',
+# 272='::', 273='<<', 274='>>'; otherwise the
 # ASCII code of the symbol itself ('+', '(', ...).
 
     .text
@@ -145,7 +145,9 @@ _start:
 
 # ---------------------------------------------------------------------
 # fail(rdi=msg): print msg to stderr, exit 1.   fail2: exit 2.
-# Never returns.
+# Never returns. When a token position is known (pos_valid), the
+# message gains a " (line L, column C)" suffix pointing at the
+# start of the current token (tok_pos) -- roadmap Phase 0.
 # ---------------------------------------------------------------------
 fail:
     mov r8, rdi                 # r8 survives the write syscall
@@ -153,18 +155,113 @@ fail:
 .Lfail_len:
     movzx eax, byte ptr [r8+rcx]
     test al, al
-    jz .Lfail_write
+    jz .Lfail_trim
     inc rcx
     jmp .Lfail_len
+.Lfail_trim:
+    cmp qword ptr [pos_valid], 0
+    je .Lfail_write
+    test rcx, rcx
+    jz .Lfail_write
+    cmp byte ptr [r8+rcx-1], 10 # drop the trailing newline; the
+    jne .Lfail_write            # location suffix adds its own
+    dec rcx
 .Lfail_write:
     mov edi, 2                  # stderr
     mov rsi, r8
     mov rdx, rcx
     mov eax, 1
     syscall
+    cmp qword ptr [pos_valid], 0
+    je .Lfail_exit
+    # line/column of tok_pos: scan src_buf[0..tok_pos]
+    mov r12, 1                  # line
+    mov r13, 1                  # column
+    xor ecx, ecx                # i
+    lea rbx, [src_buf]
+.Lfail_scan:
+    cmp rcx, [tok_pos]
+    jae .Lfail_suffix
+    cmp rcx, [src_len]
+    jae .Lfail_suffix
+    cmp byte ptr [rbx+rcx], 10
+    je .Lfail_newline
+    inc r13
+    jmp .Lfail_next
+.Lfail_newline:
+    inc r12
+    mov r13, 1
+.Lfail_next:
+    inc rcx
+    jmp .Lfail_scan
+.Lfail_suffix:
+    sub rsp, 80                 # suffix buffer; r9 = write cursor
+    mov r9, rsp
+    lea rsi, [msg_loc_line]     # " (line "
+    call .Lfail_copy
+    mov rax, r12
+    call .Lfail_num
+    lea rsi, [msg_loc_col]      # ", column "
+    call .Lfail_copy
+    mov rax, r13
+    call .Lfail_num
+    mov byte ptr [r9], ')'
+    inc r9
+    mov byte ptr [r9], 10
+    inc r9
+    mov edi, 2
+    mov rsi, rsp
+    mov rdx, r9
+    sub rdx, rsp
+    mov eax, 1
+    syscall
+    add rsp, 80
+.Lfail_exit:
     mov edi, 1
     mov eax, 60
     syscall
+# .Lfail_copy(rsi=NUL-terminated): append at r9, advance r9.
+.Lfail_copy:
+    movzx eax, byte ptr [rsi]
+    test al, al
+    jz .Lfail_copy_done
+    mov byte ptr [r9], al
+    inc r9
+    inc rsi
+    jmp .Lfail_copy
+.Lfail_copy_done:
+    ret
+# .Lfail_num(rax=value): append decimal text at r9, advance r9.
+.Lfail_num:
+    push rbx
+    push rcx
+    push rdx
+    sub rsp, 32
+    lea rbx, [rsp+32]           # digits are built backwards
+    mov ecx, 10
+.Lfail_num_loop:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    dec rbx
+    mov byte ptr [rbx], dl
+    test rax, rax
+    jnz .Lfail_num_loop
+.Lfail_num_copy:
+    lea rcx, [rsp+32]
+    cmp rbx, rcx
+    jae .Lfail_num_done
+    movzx eax, byte ptr [rbx]
+    mov byte ptr [r9], al
+    inc r9
+    inc rbx
+    jmp .Lfail_num_copy
+.Lfail_num_done:
+    add rsp, 32
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
 
 fail2:
     mov r8, rdi
@@ -398,6 +495,9 @@ advance:
     inc qword ptr [src_pos]
     jmp .Ladv_comment
 .Ladv_block_comment:
+    mov rax, [src_pos]
+    mov [tok_pos], rax          # unterminated-comment errors point here
+    mov qword ptr [pos_valid], 1
     add qword ptr [src_pos], 2
     mov ebx, 1                  # block comments nest, like Rust's
 .Ladv_block_loop:
@@ -443,6 +543,8 @@ advance:
     # ---- one real token ----
 .Ladv_char:
     mov rax, [src_pos]
+    mov [tok_pos], rax          # error positions point at this token
+    mov qword ptr [pos_valid], 1
     cmp rax, [src_len]
     jae .Ladv_eof
     lea rcx, [src_buf]
@@ -510,12 +612,16 @@ advance:
     jne .Ladv_check_gt
     cmp r9b, '='
     je .Ladv_le
+    cmp r9b, '<'
+    je .Ladv_shl
     jmp .Ladv_symbol
 .Ladv_check_gt:
     cmp r8b, '>'
     jne .Ladv_check_and
     cmp r9b, '='
     je .Ladv_ge
+    cmp r9b, '>'
+    je .Ladv_shr
     jmp .Ladv_symbol
 .Ladv_check_and:
     cmp r8b, '&'
@@ -528,7 +634,7 @@ advance:
     jne .Ladv_check_dot
     cmp r9b, '|'
     je .Ladv_oror
-    jmp .Ladv_bad_char          # single '|' is reserved for future syntax
+    jmp .Ladv_symbol            # single '|' is bitwise or
 .Ladv_check_dot:
     cmp r8b, '.'
     jne .Ladv_check_colon
@@ -579,6 +685,12 @@ advance:
     jmp .Ladv_two_char
 .Ladv_percent_assign:
     mov eax, 270
+    jmp .Ladv_two_char
+.Ladv_shl:
+    mov eax, 273                # '<<'
+    jmp .Ladv_two_char
+.Ladv_shr:
+    mov eax, 274                # '>>'
     jmp .Ladv_two_char
 .Ladv_dotdot:
     mov eax, 271
@@ -667,7 +779,41 @@ advance:
     cmp byte ptr [rcx+rax], 'x'
     je .Ladv_hex
     cmp byte ptr [rcx+rax], 'X'
+    je .Ladv_hex
+    cmp byte ptr [rcx+rax], 'b'
+    je .Ladv_binary
+    cmp byte ptr [rcx+rax], 'B'
     jne .Ladv_digit_loop
+.Ladv_binary:
+    add qword ptr [src_pos], 2
+    xor r12d, r12d              # binary digits read
+.Ladv_bin_loop:
+    mov rax, [src_pos]
+    cmp rax, [src_len]
+    jae .Ladv_bin_done
+    lea rcx, [src_buf]
+    movzx eax, byte ptr [rcx+rax]
+    cmp al, '_'
+    je .Ladv_bin_skip
+    cmp al, '0'
+    jb .Ladv_bin_done
+    cmp al, '1'
+    ja .Ladv_bin_done
+    sub eax, 48
+    mov r8d, eax
+    mov rax, 4611686018427387903 # i64::MAX >> 1
+    cmp rbx, rax
+    ja .Ladv_int_too_large
+    shl rbx, 1
+    add rbx, r8
+    inc r12
+.Ladv_bin_skip:
+    inc qword ptr [src_pos]
+    jmp .Ladv_bin_loop
+.Ladv_bin_done:
+    test r12, r12
+    jz .Ladv_bad_char           # bare 0b with no digits
+    jmp .Ladv_digit_done
 .Ladv_hex:
     add qword ptr [src_pos], 2
     xor r12d, r12d              # hex digits read
@@ -751,6 +897,9 @@ advance:
     call fail
 
 .Ladv_eof:
+    mov rax, [src_pos]
+    mov [tok_pos], rax
+    mov qword ptr [pos_valid], 1
     mov qword ptr [tok_kind], 0
 .Ladv_ret:
     pop r12
@@ -4980,7 +5129,7 @@ parse_and:
     ret
 
 parse_comparison:
-    call parse_add
+    call parse_bitor
 .Lpc_loop:
     mov rax, [tok_kind]
     cmp rax, '<'
@@ -4998,7 +5147,7 @@ parse_comparison:
     lea rdi, [s_push_rax]
     call out_s
     inc qword ptr [depth]
-    call parse_add
+    call parse_bitor
     lea rdi, [s_mov_pop]
     call out_s
     dec qword ptr [depth]
@@ -5033,6 +5182,98 @@ parse_comparison:
     call out_s
     jmp .Lpc_loop
 .Lpc_done:
+    ret
+
+# Bitwise precedence (Rust-like): | loosest, then ^, then &, then
+# << >>, then + -.  All sit above comparisons, below && / ||.
+# Shift counts >= 64 (or negative) panic at runtime instead of
+# silently masking like raw x86 -- no undefined behavior in safe code.
+parse_bitor:
+    call parse_bitxor
+.Lpbo_loop:
+    cmp qword ptr [tok_kind], '|'
+    jne .Lpbo_done
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_bitxor
+    lea rdi, [s_mov_pop]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_or]
+    call out_s
+    jmp .Lpbo_loop
+.Lpbo_done:
+    ret
+
+parse_bitxor:
+    call parse_bitand
+.Lpbx_loop:
+    cmp qword ptr [tok_kind], '^'
+    jne .Lpbx_done
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_bitand
+    lea rdi, [s_mov_pop]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_xor]
+    call out_s
+    jmp .Lpbx_loop
+.Lpbx_done:
+    ret
+
+parse_bitand:
+    call parse_shift
+.Lpba_loop:
+    cmp qword ptr [tok_kind], '&'
+    jne .Lpba_done
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_shift
+    lea rdi, [s_mov_pop]
+    call out_s
+    dec qword ptr [depth]
+    lea rdi, [s_and]
+    call out_s
+    jmp .Lpba_loop
+.Lpba_done:
+    ret
+
+parse_shift:
+    call parse_add
+.Lpsh_loop:
+    mov rax, [tok_kind]
+    cmp rax, 273                # '<<'
+    je .Lpsh_op
+    cmp rax, 274                # '>>'
+    jne .Lpsh_done
+.Lpsh_op:
+    push rax                    # operator survives the right operand
+    call advance
+    lea rdi, [s_push_rax]
+    call out_s
+    inc qword ptr [depth]
+    call parse_add
+    lea rdi, [s_mov_pop]        # rax = left, rcx = shift count
+    call out_s
+    dec qword ptr [depth]
+    pop rax
+    cmp rax, 273
+    je .Lpsh_left
+    lea rdi, [s_shr]
+    jmp .Lpsh_emit
+.Lpsh_left:
+    lea rdi, [s_shl]
+.Lpsh_emit:
+    call out_s
+    jmp .Lpsh_loop
+.Lpsh_done:
     ret
 
 parse_add:
@@ -5111,6 +5352,8 @@ parse_unary:
     je .Lpun_neg
     cmp qword ptr [tok_kind], '!'
     je .Lpun_not
+    cmp qword ptr [tok_kind], '~'
+    je .Lpun_bitnot
     cmp qword ptr [tok_kind], '+'
     je .Lpun_plus
     cmp qword ptr [tok_kind], '*'
@@ -5195,6 +5438,12 @@ parse_unary:
     call advance
     call parse_unary
     lea rdi, [s_not]
+    call out_s
+    ret
+.Lpun_bitnot:
+    call advance
+    call parse_unary
+    lea rdi, [s_bitnot]
     call out_s
     ret
 .Lpun_plus:
@@ -5764,6 +6013,8 @@ parse_call:
 # =====================================================================
     .section .rodata
 msg_usage:      .asciz "usage: ferroc <input.f> <output.s>\n"
+msg_loc_line:   .asciz " (line "
+msg_loc_col:    .asciz ", column "
 msg_open_in:    .asciz "error: cannot open input file\n"
 msg_read:       .asciz "error: cannot read input file\n"
 msg_src_big:    .asciz "error: source file too large (max 65536 bytes)\n"
@@ -5857,7 +6108,7 @@ s_kw_false:  .asciz "false"
 s_len:       .asciz "len"
 s_main:      .asciz "main"
 
-sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&"
+sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&|^~"
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
@@ -5896,6 +6147,12 @@ s_setle:      .asciz "    cmp %rcx, %rax\n    setle %al\n    movzbq %al, %rax\n"
 s_setge:      .asciz "    cmp %rcx, %rax\n    setge %al\n    movzbq %al, %rax\n"
 s_sete:       .asciz "    cmp %rcx, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_setne:      .asciz "    cmp %rcx, %rax\n    setne %al\n    movzbq %al, %rax\n"
+s_and:        .asciz "    and %rcx, %rax\n"
+s_or:         .asciz "    or %rcx, %rax\n"
+s_xor:        .asciz "    xor %rcx, %rax\n"
+s_shl:        .asciz "    cmp $64, %rcx\n    jae _ferro_panic_shift\n    sal %cl, %rax\n"
+s_shr:        .asciz "    cmp $64, %rcx\n    jae _ferro_panic_shift\n    sar %cl, %rax\n"
+s_bitnot:     .asciz "    not %rax\n"
 s_neg:        .asciz "    neg %rax\n"
 s_not:        .asciz "    test %rax, %rax\n    sete %al\n    movzbq %al, %rax\n"
 s_xor_rax:    .asciz "    xor %eax, %eax\n"
@@ -6013,6 +6270,8 @@ src_pos:    .skip 8
 out_len:    .skip 8
 tok_kind:   .skip 8
 tok_val:    .skip 8
+tok_pos:    .skip 8             # byte offset where the current token starts
+pos_valid:  .skip 8             # 1 once the lexer has produced a token
 depth:      .skip 8
 var_count:  .skip 8
 frame_slots: .skip 8

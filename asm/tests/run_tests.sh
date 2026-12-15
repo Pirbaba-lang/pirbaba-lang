@@ -58,6 +58,18 @@ check_fails() {
     else PASS=$((PASS + 1)); fi
 }
 
+# check_fails_with <substring> -- compiler must reject the source on
+# stdin AND its error message must contain the substring (used for
+# error-text + line/column position assertions, roadmap Phase 0)
+check_fails_with() {
+    local needle="$1"
+    cat > "$TMP/prog.f"
+    if "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "compiler accepted an invalid program (wanted error: $needle)"
+    elif grep -qF "$needle" "$TMP/err"; then PASS=$((PASS + 1));
+    else report_fail "error should contain '$needle', got: $(cat "$TMP/err")"; fi
+}
+
 # check_panic -- the program must compile, then panic at runtime:
 # exit 1 with the bounds-check message on stderr
 check_panic() {
@@ -80,6 +92,21 @@ check_panic() {
     fi
 }
 
+# check_panic_with <substring> -- compile, run, expect exit 1 and
+# the substring on stderr
+check_panic_with() {
+    local needle="$1"
+    cat > "$TMP/prog.f"
+    if ! "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "ferroc rejected a valid program: $(cat "$TMP/err")"; return
+    fi
+    as "$TMP/prog.s" -o "$TMP/prog.o" && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog"
+    "$TMP/prog" 2>"$TMP/err"
+    local got=$?
+    if [ "$got" -eq 1 ] && grep -qF "$needle" "$TMP/err"; then PASS=$((PASS + 1));
+    else report_fail "expected panic '$needle' exit 1, got exit $got: $(cat "$TMP/err")"; fi
+}
+
 # ---- the shipped examples -------------------------------------------
 check_file 42 "$ASM_DIR/../examples/forty_two.f"
 check_file 42 "$ASM_DIR/../examples/helpers.f"
@@ -88,6 +115,7 @@ check_file 42 "$ASM_DIR/../examples/arrays.f"
 check_file 42 "$ASM_DIR/../examples/references.f"
 check_file 42 "$ASM_DIR/../examples/unsafe.f"
 check_file 42 "$ASM_DIR/../examples/structs.f"
+check_file 42 "$ASM_DIR/../examples/bitwise.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -423,7 +451,7 @@ check_fails <<'EOF'
 fn main() -> i64 { return 42; }
 EOF
 check_fails <<'EOF'
-fn main() -> i64 { return 1 & 2; }
+fn main() -> i64 { return 1 << ; }
 EOF
 
 check_fails <<'EOF'
@@ -1225,6 +1253,78 @@ check_fails <<'EOF'
 struct Point { x: i64 }
 struct Point { y: i64 }
 fn main() -> i64 { return 42; }
+EOF
+
+# ---- bitwise operators, shifts, binary literals --------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    return (6 & 3) + (6 | 3) + (6 ^ 3) + (1 << 4) + (64 >> 4) + 8;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    // precedence: << above +, & above ^ above |, all above ==
+    if 1 << 2 + 1 == 8 && 1 | 2 ^ 3 & 1 == 3 { return 42; }
+    return 0;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mask: i64 = 0b1111_0000;
+    return (mask >> 4) + (~0 + 1) + 27;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 0 - 16;
+    return (x >> 2) + 46;
+}
+EOF
+check_panic_with "panic: shift count out of range" <<'EOF'
+fn main() -> i64 { return 1 << 64; }
+EOF
+check_panic_with "panic: shift count out of range" <<'EOF'
+fn main() -> i64 {
+    let n: i64 = 0 - 1;
+    return 8 >> n;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 { return 0b; }
+EOF
+check_fails <<'EOF'
+fn main() -> i64 { return 0b102; }
+EOF
+
+# ---- error positions: line/column in every compiler error ----------
+check_fails_with "error: undefined variable (line 3," <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 1;
+    return y;
+}
+EOF
+check_fails_with "error: unexpected character (line 1, column 29)" <<'EOF'
+fn main() -> i64 { return 1 $ 2; }
+EOF
+check_fails_with "error: unterminated block comment (line 2, column 1)" <<'EOF'
+fn main() -> i64 { return 42; }
+/* never closed
+EOF
+check_fails_with "cannot assign to immutable variable" <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 1;
+    x = 2;
+    return x;
+}
+EOF
+check_fails_with "match is not exhaustive (add the missing variants or _) (line 6," <<'EOF'
+enum Shape { Circle(i64), Empty }
+fn main() -> i64 {
+    let s: Shape = Shape::Empty;
+    return match s {
+        Shape::Circle(r) => r,
+    };
+}
 EOF
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------

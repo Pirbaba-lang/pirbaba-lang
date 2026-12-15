@@ -15,7 +15,7 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 161 end-to-end tests: compile, link, run, check exit code
+$ make test       # 175 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -93,7 +93,9 @@ literals, `p.add(n)`, unchecked indexing, `volatile_read` /
 params allowed, signatures checked); `let` / `let mut`; assignment
 and compound assignment; `if`/`else if`/`else`, `while`, `loop`,
 `break`, `continue`; nested blocks, lexical scope, shadowing;
-`return`; unary `-`/`!`/`+`/`*`; `+ - * / %`, `< > <= >= == !=`,
+`return`; unary `-`/`!`/`+`/`*`/`~`; `+ - * / %`, bitwise
+`& | ^`, shifts `<< >>` (count ≥64/negative panics via
+`_ferro_panic_shift`), binary `0b` literals, `< > <= >= == !=`,
 short-circuit `&&`/`||`, `true`/`false`, with precedence and
 parentheses; calls (nested/recursive/forward, plus call statements);
 `//` and nested `/* */` comments.
@@ -115,8 +117,10 @@ parentheses; calls (nested/recursive/forward, plus call statements);
   until NLL-style regions arrive. Bounds failures panic via
   `_ferro_panic` (message + exit 1).
 - Errors are specific one-liners (undefined variable, borrow
-  conflict, use of moved mutable reference, …) but carry no source
-  positions yet.
+  conflict, use of moved mutable reference, …) and carry the
+  current token's position: `error: undefined variable (line 3,
+  column 13)`. File-level errors (cannot open input) have no
+  position, since no token exists yet.
 
 ## Roadmap — memory safety first, in asm
 
@@ -124,8 +128,9 @@ parentheses; calls (nested/recursive/forward, plus call statements);
    nested struct/enum fields, `for`, strings.
 2. Explicit heap ownership (`Box`/`Vec`/`String` in opt-in std),
    deterministic drop, reference return types with lifetimes.
-3. Exact frame sizing; stack arguments beyond 6 registers; error
-   positions; modules; inline assembly.
+3. Exact frame sizing; stack arguments beyond 6 registers;
+   modules; inline assembly. (Error line/column positions landed
+   2026-12-15; see ROADMAP.md Phase 0.)
 4. Self-hosting — the endgame: Ferrum written by Ferrum itself.
    Rewrite the compiler in Ferrum, compile it with the asm `ferroc`
    (stage 0), then self-compile (stage 1 → stage 2) until asm is
