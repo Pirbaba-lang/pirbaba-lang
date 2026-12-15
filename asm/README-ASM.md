@@ -7,15 +7,15 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 > Status: the working spine end-to-end — `.f` → `ferroc` → `.s` →
 > `as`/`ld` → running binary — now with control flow, mutation,
-> lexical scopes and short-circuit logic. Memory safety
-> (bounds-checked arrays, borrow checker) is the next work, done
+> lexical scopes, short-circuit logic and bounds-checked arrays.
+> References/slices and the borrow checker are the next work, done
 > directly in this compiler.
 
 ## Build & use
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 58 end-to-end tests: compile, link, run, check exit code
+$ make test       # 91 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -30,7 +30,7 @@ $ ./forty_two; echo "exit=$?"; 42
 
 ## How it works
 
-`ferroc.s` (~1,850 lines) is **single-pass**: there is no AST in
+`ferroc.s` (~2,275 lines) is **single-pass**: there is no AST in
 memory. The parser emits assembly text into an output buffer as it
 walks the source — far simpler in bare asm than building tree nodes.
 
@@ -38,7 +38,7 @@ walks the source — far simpler in bare asm than building tree nodes.
 |---|---|---|
 | Lexer | `advance()` | chars → current token (`tok_kind`/`tok_val`/`tok_name`) |
 | Parser | `parse_fn`, `parse_stmt`, `parse_expr`, … | recursive descent, one function per grammar rule |
-| Checks | `lookup_var()`, statement checks | undefined/immutable names, scopes, loop context, >6 args, >32 live vars |
+| Checks | `lookup_var()`, statement checks | undefined/immutable names, scopes, array kinds/lengths, loop context, >6 args, frame budget |
 | Codegen | `emit_*` helpers + `out_s`/`out_int` | appends asm text to `out_buf` |
 
 Conventions that make hand-written asm survivable (also at the top
@@ -56,15 +56,24 @@ of `ferroc.s`):
   Label ids that must survive parsing a nested block live on the
   compiler's own stack; the innermost loop's start/end labels live in
   `loop_starts`/`loop_ends` so `break`/`continue` can find them.
-- Variables carry a mutability flag (`var_muts`). Lookup scans
-  newest-first (shadowing); leaving a block restores `var_count`,
-  ending inner scopes and freeing their slots for sibling blocks.
+- Variables carry mutability/kind/length (`var_muts`/`var_kinds`/
+  `var_lens`). Lookup scans newest-first (shadowing); leaving a block
+  restores `var_count` and `frame_slots`, ending inner scopes and
+  freeing their slots for sibling blocks.
+- Arrays: `[i64; N]` takes N of the frame's 32 i64 slots, element 0
+  at the lowest address (`[rbp - var_off + i*8]`). Every index emits
+  `cmp $N, %rax` / `jae _ferro_panic` — unsigned, so negative indexes
+  panic too. Array literals reserve slots first and register the
+  name only after the literal, so the initializer still sees any
+  outer variable it shadows.
 - No libc: file I/O and errors are raw `open`/`read`/`write`/`exit`
   syscalls. Syscalls clobber only `rcx`/`r11`.
 
 ## Language subset (current)
 
-`i64`; `fn` with ≤6 params (`mut` params allowed); `let` / `let mut`;
+`i64` and `[i64; N]` arrays (list/repeat literals, `.len()`,
+bounds-checked index reads/writes, element compound assignment);
+`fn` with ≤6 params (`mut` params allowed); `let` / `let mut`;
 assignment and compound assignment; `if`/`else if`/`else`, `while`,
 `loop`, `break`, `continue`; nested blocks, lexical scope, shadowing;
 `return`; unary `-`/`!`/`+`; `+ - * / %`, `< > <= >= == !=`,
@@ -74,15 +83,16 @@ parentheses; calls (nested/recursive, plus call statements);
 
 ## Current limits (marked in `ferroc.s`)
 
-- Fixed 256-byte frame per function, max 32 live vars per function,
-  max 32 nested loops.
+- Fixed 256-byte frame per function: 32 i64 slots shared by scalars
+  and array elements, max 32 live vars, max 32 nested loops.
 - Max 6 args (stack args TODO), identifiers ≤63 chars, source ≤64 KiB,
   generated assembly ≤1 MiB.
-- No types beyond `i64` yet (`true`/`false` and comparisons are
-  i64 1/0 until `bool` becomes a distinct type); no arrays/references
-  yet — so no borrow checking yet. The runtime `_ferro_panic` handler
-  (message + exit 1) is already in place for the bounds checks that
-  come next.
+- No types beyond `i64` / `[i64; N]` yet (`true`/`false` and
+  comparisons are i64 1/0 until `bool` becomes a distinct type).
+  Arrays are local only: no references/slices yet, so they cannot be
+  passed to or returned from functions, copied whole, or borrowed —
+  that is the borrow-checker slice. Bounds failures panic via
+  `_ferro_panic` (message + exit 1).
 - Function signatures are not yet checked across calls (an unknown
   callee fails at link time, not compile time).
 - Errors are specific one-liners (undefined variable, immutable
@@ -90,15 +100,14 @@ parentheses; calls (nested/recursive, plus call statements);
 
 ## Roadmap — memory safety first, in asm
 
-1. Bounds-checked arrays — `a[i]` emits a compare + `jae _ferro_panic`;
-   variable-sized slots in the frame allocator.
-2. Borrow checker in `ferroc.s` — `&T`/`&mut T`, deref, move semantics,
-   conflict checks at borrow/mutation points. The hard core of
-   "safe as Rust", designed directly in assembly.
-3. `unsafe { }`, raw pointers, MMIO, inline assembly — explicit only.
-4. `i32`/`u8`/`bool` as distinct types, structs, enums/`Option<T>`,
-   slices, `match`, `for`.
-5. Exact frame sizing; stack arguments beyond 6; error positions;
+1. References, slices and the borrow checker in `ferroc.s` —
+   `&T`/`&mut T`, `&[i64]`, deref, move semantics, conflict checks at
+   borrow/mutation points. The hard core of "safe as Rust", designed
+   directly in assembly.
+2. `unsafe { }`, raw pointers, MMIO, inline assembly — explicit only.
+3. `i32`/`u8`/`bool` as distinct types, structs, enums/`Option<T>`,
+   `match`, `for`.
+4. Exact frame sizing; stack arguments beyond 6; error positions;
    function-signature checking.
-6. Self-hosting: port `ferroc.s` to Ferrum source compiled by `ferroc`
+5. Self-hosting: port `ferroc.s` to Ferrum source compiled by `ferroc`
    itself, bootstrapped by the current asm version.

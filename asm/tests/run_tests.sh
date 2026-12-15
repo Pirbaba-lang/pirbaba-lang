@@ -58,10 +58,33 @@ check_fails() {
     else PASS=$((PASS + 1)); fi
 }
 
+# check_panic -- the program must compile, then panic at runtime:
+# exit 1 with the bounds-check message on stderr
+check_panic() {
+    cat > "$TMP/prog.f"
+    if ! "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "ferroc rejected a valid program: $(cat "$TMP/err")"; return
+    fi
+    if ! as "$TMP/prog.s" -o "$TMP/prog.o" 2>"$TMP/err"; then
+        report_fail "generated asm does not assemble: $(cat "$TMP/err")"; return
+    fi
+    if ! ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog" 2>"$TMP/err"; then
+        report_fail "link failed: $(cat "$TMP/err")"; return
+    fi
+    "$TMP/prog" 2>"$TMP/err"
+    local got=$?
+    if [ "$got" -eq 1 ] && grep -q "panic: array index out of bounds" "$TMP/err"; then
+        PASS=$((PASS + 1))
+    else
+        report_fail "expected bounds panic (exit 1 + message), got exit $got: $(cat "$TMP/err")"
+    fi
+}
+
 # ---- the shipped examples -------------------------------------------
 check_file 42 "$ASM_DIR/../examples/forty_two.f"
 check_file 42 "$ASM_DIR/../examples/helpers.f"
 check_file 42 "$ASM_DIR/../examples/control_flow.f"
+check_file 42 "$ASM_DIR/../examples/arrays.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -406,6 +429,247 @@ fn bad(x: i64) -> i64 {
     return x;
 }
 fn main() -> i64 { return bad(1); }
+EOF
+
+# ---- bounds-checked arrays -------------------------------------------
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 3] = [10, 20, 12];
+    return a[0] + a[1] + a[2];
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 6] = [7; 6];
+    let mut total: i64 = 0;
+    let mut i: i64 = 0;
+    while i < a.len() {
+        total += a[i];
+        i += 1;
+    }
+    return total;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 3] = [1, 2, 3];
+    a[0] = 10;
+    a[1] += 20;
+    a[2] *= 4;
+    a[2] -= 2;
+    return a[0] + a[1] + a[2];
+}
+EOF
+check 42 <<'EOF'
+fn add(x: i64, y: i64) -> i64 { return x + y; }
+fn main() -> i64 {
+    let idx: [i64; 2] = [1, 0];
+    let a: [i64; 3] = [40, 2, 0];
+    return a[idx[0]] + a[add(0, 0)];
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let mut total: i64 = 0;
+    {
+        let a: [i64; 2] = [20, 0];
+        total += a[0];
+    }
+    {
+        let a: [i64; 2] = [22, 0];
+        total += a[0];
+    }
+    return total;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 0] = [];
+    return a.len() + 42;
+}
+EOF
+check 42 <<'EOF'
+fn double(x: i64) -> i64 { return x + x; }
+fn main() -> i64 {
+    let a: [i64; 3] = [double(10), 20, 2,];
+    return a[0] + a[1] + a[2];
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 32] = [7; 32];
+    return a[31] + 35;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 1;
+    let a: [i64; 31] = [1; 31];
+    return x + a[30] + 40;
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 1] = [40];
+    let a: [i64; 1] = [a[0] + 2];
+    return a[0];
+}
+EOF
+
+check 42 <<'EOF'
+fn add(x: i64, y: i64) -> i64 { return x + y; }
+fn main() -> i64 {
+    let mut a: [i64; 2] = [0; 2];
+    a[add(0, 1)] += add(40, 2);
+    return a[1];
+}
+EOF
+check 42 <<'EOF'
+fn add(x: i64, y: i64) -> i64 { return x + y; }
+fn main() -> i64 {
+    let a: [i64; 2] = [20, 22];
+    return add(a[0], a[1]);
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 0] = [];
+    let x: i64 = 42;
+    return x + a.len();
+}
+EOF
+check 42 <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 1] = [40];
+    let a: i64 = a[0] + 2;
+    return a;
+}
+EOF
+
+# ---- array bounds panics (runtime, not compile time) -------------------
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 3] = [1, 2, 3];
+    return a[3];
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 3] = [1, 2, 3];
+    let i: i64 = 0 - 1;
+    return a[i];
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 3] = [1, 2, 3];
+    a[3] = 42;
+    return a[0];
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 3] = [1, 2, 3];
+    a[0 - 1] += 42;
+    return a[0];
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 0] = [];
+    return a[0];
+}
+EOF
+check_panic <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 3] = [1, 2, 3];
+    let mut i: i64 = 0;
+    let mut total: i64 = 0;
+    while i <= a.len() {
+        total += a[i];
+        i += 1;
+    }
+    return total;
+}
+EOF
+
+# ---- array type errors ---------------------------------------------------
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [1, 2];
+    a[0] = 42;
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 3] = [1, 2];
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [1, 2, 3];
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 3] = [0; 2];
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    return x[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [40, 2];
+    return a;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let mut a: [i64; 2] = [40, 2];
+    a = 42;
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 2] = [40, 2];
+    let b: [i64; 2] = a;
+    return b[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 33] = [0; 33];
+    return a[0];
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let a: [i64; 32] = [0; 32];
+    let x: i64 = 42;
+    return x;
+}
+EOF
+check_fails <<'EOF'
+fn main() -> i64 {
+    let x: i64 = 42;
+    return x.len();
+}
+EOF
+check_fails <<'EOF'
+fn id(x: i64) -> i64 { return x; }
+fn main() -> i64 {
+    let a: [i64; 2] = [40, 2];
+    return id(a);
+}
 EOF
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
