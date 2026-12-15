@@ -1,11 +1,48 @@
 // Ferrum শেখার পাতা — সব পাঠ এখানে রাখা আছে।
 // নতুন ফিচার এলে: নিচের lessons-এ নতুন পাঠ যোগ করো (বা পুরোনো পাঠ ঠিক করো)
 // আর updates-এর একদম উপরে সহজ বাংলায় খবরটা লিখে দাও। প্রতি কমিটেই!
+// ডিজাইন নিয়ম: কোথাও ইমোজি নয় — শুধু SVG আইকন (নিচের ICONS)।
+
+const ICONS = {
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  box: '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  pencil: '<path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
+  branch: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 9v6M18 9a9 9 0 0 1-9 9"/>',
+  repeat: '<path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  puzzle: '<path d="M10 3a2 2 0 1 1 4 0v2h7v7h-2a2 2 0 1 0 0 4h2v5H9v-2a2 2 0 1 0-4 0H3V9h5V7a2 2 0 1 1 2-2z" transform="scale(0.92) translate(1 1)"/>',
+  layers: '<path d="M12 2l10 6-10 6L2 8z"/><path d="M2 14l10 6 10-6"/>',
+  book: '<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>',
+  window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/>',
+  shield: '<path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+  alert: '<path d="M12 3L2 20h20z"/><path d="M12 10v4M12 17.5h.01"/>',
+  bell: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/>',
+  hammer: '<path d="M14 5l5 5M11 8l5-5 3 3-5 5zM11 8L3 16l5 5 8-8"/>',
+  backpack: '<path d="M6 21V9a6 6 0 0 1 12 0v12z"/><path d="M6 21h12M9 21v-6h6v6M9 9a3 3 0 0 1 6 0"/>',
+  dice: '<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.3" fill="currentColor" stroke="none"/>',
+  flask: '<path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2"/><path d="M8.5 2h7M7 15h10"/>',
+  map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2z"/><path d="M9 4v14M15 6v14"/>',
+  check: '<path d="M20 6L9 17l-5-5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  code: '<path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2 2 9.3l6.9-1z"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.6-3 4M12 17.5h.01"/>',
+  arrowLeft: '<path d="M19 12H5M12 19l-7-7 7-7"/>',
+  arrowRight: '<path d="M5 12h14M12 5l7 7-7 7"/>',
+  sparkle: '<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
+  lightbulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.8.7 1 1.5 1 2.5h6c0-1 .2-1.8 1-2.5A6 6 0 0 0 12 3z"/>',
+};
+
+function icon(name, cls) {
+  return `<svg class="icon ${cls || ""}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
 
 const lessons = [
   {
     id: "computer",
-    icon: "🤖",
+    icon: "cpu",
     title: "কম্পিউটার আর প্রোগ্রাম কী?",
     subtitle: "শুরুটা এখান থেকে",
     story: "কম্পিউটার হলো খুব বাধ্য একটা রোবট। সে নিজে নিজে কিছু ভাবে না। তুমি যা বলবে, ঠিক তাই করবে — খুব তাড়াতাড়ি, একদম ভুল না করে। কিন্তু রোবটটা মানুষের ভাষা বোঝে না। তাই দরকার একটা ভাষা, যেটা দিয়ে তুমি ওকে কাজ বলতে পারো। Ferrum হলো সেই ভাষাগুলোর একটা।",
@@ -32,7 +69,7 @@ const lessons = [
   },
   {
     id: "box",
-    icon: "📦",
+    icon: "box",
     title: "let — নাম দেওয়া বাক্স",
     subtitle: "সংখ্যা রেখে দেওয়া",
     story: "মনে করো তোমার কাছে একটা বাক্স আছে। বাক্সের গায়ে নাম লিখে দিলে — যেমন ‘আপেল’। তারপর বাক্সে ১০টা আপেল রাখলে। পরে ‘আপেল’ বললেই বোঝা যাবে কোন বাক্সের কথা হচ্ছে। প্রোগ্রামে এই বাক্স বানানোর শব্দ হলো let।",
@@ -59,7 +96,7 @@ const lessons = [
   },
   {
     id: "mut",
-    icon: "✏️",
+    icon: "pencil",
     title: "let mut — বদলানো যায় এমন বাক্স",
     subtitle: "mut মানে বদলানো যাবে",
     story: "কিছু বাক্সে তালা দেওয়া থাকে (সাধারণ let)। আবার কিছু বাক্স খোলা রাখতে হয়, কারণ ভেতরের জিনিস বারবার বদলাতে হবে — যেমন খেলার স্কোর। বাক্স খোলা রাখতে চাইলে লিখতে হয় let mut। mut এসেছে mutable থেকে, মানে ‘বদলানো যায়’।",
@@ -86,7 +123,7 @@ const lessons = [
   },
   {
     id: "if",
-    icon: "🚦",
+    icon: "branch",
     title: "if / else — সিদ্ধান্ত নেওয়া",
     subtitle: "যদি… তাহলে… নাহলে…",
     story: "তুমি প্রতিদিন সিদ্ধান্ত নাও: ‘যদি বৃষ্টি হয়, তাহলে ছাতা নেব; নাহলে নেব না।’ প্রোগ্রামেও এমন সিদ্ধান্ত লাগে। if মানে ‘যদি’, else মানে ‘নাহলে’।",
@@ -114,7 +151,7 @@ const lessons = [
   },
   {
     id: "loop",
-    icon: "🔁",
+    icon: "repeat",
     title: "while আর loop — একই কাজ বারবার",
     subtitle: "পুনরাবৃত্তি",
     story: "মনে করো তোমাকে ১ থেকে ৪২ পর্যন্ত গুনতে হবে। একই কাজ বারবার হাতে লেখা বোকামি। লুপ (loop) মানে: একই কাজ ঘুরে ঘুরে করো, যতক্ষণ না থামার সময় হয়। যেমন মাঠে দৌড়ের চক্কর।",
@@ -141,7 +178,7 @@ const lessons = [
   },
   {
     id: "function",
-    icon: "🧩",
+    icon: "puzzle",
     title: "fn — সাহায্যকারী বন্ধু (ফাংশন)",
     subtitle: "কাজ ভাগ করে দেওয়া",
     story: "বড় কাজ একা করা কঠিন। তুমি বন্ধুদের ছোট ছোট কাজ ভাগ করে দাও: ‘তুই যোগ কর, তুই গুণ কর।’ প্রোগ্রামে এই সাহায্যকারী বন্ধুর নাম ফাংশন (function)। fn দিয়ে নতুন বন্ধু বানানো হয়।",
@@ -168,7 +205,7 @@ const lessons = [
   },
   {
     id: "array",
-    icon: "🗄️",
+    icon: "layers",
     title: "অ্যারে [i64; N] — সারি বাঁধা তাক",
     subtitle: "অনেক সংখ্যা একসঙ্গে",
     story: "একটা বাক্সে একটা সংখ্যা থাকে। কিন্তু যদি অনেক সংখ্যা রাখতে হয়? তখন লাগে তাকওয়ালা আলমারি — সারি বাঁধা অনেকগুলো খোপ। প্রোগ্রামে এর নাম অ্যারে (array)। প্রতিটা খোপের নম্বর আছে, গোনা শুরু হয় 0 থেকে!",
@@ -196,7 +233,7 @@ const lessons = [
   },
   {
     id: "reference",
-    icon: "📖",
+    icon: "book",
     title: "রেফারেন্স & — বই ধার দেওয়া",
     subtitle: "কপি না করে দেখতে দেওয়া",
     story: "তোমার কাছে একটা গল্পের বই আছে। বন্ধু পড়তে চাইলে তুমি পুরো বই ফটোকপি করে দাও না — বইটা ধার দাও। বন্ধু পড়ে ফেরত দেয়। Ferrum-এ ধার দেওয়ার চিহ্ন হলো &। যাকে ধার দেওয়া হলো, সে আসল জিনিসটাই দেখে, কপি নয়।",
@@ -224,7 +261,7 @@ const lessons = [
   },
   {
     id: "slice",
-    icon: "🪟",
+    icon: "window",
     title: "স্লাইস &[i64] — জানালা দিয়ে দেখা",
     subtitle: "অ্যারের একটা অংশ",
     story: "আলমারির সব খোপ না দেখিয়ে যদি শুধু মাঝের কয়েকটা খোপ দেখাতে চাও? তখন জানালা খুলে দাও — জানালা দিয়ে ওই অংশটাই দেখা যাবে। Ferrum-এ এই জানালার নাম স্লাইস (slice): &[i64]।",
@@ -252,7 +289,7 @@ const lessons = [
   },
   {
     id: "borrow-checker",
-    icon: "👮",
+    icon: "shield",
     title: "Borrow checker — ট্রাফিক পুলিশ",
     subtitle: "ধারের নিয়ম পাহারা দেয়",
     story: "রাস্তায় ট্রাফিক পুলিশ না থাকলে সবাই একসঙ্গে ঢুকে জ্যাম বাধাবে। Ferrum-এর ভেতরে একজন পুলিশ আছে — borrow checker। সে দেখে: ধার দেওয়ার নিয়ম কেউ ভাঙছে কিনা। নিয়ম ভাঙলে প্রোগ্রাম চলার আগেই সে থামিয়ে দেয়।",
@@ -281,7 +318,7 @@ const lessons = [
   },
   {
     id: "unsafe",
-    icon: "⚠️",
+    icon: "alert",
     title: "unsafe আর raw pointer — বিপজ্জনক দরজা",
     subtitle: "বড়দের কাজ, সাবধানে",
     story: "বাড়িতে কিছু জায়গা থাকে যেখানে বাচ্চাদের যাওয়া নিষেধ — যেমন বিদ্যুতের মেইন সুইচ। কিন্তু মিস্ত্রির সেখানে যেতেই হয়। Ferrum-এ এমন জায়গার নাম unsafe। দরজায় বড় করে লেখা থাকে: ‘এখানে আমি নিজে দায়িত্ব নিচ্ছি।’",
@@ -310,7 +347,7 @@ const lessons = [
   },
   {
     id: "mmio",
-    icon: "🔔",
+    icon: "bell",
     title: "MMIO — হার্ডওয়্যারের দরজায় ঘণ্টা",
     subtitle: "volatile_read / volatile_write",
     story: "কম্পিউটারের ভেতরে অনেক যন্ত্র থাকে — পর্দা, কিবোর্ড, বাতি। প্রতিটা যন্ত্রের একটা করে বিশেষ ঠিকানা আছে। সেই ঠিকানায় সংখ্যা লিখলেই যন্ত্র কাজ করে — যেমন দরজার ঘণ্টা বাজানো। এই কায়দার নাম MMIO (memory-mapped I/O)।",
@@ -337,7 +374,7 @@ const lessons = [
   },
   {
     id: "assembly",
-    icon: "🏗️",
+    icon: "hammer",
     title: "ferroc নিজে কীভাবে বানানো?",
     subtitle: "assembly আর self-hosting",
     story: "অনুবাদক ferroc নিজে লেখা হয়েছে assembly দিয়ে — রোবটের সবচেয়ে কাছের ভাষায়, যেখানে প্রতিটা ছোট্ট কাজ আলাদা করে বলতে হয়। এটা অনেক পরিশ্রমের, কিন্তু এতে কোনো লুকানো সাহায্যকারী নেই: পুরো যন্ত্রটা চোখে দেখা যায়।",
@@ -364,7 +401,7 @@ const lessons = [
   },
   {
     id: "struct",
-    icon: "🎒",
+    icon: "backpack",
     title: "struct — এক ব্যাগে অনেক জিনিস",
     subtitle: "নাম দেওয়া খোপওয়ালা ব্যাগ",
     story: "স্কুলের ব্যাগে অনেক খোপ থাকে: একটায় বই, একটায় পানির বোতল, একটায় টিফিন। প্রতিটা খোপের নাম আছে। struct হলো ঠিক এমন ব্যাগ: একটা জিনিসের সব তথ্য একসঙ্গে, প্রতিটার আলাদা নাম। যেমন একটা বিন্দু (Point) মানেই তার x আর y — দুটো সংখ্যা এক ব্যাগে।",
@@ -392,7 +429,7 @@ const lessons = [
   },
   {
     id: "enum-match",
-    icon: "🎲",
+    icon: "dice",
     title: "enum আর match — এটা, নাকি ওটা?",
     subtitle: "একটা জিনিস, অনেক রূপ",
     story: "মনে করো একটা আকৃতি: হয় গোল (Circle), নয় চারকোনা (Square), নয়তো কিছুই না (Empty)। একসঙ্গে দুটো হতে পারে না। enum দিয়ে এমন ‘হয় এটা, নয় ওটা’ জিনিস বানানো যায়। আর match হলো সেই জিনিসটা দেখে সিদ্ধান্ত নেওয়া: গোল হলে এই কাজ, চারকোনা হলে ওই কাজ।",
@@ -420,7 +457,7 @@ const lessons = [
   },
   {
     id: "tests",
-    icon: "🧪",
+    icon: "flask",
     title: "টেস্ট আর CI — পরীক্ষা দিয়ে যাচাই",
     subtitle: "ভুল ধরার জাল",
     story: "পরীক্ষার আগে তুমি নিজে নিজে প্রশ্ন করে উত্তর মিলিয়ে দেখো। প্রোগ্রামের জন্যও তেমন পরীক্ষা থাকে — টেস্ট (test)। প্রতিটা টেস্ট একটা ছোট প্রোগ্রাম চালিয়ে দেখে উত্তর ঠিক আছে কিনা।",
@@ -447,7 +484,7 @@ const lessons = [
   },
   {
     id: "roadmap",
-    icon: "🗺️",
+    icon: "map",
     title: "এরপর কী আসছে?",
     subtitle: "Ferrum-এর ভবিষ্যৎ মানচিত্র",
     story: "Ferrum এখন ছোট্ট চারাগাছ। বড় হতে হলে আরও অনেক কিছু শিখতে হবে। প্রতিটা নতুন জিনিস এলে এই পাতায় নতুন পাঠ যোগ হবে — তুমি শুধু এসে পড়লেই হবে।",
@@ -478,32 +515,37 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
-    title: "🎒 struct, enum আর match এলো!",
+    title: "শেখার পাতা নতুন সাজে — আর Ferrum-এর বড় মানচিত্র তৈরি!",
+    body: "শেখার পাতার ডিজাইন এখন প্রিমিয়াম: গাঢ় লোহার রঙ, তামার আভা, আর কোথাও ইমোজি নেই — সব জায়গায় পরিষ্কার SVG আইকন। সঙ্গে Ferrum-এর পুরো রোডম্যাপ (ROADMAP.md) তৈরি হলো: কোন ধাপে কী আসবে, শেষ গন্তব্য self-hosting। পাঠ: ‘এরপর কী আসছে?’।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
+    title: "struct, enum আর match এলো!",
     body: "এখন নাম দেওয়া খোপওয়ালা ব্যাগ (struct Point { x, y }) বানানো যায়, ‘হয় এটা নয় ওটা’ জিনিস (enum Shape { Circle(i64), Empty }) বানানো যায়, আর match দিয়ে সব রূপ সামলাতে হয় — একটা বাদ গেলে অনুবাদক থামিয়ে দেয়। Option { Some, None }-ও এখন চলে, তাই খালি (null) নিয়ে ভয় নেই। এই আকারগুলো দিয়েই একদিন Ferrum-এর অনুবাদক Ferrum দিয়েই লেখা হবে। পাঠ: ‘struct’ আর ‘enum আর match’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
-    title: "⚠️ unsafe, raw pointer আর MMIO এলো — সঙ্গে এই শেখার পাতা!",
+    title: "unsafe, raw pointer আর MMIO এলো — সঙ্গে এই শেখার পাতা!",
     body: "এখন Ferrum-এ ঠিকানার কাগজ (*mut i64) বানানো যায়, unsafe-এর ভেতরে সেই ঠিকানায় ঢোকা যায়, volatile_write/volatile_read দিয়ে যন্ত্রের দরজায় ঘণ্টা বাজানো যায়, আর 0x দিয়ে hex ঠিকানা লেখা যায়। আর আজ থেকে এই বাংলায় শেখার পাতাটাও চালু হলো — প্রতি কমিটে আপডেট হবে। পাঠ: ‘unsafe আর raw pointer’ আর ‘MMIO’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
-    title: "📖 রেফারেন্স, স্লাইস আর borrow checker এলো",
+    title: "রেফারেন্স, স্লাইস আর borrow checker এলো",
     body: "এখন বই ধার দেওয়ার মতো করে জিনিস ধার দেওয়া যায় (&, &mut), অ্যারের জানালা (স্লাইস &[i64]) দিয়ে ফাংশনে পাঠানো যায়, আর ট্রাফিক পুলিশ (borrow checker) ধারের গণ্ডগোল আগেই ধরে ফেলে। পাঠ: ‘রেফারেন্স’, ‘স্লাইস’, ‘Borrow checker’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
-    title: "🗄️ অ্যারে এলো — পাহারাদারসহ",
+    title: "অ্যারে এলো — পাহারাদারসহ",
     body: "সারি বাঁধা খোপের আলমারি [i64; N] তৈরি করা যায়। নেই এমন খোপ খুলতে গেলে পাহারাদার থামিয়ে দেয় (panic)। পাঠ: ‘অ্যারে’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
-    title: "🚦 সিদ্ধান্ত, লুপ আর বদলানো যায় এমন বাক্স",
+    title: "সিদ্ধান্ত, লুপ আর বদলানো যায় এমন বাক্স",
     body: "if/else দিয়ে সিদ্ধান্ত, while/loop দিয়ে বারবার কাজ, let mut দিয়ে বদলানো যায় এমন বাক্স — সব এলো। পাঠ: ‘let mut’, ‘if / else’, ‘while আর loop’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
-    title: "🌱 Ferrum-এর যাত্রা শুরু — আর বড় স্বপ্ন ঠিক হলো",
+    title: "Ferrum-এর যাত্রা শুরু — আর বড় স্বপ্ন ঠিক হলো",
     body: "assembly দিয়ে লেখা অনুবাদক ferroc তৈরি, প্রথম প্রোগ্রাম 42 উত্তর দিল। আর ঠিক হলো সবচেয়ে বড় স্বপ্ন: একদিন Ferrum নিজেই নিজেকে বানাবে (self-hosting)। পাঠ: ‘কম্পিউটার আর প্রোগ্রাম’, ‘ferroc নিজে কীভাবে বানানো?’।",
   },
 ];
@@ -548,15 +590,15 @@ function renderList() {
     button.type = "button";
     button.className = "lesson-link" + (lesson.id === currentId ? " active" : "");
     button.innerHTML =
-      `<span>${lesson.icon}</span>` +
+      `<span class="lesson-icon">${icon(lesson.icon)}</span>` +
       `<span><strong>${toBn(index + 1)}. ${escapeHtml(lesson.title)}</strong>` +
       `<small>${escapeHtml(lesson.subtitle)}</small></span>` +
-      (done.has(lesson.id) ? `<span class="done-mark">✅</span>` : "");
+      (done.has(lesson.id) ? `<span class="done-mark">${icon("check")}</span>` : "");
     button.addEventListener("click", () => selectLesson(lesson.id, true));
     lessonList.appendChild(button);
   });
   if (!lessonList.children.length) {
-    lessonList.innerHTML = "<p>😢 এমন পাঠ পেলাম না। অন্য শব্দ দিয়ে খুঁজো।</p>";
+    lessonList.innerHTML = `<p class="empty-note">${icon("search")} এমন পাঠ পেলাম না। অন্য শব্দ দিয়ে খুঁজো।</p>`;
   }
 }
 
@@ -565,24 +607,24 @@ function renderLesson() {
   const lesson = lessons[index];
   const isDone = done.has(lesson.id);
   lessonEl.innerHTML = `
-    <p class="kicker">${lesson.icon} পাঠ ${toBn(index + 1)} / ${toBn(lessons.length)} · ${escapeHtml(lesson.subtitle)}</p>
+    <p class="kicker">${icon(lesson.icon)} পাঠ ${toBn(index + 1)} / ${toBn(lessons.length)} · ${escapeHtml(lesson.subtitle)}</p>
     <h2>${escapeHtml(lesson.title)}</h2>
-    <div class="story"><h3>📖 গল্প দিয়ে বুঝি</h3><p>${escapeHtml(lesson.story)}</p></div>
-    <h3>🔍 কোনটা কী, বিস্তারিত</h3>
+    <div class="story"><h3>${icon("book")} গল্প দিয়ে বুঝি</h3><p>${escapeHtml(lesson.story)}</p></div>
+    <h3>${icon("search")} কোনটা কী, বিস্তারিত</h3>
     <ul>${lesson.what.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
     <div class="code-head">
-      <h3>💻 কোডে দেখো</h3>
-      <button class="copy-button" type="button" id="copyCode">📋 কপি করো</button>
+      <h3>${icon("code")} কোডে দেখো</h3>
+      <button class="copy-button" type="button" id="copyCode">${icon("copy")} কপি করো</button>
     </div>
     <pre><code>${escapeHtml(lesson.code)}</code></pre>
-    <h3>🧾 লাইন ধরে ধরে মানে</h3>
+    <h3>${icon("list")} লাইন ধরে ধরে মানে</h3>
     <ul class="line-list">${lesson.lines.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
-    ${lesson.warning ? `<div class="warning"><h3>⚠️ সাবধান</h3><p>${escapeHtml(lesson.warning)}</p></div>` : ""}
-    <div class="remember"><h3>⭐ মনে রাখো</h3><p>${escapeHtml(lesson.remember)}</p></div>
-    <h3>🎲 নিজে চেষ্টা করো</h3>
+    ${lesson.warning ? `<div class="warning"><h3>${icon("alert")} সাবধান</h3><p>${escapeHtml(lesson.warning)}</p></div>` : ""}
+    <div class="remember"><h3>${icon("star")} মনে রাখো</h3><p>${escapeHtml(lesson.remember)}</p></div>
+    <h3>${icon("target")} নিজে চেষ্টা করো</h3>
     <p>${escapeHtml(lesson.tryIt)}</p>
     <div class="quiz">
-      <h3>❓ ছোট্ট কুইজ</h3>
+      <h3>${icon("help")} ছোট্ট কুইজ</h3>
       <p><strong>${escapeHtml(lesson.quiz.q)}</strong></p>
       <div class="quiz-options">
         ${lesson.quiz.options.map((option, i) =>
@@ -592,17 +634,17 @@ function renderLesson() {
     </div>
     <div class="lesson-actions">
       <button class="button ${isDone ? "" : "primary"}" type="button" id="doneButton">
-        ${isDone ? "✅ এই পাঠ শেষ — আবার পড়তে চাইলে পড়ো" : "✔️ বুঝেছি, শেষ করলাম"}
+        ${isDone ? icon("check") + " এই পাঠ শেষ — আবার পড়তে চাইলে পড়ো" : icon("check") + " বুঝেছি, শেষ করলাম"}
       </button>
-      ${index > 0 ? `<button class="button" type="button" id="prevButton">⬅ আগের পাঠ</button>` : ""}
-      ${index < lessons.length - 1 ? `<button class="button" type="button" id="nextButton">পরের পাঠ ➡</button>` : ""}
+      ${index > 0 ? `<button class="button" type="button" id="prevButton">${icon("arrowLeft")} আগের পাঠ</button>` : ""}
+      ${index < lessons.length - 1 ? `<button class="button" type="button" id="nextButton">পরের পাঠ ${icon("arrowRight")}</button>` : ""}
     </div>
   `;
 
   document.getElementById("copyCode").addEventListener("click", async (event) => {
     try {
       await navigator.clipboard.writeText(lesson.code);
-      event.target.textContent = "✅ কপি হয়েছে";
+      event.target.innerHTML = icon("check") + " কপি হয়েছে";
     } catch {
       event.target.textContent = "কপি করা গেল না";
     }
@@ -617,10 +659,10 @@ function renderLesson() {
       });
       if (picked === lesson.quiz.answer) {
         button.classList.add("correct");
-        result.textContent = "🎉 " + lesson.quiz.explain;
+        result.innerHTML = icon("sparkle") + " " + escapeHtml(lesson.quiz.explain);
       } else {
         button.classList.add("wrong");
-        result.textContent = "🙂 হয়নি, আরেকবার ভাবো তো!";
+        result.innerHTML = icon("lightbulb") + " হয়নি, আরেকবার ভাবো তো!";
       }
     });
   });
