@@ -87,12 +87,12 @@ _start:
     # read the whole file into src_buf                 SYS_read = 0
 .Lstart_read_loop:
     mov rax, [src_len]
-    cmp rax, 65536
+    cmp rax, 262144
     jae .Lstart_src_big
     mov rdi, [in_fd]
     lea rsi, [src_buf]
     add rsi, rax                # cursor = src_buf + src_len
-    mov rdx, 65536
+    mov rdx, 262144
     sub rdx, rax                # remaining space
     xor eax, eax                # SYS_read
     syscall
@@ -103,6 +103,7 @@ _start:
     jmp .Lstart_read_loop
 .Lstart_read_done:
 
+    call expand_mods            # splice `mod name;` files in
     call parse_program          # <== the compiler lives here
 
     # open(output, O_WRONLY|O_CREAT|O_TRUNC=577, 0644=420)
@@ -2436,6 +2437,254 @@ scan_one_signature:
 .Lsos_fail:
     lea rdi, [msg_unexpected]
     jmp fail
+
+# expand_mods: include-style modules.  A line `mod name;` is
+# replaced by the contents of name.f beside the input file.
+# Repeated passes (max 8) allow modules to include modules.
+expand_mods:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15, 8                  # passes left
+.Lem_pass:
+    mov qword ptr [exp_len], 0
+    xor r12d, r12d              # src cursor
+    xor r13d, r13d              # expanded any mod this pass?
+.Lem_line:
+    cmp r12, [src_len]
+    jae .Lem_pass_done
+    # find line end in r14
+    mov r14, r12
+.Lem_find_eol:
+    cmp r14, [src_len]
+    jae .Lem_have_line
+    lea rax, [src_buf]
+    cmp byte ptr [rax+r14], 10
+    je .Lem_have_line
+    inc r14
+    jmp .Lem_find_eol
+.Lem_have_line:
+    # check for `mod name;` (leading blanks allowed)
+    mov rbx, r12
+.Lem_skip_blank:
+    cmp rbx, r14
+    jae .Lem_copy_line
+    lea rax, [src_buf]
+    movzx eax, byte ptr [rax+rbx]
+    cmp al, ' '
+    je .Lem_blank
+    cmp al, 9
+    jne .Lem_check_mod
+.Lem_blank:
+    inc rbx
+    jmp .Lem_skip_blank
+.Lem_check_mod:
+    lea rax, [src_buf]
+    cmp byte ptr [rax+rbx], 'm'
+    jne .Lem_copy_line
+    cmp byte ptr [rax+rbx+1], 'o'
+    jne .Lem_copy_line
+    cmp byte ptr [rax+rbx+2], 'd'
+    jne .Lem_copy_line
+    cmp byte ptr [rax+rbx+3], ' '
+    jne .Lem_copy_line
+    add rbx, 4
+.Lem_skip_blank2:
+    cmp rbx, r14
+    jae .Lem_mod_syntax
+    lea rax, [src_buf]
+    cmp byte ptr [rax+rbx], ' '
+    jne .Lem_mod_name
+    inc rbx
+    jmp .Lem_skip_blank2
+.Lem_mod_name:
+    xor ecx, ecx                # name length
+.Lem_name_loop:
+    cmp rbx, r14
+    jae .Lem_mod_syntax
+    lea rax, [src_buf]
+    movzx eax, byte ptr [rax+rbx]
+    cmp al, ';'
+    je .Lem_name_done
+    cmp al, ' '
+    je .Lem_name_done
+    cmp rcx, 63
+    jae .Lem_mod_syntax
+    lea rdx, [mod_name]
+    mov [rdx+rcx], al
+    inc rcx
+    inc rbx
+    jmp .Lem_name_loop
+.Lem_name_done:
+    test rcx, rcx
+    jz .Lem_mod_syntax
+    lea rdx, [mod_name]
+    mov byte ptr [rdx+rcx], 0
+.Lem_skip_blank3:
+    cmp rbx, r14
+    jae .Lem_mod_syntax
+    lea rax, [src_buf]
+    cmp byte ptr [rax+rbx], ' '
+    jne .Lem_expect_semi
+    inc rbx
+    jmp .Lem_skip_blank3
+.Lem_expect_semi:
+    lea rax, [src_buf]
+    cmp byte ptr [rax+rbx], ';'
+    jne .Lem_mod_syntax
+    mov r13, 1
+    call lem_splice_module
+    lea r12, [r14+1]            # next line
+    jmp .Lem_line
+.Lem_copy_line:
+    # copy src[r12..r14] plus newline into exp_buf
+    mov rcx, r14
+    sub rcx, r12
+    inc rcx                     # include the newline (or EOF pad)
+    mov rax, [exp_len]
+    add rax, rcx
+    cmp rax, 262144
+    ja .Lem_too_big
+    xor edx, edx
+.Lem_copy_loop:
+    cmp rdx, rcx
+    jae .Lem_copied
+    lea rax, [src_buf]
+    add rax, r12
+    movzx eax, byte ptr [rax+rdx]
+    lea r8, [exp_buf]
+    add r8, [exp_len]
+    mov [r8+rdx], al
+    inc rdx
+    jmp .Lem_copy_loop
+.Lem_copied:
+    add [exp_len], rcx
+    lea r12, [r14+1]
+    jmp .Lem_line
+.Lem_pass_done:
+    test r13, r13
+    jz .Lem_done
+    # copy exp_buf back into src_buf
+    mov rcx, [exp_len]
+    mov [src_len], rcx
+    xor edx, edx
+.Lem_back_loop:
+    cmp rdx, rcx
+    jae .Lem_back_done
+    lea rax, [exp_buf]
+    movzx eax, byte ptr [rax+rdx]
+    lea r8, [src_buf]
+    mov [r8+rdx], al
+    inc rdx
+    jmp .Lem_back_loop
+.Lem_back_done:
+    dec r15
+    jnz .Lem_pass
+.Lem_done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.Lem_mod_syntax:
+    lea rdi, [msg_mod_syntax]
+    call fail
+.Lem_too_big:
+    lea rdi, [msg_src_big]
+    call fail
+
+# lem_splice_module: append <input-dir>/<mod_name>.f to exp_buf.
+lem_splice_module:
+    push rbx
+    push r12
+    # build path: directory part of in_path (up to last '/')
+    mov rsi, [in_path]
+    lea rdi, [mod_path]
+    xor ecx, ecx                # scan index
+    xor edx, edx                # length up to last '/'
+.Lem_path_scan:
+    movzx eax, byte ptr [rsi+rcx]
+    test al, al
+    jz .Lem_path_dir
+    cmp al, '/'
+    jne .Lem_path_next
+    lea rdx, [rcx+1]
+.Lem_path_next:
+    inc rcx
+    jmp .Lem_path_scan
+.Lem_path_dir:
+    xor ecx, ecx
+.Lem_path_copy_dir:
+    cmp rcx, rdx
+    jae .Lem_path_name
+    movzx eax, byte ptr [rsi+rcx]
+    mov [rdi+rcx], al
+    inc rcx
+    jmp .Lem_path_copy_dir
+.Lem_path_name:
+    lea rsi, [mod_name]
+    xor edx, edx
+.Lem_path_copy_name:
+    movzx eax, byte ptr [rsi+rdx]
+    test al, al
+    jz .Lem_path_ext
+    mov [rdi+rcx], al
+    inc rcx
+    inc rdx
+    jmp .Lem_path_copy_name
+.Lem_path_ext:
+    mov byte ptr [rdi+rcx], '.'
+    mov byte ptr [rdi+rcx+1], 'f'
+    mov byte ptr [rdi+rcx+2], 0
+    # open + read append
+    lea rdi, [mod_path]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 2
+    syscall
+    test rax, rax
+    js .Lem_mod_open_fail
+    mov rbx, rax                # fd
+.Lem_read_loop:
+    mov rax, [exp_len]
+    cmp rax, 262144
+    jae .Lem_too_big2
+    mov rdi, rbx
+    lea rsi, [exp_buf]
+    add rsi, rax
+    mov rdx, 262144
+    sub rdx, rax
+    xor eax, eax
+    syscall
+    test rax, rax
+    js .Lem_mod_open_fail
+    jz .Lem_read_done
+    add [exp_len], rax
+    jmp .Lem_read_loop
+.Lem_read_done:
+    mov rdi, rbx
+    mov eax, 3                  # SYS_close
+    syscall
+    # ensure a trailing newline separates the spliced file
+    mov rax, [exp_len]
+    cmp rax, 262144
+    jae .Lem_splice_done
+    lea rcx, [exp_buf]
+    mov byte ptr [rcx+rax], 10
+    inc qword ptr [exp_len]
+.Lem_splice_done:
+    pop r12
+    pop rbx
+    ret
+.Lem_mod_open_fail:
+    lea rdi, [msg_mod_open]
+    call fail
+.Lem_too_big2:
+    lea rdi, [msg_src_big]
+    call fail
 
 parse_program:
     mov qword ptr [label_counter], 0
@@ -7041,7 +7290,9 @@ msg_loc_line:   .asciz " (line "
 msg_loc_col:    .asciz ", column "
 msg_open_in:    .asciz "error: cannot open input file\n"
 msg_read:       .asciz "error: cannot read input file\n"
-msg_src_big:    .asciz "error: source file too large (max 65536 bytes)\n"
+msg_src_big:    .asciz "error: source file too large (max 262144 bytes)\n"
+msg_mod_open: .asciz "error: cannot open module file (mod name; needs name.f beside the input)\n"
+msg_mod_syntax: .asciz "error: malformed mod declaration (want: mod name;)\n"
 msg_out_big:    .asciz "error: generated assembly too large\n"
 msg_open_out:   .asciz "error: cannot create output file\n"
 msg_write:      .asciz "error: cannot write output file\n"
@@ -7291,7 +7542,11 @@ arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
     .bss
-src_buf:    .skip 65536
+src_buf:    .skip 262144
+exp_buf:    .skip 262144
+exp_len:    .skip 8
+mod_path:   .skip 512
+mod_name:   .skip 64
 out_buf:    .skip 1048576
 tok_name:   .skip 64
 fn_name:    .skip 64

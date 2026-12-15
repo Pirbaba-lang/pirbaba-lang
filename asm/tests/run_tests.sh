@@ -119,6 +119,7 @@ check_file 42 "$ASM_DIR/../examples/bitwise.f"
 check_file 42 "$ASM_DIR/../examples/bool.f"
 check_file 42 "$ASM_DIR/../examples/hello.f"
 check_file 42 "$ASM_DIR/../examples/types.f"
+check_file 42 "$ASM_DIR/../examples/modules/main.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1611,6 +1612,12 @@ fn seven(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 {
 fn main() -> i64 {
     return seven(0, 0, 0, 0, 0, 0, seven(0, 0, 0, 0, 0, 0, 42));
 }
+EOF
+
+# ---- modules ---------------------------------------------------------
+check_fails_with "cannot open module" <<'EOF'
+mod does_not_exist_xyz;
+fn main() -> i64 { return 42; }
 EOF
 
 # ---- error positions: line/column in every compiler error ----------

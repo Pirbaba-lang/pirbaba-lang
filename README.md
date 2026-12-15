@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 220 end-to-end tests
+$ make -C asm test            # 222 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
@@ -168,6 +168,9 @@ fn main() -> i64 {
   precedence; shift counts ≥ 64 or negative panic instead of
   masking), plus binary literals (`0b1010`, underscores allowed)
   alongside hex. Errors carry line/column positions
+- Include-style modules: a `mod util;` line splices `util.f`
+  (beside the input file) into the program; modules may include
+  modules. See `examples/modules/`
 - String literals and `&str`: `"Hi Ferrum!\n"` with escapes,
   `.len()`, bounds-checked byte indexing `s[0]`, pass-by-value fat
   pointers; bytes live in `.rodata`
