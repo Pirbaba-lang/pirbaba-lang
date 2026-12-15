@@ -1,4 +1,4 @@
-// std/vec.f -- growable vector of i64, written in Ferrum.
+// std/vec.pir -- growable vector of i64, written in Pirba.
 // Explicit ownership: vec_free releases the buffer (drop).
 // Include with:  mod ../../std/vec;
 

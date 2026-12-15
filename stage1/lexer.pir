@@ -1,6 +1,6 @@
-// stage1/lexer.f -- the Ferrum lexer, written in Ferrum.
+// stage1/lexer.pir -- the Pirba lexer, written in Pirba.
 //
-// Phase 2 (self-hosting): stage 0 (asm/ferroc.s) compiles this;
+// Phase 2 (self-hosting): stage 0 (asm/pirbac.s) compiles this;
 // eventually the whole compiler lives here and stage 0 is only
 // the auditable bootstrap seed.
 //

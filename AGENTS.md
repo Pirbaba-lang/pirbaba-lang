@@ -1,18 +1,18 @@
-# AGENTS.md — Ferrum project rules & the user's requirements
+# AGENTS.md — Pirba project rules & the user's requirements
 
 Instructions for any AI agent (or human) working in this folder.
 Read this before touching code.
 
 ## What the user wants (locked requirements — do not violate)
 
-Ferrum is a programming language the user is designing. Its goals,
+Pirba is a programming language the user is designing. Its goals,
 in the user's own words across this project's history:
 
 1. **Memory safety like Rust.** Ownership + borrow checking,
    no `null` (use `Option<T>`), bounds-checked indexing by default,
    no use-after-free / dangling references / data races. Errors must
    be caught at compile time wherever possible.
-2. **Memory & hardware control.** Ferrum must give the programmer
+2. **Memory & hardware control.** Pirba must give the programmer
    direct, C-like control over memory and hardware: raw pointers
    (`*T` / `*mut T`), precise stack/memory layout, memory-mapped
    hardware addresses, and eventually inline assembly / register
@@ -44,37 +44,37 @@ in the user's own words across this project's history:
    proven: direct assembly output, no LLVM, no C translation layer,
    no libc, no GC pauses, deterministic execution. Panics are
    abort-style (message + exit / trap), no unwinding.
-   *Portability:* Ferrum programs are portable source — the same
-   `.f` file compiles wherever a backend exists. Today the one
+   *Portability:* Pirba programs are portable source — the same
+   `.pir` file compiles wherever a backend exists. Today the one
    target is x86-64 Linux (System V ABI, GNU `as`/`ld`, syscalls
    only), and that must stay true: no libc or runtime dependencies
    may creep into compiled programs. Future targets (other
    architectures / OS ABIs) are added by retargeting **only the
    codegen backend** (instruction selection + register/ABI layer in
-   `ferroc`), never by forking parser/checker semantics. Truly
+   `pirbac`), never by forking parser/checker semantics. Truly
    target-specific code (MMIO addresses, inline asm) is explicit
    target-gated `unsafe` code per requirement 2, so portable
    programs remain portable.
-5. **Stage 0 is assembly; stage 1 onward is Ferrum** (roadmap,
+5. **Stage 0 is assembly; stage 1 onward is Pirba** (roadmap,
    adopted 2026-12-15). The bootstrap seed is hand-written x86-64
-   asm (`asm/ferroc.s`), syscalls only, grown only as far as the
-   subset the Ferrum-written compiler needs, then frozen.
+   asm (`asm/pirbac.s`), syscalls only, grown only as far as the
+   subset the Pirba-written compiler needs, then frozen.
    **No Python anywhere in this
    project** — the old Python prototype was deliberately deleted.
    Do not reintroduce Python (or other scripting glue) for the compiler,
    build, or tests. Build/test = `make -C asm` + shell tests.
 6. **Self-hosting is the endgame (user, 2026-12-15: "in future
-   ferrum will be written by ferrum itself").** The compiler will be
-   rewritten in Ferrum itself: the asm `ferroc` is stage 0 (the
-   bootstrap seed), it compiles the Ferrum-written compiler
+   pirba will be written by pirba itself").** The compiler will be
+   rewritten in Pirba itself: the asm `pirbac` is stage 0 (the
+   bootstrap seed), it compiles the Pirba-written compiler
    (stage 1), and that compiler then compiles itself (stage 2)
-   until asm is only the seed. Until then, `asm/ferroc.s` is the one
+   until asm is only the seed. Until then, `asm/pirbac.s` is the one
    true compiler source. Feature priority serves self-hosting:
    slices/strings, structs/enums/`match`, file/syscall std, modules
-   and dynamic collections are what writing the compiler in Ferrum
+   and dynamic collections are what writing the compiler in Pirba
    needs, so they outrank cosmetic features.
 7. **Easy to understand.** The user is learning compilers. Keep code
-   clear and commented (see the conventions header in `ferroc.s`),
+   clear and commented (see the conventions header in `pirbac.s`),
    explain changes in simple language, and be honest about status:
    never claim a feature works before it is implemented *and* tested.
 
@@ -83,7 +83,7 @@ in the user's own words across this project's history:
 
 ## Design pillars the user wants
 
-These are the user's specified design areas for Ferrum. They are
+These are the user's specified design areas for Pirba. They are
 **goals and requirements, not current features** — "Current state"
 below says what actually exists today. The locked requirements
 above (especially 1–4) always win if anything here conflicts.
@@ -112,7 +112,7 @@ above (especially 1–4) always win if anything here conflicts.
   future explicit std types. Metaprogramming (macros, `const`
   evaluation, generics) must stay compile-time, hygienic, and
   auditable — no runtime reflection, no hidden code generation.
-- **Ecosystem & Interoperability & Extensibility** — Ferrum must
+- **Ecosystem & Interoperability & Extensibility** — Pirba must
   interoperate with the existing world: stable C ABI (`extern "C"`),
   linking C/asm object files, calling existing libraries without
   a GC/runtime shim. Extensible by design: module/package system
@@ -128,10 +128,10 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~6,537 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/pirbac.s` (~6,537 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
   `asm/tests/run_tests.sh` (230 tests) and GitHub Actions CI.
-- Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
+- Runtime: `runtime.s` — `_start`, `exit` syscall, `_pirba_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
 - Language subset today: `i64`, distinct `bool` (conditions require it, explicit `as` casts), `[i64; N]` arrays (list/repeat
@@ -192,26 +192,26 @@ status column as slices land.
 ## Working rules
 
 - **Don't-stop order (user, 2026-12-15): work continues slice after
-  slice until Ferrum is genuinely number one** — "kaj cholte thakbe
+  slice until Pirba is genuinely number one** — "kaj cholte thakbe
   jotokkhon na eita ekdom 1 number moto hocche". Each verified slice
   merges to main and the next roadmap slice starts without waiting
   for a fresh order; report every slice's local tests and CI verdict
   as it lands. Only a user stop order pauses this.
-- The compiler is `asm/ferroc.s`; programs compile `.f` → `.s` →
+- The compiler is `asm/pirbac.s`; programs compile `.pir` → `.s` →
   (`as`/`ld` + `runtime.s`) → native binary. Emitted asm must stay
   AT&T syntax so plain `as file.s` accepts it (like `runtime.s`).
-- Follow the conventions at the top of `ferroc.s`: state in memory
+- Follow the conventions at the top of `pirbac.s`: state in memory
   globals, reload after calls, push values that must survive
   recursion, track emitted-program `depth` for call alignment.
 - Every feature lands with a test in `asm/tests/run_tests.sh` and a
   green `make -C asm test` run — verify by executing, then report
   results honestly, including failures. The user ordered everything
-  built locally for Ferrum (2026-12-15); CI runs the same suite.
+  built locally for Pirba (2026-12-15); CI runs the same suite.
 - Update `README.md` / `asm/README-ASM.md` limits and this file's
   "Current state" whenever implemented features change.
 - **Bangla learning section, updated in EVERY commit (user order,
   2026-12-15).** `learning/` is an HTML/CSS/JS site that teaches
-  Ferrum in simple Bangla a 10-year-old can understand (story →
+  Pirba in simple Bangla a 10-year-old can understand (story →
   detailed what-is-what → code → line-by-line meaning → remember →
   try it → quiz). Every commit that adds or changes a feature must,
   in the same commit: add/fix the matching lesson in
@@ -224,5 +224,5 @@ status column as slices land.
   (dark iron/forge theme, copper accent, refined type and spacing;
   still simple enough for a 10-year-old to read).
 - Keep artifacts clean: no `*.o`, generated binaries, or `__pycache__`
-  left in the tree (`.gitignore` covers them; `asm/ferroc` is the
+  left in the tree (`.gitignore` covers them; `asm/pirbac` is the
   one built binary that may stay).

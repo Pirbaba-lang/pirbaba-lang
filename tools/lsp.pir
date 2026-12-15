@@ -1,4 +1,4 @@
-// tools/lsp.f -- minimal Ferrum language server, written in Ferrum.
+// tools/lsp.pir -- minimal Pirba language server, written in Pirba.
 // Speaks JSON-RPC over stdio: initialize -> capabilities,
 // shutdown -> null, exit -> exit 0.
 mod ../std/io;
@@ -50,7 +50,7 @@ fn main() -> i64 {
                 return 0;
             }
             if contains(buf as i64, n, "\"initialize\"") {
-                reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"ferrum-lsp\",\"version\":\"0.1.0\"}}}");
+                reply("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1},\"serverInfo\":{\"name\":\"pirba-lsp\",\"version\":\"0.1.0\"}}}");
             }
             if contains(buf as i64, n, "\"shutdown\"") {
                 reply("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}");

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# End-to-end tests for ferroc, the Ferrum compiler written in assembly.
-# ferroc compiles a snippet, as/ld link it with runtime.s, we run the
+# End-to-end tests for pirbac, the Pirba compiler written in assembly.
+# pirbac compiles a snippet, as/ld link it with runtime.s, we run the
 # binary and check its exit code.
 # Run it (from anywhere):  ./tests/run_tests.sh     or `make test`
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ASM_DIR="$(cd "$HERE/.." && pwd)"
-FERROC="$ASM_DIR/ferroc"
+PIRBAC="$ASM_DIR/pirbac"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -21,9 +21,9 @@ report_fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 # check <expected-exit-code>   -- program source on stdin
 check() {
     local expected="$1"
-    cat > "$TMP/prog.f"
-    if ! "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
-        report_fail "ferroc rejected a valid program: $(cat "$TMP/err")"; return
+    cat > "$TMP/prog.pir"
+    if ! "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "pirbac rejected a valid program: $(cat "$TMP/err")"; return
     fi
     if ! as "$TMP/prog.s" -o "$TMP/prog.o" 2>"$TMP/err"; then
         report_fail "generated asm does not assemble: $(cat "$TMP/err")"; return
@@ -37,11 +37,11 @@ check() {
     else report_fail "expected exit $expected, got $got"; fi
 }
 
-# check_file <expected> <path-to-.f>
+# check_file <expected> <path-to-.pir>
 check_file() {
     local expected="$1" path="$2"
-    if ! "$FERROC" "$path" "$TMP/prog.s" 2>"$TMP/err"; then
-        report_fail "ferroc rejected $path: $(cat "$TMP/err")"; return
+    if ! "$PIRBAC" "$path" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "pirbac rejected $path: $(cat "$TMP/err")"; return
     fi
     as "$TMP/prog.s" -o "$TMP/prog.o" && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog"
     "$TMP/prog"
@@ -52,8 +52,8 @@ check_file() {
 
 # check_fails -- the compiler must reject the source on stdin
 check_fails() {
-    cat > "$TMP/prog.f"
-    if "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>/dev/null; then
+    cat > "$TMP/prog.pir"
+    if "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>/dev/null; then
         report_fail "compiler accepted an invalid program"
     else PASS=$((PASS + 1)); fi
 }
@@ -63,8 +63,8 @@ check_fails() {
 # error-text + line/column position assertions, roadmap Phase 0)
 check_fails_with() {
     local needle="$1"
-    cat > "$TMP/prog.f"
-    if "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
+    cat > "$TMP/prog.pir"
+    if "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
         report_fail "compiler accepted an invalid program (wanted error: $needle)"
     elif grep -qF "$needle" "$TMP/err"; then PASS=$((PASS + 1));
     else report_fail "error should contain '$needle', got: $(cat "$TMP/err")"; fi
@@ -73,9 +73,9 @@ check_fails_with() {
 # check_panic -- the program must compile, then panic at runtime:
 # exit 1 with the bounds-check message on stderr
 check_panic() {
-    cat > "$TMP/prog.f"
-    if ! "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
-        report_fail "ferroc rejected a valid program: $(cat "$TMP/err")"; return
+    cat > "$TMP/prog.pir"
+    if ! "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "pirbac rejected a valid program: $(cat "$TMP/err")"; return
     fi
     if ! as "$TMP/prog.s" -o "$TMP/prog.o" 2>"$TMP/err"; then
         report_fail "generated asm does not assemble: $(cat "$TMP/err")"; return
@@ -96,9 +96,9 @@ check_panic() {
 # the substring on stderr
 check_panic_with() {
     local needle="$1"
-    cat > "$TMP/prog.f"
-    if ! "$FERROC" "$TMP/prog.f" "$TMP/prog.s" 2>"$TMP/err"; then
-        report_fail "ferroc rejected a valid program: $(cat "$TMP/err")"; return
+    cat > "$TMP/prog.pir"
+    if ! "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+        report_fail "pirbac rejected a valid program: $(cat "$TMP/err")"; return
     fi
     as "$TMP/prog.s" -o "$TMP/prog.o" && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog"
     "$TMP/prog" 2>"$TMP/err"
@@ -108,23 +108,23 @@ check_panic_with() {
 }
 
 # ---- the shipped examples -------------------------------------------
-check_file 42 "$ASM_DIR/../examples/forty_two.f"
-check_file 42 "$ASM_DIR/../examples/helpers.f"
-check_file 42 "$ASM_DIR/../examples/control_flow.f"
-check_file 42 "$ASM_DIR/../examples/arrays.f"
-check_file 42 "$ASM_DIR/../examples/references.f"
-check_file 42 "$ASM_DIR/../examples/unsafe.f"
-check_file 42 "$ASM_DIR/../examples/structs.f"
-check_file 42 "$ASM_DIR/../examples/bitwise.f"
-check_file 42 "$ASM_DIR/../examples/bool.f"
-check_file 42 "$ASM_DIR/../examples/hello.f"
-check_file 42 "$ASM_DIR/../examples/types.f"
-check_file 42 "$ASM_DIR/../examples/modules/main.f"
-check_file 42 "$ASM_DIR/../examples/arena/main.f"
-check_file 42 "$ASM_DIR/../examples/vec/main.f"
-check_file 42 "$ASM_DIR/../examples/box/main.f"
-check_file 42 "$ASM_DIR/../examples/thread/main.f"
-check_file 42 "$ASM_DIR/../examples/channel/main.f"
+check_file 42 "$ASM_DIR/../examples/forty_two.pir"
+check_file 42 "$ASM_DIR/../examples/helpers.pir"
+check_file 42 "$ASM_DIR/../examples/control_flow.pir"
+check_file 42 "$ASM_DIR/../examples/arrays.pir"
+check_file 42 "$ASM_DIR/../examples/references.pir"
+check_file 42 "$ASM_DIR/../examples/unsafe.pir"
+check_file 42 "$ASM_DIR/../examples/structs.pir"
+check_file 42 "$ASM_DIR/../examples/bitwise.pir"
+check_file 42 "$ASM_DIR/../examples/bool.pir"
+check_file 42 "$ASM_DIR/../examples/hello.pir"
+check_file 42 "$ASM_DIR/../examples/types.pir"
+check_file 42 "$ASM_DIR/../examples/modules/main.pir"
+check_file 42 "$ASM_DIR/../examples/arena/main.pir"
+check_file 42 "$ASM_DIR/../examples/vec/main.pir"
+check_file 42 "$ASM_DIR/../examples/box/main.pir"
+check_file 42 "$ASM_DIR/../examples/thread/main.pir"
+check_file 42 "$ASM_DIR/../examples/channel/main.pir"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1449,9 +1449,9 @@ EOF
 check 42 <<'EOF'
 fn first(s: &str) -> i64 { return s[0]; }
 fn main() -> i64 {
-    let msg: &str = "Ferrum";
+    let msg: &str = "Pirba";
     let copy: &str = msg;
-    if copy.len() == 6 && first(msg) == 70 && msg[5] == 109 {
+    if copy.len() == 5 && first(msg) == 80 && msg[4] == 97 {
         return 42;
     }
     return 0;
@@ -1737,44 +1737,44 @@ fn main() -> i64 {
 }
 EOF
 
-# ---- stage 1: Ferrum-written lexer tokenizes a file ------------------
-"$FERROC" "$ASM_DIR/../stage1/lex_main.f" "$TMP/lex.s" 2>/dev/null \
+# ---- stage 1: Pirba-written lexer tokenizes a file ------------------
+"$PIRBAC" "$ASM_DIR/../stage1/lex_main.pir" "$TMP/lex.s" 2>/dev/null \
     && true && as "$TMP/lex.s" -o "$TMP/lex.o" \
     && ld "$TMP/runtime.o" "$TMP/lex.o" -o "$TMP/lex_main" \
-    && [ "$("$TMP/lex_main" "$ASM_DIR/../examples/forty_two.f")" = "27" ]
+    && [ "$("$TMP/lex_main" "$ASM_DIR/../examples/forty_two.pir")" = "27" ]
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token count"; fi
 
 # ---- stage 1 compiler: self-hosting proof -----------------------------
-# ferroc1 (Ferrum-written, built by stage 0) compiles its own source;
+# pirbac1 (Pirba-written, built by stage 0) compiles its own source;
 # the resulting stage-2 compiler compiles the same source again and
 # must produce byte-identical assembly.
-"$FERROC" "$ASM_DIR/../stage1/ferroc1.f" "$TMP/f1.s" 2>/dev/null \
+"$PIRBAC" "$ASM_DIR/../stage1/pirbac1.pir" "$TMP/f1.s" 2>/dev/null \
     && as "$TMP/f1.s" -o "$TMP/f1.o" \
-    && ld "$TMP/runtime.o" "$TMP/f1.o" -o "$TMP/ferroc1" \
-    && "$TMP/ferroc1" "$ASM_DIR/../stage1/ferroc1.f" > "$TMP/stage2.s" \
+    && ld "$TMP/runtime.o" "$TMP/f1.o" -o "$TMP/pirbac1" \
+    && "$TMP/pirbac1" "$ASM_DIR/../stage1/pirbac1.pir" > "$TMP/stage2.s" \
     && as "$TMP/stage2.s" -o "$TMP/stage2.o" \
-    && ld "$TMP/runtime.o" "$TMP/stage2.o" -o "$TMP/ferroc2" \
-    && "$TMP/ferroc2" "$ASM_DIR/../stage1/ferroc1.f" > "$TMP/stage3.s" \
+    && ld "$TMP/runtime.o" "$TMP/stage2.o" -o "$TMP/pirbac2" \
+    && "$TMP/pirbac2" "$ASM_DIR/../stage1/pirbac1.pir" > "$TMP/stage3.s" \
     && cmp "$TMP/stage2.s" "$TMP/stage3.s"
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 self-hosting proof"; fi
 
-# ---- ferro toolchain driver ------------------------------------------
-"$FERROC" "$ASM_DIR/../tools/ferro.f" "$TMP/ferro.s" 2>/dev/null \
-    && as "$TMP/ferro.s" -o "$TMP/ferro.o" \
-    && ld "$TMP/runtime.o" "$TMP/ferro.o" -o "$TMP/ferro" \
-    && "$TMP/ferro" version | grep -q "ferro 0.1.0"
-if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "ferro version"; fi
+# ---- pirba toolchain driver ------------------------------------------
+"$PIRBAC" "$ASM_DIR/../tools/pirba.pir" "$TMP/pirba.s" 2>/dev/null \
+    && as "$TMP/pirba.s" -o "$TMP/pirba.o" \
+    && ld "$TMP/runtime.o" "$TMP/pirba.o" -o "$TMP/pirba" \
+    && "$TMP/pirba" version | grep -q "pirba 0.1.0"
+if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "pirba version"; fi
 
 # ---- LSP server -------------------------------------------------------
-"$FERROC" "$ASM_DIR/../tools/lsp.f" "$TMP/lsp.s" 2>/dev/null \
+"$PIRBAC" "$ASM_DIR/../tools/lsp.pir" "$TMP/lsp.s" 2>/dev/null \
     && as "$TMP/lsp.s" -o "$TMP/lsp.o" \
-    && ld "$TMP/runtime.o" "$TMP/lsp.o" -o "$TMP/ferrum-lsp" \
-    && printf '{"method":"initialize"}' | "$TMP/ferrum-lsp" | grep -q "ferrum-lsp"
+    && ld "$TMP/runtime.o" "$TMP/lsp.o" -o "$TMP/pirba-lsp" \
+    && printf '{"method":"initialize"}' | "$TMP/pirba-lsp" | grep -q "pirba-lsp"
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "lsp initialize"; fi
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
-"$FERROC" >/dev/null 2>&1
+"$PIRBAC" >/dev/null 2>&1
 if [ "$?" -eq 2 ]; then PASS=$((PASS + 1)); else report_fail "no-args exit code should be 2"; fi
 
-echo "== ferroc tests: $PASS passed, $FAIL failed =="
+echo "== pirbac tests: $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]

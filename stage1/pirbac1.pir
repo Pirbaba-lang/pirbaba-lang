@@ -1,6 +1,6 @@
-// stage1/ferroc1.f -- the Ferrum compiler written in Ferrum
-// (stage 1).  Reads a .f file, writes assembly to stdout.
-// Compiled by stage 0 (asm/ferroc.s); grows toward self-hosting.
+// stage1/pirbac1.pir -- the Pirba compiler written in Pirba
+// (stage 1).  Reads a .pir file, writes assembly to stdout.
+// Compiled by stage 0 (asm/pirbac.s); grows toward self-hosting.
 mod ../std/io;
 mod ../std/alloc;
 mod lexer;
@@ -56,7 +56,7 @@ fn expand_mods(src: i64, src_len: i64, exp: i64, path: i64) -> i64 {
                     && byte_at(cur, name_end) != 32 {
                     name_end += 1;
                 }
-                // Build path: dir of input + name + ".f" into exp tail.
+                // Build path: dir of input + name + ".pir" into exp tail.
                 let path_buf: i64 = exp + 900000;
                 let mut plen: i64 = 0;
                 let mut last_slash: i64 = 0 - 1;
@@ -80,8 +80,10 @@ fn expand_mods(src: i64, src_len: i64, exp: i64, path: i64) -> i64 {
                     m += 1;
                 }
                 byte_put(path_buf, plen, 46);
-                byte_put(path_buf, plen + 1, 102);
-                byte_put(path_buf, plen + 2, 0);
+                byte_put(path_buf, plen + 1, 112);
+                byte_put(path_buf, plen + 2, 105);
+                byte_put(path_buf, plen + 3, 114);
+                byte_put(path_buf, plen + 4, 0);
                 unsafe {
                     let fd: i64 = syscall(2, path_buf, 0, 0);
                     if fd < 0 {
@@ -163,7 +165,7 @@ fn peephole(base: i64, len: i64) -> i64 {
 
 fn main(argc: i64, argv: *mut i64) -> i64 {
     if argc < 2 {
-        write_str("usage: ferroc1 <file.f>\n");
+        write_str("usage: pirbac1 <file.pir>\n");
         return 1;
     }
     let mut arena: Arena = Arena { base: 0, cap: 0, used: 0 };

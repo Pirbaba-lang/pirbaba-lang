@@ -1,6 +1,6 @@
 // unsafe, raw pointers and MMIO-style volatile access.
 //
-// Safe Ferrum is the default: the borrow checker and bounds checks
+// Safe Pirba is the default: the borrow checker and bounds checks
 // protect every access.  But hardware does not speak in references --
 // a device register is just an address you read and write.  That is
 // what `unsafe` is for: a small, clearly marked block where you take

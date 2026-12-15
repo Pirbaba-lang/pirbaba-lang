@@ -1,4 +1,4 @@
-// std/thread.f -- OS threads via clone(2), written in Ferrum.
+// std/thread.pir -- OS threads via clone(2), written in Pirba.
 // Include with:  mod ../../std/thread;
 // spawn(fn_addr, arg): fn_addr is a function address as i64
 // (take it with &raw on... no -- pass via a wrapper, see example).

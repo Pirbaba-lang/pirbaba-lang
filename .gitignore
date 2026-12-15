@@ -1,8 +1,8 @@
 *.o
 *.s
 !runtime.s
-!asm/ferroc.s
+!asm/pirbac.s
 examples/forty_two
 examples/helpers
-asm/ferroc
+asm/pirbac
 asm/runtime.o

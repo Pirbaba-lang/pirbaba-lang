@@ -1,4 +1,4 @@
-// Driver: tokenize a file with the Ferrum-written lexer and
+// Driver: tokenize a file with the Pirba-written lexer and
 // print the token count.  Usage: lex_main <file>
 mod ../std/io;
 mod ../std/alloc;

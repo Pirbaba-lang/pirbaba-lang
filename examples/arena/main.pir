@@ -1,5 +1,5 @@
-// Arena allocator from std/alloc.f: mmap-backed bump allocation,
-// written in Ferrum itself.  No GC, no libc.
+// Arena allocator from std/alloc.pir: mmap-backed bump allocation,
+// written in Pirba itself.  No GC, no libc.
 mod ../../std/alloc;
 
 fn main() -> i64 {

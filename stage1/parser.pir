@@ -1,5 +1,5 @@
-// stage1/parser.f -- recursive-descent parser + code generator,
-// written in Ferrum.  Current subset: multiple functions with
+// stage1/parser.pir -- recursive-descent parser + code generator,
+// written in Pirba.  Current subset: multiple functions with
 // i64 parameters and calls, let/assignment, if/else, while,
 // return, comparisons, && ||, arithmetic.  Grows slice by slice
 // toward compiling the full language (self-hosting).
@@ -127,7 +127,7 @@ fn p_new_label(p: &mut Parser) -> i64 {
 }
 
 fn p_emit_label(p: &mut Parser, n: i64) -> i64 {
-    p_emit(&mut *p, ".Lferrum_");
+    p_emit(&mut *p, ".Lpirba_");
     p_emit_int(&mut *p, n);
     p_emit(&mut *p, ":\n");
     return 0;
@@ -136,7 +136,7 @@ fn p_emit_label(p: &mut Parser, n: i64) -> i64 {
 fn p_emit_jump(p: &mut Parser, insn: &str, n: i64) -> i64 {
     p_emit(&mut *p, "    ");
     p_emit(&mut *p, insn);
-    p_emit(&mut *p, " .Lferrum_");
+    p_emit(&mut *p, " .Lpirba_");
     p_emit_int(&mut *p, n);
     p_emit(&mut *p, "\n");
     return 0;
@@ -897,19 +897,19 @@ fn parse_atom(p: &mut Parser) -> i64 {
             if vkind == 1 {
                 p_emit(&mut *p, "    cmpq $");
                 p_emit_int(&mut *p, alen);
-                p_emit(&mut *p, ", %rax\n    jae _ferro_panic\n    mov -");
+                p_emit(&mut *p, ", %rax\n    jae _pirba_panic\n    mov -");
                 p_emit_int(&mut *p, offset);
                 p_emit(&mut *p, "(%rbp,%rax,8), %rax\n");
             } else if vkind == 15 {
                 p_emit(&mut *p, "    cmp -");
                 p_emit_int(&mut *p, offset - 8);
-                p_emit(&mut *p, "(%rbp), %rax\n    jae _ferro_panic\n    mov -");
+                p_emit(&mut *p, "(%rbp), %rax\n    jae _pirba_panic\n    mov -");
                 p_emit_int(&mut *p, offset);
                 p_emit(&mut *p, "(%rbp), %rcx\n    movzbq (%rcx,%rax,1), %rax\n");
             } else if vkind == 4 || vkind == 5 {
                 p_emit(&mut *p, "    cmp -");
                 p_emit_int(&mut *p, offset - 8);
-                p_emit(&mut *p, "(%rbp), %rax\n    jae _ferro_panic\n    mov -");
+                p_emit(&mut *p, "(%rbp), %rax\n    jae _pirba_panic\n    mov -");
                 p_emit_int(&mut *p, offset);
                 p_emit(&mut *p, "(%rbp), %rcx\n    mov (%rcx,%rax,8), %rax\n");
             } else {
@@ -974,7 +974,7 @@ fn parse_atom(p: &mut Parser) -> i64 {
         if offset == 0 {
             let cval: i64 = const_find(&mut *p, start, len);
             if cval == 0 - 9223372036854775807 {
-                p_emit(&mut *p, "    lea ferrum_");
+                p_emit(&mut *p, "    lea pirba_");
                 p_emit_span(&mut *p, start, len);
                 p_emit(&mut *p, "(%rip), %rax\n");
                 return 0;
@@ -1061,7 +1061,7 @@ fn parse_call(p: &mut Parser, start: i64, len: i64) -> i64 {
     if p.depth % 2 != 0 {
         p_emit(&mut *p, "    sub $8, %rsp\n");
     }
-    p_emit(&mut *p, "    call ferrum_");
+    p_emit(&mut *p, "    call pirba_");
     p_emit_span(&mut *p, start, len);
     p_emit(&mut *p, "\n");
     if p.depth % 2 != 0 {
@@ -1404,7 +1404,7 @@ fn parse_stmt(p: &mut Parser) -> i64 {
             p_expect(&mut *p, 93);
             p_emit(&mut *p, "    cmpq $");
             p_emit_int(&mut *p, alen);
-            p_emit(&mut *p, ", %rax\n    jae _ferro_panic\n    push %rax\n");
+            p_emit(&mut *p, ", %rax\n    jae _pirba_panic\n    push %rax\n");
             p.depth += 1;
             if p.tok == 266 || p.tok == 267 {
                 let op: i64 = p.tok;
@@ -1539,7 +1539,7 @@ fn parse_fn1(p: &mut Parser) -> i64 {
     if is_main {
         p_emit(&mut *p, ".global main\nmain:\n");
     } else {
-        p_emit(&mut *p, "ferrum_");
+        p_emit(&mut *p, "pirba_");
         p_emit_span(&mut *p, start, len);
         p_emit(&mut *p, ":\n");
     }

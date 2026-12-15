@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   test:
-    name: Build and test Ferrum
+    name: Build and test Pirba
     runs-on: ubuntu-latest
     steps:
       - name: Check out the repository
@@ -22,11 +22,11 @@ jobs:
         shell: bash
         run: |
           set -u
-          for example in examples/*.f; do
-            name="$(basename "$example" .f)"
-            asm/build.sh "$example" "/tmp/ferrum-$name"
+          for example in examples/*.pir; do
+            name="$(basename "$example" .pir)"
+            asm/build.sh "$example" "/tmp/pirba-$name"
             code=0
-            "/tmp/ferrum-$name" || code=$?
+            "/tmp/pirba-$name" || code=$?
             echo "$example exited with $code"
             test "$code" -eq 42
           done
@@ -42,12 +42,12 @@ jobs:
         shell: bash
         run: |
           make -C asm
-          asm/ferroc stage1/arm.f /tmp/arm.s
+          asm/pirbac stage1/arm.pir /tmp/arm.s
           as runtime.s -o /tmp/rt.o
           as /tmp/arm.s -o /tmp/arm.o
-          ld /tmp/rt.o /tmp/arm.o -o /tmp/ferroc-arm
-          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/armprog.f
-          /tmp/ferroc-arm /tmp/armprog.f > /tmp/armprog.s
+          ld /tmp/rt.o /tmp/arm.o -o /tmp/pirbac-arm
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/armprog.pir
+          /tmp/pirbac-arm /tmp/armprog.pir > /tmp/armprog.s
           aarch64-linux-gnu-as /tmp/armprog.s -o /tmp/armprog.o
           aarch64-linux-gnu-ld /tmp/armprog.o -o /tmp/armprog
           code=0
@@ -66,12 +66,12 @@ jobs:
         shell: bash
         run: |
           make -C asm
-          asm/ferroc stage1/riscv.f /tmp/rv.s
+          asm/pirbac stage1/riscv.pir /tmp/rv.s
           as runtime.s -o /tmp/rt.o
           as /tmp/rv.s -o /tmp/rv.o
-          ld /tmp/rt.o /tmp/rv.o -o /tmp/ferroc-riscv
-          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/rvprog.f
-          /tmp/ferroc-riscv /tmp/rvprog.f > /tmp/rvprog.s
+          ld /tmp/rt.o /tmp/rv.o -o /tmp/pirbac-riscv
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/rvprog.pir
+          /tmp/pirbac-riscv /tmp/rvprog.pir > /tmp/rvprog.s
           riscv64-linux-gnu-as /tmp/rvprog.s -o /tmp/rvprog.o
           riscv64-linux-gnu-ld /tmp/rvprog.o -o /tmp/rvprog
           code=0
@@ -90,11 +90,11 @@ jobs:
         shell: bash
         run: |
           make -C asm
-          asm/ferroc stage1/wasm.f /tmp/w.s
+          asm/pirbac stage1/wasm.pir /tmp/w.s
           as runtime.s -o /tmp/rt.o
           as /tmp/w.s -o /tmp/w.o
-          ld /tmp/rt.o /tmp/w.o -o /tmp/ferroc-wasm
-          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/wprog.f
-          /tmp/ferroc-wasm /tmp/wprog.f > /tmp/wprog.wat
+          ld /tmp/rt.o /tmp/w.o -o /tmp/pirbac-wasm
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/wprog.pir
+          /tmp/pirbac-wasm /tmp/wprog.pir > /tmp/wprog.wat
           wat2wasm /tmp/wprog.wat -o /tmp/wprog.wasm
           node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync('/tmp/wprog.wasm')).then(r=>{const v=Number(r.instance.exports.main());console.log('wasm main returned',v);process.exit(v===42?0:1)})"
