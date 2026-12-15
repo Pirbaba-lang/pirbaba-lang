@@ -831,7 +831,7 @@ advance:
     mov byte ptr [rcx+rbx], 0
     xor r12d, r12d              # keyword-table index
 .Ladv_kw_loop:
-    cmp r12, 26
+    cmp r12, 27
     jae .Ladv_kw_ident
     lea rax, [kw_table]
     mov rdi, [rax+r12*8]
@@ -2255,6 +2255,7 @@ scan_signatures:
     mov qword ptr [fn_count], 0
     mov qword ptr [struct_count], 0
     mov qword ptr [enum_count], 0
+    mov qword ptr [const_count], 0
     # Pass 1: collect struct/enum declarations wherever they appear,
     # so function signatures can use them regardless of order.
     mov qword ptr [decl_register], 1
@@ -2271,7 +2272,14 @@ scan_signatures:
     call tok_is_kw
     test eax, eax
     jnz .Lss_enum_decl
+    lea rdi, [s_kw_const]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lss_const_decl
     call advance
+    jmp .Lss_type_loop
+.Lss_const_decl:
+    call parse_const_decl
     jmp .Lss_type_loop
 .Lss_struct_decl:
     call parse_struct_decl
@@ -2686,6 +2694,137 @@ lem_splice_module:
     lea rdi, [msg_src_big]
     call fail
 
+# parse_const_decl: const NAME: scalar = [-]literal;
+# Registered during the declaration scan; skipped in the main pass.
+# Uses substitute the literal value (no storage).
+parse_const_decl:
+    call advance                # consume 'const'
+    cmp qword ptr [tok_kind], 257
+    jne .Lpcd_fail
+    lea rdi, [save_name]
+    lea rsi, [tok_name]
+    call copy_name
+    call advance
+    mov edi, ':'
+    call expect_kind
+    call advance
+    call parse_type
+    cmp qword ptr [type_kind], 0
+    je .Lpcd_kind_ok
+    cmp qword ptr [type_kind], 12
+    je .Lpcd_kind_ok
+    cmp qword ptr [type_kind], 13
+    je .Lpcd_kind_ok
+    cmp qword ptr [type_kind], 14
+    jne .Lpcd_fail
+.Lpcd_kind_ok:
+    push qword ptr [type_kind]
+    mov edi, '='
+    call expect_kind
+    call advance
+    push 0                      # sign flag; stack [sign][kind]
+    cmp qword ptr [tok_kind], '-'
+    jne .Lpcd_value
+    mov qword ptr [rsp], 1
+    call advance
+.Lpcd_value:
+    cmp qword ptr [tok_kind], 256
+    je .Lpcd_int
+    lea rdi, [s_kw_true]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpcd_true
+    lea rdi, [s_kw_false]
+    call tok_is_kw
+    test eax, eax
+    jz .Lpcd_fail
+    xor eax, eax
+    jmp .Lpcd_have_value
+.Lpcd_true:
+    mov eax, 1
+    jmp .Lpcd_have_value
+.Lpcd_int:
+    mov rax, [tok_val]
+.Lpcd_have_value:
+    cmp qword ptr [rsp], 0
+    je .Lpcd_positive
+    neg rax
+.Lpcd_positive:
+    push rax                    # [value][sign][kind]
+    call advance
+    mov edi, ';'
+    call expect_kind
+    call advance
+    cmp qword ptr [decl_register], 0
+    je .Lpcd_skip
+    lea rdi, [save_name]
+    call lookup_const
+    cmp rax, 0
+    jge .Lpcd_dup
+    mov rax, [const_count]
+    cmp rax, 64
+    jae .Lpcd_fail
+    shl rax, 6
+    lea rdi, [const_names]
+    add rdi, rax
+    lea rsi, [save_name]
+    call copy_name
+    mov rax, [const_count]
+    lea rcx, [const_kinds]
+    mov rdx, [rsp+16]
+    mov [rcx+rax*8], rdx
+    lea rcx, [const_values]
+    mov rdx, [rsp]
+    mov [rcx+rax*8], rdx
+    inc qword ptr [const_count]
+.Lpcd_skip:
+    pop rax
+    pop rax
+    pop rax
+    ret
+.Lpcd_dup:
+    lea rdi, [msg_dup_const]
+    jmp fail
+.Lpcd_fail:
+    lea rdi, [msg_unexpected]
+    jmp fail
+
+# lookup_const(rdi=name) -> rax = index or -1; sets found_const_*
+lookup_const:
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.Llc_loop:
+    cmp r12, [const_count]
+    jae .Llc_miss
+    mov rax, r12
+    shl rax, 6
+    lea rsi, [const_names]
+    add rsi, rax
+    mov rdi, rbx
+    call str_eq
+    test eax, eax
+    jnz .Llc_hit
+    inc r12
+    jmp .Llc_loop
+.Llc_hit:
+    lea rcx, [const_kinds]
+    mov rax, [rcx+r12*8]
+    mov [found_const_kind], rax
+    lea rcx, [const_values]
+    mov rax, [rcx+r12*8]
+    mov [found_const_value], rax
+    mov rax, r12
+    pop r12
+    pop rbx
+    ret
+.Llc_miss:
+    mov rax, -1
+    pop r12
+    pop rbx
+    ret
+
 parse_program:
     mov qword ptr [label_counter], 0
     mov qword ptr [temp_depth], 0
@@ -2704,6 +2843,10 @@ parse_program:
     call tok_is_kw
     test eax, eax
     jnz .Lpp_enum_decl
+    lea rdi, [s_kw_const]
+    call tok_is_kw
+    test eax, eax
+    jnz .Lpp_const_decl
     call parse_fn
     jmp .Lpp_loop
 .Lpp_struct_decl:
@@ -2711,6 +2854,9 @@ parse_program:
     jmp .Lpp_loop
 .Lpp_enum_decl:
     call parse_enum_decl
+    jmp .Lpp_loop
+.Lpp_const_decl:
+    call parse_const_decl
     jmp .Lpp_loop
 .Lpp_done:
     call emit_string_pool
@@ -6710,7 +6856,7 @@ parse_atom:
     lea rdi, [save_name]
     call lookup_var
     cmp qword ptr [found], 0
-    je .Lpat_undefined
+    je .Lpat_const_or_undefined
     cmp qword ptr [found_kind], 1
     je .Lpat_array_as_scalar
     cmp qword ptr [found_kind], 4
@@ -6742,6 +6888,16 @@ parse_atom:
     mov [scalar_kind], rax
     pop rdi
     call emit_mov_var
+    ret
+.Lpat_const_or_undefined:
+    lea rdi, [save_name]
+    call lookup_const
+    cmp rax, 0
+    jl .Lpat_undefined
+    mov rdi, [found_const_value]
+    call emit_mov_imm
+    mov rax, [found_const_kind]
+    mov [scalar_kind], rax
     ret
 .Lpat_index:                    # IDENT '[' expr ']' -- bounds-checked
     lea rdi, [save_name]
@@ -7293,6 +7449,7 @@ msg_read:       .asciz "error: cannot read input file\n"
 msg_src_big:    .asciz "error: source file too large (max 262144 bytes)\n"
 msg_mod_open: .asciz "error: cannot open module file (mod name; needs name.f beside the input)\n"
 msg_mod_syntax: .asciz "error: malformed mod declaration (want: mod name;)\n"
+msg_dup_const: .asciz "error: duplicate constant name\n"
 msg_out_big:    .asciz "error: generated assembly too large\n"
 msg_open_out:   .asciz "error: cannot create output file\n"
 msg_write:      .asciz "error: cannot write output file\n"
@@ -7349,6 +7506,7 @@ s_kw_unsafe: .asciz "unsafe"
 s_kw_raw:    .asciz "raw"
 s_kw_as:     .asciz "as"
 s_kw_struct: .asciz "struct"
+s_kw_const:  .asciz "const"
 s_kw_enum:   .asciz "enum"
 s_kw_match:  .asciz "match"
 s_kw_str:    .asciz "str"
@@ -7537,7 +7695,7 @@ kw_table:
     .quad s_kw_while, s_kw_mut, s_kw_break, s_kw_continue
     .quad s_kw_loop, s_kw_true, s_kw_false, s_kw_for, s_kw_in
     .quad s_kw_unsafe, s_kw_raw, s_kw_as
-    .quad s_kw_struct, s_kw_enum, s_kw_match, s_kw_str
+    .quad s_kw_struct, s_kw_enum, s_kw_match, s_kw_str, s_kw_const
 arg_regs:
     .quad s_rdi, s_rsi, s_rdx, s_rcx, s_r8, s_r9
 
@@ -7628,6 +7786,12 @@ unsafe_depth: .skip 8
 fn_return_kind: .skip 8
 sig_return_kind: .skip 8
 struct_count: .skip 8
+const_count: .skip 8
+const_names: .skip 4096
+const_kinds: .skip 512
+const_values: .skip 512
+found_const_kind: .skip 8
+found_const_value: .skip 8
 enum_count: .skip 8
 decl_register: .skip 8
 sig_param_type: .skip 8
