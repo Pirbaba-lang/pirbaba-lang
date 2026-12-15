@@ -1697,6 +1697,18 @@ fn main() -> i64 {
 }
 EOF
 
+# ---- defer (scope-exit cleanup / drop) -------------------------------
+check 42 <<'EOF'
+struct Counter { n: i64 }
+fn cleanup(c: &mut Counter) -> i64 { c.n += 2; return 0; }
+fn main() -> i64 {
+    let mut c: Counter = Counter { n: 40 };
+    defer cleanup(&mut c);
+    if c.n == 40 { return c.n + 2; }
+    return 0;
+}
+EOF
+
 # ---- stage 1: Ferrum-written lexer tokenizes a file ------------------
 "$FERROC" "$ASM_DIR/../stage1/lex_main.f" "$TMP/lex.s" 2>/dev/null \
     && true && as "$TMP/lex.s" -o "$TMP/lex.o" \

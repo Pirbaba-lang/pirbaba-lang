@@ -17,7 +17,7 @@ the whole toolchain is assembly + syscalls.
 
 ```console
 $ make -C asm                 # as + ld ferroc.s -> asm/ferroc
-$ make -C asm test            # 230 end-to-end tests
+$ make -C asm test            # 231 end-to-end tests
 $ asm/build.sh examples/forty_two.f ./forty_two
 built ./forty_two
 $ ./forty_two; echo "exit=$?"
