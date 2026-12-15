@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Stage1-এ trait/impl এলো!",
+    body: "Pirba-তে লেখা compiler এখন trait, impl আর method call (c.bump(2)) বোঝে। Self-hosting প্রমাণ অটুট।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Stage1-এ Result আর ? এলো!",
     body: "Pirba-তে লেখা compiler এখন enum return, Result থেকে let, আর ? operator বোঝে। Self-hosting প্রমাণ অটুট।",
   },

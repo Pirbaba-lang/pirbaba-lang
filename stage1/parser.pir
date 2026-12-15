@@ -30,6 +30,8 @@ struct Parser {
     enum_count: i64,
     const_count: i64,
     defer_count: i64,
+    impl_start: i64,
+    impl_len: i64,
 }
 
 fn p_advance(p: &mut Parser) -> i64 {
@@ -998,6 +1000,71 @@ fn parse_atom(p: &mut Parser) -> i64 {
             let fl: i64 = p.tok_len;
             p_advance(&mut *p);
             let fi: i64 = field_find(&mut *p, aux, fs, fl);
+            if fi < 0 && p.tok == 40 {
+                // method call: self first, then args
+                if vkind == 10 || vkind == 11 {
+                    p_emit(&mut *p, "    mov -");
+                    p_emit_int(&mut *p, offset);
+                    p_emit(&mut *p, "(%rbp), %rax\n    push %rax\n");
+                } else {
+                    p_emit(&mut *p, "    lea -");
+                    p_emit_int(&mut *p, offset);
+                    p_emit(&mut *p, "(%rbp), %rax\n    push %rax\n");
+                }
+                p.depth += 1;
+                let mut argc: i64 = 1;
+                p_advance(&mut *p);
+                if p.tok != 41 {
+                    loop {
+                        let slots: i64 = parse_ref_value(&mut *p);
+                        p_emit(&mut *p, "    push %rax\n");
+                        p.depth += 1;
+                        argc += 1;
+                        if slots == 2 {
+                            p_emit(&mut *p, "    push %rdx\n");
+                            p.depth += 1;
+                            argc += 1;
+                        }
+                        if p.tok != 44 {
+                            break;
+                        }
+                        p_advance(&mut *p);
+                    }
+                }
+                p_expect(&mut *p, 41);
+                let mut i2: i64 = argc;
+                while i2 > 0 {
+                    i2 -= 1;
+                    if i2 == 0 {
+                        p_emit(&mut *p, "    pop %rdi\n");
+                    } else if i2 == 1 {
+                        p_emit(&mut *p, "    pop %rsi\n");
+                    } else if i2 == 2 {
+                        p_emit(&mut *p, "    pop %rdx\n");
+                    } else if i2 == 3 {
+                        p_emit(&mut *p, "    pop %rcx\n");
+                    } else if i2 == 4 {
+                        p_emit(&mut *p, "    pop %r8\n");
+                    } else {
+                        p_emit(&mut *p, "    pop %r9\n");
+                    }
+                    p.depth -= 1;
+                }
+                if p.depth % 2 != 0 {
+                    p_emit(&mut *p, "    sub $8, %rsp\n");
+                }
+                let ts: i64 = struct_entry(&mut *p, aux, 0);
+                let tl: i64 = struct_entry(&mut *p, aux, 1);
+                p_emit(&mut *p, "    call pirba_");
+                p_emit_span(&mut *p, ts, tl);
+                p_emit(&mut *p, "_");
+                p_emit_span(&mut *p, fs, fl);
+                p_emit(&mut *p, "\n");
+                if p.depth % 2 != 0 {
+                    p_emit(&mut *p, "    add $8, %rsp\n");
+                }
+                return 0;
+            }
             if vkind == 10 || vkind == 11 {
                 p_emit(&mut *p, "    mov -");
                 p_emit_int(&mut *p, offset);
@@ -1680,6 +1747,12 @@ fn parse_fn1(p: &mut Parser) -> i64 {
         p_emit(&mut *p, ".global main\nmain:\n");
     } else {
         p_emit(&mut *p, "pirba_");
+        if p.impl_len > 0 {
+            let is2: i64 = p.impl_start;
+            let il2: i64 = p.impl_len;
+            p_emit_span(&mut *p, is2, il2);
+            p_emit(&mut *p, "_");
+        }
         p_emit_span(&mut *p, start, len);
         p_emit(&mut *p, ":\n");
     }
@@ -1826,6 +1899,44 @@ fn parse_program1(p: &mut Parser) -> i64 {
             parse_enum_decl1(&mut *p);
         } else if p_is_word(&mut *p, "const") {
             parse_const_decl1(&mut *p);
+        } else if p_is_word(&mut *p, "trait") {
+            let mut depth2: i64 = 0;
+            loop {
+                if p.tok == 123 {
+                    depth2 += 1;
+                }
+                if p.tok == 125 {
+                    depth2 -= 1;
+                    p_advance(&mut *p);
+                    if depth2 == 0 {
+                        break;
+                    }
+                } else {
+                    p_advance(&mut *p);
+                }
+                if p.tok == 0 {
+                    break;
+                }
+            }
+        } else if p_is_word(&mut *p, "impl") {
+            p_advance(&mut *p);
+            let mut is3: i64 = p.tok_start;
+            let mut il3: i64 = p.tok_len;
+            p_advance(&mut *p);
+            if p_is_word(&mut *p, "for") {
+                p_advance(&mut *p);
+                is3 = p.tok_start;
+                il3 = p.tok_len;
+                p_advance(&mut *p);
+            }
+            p.impl_start = is3;
+            p.impl_len = il3;
+            p_expect(&mut *p, 123);
+            while p.tok != 125 && p.tok != 0 {
+                parse_fn1(&mut *p);
+            }
+            p_expect(&mut *p, 125);
+            p.impl_len = 0;
         } else {
             parse_fn1(&mut *p);
         }

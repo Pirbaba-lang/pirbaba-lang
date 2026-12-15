@@ -219,6 +219,8 @@ fn main(argc: i64, argv: *mut i64) -> i64 {
             enum_count: 0,
             const_count: 0,
             defer_count: 0,
+            impl_start: 0,
+            impl_len: 0,
         };
         let failed: i64 = parse_program1(&mut p);
         if failed != 0 {
