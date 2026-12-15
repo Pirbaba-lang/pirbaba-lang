@@ -60,9 +60,16 @@ in the user's own words across this project's history:
    project** — the old Python prototype was deliberately deleted.
    Do not reintroduce Python (or other scripting glue) for the compiler,
    build, or tests. Build/test = `make -C asm` + shell tests.
-6. **Eventual self-hosting.** The long-term milestone is the compiler
-   rewritten in Ferrum itself, bootstrapped by the asm `ferroc`.
-   Until then, `asm/ferroc.s` is the one true compiler source.
+6. **Self-hosting is the endgame (user, 2026-12-15: "in future
+   ferrum will be written by ferrum itself").** The compiler will be
+   rewritten in Ferrum itself: the asm `ferroc` is stage 0 (the
+   bootstrap seed), it compiles the Ferrum-written compiler
+   (stage 1), and that compiler then compiles itself (stage 2)
+   until asm is only the seed. Until then, `asm/ferroc.s` is the one
+   true compiler source. Feature priority serves self-hosting:
+   slices/strings, structs/enums/`match`, file/syscall std, modules
+   and dynamic collections are what writing the compiler in Ferrum
+   needs, so they outrank cosmetic features.
 7. **Easy to understand.** The user is learning compilers. Keep code
    clear and commented (see the conventions header in `ferroc.s`),
    explain changes in simple language, and be honest about status:
@@ -118,46 +125,55 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~2,275 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/ferroc.s` (~3,747 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (91 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (128 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
-  (prints `panic: array index out of bounds`, exits 1). Array bounds
-  checks jump to it.
+  (prints `panic: array index out of bounds`, exits 1). Array and
+  slice bounds checks jump to it.
 - Language subset today: `i64`, `[i64; N]` arrays (list/repeat
   literals, `.len()`, bounds-checked index reads/writes incl.
   negative indexes, element compound assignment, literal-length and
-  whole-array/array-as-scalar compile errors; arrays are local only
-  until references/slices exist), `fn` (≤6 args, `mut` params),
-  `let`/`let mut`, assignment + compound assignment (immutable
-  assignment is a compile error), `if`/`else if`/`else`, `while`,
-  `loop`, `break`/`continue`, nested blocks with lexical scope and
-  shadowing, `return`, unary `-`/`!`/`+`, `+ - * / %`,
-  `< > <= >= == !=`, short-circuit `&&`/`||`, `true`/`false`,
-  calls (nested/recursive/call statements), `//` and nested
-  `/* */` comments. Frame budget: 32 i64 slots per function shared
-  by scalars and array elements.
-- **Full memory safety is NOT implemented yet.** Bounds-checked
-  arrays, mutability and scope checking exist, but there is no
-  borrow checker, no `&T`/`&mut T`, no slices, no heap/ownership,
-  and no `unsafe`/raw-pointer/hardware access yet.
-  Do not tell the user otherwise.
+  whole-array/array-as-scalar compile errors), `&i64`/`&mut i64`
+  references and `&[i64]`/`&mut [i64]` slices (whole-array, element
+  and range borrows `&a[1..3]`, deref, reborrows, `&` copies /
+  `&mut` moves, lexical borrow checker: many `&` XOR one `&mut`, no
+  direct read under `&mut`, no direct write under any borrow, no
+  mutation through shared references, no use-after-move), `fn`
+  (≤6 argument registers, a slice takes two; `mut` params;
+  signatures pre-scanned and checked incl. forward calls; return
+  type `i64` only), `let`/`let mut`, assignment + compound
+  assignment (immutable assignment is a compile error),
+  `if`/`else if`/`else`, `while`, `loop`, `break`/`continue`,
+  nested blocks with lexical scope and shadowing, `return`, unary
+  `-`/`!`/`+`/`*`, `+ - * / %`, `< > <= >= == !=`, short-circuit
+  `&&`/`||`, `true`/`false`, calls (nested/recursive/call
+  statements), `//` and nested `/* */` comments. Frame budget:
+  32 i64 slots per function shared by scalars, array elements,
+  references and slice fat pointers.
+- **Full memory safety is NOT implemented yet.** Bounds checking,
+  mutability, scope checking and a lexical (pre-NLL) borrow checker
+  exist, but there is no heap/ownership/drop, no reference return
+  types or lifetimes, and no `unsafe`/raw-pointer/hardware access
+  yet. Do not tell the user otherwise.
 
 ## Roadmap (memory safety first, in this order)
 
-1. References, slices and the borrow checker in `ferroc.s`:
-   `&T`/`&mut T`, `&[i64]`, deref, ownership/moves, conflict checks.
-   Still NO garbage collector at any step.
-2. Unsafe escape hatch & hardware control: `unsafe { }` blocks,
+1. Unsafe escape hatch & hardware control: `unsafe { }` blocks,
    raw pointers / `get_unchecked`, inline assembly, memory-mapped
    hardware access — explicit and auditable only (requirement 2).
-3. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
-   types, structs, enums/`Option<T>`, `match`, `for`.
-4. Completeness & ecosystem: exact frame sizing, stack args >6,
-   error positions, function-signature checking, retargetable codegen
-   backend, C-ABI FFI + module/package system, opt-in std + built-in
-   tooling, and `Send`/`Sync` concurrency markers when threads arrive.
-5. Self-hosting: port `ferroc.s` to Ferrum source.
+   Still NO garbage collector at any step.
+2. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
+   types, structs, enums/`Option<T>`, `match`, `for`, strings.
+3. Ownership & heap: explicit allocator, `Box`/`Vec`/`String` in
+   opt-in std, deterministic drop, reference returns with lifetimes.
+4. Completeness & ecosystem: exact frame sizing, stack args >6
+   registers, error positions, retargetable codegen backend, C-ABI
+   FFI + module/package system, opt-in std + built-in tooling, and
+   `Send`/`Sync` concurrency markers when threads arrive.
+5. Self-hosting (the endgame, requirement 6): rewrite the compiler
+   in Ferrum, bootstrap stage 0 (asm) → stage 1 → stage 2
+   self-compile.
 
 ## Working rules
 
