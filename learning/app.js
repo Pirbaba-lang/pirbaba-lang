@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Lifetime আর Box এলো!",
+    body: "fn first<'a>(s: &'a [i64]) — lifetime লেখা যায়। std/box.f-এ heap Box, defer দিয়ে free। টেস্ট 234টা।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Trait, impl আর method call এলো!",
     body: "trait Bump { ... } impl Bump for Counter { fn bump(self: &mut Counter, ...) } — তারপর c.bump(2) লিখলেই হয়। টেস্ট 232টা।",
   },

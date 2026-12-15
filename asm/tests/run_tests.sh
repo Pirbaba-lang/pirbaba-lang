@@ -122,6 +122,7 @@ check_file 42 "$ASM_DIR/../examples/types.f"
 check_file 42 "$ASM_DIR/../examples/modules/main.f"
 check_file 42 "$ASM_DIR/../examples/arena/main.f"
 check_file 42 "$ASM_DIR/../examples/vec/main.f"
+check_file 42 "$ASM_DIR/../examples/box/main.f"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1722,6 +1723,15 @@ impl Bump for Counter {
 fn main() -> i64 {
     let mut c: Counter = Counter { n: 40 };
     return c.bump(2);
+}
+EOF
+
+# ---- lifetimes --------------------------------------------------------
+check 42 <<'EOF'
+fn first<'a>(s: &'a [i64]) -> i64 { return s[0]; }
+fn main() -> i64 {
+    let a: [i64; 3] = [42, 1, 2];
+    return first(&a);
 }
 EOF
 

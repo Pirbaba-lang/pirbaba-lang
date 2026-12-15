@@ -1774,6 +1774,13 @@ parse_type:
     ret
 .Lpt_ref:
     call advance                # consume '&'
+    cmp qword ptr [tok_kind], 39
+    jne .Lpt_ref_mut
+    call advance
+    cmp qword ptr [tok_kind], 257
+    jne .Lpt_fail
+    call advance
+.Lpt_ref_mut:
     push 0                      # mutable flag
     lea rdi, [s_kw_mut]
     call tok_is_kw
@@ -2458,6 +2465,7 @@ scan_one_signature:
     lea rsi, [fn_name]
     call copy_name
     call advance                # consume name
+    call skip_generic_params
     mov edi, '('
     call expect_kind
     call advance
@@ -3113,6 +3121,7 @@ parse_fn:
     call copy_name
     call apply_impl_prefix
     call advance                # consume name
+    call skip_generic_params
     mov edi, '('
     call expect_kind
     call advance
@@ -7985,7 +7994,7 @@ s_kw_false:  .asciz "false"
 s_len:       .asciz "len"
 s_main:      .asciz "main"
 
-sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&|^~?"
+sym_chars:   .asciz "+-*/%(){}[];:,=<>!.&|^~?'"
 
 # Argument-register names in AT&T form (%rdi ...).
 s_rdi: .asciz "%rdi"
