@@ -727,7 +727,7 @@ advance:
 # String literal: bytes go into str_pool, token kind 275 with
 # tok_val = pool entry index.  Escapes: \n \t \r \\ \" \0.
 .Ladv_string:
-    cmp qword ptr [str_count], 256
+    cmp qword ptr [str_count], 1024
     jae .Ladv_string_too_many
     inc qword ptr [src_pos]     # consume opening quote
     mov rax, [str_count]
@@ -7839,8 +7839,8 @@ loop_depth: .skip 8
 str_pool:   .skip 65536
 str_pool_len: .skip 8
 str_count:  .skip 8
-str_offsets: .skip 2048         # 256 string literals
-str_lens:   .skip 2048
+str_offsets: .skip 8192         # 1024 string literals
+str_lens:   .skip 8192
 tmp_off:    .skip 8
 tmp_idx:    .skip 8
 tmp_i:      .skip 8
