@@ -1682,6 +1682,17 @@ EOF
     && [ "$("$TMP/lex_main" "$ASM_DIR/../examples/forty_two.f")" = "27" ]
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token count"; fi
 
+# ---- stage 1 compiler compiles an arithmetic program -----------------
+"$FERROC" "$ASM_DIR/../stage1/ferroc1.f" "$TMP/f1.s" 2>/dev/null \
+    && as "$TMP/f1.s" -o "$TMP/f1.o" \
+    && ld "$TMP/runtime.o" "$TMP/f1.o" -o "$TMP/ferroc1" \
+    && printf 'fn main() -> i64 { return (6 + 1) * 6; }\n' > "$TMP/prog.f" \
+    && "$TMP/ferroc1" "$TMP/prog.f" > "$TMP/prog.s" \
+    && as "$TMP/prog.s" -o "$TMP/prog.o" \
+    && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog" \
+    && "$TMP/prog"
+if [ "$?" -eq 42 ]; then PASS=$((PASS + 1)); else report_fail "stage1 compiler arithmetic program"; fi
+
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
 "$FERROC" >/dev/null 2>&1
 if [ "$?" -eq 2 ]; then PASS=$((PASS + 1)); else report_fail "no-args exit code should be 2"; fi

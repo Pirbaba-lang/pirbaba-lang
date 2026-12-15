@@ -1951,7 +1951,7 @@ find_field:                     # rdi=struct idx, rsi=name -> rax=field/-1
     cmp r12, [rax+r13*8]
     jae .Lff_notfound
     mov rcx, r13
-    shl rcx, 9                  # struct slot = 8 fields x 64 bytes
+    shl rcx, 10                  # struct slot = 8 fields x 64 bytes
     mov rax, r12
     shl rax, 6
     add rcx, rax
@@ -2063,7 +2063,7 @@ parse_struct_decl:
     call advance
     cmp qword ptr [decl_register], 0
     je .Lpsd_counted
-    cmp qword ptr [rsp], 8
+    cmp qword ptr [rsp], 16
     jae .Lpsd_too_many
     # duplicate field?  (field table count not stored yet, scan ours)
     push 0                      # scan index
@@ -2072,7 +2072,7 @@ parse_struct_decl:
     cmp rax, [rsp+8]
     jae .Lpsd_dup_ok
     mov rcx, [rsp+16]           # type index
-    shl rcx, 9
+    shl rcx, 10
     mov rax, [rsp]
     shl rax, 6
     add rcx, rax
@@ -2087,7 +2087,7 @@ parse_struct_decl:
 .Lpsd_dup_ok:
     pop rax
     mov rcx, [rsp+8]
-    shl rcx, 9
+    shl rcx, 10
     mov rax, [rsp]
     shl rax, 6
     add rcx, rax
@@ -7764,7 +7764,7 @@ fn_return_kinds: .skip 512      # 64 qwords: 0=i64 6=*i64 7=*mut i64
 fn_param_types: .skip 8192      # struct/enum type index per param
 struct_names: .skip 1024        # 16 structs x 64-byte names
 struct_field_counts: .skip 128  # 16 qwords
-struct_field_names: .skip 8192  # 16 structs x 8 fields x 64 bytes
+struct_field_names: .skip 16384 # 16 structs x 16 fields x 64 bytes
 enum_names: .skip 1024          # 16 enums x 64-byte names
 enum_variant_counts: .skip 128  # 16 qwords
 enum_variant_names: .skip 8192  # 16 enums x 8 variants x 64 bytes
