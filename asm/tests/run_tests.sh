@@ -1691,7 +1691,7 @@ if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token
     && as "$TMP/prog.s" -o "$TMP/prog.o" \
     && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog" \
     && "$TMP/prog"
-if [ "$?" -eq 42 ]; then PASS=$((PASS + 1)); else report_fail "stage1 compiler arrays/structs program"; fi
+if [ "$?" -eq 42 ]; then PASS=$((PASS + 1)); else report_fail "stage1 compiler refs/strings program"; fi
 
 # ---- CLI: no arguments is a usage error (exit 2) ---------------------
 "$FERROC" >/dev/null 2>&1

@@ -53,6 +53,7 @@ fn main(argc: i64, argv: *mut i64) -> i64 {
             loop_top: 0,
             loop_end: 0,
             struct_count: 0,
+            str_count: 0,
         };
         let failed: i64 = parse_program1(&mut p);
         if failed != 0 {
