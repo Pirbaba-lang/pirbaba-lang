@@ -1620,6 +1620,29 @@ mod does_not_exist_xyz;
 fn main() -> i64 { return 42; }
 EOF
 
+# ---- constants -------------------------------------------------------
+check 42 <<'EOF'
+const ANSWER: i64 = 40;
+const NEG: i64 = -2;
+const FLAG: bool = true;
+fn main() -> i64 {
+    if FLAG { return ANSWER - NEG; }
+    return 0;
+}
+EOF
+check_fails_with "duplicate constant" <<'EOF'
+const A: i64 = 1;
+const A: i64 = 2;
+fn main() -> i64 { return A; }
+EOF
+check_fails <<'EOF'
+const A: i64 = 1;
+fn main() -> i64 {
+    A = 2;
+    return A;
+}
+EOF
+
 # ---- error positions: line/column in every compiler error ----------
 check_fails_with "error: undefined variable (line 3," <<'EOF'
 fn main() -> i64 {
