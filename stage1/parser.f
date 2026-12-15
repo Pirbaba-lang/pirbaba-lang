@@ -21,6 +21,11 @@ struct Parser {
     frame_slots: i64,
     label_counter: i64,
     depth: i64,
+    type_kind: i64,
+    type_aux: i64,
+    loop_top: i64,
+    loop_end: i64,
+    struct_count: i64,
 }
 
 fn p_advance(p: &mut Parser) -> i64 {
@@ -134,48 +139,167 @@ fn p_emit_jump(p: &mut Parser, insn: &str, n: i64) -> i64 {
     return 0;
 }
 
-// Variable table entries: [name_start, name_len, frame_offset].
+// Variable table entries (48 bytes):
+// [name_start, name_len, frame_offset, kind, aux, pad]
+// kind: 0 scalar, 1 array (aux=len), 8 struct (aux=type index)
 fn var_add(p: &mut Parser, start: i64, len: i64) -> i64 {
-    p.frame_slots += 1;
-    let offset: i64 = p.frame_slots * 8;
+    let kind: i64 = p.type_kind;
+    let aux: i64 = p.type_aux;
+    let mut slots: i64 = 1;
+    if kind == 1 {
+        slots = aux;
+    }
+    if kind == 8 {
+        slots = struct_field_count(&mut *p, aux);
+    }
+    let offset: i64 = (p.frame_slots + slots) * 8;
+    p.frame_slots += slots;
     unsafe {
-        let e: *mut i64 = (p.vars_base + p.var_count * 24) as *mut i64;
+        let base: i64 = p.vars_base + p.var_count * 48;
+        let e: *mut i64 = base as *mut i64;
         *e = start;
-        let e2: *mut i64 = (p.vars_base + p.var_count * 24 + 8) as *mut i64;
+        let e2: *mut i64 = (base + 8) as *mut i64;
         *e2 = len;
-        let e3: *mut i64 = (p.vars_base + p.var_count * 24 + 16) as *mut i64;
+        let e3: *mut i64 = (base + 16) as *mut i64;
         *e3 = offset;
+        let e4: *mut i64 = (base + 24) as *mut i64;
+        *e4 = kind;
+        let e5: *mut i64 = (base + 32) as *mut i64;
+        *e5 = aux;
     }
     p.var_count += 1;
     return offset;
 }
 
-fn var_lookup(p: &mut Parser, start: i64, len: i64) -> i64 {
+fn var_entry(p: &mut Parser, idx: i64, field: i64) -> i64 {
+    unsafe {
+        let e: *mut i64 = (p.vars_base + idx * 48 + field * 8) as *mut i64;
+        return *e;
+    }
+}
+
+fn span_eq(p: &mut Parser, a_start: i64, b_start: i64, len: i64) -> bool {
+    let mut j: i64 = 0;
+    while j < len {
+        unsafe {
+            let a: *mut i64 = (p.lx_base + a_start + j) as *mut i64;
+            let b: *mut i64 = (p.lx_base + b_start + j) as *mut i64;
+            if (*a & 255) != (*b & 255) {
+                return false;
+            }
+        }
+        j += 1;
+    }
+    return true;
+}
+
+fn var_find(p: &mut Parser, start: i64, len: i64) -> i64 {
     let mut i: i64 = p.var_count;
     while i > 0 {
         i -= 1;
-        unsafe {
-            let e: *mut i64 = (p.vars_base + i * 24) as *mut i64;
-            let e2: *mut i64 = (p.vars_base + i * 24 + 8) as *mut i64;
-            if *e2 == len {
-                let mut same: bool = true;
-                let mut j: i64 = 0;
-                while j < len {
-                    let a: *mut i64 = (p.lx_base + *e + j) as *mut i64;
-                    let b: *mut i64 = (p.lx_base + start + j) as *mut i64;
-                    if (*a & 255) != (*b & 255) {
-                        same = false;
-                    }
-                    j += 1;
-                }
-                if same {
-                    let e3: *mut i64 = (p.vars_base + i * 24 + 16) as *mut i64;
-                    return *e3;
-                }
+        if var_entry(&mut *p, i, 1) == len {
+            let name_start: i64 = var_entry(&mut *p, i, 0);
+            if span_eq(&mut *p, name_start, start, len) {
+                return i;
             }
         }
     }
+    return 0 - 1;
+}
+
+fn var_lookup(p: &mut Parser, start: i64, len: i64) -> i64 {
+    let idx: i64 = var_find(&mut *p, start, len);
+    if idx < 0 {
+        return 0;
+    }
+    return var_entry(&mut *p, idx, 2);
+}
+
+// Struct registry at vars_base + 40000, entry stride 280 bytes:
+// [name_start, name_len, field_count, (field_start, field_len) x16]
+fn struct_entry(p: &mut Parser, idx: i64, field: i64) -> i64 {
+    unsafe {
+        let e: *mut i64 = (p.vars_base + 40000 + idx * 280 + field * 8) as *mut i64;
+        return *e;
+    }
+}
+
+fn struct_set(p: &mut Parser, idx: i64, field: i64, value: i64) -> i64 {
+    unsafe {
+        let e: *mut i64 = (p.vars_base + 40000 + idx * 280 + field * 8) as *mut i64;
+        *e = value;
+    }
     return 0;
+}
+
+fn struct_field_count(p: &mut Parser, idx: i64) -> i64 {
+    return struct_entry(&mut *p, idx, 2);
+}
+
+fn struct_find(p: &mut Parser, start: i64, len: i64) -> i64 {
+    let mut i: i64 = 0;
+    while i < p.struct_count {
+        if struct_entry(&mut *p, i, 1) == len {
+            let name_start: i64 = struct_entry(&mut *p, i, 0);
+            if span_eq(&mut *p, name_start, start, len) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return 0 - 1;
+}
+
+fn field_find(p: &mut Parser, type_idx: i64, start: i64, len: i64) -> i64 {
+    let count: i64 = struct_field_count(&mut *p, type_idx);
+    let mut i: i64 = 0;
+    while i < count {
+        if struct_entry(&mut *p, type_idx, 4 + i * 2) == len {
+            let name_start: i64 = struct_entry(&mut *p, type_idx, 3 + i * 2);
+            if span_eq(&mut *p, name_start, start, len) {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    return 0 - 1;
+}
+
+// Parse a type; sets p.type_kind / p.type_aux.
+fn parse_type1(p: &mut Parser) -> i64 {
+    p.type_kind = 0;
+    p.type_aux = 0;
+    if p.tok == 91 {
+        p_advance(&mut *p);
+        p_advance(&mut *p);
+        p_expect(&mut *p, 59);
+        let n: i64 = p.tok_val;
+        p_advance(&mut *p);
+        p_expect(&mut *p, 93);
+        p.type_kind = 1;
+        p.type_aux = n;
+        return 0;
+    }
+    let start: i64 = p.tok_start;
+    let len: i64 = p.tok_len;
+    let idx: i64 = struct_find(&mut *p, start, len);
+    p_advance(&mut *p);
+    if idx >= 0 {
+        p.type_kind = 8;
+        p.type_aux = idx;
+    }
+    return 0;
+}
+
+fn type_slots(p: &mut Parser) -> i64 {
+    if p.type_kind == 1 {
+        return p.type_aux;
+    }
+    if p.type_kind == 8 {
+        let aux: i64 = p.type_aux;
+        return struct_field_count(&mut *p, aux);
+    }
+    return 1;
 }
 
 // expr := or ; or := and ('||' and)* ; and := cmp ('&&' cmp)* ;
@@ -346,6 +470,43 @@ fn parse_atom(p: &mut Parser) -> i64 {
             parse_call(&mut *p, start, len);
             return 0;
         }
+        if p.tok == 91 {
+            let idx: i64 = var_find(&mut *p, start, len);
+            let offset: i64 = var_entry(&mut *p, idx, 2);
+            let alen: i64 = var_entry(&mut *p, idx, 4);
+            p_advance(&mut *p);
+            parse_expr(&mut *p);
+            p_expect(&mut *p, 93);
+            p_emit(&mut *p, "    cmp $");
+            p_emit_int(&mut *p, alen);
+            p_emit(&mut *p, ", %rax\n    jae _ferro_panic\n    mov -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp,%rax,8), %rax\n");
+            return 0;
+        }
+        if p.tok == 46 {
+            let idx: i64 = var_find(&mut *p, start, len);
+            let offset: i64 = var_entry(&mut *p, idx, 2);
+            let aux: i64 = var_entry(&mut *p, idx, 4);
+            p_advance(&mut *p);
+            if p_is_word(&mut *p, "len") {
+                p_advance(&mut *p);
+                p_expect(&mut *p, 40);
+                p_expect(&mut *p, 41);
+                p_emit(&mut *p, "    mov $");
+                p_emit_int(&mut *p, aux);
+                p_emit(&mut *p, ", %rax\n");
+                return 0;
+            }
+            let fs: i64 = p.tok_start;
+            let fl: i64 = p.tok_len;
+            p_advance(&mut *p);
+            let fi: i64 = field_find(&mut *p, aux, fs, fl);
+            p_emit(&mut *p, "    mov -");
+            p_emit_int(&mut *p, offset - fi * 8);
+            p_emit(&mut *p, "(%rbp), %rax\n");
+            return 0;
+        }
         let offset: i64 = var_lookup(&mut *p, start, len);
         if offset == 0 {
             p.failed = 1;
@@ -428,16 +589,78 @@ fn parse_stmt(p: &mut Parser) -> i64 {
         let start: i64 = p.tok_start;
         let len: i64 = p.tok_len;
         p_advance(&mut *p);
+        p.type_kind = 0;
+        p.type_aux = 0;
         if p.tok == 58 {
             p_advance(&mut *p);
-            p_advance(&mut *p);
+            parse_type1(&mut *p);
         }
+        let kind: i64 = p.type_kind;
+        let aux: i64 = p.type_aux;
+        let slots: i64 = type_slots(&mut *p);
+        let offset: i64 = (p.frame_slots + slots) * 8;
         p_expect(&mut *p, 61);
-        parse_expr(&mut *p);
-        let offset: i64 = var_add(&mut *p, start, len);
-        p_emit(&mut *p, "    mov %rax, -");
-        p_emit_int(&mut *p, offset);
-        p_emit(&mut *p, "(%rbp)\n");
+        if kind == 1 {
+            // Array literal: [e, e, ...] or [e; N]
+            p_expect(&mut *p, 91);
+            parse_expr(&mut *p);
+            if p.tok == 59 {
+                p_advance(&mut *p);
+                p_advance(&mut *p);
+                p_expect(&mut *p, 93);
+                let mut i: i64 = 0;
+                while i < aux {
+                    p_emit(&mut *p, "    mov %rax, -");
+                    p_emit_int(&mut *p, offset - i * 8);
+                    p_emit(&mut *p, "(%rbp)\n");
+                    i += 1;
+                }
+            } else {
+                let mut i: i64 = 0;
+                loop {
+                    p_emit(&mut *p, "    mov %rax, -");
+                    p_emit_int(&mut *p, offset - i * 8);
+                    p_emit(&mut *p, "(%rbp)\n");
+                    i += 1;
+                    if p.tok != 44 {
+                        break;
+                    }
+                    p_advance(&mut *p);
+                    if p.tok == 93 {
+                        break;
+                    }
+                    parse_expr(&mut *p);
+                }
+                p_expect(&mut *p, 93);
+            }
+        } else if kind == 8 {
+            // Struct literal: Name { field: expr, ... }
+            p_advance(&mut *p);
+            p_expect(&mut *p, 123);
+            while p.tok != 125 {
+                let fs: i64 = p.tok_start;
+                let fl: i64 = p.tok_len;
+                p_advance(&mut *p);
+                p_expect(&mut *p, 58);
+                parse_expr(&mut *p);
+                let fi: i64 = field_find(&mut *p, aux, fs, fl);
+                p_emit(&mut *p, "    mov %rax, -");
+                p_emit_int(&mut *p, offset - fi * 8);
+                p_emit(&mut *p, "(%rbp)\n");
+                if p.tok == 44 {
+                    p_advance(&mut *p);
+                }
+            }
+            p_expect(&mut *p, 125);
+        } else {
+            parse_expr(&mut *p);
+            p_emit(&mut *p, "    mov %rax, -");
+            p_emit_int(&mut *p, offset);
+            p_emit(&mut *p, "(%rbp)\n");
+        }
+        p.type_kind = kind;
+        p.type_aux = aux;
+        var_add(&mut *p, start, len);
         p_expect(&mut *p, 59);
         return 0;
     }
@@ -477,9 +700,92 @@ fn parse_stmt(p: &mut Parser) -> i64 {
         parse_expr(&mut *p);
         p_emit(&mut *p, "    test %rax, %rax\n");
         p_emit_jump(&mut *p, "je", end);
+        let saved_top: i64 = p.loop_top;
+        let saved_end: i64 = p.loop_end;
+        p.loop_top = top;
+        p.loop_end = end;
         parse_block(&mut *p);
+        p.loop_top = saved_top;
+        p.loop_end = saved_end;
         p_emit_jump(&mut *p, "jmp", top);
         p_emit_label(&mut *p, end);
+        return 0;
+    }
+    if p_is_word(&mut *p, "loop") {
+        p_advance(&mut *p);
+        let top: i64 = p_new_label(&mut *p);
+        let end: i64 = p_new_label(&mut *p);
+        p_emit_label(&mut *p, top);
+        let saved_top: i64 = p.loop_top;
+        let saved_end: i64 = p.loop_end;
+        p.loop_top = top;
+        p.loop_end = end;
+        parse_block(&mut *p);
+        p.loop_top = saved_top;
+        p.loop_end = saved_end;
+        p_emit_jump(&mut *p, "jmp", top);
+        p_emit_label(&mut *p, end);
+        return 0;
+    }
+    if p_is_word(&mut *p, "for") {
+        p_advance(&mut *p);
+        let start: i64 = p.tok_start;
+        let len: i64 = p.tok_len;
+        p_advance(&mut *p);
+        p_expect_word(&mut *p, "in");
+        parse_expr(&mut *p);
+        p.type_kind = 0;
+        p.type_aux = 0;
+        let offset: i64 = var_add(&mut *p, start, len);
+        p_emit(&mut *p, "    mov %rax, -");
+        p_emit_int(&mut *p, offset);
+        p_emit(&mut *p, "(%rbp)\n");
+        p_expect(&mut *p, 271);
+        parse_expr(&mut *p);
+        p.type_kind = 0;
+        let end_off: i64 = var_add(&mut *p, start, 0);
+        p_emit(&mut *p, "    mov %rax, -");
+        p_emit_int(&mut *p, end_off);
+        p_emit(&mut *p, "(%rbp)\n");
+        let top: i64 = p_new_label(&mut *p);
+        let cont: i64 = p_new_label(&mut *p);
+        let end: i64 = p_new_label(&mut *p);
+        p_emit_label(&mut *p, top);
+        p_emit(&mut *p, "    mov -");
+        p_emit_int(&mut *p, offset);
+        p_emit(&mut *p, "(%rbp), %rax\n    cmp -");
+        p_emit_int(&mut *p, end_off);
+        p_emit(&mut *p, "(%rbp), %rax\n");
+        p_emit_jump(&mut *p, "jge", end);
+        let saved_top: i64 = p.loop_top;
+        let saved_end: i64 = p.loop_end;
+        let saved_vars: i64 = p.var_count;
+        p.loop_top = cont;
+        p.loop_end = end;
+        parse_block(&mut *p);
+        p.loop_top = saved_top;
+        p.loop_end = saved_end;
+        p.var_count = saved_vars - 2;
+        p_emit_label(&mut *p, cont);
+        p_emit(&mut *p, "    addq $1, -");
+        p_emit_int(&mut *p, offset);
+        p_emit(&mut *p, "(%rbp)\n");
+        p_emit_jump(&mut *p, "jmp", top);
+        p_emit_label(&mut *p, end);
+        return 0;
+    }
+    if p_is_word(&mut *p, "break") {
+        p_advance(&mut *p);
+        let end: i64 = p.loop_end;
+        p_emit_jump(&mut *p, "jmp", end);
+        p_expect(&mut *p, 59);
+        return 0;
+    }
+    if p_is_word(&mut *p, "continue") {
+        p_advance(&mut *p);
+        let top: i64 = p.loop_top;
+        p_emit_jump(&mut *p, "jmp", top);
+        p_expect(&mut *p, 59);
         return 0;
     }
     if p.tok == 123 {
@@ -522,6 +828,72 @@ fn parse_stmt(p: &mut Parser) -> i64 {
             p_expect(&mut *p, 59);
             return 0;
         }
+        if p.tok == 91 {
+            let idx: i64 = var_find(&mut *p, start, len);
+            let offset: i64 = var_entry(&mut *p, idx, 2);
+            let alen: i64 = var_entry(&mut *p, idx, 4);
+            p_advance(&mut *p);
+            parse_expr(&mut *p);
+            p_expect(&mut *p, 93);
+            p_emit(&mut *p, "    cmp $");
+            p_emit_int(&mut *p, alen);
+            p_emit(&mut *p, ", %rax\n    jae _ferro_panic\n    push %rax\n");
+            p.depth += 1;
+            if p.tok == 266 || p.tok == 267 {
+                let op: i64 = p.tok;
+                p_advance(&mut *p);
+                parse_expr(&mut *p);
+                p_emit(&mut *p, "    pop %rcx\n");
+                p.depth -= 1;
+                if op == 266 {
+                    p_emit(&mut *p, "    add %rax, -");
+                } else {
+                    p_emit(&mut *p, "    sub %rax, -");
+                }
+                p_emit_int(&mut *p, offset);
+                p_emit(&mut *p, "(%rbp,%rcx,8)\n");
+            } else {
+                p_expect(&mut *p, 61);
+                parse_expr(&mut *p);
+                p_emit(&mut *p, "    pop %rcx\n    mov %rax, -");
+                p.depth -= 1;
+                p_emit_int(&mut *p, offset);
+                p_emit(&mut *p, "(%rbp,%rcx,8)\n");
+            }
+            p_expect(&mut *p, 59);
+            return 0;
+        }
+        if p.tok == 46 {
+            let idx: i64 = var_find(&mut *p, start, len);
+            let offset: i64 = var_entry(&mut *p, idx, 2);
+            let aux: i64 = var_entry(&mut *p, idx, 4);
+            p_advance(&mut *p);
+            let fs: i64 = p.tok_start;
+            let fl: i64 = p.tok_len;
+            p_advance(&mut *p);
+            let fi: i64 = field_find(&mut *p, aux, fs, fl);
+            let disp: i64 = offset - fi * 8;
+            if p.tok == 266 || p.tok == 267 {
+                let op: i64 = p.tok;
+                p_advance(&mut *p);
+                parse_expr(&mut *p);
+                if op == 266 {
+                    p_emit(&mut *p, "    add %rax, -");
+                } else {
+                    p_emit(&mut *p, "    sub %rax, -");
+                }
+                p_emit_int(&mut *p, disp);
+                p_emit(&mut *p, "(%rbp)\n");
+            } else {
+                p_expect(&mut *p, 61);
+                parse_expr(&mut *p);
+                p_emit(&mut *p, "    mov %rax, -");
+                p_emit_int(&mut *p, disp);
+                p_emit(&mut *p, "(%rbp)\n");
+            }
+            p_expect(&mut *p, 59);
+            return 0;
+        }
         if p.tok == 40 {
             parse_call(&mut *p, start, len);
             p_expect(&mut *p, 59);
@@ -555,7 +927,7 @@ fn parse_fn1(p: &mut Parser) -> i64 {
             let pl: i64 = p.tok_len;
             p_advance(&mut *p);
             p_expect(&mut *p, 58);
-            p_advance(&mut *p);
+            parse_type1(&mut *p);
             var_add(&mut *p, ps, pl);
             params += 1;
             if p.tok != 44 {
@@ -567,7 +939,7 @@ fn parse_fn1(p: &mut Parser) -> i64 {
     p_expect(&mut *p, 41);
     if p.tok == 259 {
         p_advance(&mut *p);
-        p_advance(&mut *p);
+        parse_type1(&mut *p);
     }
     if is_main {
         p_emit(&mut *p, ".global main\nmain:\n");
@@ -599,11 +971,44 @@ fn parse_fn1(p: &mut Parser) -> i64 {
     return 0;
 }
 
+fn parse_struct_decl1(p: &mut Parser) -> i64 {
+    p_expect_word(&mut *p, "struct");
+    let idx: i64 = p.struct_count;
+    let start: i64 = p.tok_start;
+    let len: i64 = p.tok_len;
+    struct_set(&mut *p, idx, 0, start);
+    struct_set(&mut *p, idx, 1, len);
+    p_advance(&mut *p);
+    p_expect(&mut *p, 123);
+    let mut count: i64 = 0;
+    while p.tok != 125 {
+        let fs: i64 = p.tok_start;
+        let fl: i64 = p.tok_len;
+        struct_set(&mut *p, idx, 3 + count * 2, fs);
+        struct_set(&mut *p, idx, 4 + count * 2, fl);
+        count += 1;
+        p_advance(&mut *p);
+        p_expect(&mut *p, 58);
+        parse_type1(&mut *p);
+        if p.tok == 44 {
+            p_advance(&mut *p);
+        }
+    }
+    struct_set(&mut *p, idx, 2, count);
+    p.struct_count += 1;
+    p_expect(&mut *p, 125);
+    return 0;
+}
+
 fn parse_program1(p: &mut Parser) -> i64 {
     p_advance(&mut *p);
     p_emit(&mut *p, ".text\n");
     while p.tok != 0 {
-        parse_fn1(&mut *p);
+        if p_is_word(&mut *p, "struct") {
+            parse_struct_decl1(&mut *p);
+        } else {
+            parse_fn1(&mut *p);
+        }
     }
     p_emit(&mut *p, ".section .note.GNU-stack,\"\",@progbits\n");
     return p.failed;
