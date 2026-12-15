@@ -2,10 +2,10 @@
 
 `pirbac.s` is a complete Pirba compiler **written by hand in x86-64
 assembly** (GNU `as`, Intel syntax, no libc — plain Linux syscalls).
-It reads a `.pir` file and writes x86-64 assembly (AT&T syntax, like
+It reads a `.prr` file and writes x86-64 assembly (AT&T syntax, like
 `runtime.s`). Assembling it needs only `as` and `ld`.
 
-> Status: the working spine end-to-end — `.pir` → `pirbac` → `.s` →
+> Status: the working spine end-to-end — `.prr` → `pirbac` → `.s` →
 > `as`/`ld` → running binary — now with control flow, mutation,
 > lexical scopes, bounds-checked arrays, references, slices, a
 > first lexical borrow checker, and an unsafe escape hatch with
@@ -16,7 +16,7 @@ It reads a `.pir` file and writes x86-64 assembly (AT&T syntax, like
 ```console
 $ make            # as + ld pirbac.s -> ./pirbac
 $ make test       # 238 end-to-end tests: compile, link, run, check exit code
-$ ./pirbac ../examples/forty_two.pir out.s     # compiler: .pir -> .s
+$ ./pirbac ../examples/forty_two.prr out.s     # compiler: .prr -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
 ```
@@ -24,7 +24,7 @@ $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 Or one command (glue script: pirbac + as + ld):
 
 ```console
-$ ./build.sh ../examples/forty_two.pir ./forty_two
+$ ./build.sh ../examples/forty_two.prr ./forty_two
 $ ./forty_two; echo "exit=$?"; 42
 ```
 

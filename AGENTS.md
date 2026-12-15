@@ -45,7 +45,7 @@ in the user's own words across this project's history:
    no libc, no GC pauses, deterministic execution. Panics are
    abort-style (message + exit / trap), no unwinding.
    *Portability:* Pirba programs are portable source — the same
-   `.pir` file compiles wherever a backend exists. Today the one
+   `.prr` file compiles wherever a backend exists. Today the one
    target is x86-64 Linux (System V ABI, GNU `as`/`ld`, syscalls
    only), and that must stay true: no libc or runtime dependencies
    may creep into compiled programs. Future targets (other
@@ -197,7 +197,7 @@ status column as slices land.
   merges to main and the next roadmap slice starts without waiting
   for a fresh order; report every slice's local tests and CI verdict
   as it lands. Only a user stop order pauses this.
-- The compiler is `asm/pirbac.s`; programs compile `.pir` → `.s` →
+- The compiler is `asm/pirbac.s`; programs compile `.prr` → `.s` →
   (`as`/`ld` + `runtime.s`) → native binary. Emitted asm must stay
   AT&T syntax so plain `as file.s` accepts it (like `runtime.s`).
 - Follow the conventions at the top of `pirbac.s`: state in memory

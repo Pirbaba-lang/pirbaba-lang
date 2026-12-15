@@ -381,7 +381,7 @@ const lessons = [
     story: "অনুবাদক pirbac নিজে লেখা হয়েছে assembly দিয়ে — রোবটের সবচেয়ে কাছের ভাষায়, যেখানে প্রতিটা ছোট্ট কাজ আলাদা করে বলতে হয়। এটা অনেক পরিশ্রমের, কিন্তু এতে কোনো লুকানো সাহায্যকারী নেই: পুরো যন্ত্রটা চোখে দেখা যায়।",
     what: [
       "pirbac-এর কোড একটাই ফাইলে: asm/pirbac.s। কোনো Python নেই, কোনো লুকানো লাইব্রেরি নেই — শুধু assembly আর সিস্টেম কল।",
-      "pirbac পড়ে তোমার .pir ফাইল, লিখে দেয় .s ফাইল (assembly লেখা)। তারপর as আর ld সেটাকে আসল প্রোগ্রাম বানায়।",
+      "pirbac পড়ে তোমার .prr ফাইল, লিখে দেয় .s ফাইল (assembly লেখা)। তারপর as আর ld সেটাকে আসল প্রোগ্রাম বানায়।",
       "বড় স্বপ্ন: একদিন Pirba দিয়েই নতুন pirbac লেখা হবে। এখনকার assembly pirbac হলো বীজ, Pirba-এ লেখা pirbac হবে গাছ, গাছ নিজেই নিজের বীজ বানাবে। একে বলে self-hosting।",
       "সেজন্য ভাষায় আগে সেই জিনিসগুলো যোগ হচ্ছে, যেগুলো অনুবাদক লিখতে লাগবে: স্লাইস, লেখা (string), গঠন (struct), ফাইল পড়া-লেখা…",
     ],
@@ -392,7 +392,7 @@ const lessons = [
       "তৃতীয় ধাপ মানেই Pirba নিজে নিজের মালিক।",
     ],
     remember: "বীজ (assembly) → গাছ (Pirba-এ লেখা অনুবাদক) → গাছের নিজের বীজ। এটাই self-hosting।",
-    tryIt: "examples ফোল্ডারের প্রতিটা .pir ফাইল চালিয়ে দেখো সবগুলোই 42 দেয় কিনা।",
+    tryIt: "examples ফোল্ডারের প্রতিটা .prr ফাইল চালিয়ে দেখো সবগুলোই 42 দেয় কিনা।",
     quiz: {
       q: "self-hosting মানে কী?",
       options: ["নিজের বাড়িতে থাকা", "ভাষা দিয়ে নিজের অনুবাদকই লেখা", "একা খেলা"],
@@ -554,7 +554,7 @@ const lessons = [
       "1 নম্বর মানে write: পর্দায় (বা ফাইলে) লেখো। 60 নম্বর মানে exit: প্রোগ্রাম শেষ করো। 39 নম্বর মানে getpid: আমার প্রোগ্রামের নম্বর কত?",
       "syscall শুধু unsafe ব্লকের ভেতরে লেখা যায় — ম্যানেজারকে ভুল নম্বরে ডাকলে বিপদ হতে পারে, তাই বিপজ্জনক দরজার ভেতরেই রাখা।",
       "ভালো অভ্যাস: syscall-কে ছোট্ট একটা নিরাপদ ফাংশনে মুড়ে রাখা, যেমন write(fd, buf, len)। বাকি প্রোগ্রাম তখন সাধারণ ফাংশনই ডাকে।",
-      "examples/hello.pir ঠিক এভাবেই ‘Hi Pirba!’ ছাপে — মাঝখানে কোনো লাইব্রেরি নেই, Pirba সরাসরি কার্নেলের সঙ্গে কথা বলে।",
+      "examples/hello.prr ঠিক এভাবেই ‘Hi Pirba!’ ছাপে — মাঝখানে কোনো লাইব্রেরি নেই, Pirba সরাসরি কার্নেলের সঙ্গে কথা বলে।",
     ],
     code: "fn write(fd: i64, buf: *i64, len: i64) -> i64 {\n    unsafe {\n        return syscall(1, fd, buf as i64, len);\n    }\n}",
     lines: [
@@ -583,7 +583,7 @@ const lessons = [
       "msg[0] মানে প্রথম অক্ষরটা — কিন্তু অক্ষর হিসেবে নয়, তার নম্বর হিসেবে। F-এর নম্বর 70। গোনা শুরু 0 থেকে, তাকের মতোই।",
       "সীমার বাইরের অক্ষর চাইলে প্রোগ্রাম থেমে যাবে — তাকের বাইরে হাত দেওয়া যাবে না।",
       "বিশেষ চিহ্ন লিখতে পেছনে স্ল্যাশ: \\n মানে নতুন লাইন, \\t মানে ট্যাব (বড় ফাঁক), \\\" মানে উদ্ধৃতি চিহ্ন নিজেই।",
-      "ফাংশনে &str পাঠানো যায়, যেমন print(s: &str) — hello.pir উদাহরণে এভাবেই পর্দায় লেখা ছাপা হয়।",
+      "ফাংশনে &str পাঠানো যায়, যেমন print(s: &str) — hello.prr উদাহরণে এভাবেই পর্দায় লেখা ছাপা হয়।",
     ],
     code: "fn main() -> i64 {\n    let msg: &str = \"Pirba\";\n    if msg.len() == 6 && msg[0] == 70 {\n        return 42;\n    }\n    return 0;\n}",
     lines: [
@@ -717,6 +717,11 @@ const lessons = [
 const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
+    title: "Extension এখন .prr!",
+    body: "Pirba ফাইলের শেষে এখন .prr (আগে .pir ছিল)। দুই compiler-ই module খুঁজতে .prr ব্যবহার করে।",
+  },
+  {
+    date: "১৫ ডিসেম্বর ২০২৬",
     title: "Stage1-এ trait/impl এলো!",
     body: "Pirba-তে লেখা compiler এখন trait, impl আর method call (c.bump(2)) বোঝে। Self-hosting প্রমাণ অটুট।",
   },
@@ -733,12 +738,12 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "নতুন নাম: Pirba!",
-    body: "ভাষার নাম এখন Pirba, ফাইলের শেষে .pir, compiler-এর নাম pirbac, toolchain pirba। Repo-ও এখন pirba নামে।",
+    body: "ভাষার নাম এখন Pirba, ফাইলের শেষে .prr, compiler-এর নাম pirbac, toolchain pirba। Repo-ও এখন pirba নামে।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Mutex আর channel এলো!",
-    body: "atomic_cas intrinsic (lock cmpxchg) আর std/channel.pir — এক thread পাঠায়, আরেক thread পায়। টেস্ট 238টা।",
+    body: "atomic_cas intrinsic (lock cmpxchg) আর std/channel.prr — এক thread পাঠায়, আরেক thread পায়। টেস্ট 238টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
@@ -748,27 +753,27 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "LSP server এলো!",
-    body: "tools/lsp.pir — Pirba-এ লেখা language server: initialize-এ capabilities দেয়, shutdown/exit বোঝে। Editor integration-এর শুরু। টেস্ট 237টা।",
+    body: "tools/lsp.prr — Pirba-এ লেখা language server: initialize-এ capabilities দেয়, shutdown/exit বোঝে। Editor integration-এর শুরু। টেস্ট 237টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "WebAssembly backend এলো!",
-    body: "stage1/wasm.pir Pirba থেকে WAT বানায়; CI-তে wat2wasm + Node দিয়ে চালিয়ে main() == 42 প্রমাণ হয়। এখন চার target: x86-64, AArch64, RISC-V, Wasm!",
+    body: "stage1/wasm.prr Pirba থেকে WAT বানায়; CI-তে wat2wasm + Node দিয়ে চালিয়ে main() == 42 প্রমাণ হয়। এখন চার target: x86-64, AArch64, RISC-V, Wasm!",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "RISC-V backend-ও এলো!",
-    body: "stage1/riscv.pir — একই subset RISC-V-তে। CI-তে qemu-riscv64 দিয়ে 42 exit প্রমাণ হয়। Pirba এখন x86-64, AArch64, RISC-V — তিন architecture!",
+    body: "stage1/riscv.prr — একই subset RISC-V-তে। CI-তে qemu-riscv64 দিয়ে 42 exit প্রমাণ হয়। Pirba এখন x86-64, AArch64, RISC-V — তিন architecture!",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "AArch64 backend শুরু!",
-    body: "stage1/arm.pir — Pirba-এ লেখা ARM64 backend (let/return/if/while, যোগ-বিয়োগ-গুণ, তুলনা)। CI-তে qemu-aarch64 দিয়ে চালিয়ে 42 exit প্রমাণ হয়।",
+    body: "stage1/arm.prr — Pirba-এ লেখা ARM64 backend (let/return/if/while, যোগ-বিয়োগ-গুণ, তুলনা)। CI-তে qemu-aarch64 দিয়ে চালিয়ে 42 exit প্রমাণ হয়।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "pirba toolchain এলো!",
-    body: "tools/pirba.pir — Pirba-এ লেখা toolchain driver: pirba version, pirba fmt (code সাজায়), pirba build। টেস্ট 236টা।",
+    body: "tools/pirba.prr — Pirba-এ লেখা toolchain driver: pirba version, pirba fmt (code সাজায়), pirba build। টেস্ট 236টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
@@ -778,12 +783,12 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Thread আর atomic এলো!",
-    body: "std/thread.pir দিয়ে আসল OS thread (clone syscall), atomic_add দিয়ে নিরাপদে shared counter বাড়ানো। উদাহরণে thread 40-কে 42 বানায়। টেস্ট 235টা।",
+    body: "std/thread.prr দিয়ে আসল OS thread (clone syscall), atomic_add দিয়ে নিরাপদে shared counter বাড়ানো। উদাহরণে thread 40-কে 42 বানায়। টেস্ট 235টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Lifetime আর Box এলো!",
-    body: "fn first<'a>(s: &'a [i64]) — lifetime লেখা যায়। std/box.pir-এ heap Box, defer দিয়ে free। টেস্ট 234টা।",
+    body: "fn first<'a>(s: &'a [i64]) — lifetime লেখা যায়। std/box.prr-এ heap Box, defer দিয়ে free। টেস্ট 234টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
@@ -793,12 +798,12 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "defer এলো — scope শেষে নিজে নিজে cleanup!",
-    body: "defer cleanup(&mut c); লিখলেই scope বা return-এর সময় cleanup নিজে চলে। std/string.pir-এ owned String-ও এলো। টেস্ট 231টা।",
+    body: "defer cleanup(&mut c); লিখলেই scope বা return-এর সময় cleanup নিজে চলে। std/string.prr-এ owned String-ও এলো। টেস্ট 231টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Generics, Result আর ? এলো!",
-    body: "enum Result<T, E> { Ok(T), Err(E) } এখন কাজ করে, function Result ফেরত দিতে পারে, আর ? দিলে error নিজে নিজে উপরে উঠে যায়। std/vec.pir-এ Vec-ও এলো। টেস্ট বেড়ে 230টা।",
+    body: "enum Result<T, E> { Ok(T), Err(E) } এখন কাজ করে, function Result ফেরত দিতে পারে, আর ? দিলে error নিজে নিজে উপরে উঠে যায়। std/vec.prr-এ Vec-ও এলো। টেস্ট বেড়ে 230টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
@@ -823,17 +828,17 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Pirba compiler এখন Pirba-এই প্রোগ্রাম compile করে!",
-    body: "stage1/pirbac1.pir: parser আর code generator-ও Pirba-এ লেখা। এখন ছোট arithmetic প্রোগ্রাম compile করে চালানো যায় — (6+1)*6 = 42। ধীরে ধীরে পুরো ভাষা আসবে। টেস্ট বেড়ে 228টা।",
+    body: "stage1/pirbac1.prr: parser আর code generator-ও Pirba-এ লেখা। এখন ছোট arithmetic প্রোগ্রাম compile করে চালানো যায় — (6+1)*6 = 42। ধীরে ধীরে পুরো ভাষা আসবে। টেস্ট বেড়ে 228টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Self-hosting শুরু — lexer এখন Pirba-এ লেখা!",
-    body: "stage1/lexer.pir: Pirba-এর lexer এখন Pirba দিয়েই লেখা, stage-0 assembly compiler সেটা compile করে। ফাইল দিলে token গুনে দেয়। এটাই সেই বীজ থেকে গাছ হওয়ার প্রথম ধাপ। টেস্ট বেড়ে 227টা।",
+    body: "stage1/lexer.prr: Pirba-এর lexer এখন Pirba দিয়েই লেখা, stage-0 assembly compiler সেটা compile করে। ফাইল দিলে token গুনে দেয়। এটাই সেই বীজ থেকে গাছ হওয়ার প্রথম ধাপ। টেস্ট বেড়ে 227টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Arena allocator এলো — Pirba-এ লেখা stdlib!",
-    body: "std/alloc.pir-এ bump allocator: একবার বড় জায়গা নিয়ে টুকরো টুকরো করে দেওয়া, শেষে একবারে সব ফেরত। Garbage collector নেই, লুকানো কিছু নেই। উদাহরণ: examples/arena। টেস্ট বেড়ে 226টা।",
+    body: "std/alloc.prr-এ bump allocator: একবার বড় জায়গা নিয়ে টুকরো টুকরো করে দেওয়া, শেষে একবারে সব ফেরত। Garbage collector নেই, লুকানো কিছু নেই। উদাহরণ: examples/arena। টেস্ট বেড়ে 226টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
@@ -843,7 +848,7 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "মডিউল এলো — প্রোগ্রাম ভাগ করে লেখা যায়!",
-    body: "mod util; লিখলেই পাশের util.pir ফাইলটা প্রোগ্রামের ভেতরে জুড়ে যায়। বড় প্রোগ্রাম এখন অনেক ফাইলে ভাগ করে লেখা যাবে। উদাহরণ: examples/modules। টেস্ট বেড়ে 222টা।",
+    body: "mod util; লিখলেই পাশের util.prr ফাইলটা প্রোগ্রামের ভেতরে জুড়ে যায়। বড় প্রোগ্রাম এখন অনেক ফাইলে ভাগ করে লেখা যাবে। উদাহরণ: examples/modules। টেস্ট বেড়ে 222টা।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
@@ -868,12 +873,12 @@ const updates = [
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "লেখা এলো — string literal আর &str!",
-    body: "এখন \"Hi Pirba!\"-এর মতো লেখা সরাসরি প্রোগ্রামে লেখা যায়। .len() দৈর্ঘ্য বলে, s[0] প্রথম অক্ষরের নম্বর দেয়, সীমার বাইরে গেলে থেমে যায়। hello.pir এখন সত্যিকারের লেখা ছাপে। টেস্ট বেড়ে 205টা। পাঠ: ‘লেখা — string আর &str’।",
+    body: "এখন \"Hi Pirba!\"-এর মতো লেখা সরাসরি প্রোগ্রামে লেখা যায়। .len() দৈর্ঘ্য বলে, s[0] প্রথম অক্ষরের নম্বর দেয়, সীমার বাইরে গেলে থেমে যায়। hello.prr এখন সত্যিকারের লেখা ছাপে। টেস্ট বেড়ে 205টা। পাঠ: ‘লেখা — string আর &str’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",
     title: "Pirba এখন পর্দায় লিখতে পারে — syscall এলো!",
-    body: "unsafe ব্লকের ভেতরে syscall(নম্বর, a1, a2, a3) দিয়ে সরাসরি কার্নেলকে ডাকা যায়। নতুন উদাহরণ hello.pir Pirba-এ লেখা write মোড়ক দিয়ে ‘Hi Pirba!’ ছাপে — মাঝখানে কোনো লাইব্রেরি নেই। টেস্ট বেড়ে 199টা। পাঠ: ‘কার্নেলকে ডাকা’।",
+    body: "unsafe ব্লকের ভেতরে syscall(নম্বর, a1, a2, a3) দিয়ে সরাসরি কার্নেলকে ডাকা যায়। নতুন উদাহরণ hello.prr Pirba-এ লেখা write মোড়ক দিয়ে ‘Hi Pirba!’ ছাপে — মাঝখানে কোনো লাইব্রেরি নেই। টেস্ট বেড়ে 199টা। পাঠ: ‘কার্নেলকে ডাকা’।",
   },
   {
     date: "১৫ ডিসেম্বর ২০২৬",

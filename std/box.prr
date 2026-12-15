@@ -1,4 +1,4 @@
-// std/box.pir -- heap box for one i64, written in Pirba.
+// std/box.prr -- heap box for one i64, written in Pirba.
 // Include with:  mod ../../std/box;  Pair with defer box_free.
 
 struct Box {

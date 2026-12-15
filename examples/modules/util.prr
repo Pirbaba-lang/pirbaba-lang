@@ -1,0 +1,4 @@
+// A module file: spliced into main.prr by `mod util;`.
+fn answer() -> i64 {
+    return 40;
+}

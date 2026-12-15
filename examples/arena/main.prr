@@ -1,4 +1,4 @@
-// Arena allocator from std/alloc.pir: mmap-backed bump allocation,
+// Arena allocator from std/alloc.prr: mmap-backed bump allocation,
 // written in Pirba itself.  No GC, no libc.
 mod ../../std/alloc;
 

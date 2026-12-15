@@ -1,4 +1,4 @@
-// stage1/parser.pir -- recursive-descent parser + code generator,
+// stage1/parser.prr -- recursive-descent parser + code generator,
 // written in Pirba.  Current subset: multiple functions with
 // i64 parameters and calls, let/assignment, if/else, while,
 // return, comparisons, && ||, arithmetic.  Grows slice by slice

@@ -21,8 +21,8 @@ report_fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 # check <expected-exit-code>   -- program source on stdin
 check() {
     local expected="$1"
-    cat > "$TMP/prog.pir"
-    if ! "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+    cat > "$TMP/prog.prr"
+    if ! "$PIRBAC" "$TMP/prog.prr" "$TMP/prog.s" 2>"$TMP/err"; then
         report_fail "pirbac rejected a valid program: $(cat "$TMP/err")"; return
     fi
     if ! as "$TMP/prog.s" -o "$TMP/prog.o" 2>"$TMP/err"; then
@@ -37,7 +37,7 @@ check() {
     else report_fail "expected exit $expected, got $got"; fi
 }
 
-# check_file <expected> <path-to-.pir>
+# check_file <expected> <path-to-.prr>
 check_file() {
     local expected="$1" path="$2"
     if ! "$PIRBAC" "$path" "$TMP/prog.s" 2>"$TMP/err"; then
@@ -52,8 +52,8 @@ check_file() {
 
 # check_fails -- the compiler must reject the source on stdin
 check_fails() {
-    cat > "$TMP/prog.pir"
-    if "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>/dev/null; then
+    cat > "$TMP/prog.prr"
+    if "$PIRBAC" "$TMP/prog.prr" "$TMP/prog.s" 2>/dev/null; then
         report_fail "compiler accepted an invalid program"
     else PASS=$((PASS + 1)); fi
 }
@@ -63,8 +63,8 @@ check_fails() {
 # error-text + line/column position assertions, roadmap Phase 0)
 check_fails_with() {
     local needle="$1"
-    cat > "$TMP/prog.pir"
-    if "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+    cat > "$TMP/prog.prr"
+    if "$PIRBAC" "$TMP/prog.prr" "$TMP/prog.s" 2>"$TMP/err"; then
         report_fail "compiler accepted an invalid program (wanted error: $needle)"
     elif grep -qF "$needle" "$TMP/err"; then PASS=$((PASS + 1));
     else report_fail "error should contain '$needle', got: $(cat "$TMP/err")"; fi
@@ -73,8 +73,8 @@ check_fails_with() {
 # check_panic -- the program must compile, then panic at runtime:
 # exit 1 with the bounds-check message on stderr
 check_panic() {
-    cat > "$TMP/prog.pir"
-    if ! "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+    cat > "$TMP/prog.prr"
+    if ! "$PIRBAC" "$TMP/prog.prr" "$TMP/prog.s" 2>"$TMP/err"; then
         report_fail "pirbac rejected a valid program: $(cat "$TMP/err")"; return
     fi
     if ! as "$TMP/prog.s" -o "$TMP/prog.o" 2>"$TMP/err"; then
@@ -96,8 +96,8 @@ check_panic() {
 # the substring on stderr
 check_panic_with() {
     local needle="$1"
-    cat > "$TMP/prog.pir"
-    if ! "$PIRBAC" "$TMP/prog.pir" "$TMP/prog.s" 2>"$TMP/err"; then
+    cat > "$TMP/prog.prr"
+    if ! "$PIRBAC" "$TMP/prog.prr" "$TMP/prog.s" 2>"$TMP/err"; then
         report_fail "pirbac rejected a valid program: $(cat "$TMP/err")"; return
     fi
     as "$TMP/prog.s" -o "$TMP/prog.o" && ld "$TMP/runtime.o" "$TMP/prog.o" -o "$TMP/prog"
@@ -108,23 +108,23 @@ check_panic_with() {
 }
 
 # ---- the shipped examples -------------------------------------------
-check_file 42 "$ASM_DIR/../examples/forty_two.pir"
-check_file 42 "$ASM_DIR/../examples/helpers.pir"
-check_file 42 "$ASM_DIR/../examples/control_flow.pir"
-check_file 42 "$ASM_DIR/../examples/arrays.pir"
-check_file 42 "$ASM_DIR/../examples/references.pir"
-check_file 42 "$ASM_DIR/../examples/unsafe.pir"
-check_file 42 "$ASM_DIR/../examples/structs.pir"
-check_file 42 "$ASM_DIR/../examples/bitwise.pir"
-check_file 42 "$ASM_DIR/../examples/bool.pir"
-check_file 42 "$ASM_DIR/../examples/hello.pir"
-check_file 42 "$ASM_DIR/../examples/types.pir"
-check_file 42 "$ASM_DIR/../examples/modules/main.pir"
-check_file 42 "$ASM_DIR/../examples/arena/main.pir"
-check_file 42 "$ASM_DIR/../examples/vec/main.pir"
-check_file 42 "$ASM_DIR/../examples/box/main.pir"
-check_file 42 "$ASM_DIR/../examples/thread/main.pir"
-check_file 42 "$ASM_DIR/../examples/channel/main.pir"
+check_file 42 "$ASM_DIR/../examples/forty_two.prr"
+check_file 42 "$ASM_DIR/../examples/helpers.prr"
+check_file 42 "$ASM_DIR/../examples/control_flow.prr"
+check_file 42 "$ASM_DIR/../examples/arrays.prr"
+check_file 42 "$ASM_DIR/../examples/references.prr"
+check_file 42 "$ASM_DIR/../examples/unsafe.prr"
+check_file 42 "$ASM_DIR/../examples/structs.prr"
+check_file 42 "$ASM_DIR/../examples/bitwise.prr"
+check_file 42 "$ASM_DIR/../examples/bool.prr"
+check_file 42 "$ASM_DIR/../examples/hello.prr"
+check_file 42 "$ASM_DIR/../examples/types.prr"
+check_file 42 "$ASM_DIR/../examples/modules/main.prr"
+check_file 42 "$ASM_DIR/../examples/arena/main.prr"
+check_file 42 "$ASM_DIR/../examples/vec/main.prr"
+check_file 42 "$ASM_DIR/../examples/box/main.prr"
+check_file 42 "$ASM_DIR/../examples/thread/main.prr"
+check_file 42 "$ASM_DIR/../examples/channel/main.prr"
 
 # ---- arithmetic, precedence, parentheses ----------------------------
 check 14 <<'EOF'
@@ -1738,35 +1738,35 @@ fn main() -> i64 {
 EOF
 
 # ---- stage 1: Pirba-written lexer tokenizes a file ------------------
-"$PIRBAC" "$ASM_DIR/../stage1/lex_main.pir" "$TMP/lex.s" 2>/dev/null \
+"$PIRBAC" "$ASM_DIR/../stage1/lex_main.prr" "$TMP/lex.s" 2>/dev/null \
     && true && as "$TMP/lex.s" -o "$TMP/lex.o" \
     && ld "$TMP/runtime.o" "$TMP/lex.o" -o "$TMP/lex_main" \
-    && [ "$("$TMP/lex_main" "$ASM_DIR/../examples/forty_two.pir")" = "27" ]
+    && [ "$("$TMP/lex_main" "$ASM_DIR/../examples/forty_two.prr")" = "27" ]
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 lexer token count"; fi
 
 # ---- stage 1 compiler: self-hosting proof -----------------------------
 # pirbac1 (Pirba-written, built by stage 0) compiles its own source;
 # the resulting stage-2 compiler compiles the same source again and
 # must produce byte-identical assembly.
-"$PIRBAC" "$ASM_DIR/../stage1/pirbac1.pir" "$TMP/f1.s" 2>/dev/null \
+"$PIRBAC" "$ASM_DIR/../stage1/pirbac1.prr" "$TMP/f1.s" 2>/dev/null \
     && as "$TMP/f1.s" -o "$TMP/f1.o" \
     && ld "$TMP/runtime.o" "$TMP/f1.o" -o "$TMP/pirbac1" \
-    && "$TMP/pirbac1" "$ASM_DIR/../stage1/pirbac1.pir" > "$TMP/stage2.s" \
+    && "$TMP/pirbac1" "$ASM_DIR/../stage1/pirbac1.prr" > "$TMP/stage2.s" \
     && as "$TMP/stage2.s" -o "$TMP/stage2.o" \
     && ld "$TMP/runtime.o" "$TMP/stage2.o" -o "$TMP/pirbac2" \
-    && "$TMP/pirbac2" "$ASM_DIR/../stage1/pirbac1.pir" > "$TMP/stage3.s" \
+    && "$TMP/pirbac2" "$ASM_DIR/../stage1/pirbac1.prr" > "$TMP/stage3.s" \
     && cmp "$TMP/stage2.s" "$TMP/stage3.s"
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "stage1 self-hosting proof"; fi
 
 # ---- pirba toolchain driver ------------------------------------------
-"$PIRBAC" "$ASM_DIR/../tools/pirba.pir" "$TMP/pirba.s" 2>/dev/null \
+"$PIRBAC" "$ASM_DIR/../tools/pirba.prr" "$TMP/pirba.s" 2>/dev/null \
     && as "$TMP/pirba.s" -o "$TMP/pirba.o" \
     && ld "$TMP/runtime.o" "$TMP/pirba.o" -o "$TMP/pirba" \
     && "$TMP/pirba" version | grep -q "pirba 0.1.0"
 if [ "$?" -eq 0 ]; then PASS=$((PASS + 1)); else report_fail "pirba version"; fi
 
 # ---- LSP server -------------------------------------------------------
-"$PIRBAC" "$ASM_DIR/../tools/lsp.pir" "$TMP/lsp.s" 2>/dev/null \
+"$PIRBAC" "$ASM_DIR/../tools/lsp.prr" "$TMP/lsp.s" 2>/dev/null \
     && as "$TMP/lsp.s" -o "$TMP/lsp.o" \
     && ld "$TMP/runtime.o" "$TMP/lsp.o" -o "$TMP/pirba-lsp" \
     && printf '{"method":"initialize"}' | "$TMP/pirba-lsp" | grep -q "pirba-lsp"
