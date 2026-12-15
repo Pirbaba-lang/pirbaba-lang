@@ -125,9 +125,9 @@ above (especially 1–4) always win if anything here conflicts.
 
 ## Current state (update this section when it changes)
 
-- Compiler: `asm/ferroc.s` (~3,747 lines, Intel-syntax asm, no libc),
+- Compiler: `asm/ferroc.s` (~4,536 lines, Intel-syntax asm, no libc),
   built by `asm/Makefile` (`make -C asm`), tested by
-  `asm/tests/run_tests.sh` (128 tests) and GitHub Actions CI.
+  `asm/tests/run_tests.sh` (145 tests) and GitHub Actions CI.
 - Runtime: `runtime.s` — `_start`, `exit` syscall, `_ferro_panic`
   (prints `panic: array index out of bounds`, exits 1). Array and
   slice bounds checks jump to it.
@@ -139,39 +139,43 @@ above (especially 1–4) always win if anything here conflicts.
   and range borrows `&a[1..3]`, deref, reborrows, `&` copies /
   `&mut` moves, lexical borrow checker: many `&` XOR one `&mut`, no
   direct read under `&mut`, no direct write under any borrow, no
-  mutation through shared references, no use-after-move), `fn`
-  (≤6 argument registers, a slice takes two; `mut` params;
-  signatures pre-scanned and checked incl. forward calls; return
-  type `i64` only), `let`/`let mut`, assignment + compound
-  assignment (immutable assignment is a compile error),
-  `if`/`else if`/`else`, `while`, `loop`, `break`/`continue`,
-  nested blocks with lexical scope and shadowing, `return`, unary
-  `-`/`!`/`+`/`*`, `+ - * / %`, `< > <= >= == !=`, short-circuit
-  `&&`/`||`, `true`/`false`, calls (nested/recursive/call
-  statements), `//` and nested `/* */` comments. Frame budget:
-  32 i64 slots per function shared by scalars, array elements,
-  references and slice fat pointers.
+  mutation through shared references, no use-after-move),
+  `unsafe { }` escape hatch with `*i64`/`*mut i64` raw pointers
+  (`&raw`/`&raw mut` places, `addr as *mut i64` casts incl. hex
+  literals, `p.add(n)`/`p += n` arithmetic, unchecked `p[i]` and
+  `get_unchecked`, `volatile_read`/`volatile_write` MMIO — all
+  compile errors outside `unsafe`), `fn` (≤6 argument registers, a
+  slice takes two; `mut` params; signatures pre-scanned and checked
+  incl. forward calls; return type `i64` or a raw pointer),
+  `let`/`let mut`, assignment + compound assignment (immutable
+  assignment is a compile error), `if`/`else if`/`else`, `while`,
+  `loop`, `break`/`continue`, nested blocks with lexical scope and
+  shadowing, `return`, unary `-`/`!`/`+`/`*`, `+ - * / %`,
+  `< > <= >= == !=`, short-circuit `&&`/`||`, `true`/`false`,
+  calls (nested/recursive/call statements), `//` and nested
+  `/* */` comments. Frame budget: 32 i64 slots per function shared
+  by scalars, array elements, references and slice fat pointers.
 - **Full memory safety is NOT implemented yet.** Bounds checking,
-  mutability, scope checking and a lexical (pre-NLL) borrow checker
-  exist, but there is no heap/ownership/drop, no reference return
-  types or lifetimes, and no `unsafe`/raw-pointer/hardware access
-  yet. Do not tell the user otherwise.
+  mutability, scope checking, a lexical (pre-NLL) borrow checker and
+  an `unsafe` escape hatch exist, but there is no
+  heap/ownership/drop, no reference return types or lifetimes, and
+  no inline assembly yet. Do not tell the user otherwise.
+- Learning: `learning/` Bangla HTML/CSS/JS site (15 lessons),
+  updated in every commit per the working rule below.
 
 ## Roadmap (memory safety first, in this order)
 
-1. Unsafe escape hatch & hardware control: `unsafe { }` blocks,
-   raw pointers / `get_unchecked`, inline assembly, memory-mapped
-   hardware access — explicit and auditable only (requirement 2).
-   Still NO garbage collector at any step.
-2. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
+1. More types & expressive constructs: `i32`/`u8`/`bool` as distinct
    types, structs, enums/`Option<T>`, `match`, `for`, strings.
-3. Ownership & heap: explicit allocator, `Box`/`Vec`/`String` in
+   Still NO garbage collector at any step.
+2. Ownership & heap: explicit allocator, `Box`/`Vec`/`String` in
    opt-in std, deterministic drop, reference returns with lifetimes.
-4. Completeness & ecosystem: exact frame sizing, stack args >6
-   registers, error positions, retargetable codegen backend, C-ABI
-   FFI + module/package system, opt-in std + built-in tooling, and
-   `Send`/`Sync` concurrency markers when threads arrive.
-5. Self-hosting (the endgame, requirement 6): rewrite the compiler
+3. Completeness & ecosystem: exact frame sizing, stack args >6
+   registers, error positions, inline assembly, retargetable
+   codegen backend, C-ABI FFI + module/package system, opt-in std +
+   built-in tooling, and `Send`/`Sync` concurrency markers when
+   threads arrive.
+4. Self-hosting (the endgame, requirement 6): rewrite the compiler
    in Ferrum, bootstrap stage 0 (asm) → stage 1 → stage 2
    self-compile.
 
@@ -189,6 +193,16 @@ above (especially 1–4) always win if anything here conflicts.
   built locally for Ferrum (2026-12-15); CI runs the same suite.
 - Update `README.md` / `asm/README-ASM.md` limits and this file's
   "Current state" whenever implemented features change.
+- **Bangla learning section, updated in EVERY commit (user order,
+  2026-12-15).** `learning/` is an HTML/CSS/JS site that teaches
+  Ferrum in simple Bangla a 10-year-old can understand (story →
+  detailed what-is-what → code → line-by-line meaning → remember →
+  try it → quiz). Every commit that adds or changes a feature must,
+  in the same commit: add/fix the matching lesson in
+  `learning/app.js` (`lessons`) and prepend a plain-Bangla entry to
+  `updates` saying what arrived, why it matters, and which lesson
+  teaches it. No commit ships a feature the learning page does not
+  explain. See `learning/README.md`.
 - Keep artifacts clean: no `*.o`, generated binaries, or `__pycache__`
   left in the tree (`.gitignore` covers them; `asm/ferroc` is the
   one built binary that may stay).

@@ -7,14 +7,15 @@ It reads a `.f` file and writes x86-64 assembly (AT&T syntax, like
 
 > Status: the working spine end-to-end — `.f` → `ferroc` → `.s` →
 > `as`/`ld` → running binary — now with control flow, mutation,
-> lexical scopes, bounds-checked arrays, references, slices and a
-> first lexical borrow checker, all in this assembly compiler.
+> lexical scopes, bounds-checked arrays, references, slices, a
+> first lexical borrow checker, and an unsafe escape hatch with
+> raw pointers and volatile MMIO, all in this assembly compiler.
 
 ## Build & use
 
 ```console
 $ make            # as + ld ferroc.s -> ./ferroc
-$ make test       # 128 end-to-end tests: compile, link, run, check exit code
+$ make test       # 145 end-to-end tests: compile, link, run, check exit code
 $ ./ferroc ../examples/forty_two.f out.s     # compiler: .f -> .s
 $ as out.s -o out.o && ld ../runtime.o out.o -o out && ./out; echo $?
 42
@@ -29,7 +30,7 @@ $ ./forty_two; echo "exit=$?"; 42
 
 ## How it works
 
-`ferroc.s` (~3,747 lines) is **single-pass** after a signature
+`ferroc.s` (~4,536 lines) is **single-pass** after a signature
 pre-scan: there is no AST in memory. The parser emits assembly text
 into an output buffer as it walks the source — far simpler in bare
 asm than building tree nodes.
@@ -85,7 +86,10 @@ of `ferroc.s`):
 bounds-checked index reads/writes, element compound assignment),
 `&i64` / `&mut i64` references and `&[i64]` / `&mut [i64]` slices
 (whole-array, element and range borrows, deref, reborrows, moves,
-lexical borrow checking); `fn` with ≤6 argument registers (`mut`
+lexical borrow checking), `unsafe { }` with `*i64` / `*mut i64`
+raw pointers (`&raw` places, `addr as *mut i64` casts, hex
+literals, `p.add(n)`, unchecked indexing, `volatile_read` /
+`volatile_write` MMIO — all gated behind `unsafe`); `fn` with ≤6 argument registers (`mut`
 params allowed, signatures checked); `let` / `let mut`; assignment
 and compound assignment; `if`/`else if`/`else`, `while`, `loop`,
 `break`, `continue`; nested blocks, lexical scope, shadowing;
@@ -102,9 +106,9 @@ parentheses; calls (nested/recursive/forward, plus call statements);
 - Max 6 argument registers (stack args TODO; a slice takes two),
   identifiers ≤63 chars, source ≤64 KiB, generated assembly ≤1 MiB.
 - No types beyond `i64`, `[i64; N]`, `&i64`, `&mut i64`, `&[i64]`,
-  `&mut [i64]` yet (`true`/`false` and comparisons are i64 1/0 until
-  `bool` becomes a distinct type). Functions return `i64` only, so
-  references cannot escape a call; whole-reference assignment and
+  `&mut [i64]`, `*i64`, `*mut i64` yet (`true`/`false` and comparisons are i64 1/0 until
+  `bool` becomes a distinct type). Functions return `i64` or a raw pointer, so
+  references still cannot escape a call; whole-reference assignment and
   reference-to-reference are not supported yet. The borrow checker
   is lexical (pre-NLL style): a borrow lives to the end of its
   scope even after its last use, so some safe programs are rejected
@@ -116,14 +120,13 @@ parentheses; calls (nested/recursive/forward, plus call statements);
 
 ## Roadmap — memory safety first, in asm
 
-1. `unsafe { }`, raw pointers, MMIO, inline assembly — explicit only.
-2. `i32`/`u8`/`bool` as distinct types, structs, enums/`Option<T>`,
+1. `i32`/`u8`/`bool` as distinct types, structs, enums/`Option<T>`,
    `match`, `for`, strings.
-3. Explicit heap ownership (`Box`/`Vec`/`String` in opt-in std),
+2. Explicit heap ownership (`Box`/`Vec`/`String` in opt-in std),
    deterministic drop, reference return types with lifetimes.
-4. Exact frame sizing; stack arguments beyond 6 registers; error
-   positions; modules.
-5. Self-hosting — the endgame: Ferrum written by Ferrum itself.
+3. Exact frame sizing; stack arguments beyond 6 registers; error
+   positions; modules; inline assembly.
+4. Self-hosting — the endgame: Ferrum written by Ferrum itself.
    Rewrite the compiler in Ferrum, compile it with the asm `ferroc`
    (stage 0), then self-compile (stage 1 → stage 2) until asm is
    only the bootstrap seed.
