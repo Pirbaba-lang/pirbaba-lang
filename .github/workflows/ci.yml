@@ -78,3 +78,23 @@ jobs:
           qemu-riscv64 /tmp/rvprog || code=$?
           echo "riscv program exited with $code"
           test "$code" -eq 42
+
+  wasm:
+    name: WebAssembly backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install wabt
+        run: sudo apt-get update && sudo apt-get install -y wabt
+      - name: Build Wasm backend and run under Node
+        shell: bash
+        run: |
+          make -C asm
+          asm/ferroc stage1/wasm.f /tmp/w.s
+          as runtime.s -o /tmp/rt.o
+          as /tmp/w.s -o /tmp/w.o
+          ld /tmp/rt.o /tmp/w.o -o /tmp/ferroc-wasm
+          printf 'fn main() -> i64 { let mut t: i64 = 0; let mut i: i64 = 1; while i < 10 { t += i; i += 1; } if t == 45 { return 42; } return t; }\n' > /tmp/wprog.f
+          /tmp/ferroc-wasm /tmp/wprog.f > /tmp/wprog.wat
+          wat2wasm /tmp/wprog.wat -o /tmp/wprog.wasm
+          node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync('/tmp/wprog.wasm')).then(r=>{const v=Number(r.instance.exports.main());console.log('wasm main returned',v);process.exit(v===42?0:1)})"
