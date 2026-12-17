@@ -1,6 +1,6 @@
 kaj fib(n: songkhya) -> songkhya { jodi n < 2 { ferot n; } ferot fib(n - 1) + fib(n - 2); }
 kaj mul() -> songkhya {
-  dhoro bodlano s: songkhya = 0; dhoro i: songkhya = 0;
+  dhoro bodlano s: songkhya = 0; dhoro bodlano i: songkhya = 0;
   jotokkhon i < 10 { s = s + i; i = i + 1; }
   jodi s == 45 { jodi fib(10) == 55 { ferot 42; } }
   ferot 1;

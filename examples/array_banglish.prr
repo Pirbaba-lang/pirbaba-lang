@@ -1,0 +1,5 @@
+kaj mul() -> songkhya {
+  dhoro bodlano a: [songkhya; 3] = [10, 20, 12];
+  jodi a[0] + a[1] + a[2] == 42 { ferot 42; }
+  ferot 1;
+}

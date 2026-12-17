@@ -1,0 +1,6 @@
+fn main() -> i64 {
+  let mut a: [i64; 3] = [10, 20, 12];
+  a[1] = a[1] + 0;
+  if a[0] + a[1] + a[2] == 42 { return 42; }
+  return 1;
+}

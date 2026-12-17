@@ -1,0 +1,9 @@
+fn get(r: &i64) -> i64 { return *r; }
+fn bump(m: &mut i64) -> i64 { *m = *m + 1; return *m; }
+fn main() -> i64 {
+  let mut x: i64 = 40;
+  let r: &i64 = &x;
+  let y: i64 = *r + get(&x);
+  if y != 80 { return 1; }
+  return 42;
+}

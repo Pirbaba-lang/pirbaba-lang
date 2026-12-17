@@ -1,5 +1,5 @@
 fn main() -> i64 {
-  let i: i64 = 0; let s: i64 = 0;
+  let mut i: i64 = 0; let mut s: i64 = 0;
   while i < 10 { s = s + i; i = i + 1; }
   if s != 45 { return 1; }
   if 1 < 2 == true { if s == 45 { return 42; } }

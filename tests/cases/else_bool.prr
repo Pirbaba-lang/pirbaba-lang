@@ -1,1 +1,1 @@
-fn main() -> bool { let b: bool = true; if b != false { return 42; } else { return 1; } }
+fn main() -> i64 { let b: bool = true; if b != false { return 42; } else { return 1; } }
