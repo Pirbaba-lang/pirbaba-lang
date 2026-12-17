@@ -1,0 +1,13 @@
+decl fn later(x: i64) -> i64;
+fn main() -> i64 {
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 8192, 0, 0);
+  store64(base, 3, 40);
+  store8(base, 100, 2);
+  let s: &str = "hi\n";
+  let w: i64 = syscall(1, 1, str_ptr(s), s.len());
+  if argc() < 1 { return 1; }
+  if load8(arg(0), 0) == 0 { return 2; }
+  return later(load64(base, 3) + load8(base, 100));
+}
+fn later(x: i64) -> i64 { return x; }

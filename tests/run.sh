@@ -27,5 +27,22 @@ for f in tests/runtime_fail/*.prr; do
     else fail=$((fail+1)); echo "FAIL $f exit=$rc expected 101"; fi
   else fail=$((fail+1)); echo "FAIL $f compile"; fi
 done
+# ---- bootstrap: stage1 (Pirbaba) compiled by stage0 compiles itself ----
+if "$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s" && as "$TMP/stage1.s" -o "$TMP/stage1.o" && ld "$TMP/stage1.o" -o "$TMP/pirbabac1"; then
+  pass=$((pass+1)); echo "ok bootstrap stage1 builds"
+else fail=$((fail+1)); echo "FAIL bootstrap stage1 build"; fi
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
+         tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
+         tests/cases/string_en.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr; do
+  if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
+    set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
+    else fail=$((fail+1)); echo "FAIL stage1 $f exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL stage1 $f compile"; fi
+done
+if "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/stage2.s" && as "$TMP/stage2.s" -o "$TMP/stage2.o" && ld "$TMP/stage2.o" -o "$TMP/pirbabac2" \
+   && "$TMP/pirbabac2" stage1/pirbabac1.prr "$TMP/stage3.s" && cmp "$TMP/stage2.s" "$TMP/stage3.s"; then
+  pass=$((pass+1)); echo "ok bootstrap stage2 == stage3 byte-identical"
+else fail=$((fail+1)); echo "FAIL bootstrap stage2/stage3"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

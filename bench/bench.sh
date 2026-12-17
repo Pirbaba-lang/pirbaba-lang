@@ -21,4 +21,9 @@ done
 echo "ratios pir/gcc:$ratios"
 echo "geomean ratio: $(echo $ratios | awk '{p=1; for(i=1;i<=NF;i++) p*=$i; printf "%.3f", p^(1/NF)}')"
 echo "compile fib gcc -O2 us: $(median_us gcc -O2 bench/fib.c -o "$TMP/fc")"
-ls -l "$TMP/pirbabac" "$TMP/fib_pir" "$TMP/fib_c" | awk '{print $5, $9}'
+"$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s"; as "$TMP/stage1.s" -o "$TMP/stage1.o"; ld "$TMP/stage1.o" -o "$TMP/pirbabac1"
+echo "compile stage1 self (pirbabac1+as+ld) us: $(median_us sh -c "$TMP/pirbabac1 stage1/pirbabac1.prr $TMP/x.s && as $TMP/x.s -o $TMP/x.o && ld $TMP/x.o -o $TMP/x")"
+"$TMP/pirbabac1" bench/fib.prr "$TMP/fib1.s"; as "$TMP/fib1.s" -o "$TMP/fib1.o"; ld "$TMP/fib1.o" -o "$TMP/fib_stage1"
+set +e; "$TMP/fib_stage1"; rc=$?; set -e; [ "$rc" = 42 ] || { echo "fib stage1 exit $rc"; exit 1; }
+echo "run fib stage1-codegen us: $(median_us "$TMP/fib_stage1")"
+ls -l "$TMP/pirbabac" "$TMP/pirbabac1" "$TMP/fib_pir" "$TMP/fib_c" | awk '{print $5, $9}'

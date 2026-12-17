@@ -72,3 +72,25 @@ Honest limits: fib still 2.1x (gcc transforms the recursion; inlining /
 tail-call not yet implemented — single-pass compiler has no fn body
 capture yet); no loop unrolling or bounds-check hoisting; div/mod by
 non-pow2 constants still idiv. NOT yet fast as C.
+
+Step6 bootstrap (2026-12-18): stage1 compiler written in Pirbaba
+(`stage1/pirbabac1.prr`, 828 lines), compiled by stage0 asm, compiles
+itself, stage2 asm == stage3 asm byte-identical (proof in tests/run.sh,
+73 tests). Stage1 subset: fn/decl/let/mut/return/if/else/while,
+arithmetic/comparisons/calls, string literals + .len(), borrow/deref,
+bounds-checked [i64; N] arrays, trilingual keywords, unsafe builtins
+syscall/load8/store8/load64/store64/arg/argc/str_ptr (added to stage0
+trilingual, plus `decl` forward declarations and a shadowing fix:
+stage0 variable lookup now searches newest-first).
+Measured this run (median 21, spawn included): stage1 self-compile
+(pirbabac1+as+ld on its own 25 KB source) 18.5 ms; fib(30) via stage1
+stack-machine codegen 11.2 ms vs stage0 codegen 8.3 ms vs gcc -O2
+4.1 ms (stage1 fib 2.8x slower than C — NOT yet fast as C; stage0
+geomean 1.46x this run). Compile time remains ~10x faster than gcc.
+Honest limits: stage1 parses types but does not type/borrow check
+(stage0 does, for the same source); no struct/enum/match/Option/Result
+in stage1 yet; builtins are unsafe primitives with no unsafe-block gate
+yet; stage1 error is bare "error" (trilingual diagnostics are stage0
+only so far); both compilers still emit asm for as/ld (own ELF emitter
+is a later step). Bootstrap gate: PASSED for the subset above.
+Next suggestion gate per charter: user chooses direction after bootstrap.
