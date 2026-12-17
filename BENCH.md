@@ -5,15 +5,16 @@ three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | 8.1 ms | 3.9 ms | 2.1x slower — NOT yet fast as C |
-| matrix 64x20000 runtime | 3.9 ms | 2.7 ms | 1.4x slower |
-| sort bubble 64x300 runtime | 4.1 ms | 2.8 ms | 1.5x slower |
-| primes <10000 x5 runtime | 16.4 ms | 14.5 ms | 1.1x slower |
-| geomean ratio (4 benches) | — | — | 1.47x slower — NOT yet fast as C |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 8.2 ms | 86 ms | 10x faster compile |
-| compile matrix/sort/primes (pirbabac+as+ld) | 8.3-8.5 ms | — | — |
-| fib binary size | 4,856 B | 15,800 B | smaller (no libc) |
-| compiler size | 49,376 B | — | hand-written asm, syscalls only |
+| fib(30) runtime | 4.8 ms | 3.9 ms | 1.25x slower — NOT yet fast as C |
+| matrix 64x20000 runtime | 2.8 ms | 2.8 ms | 1.01x slower |
+| sort bubble 64x300 runtime | 2.9 ms | 2.8 ms | 1.06x slower |
+| primes <10000 x5 runtime | 16.8 ms | 14.5 ms | 1.17x slower |
+| geomean ratio (4 benches) | — | — | 1.11x slower — NOT yet fast as C |
+| stage1-codegen geomean | — | — | 1.12x slower (fib 1.34x, matrix 0.97x, sort 1.02x, primes 1.22x) |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 8.5 ms | 86.9 ms | 10x faster compile |
+| stage1 self-compile | 37.5 ms | — | was 27.0 ms step8 (depth-2 inline asm blowup) |
+| fib binary size | 5,424 B | 15,800 B | smaller (no libc) |
+| compiler size | 57,904 B | — | hand-written asm, syscalls only |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -132,3 +133,28 @@ inline multi-arg/shadow/condition/Bangla cases in both compilers,
 stage2==stage3 byte-identical. NOT yet fast as C: gcc still transforms
 the recursion further; next is deeper/base-case specialization or
 loop conversion, plus matrix/sort bounds-check hoisting.
+
+Step9 speed (2026-12-18, user: speed until no gap): inline depth 1->2 in
+both compilers (fib call count quarters vs no inline); array layout
+ascending so runtime index needs no neg; bounds trap hoisted out of line
+(shared .Ltrap101, cmp+jae only); loop-range bounds-check elimination in
+both compilers — while var<const with var known-nonneg (const init, no
+sub-assign, decl-depth rule vs back-edge) proves a[var], a[var+k] and
+a[len-1-var] in bounds until var is assigned/borrowed or a call/builtin
+runs in the body (dirty flag; runtime-trap test guards the dirty case);
+direct register index addressing a[var]/a[var+k]/a[var-k]/a[k-var] load
+and store; stage1 accumulator/induction assignment (x=x+term chain emits
+add/sub directly to the register, addq for const), r10/r11 as 5th/6th
+stage1 var registers preserved around calls (r11 around syscall), and
+stage1 condition-expression fusion (d*d<=n, j+1<n emit cmp+inverse jump,
+no setcc/test). Median-of-medians, 3 runs, spawn included, noisy VM:
+stage0 fib 4.8ms vs gcc-O2 3.9ms = 1.25x (was 1.7x step8), geomean 1.11x
+(was 1.39x); stage1 fib 5.2ms = 1.34x (was 1.8x), geomean 1.12x (was
+1.50x); matrix/sort now ~parity both stages; compile fib 8.5ms vs gcc
+86.9ms (~10x faster compile); stage1 self-compile 37.5ms (was 27.0ms —
+depth-2 inlining grows asm for as/ld, honest compile-time cost). 79
+tests incl. loop-bounds-hoist positive + dirty-loop runtime trap,
+stage2==stage3 byte-identical. NOT yet fast as C: remaining gap is fib
+recursion (gcc transforms further; next depth-3/base-case specialization
+or tail/loop conversion, watching self-compile blowup) and primes idiv
+loop; leaf frameless stage1 fns still not done.

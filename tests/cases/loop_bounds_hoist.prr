@@ -1,0 +1,10 @@
+fn main() -> i64 {
+  let mut a: [i64; 4] = [10, 20, 30, 40];
+  let mut j: i64 = 0;
+  let mut total: i64 = 0;
+  while j < 4 { a[j] = a[j] + a[3 - j]; total = total + a[j]; j = j + 1; }
+  let mut k: i64 = 0;
+  while k < 3 { total = total + a[k + 1]; k = k + 1; }
+  if total == 490 { return 42; }
+  return 1;
+}

@@ -1,0 +1,6 @@
+fn main() -> i64 {
+  let mut a: [i64; 4] = [10, 20, 30, 40];
+  let mut j: i64 = 0;
+  while j < 4 { j = j + 10; return a[j]; }
+  return 42;
+}
