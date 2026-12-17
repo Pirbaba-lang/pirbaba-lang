@@ -37,6 +37,10 @@ decl fn mark_dirty(g: i64, off: i64, ln: i64) -> i64;
 decl fn pat_peek(g: i64) -> i64;
 decl fn pat_num(g: i64) -> i64;
 decl fn pat_proven(g: i64) -> i64;
+decl fn chk_invalidate(g: i64) -> i64;
+decl fn chk_kill(g: i64, off: i64, ln: i64) -> i64;
+decl fn chk_redundant(g: i64) -> i64;
+decl fn chk_record(g: i64) -> i64;
 decl fn emit_arr_disp(g: i64, extra: i64) -> i64;
 decl fn emit_pat_load(g: i64) -> i64;
 decl fn emit_pat_store(g: i64) -> i64;
@@ -757,6 +761,10 @@ fn parse_inline_call(g: i64, idx: i64) -> i64 {
   let savecmov45: i64 = load64(g, 45);
   let savecmov46: i64 = load64(g, 46);
   store64(g, 39, 0);
+  store64(g, 59, 0);
+  store64(g, 60, 0);
+  store64(g, 61, 0);
+  store64(g, 62, 0);
   // r15 live only as +call LHS (temp_depth>0); else skip push/pop
   if savetemp > 0 {
     es(g, str_ptr(" push %r15\n"));
@@ -890,6 +898,33 @@ fn mark_dirty(g: i64, off: i64, ln: i64) -> i64 {
   if load64(g, 26) > 0 {
     if name_eq(g, off, ln, load64(g, 24), load64(g, 25)) == 1 { store64(g, 27, 1); }
   }
+  chk_kill(g, off, ln);
+  return 0;
+}
+// redundant bounds-check elimination: g59 chk name off, 60 ln (0=none),
+// 61 strongest limit checked, 62 invalidation generation. A dominating
+// check cmp $limit,j / jae trap proves later a[j+k] with len-k >= limit.
+fn chk_invalidate(g: i64) -> i64 {
+  store64(g, 60, 0);
+  store64(g, 62, load64(g, 62) + 1);
+  return 0;
+}
+fn chk_kill(g: i64, off: i64, ln: i64) -> i64 {
+  if load64(g, 60) > 0 {
+    if name_eq(g, off, ln, load64(g, 59), load64(g, 60)) == 1 { chk_invalidate(g); }
+  }
+  return 0;
+}
+fn chk_redundant(g: i64) -> i64 {
+  if load64(g, 60) == 0 { return 0; }
+  if name_eq(g, load64(g, 31), load64(g, 32), load64(g, 59), load64(g, 60)) == 0 { return 0; }
+  if load64(g, 61) <= load64(g, 36) - load64(g, 33) { return 1; }
+  return 0;
+}
+fn chk_record(g: i64) -> i64 {
+  store64(g, 59, load64(g, 31));
+  store64(g, 60, load64(g, 32));
+  store64(g, 61, load64(g, 36) - load64(g, 33));
   return 0;
 }
 fn pat_peek(g: i64) -> i64 {
@@ -987,7 +1022,8 @@ fn emit_arr_disp(g: i64, extra: i64) -> i64 {
   return 0;
 }
 fn emit_pat_load(g: i64) -> i64 {
-  let proven: i64 = pat_proven(g);
+  let mut proven: i64 = pat_proven(g);
+  if proven == 0 { if load64(g, 30) < 3 { proven = chk_redundant(g); if proven == 0 { chk_record(g); } } }
   let kind: i64 = load64(g, 30);
   let r: i64 = var_reg(g, load64(g, 31), load64(g, 32));
   if kind == 3 {
@@ -1037,7 +1073,8 @@ fn emit_pat_load(g: i64) -> i64 {
   return 0;
 }
 fn emit_pat_store(g: i64) -> i64 {
-  let proven: i64 = pat_proven(g);
+  let mut proven: i64 = pat_proven(g);
+  if proven == 0 { if load64(g, 30) < 3 { proven = chk_redundant(g); if proven == 0 { chk_record(g); } } }
   let kind: i64 = load64(g, 30);
   let r: i64 = var_reg(g, load64(g, 31), load64(g, 32));
   if kind == 3 {
@@ -1143,6 +1180,7 @@ fn parse_ident_atom(g: i64) -> i64 {
     store64(g, 27, 1);
     store64(g, 0, load64(g, 0) + ln);
     parse_builtin(g, bid);
+    chk_invalidate(g);
     return 0;
   }
   store64(g, 0, load64(g, 0) + ln);
@@ -1151,6 +1189,7 @@ fn parse_ident_atom(g: i64) -> i64 {
     if peek(g) == 40 {
       store64(g, 0, load64(g, 0) + 1);
       parse_inline_call(g, iidx);
+      chk_invalidate(g);
       return 0;
     }
   }
@@ -1196,6 +1235,7 @@ fn parse_ident_atom(g: i64) -> i64 {
     if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); }
     if load64(g, 12) == 5 { es(g, str_ptr(" add $8,%rsp\n")); }
     if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); }
+    chk_invalidate(g);
     return 0;
   }
   if accept_c(g, 91) == 1 {
@@ -1857,6 +1897,10 @@ fn parse_block(g: i64) -> i64 {
   let savev: i64 = load64(g, 7);
   let saves: i64 = load64(g, 8);
   let saver: i64 = load64(g, 12);
+  let saveco: i64 = load64(g, 59);
+  let savecl: i64 = load64(g, 60);
+  let savecm: i64 = load64(g, 61);
+  let savecg: i64 = load64(g, 62);
   while accept_c(g, 125) == 0 {
     if peek(g) == 0 { die(g); }
     parse_stmt(g);
@@ -1864,6 +1908,12 @@ fn parse_block(g: i64) -> i64 {
   store64(g, 7, savev);
   store64(g, 8, saves);
   store64(g, 12, saver);
+  if load64(g, 62) == savecg {
+    store64(g, 59, saveco);
+    store64(g, 60, savecl);
+    store64(g, 61, savecm);
+  }
+  if load64(g, 62) != savecg { store64(g, 60, 0); }
   return 0;
 }
 fn parse_stmt(g: i64) -> i64 {
@@ -1951,6 +2001,10 @@ fn parse_stmt(g: i64) -> i64 {
       store64(g, 0, load64(g, 44));
       return 0;
     }
+    let saveco: i64 = load64(g, 59);
+    let savecl: i64 = load64(g, 60);
+    let savecm: i64 = load64(g, 61);
+    let savecg: i64 = load64(g, 62);
     if parse_cond_jump(g, id, 0) == 0 {
       if parse_cond_expr(g, id, 0) == 0 {
         parse_expr(g, 1);
@@ -1982,6 +2036,12 @@ fn parse_stmt(g: i64) -> i64 {
     el(g, str_ptr(".Lend"), id);
     ec(g, 58);
     ec(g, 10);
+    if load64(g, 62) == savecg {
+      store64(g, 59, saveco);
+      store64(g, 60, savecl);
+      store64(g, 61, savecm);
+    }
+    if load64(g, 62) != savecg { store64(g, 60, 0); }
     return 0;
   }
   if accept_kw(g, str_ptr("while"), str_ptr("jotokkhon"), str_ptr("যতক্ষণ")) == 1 {
@@ -2110,6 +2170,7 @@ fn parse_stmt(g: i64) -> i64 {
     expect_c(g, 61);
     parse_expr(g, 1);
     es(g, str_ptr(" pop %rcx\n mov %rax,(%rcx)\n"));
+    chk_invalidate(g);
     expect_c(g, 59);
     return 0;
   }
@@ -2259,6 +2320,7 @@ fn parse_stmt(g: i64) -> i64 {
                   }
                 }
                 expect_c(g, 59);
+                chk_kill(g, off, ln);
                 assigned = 1;
               }
             }
@@ -2278,6 +2340,7 @@ fn parse_stmt(g: i64) -> i64 {
           }
           emit_store_var(g, off, ln);
           expect_c(g, 59);
+          chk_kill(g, off, ln);
           assigned = 1;
         }
       }

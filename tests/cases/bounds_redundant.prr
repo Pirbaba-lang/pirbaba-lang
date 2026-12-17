@@ -1,0 +1,12 @@
+fn main() -> i64 {
+  let mut a: [i64; 4] = [4, 3, 2, 1];
+  let mut j: i64 = 0;
+  let mut s: i64 = 0;
+  while j + 1 < 4 {
+    if a[j] > a[j + 1] { let t: i64 = a[j]; a[j] = a[j + 1]; a[j + 1] = t; }
+    s = s + a[j];
+    j = j + 1;
+  }
+  if s + a[3] == 10 { return 42; }
+  return 1;
+}

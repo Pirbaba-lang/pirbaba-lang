@@ -5,16 +5,16 @@ three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | 3.4 ms | 4.0 ms | 0.84x (faster) — fib gap closed |
-| matrix 64x20000 runtime | 2.6 ms | 2.7 ms | 0.97x (faster) |
-| sort bubble 64x300 runtime | 2.9 ms | 2.8 ms | 1.04x slower |
-| primes <10000 x5 runtime | 12.3 ms | 14.7 ms | 0.84x (faster) |
-| geomean ratio (4 benches) | — | — | 0.92x — below C, fib below C, sort behind |
-| stage1-codegen geomean | — | — | 0.93x (fib 0.86x, matrix 0.97x, sort 1.02x, primes 0.86x) |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 10.4 ms | 85.8 ms | 8x faster compile (depth-5 asm larger) |
-| stage1 self-compile | 39.4 ms | — | similar to step10 40.3 ms |
-| fib binary size | 8,984 B | 15,800 B | smaller (no libc), depth-5 inline larger |
-| compiler size | 63,832 B | — | hand-written asm, syscalls only |
+| fib(30) runtime | 3.2 ms | 3.8 ms | 0.85x (faster) |
+| matrix 64x20000 runtime | 2.5 ms | 2.6 ms | 0.95x (faster) |
+| sort bubble 64x300 runtime | 2.7 ms | 2.8 ms | 0.96x (faster) — sort gap closed |
+| primes <10000 x5 runtime | 12.1 ms | 14.3 ms | 0.85x (faster) |
+| geomean ratio (4 benches) | — | — | 0.90x — all four below C |
+| stage1-codegen geomean | — | — | 0.90x (fib 0.85x, matrix 0.97x, sort 0.93x, primes 0.85x) |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 9.9 ms | 84.4 ms | 8x faster compile |
+| stage1 self-compile | 38.3 ms | — | similar to step11 39.4 ms |
+| fib binary size | 8,984 B | 15,800 B | smaller (no libc) |
+| compiler size | 64,080 B | — | hand-written asm, syscalls only |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -204,3 +204,23 @@ fib binary 5,840->8,984 B, compile fib 8.5->10.4ms (larger asm for
 as/ld, still ~8x faster than gcc); sort now 1.04x/1.02x behind (noise
 or code-layout), so "no gap anywhere" is NOT claimed. 93 tests,
 stage2==stage3 byte-identical.
+
+Step12 speed sort (2026-12-18): redundant bounds-check elimination in both
+compilers. A dominating check `cmp $limit,%j; jae .Ltrap101` is remembered
+(strongest limit per index var); later a[j]/a[j+k] loads/stores whose needed
+limit is >= the checked limit skip the check. State is saved/restored per
+block (checks made inside a block do not leak out; an invalidation inside a
+block — assignment/borrow of the index var, any call/inline/builtin, deref
+assign — kills it for after the block too), and stage1 also restores around
+`if` (else-if conditions do not dominate what follows). Sort inner loop:
+the swap's four bounds checks are proven by the compare's two, leaving
+2 checks in stage0 sort asm (4 in stage1, incl. const-index a[0]/a[63]).
+Median-of-medians, 3 runs, spawn included: stage0 sort 1.04x -> 0.96x,
+geomean 0.92x -> 0.90x; stage1 sort 1.02x -> 0.93x, geomean 0.93x ->
+0.90x. All four benches now below gcc -O2 in both stages on
+median-of-medians; honest noise note: single runs still cross 1.0x on
+sort/matrix (stage0 sort 1.02x in run 2, stage1 sort 1.03x in run 3), so
+the margin on those two is within VM noise. 98 tests incl. redundant-bounds
+positive (both stages), runtime-trap guard where the index changes inside
+an if (check must stay), sort check-count guards, stage2 == stage3
+byte-identical.

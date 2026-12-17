@@ -585,7 +585,7 @@ parse_fn:
     mov outpos(%rip),%rax; sub prolog_pos(%rip),%rax; mov %rax,prolog_len(%rip)
     movq $0,varcount(%rip); movq $1,nextslot(%rip); movq $0,maxslot(%rip)
     movq $0,regcount(%rip); movq $0,maxregcount(%rip); movq $0,force_frame(%rip); movq $0,borrowed_bitmap(%rip)
-    movq $-1,loop_idx(%rip); movq $0,loop_dirty(%rip); movq $0,while_depth(%rip); movq $0,if_depth(%rip)
+    movq $-1,loop_idx(%rip); movq $0,loop_dirty(%rip); movq $0,while_depth(%rip); movq $0,if_depth(%rip); movq $0,chk_idx(%rip)
     movq $0,inline_budget(%rip); movq $0,cond_positive(%rip); movq $0,cmov_active(%rip)
     mov $40,%rdi; call expectc
     xor %rbx,%rbx
@@ -639,9 +639,12 @@ parse_fn:
 
 parse_block:
     mov $123,%rdi; call expectc
+    push chk_idx(%rip); push chk_limit(%rip); push chk_gen(%rip)
 1:  mov $125,%rdi; call acceptc; test %rax,%rax; jnz 9f
     call peekc; test %rax,%rax; jz die; call parse_stmt; jmp 1b
-9:  ret
+9:  pop %rax; cmp chk_gen(%rip),%rax; je 91f
+    movq $0,chk_idx(%rip); add $16,%rsp; ret
+91: pop %rax; mov %rax,chk_limit(%rip); pop %rax; mov %rax,chk_idx(%rip); ret
 
 parse_stmt:
     mov $2,%rdi; call acceptkw; test %rax,%rax; jnz do_let
@@ -700,7 +703,7 @@ parse_stmt:
     lea s_nl(%rip),%rsi; call emits
 69: pop %rax; call peekc
     cmp $43,%rax; je 65b; cmp $45,%rax; je 65b
-    add $32,%rsp; mov $59,%rdi; call expectc; ret
+    add $32,%rsp; mov cur_assign_idx(%rip),%rax; call chk_kill_idx; mov $59,%rdi; call expectc; ret
 61: pop %rax; mov %rax,pos(%rip)
 60: call parse_expr
     mov cur_assign_idx(%rip),%rcx; lea nonneg(%rip),%rsi; movq $0,(%rsi,%rcx,8)
@@ -709,7 +712,7 @@ parse_stmt:
 601: pop %rax; push %rax; mov 24(%rax),%rdi; mov 40(%rax),%rsi; call check_expr_typed
     pop %rax; mov 24(%rax),%rcx; push %rcx; mov 40(%rax),%rcx; push %rcx
     mov 16(%rax),%rax; pop %rdi; pop %rcx; call emit_store_typed
-    add $24,%rsp
+    add $24,%rsp; mov cur_assign_idx(%rip),%rax; call chk_kill_idx
     mov $59,%rdi; call expectc; ret
 
 emit_store_typed: # rax slot, rcx type, rdi aux
@@ -891,6 +894,7 @@ do_deref_assign:
     call parse_expr; call check_i64_expr
     lea s_pop_rcx(%rip),%rsi; call emits
     lea s_mov_rax_rcxmem(%rip),%rsi; call emits
+    call chk_invalidate
     mov $59,%rdi; call expectc; ret
 expr_stmt_restore:
     pop %rdx; pop %rax
@@ -1889,7 +1893,11 @@ emit_arr_disp: # rax extra const offset: emit -(arr_base+arr_len)*8+rax*8
     mov arr_base(%rip),%rcx; add arr_len(%rip),%rcx; imul $8,%rcx
     imul $8,%rax; sub %rax,%rcx; mov %rcx,%rax; call emitnum; ret
 emit_pat_load: # pat_* + arr_* set, ']' consumed by caller via pat_end
-    call pat_proven; push %rax
+    call pat_proven; test %rax,%rax; jnz 1f
+    cmpq $3,pat_kind(%rip); jae 1f
+    call chk_redundant; test %rax,%rax; jnz 1f
+    call chk_record; xor %eax,%eax
+1:  push %rax
     cmpq $3,pat_kind(%rip); je 30f
     cmpq $4,pat_kind(%rip); je 40f
     cmpq $0,(%rsp); jne 12f
@@ -1930,7 +1938,11 @@ emit_pat_load: # pat_* + arr_* set, ']' consumed by caller via pat_end
     lea s_rbp_rax8(%rip),%rsi; call emits
 99: pop %rax; call clear_const; movq $1,expr_type(%rip); ret
 emit_pat_store: # value in rax; pat_* + arr_* set
-    push %rbx; push %rax; call pat_proven; mov %rax,%rbx; pop %rax
+    push %rbx; push %rax; call pat_proven; mov %rax,%rbx
+    test %rbx,%rbx; jnz 1f; cmpq $3,pat_kind(%rip); jae 1f
+    call chk_redundant; mov %rax,%rbx; test %rbx,%rbx; jnz 1f
+    call chk_record
+1:  pop %rax
     cmpq $3,pat_kind(%rip); je 30f
     cmpq $4,pat_kind(%rip); je 40f
     cmpq $6,pat_slot(%rip); ja 13f
@@ -1979,8 +1991,22 @@ emit_pat_store: # value in rax; pat_* + arr_* set
     lea s_rbp_rcx8(%rip),%rsi; call emits
 99: pop %rbx; ret
 mark_dirty_idx: # rax idx
-    cmp loop_idx(%rip),%rax; jne 9f; movq $1,loop_dirty(%rip)
+    cmp loop_idx(%rip),%rax; jne 8f; movq $1,loop_dirty(%rip)
+8:  lea 1(%rax),%rcx; cmp chk_idx(%rip),%rcx; jne 9f; jmp chk_invalidate
 9:  ret
+chk_invalidate:
+    movq $0,chk_idx(%rip); incq chk_gen(%rip); ret
+chk_kill_idx: # rax idx: invalidate redundant-bounds state if it tracks rax
+    lea 1(%rax),%rcx; cmp chk_idx(%rip),%rcx; jne 9f; jmp chk_invalidate
+9:  ret
+chk_redundant: # -> rax 1 if earlier dominating check proves pat index
+    mov pat_idx(%rip),%rax; inc %rax; cmp chk_idx(%rip),%rax; jne 9f
+    mov arr_len(%rip),%rax; sub pat_const(%rip),%rax
+    cmp %rax,chk_limit(%rip); ja 9f; mov $1,%rax; ret
+9:  xor %eax,%eax; ret
+chk_record: # dominating bounds check for pat index is being emitted
+    mov pat_idx(%rip),%rax; inc %rax; mov %rax,chk_idx(%rip)
+    mov arr_len(%rip),%rax; sub pat_const(%rip),%rax; mov %rax,chk_limit(%rip); ret
 do_index: # '[' consumed, name ptr/len on stack
     mov 8(%rsp),%rax; mov (%rsp),%rdx; call findvaridx; cmp $0,%rax; jl die_unknown
     call varentry; cmpq $3,24(%rax); jne die_type; push %rax
@@ -2309,6 +2335,7 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     mov -184(%rbp),%rax; mov %rax,regcount(%rip)
     mov -192(%rbp),%rax; mov %rax,nextslot(%rip)
     mov -8(%rbp),%rax; mov 16(%rax),%rax; mov %rax,expr_type(%rip)
+    call chk_invalidate
     movq $0,expr_aux(%rip); call clear_const
     leave; add $16,%rsp; ret
 
@@ -2379,7 +2406,8 @@ do_call: # name on stack ptr,len ; '(' consumed. Frame locals:
     movq $0,56(%rax); jmp 62f
 61: decq 48(%rax)
 62: inc %rcx; jmp 6b
-7:  mov -16(%rbp),%rax; mov %rax,callborrow_count(%rip)
+7:  call chk_invalidate
+    mov -16(%rbp),%rax; mov %rax,callborrow_count(%rip)
     mov -24(%rbp),%rax; mov %rax,borrow_mode(%rip)
     push %rdx
     mov -8(%rbp),%rax; mov 16(%rax),%rcx; mov 80(%rax),%rdx
@@ -2428,7 +2456,7 @@ bi_arg:
 bi_strptr:
     call parse_expr; cmpq $8,expr_type(%rip); jne die_type
     mov $41,%rdi; call expectc
-9:  call clear_const; movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+9:  call chk_invalidate; call clear_const; movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
     leave; add $16,%rsp; ret
 parse_number:
     xor %rbx,%rbx
@@ -2838,6 +2866,7 @@ param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
 fns: .skip 256*320
 vars: .skip 128*64
 loop_idx: .quad 0; loop_bound: .quad 0; loop_dirty: .quad 0
+chk_idx: .quad 0; chk_limit: .quad 0; chk_gen: .quad 0 # chk_idx=pat_idx+1, 0=none
 while_depth: .quad 0; if_depth: .quad 0
 pat_kind: .quad 0; pat_idx: .quad 0; pat_slot: .quad 0; pat_const: .quad 0; pat_end: .quad 0
 arr_base: .quad 0; arr_len: .quad 0; cur_assign_idx: .quad 0
