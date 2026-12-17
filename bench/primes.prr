@@ -1,0 +1,22 @@
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  let mut rep: i64 = 0;
+  while rep < 5 {
+    let mut count: i64 = 0;
+    let mut n: i64 = 2;
+    while n < 10000 {
+      let mut prime: i64 = 1;
+      let mut d: i64 = 2;
+      while d * d <= n {
+        if n % d == 0 { prime = 0; }
+        d = d + 1;
+      }
+      count = count + prime;
+      n = n + 1;
+    }
+    total = total + count;
+    rep = rep + 1;
+  }
+  if total == 6145 { return 42; }
+  return 1;
+}

@@ -1,0 +1,22 @@
+fn main() -> i64 {
+  let mut a: [i64; 64] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+  let mut rep: i64 = 0;
+  let mut check: i64 = 0;
+  while rep < 300 {
+    let mut i: i64 = 0;
+    while i < 64 { a[i] = 64 - i; i = i + 1; }
+    let mut n: i64 = 64;
+    while n > 1 {
+      let mut j: i64 = 0;
+      while j + 1 < n {
+        if a[j] > a[j + 1] { let t: i64 = a[j]; a[j] = a[j + 1]; a[j + 1] = t; }
+        j = j + 1;
+      }
+      n = n - 1;
+    }
+    check = check + a[0] + a[63];
+    rep = rep + 1;
+  }
+  if check == 19500 { return 42; }
+  return 1;
+}

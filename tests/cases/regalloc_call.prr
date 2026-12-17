@@ -1,0 +1,12 @@
+fn add2(a: i64, b: i64) -> i64 { return a + b; }
+fn main() -> i64 {
+  let mut a: i64 = 1;
+  let mut b: i64 = 2;
+  let mut c: i64 = 3;
+  let mut d: i64 = 4;
+  let mut e: i64 = 5;
+  let mut f: i64 = 6;
+  let g: i64 = add2(e, f);
+  if a + b + c + d + e + f + g != 32 { return 1; }
+  return 42;
+}

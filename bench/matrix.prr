@@ -9,6 +9,6 @@ fn main() -> i64 {
     while j < 64 { total = total + a[j] * a[63 - j]; j = j + 1; }
     rep = rep + 1;
   }
-  if total == 1740800000 { return 42; }
+  if total == 915200000 { return 42; }
   return 1;
 }

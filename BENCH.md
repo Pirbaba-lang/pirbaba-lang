@@ -5,12 +5,15 @@ three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | 8.3 ms | 3.8 ms | 2.2x slower — NOT yet fast as C |
-| matrix 64x20000 runtime | 4.5 ms | 2.7 ms | 1.7x slower — NOT yet fast as C |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 8.1 ms | 86 ms | 10x faster compile |
-| compile matrix (pirbabac+as+ld) | 8.3 ms | — | — |
+| fib(30) runtime | 8.1 ms | 3.9 ms | 2.1x slower — NOT yet fast as C |
+| matrix 64x20000 runtime | 3.9 ms | 2.7 ms | 1.4x slower |
+| sort bubble 64x300 runtime | 4.1 ms | 2.8 ms | 1.5x slower |
+| primes <10000 x5 runtime | 16.4 ms | 14.5 ms | 1.1x slower |
+| geomean ratio (4 benches) | — | — | 1.47x slower — NOT yet fast as C |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 8.2 ms | 86 ms | 10x faster compile |
+| compile matrix/sort/primes (pirbabac+as+ld) | 8.3-8.5 ms | — | — |
 | fib binary size | 4,856 B | 15,800 B | smaller (no libc) |
-| compiler size | 44,400 B | — | hand-written asm, syscalls only |
+| compiler size | 49,376 B | — | hand-written asm, syscalls only |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -51,3 +54,21 @@ cannot be returned; match is a statement on a variable, not an expression;
 len is byte length); borrow remains lexical, not NLL; no move/Drop/
 lifetimes/unsafe/overflow checks yet. Not yet Rust-level safety proof, and
 NOT yet fast as C (fib 2.2x, matrix 1.7x slower than gcc -O2).
+
+Step5 speed (2026-12-18): scalar vars now take registers even after an
+array/struct pushed stack slots past them (matrix i/total/rep/j in
+rbx/r12/r13/r14, previously all stack); r10/r11 added as 5th/6th var
+registers, preserved around calls (primes prime/d, sort j/t in regs);
+accumulator/induction assignment `x = x + term` emits add directly to
+the destination (no load/push/store); div/mod/mul by constant strength
+reduction (pow2 shift/mask with signed correction, *0/*1/*-1, /1, %1);
+const array index loads/stores directly with compile-time bounds proof;
+bounds trap is fallthrough instead of a taken jmp over the trap block.
+New sort/primes benches; bench.sh reports the 4-bench geomean (1.47x).
+Matrix bench expected value was wrong in both .prr and .c (1740800000,
+true sum 915200000) — both exited 1; timing was still the same loop,
+now both exit 42 and bench.sh verifies that. 57 tests.
+Honest limits: fib still 2.1x (gcc transforms the recursion; inlining /
+tail-call not yet implemented — single-pass compiler has no fn body
+capture yet); no loop unrolling or bounds-check hoisting; div/mod by
+non-pow2 constants still idiv. NOT yet fast as C.

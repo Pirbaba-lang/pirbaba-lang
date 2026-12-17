@@ -1,0 +1,16 @@
+fn main() -> i64 {
+  let mut x: i64 = 0 - 100;
+  let mut y: i64 = 100;
+  if x / 8 != 0 - 12 { return 1; }
+  if x % 8 != 0 - 4 { return 2; }
+  if y / 8 != 12 { return 3; }
+  if y % 8 != 4 { return 4; }
+  if x * 8 != 0 - 800 { return 5; }
+  if y * 0 != 0 { return 6; }
+  if y % 1 != 0 { return 7; }
+  if x / 1 != x { return 8; }
+  let mut z: i64 = 0 - 64;
+  if z % 8 != 0 { return 9; }
+  if z / 8 != 0 - 8 { return 10; }
+  return 42;
+}

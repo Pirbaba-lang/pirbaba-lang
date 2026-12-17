@@ -1,0 +1,11 @@
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 { total = total + i * 2; i = i + 1; }
+  if total != 90 { return 1; }
+  total = total - 10 + 5;
+  if total != 85 { return 2; }
+  total = total + 1;
+  if total != 86 { return 3; }
+  return 42;
+}
