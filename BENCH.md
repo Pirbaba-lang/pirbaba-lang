@@ -94,3 +94,20 @@ yet; stage1 error is bare "error" (trilingual diagnostics are stage0
 only so far); both compilers still emit asm for as/ld (own ELF emitter
 is a later step). Bootstrap gate: PASSED for the subset above.
 Next suggestion gate per charter: user chooses direction after bootstrap.
+
+Step7 speed (2026-12-18, user chose speed first): stage1 codegen now
+register-allocates first 4 scalar vars/params in rbx/r12/r13/r14
+(demoted to stack slot on borrow), simple-RHS peephole (imm/var operand,
+no push/pop), compare-branch fusion for if/while, direct single-arg
+calls with lea for var+/-const, r15 temp for call+call, only-used
+callee-saved pushes and exact frame size via backpatch, fn align 32.
+Stage0 unchanged except bench coverage (inlining/tail-call not yet:
+single-pass, no fn-body capture). bench.sh now measures both stages on
+all 4 benches. Median-of-medians, 3 runs, spawn included, noisy VM:
+stage0 fib 8.3ms vs gcc-O2 4.0ms (2.1x), geomean 1.44x; stage1 fib
+12.4ms (3.1x vs gcc, was 11.2ms/2.8x in step6 run — within VM noise,
+not a measured win on fib), stage1 geomean 1.65x (matrix ~1.41x,
+sort ~1.52x, primes ~1.17x); compile fib 8.5ms vs gcc 87ms (~10x
+faster compile); stage1 self-compile 21.9ms. NOT yet fast as C.
+Next: stage0/stage1 inlining of recursive/small fns is the fib gap
+(gcc inlines recursion); leaf frameless stage1 fns.
