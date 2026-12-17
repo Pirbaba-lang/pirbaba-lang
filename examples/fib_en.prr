@@ -1,0 +1,8 @@
+// fib
+fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+fn main() -> i64 {
+  let mut s: i64 = 0; let i: i64 = 0;
+  while i < 10 { s = s + i; i = i + 1; }
+  if s == 45 { if fib(10) == 55 { return 42; } }
+  return 1;
+}

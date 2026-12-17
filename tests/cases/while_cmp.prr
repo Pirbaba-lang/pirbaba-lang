@@ -1,0 +1,1 @@
+kaj mul() -> songkhya { dhoro i: songkhya = 0; jotokkhon i <= 41 { i = i + 1; } jodi i >= 42 { ferot i; } nahole { ferot 1; } }
