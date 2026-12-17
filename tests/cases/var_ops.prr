@@ -1,0 +1,11 @@
+fn inc(n: i64) -> i64 { return n + 1; }
+fn main() -> i64 {
+  let a: i64 = 20; let b: i64 = 4; let c: i64 = 3;
+  let d: i64 = 2; let e: i64 = 100; let f: i64 = 7;
+  let g: i64 = a + b * c - d + e / f + e % f;
+  if g != 46 { return 1; }
+  if (inc(1) + inc(2)) + (inc(3) + inc(10)) != 20 { return 2; }
+  if a > b { if b <= c { return 3; } }
+  if f >= 7 { if a < 21 { return 42; } }
+  return 4;
+}
