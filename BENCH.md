@@ -5,16 +5,16 @@ three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | 4.4 ms | 3.8 ms | 1.14x slower — fib gap remains |
-| matrix 64x20000 runtime | 2.5 ms | 2.6 ms | 0.96x (faster) |
-| sort bubble 64x300 runtime | 2.7 ms | 2.9 ms | 0.95x (faster) |
-| primes <10000 x5 runtime | 12.6 ms | 14.4 ms | 0.87x (faster) |
-| geomean ratio (4 benches) | — | — | 0.98x — geomean at/below C, fib still behind |
-| stage1-codegen geomean | — | — | 0.97x (fib 1.11x, matrix 0.96x, sort 0.98x, primes 0.85x) |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 8.5 ms | 84.6 ms | 10x faster compile |
-| stage1 self-compile | 40.3 ms | — | was 37.5 ms step9; source 62->79 KB, asm/source ratio improved |
-| fib binary size | 5,840 B | 15,800 B | smaller (no libc) |
-| compiler size | 63,680 B | — | hand-written asm, syscalls only |
+| fib(30) runtime | 3.4 ms | 4.0 ms | 0.84x (faster) — fib gap closed |
+| matrix 64x20000 runtime | 2.6 ms | 2.7 ms | 0.97x (faster) |
+| sort bubble 64x300 runtime | 2.9 ms | 2.8 ms | 1.04x slower |
+| primes <10000 x5 runtime | 12.3 ms | 14.7 ms | 0.84x (faster) |
+| geomean ratio (4 benches) | — | — | 0.92x — below C, fib below C, sort behind |
+| stage1-codegen geomean | — | — | 0.93x (fib 0.86x, matrix 0.97x, sort 1.02x, primes 0.86x) |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 10.4 ms | 85.8 ms | 8x faster compile (depth-5 asm larger) |
+| stage1 self-compile | 39.4 ms | — | similar to step10 40.3 ms |
+| fib binary size | 8,984 B | 15,800 B | smaller (no libc), depth-5 inline larger |
+| compiler size | 63,832 B | — | hand-written asm, syscalls only |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -189,3 +189,18 @@ cases in both compilers, codegen grep guards, stage2==stage3
 byte-identical. NOT yet fast as C on fib: gcc transforms the recursion
 into loops; geomean below 1.0 is carried by primes/matrix/sort. Next fib
 step would be base-case specialization / recursion-to-loop conversion.
+
+Step11 speed fib (2026-12-18): selective inline depth 3->5 for small
+(<=80B) self-recursive fns in both compilers (depth<=2 general, 8192B
+per-function expansion budget unchanged; depth 6 measured slower from
+code size). Dead-jump elimination in both compilers: no-else `if` no
+longer emits jmp over nothing to .Lend, and a trailing `return` at
+inline/function end falls through to the ret label instead of jmp+xor
+(output-buffer truncation, flush-guarded). Median-of-medians, 3 runs,
+spawn included: stage0 fib 3.35ms vs gcc-O2 3.96ms = 0.84x (was 1.14x
+step10) — fib gap closed on this bench; geomean 0.92x (was 0.98x);
+stage1 fib 0.86x (was 1.11x), geomean 0.93x (was 0.97x). Honest costs:
+fib binary 5,840->8,984 B, compile fib 8.5->10.4ms (larger asm for
+as/ld, still ~8x faster than gcc); sort now 1.04x/1.02x behind (noise
+or code-layout), so "no gap anywhere" is NOT claimed. 93 tests,
+stage2==stage3 byte-identical.

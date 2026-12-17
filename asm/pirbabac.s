@@ -626,8 +626,9 @@ parse_fn:
 6:  call scan_inline_body
     pop %rdx; pop %rax; call register_fn
     call parse_block
+    call truncate_ret_jmp; test %rax,%rax; jnz 61f
     lea s_xor_eax(%rip),%rsi; call emits
-    mov curfnid(%rip),%rax; lea s_Lret(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits
+61: mov curfnid(%rip),%rax; lea s_Lret(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits
     call can_patch; test %rax,%rax; jz 7f
     call frame_needed; test %rax,%rax; jnz 6f
     call emit_frameless_epilog; jmp backpatch_prolog
@@ -949,9 +950,20 @@ do_let_array: # stack: mut, ptr, len
 do_return:
     call parse_expr
     mov fn_ret_type(%rip),%rdi; mov fn_ret_aux(%rip),%rsi; call check_expr_typed
+    mov outpos(%rip),%rax; mov %rax,ret_jmp_start(%rip)
+    mov flushctr(%rip),%rax; mov %rax,ret_jmp_flush(%rip)
     lea s_jmp(%rip),%rsi; call emits
     mov ret_label(%rip),%rax; mov ret_prefix(%rip),%rsi; call emitlabel; lea s_nl(%rip),%rsi; call emits
+    mov outpos(%rip),%rax; mov %rax,ret_jmp_end(%rip)
     mov $59,%rdi; call expectc; ret
+# if last emitted insn is jmp to current ret label, truncate: fallthrough
+truncate_ret_jmp: # -> rax 1 if truncated (skip xor default)
+    mov flushctr(%rip),%rax; cmp ret_jmp_flush(%rip),%rax; jne 1f
+    mov outpos(%rip),%rax; cmp ret_jmp_end(%rip),%rax; jne 1f
+    cmp ret_jmp_start(%rip),%rax; jbe 1f
+    mov ret_jmp_start(%rip),%rax; mov %rax,outpos(%rip)
+    mov $1,%rax; ret
+1:  xor %eax,%eax; ret
 
 # if-conversion: if <cond> { x = const|var; } (no else) -> cond cmp + cmov.
 # scan_cmov_if: pos at cond; on match cmov_* set, pos restored, rax=1.
@@ -1054,9 +1066,16 @@ do_if:
     cmpq $0,cond_done(%rip); jne 8f
     lea s_testje(%rip),%rsi; call emits; mov (%rsp),%rax; lea s_Lelse(%rip),%rsi; call emitlabel; lea s_nl(%rip),%rsi; call emits
 8:  incq if_depth(%rip); call parse_block; decq if_depth(%rip)
-    lea s_jmp(%rip),%rsi; call emits; mov (%rsp),%rax; lea s_Lend(%rip),%rsi; call emitlabel; lea s_nl(%rip),%rsi; call emits
-    mov (%rsp),%rax; lea s_Lelse(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits
-    mov $5,%rdi; call acceptkw; test %rax,%rax; jz 1f
+    push outpos(%rip); push flushctr(%rip)
+    lea s_jmp(%rip),%rsi; call emits; mov 16(%rsp),%rax; lea s_Lend(%rip),%rsi; call emitlabel; lea s_nl(%rip),%rsi; call emits
+    mov 16(%rsp),%rax; lea s_Lelse(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits
+    mov $5,%rdi; call acceptkw; test %rax,%rax; jnz 2f
+    # no else: jmp .Lend over nothing is dead; truncate it and .Lelse
+    pop %rax; cmp flushctr(%rip),%rax; je 3f
+    add $8,%rsp; jmp 1f
+3:  pop %rax; mov %rax,outpos(%rip)
+    mov (%rsp),%rax; lea s_Lelse(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits; jmp 1f
+2:  add $16,%rsp
     incq if_depth(%rip); call parse_block; decq if_depth(%rip)
 1:  pop %rax; lea s_Lend(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits; ret
 # loop rotation eligibility: short cond, no call/paren/string/borrow/?
@@ -2279,8 +2298,9 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     mov -240(%rbp),%rax; mov %rax,cmov_end(%rip)
     mov -248(%rbp),%rax; mov %rax,cmov_idx(%rip)
     mov -256(%rbp),%rax; mov %rax,cmov_rhs_idx(%rip)
+    call truncate_ret_jmp; test %rax,%rax; jnz 61f
     lea s_xor_eax(%rip),%rsi; call emits
-    mov -56(%rbp),%rax; lea s_Liret(%rip),%rsi; call emitlabel
+61: mov -56(%rbp),%rax; lea s_Liret(%rip),%rsi; call emitlabel
     lea s_colon(%rip),%rsi; call emits
     cmpq $0,temp_depth(%rip); je 98f
     lea s_pop_r15(%rip),%rsi; call emits
@@ -2295,11 +2315,11 @@ do_inline_call: # name ptr/len on stack, '(' consumed
 do_call: # name on stack ptr,len ; '(' consumed. Frame locals:
     movq $1,loop_dirty(%rip)
     # -8 fn entry, -16 borrow start, -24 saved borrow_mode
-    cmpq $3,inline_active(%rip); jae 1f
+    cmpq $5,inline_active(%rip); jae 1f
     mov 8(%rsp),%rax; mov (%rsp),%rdx; call find_fn; cmp $0,%rax; jl 1f
     imul $320,%rax; lea fns(%rip),%rcx; add %rcx,%rax
     cmpq $0,208(%rax); je 1f
-    # depth 3 only for small self-recursive fns (fib); depth<=2 general
+    # depth 3-5 only for small self-recursive fns (fib); depth<=2 general
     cmpq $2,inline_active(%rip); jb 95f
     cmpq $0,264(%rax); je 1f
     cmpq $80,200(%rax); ja 1f
@@ -2812,6 +2832,7 @@ ctor_type: .quad 0; ctor_tag: .quad 0
 structs: .skip 32*256; enums: .skip 32*256
 fn_is_decl: .quad 0
 ret_label: .quad 0; ret_prefix: .quad 0; inline_active: .quad 0
+ret_jmp_start: .quad 0; ret_jmp_end: .quad 0; ret_jmp_flush: .quad 0
 inline_body_ptr: .quad 0; inline_body_len: .quad 0; inline_elig: .quad 0
 param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
 fns: .skip 256*320

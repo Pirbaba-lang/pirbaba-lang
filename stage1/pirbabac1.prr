@@ -641,7 +641,7 @@ fn scan_body(g: i64, idx: i64) -> i64 {
   return 0;
 }
 fn find_inline(g: i64, off: i64, ln: i64) -> i64 {
-  if load64(g, 22) >= 3 { return 0 - 1; }
+  if load64(g, 22) >= 5 { return 0 - 1; }
   let mut i: i64 = 0;
   while i < load64(g, 21) {
     let e: i64 = load64(g, 20) + i * 192;
@@ -654,8 +654,8 @@ fn find_inline(g: i64, off: i64, ln: i64) -> i64 {
           j = j + 1;
         }
         if ok == 1 {
-          // depth 3 only for small self-recursive fns; budget bounds blowup
-          if load64(g, 22) == 2 {
+          // depth 3-5 only for small self-recursive fns; budget bounds blowup
+          if load64(g, 22) >= 2 {
             if load64(e, 18) == 0 { return 0 - 1; }
             if load64(e, 3) > 80 { return 0 - 1; }
           }
@@ -845,7 +845,10 @@ fn parse_inline_call(g: i64, idx: i64) -> i64 {
   store64(g, 0, call_end);
   store64(g, 10, saverret);
   store64(g, 22, savedepth);
-  es(g, str_ptr(" xor %eax,%eax\n.Lret"));
+  let mut trunc: i64 = 0;
+  if load64(g, 4) == load64(g, 58) { if load64(g, 57) < load64(g, 4) { store64(g, 4, load64(g, 57)); trunc = 1; } }
+  if trunc == 0 { es(g, str_ptr(" xor %eax,%eax\n")); }
+  es(g, str_ptr(".Lret"));
   en(g, id);
   es(g, str_ptr(":\n"));
   if savetemp > 0 { es(g, str_ptr(" pop %r15\n")); }
@@ -1909,9 +1912,13 @@ fn parse_stmt(g: i64) -> i64 {
   }
   if accept_kw(g, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")) == 1 {
     parse_expr(g, 1);
+    store64(g, 57, load64(g, 4));
+    store64(g, 57, load64(g, 4));
     es(g, str_ptr(" jmp .Lret"));
     en(g, load64(g, 10));
     ec(g, 10);
+    store64(g, 58, load64(g, 4));
+    store64(g, 58, load64(g, 4));
     expect_c(g, 59);
     return 0;
   }
@@ -1955,13 +1962,19 @@ fn parse_stmt(g: i64) -> i64 {
     store64(g, 29, load64(g, 29) + 1);
     parse_block(g);
     store64(g, 29, load64(g, 29) - 1);
+    let saveout: i64 = load64(g, 4);
     es(g, str_ptr(" jmp .Lend"));
     en(g, id);
     ec(g, 10);
     el(g, str_ptr(".Lelse"), id);
     ec(g, 58);
     ec(g, 10);
-    if accept_kw(g, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে")) == 1 {
+    let haselse: i64 = accept_kw(g, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে"));
+    if haselse == 0 {
+      if load64(g, 4) >= saveout { store64(g, 4, saveout); }
+      el(g, str_ptr(".Lelse"), id); ec(g, 58); ec(g, 10);
+    }
+    if haselse == 1 {
       let mut done: i64 = 0;
       if peek(g) == 123 { store64(g, 29, load64(g, 29) + 1); parse_block(g); store64(g, 29, load64(g, 29) - 1); done = 1; }
       if done == 0 { parse_stmt(g); }
@@ -2353,7 +2366,10 @@ fn parse_fn(g: i64) -> i64 {
   store64(g, 6, load64(g, 6) + 1);
   store64(g, 10, load64(g, 6));
   parse_block(g);
-  es(g, str_ptr(" xor %eax,%eax\n.Lret"));
+  let mut trunc: i64 = 0;
+  if load64(g, 4) == load64(g, 58) { if load64(g, 57) < load64(g, 4) { store64(g, 4, load64(g, 57)); trunc = 1; } }
+  if trunc == 0 { es(g, str_ptr(" xor %eax,%eax\n")); }
+  es(g, str_ptr(".Lret"));
   en(g, load64(g, 10));
   store64(g, 18, load64(g, 4));
   es(g, str_ptr(":\n lea -40(%rbp),%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n"));

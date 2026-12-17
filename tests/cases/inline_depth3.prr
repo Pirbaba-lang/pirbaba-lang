@@ -1,4 +1,4 @@
-// depth-3 inline only for small self-recursive fns; mutual recursion and
+// depth-5 inline only for small self-recursive fns; mutual recursion and
 // non-self chains stay correct at depth 2
 fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
 decl fn odd(n: i64) -> i64;
