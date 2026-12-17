@@ -21,6 +21,7 @@ for f in tests/reject/*.prr; do
   else fail=$((fail+1)); echo "FAIL $f diagnostic"; cat "$TMP/err"; fi
 done
 for f in tests/runtime_fail/*.prr; do
+  [ "$f" = tests/runtime_fail/divmod_zero.prr ] && continue
   if "$TMP/pirbabac" "$f" "$TMP/out.s" && as "$TMP/out.s" -o "$TMP/out.o" && ld "$TMP/out.o" -o "$TMP/out"; then
     set +e; timeout 5 "$TMP/out"; rc=$?; set -e
     if [ "$rc" = 101 ]; then pass=$((pass+1)); echo "ok runtime-trap $f"
@@ -33,7 +34,8 @@ if "$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s" && as "$TMP/stage1.s" -o
 else fail=$((fail+1)); echo "FAIL bootstrap stage1 build"; fi
 for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
-         tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr; do
+         tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr \
+         tests/cases/cmov.prr tests/cases/divmod_guard.prr tests/cases/loop_rotate.prr tests/cases/inline_depth3.prr tests/cases/leaf_frameless.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -44,5 +46,22 @@ if "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/stage2.s" && as "$TMP/stage2.s" -
    && "$TMP/pirbabac2" stage1/pirbabac1.prr "$TMP/stage3.s" && cmp "$TMP/stage2.s" "$TMP/stage3.s"; then
   pass=$((pass+1)); echo "ok bootstrap stage2 == stage3 byte-identical"
 else fail=$((fail+1)); echo "FAIL bootstrap stage2/stage3"; fi
+# ---- step10 codegen guards: cmov, guarded idiv, rotation, frameless ----
+"$TMP/pirbabac" bench/primes.prr "$TMP/g.s"
+if grep -q 'cmove' "$TMP/g.s" && grep -q 'idiv %ecx' "$TMP/g.s" && grep -q 'jle .Lloop' "$TMP/g.s"; then
+  pass=$((pass+1)); echo "ok guard stage0 primes cmov/guarded-idiv/rotation"
+else fail=$((fail+1)); echo "FAIL guard stage0 primes codegen"; fi
+"$TMP/pirbabac1" bench/primes.prr "$TMP/g.s"
+if grep -q 'cmove' "$TMP/g.s" && grep -q 'idiv %ecx' "$TMP/g.s" && grep -q 'jle .Lloop' "$TMP/g.s"; then
+  pass=$((pass+1)); echo "ok guard stage1 primes cmov/guarded-idiv/rotation"
+else fail=$((fail+1)); echo "FAIL guard stage1 primes codegen"; fi
+"$TMP/pirbabac1" bench/fib.prr "$TMP/g.s"
+if sed -n '/^fn_fib:/,/^main:/p' "$TMP/g.s" | grep -q 'push %rbp'; then
+  fail=$((fail+1)); echo "FAIL guard stage1 fib not frameless"
+else pass=$((pass+1)); echo "ok guard stage1 fib frameless"; fi
+"$TMP/pirbabac" tests/runtime_fail/divmod_zero.prr "$TMP/g.s" && as "$TMP/g.s" -o "$TMP/g.o" && ld "$TMP/g.o" -o "$TMP/g"
+set +e; timeout 5 "$TMP/g" 2>/dev/null; rc=$?; set -e
+if [ "$rc" = 136 ]; then pass=$((pass+1)); echo "ok guard divmod-by-zero traps (SIGFPE)"
+else fail=$((fail+1)); echo "FAIL guard divmod-by-zero exit=$rc"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

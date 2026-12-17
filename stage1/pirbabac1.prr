@@ -41,6 +41,10 @@ decl fn emit_arr_disp(g: i64, extra: i64) -> i64;
 decl fn emit_pat_load(g: i64) -> i64;
 decl fn emit_pat_store(g: i64) -> i64;
 decl fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64;
+decl fn scan_cmov(g: i64) -> i64;
+decl fn emit_cmov(g: i64, c: i64, oplen: i64) -> i64;
+decl fn scan_rotate(g: i64) -> i64;
+decl fn try_inline_arg(g: i64) -> i64;
 
 fn die(g: i64) -> i64 {
   let w: i64 = syscall(1, 2, str_ptr("error\n"), 6);
@@ -51,6 +55,7 @@ fn flush_out(g: i64) -> i64 {
   if load64(g, 4) > 0 {
     let w: i64 = syscall(1, load64(g, 5), load64(g, 3), load64(g, 4));
     store64(g, 4, 0);
+    store64(g, 48, load64(g, 48) + 1);
   }
   return 0;
 }
@@ -207,6 +212,7 @@ fn add_var(g: i64, off: i64, ln: i64) -> i64 {
   store64(load64(g, 37), i, load64(g, 28));
   store64(load64(g, 38), i, 1);
   if load64(g, 29) != 0 { store64(load64(g, 38), i, 0); }
+  if load64(g, 12) >= 6 { store64(g, 47, 1); }
   if load64(g, 12) < 6 {
     store64(load64(g, 9), i * 5 + 4, load64(g, 12));
     store64(g, 12, load64(g, 12) + 1);
@@ -261,7 +267,7 @@ fn var_demote(g: i64, off: i64, ln: i64) -> i64 {
         if load8(load64(g, 2), load64(load64(g, 9), i * 5) + j) != load8(load64(g, 2), off + j) { ok = 0; }
         j = j + 1;
       }
-      if ok == 1 { store64(load64(g, 9), i * 5 + 4, 0 - 1); return 0; }
+      if ok == 1 { store64(load64(g, 9), i * 5 + 4, 0 - 1); store64(g, 47, 1); return 0; }
     }
   }
   return 0;
@@ -274,6 +280,21 @@ fn emit_vreg(g: i64, r: i64) -> i64 {
   if r == 4 { es(g, str_ptr("%r10")); }
   if r == 5 { es(g, str_ptr("%r11")); }
   return 0;
+}
+fn poke_str(g: i64, off: i64, p: i64) -> i64 {
+  let mut i: i64 = 0;
+  while load8(p, i) != 0 {
+    store8(load64(g, 3), off + i, load8(p, i));
+    i = i + 1;
+  }
+  return off + i;
+}
+fn poke_vreg(g: i64, off: i64, r: i64) -> i64 {
+  if r == 0 { return poke_str(g, off, str_ptr("%rbx")); }
+  if r == 1 { return poke_str(g, off, str_ptr("%r12")); }
+  if r == 2 { return poke_str(g, off, str_ptr("%r13")); }
+  if r == 3 { return poke_str(g, off, str_ptr("%r14")); }
+  return off;
 }
 fn emit_load_var(g: i64, off: i64, ln: i64) -> i64 {
   let r: i64 = var_reg(g, off, ln);
@@ -516,7 +537,7 @@ fn parse_atom(g: i64) -> i64 {
   return 0;
 }
 
-// ---- inlining: small fns (body <=80B, <=3 params, no borrow/array) ----
+// ---- inlining: small fns (body <=80B self-recursive, <=64B else, <=3 params) ----
 // fn table at g20, stride 24: 0 name_off 1 name_len 2 body_off 3 body_len
 // 4 nparams 5 eligible 6..11 param_off 12..17 param_len. g21 count,
 // g22 active inline idx+1 (depth 1: self-recursive calls inline once,
@@ -586,10 +607,41 @@ fn scan_body(g: i64, idx: i64) -> i64 {
   if i - body > 80 { elig = 0; }
   if load64(e, 4) > 3 { elig = 0; }
   store64(e, 5, elig);
+  // self-recursive? name followed by '(' in body (textual scan)
+  store64(e, 18, 0);
+  let mut k: i64 = body;
+  while k + load64(e, 1) <= i {
+    if load8(load64(g, 2), k) == load8(load64(g, 2), load64(e, 0)) {
+    if name_eq(g, k, load64(e, 1), load64(e, 0), load64(e, 1)) == 1 {
+      let mut prevok: i64 = 1;
+      if k > body { if is_id(load8(load64(g, 2), k - 1)) == 1 { prevok = 0; } }
+      if prevok == 1 {
+        let mut q: i64 = k + load64(e, 1);
+        let mut qgo: i64 = 1;
+        while qgo == 1 {
+          qgo = 0;
+          if q < i {
+            let qc: i64 = load8(load64(g, 2), q);
+            if qc == 32 { q = q + 1; qgo = 1; }
+            if qc == 9 { q = q + 1; qgo = 1; }
+            if qc == 10 { q = q + 1; qgo = 1; }
+            if qc == 13 { q = q + 1; qgo = 1; }
+          }
+        }
+        if q < i { if load8(load64(g, 2), q) == 40 { store64(e, 18, 1); } }
+      }
+    }
+    }
+    k = k + 1;
+  }
+  // non-self-recursive inline limit 64B bounds asm/self-compile blowup
+  if load64(e, 18) == 0 {
+    if i - body > 64 { store64(e, 5, 0); }
+  }
   return 0;
 }
 fn find_inline(g: i64, off: i64, ln: i64) -> i64 {
-  if load64(g, 22) >= 2 { return 0 - 1; }
+  if load64(g, 22) >= 3 { return 0 - 1; }
   let mut i: i64 = 0;
   while i < load64(g, 21) {
     let e: i64 = load64(g, 20) + i * 192;
@@ -601,12 +653,93 @@ fn find_inline(g: i64, off: i64, ln: i64) -> i64 {
           if load8(load64(g, 2), load64(e, 0) + j) != load8(load64(g, 2), off + j) { ok = 0; }
           j = j + 1;
         }
-        if ok == 1 { return i; }
+        if ok == 1 {
+          // depth 3 only for small self-recursive fns; budget bounds blowup
+          if load64(g, 22) == 2 {
+            if load64(e, 18) == 0 { return 0 - 1; }
+            if load64(e, 3) > 80 { return 0 - 1; }
+          }
+          if load64(g, 51) + load64(e, 3) > 8192 { return 0 - 1; }
+          store64(g, 51, load64(g, 51) + load64(e, 3));
+          return i;
+        }
       }
     }
     i = i + 1;
   }
   return 0 - 1;
+}
+
+// single inline arg simple form: const | var | var+/-const, then ')'
+// g52 kind, g53 src reg, g54 val/disp, g55 src slot. Pos at ')' on hit.
+fn try_inline_arg(g: i64) -> i64 {
+  let save: i64 = load64(g, 0);
+  skip(g);
+  let pc: i64 = peek(g);
+  let mut isnum: i64 = 0;
+  if pc >= 48 { if pc <= 57 { isnum = 1; } }
+  if pc == 45 {
+    if load64(g, 0) + 1 < load64(g, 1) {
+      let nc: i64 = load8(load64(g, 2), load64(g, 0) + 1);
+      if nc >= 48 { if nc <= 57 { isnum = 1; } }
+    }
+  }
+  if isnum == 1 {
+    let mut neg: i64 = 0;
+    if pc == 45 { neg = 1; store64(g, 0, load64(g, 0) + 1); }
+    let mut v: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      go = 0;
+      if load64(g, 0) < load64(g, 1) {
+        let d: i64 = load8(load64(g, 2), load64(g, 0));
+        if d >= 48 { if d <= 57 { v = v * 10 + d - 48; store64(g, 0, load64(g, 0) + 1); go = 1; } }
+      }
+    }
+    if neg == 1 { v = 0 - v; }
+    if peek(g) != 41 { store64(g, 0, save); return 0; }
+    store64(g, 52, 1);
+    store64(g, 54, v);
+    return 1;
+  }
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = ident_len(g);
+  if ln == 0 { store64(g, 0, save); return 0; }
+  if find_var(g, off, ln) == 0 { store64(g, 0, save); return 0; }
+  if var_arrlen(g, off, ln) != 0 { store64(g, 0, save); return 0; }
+  store64(g, 53, var_reg(g, off, ln));
+  store64(g, 55, find_var(g, off, ln));
+  store64(g, 0, off + ln);
+  let op: i64 = peek(g);
+  if op == 43 { }
+  if op == 45 { }
+  if op != 43 {
+    if op != 45 {
+      if op != 41 { store64(g, 0, save); return 0; }
+      store64(g, 52, 2);
+      return 1;
+    }
+  }
+  if load64(g, 53) < 0 { store64(g, 0, save); return 0; }
+  store64(g, 0, load64(g, 0) + 1);
+  skip(g);
+  let mut v: i64 = 0;
+  let mut any: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if load64(g, 0) < load64(g, 1) {
+      let d: i64 = load8(load64(g, 2), load64(g, 0));
+      if d >= 48 { if d <= 57 { v = v * 10 + d - 48; store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+    }
+  }
+  if any == 0 { store64(g, 0, save); return 0; }
+  if peek(g) != 41 { store64(g, 0, save); return 0; }
+  if op == 45 { v = 0 - v; }
+  store64(g, 52, 3);
+  store64(g, 54, v);
+  return 1;
 }
 fn parse_inline_call(g: i64, idx: i64) -> i64 {
   let e: i64 = load64(g, 20) + idx * 192;
@@ -614,13 +747,70 @@ fn parse_inline_call(g: i64, idx: i64) -> i64 {
   let savev: i64 = load64(g, 7);
   let saves: i64 = load64(g, 8);
   let saver: i64 = load64(g, 12);
-  es(g, str_ptr(" push %r15\n"));
+  let savetemp: i64 = load64(g, 50);
+  let savecmov: i64 = load64(g, 39);
+  let savecmov40: i64 = load64(g, 40);
+  let savecmov41: i64 = load64(g, 41);
+  let savecmov42: i64 = load64(g, 42);
+  let savecmov43: i64 = load64(g, 43);
+  let savecmov44: i64 = load64(g, 44);
+  let savecmov45: i64 = load64(g, 45);
+  let savecmov46: i64 = load64(g, 46);
+  store64(g, 39, 0);
+  // r15 live only as +call LHS (temp_depth>0); else skip push/pop
+  if savetemp > 0 {
+    es(g, str_ptr(" push %r15\n"));
+    store64(g, 56, 1);
+  }
+  store64(g, 50, 0);
   if n == 0 { expect_c(g, 41); }
   if n == 1 {
-    parse_expr(g, 1);
-    expect_c(g, 41);
-    let slot: i64 = add_var(g, load64(e, 6), load64(e, 12));
-    emit_store_var(g, load64(e, 6), load64(e, 12));
+    let argsave: i64 = load64(g, 0);
+    let mut direct: i64 = 0;
+    if try_inline_arg(g) == 1 {
+      direct = 1;
+      if load64(g, 12) >= 6 {
+        if load64(g, 52) == 3 { direct = 0; }
+        if load64(g, 52) == 2 { if load64(g, 53) < 0 { direct = 0; } }
+        if load64(g, 52) == 1 {
+          if load64(g, 54) > 2147483647 { direct = 0; }
+          if load64(g, 54) < 0 - 2147483647 { direct = 0; }
+        }
+      }
+    }
+    if direct == 1 {
+      let slot: i64 = add_var(g, load64(e, 6), load64(e, 12));
+      let dreg: i64 = var_reg(g, load64(e, 6), load64(e, 12));
+      if load64(g, 52) == 1 {
+        es(g, str_ptr(" mov $"));
+        en(g, load64(g, 54));
+        ec(g, 44);
+      }
+      if load64(g, 52) == 2 {
+        es(g, str_ptr(" mov "));
+        if load64(g, 53) >= 0 { emit_vreg(g, load64(g, 53)); }
+        if load64(g, 53) < 0 { emit_slot(g, load64(g, 55)); }
+        ec(g, 44);
+      }
+      if load64(g, 52) == 3 {
+        es(g, str_ptr(" lea "));
+        en(g, load64(g, 54));
+        ec(g, 40);
+        emit_vreg(g, load64(g, 53));
+        es(g, str_ptr("),"));
+      }
+      if dreg >= 0 { emit_vreg(g, dreg); }
+      if dreg < 0 { emit_slot(g, slot); }
+      ec(g, 10);
+      expect_c(g, 41);
+    }
+    if direct == 0 {
+      store64(g, 0, argsave);
+      parse_expr(g, 1);
+      expect_c(g, 41);
+      let slot: i64 = add_var(g, load64(e, 6), load64(e, 12));
+      emit_store_var(g, load64(e, 6), load64(e, 12));
+    }
   }
   if n > 1 {
     let mut i: i64 = 0;
@@ -657,7 +847,17 @@ fn parse_inline_call(g: i64, idx: i64) -> i64 {
   store64(g, 22, savedepth);
   es(g, str_ptr(" xor %eax,%eax\n.Lret"));
   en(g, id);
-  es(g, str_ptr(":\n pop %r15\n"));
+  es(g, str_ptr(":\n"));
+  if savetemp > 0 { es(g, str_ptr(" pop %r15\n")); }
+  store64(g, 50, savetemp);
+  store64(g, 39, savecmov);
+  store64(g, 40, savecmov40);
+  store64(g, 41, savecmov41);
+  store64(g, 42, savecmov42);
+  store64(g, 43, savecmov43);
+  store64(g, 44, savecmov44);
+  store64(g, 45, savecmov45);
+  store64(g, 46, savecmov46);
   store64(g, 7, savev);
   store64(g, 8, saves);
   store64(g, 12, saver);
@@ -1113,6 +1313,18 @@ fn emit_operand(g: i64, kind: i64) -> i64 {
   return 0;
 }
 fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, kind: i64) -> i64 {
+  if c == 47 {
+    es(g, str_ptr(" mov "));
+    emit_operand(g, kind);
+    es(g, str_ptr(",%rcx\nmovslq %eax,%rdx;cmp %rdx,%rax;jne 2f;movslq %ecx,%rdx;cmp %rdx,%rcx;jne 2f;cltd;idiv %ecx;movslq %eax,%rax;jmp 3f;2:cqo;idiv %rcx;3:\n"));
+    return 0;
+  }
+  if c == 37 {
+    es(g, str_ptr(" mov "));
+    emit_operand(g, kind);
+    es(g, str_ptr(",%rcx\nmovslq %eax,%rdx;cmp %rdx,%rax;jne 2f;movslq %ecx,%rdx;cmp %rdx,%rcx;jne 2f;cltd;idiv %ecx;movslq %edx,%rax;jmp 3f;2:cqo;idiv %rcx;mov %rdx,%rax;3:\n"));
+    return 0;
+  }
   if c == 43 { es(g, str_ptr(" add ")); }
   if c == 45 { es(g, str_ptr(" sub ")); }
   if c == 42 { es(g, str_ptr(" imul ")); }
@@ -1244,12 +1456,14 @@ fn parse_expr(g: i64, minp: i64) -> i64 {
       if prec < minp { go = 0; }
       if go == 1 {
         store64(g, 0, load64(g, 0) + oplen);
-        let mut simple: i64 = 0;
-        if c != 47 { if c != 37 { simple = try_simple(g, prec); } }
+        let mut simple: i64 = try_simple(g, prec);
         if simple > 0 { emit_simple_op(g, c, oplen, prec, simple); }
         if simple == 0 { if c == 43 { if rhs_is_call(g, prec) == 1 {
           es(g, str_ptr(" mov %rax,%r15\n"));
+          store64(g, 56, 1);
+          store64(g, 50, load64(g, 50) + 1);
           parse_expr(g, prec + 1);
+          store64(g, 50, load64(g, 50) - 1);
           es(g, str_ptr(" add %r15,%rax\n"));
           simple = 9;
         } } }
@@ -1260,8 +1474,8 @@ fn parse_expr(g: i64, minp: i64) -> i64 {
         if c == 43 { es(g, str_ptr(" add %rcx,%rax\n")); }
         if c == 45 { es(g, str_ptr(" sub %rcx,%rax\n")); }
         if c == 42 { es(g, str_ptr(" imul %rcx,%rax\n")); }
-        if c == 47 { es(g, str_ptr(" cqo\n idiv %rcx\n")); }
-        if c == 37 { es(g, str_ptr(" cqo\n idiv %rcx\n mov %rdx,%rax\n")); }
+        if c == 47 { es(g, str_ptr("movslq %eax,%rdx;cmp %rdx,%rax;jne 2f;movslq %ecx,%rdx;cmp %rdx,%rcx;jne 2f;cltd;idiv %ecx;movslq %eax,%rax;jmp 3f;2:cqo;idiv %rcx;3:\n")); }
+        if c == 37 { es(g, str_ptr("movslq %eax,%rdx;cmp %rdx,%rax;jne 2f;movslq %ecx,%rdx;cmp %rdx,%rcx;jne 2f;cltd;idiv %ecx;movslq %edx,%rax;jmp 3f;2:cqo;idiv %rcx;mov %rdx,%rax;3:\n")); }
         if prec == 1 {
           es(g, str_ptr(" cmp %rcx,%rax\n"));
           if c == 61 { es(g, str_ptr(" sete %al\n")); }
@@ -1277,6 +1491,186 @@ fn parse_expr(g: i64, minp: i64) -> i64 {
     }
   }
   return 0;
+}
+
+// if-conversion scan: if <cond> { x = const|var; } no else, cond has no
+// call/paren/string/borrow. Sets g39..g46 cmov state, pos restored.
+fn scan_cmov(g: i64) -> i64 {
+  let save: i64 = load64(g, 0);
+  let mut i: i64 = save;
+  let mut depth: i64 = 0;
+  let mut found: i64 = 0;
+  while found == 0 {
+    if i >= load64(g, 1) { store64(g, 0, save); return 0; }
+    let c: i64 = load8(load64(g, 2), i);
+    if c == 34 { store64(g, 0, save); return 0; }
+    if c == 40 { store64(g, 0, save); return 0; }
+    if c == 38 { store64(g, 0, save); return 0; }
+    if c == 47 {
+      if i + 1 < load64(g, 1) {
+        if load8(load64(g, 2), i + 1) == 47 {
+          let mut cgo: i64 = 1;
+          while cgo == 1 {
+            if i >= load64(g, 1) { cgo = 0; }
+            if cgo == 1 {
+              if load8(load64(g, 2), i) == 10 { cgo = 0; }
+              if cgo == 1 { i = i + 1; }
+            }
+          }
+        }
+      }
+    }
+    if i < load64(g, 1) {
+      let c2: i64 = load8(load64(g, 2), i);
+      if c2 == 91 { depth = depth + 1; }
+      if c2 == 93 { depth = depth - 1; }
+      if depth == 0 {
+        if c2 == 123 { found = 1; }
+        if c2 == 59 { store64(g, 0, save); return 0; }
+        if c2 == 125 { store64(g, 0, save); return 0; }
+      }
+      if found == 0 { i = i + 1; }
+    }
+  }
+  store64(g, 0, i + 1);
+  skip(g);
+  let doff: i64 = load64(g, 0);
+  let dln: i64 = ident_len(g);
+  if dln == 0 { store64(g, 0, save); return 0; }
+  store64(g, 0, doff + dln);
+  if peek(g) != 61 { store64(g, 0, save); return 0; }
+  if load8(load64(g, 2), load64(g, 0) + 1) == 61 { store64(g, 0, save); return 0; }
+  store64(g, 0, load64(g, 0) + 1);
+  skip(g);
+  let mut kind: i64 = 0;
+  let mut val: i64 = 0;
+  let mut soff: i64 = 0;
+  let mut sln: i64 = 0;
+  let pc: i64 = peek(g);
+  let mut isnum: i64 = 0;
+  if pc >= 48 { if pc <= 57 { isnum = 1; } }
+  if pc == 45 { isnum = 1; }
+  if isnum == 1 {
+    let mut neg: i64 = 0;
+    if pc == 45 { neg = 1; store64(g, 0, load64(g, 0) + 1); }
+    let mut any: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      go = 0;
+      if load64(g, 0) < load64(g, 1) {
+        let d: i64 = load8(load64(g, 2), load64(g, 0));
+        if d >= 48 { if d <= 57 { val = val * 10 + d - 48; store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+      }
+    }
+    if any == 0 { store64(g, 0, save); return 0; }
+    if neg == 1 { val = 0 - val; }
+    kind = 1;
+  }
+  if isnum == 0 {
+    skip(g);
+    soff = load64(g, 0);
+    sln = ident_len(g);
+    if sln == 0 { store64(g, 0, save); return 0; }
+    store64(g, 0, soff + sln);
+    kind = 2;
+  }
+  if peek(g) != 59 { store64(g, 0, save); return 0; }
+  store64(g, 0, load64(g, 0) + 1);
+  if peek(g) != 125 { store64(g, 0, save); return 0; }
+  store64(g, 0, load64(g, 0) + 1);
+  let endpos: i64 = load64(g, 0);
+  skip(g);
+  let eoff: i64 = load64(g, 0);
+  let eln: i64 = ident_len(g);
+  if eln > 0 {
+    if kw_is(g, eoff, eln, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে")) == 1 {
+      store64(g, 0, save);
+      return 0;
+    }
+  }
+  // textual pattern matched; now validate vars (cheap path first)
+  if find_var(g, doff, dln) == 0 { store64(g, 0, save); return 0; }
+  if var_arrlen(g, doff, dln) != 0 { store64(g, 0, save); return 0; }
+  let dreg: i64 = var_reg(g, doff, dln);
+  if dreg < 0 { store64(g, 0, save); return 0; }
+  if kind == 2 {
+    if find_var(g, soff, sln) == 0 { store64(g, 0, save); return 0; }
+    if var_arrlen(g, soff, sln) != 0 { store64(g, 0, save); return 0; }
+  }
+  store64(g, 40, dreg);
+  store64(g, 41, kind);
+  store64(g, 42, val);
+  if kind == 2 { store64(g, 42, soff); }
+  store64(g, 43, sln);
+  store64(g, 44, endpos);
+  store64(g, 45, doff);
+  store64(g, 46, dln);
+  store64(g, 0, save);
+  return 1;
+}
+fn emit_cmov(g: i64, c: i64, oplen: i64) -> i64 {
+  if load64(g, 41) == 1 {
+    es(g, str_ptr(" mov $"));
+    en(g, load64(g, 42));
+    es(g, str_ptr(",%rcx\n"));
+  }
+  if c == 61 { es(g, str_ptr(" cmove ")); }
+  if c == 33 { es(g, str_ptr(" cmovne ")); }
+  if c == 60 { if oplen == 1 { es(g, str_ptr(" cmovl ")); } }
+  if c == 60 { if oplen == 2 { es(g, str_ptr(" cmovle ")); } }
+  if c == 62 { if oplen == 1 { es(g, str_ptr(" cmovg ")); } }
+  if c == 62 { if oplen == 2 { es(g, str_ptr(" cmovge ")); } }
+  if load64(g, 41) == 1 { es(g, str_ptr("%rcx")); }
+  if load64(g, 41) == 2 {
+    let r: i64 = var_reg(g, load64(g, 42), load64(g, 43));
+    if r >= 0 { emit_vreg(g, r); }
+    if r < 0 { emit_slot(g, find_var(g, load64(g, 42), load64(g, 43))); }
+  }
+  ec(g, 44);
+  emit_vreg(g, load64(g, 40));
+  ec(g, 10);
+  return 0;
+}
+fn scan_rotate(g: i64) -> i64 {
+  let save: i64 = load64(g, 0);
+  let mut i: i64 = save;
+  let mut depth: i64 = 0;
+  let mut found: i64 = 0;
+  while found == 0 {
+    if i >= load64(g, 1) { return 0; }
+    let c: i64 = load8(load64(g, 2), i);
+    if c == 34 { return 0; }
+    if c == 40 { return 0; }
+    if c == 38 { return 0; }
+    if c == 63 { return 0; }
+    if c == 47 {
+      if i + 1 < load64(g, 1) {
+        if load8(load64(g, 2), i + 1) == 47 {
+          let mut cgo: i64 = 1;
+          while cgo == 1 {
+            if i >= load64(g, 1) { cgo = 0; }
+            if cgo == 1 {
+              if load8(load64(g, 2), i) == 10 { cgo = 0; }
+              if cgo == 1 { i = i + 1; }
+            }
+          }
+        }
+      }
+    }
+    if i < load64(g, 1) {
+      let c2: i64 = load8(load64(g, 2), i);
+      if c2 == 91 { depth = depth + 1; }
+      if c2 == 93 { depth = depth - 1; }
+      if depth == 0 {
+        if c2 == 123 { found = 1; }
+        if c2 == 59 { return 0; }
+        if c2 == 125 { return 0; }
+      }
+      if found == 0 { i = i + 1; }
+    }
+  }
+  if i - save > 96 { return 0; }
+  return 1;
 }
 fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
   let save: i64 = load64(g, 0);
@@ -1317,6 +1711,18 @@ fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
     if r < 0 { emit_slot(g, find_var(g, loff, lln)); }
   }
   ec(g, 10);
+  if load64(g, 39) == 1 { emit_cmov(g, c, oplen); return 1; }
+  if iswhile == 2 {
+    if c == 60 { if oplen == 1 { es(g, str_ptr(" jl ")); } }
+    if c == 60 { if oplen == 2 { es(g, str_ptr(" jle ")); } }
+    if c == 62 { if oplen == 1 { es(g, str_ptr(" jg ")); } }
+    if c == 62 { if oplen == 2 { es(g, str_ptr(" jge ")); } }
+    if c == 61 { es(g, str_ptr(" je ")); }
+    if c == 33 { es(g, str_ptr(" jne ")); }
+    el(g, str_ptr(".Lloop"), id);
+    ec(g, 10);
+    return 1;
+  }
   if c == 60 { if oplen == 1 { es(g, str_ptr(" jge ")); } }
   if c == 60 { if oplen == 2 { es(g, str_ptr(" jg ")); } }
   if c == 62 { if oplen == 1 { es(g, str_ptr(" jle ")); } }
@@ -1414,6 +1820,23 @@ fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
     if peek(g) != 123 { store64(g, 0, save); return 0; }
     es(g, str_ptr(" mov %rax,%rcx\n pop %rax\n cmp %rcx,%rax\n"));
   }
+  if load64(g, 39) == 1 {
+    emit_cmov(g, op, oplen);
+    store64(g, 0, endpos);
+    return 1;
+  }
+  if iswhile == 2 {
+    if op == 60 { if oplen == 1 { es(g, str_ptr(" jl ")); } }
+    if op == 60 { if oplen == 2 { es(g, str_ptr(" jle ")); } }
+    if op == 62 { if oplen == 1 { es(g, str_ptr(" jg ")); } }
+    if op == 62 { if oplen == 2 { es(g, str_ptr(" jge ")); } }
+    if op == 61 { es(g, str_ptr(" je ")); }
+    if op == 33 { es(g, str_ptr(" jne ")); }
+    el(g, str_ptr(".Lloop"), id);
+    ec(g, 10);
+    store64(g, 0, endpos);
+    return 1;
+  }
   if op == 60 { if oplen == 1 { es(g, str_ptr(" jge ")); } }
   if op == 60 { if oplen == 2 { es(g, str_ptr(" jg ")); } }
   if op == 62 { if oplen == 1 { es(g, str_ptr(" jle ")); } }
@@ -1495,6 +1918,32 @@ fn parse_stmt(g: i64) -> i64 {
   if accept_kw(g, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")) == 1 {
     store64(g, 6, load64(g, 6) + 1);
     let id: i64 = load64(g, 6);
+    if scan_cmov(g) == 1 {
+      store64(g, 39, 1);
+      if parse_cond_jump(g, id, 0) == 0 {
+        if parse_cond_expr(g, id, 0) == 0 {
+          parse_expr(g, 1);
+          es(g, str_ptr(" test %rax,%rax\n"));
+          emit_cmov(g, 33, 2);
+        }
+      }
+      store64(g, 39, 0);
+      mark_dirty(g, load64(g, 45), load64(g, 46));
+      let didx: i64 = find_idx(g, load64(g, 45), load64(g, 46));
+      if didx >= 0 {
+        if load64(load64(g, 23), didx) == 1 {
+          let mut keep: i64 = 0;
+          if load64(g, 41) == 1 { if load64(g, 42) >= 0 { keep = 1; } }
+          if load64(g, 41) == 2 {
+            let sidx: i64 = find_idx(g, load64(g, 42), load64(g, 43));
+            if sidx >= 0 { if load64(load64(g, 23), sidx) == 1 { keep = 1; } }
+          }
+          if keep == 0 { store64(load64(g, 23), didx, 0); }
+        }
+      }
+      store64(g, 0, load64(g, 44));
+      return 0;
+    }
     if parse_cond_jump(g, id, 0) == 0 {
       if parse_cond_expr(g, id, 0) == 0 {
         parse_expr(g, 1);
@@ -1576,9 +2025,12 @@ fn parse_stmt(g: i64) -> i64 {
       }
     }
     store64(g, 0, condsave);
-    el(g, str_ptr(".Lloop"), id);
-    ec(g, 58);
-    ec(g, 10);
+    let rotate: i64 = scan_rotate(g);
+    if rotate == 0 {
+      el(g, str_ptr(".Lloop"), id);
+      ec(g, 58);
+      ec(g, 10);
+    }
     if parse_cond_jump(g, id, 1) == 0 {
       if parse_cond_expr(g, id, 1) == 0 {
         parse_expr(g, 1);
@@ -1586,6 +2038,11 @@ fn parse_stmt(g: i64) -> i64 {
         en(g, id);
         ec(g, 10);
       }
+    }
+    if rotate == 1 {
+      el(g, str_ptr(".Lloop"), id);
+      ec(g, 58);
+      ec(g, 10);
     }
     store64(g, 24, peekoff);
     store64(g, 25, peekln);
@@ -1599,9 +2056,29 @@ fn parse_stmt(g: i64) -> i64 {
     store64(g, 26, savebound);
     store64(g, 27, savedirty);
     if savebound > 0 { store64(g, 27, 1); }
-    es(g, str_ptr(" jmp .Lloop"));
-    en(g, id);
-    ec(g, 10);
+    if rotate == 1 {
+      let afterblock: i64 = load64(g, 0);
+      store64(g, 0, condsave);
+      if parse_cond_jump(g, id, 2) == 0 {
+        if parse_cond_expr(g, id, 2) == 0 {
+          parse_expr(g, 1);
+          es(g, str_ptr(" test %rax,%rax\n jne .Lloop"));
+          en(g, id);
+          ec(g, 10);
+        }
+      }
+      store64(g, 0, afterblock);
+      store64(g, 24, saveoff);
+      store64(g, 25, saveln);
+      store64(g, 26, savebound);
+      store64(g, 27, savedirty);
+      if savebound > 0 { store64(g, 27, 1); }
+    }
+    if rotate == 0 {
+      es(g, str_ptr(" jmp .Lloop"));
+      en(g, id);
+      ec(g, 10);
+    }
     el(g, str_ptr(".Lend"), id);
     ec(g, 58);
     ec(g, 10);
@@ -1818,6 +2295,9 @@ fn parse_fn(g: i64) -> i64 {
   store64(g, 12, 0);
   store64(g, 16, 0);
   store64(g, 19, 1);
+  store64(g, 51, 0);
+  store64(g, 47, 0);
+  store64(g, 56, 0);
   let mut n: i64 = 0;
   if accept_c(g, 41) == 0 {
     let mut go: i64 = 1;
@@ -1850,6 +2330,7 @@ fn parse_fn(g: i64) -> i64 {
   es(g, str_ptr(".p2align 5\n"));
   emit_fn_label(g, off, ln);
   store64(g, 17, load64(g, 4));
+  store64(g, 49, load64(g, 48));
   es(g, str_ptr(":\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $4096,%rsp\n"));
   let mut i: i64 = 0;
   while i < n {
@@ -1876,6 +2357,53 @@ fn parse_fn(g: i64) -> i64 {
   en(g, load64(g, 10));
   store64(g, 18, load64(g, 4));
   es(g, str_ptr(":\n lea -40(%rbp),%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n"));
+  let mut patched: i64 = 0;
+  if load64(g, 47) == 0 {
+    if load64(g, 48) == load64(g, 49) {
+      if load64(g, 4) > load64(g, 17) {
+        // frameless: no stack slots used; rewrite prolog/epilog in place
+        let mut nreg: i64 = load64(g, 16);
+        if nreg > 4 { nreg = 4; }
+        let mut k: i64 = nreg;
+        if load64(g, 56) == 1 { k = k + 1; }
+        let mut o: i64 = load64(g, 17) + 2;
+        let mut i: i64 = 0;
+        while i < nreg {
+          o = poke_str(g, o, str_ptr(" push "));
+          o = poke_vreg(g, o, i);
+          o = poke_str(g, o, str_ptr("\n"));
+          i = i + 1;
+        }
+        if load64(g, 56) == 1 { o = poke_str(g, o, str_ptr(" push %r15\n")); }
+        if k % 2 == 0 { o = poke_str(g, o, str_ptr(" sub $8,%rsp\n")); }
+        o = poke_str(g, o, str_ptr("#"));
+        while o < load64(g, 17) + 98 {
+          store8(load64(g, 3), o, 32);
+          o = o + 1;
+        }
+        store8(load64(g, 3), o, 10);
+        o = load64(g, 18) + 2;
+        if k % 2 == 0 { o = poke_str(g, o, str_ptr(" add $8,%rsp\n")); }
+        if load64(g, 56) == 1 { o = poke_str(g, o, str_ptr(" pop %r15\n")); }
+        i = nreg;
+        while i > 0 {
+          i = i - 1;
+          o = poke_str(g, o, str_ptr(" pop "));
+          o = poke_vreg(g, o, i);
+          o = poke_str(g, o, str_ptr("\n"));
+        }
+        o = poke_str(g, o, str_ptr(" ret\n"));
+        o = poke_str(g, o, str_ptr("#"));
+        while o < load64(g, 18) + 86 {
+          store8(load64(g, 3), o, 32);
+          o = o + 1;
+        }
+        store8(load64(g, 3), o, 10);
+        patched = 1;
+      }
+    }
+  }
+  if patched == 0 {
   if load64(g, 4) > load64(g, 17) {
     let mut i: i64 = load64(g, 16);
     while i < 4 {
@@ -1905,6 +2433,7 @@ fn parse_fn(g: i64) -> i64 {
       if fb >= 10 { store8(load64(g, 3), load64(g, 17) + 91, 48 + fb / 10 % 10); }
       store8(load64(g, 3), load64(g, 17) + 92, 48 + fb % 10);
     }
+  }
   }
   return 0;
 }
@@ -1952,6 +2481,10 @@ fn main() -> i64 {
   store64(g, 27, 0);
   store64(g, 28, 0);
   store64(g, 29, 0);
+  store64(g, 39, 0);
+  store64(g, 48, 0);
+  store64(g, 50, 0);
+  store64(g, 51, 0);
   store64(g, 5, 1);
   let fd: i64 = syscall(2, arg(1), 0, 0);
   if fd < 0 { return 1; }

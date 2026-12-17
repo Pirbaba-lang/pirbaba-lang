@@ -1,0 +1,17 @@
+// depth-3 inline only for small self-recursive fns; mutual recursion and
+// non-self chains stay correct at depth 2
+fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+decl fn odd(n: i64) -> i64;
+fn even(n: i64) -> i64 { if n == 0 { return 1; } return odd(n - 1); }
+fn odd(n: i64) -> i64 { if n == 0 { return 0; } return even(n - 1); }
+fn inc(x: i64) -> i64 { return x + 1; }
+fn inc2(x: i64) -> i64 { return inc(inc(x)); }
+fn main() -> i64 {
+  if fib(20) != 6765 { return 1; }
+  if even(10) != 1 { return 2; }
+  if odd(10) != 0 { return 3; }
+  if even(7) != 0 { return 4; }
+  if inc2(40) != 42 { return 5; }
+  if fib(0 - 3) != 0 - 3 { return 6; }
+  return 42;
+}

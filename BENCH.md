@@ -5,16 +5,16 @@ three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | 4.8 ms | 3.9 ms | 1.25x slower — NOT yet fast as C |
-| matrix 64x20000 runtime | 2.8 ms | 2.8 ms | 1.01x slower |
-| sort bubble 64x300 runtime | 2.9 ms | 2.8 ms | 1.06x slower |
-| primes <10000 x5 runtime | 16.8 ms | 14.5 ms | 1.17x slower |
-| geomean ratio (4 benches) | — | — | 1.11x slower — NOT yet fast as C |
-| stage1-codegen geomean | — | — | 1.12x slower (fib 1.34x, matrix 0.97x, sort 1.02x, primes 1.22x) |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 8.5 ms | 86.9 ms | 10x faster compile |
-| stage1 self-compile | 37.5 ms | — | was 27.0 ms step8 (depth-2 inline asm blowup) |
-| fib binary size | 5,424 B | 15,800 B | smaller (no libc) |
-| compiler size | 57,904 B | — | hand-written asm, syscalls only |
+| fib(30) runtime | 4.4 ms | 3.8 ms | 1.14x slower — fib gap remains |
+| matrix 64x20000 runtime | 2.5 ms | 2.6 ms | 0.96x (faster) |
+| sort bubble 64x300 runtime | 2.7 ms | 2.9 ms | 0.95x (faster) |
+| primes <10000 x5 runtime | 12.6 ms | 14.4 ms | 0.87x (faster) |
+| geomean ratio (4 benches) | — | — | 0.98x — geomean at/below C, fib still behind |
+| stage1-codegen geomean | — | — | 0.97x (fib 1.11x, matrix 0.96x, sort 0.98x, primes 0.85x) |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 8.5 ms | 84.6 ms | 10x faster compile |
+| stage1 self-compile | 40.3 ms | — | was 37.5 ms step9; source 62->79 KB, asm/source ratio improved |
+| fib binary size | 5,840 B | 15,800 B | smaller (no libc) |
+| compiler size | 63,680 B | — | hand-written asm, syscalls only |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -158,3 +158,34 @@ stage2==stage3 byte-identical. NOT yet fast as C: remaining gap is fib
 recursion (gcc transforms further; next depth-3/base-case specialization
 or tail/loop conversion, watching self-compile blowup) and primes idiv
 loop; leaf frameless stage1 fns still not done.
+
+Step10 speed (2026-12-18, user: speed until no gap): selective inline
+depth 3 in both compilers — only small (<=80B) self-recursive fns go to
+depth 3, depth 2 general, per-function inline expansion budget 8192B;
+inline limits tightened (stage0 body <=96B, stage1 non-self <=64B) after
+measuring asm/self-compile blowup (stage0-compiled stage1 asm 968->407 KB,
+pirbabac1 198->90 KB, faster). Inline single-param direct lea/mov to the
+param register (no mov via rax), push/pop %r15 around inline only when a
+live +call LHS is in r15. If-conversion in both compilers:
+`if cond { x = const|var; }` with no else emits cond cmp + cmov (primes
+prime=0 branch mispredict eliminated). While-loop rotation in both
+compilers for short call-free conditions: entry guard + body + bottom
+jump-if-true, no unconditional jmp per iteration. Guarded 32-bit div/mod
+in both compilers: when both operands sign-extend from 32 bits, cltd +
+idiv %ecx + movslq result, else cqo + idiv %rcx; /0 and INT_MIN/-1 still
+trap (SIGFPE guard test). Stage1 div/mod simple-var RHS direct to %rcx
+(no push/pop). Stage1 leaf/no-stack functions are now frameless (only
+used callee-saved pushes + alignment, r15 only when used; stage0 already
+was). Median-of-medians, 3 runs, spawn included, noisy VM: stage0 fib
+4.4ms vs gcc-O2 3.8ms = 1.14x (was 1.25x step9), geomean 0.98x (was
+1.11x); stage1 fib 1.11x (was 1.34x), geomean 0.97x (was 1.12x);
+primes 0.87x/0.85x (was 1.17x/1.22x) — faster than gcc-O2 on this bench;
+compile fib 8.5ms vs gcc 84.6ms (~10x faster compile); stage1
+self-compile 40.3ms (was 37.5ms — stage1 source grew 62->79 KB for the
+new codegen; stage2 asm 364 KB, asm/source ratio 5.2->4.6, so inline
+blowup is controlled but absolute self-compile is honestly worse).
+93 tests incl. cmov/divmod-guard/loop-rotate/inline-depth3/leaf-frameless
+cases in both compilers, codegen grep guards, stage2==stage3
+byte-identical. NOT yet fast as C on fib: gcc transforms the recursion
+into loops; geomean below 1.0 is carried by primes/matrix/sort. Next fib
+step would be base-case specialization / recursion-to-loop conversion.

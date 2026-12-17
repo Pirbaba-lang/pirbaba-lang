@@ -1,0 +1,26 @@
+// guarded 32-bit div/mod fast path + 64-bit slow path, signed semantics
+fn main() -> i64 {
+  let big: i64 = 2000000000 * 3;
+  if big / 7 != 857142857 { return 1; }
+  if big % 7 != 1 { return 2; }
+  let nbig: i64 = 0 - big;
+  if nbig / 7 != 0 - 857142857 { return 3; }
+  if nbig % 7 != 0 - 1 { return 4; }
+  let mut a: i64 = 0 - 7;
+  let mut b: i64 = 2;
+  if a / b != 0 - 3 { return 5; }
+  if a % b != 0 - 1 { return 6; }
+  a = 7;
+  b = 0 - 2;
+  if a / b != 0 - 3 { return 7; }
+  if a % b != 1 { return 8; }
+  let edge: i64 = 2147483647;
+  if edge / 3 != 715827882 { return 9; }
+  if edge % 3 != 1 { return 10; }
+  let over: i64 = edge + 1;
+  if over / 3 != 715827882 { return 11; }
+  if over % 3 != 2 { return 12; }
+  if big / big != 1 { return 13; }
+  if big % big != 0 { return 14; }
+  return 42;
+}

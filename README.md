@@ -13,7 +13,7 @@ Build+test: `sh tests/run.sh` · Bench: `sh bench/bench.sh` (numbers in BENCH.md
 ## Stage1 (self-hosting, step6)
 Compiler written in Pirbaba itself: `stage1/pirbabac1.prr`. Stage0 builds
 stage1; stage1 compiles its own source; stage2 asm is byte-identical to
-stage3 asm (bootstrap proof in `tests/run.sh`, 73 tests). Stage1 subset:
+stage3 asm (bootstrap proof in `tests/run.sh`, 93 tests). Stage1 subset:
 fn/decl/let/mut/return/if/else/while, arithmetic/comparisons/calls,
 string literals + `.len()`, borrow/deref, bounds-checked arrays,
 trilingual keywords, unsafe builtins syscall/load8/store8/load64/

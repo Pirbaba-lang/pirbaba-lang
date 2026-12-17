@@ -1,0 +1,26 @@
+// leaf/no-stack fns frameless both stages; stack/array/borrow fns framed
+fn leaf(x: i64) -> i64 { return x * 3 + 1; }
+fn many(a: i64, b: i64, c: i64) -> i64 {
+  let d: i64 = a + b;
+  let e: i64 = b + c;
+  let f: i64 = c + a;
+  let g: i64 = d + e;
+  let h: i64 = e + f;
+  let i: i64 = f + d;
+  let j: i64 = g + h;
+  return j + i;
+}
+fn arrsum() -> i64 {
+  let mut a: [i64; 4] = [10, 20, 30, 40];
+  a[1] = a[1] + 2;
+  return a[0] + a[1] + a[2] + a[3];
+}
+fn main() -> i64 {
+  if leaf(13) != 40 { return 1; }
+  if many(1, 2, 3) != 24 { return 2; }
+  if arrsum() != 102 { return 3; }
+  let mut v: i64 = 41;
+  let r: &i64 = &v;
+  if *r != 41 { return 4; }
+  return 42;
+}

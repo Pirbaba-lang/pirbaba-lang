@@ -1,0 +1,35 @@
+// if-conversion: if cond { x = const|var; } no else -> cmov both stages
+fn main() -> i64 {
+  let mut x: i64 = 7;
+  let mut y: i64 = 3;
+  if x > y { x = 0; }
+  if x != 0 { return 1; }
+  if y > 10 { y = 99; }
+  if y != 3 { return 2; }
+  if y == 3 { x = y; }
+  if x != 3 { return 3; }
+  if x <= 3 { x = 0 - 5; }
+  if x != 0 - 5 { return 4; }
+  if x >= 0 { x = 1; }
+  if x != 0 - 5 { return 5; }
+  let b: bool = y < 10;
+  if b { x = 42; }
+  if x != 42 { return 6; }
+  if y < 10 { x = 1; } else { x = 2; }
+  if x != 1 { return 7; }
+  let mut n: i64 = 2;
+  let mut prime: i64 = 0;
+  let mut total: i64 = 0;
+  while n < 20 {
+    prime = 1;
+    let mut d: i64 = 2;
+    while d * d <= n {
+      if n % d == 0 { prime = 0; }
+      d = d + 1;
+    }
+    total = total + prime;
+    n = n + 1;
+  }
+  if total != 8 { return 8; }
+  return 42;
+}
