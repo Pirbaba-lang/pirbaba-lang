@@ -33,7 +33,7 @@ if "$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s" && as "$TMP/stage1.s" -o
 else fail=$((fail+1)); echo "FAIL bootstrap stage1 build"; fi
 for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
-         tests/cases/string_en.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr; do
+         tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"

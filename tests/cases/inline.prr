@@ -1,0 +1,13 @@
+// small-fn + self-recursive inlining: multi-arg, shadow, condition, r15 lhs
+fn add3(a: i64, b: i64, c: i64) -> i64 { let s: i64 = a + b; return s + c; }
+fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+fn sq(x: i64) -> i64 { return x * x; }
+fn main() -> i64 {
+  let a: i64 = 10;
+  let r: i64 = add3(a, a + 1, sq(3));
+  if r != 30 { return 1; }
+  if fib(15) != 610 { return 2; }
+  if sq(5) + fib(10) != 80 { return 3; }
+  if a != 10 { return 4; }
+  return 42;
+}

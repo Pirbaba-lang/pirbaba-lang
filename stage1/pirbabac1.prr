@@ -29,6 +29,8 @@ decl fn emit_slot(g: i64, slot: i64) -> i64;
 decl fn find_var(g: i64, off: i64, ln: i64) -> i64;
 decl fn count_args(g: i64) -> i64;
 decl fn try_lea_arg(g: i64, idx: i64) -> i64;
+decl fn find_inline(g: i64, off: i64, ln: i64) -> i64;
+decl fn parse_inline_call(g: i64, idx: i64) -> i64;
 
 fn die(g: i64) -> i64 {
   let w: i64 = syscall(1, 2, str_ptr("error\n"), 6);
@@ -494,6 +496,154 @@ fn parse_atom(g: i64) -> i64 {
   }
   return 0;
 }
+
+// ---- inlining: small fns (body <=80B, <=3 params, no borrow/array) ----
+// fn table at g20, stride 24: 0 name_off 1 name_len 2 body_off 3 body_len
+// 4 nparams 5 eligible 6..11 param_off 12..17 param_len. g21 count,
+// g22 active inline idx+1 (depth 1: self-recursive calls inline once,
+// inner recursive calls stay real calls, halving fib call count).
+fn has_bad(g: i64, a: i64, b: i64) -> i64 {
+  let mut i: i64 = a;
+  while i < b {
+    let c: i64 = load8(load64(g, 2), i);
+    if c == 38 { return 1; }
+    if c == 91 { return 1; }
+    i = i + 1;
+  }
+  return 0;
+}
+fn scan_body(g: i64, idx: i64) -> i64 {
+  skip(g);
+  let body: i64 = load64(g, 0);
+  let e: i64 = load64(g, 20) + idx * 192;
+  store64(e, 2, body);
+  let mut i: i64 = body;
+  let mut depth: i64 = 0;
+  let mut instr: i64 = 0;
+  let mut elig: i64 = 1;
+  let mut done: i64 = 0;
+  while done == 0 {
+    if i >= load64(g, 1) { die(g); }
+    let c: i64 = load8(load64(g, 2), i);
+    let mut handled: i64 = 0;
+    if instr == 1 {
+      handled = 1;
+      if c == 92 { i = i + 2; }
+      if c != 92 {
+        if c == 34 { instr = 0; }
+        i = i + 1;
+      }
+    }
+    if handled == 0 {
+      if c == 34 { instr = 1; i = i + 1; handled = 1; }
+    }
+    if handled == 0 {
+      if c == 47 {
+        if i + 1 < load64(g, 1) {
+          if load8(load64(g, 2), i + 1) == 47 {
+            let mut cgo: i64 = 1;
+            while cgo == 1 {
+              if i >= load64(g, 1) { cgo = 0; }
+              if cgo == 1 {
+                if load8(load64(g, 2), i) == 10 { cgo = 0; }
+                if cgo == 1 { i = i + 1; }
+              }
+            }
+            handled = 1;
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 38 { elig = 0; }
+      if c == 91 { elig = 0; }
+      if c == 123 { depth = depth + 1; }
+      if c == 125 { depth = depth - 1; }
+      i = i + 1;
+      if depth == 0 { done = 1; }
+    }
+  }
+  store64(e, 3, i - body);
+  if i - body > 80 { elig = 0; }
+  if load64(e, 4) > 3 { elig = 0; }
+  store64(e, 5, elig);
+  return 0;
+}
+fn find_inline(g: i64, off: i64, ln: i64) -> i64 {
+  if load64(g, 22) != 0 { return 0 - 1; }
+  let mut i: i64 = 0;
+  while i < load64(g, 21) {
+    let e: i64 = load64(g, 20) + i * 192;
+    if load64(e, 5) == 1 {
+      if load64(e, 1) == ln {
+        let mut ok: i64 = 1;
+        let mut j: i64 = 0;
+        while j < ln {
+          if load8(load64(g, 2), load64(e, 0) + j) != load8(load64(g, 2), off + j) { ok = 0; }
+          j = j + 1;
+        }
+        if ok == 1 { return i; }
+      }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+fn parse_inline_call(g: i64, idx: i64) -> i64 {
+  let e: i64 = load64(g, 20) + idx * 192;
+  let n: i64 = load64(e, 4);
+  let savev: i64 = load64(g, 7);
+  let saves: i64 = load64(g, 8);
+  let saver: i64 = load64(g, 12);
+  es(g, str_ptr(" push %r15\n"));
+  if n == 0 { expect_c(g, 41); }
+  if n == 1 {
+    parse_expr(g, 1);
+    expect_c(g, 41);
+    let slot: i64 = add_var(g, load64(e, 6), load64(e, 12));
+    emit_store_var(g, load64(e, 6), load64(e, 12));
+  }
+  if n > 1 {
+    let mut i: i64 = 0;
+    while i < n {
+      parse_expr(g, 1);
+      es(g, str_ptr(" push %rax\n"));
+      i = i + 1;
+      if i < n { expect_c(g, 44); }
+    }
+    expect_c(g, 41);
+    i = 0;
+    while i < n {
+      let slot: i64 = add_var(g, load64(e, 6 + i), load64(e, 12 + i));
+      i = i + 1;
+    }
+    i = n;
+    while i > 0 {
+      i = i - 1;
+      es(g, str_ptr(" pop %rax\n"));
+      emit_store_var(g, load64(e, 6 + i), load64(e, 12 + i));
+    }
+  }
+  let call_end: i64 = load64(g, 0);
+  let saverret: i64 = load64(g, 10);
+  store64(g, 6, load64(g, 6) + 1);
+  let id: i64 = load64(g, 6);
+  store64(g, 10, id);
+  store64(g, 22, idx + 1);
+  store64(g, 0, load64(e, 2));
+  parse_block(g);
+  store64(g, 0, call_end);
+  store64(g, 10, saverret);
+  store64(g, 22, 0);
+  es(g, str_ptr(" xor %eax,%eax\n.Lret"));
+  en(g, id);
+  es(g, str_ptr(":\n pop %r15\n"));
+  store64(g, 7, savev);
+  store64(g, 8, saves);
+  store64(g, 12, saver);
+  return 0;
+}
+
 fn parse_ident_atom(g: i64) -> i64 {
   if accept_c(g, 38) == 1 {
     let m: i64 = accept_kw(g, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো"));
@@ -547,6 +697,14 @@ fn parse_ident_atom(g: i64) -> i64 {
     return 0;
   }
   store64(g, 0, load64(g, 0) + ln);
+  let iidx: i64 = find_inline(g, off, ln);
+  if iidx >= 0 {
+    if peek(g) == 40 {
+      store64(g, 0, load64(g, 0) + 1);
+      parse_inline_call(g, iidx);
+      return 0;
+    }
+  }
   if accept_c(g, 40) == 1 {
     let mut n: i64 = 0;
     if accept_c(g, 41) == 0 {
@@ -1080,6 +1238,13 @@ fn parse_fn(g: i64) -> i64 {
   skip(g);
   let off: i64 = load64(g, 0);
   let ln: i64 = expect_ident(g);
+  let fidx: i64 = load64(g, 21);
+  let fe: i64 = load64(g, 20) + fidx * 192;
+  store64(fe, 0, off);
+  store64(fe, 1, ln);
+  store64(fe, 5, 0);
+  if fidx < 256 { store64(g, 21, fidx + 1); }
+  let sig_start: i64 = load64(g, 0);
   expect_c(g, 40);
   store64(g, 7, 0);
   store64(g, 8, 1);
@@ -1097,6 +1262,10 @@ fn parse_fn(g: i64) -> i64 {
       expect_c(g, 58);
       parse_type(g);
       let slot: i64 = add_var(g, poff, pln);
+      if n < 6 {
+        store64(fe, 6 + n, poff);
+        store64(fe, 12 + n, pln);
+      }
       n = n + 1;
       if accept_c(g, 44) == 0 { go = 0; }
     }
@@ -1107,6 +1276,10 @@ fn parse_fn(g: i64) -> i64 {
     expect_c(g, 62);
     parse_type(g);
   }
+  store64(fe, 4, n);
+  scan_body(g, fidx);
+  if has_bad(g, sig_start, load64(fe, 2)) == 1 { store64(fe, 5, 0); }
+  if kw_is(g, off, ln, str_ptr("main"), str_ptr("mul"), str_ptr("মূল")) == 1 { store64(fe, 5, 0); }
   es(g, str_ptr(".p2align 5\n"));
   emit_fn_label(g, off, ln);
   store64(g, 17, load64(g, 4));
@@ -1199,6 +1372,9 @@ fn main() -> i64 {
   store64(g, 2, base + 4096);
   store64(g, 3, base + 1052672);
   store64(g, 9, base + 3149824);
+  store64(g, 20, base + 3300000);
+  store64(g, 21, 0);
+  store64(g, 22, 0);
   store64(g, 5, 1);
   let fd: i64 = syscall(2, arg(1), 0, 0);
   if fd < 0 { return 1; }

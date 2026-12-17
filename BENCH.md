@@ -111,3 +111,24 @@ sort ~1.52x, primes ~1.17x); compile fib 8.5ms vs gcc 87ms (~10x
 faster compile); stage1 self-compile 21.9ms. NOT yet fast as C.
 Next: stage0/stage1 inlining of recursive/small fns is the fib gap
 (gcc inlines recursion); leaf frameless stage1 fns.
+
+Step8 speed inline (2026-12-18): both compilers inline small functions
+(stage0 body <=160B, stage1 <=80B to bound asm blowup; <=3 scalar params,
+scalar return, no borrow/array/field/? in body), depth 1 only — a
+self-recursive call inlines once and its inner recursive calls stay real,
+halving fib call count (2.69M -> 1.35M calls for fib(30)). Fn body spans
+captured at definition (registered before body parse, so self-calls see
+it); call site re-parses the body with params as fresh vars, return jumps
+to an inline-end label, r15 pushed/popped around the expansion, compiler
+state (vars/slots/regs, cond, let, ctor, ret) saved/restored. Stage0
+needed maxregcount + slot reuse after inline (monotonic slots overflowed
+the fixed frame when compiling stage1). Median-of-medians, 3 runs:
+stage0 fib 6.6ms vs gcc-O2 4.0ms = 1.7x slower (was 2.1x), geomean 1.39x
+(was 1.44x); stage1 fib 7.1ms = 1.8x (was 3.1x), geomean 1.50x (was
+1.65x); compile fib 8.6ms vs gcc 86ms (~10x faster compile); stage1
+self-compile 27.0ms (was 21.9ms — inlining work + larger asm for as/ld;
+stage1 limit cut 300->80 after measuring 42ms at 300). 77 tests incl.
+inline multi-arg/shadow/condition/Bangla cases in both compilers,
+stage2==stage3 byte-identical. NOT yet fast as C: gcc still transforms
+the recursion further; next is deeper/base-case specialization or
+loop conversion, plus matrix/sort bounds-check hoisting.
