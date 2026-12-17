@@ -1,0 +1,2 @@
+enum S { A, B(bool) }
+fn main() -> i64 { let s: S = S::B(true); match s { B(ok) => { if ok { return 42; } return 1; } _ => { return 1; } } }

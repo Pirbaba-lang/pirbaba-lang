@@ -1,0 +1,10 @@
+kaj ordhek(n: songkhya) -> folafol<songkhya, songkhya> { jodi n == 84 { ferot thik(42); } ferot bhul(1); }
+kaj chalao() -> folafol<songkhya, songkhya> { dhoro man: songkhya = ordhek(84)?; ferot thik(man); }
+kaj mul() -> songkhya {
+  dhoro f: folafol<songkhya, songkhya> = chalao();
+  dhoro bodlano ber: songkhya = 0;
+  milao f { thik(man) => { ber = man; } bhul(truti) => { ber = truti; } }
+  dhoro bi: bikolpo<songkhya> = kichu(42);
+  milao bi { kichu(man) => { jodi man == ber { ferot 42; } } nei => { ferot 1; } }
+  ferot 1;
+}

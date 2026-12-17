@@ -1,0 +1,1 @@
+fn main() -> i64 { let s: &str = "pirbaba"; if s.len() == 7 { let t: &str = "x\n"; if t.len() == 2 { return 42; } } return 1; }

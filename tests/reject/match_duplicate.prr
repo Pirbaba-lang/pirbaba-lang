@@ -1,0 +1,1 @@
+fn main() -> i64 { let o: Option<i64> = None; match o { None => { return 1; } None => { return 2; } Some(v) => { return v; } } }

@@ -1,0 +1,1 @@
+kaj mul() -> songkhya { dhoro lekha1: &lekha = "pirbaba"; jodi lekha1.doirgho() == 7 { ferot 42; } ferot 1; }

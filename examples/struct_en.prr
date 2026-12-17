@@ -1,0 +1,11 @@
+struct Point { x: i64, y: i64 }
+enum Shape { Dot, Box(i64) }
+fn area(p: &Point) -> i64 { return p.x * p.y; }
+fn main() -> i64 {
+  let mut p: Point = Point { x: 6, y: 7 };
+  let s: Shape = Shape::Box(42);
+  let mut total: i64 = 0;
+  match s { Box(v) => { total = v; } Dot => { total = 1; } }
+  if area(&p) == 42 { if total == 42 { return 42; } }
+  return 1;
+}

@@ -1,0 +1,10 @@
+fn half(n: i64) -> Result<i64, i64> { if n == 84 { return Ok(42); } return Err(1); }
+fn run() -> Result<i64, i64> { let v: i64 = half(84)?; return Ok(v); }
+fn main() -> i64 {
+  let r: Result<i64, i64> = run();
+  let mut out: i64 = 0;
+  match r { Ok(v) => { out = v; } Err(e) => { out = e; } }
+  let o: Option<i64> = Some(42);
+  match o { Some(v) => { if v == out { return 42; } } None => { return 1; } }
+  return 1;
+}

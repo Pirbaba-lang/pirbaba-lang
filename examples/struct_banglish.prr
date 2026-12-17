@@ -1,0 +1,11 @@
+kathamo Bindu { ka: songkhya, kha: songkhya }
+talika Akar { Fota, Bakso(songkhya) }
+kaj khetro(pa: &Bindu) -> songkhya { ferot pa.ka * pa.kha; }
+kaj mul() -> songkhya {
+  dhoro bodlano pa: Bindu = Bindu { ka: 6, kha: 7 };
+  dhoro a: Akar = Akar::Bakso(42);
+  dhoro bodlano mot: songkhya = 0;
+  milao a { Bakso(man) => { mot = man; } Fota => { mot = 1; } }
+  jodi khetro(&pa) == 42 { jodi mot == 42 { ferot 42; } }
+  ferot 1;
+}

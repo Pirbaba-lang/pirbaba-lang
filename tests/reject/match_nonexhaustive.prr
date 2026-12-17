@@ -1,0 +1,2 @@
+enum S { A, B }
+fn main() -> i64 { let s: S = S::A; match s { A => { return 42; } } return 1; }
