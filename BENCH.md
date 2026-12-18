@@ -641,3 +641,24 @@ at or slower than C on median, honestly; VM noise is large
 (one stage1 matrix run measured 0.458x). Compile fib
 single-binary median 7.7ms vs gcc 87.7ms (~11x faster compile);
 stage1 self single-binary median 354ms.
+
+Step30 speed gap (2026-12-18): generic fn inline marker
+(inline/shorashori/সরাসরি) both compilers, hot Vec/Map generics
+marked trilingual, generic + ref-simple direct-arg inline paths,
+builtin const-index displacement, cast unwrap in direct args,
+dead-result atomic_add -> lock addq $delta (used result keeps
+lock xadd), closure 1-arg direct, spawn_task ctl/stack cache,
+thread_join pause-spin before yield, thread spawn single
+mmap (ctl page + 256KiB stack), binop/cond RHS index-load via
+r15 temp instead of push/pop. 442 tests, stage2==stage3
+ELF+asm byte-identical. Bench median of 3 full runs (each
+median-of-21, spawn included), per-bench median ratios vs
+gcc-O2 (fib/matrix/sort/primes/stdlib/threads/async): stage0
+0.965/0.910/0.976/0.840/0.972/0.989/0.773, geomean of medians
+0.915x; stage1 0.930/0.899/0.897/0.850/0.950/0.963/0.899,
+geomean of medians 0.912x. All benches <=1.00 on median-of-3
+both stages this measurement; VM noise remains large and
+single runs still cross 1.00 (e.g. stage0 fib 1.145x and
+threads 1.011x in individual runs of the same set), honestly.
+Compile fib single-binary median 7.3ms vs gcc 85.7ms; stage1
+self single-binary median 364ms.

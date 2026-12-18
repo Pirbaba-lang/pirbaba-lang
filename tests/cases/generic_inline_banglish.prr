@@ -1,0 +1,8 @@
+kathamo baksho<T> { man: T, poriman: songkhya }
+shorashori kaj jog<T>(x: T, y: T) -> T { ferot x + y; }
+shorashori kaj nao<T>(b: &baksho<T>) -> T { ferot b.man; }
+kaj mul() -> songkhya {
+  dhoro b: baksho<songkhya> = baksho { man: 40, poriman: 1 };
+  jodi jog(nao(&b), 2) == 42 { ferot 42; }
+  ferot 1;
+}

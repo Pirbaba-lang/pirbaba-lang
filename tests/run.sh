@@ -47,7 +47,7 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr \
          examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr \
          tests/cases/str_param_en.prr tests/cases/str_param_bn.prr tests/cases/str_param_banglish.prr \
-         tests/cases/inline_marked_en.prr tests/cases/inline_marked_bn.prr tests/cases/inline_marked_banglish.prr tests/cases/magic_divmod.prr tests/cases/hot_inline.prr \
+         tests/cases/inline_marked_en.prr tests/cases/inline_marked_bn.prr tests/cases/inline_marked_banglish.prr tests/cases/generic_inline_en.prr tests/cases/generic_inline_bn.prr tests/cases/generic_inline_banglish.prr tests/cases/atomic_dead_en.prr tests/cases/magic_divmod.prr tests/cases/hot_inline.prr \
          tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/cases/modtest/main_banglish.prr \
          examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr \
          examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr \

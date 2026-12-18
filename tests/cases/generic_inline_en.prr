@@ -1,0 +1,15 @@
+struct Box<T> { v: T, n: i64 }
+inline fn addg<T>(x: T, y: T) -> T { return x + y; }
+inline fn getg<T>(b: &Box<T>) -> T { return b.v; }
+inline fn incg<T>(b: &mut Box<T>, d: T) -> i64 { b.v = b.v + d; b.n = b.n + 1; return b.n; }
+inline fn wrapg<T>(b: &Box<T>, x: i64) -> i64 { return b.n + x; }
+fn via_ref(b: &Box<i64>) -> i64 { return wrapg(b, 3); }
+fn main() -> i64 {
+  let mut b: Box<i64> = Box { v: 30, n: 1 };
+  let c: Box<i64> = Box { v: 2, n: 3 };
+  let r: i64 = incg(&mut b, 10);
+  if via_ref(&b) != 5 { return 1; }
+  let s: i64 = getg(&b) + getg(&c);
+  if addg(s, 0) == 42 { return 42; }
+  return 2;
+}

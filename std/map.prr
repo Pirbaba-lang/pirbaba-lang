@@ -5,13 +5,13 @@ use alloc;
 
 struct Map<K, V> { keys: i64, vals: i64, n: i64, cap: i64 }
 fn map_init<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return 0; }
-fn map_len<K, V>(m: &Map<K, V>) -> i64 { return m.n; }
+inline fn map_len<K, V>(m: &Map<K, V>) -> i64 { return m.n; }
 inline fn map_hash(k: i64, cap: i64) -> i64 {
   let mut h: i64 = (k % 1000003) * 1103515245 + (k / 1000003) % 1000003 * 40503;
   if h < 0 { h = 0 - h; }
   return h % cap;
 }
-fn map_get<K, V>(m: &Map<K, V>, k: K) -> Option<V> {
+inline fn map_get<K, V>(m: &Map<K, V>, k: K) -> Option<V> {
   if m.cap == 0 { return None; }
   let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
   let mut tries: i64 = 0;
@@ -61,7 +61,7 @@ fn map_grow<K, V>(m: &mut Map<K, V>) -> bool {
   m.keys = nk; m.vals = nv; m.cap = ncap;
   return true;
 }
-fn map_put<K, V>(m: &mut Map<K, V>, k: K, v: V) -> bool {
+inline fn map_put<K, V>(m: &mut Map<K, V>, k: K, v: V) -> bool {
   if m.cap == 0 { if map_grow(m) == false { return false; } }
   if (m.n + 1) * 4 > m.cap * 3 { if map_grow(m) == false { return false; } }
   let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
@@ -159,13 +159,13 @@ fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m
 
 কাঠামো মানচিত্র<K, V> { চাবি: সংখ্যা, মান: সংখ্যা, পরিমাণ: সংখ্যা, ধারণ: সংখ্যা }
 কাজ মানচিত্র_শুরু<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা { m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0; ফেরত 0; }
-কাজ মানচিত্র_দৈর্ঘ্য<K, V>(m: &মানচিত্র<K, V>) -> সংখ্যা { ফেরত m.পরিমাণ; }
+সরাসরি কাজ মানচিত্র_দৈর্ঘ্য<K, V>(m: &মানচিত্র<K, V>) -> সংখ্যা { ফেরত m.পরিমাণ; }
 সরাসরি কাজ map_hash_bn(k: সংখ্যা, cap: সংখ্যা) -> সংখ্যা {
   ধরো বদলানো h: সংখ্যা = (k % 1000003) * 1103515245 + (k / 1000003) % 1000003 * 40503;
   যদি h < 0 { h = 0 - h; }
   ফেরত h % cap;
 }
-কাজ মানচিত্র_নাও<K, V>(m: &মানচিত্র<K, V>, k: K) -> বিকল্প<V> {
+সরাসরি কাজ মানচিত্র_নাও<K, V>(m: &মানচিত্র<K, V>, k: K) -> বিকল্প<V> {
   যদি m.ধারণ == 0 { ফেরত নেই; }
   ধরো বদলানো i: সংখ্যা = map_hash_bn(রূপান্তর::<সংখ্যা>(k), m.ধারণ);
   ধরো বদলানো tries: সংখ্যা = 0;
@@ -215,7 +215,7 @@ fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m
   m.চাবি = nk; m.মান = nv; m.ধারণ = ncap;
   ফেরত সত্য;
 }
-কাজ মানচিত্র_রাখো<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, v: V) -> বুল {
+সরাসরি কাজ মানচিত্র_রাখো<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, v: V) -> বুল {
   যদি m.ধারণ == 0 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
   যদি (m.পরিমাণ + 1) * 4 > m.ধারণ * 3 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
   ধরো বদলানো i: সংখ্যা = map_hash_bn(রূপান্তর::<সংখ্যা>(k), m.ধারণ);
@@ -313,13 +313,13 @@ fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m
 
 kathamo manchitro<K, V> { chabi: songkhya, man: songkhya, poriman: songkhya, dharon: songkhya }
 kaj manchitro_shuru<K, V>(m: &bodlano manchitro<K, V>) -> songkhya { m.chabi = 0; m.man = 0; m.poriman = 0; m.dharon = 0; ferot 0; }
-kaj manchitro_doirgho<K, V>(m: &manchitro<K, V>) -> songkhya { ferot m.poriman; }
+shorashori kaj manchitro_doirgho<K, V>(m: &manchitro<K, V>) -> songkhya { ferot m.poriman; }
 shorashori kaj map_hash_bl(k: songkhya, cap: songkhya) -> songkhya {
   dhoro bodlano h: songkhya = (k % 1000003) * 1103515245 + (k / 1000003) % 1000003 * 40503;
   jodi h < 0 { h = 0 - h; }
   ferot h % cap;
 }
-kaj manchitro_nao<K, V>(m: &manchitro<K, V>, k: K) -> bikolpo<V> {
+shorashori kaj manchitro_nao<K, V>(m: &manchitro<K, V>, k: K) -> bikolpo<V> {
   jodi m.dharon == 0 { ferot nei; }
   dhoro bodlano i: songkhya = map_hash_bl(rupantor::<songkhya>(k), m.dharon);
   dhoro bodlano tries: songkhya = 0;
@@ -369,7 +369,7 @@ kaj map_grow_bl<K, V>(m: &bodlano manchitro<K, V>) -> bul {
   m.chabi = nk; m.man = nv; m.dharon = ncap;
   ferot sotto;
 }
-kaj manchitro_rakho<K, V>(m: &bodlano manchitro<K, V>, k: K, v: V) -> bul {
+shorashori kaj manchitro_rakho<K, V>(m: &bodlano manchitro<K, V>, k: K, v: V) -> bul {
   jodi m.dharon == 0 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
   jodi (m.poriman + 1) * 4 > m.dharon * 3 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
   dhoro bodlano i: songkhya = map_hash_bl(rupantor::<songkhya>(k), m.dharon);

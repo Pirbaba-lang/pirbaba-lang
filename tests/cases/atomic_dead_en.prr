@@ -1,0 +1,11 @@
+use thread;
+fn main() -> i64 {
+  let mut a: Atomic = Atomic { ptr: 0 };
+  if atomic_init(&mut a, 0) == false { return 1; }
+  let old: i64 = atomic_fetch_add(&a, 1);
+  atomic_fetch_add(&a, 1);
+  let used: i64 = atomic_fetch_add(&a, 10);
+  if used != 2 { return 2; }
+  if atomic_get(&a) != 12 { return 3; }
+  return 42;
+}

@@ -50,10 +50,10 @@ fn thread_entry(ctl: i64) -> i64 {
   }
 }
 fn thread_spawn_raw(f: i64, a: i64) -> i64 {
-  let ctl: i64 = mmap_anon(4096);
+  // one mapping: control page + 256KiB stack above it
+  let ctl: i64 = mmap_anon(266240);
   if ctl == 0 { return 0; }
-  let stack: i64 = mmap_anon(1048576);
-  if stack == 0 { let u: i64 = munmap_ptr(ctl, 4096); return 0; }
+  let stack: i64 = ctl + 4096;
   unsafe {
     store64(ctl, 0, ctl);
     store64(ctl, 1, 0);
@@ -61,13 +61,12 @@ fn thread_spawn_raw(f: i64, a: i64) -> i64 {
     store64(ctl, 3, a);
     store64(ctl, 4, 0);
     store64(ctl, 5, stack);
-    store64(ctl, 6, 1048576);
+    store64(ctl, 6, 262144);
     store64(ctl, 7, 0);
     store64(ctl, 8, 0);
-    let tid: i64 = clone_thread(ctl, stack + 1048576, fn_addr(thread_entry));
+    let tid: i64 = clone_thread(ctl, stack + 262144, fn_addr(thread_entry));
     if tid < 0 {
-      let u1: i64 = munmap_ptr(stack, 1048576);
-      let u2: i64 = munmap_ptr(ctl, 4096);
+      let u1: i64 = munmap_ptr(ctl, 266240);
       return 0;
     }
     return ctl;
@@ -94,15 +93,15 @@ fn thread_join(t: &mut Thread) -> Option<i64> {
     // kernel clears tid word (CLONE_CHILD_CLEARTID) only after the
     // thread stops using its stack; munmap before that races exit.
     // Yield-poll: cleartid futex wake was not delivered on the test VM.
+    let mut spin: i64 = 0;
     while atomic_load(ctl, 7) != 0 {
-      let y: i64 = syscall(24, 0, 0, 0);
+      if spin < 2000 { let p: i64 = cpu_pause(); spin = spin + 1; }
+      if spin >= 2000 { let y: i64 = syscall(24, 0, 0, 0); }
     }
     let r: i64 = load64(ctl, 4);
-    let stack: i64 = load64(ctl, 5);
     let ssize: i64 = load64(ctl, 6);
     t.ctl = 0;
-    let u1: i64 = munmap_ptr(stack, ssize);
-    let u2: i64 = munmap_ptr(ctl, 4096);
+    let u1: i64 = munmap_ptr(ctl, ssize + 4096);
     return Some(r);
   }
 }
