@@ -1941,7 +1941,7 @@ register_fn: # rax ptr rdx len, param_count/param_types/fn_ret_type globals
     cmpq $0,184(%rsi); jne die
     cmpq $0,fn_is_decl(%rip); jne die
     movq $1,184(%rsi); mov $-1,%rbx; jmp 21f
-20: mov fncount(%rip),%rbx; cmp $256,%rbx; jae die
+20: mov fncount(%rip),%rbx; cmp $512,%rbx; jae die
     lea fns(%rip),%rsi; mov %rbx,%rax; imul $384,%rax; add %rax,%rsi
     movq $1,184(%rsi); cmpq $0,fn_is_decl(%rip); je 21f; movq $0,184(%rsi)
 21:
@@ -7661,7 +7661,7 @@ cp_trunc_out: .quad 0; cp_trunc_flush: .quad 0
 ret_jmp_start: .quad 0; ret_jmp_end: .quad 0; ret_jmp_flush: .quad 0
 inline_body_ptr: .quad 0; inline_body_len: .quad 0; inline_elig: .quad 0
 param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
-fns: .skip 256*384
+fns: .skip 512*384
 vars: .skip 128*64
 loop_idx: .quad 0; loop_bound: .quad 0; loop_dirty: .quad 0
 chk_idx: .quad 0; chk_limit: .quad 0; chk_gen: .quad 0 # chk_idx=pat_idx+1, 0=none

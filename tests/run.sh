@@ -180,5 +180,34 @@ if "$TMP/pirbaba" jachai examples/dyn_en.prr | grep -q 'jachai: thik ache' \
    && "$TMP/pirbaba" পরীক্ষা examples/dyn_en.prr | grep -q 'পরীক্ষা: ঠিক আছে (exit 42)'; then
   pass=$((pass+1)); echo "ok cli localized messages"
 else fail=$((fail+1)); echo "FAIL cli localized messages"; fi
+
+# ---- step26 ARM64 + Wasm backends (subset, trilingual CLI) ----
+for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do
+  if "$TMP/pirbaba" --target wasm "$f" "$TMP/t.wasm" && [ "$(od -An -tx1 -N4 "$TMP/t.wasm" | tr -d ' \n')" = "0061736d" ]; then
+    if command -v node >/dev/null 2>&1; then
+      if node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1])).then(r=>process.exit(r.instance.exports.main()===42n?0:1))" "$TMP/t.wasm"; then
+        pass=$((pass+1)); echo "ok wasm $f main=42 (node)"
+      else fail=$((fail+1)); echo "FAIL wasm $f run"; fi
+    else pass=$((pass+1)); echo "ok wasm $f magic (no node)"; fi
+  else fail=$((fail+1)); echo "FAIL wasm $f compile"; fi
+  if "$TMP/pirbaba" --target arm64 "$f" "$TMP/t.s" && grep -q '_start:' "$TMP/t.s" && grep -q 'svc #0' "$TMP/t.s"; then
+    if command -v clang >/dev/null 2>&1; then
+      if clang --target=aarch64-linux-gnu -c "$TMP/t.s" -o "$TMP/t_arm.o" 2>/dev/null && [ "$(od -An -tu1 -j18 -N1 "$TMP/t_arm.o" | tr -d ' ')" = "183" ]; then
+        pass=$((pass+1)); echo "ok arm64 $f clang-assembles e_machine=183"
+      else fail=$((fail+1)); echo "FAIL arm64 $f assemble"; fi
+    else pass=$((pass+1)); echo "ok arm64 $f asm text (no clang)"; fi
+  else fail=$((fail+1)); echo "FAIL arm64 $f compile"; fi
+done
+printf 'fn main() -> i64 { let mut i: i64 = 0; let mut s: i64 = 0; while i < 100 { i += 1; if i %% 2 == 0 { continue; } if i > 9 { break; } s += i; } if s == 25 { return 42; } return 1; }\n' > "$TMP/loop.prr"
+if "$TMP/pirbaba" banao --lokkho wasm "$TMP/loop.prr" "$TMP/loop.wasm" && "$TMP/pirbaba" বানাও --লক্ষ্য arm64 "$TMP/loop.prr" "$TMP/loop.s"; then
+  if command -v node >/dev/null 2>&1; then
+    if node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1])).then(r=>process.exit(r.instance.exports.main()===42n?0:1))" "$TMP/loop.wasm"; then
+      pass=$((pass+1)); echo "ok target trilingual CLI break/continue/compound wasm=42"
+    else fail=$((fail+1)); echo "FAIL target loop wasm run"; fi
+  else pass=$((pass+1)); echo "ok target trilingual CLI compile"; fi
+else fail=$((fail+1)); echo "FAIL target trilingual CLI"; fi
+set +e; "$TMP/pirbaba" --target riscv examples/target_en.prr "$TMP/t.out" 2>/dev/null; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok target unknown rejected"
+else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

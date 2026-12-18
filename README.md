@@ -21,7 +21,7 @@ diagnostics, and an own two-pass assembler + ELF64 writer.
 executable — no `as`/`ld` needed; output ending `.s` emits asm text
 instead. Stage0 builds stage1 once; after that pirbaba compiles
 itself with no external toolchain: stage2 == stage3 byte-identical
-for both ELF and asm (proof in `tests/run.sh`, 332 tests).
+for both ELF and asm (proof in `tests/run.sh`).
 Honest limits: assembler covers the instruction forms this compiler
 emits (not general-purpose asm), x86-64 Linux ELF only, borrow
 checker does last-use NLL release, move semantics, defer
@@ -145,3 +145,19 @@ Bangla — `build`/`banao`/`বানাও`, `run`/`chalao`/`চালাও`,
 (help, check/test ok, fmt, cannot-read) print in the language of
 the command spelling; `version` output stays `pirbaba 0.4.0`
 in all three. CLI tests cover all three languages.
+
+## ARM64 + WebAssembly backends (step26)
+`pirbaba build --target arm64|wasm [file] [output]` — also
+`banao --lokkho arm64|wasm` and `বানাও --লক্ষ্য arm64|wasm` (1:1:1).
+Subset compiler in the single binary: fn/let/mut/return/if/else/
+while/break/continue, i64/bool, arithmetic/comparison/logic/
+bitwise/shift, calls/recursion (<=8 args), trilingual keywords and
+Bangla digits/identifiers; overflow/div0 trap (ARM exit 101, Wasm
+trap). ARM64 emits assembly text (`_start` exits with main's value;
+assemble/link with clang+ld.lld or GNU as/ld for aarch64). Wasm
+emits a binary module exporting `main` (i64). Verified in
+`tests/run.sh`: examples/target_{en,bn,banglish}.prr run under
+node (main=42) and clang-assemble for aarch64 (e_machine=183).
+Honest limits: no struct/enum/string/std/unsafe/borrow checking in
+the target subset yet, no qemu on the dev VM so ARM code is
+assemble/link-verified, not run-verified; stage0 stays x86-64 seed.

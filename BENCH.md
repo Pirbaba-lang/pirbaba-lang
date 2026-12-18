@@ -562,3 +562,18 @@ stdlib 1.047x, threads 1.069x — stdlib/threads still slower
 than C, honestly (generic std inline + thread noise). Compile
 fib single-binary ~6.7ms vs gcc ~85ms (~12x faster compile);
 stage1 self single-binary ~218ms.
+
+Step26 ARM64+Wasm backends (2026-12-18): subset compiler in stage1
+single binary, --target/--lokkho/--লক্ষ্য arm64|wasm trilingual CLI.
+395 tests, stage2==stage3 ELF+asm byte-identical. Wasm examples
+target_{en,bn,banglish} run under node main=42; ARM64 asm
+clang-assembles + ld.lld links, e_machine=183 (no qemu on dev VM,
+ARM not run-verified). Target compile ~1ms for the example.
+Bench single run: 6-bench geomean stage0 0.953x, stage1 0.976x vs
+gcc-O2 (stdlib 1.066x/1.102x, threads 1.006x/1.070x still slower,
+honestly); compile fib single-binary 6.9ms vs gcc 85.1ms; stage1
+self single-binary 242ms (backend code added). Fn cap raised
+256->512 in both compilers (stage1 source passed 256 fns).
+Honest limits: target subset only (no struct/enum/string/std/
+unsafe/borrow check), ARM emits asm text not ELF, Wasm exports
+main only, no memory/imports.
