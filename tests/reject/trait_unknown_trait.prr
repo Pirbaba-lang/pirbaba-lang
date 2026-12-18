@@ -1,0 +1,3 @@
+struct Square { side: i64 }
+impl Foo for Square { fn area(&self) -> i64 { return self.side; } }
+fn main() -> i64 { return 42; }

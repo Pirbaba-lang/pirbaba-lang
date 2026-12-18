@@ -1,0 +1,6 @@
+trait Shape { fn area(&self) -> i64; }
+struct Square { side: i64 }
+struct Circle { r: i64 }
+impl Shape for Square { fn area(&self) -> i64 { return self.side; } }
+fn measure<T: Shape>(s: &T) -> i64 { return s.area(); }
+fn main() -> i64 { let c: Circle = Circle { r: 1 }; return measure(&c); }

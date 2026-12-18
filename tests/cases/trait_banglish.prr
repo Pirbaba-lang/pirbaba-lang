@@ -1,0 +1,25 @@
+gun Akar {
+  kaj khetrofol(&ami) -> songkhya;
+  kaj digun(&ami) -> songkhya { ferot ami.khetrofol() * 2; }
+  kaj dhoron() -> songkhya;
+}
+kathamo Borgo { bahu: songkhya }
+bastobayon Akar jonno Borgo {
+  kaj khetrofol(&ami) -> songkhya { ferot ami.bahu * ami.bahu; }
+  kaj dhoron() -> songkhya { ferot 7; }
+}
+bastobayon Borgo {
+  kaj barao(&bodlano ami, d: songkhya) -> songkhya { ami.bahu = ami.bahu + d; ferot ami.bahu; }
+}
+kaj mapo<T: Akar>(s: &T) -> songkhya { ferot s.digun(); }
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  dhoro bodlano b: Borgo = Borgo { bahu: 3 };
+  jodi b.khetrofol() == 9 { mot = mot + 1; }
+  jodi b.digun() == 18 { mot = mot + 1; }
+  jodi Borgo::dhoron() == 7 { mot = mot + 1; }
+  jodi b.barao(1) == 4 { mot = mot + 1; }
+  jodi mapo(&b) == 32 { mot = mot + 1; }
+  jodi mot == 5 { ferot 42; }
+  ferot mot;
+}

@@ -44,6 +44,7 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr \
          tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr tests/cases/nll_defer_bn.prr tests/cases/nll_defer_banglish.prr \
          examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr \
+         tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr \
          tests/cases/str_param_en.prr tests/cases/str_param_bn.prr tests/cases/str_param_banglish.prr \
          tests/cases/inline_marked_en.prr tests/cases/inline_marked_bn.prr tests/cases/inline_marked_banglish.prr tests/cases/magic_divmod.prr tests/cases/hot_inline.prr \
          tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/cases/modtest/main_banglish.prr; do
@@ -104,7 +105,7 @@ for comp in pirbabac pirbabac1; do
 done
 # ---- step16 single binary: own assembler/ELF, no as/ld ----
 # pirbabac1 compiles .prr straight to ELF executable (output not .s)
-for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr; do
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr; do
   if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
     set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"

@@ -1,0 +1,3 @@
+struct Square { side: i64 }
+impl Square { fn grow(&mut self) -> i64 { self.side = self.side + 1; return self.side; } }
+fn main() -> i64 { let sq: Square = Square { side: 3 }; return sq.grow(); }

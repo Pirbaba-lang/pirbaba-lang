@@ -1,0 +1,7 @@
+trait Shape { fn area(&self) -> i64; }
+struct Square { side: i64 }
+impl Shape for Square {
+  fn area(&self) -> i64 { return self.side; }
+  fn extra(&self) -> i64 { return 1; }
+}
+fn main() -> i64 { return 42; }

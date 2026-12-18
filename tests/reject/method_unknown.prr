@@ -1,0 +1,3 @@
+struct Square { side: i64 }
+impl Square { fn area(&self) -> i64 { return self.side; } }
+fn main() -> i64 { let sq: Square = Square { side: 3 }; return sq.perimeter(); }

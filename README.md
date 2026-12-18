@@ -21,7 +21,7 @@ diagnostics, and an own two-pass assembler + ELF64 writer.
 executable — no `as`/`ld` needed; output ending `.s` emits asm text
 instead. Stage0 builds stage1 once; after that pirbaba compiles
 itself with no external toolchain: stage2 == stage3 byte-identical
-for both ELF and asm (proof in `tests/run.sh`, 278 tests).
+for both ELF and asm (proof in `tests/run.sh`, 315 tests).
 Honest limits: assembler covers the instruction forms this compiler
 emits (not general-purpose asm), x86-64 Linux ELF only, borrow
 checker does last-use NLL release, move semantics, defer
@@ -39,3 +39,22 @@ every public name in English, Bangla script and Banglish 1:1:1.
 See `std/README.md` and `examples/std_{en,bn,banglish}.prr` (exit 42).
 Honest limits: Vec/Map/Box hold i64 and String holds bytes (not generic
 yet), allocator leaks on grow/free (arena, no Drop), no namespaces.
+
+## Traits + impl + methods (step22)
+`trait`/`gun`/`গুণ`, `impl`/`bastobayon`/`বাস্তবায়ন`,
+`for`/`jonno`/`জন্য`, `self`/`ami`/`আমি`, `Self`/`nije`/`নিজে` —
+1:1:1 in both compilers. Required + default methods (defaults may
+call other trait methods), associated functions, inherent impls,
+`&self`/`&mut self`/by-value `self` (primitive), impl for struct /
+i64 / bool, method calls on value/`&`/`&mut` receivers with borrow
+checking, `Type::assoc()` calls, and generic trait bounds
+(`fn f<T: Shape>(s: &T)`, up to 2 bounds per type param, inferred
+or turbofish) with conformance checking: missing/extra/duplicate
+methods, signature mismatch, duplicate impl, unknown trait/method,
+and unsatisfied bounds are trilingual compile errors. Static
+dispatch only (direct calls, monomorphized bounds) — no `dyn`
+trait/vtable, no generic methods, no associated types, no
+supertraits, no enum impls yet; trait/type/impl must be defined
+before use, receiver must be a simple variable. See
+`tests/cases/trait_{en,bn,banglish}.prr` (exit 42) and
+`tests/reject/trait_*.prr` / `method_*.prr`.

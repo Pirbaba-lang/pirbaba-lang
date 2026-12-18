@@ -474,3 +474,24 @@ earlier sets up to 1.07x stage1) on this shared 1.5-CPU VM.
 Remaining costs: string append param stack roundtrip, map field
 loads, vec field loads per iteration (no LICM), overflow jo on
 accumulators. Allocator still leaks on free/non-top grow.
+
+Step22 traits/impl/methods (2026-12-18): trait/gun/গুণ,
+impl/bastobayon/বাস্তবায়ন, for/jonno/জন্য, self/ami/আমি,
+Self/nije/নিজে in both compilers — required/default methods,
+associated functions, inherent impls, &self/&mut self/by-value
+self, impl for struct/i64/bool, borrow-checked method calls,
+Type::assoc(), generic bounds T: Trait (+ second bound) with
+& T / &mut T params, conformance + bound checking with trilingual
+diagnostics. Static dispatch only: method calls are direct calls
+to mangled fns (no vtable/dyn, no generic methods, no associated
+types/supertraits, no enum impl, receiver must be a simple
+variable, definitions before use; generic-body method calls are
+checked against the concrete type at instantiation, not only the
+declared bounds). 315 tests, stage2==stage3 ELF+asm byte-identical.
+Bench median of 3 runs (each median-of-21): 5-bench geomean
+stage0 0.936x, stage1 0.920x vs gcc-O2; stdlib stage0 0.97x,
+stage1 0.90x (individual runs cross 1.00x on this shared VM, as
+before). Compile fib single-binary ~6.3ms vs gcc ~86.7ms; stage1
+self single-binary ~179ms (larger compiler source). Bench
+programs do not use traits, so this measures no regression, not
+method-call speed; method calls bypass small-fn inlining.
