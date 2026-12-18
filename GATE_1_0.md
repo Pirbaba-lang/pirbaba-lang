@@ -55,22 +55,27 @@ Owner decisions (cannot be closed by code):
 2. §12 freeze gaps: each closed by a step or explicitly deferred
    by the owner at 1.0. Remaining after step34 (struct return
    landed both compilers) include: no generic methods, no associated
-   types/supertraits, no enum impls, no Drop trait, closure capture
+   types/supertraits, no enum impls, closure capture
    scalar by-copy only, async executor not stackless, no
    raw-pointer type, no float type, no package registry.
-   (Private fields landed step35; file granularity only.)
+   (Private fields landed step35, file granularity only; Drop +
+   allocator free/reuse landed step36, limits in LANGUAGE.md §4/§7.)
 
 Safety proof gaps (measured target, not yet proof):
 3. Borrow/move checking is a basic slice: NLL is last-use textual
    scan (not Polonius/CFG), move tracking covers bare-variable
-   forms (not partial moves / constructor payloads / call args).
+   forms incl. struct-literal field + constructor payload (step36),
+   not partial moves (droppable-field partial move rejected) or
+   call args; conditional move leaks (no runtime drop flags).
 4. Owner forge via fields is closed (step35): std owner fields are
    `priv`, literal/read/write/borrow from another file is a
    trilingual compile error in both compilers. Remaining bridges:
    `thread_wrap(ctl)` wraps a raw thread handle, and unsafe code
    forges by design. Privacy is file-granularity, no friend form.
-5. Allocator is a bump arena: free/non-top grow leaks, no Drop;
-   detach leaks thread stack/control; env/task memory never freed.
+5. Allocator reuses freed blocks (step36 free-list + chunk, header
+   16 B/block, no splitting/coalescing); detach leaks thread
+   stack/control; closure env/task memory never freed; Channel
+   drop closes but leaks the buffer; Vec/Map elements not dropped.
 
 Targets:
 6. ARM64 assemble/link-verified only (no qemu run); Windows PE and

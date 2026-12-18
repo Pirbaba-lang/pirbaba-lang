@@ -300,6 +300,42 @@ inline fn channel_len(c: &Channel) -> i64 {
 }
 fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 0; return r; }
 
+// step36 Drop: Thread detaches (like Rust JoinHandle drop; explicit
+// thread_join first is safe, ctl is zeroed). Atomic/Mutex free their
+// allocation. Channel closes (wakes waiters) but does not free: other
+// threads may still be waking on the buffer; channel_free frees.
+impl Drop for Thread {
+  fn drop(&mut self) -> i64 { let r: bool = thread_detach(self); return 0; }
+}
+impl Drop for Atomic {
+  fn drop(&mut self) -> i64 { let r: i64 = std_free(self.ptr); self.ptr = 0; return r; }
+}
+impl Drop for Mutex {
+  fn drop(&mut self) -> i64 { let r: i64 = std_free(self.ptr); self.ptr = 0; return r; }
+}
+impl Drop for Channel {
+  fn drop(&mut self) -> i64 {
+    // channel_close inlined: &mut self does not coerce to &Channel
+    // in stage1 yet; close wakes waiters, buffer intentionally leaked
+    if self.ptr == 0 { return 0; }
+    let ptr: i64 = self.ptr;
+    let lk: i64 = chan_lock(ptr);
+    unsafe {
+      if load64(ptr, 5) == 0 {
+        store64(ptr, 5, 1);
+        store64(ptr, 6, load64(ptr, 6) + 1);
+        store64(ptr, 7, load64(ptr, 7) + 1);
+        let un: i64 = chan_unlock(ptr);
+        let w1: i64 = futex_wake(ptr + 48, 2147483647);
+        let w2: i64 = futex_wake(ptr + 56, 2147483647);
+        return 0;
+      }
+      let un2: i64 = chan_unlock(ptr);
+    }
+    return 0;
+  }
+}
+
 // ---- বাংলা ----
 কাঠামো সুতা { গোপন নিয়ন্ত্রণ: সংখ্যা }
 কাঠামো পরমাণু { গোপন ঠিকানা: সংখ্যা }
@@ -315,6 +351,7 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
   ধরো বদলানো tmp: Thread = Thread { ctl: t.নিয়ন্ত্রণ };
   ধরো r: বিকল্প<সংখ্যা> = thread_join(&বদলানো tmp);
   t.নিয়ন্ত্রণ = tmp.ctl;
+  ভুলে_যাও(tmp);
   ফেরত r;
 }
 কাজ সুতা_ছেড়ে_দাও(t: &বদলানো সুতা) -> বুল {
@@ -322,6 +359,7 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
   ধরো বদলানো tmp: Thread = Thread { ctl: t.নিয়ন্ত্রণ };
   ধরো r: বুল = thread_detach(&বদলানো tmp);
   t.নিয়ন্ত্রণ = tmp.ctl;
+  ভুলে_যাও(tmp);
   ফেরত r;
 }
 কাজ সুতা_ছাড়() -> সংখ্যা { ফেরত thread_yield(); }
@@ -330,31 +368,44 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
   ধরো বদলানো tmp: Atomic = Atomic { ptr: 0 };
   যদি atomic_init(&বদলানো tmp, x) == মিথ্যা { ফেরত মিথ্যা; }
   a.ঠিকানা = tmp.ptr;
+  ভুলে_যাও(tmp);
   ফেরত সত্য;
 }
 সরাসরি কাজ পরমাণু_নাও(a: &পরমাণু) -> সংখ্যা {
   ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
-  ফেরত atomic_get(&tmp);
+  ধরো r: সংখ্যা = atomic_get(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ পরমাণু_বসাও(a: &পরমাণু, x: সংখ্যা) -> সংখ্যা {
   ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
-  ফেরত atomic_set(&tmp, x);
+  ধরো r: সংখ্যা = atomic_set(&tmp, x);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ পরমাণু_যোগ_নাও(a: &পরমাণু, d: সংখ্যা) -> সংখ্যা {
   ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
-  ফেরত atomic_fetch_add(&tmp, d);
+  ধরো r: সংখ্যা = atomic_fetch_add(&tmp, d);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ পরমাণু_বিয়োগ_নাও(a: &পরমাণু, d: সংখ্যা) -> সংখ্যা {
   ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
-  ফেরত atomic_fetch_sub(&tmp, d);
+  ধরো r: সংখ্যা = atomic_fetch_sub(&tmp, d);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ পরমাণু_মিল_বদল(a: &পরমাণু, expected: সংখ্যা, desired: সংখ্যা) -> সংখ্যা {
   ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
-  ফেরত atomic_compare_exchange(&tmp, expected, desired);
+  ধরো r: সংখ্যা = atomic_compare_exchange(&tmp, expected, desired);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ পরমাণু_অদল_বদল(a: &পরমাণু, x: সংখ্যা) -> সংখ্যা {
   ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
-  ফেরত atomic_swap_value(&tmp, x);
+  ধরো r: সংখ্যা = atomic_swap_value(&tmp, x);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 কাজ পরমাণু_মুক্ত(a: &বদলানো পরমাণু) -> সংখ্যা {
   ধরো r: সংখ্যা = মুক্ত(a.ঠিকানা);
@@ -365,19 +416,26 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
   ধরো বদলানো tmp: Mutex = Mutex { ptr: 0 };
   যদি mutex_init(&বদলানো tmp) == মিথ্যা { ফেরত মিথ্যা; }
   m.ঠিকানা = tmp.ptr;
+  ভুলে_যাও(tmp);
   ফেরত সত্য;
 }
 কাজ তালা_লাগাও(m: &তালা) -> বুল {
   ধরো tmp: Mutex = Mutex { ptr: m.ঠিকানা };
-  ফেরত mutex_lock(&tmp);
+  ধরো r: বুল = mutex_lock(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ তালা_চেষ্টা(m: &তালা) -> বুল {
   ধরো tmp: Mutex = Mutex { ptr: m.ঠিকানা };
-  ফেরত mutex_try_lock(&tmp);
+  ধরো r: বুল = mutex_try_lock(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 কাজ তালা_খোলো(m: &তালা) -> বুল {
   ধরো tmp: Mutex = Mutex { ptr: m.ঠিকানা };
-  ফেরত mutex_unlock(&tmp);
+  ধরো r: বুল = mutex_unlock(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 কাজ তালা_মুক্ত(m: &বদলানো তালা) -> সংখ্যা {
   ধরো r: সংখ্যা = মুক্ত(m.ঠিকানা);
@@ -388,23 +446,32 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
   ধরো বদলানো tmp: Channel = Channel { ptr: 0 };
   যদি channel_init(&বদলানো tmp, cap) == মিথ্যা { ফেরত মিথ্যা; }
   c.ঠিকানা = tmp.ptr;
+  ভুলে_যাও(tmp);
   ফেরত সত্য;
 }
 কাজ চ্যানেল_পাঠাও(c: &চ্যানেল, x: সংখ্যা) -> বুল {
   ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
-  ফেরত channel_send(&tmp, x);
+  ধরো r: বুল = channel_send(&tmp, x);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 কাজ চ্যানেল_নাও(c: &চ্যানেল) -> বিকল্প<সংখ্যা> {
   ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
-  ফেরত channel_recv(&tmp);
+  ধরো r: বিকল্প<সংখ্যা> = channel_recv(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 কাজ চ্যানেল_বন্ধ(c: &চ্যানেল) -> বুল {
   ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
-  ফেরত channel_close(&tmp);
+  ধরো r: বুল = channel_close(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 সরাসরি কাজ চ্যানেল_দৈর্ঘ্য(c: &চ্যানেল) -> সংখ্যা {
   ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
-  ফেরত channel_len(&tmp);
+  ধরো r: সংখ্যা = channel_len(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
 }
 কাজ চ্যানেল_মুক্ত(c: &বদলানো চ্যানেল) -> সংখ্যা {
   ধরো r: সংখ্যা = মুক্ত(c.ঠিকানা);
@@ -413,6 +480,37 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
 }
 
 // ---- Banglish ----
+// step36 ফেলেদাও: সুতা ছেড়ে দেয়, পরমাণু/তালা মুক্ত, চ্যানেল বন্ধ করে।
+বাস্তবায়ন ফেলেদাও জন্য সুতা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = সুতা_ছেড়ে_দাও(আমি); ফেরত 0; }
+}
+বাস্তবায়ন ফেলেদাও জন্য পরমাণু {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: সংখ্যা = মুক্ত(আমি.ঠিকানা); আমি.ঠিকানা = 0; ফেরত r; }
+}
+বাস্তবায়ন ফেলেদাও জন্য তালা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: সংখ্যা = মুক্ত(আমি.ঠিকানা); আমি.ঠিকানা = 0; ফেরত r; }
+}
+বাস্তবায়ন ফেলেদাও জন্য চ্যানেল {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা {
+    যদি আমি.ঠিকানা == 0 { ফেরত 0; }
+    ধরো ptr: সংখ্যা = আমি.ঠিকানা;
+    ধরো lk: সংখ্যা = chan_lock(ptr);
+    অনিরাপদ {
+      যদি পড়ো৬৪(ptr, 5) == 0 {
+        লেখো৬৪(ptr, 5, 1);
+        লেখো৬৪(ptr, 6, পড়ো৬৪(ptr, 6) + 1);
+        লেখো৬৪(ptr, 7, পড়ো৬৪(ptr, 7) + 1);
+        ধরো un: সংখ্যা = chan_unlock(ptr);
+        ধরো w1: সংখ্যা = futex_wake(ptr + 48, 2147483647);
+        ধরো w2: সংখ্যা = futex_wake(ptr + 56, 2147483647);
+        ফেরত 0;
+      }
+      ধরো un2: সংখ্যা = chan_unlock(ptr);
+    }
+    ফেরত 0;
+  }
+}
+
 kathamo suta { gopon niyotron: songkhya }
 kathamo paromanu { gopon thikana: songkhya }
 kathamo tala { gopon thikana: songkhya }
@@ -427,6 +525,7 @@ kaj suta_jogdan(t: &bodlano suta) -> bikolpo<songkhya> {
   dhoro bodlano tmp: Thread = Thread { ctl: t.niyotron };
   dhoro r: bikolpo<songkhya> = thread_join(&bodlano tmp);
   t.niyotron = tmp.ctl;
+  bhule_jao(tmp);
   ferot r;
 }
 kaj suta_chere_dao(t: &bodlano suta) -> bul {
@@ -434,6 +533,7 @@ kaj suta_chere_dao(t: &bodlano suta) -> bul {
   dhoro bodlano tmp: Thread = Thread { ctl: t.niyotron };
   dhoro r: bul = thread_detach(&bodlano tmp);
   t.niyotron = tmp.ctl;
+  bhule_jao(tmp);
   ferot r;
 }
 kaj suta_chhar() -> songkhya { ferot thread_yield(); }
@@ -442,31 +542,44 @@ kaj paromanu_shuru(a: &bodlano paromanu, x: songkhya) -> bul {
   dhoro bodlano tmp: Atomic = Atomic { ptr: 0 };
   jodi atomic_init(&bodlano tmp, x) == mittha { ferot mittha; }
   a.thikana = tmp.ptr;
+  bhule_jao(tmp);
   ferot sotto;
 }
 shorashori kaj paromanu_nao(a: &paromanu) -> songkhya {
   dhoro tmp: Atomic = Atomic { ptr: a.thikana };
-  ferot atomic_get(&tmp);
+  dhoro r: songkhya = atomic_get(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj paromanu_boshao(a: &paromanu, x: songkhya) -> songkhya {
   dhoro tmp: Atomic = Atomic { ptr: a.thikana };
-  ferot atomic_set(&tmp, x);
+  dhoro r: songkhya = atomic_set(&tmp, x);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj paromanu_jog_nao(a: &paromanu, d: songkhya) -> songkhya {
   dhoro tmp: Atomic = Atomic { ptr: a.thikana };
-  ferot atomic_fetch_add(&tmp, d);
+  dhoro r: songkhya = atomic_fetch_add(&tmp, d);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj paromanu_biyog_nao(a: &paromanu, d: songkhya) -> songkhya {
   dhoro tmp: Atomic = Atomic { ptr: a.thikana };
-  ferot atomic_fetch_sub(&tmp, d);
+  dhoro r: songkhya = atomic_fetch_sub(&tmp, d);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj paromanu_mil_bodol(a: &paromanu, expected: songkhya, desired: songkhya) -> songkhya {
   dhoro tmp: Atomic = Atomic { ptr: a.thikana };
-  ferot atomic_compare_exchange(&tmp, expected, desired);
+  dhoro r: songkhya = atomic_compare_exchange(&tmp, expected, desired);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj paromanu_odal_bodol(a: &paromanu, x: songkhya) -> songkhya {
   dhoro tmp: Atomic = Atomic { ptr: a.thikana };
-  ferot atomic_swap_value(&tmp, x);
+  dhoro r: songkhya = atomic_swap_value(&tmp, x);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj paromanu_mukto(a: &bodlano paromanu) -> songkhya {
   dhoro r: songkhya = mukto(a.thikana);
@@ -477,19 +590,26 @@ kaj tala_shuru(m: &bodlano tala) -> bul {
   dhoro bodlano tmp: Mutex = Mutex { ptr: 0 };
   jodi mutex_init(&bodlano tmp) == mittha { ferot mittha; }
   m.thikana = tmp.ptr;
+  bhule_jao(tmp);
   ferot sotto;
 }
 kaj tala_lagao(m: &tala) -> bul {
   dhoro tmp: Mutex = Mutex { ptr: m.thikana };
-  ferot mutex_lock(&tmp);
+  dhoro r: bul = mutex_lock(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj tala_chesta(m: &tala) -> bul {
   dhoro tmp: Mutex = Mutex { ptr: m.thikana };
-  ferot mutex_try_lock(&tmp);
+  dhoro r: bul = mutex_try_lock(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj tala_kholo(m: &tala) -> bul {
   dhoro tmp: Mutex = Mutex { ptr: m.thikana };
-  ferot mutex_unlock(&tmp);
+  dhoro r: bul = mutex_unlock(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj tala_mukto(m: &bodlano tala) -> songkhya {
   dhoro r: songkhya = mukto(m.thikana);
@@ -500,26 +620,66 @@ kaj channel_shuru(c: &bodlano channel, cap: songkhya) -> bul {
   dhoro bodlano tmp: Channel = Channel { ptr: 0 };
   jodi channel_init(&bodlano tmp, cap) == mittha { ferot mittha; }
   c.thikana = tmp.ptr;
+  bhule_jao(tmp);
   ferot sotto;
 }
 kaj channel_pathao(c: &channel, x: songkhya) -> bul {
   dhoro tmp: Channel = Channel { ptr: c.thikana };
-  ferot channel_send(&tmp, x);
+  dhoro r: bul = channel_send(&tmp, x);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj channel_nao(c: &channel) -> bikolpo<songkhya> {
   dhoro tmp: Channel = Channel { ptr: c.thikana };
-  ferot channel_recv(&tmp);
+  dhoro r: bikolpo<songkhya> = channel_recv(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj channel_bondho(c: &channel) -> bul {
   dhoro tmp: Channel = Channel { ptr: c.thikana };
-  ferot channel_close(&tmp);
+  dhoro r: bul = channel_close(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 shorashori kaj channel_doirgho(c: &channel) -> songkhya {
   dhoro tmp: Channel = Channel { ptr: c.thikana };
-  ferot channel_len(&tmp);
+  dhoro r: songkhya = channel_len(&tmp);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj channel_mukto(c: &bodlano channel) -> songkhya {
   dhoro r: songkhya = mukto(c.thikana);
   c.thikana = 0;
   ferot r;
+}
+
+// step36 FeleDao: suta chere dey, paromanu/tala mukto, channel bondho.
+bastobayon FeleDao jonno suta {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = suta_chere_dao(ami); ferot 0; }
+}
+bastobayon FeleDao jonno paromanu {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: songkhya = mukto(ami.thikana); ami.thikana = 0; ferot r; }
+}
+bastobayon FeleDao jonno tala {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: songkhya = mukto(ami.thikana); ami.thikana = 0; ferot r; }
+}
+bastobayon FeleDao jonno channel {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    jodi ami.thikana == 0 { ferot 0; }
+    dhoro ptr: songkhya = ami.thikana;
+    dhoro lk: songkhya = chan_lock(ptr);
+    onirapod {
+      jodi poro64(ptr, 5) == 0 {
+        lekho64(ptr, 5, 1);
+        lekho64(ptr, 6, poro64(ptr, 6) + 1);
+        lekho64(ptr, 7, poro64(ptr, 7) + 1);
+        dhoro un: songkhya = chan_unlock(ptr);
+        dhoro w1: songkhya = futex_wake(ptr + 48, 2147483647);
+        dhoro w2: songkhya = futex_wake(ptr + 56, 2147483647);
+        ferot 0;
+      }
+      dhoro un2: songkhya = chan_unlock(ptr);
+    }
+    ferot 0;
+  }
 }

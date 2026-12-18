@@ -141,9 +141,34 @@ Checked in **both** compilers, diagnostics trilingual with
   after the call; last-use (NLL-style) release — mutation after the
   borrow's last use compiles, live-borrow conflicts reject.
 - Move semantics: struct/enum/Option/Result/`&mut` are non-Copy
-  (bare-variable let/assign/return and match scrutinee move);
+  (bare-variable let/assign/return, match scrutinee, struct-literal
+  field init and constructor payload move since step36);
   use-after-move is an error, reassignment revives. i64/bool/`&T`/
   `&str` are Copy.
+- Drop (step36): compiler-known trait `Drop`/`FeleDao`/`ফেলেদাও`,
+  method `drop`/`fele_dao`/`ফেলে_দাও`, signature exactly
+  `fn drop(&mut self) -> i64`, safe only, no trait declaration
+  (redeclaring is an error). `impl Drop for T` for a struct
+  (concrete, generic instantiation, or generic template name with
+  no args = all instantiations share one drop fn; std Vec/Map use
+  the template form). Droppable struct locals (own Drop impl or any
+  transitively droppable field) drop at scope exit — fallthrough,
+  `return`, `?`, `break`, `continue` — LIFO interleaved with
+  `defer` by registration order; own drop first, then fields in
+  declaration order. Overwrite assignment drops the old value
+  (whole variable and droppable field). Moved-from locals do not
+  drop; match payload bindings drop at arm end. Explicit
+  `x.drop()` is a compile error; `forget(x)`/`bhule_jao(x)`/
+  `ভুলে_যাও(x)` suppresses drop (leak on purpose, use-after-forget
+  is use-after-move). Partial move out of a droppable field
+  (`let g = w.inner;`) is rejected. Limits: no drop for
+  temporaries, array/enum/Option/Result locals containing
+  droppable values (match binding still drops), closure captures,
+  Future/Task; conditional move leaks instead of double-dropping
+  (compile-time moved flag, no runtime drop flags); trap/panic
+  does not unwind drops; Vec/Map drop frees the buffer, elements
+  are not dropped; Thread drop detaches, Channel drop closes but
+  does not free the buffer.
 - Bounds: array indexing checked (§2); `vec_at` traps out of bounds.
 - Arithmetic traps, never wraps silently: `+ - *` overflow, negation
   of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
@@ -152,8 +177,10 @@ Checked in **both** compilers, diagnostics trilingual with
 - No null; absence is `Option`. No garbage collector.
 
 Honest limits of the safety proof today: NLL is last-use textual scan,
-not Polonius/CFG; move tracking covers bare-variable forms, not
-partial moves or constructor payloads; no Drop trait. Std owner
+not Polonius/CFG; move tracking covers bare-variable forms (let/
+assign/return/match/struct-literal field/constructor payload),
+not partial moves (rejected for droppable fields) or call args.
+Std owner
 fields are `priv` since step35, so safe code cannot forge
 Vec/Map/Box/String/Thread/Mutex/Channel/Tcp* by writing fields;
 remaining forge bridge: `thread_wrap(ctl)` wraps a raw thread
@@ -184,7 +211,8 @@ module is a trilingual compile error.
 ## 7. Core std (`use std;`)
 
 Written in Pirbaba, every public name 1:1:1 (see `std/README.md`):
-alloc (bump arena over brk), io (`print`/`println`/`print_i64`/…),
+alloc (free-list + chunk allocator over brk, step36), io
+(`print`/`println`/`print_i64`/…),
 `Vec<T>`, `String` (bytes), `Map<K, V>` (open-addressing hash, scalar
 keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
 file IO returning `Result`, thread (§8). Owner fields are `priv`;
@@ -192,8 +220,18 @@ construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
 `box_new()`, `atomic_new()`, `mutex_new()`, `channel_new()`,
 `thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()` (all
 1:1:1; generic constructors need turbofish — return-type inference
-from the `let` annotation does not exist yet). Allocator leaks on
-free/non-top grow (arena, no Drop). Net (step33): blocking TCP/IPv4
+from the `let` annotation does not exist yet). Allocator (step36):
+16-byte header per block, `std_free` validates magic (double-free/
+foreign pointer returns -1), free-list reuse with zeroing (best fit
+within 2x+64, scan bounded at 32), small blocks bump inside a
+256 KiB brk chunk, large blocks (>= 64 KiB) direct brk so
+`std_extend` can grow in place, large top blocks (>= 256 KiB)
+shrink brk on free; vec/string/map grow frees the old buffer.
+Limits: no splitting/coalescing, header costs 16 B/block, chunk
+retains up to 256 KiB, runtime cells 0-3 are allocator-owned.
+Std owners implement Drop (Vec/Map/String/Box/Atomic/Mutex free,
+Thread detaches, Channel closes, Tcp* close fd), so explicit
+`*_free` is optional. Net (step33): blocking TCP/IPv4
 in std (`TcpListener`/`TcpStream`, listen/accept/connect/send/
 recv/close, all names 1:1:1; no DNS/TLS/UDP/async).
 
@@ -286,7 +324,7 @@ is a breaking change under `STABILITY.md`.
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
 - No generic methods, no associated
-  types/supertraits, no enum impls, no Drop, closure capture
+  types/supertraits, no enum impls, closure capture
   scalar by-copy only, async executor not stackless (§8a), no
   raw-pointer type, no float type, no package
   registry, ARM64 not run-verified (no qemu

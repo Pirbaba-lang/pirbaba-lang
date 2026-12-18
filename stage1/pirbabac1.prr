@@ -39,6 +39,14 @@
 // result intervals, and x % var gets a power-of-two fast path
 // (and-mask when divisor is a positive power of two and x>=0,
 // guarded idiv otherwise; trap semantics preserved).
+// Step36: Drop/FeleDao/ফেলেদাও compiler-known trait: impl Drop for
+// struct / instantiation / bare generic template, fn drop(&mut self)
+// -> i64; droppable locals + match bindings drop LIFO interleaved
+// with defer on block exit/return/?/break/continue, fields after
+// the owner, moved values skipped, overwrite drops the old value.
+// Safe builtin forget/bhule_jao/ভুলে_যাও(x): bare local only, marks
+// x moved (no Drop at scope exit, later use = use-after-move), i64 0.
+// &mut T coerces to &T where &T is expected (stage0 parity).
 // Step16: own assembler+ELF writer: output not ending .s is a static
 // ELF64 executable, no as/ld. Step14: sound interval analysis elides overflow jo where provably safe
 // (per-var/elem intervals, loop prescan + condition refinement, trip-count
@@ -789,7 +797,9 @@ unsafe fn set_var_meta(g: i64, idx: i64, kind: i64, v: i64) -> i64 {
   return 0;
 }
 // ---- step18 NLL/move/defer/lifetime ----
-// g300 moved flags, g301 defer stack (start,end pairs), g302 defer count,
+// g300 moved flags, g301 cleanup stack (stride 4: kind,a,b,c; kind 0 =
+// defer slice a=start b=end, kind 1 = drop a=var idx b=struct aux
+// c=base slot; cap 256, LIFO interleaved), g302 cleanup count,
 // g303 defer base (fn/inline), g304 bare-var src, g305 fn body end,
 // g306 param count, g307/308 parsed lifetime name, g309..312 declared
 // lifetimes, g313 lifetime count, g314 expr ref origin, g315 pending
@@ -890,7 +900,9 @@ unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
         let mut used: i64 = name_used_in(g, off, ln, load64(g, 0), load64(g, 305));
         let mut d: i64 = load64(g, 303);
         while d < load64(g, 302) {
-          if name_used_in(g, off, ln, load64(load64(g, 301), d * 2), load64(load64(g, 301), d * 2 + 1)) == 1 { used = 1; }
+          if load64(load64(g, 301), d * 4) == 0 {
+            if name_used_in(g, off, ln, load64(load64(g, 301), d * 4 + 1), load64(load64(g, 301), d * 4 + 2)) == 1 { used = 1; }
+          }
           d = d + 1;
         }
         if used == 0 { release_holder(g, i); }
@@ -996,6 +1008,238 @@ unsafe fn move_or_copy(g: i64, src: i64, etype: i64, etarget: i64) -> i64 {
   if etype == 29 { set_var_meta(g, src, 4, 0 - 1); }
   return 0;
 }
+// ---- step36 Drop/FeleDao/ফেলেদাও ----
+// Compiler-known trait, no declaration: impls register in the impl
+// table with trait idx -2 and methods in the method table (e4 = -2,
+// e5 = recv 2, e6 = fn idx). Exact aux match wins; an instantiation
+// falls back to a template impl (impl Drop for Vec, aux = template
+// decl idx) shared by all instantiations. A struct is droppable if
+// it has a Drop impl or any field is transitively droppable. Drop
+// entries ride the cleanup stack (g301) interleaved with defers, so
+// block exit / return / ? / break / continue / inline return all
+// drop in LIFO order via emit_defers. Moved vars skip their drop
+// (conditional move therefore leaks, never double-drops). No drop
+// for temporaries, array/enum/Option/Result locals, captures.
+// g495..498 pending match-arm binding drop (idx, aux, slot, flag),
+// consumed by parse_block_inner so the arm block owns the entry.
+unsafe fn drop_is_trait_name(g: i64, off: i64, ln: i64) -> i64 {
+  return kw_is(g, off, ln, str_ptr("Drop"), str_ptr("FeleDao"), str_ptr("ফেলেদাও"));
+}
+unsafe fn drop_is_method_name(g: i64, off: i64, ln: i64) -> i64 {
+  return kw_is(g, off, ln, str_ptr("drop"), str_ptr("fele_dao"), str_ptr("ফেলে_দাও"));
+}
+unsafe fn drop_method_fidx(g: i64, aux: i64) -> i64 {
+  let mut pass: i64 = 0;
+  while pass < 2 {
+    let mut i: i64 = 0;
+    while i < load64(g, 434) {
+      let e: i64 = load64(g, 435) + i * 128;
+      if load64(e, 4) == 0 - 2 {
+        if load64(e, 0) == 6 {
+          if pass == 0 {
+            if load64(e, 1) == aux { return load64(e, 6); }
+          }
+          if pass == 1 {
+            if load64(decl_ptr(g, 0, aux), 52) == 2 {
+              if load64(e, 1) == load64(decl_ptr(g, 0, aux), 53) { return load64(e, 6); }
+            }
+          }
+        }
+      }
+      i = i + 1;
+    }
+    pass = pass + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn drop_is_droppable(g: i64, aux: i64, depth: i64) -> i64 {
+  if depth > 32 { return 0; }
+  if drop_method_fidx(g, aux) >= 0 { return 1; }
+  let e: i64 = decl_ptr(g, 0, aux);
+  let mut i: i64 = 0;
+  while i < load64(e, 2) {
+    if load64(e, 3 + i * 6 + 2) == 6 {
+      if drop_is_droppable(g, load64(e, 3 + i * 6 + 3), depth + 1) == 1 { return 1; }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
+  if drop_is_droppable(g, aux, 0) == 0 { return 0; }
+  if load64(g, 302) >= 256 { die(g); }
+  let e: i64 = load64(g, 301) + load64(g, 302) * 32;
+  store64(e, 0, 1);
+  store64(e, 1, idx);
+  store64(e, 2, aux);
+  store64(e, 3, slot);
+  store64(g, 302, load64(g, 302) + 1);
+  return 0;
+}
+// Emit drop of the struct value at mode 0: word0 stack slot `slot`
+// (field word0 slot = slot - field offset); mode 1: %rdi = base ptr
+// (field at +offset*8). Own Drop method first, then fields in
+// declaration order. Preserves %r10/%r11 var regs around the call;
+// caller preserves %rax/%rdx.
+unsafe fn drop_emit_value(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) -> i64 {
+  if depth > 32 { return 0; }
+  if mode == 1 { es(g, str_ptr(" push %rdi\n")); }
+  let fidx: i64 = drop_method_fidx(g, aux);
+  if fidx >= 0 {
+    store64(g, 47, 1);
+    if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); }
+    if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); }
+    if load64(g, 12) == 5 { es(g, str_ptr(" sub $8,%rsp\n")); }
+    if mode == 0 {
+      es(g, str_ptr(" lea "));
+      emit_slot(g, slot);
+      es(g, str_ptr(",%rdi\n"));
+    }
+    es(g, str_ptr(" call "));
+    emit_call_label(g, fidx);
+    ec(g, 10);
+    if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); }
+    if load64(g, 12) == 5 { es(g, str_ptr(" add $8,%rsp\n")); }
+    if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); }
+  }
+  if mode == 1 { es(g, str_ptr(" pop %rdi\n")); }
+  let e: i64 = decl_ptr(g, 0, aux);
+  let mut i: i64 = 0;
+  while i < load64(e, 2) {
+    if load64(e, 3 + i * 6 + 2) == 6 {
+      let faux: i64 = load64(e, 3 + i * 6 + 3);
+      if drop_is_droppable(g, faux, 0) == 1 {
+        let foff: i64 = load64(e, 3 + i * 6 + 5);
+        if mode == 0 { drop_emit_value(g, faux, 0, slot - foff, depth + 1); }
+        if mode == 1 {
+          es(g, str_ptr(" push %rdi\n"));
+          if foff > 0 {
+            es(g, str_ptr(" lea "));
+            en(g, foff * 8);
+            es(g, str_ptr("(%rdi),%rdi\n"));
+          }
+          drop_emit_value(g, faux, 1, 0, depth + 1);
+          es(g, str_ptr(" pop %rdi\n"));
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+// Bare var exactly ahead (terminated by , } ) ] ;): its idx or -1.
+unsafe fn drop_bare_ahead(g: i64) -> i64 {
+  let savepos: i64 = load64(g, 0);
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = ident_len(g);
+  if ln == 0 {
+    store64(g, 0, savepos);
+    return 0 - 1;
+  }
+  store64(g, 0, off + ln);
+  let c: i64 = peek(g);
+  store64(g, 0, savepos);
+  if c == 44 { return find_idx(g, off, ln); }
+  if c == 125 { return find_idx(g, off, ln); }
+  if c == 41 { return find_idx(g, off, ln); }
+  if c == 93 { return find_idx(g, off, ln); }
+  if c == 59 { return find_idx(g, off, ln); }
+  return 0 - 1;
+}
+// After parsing a bare-var source expr in a move position (struct
+// field init, ctor payload, array element): mark it moved with the
+// usual borrow check. Copy types are untouched by move_or_copy.
+unsafe fn drop_move_bare(g: i64, src: i64) -> i64 {
+  if src < 0 { return 0; }
+  move_or_copy(g, src, load64(g, 63), load64(g, 66));
+  return 0;
+}
+// Bare-source stack in the spare tail of the cleanup region
+// (g301+8192, depth g499): callers in huge fns (parse_ident_atom,
+// parse_stmt) cannot spend new locals, stage0 caps vars per fn.
+unsafe fn drop_src_push(g: i64, src: i64) -> i64 {
+  let d: i64 = load64(g, 499);
+  if d >= 200 { die(g); }
+  store64(load64(g, 301) + 8192, d, src);
+  store64(g, 499, d + 1);
+  return 0;
+}
+unsafe fn drop_src_pop(g: i64) -> i64 {
+  let d: i64 = load64(g, 499) - 1;
+  store64(g, 499, d);
+  return load64(load64(g, 301) + 8192, d);
+}
+unsafe fn drop_src_peek(g: i64) -> i64 {
+  return load64(load64(g, 301) + 8192, load64(g, 499) - 1);
+}
+// Reject a bare field chain (w.inner / w.a.b) as the whole RHS of
+// let/assign/return when the final field is a droppable struct:
+// partial move out of a droppable owner. Scalar tail, borrow and
+// method call forms do not match the scan and stay legal.
+unsafe fn drop_partial_check(g: i64) -> i64 {
+  let savepos: i64 = load64(g, 0);
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = ident_len(g);
+  if ln == 0 {
+    store64(g, 0, savepos);
+    return 0;
+  }
+  let vidx: i64 = find_idx(g, off, ln);
+  if vidx < 0 {
+    store64(g, 0, savepos);
+    return 0;
+  }
+  let vt: i64 = var_meta(g, vidx, 0);
+  if vt != 6 {
+    if vt != 11 {
+      if vt != 12 {
+        store64(g, 0, savepos);
+        return 0;
+      }
+    }
+  }
+  store64(g, 0, off + ln);
+  let mut caux: i64 = var_aux(g, vidx);
+  let mut ftype: i64 = 0;
+  let mut faux: i64 = 0;
+  let mut nfield: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if peek(g) == 46 {
+      store64(g, 0, load64(g, 0) + 1);
+      skip(g);
+      let foff: i64 = load64(g, 0);
+      let fln: i64 = ident_len(g);
+      if fln == 0 {
+        store64(g, 0, savepos);
+        return 0;
+      }
+      store64(g, 0, foff + fln);
+      let fidx: i64 = find_member(g, 0, caux, foff, fln);
+      if fidx < 0 {
+        store64(g, 0, savepos);
+        return 0;
+      }
+      ftype = load64(g, 127);
+      faux = load64(g, 172);
+      nfield = nfield + 1;
+      if ftype == 6 {
+        caux = faux;
+        go = 1;
+      }
+    }
+  }
+  let term: i64 = peek(g);
+  store64(g, 0, savepos);
+  if nfield == 0 { return 0; }
+  if term != 59 { return 0; }
+  if ftype != 6 { return 0; }
+  if drop_is_droppable(g, faux, 0) == 1 { die_kind(g, 7); }
+  return 0;
+}
 unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
   if load64(g, 302) <= downto { return 0; }
   es(g, str_ptr(" push %rax\n push %rdx\n"));
@@ -1012,19 +1256,28 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
   let mut d: i64 = load64(g, 302);
   while d > downto {
     d = d - 1;
-    store64(g, 0, load64(load64(g, 301), d * 2));
-    store64(g, 67, 1);
-    parse_expr(g, 1);
-    let mut cb: i64 = save68;
-    while cb < load64(g, 68) {
-      let bt: i64 = load64(load64(g, 75), cb * 2);
-      if load64(load64(g, 75), cb * 2 + 1) == 1 { set_var_meta(g, bt, 3, 0); }
-      if load64(load64(g, 75), cb * 2 + 1) == 0 {
-        set_var_meta(g, bt, 2, var_meta(g, bt, 2) - 1);
+    let ent: i64 = load64(g, 301) + d * 32;
+    if load64(ent, 0) == 1 {
+      if load64(load64(g, 300), load64(ent, 1)) == 0 {
+        let daux: i64 = load64(ent, 2);
+        drop_emit_value(g, daux, 0, load64(ent, 3) + type_size(g, 6, daux) - 1, 0);
       }
-      cb = cb + 1;
     }
-    store64(g, 68, save68);
+    if load64(ent, 0) == 0 {
+      store64(g, 0, load64(ent, 1));
+      store64(g, 67, 1);
+      parse_expr(g, 1);
+      let mut cb: i64 = save68;
+      while cb < load64(g, 68) {
+        let bt: i64 = load64(load64(g, 75), cb * 2);
+        if load64(load64(g, 75), cb * 2 + 1) == 1 { set_var_meta(g, bt, 3, 0); }
+        if load64(load64(g, 75), cb * 2 + 1) == 0 {
+          set_var_meta(g, bt, 2, var_meta(g, bt, 2) - 1);
+        }
+        cb = cb + 1;
+      }
+      store64(g, 68, save68);
+    }
   }
   store64(g, 67, save67);
   store64(g, 317, load64(g, 317) - 1);
@@ -1471,6 +1724,19 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   return 0;
 }
 unsafe fn check_expr_typed(g: i64, t: i64, aux: i64) -> i64 {
+  // stage0 parity: &mut T argument coerces to &T (reborrow); the
+  // pointer representation is identical, only the expr type narrows.
+  if t == 11 {
+    if load64(g, 63) == 12 {
+      if load64(g, 140) == aux { store64(g, 63, 11); return 0; }
+    }
+  }
+  if t == 4 {
+    if load64(g, 63) == 5 { store64(g, 63, 4); return 0; }
+  }
+  if t == 28 {
+    if load64(g, 63) == 29 { store64(g, 63, 28); return 0; }
+  }
   if t == 21 {
     if load64(g, 63) == 22 {
       if load64(g, 140) == aux { store64(g, 63, 21); return 0; }
@@ -4660,6 +4926,7 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("sleep_task"), str_ptr("ghumo"), str_ptr("ঘুমো")) == 1 { return 29; }
   if kw_is(g, off, ln, str_ptr("yield_task"), str_ptr("chharo"), str_ptr("ছাড়ো")) == 1 { return 30; }
   if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap")) == 1 { return 31; }
+  if kw_is(g, off, ln, str_ptr("forget"), str_ptr("bhule_jao"), str_ptr("ভুলে_যাও")) == 1 { return 32; }
   return 0;
 }
 unsafe fn parse_builtin(g: i64, id: i64) -> i64 {
@@ -4698,6 +4965,46 @@ unsafe fn parse_builtin(g: i64, id: i64) -> i64 {
     store64(g, 66, 0 - 1);
     store64(g, 140, 0);
     iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 32 {
+    // step36 forget/bhule_jao/ভুলে_যাও(x): safe, bare local only.
+    // Marks x moved so emit_defers skips its Drop and any later use
+    // is a use-after-move error; emits i64 0. Idempotent on an
+    // already-moved x (conditional forget then unconditional forget
+    // in std wrappers; moved tracking is flow-insensitive, a
+    // conditional move already leaks rather than double-drops).
+    expect_c(g, 40);
+    skip(g);
+    let foff: i64 = load64(g, 0);
+    let fln: i64 = ident_len(g);
+    if fln == 0 { die_kind(g, 1); }
+    if load8(load64(g, 2), foff) >= 48 {
+      if load8(load64(g, 2), foff) <= 57 { die_kind(g, 1); }
+    }
+    let fidx: i64 = find_idx(g, foff, fln);
+    if fidx < 0 {
+      if find_fn(g, foff, fln) >= 0 { die_kind(g, 1); }
+      die_kind(g, 4);
+    }
+    store64(g, 0, foff + fln);
+    if peek(g) != 41 { die_kind(g, 1); }
+    expect_c(g, 41);
+    if load64(load64(g, 300), fidx) == 0 {
+      nll_release(g, fidx);
+      if var_meta(g, fidx, 2) != 0 { die_kind(g, 3); }
+      if var_meta(g, fidx, 3) != 0 { die_kind(g, 3); }
+      release_holder(g, fidx);
+      store64(load64(g, 300), fidx, 1);
+    }
+    es(g, str_ptr(" xor %rax,%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    store64(g, 314, 0);
+    store64(g, 315, 0);
+    iv_expr_const(g, 0);
     return 0;
   }
   if id >= 26 {
@@ -6825,14 +7132,20 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
   let mut bchk: i64 = 0;
   while bchk < 2 {
     let mut bt: i64 = load64(load64(g, 461) + tmpl * 32, bchk);
-    if bt >= 0 {
+    if bt != 0 - 1 {
       let mut ck: i64 = a0t;
       let mut caux: i64 = a0aux;
       if ck == 11 { ck = 6; }
       if ck == 12 { ck = 6; }
       if ck == 4 { ck = 1; caux = 0; }
       if ck == 5 { ck = 1; caux = 0; }
-      if tr_impl_exists(g, bt, ck, caux) == 0 { die_kind(g, 8); }
+      if bt == 0 - 2 {
+        if ck != 6 { die_kind(g, 8); }
+        if drop_method_fidx(g, caux) < 0 { die_kind(g, 8); }
+      }
+      if bt != 0 - 2 {
+        if tr_impl_exists(g, bt, ck, caux) == 0 { die_kind(g, 8); }
+      }
     }
     bchk = bchk + 1;
   }
@@ -6840,14 +7153,20 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
     let mut bchk2: i64 = 0;
     while bchk2 < 2 {
       let mut bt2: i64 = load64(load64(g, 461) + tmpl * 32, 2 + bchk2);
-      if bt2 >= 0 {
+      if bt2 != 0 - 1 {
         let mut ck2: i64 = a1t;
         let mut caux2: i64 = a1aux;
         if ck2 == 11 { ck2 = 6; }
         if ck2 == 12 { ck2 = 6; }
         if ck2 == 4 { ck2 = 1; caux2 = 0; }
         if ck2 == 5 { ck2 = 1; caux2 = 0; }
-        if tr_impl_exists(g, bt2, ck2, caux2) == 0 { die_kind(g, 8); }
+        if bt2 == 0 - 2 {
+          if ck2 != 6 { die_kind(g, 8); }
+          if drop_method_fidx(g, caux2) < 0 { die_kind(g, 8); }
+        }
+        if bt2 != 0 - 2 {
+          if tr_impl_exists(g, bt2, ck2, caux2) == 0 { die_kind(g, 8); }
+        }
       }
       bchk2 = bchk2 + 1;
     }
@@ -7567,7 +7886,12 @@ unsafe fn materialize_tagged(g: i64, pt: i64, paux: i64) -> i64 {
   if pt == 8 { return 0; }
   if pt == 1 { return 0; }
   if pt == 2 { return 0; }
-  if pt == 6 { return 0; }
+  if pt == 6 {
+    // 1-word struct payload: %rax is a pointer; tagged stores with
+    // psize 1 save %rax as the value word, so load it here.
+    if type_size(g, 6, paux) == 1 { es(g, str_ptr(" mov (%rax),%rax\n")); }
+    return 0;
+  }
   let psz: i64 = type_size(g, pt, paux);
   if psz <= 1 { return 0; }
   let tslot: i64 = load64(g, 8);
@@ -7736,7 +8060,9 @@ unsafe fn parse_ident_atom(g: i64) -> i64 {
   if ctor_type > 0 {
     store64(g, 0, load64(g, 0) + ln);
     expect_c(g, 40);
+    drop_src_push(g, drop_bare_ahead(g));
     parse_expr(g, 1);
+    drop_move_bare(g, drop_src_pop(g));
     check_payload_type(g, load64(g, 63));
     let pt: i64 = load64(g, 63);
     let paux: i64 = load64(g, 140);
@@ -7799,6 +8125,11 @@ unsafe fn parse_ident_atom(g: i64) -> i64 {
             if load64(g, 455) >= 21 {
               tr_dyn_call(g, load64(g, 453), off, ln, load64(g, 458), load64(g, 459));
               return 0;
+            }
+            if load64(g, 455) == 6 {
+              if drop_is_method_name(g, load64(g, 458), load64(g, 459)) == 1 {
+                if drop_method_fidx(g, load64(g, 456)) >= 0 { die_kind(g, 8); }
+              }
             }
             store64(g, 460, tr_find_method(g, load64(g, 455), load64(g, 456), load64(g, 458), load64(g, 459), 0));
             if load64(g, 460) == 0 - 2 { die_kind(g, 8); }
@@ -7934,7 +8265,9 @@ unsafe fn parse_ident_atom(g: i64) -> i64 {
         expect_c(g, 58);
         store64(g, 464, ftype);
         store64(g, 465, faux);
+        drop_src_push(g, drop_bare_ahead(g));
         parse_expr(g, 1);
+        drop_move_bare(g, drop_src_pop(g));
         store64(g, 464, 0);
         if is_tmpl == 0 {
           check_expr_typed(g, ftype, faux);
@@ -8048,7 +8381,9 @@ unsafe fn parse_ident_atom(g: i64) -> i64 {
       let mut paux: i64 = load64(g, 172);
       if ptype > 0 {
         expect_c(g, 40);
+        drop_src_push(g, drop_bare_ahead(g));
         parse_expr(g, 1);
+        drop_move_bare(g, drop_src_pop(g));
         let et: i64 = load64(g, 63);
         let eaux: i64 = load64(g, 140);
         if load64(decl_ptr(g, 1, ceid), 52) == 1 {
@@ -9658,6 +9993,10 @@ unsafe fn parse_block(g: i64) -> i64 {
 unsafe fn parse_block_inner(g: i64) -> i64 {
   expect_c(g, 123);
   let savedefer: i64 = load64(g, 302);
+  if load64(g, 498) == 1 {
+    store64(g, 498, 0);
+    drop_register(g, load64(g, 495), load64(g, 496), load64(g, 497));
+  }
   let savev: i64 = load64(g, 7);
   let saves: i64 = load64(g, 8);
   let saver: i64 = load64(g, 12);
@@ -9670,6 +10009,14 @@ unsafe fn parse_block_inner(g: i64) -> i64 {
     parse_stmt(g);
   }
   emit_defers(g, savedefer);
+  let mut pd: i64 = savedefer;
+  while pd < load64(g, 302) {
+    let pent: i64 = load64(g, 301) + pd * 32;
+    if load64(pent, 0) == 1 {
+      store64(load64(g, 300), load64(pent, 1), 1);
+    }
+    pd = pd + 1;
+  }
   store64(g, 302, savedefer);
   store64(g, 7, savev);
   store64(g, 8, saves);
@@ -9877,7 +10224,18 @@ unsafe fn parse_match(g: i64) -> i64 {
         }
       }
     }
+    if bln > 0 {
+      if payload == 6 {
+        store64(g, 495, savev);
+        store64(g, 496, paux);
+        store64(g, 497, find_var(g, boff, bln));
+        store64(g, 498, 1);
+      }
+    }
     parse_block(g);
+    if bln > 0 {
+      store64(load64(g, 300), savev, 1);
+    }
     store64(g, 7, savev);
     store64(g, 8, saves);
     store64(g, 12, saver);
@@ -10013,8 +10371,33 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
     emit_load_var(g, off, ln);
     es(g, str_ptr(" push %rax\n"));
   }
+  drop_partial_check(g);
+  drop_src_push(g, drop_bare_ahead(g));
   parse_expr(g, 1);
   check_expr_typed(g, ftype, faux);
+  drop_move_bare(g, drop_src_pop(g));
+  if ftype == 6 {
+    if drop_is_droppable(g, faux, 0) == 1 {
+      if vt == 6 {
+        if load64(load64(g, 300), aidx) == 0 {
+          let total0: i64 = type_size(g, 6, var_aux(g, aidx));
+          es(g, str_ptr(" push %rax\n push %rdx\n"));
+          drop_emit_value(g, faux, 0, slot + total0 - 1 - cumoff, 0);
+          es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+        }
+      }
+      if vt == 12 {
+        es(g, str_ptr(" push %rax\n push %rdx\n mov 16(%rsp),%rdi\n"));
+        if cumoff > 0 {
+          es(g, str_ptr(" lea "));
+          en(g, cumoff * 8);
+          es(g, str_ptr("(%rdi),%rdi\n"));
+        }
+        drop_emit_value(g, faux, 1, 0, 0);
+        es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+      }
+    }
+  }
   if vt == 6 {
     let total: i64 = type_size(g, 6, var_aux(g, aidx));
     emit_store_typed(g, slot + total - cumoff - fsize, ftype, faux);
@@ -10169,9 +10552,11 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       }
     }
     if load64(load64(g, 318), 13) == 0 { die(g); }
-    if load64(g, 302) >= 64 { die(g); }
-    store64(load64(g, 301), load64(g, 302) * 2, load64(load64(g, 318), 10));
-    store64(load64(g, 301), load64(g, 302) * 2 + 1, load64(load64(g, 318), 11));
+    if load64(g, 302) >= 256 { die(g); }
+    store64(load64(g, 301), load64(g, 302) * 4, 0);
+    store64(load64(g, 301), load64(g, 302) * 4 + 1, load64(load64(g, 318), 10));
+    store64(load64(g, 301), load64(g, 302) * 4 + 2, load64(load64(g, 318), 11));
+    store64(load64(g, 301), load64(g, 302) * 4 + 3, 0);
     store64(g, 302, load64(g, 302) + 1);
     store64(g, 0, load64(load64(g, 318), 11) + 1);
     return 0;
@@ -10215,7 +10600,9 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       let mut ef: i64 = 3;
       let mut i: i64 = 0;
       while i < arrlen {
+        drop_src_push(g, drop_bare_ahead(g));
         parse_expr(g, 1);
+        drop_move_bare(g, drop_src_pop(g));
         if load64(g, 63) != 1 { die_kind(g, 1); }
         if i == 0 { elo = load64(g, 79); ehi = load64(g, 80); }
         if i > 0 {
@@ -10238,6 +10625,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       expect_c(g, 59);
       return 0;
     }
+    drop_partial_check(g);
     store64(g, 304, bare_var_ahead(g));
     let savepos: i64 = load64(g, 0);
     let skind: i64 = try_simple(g, 0);
@@ -10329,10 +10717,14 @@ unsafe fn parse_stmt(g: i64) -> i64 {
         }
       }
     }
+    if etype == 6 {
+      drop_register(g, load64(g, 7) - 1, eaux, slot);
+    }
     expect_c(g, 59);
     return 0;
   }
   if accept_kw(g, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")) == 1 {
+    drop_partial_check(g);
     store64(g, 304, bare_var_ahead(g));
     store64(g, 314, 0);
     store64(g, 315, 0);
@@ -10842,6 +11234,8 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           if accdone == 0 { store64(g, 0, rhssave); }
         }
         if assigned == 0 {
+          drop_partial_check(g);
+          drop_src_push(g, cl_bare_arg_ahead(g));
           store64(g, 304, bare_var_ahead(g));
           let savepos: i64 = load64(g, 0);
           let skind: i64 = try_simple(g, 0);
@@ -10858,6 +11252,18 @@ unsafe fn parse_stmt(g: i64) -> i64 {
             release_holder(g, aidx);
             move_or_copy(g, load64(g, 304), load64(g, 63), load64(g, 66));
           }
+          if var_meta(g, aidx, 0) == 6 {
+            if drop_src_peek(g) != aidx {
+              if load64(load64(g, 300), aidx) == 0 {
+                if drop_is_droppable(g, var_aux(g, aidx), 0) == 1 {
+                  es(g, str_ptr(" push %rax\n push %rdx\n"));
+                  drop_emit_value(g, var_aux(g, aidx), 0, slot + type_size(g, 6, var_aux(g, aidx)) - 1, 0);
+                  es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+                }
+              }
+            }
+          }
+          store64(g, 500, drop_src_pop(g));
           store64(load64(g, 300), aidx, 0);
           if var_meta(g, aidx, 0) == 4 { set_var_meta(g, aidx, 4, load64(g, 66)); }
           if var_meta(g, aidx, 0) == 5 { set_var_meta(g, aidx, 4, load64(g, 66)); }
@@ -10985,7 +11391,33 @@ unsafe fn tr_mangle(g: i64, moff: i64, mln: i64) -> i64 {
     let c: i64 = tr_arena_put(g, load64(te, 0), load64(te, 1));
     let d: i64 = tr_arena_puts(g, str_ptr("__"));
   }
+  if tidx == 0 - 2 {
+    let c2: i64 = tr_arena_puts(g, str_ptr("Drop__"));
+  }
   let e: i64 = tr_arena_put(g, moff, mln);
+  if tidx == 0 - 2 {
+    // aux suffix: Vec<i64> and Vec<bool> exact impls share the
+    // decl name, so the label must carry the decl idx too.
+    let u: i64 = tr_arena_puts(g, str_ptr("__"));
+    let tn: i64 = taux;
+    if tn == 0 {
+      let z: i64 = tr_arena_puts(g, str_ptr("0"));
+    }
+    if tn > 0 {
+      let mut nd: i64 = 0;
+      let mut tt: i64 = tn;
+      while tt > 0 { nd = nd + 1; tt = tt / 10; }
+      let mut di: i64 = nd;
+      while di > 0 {
+        di = di - 1;
+        let mut div: i64 = 1;
+        let mut dj: i64 = 0;
+        while dj < di { div = div * 10; dj = dj + 1; }
+        store8(load64(g, 2), load64(g, 436), 48 + tn / div % 10);
+        store64(g, 436, load64(g, 436) + 1);
+      }
+    }
+  }
   store64(g, 450, load64(g, 436) - start);
   return start;
 }
@@ -11086,6 +11518,7 @@ unsafe fn parse_trait(g: i64) -> i64 {
   skip(g);
   let off: i64 = load64(g, 0);
   let ln: i64 = expect_ident(g);
+  if drop_is_trait_name(g, off, ln) == 1 { die_kind(g, 8); }
   if is_keyword_name(g, off, ln) == 1 { die_kind(g, 8); }
   if tr_find_trait(g, off, ln) >= 0 { die_kind(g, 8); }
   let tidx: i64 = load64(g, 430);
@@ -11214,6 +11647,49 @@ unsafe fn tr_parse_impl_type(g: i64, off: i64, ln: i64) -> i64 {
   store64(g, 451, load64(g, 122));
   return 6;
 }
+// impl Drop for T: T must be a struct, a generic instantiation
+// (Vec<i64>), or a bare generic template name (Vec) covering all
+// instantiations. Scalars, enums and unknown names reject.
+unsafe fn drop_parse_impl_type(g: i64, off: i64, ln: i64) -> i64 {
+  store64(g, 451, 0);
+  if kw_is(g, off, ln, str_ptr("i64"), str_ptr("songkhya"), str_ptr("সংখ্যা")) == 1 { die_kind(g, 8); }
+  if kw_is(g, off, ln, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")) == 1 { die_kind(g, 8); }
+  let sid: i64 = find_decl(g, 0, off, ln);
+  if sid < 0 { die_kind(g, 8); }
+  if load64(decl_ptr(g, 0, sid), 52) == 1 {
+    if peek(g) != 60 {
+      store64(g, 451, sid);
+      return 6;
+    }
+  }
+  let dt: i64 = parse_decl_type(g, 0, sid);
+  if dt != 6 { die_kind(g, 8); }
+  store64(g, 451, load64(g, 122));
+  return 6;
+}
+// Duplicate Drop impl: exact repeat, or a template impl overlapping
+// an exact instantiation impl (either order).
+unsafe fn drop_impl_dup(g: i64, taux: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(g, 432) {
+    let e: i64 = load64(g, 433) + i * 128;
+    if load64(e, 0) == 0 - 2 {
+      if load64(e, 2) == taux { return 1; }
+      if load64(decl_ptr(g, 0, load64(e, 2)), 52) == 1 {
+        if load64(decl_ptr(g, 0, taux), 52) == 2 {
+          if load64(decl_ptr(g, 0, taux), 53) == load64(e, 2) { return 1; }
+        }
+      }
+      if load64(decl_ptr(g, 0, taux), 52) == 1 {
+        if load64(decl_ptr(g, 0, load64(e, 2)), 52) == 2 {
+          if load64(decl_ptr(g, 0, load64(e, 2)), 53) == taux { return 1; }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
 unsafe fn tr_register_method(g: i64, moff: i64, mln: i64, fidx: i64) -> i64 {
   let i: i64 = load64(g, 434);
   if i >= 256 { die(g); }
@@ -11262,6 +11738,9 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
   skip(g);
   let moff: i64 = load64(g, 0);
   let mln: i64 = expect_ident(g);
+  if tidx == 0 - 2 {
+    if drop_is_method_name(g, moff, mln) == 0 { die_kind(g, 8); }
+  }
   let mut i: i64 = 0;
   while i < load64(g, 434) {
     let e: i64 = load64(g, 435) + i * 128;
@@ -11295,6 +11774,16 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
   if load64(g, 21) == before { die_kind(g, 8); }
   if tidx >= 0 {
     let mi: i64 = tr_check_sig(g, tidx, moff, mln, fidx);
+  }
+  if tidx == 0 - 2 {
+    // exactly: safe fn drop(&mut self) -> i64
+    let fe: i64 = load64(g, 20) + fidx * 512;
+    if load64(fe, 32) != 0 { die_kind(g, 8); }
+    if load64(g, 440) != 2 { die_kind(g, 8); }
+    if load64(fe, 4) != 1 { die_kind(g, 8); }
+    if load64(fe, 20) != 12 { die_kind(g, 8); }
+    if load64(fe, 35) != taux { die_kind(g, 8); }
+    if load64(fe, 19) != 1 { die_kind(g, 8); }
   }
   tr_register_method(g, moff, mln, fidx);
   store64(g, 437, 0);
@@ -11336,14 +11825,23 @@ unsafe fn parse_impl(g: i64) -> i64 {
   let mut tk: i64 = 0;
   let mut taux: i64 = 0;
   if accept_kw(g, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 {
-    tidx = tr_find_trait(g, off, ln);
-    if tidx < 0 { die_kind(g, 8); }
+    if drop_is_trait_name(g, off, ln) == 1 { tidx = 0 - 2; }
+    if tidx == 0 - 1 {
+      tidx = tr_find_trait(g, off, ln);
+      if tidx < 0 { die_kind(g, 8); }
+    }
     skip(g);
     let toff: i64 = load64(g, 0);
     let tln: i64 = expect_ident(g);
-    tk = tr_parse_impl_type(g, toff, tln);
+    if tidx == 0 - 2 { tk = drop_parse_impl_type(g, toff, tln); }
+    if tidx != 0 - 2 { tk = tr_parse_impl_type(g, toff, tln); }
     taux = load64(g, 451);
-    if tr_impl_exists(g, tidx, tk, taux) == 1 { die_kind(g, 8); }
+    if tidx == 0 - 2 {
+      if drop_impl_dup(g, taux) == 1 { die_kind(g, 8); }
+    }
+    if tidx != 0 - 2 {
+      if tr_impl_exists(g, tidx, tk, taux) == 1 { die_kind(g, 8); }
+    }
     let ii: i64 = load64(g, 432);
     if ii >= 64 { die(g); }
     store64(g, 432, ii + 1);
@@ -11352,13 +11850,18 @@ unsafe fn parse_impl(g: i64) -> i64 {
     store64(e, 1, tk);
     store64(e, 2, taux);
   }
-  if tidx < 0 {
+  if tidx == 0 - 1 {
     tk = tr_parse_impl_type(g, off, ln);
     taux = load64(g, 451);
   }
   expect_c(g, 123);
+  let mut nmethods: i64 = 0;
   while accept_c(g, 125) == 0 {
     tr_parse_one_method(g, tidx, tk, taux);
+    nmethods = nmethods + 1;
+  }
+  if tidx == 0 - 2 {
+    if nmethods != 1 { die_kind(g, 8); }
   }
   if tidx >= 0 {
     let te: i64 = load64(g, 431) + tidx * 2048;
@@ -11856,8 +12359,9 @@ unsafe fn parse_fn(g: i64) -> i64 {
             skip(g);
             let boff: i64 = load64(g, 0);
             let bln: i64 = expect_ident(g);
-            let bt: i64 = tr_find_trait(g, boff, bln);
-            if bt < 0 { die_kind(g, 8); }
+            let mut bt: i64 = tr_find_trait(g, boff, bln);
+            if drop_is_trait_name(g, boff, bln) == 1 { bt = 0 - 2; }
+            if bt == 0 - 1 { die_kind(g, 8); }
             store64(load64(g, 461) + tidx * 32, npar * 2 + nb, bt);
             nb = nb + 1;
             if accept_c(g, 43) == 0 { bgo = 0; }
@@ -14223,6 +14727,12 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   if lsp_word_eq(w, wl, str_ptr("Result")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — Ok/Err (thik/bhul, ঠিক/ভুল), `?` propagates"); }
   if lsp_word_eq(w, wl, str_ptr("folafol")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — thik/bhul, `?` diye choray"); }
   if lsp_word_eq(w, wl, str_ptr("ফলাফল")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — ঠিক/ভুল, `?` দিয়ে ছড়ায়"); }
+  if lsp_word_eq(w, wl, str_ptr("Drop")) == 1 { return str_ptr("**Drop / FeleDao / ফেলেদাও** — compiler-known trait: fn drop(&mut self) -> i64 runs at scope exit"); }
+  if lsp_word_eq(w, wl, str_ptr("FeleDao")) == 1 { return str_ptr("**Drop / FeleDao / ফেলেদাও** — scope sheshe drop chole"); }
+  if lsp_word_eq(w, wl, str_ptr("ফেলেদাও")) == 1 { return str_ptr("**Drop / FeleDao / ফেলেদাও** — scope শেষে drop চলে"); }
+  if lsp_word_eq(w, wl, str_ptr("forget")) == 1 { return str_ptr("**forget / bhule_jao / ভুলে_যাও** — suppress Drop, leak on purpose (mem::forget)"); }
+  if lsp_word_eq(w, wl, str_ptr("bhule_jao")) == 1 { return str_ptr("**forget / bhule_jao / ভুলে_যাও** — Drop bondho, ichha kore leak"); }
+  if lsp_word_eq(w, wl, str_ptr("ভুলে_যাও")) == 1 { return str_ptr("**forget / bhule_jao / ভুলে_যাও** — Drop বন্ধ, ইচ্ছা করে leak"); }
   if lsp_word_eq(w, wl, str_ptr("priv")) == 1 { return str_ptr("**priv / gopon / গোপন** — private struct field: only the defining file may access it"); }
   if lsp_word_eq(w, wl, str_ptr("gopon")) == 1 { return str_ptr("**priv / gopon / গোপন** — gopon field: shudhu songya deoya file-i bebohar korte pare"); }
   if lsp_word_eq(w, wl, str_ptr("গোপন")) == 1 { return str_ptr("**priv / gopon / গোপন** — গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই ব্যবহার করতে পারে"); }
@@ -14268,7 +14778,7 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   return 0;
 }
 unsafe fn lsp_completion_items() -> i64 {
-  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"}]");
+  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"Drop\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও — scope-exit drop trait\"},{\"label\":\"FeleDao\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"ফেলেদাও\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"forget\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও — suppress Drop\"},{\"label\":\"bhule_jao\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"ভুলে_যাও\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"}]");
 }
 unsafe fn lsp_is_ident(c: i64) -> i64 {
   if c >= 128 { return 1; }
@@ -14784,6 +15294,12 @@ unsafe fn main() -> i64 {
   store64(g, 492, 0);
   store64(g, 493, 0 - 1);
   store64(g, 494, 0);
+  store64(g, 495, 0);
+  store64(g, 496, 0);
+  store64(g, 497, 0);
+  store64(g, 498, 0);
+  store64(g, 499, 0);
+  store64(g, 500, 0);
   store64(g, 473, 0);
   store64(g, 474, 0);
   store64(g, 475, base + 48060000);

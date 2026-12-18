@@ -48,7 +48,7 @@ Honest limits: Box holds i64, String holds bytes; Vec/Map are generic
 (step25) but map keys are scalar only (i64/bool), struct values need
 the ref API, bool payloads use the scalar API, and
 dyn trait objects cannot be collection elements; Map is open-addressing hash;
-allocator is a bump arena: vec/string grow extends in place when the block is the brk top (std_extend), otherwise alloc+copy; free and non-top grow leak old memory (no reuse, no Drop);
+allocator (step36) is a free-list + chunk allocator: header per block, std_free validates magic (double-free returns -1), reuse is zeroed, small blocks bump in a 256 KiB chunk, large blocks direct brk (std_extend grows in place at the top, otherwise alloc+copy+free); std owners implement Drop/FeleDao/ফেলেদাও (Vec/Map/String/Box/Atomic/Mutex free at scope exit, Thread detaches, Channel closes, Tcp* close), explicit *_free optional, forget/bhule_jao/ভুলে_যাও suppresses drop;
 file paths are &str literals (NUL-terminated), errors are Result<i64,i64>
 with negative errno-ish codes; net is blocking TCP/IPv4 only
 (no DNS/TLS/UDP/async, public fd fields, init `TcpListener { fd: 0 - 1 }`).

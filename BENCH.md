@@ -749,3 +749,25 @@ benches <=1.00 both stages, stage0 geomean 0.906x, stage1 0.936x.
 Compile fib single-binary 7.3ms vs gcc 85.8ms; stage1 self
 single-binary 403ms. Privacy is compile-time only; constructor
 migration shows no runtime regression beyond VM noise.
+
+Step36 Drop + allocator free/reuse (2026-12-18): compiler-known
+Drop/FeleDao/ফেলেদাও in both compilers (scope-exit drop LIFO with
+defer, fields after own drop, overwrite drops old, forget
+suppresses), std owners drop (Vec/Map template impl), allocator
+header+free-list reuse zeroed, small-block 256 KiB chunk bump,
+large direct brk + extend, large top shrink, grow frees old.
+565 tests, stage2==stage3 asm+ELF byte-identical. Bench three
+full runs (median-of-21 per bench, process spawn included):
+run1 ratios stage0 fib/matrix/sort/primes/stdlib/threads/async
+0.964/0.869/0.954/0.861/0.981/1.070/0.839 geomean 0.931x,
+stage1 geomean 0.942x (stdlib 1.020, threads 1.137);
+run2 stage0 geomean 0.963x (stdlib 1.052, threads 1.062),
+stage1 0.919x (stdlib 1.017);
+run3 stage0 all <=1.00 geomean 0.935x, stage1 0.968x
+(threads 1.101, async 1.059). Per-bench >1.00 crossings are the
+same VM-noise pattern as step33-35, honestly not uniformly
+<=1.00. Compile fib single-binary 7.5-7.8ms vs gcc 85.9-87.7ms;
+stage1 self single-binary 420-433ms. Allocator micro (1M pairs,
+64 B): alloc+free ~79ms, alloc-only chunk bump ~103ms (was
+~1302ms arena brk-per-alloc), glibc malloc/free ~1ms -- spinlock
++ zeroing + no tcache, honestly slower than glibc.

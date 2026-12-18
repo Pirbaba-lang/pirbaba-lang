@@ -18,6 +18,7 @@ fn string_reserve(s: &mut String, need: i64) -> bool {
   let nd: i64 = std_alloc(ncap);
   if nd == 0 { return false; }
   unsafe { let c: i64 = memcpy(nd, s.data, s.n); }
+  let fr: i64 = std_free(s.data);
   s.data = nd; s.cap = ncap;
   return true;
 }
@@ -56,6 +57,11 @@ fn println_string(s: &String) -> i64 { let a: i64 = print_string(s); let b: i64 
 fn string_clear(s: &mut String) -> i64 { s.n = 0; return 0; }
 fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 0; s.n = 0; s.cap = 0; return a; }
 
+// step36 Drop: buffer freed at scope exit.
+impl Drop for String {
+  fn drop(&mut self) -> i64 { let a: i64 = std_free(self.data); self.data = 0; self.n = 0; self.cap = 0; return a; }
+}
+
 কাঠামো নিজলেখা { গোপন তথ্য: সংখ্যা, গোপন আকার: সংখ্যা, গোপন ধারণ: সংখ্যা }
 কাজ নিজলেখা_নতুন() -> নিজলেখা { ফেরত নিজলেখা { তথ্য: 0, আকার: 0, ধারণ: 0 }; }
 কাজ নিজলেখা_শুরু(s: &বদলানো নিজলেখা) -> সংখ্যা { s.তথ্য = 0; s.আকার = 0; s.ধারণ = 0; ফেরত 0; }
@@ -72,6 +78,7 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
   ধরো nd: সংখ্যা = বরাদ্দ(ncap);
   যদি nd == 0 { ফেরত মিথ্যা; }
   অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, s.তথ্য, s.আকার); }
+  ধরো fr: সংখ্যা = মুক্ত(s.তথ্য);
   s.তথ্য = nd; s.ধারণ = ncap;
   ফেরত সত্য;
 }
@@ -110,6 +117,11 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
 কাজ নিজলেখা_খালি(s: &বদলানো নিজলেখা) -> সংখ্যা { s.আকার = 0; ফেরত 0; }
 কাজ নিজলেখা_মুক্ত(s: &বদলানো নিজলেখা) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(s.তথ্য); s.তথ্য = 0; s.আকার = 0; s.ধারণ = 0; ফেরত a; }
 
+// step36 ফেলেদাও: scope শেষে buffer মুক্ত।
+বাস্তবায়ন ফেলেদাও জন্য নিজলেখা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.তথ্য); আমি.তথ্য = 0; আমি.আকার = 0; আমি.ধারণ = 0; ফেরত a; }
+}
+
 kathamo nijlekha { gopon tottho: songkhya, gopon akar: songkhya, gopon dharon: songkhya }
 kaj nijlekha_notun() -> nijlekha { ferot nijlekha { tottho: 0, akar: 0, dharon: 0 }; }
 kaj nijlekha_shuru(s: &bodlano nijlekha) -> songkhya { s.tottho = 0; s.akar = 0; s.dharon = 0; ferot 0; }
@@ -126,6 +138,7 @@ kaj string_reserve_bl(s: &bodlano nijlekha, need: songkhya) -> bul {
   dhoro nd: songkhya = boraddo(ncap);
   jodi nd == 0 { ferot mittha; }
   onirapod { dhoro c: songkhya = memkopi(nd, s.tottho, s.akar); }
+  dhoro fr: songkhya = mukto(s.tottho);
   s.tottho = nd; s.dharon = ncap;
   ferot sotto;
 }
@@ -163,3 +176,8 @@ kaj nijlekha_chhapao(s: &nijlekha) -> songkhya { ferot std_write_all_bl(1, s.tot
 kaj nijlekha_chhapao_line(s: &nijlekha) -> songkhya { dhoro a: songkhya = nijlekha_chhapao(s); dhoro b: songkhya = chhapao("\n"); ferot a + b; }
 kaj nijlekha_khali(s: &bodlano nijlekha) -> songkhya { s.akar = 0; ferot 0; }
 kaj nijlekha_mukto(s: &bodlano nijlekha) -> songkhya { dhoro a: songkhya = mukto(s.tottho); s.tottho = 0; s.akar = 0; s.dharon = 0; ferot a; }
+
+// step36 FeleDao: scope sheshe buffer mukto.
+bastobayon FeleDao jonno nijlekha {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.tottho); ami.tottho = 0; ami.akar = 0; ami.dharon = 0; ferot a; }
+}

@@ -18,6 +18,7 @@ fn vec_grow<T>(v: &mut Vec<T>) -> bool {
   let nd: i64 = std_alloc(ncap * w * 8);
   if nd == 0 { return false; }
   unsafe { let c: i64 = memcpy(nd, v.data, v.n * w * 8); }
+  let fr: i64 = std_free(v.data);
   v.data = nd; v.cap = ncap;
   return true;
 }
@@ -75,6 +76,13 @@ fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   return true;
 }
 
+// step36 Drop: buffer freed at scope exit (template impl, all T;
+// elements themselves are not dropped). Explicit vec_free first is
+// safe: it zeroes data, drop then frees null.
+impl Drop for Vec {
+  fn drop(&mut self) -> i64 { let a: i64 = std_free(self.data); self.data = 0; self.n = 0; self.cap = 0; return a; }
+}
+
 কাঠামো ভেক্টর<T> { গোপন তথ্য: সংখ্যা, গোপন পরিমাণ: সংখ্যা, গোপন ধারণ: সংখ্যা }
 কাজ ভেক্টর_নতুন<T>() -> ভেক্টর<T> { ফেরত ভেক্টর { তথ্য: 0, পরিমাণ: 0, ধারণ: 0 }; }
 অনিরাপদ কাজ ভেক্টর_তথ্য_ঠিকানা<T>(v: &ভেক্টর<T>) -> সংখ্যা { ফেরত v.তথ্য; }
@@ -91,6 +99,7 @@ fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   ধরো nd: সংখ্যা = বরাদ্দ(ncap * w * 8);
   যদি nd == 0 { ফেরত মিথ্যা; }
   অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, v.তথ্য, v.পরিমাণ * w * 8); }
+  ধরো fr: সংখ্যা = মুক্ত(v.তথ্য);
   v.তথ্য = nd; v.ধারণ = ncap;
   ফেরত সত্য;
 }
@@ -148,6 +157,11 @@ fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   ফেরত সত্য;
 }
 
+// step36 ফেলেদাও: scope শেষে buffer মুক্ত (template impl, সব T)।
+বাস্তবায়ন ফেলেদাও জন্য ভেক্টর {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.তথ্য); আমি.তথ্য = 0; আমি.পরিমাণ = 0; আমি.ধারণ = 0; ফেরত a; }
+}
+
 kathamo vektor<T> { gopon tottho: songkhya, gopon poriman: songkhya, gopon dharon: songkhya }
 kaj vektor_notun<T>() -> vektor<T> { ferot vektor { tottho: 0, poriman: 0, dharon: 0 }; }
 onirapod kaj vektor_tottho_thikana<T>(v: &vektor<T>) -> songkhya { ferot v.tottho; }
@@ -164,6 +178,7 @@ kaj vektor_barao<T>(v: &bodlano vektor<T>) -> bul {
   dhoro nd: songkhya = boraddo(ncap * w * 8);
   jodi nd == 0 { ferot mittha; }
   onirapod { dhoro c: songkhya = memkopi(nd, v.tottho, v.poriman * w * 8); }
+  dhoro fr: songkhya = mukto(v.tottho);
   v.tottho = nd; v.dharon = ncap;
   ferot sotto;
 }
@@ -219,4 +234,9 @@ kaj vektor_tolo_dhar<T>(v: &bodlano vektor<T>, dst: &bodlano T) -> bul {
   v.poriman = v.poriman - 1;
   onirapod { dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + v.poriman * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8); }
   ferot sotto;
+}
+
+// step36 FeleDao: scope sheshe buffer mukto (template impl, shob T).
+bastobayon FeleDao jonno vektor {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.tottho); ami.tottho = 0; ami.poriman = 0; ami.dharon = 0; ferot a; }
 }

@@ -1,0 +1,8 @@
+struct Guard { id: i64 }
+impl Drop for Guard { fn drop(&mut self) -> i64 { return 0; } }
+struct Wrap { inner: Guard }
+fn main() -> i64 {
+  let w: Wrap = Wrap { inner: Guard { id: 1 } };
+  let g: Guard = w.inner;
+  return 42;
+}

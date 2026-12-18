@@ -1,9 +1,21 @@
 // Pirbaba std: allocator (EN/BN/Banglish 1:1:1)
-
-// std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
-// Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
-// step23: alloc/extend hold a spinlock (runtime cell 0) so concurrent
-// threads cannot race brk. Uncontended cost is one CAS + one store.
+//
+// step36: real free/reuse. Every block carries a 16-byte header before
+// the returned pointer: [rounded size, magic]. std_free validates the
+// magic (double-free / foreign pointer returns -1, no corruption),
+// returns large blocks (>= 256 KiB) at the heap top to the kernel
+// via brk shrink, otherwise pushes the block
+// onto a free list (head in runtime cell 1, next pointer in data[0],
+// magic cleared while free). std_alloc reuses a free block when one
+// fits (best fit within 2x+64, scan bounded at 32) and zeroes it, so
+// callers still see zeroed memory; otherwise it extends brk.
+// Honest limits: no splitting/coalescing, header costs 16 bytes per
+// block, oversized free blocks may stay unused, no brk shrink except
+// large top blocks (double-free of a shrunk block faults, as with
+// free() of an mmapped chunk; the guard covers free-list blocks). alloc/extend/free hold a spinlock (runtime
+// cell 0) so concurrent threads cannot race brk or the free list.
+// Runtime cells 0-3 are allocator-owned (lock, free-list head,
+// chunk cur/end).
 fn alloc_lock() -> i64 {
   unsafe {
     let cell: i64 = runtime_cell(0);
@@ -16,109 +28,434 @@ fn alloc_unlock() -> i64 {
 }
 fn std_alloc(bytes: i64) -> i64 {
   if bytes <= 0 { return 0; }
-  let rounded: i64 = (bytes + 15) / 16 * 16;
+  if bytes > 4611686018427387904 { return 0; }
+  let mut rounded: i64 = (bytes + 15) / 16 * 16;
+  if rounded < 16 { rounded = 16; }
   let lk: i64 = alloc_lock();
   let mut out: i64 = 0;
+  let mut reused: i64 = 0;
   unsafe {
-    let base: i64 = syscall(12, 0, 0, 0);
-    if base > 0 {
-      let r: i64 = syscall(12, base + rounded, 0, 0);
-      if r == base + rounded { out = base; }
+    // free-list scan: best fit, bounded
+    let head_cell: i64 = runtime_cell(1);
+    let mut prev: i64 = 0;
+    let mut cur: i64 = load64(head_cell, 0);
+    let mut best: i64 = 0;
+    let mut best_prev: i64 = 0;
+    let mut best_size: i64 = 0;
+    let mut scanned: i64 = 0;
+    while cur != 0 {
+      if scanned >= 32 { cur = 0; }
+      if cur != 0 {
+        let sz: i64 = load64(cur, 0 - 2);
+        if sz >= rounded {
+          if sz <= rounded * 2 + 64 {
+            if best == 0 { best = cur; best_prev = prev; best_size = sz; }
+            if sz < best_size { best = cur; best_prev = prev; best_size = sz; }
+          }
+        }
+        prev = cur;
+        cur = load64(cur, 0);
+        scanned = scanned + 1;
+        if best_size == rounded { cur = 0; }
+      }
+    }
+    if best != 0 {
+      let nxt: i64 = load64(best, 0);
+      if best_prev == 0 { store64(head_cell, 0, nxt); }
+      if best_prev != 0 { store64(best_prev, 0, nxt); }
+      store64(best, 0 - 1, 5785245640850293041);
+      out = best;
+      reused = 1;
+    }
+    if out == 0 {
+      if rounded < 65536 {
+        // small blocks bump inside a 256 KiB brk chunk (cells 2/3 =
+        // chunk cur/end) instead of two brk syscalls per alloc;
+        // large blocks go direct to brk so std_extend can grow them
+        let cur_cell: i64 = runtime_cell(2);
+        let end_cell: i64 = runtime_cell(3);
+        let mut cur: i64 = load64(cur_cell, 0);
+        if cur + 16 + rounded > load64(end_cell, 0) {
+          let base: i64 = syscall(12, 0, 0, 0);
+          if base > 0 {
+            let r: i64 = syscall(12, base + 262144, 0, 0);
+            if r == base + 262144 { cur = base; store64(end_cell, 0, base + 262144); }
+          }
+        }
+        if cur + 16 + rounded <= load64(end_cell, 0) {
+          if cur != 0 {
+            store64(cur, 0, rounded);
+            store64(cur, 1, 5785245640850293041);
+            store64(cur_cell, 0, cur + 16 + rounded);
+            out = cur + 16;
+          }
+        }
+      }
+      if out == 0 {
+        if rounded >= 65536 {
+          let base: i64 = syscall(12, 0, 0, 0);
+          if base > 0 {
+            let r: i64 = syscall(12, base + 16 + rounded, 0, 0);
+            if r == base + 16 + rounded {
+              store64(base, 0, rounded);
+              store64(base, 1, 5785245640850293041);
+              out = base + 16;
+            }
+          }
+        }
+      }
     }
   }
   let un: i64 = alloc_unlock();
+  if reused == 1 {
+    // reused blocks are not kernel-zeroed; restore the zeroed contract
+    unsafe {
+      let mut i: i64 = 0;
+      while i * 8 < rounded { store64(out, i, 0); i = i + 1; }
+    }
+  }
   return out;
 }
-fn std_free(ptr: i64) -> i64 { return 0; }
+// std_free: 0 on success (including ptr == 0), -1 on double-free or a
+// pointer that did not come from std_alloc. The block is reused by a
+// later std_alloc or returned to the kernel when it tops the heap.
+fn std_free(ptr: i64) -> i64 {
+  if ptr == 0 { return 0; }
+  let lk: i64 = alloc_lock();
+  let mut rc: i64 = 0 - 1;
+  unsafe {
+    if load64(ptr, 0 - 1) == 5785245640850293041 {
+      let sz: i64 = load64(ptr, 0 - 2);
+      if sz >= 16 {
+        if sz % 16 == 0 {
+          if sz >= 262144 {
+          let top: i64 = syscall(12, 0, 0, 0);
+          if ptr + sz == top {
+            let r: i64 = syscall(12, ptr - 16, 0, 0);
+            if r == ptr - 16 { rc = 0; }
+          }
+          }
+          if rc != 0 {
+            store64(ptr, 0 - 1, 0);
+            let head_cell: i64 = runtime_cell(1);
+            store64(ptr, 0, load64(head_cell, 0));
+            store64(head_cell, 0, ptr);
+            rc = 0;
+          }
+        }
+      }
+    }
+  }
+  let un: i64 = alloc_unlock();
+  return rc;
+}
 // std_extend: grow the most recent allocation in place by moving brk.
-// Returns ptr when ptr+oldbytes is exactly the current brk top and the
-// extension succeeds (no copy, no extra page faults on abandoned blocks);
-// returns 0 otherwise and the caller falls back to alloc+copy. oldbytes
-// must be the exact size passed to std_alloc (already 16-rounded there).
+// Returns ptr when the block ends exactly at the current brk top and
+// the extension succeeds (no copy, no extra page faults on abandoned
+// blocks); returns 0 otherwise and the caller falls back to
+// alloc+copy+free. The header size is authoritative for the old size.
 fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   if ptr == 0 { return 0; }
   if newbytes <= oldbytes { return ptr; }
+  if newbytes > 4611686018427387904 { return 0; }
+  let rounded: i64 = (newbytes + 15) / 16 * 16;
   let lk: i64 = alloc_lock();
   let mut out: i64 = 0;
   unsafe {
-    let top: i64 = syscall(12, 0, 0, 0);
-    if ptr + oldbytes == top {
-      let r: i64 = syscall(12, ptr + newbytes, 0, 0);
-      if r == ptr + newbytes { out = ptr; }
+    if load64(ptr, 0 - 1) == 5785245640850293041 {
+      let sz: i64 = load64(ptr, 0 - 2);
+      let top: i64 = syscall(12, 0, 0, 0);
+      if ptr + sz == top {
+        let r: i64 = syscall(12, ptr + rounded, 0, 0);
+        if r == ptr + rounded { store64(ptr, 0 - 2, rounded); out = ptr; }
+      }
     }
   }
   let un: i64 = alloc_unlock();
   return out;
 }
 
-// std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
-// Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
+// বরাদ্দ: step36 থেকে আসল মুক্ত/পুনর্ব্যবহার। প্রতিটি ব্লকের আগে ১৬ বাইট
+// header: [rounded আকার, magic]। মুক্ত magic যাচাই করে (দুবার মুক্ত বা
+// বাইরের পয়েন্টার -1 ফেরত, নষ্ট হয় না), ব্লক শীর্ষে থাকলে brk কমায়,
+// নইলে free list-এ রাখে। বরাদ্দ মানানসই free ব্লক পুনর্ব্যবহার করে
+// শূন্য করে দেয়; নইলে brk বাড়ায়। সীমা: splitting/coalescing নেই।
 কাজ বরাদ্দ(bytes: সংখ্যা) -> সংখ্যা {
   যদি bytes <= 0 { ফেরত 0; }
-  ধরো rounded: সংখ্যা = (bytes + 15) / 16 * 16;
+  যদি bytes > 4611686018427387904 { ফেরত 0; }
+  ধরো বদলানো rounded: সংখ্যা = (bytes + 15) / 16 * 16;
+  যদি rounded < 16 { rounded = 16; }
   ধরো lk: সংখ্যা = alloc_lock();
   ধরো বদলানো out: সংখ্যা = 0;
+  ধরো বদলানো reused: সংখ্যা = 0;
   অনিরাপদ {
-    ধরো base: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
-    যদি base > 0 {
-      ধরো r: সংখ্যা = সিস্টেমকল(12, base + rounded, 0, 0);
-      যদি r == base + rounded { out = base; }
+    ধরো head_cell: সংখ্যা = রানটাইম_ঘর(1);
+    ধরো বদলানো prev: সংখ্যা = 0;
+    ধরো বদলানো cur: সংখ্যা = পড়ো৬৪(head_cell, 0);
+    ধরো বদলানো best: সংখ্যা = 0;
+    ধরো বদলানো best_prev: সংখ্যা = 0;
+    ধরো বদলানো best_size: সংখ্যা = 0;
+    ধরো বদলানো scanned: সংখ্যা = 0;
+    যতক্ষণ cur != 0 {
+      যদি scanned >= 32 { cur = 0; }
+      যদি cur != 0 {
+        ধরো sz: সংখ্যা = পড়ো৬৪(cur, 0 - 2);
+        যদি sz >= rounded {
+          যদি sz <= rounded * 2 + 64 {
+            যদি best == 0 { best = cur; best_prev = prev; best_size = sz; }
+            যদি sz < best_size { best = cur; best_prev = prev; best_size = sz; }
+          }
+        }
+        prev = cur;
+        cur = পড়ো৬৪(cur, 0);
+        scanned = scanned + 1;
+        যদি best_size == rounded { cur = 0; }
+      }
+    }
+    যদি best != 0 {
+      ধরো nxt: সংখ্যা = পড়ো৬৪(best, 0);
+      যদি best_prev == 0 { লেখো৬৪(head_cell, 0, nxt); }
+      যদি best_prev != 0 { লেখো৬৪(best_prev, 0, nxt); }
+      লেখো৬৪(best, 0 - 1, 5785245640850293041);
+      out = best;
+      reused = 1;
+    }
+    যদি out == 0 {
+      যদি rounded < 65536 {
+        ধরো cur_cell: সংখ্যা = রানটাইম_ঘর(2);
+        ধরো end_cell: সংখ্যা = রানটাইম_ঘর(3);
+        ধরো বদলানো cur: সংখ্যা = পড়ো৬৪(cur_cell, 0);
+        যদি cur + 16 + rounded > পড়ো৬৪(end_cell, 0) {
+          ধরো base: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+          যদি base > 0 {
+            ধরো r: সংখ্যা = সিস্টেমকল(12, base + 262144, 0, 0);
+            যদি r == base + 262144 { cur = base; লেখো৬৪(end_cell, 0, base + 262144); }
+          }
+        }
+        যদি cur + 16 + rounded <= পড়ো৬৪(end_cell, 0) {
+          যদি cur != 0 {
+            লেখো৬৪(cur, 0, rounded);
+            লেখো৬৪(cur, 1, 5785245640850293041);
+            লেখো৬৪(cur_cell, 0, cur + 16 + rounded);
+            out = cur + 16;
+          }
+        }
+      }
+      যদি out == 0 {
+        যদি rounded >= 65536 {
+          ধরো base: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+          যদি base > 0 {
+            ধরো r: সংখ্যা = সিস্টেমকল(12, base + 16 + rounded, 0, 0);
+            যদি r == base + 16 + rounded {
+              লেখো৬৪(base, 0, rounded);
+              লেখো৬৪(base, 1, 5785245640850293041);
+              out = base + 16;
+            }
+          }
+        }
+      }
     }
   }
   ধরো un: সংখ্যা = alloc_unlock();
+  যদি reused == 1 {
+    অনিরাপদ {
+      ধরো বদলানো i: সংখ্যা = 0;
+      যতক্ষণ i * 8 < rounded { লেখো৬৪(out, i, 0); i = i + 1; }
+    }
+  }
   ফেরত out;
 }
-কাজ মুক্ত(ptr: সংখ্যা) -> সংখ্যা { ফেরত 0; }
+// মুক্ত: সফল হলে 0 (ptr == 0 সহ), দুবার মুক্ত/বাইরের পয়েন্টারে -1।
+কাজ মুক্ত(ptr: সংখ্যা) -> সংখ্যা {
+  যদি ptr == 0 { ফেরত 0; }
+  ধরো lk: সংখ্যা = alloc_lock();
+  ধরো বদলানো rc: সংখ্যা = 0 - 1;
+  অনিরাপদ {
+    যদি পড়ো৬৪(ptr, 0 - 1) == 5785245640850293041 {
+      ধরো sz: সংখ্যা = পড়ো৬৪(ptr, 0 - 2);
+      যদি sz >= 16 {
+        যদি sz % 16 == 0 {
+          যদি sz >= 262144 {
+          ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+          যদি ptr + sz == top {
+            ধরো r: সংখ্যা = সিস্টেমকল(12, ptr - 16, 0, 0);
+            যদি r == ptr - 16 { rc = 0; }
+          }
+          }
+          যদি rc != 0 {
+            লেখো৬৪(ptr, 0 - 1, 0);
+            ধরো head_cell: সংখ্যা = রানটাইম_ঘর(1);
+            লেখো৬৪(ptr, 0, পড়ো৬৪(head_cell, 0));
+            লেখো৬৪(head_cell, 0, ptr);
+            rc = 0;
+          }
+        }
+      }
+    }
+  }
+  ধরো un: সংখ্যা = alloc_unlock();
+  ফেরত rc;
+}
 // বরাদ্দ_প্রসার: সবচেয়ে সাম্প্রতিক বরাদ্দ brk সরিয়ে জায়গায় বাড়ায়।
-// ptr+oldbytes ঠিক বর্তমান brk শীর্ষ হলে ptr ফেরত (কপি নেই, পরিত্যক্ত
-// ব্লকে বাড়তি page fault নেই); নইলে 0, ডাককারী alloc+copy-তে ফিরবে।
 কাজ বরাদ্দ_প্রসার(ptr: সংখ্যা, oldbytes: সংখ্যা, newbytes: সংখ্যা) -> সংখ্যা {
   যদি ptr == 0 { ফেরত 0; }
   যদি newbytes <= oldbytes { ফেরত ptr; }
+  যদি newbytes > 4611686018427387904 { ফেরত 0; }
+  ধরো rounded: সংখ্যা = (newbytes + 15) / 16 * 16;
   ধরো lk: সংখ্যা = alloc_lock();
   ধরো বদলানো out: সংখ্যা = 0;
   অনিরাপদ {
-    ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
-    যদি ptr + oldbytes == top {
-      ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + newbytes, 0, 0);
-      যদি r == ptr + newbytes { out = ptr; }
+    যদি পড়ো৬৪(ptr, 0 - 1) == 5785245640850293041 {
+      ধরো sz: সংখ্যা = পড়ো৬৪(ptr, 0 - 2);
+      ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+      যদি ptr + sz == top {
+        ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + rounded, 0, 0);
+        যদি r == ptr + rounded { লেখো৬৪(ptr, 0 - 2, rounded); out = ptr; }
+      }
     }
   }
   ধরো un: সংখ্যা = alloc_unlock();
   ফেরত out;
 }
 
-// std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
-// Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
+// boraddo: step36 theke ashol mukto/punorbyabohar. Proti block-er age
+// 16 byte header: [rounded akar, magic]. mukto magic jachai kore
+// (dubar mukto ba bairer pointer -1 ferot), block shirshe thakle brk
+// komay, noile free list-e rakhe. boraddo manansoi free block
+// punorbyabohar kore shunno kore dey; noile brk baray. Shima:
+// splitting/coalescing nai.
 kaj boraddo(bytes: songkhya) -> songkhya {
   jodi bytes <= 0 { ferot 0; }
-  dhoro rounded: songkhya = (bytes + 15) / 16 * 16;
+  jodi bytes > 4611686018427387904 { ferot 0; }
+  dhoro bodlano rounded: songkhya = (bytes + 15) / 16 * 16;
+  jodi rounded < 16 { rounded = 16; }
   dhoro lk: songkhya = alloc_lock();
   dhoro bodlano out: songkhya = 0;
+  dhoro bodlano reused: songkhya = 0;
   onirapod {
-    dhoro base: songkhya = systemcall(12, 0, 0, 0);
-    jodi base > 0 {
-      dhoro r: songkhya = systemcall(12, base + rounded, 0, 0);
-      jodi r == base + rounded { out = base; }
+    dhoro head_cell: songkhya = runtime_ghor(1);
+    dhoro bodlano prev: songkhya = 0;
+    dhoro bodlano cur: songkhya = poro64(head_cell, 0);
+    dhoro bodlano best: songkhya = 0;
+    dhoro bodlano best_prev: songkhya = 0;
+    dhoro bodlano best_size: songkhya = 0;
+    dhoro bodlano scanned: songkhya = 0;
+    jotokkhon cur != 0 {
+      jodi scanned >= 32 { cur = 0; }
+      jodi cur != 0 {
+        dhoro sz: songkhya = poro64(cur, 0 - 2);
+        jodi sz >= rounded {
+          jodi sz <= rounded * 2 + 64 {
+            jodi best == 0 { best = cur; best_prev = prev; best_size = sz; }
+            jodi sz < best_size { best = cur; best_prev = prev; best_size = sz; }
+          }
+        }
+        prev = cur;
+        cur = poro64(cur, 0);
+        scanned = scanned + 1;
+        jodi best_size == rounded { cur = 0; }
+      }
+    }
+    jodi best != 0 {
+      dhoro nxt: songkhya = poro64(best, 0);
+      jodi best_prev == 0 { lekho64(head_cell, 0, nxt); }
+      jodi best_prev != 0 { lekho64(best_prev, 0, nxt); }
+      lekho64(best, 0 - 1, 5785245640850293041);
+      out = best;
+      reused = 1;
+    }
+    jodi out == 0 {
+      jodi rounded < 65536 {
+        dhoro cur_cell: songkhya = runtime_ghor(2);
+        dhoro end_cell: songkhya = runtime_ghor(3);
+        dhoro bodlano cur: songkhya = poro64(cur_cell, 0);
+        jodi cur + 16 + rounded > poro64(end_cell, 0) {
+          dhoro base: songkhya = systemcall(12, 0, 0, 0);
+          jodi base > 0 {
+            dhoro r: songkhya = systemcall(12, base + 262144, 0, 0);
+            jodi r == base + 262144 { cur = base; lekho64(end_cell, 0, base + 262144); }
+          }
+        }
+        jodi cur + 16 + rounded <= poro64(end_cell, 0) {
+          jodi cur != 0 {
+            lekho64(cur, 0, rounded);
+            lekho64(cur, 1, 5785245640850293041);
+            lekho64(cur_cell, 0, cur + 16 + rounded);
+            out = cur + 16;
+          }
+        }
+      }
+      jodi out == 0 {
+        jodi rounded >= 65536 {
+          dhoro base: songkhya = systemcall(12, 0, 0, 0);
+          jodi base > 0 {
+            dhoro r: songkhya = systemcall(12, base + 16 + rounded, 0, 0);
+            jodi r == base + 16 + rounded {
+              lekho64(base, 0, rounded);
+              lekho64(base, 1, 5785245640850293041);
+              out = base + 16;
+            }
+          }
+        }
+      }
     }
   }
   dhoro un: songkhya = alloc_unlock();
+  jodi reused == 1 {
+    onirapod {
+      dhoro bodlano i: songkhya = 0;
+      jotokkhon i * 8 < rounded { lekho64(out, i, 0); i = i + 1; }
+    }
+  }
   ferot out;
 }
-kaj mukto(ptr: songkhya) -> songkhya { ferot 0; }
+// mukto: shofol hole 0 (ptr == 0 shoho), dubar mukto/baire -1.
+kaj mukto(ptr: songkhya) -> songkhya {
+  jodi ptr == 0 { ferot 0; }
+  dhoro lk: songkhya = alloc_lock();
+  dhoro bodlano rc: songkhya = 0 - 1;
+  onirapod {
+    jodi poro64(ptr, 0 - 1) == 5785245640850293041 {
+      dhoro sz: songkhya = poro64(ptr, 0 - 2);
+      jodi sz >= 16 {
+        jodi sz % 16 == 0 {
+          jodi sz >= 262144 {
+          dhoro top: songkhya = systemcall(12, 0, 0, 0);
+          jodi ptr + sz == top {
+            dhoro r: songkhya = systemcall(12, ptr - 16, 0, 0);
+            jodi r == ptr - 16 { rc = 0; }
+          }
+          }
+          jodi rc != 0 {
+            lekho64(ptr, 0 - 1, 0);
+            dhoro head_cell: songkhya = runtime_ghor(1);
+            lekho64(ptr, 0, poro64(head_cell, 0));
+            lekho64(head_cell, 0, ptr);
+            rc = 0;
+          }
+        }
+      }
+    }
+  }
+  dhoro un: songkhya = alloc_unlock();
+  ferot rc;
+}
 // boraddo_prosar: shobcheye samprotik boraddo brk shoriye jaygay baray.
-// ptr+oldbytes thik bortoman brk shirsho hole ptr ferot (kopi nei,
-// porityokto block-e barti page fault nei); noile 0, dakkari alloc+copy-te firbe.
 kaj boraddo_prosar(ptr: songkhya, oldbytes: songkhya, newbytes: songkhya) -> songkhya {
   jodi ptr == 0 { ferot 0; }
   jodi newbytes <= oldbytes { ferot ptr; }
+  jodi newbytes > 4611686018427387904 { ferot 0; }
+  dhoro rounded: songkhya = (newbytes + 15) / 16 * 16;
   dhoro lk: songkhya = alloc_lock();
   dhoro bodlano out: songkhya = 0;
   onirapod {
-    dhoro top: songkhya = systemcall(12, 0, 0, 0);
-    jodi ptr + oldbytes == top {
-      dhoro r: songkhya = systemcall(12, ptr + newbytes, 0, 0);
-      jodi r == ptr + newbytes { out = ptr; }
+    jodi poro64(ptr, 0 - 1) == 5785245640850293041 {
+      dhoro sz: songkhya = poro64(ptr, 0 - 2);
+      dhoro top: songkhya = systemcall(12, 0, 0, 0);
+      jodi ptr + sz == top {
+        dhoro r: songkhya = systemcall(12, ptr + rounded, 0, 0);
+        jodi r == ptr + rounded { lekho64(ptr, 0 - 2, rounded); out = ptr; }
+      }
     }
   }
   dhoro un: songkhya = alloc_unlock();

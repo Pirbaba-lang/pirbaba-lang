@@ -1,0 +1,2 @@
+impl Drop for i64 { fn drop(&mut self) -> i64 { return 0; } }
+fn main() -> i64 { return 42; }

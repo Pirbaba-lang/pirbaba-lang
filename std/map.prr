@@ -59,6 +59,7 @@ fn map_grow<K, V>(m: &mut Map<K, V>) -> bool {
       j = j + 1;
     }
   }
+  let fk: i64 = std_free(m.keys); let fv: i64 = std_free(m.vals);
   m.keys = nk; m.vals = nv; m.cap = ncap;
   return true;
 }
@@ -156,7 +157,12 @@ fn map_remove<K, V>(m: &mut Map<K, V>, k: K) -> bool {
   }
   return false;
 }
-fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return 0; }
+fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { let a: i64 = std_free(m.keys); let b: i64 = std_free(m.vals); m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return a + b; }
+
+// step36 Drop: keys/vals buffers freed at scope exit (template impl).
+impl Drop for Map {
+  fn drop(&mut self) -> i64 { let a: i64 = std_free(self.keys); let b: i64 = std_free(self.vals); self.keys = 0; self.vals = 0; self.n = 0; self.cap = 0; return a + b; }
+}
 
 কাঠামো মানচিত্র<K, V> { গোপন চাবি: সংখ্যা, গোপন মান: সংখ্যা, গোপন পরিমাণ: সংখ্যা, গোপন ধারণ: সংখ্যা }
 কাজ মানচিত্র_নতুন<K, V>() -> মানচিত্র<K, V> { ফেরত মানচিত্র { চাবি: 0, মান: 0, পরিমাণ: 0, ধারণ: 0 }; }
@@ -214,6 +220,7 @@ fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m
       j = j + 1;
     }
   }
+  ধরো fk: সংখ্যা = মুক্ত(m.চাবি); ধরো fv: সংখ্যা = মুক্ত(m.মান);
   m.চাবি = nk; m.মান = nv; m.ধারণ = ncap;
   ফেরত সত্য;
 }
@@ -311,7 +318,12 @@ fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m
   }
   ফেরত মিথ্যা;
 }
-কাজ মানচিত্র_মুক্ত<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা { m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0; ফেরত 0; }
+কাজ মানচিত্র_মুক্ত<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(m.চাবি); ধরো b: সংখ্যা = মুক্ত(m.মান); m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0; ফেরত a + b; }
+
+// step36 ফেলেদাও: scope শেষে চাবি/মান buffer মুক্ত।
+বাস্তবায়ন ফেলেদাও জন্য মানচিত্র {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.চাবি); ধরো b: সংখ্যা = মুক্ত(আমি.মান); আমি.চাবি = 0; আমি.মান = 0; আমি.পরিমাণ = 0; আমি.ধারণ = 0; ফেরত a + b; }
+}
 
 kathamo manchitro<K, V> { gopon chabi: songkhya, gopon man: songkhya, gopon poriman: songkhya, gopon dharon: songkhya }
 kaj manchitro_notun<K, V>() -> manchitro<K, V> { ferot manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 }; }
@@ -369,6 +381,7 @@ kaj map_grow_bl<K, V>(m: &bodlano manchitro<K, V>) -> bul {
       j = j + 1;
     }
   }
+  dhoro fk: songkhya = mukto(m.chabi); dhoro fv: songkhya = mukto(m.man);
   m.chabi = nk; m.man = nv; m.dharon = ncap;
   ferot sotto;
 }
@@ -466,4 +479,9 @@ kaj manchitro_sorao<K, V>(m: &bodlano manchitro<K, V>, k: K) -> bul {
   }
   ferot mittha;
 }
-kaj manchitro_mukto<K, V>(m: &bodlano manchitro<K, V>) -> songkhya { m.chabi = 0; m.man = 0; m.poriman = 0; m.dharon = 0; ferot 0; }
+kaj manchitro_mukto<K, V>(m: &bodlano manchitro<K, V>) -> songkhya { dhoro a: songkhya = mukto(m.chabi); dhoro b: songkhya = mukto(m.man); m.chabi = 0; m.man = 0; m.poriman = 0; m.dharon = 0; ferot a + b; }
+
+// step36 FeleDao: scope sheshe chabi/man buffer mukto.
+bastobayon FeleDao jonno manchitro {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.chabi); dhoro b: songkhya = mukto(ami.man); ami.chabi = 0; ami.man = 0; ami.poriman = 0; ami.dharon = 0; ferot a + b; }
+}

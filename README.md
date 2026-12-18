@@ -303,4 +303,32 @@ bridge remains, generic constructors need turbofish, unsafe forges
 by design. 536 tests, stage2==stage3 asm+ELF byte-identical; bench
 run2 all <=1.00 both stages (geomean stage0 0.906x, stage1 0.936x),
 compile fib 7.3ms vs gcc 85.8ms. Verdict stays **NOT_READY** for
-1.0 — next gaps: Drop, borrow CFG, float, generic methods.
+1.0 — next gaps: borrow CFG, float, generic methods.
+
+## Drop + allocator free/reuse (step36)
+Compiler-known `Drop`/`FeleDao`/`ফেলেদাও` trait, method
+`drop`/`fele_dao`/`ফেলে_দাও` (`fn drop(&mut self) -> i64`, safe
+only, no trait declaration) in both compilers 1:1:1. Droppable
+struct locals drop at scope exit (fallthrough/return/`?`/break/
+continue), LIFO interleaved with defer; own drop then fields in
+declaration order; overwrite drops the old value; moved-from does
+not drop; explicit `x.drop()` rejects; `forget(x)`/`bhule_jao(x)`/
+`ভুলে_যাও(x)` suppresses drop. Template Drop impl
+(`impl Drop for Vec`) covers all instantiations. Std owners drop:
+Vec/Map/String/Box/Atomic/Mutex free, Thread detaches, Channel
+closes (buffer leaked), Tcp* close fd. Allocator: 16 B header,
+magic-checked `std_free` (double-free -1), free-list reuse zeroed,
+small blocks chunk-bumped (256 KiB), large direct brk +
+`std_extend`, large top shrink; grow frees old buffers; gap66
+arena-leak characterization test rewritten as alloc_reuse.
+Honest limits: no drop for temporaries/array/enum/Option/Result
+locals/closure env/Task, conditional move leaks, no unwinding on
+trap, Vec/Map elements not dropped, no splitting/coalescing.
+565 tests, stage2==stage3 asm+ELF byte-identical. Bench three
+full runs (median-of-21): geomean stage0 0.931/0.963/0.935x,
+stage1 0.942/0.919/0.968x vs gcc -O2 (stdlib/threads/async cross
+1.00 in some runs, VM noise); compile fib single-binary ~7.5ms vs
+gcc ~86ms, stage1 self ~420ms. Alloc/free 64 B pair ~79ms per 1M
+vs glibc malloc/free ~1ms (spinlock + zeroing, no tcache).
+Verdict stays **NOT_READY** for 1.0 — next gaps: borrow CFG,
+float, generic methods.

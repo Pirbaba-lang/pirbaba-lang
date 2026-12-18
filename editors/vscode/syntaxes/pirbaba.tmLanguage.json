@@ -23,7 +23,7 @@
       { "name": "keyword.control.pirbaba",
         "match": "\\b(fn|let|return|if|else|while|for|match|break|continue|kaj|dhoro|ferot|jodi|nahole|jotokkhon|jonno|milao|thamo|choluk)\\b|কাজ|ধরো|ফেরত|যদি|নাহলে|যতক্ষণ|জন্য|মেলাও|থামো|চলুক" },
       { "name": "storage.modifier.pirbaba",
-        "match": "\\b(mut|unsafe|inline|decl|defer|dyn|priv|bodlano|onirapod|shorashori|ghoshona|sheshe_koro|choloman|gopon)\\b|বদলানো|অনিরাপদ|সরাসরি|ঘোষণা|শেষে_করো|চলমান|গোপন" },
+        "match": "\\b(mut|unsafe|inline|decl|defer|dyn|priv|bodlano|onirapod|shorashori|ghoshona|sheshe_koro|choloman|gopon|Drop|FeleDao|forget|bhule_jao)\\b|বদলানো|অনিরাপদ|সরাসরি|ঘোষণা|শেষে_করো|চলমান|গোপন|ফেলেদাও|ভুলে_যাও" },
       { "name": "storage.type.pirbaba",
         "match": "\\b(struct|enum|trait|impl|mod|use|kathamo|talika|gun|bastobayon|module|byabohar)\\b|কাঠামো|তালিকা|গুণ|বাস্তবায়ন|মডিউল|ব্যবহার" },
       { "name": "constant.language.pirbaba",

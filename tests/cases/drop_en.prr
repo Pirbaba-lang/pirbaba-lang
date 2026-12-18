@@ -1,0 +1,191 @@
+// step36 Drop: scope-exit drop, LIFO + defer interleave, move/return/
+// overwrite/break/continue/? paths, nested fields, match binding,
+// std owner (Vec) auto-free + allocator reuse. Sequence log in
+// runtime cell 7: each drop appends its id digit (seq = seq*10+id).
+use std;
+struct Guard { id: i64 }
+impl Drop for Guard {
+  fn drop(&mut self) -> i64 {
+    unsafe {
+      let c: i64 = runtime_cell(7);
+      store64(c, 0, load64(c, 0) * 10 + self.id);
+    }
+    return 0;
+  }
+}
+struct Outer { inner: Guard, tag: i64 }
+impl Drop for Outer {
+  fn drop(&mut self) -> i64 {
+    unsafe {
+      let c: i64 = runtime_cell(7);
+      store64(c, 0, load64(c, 0) * 10 + self.tag);
+    }
+    return 0;
+  }
+}
+struct Wrap { inner: Guard }
+fn seq() -> i64 { unsafe { return load64(runtime_cell(7), 0); } }
+fn reset() -> i64 { unsafe { store64(runtime_cell(7), 0, 0); } return 0; }
+fn mark9() -> i64 {
+  unsafe {
+    let c: i64 = runtime_cell(7);
+    store64(c, 0, load64(c, 0) * 10 + 9);
+  }
+  return 0;
+}
+fn make5() -> Guard { let g: Guard = Guard { id: 5 }; return g; }
+fn half() -> Option<i64> { return None; }
+fn try_q() -> Option<i64> {
+  let g: Guard = Guard { id: 3 };
+  let v: i64 = half()?;
+  return Some(v);
+}
+fn bounded<T: Drop>(x: &T) -> i64 { return 1; }
+inline fn inlined() -> i64 { let g: Guard = Guard { id: 4 }; return 0; }
+fn main() -> i64 {
+  // 1. LIFO block exit: b(2) then a(1)
+  let r0: i64 = reset();
+  if true {
+    let a: Guard = Guard { id: 1 };
+    let b: Guard = Guard { id: 2 };
+    if seq() != 0 { return 1; }
+  }
+  if seq() != 21 { return 2; }
+  // 2. defer interleave: defer registered after a runs before a drops
+  let r1: i64 = reset();
+  if true {
+    let a: Guard = Guard { id: 3 };
+    defer mark9();
+  }
+  if seq() != 93 { return 3; }
+  // 3. move: only q drops, once
+  let r2: i64 = reset();
+  if true {
+    let p: Guard = Guard { id: 4 };
+    let q: Guard = p;
+  }
+  if seq() != 4 { return 4; }
+  // 4. return move: no drop inside make5, drop at caller block exit
+  let r3: i64 = reset();
+  if true {
+    let g: Guard = make5();
+    if seq() != 0 { return 5; }
+  }
+  if seq() != 5 { return 6; }
+  // 5. overwrite drops old value at assignment, new at exit
+  let r4: i64 = reset();
+  if true {
+    let mut p: Guard = Guard { id: 6 };
+    p = Guard { id: 7 };
+    if seq() != 6 { return 7; }
+  }
+  if seq() != 67 { return 8; }
+  // 6. loop: drop each iteration, continue + break paths
+  let r5: i64 = reset();
+  let mut i: i64 = 0;
+  while i < 3 {
+    let g: Guard = Guard { id: 8 };
+    i = i + 1;
+    if i == 2 { continue; }
+    if i == 3 { break; }
+  }
+  if seq() != 888 { return 9; }
+  // 7. ? early return drops locals
+  let r6: i64 = reset();
+  let o: Option<i64> = try_q();
+  match o { Some(v) => { return 10; } None => { } }
+  if seq() != 3 { return 11; }
+  // 8. nested: Outer drop (tag 1) before field Guard drop (2)
+  let r7: i64 = reset();
+  if true {
+    let o2: Outer = Outer { inner: Guard { id: 2 }, tag: 1 };
+  }
+  if seq() != 12 { return 12; }
+  // 9. field-only droppable (Wrap has no Drop impl): field drops
+  let r8: i64 = reset();
+  if true {
+    let w: Wrap = Wrap { inner: Guard { id: 6 } };
+  }
+  if seq() != 6 { return 13; }
+  // 10. struct-literal move-in: p moved into Wrap, drops once via field
+  let r9: i64 = reset();
+  if true {
+    let p: Guard = Guard { id: 7 };
+    let w: Wrap = Wrap { inner: p };
+  }
+  if seq() != 7 { return 14; }
+  // 11. match binding drops at arm end; scrutinee moved
+  let r10: i64 = reset();
+  let og: Option<Guard> = Some(Guard { id: 8 });
+  match og { Some(g) => { if seq() != 0 { return 15; } } None => { return 16; } }
+  if seq() != 8 { return 17; }
+  // 12. shadow: inner drops at inner exit, outer at outer exit
+  let r11: i64 = reset();
+  if true {
+    let s: Guard = Guard { id: 1 };
+    if true {
+      let s: Guard = Guard { id: 2 };
+    }
+    if seq() != 2 { return 18; }
+  }
+  if seq() != 21 { return 19; }
+  // 13. std owner: Vec drops at block exit, buffer reused by alloc
+  let mut vdata: i64 = 0;
+  if true {
+    let mut v: Vec<i64> = vec_new::<i64>();
+    let a: i64 = vec_init(&mut v);
+    let p: i64 = vec_push(&mut v, 42);
+    unsafe { vdata = vec_data_ptr(&v); }
+    if vec_at(&v, 0) != 42 { return 20; }
+  }
+  let reuse: i64 = std_alloc(64);
+  if reuse != vdata { return 21; }
+  let fr: i64 = std_free(reuse);
+  // 14. explicit free then drop: no double-free
+  if true {
+    let mut v2: Vec<i64> = vec_new::<i64>();
+    let a2: i64 = vec_init(&mut v2);
+    let p2: i64 = vec_push(&mut v2, 1);
+    let f2: i64 = vec_free(&mut v2);
+  }
+  // 15. String/Map/Box drop without explicit free (reuse smoke)
+  let mut i2: i64 = 0;
+  while i2 < 100 {
+    let mut s: String = string_new();
+    let si: i64 = string_init(&mut s);
+    let ok: bool = string_push_str(&mut s, "pirbaba");
+    let mut m: Map<i64, i64> = map_new::<i64, i64>();
+    let mi: i64 = map_init(&mut m);
+    let mp: bool = map_put(&mut m, i2, i2 * 2);
+    let mut b: Box = box_new();
+    let bi: bool = box_init(&mut b, i2);
+    i2 = i2 + 1;
+  }
+  // 16. forget: drop suppressed, ownership leaked on purpose
+  let r12: i64 = reset();
+  if true {
+    let g: Guard = Guard { id: 9 };
+    forget(g);
+  }
+  if seq() != 0 { return 22; }
+  // 17. field overwrite drops old field value
+  let r13: i64 = reset();
+  if true {
+    let mut w: Wrap = Wrap { inner: Guard { id: 1 } };
+    w.inner = Guard { id: 2 };
+    if seq() != 1 { return 23; }
+  }
+  if seq() != 12 { return 24; }
+  // 18. droppable local inside inlined fn drops at inline exit
+  let r14: i64 = reset();
+  let ib: i64 = inlined();
+  if seq() != 4 { return 25; }
+  // 19. T: Drop bound satisfied
+  let r15: i64 = reset();
+  if true {
+    let g: Guard = Guard { id: 5 };
+    let ok: i64 = bounded(&g);
+  }
+  if seq() != 5 { return 26; }
+  return 42;
+}

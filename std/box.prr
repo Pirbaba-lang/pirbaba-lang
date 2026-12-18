@@ -20,6 +20,11 @@ inline fn box_set(b: &mut Box, x: i64) -> bool {
 }
 fn box_free(b: &mut Box) -> i64 { let a: i64 = std_free(b.ptr); b.ptr = 0; return a; }
 
+// step36 Drop: allocation freed at scope exit.
+impl Drop for Box {
+  fn drop(&mut self) -> i64 { let a: i64 = std_free(self.ptr); self.ptr = 0; return a; }
+}
+
 কাঠামো বাক্স { গোপন ঠিকানা: সংখ্যা }
 কাজ বাক্স_নতুন() -> বাক্স { ফেরত বাক্স { ঠিকানা: 0 }; }
 কাজ বাক্স_শুরু(b: &বদলানো বাক্স, x: সংখ্যা) -> বুল {
@@ -39,6 +44,11 @@ fn box_free(b: &mut Box) -> i64 { let a: i64 = std_free(b.ptr); b.ptr = 0; retur
 }
 কাজ বাক্স_মুক্ত(b: &বদলানো বাক্স) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(b.ঠিকানা); b.ঠিকানা = 0; ফেরত a; }
 
+// step36 ফেলেদাও: scope শেষে বরাদ্দ মুক্ত।
+বাস্তবায়ন ফেলেদাও জন্য বাক্স {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.ঠিকানা); আমি.ঠিকানা = 0; ফেরত a; }
+}
+
 kathamo baksho { gopon thikana: songkhya }
 kaj baksho_notun() -> baksho { ferot baksho { thikana: 0 }; }
 kaj baksho_shuru(b: &bodlano baksho, x: songkhya) -> bul {
@@ -57,3 +67,8 @@ shorashori kaj baksho_boshao(b: &bodlano baksho, x: songkhya) -> bul {
   ferot sotto;
 }
 kaj baksho_mukto(b: &bodlano baksho) -> songkhya { dhoro a: songkhya = mukto(b.thikana); b.thikana = 0; ferot a; }
+
+// step36 FeleDao: scope sheshe boraddo mukto.
+bastobayon FeleDao jonno baksho {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.thikana); ami.thikana = 0; ferot a; }
+}

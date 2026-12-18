@@ -1,0 +1,152 @@
+// step36 FeleDao: scope sheshe drop, LIFO + defer, move/return/
+// overwrite/loop/? poth, nested field, match binding, Vec auto-free.
+byabohar std;
+kathamo pahara { porichoy: songkhya }
+bastobayon FeleDao jonno pahara {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod {
+      dhoro c: songkhya = runtime_ghor(7);
+      lekho64(c, 0, poro64(c, 0) * 10 + ami.porichoy);
+    }
+    ferot 0;
+  }
+}
+kathamo bairer { bhitor: pahara, tag: songkhya }
+bastobayon FeleDao jonno bairer {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod {
+      dhoro c: songkhya = runtime_ghor(7);
+      lekho64(c, 0, poro64(c, 0) * 10 + ami.tag);
+    }
+    ferot 0;
+  }
+}
+kathamo morok { bhitor: pahara }
+kaj krom() -> songkhya { onirapod { ferot poro64(runtime_ghor(7), 0); } }
+kaj shunno() -> songkhya { onirapod { lekho64(runtime_ghor(7), 0, 0); } ferot 0; }
+kaj chinho9() -> songkhya {
+  onirapod {
+    dhoro c: songkhya = runtime_ghor(7);
+    lekho64(c, 0, poro64(c, 0) * 10 + 9);
+  }
+  ferot 0;
+}
+kaj banao5() -> pahara { dhoro g: pahara = pahara { porichoy: 5 }; ferot g; }
+kaj ordhek() -> bikolpo<songkhya> { ferot nei; }
+kaj cheshta() -> bikolpo<songkhya> {
+  dhoro g: pahara = pahara { porichoy: 3 };
+  dhoro v: songkhya = ordhek()?;
+  ferot kichu(v);
+}
+kaj bandha<T: FeleDao>(x: &T) -> songkhya { ferot 1; }
+shorashori kaj bhitore() -> songkhya { dhoro g: pahara = pahara { porichoy: 4 }; ferot 0; }
+kaj mul() -> songkhya {
+  dhoro r0: songkhya = shunno();
+  jodi sotto {
+    dhoro a: pahara = pahara { porichoy: 1 };
+    dhoro b: pahara = pahara { porichoy: 2 };
+    jodi krom() != 0 { ferot 1; }
+  }
+  jodi krom() != 21 { ferot 2; }
+  dhoro r1: songkhya = shunno();
+  jodi sotto {
+    dhoro a: pahara = pahara { porichoy: 3 };
+    sheshe_koro chinho9();
+  }
+  jodi krom() != 93 { ferot 3; }
+  dhoro r2: songkhya = shunno();
+  jodi sotto {
+    dhoro p: pahara = pahara { porichoy: 4 };
+    dhoro q: pahara = p;
+  }
+  jodi krom() != 4 { ferot 4; }
+  dhoro r3: songkhya = shunno();
+  jodi sotto {
+    dhoro g: pahara = banao5();
+    jodi krom() != 0 { ferot 5; }
+  }
+  jodi krom() != 5 { ferot 6; }
+  dhoro r4: songkhya = shunno();
+  jodi sotto {
+    dhoro bodlano p: pahara = pahara { porichoy: 6 };
+    p = pahara { porichoy: 7 };
+    jodi krom() != 6 { ferot 7; }
+  }
+  jodi krom() != 67 { ferot 8; }
+  dhoro r5: songkhya = shunno();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 3 {
+    dhoro g: pahara = pahara { porichoy: 8 };
+    i = i + 1;
+    jodi i == 2 { choluk; }
+    jodi i == 3 { thamo; }
+  }
+  jodi krom() != 888 { ferot 9; }
+  dhoro r6: songkhya = shunno();
+  dhoro o: bikolpo<songkhya> = cheshta();
+  milao o { kichu(v) => { ferot 10; } nei => { } }
+  jodi krom() != 3 { ferot 11; }
+  dhoro r7: songkhya = shunno();
+  jodi sotto {
+    dhoro o2: bairer = bairer { bhitor: pahara { porichoy: 2 }, tag: 1 };
+  }
+  jodi krom() != 12 { ferot 12; }
+  dhoro r8: songkhya = shunno();
+  jodi sotto {
+    dhoro w: morok = morok { bhitor: pahara { porichoy: 6 } };
+  }
+  jodi krom() != 6 { ferot 13; }
+  dhoro r9: songkhya = shunno();
+  jodi sotto {
+    dhoro p: pahara = pahara { porichoy: 7 };
+    dhoro w: morok = morok { bhitor: p };
+  }
+  jodi krom() != 7 { ferot 14; }
+  dhoro r10: songkhya = shunno();
+  dhoro og: bikolpo<pahara> = kichu(pahara { porichoy: 8 });
+  milao og { kichu(g) => { jodi krom() != 0 { ferot 15; } } nei => { ferot 16; } }
+  jodi krom() != 8 { ferot 17; }
+  dhoro r11: songkhya = shunno();
+  jodi sotto {
+    dhoro s: pahara = pahara { porichoy: 1 };
+    jodi sotto {
+      dhoro s: pahara = pahara { porichoy: 2 };
+    }
+    jodi krom() != 2 { ferot 18; }
+  }
+  jodi krom() != 21 { ferot 19; }
+  dhoro bodlano vdata: songkhya = 0;
+  jodi sotto {
+    dhoro bodlano v: vektor<songkhya> = vektor_notun::<songkhya>();
+    dhoro a: songkhya = vektor_shuru(&bodlano v);
+    dhoro p: songkhya = vektor_dhokao(&bodlano v, 42);
+    onirapod { vdata = vektor_tottho_thikana(&v); }
+    jodi vektor_at(&v, 0) != 42 { ferot 20; }
+  }
+  dhoro reuse: songkhya = boraddo(64);
+  jodi reuse != vdata { ferot 21; }
+  dhoro fr: songkhya = mukto(reuse);
+  dhoro r12: songkhya = shunno();
+  jodi sotto {
+    dhoro g: pahara = pahara { porichoy: 9 };
+    bhule_jao(g);
+  }
+  jodi krom() != 0 { ferot 22; }
+  dhoro r13: songkhya = shunno();
+  jodi sotto {
+    dhoro bodlano w: morok = morok { bhitor: pahara { porichoy: 1 } };
+    w.bhitor = pahara { porichoy: 2 };
+    jodi krom() != 1 { ferot 23; }
+  }
+  jodi krom() != 12 { ferot 24; }
+  dhoro r14: songkhya = shunno();
+  dhoro ib: songkhya = bhitore();
+  jodi krom() != 4 { ferot 25; }
+  dhoro r15: songkhya = shunno();
+  jodi sotto {
+    dhoro g: pahara = pahara { porichoy: 5 };
+    dhoro ok: songkhya = bandha(&g);
+  }
+  jodi krom() != 5 { ferot 26; }
+  ferot 42;
+}
