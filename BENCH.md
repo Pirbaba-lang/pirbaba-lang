@@ -224,3 +224,22 @@ the margin on those two is within VM noise. 98 tests incl. redundant-bounds
 positive (both stages), runtime-trap guard where the index changes inside
 an if (check must stay), sort check-count guards, stage2 == stage3
 byte-identical.
+
+Step13 safety (2026-12-18): stage1 now type/mut/borrow-checks like
+stage0 (i64/bool/&str/&i64/&mut i64/[i64;N] subset), trilingual
+diagnostics with line:col in both stages, unsafe gate in both stages
+(unsafe fn / unsafe block, trilingual; builtins and unsafe-fn calls
+rejected in safe context), signed overflow (+,-,*,neg,accumulator)
+and div/mod-by-zero + INT_MIN/-1 trap with exit 101 in both stages
+(no more SIGFPE). Reject and runtime-trap suites now run through BOTH
+compilers. 152 tests, stage2 == stage3 byte-identical. Honest speed
+cost: overflow `jo` in inner loops — 7 runs, median ratios stage0
+fib 0.91x matrix 1.06x sort 1.01x primes 0.86x (geomean ~0.96x),
+stage1 fib 0.92x matrix 1.02x sort 1.00x primes 0.85x (geomean
+~0.95x). Geomean still below gcc -O2; matrix/sort margin is gone /
+within noise — "no gap anywhere" is NOT claimed after the safety
+traps. Compile fib ~9.9ms vs gcc ~83.7ms (~8x faster); stage1
+self-compile ~49.2ms. Honest safety limits: borrow checker is lexical
+MVP (no NLL/lifetimes/Drop), stage1 still lacks struct/enum/match/
+Option/Result, stage1 compiler internals are unsafe fn (raw
+memory/syscall builtins), both compilers still emit asm for as/ld.

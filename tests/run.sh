@@ -13,29 +13,31 @@ for f in examples/*.prr tests/cases/*.prr; do
     else fail=$((fail+1)); echo "FAIL $f exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL $f compile"; fi
 done
-for f in tests/reject/*.prr; do
-  if "$TMP/pirbabac" "$f" "$TMP/out.s" 2>"$TMP/err"; then
-    fail=$((fail+1)); echo "FAIL $f compiled, expected reject"
-  elif grep -q '^error at [0-9]*:[0-9]*' "$TMP/err" && grep -q '^EN: ' "$TMP/err" && grep -q '^BN: ' "$TMP/err" && grep -q '^Banglish: ' "$TMP/err"; then
-    pass=$((pass+1)); echo "ok reject $f"
-  else fail=$((fail+1)); echo "FAIL $f diagnostic"; cat "$TMP/err"; fi
-done
-for f in tests/runtime_fail/*.prr; do
-  [ "$f" = tests/runtime_fail/divmod_zero.prr ] && continue
-  if "$TMP/pirbabac" "$f" "$TMP/out.s" && as "$TMP/out.s" -o "$TMP/out.o" && ld "$TMP/out.o" -o "$TMP/out"; then
-    set +e; timeout 5 "$TMP/out"; rc=$?; set -e
-    if [ "$rc" = 101 ]; then pass=$((pass+1)); echo "ok runtime-trap $f"
-    else fail=$((fail+1)); echo "FAIL $f exit=$rc expected 101"; fi
-  else fail=$((fail+1)); echo "FAIL $f compile"; fi
-done
 # ---- bootstrap: stage1 (Pirbaba) compiled by stage0 compiles itself ----
 if "$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s" && as "$TMP/stage1.s" -o "$TMP/stage1.o" && ld "$TMP/stage1.o" -o "$TMP/pirbabac1"; then
   pass=$((pass+1)); echo "ok bootstrap stage1 builds"
 else fail=$((fail+1)); echo "FAIL bootstrap stage1 build"; fi
+# ---- safety: reject + runtime traps in BOTH stages ----
+for comp in pirbabac pirbabac1; do
+  for f in tests/reject/*.prr; do
+    if "$TMP/$comp" "$f" "$TMP/out.s" 2>"$TMP/err"; then
+      fail=$((fail+1)); echo "FAIL $comp $f compiled, expected reject"
+    elif grep -q '^error at [0-9]*:[0-9]*' "$TMP/err" && grep -q '^EN: ' "$TMP/err" && grep -q '^BN: ' "$TMP/err" && grep -q '^Banglish: ' "$TMP/err"; then
+      pass=$((pass+1)); echo "ok reject $comp $f"
+    else fail=$((fail+1)); echo "FAIL $comp $f diagnostic"; cat "$TMP/err"; fi
+  done
+  for f in tests/runtime_fail/*.prr; do
+    if "$TMP/$comp" "$f" "$TMP/out.s" && as "$TMP/out.s" -o "$TMP/out.o" && ld "$TMP/out.o" -o "$TMP/out"; then
+      set +e; timeout 5 "$TMP/out" >/dev/null 2>&1; rc=$?; set -e
+      if [ "$rc" = 101 ]; then pass=$((pass+1)); echo "ok runtime-trap $comp $f"
+      else fail=$((fail+1)); echo "FAIL $comp $f exit=$rc expected 101"; fi
+    else fail=$((fail+1)); echo "FAIL $comp $f compile"; fi
+  done
+done
 for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
          tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr \
-         tests/cases/cmov.prr tests/cases/bounds_redundant.prr tests/cases/divmod_guard.prr tests/cases/loop_rotate.prr tests/cases/inline_depth3.prr tests/cases/leaf_frameless.prr; do
+         tests/cases/unsafe_en.prr tests/cases/unsafe_bn.prr tests/cases/unsafe_banglish.prr tests/cases/cmov.prr tests/cases/bounds_redundant.prr tests/cases/divmod_guard.prr tests/cases/loop_rotate.prr tests/cases/inline_depth3.prr tests/cases/leaf_frameless.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -61,7 +63,7 @@ if sed -n '/^fn_fib:/,/^main:/p' "$TMP/g.s" | grep -q 'push %rbp'; then
 else pass=$((pass+1)); echo "ok guard stage1 fib frameless"; fi
 "$TMP/pirbabac" tests/runtime_fail/divmod_zero.prr "$TMP/g.s" && as "$TMP/g.s" -o "$TMP/g.o" && ld "$TMP/g.o" -o "$TMP/g"
 set +e; timeout 5 "$TMP/g" 2>/dev/null; rc=$?; set -e
-if [ "$rc" = 136 ]; then pass=$((pass+1)); echo "ok guard divmod-by-zero traps (SIGFPE)"
+if [ "$rc" = 101 ]; then pass=$((pass+1)); echo "ok guard divmod-by-zero traps (101, no SIGFPE)"
 else fail=$((fail+1)); echo "FAIL guard divmod-by-zero exit=$rc"; fi
 # ---- step12 guard: redundant bounds checks eliminated in sort swap ----
 "$TMP/pirbabac" bench/sort.prr "$TMP/g.s"

@@ -1,0 +1,4 @@
+onirapod kaj kancha() -> songkhya { ferot 40; }
+kaj mul() -> songkhya {
+  onirapod { ferot kancha() + 2; }
+}
