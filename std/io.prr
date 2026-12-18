@@ -93,3 +93,405 @@ kaj songkhya_chhapao(x: songkhya) -> songkhya {
   }
 }
 kaj songkhya_chhapao_line(x: songkhya) -> songkhya { dhoro a: songkhya = songkhya_chhapao(x); dhoro b: songkhya = chhapao("\n"); ferot a + b; }
+
+// step38 f64 print/parse: fixed 6 decimals for 0.0001 <= |x| < 1e12,
+// scientific (6 decimals) outside, NaN/inf/-inf specials. Not
+// shortest round-trip. parse_f64: decimal grammar, None on invalid.
+fn print_f64(x: f64) -> i64 {
+  if x != x { return print("NaN"); }
+  if x > 1.7976931348623157e308 { return print("inf"); }
+  if x < 0.0 - 1.7976931348623157e308 { return print("-inf"); }
+  let mut total: i64 = 0;
+  let mut ax: f64 = x;
+  if x < 0.0 { total = total + print("-"); ax = 0.0 - x; }
+  if ax >= 1000000000000.0 {
+    let mut e: i64 = 0;
+    let mut m: f64 = ax;
+    while m >= 10.0 { m = m / 10.0; e = e + 1; }
+    total = total + print_f64(m);
+    total = total + print("e");
+    total = total + print_i64(e);
+    return total;
+  }
+  if ax > 0.0 {
+    if ax < 0.0001 {
+      let mut e: i64 = 0;
+      let mut m: f64 = ax;
+      while m < 1.0 { m = m * 10.0; e = e - 1; }
+      total = total + print_f64(m);
+      total = total + print("e");
+      total = total + print_i64(e);
+      return total;
+    }
+  }
+  let scaled: i64 = cast::<i64>(ax * 1000000.0 + 0.5);
+  total = total + print_i64(scaled / 1000000);
+  total = total + print(".");
+  let fp: i64 = scaled % 1000000;
+  let mut div: i64 = 100000;
+  while div > 0 {
+    total = total + print_i64(fp / div % 10);
+    div = div / 10;
+  }
+  return total;
+}
+fn println_f64(x: f64) -> i64 { let a: i64 = print_f64(x); let b: i64 = print("\n"); return a + b; }
+fn parse_f64(s: &str) -> Option<f64> {
+  unsafe {
+    let p: i64 = str_ptr(s);
+    let n: i64 = s.len();
+    let mut i: i64 = 0;
+    let mut neg: i64 = 0;
+    if i < n {
+      if load8(p, i) == 45 { neg = 1; i = i + 1; }
+      if i < n { if load8(p, i) == 43 { i = i + 1; } }
+    }
+    let mut v: f64 = 0.0;
+    let mut any: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      go = 0;
+      if i < n {
+        let c: i64 = load8(p, i);
+        if c >= 48 {
+          if c <= 57 {
+            v = v * 10.0 + cast::<f64>(c - 48);
+            i = i + 1;
+            any = 1;
+            go = 1;
+          }
+        }
+      }
+    }
+    if i < n {
+      if load8(p, i) == 46 {
+        i = i + 1;
+        let mut scale: f64 = 0.1;
+        let mut fgo: i64 = 1;
+        while fgo == 1 {
+          fgo = 0;
+          if i < n {
+            let c: i64 = load8(p, i);
+            if c >= 48 {
+              if c <= 57 {
+                v = v + cast::<f64>(c - 48) * scale;
+                scale = scale / 10.0;
+                i = i + 1;
+                any = 1;
+                fgo = 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    if any == 0 { return None; }
+    if i < n {
+      let ec: i64 = load8(p, i);
+      let mut isexp: i64 = 0;
+      if ec == 101 { isexp = 1; }
+      if ec == 69 { isexp = 1; }
+      if isexp == 1 {
+        i = i + 1;
+        let mut eneg: i64 = 0;
+        if i < n {
+          if load8(p, i) == 45 { eneg = 1; i = i + 1; }
+          if i < n { if load8(p, i) == 43 { i = i + 1; } }
+        }
+        let mut ev: i64 = 0;
+        let mut eany: i64 = 0;
+        let mut ego: i64 = 1;
+        while ego == 1 {
+          ego = 0;
+          if i < n {
+            let c: i64 = load8(p, i);
+            if c >= 48 {
+              if c <= 57 {
+                if ev < 10000 { ev = ev * 10 + c - 48; }
+                i = i + 1;
+                eany = 1;
+                ego = 1;
+              }
+            }
+          }
+        }
+        if eany == 0 { return None; }
+        if ev > 400 { ev = 400; }
+        while ev > 0 {
+          if eneg == 1 { v = v / 10.0; }
+          if eneg == 0 { v = v * 10.0; }
+          ev = ev - 1;
+        }
+      }
+    }
+    if i != n { return None; }
+    if neg == 1 { v = 0.0 - v; }
+    return Some(v);
+  }
+}
+
+কাজ দশমিক৬৪_ছাপাও(x: দশমিক৬৪) -> সংখ্যা {
+  যদি x != x { ফেরত ছাপাও("NaN"); }
+  যদি x > 1.7976931348623157e308 { ফেরত ছাপাও("inf"); }
+  যদি x < 0.0 - 1.7976931348623157e308 { ফেরত ছাপাও("-inf"); }
+  ধরো বদলানো total: সংখ্যা = 0;
+  ধরো বদলানো ax: দশমিক৬৪ = x;
+  যদি x < 0.0 { total = total + ছাপাও("-"); ax = 0.0 - x; }
+  যদি ax >= 1000000000000.0 {
+    ধরো বদলানো e: সংখ্যা = 0;
+    ধরো বদলানো m: দশমিক৬৪ = ax;
+    যতক্ষণ m >= 10.0 { m = m / 10.0; e = e + 1; }
+    total = total + দশমিক৬৪_ছাপাও(m);
+    total = total + ছাপাও("e");
+    total = total + সংখ্যা_ছাপাও(e);
+    ফেরত total;
+  }
+  যদি ax > 0.0 {
+    যদি ax < 0.0001 {
+      ধরো বদলানো e: সংখ্যা = 0;
+      ধরো বদলানো m: দশমিক৬৪ = ax;
+      যতক্ষণ m < 1.0 { m = m * 10.0; e = e - 1; }
+      total = total + দশমিক৬৪_ছাপাও(m);
+      total = total + ছাপাও("e");
+      total = total + সংখ্যা_ছাপাও(e);
+      ফেরত total;
+    }
+  }
+  ধরো scaled: সংখ্যা = রূপান্তর::<সংখ্যা>(ax * 1000000.0 + 0.5);
+  total = total + সংখ্যা_ছাপাও(scaled / 1000000);
+  total = total + ছাপাও(".");
+  ধরো fp: সংখ্যা = scaled % 1000000;
+  ধরো বদলানো div: সংখ্যা = 100000;
+  যতক্ষণ div > 0 {
+    total = total + সংখ্যা_ছাপাও(fp / div % 10);
+    div = div / 10;
+  }
+  ফেরত total;
+}
+কাজ দশমিক৬৪_ছাপাও_লাইন(x: দশমিক৬৪) -> সংখ্যা { ধরো a: সংখ্যা = দশমিক৬৪_ছাপাও(x); ধরো b: সংখ্যা = ছাপাও("\n"); ফেরত a + b; }
+কাজ দশমিক৬৪_পড়ো(s: &লেখা) -> বিকল্প<দশমিক৬৪> {
+  অনিরাপদ {
+    ধরো p: সংখ্যা = লেখাঠিকানা(s);
+    ধরো n: সংখ্যা = s.দৈর্ঘ্য();
+    ধরো বদলানো i: সংখ্যা = 0;
+    ধরো বদলানো neg: সংখ্যা = 0;
+    যদি i < n {
+      যদি পড়ো৮(p, i) == 45 { neg = 1; i = i + 1; }
+      যদি i < n { যদি পড়ো৮(p, i) == 43 { i = i + 1; } }
+    }
+    ধরো বদলানো v: দশমিক৬৪ = 0.0;
+    ধরো বদলানো any: সংখ্যা = 0;
+    ধরো বদলানো go: সংখ্যা = 1;
+    যতক্ষণ go == 1 {
+      go = 0;
+      যদি i < n {
+        ধরো c: সংখ্যা = পড়ো৮(p, i);
+        যদি c >= 48 {
+          যদি c <= 57 {
+            v = v * 10.0 + রূপান্তর::<দশমিক৬৪>(c - 48);
+            i = i + 1;
+            any = 1;
+            go = 1;
+          }
+        }
+      }
+    }
+    যদি i < n {
+      যদি পড়ো৮(p, i) == 46 {
+        i = i + 1;
+        ধরো বদলানো scale: দশমিক৬৪ = 0.1;
+        ধরো বদলানো fgo: সংখ্যা = 1;
+        যতক্ষণ fgo == 1 {
+          fgo = 0;
+          যদি i < n {
+            ধরো c: সংখ্যা = পড়ো৮(p, i);
+            যদি c >= 48 {
+              যদি c <= 57 {
+                v = v + রূপান্তর::<দশমিক৬৪>(c - 48) * scale;
+                scale = scale / 10.0;
+                i = i + 1;
+                any = 1;
+                fgo = 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    যদি any == 0 { ফেরত নেই; }
+    যদি i < n {
+      ধরো ec: সংখ্যা = পড়ো৮(p, i);
+      ধরো বদলানো isexp: সংখ্যা = 0;
+      যদি ec == 101 { isexp = 1; }
+      যদি ec == 69 { isexp = 1; }
+      যদি isexp == 1 {
+        i = i + 1;
+        ধরো বদলানো eneg: সংখ্যা = 0;
+        যদি i < n {
+          যদি পড়ো৮(p, i) == 45 { eneg = 1; i = i + 1; }
+          যদি i < n { যদি পড়ো৮(p, i) == 43 { i = i + 1; } }
+        }
+        ধরো বদলানো ev: সংখ্যা = 0;
+        ধরো বদলানো eany: সংখ্যা = 0;
+        ধরো বদলানো ego: সংখ্যা = 1;
+        যতক্ষণ ego == 1 {
+          ego = 0;
+          যদি i < n {
+            ধরো c: সংখ্যা = পড়ো৮(p, i);
+            যদি c >= 48 {
+              যদি c <= 57 {
+                যদি ev < 10000 { ev = ev * 10 + c - 48; }
+                i = i + 1;
+                eany = 1;
+                ego = 1;
+              }
+            }
+          }
+        }
+        যদি eany == 0 { ফেরত নেই; }
+        যদি ev > 400 { ev = 400; }
+        যতক্ষণ ev > 0 {
+          যদি eneg == 1 { v = v / 10.0; }
+          যদি eneg == 0 { v = v * 10.0; }
+          ev = ev - 1;
+        }
+      }
+    }
+    যদি i != n { ফেরত নেই; }
+    যদি neg == 1 { v = 0.0 - v; }
+    ফেরত কিছু(v);
+  }
+}
+
+kaj doshomik64_chhapao(x: doshomik64) -> songkhya {
+  jodi x != x { ferot chhapao("NaN"); }
+  jodi x > 1.7976931348623157e308 { ferot chhapao("inf"); }
+  jodi x < 0.0 - 1.7976931348623157e308 { ferot chhapao("-inf"); }
+  dhoro bodlano total: songkhya = 0;
+  dhoro bodlano ax: doshomik64 = x;
+  jodi x < 0.0 { total = total + chhapao("-"); ax = 0.0 - x; }
+  jodi ax >= 1000000000000.0 {
+    dhoro bodlano e: songkhya = 0;
+    dhoro bodlano m: doshomik64 = ax;
+    jotokkhon m >= 10.0 { m = m / 10.0; e = e + 1; }
+    total = total + doshomik64_chhapao(m);
+    total = total + chhapao("e");
+    total = total + songkhya_chhapao(e);
+    ferot total;
+  }
+  jodi ax > 0.0 {
+    jodi ax < 0.0001 {
+      dhoro bodlano e: songkhya = 0;
+      dhoro bodlano m: doshomik64 = ax;
+      jotokkhon m < 1.0 { m = m * 10.0; e = e - 1; }
+      total = total + doshomik64_chhapao(m);
+      total = total + chhapao("e");
+      total = total + songkhya_chhapao(e);
+      ferot total;
+    }
+  }
+  dhoro scaled: songkhya = rupantor::<songkhya>(ax * 1000000.0 + 0.5);
+  total = total + songkhya_chhapao(scaled / 1000000);
+  total = total + chhapao(".");
+  dhoro fp: songkhya = scaled % 1000000;
+  dhoro bodlano div: songkhya = 100000;
+  jotokkhon div > 0 {
+    total = total + songkhya_chhapao(fp / div % 10);
+    div = div / 10;
+  }
+  ferot total;
+}
+kaj doshomik64_chhapao_line(x: doshomik64) -> songkhya { dhoro a: songkhya = doshomik64_chhapao(x); dhoro b: songkhya = chhapao("\n"); ferot a + b; }
+kaj doshomik64_poro(s: &lekha) -> bikolpo<doshomik64> {
+  onirapod {
+    dhoro p: songkhya = lekha_thikana(s);
+    dhoro n: songkhya = s.doirgho();
+    dhoro bodlano i: songkhya = 0;
+    dhoro bodlano neg: songkhya = 0;
+    jodi i < n {
+      jodi poro8(p, i) == 45 { neg = 1; i = i + 1; }
+      jodi i < n { jodi poro8(p, i) == 43 { i = i + 1; } }
+    }
+    dhoro bodlano v: doshomik64 = 0.0;
+    dhoro bodlano any: songkhya = 0;
+    dhoro bodlano go: songkhya = 1;
+    jotokkhon go == 1 {
+      go = 0;
+      jodi i < n {
+        dhoro c: songkhya = poro8(p, i);
+        jodi c >= 48 {
+          jodi c <= 57 {
+            v = v * 10.0 + rupantor::<doshomik64>(c - 48);
+            i = i + 1;
+            any = 1;
+            go = 1;
+          }
+        }
+      }
+    }
+    jodi i < n {
+      jodi poro8(p, i) == 46 {
+        i = i + 1;
+        dhoro bodlano scale: doshomik64 = 0.1;
+        dhoro bodlano fgo: songkhya = 1;
+        jotokkhon fgo == 1 {
+          fgo = 0;
+          jodi i < n {
+            dhoro c: songkhya = poro8(p, i);
+            jodi c >= 48 {
+              jodi c <= 57 {
+                v = v + rupantor::<doshomik64>(c - 48) * scale;
+                scale = scale / 10.0;
+                i = i + 1;
+                any = 1;
+                fgo = 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    jodi any == 0 { ferot nei; }
+    jodi i < n {
+      dhoro ec: songkhya = poro8(p, i);
+      dhoro bodlano isexp: songkhya = 0;
+      jodi ec == 101 { isexp = 1; }
+      jodi ec == 69 { isexp = 1; }
+      jodi isexp == 1 {
+        i = i + 1;
+        dhoro bodlano eneg: songkhya = 0;
+        jodi i < n {
+          jodi poro8(p, i) == 45 { eneg = 1; i = i + 1; }
+          jodi i < n { jodi poro8(p, i) == 43 { i = i + 1; } }
+        }
+        dhoro bodlano ev: songkhya = 0;
+        dhoro bodlano eany: songkhya = 0;
+        dhoro bodlano ego: songkhya = 1;
+        jotokkhon ego == 1 {
+          ego = 0;
+          jodi i < n {
+            dhoro c: songkhya = poro8(p, i);
+            jodi c >= 48 {
+              jodi c <= 57 {
+                jodi ev < 10000 { ev = ev * 10 + c - 48; }
+                i = i + 1;
+                eany = 1;
+                ego = 1;
+              }
+            }
+          }
+        }
+        jodi eany == 0 { ferot nei; }
+        jodi ev > 400 { ev = 400; }
+        jotokkhon ev > 0 {
+          jodi eneg == 1 { v = v / 10.0; }
+          jodi eneg == 0 { v = v * 10.0; }
+          ev = ev - 1;
+        }
+      }
+    }
+    jodi i != n { ferot nei; }
+    jodi neg == 1 { v = 0.0 - v; }
+    ferot kichu(v);
+  }
+}

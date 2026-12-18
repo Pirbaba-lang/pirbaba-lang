@@ -1,0 +1,52 @@
+use std;
+struct Point { x: f64, y: f64 }
+fn area(w: f64, h: f64) -> f64 { return w * h; }
+fn id<T>(v: T) -> T { return v; }
+fn main() -> i64 {
+  let a: f64 = 1.5 * 2.25 + 0.625;
+  if a != 4.0 { return 1; }
+  if area(2.5, 4.0) != 10.0 { return 2; }
+  let p: Point = Point { x: 3.5, y: 1.5 };
+  if p.x + p.y != 5.0 { return 3; }
+  let inf: f64 = 1.0 / 0.0;
+  if inf < 1.0e308 { return 4; }
+  let nan: f64 = 0.0 / 0.0;
+  if nan == nan { return 5; }
+  if nan < 1.0 { return 6; }
+  if cast::<i64>(3.99) != 3 { return 7; }
+  if cast::<i64>(0.0 - 3.99) != 0 - 3 { return 8; }
+  if cast::<i64>(nan) != 0 { return 9; }
+  if cast::<i64>(1.0e30) != 9223372036854775807 { return 10; }
+  if cast::<f64>(7) != 7.0 { return 11; }
+  if cast::<bool>(0.5) != true { return 12; }
+  if cast::<bool>(0.0) != false { return 13; }
+  let mut s: f64 = 0.0;
+  let mut i: i64 = 0;
+  while i < 10 { s = s + 0.5; i = i + 1; }
+  if s != 5.0 { return 14; }
+  let o: Option<f64> = Some(2.5);
+  match o { Some(v) => { if v * 2.0 != 5.0 { return 15; } } None => { return 16; } }
+  let mut m: f64 = 1.25;
+  let r: &f64 = &m;
+  if *r != 1.25 { return 17; }
+  let rm: &mut f64 = &mut m;
+  *rm = 2.75;
+  if m != 2.75 { return 18; }
+  if 0.0 - 1.5 != 0.0 - 3.0 / 2.0 { return 19; }
+  let neg: f64 = 0.0 - 2.0;
+  if -neg != 2.0 { return 20; }
+  if id::<f64>(6.5) != 6.5 { return 21; }
+  if f64_bits(1.0) != 4607182418800017408 { return 22; }
+  if bits_f64(4607182418800017408) != 1.0 { return 23; }
+  let base: f64 = 10.0;
+  let add: fn(f64) -> f64 = |v: f64| -> f64 { return v + base; };
+  if add(0.5) != 10.5 { return 24; }
+  let pv: Option<f64> = parse_f64("-12.5e2");
+  match pv { Some(v) => { if v != 0.0 - 1250.0 { return 25; } } None => { return 26; } }
+  let pv2: Option<f64> = parse_f64("abc");
+  match pv2 { Some(v) => { return 27; } None => { } }
+  if print_f64(3.14159265) != 8 { return 28; }
+  println_f64(2.5);
+  if 1.0e3 + 2.5e-1 != 1000.25 { return 29; }
+  return 42;
+}

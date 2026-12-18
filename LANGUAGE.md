@@ -42,6 +42,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | mut | bodlano | বদলানো | | unsafe | onirapod | অনিরাপদ |
 | main | mul | মূল | | defer | sheshe_koro | শেষে_করো |
 | i64 | songkhya | সংখ্যা | | mod | module | মডিউল |
+| f64 | doshomik64 | দশমিক৬৪ | | | | |
 | bool | bul | বুল | | use | byabohar | ব্যবহার |
 | priv | gopon | গোপন | | | | |
 | str | lekha | লেখা | | inline | shorashori | সরাসরি |
@@ -58,7 +59,25 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 
 ## 2. Types
 
-- `i64`, `bool` (distinct; no implicit conversion), `&str`.
+- `i64`, `bool`, `f64`/`doshomik64`/`দশমিক৬৪` (distinct; no implicit
+  conversion), `&str`. `f64` is IEEE-754 binary64 (step38): literals
+  `digits.digits[exp]` / `digits exp` (ASCII/Bangla/mixed digits,
+  compile-time bits, not correctly rounded beyond ~19 significant
+  digits), `+ - * /` and unary `-` via SSE, never traps
+  (`1.0/0.0 = +inf`, `0.0/0.0 = NaN`), NaN-unordered comparisons,
+  `-0.0 == 0.0`, no `%`, no mixed i64/f64 arithmetic, no f64
+  condition. `cast::<T>` converts i64/bool/f64 all directions
+  (f64->i64 saturates, NaN->0; f64->bool is `!= 0`, NaN true);
+  `f64_bits`/`doshomik64_bit`/`দশমিক৬৪_বিট` and
+  `bits_f64`/`bit_doshomik64`/`বিট_দশমিক৬৪` are identity bitcasts.
+  Bits live in a GPR (internal ABI unchanged), so f64 works as
+  struct field, enum/Option/Result payload, generic argument,
+  closure capture/param/return, async param/return and
+  `&f64`/`&mut f64`. Deferred: `[f64; N]` arrays, `Map<f64, V>`
+  keys, match on f64, f32, target-subset float (rejected).
+  Std: `print_f64`/`println_f64` (fixed 6 decimals, scientific
+  outside 0.0001..1e12, NaN/inf; not shortest round-trip) and
+  `parse_f64 -> Option<f64>`, trilingual mirrors in `std/io`.
 - References `&T`, `&mut T` (T = i64, bool, struct; `&str`
   param/return). `&bool`/`&mut bool` (step33) borrow locals and
   bool struct fields, deref to bool, assign through `&mut bool`
@@ -353,7 +372,7 @@ is a breaking change under `STABILITY.md`.
 - No generic methods, no associated
   types/supertraits, no enum impls, closure capture
   scalar by-copy only, async executor not stackless (§8a), no
-  raw-pointer type, no float type, no package
+  raw-pointer type, no package
   registry, ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.

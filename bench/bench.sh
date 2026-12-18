@@ -7,7 +7,7 @@ median_us() { # cmd... runs 21x, prints median microseconds (process spawn inclu
     echo $(( (e-s)/1000 )) >> "$TMP/times"; i=$((i+1)); done
   sort -n "$TMP/times" | sed -n 11p; }
 ratios=""
-for b in fib matrix sort primes stdlib threads async; do
+for b in fib matrix sort primes stdlib threads async float; do
   "$TMP/pirbabac" bench/$b.prr "$TMP/$b.s"; as "$TMP/$b.s" -o "$TMP/$b.o"; ld "$TMP/$b.o" -o "$TMP/${b}_pir"
   gcc -O2 -pthread bench/$b.c -o "$TMP/${b}_c"
   set +e; "$TMP/${b}_pir"; rc=$?; set -e; [ "$rc" = 42 ] || { echo "$b pirbaba exit $rc"; exit 1; }
@@ -28,7 +28,7 @@ echo "compile stage1 self single-binary (pirbabac1 ELF, no as/ld) us: $(median_u
 "$TMP/pirbabac1" bench/fib.prr "$TMP/fib_elf"; "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/pirbaba"
 ls -l "$TMP/fib_elf" "$TMP/pirbaba" | awk '{print $5, $9}' 
 ratios1=""
-for b in fib matrix sort primes stdlib threads async; do
+for b in fib matrix sort primes stdlib threads async float; do
   "$TMP/pirbabac1" bench/$b.prr "$TMP/${b}1.s"; as "$TMP/${b}1.s" -o "$TMP/${b}1.o"; ld "$TMP/${b}1.o" -o "$TMP/${b}_stage1"
   set +e; "$TMP/${b}_stage1"; rc=$?; set -e; [ "$rc" = 42 ] || { echo "$b stage1 exit $rc"; exit 1; }
   p1=$(median_us "$TMP/${b}_stage1")

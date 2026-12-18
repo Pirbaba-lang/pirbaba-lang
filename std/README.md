@@ -11,7 +11,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | Module | Types | Functions |
 |---|---|---|
 | alloc | — | std_alloc, std_free, std_extend (bump arena over brk, in-place brk-top grow) |
-| io | — | print, println, print_i64, println_i64, eprint, eprintln |
+| io | — | print, println, print_i64, println_i64, eprint, eprintln, print_f64, println_f64, parse_f64 (step38; দশমিক৬৪_ছাপাও/ছাপাও_লাইন/পড়ো, doshomik64_chhapao/chhapao_line/poro) |
 | vec | Vec<T> | vec_init/push/get/at/set/len/pop/clear/free + push_ref/get_ref/set_ref/pop_ref (at = bounds-trap, exit 101 OOB) |
 | string | String | string_init/push_str/push_byte/len/byte/eq_str/clear/free, print_string, println_string |
 | map | Map<K, V> | map_init/put/get/contains/remove/len/free + put_ref/get_ref |

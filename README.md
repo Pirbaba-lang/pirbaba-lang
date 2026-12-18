@@ -332,3 +332,24 @@ gcc ~86ms, stage1 self ~420ms. Alloc/free 64 B pair ~79ms per 1M
 vs glibc malloc/free ~1ms (spinlock + zeroing, no tcache).
 Verdict stays **NOT_READY** for 1.0 — next gaps: borrow CFG,
 float, generic methods.
+
+## Float (step38)
+`f64`/`doshomik64`/`দশমিক৬৪` IEEE-754 binary64 in both
+compilers 1:1:1: literals (ASCII/Bangla/mixed digits,
+compile-time bits), `+ - * /`, unary `-`, NaN-unordered
+comparisons, never traps (inf/NaN), no `%`, no mixed
+i64/f64, no f64 condition. `cast::<T>` all directions
+(f64->i64 saturates, NaN->0), `f64_bits`/`bits_f64`
+trilingual bitcasts. Works as struct field, enum/Option/
+Result payload, generic argument, closure capture, async
+param/return, `&f64`/`&mut f64`. Std `print_f64`/
+`println_f64`/`parse_f64` trilingual (fixed 6 decimals,
+not shortest round-trip). Honest limits: no `[f64; N]`,
+no `Map<f64, V>` keys, no match on f64, subset targets
+reject float, literal not correctly rounded beyond ~19
+significant digits, scalar float bench ~3.4x slower than
+C (GPR-resident bits, xmm round-trip per op; BENCH.md).
+621 tests, stage2==stage3 asm+ELF byte-identical. Verdict
+stays **NOT_READY** for 1.0 — next gaps: generic methods,
+associated types/supertraits, enum impls, stackless async,
+package registry, owner ratification.

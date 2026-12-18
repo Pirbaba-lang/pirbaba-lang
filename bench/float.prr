@@ -1,0 +1,16 @@
+fn main() -> i64 {
+  let a: f64 = 1.0000001;
+  let b: f64 = 0.0000001;
+  let three: f64 = 3.0;
+  let mut s: f64 = 0.0;
+  let mut x: f64 = 1.0;
+  let mut i: i64 = 0;
+  while i < 2000000 {
+    x = x * a + b;
+    s = s + x * x - x / three;
+    if x > 2.0 { x = x - 1.0; }
+    i = i + 1;
+  }
+  if s > 1000000.0 { if cast::<i64>(x * 1000.0) > 0 { return 42; } }
+  return 1;
+}

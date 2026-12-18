@@ -31,10 +31,10 @@
     ]},
     "types": { "patterns": [
       { "name": "support.type.pirbaba",
-        "match": "\\b(i64|bool|str|Option|Result|Some|None|Ok|Err|songkhya|bul|lekha|bikolpo|folafol|kichu|nei|thik|bhul)\\b|সংখ্যা|বুল|লেখা|বিকল্প|ফলাফল|কিছু|নেই|ঠিক|ভুল" }
+        "match": "\\b(i64|f64|bool|str|Option|Result|Some|None|Ok|Err|songkhya|doshomik64|bul|lekha|bikolpo|folafol|kichu|nei|thik|bhul)\\b|সংখ্যা|দশমিক৬৪|বুল|লেখা|বিকল্প|ফলাফল|কিছু|নেই|ঠিক|ভুল" }
     ]},
     "numbers": { "patterns": [
-      { "name": "constant.numeric.pirbaba", "match": "\\b[0-9][0-9_]*\\b|[০-৯]+" }
+      { "name": "constant.numeric.pirbaba", "match": "\\b[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?\\b|[০-৯]+(\\.[০-৯]+)?([eE][+-]?[০-৯]+)?" }
     ]},
     "functions": { "patterns": [
       { "name": "entity.name.function.pirbaba", "match": "[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" }

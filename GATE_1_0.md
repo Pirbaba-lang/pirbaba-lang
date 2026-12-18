@@ -57,7 +57,8 @@ Owner decisions (cannot be closed by code):
    landed both compilers) include: no generic methods, no associated
    types/supertraits, no enum impls, closure capture
    scalar by-copy only, async executor not stackless, no
-   raw-pointer type, no float type, no package registry.
+   raw-pointer type, no package registry. (Float landed step38:
+   f64/doshomik64/দশমিক৬৪ both compilers; limits in LANGUAGE.md §2.)
    (Private fields landed step35, file granularity only; Drop +
    allocator free/reuse landed step36, limits in LANGUAGE.md §4/§7.)
 

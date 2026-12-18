@@ -790,3 +790,24 @@ runtime code. Compile fib single-binary 7.9-8.2ms vs gcc 89.2ms;
 stage1 self single-binary 484-488ms (was 420-433ms step36;
 compiler source +~950 lines and O(vars) snapshot per CFG
 construct).
+
+Step38 float (2026-12-18): f64/doshomik64/দশমিক৬৪ IEEE-754
+binary64 in both compilers (SSE add/sub/mul/div/ucomisd,
+compile-time literal bits, cast saturating, print/parse std).
+Bench set grows 7 -> 8 (series break): new bench/float scalar
+kernel (2M iterations, s += x*x - x/3) vs gcc -O2 without
+fast-math. Two full runs (median-of-21 per bench): run1 ratios
+stage0 fib/matrix/sort/primes/stdlib/threads/async/float
+0.915/0.715/0.976/0.836/1.054/2.176/1.039/3.378 geomean
+1.200, stage1 geomean 1.099 (float 3.570); run2 stage0
+0.948/0.885/0.999/0.840/1.033/0.989/0.850/3.445 geomean
+1.098, stage1 1.063 (float 3.409). Honest gap: scalar float
+is ~3.4x slower than C -- bits live in GPRs (internal ABI),
+every op round-trips GPR<->xmm and the accumulation chain is
+latency-bound, while C keeps values in xmm registers. The
+7-bench geomean without float stays ~0.92-0.95x; with float
+it is above 1.00 until xmm-resident allocation lands.
+Compile fib single-binary 7.9-8.2ms vs gcc 85.2-87.1ms;
+stage1 self single-binary 514-524ms (was 484-488ms step37;
+float code in both compilers + stage1 source growth).
+621 tests, stage2==stage3 asm+ELF byte-identical.

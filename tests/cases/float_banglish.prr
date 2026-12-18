@@ -1,0 +1,36 @@
+byabohar std;
+kathamo Point { x: doshomik64, y: doshomik64 }
+kaj area(w: doshomik64, h: doshomik64) -> doshomik64 { ferot w * h; }
+kaj mul() -> songkhya {
+  dhoro a: doshomik64 = 1.5 * 2.25 + 0.625;
+  jodi a != 4.0 { ferot 1; }
+  jodi area(2.5, 4.0) != 10.0 { ferot 2; }
+  dhoro p: Point = Point { x: 3.5, y: 1.5 };
+  jodi p.x + p.y != 5.0 { ferot 3; }
+  dhoro inf: doshomik64 = 1.0 / 0.0;
+  jodi inf < 1.0e308 { ferot 4; }
+  dhoro nan: doshomik64 = 0.0 / 0.0;
+  jodi nan == nan { ferot 5; }
+  jodi rupantor::<songkhya>(3.99) != 3 { ferot 6; }
+  jodi rupantor::<songkhya>(nan) != 0 { ferot 7; }
+  jodi rupantor::<doshomik64>(7) != 7.0 { ferot 8; }
+  dhoro bodlano s: doshomik64 = 0.0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 10 { s = s + 0.5; i = i + 1; }
+  jodi s != 5.0 { ferot 9; }
+  dhoro o: bikolpo<doshomik64> = kichu(2.5);
+  milao o { kichu(v) => { jodi v * 2.0 != 5.0 { ferot 10; } } nei => { ferot 11; } }
+  dhoro bodlano m: doshomik64 = 1.25;
+  dhoro r: &doshomik64 = &m;
+  jodi *r != 1.25 { ferot 12; }
+  dhoro rm: &bodlano doshomik64 = &bodlano m;
+  *rm = 2.75;
+  jodi m != 2.75 { ferot 13; }
+  jodi doshomik64_bit(1.0) != 4607182418800017408 { ferot 14; }
+  jodi bit_doshomik64(4607182418800017408) != 1.0 { ferot 15; }
+  dhoro pv: bikolpo<doshomik64> = doshomik64_poro("-12.5e2");
+  milao pv { kichu(v) => { jodi v != 0.0 - 1250.0 { ferot 16; } } nei => { ferot 17; } }
+  jodi doshomik64_chhapao(3.14159265) != 8 { ferot 18; }
+  doshomik64_chhapao_line(2.5);
+  ferot 42;
+}
