@@ -37,7 +37,10 @@ done
 for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
          tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr \
-         tests/cases/unsafe_en.prr tests/cases/unsafe_bn.prr tests/cases/unsafe_banglish.prr tests/cases/cmov.prr tests/cases/bounds_redundant.prr tests/cases/divmod_guard.prr tests/cases/loop_rotate.prr tests/cases/inline_depth3.prr tests/cases/leaf_frameless.prr; do
+         tests/cases/unsafe_en.prr tests/cases/unsafe_bn.prr tests/cases/unsafe_banglish.prr tests/cases/cmov.prr tests/cases/bounds_redundant.prr tests/cases/divmod_guard.prr tests/cases/loop_rotate.prr tests/cases/inline_depth3.prr tests/cases/leaf_frameless.prr \
+         examples/struct_en.prr examples/struct_bn.prr examples/struct_banglish.prr \
+         tests/cases/option_result.prr tests/cases/option_bn.prr tests/cases/result_banglish.prr \
+         tests/cases/match_wildcard.prr tests/cases/question_err.prr tests/cases/struct_assign.prr tests/cases/composite_more.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"

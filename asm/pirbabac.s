@@ -994,11 +994,13 @@ do_match:
     add %rdx,pos(%rip); movq $1,-56(%rbp); movq $-1,-64(%rbp); movq $0,-72(%rbp); jmp 6f
 3:  push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
     cmpq $9,-16(%rbp); je 31f; cmpq $10,-16(%rbp); je 32f
-    # enum variant, optional Enum:: prefix
-    push %rcx; push %rdx; call peekc; pop %rdx; pop %rcx
-    cmp $58,%rax; jne 33f
+    # enum variant, optional Enum:: prefix (peek past the ident)
+    lea (%rcx,%rdx),%rax
+35: cmpb $32,(%rax); je 36f; cmpb $9,(%rax); je 36f; cmpb $10,(%rax); jne 37f
+36: inc %rax; jmp 35b
+37: cmpb $58,(%rax); jne 33f
     mov %rcx,%rax; call find_enum; cmp -24(%rbp),%rax; jne die_type
-    add %rdx,pos(%rip); incq pos(%rip); mov $58,%rdi; call expectc
+    add %rdx,pos(%rip); call peekc; incq pos(%rip); mov $58,%rdi; call expectc
     call peekident; test %rdx,%rdx; jz die; mov %rax,%rcx
 33: add %rdx,pos(%rip)
     push %rcx; push %rdx; mov -24(%rbp),%rax; call enum_entry
@@ -2369,9 +2371,9 @@ pf_field: incq pos(%rip)
     push %rax; push %rdx; add %rdx,pos(%rip)
     mov expr_aux(%rip),%rax; call struct_entry
     pop %rdx; pop %rsi; call find_member; cmp $0,%rax; jl die_unknown
-    push member_type(%rip)
+    push member_type(%rip); push %rax
     lea s_mov_off_rax(%rip),%rsi; call emits
-    imul $8,%rax; call emitnum; lea s_raxmem_rax_end(%rip),%rsi; call emits
+    pop %rax; imul $8,%rax; call emitnum; lea s_raxmem_rax_end(%rip),%rsi; call emits
     pop %rax; mov %rax,expr_type(%rip); movq $0,expr_aux(%rip); call clear_const
     jmp postfix_loop
 pf_done: leave; ret
@@ -3323,7 +3325,7 @@ s_nl_jo: .asciz "\n jo .Ltrap101\n"
 s_fn: .asciz "fn_"
 s_main: .asciz "main"
 s_prolog: .asciz " push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $1016,%rsp\n"
-s_restore_all: .asciz " xor %eax,%eax\n mov -8(%rbp),%rbx\n mov -16(%rbp),%r12\n mov -24(%rbp),%r13\n mov -32(%rbp),%r14\n mov -40(%rbp),%r15\n leave\n ret\n"
+s_restore_all: .asciz " mov -8(%rbp),%rbx\n mov -16(%rbp),%r12\n mov -24(%rbp),%r13\n mov -32(%rbp),%r14\n mov -40(%rbp),%r15\n leave\n ret\n"
 s_ret: .asciz " mov -8(%rbp),%rbx\n mov -16(%rbp),%r12\n mov -24(%rbp),%r13\n mov -32(%rbp),%r14\n mov -40(%rbp),%r15\n leave\n ret\n"
 s_mov: .asciz " mov "
 s_minus: .asciz "-"

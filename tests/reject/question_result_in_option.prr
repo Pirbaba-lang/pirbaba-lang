@@ -1,0 +1,3 @@
+fn half(n: i64) -> Result<i64, i64> { return Ok(n); }
+fn run() -> Option<i64> { let v: i64 = half(42)?; return Some(v); }
+fn main() -> i64 { return 42; }

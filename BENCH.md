@@ -268,3 +268,32 @@ contended run, stage1 sort 1.05x in one), margin on matrix/sort is
 within VM noise. Honest cost: stage1 self-compile 49.2 -> 83.0 ms
 (interval analysis over its own larger source; stage1 binary
 168,720 B), compile fib unchanged ~10.3 ms vs gcc 87.5 ms.
+
+Step15 feature parity (2026-12-18): stage1 now compiles the full
+stage0 subset — struct/enum/match/Option<i64>/Result<i64,i64>/?,
+trilingual (struct/kathamo/কাঠামো, enum/talika/তালিকা,
+match/milao/মেলাও, Option/Some/None, Result/Ok/Err and Bangla/
+Banglish forms), type/mut/borrow-checked like stage0: field/variant/
+payload types, struct literal missing/duplicate/unknown field,
+exhaustive match with duplicate-arm and binding checks, `?` return-type
+matching, &Struct/&mut Struct params, &p.x field borrows, whole-value
+struct/enum/Option/Result assignment. Stage1 positive suite now runs
+the struct examples (EN/BN/Banglish) and Option/Result/match cases;
+new composite_more case (bool payload, enum assign, &mut Struct write,
+field borrow, prefix patterns, Option `?` success + None early return,
+struct-literal field access) and 11 new reject cases run through BOTH
+compilers. Two latent stage0 bugs found and fixed on the way:
+s_restore_all epilogue clobbered %rax with xor (hit once stage1 asm
+passed the 800KB patch limit), match Enum::Variant prefix patterns
+never matched, and struct-literal .field used a clobbered member index.
+191 tests, stage2 == stage3 byte-identical. Speed unchanged within
+noise, median-of-medians 3 runs: stage0 fib 0.92x matrix 0.95x
+sort 0.97x primes 0.84x (geomean 0.92x); stage1 fib 0.95x matrix
+0.94x sort 0.95x primes 0.85x (geomean 0.93x); single runs still
+cross 1.0x on fib/matrix/sort, margin within VM noise. Compile fib
+~10.3ms vs gcc ~86.6ms; stage1 self-compile ~103.5ms (larger source),
+stage1 binary 208,080 B. Honest limits unchanged: field/payload types
+i64/bool only, Option/Result fixed <i64>, no composite params except
+&Struct, no struct return, match scrutinee is a variable only,
+borrow checker lexical MVP (no NLL/lifetimes/Drop), compiler internals
+unsafe, both compilers emit asm for as/ld (no single binary yet).

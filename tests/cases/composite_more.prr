@@ -1,0 +1,24 @@
+struct Point { x: i64, y: bool }
+enum Shape { Dot, Box(i64), Flag(bool) }
+fn bump(p: &mut Point) -> i64 { p.x = p.x + 1; return p.x; }
+fn half(n: i64) -> Option<i64> { if n == 84 { return Some(42); } return None; }
+fn run(n: i64) -> Option<i64> { let v: i64 = half(n)?; return Some(v); }
+fn main() -> i64 {
+  let mut p = Point { x: 40, y: true };
+  let q: Point = p;
+  let mut total: i64 = 0;
+  if q.y == true { total = total + 1; }
+  total = total + bump(&mut p);
+  let r: &i64 = &p.x;
+  total = total + *r - 41;
+  let s: Shape = Shape::Flag(true);
+  let mut t: Shape = Shape::Dot;
+  t = s;
+  match t { Shape::Dot => { total = 0; } Shape::Box(v) => { total = v; } Shape::Flag(b) => { if b == false { total = 0; } } }
+  let o = run(84);
+  match o { Some(v) => { if v != 42 { total = 0; } } None => { total = 0; } }
+  let o2 = run(1);
+  match o2 { Some(v) => { total = 0; } None => { total = total + 0; } }
+  if Point { x: 42, y: false }.x == 42 { return total; }
+  return 1;
+}

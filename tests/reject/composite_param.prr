@@ -1,0 +1,3 @@
+struct Point { x: i64, y: i64 }
+fn area(p: Point) -> i64 { return p.x; }
+fn main() -> i64 { return 42; }
