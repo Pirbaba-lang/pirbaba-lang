@@ -1,0 +1,15 @@
+fn get<'a>(r: &'a i64) -> &'a i64 { return r; }
+fn get2(r: &i64) -> &i64 { return r; }
+fn getm<'a>(r: &'a mut i64) -> &'a mut i64 { return r; }
+fn main() -> i64 {
+  let mut x: i64 = 40;
+  let r: &i64 = get(&x);
+  let y: i64 = *r;
+  x = 41;
+  let s: &i64 = get2(&x);
+  let z: i64 = *s;
+  x = 42;
+  let m: &mut i64 = getm(&mut x);
+  *m = 42;
+  return x;
+}

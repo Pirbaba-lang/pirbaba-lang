@@ -6,6 +6,7 @@ fn run(n: i64) -> Option<i64> { let v: i64 = half(n)?; return Some(v); }
 fn main() -> i64 {
   let mut p = Point { x: 40, y: true };
   let q: Point = p;
+  p = Point { x: 40, y: true };
   let mut total: i64 = 0;
   if q.y == true { total = total + 1; }
   total = total + bump(&mut p);

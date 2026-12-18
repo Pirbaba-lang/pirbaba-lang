@@ -41,7 +41,8 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          examples/struct_en.prr examples/struct_bn.prr examples/struct_banglish.prr \
          tests/cases/option_result.prr tests/cases/option_bn.prr tests/cases/result_banglish.prr \
          tests/cases/match_wildcard.prr tests/cases/question_err.prr tests/cases/struct_assign.prr tests/cases/composite_more.prr \
-         tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr; do
+         tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr \
+         tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr tests/cases/nll_defer_bn.prr tests/cases/nll_defer_banglish.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -91,7 +92,7 @@ for comp in pirbabac pirbabac1; do
 done
 # ---- step16 single binary: own assembler/ELF, no as/ld ----
 # pirbabac1 compiles .prr straight to ELF executable (output not .s)
-for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr; do
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr; do
   if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
     set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"

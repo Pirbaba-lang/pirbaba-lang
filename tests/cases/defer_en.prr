@@ -1,0 +1,16 @@
+fn add(m: &mut i64, v: i64) -> i64 { *m = *m + v; return 0; }
+fn half() -> Option<i64> { return None; }
+fn f(m: &mut i64) -> i64 { defer add(m, 1); defer add(m, 10); return 0; }
+fn g(m: &mut i64) -> Option<i64> { defer add(m, 1); let v: i64 = half()?; return Some(v); }
+fn main() -> i64 {
+  let mut x: i64 = 20;
+  let a: i64 = f(&mut x);
+  if x != 31 { return 1; }
+  if true { defer add(&mut x, 10); }
+  if x != 41 { return 2; }
+  let mut i: i64 = 0;
+  while i < 2 { defer add(&mut x, 0); i = i + 1; }
+  let o: Option<i64> = g(&mut x);
+  match o { Some(v) => { return 3; } None => { } }
+  return x;
+}

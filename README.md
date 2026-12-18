@@ -21,7 +21,10 @@ diagnostics, and an own two-pass assembler + ELF64 writer.
 executable — no `as`/`ld` needed; output ending `.s` emits asm text
 instead. Stage0 builds stage1 once; after that pirbaba compiles
 itself with no external toolchain: stage2 == stage3 byte-identical
-for both ELF and asm (proof in `tests/run.sh`, 219 tests).
+for both ELF and asm (proof in `tests/run.sh`, 255 tests).
 Honest limits: assembler covers the instruction forms this compiler
 emits (not general-purpose asm), x86-64 Linux ELF only, borrow
-checker is lexical MVP (no NLL/lifetimes/Drop).
+checker does last-use NLL release, move semantics, defer
+(block-scope LIFO, return/`?` paths), and basic lifetime elision
+(one reference param tied to reference return); limits in BENCH.md
+step18 (no Polonius, no Drop trait, no panic unwinding).

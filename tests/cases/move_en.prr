@@ -1,0 +1,17 @@
+struct P { x: i64 }
+enum E { A(i64), B }
+fn main() -> i64 {
+  let mut p: P = P { x: 40 };
+  let q: P = p;
+  p = P { x: 1 };
+  let mut e: E = E::A(1);
+  match e { E::A(v) => { if v != 1 { return 1; } } E::B => { return 2; } }
+  e = E::B;
+  match e { E::A(v) => { return 3; } E::B => { } }
+  let mut x: i64 = 41;
+  let m: &mut i64 = &mut x;
+  let n: &mut i64 = m;
+  *n = *n + 1;
+  if q.x + p.x != 41 { return 4; }
+  return x;
+}

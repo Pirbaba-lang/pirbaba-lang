@@ -1,0 +1,10 @@
+kaj jog(m: &bodlano songkhya, v: songkhya) -> songkhya { *m = *m + v; ferot 0; }
+kaj nao<'a>(r: &'a songkhya) -> &'a songkhya { ferot r; }
+kaj mul() -> songkhya {
+  dhoro bodlano k: songkhya = 40;
+  dhoro r: &songkhya = nao(&k);
+  dhoro y: songkhya = *r;
+  k = 41;
+  jodi sotto { sheshe_koro jog(&bodlano k, 1); }
+  ferot k;
+}

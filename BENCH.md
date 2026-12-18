@@ -355,3 +355,38 @@ lit inference only from direct T/U fields (turbofish otherwise),
 match scrutinee var/field-chain in stage0 (stage1: any tagged
 expression), borrow checker still lexical MVP (no NLL/lifetimes/
 Drop), compiler internals unsafe.
+
+Step18 NLL + move + defer + lifetime elision (2026-12-18): both
+compilers now do last-use (non-lexical) borrow release: a reference
+holder whose name has no later textual use in the function body (or
+pending defer) releases its shared/mut borrow at assignment, field
+assignment, new borrow, or move conflict points, so mutate-after-
+last-use compiles while still-live borrows reject (alias copies keep
+the borrow alive; loop bodies and inline expansions stay
+conservative lexical, no release there). Move semantics: struct/
+enum/Option/Result/&mut are non-Copy (bare-var let/assign/return and
+match scrutinee move; use-after-move is a trilingual compile error;
+reassignment revives), i64/bool/&T/&str are Copy (shared copy keeps
+borrow count). defer/শেষে_করো/sheshe_koro: block-scope LIFO, runs on
+fallthrough, return, and `?` early return (no break/continue or
+panic unwinding exists yet, so no defer on trap); call expression
+re-parsed at exit, arguments evaluated at exit time. Lifetime
+elision basic: fn get<'a>(r: &'a i64) -> &'a i64 and elided
+fn get(r: &i64) -> &i64 (exactly one reference param, or exactly one
+param matching the return lifetime; &mut/&Struct/&mut Struct too),
+returning a borrow of a local rejects, caller-side let r = get(&x)
+ties r's borrow to x. 255 tests (6 new cases incl. Bangla/Banglish,
+10 new reject cases, both compilers + single-binary), stage2 ==
+stage3 byte-identical for ELF and asm. Bench single run: stage0
+fib 0.90x matrix 0.98x sort 0.90x primes 0.85x (geomean 0.91x);
+stage1 fib 0.88x matrix 0.97x sort 0.97x primes 0.86x (geomean
+0.92x); compile fib single-binary 7.1ms vs gcc -O2 85.6ms;
+self-compile single-binary 170.9ms, stage1 binary 282,624 B.
+Honest limits: NLL is last-use textual scan, not Polonius/CFG
+(name shadowing and comments can false-reject; no release inside
+loops/inline), moves only tracked for bare-var let/assign/return/
+match (not ctor payloads, field initializers, call args, partial
+moves, or branch-sensitive state), no Drop trait (defer only), no
+generic+lifetime parameter combination, multiple params sharing the
+return lifetime rejected, compiler internals unsafe. Not yet
+Rust-level safety proof.

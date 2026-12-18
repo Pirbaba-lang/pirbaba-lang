@@ -1,0 +1,15 @@
+fn main() -> i64 {
+  let mut x: i64 = 1;
+  let r: &i64 = &x;
+  let y: i64 = *r;
+  x = 40;
+  let m: &mut i64 = &mut x;
+  *m = *m + 1;
+  let s: &i64 = &x;
+  let t: &i64 = s;
+  let z: i64 = *s + *t;
+  if z != 82 { return 1; }
+  x = x + 1;
+  if true { let u: &i64 = &x; if *u != 42 { return 2; } }
+  return x;
+}
