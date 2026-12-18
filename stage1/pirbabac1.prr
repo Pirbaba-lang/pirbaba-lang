@@ -10974,8 +10974,243 @@ unsafe fn a_elf(g: i64, outpath: i64) -> i64 {
   let cm: i64 = syscall(90, outpath, 493, 0);
   return 0;
 }
+// ---- step24 CLI: build/run/test/fmt/check/version + pirbaba.toml ----
+unsafe fn cli_len(p: i64) -> i64 { let mut n: i64 = 0; while load8(p, n) != 0 { n = n + 1; } return n; }
+unsafe fn cli_eq(p: i64, q: i64) -> i64 {
+  let mut i: i64 = 0;
+  while load8(p, i) != 0 { if load8(p, i) != load8(q, i) { return 0; } i = i + 1; }
+  if load8(q, i) != 0 { return 0; }
+  return 1;
+}
+unsafe fn cli_print(p: i64) -> i64 { return syscall(1, 1, p, cli_len(p)); }
+unsafe fn cli_eprint(p: i64) -> i64 { return syscall(1, 2, p, cli_len(p)); }
+unsafe fn cli_buf() -> i64 {
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 4194304, 0, 0);
+  return base;
+}
+unsafe fn cli_read(path: i64, buf: i64, cap: i64) -> i64 {
+  let fd: i64 = syscall(2, path, 0, 0);
+  if fd < 0 { return 0 - 1; }
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if total >= cap { go = 0; }
+    if go == 1 {
+      let got: i64 = syscall(0, fd, buf + total, cap - total);
+      if got < 0 { return 0 - 1; }
+      if got == 0 { go = 0; }
+      total = total + got;
+    }
+  }
+  let c: i64 = syscall(3, fd, 0, 0);
+  store8(buf, total, 0);
+  return total;
+}
+// find key = "value" in toml text; copy value to dst, return 1 if found
+unsafe fn cli_toml(buf: i64, len: i64, key: i64, dst: i64) -> i64 {
+  let klen: i64 = cli_len(key);
+  let mut i: i64 = 0;
+  while i + klen < len {
+    let mut ok: i64 = 1;
+    if i > 0 { if load8(buf, i - 1) != 10 { ok = 0; } }
+    let mut j: i64 = 0;
+    while j < klen { if load8(buf, i + j) != load8(key, j) { ok = 0; } j = j + 1; }
+    if ok == 1 {
+      let mut r: i64 = i + klen;
+      let mut scanning: i64 = 1;
+      while scanning == 1 {
+        if r >= len { scanning = 0; }
+        if scanning == 1 {
+          let ch: i64 = load8(buf, r);
+          if ch == 32 { r = r + 1; }
+          if ch == 9 { r = r + 1; }
+          if ch != 32 { if ch != 9 { scanning = 0; } }
+        }
+      }
+      if r < len {
+        if load8(buf, r) == 61 {
+          r = r + 1;
+          let mut scanning2: i64 = 1;
+          while scanning2 == 1 {
+            if r >= len { scanning2 = 0; }
+            if scanning2 == 1 {
+              let ch2: i64 = load8(buf, r);
+              if ch2 == 32 { r = r + 1; }
+              if ch2 == 9 { r = r + 1; }
+              if ch2 != 32 { if ch2 != 9 { scanning2 = 0; } }
+            }
+          }
+          if r < len {
+            if load8(buf, r) == 34 {
+              r = r + 1;
+              let mut n: i64 = 0;
+              let mut copying: i64 = 1;
+              while copying == 1 {
+                if r >= len { copying = 0; }
+                if copying == 1 {
+                  if load8(buf, r) == 34 { copying = 0; }
+                  if load8(buf, r) != 34 { store8(dst, n, load8(buf, r)); n = n + 1; r = r + 1; }
+                }
+              }
+              store8(dst, n, 0);
+              return 1;
+            }
+          }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn cli_exec(path: i64, first_arg: i64) -> i64 {
+  let buf: i64 = cli_buf();
+  let mut exe: i64 = path;
+  let mut has_slash: i64 = 0;
+  let mut i: i64 = 0;
+  while load8(path, i) != 0 { if load8(path, i) == 47 { has_slash = 1; } i = i + 1; }
+  if has_slash == 0 {
+    store8(buf, 0, 46); store8(buf, 1, 47);
+    let mut j: i64 = 0;
+    while load8(path, j) != 0 { store8(buf, 2 + j, load8(path, j)); j = j + 1; }
+    store8(buf, 2 + j, 0);
+    exe = buf;
+  }
+  let argv: i64 = buf + 4096;
+  store64(argv, 0, exe);
+  let mut n: i64 = 1;
+  let mut a: i64 = first_arg;
+  while a < argc() { store64(argv, n, arg(a)); n = n + 1; a = a + 1; }
+  store64(argv, n, 0);
+  let envp: i64 = buf + 8192;
+  store64(envp, 0, 0);
+  let pid: i64 = syscall(57, 0, 0, 0);
+  if pid == 0 {
+    let e: i64 = syscall(59, exe, argv, envp);
+    let x: i64 = syscall(60, 127, 0, 0);
+    return 127;
+  }
+  if pid < 0 { return 1; }
+  let status: i64 = buf + 16384;
+  store64(status, 0, 0);
+  let w: i64 = syscall(61, pid, status, 0);
+  let st: i64 = load64(status, 0);
+  if st % 128 != 0 { return 128 + st % 128; }
+  return st / 256 % 256;
+}
+unsafe fn cli_fmt(path: i64, write_back: i64, check_only: i64) -> i64 {
+  let buf: i64 = cli_buf();
+  let len: i64 = cli_read(path, buf, 2000000);
+  if len < 0 { let e: i64 = cli_eprint(str_ptr("error: cannot read file\n")); return 1; }
+  let out: i64 = buf + 2097152;
+  let mut n: i64 = 0;
+  let mut i: i64 = 0;
+  let mut blank_run: i64 = 0;
+  while i < len {
+    let mut line_start: i64 = i;
+    let mut lend: i64 = line_start;
+    let mut lscan: i64 = 1;
+    while lscan == 1 {
+      if lend >= len { lscan = 0; }
+      if lscan == 1 { if load8(buf, lend) == 10 { lscan = 0; } if load8(buf, lend) != 10 { lend = lend + 1; } }
+    }
+    let mut trim: i64 = lend;
+    let mut tscan: i64 = 1;
+    while tscan == 1 {
+      if trim <= line_start { tscan = 0; }
+      if tscan == 1 {
+        let ch: i64 = load8(buf, trim - 1);
+        if ch == 32 { trim = trim - 1; }
+        if ch == 9 { trim = trim - 1; }
+        if ch == 13 { trim = trim - 1; }
+        if ch != 32 { if ch != 9 { if ch != 13 { tscan = 0; } } }
+      }
+    }
+    if trim == line_start {
+      blank_run = blank_run + 1;
+      if blank_run <= 1 { if n > 0 { store8(out, n, 10); n = n + 1; } }
+    }
+    if trim != line_start {
+      blank_run = 0;
+      let mut j: i64 = line_start;
+      while j < trim { store8(out, n, load8(buf, j)); n = n + 1; j = j + 1; }
+      store8(out, n, 10); n = n + 1;
+    }
+    i = lend + 1;
+  }
+  let mut changed: i64 = 0;
+  if n != len { changed = 1; }
+  if changed == 0 {
+    let mut j: i64 = 0;
+    while j < n { if load8(out, j) != load8(buf, j) { changed = 1; } j = j + 1; }
+  }
+  if check_only == 1 {
+    if changed == 1 { let e2: i64 = cli_eprint(str_ptr("fmt: needs formatting\n")); return 1; }
+    return 0;
+  }
+  if write_back == 1 {
+    let fd: i64 = syscall(2, path, 577, 420);
+    if fd < 0 { return 1; }
+    let w: i64 = syscall(1, fd, out, n);
+    let c: i64 = syscall(3, fd, 0, 0);
+    return 0;
+  }
+  let w2: i64 = syscall(1, 1, out, n);
+  return 0;
+}
 unsafe fn main() -> i64 {
-  if argc() < 2 { return 1; }
+  if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.4.0-dev\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt [file] | version\n")); return 1; }
+  let mut cli_mode: i64 = 0;
+  let mut inpath: i64 = arg(1);
+  let mut cli_out: i64 = 0;
+  let mut run_first: i64 = argc();
+  if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.4.0-dev\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.4.0-dev\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.4.0-dev\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\nmanifest: pirbaba.toml with name/version/entry/output\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.4.0-dev\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\nmanifest: pirbaba.toml with name/version/entry/output\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("fmt")) == 1 {
+    if argc() < 3 { let e: i64 = cli_eprint(str_ptr("usage: pirbaba fmt [--check|--write] file.prr\n")); return 1; }
+    if cli_eq(arg(2), str_ptr("--check")) == 1 { if argc() < 4 { return 1; } return cli_fmt(arg(3), 0, 1); }
+    if cli_eq(arg(2), str_ptr("--write")) == 1 { if argc() < 4 { return 1; } return cli_fmt(arg(3), 1, 0); }
+    return cli_fmt(arg(2), 0, 0);
+  }
+  let mut is_cmd: i64 = 0;
+  if cli_eq(arg(1), str_ptr("build")) == 1 { is_cmd = 1; cli_mode = 0; }
+  if cli_eq(arg(1), str_ptr("run")) == 1 { is_cmd = 1; cli_mode = 1; }
+  if cli_eq(arg(1), str_ptr("test")) == 1 { is_cmd = 1; cli_mode = 2; }
+  if cli_eq(arg(1), str_ptr("check")) == 1 { is_cmd = 1; cli_mode = 3; }
+  if is_cmd == 1 {
+    let cbuf: i64 = cli_buf();
+    let name_buf: i64 = cbuf + 100000;
+    let entry_buf: i64 = cbuf + 101000;
+    let output_buf: i64 = cbuf + 102000;
+    store8(name_buf, 0, 0); store8(entry_buf, 0, 0); store8(output_buf, 0, 0);
+    let mlen: i64 = cli_read(str_ptr("pirbaba.toml"), cbuf, 90000);
+    if mlen >= 0 {
+      let f1: i64 = cli_toml(cbuf, mlen, str_ptr("name"), name_buf);
+      let f2: i64 = cli_toml(cbuf, mlen, str_ptr("entry"), entry_buf);
+      let f3: i64 = cli_toml(cbuf, mlen, str_ptr("output"), output_buf);
+    }
+    inpath = str_ptr("main.prr");
+    if load8(entry_buf, 0) != 0 { inpath = entry_buf; }
+    if cli_mode == 2 { if load8(entry_buf, 0) == 0 { inpath = str_ptr("tests/main.prr"); } }
+    cli_out = str_ptr("a.out");
+    if load8(output_buf, 0) != 0 { cli_out = output_buf; }
+    if load8(output_buf, 0) == 0 { if load8(name_buf, 0) != 0 { cli_out = name_buf; } }
+    if cli_mode == 3 { cli_out = str_ptr("/dev/null"); }
+    let mut ai: i64 = 2;
+    if argc() >= 3 {
+      if cli_eq(arg(2), str_ptr("--")) == 0 { inpath = arg(2); ai = 3; }
+    }
+    if ai < argc() {
+      if cli_eq(arg(ai), str_ptr("--")) == 1 { run_first = ai + 1; }
+      if cli_eq(arg(ai), str_ptr("--")) == 0 {
+        if cli_mode == 0 { cli_out = arg(ai); }
+        if cli_mode != 0 { run_first = ai; }
+      }
+    }
+  }
   let base: i64 = syscall(12, 0, 0, 0);
   let r: i64 = syscall(12, base + 49000000, 0, 0);
   let g: i64 = base;
@@ -11093,7 +11328,7 @@ unsafe fn main() -> i64 {
   store64(g, 404, base + 30000000);
   store64(g, 405, base + 46100000);
   store64(g, 406, base + 46300000);
-  let fd: i64 = syscall(2, arg(1), 0, 0);
+  let fd: i64 = syscall(2, inpath, 0, 0);
   if fd < 0 { return 1; }
   let mut total: i64 = 0;
   let mut go: i64 = 1;
@@ -11105,7 +11340,7 @@ unsafe fn main() -> i64 {
     if total > 1000000 { return 1; }
   }
   store64(g, 1, total);
-  let st0: i64 = syscall(4, arg(1), load64(g, 406), 0);
+  let st0: i64 = syscall(4, inpath, load64(g, 406), 0);
   if st0 == 0 {
     store64(load64(g, 402), 0, load64(load64(g, 406), 0));
     store64(load64(g, 402), 1, load64(load64(g, 406), 1));
@@ -11113,18 +11348,21 @@ unsafe fn main() -> i64 {
   }
   let mut idirlen: i64 = 0;
   let mut ij: i64 = 0;
-  while load8(arg(1), ij) != 0 {
-    if load8(arg(1), ij) == 47 { idirlen = ij + 1; }
+  while load8(inpath, ij) != 0 {
+    if load8(inpath, ij) == 47 { idirlen = ij + 1; }
     ij = ij + 1;
   }
-  mod_expand(g, load64(g, 2), total, arg(1), idirlen, 0);
+  mod_expand(g, load64(g, 2), total, inpath, idirlen, 0);
   store64(g, 2, load64(g, 400));
   store64(g, 1, load64(g, 401));
   store64(g, 0, 0);
   let mut outpath: i64 = str_ptr("a.out");
   store64(g, 170, 1);
-  if argc() >= 3 {
-    outpath = arg(2);
+  if cli_out != 0 { outpath = cli_out; }
+  if is_cmd == 0 {
+    if argc() >= 3 { outpath = arg(2); }
+  }
+  if outpath != str_ptr("a.out") {
     let mut olen: i64 = 0;
     while load8(outpath, olen) != 0 { olen = olen + 1; }
     if olen >= 2 {
@@ -11133,7 +11371,7 @@ unsafe fn main() -> i64 {
       }
     }
     if load64(g, 170) == 0 {
-      let ofd: i64 = syscall(2, arg(2), 577, 420);
+      let ofd: i64 = syscall(2, outpath, 577, 420);
       if ofd < 0 { return 1; }
       store64(g, 5, ofd);
     }
@@ -11172,5 +11410,14 @@ unsafe fn main() -> i64 {
   emit_generic_instances(g);
   if load64(g, 170) == 1 { a_elf(g, outpath); }
   if load64(g, 170) == 0 { flush_out(g); }
+  if cli_mode == 1 { return cli_exec(outpath, run_first); }
+  if cli_mode == 2 {
+    let rc: i64 = cli_exec(outpath, run_first);
+    if rc == 0 { let p: i64 = cli_print(str_ptr("test: ok\n")); return 0; }
+    if rc == 42 { let p2: i64 = cli_print(str_ptr("test: ok (exit 42)\n")); return 0; }
+    let p3: i64 = cli_eprint(str_ptr("test: FAILED\n"));
+    return rc;
+  }
+  if cli_mode == 3 { let p4: i64 = cli_print(str_ptr("check: ok\n")); return 0; }
   return 0;
 }

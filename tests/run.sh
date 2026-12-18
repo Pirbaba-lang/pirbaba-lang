@@ -125,5 +125,29 @@ if env -i "$TMP/pirbaba" examples/struct_bn.prr "$TMP/elf_out"; then
   if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary pirbaba struct_bn"
   else fail=$((fail+1)); echo "FAIL single-binary pirbaba struct_bn exit=$rc"; fi
 else fail=$((fail+1)); echo "FAIL single-binary pirbaba struct_bn compile"; fi
+# ---- step24 CLI: version/build/run/test/check/fmt + manifest ----
+if "$TMP/pirbaba" version | grep -q '^pirbaba '; then pass=$((pass+1)); echo "ok cli version"
+else fail=$((fail+1)); echo "FAIL cli version"; fi
+mkdir -p "$TMP/proj"
+cp examples/fib_en.prr "$TMP/proj/main.prr"
+printf '[package]\nname = "fibapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "fibapp"\n' > "$TMP/proj/pirbaba.toml"
+if (cd "$TMP/proj" && "$TMP/pirbaba" build && test -x fibapp); then
+  set +e; "$TMP/proj/fibapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok cli build manifest"; else fail=$((fail+1)); echo "FAIL cli build exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL cli build"; fi
+set +e; (cd "$TMP/proj" && "$TMP/pirbaba" run >/dev/null); rc=$?; set -e
+if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok cli run manifest"; else fail=$((fail+1)); echo "FAIL cli run exit=$rc"; fi
+if (cd "$TMP/proj" && "$TMP/pirbaba" check >/dev/null); then pass=$((pass+1)); echo "ok cli check manifest"
+else fail=$((fail+1)); echo "FAIL cli check"; fi
+if (cd "$TMP/proj" && "$TMP/pirbaba" test main.prr >/dev/null); then pass=$((pass+1)); echo "ok cli test file"
+else fail=$((fail+1)); echo "FAIL cli test"; fi
+printf 'fn main() -> i64 { return 42; }   \n\n\n' > "$TMP/proj/f.prr"
+set +e; "$TMP/pirbaba" fmt --check "$TMP/proj/f.prr" 2>/dev/null; rc=$?; set -e
+if [ "$rc" = 1 ] && "$TMP/pirbaba" fmt --write "$TMP/proj/f.prr" && "$TMP/pirbaba" fmt --check "$TMP/proj/f.prr"; then
+  pass=$((pass+1)); echo "ok cli fmt check/write"
+else fail=$((fail+1)); echo "FAIL cli fmt"; fi
+if (cd examples/hello && "$TMP/pirbaba" build >/dev/null && ./hello >/dev/null; test $? = 42); then
+  pass=$((pass+1)); echo "ok cli hello example"; rm -f examples/hello/hello
+else fail=$((fail+1)); echo "FAIL cli hello"; rm -f examples/hello/hello; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

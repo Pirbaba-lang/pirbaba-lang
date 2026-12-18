@@ -73,3 +73,19 @@ See `examples/thread_{en,bn,banglish}.prr` (exit 42) and
 `tests/reject/thread_spawn_*.prr`. Honest limits: i64 can carry a
 forged pointer, fields are public, detach leaks, no scoped
 threads/closures/generic payload yet.
+
+## Package + CLI + release (step24)
+Single binary `pirbaba` (0.4.0-dev, `VERSION`): `pirbaba version|help`,
+`pirbaba build|run|test|check [file.prr] [-- args]`,
+`pirbaba fmt [--check|--write] file.prr`, plus legacy
+`pirbaba input.prr [output]`. Without a file, build/run/test/check read
+`pirbaba.toml` in the current directory (`[package]` name/version/entry/
+output; see repo root and `examples/hello/`). `run` propagates the child
+exit code; `test` passes on exit 0 or 42; `check` compiles to /dev/null;
+`fmt` is conservative (trailing-whitespace trim, blank-line collapse,
+final newline) — not a full reindenter yet. No dependency resolution or
+registry yet: manifest is local build config only.
+Release: `sh scripts/release.sh` builds the single binary, verifies
+stage2==stage3, packages `dist/pirbaba-<version>-linux-x86_64.tar.gz`
+(binary + std + examples + docs) and writes/verifies `dist/SHA256SUMS`.
+No tag is created; version stays `-dev` until a real release decision.

@@ -518,3 +518,16 @@ stage1 self single-binary 197ms. Honest limits: Send/Sync is basic
 (i64 forged pointers, public fields), detach leaks stack+control,
 mutex unlock by non-owner unprevented, channel i64-only bounded,
 no scoped threads/closures, atomic load is plain qword load.
+
+Step24 package/CLI/release (2026-12-18): pirbaba.toml manifest
+(name/version/entry/output) + build/run/test/check/fmt/version/help
+inside the single binary (stage1), scripts/release.sh tar.gz +
+SHA256SUMS (verified), VERSION 0.4.0-dev, no tag. 339 tests,
+stage2==stage3 ELF+asm byte-identical. Bench single run: stage0
+geomean 0.943x, stage1 0.957x vs gcc-O2 (sort/stdlib/threads cross
+1.00x this run, shared-VM noise); compile fib single-binary 6.7ms
+vs gcc 88.4ms; self single-binary 200ms. Honest limits: fmt is
+whitespace-only (no reindent), manifest has no dependencies/registry/
+lockfile, test is single-entry exit-code convention (0 or 42), CLI
+messages English-only (diagnostics remain trilingual), check compiles
+to /dev/null ELF.
