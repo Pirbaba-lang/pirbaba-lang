@@ -76,7 +76,7 @@ forged pointer, fields are public, detach leaks, no scoped
 threads/closures/generic payload yet.
 
 ## Package + CLI + release (step24)
-Single binary `pirbaba` (0.4.0-dev, `VERSION`): `pirbaba version|help`,
+Single binary `pirbaba` (0.4.0, `VERSION`): `pirbaba version|help`,
 `pirbaba build|run|test|check [file.prr] [-- args]`,
 `pirbaba fmt [--check|--write] file.prr`, plus legacy
 `pirbaba input.prr [output]`. Without a file, build/run/test/check read
@@ -143,5 +143,5 @@ Bangla — `build`/`banao`/`বানাও`, `run`/`chalao`/`চালাও`,
 `--write`/`--lekho`/`--লেখো`), `version`/`shongskoron`/`সংস্করণ`,
 `help`/`sahajjo`/`সাহায্য` (`--help`/`--version` kept). Messages
 (help, check/test ok, fmt, cannot-read) print in the language of
-the command spelling; `version` output stays `pirbaba 0.4.0-dev`
+the command spelling; `version` output stays `pirbaba 0.4.0`
 in all three. CLI tests cover all three languages.

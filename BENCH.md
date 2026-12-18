@@ -551,3 +551,14 @@ dyn not object-safe for associated/by-value-self methods, no dyn
 fields/payloads/generic type argument, no concrete-to-dyn
 coercion in generic-call args; map keys scalar only, struct
 values via ref API, bool via scalar API only; allocator leaks.
+
+Release v0.4.0 (2026-12-18): VERSION bumped 0.4.0-dev -> 0.4.0
+(VERSION, pirbaba.toml, README, stage1 CLI strings). 384 tests,
+stage2==stage3 ELF+asm byte-identical. Bench median of 3 full
+runs (each median-of-21, spawn included): 6-bench geomean
+stage0 0.980x, stage1 0.984x vs gcc-O2; per-bench median ratios
+stage0 fib 0.897x, matrix 0.952x, sort 0.974x, primes 0.854x,
+stdlib 1.047x, threads 1.069x — stdlib/threads still slower
+than C, honestly (generic std inline + thread noise). Compile
+fib single-binary ~6.7ms vs gcc ~85ms (~12x faster compile);
+stage1 self single-binary ~218ms.
