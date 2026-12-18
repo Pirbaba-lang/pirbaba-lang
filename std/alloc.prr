@@ -1,0 +1,46 @@
+// Pirbaba std: allocator (EN/BN/Banglish 1:1:1)
+
+// std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
+// Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
+fn std_alloc(bytes: i64) -> i64 {
+  if bytes <= 0 { return 0; }
+  let rounded: i64 = (bytes + 15) / 16 * 16;
+  unsafe {
+    let base: i64 = syscall(12, 0, 0, 0);
+    if base <= 0 { return 0; }
+    let r: i64 = syscall(12, base + rounded, 0, 0);
+    if r != base + rounded { return 0; }
+    return base;
+  }
+}
+fn std_free(ptr: i64) -> i64 { return 0; }
+
+// std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
+// Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
+কাজ বরাদ্দ(bytes: সংখ্যা) -> সংখ্যা {
+  যদি bytes <= 0 { ফেরত 0; }
+  ধরো rounded: সংখ্যা = (bytes + 15) / 16 * 16;
+  অনিরাপদ {
+    ধরো base: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+    যদি base <= 0 { ফেরত 0; }
+    ধরো r: সংখ্যা = সিস্টেমকল(12, base + rounded, 0, 0);
+    যদি r != base + rounded { ফেরত 0; }
+    ফেরত base;
+  }
+}
+কাজ মুক্ত(ptr: সংখ্যা) -> সংখ্যা { ফেরত 0; }
+
+// std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
+// Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
+kaj boraddo(bytes: songkhya) -> songkhya {
+  jodi bytes <= 0 { ferot 0; }
+  dhoro rounded: songkhya = (bytes + 15) / 16 * 16;
+  onirapod {
+    dhoro base: songkhya = systemcall(12, 0, 0, 0);
+    jodi base <= 0 { ferot 0; }
+    dhoro r: songkhya = systemcall(12, base + rounded, 0, 0);
+    jodi r != base + rounded { ferot 0; }
+    ferot base;
+  }
+}
+kaj mukto(ptr: songkhya) -> songkhya { ferot 0; }

@@ -1,0 +1,6 @@
+module helper;
+byabohar helper;
+kaj mul() -> songkhya {
+  dhoro pa: ModPair = ModPair { a: 40, b: 2 };
+  ferot mod_total(&pa);
+}

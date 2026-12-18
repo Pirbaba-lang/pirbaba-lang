@@ -1,0 +1,6 @@
+মডিউল helper;
+ব্যবহার helper;
+কাজ মূল() -> সংখ্যা {
+  ধরো প: ModPair = ModPair { a: ৪০, b: ২ };
+  ফেরত mod_total(&প);
+}

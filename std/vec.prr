@@ -1,0 +1,110 @@
+use alloc;
+// Pirbaba std: Vec of i64 (EN/BN/Banglish 1:1:1)
+
+struct Vec { data: i64, n: i64, cap: i64 }
+fn vec_init(v: &mut Vec) -> i64 { v.data = 0; v.n = 0; v.cap = 0; return 0; }
+fn vec_len(v: &Vec) -> i64 { return v.n; }
+fn vec_push(v: &mut Vec, x: i64) -> i64 {
+  if v.n == v.cap {
+    let mut ncap: i64 = v.cap * 2;
+    if ncap < 8 { ncap = 8; }
+    let nd: i64 = std_alloc(ncap * 8);
+    if nd == 0 { return 0 - 1; }
+    let mut i: i64 = 0;
+    unsafe { while i < v.n { store64(nd, i, load64(v.data, i)); i = i + 1; } }
+    v.data = nd; v.cap = ncap;
+  }
+  unsafe { store64(v.data, v.n, x); }
+  v.n = v.n + 1;
+  return v.n;
+}
+fn vec_get(v: &Vec, i: i64) -> Option<i64> {
+  if i < 0 { return None; }
+  if i >= v.n { return None; }
+  unsafe { return Some(load64(v.data, i)); }
+}
+fn vec_set(v: &mut Vec, i: i64, x: i64) -> bool {
+  if i < 0 { return false; }
+  if i >= v.n { return false; }
+  unsafe { store64(v.data, i, x); }
+  return true;
+}
+fn vec_pop(v: &mut Vec) -> Option<i64> {
+  if v.n == 0 { return None; }
+  v.n = v.n - 1;
+  unsafe { return Some(load64(v.data, v.n)); }
+}
+fn vec_clear(v: &mut Vec) -> i64 { v.n = 0; return 0; }
+fn vec_free(v: &mut Vec) -> i64 { let a: i64 = std_free(v.data); v.data = 0; v.n = 0; v.cap = 0; return a; }
+
+কাঠামো ভেক্টর { তথ্য: সংখ্যা, পরিমাণ: সংখ্যা, ধারণ: সংখ্যা }
+কাজ ভেক্টর_শুরু(v: &বদলানো ভেক্টর) -> সংখ্যা { v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত 0; }
+কাজ ভেক্টর_দৈর্ঘ্য(v: &ভেক্টর) -> সংখ্যা { ফেরত v.পরিমাণ; }
+কাজ ভেক্টর_ঢোকাও(v: &বদলানো ভেক্টর, x: সংখ্যা) -> সংখ্যা {
+  যদি v.পরিমাণ == v.ধারণ {
+    ধরো বদলানো ncap: সংখ্যা = v.ধারণ * 2;
+    যদি ncap < 8 { ncap = 8; }
+    ধরো nd: সংখ্যা = বরাদ্দ(ncap * 8);
+    যদি nd == 0 { ফেরত 0 - 1; }
+    ধরো বদলানো i: সংখ্যা = 0;
+    অনিরাপদ { যতক্ষণ i < v.পরিমাণ { লেখো৬৪(nd, i, পড়ো৬৪(v.তথ্য, i)); i = i + 1; } }
+    v.তথ্য = nd; v.ধারণ = ncap;
+  }
+  অনিরাপদ { লেখো৬৪(v.তথ্য, v.পরিমাণ, x); }
+  v.পরিমাণ = v.পরিমাণ + 1;
+  ফেরত v.পরিমাণ;
+}
+কাজ ভেক্টর_নাও(v: &ভেক্টর, i: সংখ্যা) -> বিকল্প<সংখ্যা> {
+  যদি i < 0 { ফেরত নেই; }
+  যদি i >= v.পরিমাণ { ফেরত নেই; }
+  অনিরাপদ { ফেরত কিছু(পড়ো৬৪(v.তথ্য, i)); }
+}
+কাজ ভেক্টর_বসাও(v: &বদলানো ভেক্টর, i: সংখ্যা, x: সংখ্যা) -> বুল {
+  যদি i < 0 { ফেরত মিথ্যা; }
+  যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
+  অনিরাপদ { লেখো৬৪(v.তথ্য, i, x); }
+  ফেরত সত্য;
+}
+কাজ ভেক্টর_তোলো(v: &বদলানো ভেক্টর) -> বিকল্প<সংখ্যা> {
+  যদি v.পরিমাণ == 0 { ফেরত নেই; }
+  v.পরিমাণ = v.পরিমাণ - 1;
+  অনিরাপদ { ফেরত কিছু(পড়ো৬৪(v.তথ্য, v.পরিমাণ)); }
+}
+কাজ ভেক্টর_খালি(v: &বদলানো ভেক্টর) -> সংখ্যা { v.পরিমাণ = 0; ফেরত 0; }
+কাজ ভেক্টর_মুক্ত(v: &বদলানো ভেক্টর) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(v.তথ্য); v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত a; }
+
+kathamo vektor { tottho: songkhya, poriman: songkhya, dharon: songkhya }
+kaj vektor_shuru(v: &bodlano vektor) -> songkhya { v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot 0; }
+kaj vektor_doirgho(v: &vektor) -> songkhya { ferot v.poriman; }
+kaj vektor_dhokao(v: &bodlano vektor, x: songkhya) -> songkhya {
+  jodi v.poriman == v.dharon {
+    dhoro bodlano ncap: songkhya = v.dharon * 2;
+    jodi ncap < 8 { ncap = 8; }
+    dhoro nd: songkhya = boraddo(ncap * 8);
+    jodi nd == 0 { ferot 0 - 1; }
+    dhoro bodlano i: songkhya = 0;
+    onirapod { jotokkhon i < v.poriman { lekho64(nd, i, poro64(v.tottho, i)); i = i + 1; } }
+    v.tottho = nd; v.dharon = ncap;
+  }
+  onirapod { lekho64(v.tottho, v.poriman, x); }
+  v.poriman = v.poriman + 1;
+  ferot v.poriman;
+}
+kaj vektor_nao(v: &vektor, i: songkhya) -> bikolpo<songkhya> {
+  jodi i < 0 { ferot nei; }
+  jodi i >= v.poriman { ferot nei; }
+  onirapod { ferot kichu(poro64(v.tottho, i)); }
+}
+kaj vektor_boshao(v: &bodlano vektor, i: songkhya, x: songkhya) -> bul {
+  jodi i < 0 { ferot mittha; }
+  jodi i >= v.poriman { ferot mittha; }
+  onirapod { lekho64(v.tottho, i, x); }
+  ferot sotto;
+}
+kaj vektor_tolo(v: &bodlano vektor) -> bikolpo<songkhya> {
+  jodi v.poriman == 0 { ferot nei; }
+  v.poriman = v.poriman - 1;
+  onirapod { ferot kichu(poro64(v.tottho, v.poriman)); }
+}
+kaj vektor_khali(v: &bodlano vektor) -> songkhya { v.poriman = 0; ferot 0; }
+kaj vektor_mukto(v: &bodlano vektor) -> songkhya { dhoro a: songkhya = mukto(v.tottho); v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot a; }

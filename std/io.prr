@@ -1,0 +1,95 @@
+use alloc;
+// Pirbaba std: print/println (EN/BN/Banglish 1:1:1)
+
+fn std_write_all(fd: i64, ptr: i64, n: i64) -> i64 {
+  let mut done: i64 = 0;
+  while done < n {
+    unsafe {
+      let w: i64 = syscall(1, fd, ptr + done, n - done);
+      if w <= 0 { return done; }
+      done = done + w;
+    }
+  }
+  return done;
+}
+fn print(s: &str) -> i64 { unsafe { return std_write_all(1, str_ptr(s), s.len()); } }
+fn println(s: &str) -> i64 { let a: i64 = print(s); let b: i64 = print("\n"); return a + b; }
+fn eprint(s: &str) -> i64 { unsafe { return std_write_all(2, str_ptr(s), s.len()); } }
+fn eprintln(s: &str) -> i64 { let a: i64 = eprint(s); let b: i64 = eprint("\n"); return a + b; }
+fn print_i64(x: i64) -> i64 {
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return 0; }
+  let mut n: i64 = x;
+  let mut neg: i64 = 0;
+  if n < 0 { neg = 1; n = 0 - n; }
+  let mut pos: i64 = 32;
+  unsafe {
+    if n == 0 { pos = 31; store8(buf, pos, 48); }
+    while n > 0 { pos = pos - 1; store8(buf, pos, 48 + n % 10); n = n / 10; }
+    if neg == 1 { pos = pos - 1; store8(buf, pos, 45); }
+    return std_write_all(1, buf + pos, 32 - pos);
+  }
+}
+fn println_i64(x: i64) -> i64 { let a: i64 = print_i64(x); let b: i64 = print("\n"); return a + b; }
+
+কাজ std_write_all_bn(fd: সংখ্যা, ptr: সংখ্যা, n: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো done: সংখ্যা = 0;
+  যতক্ষণ done < n {
+    অনিরাপদ {
+      ধরো w: সংখ্যা = সিস্টেমকল(1, fd, ptr + done, n - done);
+      যদি w <= 0 { ফেরত done; }
+      done = done + w;
+    }
+  }
+  ফেরত done;
+}
+কাজ ছাপাও(s: &লেখা) -> সংখ্যা { অনিরাপদ { ফেরত std_write_all_bn(1, লেখাঠিকানা(s), s.দৈর্ঘ্য()); } }
+কাজ ছাপাও_লাইন(s: &লেখা) -> সংখ্যা { ধরো a: সংখ্যা = ছাপাও(s); ধরো b: সংখ্যা = ছাপাও("\n"); ফেরত a + b; }
+কাজ ভুল_ছাপাও(s: &লেখা) -> সংখ্যা { অনিরাপদ { ফেরত std_write_all_bn(2, লেখাঠিকানা(s), s.দৈর্ঘ্য()); } }
+কাজ ভুল_ছাপাও_লাইন(s: &লেখা) -> সংখ্যা { ধরো a: সংখ্যা = ভুল_ছাপাও(s); ধরো b: সংখ্যা = ভুল_ছাপাও("\n"); ফেরত a + b; }
+কাজ সংখ্যা_ছাপাও(x: সংখ্যা) -> সংখ্যা {
+  ধরো buf: সংখ্যা = বরাদ্দ(32);
+  যদি buf == 0 { ফেরত 0; }
+  ধরো বদলানো n: সংখ্যা = x;
+  ধরো বদলানো neg: সংখ্যা = 0;
+  যদি n < 0 { neg = 1; n = 0 - n; }
+  ধরো বদলানো pos: সংখ্যা = 32;
+  অনিরাপদ {
+    যদি n == 0 { pos = 31; লেখো৮(buf, pos, 48); }
+    যতক্ষণ n > 0 { pos = pos - 1; লেখো৮(buf, pos, 48 + n % 10); n = n / 10; }
+    যদি neg == 1 { pos = pos - 1; লেখো৮(buf, pos, 45); }
+    ফেরত std_write_all_bn(1, buf + pos, 32 - pos);
+  }
+}
+কাজ সংখ্যা_ছাপাও_লাইন(x: সংখ্যা) -> সংখ্যা { ধরো a: সংখ্যা = সংখ্যা_ছাপাও(x); ধরো b: সংখ্যা = ছাপাও("\n"); ফেরত a + b; }
+
+kaj std_write_all_bl(fd: songkhya, ptr: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano done: songkhya = 0;
+  jotokkhon done < n {
+    onirapod {
+      dhoro w: songkhya = systemcall(1, fd, ptr + done, n - done);
+      jodi w <= 0 { ferot done; }
+      done = done + w;
+    }
+  }
+  ferot done;
+}
+kaj chhapao(s: &lekha) -> songkhya { onirapod { ferot std_write_all_bl(1, lekha_thikana(s), s.doirgho()); } }
+kaj chhapao_line(s: &lekha) -> songkhya { dhoro a: songkhya = chhapao(s); dhoro b: songkhya = chhapao("\n"); ferot a + b; }
+kaj bhul_chhapao(s: &lekha) -> songkhya { onirapod { ferot std_write_all_bl(2, lekha_thikana(s), s.doirgho()); } }
+kaj bhul_chhapao_line(s: &lekha) -> songkhya { dhoro a: songkhya = bhul_chhapao(s); dhoro b: songkhya = bhul_chhapao("\n"); ferot a + b; }
+kaj songkhya_chhapao(x: songkhya) -> songkhya {
+  dhoro buf: songkhya = boraddo(32);
+  jodi buf == 0 { ferot 0; }
+  dhoro bodlano n: songkhya = x;
+  dhoro bodlano neg: songkhya = 0;
+  jodi n < 0 { neg = 1; n = 0 - n; }
+  dhoro bodlano pos: songkhya = 32;
+  onirapod {
+    jodi n == 0 { pos = 31; lekho8(buf, pos, 48); }
+    jotokkhon n > 0 { pos = pos - 1; lekho8(buf, pos, 48 + n % 10); n = n / 10; }
+    jodi neg == 1 { pos = pos - 1; lekho8(buf, pos, 45); }
+    ferot std_write_all_bl(1, buf + pos, 32 - pos);
+  }
+}
+kaj songkhya_chhapao_line(x: songkhya) -> songkhya { dhoro a: songkhya = songkhya_chhapao(x); dhoro b: songkhya = chhapao("\n"); ferot a + b; }

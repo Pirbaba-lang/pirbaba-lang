@@ -390,3 +390,18 @@ moves, or branch-sensitive state), no Drop trait (defer only), no
 generic+lifetime parameter combination, multiple params sharing the
 return lifetime rejected, compiler internals unsafe. Not yet
 Rust-level safety proof.
+
+Step19 stdlib+modules (2026-12-18): mod/use imports (trilingual,
+dedup/cycle-safe splice) and &str params in both compilers; core std
+in Pirbaba (alloc/io/Vec/String/hash-Map/Box/file, EN/BN/Banglish
+1:1:1). 278 tests, stage2==stage3 ELF+asm byte-identical.
+New bench/stdlib (vec 200k push/get + map 2k put/get + string 20k
+push_str vs equivalent C hash/vec/string): Pirbaba 7.8ms vs gcc-O2
+3.7ms = 2.09x slower this run (stage1-codegen 2.10x); 5-bench geomean
+1.11x. Honest: std calls are not inlined (vec_push/get, string_push_str
+call + Option match per element) and C strength-reduces the mod —
+stdlib speed is NOT yet fast-as-C, next gate is inlining std hot paths.
+Compile stdlib program 20.2ms (pirbabac+as+ld, whole std spliced).
+Limits: Vec/Map/Box i64-only, String bytes, bump-arena allocator
+leaks on grow/free, no namespaces/renaming, expanded-source caps
+(4MB total, 1MB/module, depth 16).

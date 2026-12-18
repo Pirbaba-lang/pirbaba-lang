@@ -1,0 +1,51 @@
+struct Box { v: i64 }
+fn slen(s: &str) -> i64 { return s.len(); }
+fn onward(s: &str) -> i64 { return slen(s); }
+fn ident(s: &str) -> &str { return s; }
+fn greet() -> &str { return "pirbaba"; }
+fn mixed(a: i64, s: &str, b: i64) -> i64 { return a + s.len() + b; }
+fn mixed2(s: &str, a: i64, t: &str) -> i64 { return s.len() * a + t.len(); }
+fn tail(s: &str, x: i64) -> i64 { return s.len() + x; }
+fn two(a: &str, b: &str) -> i64 { return a.len() * 10 + b.len(); }
+fn six(a: &str, b: &str, c: i64, d: i64) -> i64 { return a.len() + b.len() + c + d; }
+fn bump(m: &mut Box, s: &str) -> i64 { m.v = m.v + s.len(); return m.v; }
+fn bump2(s: &str, m: &mut Box) -> i64 { m.v = m.v + s.len(); return m.v; }
+fn first(s: &str) -> i64 { unsafe { return load8(str_ptr(s), 0); } }
+fn clobber(x: i64) -> i64 { let mut a: i64 = x; let mut i: i64 = 0; while i < 10 { a = a + i; i = i + 1; } return a / 3; }
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  if slen("hello") == 5 { total = total + 1; }
+  if slen("") == 0 { total = total + 1; }
+  let s: &str = "pirbaba";
+  if slen(s) == 7 { total = total + 1; }
+  if onward(s) == 7 { total = total + 1; }
+  if onward("abc") == 3 { total = total + 1; }
+  let u: &str = ident(s);
+  if u.len() == 7 { total = total + 1; }
+  let g: &str = greet();
+  if g.len() == 7 { total = total + 1; }
+  if ident("xy").len() == 2 { total = total + 1; }
+  if mixed(10, "abcd", 20) == 34 { total = total + 1; }
+  if mixed(1, s, 2) == 10 { total = total + 1; }
+  if mixed2("abc", 10, "de") == 32 { total = total + 1; }
+  if tail("abc", 39) == 42 { total = total + 1; }
+  if two("abcd", "xy") == 42 { total = total + 1; }
+  if six("ab", "cde", 10, 20) == 35 { total = total + 1; }
+  let mut bx: Box = Box { v: 10 };
+  if bump(&mut bx, "hello") == 15 { total = total + 1; }
+  if bump2("xy", &mut bx) == 17 { total = total + 1; }
+  if first("pirbaba") == 112 { total = total + 1; }
+  if first(s) == 112 { total = total + 1; }
+  let mut t: &str = "abc";
+  t = "abcdefg";
+  let y: i64 = clobber(100);
+  if t.len() == 7 { total = total + 1; }
+  t = s;
+  let z: i64 = clobber(50);
+  if t.len() == 7 { total = total + 1; }
+  let mut w: &str = ident("hi");
+  w = greet();
+  if w.len() == 7 { total = total + 1; }
+  if total == 21 { return 42; }
+  return total;
+}

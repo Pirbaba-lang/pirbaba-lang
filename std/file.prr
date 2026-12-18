@@ -1,0 +1,151 @@
+use alloc;
+use io;
+use string;
+// Pirbaba std: file IO (EN/BN/Banglish 1:1:1)
+
+fn file_write(path: &str, content: &str) -> Result<i64, i64> {
+  unsafe {
+    let fd: i64 = syscall(2, str_ptr(path), 577, 420);
+    if fd < 0 { return Err(fd); }
+    let w: i64 = std_write_all(fd, str_ptr(content), content.len());
+    let c: i64 = syscall(3, fd, 0, 0);
+    if w != content.len() { return Err(0 - 1); }
+    return Ok(w);
+  }
+}
+fn file_read(path: &str, out: &mut String) -> Result<i64, i64> {
+  unsafe {
+    let fd: i64 = syscall(2, str_ptr(path), 0, 0);
+    if fd < 0 { return Err(fd); }
+    let buf: i64 = std_alloc(4096);
+    if buf == 0 { let c0: i64 = syscall(3, fd, 0, 0); return Err(0 - 1); }
+    let mut total: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      let got: i64 = syscall(0, fd, buf, 4096);
+      if got < 0 { let c1: i64 = syscall(3, fd, 0, 0); return Err(got); }
+      if got == 0 { go = 0; }
+      let mut i: i64 = 0;
+      while i < got {
+        if string_push_byte(out, load8(buf, i)) == false { let c2: i64 = syscall(3, fd, 0, 0); return Err(0 - 1); }
+        i = i + 1;
+      }
+      total = total + got;
+    }
+    let c: i64 = syscall(3, fd, 0, 0);
+    return Ok(total);
+  }
+}
+fn file_exists(path: &str) -> bool {
+  unsafe {
+    let fd: i64 = syscall(2, str_ptr(path), 0, 0);
+    if fd < 0 { return false; }
+    let c: i64 = syscall(3, fd, 0, 0);
+    return true;
+  }
+}
+fn file_remove(path: &str) -> bool {
+  unsafe {
+    let r: i64 = syscall(87, str_ptr(path), 0, 0);
+    if r == 0 { return true; }
+    return false;
+  }
+}
+
+কাজ ফাইল_লেখো(path: &লেখা, content: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো fd: সংখ্যা = সিস্টেমকল(2, লেখাঠিকানা(path), 577, 420);
+    যদি fd < 0 { ফেরত ভুল(fd); }
+    ধরো w: সংখ্যা = std_write_all_bn(fd, লেখাঠিকানা(content), content.দৈর্ঘ্য());
+    ধরো c: সংখ্যা = সিস্টেমকল(3, fd, 0, 0);
+    যদি w != content.দৈর্ঘ্য() { ফেরত ভুল(0 - 1); }
+    ফেরত ঠিক(w);
+  }
+}
+কাজ ফাইল_পড়ো(path: &লেখা, out: &বদলানো নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো fd: সংখ্যা = সিস্টেমকল(2, লেখাঠিকানা(path), 0, 0);
+    যদি fd < 0 { ফেরত ভুল(fd); }
+    ধরো buf: সংখ্যা = বরাদ্দ(4096);
+    যদি buf == 0 { ধরো c0: সংখ্যা = সিস্টেমকল(3, fd, 0, 0); ফেরত ভুল(0 - 1); }
+    ধরো বদলানো total: সংখ্যা = 0;
+    ধরো বদলানো go: সংখ্যা = 1;
+    যতক্ষণ go == 1 {
+      ধরো got: সংখ্যা = সিস্টেমকল(0, fd, buf, 4096);
+      যদি got < 0 { ধরো c1: সংখ্যা = সিস্টেমকল(3, fd, 0, 0); ফেরত ভুল(got); }
+      যদি got == 0 { go = 0; }
+      ধরো বদলানো i: সংখ্যা = 0;
+      যতক্ষণ i < got {
+        যদি বাইট_যোগ(out, পড়ো৮(buf, i)) == মিথ্যা { ধরো c2: সংখ্যা = সিস্টেমকল(3, fd, 0, 0); ফেরত ভুল(0 - 1); }
+        i = i + 1;
+      }
+      total = total + got;
+    }
+    ধরো c: সংখ্যা = সিস্টেমকল(3, fd, 0, 0);
+    ফেরত ঠিক(total);
+  }
+}
+কাজ ফাইল_আছে(path: &লেখা) -> বুল {
+  অনিরাপদ {
+    ধরো fd: সংখ্যা = সিস্টেমকল(2, লেখাঠিকানা(path), 0, 0);
+    যদি fd < 0 { ফেরত মিথ্যা; }
+    ধরো c: সংখ্যা = সিস্টেমকল(3, fd, 0, 0);
+    ফেরত সত্য;
+  }
+}
+কাজ ফাইল_মুছো(path: &লেখা) -> বুল {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = সিস্টেমকল(87, লেখাঠিকানা(path), 0, 0);
+    যদি r == 0 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+
+kaj fail_lekho(path: &lekha, content: &lekha) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro fd: songkhya = systemcall(2, lekha_thikana(path), 577, 420);
+    jodi fd < 0 { ferot bhul(fd); }
+    dhoro w: songkhya = std_write_all_bl(fd, lekha_thikana(content), content.doirgho());
+    dhoro c: songkhya = systemcall(3, fd, 0, 0);
+    jodi w != content.doirgho() { ferot bhul(0 - 1); }
+    ferot thik(w);
+  }
+}
+kaj fail_poro(path: &lekha, out: &bodlano nijlekha) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro fd: songkhya = systemcall(2, lekha_thikana(path), 0, 0);
+    jodi fd < 0 { ferot bhul(fd); }
+    dhoro buf: songkhya = boraddo(4096);
+    jodi buf == 0 { dhoro c0: songkhya = systemcall(3, fd, 0, 0); ferot bhul(0 - 1); }
+    dhoro bodlano total: songkhya = 0;
+    dhoro bodlano go: songkhya = 1;
+    jotokkhon go == 1 {
+      dhoro got: songkhya = systemcall(0, fd, buf, 4096);
+      jodi got < 0 { dhoro c1: songkhya = systemcall(3, fd, 0, 0); ferot bhul(got); }
+      jodi got == 0 { go = 0; }
+      dhoro bodlano i: songkhya = 0;
+      jotokkhon i < got {
+        jodi bait_jog(out, poro8(buf, i)) == mittha { dhoro c2: songkhya = systemcall(3, fd, 0, 0); ferot bhul(0 - 1); }
+        i = i + 1;
+      }
+      total = total + got;
+    }
+    dhoro c: songkhya = systemcall(3, fd, 0, 0);
+    ferot thik(total);
+  }
+}
+kaj fail_ache(path: &lekha) -> bul {
+  onirapod {
+    dhoro fd: songkhya = systemcall(2, lekha_thikana(path), 0, 0);
+    jodi fd < 0 { ferot mittha; }
+    dhoro c: songkhya = systemcall(3, fd, 0, 0);
+    ferot sotto;
+  }
+}
+kaj fail_muchho(path: &lekha) -> bul {
+  onirapod {
+    dhoro r: songkhya = systemcall(87, lekha_thikana(path), 0, 0);
+    jodi r == 0 { ferot sotto; }
+    ferot mittha;
+  }
+}

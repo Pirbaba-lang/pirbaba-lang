@@ -1,0 +1,6 @@
+mod helper;
+use helper;
+fn main() -> i64 {
+  let p: ModPair = ModPair { a: 40, b: 2 };
+  return mod_total(&p);
+}

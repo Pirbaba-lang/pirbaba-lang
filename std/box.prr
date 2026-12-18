@@ -1,0 +1,56 @@
+use alloc;
+// Pirbaba std: Box of i64 (EN/BN/Banglish 1:1:1)
+
+struct Box { ptr: i64 }
+fn box_init(b: &mut Box, x: i64) -> bool {
+  b.ptr = std_alloc(8);
+  if b.ptr == 0 { return false; }
+  unsafe { store64(b.ptr, 0, x); }
+  return true;
+}
+fn box_get(b: &Box) -> Option<i64> {
+  if b.ptr == 0 { return None; }
+  unsafe { return Some(load64(b.ptr, 0)); }
+}
+fn box_set(b: &mut Box, x: i64) -> bool {
+  if b.ptr == 0 { return box_init(b, x); }
+  unsafe { store64(b.ptr, 0, x); }
+  return true;
+}
+fn box_free(b: &mut Box) -> i64 { let a: i64 = std_free(b.ptr); b.ptr = 0; return a; }
+
+কাঠামো বাক্স { ঠিকানা: সংখ্যা }
+কাজ বাক্স_শুরু(b: &বদলানো বাক্স, x: সংখ্যা) -> বুল {
+  b.ঠিকানা = বরাদ্দ(8);
+  যদি b.ঠিকানা == 0 { ফেরত মিথ্যা; }
+  অনিরাপদ { লেখো৬৪(b.ঠিকানা, 0, x); }
+  ফেরত সত্য;
+}
+কাজ বাক্স_নাও(b: &বাক্স) -> বিকল্প<সংখ্যা> {
+  যদি b.ঠিকানা == 0 { ফেরত নেই; }
+  অনিরাপদ { ফেরত কিছু(পড়ো৬৪(b.ঠিকানা, 0)); }
+}
+কাজ বাক্স_বসাও(b: &বদলানো বাক্স, x: সংখ্যা) -> বুল {
+  যদি b.ঠিকানা == 0 { ফেরত বাক্স_শুরু(b, x); }
+  অনিরাপদ { লেখো৬৪(b.ঠিকানা, 0, x); }
+  ফেরত সত্য;
+}
+কাজ বাক্স_মুক্ত(b: &বদলানো বাক্স) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(b.ঠিকানা); b.ঠিকানা = 0; ফেরত a; }
+
+kathamo baksho { thikana: songkhya }
+kaj baksho_shuru(b: &bodlano baksho, x: songkhya) -> bul {
+  b.thikana = boraddo(8);
+  jodi b.thikana == 0 { ferot mittha; }
+  onirapod { lekho64(b.thikana, 0, x); }
+  ferot sotto;
+}
+kaj baksho_nao(b: &baksho) -> bikolpo<songkhya> {
+  jodi b.thikana == 0 { ferot nei; }
+  onirapod { ferot kichu(poro64(b.thikana, 0)); }
+}
+kaj baksho_boshao(b: &bodlano baksho, x: songkhya) -> bul {
+  jodi b.thikana == 0 { ferot baksho_shuru(b, x); }
+  onirapod { lekho64(b.thikana, 0, x); }
+  ferot sotto;
+}
+kaj baksho_mukto(b: &bodlano baksho) -> songkhya { dhoro a: songkhya = mukto(b.thikana); b.thikana = 0; ferot a; }

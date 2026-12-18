@@ -1,0 +1,31 @@
+use std;
+fn main() -> i64 {
+  let mut v: Vec = Vec { data: 0, n: 0, cap: 0 };
+  let a: i64 = vec_init(&mut v);
+  let mut i: i64 = 0;
+  while i < 200000 { let p: i64 = vec_push(&mut v, i % 97); i = i + 1; }
+  let mut sum: i64 = 0;
+  i = 0;
+  while i < 200000 {
+    let r1: Option<i64> = vec_get(&v, i);
+    match r1 { Some(x) => { sum = sum + x; } None => { return 1; } }
+    i = i + 1;
+  }
+  let mut m: Map = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let b: i64 = map_init(&mut m);
+  i = 0;
+  while i < 2000 { let ok: bool = map_put(&mut m, i, i * 2); i = i + 1; }
+  i = 0;
+  while i < 2000 {
+    let r2: Option<i64> = map_get(&m, i);
+    match r2 { Some(x) => { sum = sum + x; } None => { return 2; } }
+    i = i + 1;
+  }
+  let mut s: String = String { data: 0, n: 0, cap: 0 };
+  let c: i64 = string_init(&mut s);
+  i = 0;
+  while i < 20000 { let ok2: bool = string_push_str(&mut s, "pirbaba"); i = i + 1; }
+  if string_len(&s) != 140000 { return 3; }
+  if sum == 13597419 { return 42; }
+  return 4;
+}

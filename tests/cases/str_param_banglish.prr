@@ -1,0 +1,51 @@
+kathamo Baksho { man: songkhya }
+kaj doirgho_nao(s: &lekha) -> songkhya { ferot s.doirgho(); }
+kaj porerta(s: &lekha) -> songkhya { ferot doirgho_nao(s); }
+kaj eki(s: &lekha) -> &lekha { ferot s; }
+kaj shubheccha() -> &lekha { ferot "pirbaba"; }
+kaj meshano(a: songkhya, s: &lekha, b: songkhya) -> songkhya { ferot a + s.doirgho() + b; }
+kaj meshano_dui(s: &lekha, a: songkhya, t: &lekha) -> songkhya { ferot s.doirgho() * a + t.doirgho(); }
+kaj sheshta(s: &lekha, x: songkhya) -> songkhya { ferot s.doirgho() + x; }
+kaj duita(a: &lekha, b: &lekha) -> songkhya { ferot a.doirgho() * 10 + b.doirgho(); }
+kaj chhoyta(a: &lekha, b: &lekha, c: songkhya, d: songkhya) -> songkhya { ferot a.doirgho() + b.doirgho() + c + d; }
+kaj barao(m: &bodlano Baksho, s: &lekha) -> songkhya { m.man = m.man + s.doirgho(); ferot m.man; }
+kaj barao_dui(s: &lekha, m: &bodlano Baksho) -> songkhya { m.man = m.man + s.doirgho(); ferot m.man; }
+kaj prothom(s: &lekha) -> songkhya { onirapod { ferot poro8(lekha_thikana(s), 0); } }
+kaj golmal(x: songkhya) -> songkhya { dhoro bodlano a: songkhya = x; dhoro bodlano i: songkhya = 0; jotokkhon i < 10 { a = a + i; i = i + 1; } ferot a / 3; }
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  jodi doirgho_nao("hello") == 5 { mot = mot + 1; }
+  jodi doirgho_nao("") == 0 { mot = mot + 1; }
+  dhoro s: &lekha = "pirbaba";
+  jodi doirgho_nao(s) == 7 { mot = mot + 1; }
+  jodi porerta(s) == 7 { mot = mot + 1; }
+  jodi porerta("abc") == 3 { mot = mot + 1; }
+  dhoro u: &lekha = eki(s);
+  jodi u.doirgho() == 7 { mot = mot + 1; }
+  dhoro g: &lekha = shubheccha();
+  jodi g.doirgho() == 7 { mot = mot + 1; }
+  jodi eki("xy").doirgho() == 2 { mot = mot + 1; }
+  jodi meshano(10, "abcd", 20) == 34 { mot = mot + 1; }
+  jodi meshano(1, s, 2) == 10 { mot = mot + 1; }
+  jodi meshano_dui("abc", 10, "de") == 32 { mot = mot + 1; }
+  jodi sheshta("abc", 39) == 42 { mot = mot + 1; }
+  jodi duita("abcd", "xy") == 42 { mot = mot + 1; }
+  jodi chhoyta("ab", "cde", 10, 20) == 35 { mot = mot + 1; }
+  dhoro bodlano boksho: Baksho = Baksho { man: 10 };
+  jodi barao(&bodlano boksho, "hello") == 15 { mot = mot + 1; }
+  jodi barao_dui("xy", &bodlano boksho) == 17 { mot = mot + 1; }
+  jodi prothom("pirbaba") == 112 { mot = mot + 1; }
+  jodi prothom(s) == 112 { mot = mot + 1; }
+  dhoro bodlano t: &lekha = "abc";
+  t = "abcdefg";
+  dhoro y: songkhya = golmal(100);
+  jodi t.doirgho() == 7 { mot = mot + 1; }
+  t = s;
+  dhoro z: songkhya = golmal(50);
+  jodi t.doirgho() == 7 { mot = mot + 1; }
+  dhoro bodlano w: &lekha = eki("hi");
+  w = shubheccha();
+  jodi w.doirgho() == 7 { mot = mot + 1; }
+  jodi mot == 21 { ferot 42; }
+  ferot mot;
+}

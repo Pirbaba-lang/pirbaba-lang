@@ -1,0 +1,3 @@
+// Spliced into each main_* case by mod/use; defines a struct + fn.
+struct ModPair { a: i64, b: i64 }
+fn mod_total(p: &ModPair) -> i64 { return p.a + p.b; }
