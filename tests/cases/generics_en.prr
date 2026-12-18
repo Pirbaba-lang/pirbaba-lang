@@ -1,0 +1,29 @@
+struct Point { x: i64, y: i64 }
+struct Pair<T, U> { first: T, second: U }
+struct Outer { inner: Point, opt: Option<Point>, pair: Pair<i64, bool> }
+enum Maybe<T> { Nothing, Just(T) }
+enum Wrap { Empty, Full(Point) }
+fn id<T>(x: T) -> T { return x; }
+fn choose<T>(flag: bool, a: T, b: T) -> T { if flag { return a; } return b; }
+fn main() -> i64 {
+  let mut o: Outer = Outer { inner: Point { x: 6, y: 7 }, opt: Some(Point { x: 40, y: 2 }), pair: Pair { first: 42, second: true } };
+  let mut total: i64 = 0;
+  if o.inner.x * o.inner.y == 42 { total = total + 1; }
+  if o.pair.first == 42 { if o.pair.second == true { total = total + 1; } }
+  match o.opt { Some(p) => { if p.x + p.y == 42 { total = total + 1; } } None => { total = 0; } }
+  let m: Maybe<Point> = Maybe::Just(Point { x: 20, y: 22 });
+  match m { Just(p) => { if p.x + p.y == 42 { total = total + 1; } } Nothing => { total = 0; } }
+  let w: Wrap = Wrap::Full(Point { x: 21, y: 21 });
+  match w { Full(p) => { if p.x + p.y == 42 { total = total + 1; } } Empty => { total = 0; } }
+  let r: Result<Point, bool> = Ok(Point { x: 30, y: 12 });
+  match r { Ok(p) => { if p.x + p.y == 42 { total = total + 1; } } Err(e) => { total = 0; } }
+  let ob: Option<bool> = Some(true);
+  match ob { Some(b) => { if b == true { total = total + 1; } } None => { total = 0; } }
+  if id::<i64>(42) == 42 { total = total + 1; }
+  if id(true) == true { total = total + 1; }
+  if choose::<i64>(false, 1, 42) == 42 { total = total + 1; }
+  o.inner.x = 42;
+  if o.inner.x == 42 { total = total + 1; }
+  if total == 11 { return 42; }
+  return total;
+}

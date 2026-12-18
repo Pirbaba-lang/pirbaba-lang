@@ -1,0 +1,3 @@
+struct Point { x: i64, y: i64 }
+struct Outer { inner: Point }
+fn main() -> i64 { let o: Outer = Outer { inner: 42 }; return 42; }

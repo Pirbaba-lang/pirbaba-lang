@@ -1,0 +1,13 @@
+kathamo Bindu { ka: songkhya, kha: songkhya }
+kathamo Jora<T, U> { prothom: T, dwitiyo: U }
+kaj porichoy<T>(man: T) -> T { ferot man; }
+kaj mul() -> songkhya {
+  dhoro j: Jora<Bindu, bul> = Jora { prothom: Bindu { ka: 20, kha: 22 }, dwitiyo: sotto };
+  dhoro b: bikolpo<Bindu> = kichu(Bindu { ka: 40, kha: 2 });
+  dhoro bodlano mot: songkhya = 0;
+  jodi j.prothom.ka + j.prothom.kha == 42 { jodi j.dwitiyo == sotto { mot = mot + 1; } }
+  milao b { kichu(pa) => { jodi pa.ka + pa.kha == 42 { mot = mot + 1; } } nei => { mot = 0; } }
+  jodi porichoy::<songkhya>(42) == 42 { mot = mot + 1; }
+  jodi mot == 3 { ferot 42; }
+  ferot mot;
+}

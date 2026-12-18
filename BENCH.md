@@ -323,3 +323,35 @@ than gas+ld on the 1MB self asm, honest); runtime geomean stage0
 0.94x, stage1 0.93x (matrix/sort single runs cross 1.0x, VM noise).
 Limits: asm text buffer cap 2MB in ELF mode, label table 32749
 entries, numeric labels 8192, x86-64 Linux ELF only, no debug info.
+
+Step17 generics + nested composites (2026-12-18): both compilers
+monomorphize generic fns (<=2 type params, explicit turbofish
+id::<i64>(42) / পরিচয়::<সংখ্যা>(৪২) / porichoy::<songkhya>(42) and
+inference id(true)), generic struct/enum templates (stage0 <=4
+params, stage1 <=2), and nested composite field/payload types:
+struct fields and enum payloads may be struct/enum/Option<T>/
+Result<T,E> recursively (Outer { inner: Point, opt: Option<Point>,
+pair: Pair<i64,bool> }, Wrap::Full(Point), Result<Point,bool>,
+Option<Option<i64>> in stage1), with field chains o.inner.x,
+field-chain assignment, match on a field (match o.opt) with
+composite bindings, all trilingual 1:1:1 and type-checked in both
+compilers (4 new reject cases: generic fn arg, generic struct
+field, Option payload, nested field). Representation: composite
+words contiguous; enum/Option/Result tag in %rdx, payload scalar
+or pointer to payload words in %rax. 219 tests, stage2 == stage3
+byte-identical for ELF and asm. Bench median-of-medians 3 runs:
+stage0 fib 0.89x matrix 0.95x sort 0.95x primes 0.85x (geomean
+0.91x); stage1 fib 0.95x matrix 0.92x sort 0.99x primes 0.85x
+(geomean 0.93x); single runs still cross 1.0x on matrix/sort, VM
+noise. Compile fib single-binary 7.0ms vs gcc -O2 87.4ms;
+self-compile single-binary 156.8ms (larger source), stage1 binary
+262,144 B. Honest limits: generic fn type params effectively
+i64/bool (stage0 rejects composite T; stage1 rejects composite
+params/returns, struct return, and enum/Option/Result return with
+payload >1 word — stage0 returns those via sret), no composite
+fn params except &Struct/&mut Struct, no str/array/ref fields or
+payloads, recursive by-value composites rejected, generic struct
+lit inference only from direct T/U fields (turbofish otherwise),
+match scrutinee var/field-chain in stage0 (stage1: any tagged
+expression), borrow checker still lexical MVP (no NLL/lifetimes/
+Drop), compiler internals unsafe.

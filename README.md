@@ -5,20 +5,23 @@ Written in x86-64 assembly. Bootstrap first. Every step verified against all thr
 ## Stage0 (bootstrap)
 Hand-written x86-64 assembly compiler `asm/pirbabac.s` (syscalls only, no libc).
 Subset: fn/let/return/if/else/while, i64/bool, arithmetic, comparisons, calls/recursion, locals,
-type/mut/bounds/borrow checks, struct/enum/match, &str, Option/Result with `?` —
+type/mut/bounds/borrow checks, struct/enum/match, &str, Option/Result with `?`,
+generics (monomorphized fn/struct/enum, turbofish + inference) and nested
+composite field/payload types (Option<Point>, Pair<i64,bool>, field chains) —
 each keyword in English, Bangla script and Banglish 1:1:1 (see `examples/fib_*.prr`, all exit 42).
 Codegen: register-allocated locals, constant folding, compare-branch fusion (BENCH.md).
 Build+test: `sh tests/run.sh` · Bench: `sh bench/bench.sh` (numbers in BENCH.md)
 
 ## Stage1 (self-hosting) + single binary (step16)
 Compiler written in Pirbaba itself: `stage1/pirbabac1.prr`, with type/
-mut/borrow checking, struct/enum/match, Option/Result/`?`, trilingual
+mut/borrow checking, struct/enum/match, Option/Result/`?`, generics +
+nested composites, trilingual
 diagnostics, and an own two-pass assembler + ELF64 writer.
 `pirbaba input.prr output` compiles straight to a static ELF
 executable — no `as`/`ld` needed; output ending `.s` emits asm text
 instead. Stage0 builds stage1 once; after that pirbaba compiles
 itself with no external toolchain: stage2 == stage3 byte-identical
-for both ELF and asm (proof in `tests/run.sh`, 202 tests).
+for both ELF and asm (proof in `tests/run.sh`, 219 tests).
 Honest limits: assembler covers the instruction forms this compiler
 emits (not general-purpose asm), x86-64 Linux ELF only, borrow
 checker is lexical MVP (no NLL/lifetimes/Drop).
