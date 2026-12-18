@@ -222,8 +222,8 @@ return from functions. `async fn` / `ekshathe kaj` /
 `Bhabishyat<T>` / `ভবিষ্যৎ<T>` without running the body.
 `await` / `opekkha` / `অপেক্ষা` inside async fns, `block_on` /
 `chaliye_dao` / `চালিয়ে_দাও` from sync code, `spawn_task` /
-`dol_chalu` / `দল_চালু` runs a future on a real thread returning
-`Task<T>` / `KajDol<T>` / `কাজদল<T>`, plus `ready_task` /
+`dol_chalu` / `দল_চালু` enqueues a future as an executor task
+returning `Task<T>` / `KajDol<T>` / `কাজদল<T>`, plus `ready_task` /
 `prostut` / `প্রস্তুত`, `sleep_task` / `ghumo` / `ঘুমো`,
 `yield_task` / `chharo` / `ছাড়ো` — all 1:1:1, type/move checked
 (fn/Future/Task are non-Copy fat values; use-after-move, await
@@ -232,10 +232,10 @@ capture are trilingual compile errors). See
 `examples/async_{en,bn,banglish}.prr` (exit 42, both compilers +
 single binary), `tests/cases/closure_capture.prr`,
 `tests/cases/async_lazy.prr`, `tests/reject/{await,closure,future,spawn}_*.prr`.
-Honest limits: executor is lazy-future + thread-backed tasks, not a
-stackless state machine — await runs the future on the awaiting
-thread, sleep blocks that thread, await on a Task joins/blocks; no
-cancellation/waker/select; capture is scalar by-copy only (no
+Honest limits (step42): executor is stackless poll/waker with
+heap state machines — tasks interleave on the driving thread,
+sleep is a timer, await on a Task suspends; no
+cancellation/select/user poll API; capture is scalar by-copy only (no
 by-ref/mut capture, no composite/fn/future capture); fn/Future/Task
 cannot be struct/enum/Option/Result payloads, array elements,
 generic arguments or references; async fns are scalar-only, not
@@ -435,3 +435,31 @@ stage1 self single-binary 645-650ms (compiler growth).
 Verdict stays **NOT_READY** for 1.0 — next gaps: stackless
 async, package registry, borrow/move proof, target
 run-verification, owner ratification.
+
+## Stackless async (step42)
+`async fn` bodies are heap state machines in both compilers,
+trilingual 1:1:1: poll(state, waker) -> Ready/Pending, executor
+ready queue + timer list, `spawn_task` enqueues a task (no
+thread), `sleep_task` is a timer, `yield_task` wakes itself and
+suspends once, awaiting a Task suspends until completion wakes
+the waiter. Tasks interleave deterministically on the driving
+thread (proven 1,2,3,4 in `tests/cases/async_stackless_*`);
+locals i64/bool/f64 survive suspension; nested await, await in
+loops, await Task inside async, 100 spawned tasks and a
+200-deep await chain are tested in all three languages, both
+compilers + single binary. Live borrow across `await` rejects
+trilingually. Honest limits: no cancellation/select/user
+poll-waker API, dropping a Future/Task does not cancel it, a
+spawned task that is never driven may never run, env/task
+memory is arena (8512 bytes per async future), unwakeable
+`block_on` traps 101, async fns scalar-only (<= 6 params).
+Bench two full runs (median-of-21): 8-bench geomean stage0
+0.862/0.879x, stage1 0.873/0.870x vs gcc -O2; async ratio
+0.480/0.549x stage0, 0.468/0.510x stage1 — mostly removed
+thread cost (C bench still pthread_create/join x50), not pure
+codegen. Compile fib single-binary 8.0-8.2ms vs gcc
+84.0-84.3ms; stage1 self single-binary 627-633ms.
+713 tests, stage2==stage3 asm+ELF byte-identical.
+Verdict stays **NOT_READY** for 1.0 — next gaps: package
+registry, borrow/move proof, target run-verification, owner
+ratification.

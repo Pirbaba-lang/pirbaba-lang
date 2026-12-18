@@ -1,5 +1,5 @@
 // Step29 closures + async/await: capture by copy, fn values,
-// lazy Future, thread-backed spawn_task, block_on executor.
+// lazy Future, executor spawn_task, block_on executor.
 async fn add_later(x: i64) -> i64 {
   let y: i64 = await ready_task(x + 1);
   return y * 2;

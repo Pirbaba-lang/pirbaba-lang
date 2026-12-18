@@ -1,0 +1,95 @@
+// Step42 stackless async: poll/waker executor, state-machine suspension.
+// Two spawned tasks interleave deterministically 1,2,3,4 on one thread;
+// a sleeping task does not block a fast task; locals (i64/bool/f64)
+// survive suspension; nested await in a loop; await Task inside async;
+// 100 spawned tasks; deep await chain (heap frames, no C stack growth).
+async fn worker(tag: i64, base: i64) -> i64 {
+  let a: i64 = await yield_task();
+  unsafe {
+    let n: i64 = atomic_add(runtime_cell(5), 0, 1);
+    let o: i64 = atomic_store(runtime_cell(6), n, tag);
+  }
+  let b: i64 = await yield_task();
+  unsafe {
+    let n2: i64 = atomic_add(runtime_cell(5), 0, 1);
+    let o2: i64 = atomic_store(runtime_cell(6), n2, tag + 2);
+  }
+  return base + a + b;
+}
+async fn sleeper() -> i64 {
+  let s: i64 = await sleep_task(50);
+  unsafe { let o: i64 = atomic_store(runtime_cell(10), 1, 9); }
+  return s;
+}
+async fn fast() -> i64 {
+  let y: i64 = await yield_task();
+  unsafe { let o: i64 = atomic_store(runtime_cell(10), 0, 7); }
+  return y;
+}
+async fn inner(x: i64) -> i64 {
+  let y: i64 = await yield_task();
+  return x + 1 + y;
+}
+async fn loopy(n: i64) -> i64 {
+  let mut i: i64 = 0;
+  let mut acc: i64 = 0;
+  let mut flag: bool = false;
+  let mut f: f64 = 0.5;
+  while i < n {
+    let v: i64 = await inner(i);
+    acc = acc + v;
+    f = f + 0.5;
+    flag = true;
+    i = i + 1;
+  }
+  if flag == false { return 0 - 1; }
+  if f != 2.5 { return 0 - 2; }
+  return acc;
+}
+async fn parent() -> i64 {
+  let t: Task<i64> = spawn_task(inner(40));
+  let v: i64 = await t;
+  return v + 1;
+}
+async fn deep(n: i64) -> i64 {
+  if n == 0 { return 0; }
+  let v: i64 = await deep(n - 1);
+  return v + 1;
+}
+async fn tick() -> i64 {
+  let y: i64 = await yield_task();
+  return 1 + y;
+}
+fn main() -> i64 {
+  let t1: Task<i64> = spawn_task(worker(1, 10));
+  let t2: Task<i64> = spawn_task(worker(2, 20));
+  let r1: i64 = block_on(t1);
+  let r2: i64 = block_on(t2);
+  unsafe {
+    if atomic_load(runtime_cell(6), 0) != 1 { return 1; }
+    if atomic_load(runtime_cell(6), 1) != 2 { return 2; }
+    if atomic_load(runtime_cell(6), 2) != 3 { return 3; }
+    if atomic_load(runtime_cell(6), 3) != 4 { return 4; }
+  }
+  if r1 + r2 != 30 { return 5; }
+  let ts: Task<i64> = spawn_task(sleeper());
+  let tf: Task<i64> = spawn_task(fast());
+  let rf: i64 = block_on(tf);
+  unsafe { if atomic_load(runtime_cell(10), 0) != 7 { return 6; } }
+  let rs: i64 = block_on(ts);
+  unsafe { if atomic_load(runtime_cell(10), 1) != 9 { return 7; } }
+  if rs != 50 { return 8; }
+  if rf != 0 { return 9; }
+  if block_on(loopy(4)) != 10 { return 10; }
+  if block_on(parent()) != 42 { return 11; }
+  if block_on(deep(200)) != 200 { return 12; }
+  let mut i: i64 = 0;
+  let mut sum: i64 = 0;
+  while i < 100 {
+    let t: Task<i64> = spawn_task(tick());
+    sum = sum + block_on(t);
+    i = i + 1;
+  }
+  if sum != 100 { return 13; }
+  return 42;
+}

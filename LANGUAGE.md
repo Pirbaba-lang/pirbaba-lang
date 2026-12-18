@@ -347,19 +347,36 @@ leaks, mutex owner-checked (non-owner unlock and owner relock
 return false; fields still public/forgable), no scoped threads/
 generic payload (closures: step29, §8a).
 
-## 8a. Async/await (step29)
+## 8a. Async/await (step29, stackless step42)
 
-`async fn name(scalar params) -> scalar { body }` (all spellings):
-calling it is lazy, returns `Future<T>` with arguments copied to a
-heap env; the body runs when awaited. `await expr` (async fns
-only) and `block_on(expr)` (sync) consume a `Future<T>`/`Task<T>`
-and yield `T`. `spawn_task(future) -> Task<T>` runs the future on
-a real thread (clone+futex); awaiting/blocking on a Task joins.
-`ready_task(v)`, `sleep_task(ms) -> Future<i64>` (returns ms),
-`yield_task() -> Future<i64>` (0). Honest executor model: lazy
-futures run on the awaiting thread, sleep blocks that thread,
-await on Task blocks the joiner; no stackless state machine,
-cancellation, waker or select yet. Env/task memory is arena.
+`async fn name(scalar params) -> scalar { body }` (all spellings,
+<= 6 scalar params): calling it is lazy, returns `Future<T>` with
+arguments copied to a heap state env; the body does not run until
+polled. `await expr` (async fns only) and `block_on(expr)` (sync)
+consume a `Future<T>`/`Task<T>` and yield `T`.
+`spawn_task(future) -> Task<T>` enqueues the future as a task on
+the local executor (not a thread; use `thread_spawn` for threads);
+it runs when the executor is driven by `block_on` or by an awaiting
+task, and may never run if never driven. `ready_task(v)`,
+`sleep_task(ms) -> Future<i64>` (timer, returns ms),
+`yield_task() -> Future<i64>` (0, wakes itself and suspends once).
+
+Stackless model (step42): every future is polled as
+`poll(state, waker) -> Ready(value) | Pending`. An async fn body is
+a heap state machine: at each `await` it stores the child future,
+spills its frame/locals to the heap env and returns Pending; the
+executor ready queue + timer list wake it (yield self-wake, sleep
+deadline, task completion) and resume dispatch restores the frame
+and re-polls the child. Tasks interleave deterministically on the
+driving thread; sleep does not block other tasks. A live borrow
+across `await` is a compile error (frame address changes between
+polls). Limits: no cancellation, no select, no user-visible
+poll/waker API; dropping a Future/Task does not cancel it;
+env/task memory is arena (never freed, 8512 bytes per async
+future); a task that can never be woken traps 101 in `block_on`
+instead of hanging; async fns scalar-only, not
+generic/method/trait/unsafe/inline; fn/Future/Task cannot be
+payloads/fields/array elements/generic arguments/references.
 
 ## 9. Targets and CLI
 
@@ -422,8 +439,8 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- Closure capture scalar by-copy only, async executor not
-  stackless (§8a), no package
+- Closure capture scalar by-copy only, async has no
+  cancellation/select/user poll API (§8a), no package
   registry, ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.

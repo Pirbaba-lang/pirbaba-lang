@@ -872,3 +872,23 @@ single runs can still cross 1.00. Compile fib single-binary
 645-650ms (was 620-623ms step40; raw-pointer code in both
 compilers + stage1 source growth).
 700 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step42 stackless async (2026-12-18): poll/waker executor +
+heap state machines in both compilers, trilingual. Semantic
+change in the async bench: spawn_task no longer creates a
+thread (executor task on the driving thread), while bench/async.c
+still does 50x pthread_create/join sequentially, so the async
+ratio drop is mostly the removed thread cost, not pure codegen.
+Two full runs (median-of-21 per bench): run1 ratios stage0
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.956/0.879/0.945/0.836/1.004/1.007/0.480/0.946 geomean
+0.862x, stage1 geomean 0.873x (async 0.468); run2 stage0
+0.904/0.905/0.932/0.842/1.077/0.978/0.549/0.957 geomean
+0.879x, stage1 0.870x (async 0.510). Async bench was
+0.904/0.805x stage0 at step41 (thread-backed). Per-bench
+crossings above 1.00 remain (stdlib/threads, VM noise);
+single runs can still cross 1.00. Compile fib single-binary
+8.0-8.2ms vs gcc 84.0-84.3ms; stage1 self single-binary
+627-633ms (was 645-650ms step41, VM noise; executor code in
+both compilers).
+713 tests, stage2==stage3 asm+ELF byte-identical.

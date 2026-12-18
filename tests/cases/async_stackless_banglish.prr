@@ -1,0 +1,91 @@
+// Step42 stackless async Banglish: poll/waker executor, interleave 1,2,3,4.
+ekshathe kaj worker(tag: songkhya, base: songkhya) -> songkhya {
+  dhoro a: songkhya = opekkha chharo();
+  onirapod {
+    dhoro n: songkhya = paromanu_jog(runtime_ghor(5), 0, 1);
+    dhoro o: songkhya = paromanu_lekho(runtime_ghor(6), n, tag);
+  }
+  dhoro b: songkhya = opekkha chharo();
+  onirapod {
+    dhoro n2: songkhya = paromanu_jog(runtime_ghor(5), 0, 1);
+    dhoro o2: songkhya = paromanu_lekho(runtime_ghor(6), n2, tag + 2);
+  }
+  ferot base + a + b;
+}
+ekshathe kaj sleeper() -> songkhya {
+  dhoro s: songkhya = opekkha ghumo(50);
+  onirapod { dhoro o: songkhya = paromanu_lekho(runtime_ghor(10), 1, 9); }
+  ferot s;
+}
+ekshathe kaj fast() -> songkhya {
+  dhoro y: songkhya = opekkha chharo();
+  onirapod { dhoro o: songkhya = paromanu_lekho(runtime_ghor(10), 0, 7); }
+  ferot y;
+}
+ekshathe kaj inner(x: songkhya) -> songkhya {
+  dhoro y: songkhya = opekkha chharo();
+  ferot x + 1 + y;
+}
+ekshathe kaj loopy(n: songkhya) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano acc: songkhya = 0;
+  dhoro bodlano flag: bul = mittha;
+  dhoro bodlano f: doshomik64 = 0.5;
+  jotokkhon i < n {
+    dhoro v: songkhya = opekkha inner(i);
+    acc = acc + v;
+    f = f + 0.5;
+    flag = sotto;
+    i = i + 1;
+  }
+  jodi flag == mittha { ferot 0 - 1; }
+  jodi f != 2.5 { ferot 0 - 2; }
+  ferot acc;
+}
+ekshathe kaj parent() -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(inner(40));
+  dhoro v: songkhya = opekkha t;
+  ferot v + 1;
+}
+ekshathe kaj deep(n: songkhya) -> songkhya {
+  jodi n == 0 { ferot 0; }
+  dhoro v: songkhya = opekkha deep(n - 1);
+  ferot v + 1;
+}
+ekshathe kaj tick() -> songkhya {
+  dhoro y: songkhya = opekkha chharo();
+  ferot 1 + y;
+}
+kaj mul() -> songkhya {
+  dhoro t1: KajDol<songkhya> = dol_chalu(worker(1, 10));
+  dhoro t2: KajDol<songkhya> = dol_chalu(worker(2, 20));
+  dhoro r1: songkhya = chaliye_dao(t1);
+  dhoro r2: songkhya = chaliye_dao(t2);
+  onirapod {
+    jodi paromanu_poro(runtime_ghor(6), 0) != 1 { ferot 1; }
+    jodi paromanu_poro(runtime_ghor(6), 1) != 2 { ferot 2; }
+    jodi paromanu_poro(runtime_ghor(6), 2) != 3 { ferot 3; }
+    jodi paromanu_poro(runtime_ghor(6), 3) != 4 { ferot 4; }
+  }
+  jodi r1 + r2 != 30 { ferot 5; }
+  dhoro ts: KajDol<songkhya> = dol_chalu(sleeper());
+  dhoro tf: KajDol<songkhya> = dol_chalu(fast());
+  dhoro rf: songkhya = chaliye_dao(tf);
+  onirapod { jodi paromanu_poro(runtime_ghor(10), 0) != 7 { ferot 6; } }
+  dhoro rs: songkhya = chaliye_dao(ts);
+  onirapod { jodi paromanu_poro(runtime_ghor(10), 1) != 9 { ferot 7; } }
+  jodi rs != 50 { ferot 8; }
+  jodi rf != 0 { ferot 9; }
+  jodi chaliye_dao(loopy(4)) != 10 { ferot 10; }
+  jodi chaliye_dao(parent()) != 42 { ferot 11; }
+  jodi chaliye_dao(deep(200)) != 200 { ferot 12; }
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano sum: songkhya = 0;
+  jotokkhon i < 100 {
+    dhoro t: KajDol<songkhya> = dol_chalu(tick());
+    sum = sum + chaliye_dao(t);
+    i = i + 1;
+  }
+  jodi sum != 100 { ferot 13; }
+  ferot 42;
+}

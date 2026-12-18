@@ -1,0 +1,7 @@
+async fn job(x: i64) -> i64 {
+  let mut v: i64 = x;
+  let r: &i64 = &v;
+  let y: i64 = await yield_task();
+  return *r + y;
+}
+fn main() -> i64 { return block_on(job(42)); }
