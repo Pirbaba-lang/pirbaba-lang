@@ -577,3 +577,29 @@ self single-binary 242ms (backend code added). Fn cap raised
 Honest limits: target subset only (no struct/enum/string/std/
 unsafe/borrow check), ARM emits asm text not ELF, Wasm exports
 main only, no memory/imports.
+
+Step27 fuzz + spec freeze draft (2026-12-18): deterministic fuzz gate
+tests/fuzz.sh (structured adversarial + seeded token soup + seed-file
+mutations; oracle: compiler exits 0/1 only, never signal/hang/trap,
+accepted asm must assemble; stage0+stage1+ARM64/Wasm targets).
+Bounded 200-iteration gate wired into tests/run.sh; deeper runs:
+sh tests/fuzz.sh 1500 <seed>. First runs found real bugs, all fixed
+in both compilers with trilingual diagnostics: (1) deep nesting
+segfaulted stage1 (paren/unary/Some) and stage0 (block/if/while) --
+parse depth limit 256 now, clean "nesting too deep" error; backend
+be_expr/be_block/be_unary same guard. (2) Integer literal past i64
+max trapped stage1 (101) and silently wrapped stage0 -- now a
+compile error in both (Bangla digits too), lookahead scanners
+saturate instead of trapping. (3) Stage1 emitted invalid
+cmpq/addq/subq $imm64 for big constants in condition/accumulator
+paths (asm did not assemble) -- big const now takes the generic
+movabs path; regression tests/cases/big_const_cmp.prr +
+tests/reject/literal_range.prr. LANGUAGE.md spec freeze draft +
+STABILITY.md policy added (draft, owner ratification pending;
+freeze gaps listed honestly, incl. break/continue existing only in
+the target subset). 399 tests, stage2==stage3 byte-identical.
+Bench single run: 6-bench geomean stage0 0.963x, stage1 1.000x vs
+gcc-O2 (sort 1.059x stage0, stdlib 1.194x stage1, threads
+1.033x/1.075x this run -- VM noise, still not uniformly <=1.00,
+honestly); compile fib single-binary 6.8ms vs gcc 85.5ms; stage1
+self single-binary 244ms. Fuzz gate adds ~5s to tests/run.sh.

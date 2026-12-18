@@ -47,6 +47,10 @@ decl unsafe fn accept_kw(g: i64, a: i64, b: i64, c: i64) -> i64;
 decl unsafe fn accept_c(g: i64, c: i64) -> i64;
 decl unsafe fn expect_c(g: i64, c: i64) -> i64;
 decl unsafe fn parse_type(g: i64) -> i64;
+decl unsafe fn parse_type_inner(g: i64) -> i64;
+decl unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64;
+decl unsafe fn parse_block_inner(g: i64) -> i64;
+decl unsafe fn eval_expr_inner(g: i64, minp: i64) -> i64;
 decl unsafe fn parse_expr(g: i64, minp: i64) -> i64;
 decl unsafe fn parse_atom(g: i64) -> i64;
 decl unsafe fn parse_block(g: i64) -> i64;
@@ -176,6 +180,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 7 { wr2(g, str_ptr("use of moved value")); }
   if kind == 8 { wr2(g, str_ptr("trait/impl/method error")); }
   if kind == 9 { wr2(g, str_ptr("thread Send/Sync error: worker must be safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64")); }
+  if kind == 10 { wr2(g, str_ptr("nesting too deep (limit 256)")); }
+  if kind == 11 { wr2(g, str_ptr("integer literal out of range for i64")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -187,6 +193,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 7 { wr2(g, str_ptr("সরিয়ে নেওয়া মান ব্যবহার করা যাবে না")); }
   if kind == 8 { wr2(g, str_ptr("গুণ/বাস্তবায়ন/পদ্ধতিতে ভুল")); }
   if kind == 9 { wr2(g, str_ptr("সুতা Send/Sync ভুল: কাজটি নিরাপদ fn(সংখ্যা|বুল|&পরমাণু|&তালা|&চ্যানেল) -> সংখ্যা হতে হবে")); }
+  if kind == 10 { wr2(g, str_ptr("বাসা বাঁধা খুব গভীর (সীমা ২৫৬)")); }
+  if kind == 11 { wr2(g, str_ptr("পূর্ণসংখ্যা আক্ষরিক সংখ্যার সীমার বাইরে")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -198,10 +206,41 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 7 { wr2(g, str_ptr("soriye neoya man bebohar kora jabe na")); }
   if kind == 8 { wr2(g, str_ptr("gun/bastobayon/poddhoti-te bhul")); }
   if kind == 9 { wr2(g, str_ptr("suta Send/Sync bhul: kajti nirapod fn(songkhya|bul|&paromanu|&tala|&channel) -> songkhya hote hobe")); }
+  if kind == 10 { wr2(g, str_ptr("basa bandha khub gobhir (shima 256)")); }
+  if kind == 11 { wr2(g, str_ptr("purnosongkhya akkhorik songkhyar shimar baire")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
 }
+// step27 fuzz gate: literal accumulation never traps the compiler.
+// lit_next returns -1 past i64 max; lit_sat saturates (lookahead scans).
+unsafe fn lit_next(v: i64, d: i64) -> i64 {
+  if v > 922337203685477580 { return 0 - 1; }
+  if v == 922337203685477580 { if d > 7 { return 0 - 1; } }
+  return v * 10 + d;
+}
+unsafe fn lit_sat(v: i64, d: i64) -> i64 {
+  let r: i64 = lit_next(v, d);
+  if r < 0 { return 9223372036854775807; }
+  return r;
+}
+unsafe fn imm32_ok(v: i64) -> i64 {
+  if v > 2147483647 { return 0; }
+  if v < 0 - 2147483648 { return 0; }
+  return 1;
+}
+// step27: parse recursion depth (g467), limit 256, clean diagnostic
+// instead of stack-overflow segfault on adversarial nesting.
+unsafe fn depth_enter(g: i64) -> i64 {
+  store64(g, 467, load64(g, 467) + 1);
+  if load64(g, 467) > 256 { die_kind(g, 10); }
+  return 0;
+}
+unsafe fn depth_leave(g: i64) -> i64 {
+  store64(g, 467, load64(g, 467) - 1);
+  return 0;
+}
+
 unsafe fn flush_out(g: i64) -> i64 {
   if load64(g, 170) == 1 { return 0; }
   if load64(g, 4) > 0 {
@@ -1887,14 +1926,14 @@ unsafe fn ps_const(g: i64, mut pos: i64, end: i64) -> i64 {
     if pos < end {
       let c: i64 = load8(load64(g, 2), pos);
       if c >= 48 {
-        if c <= 57 { v = v * 10 + (c - 48); pos = pos + 1; go = 1; any = 1; }
+        if c <= 57 { v = lit_sat(v, c - 48); pos = pos + 1; go = 1; any = 1; }
       }
       if c == 224 {
         if pos + 2 < end {
           if load8(load64(g, 2), pos + 1) == 167 {
             let d: i64 = load8(load64(g, 2), pos + 2);
             if d >= 166 {
-              if d <= 175 { v = v * 10 + (d - 166); pos = pos + 3; go = 1; any = 1; }
+              if d <= 175 { v = lit_sat(v, d - 166); pos = pos + 3; go = 1; any = 1; }
             }
           }
         }
@@ -2600,6 +2639,12 @@ unsafe fn eval_atom(g: i64) -> i64 {
   return 1;
 }
 unsafe fn eval_expr(g: i64, minp: i64) -> i64 {
+  depth_enter(g);
+  let r: i64 = eval_expr_inner(g, minp);
+  depth_leave(g);
+  return r;
+}
+unsafe fn eval_expr_inner(g: i64, minp: i64) -> i64 {
   if eval_atom(g) == 0 { return 0; }
   let mut llo: i64 = load64(g, 79);
   let mut lhi: i64 = load64(g, 80);
@@ -3261,6 +3306,12 @@ unsafe fn parse_decl_type(g: i64, which: i64, idx: i64) -> i64 {
   return 7;
 }
 unsafe fn parse_type(g: i64) -> i64 {
+  depth_enter(g);
+  let r: i64 = parse_type_inner(g);
+  depth_leave(g);
+  return r;
+}
+unsafe fn parse_type_inner(g: i64) -> i64 {
   store64(g, 74, 0);
   store64(g, 122, 0);
   store64(g, 307, 0);
@@ -3369,12 +3420,12 @@ unsafe fn parse_type(g: i64) -> i64 {
       go = 0;
       if load64(g, 0) < load64(g, 1) {
         let c: i64 = load8(load64(g, 2), load64(g, 0));
-        if c >= 48 { if c <= 57 { n = n * 10 + (c - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+        if c >= 48 { if c <= 57 { n = lit_sat(n, c - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
         if c == 224 {
           if load64(g, 0) + 2 < load64(g, 1) {
             if load8(load64(g, 2), load64(g, 0) + 1) == 167 {
               let d: i64 = load8(load64(g, 2), load64(g, 0) + 2);
-              if d >= 166 { if d <= 175 { n = n * 10 + (d - 166); store64(g, 0, load64(g, 0) + 3); go = 1; any = 1; } }
+              if d >= 166 { if d <= 175 { n = lit_sat(n, d - 166); store64(g, 0, load64(g, 0) + 3); go = 1; any = 1; } }
             }
           }
         }
@@ -3928,12 +3979,12 @@ unsafe fn parse_number(g: i64) -> i64 {
     go = 0;
     if load64(g, 0) < load64(g, 1) {
       let c: i64 = load8(load64(g, 2), load64(g, 0));
-      if c >= 48 { if c <= 57 { v = v * 10 + (c - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
+      if c >= 48 { if c <= 57 { v = lit_next(v, c - 48); if v < 0 { die_kind(g, 11); } store64(g, 0, load64(g, 0) + 1); go = 1; } }
       if c == 224 {
         if load64(g, 0) + 2 < load64(g, 1) {
           if load8(load64(g, 2), load64(g, 0) + 1) == 167 {
             let d: i64 = load8(load64(g, 2), load64(g, 0) + 2);
-            if d >= 166 { if d <= 175 { v = v * 10 + (d - 166); store64(g, 0, load64(g, 0) + 3); go = 1; } }
+            if d >= 166 { if d <= 175 { v = lit_next(v, d - 166); if v < 0 { die_kind(g, 11); } store64(g, 0, load64(g, 0) + 3); go = 1; } }
           }
         }
       }
@@ -4263,7 +4314,7 @@ unsafe fn try_inline_arg(g: i64) -> i64 {
       go = 0;
       if load64(g, 0) < load64(g, 1) {
         let d: i64 = load8(load64(g, 2), load64(g, 0));
-        if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
+        if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
       }
     }
     if neg == 1 { v = 0 - v; }
@@ -4307,7 +4358,7 @@ unsafe fn try_inline_arg(g: i64) -> i64 {
     go = 0;
     if load64(g, 0) < load64(g, 1) {
       let d: i64 = load8(load64(g, 2), load64(g, 0));
-      if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+      if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
     }
   }
   if any == 0 { store64(g, 0, save); return 0; }
@@ -5200,7 +5251,7 @@ unsafe fn pat_peek(g: i64) -> i64 {
       go = 0;
       if load64(g, 0) < load64(g, 1) {
         let d: i64 = load8(load64(g, 2), load64(g, 0));
-        if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
+        if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
       }
     }
     if accept_c(g, 45) == 0 { store64(g, 0, save); return 0; }
@@ -5255,7 +5306,7 @@ unsafe fn pat_num(g: i64) -> i64 {
     go = 0;
     if load64(g, 0) < load64(g, 1) {
       let d: i64 = load8(load64(g, 2), load64(g, 0));
-      if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+      if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
     }
   }
   if any == 0 { return 0; }
@@ -5403,7 +5454,7 @@ unsafe fn check_const_index(g: i64, n: i64) -> i64 {
     go = 0;
     if load64(g, 0) < load64(g, 1) {
       let d: i64 = load8(load64(g, 2), load64(g, 0));
-      if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
+      if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
     }
   }
   if peek(g) != 93 { store64(g, 0, save); return 0; }
@@ -6676,7 +6727,7 @@ unsafe fn try_simple(g: i64, prec: i64) -> i64 {
       go = 0;
       if load64(g, 0) < load64(g, 1) {
         let d: i64 = load8(load64(g, 2), load64(g, 0));
-        if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
+        if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; } }
       }
     }
     store64(g, 13, v);
@@ -6997,12 +7048,13 @@ unsafe fn try_lea_arg(g: i64, idx: i64) -> i64 {
     go = 0;
     if load64(g, 0) < load64(g, 1) {
       let d: i64 = load8(load64(g, 2), load64(g, 0));
-      if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+      if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
     }
   }
   if any == 0 { store64(g, 0, save); return 0; }
   let t: i64 = peek(g);
   if t != 44 { if t != 41 { store64(g, 0, save); return 0; } }
+  if imm32_ok(v) == 0 { store64(g, 0, save); return 0; }
   let vidx: i64 = find_idx(g, off, ln);
   let mut dv: i64 = v;
   if c == 45 { dv = 0 - v; }
@@ -7048,6 +7100,12 @@ unsafe fn rhs_is_call(g: i64, prec: i64) -> i64 {
 }
 
 unsafe fn parse_expr(g: i64, minp: i64) -> i64 {
+  depth_enter(g);
+  let r: i64 = parse_expr_inner(g, minp);
+  depth_leave(g);
+  return r;
+}
+unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
   parse_atom(g);
   let mut ltype: i64 = load64(g, 63);
   let mut go: i64 = 1;
@@ -7231,7 +7289,7 @@ unsafe fn scan_cmov(g: i64) -> i64 {
       go = 0;
       if load64(g, 0) < load64(g, 1) {
         let d: i64 = load8(load64(g, 2), load64(g, 0));
-        if d >= 48 { if d <= 57 { val = val * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+        if d >= 48 { if d <= 57 { val = lit_sat(val, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
       }
     }
     if any == 0 { store64(g, 0, save); return 0; }
@@ -7375,6 +7433,11 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
   let rkind: i64 = try_simple(g, 1);
   if rkind == 0 { store64(g, 0, save); return 0; }
   if peek(g) != 123 { store64(g, 0, save); return 0; }
+  // step27: cmpq imm is imm32-only; big const/disp uses generic path
+  if lkind == 1 { if imm32_ok(lval) == 0 { store64(g, 0, save); return 0; } }
+  if lkind == 4 { if imm32_ok(lval) == 0 { store64(g, 0, save); return 0; } }
+  if rkind == 1 { if imm32_ok(load64(g, 13)) == 0 { store64(g, 0, save); return 0; } }
+  if rkind == 4 { if imm32_ok(load64(g, 13)) == 0 { store64(g, 0, save); return 0; } }
   if ltype > 2 { die_kind(g, 1); }
   if load64(g, 63) != ltype { die_kind(g, 1); }
   store64(g, 63, 2);
@@ -7581,6 +7644,8 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
   let srclen: i64 = load64(g, 1);
   store64(g, 0, oppos + oplen);
   let mut rkind: i64 = try_simple(g, 1);
+  if rkind == 1 { if imm32_ok(load64(g, 13)) == 0 { rkind = 0; } }
+  if rkind == 4 { if imm32_ok(load64(g, 13)) == 0 { rkind = 0; } }
   let rtype: i64 = load64(g, 63);
   let rval: i64 = load64(g, 13);
   let roff: i64 = load64(g, 14);
@@ -7644,6 +7709,12 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
   return 1;
 }
 unsafe fn parse_block(g: i64) -> i64 {
+  depth_enter(g);
+  let r: i64 = parse_block_inner(g);
+  depth_leave(g);
+  return r;
+}
+unsafe fn parse_block_inner(g: i64) -> i64 {
   expect_c(g, 123);
   let savedefer: i64 = load64(g, 302);
   let savev: i64 = load64(g, 7);
@@ -7975,6 +8046,9 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
                 if ck != 1 { incok = 0; }
                 if incok == 1 {
                   if peek(g) != 59 { incok = 0; }
+                }
+                if incok == 1 {
+                  if imm32_ok(load64(g, 13)) == 0 { incok = 0; }
                 }
                 if incok == 1 {
                   if opc == 43 { es(g, str_ptr(" addq $")); }
@@ -8398,7 +8472,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
                   go = 0;
                   if load64(g, 0) < load64(g, 1) {
                     let d: i64 = load8(load64(g, 2), load64(g, 0));
-                    if d >= 48 { if d <= 57 { v = v * 10 + (d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+                    if d >= 48 { if d <= 57 { v = lit_sat(v, d - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
                   }
                 }
                 if any == 1 {
@@ -8681,10 +8755,19 @@ unsafe fn parse_stmt(g: i64) -> i64 {
                     iv_set_var_expr(g, aidx);
                     ivstep = ivstep + 1;
                     if skind == 1 {
-                      if cop == 43 { es(g, str_ptr(" addq $")); }
-                      if cop == 45 { es(g, str_ptr(" subq $")); }
-                      en(g, load64(g, 13));
-                      ec(g, 44);
+                      if imm32_ok(load64(g, 13)) == 1 {
+                        if cop == 43 { es(g, str_ptr(" addq $")); }
+                        if cop == 45 { es(g, str_ptr(" subq $")); }
+                        en(g, load64(g, 13));
+                        ec(g, 44);
+                      }
+                      if imm32_ok(load64(g, 13)) == 0 {
+                        es(g, str_ptr(" movabs $"));
+                        en(g, load64(g, 13));
+                        es(g, str_ptr(",%rcx\n"));
+                        if cop == 43 { es(g, str_ptr(" add %rcx,")); }
+                        if cop == 45 { es(g, str_ptr(" sub %rcx,")); }
+                      }
                       emit_vreg(g, rtarget);
                       ec(g, 10);
                       if ivelide == 0 { es(g, str_ptr(" jo .Ltrap101\n")); }
@@ -10060,6 +10143,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     if pt == 22 { store64(g, 466, 1); }
     if load64(g, 466) == 1 {
       store64(g, 466, 0);
+  store64(g, 467, 0);
       es(g, str_ptr(" mov "));
       emit_reg(g, w);
       ec(g, 44);
@@ -11879,6 +11963,7 @@ unsafe fn main() -> i64 {
   store64(g, 464, 0);
   store64(g, 465, 0);
   store64(g, 466, 0);
+  store64(g, 467, 0);
   store64(g, 436, 4000000);
   store64(g, 437, 0);
   store64(g, 438, 0);
@@ -12147,8 +12232,8 @@ unsafe fn be_number(b: i64) -> i64 {
   while go == 1 {
     let c: i64 = be_peek(b);
     let bd: i64 = be_bn_digit(b);
-    if c >= 48 { if c <= 57 { n = n * 10 + c - 48; store64(b, 2, load64(b, 2) + 1); } }
-    if bd >= 0 { n = n * 10 + bd; store64(b, 2, load64(b, 2) + 3); }
+    if c >= 48 { if c <= 57 { n = lit_next(n, c - 48); if n < 0 { be_die(b); } store64(b, 2, load64(b, 2) + 1); } }
+    if bd >= 0 { n = lit_next(n, bd); if n < 0 { be_die(b); } store64(b, 2, load64(b, 2) + 3); }
     if c == 95 { store64(b, 2, load64(b, 2) + 1); }
     if c < 48 { if bd < 0 { if c != 95 { go = 0; } } }
     if c > 57 { if bd < 0 { if c != 95 { go = 0; } } }
@@ -12364,6 +12449,9 @@ unsafe fn be_binop(b: i64, op: i64) -> i64 {
   return 0;
 }
 decl unsafe fn be_expr(b: i64, minp: i64) -> i64;
+decl unsafe fn be_expr_inner(b: i64, minp: i64) -> i64;
+decl unsafe fn be_block_inner(b: i64) -> i64;
+decl unsafe fn be_unary_inner(b: i64) -> i64;
 decl unsafe fn be_block(b: i64) -> i64;
 unsafe fn be_atom(b: i64) -> i64 {
   be_skip(b);
@@ -12418,6 +12506,13 @@ unsafe fn be_atom(b: i64) -> i64 {
   return 0;
 }
 unsafe fn be_unary(b: i64) -> i64 {
+  store64(b, 25, load64(b, 25) + 1);
+  if load64(b, 25) > 256 { be_die(b); }
+  let r: i64 = be_unary_inner(b);
+  store64(b, 25, load64(b, 25) - 1);
+  return r;
+}
+unsafe fn be_unary_inner(b: i64) -> i64 {
   be_skip(b);
   if be_peek(b) == 45 {
     store64(b, 2, load64(b, 2) + 1);
@@ -12463,6 +12558,13 @@ unsafe fn be_op_info(b: i64) -> i64 {
   return 0;
 }
 unsafe fn be_expr(b: i64, minp: i64) -> i64 {
+  store64(b, 25, load64(b, 25) + 1);
+  if load64(b, 25) > 256 { be_die(b); }
+  let r: i64 = be_expr_inner(b, minp);
+  store64(b, 25, load64(b, 25) - 1);
+  return r;
+}
+unsafe fn be_expr_inner(b: i64, minp: i64) -> i64 {
   be_unary(b);
   let mut go: i64 = 1;
   while go == 1 {
@@ -12700,6 +12802,13 @@ unsafe fn be_stmt(b: i64) -> i64 {
   return 0;
 }
 unsafe fn be_block(b: i64) -> i64 {
+  store64(b, 25, load64(b, 25) + 1);
+  if load64(b, 25) > 256 { be_die(b); }
+  let r: i64 = be_block_inner(b);
+  store64(b, 25, load64(b, 25) - 1);
+  return r;
+}
+unsafe fn be_block_inner(b: i64) -> i64 {
   let saved_vars: i64 = load64(b, 9);
   let mut go: i64 = 1;
   while go == 1 {
@@ -12878,6 +12987,7 @@ unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> 
   store64(b, 16, base + 5600000);
   store64(b, 17, base + 5500000);
   store64(b, 24, base + 23000000);
+  store64(b, 25, 0);
   let len: i64 = cli_read(inpath, load64(b, 0), 1000000);
   if len < 0 {
     let e: i64 = cli_eprint(cli_msg(lang, str_ptr("error: cannot read file\n"), str_ptr("bhul: file pora jay na\n"), str_ptr("ভুল: ফাইল পড়া যায় না\n")));

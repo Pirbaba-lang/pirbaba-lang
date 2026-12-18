@@ -1,0 +1,7 @@
+fn main() -> i64 {
+  let mut x: i64 = 42;
+  if x > 922337203685477580 { return 1; }
+  if x == 9223372036854775807 { return 2; }
+  while x < 922337203685477580 { x = x + 1; if x > 50 { return 42; } }
+  return 3;
+}

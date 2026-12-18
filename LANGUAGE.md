@@ -1,0 +1,238 @@
+# Pirbaba language specification (freeze draft)
+
+Status: **DRAFT for freeze** (step27, 2026-12-18). This document describes
+the language as implemented by both compilers (stage0 assembly seed and
+stage1 self-hosted) at v0.4.0 + step26/27, verified by `tests/run.sh`
+(399 tests) and the fuzz gate (`tests/fuzz.sh`). It becomes normative
+when the project owner ratifies it; until then, where this document and
+the test suite disagree, the test suite is the evidence and this
+document is the bug. Stability rules for changing it: `STABILITY.md`.
+
+Design charter (non-negotiable): English = Bangla script = Banglish
+**1:1:1** for every keyword, type, builtin, diagnostic and CLI command;
+fast as C (measured, `BENCH.md`); memory-safe as Rust (ownership/borrow,
+no null, bounds-checked, explicit `unsafe`); compile time fast as Go
+(measured); assembly-written bootstrap seed, self-hosting endgame.
+
+## 1. Source text
+
+- Files use extension `.prr`, UTF-8. Identifiers may be ASCII or Bangla
+  (any codepoint >= 128 is an identifier character; `A-Za-z0-9_` ASCII).
+- Integer literals are decimal digits, ASCII (`42`), Bangla (`৪২`), or
+  mixed (`4২`). Range: `0 ..= 9223372036854775807` (i64 max). A literal
+  outside the range is a compile error in all three languages
+  (step27). Write i64 min as `0 - 9223372036854775807 - 1`.
+- String literals `"..."` with escapes `\n \t \0 \\ \"`; type `&str`
+  (fat pointer ptr+len, byte length via `.len()`).
+- Comments: `//` line and `/* ... */` block.
+- Every keyword has three spellings, freely mixable in one file:
+
+| English | Banglish | Bangla | | English | Banglish | Bangla |
+|---|---|---|---|---|---|---|
+| fn | kaj | কাজ | | struct | kathamo | কাঠামো |
+| let | dhoro | ধরো | | enum | talika | তালিকা |
+| return | ferot | ফেরত | | match | milao | মেলাও |
+| if | jodi | যদি | | trait | gun | গুণ |
+| else | nahole | নাহলে | | impl | bastobayon | বাস্তবায়ন |
+| while | jotokkhon | যতক্ষণ | | for | jonno | জন্য |
+| true | sotto | সত্য | | self | ami | আমি |
+| false | mittha | মিথ্যা | | Self | nije | নিজে |
+| mut | bodlano | বদলানো | | unsafe | onirapod | অনিরাপদ |
+| main | mul | মূল | | defer | sheshe_koro | শেষে_করো |
+| i64 | songkhya | সংখ্যা | | mod | module | মডিউল |
+| bool | bul | বুল | | use | byabohar | ব্যবহার |
+| str | lekha | লেখা | | inline | shorashori | সরাসরি |
+| Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
+| Some | kichu | কিছু | | decl | ghoshona | ঘোষণা |
+| None | nei | নেই | | len | doirgho | দৈর্ঘ্য |
+| Result | folafol | ফলাফল | | break/continue | (English only today — freeze gap, §12) | |
+| Ok | thik | ঠিক | | | | |
+| Err | bhul | ভুল | | continue | choluk | চলুক | (target subset only) |
+
+## 2. Types
+
+- `i64`, `bool` (distinct; no implicit conversion), `&str`.
+- References `&T`, `&mut T` (T = i64, struct, `&str` param/return;
+  no `&bool` yet). Reference returns with basic lifetime elision:
+  one reference parameter tied to the reference return
+  (`fn get(r: &i64) -> &i64`, explicit `<'a>` also accepted);
+  returning a borrow of a local is a compile error.
+- Arrays `[i64; N]`, `1 <= N <= 64`, bounds-checked: constant
+  out-of-bounds is a compile error, runtime out-of-bounds traps
+  (exit 101). Array literals `[a, b, c]` and repeat `[0; N]`.
+- Structs: named fields of i64/bool/composite type, literals
+  `P { x: 42 }` (missing/duplicate/unknown field = compile error),
+  field access/assignment, nested composites (`o.inner.x`).
+  No struct return yet; composite parameters are `&Struct`/`&mut Struct`.
+- Enums: variants with optional single payload; `match` is exhaustive
+  (duplicate/unknown/wrong variant = compile error), wildcard `_`.
+- `Option<T>` / `Result<T, E>` built in, `?` early-return with
+  return-type checking.
+- Generics: `fn id<T>(x: T) -> T`, generic struct/enum
+  (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments
+  and struct literals, turbofish `id::<i64>(42)` in all spellings.
+  Generic parameter in practice i64/bool or composite via reference.
+- Traits: `trait` with required + default methods, `impl Trait for T`
+  and inherent `impl T`, `&self`/`&mut self`/by-value `self`
+  (primitive), associated functions `Type::assoc()`, generic bounds
+  `fn f<T: Shape>(s: &T)` (up to 2 bounds). Conformance is checked:
+  missing/extra/duplicate method, signature mismatch, duplicate impl,
+  unknown trait/method, unsatisfied bound are compile errors.
+- `&dyn Trait` / `&mut dyn Trait`: fat pointer (data + vtable),
+  coercion from `&T`/`&mut T` at let/assignment/argument/return with
+  conformance check. Object-safety rules enforced (no associated or
+  by-value-`self` methods through dyn). No bare `dyn`, no dyn fields/
+  payloads/`Option<dyn>`/generic argument yet.
+- Function types only as the `thread_spawn` worker form (§8).
+
+## 3. Expressions and statements
+
+- Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, logic
+  `&& || !`, bitwise/shift in the target subset, unary `- ! * & &mut`,
+  compound assignment `+= -= *= /= %=`, calls (<= 6 argument words on
+  x86-64; `&str` takes 2), recursion, method calls on simple-variable
+  receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
+  (i64<->bool), `type_words::<T>()`.
+- Statements: `let [mut] x: T = expr;`, assignment, `if/else`,
+  `while`, `return expr;`, `match`, `defer call;`
+  (block-scope LIFO, runs on fallthrough, `return` and `?` paths;
+  not on trap — no unwinding), expression statements, `unsafe { }`.
+- Define-before-use for functions/types/traits/impls, except `decl`
+  forward declarations. Shadowing is allowed, newest binding wins.
+- `main`/`mul`/`মূল` returns i64; its value is the process exit code
+  (x86-64/ARM64) or the exported `main` result (Wasm).
+
+## 4. Safety model (safe code)
+
+Checked in **both** compilers, diagnostics trilingual with
+`error at line:col` + `EN:`/`BN:`/`Banglish:` lines:
+
+- Type checking: let/return/argument/condition/arithmetic/field/
+  variant/payload/generic instantiation.
+- `mut` enforcement: assignment to immutable binding/field, `&mut`
+  of immutable, `&mut self` method on immutable receiver are errors.
+- Borrow checking: shared XOR mutable; call-argument borrows release
+  after the call; last-use (NLL-style) release — mutation after the
+  borrow's last use compiles, live-borrow conflicts reject.
+- Move semantics: struct/enum/Option/Result/`&mut` are non-Copy
+  (bare-variable let/assign/return and match scrutinee move);
+  use-after-move is an error, reassignment revives. i64/bool/`&T`/
+  `&str` are Copy.
+- Bounds: array indexing checked (§2); `vec_at` traps out of bounds.
+- Arithmetic traps, never wraps silently: `+ - *` overflow, negation
+  of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
+  at runtime (constant cases may trap identically). Provably-safe
+  checks may be elided by interval analysis; semantics unchanged.
+- No null; absence is `Option`. No garbage collector.
+
+Honest limits of the safety proof today: NLL is last-use textual scan,
+not Polonius/CFG; move tracking covers bare-variable forms, not
+partial moves or constructor payloads; no Drop trait; struct fields
+are public, so std owner types can be forged by writing fields
+directly; an i64 can carry a forged pointer into unsafe builtins.
+"Memory-safe as Rust" is the measured target, not yet a proof.
+
+## 5. Unsafe
+
+`unsafe fn` and `unsafe { }` (all spellings) gate the raw builtins;
+calling an unsafe function or builtin from safe context is a compile
+error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
+`store8`, `load64`, `store64`, `arg`, `argc`, `str_ptr`, `memcpy`,
+`trap`, `atomic_load/store/add/cas/swap`, `fn_addr`, `call_ptr`,
+`cpu_pause`, `fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
+Unsafe code can violate every guarantee in §4; the compiler itself
+is `unsafe fn` internally. There is no raw-pointer type in the
+surface language yet; addresses are i64.
+
+## 6. Modules
+
+`mod name;` / `use name;` / `use std::vec;` (all spellings): splice
+imports, deduplicated, cycle-safe, nested imports resolve relative to
+the importing file; search input dir, input/std, cwd/std, input/../std.
+No namespaces or renaming yet: spliced names are global. Missing
+module is a trilingual compile error.
+
+## 7. Core std (`use std;`)
+
+Written in Pirbaba, every public name 1:1:1 (see `std/README.md`):
+alloc (bump arena over brk), io (`print`/`println`/`print_i64`/…),
+`Vec<T>`, `String` (bytes), `Map<K, V>` (open-addressing hash, scalar
+keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
+file IO returning `Result`, thread (§8). Init pattern
+`let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 }; vec_init(&mut v);`
+(no struct return yet). Allocator leaks on free/non-top grow
+(arena, no Drop). No net in core std yet.
+
+## 8. Threads
+
+`thread_spawn(worker, arg)` is a compiler form with a basic Send/Sync
+check: worker must be a safe
+`fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64` defined before use.
+`std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex,
+1 MiB stack), Atomic (seq-cst intent on x86-64), futex Mutex,
+bounded MPMC i64 Channel (blocks full/empty, close wakes both,
+drains then `None`). Allocator is spinlock-guarded. Limits: detach
+leaks, mutex unlock by non-owner not prevented, no scoped threads/
+closures/generic payload.
+
+## 9. Targets and CLI
+
+- x86-64 Linux (primary): single binary `pirbaba input.prr output`
+  emits a static ELF directly (own assembler+ELF writer, no as/ld);
+  output ending `.s` emits asm text. Stage0 seed emits asm only.
+- ARM64 + WebAssembly (step26, subset): `pirbaba build --target
+  arm64|wasm` (trilingual `--lokkho`/`--লক্ষ্য`). Subset: fn/let/mut/
+  return/if/else/while/break/continue, i64/bool, arithmetic/
+  comparison/logic/bitwise/shift, calls/recursion <= 8 args,
+  trilingual keywords/digits; overflow/div0 trap. ARM64 emits asm
+  text; Wasm emits a module exporting `main` (i64). No
+  struct/enum/string/std/unsafe/borrow checking in the subset yet.
+- CLI (all commands trilingual): `build|run|test|check [file]`,
+  `fmt [--check|--write] file`, `version`, `help`, legacy
+  `pirbaba input.prr [output]`. `pirbaba.toml` manifest
+  (`[package]` name/version/entry/output) supplies defaults.
+  `run` propagates exit code; `test` passes on exit 0 or 42;
+  `check` compiles to /dev/null; `fmt` is whitespace-conservative
+  (trailing trim, blank collapse, final newline), not a reindenter.
+  No dependency resolution/registry yet.
+
+## 10. Diagnostics
+
+Compile errors exit 1 and print, in order: `error at line:col`
+(codepoint column), then `EN:`, `BN:`, `Banglish:` messages.
+Error classes: syntax, type, mut, borrow, unknown name, bounds,
+unsafe, use-of-moved, trait/impl/method, thread Send/Sync,
+nesting-too-deep, literal-out-of-range. The compiler must never
+crash, hang, or trap on any input: exit 0 or 1 only — enforced by
+the fuzz gate (§11). Runtime traps exit 101.
+
+## 11. Implementation limits (normative for the freeze draft)
+
+Exceeding a limit is a clean compile error, never a crash:
+
+- Parse nesting depth <= 256 (expressions, blocks, types combined).
+- Integer literal <= i64 max (§1).
+- Array length <= 64; functions <= 512 (stage1) — stage0 seed caps
+  may be lower; the single binary is the reference compiler.
+- Expanded source (after module splice) <= 4 MiB; module depth <= 16.
+- Argument words <= 6 (x86-64), <= 8 (ARM64/Wasm subset).
+
+Conformance: `sh tests/run.sh` (positive exit-42 cases in all three
+languages, reject cases with trilingual diagnostics in both
+compilers, runtime-trap cases, bootstrap stage2 == stage3
+byte-identical for asm and ELF, CLI/target checks) plus
+`sh tests/fuzz.sh` (deterministic adversarial inputs; oracle exit
+0/1, accepted asm must assemble). A change that breaks conformance
+is a breaking change under `STABILITY.md`.
+
+## 12. Known freeze gaps (must close or explicitly defer before 1.0)
+
+- `break`/`continue` exist only in the ARM64/Wasm subset
+  (`thamo`/`থামো`, `choluk`/`চলুক` there); the main x86-64 language
+  has no loop-exit statement yet — use a condition or `return`.
+- No struct return, no `&bool`, no generic methods, no associated
+  types/supertraits, no enum impls, no Drop, no closures, no
+  raw-pointer type, no float type, no net in std, no package
+  registry, `fmt` not a reindenter, ARM64 not run-verified (no qemu
+  on the dev VM), target subset lacks most of the language.
+- Borrow/move checking is a basic slice (§4 limits), not a proof.

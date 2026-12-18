@@ -209,5 +209,9 @@ else fail=$((fail+1)); echo "FAIL target trilingual CLI"; fi
 set +e; "$TMP/pirbaba" --target riscv examples/target_en.prr "$TMP/t.out" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok target unknown rejected"
 else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
+# ---- step27 fuzz gate: adversarial inputs, no signal/hang/trap ----
+if sh tests/fuzz.sh 200 20261218 > "$TMP/fuzz.log" 2>&1; then
+  pass=$((pass+1)); echo "ok fuzz gate ($(tail -1 "$TMP/fuzz.log"))"
+else fail=$((fail+1)); echo "FAIL fuzz gate"; cat "$TMP/fuzz.log"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

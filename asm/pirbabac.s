@@ -81,6 +81,14 @@ die_thread:
     lea m_thr_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_thr_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_thr_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_depth:
+    lea m_dep_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_dep_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_dep_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_literal:
+    lea m_lit_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_lit_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_lit_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 wr2: # rsi cstr -> stderr
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b
@@ -3107,6 +3115,7 @@ parse_generic_fn: # name ptr/len on stack, '<' next; template, inlined per call
     pop %rbx; leave; add $16,%rsp; ret
 
 parse_block:
+    incq parse_depth(%rip); cmpq $256,parse_depth(%rip); ja die_depth
     mov $123,%rdi; call expectc
     push chk_idx(%rip); push chk_limit(%rip); push chk_gen(%rip)
     push assign_gen(%rip); incq assign_gen(%rip)
@@ -3127,8 +3136,8 @@ parse_block:
     lea rng_flags(%rip),%rax; movq $0,(%rax,%rcx,8)
 94: inc %rcx; jmp 92b
 93: pop %rax; cmp chk_gen(%rip),%rax; je 91f
-    movq $0,chk_idx(%rip); add $16,%rsp; ret
-91: pop %rax; mov %rax,chk_limit(%rip); pop %rax; mov %rax,chk_idx(%rip); ret
+    movq $0,chk_idx(%rip); add $16,%rsp; decq parse_depth(%rip); ret
+91: pop %rax; mov %rax,chk_limit(%rip); pop %rax; mov %rax,chk_idx(%rip); decq parse_depth(%rip); ret
 
 parse_stmt:
     movq $0,hint_kind(%rip)
@@ -3807,10 +3816,10 @@ scan_num_at: # rbx cursor -> rax value rdx 1 ok, rbx past number if ok
     push %r12; xor %r12,%r12; xor %rdx,%rdx
 1:  cmp endp(%rip),%rbx; jae 9f; movzbq (%rbx),%rcx
     cmp $48,%rcx; jb 2f; cmp $57,%rcx; ja 2f
-    imul $10,%r12; sub $48,%rcx; add %rcx,%r12; inc %rbx; mov $1,%rdx; jmp 1b
+    sub $48,%rcx; movabs $922337203685477580,%rax; cmp %rax,%r12; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%r12; add %rcx,%r12; inc %rbx; mov $1,%rdx; jmp 1b
 2:  cmp $224,%rcx; jne 9f; cmpb $167,1(%rbx); jne 9f
     movzbq 2(%rbx),%rcx; cmp $166,%rcx; jb 9f; cmp $175,%rcx; ja 9f
-    imul $10,%r12; sub $166,%rcx; add %rcx,%r12; add $3,%rbx; mov $1,%rdx; jmp 1b
+    sub $166,%rcx; movabs $922337203685477580,%rax; cmp %rax,%r12; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%r12; add %rcx,%r12; add $3,%rbx; mov $1,%rdx; jmp 1b
 9:  mov %r12,%rax; pop %r12; ret
 # scan_rhs_form: rbx after '=', name in scan_cur_ptr/len
 # -> rax form 0 other 1 inc 2 dec 3 acc, rdx amount (inc/dec)
@@ -4507,7 +4516,9 @@ emit_mod_fast: # step21 hot x%var: rcx=divisor rax=x, pow2 fast path
     lea s_mod(%rip),%rsi; call emits
     pop %rax; lea s_Lmodend(%rip),%rsi; call emitlabel
     lea s_colon_nl(%rip),%rsi; jmp emits
-parse_expr: jmp parse_cmp
+parse_expr:
+    incq parse_depth(%rip); cmpq $256,parse_depth(%rip); ja die_depth
+    call parse_cmp; decq parse_depth(%rip); ret
 parse_cmp:
     push %rbp; mov %rsp,%rbp; sub $128,%rsp
     mov $2,%rdi; call peek_lhs_var; mov %rax,-80(%rbp); movq $1,-88(%rbp)
@@ -5787,10 +5798,10 @@ scan_number: # pos at digits (ascii/Bangla) -> rax value, rdx 1 ok / 0
     call skip; push %rbx; xor %rbx,%rbx; xor %rdx,%rdx
 1:  mov pos(%rip),%rax; cmp endp(%rip),%rax; jae 9f; movzbq (%rax),%rcx
     cmp $48,%rcx; jb 2f; cmp $57,%rcx; ja 2f
-    imul $10,%rbx; sub $48,%rcx; add %rcx,%rbx; incq pos(%rip); mov $1,%rdx; jmp 1b
+    sub $48,%rcx; movabs $922337203685477580,%rax; cmp %rax,%rbx; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%rbx; add %rcx,%rbx; incq pos(%rip); mov $1,%rdx; jmp 1b
 2:  cmp $224,%rcx; jne 9f; cmpb $167,1(%rax); jne 9f
     movzbq 2(%rax),%rcx; cmp $166,%rcx; jb 9f; cmp $175,%rcx; ja 9f
-    imul $10,%rbx; sub $166,%rcx; add %rcx,%rbx; addq $3,pos(%rip); mov $1,%rdx; jmp 1b
+    sub $166,%rcx; movabs $922337203685477580,%rax; cmp %rax,%rbx; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%rbx; add %rcx,%rbx; addq $3,pos(%rip); mov $1,%rdx; jmp 1b
 9:  mov %rbx,%rax; pop %rbx; ret
 try_simple_arg: # rdi=arg index; last-arg simple form -> emit direct to argreg, rax 1
     push %rbx; push %r12; push %r13; push %r14; push %r15
@@ -6960,7 +6971,7 @@ parse_number:
     xor %rbx,%rbx
 1:  mov pos(%rip),%rax; cmp endp(%rip),%rax; jae 9f; movzbq (%rax),%rcx
     cmp $48,%rcx; jb 9f; cmp $57,%rcx; ja 9f
-    imul $10,%rbx; sub $48,%rcx; add %rcx,%rbx; incq pos(%rip); jmp 1b
+    sub $48,%rcx; movabs $922337203685477580,%rax; cmp %rax,%rbx; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%rbx; add %rcx,%rbx; incq pos(%rip); jmp 1b
 9:  movq $1,expr_type(%rip); mov %rbx,const_val(%rip); movq $1,const_valid(%rip)
     mov %rbx,expr_lo(%rip); mov %rbx,expr_hi(%rip); movq $3,expr_flags(%rip)
     lea s_movimm(%rip),%rsi; call emits; mov %rbx,%rax; call emitnum; lea s_immend(%rip),%rsi; jmp emits
@@ -6968,10 +6979,10 @@ parse_number_bn: # Bangla digits U+09E6..U+09EF = E0 A7 A6..AF, mixed with ASCII
     xor %rbx,%rbx
 1:  mov pos(%rip),%rax; cmp endp(%rip),%rax; jae 9f; movzbq (%rax),%rcx
     cmp $48,%rcx; jb 2f; cmp $57,%rcx; ja 2f
-    imul $10,%rbx; sub $48,%rcx; add %rcx,%rbx; incq pos(%rip); jmp 1b
+    sub $48,%rcx; movabs $922337203685477580,%rax; cmp %rax,%rbx; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%rbx; add %rcx,%rbx; incq pos(%rip); jmp 1b
 2:  cmp $224,%rcx; jne 9f; cmpb $167,1(%rax); jne 9f
     movzbq 2(%rax),%rcx; cmp $166,%rcx; jb 9f; cmp $175,%rcx; ja 9f
-    imul $10,%rbx; sub $166,%rcx; add %rcx,%rbx; addq $3,pos(%rip); jmp 1b
+    sub $166,%rcx; movabs $922337203685477580,%rax; cmp %rax,%rbx; ja die_literal; jb 71f; cmp $7,%rcx; ja die_literal; 71: imul $10,%rbx; add %rcx,%rbx; addq $3,pos(%rip); jmp 1b
 9:  movq $1,expr_type(%rip); mov %rbx,const_val(%rip); movq $1,const_valid(%rip)
     mov %rbx,expr_lo(%rip); mov %rbx,expr_hi(%rip); movq $3,expr_flags(%rip)
     lea s_movimm(%rip),%rsi; call emits; mov %rbx,%rax; call emitnum; lea s_immend(%rip),%rsi; jmp emits
@@ -7012,6 +7023,12 @@ m_tr_bl: .asciz "gun/bastobayon/poddhoti-te bhul"
 m_thr_en: .asciz "thread Send/Sync error: worker must be safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64"
 m_thr_bn: .asciz "সুতা Send/Sync ভুল: কাজটি নিরাপদ fn(সংখ্যা|বুল|&পরমাণু|&তালা|&চ্যানেল) -> সংখ্যা হতে হবে"
 m_thr_bl: .asciz "suta Send/Sync bhul: kajti nirapod fn(songkhya|bul|&paromanu|&tala|&channel) -> songkhya hote hobe"
+m_dep_en: .asciz "nesting too deep (limit 256)"
+m_dep_bn: .asciz "বাসা বাঁধা খুব গভীর (সীমা ২৫৬)"
+m_dep_bl: .asciz "basa bandha khub gobhir (shima 256)"
+m_lit_en: .asciz "integer literal out of range for i64"
+m_lit_bn: .asciz "পূর্ণসংখ্যা আক্ষরিক সংখ্যার সীমার বাইরে"
+m_lit_bl: .asciz "purnosongkhya akkhorik songkhyar shimar baire"
 s_sync0: .asciz "Atomic"; s_sync1: .asciz "paromanu"; s_sync2: .asciz "পরমাণু"
 s_sync3: .asciz "Mutex"; s_sync4: .asciz "tala"; s_sync5: .asciz "তালা"
 s_sync6: .asciz "Channel"; s_sync7: .asciz "channel"; s_sync8: .asciz "চ্যানেল"
@@ -7664,6 +7681,7 @@ param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
 fns: .skip 512*384
 vars: .skip 128*64
 loop_idx: .quad 0; loop_bound: .quad 0; loop_dirty: .quad 0
+parse_depth: .quad 0
 chk_idx: .quad 0; chk_limit: .quad 0; chk_gen: .quad 0 # chk_idx=pat_idx+1, 0=none
 while_depth: .quad 0; if_depth: .quad 0
 pat_kind: .quad 0; pat_idx: .quad 0; pat_slot: .quad 0; pat_const: .quad 0; pat_end: .quad 0

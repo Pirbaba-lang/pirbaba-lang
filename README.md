@@ -161,3 +161,16 @@ node (main=42) and clang-assemble for aarch64 (e_machine=183).
 Honest limits: no struct/enum/string/std/unsafe/borrow checking in
 the target subset yet, no qemu on the dev VM so ARM code is
 assemble/link-verified, not run-verified; stage0 stays x86-64 seed.
+
+## Fuzz gate + spec freeze draft (step27)
+`sh tests/fuzz.sh [iterations] [seed]` feeds deterministic
+adversarial inputs (deep nesting, huge literals, truncations, byte
+flips, token soup in all three languages) to stage0, stage1 and the
+ARM64/Wasm backends. Oracle: exit 0 or 1 only — never a segfault,
+hang or compiler trap; accepted asm must assemble. A bounded gate
+runs inside `tests/run.sh`. First runs found and fixed: nesting
+segfaults (parse depth limit 256, trilingual diagnostic), literal
+overflow trap/wrap (now a compile error), and invalid imm64
+cmp/add/sub emission for big constants. `LANGUAGE.md` is the spec
+freeze draft and `STABILITY.md` the stability policy draft —
+both pending owner ratification, freeze gaps listed honestly.
