@@ -74,5 +74,16 @@ else fail=$((fail+1)); echo "FAIL guard stage0 sort bounds count=$(grep -c 'jae 
 if [ "$(grep -c 'jae .Ltrap101' "$TMP/g.s")" = 4 ]; then
   pass=$((pass+1)); echo "ok guard stage1 sort redundant-bounds (4 checks left)"
 else fail=$((fail+1)); echo "FAIL guard stage1 sort bounds count=$(grep -c 'jae .Ltrap101' "$TMP/g.s")"; fi
+# ---- step14 guard: provably-safe overflow checks elided in hot loops ----
+for comp in pirbabac pirbabac1; do
+  "$TMP/$comp" bench/matrix.prr "$TMP/g.s"
+  if [ "$(grep -c 'jo .Ltrap101' "$TMP/g.s")" = 0 ]; then
+    pass=$((pass+1)); echo "ok guard $comp matrix overflow-elided (0 jo)"
+  else fail=$((fail+1)); echo "FAIL guard $comp matrix jo count=$(grep -c 'jo .Ltrap101' "$TMP/g.s")"; fi
+  "$TMP/$comp" bench/sort.prr "$TMP/g.s"
+  if [ "$(grep -c 'jo .Ltrap101' "$TMP/g.s")" = 2 ]; then
+    pass=$((pass+1)); echo "ok guard $comp sort overflow-elided (2 cold jo left)"
+  else fail=$((fail+1)); echo "FAIL guard $comp sort jo count=$(grep -c 'jo .Ltrap101' "$TMP/g.s")"; fi
+done
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

@@ -1,20 +1,20 @@
 # Benchmarks (honest, measured)
 
 Stage0 bootstrap, 2026-12-18, dev VM. Median of 21 runs, process spawn included,
-three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
+seven bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | 3.2 ms | 3.8 ms | 0.85x (faster) |
-| matrix 64x20000 runtime | 2.5 ms | 2.6 ms | 0.95x (faster) |
-| sort bubble 64x300 runtime | 2.7 ms | 2.8 ms | 0.96x (faster) — sort gap closed |
-| primes <10000 x5 runtime | 12.1 ms | 14.3 ms | 0.85x (faster) |
-| geomean ratio (4 benches) | — | — | 0.90x — all four below C |
-| stage1-codegen geomean | — | — | 0.90x (fib 0.85x, matrix 0.97x, sort 0.93x, primes 0.85x) |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 9.9 ms | 84.4 ms | 8x faster compile |
-| stage1 self-compile | 38.3 ms | — | similar to step11 39.4 ms |
-| fib binary size | 8,984 B | 15,800 B | smaller (no libc) |
-| compiler size | 64,080 B | — | hand-written asm, syscalls only |
+| fib(30) runtime | — | — | 0.91x (faster) |
+| matrix 64x20000 runtime | — | — | 0.97x (faster) — jo cost recovered |
+| sort bubble 64x300 runtime | — | — | 0.99x (faster) — jo cost recovered |
+| primes <10000 x5 runtime | — | — | 0.85x (faster) |
+| geomean ratio (4 benches) | — | — | 0.93x — all four below C |
+| stage1-codegen geomean | — | — | 0.94x (fib 0.95x, matrix 0.97x, sort 0.97x, primes 0.85x) |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 10.3 ms | 87.5 ms | 8.5x faster compile |
+| stage1 self-compile | 83.0 ms | — | up from 49.2 ms step13 (interval analysis) |
+| fib binary size | 9,600 B | 15,800 B | smaller (no libc) |
+| compiler size | 77,400 B | — | hand-written asm, syscalls only |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -243,3 +243,28 @@ self-compile ~49.2ms. Honest safety limits: borrow checker is lexical
 MVP (no NLL/lifetimes/Drop), stage1 still lacks struct/enum/match/
 Option/Result, stage1 compiler internals are unsafe fn (raw
 memory/syscall builtins), both compilers still emit asm for as/ld.
+
+Step14 speed margin (2026-12-18): provably-safe overflow-check elision in
+both compilers. Interval analysis ([lo,hi] per var + array-element join,
+block snapshot/restore, kill on borrow/call/deref/unsafe-store) proves
+add/sub/mul/neg cannot overflow (magnitude caps 2^61 add/sub, 2^31 mul);
+while-loop body prescan refines the condition var (x<B, x<=B, x>B, x>=B,
+x<y, x+k<y — sort's `j+1<n` proven in entry and rotated evaluations) and
+kills assigned vars at body entry; trip-count accumulator proof
+(single x=x+term in the outermost loop, no call/borrow/array-write/deref,
+entry + term*product-of-trips cap-checked) elides matrix's
+`total=total+a[j]*a[63-j]`. Matrix asm: 0 `jo` left in either stage;
+sort asm: 2 cold `jo` left (per-rep check accumulation), inner loops
+zero. Overflow traps unchanged: all runtime_fail overflow cases
+(incl. new overflow_loop, an unprovable loop accumulator) exit 101 in
+both stages; jo-count guards in tests/run.sh. 158 tests,
+stage2 == stage3 byte-identical. Median-of-medians, 7 runs, spawn
+included: stage0 fib 0.91x matrix 0.97x sort 0.99x primes 0.85x
+(geomean 0.93x, was 0.96x step13 with matrix 1.06x sort 1.01x);
+stage1 fib 0.95x matrix 0.97x sort 0.97x primes 0.85x (geomean
+0.94x, was 0.95x). All benches <=1.00x on median-of-medians; honest
+noise note: single runs still cross 1.0x (stage0 matrix 1.27x in one
+contended run, stage1 sort 1.05x in one), margin on matrix/sort is
+within VM noise. Honest cost: stage1 self-compile 49.2 -> 83.0 ms
+(interval analysis over its own larger source; stage1 binary
+168,720 B), compile fib unchanged ~10.3 ms vs gcc 87.5 ms.
