@@ -1,0 +1,8 @@
+trait Shape { fn area(&self) -> i64; }
+struct Sq { s: i64 }
+impl Shape for Sq { fn area(&self) -> i64 { return self.s; } }
+fn main() -> i64 {
+  let mut sq: Sq = Sq { s: 1 };
+  let d: dyn Shape = &sq;
+  return d.area();
+}

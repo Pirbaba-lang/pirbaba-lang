@@ -531,3 +531,23 @@ whitespace-only (no reindent), manifest has no dependencies/registry/
 lockfile, test is single-entry exit-code convention (0 or 42), CLI
 messages English-only (diagnostics remain trilingual), check compiles
 to /dev/null ELF.
+
+Step25 dyn trait objects + generic collections + trilingual CLI
+(2026-12-18): &dyn/&mut dyn (dyn/choloman/চলমান) with vtable
+dispatch and conformance rejection in both compilers; Vec<T> and
+Map<K, V> in std (scalar i64/bool API + struct-payload ref API);
+type_words/ref_addr/cast builtins (trilingual); CLI commands and
+messages in English/Banglish/Bangla. 384 tests, stage2==stage3
+ELF+asm byte-identical. Bench median of 3 full runs (each
+median-of-21, process spawn included; run 3 threads stage0 was a
+41ms outlier vs ~86ms gcc and is excluded by the median):
+6-bench geomean stage0 0.953x, stage1 0.988x vs gcc-O2 — worse
+than step24's single-run 0.943x/0.957x, honestly: generic std
+functions cannot carry the inline marker, so stdlib regressed to
+stage0 1.024x / stage1 1.149x (median ratios) while fib/matrix/
+sort/primes stay under 1.00x. Compile fib single-binary ~7.0ms
+vs gcc ~86ms; stage1 self single-binary ~218ms. Honest limits:
+dyn not object-safe for associated/by-value-self methods, no dyn
+fields/payloads/generic type argument, no concrete-to-dyn
+coercion in generic-call args; map keys scalar only, struct
+values via ref API, bool via scalar API only; allocator leaks.

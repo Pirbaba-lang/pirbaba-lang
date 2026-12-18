@@ -1,0 +1,8 @@
+trait Shape { fn grow(&mut self) -> i64; }
+struct Sq { s: i64 }
+impl Shape for Sq { fn grow(&mut self) -> i64 { self.s = self.s + 1; return self.s; } }
+fn main() -> i64 {
+  let mut sq: Sq = Sq { s: 1 };
+  let d: &dyn Shape = &sq;
+  return d.grow();
+}

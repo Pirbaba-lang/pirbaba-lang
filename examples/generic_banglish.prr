@@ -1,0 +1,38 @@
+// Step25 generic collection: vektor<T> / manchitro<K, V>, scalar + struct payload.
+byabohar std;
+kathamo Bindu { ko: songkhya, kho: songkhya }
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  dhoro bodlano vb: vektor<bul> = vektor { tottho: 0, poriman: 0, dharon: 0 };
+  dhoro a0: songkhya = vektor_shuru(&bodlano vb);
+  dhoro p0: songkhya = vektor_dhokao(&bodlano vb, sotto);
+  dhoro p1: songkhya = vektor_dhokao(&bodlano vb, mittha);
+  jodi vektor_at(&vb, 0) == sotto { mot = mot + 1; }
+  jodi vektor_at(&vb, 1) == mittha { mot = mot + 1; }
+  dhoro bodlano vp: vektor<Bindu> = vektor { tottho: 0, poriman: 0, dharon: 0 };
+  dhoro a1: songkhya = vektor_shuru(&bodlano vp);
+  dhoro bodlano pt: Bindu = Bindu { ko: 30, kho: 12 };
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 20 { pt.ko = i; dhoro q: songkhya = vektor_dhokao_dhar(&bodlano vp, &pt); i = i + 1; }
+  dhoro bodlano dst: Bindu = Bindu { ko: 0, kho: 0 };
+  jodi vektor_nao_dhar(&vp, 19, &bodlano dst) == sotto { jodi dst.ko == 19 { jodi dst.kho == 12 { mot = mot + 1; } } }
+  jodi vektor_tolo_dhar(&bodlano vp, &bodlano dst) == sotto { jodi dst.ko == 19 { mot = mot + 1; } }
+  dhoro bodlano mb: manchitro<songkhya, bul> = manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 };
+  dhoro a2: songkhya = manchitro_shuru(&bodlano mb);
+  jodi manchitro_rakho(&bodlano mb, 7, sotto) == sotto { mot = mot + 1; }
+  dhoro o: bikolpo<bul> = manchitro_nao(&mb, 7);
+  milao o { kichu(v) => { jodi v == sotto { mot = mot + 1; } } nei => { } }
+  dhoro bodlano mk: manchitro<bul, songkhya> = manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 };
+  dhoro a3: songkhya = manchitro_shuru(&bodlano mk);
+  jodi manchitro_rakho(&bodlano mk, sotto, 42) == sotto { mot = mot + 1; }
+  dhoro o2: bikolpo<songkhya> = manchitro_nao(&mk, sotto);
+  milao o2 { kichu(v) => { jodi v == 42 { mot = mot + 1; } } nei => { } }
+  dhoro bodlano mp: manchitro<songkhya, Bindu> = manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 };
+  dhoro a4: songkhya = manchitro_shuru(&bodlano mp);
+  pt.ko = 40; pt.kho = 2;
+  i = 0;
+  jotokkhon i < 30 { pt.ko = i; jodi manchitro_rakho_dhar(&bodlano mp, i, &pt) == mittha { ferot 0; } i = i + 1; }
+  jodi manchitro_nao_dhar(&mp, 29, &bodlano dst) == sotto { jodi dst.ko == 29 { jodi dst.kho == 2 { mot = mot + 1; } } }
+  jodi mot == 9 { ferot 42; }
+  ferot mot;
+}

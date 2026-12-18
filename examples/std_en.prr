@@ -1,7 +1,7 @@
 use std;
 fn main() -> i64 {
   let mut total: i64 = 0;
-  let mut v: Vec = Vec { data: 0, n: 0, cap: 0 };
+  let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 };
   let a0: i64 = vec_init(&mut v);
   let mut i: i64 = 0;
   while i < 100 { let p: i64 = vec_push(&mut v, i); i = i + 1; }
@@ -21,7 +21,7 @@ fn main() -> i64 {
   if string_eq_str(&s, "pirbaba") == true { total = total + 1; }
   let r4: Option<i64> = string_byte(&s, 0);
   match r4 { Some(b) => { if b == 112 { total = total + 1; } } None => { } }
-  let mut m: Map = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut m: Map<i64, i64> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
   let a2: i64 = map_init(&mut m);
   if map_put(&mut m, 7, 42) == true { total = total + 1; }
   if map_put(&mut m, 7, 43) == true { total = total + 1; }

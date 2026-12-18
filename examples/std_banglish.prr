@@ -1,7 +1,7 @@
 byabohar std;
 kaj mul() -> songkhya {
   dhoro bodlano mot: songkhya = 0;
-  dhoro bodlano v: vektor = vektor { tottho: 0, poriman: 0, dharon: 0 };
+  dhoro bodlano v: vektor<songkhya> = vektor { tottho: 0, poriman: 0, dharon: 0 };
   dhoro a0: songkhya = vektor_shuru(&bodlano v);
   dhoro bodlano i: songkhya = 0;
   jotokkhon i < 100 { dhoro p: songkhya = vektor_dhokao(&bodlano v, i); i = i + 1; }
@@ -19,7 +19,7 @@ kaj mul() -> songkhya {
   jodi lekha_jog(&bodlano le, "baba") == sotto { mot = mot + 1; }
   jodi nijlekha_doirgho(&le) == 7 { mot = mot + 1; }
   jodi lekha_mil(&le, "pirbaba") == sotto { mot = mot + 1; }
-  dhoro bodlano ma: manchitro = manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 };
+  dhoro bodlano ma: manchitro<songkhya, songkhya> = manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 };
   dhoro a2: songkhya = manchitro_shuru(&bodlano ma);
   jodi manchitro_rakho(&bodlano ma, 7, 42) == sotto { mot = mot + 1; }
   dhoro r4: bikolpo<songkhya> = manchitro_nao(&ma, 7);

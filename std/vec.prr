@@ -1,140 +1,216 @@
 use alloc;
-// Pirbaba std: Vec of i64 (EN/BN/Banglish 1:1:1)
+// Pirbaba std: generic Vec<T> (EN/BN/Banglish 1:1:1). Scalar T=i64/bool via
+// push/get/at/set/pop; struct T via push_ref/get_ref/set_ref/pop_ref.
 
-struct Vec { data: i64, n: i64, cap: i64 }
-fn vec_init(v: &mut Vec) -> i64 { v.data = 0; v.n = 0; v.cap = 0; return 0; }
-inline fn vec_len(v: &Vec) -> i64 { return v.n; }
-fn vec_grow(v: &mut Vec) -> bool {
+struct Vec<T> { data: i64, n: i64, cap: i64 }
+fn vec_init<T>(v: &mut Vec<T>) -> i64 { v.data = 0; v.n = 0; v.cap = 0; return 0; }
+fn vec_len<T>(v: &Vec<T>) -> i64 { return v.n; }
+fn vec_grow<T>(v: &mut Vec<T>) -> bool {
   let mut ncap: i64 = v.cap * 2;
   if ncap < 8 { ncap = 8; }
+  let w: i64 = type_words::<T>();
   if v.data != 0 {
-    let ext: i64 = std_extend(v.data, v.cap * 8, ncap * 8);
+    let ext: i64 = std_extend(v.data, v.cap * w * 8, ncap * w * 8);
     if ext != 0 { v.cap = ncap; return true; }
   }
-  let nd: i64 = std_alloc(ncap * 8);
+  let nd: i64 = std_alloc(ncap * w * 8);
   if nd == 0 { return false; }
-  unsafe { let c: i64 = memcpy(nd, v.data, v.n * 8); }
+  unsafe { let c: i64 = memcpy(nd, v.data, v.n * w * 8); }
   v.data = nd; v.cap = ncap;
   return true;
 }
-inline fn vec_push(v: &mut Vec, x: i64) -> i64 {
+fn vec_push<T>(v: &mut Vec<T>, x: T) -> i64 {
   if v.n == v.cap { if vec_grow(v) == false { return 0 - 1; } }
-  unsafe { store64(v.data, v.n, x); }
+  unsafe { store64(v.data, v.n, cast::<i64>(x)); }
   v.n = v.n + 1;
   return v.n;
 }
-inline fn vec_get(v: &Vec, i: i64) -> Option<i64> {
+fn vec_get<T>(v: &Vec<T>, i: i64) -> Option<T> {
   if i < 0 { return None; }
   if i >= v.n { return None; }
-  unsafe { return Some(load64(v.data, i)); }
+  unsafe { return Some(cast::<T>(load64(v.data, i))); }
 }
-inline fn vec_at(v: &Vec, i: i64) -> i64 {
+fn vec_at<T>(v: &Vec<T>, i: i64) -> T {
   if i < 0 { unsafe { let e: i64 = trap(); } }
   if i >= v.n { unsafe { let e: i64 = trap(); } }
-  unsafe { return load64(v.data, i); }
+  unsafe { return cast::<T>(load64(v.data, i)); }
 }
-inline fn vec_set(v: &mut Vec, i: i64, x: i64) -> bool {
+fn vec_set<T>(v: &mut Vec<T>, i: i64, x: T) -> bool {
   if i < 0 { return false; }
   if i >= v.n { return false; }
-  unsafe { store64(v.data, i, x); }
+  unsafe { store64(v.data, i, cast::<i64>(x)); }
   return true;
 }
-inline fn vec_pop(v: &mut Vec) -> Option<i64> {
+fn vec_pop<T>(v: &mut Vec<T>) -> Option<T> {
   if v.n == 0 { return None; }
   v.n = v.n - 1;
-  unsafe { return Some(load64(v.data, v.n)); }
+  unsafe { return Some(cast::<T>(load64(v.data, v.n))); }
 }
-fn vec_clear(v: &mut Vec) -> i64 { v.n = 0; return 0; }
-fn vec_free(v: &mut Vec) -> i64 { let a: i64 = std_free(v.data); v.data = 0; v.n = 0; v.cap = 0; return a; }
+fn vec_clear<T>(v: &mut Vec<T>) -> i64 { v.n = 0; return 0; }
+fn vec_free<T>(v: &mut Vec<T>) -> i64 { let a: i64 = std_free(v.data); v.data = 0; v.n = 0; v.cap = 0; return a; }
+fn vec_push_ref<T>(v: &mut Vec<T>, x: &T) -> i64 {
+  if v.n == v.cap { if vec_grow(v) == false { return 0 - 1; } }
+  unsafe { let c: i64 = memcpy(v.data + v.n * type_words::<T>() * 8, ref_addr(x), type_words::<T>() * 8); }
+  v.n = v.n + 1;
+  return v.n;
+}
+fn vec_get_ref<T>(v: &Vec<T>, i: i64, dst: &mut T) -> bool {
+  if i < 0 { return false; }
+  if i >= v.n { return false; }
+  unsafe { let c: i64 = memcpy(ref_addr(dst), v.data + i * type_words::<T>() * 8, type_words::<T>() * 8); }
+  return true;
+}
+fn vec_set_ref<T>(v: &mut Vec<T>, i: i64, x: &T) -> bool {
+  if i < 0 { return false; }
+  if i >= v.n { return false; }
+  unsafe { let c: i64 = memcpy(v.data + i * type_words::<T>() * 8, ref_addr(x), type_words::<T>() * 8); }
+  return true;
+}
+fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
+  if v.n == 0 { return false; }
+  v.n = v.n - 1;
+  unsafe { let c: i64 = memcpy(ref_addr(dst), v.data + v.n * type_words::<T>() * 8, type_words::<T>() * 8); }
+  return true;
+}
 
-কাঠামো ভেক্টর { তথ্য: সংখ্যা, পরিমাণ: সংখ্যা, ধারণ: সংখ্যা }
-কাজ ভেক্টর_শুরু(v: &বদলানো ভেক্টর) -> সংখ্যা { v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত 0; }
-সরাসরি কাজ ভেক্টর_দৈর্ঘ্য(v: &ভেক্টর) -> সংখ্যা { ফেরত v.পরিমাণ; }
-কাজ ভেক্টর_বাড়াও(v: &বদলানো ভেক্টর) -> বুল {
+কাঠামো ভেক্টর<T> { তথ্য: সংখ্যা, পরিমাণ: সংখ্যা, ধারণ: সংখ্যা }
+কাজ ভেক্টর_শুরু<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা { v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত 0; }
+কাজ ভেক্টর_দৈর্ঘ্য<T>(v: &ভেক্টর<T>) -> সংখ্যা { ফেরত v.পরিমাণ; }
+কাজ ভেক্টর_বাড়াও<T>(v: &বদলানো ভেক্টর<T>) -> বুল {
   ধরো বদলানো ncap: সংখ্যা = v.ধারণ * 2;
   যদি ncap < 8 { ncap = 8; }
+  ধরো w: সংখ্যা = প্রকার_শব্দ::<T>();
   যদি v.তথ্য != 0 {
-    ধরো ext: সংখ্যা = বরাদ্দ_প্রসার(v.তথ্য, v.ধারণ * 8, ncap * 8);
+    ধরো ext: সংখ্যা = বরাদ্দ_প্রসার(v.তথ্য, v.ধারণ * w * 8, ncap * w * 8);
     যদি ext != 0 { v.ধারণ = ncap; ফেরত সত্য; }
   }
-  ধরো nd: সংখ্যা = বরাদ্দ(ncap * 8);
+  ধরো nd: সংখ্যা = বরাদ্দ(ncap * w * 8);
   যদি nd == 0 { ফেরত মিথ্যা; }
-  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, v.তথ্য, v.পরিমাণ * 8); }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, v.তথ্য, v.পরিমাণ * w * 8); }
   v.তথ্য = nd; v.ধারণ = ncap;
   ফেরত সত্য;
 }
-সরাসরি কাজ ভেক্টর_ঢোকাও(v: &বদলানো ভেক্টর, x: সংখ্যা) -> সংখ্যা {
+কাজ ভেক্টর_ঢোকাও<T>(v: &বদলানো ভেক্টর<T>, x: T) -> সংখ্যা {
   যদি v.পরিমাণ == v.ধারণ { যদি ভেক্টর_বাড়াও(v) == মিথ্যা { ফেরত 0 - 1; } }
-  অনিরাপদ { লেখো৬৪(v.তথ্য, v.পরিমাণ, x); }
+  অনিরাপদ { লেখো৬৪(v.তথ্য, v.পরিমাণ, রূপান্তর::<সংখ্যা>(x)); }
   v.পরিমাণ = v.পরিমাণ + 1;
   ফেরত v.পরিমাণ;
 }
-সরাসরি কাজ ভেক্টর_নাও(v: &ভেক্টর, i: সংখ্যা) -> বিকল্প<সংখ্যা> {
+কাজ ভেক্টর_নাও<T>(v: &ভেক্টর<T>, i: সংখ্যা) -> বিকল্প<T> {
   যদি i < 0 { ফেরত নেই; }
   যদি i >= v.পরিমাণ { ফেরত নেই; }
-  অনিরাপদ { ফেরত কিছু(পড়ো৬৪(v.তথ্য, i)); }
+  অনিরাপদ { ফেরত কিছু(রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, i))); }
 }
-সরাসরি কাজ ভেক্টর_অ্যাট(v: &ভেক্টর, i: সংখ্যা) -> সংখ্যা {
+কাজ ভেক্টর_অ্যাট<T>(v: &ভেক্টর<T>, i: সংখ্যা) -> T {
   যদি i < 0 { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
   যদি i >= v.পরিমাণ { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
-  অনিরাপদ { ফেরত পড়ো৬৪(v.তথ্য, i); }
+  অনিরাপদ { ফেরত রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, i)); }
 }
-সরাসরি কাজ ভেক্টর_বসাও(v: &বদলানো ভেক্টর, i: সংখ্যা, x: সংখ্যা) -> বুল {
+কাজ ভেক্টর_বসাও<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, x: T) -> বুল {
   যদি i < 0 { ফেরত মিথ্যা; }
   যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
-  অনিরাপদ { লেখো৬৪(v.তথ্য, i, x); }
+  অনিরাপদ { লেখো৬৪(v.তথ্য, i, রূপান্তর::<সংখ্যা>(x)); }
   ফেরত সত্য;
 }
-সরাসরি কাজ ভেক্টর_তোলো(v: &বদলানো ভেক্টর) -> বিকল্প<সংখ্যা> {
+কাজ ভেক্টর_তোলো<T>(v: &বদলানো ভেক্টর<T>) -> বিকল্প<T> {
   যদি v.পরিমাণ == 0 { ফেরত নেই; }
   v.পরিমাণ = v.পরিমাণ - 1;
-  অনিরাপদ { ফেরত কিছু(পড়ো৬৪(v.তথ্য, v.পরিমাণ)); }
+  অনিরাপদ { ফেরত কিছু(রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, v.পরিমাণ))); }
 }
-কাজ ভেক্টর_খালি(v: &বদলানো ভেক্টর) -> সংখ্যা { v.পরিমাণ = 0; ফেরত 0; }
-কাজ ভেক্টর_মুক্ত(v: &বদলানো ভেক্টর) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(v.তথ্য); v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত a; }
+কাজ ভেক্টর_খালি<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা { v.পরিমাণ = 0; ফেরত 0; }
+কাজ ভেক্টর_মুক্ত<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(v.তথ্য); v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত a; }
+কাজ ভেক্টর_ঢোকাও_ধার<T>(v: &বদলানো ভেক্টর<T>, x: &T) -> সংখ্যা {
+  যদি v.পরিমাণ == v.ধারণ { যদি ভেক্টর_বাড়াও(v) == মিথ্যা { ফেরত 0 - 1; } }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8, ধারের_ঠিকানা(x), প্রকার_শব্দ::<T>() * 8); }
+  v.পরিমাণ = v.পরিমাণ + 1;
+  ফেরত v.পরিমাণ;
+}
+কাজ ভেক্টর_নাও_ধার<T>(v: &ভেক্টর<T>, i: সংখ্যা, dst: &বদলানো T) -> বুল {
+  যদি i < 0 { ফেরত মিথ্যা; }
+  যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), v.তথ্য + i * প্রকার_শব্দ::<T>() * 8, প্রকার_শব্দ::<T>() * 8); }
+  ফেরত সত্য;
+}
+কাজ ভেক্টর_বসাও_ধার<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, x: &T) -> বুল {
+  যদি i < 0 { ফেরত মিথ্যা; }
+  যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(v.তথ্য + i * প্রকার_শব্দ::<T>() * 8, ধারের_ঠিকানা(x), প্রকার_শব্দ::<T>() * 8); }
+  ফেরত সত্য;
+}
+কাজ ভেক্টর_তোলো_ধার<T>(v: &বদলানো ভেক্টর<T>, dst: &বদলানো T) -> বুল {
+  যদি v.পরিমাণ == 0 { ফেরত মিথ্যা; }
+  v.পরিমাণ = v.পরিমাণ - 1;
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8, প্রকার_শব্দ::<T>() * 8); }
+  ফেরত সত্য;
+}
 
-kathamo vektor { tottho: songkhya, poriman: songkhya, dharon: songkhya }
-kaj vektor_shuru(v: &bodlano vektor) -> songkhya { v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot 0; }
-shorashori kaj vektor_doirgho(v: &vektor) -> songkhya { ferot v.poriman; }
-kaj vektor_barao(v: &bodlano vektor) -> bul {
+kathamo vektor<T> { tottho: songkhya, poriman: songkhya, dharon: songkhya }
+kaj vektor_shuru<T>(v: &bodlano vektor<T>) -> songkhya { v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot 0; }
+kaj vektor_doirgho<T>(v: &vektor<T>) -> songkhya { ferot v.poriman; }
+kaj vektor_barao<T>(v: &bodlano vektor<T>) -> bul {
   dhoro bodlano ncap: songkhya = v.dharon * 2;
   jodi ncap < 8 { ncap = 8; }
+  dhoro w: songkhya = prokar_shobdo::<T>();
   jodi v.tottho != 0 {
-    dhoro ext: songkhya = boraddo_prosar(v.tottho, v.dharon * 8, ncap * 8);
+    dhoro ext: songkhya = boraddo_prosar(v.tottho, v.dharon * w * 8, ncap * w * 8);
     jodi ext != 0 { v.dharon = ncap; ferot sotto; }
   }
-  dhoro nd: songkhya = boraddo(ncap * 8);
+  dhoro nd: songkhya = boraddo(ncap * w * 8);
   jodi nd == 0 { ferot mittha; }
-  onirapod { dhoro c: songkhya = memkopi(nd, v.tottho, v.poriman * 8); }
+  onirapod { dhoro c: songkhya = memkopi(nd, v.tottho, v.poriman * w * 8); }
   v.tottho = nd; v.dharon = ncap;
   ferot sotto;
 }
-shorashori kaj vektor_dhokao(v: &bodlano vektor, x: songkhya) -> songkhya {
+kaj vektor_dhokao<T>(v: &bodlano vektor<T>, x: T) -> songkhya {
   jodi v.poriman == v.dharon { jodi vektor_barao(v) == mittha { ferot 0 - 1; } }
-  onirapod { lekho64(v.tottho, v.poriman, x); }
+  onirapod { lekho64(v.tottho, v.poriman, rupantor::<songkhya>(x)); }
   v.poriman = v.poriman + 1;
   ferot v.poriman;
 }
-shorashori kaj vektor_nao(v: &vektor, i: songkhya) -> bikolpo<songkhya> {
+kaj vektor_nao<T>(v: &vektor<T>, i: songkhya) -> bikolpo<T> {
   jodi i < 0 { ferot nei; }
   jodi i >= v.poriman { ferot nei; }
-  onirapod { ferot kichu(poro64(v.tottho, i)); }
+  onirapod { ferot kichu(rupantor::<T>(poro64(v.tottho, i))); }
 }
-shorashori kaj vektor_at(v: &vektor, i: songkhya) -> songkhya {
+kaj vektor_at<T>(v: &vektor<T>, i: songkhya) -> T {
   jodi i < 0 { onirapod { dhoro e: songkhya = phand(); } }
   jodi i >= v.poriman { onirapod { dhoro e: songkhya = phand(); } }
-  onirapod { ferot poro64(v.tottho, i); }
+  onirapod { ferot rupantor::<T>(poro64(v.tottho, i)); }
 }
-shorashori kaj vektor_boshao(v: &bodlano vektor, i: songkhya, x: songkhya) -> bul {
+kaj vektor_boshao<T>(v: &bodlano vektor<T>, i: songkhya, x: T) -> bul {
   jodi i < 0 { ferot mittha; }
   jodi i >= v.poriman { ferot mittha; }
-  onirapod { lekho64(v.tottho, i, x); }
+  onirapod { lekho64(v.tottho, i, rupantor::<songkhya>(x)); }
   ferot sotto;
 }
-shorashori kaj vektor_tolo(v: &bodlano vektor) -> bikolpo<songkhya> {
+kaj vektor_tolo<T>(v: &bodlano vektor<T>) -> bikolpo<T> {
   jodi v.poriman == 0 { ferot nei; }
   v.poriman = v.poriman - 1;
-  onirapod { ferot kichu(poro64(v.tottho, v.poriman)); }
+  onirapod { ferot kichu(rupantor::<T>(poro64(v.tottho, v.poriman))); }
 }
-kaj vektor_khali(v: &bodlano vektor) -> songkhya { v.poriman = 0; ferot 0; }
-kaj vektor_mukto(v: &bodlano vektor) -> songkhya { dhoro a: songkhya = mukto(v.tottho); v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot a; }
+kaj vektor_khali<T>(v: &bodlano vektor<T>) -> songkhya { v.poriman = 0; ferot 0; }
+kaj vektor_mukto<T>(v: &bodlano vektor<T>) -> songkhya { dhoro a: songkhya = mukto(v.tottho); v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot a; }
+kaj vektor_dhokao_dhar<T>(v: &bodlano vektor<T>, x: &T) -> songkhya {
+  jodi v.poriman == v.dharon { jodi vektor_barao(v) == mittha { ferot 0 - 1; } }
+  onirapod { dhoro c: songkhya = memkopi(v.tottho + v.poriman * prokar_shobdo::<T>() * 8, dhar_thikana(x), prokar_shobdo::<T>() * 8); }
+  v.poriman = v.poriman + 1;
+  ferot v.poriman;
+}
+kaj vektor_nao_dhar<T>(v: &vektor<T>, i: songkhya, dst: &bodlano T) -> bul {
+  jodi i < 0 { ferot mittha; }
+  jodi i >= v.poriman { ferot mittha; }
+  onirapod { dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + i * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8); }
+  ferot sotto;
+}
+kaj vektor_boshao_dhar<T>(v: &bodlano vektor<T>, i: songkhya, x: &T) -> bul {
+  jodi i < 0 { ferot mittha; }
+  jodi i >= v.poriman { ferot mittha; }
+  onirapod { dhoro c: songkhya = memkopi(v.tottho + i * prokar_shobdo::<T>() * 8, dhar_thikana(x), prokar_shobdo::<T>() * 8); }
+  ferot sotto;
+}
+kaj vektor_tolo_dhar<T>(v: &bodlano vektor<T>, dst: &bodlano T) -> bul {
+  jodi v.poriman == 0 { ferot mittha; }
+  v.poriman = v.poriman - 1;
+  onirapod { dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + v.poriman * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8); }
+  ferot sotto;
+}

@@ -48,7 +48,9 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr \
          tests/cases/str_param_en.prr tests/cases/str_param_bn.prr tests/cases/str_param_banglish.prr \
          tests/cases/inline_marked_en.prr tests/cases/inline_marked_bn.prr tests/cases/inline_marked_banglish.prr tests/cases/magic_divmod.prr tests/cases/hot_inline.prr \
-         tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/cases/modtest/main_banglish.prr; do
+         tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/cases/modtest/main_banglish.prr \
+         examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr \
+         examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -106,7 +108,7 @@ for comp in pirbabac pirbabac1; do
 done
 # ---- step16 single binary: own assembler/ELF, no as/ld ----
 # pirbabac1 compiles .prr straight to ELF executable (output not .s)
-for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr; do
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr; do
   if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
     set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"
@@ -149,5 +151,34 @@ else fail=$((fail+1)); echo "FAIL cli fmt"; fi
 if (cd examples/hello && "$TMP/pirbaba" build >/dev/null && ./hello >/dev/null; test $? = 42); then
   pass=$((pass+1)); echo "ok cli hello example"; rm -f examples/hello/hello
 else fail=$((fail+1)); echo "FAIL cli hello"; rm -f examples/hello/hello; fi
+
+# ---- step25 CLI trilingual: Banglish + Bangla commands/messages ----
+for spec in "shongskoron sahajjo banao chalao porikkha jachai sajao" "সংস্করণ সাহায্য বানাও চালাও পরীক্ষা যাচাই সাজাও"; do
+  set -- $spec
+  if "$TMP/pirbaba" "$1" | grep -q '^pirbaba ' && "$TMP/pirbaba" "$2" >/dev/null; then
+    pass=$((pass+1)); echo "ok cli $1/$2"
+  else fail=$((fail+1)); echo "FAIL cli $1/$2"; fi
+  if (cd "$TMP/proj" && "$TMP/pirbaba" "$3" >/dev/null && test -x fibapp); then
+    pass=$((pass+1)); echo "ok cli $3 build manifest"
+  else fail=$((fail+1)); echo "FAIL cli $3"; fi
+  set +e; (cd "$TMP/proj" && "$TMP/pirbaba" "$4" >/dev/null); rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok cli $4 run manifest"; else fail=$((fail+1)); echo "FAIL cli $4 exit=$rc"; fi
+  if (cd "$TMP/proj" && "$TMP/pirbaba" "$5" main.prr >/dev/null); then pass=$((pass+1)); echo "ok cli $5 test file"
+  else fail=$((fail+1)); echo "FAIL cli $5"; fi
+  if (cd "$TMP/proj" && "$TMP/pirbaba" "$6" >/dev/null); then pass=$((pass+1)); echo "ok cli $6 check manifest"
+  else fail=$((fail+1)); echo "FAIL cli $6"; fi
+  printf 'fn main() -> i64 { return 42; }   \n\n\n' > "$TMP/proj/f2.prr"
+  if [ "$7" = "sajao" ]; then chk=--jachai; wrt=--lekho; else chk=--যাচাই; wrt=--লেখো; fi
+  set +e; "$TMP/pirbaba" "$7" "$chk" "$TMP/proj/f2.prr" 2>/dev/null; rc=$?; set -e
+  if [ "$rc" = 1 ] && "$TMP/pirbaba" "$7" "$wrt" "$TMP/proj/f2.prr" && "$TMP/pirbaba" "$7" "$chk" "$TMP/proj/f2.prr"; then
+    pass=$((pass+1)); echo "ok cli $7 fmt check/write"
+  else fail=$((fail+1)); echo "FAIL cli $7 fmt"; fi
+done
+if "$TMP/pirbaba" jachai examples/dyn_en.prr | grep -q 'jachai: thik ache' \
+   && "$TMP/pirbaba" যাচাই examples/dyn_en.prr | grep -q 'যাচাই: ঠিক আছে' \
+   && "$TMP/pirbaba" porikkha examples/dyn_en.prr | grep -q 'porikkha: thik ache (exit 42)' \
+   && "$TMP/pirbaba" পরীক্ষা examples/dyn_en.prr | grep -q 'পরীক্ষা: ঠিক আছে (exit 42)'; then
+  pass=$((pass+1)); echo "ok cli localized messages"
+else fail=$((fail+1)); echo "FAIL cli localized messages"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

@@ -37,8 +37,9 @@ compilers. Core std in Pirbaba (`std/`): alloc (bump arena), io
 every public name in English, Bangla script and Banglish 1:1:1.
 `&str` is now a parameter/return type in both compilers.
 See `std/README.md` and `examples/std_{en,bn,banglish}.prr` (exit 42).
-Honest limits: Vec/Map/Box hold i64 and String holds bytes (not generic
-yet), allocator leaks on grow/free (arena, no Drop), no namespaces.
+Honest limits (step19, superseded for Vec/Map by step25): Box holds
+i64 and String holds bytes, allocator leaks on grow/free (arena, no
+Drop), no namespaces.
 
 ## Traits + impl + methods (step22)
 `trait`/`gun`/`গুণ`, `impl`/`bastobayon`/`বাস্তবায়ন`,
@@ -52,8 +53,8 @@ checking, `Type::assoc()` calls, and generic trait bounds
 or turbofish) with conformance checking: missing/extra/duplicate
 methods, signature mismatch, duplicate impl, unknown trait/method,
 and unsatisfied bounds are trilingual compile errors. Static
-dispatch only (direct calls, monomorphized bounds) — no `dyn`
-trait/vtable, no generic methods, no associated types, no
+dispatch in step22 (direct calls, monomorphized bounds); `dyn`
+trait objects arrived in step25. No generic methods, no associated types, no
 supertraits, no enum impls yet; trait/type/impl must be defined
 before use, receiver must be a simple variable. See
 `tests/cases/trait_{en,bn,banglish}.prr` (exit 42) and
@@ -89,3 +90,58 @@ Release: `sh scripts/release.sh` builds the single binary, verifies
 stage2==stage3, packages `dist/pirbaba-<version>-linux-x86_64.tar.gz`
 (binary + std + examples + docs) and writes/verifies `dist/SHA256SUMS`.
 No tag is created; version stays `-dev` until a real release decision.
+
+## dyn trait objects + generic collections + trilingual CLI (step25)
+
+`&dyn Trait` / `&mut dyn Trait` in both compilers, trilingual
+spelling `dyn` / `choloman` / `চলমান` (e.g. `&choloman Akar`,
+`&বদলানো চলমান আকার`). A dyn value is a fat pointer (data ptr +
+vtable ptr, like `&str`); method calls dispatch through a
+`.rodata` vtable emitted per (trait, concrete type) pair actually
+coerced. Coercion `&T -> &dyn Trait`, `&mut T -> &mut dyn Trait`
+(and `&mut dyn -> &dyn`) happens at let/assignment/argument/return
+sites with conformance checking: a type without the impl is a
+trilingual compile error, as are unknown methods, `&mut self`
+methods through `&dyn`, and associated/by-value-`self` methods
+through dyn (not object-safe). See
+`examples/dyn_{en,bn,banglish}.prr` (exit 42, both compilers +
+single binary) and `tests/reject/dyn_*.prr`. Honest limits: bare
+`dyn Trait` without `&` is rejected; no dyn struct fields, enum
+payloads, `Option<dyn>`, arrays of dyn, or dyn as a generic type
+argument; no concrete-to-dyn coercion in generic-call arguments
+(pass an existing dyn value); `Self` return / by-value `Self`
+parameter through dyn rejected (`&Self`/`&mut Self` parameters map
+to `&dyn`/`&mut dyn`); receiver must be a simple variable;
+trait/impl must be defined before use; no supertraits, associated
+types or generic methods.
+
+Generic collections: `Vec<T>`/`ভেক্টর<T>`/`vektor<T>` and
+`Map<K, V>`/`মানচিত্র<K, V>`/`manchitro<K, V>` in std, all names
+1:1:1. Scalar payloads (`T`/`K`/`V` = i64 or bool) use the plain
+API (`vec_push`/`vec_get`/`vec_at`/`map_put`/`map_get`, …); struct
+payloads use the ref API (`vec_push_ref`/`vec_get_ref`/
+`vec_set_ref`/`vec_pop_ref`, `map_put_ref`/`map_get_ref`, Bangla
+`_ধার`, Banglish `_dhar`), which copies `type_words::<T>()` words.
+See `examples/generic_{en,bn,banglish}.prr` (exit 42). New
+trilingual builtins: `type_words::<T>()`/`prokar_shobdo`/
+`প্রকার_শব্দ` (compile-time word count), `cast::<T>(x)`/
+`rupantor`/`রূপান্তর` (i64<->bool), unsafe `ref_addr(x)`/
+`dhar_thikana`/`ধারের_ঠিকানা` (data pointer of a reference).
+Honest limits: map keys are scalar only (i64/bool, single-word
+hash); struct values need the ref API (scalar API rejects them at
+instantiation); `&bool` does not exist, so bool payloads use the
+scalar API; nested generic inference (e.g. `&Vec<Option<T>>`)
+needs turbofish; generic std functions cannot carry the inline
+marker, so the stdlib bench regressed (see BENCH.md); allocator
+still leaks on grow/free (arena, no Drop).
+
+Trilingual CLI (single binary; stage0 stays the bootstrap
+input->asm compiler): every command in English / Banglish /
+Bangla — `build`/`banao`/`বানাও`, `run`/`chalao`/`চালাও`,
+`test`/`porikkha`/`পরীক্ষা`, `check`/`jachai`/`যাচাই`,
+`fmt`/`sajao`/`সাজাও` (flags `--check`/`--jachai`/`--যাচাই`,
+`--write`/`--lekho`/`--লেখো`), `version`/`shongskoron`/`সংস্করণ`,
+`help`/`sahajjo`/`সাহায্য` (`--help`/`--version` kept). Messages
+(help, check/test ok, fmt, cannot-read) print in the language of
+the command spelling; `version` output stays `pirbaba 0.4.0-dev`
+in all three. CLI tests cover all three languages.

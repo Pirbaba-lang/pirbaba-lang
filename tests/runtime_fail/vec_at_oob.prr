@@ -2,7 +2,7 @@ use std;
 // vec_at bounds trap must still fire when loop proves i >= 0
 // (step21 folds only the i < 0 check; i >= v.n stays a runtime trap)
 fn main() -> i64 {
-  let mut v: Vec = Vec { data: 0, n: 0, cap: 0 };
+  let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 };
   let a: i64 = vec_init(&mut v);
   let p: i64 = vec_push(&mut v, 1);
   let q: i64 = vec_push(&mut v, 2);

@@ -1,0 +1,7 @@
+trait Shape { fn area(&self) -> i64; }
+struct Blob { x: i64 }
+fn main() -> i64 {
+  let mut b: Blob = Blob { x: 1 };
+  let d: &dyn Shape = &b;
+  return d.area();
+}

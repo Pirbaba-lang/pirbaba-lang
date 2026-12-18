@@ -1,0 +1,7 @@
+use std;
+fn main() -> i64 {
+  let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 };
+  let a: i64 = vec_init(&mut v);
+  let p: i64 = vec_push(&mut v, true);
+  return p;
+}
