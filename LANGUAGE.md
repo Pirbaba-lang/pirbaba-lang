@@ -43,6 +43,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | main | mul | মূল | | defer | sheshe_koro | শেষে_করো |
 | i64 | songkhya | সংখ্যা | | mod | module | মডিউল |
 | bool | bul | বুল | | use | byabohar | ব্যবহার |
+| priv | gopon | গোপন | | | | |
 | str | lekha | লেখা | | inline | shorashori | সরাসরি |
 | Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
 | Some | kichu | কিছু | | decl | ghoshona | ঘোষণা |
@@ -71,6 +72,12 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 - Structs: named fields of i64/bool/composite type, literals
   `P { x: 42 }` (missing/duplicate/unknown field = compile error),
   field access/assignment, nested composites (`o.inner.x`).
+  A field marked `priv`/`gopon`/`গোপন` may be accessed (literal,
+  read, write, borrow) only from the file that defines the struct;
+  other files get a trilingual compile error. Inline/generic/
+  closure/trait-default bodies keep their defining file's origin,
+  so std inline accessors work from user code. File granularity,
+  not module-tree privacy; no friend/`pub(crate)` form yet.
   Struct return by value (any size, sret pointer in `%r10`, unified
   both compilers; `main` may not return a struct; fallthrough
   zero-fills; internal ABI, not C ABI); composite parameters are
@@ -146,9 +153,12 @@ Checked in **both** compilers, diagnostics trilingual with
 
 Honest limits of the safety proof today: NLL is last-use textual scan,
 not Polonius/CFG; move tracking covers bare-variable forms, not
-partial moves or constructor payloads; no Drop trait; struct fields
-are public, so std owner types can be forged by writing fields
-directly; an i64 can carry a forged pointer into unsafe builtins.
+partial moves or constructor payloads; no Drop trait. Std owner
+fields are `priv` since step35, so safe code cannot forge
+Vec/Map/Box/String/Thread/Mutex/Channel/Tcp* by writing fields;
+remaining forge bridge: `thread_wrap(ctl)` wraps a raw thread
+handle (spawn cannot be wrapped generically in std yet), and
+unsafe code can still forge anything by design.
 "Memory-safe as Rust" is the measured target, not yet a proof.
 
 ## 5. Unsafe
@@ -177,12 +187,15 @@ Written in Pirbaba, every public name 1:1:1 (see `std/README.md`):
 alloc (bump arena over brk), io (`print`/`println`/`print_i64`/…),
 `Vec<T>`, `String` (bytes), `Map<K, V>` (open-addressing hash, scalar
 keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
-file IO returning `Result`, thread (§8). Init pattern
-`let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 }; vec_init(&mut v);`
-(struct return exists since step34; std constructors are a follow-up). Allocator leaks on free/non-top grow
-(arena, no Drop). Net (step33): blocking TCP/IPv4 in std
-(`TcpListener`/`TcpStream`, listen/accept/connect/send/recv/close,
-all names 1:1:1; no DNS/TLS/UDP/async, fd fields public).
+file IO returning `Result`, thread (§8). Owner fields are `priv`;
+construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
+`box_new()`, `atomic_new()`, `mutex_new()`, `channel_new()`,
+`thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()` (all
+1:1:1; generic constructors need turbofish — return-type inference
+from the `let` annotation does not exist yet). Allocator leaks on
+free/non-top grow (arena, no Drop). Net (step33): blocking TCP/IPv4
+in std (`TcpListener`/`TcpStream`, listen/accept/connect/send/
+recv/close, all names 1:1:1; no DNS/TLS/UDP/async).
 
 ## 8. Threads
 

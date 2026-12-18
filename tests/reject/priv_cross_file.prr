@@ -1,0 +1,2 @@
+use privmod::owner;
+fn main() -> i64 { let v: Vault = vault_new(42); return v.secret; }

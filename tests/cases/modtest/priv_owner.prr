@@ -1,0 +1,3 @@
+struct PrivVault { priv secret: i64, open: i64 }
+fn priv_vault_new(x: i64) -> PrivVault { return PrivVault { secret: x, open: 2 }; }
+inline fn priv_vault_get(v: &PrivVault) -> i64 { return v.secret; }

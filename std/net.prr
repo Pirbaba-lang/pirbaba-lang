@@ -1,14 +1,16 @@
 use alloc;
 use string;
 // Pirbaba std: TCP/IPv4 net (EN/BN/Banglish 1:1:1)
-// Blocking sockets only. Init pattern (no struct return yet):
-//   let mut l: TcpListener = TcpListener { fd: 0 - 1 };
+// Blocking sockets only. Init pattern:
+//   let mut l: TcpListener = tcp_listener_new();
 //   tcp_listen(&mut l, 0); let port: i64 = tcp_port(&l);
-// Honest limits: IPv4 only, no DNS/TLS/UDP/async, fd fields are
-// public/forgable like other std owners, recv appends to String.
+// Honest limits: IPv4 only, no DNS/TLS/UDP/async, fd fields priv
+// (step35), recv appends to String.
 
-struct TcpListener { fd: i64 }
-struct TcpStream { fd: i64 }
+struct TcpListener { priv fd: i64 }
+struct TcpStream { priv fd: i64 }
+fn tcp_listener_new() -> TcpListener { return TcpListener { fd: 0 - 1 }; }
+fn tcp_stream_new() -> TcpStream { return TcpStream { fd: 0 - 1 }; }
 
 fn tcp_sockaddr(port: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
   let p: i64 = std_alloc(16);
@@ -130,8 +132,10 @@ fn tcp_close_listener(l: &mut TcpListener) -> bool {
 }
 
 // ---- Bangla ----
-কাঠামো টিসিপি_শ্রোতা { fd: সংখ্যা }
-কাঠামো টিসিপি_ধারা { fd: সংখ্যা }
+কাঠামো টিসিপি_শ্রোতা { গোপন fd: সংখ্যা }
+কাঠামো টিসিপি_ধারা { গোপন fd: সংখ্যা }
+কাজ টিসিপি_শ্রোতা_নতুন() -> টিসিপি_শ্রোতা { ফেরত টিসিপি_শ্রোতা { fd: 0 - 1 }; }
+কাজ টিসিপি_ধারা_নতুন() -> টিসিপি_ধারা { ফেরত টিসিপি_ধারা { fd: 0 - 1 }; }
 কাজ টিসিপি_শোনো(l: &বদলানো টিসিপি_শ্রোতা, port: সংখ্যা) -> বুল {
   ধরো বদলানো tmp: TcpListener = TcpListener { fd: 0 - 1 };
   যদি tcp_listen(&বদলানো tmp, port) == মিথ্যা { ফেরত মিথ্যা; }
@@ -160,11 +164,23 @@ fn tcp_close_listener(l: &mut TcpListener) -> bool {
   ফেরত tcp_send(&tmp, data);
 }
 কাজ টিসিপি_নাও(s: &টিসিপি_ধারা, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
-  ধরো tmp: TcpStream = TcpStream { fd: s.fd };
-  ধরো বদলানো ts: String = String { data: out.তথ্য, n: out.আকার, cap: out.ধারণ };
-  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp_recv(&tmp, &বদলানো ts, max);
-  out.তথ্য = ts.data; out.আকার = ts.n; out.ধারণ = ts.cap;
-  ফেরত r;
+  যদি s.fd < 0 { ফেরত ভুল(0 - 1); }
+  যদি max <= 0 { ফেরত ভুল(0 - 1); }
+  ধরো buf: সংখ্যা = বরাদ্দ(4096);
+  যদি buf == 0 { ফেরত ভুল(0 - 1); }
+  অনিরাপদ {
+    ধরো বদলানো capped: সংখ্যা = max;
+    যদি capped > 4096 { capped = 4096; }
+    ধরো বদলানো got: সংখ্যা = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0);
+    যতক্ষণ got == 0 - 4 { got = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0); }
+    যদি got < 0 { ফেরত ভুল(got); }
+    ধরো বদলানো i: সংখ্যা = 0;
+    যতক্ষণ i < got {
+      যদি বাইট_যোগ(out, পড়ো৮(buf, i)) == মিথ্যা { ফেরত ভুল(0 - 1); }
+      i = i + 1;
+    }
+    ফেরত ঠিক(got);
+  }
 }
 কাজ টিসিপি_ধারা_বন্ধ(s: &বদলানো টিসিপি_ধারা) -> বুল {
   ধরো বদলানো tmp: TcpStream = TcpStream { fd: s.fd };
@@ -180,8 +196,10 @@ fn tcp_close_listener(l: &mut TcpListener) -> bool {
 }
 
 // ---- Banglish ----
-kathamo tcp_shrota { fd: songkhya }
-kathamo tcp_dhara { fd: songkhya }
+kathamo tcp_shrota { gopon fd: songkhya }
+kathamo tcp_dhara { gopon fd: songkhya }
+kaj tcp_shrota_notun() -> tcp_shrota { ferot tcp_shrota { fd: 0 - 1 }; }
+kaj tcp_dhara_notun() -> tcp_dhara { ferot tcp_dhara { fd: 0 - 1 }; }
 kaj tcp_shono(l: &bodlano tcp_shrota, port: songkhya) -> bul {
   dhoro bodlano tmp: TcpListener = TcpListener { fd: 0 - 1 };
   jodi tcp_listen(&bodlano tmp, port) == mittha { ferot mittha; }
@@ -210,11 +228,23 @@ kaj tcp_pathao(s: &tcp_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
   ferot tcp_send(&tmp, data);
 }
 kaj tcp_nao(s: &tcp_dhara, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
-  dhoro tmp: TcpStream = TcpStream { fd: s.fd };
-  dhoro bodlano ts: String = String { data: out.tottho, n: out.akar, cap: out.dharon };
-  dhoro r: folafol<songkhya, songkhya> = tcp_recv(&tmp, &bodlano ts, max);
-  out.tottho = ts.data; out.akar = ts.n; out.dharon = ts.cap;
-  ferot r;
+  jodi s.fd < 0 { ferot bhul(0 - 1); }
+  jodi max <= 0 { ferot bhul(0 - 1); }
+  dhoro buf: songkhya = boraddo(4096);
+  jodi buf == 0 { ferot bhul(0 - 1); }
+  onirapod {
+    dhoro bodlano capped: songkhya = max;
+    jodi capped > 4096 { capped = 4096; }
+    dhoro bodlano got: songkhya = systemcall6(45, s.fd, buf, capped, 0, 0, 0);
+    jotokkhon got == 0 - 4 { got = systemcall6(45, s.fd, buf, capped, 0, 0, 0); }
+    jodi got < 0 { ferot bhul(got); }
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < got {
+      jodi bait_jog(out, poro8(buf, i)) == mittha { ferot bhul(0 - 1); }
+      i = i + 1;
+    }
+    ferot thik(got);
+  }
 }
 kaj tcp_dhara_bondho(s: &bodlano tcp_dhara) -> bul {
   dhoro bodlano tmp: TcpStream = TcpStream { fd: s.fd };

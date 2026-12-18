@@ -129,6 +129,7 @@ decl unsafe fn find_template(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn emit_generic_instances(g: i64) -> i64;
 decl unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64;
+decl unsafe fn origin_at(g: i64, pos: i64) -> i64;
 decl unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64;
 decl unsafe fn parse_trait(g: i64) -> i64;
 decl unsafe fn parse_impl(g: i64) -> i64;
@@ -215,6 +216,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 11 { wr2(g, str_ptr("integer literal out of range for i64")); }
   if kind == 12 { wr2(g, str_ptr("closure/async error: bad capture, await outside async fn, or unsupported closure/async form")); }
   if kind == 13 { wr2(g, str_ptr("break/continue outside a loop")); }
+  if kind == 14 { wr2(g, str_ptr("private field: only the defining file may access it")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -230,6 +232,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 11 { wr2(g, str_ptr("পূর্ণসংখ্যা আক্ষরিক সংখ্যার সীমার বাইরে")); }
   if kind == 12 { wr2(g, str_ptr("বন্ধনী/একসাথে ভুল: খারাপ ধরা, একসাথে কাজের বাইরে অপেক্ষা, অথবা অসমর্থিত বন্ধনী/একসাথে রূপ")); }
   if kind == 13 { wr2(g, str_ptr("লুপের বাইরে থামো/চলুক ব্যবহার করা যাবে না")); }
+  if kind == 14 { wr2(g, str_ptr("গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই এটি ব্যবহার করতে পারে")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -245,6 +248,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 11 { wr2(g, str_ptr("purnosongkhya akkhorik songkhyar shimar baire")); }
   if kind == 12 { wr2(g, str_ptr("bondhoni/ekshathe bhul: kharap dhora, ekshathe kajer baire opekkha, othoba osomorthito bondhoni/ekshathe rup")); }
   if kind == 13 { wr2(g, str_ptr("loop-er baire thamo/choluk bebohar kora jabe na")); }
+  if kind == 14 { wr2(g, str_ptr("gopon field: shudhu songya deoya file-i eti bebohar korte pare")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
@@ -507,8 +511,32 @@ unsafe fn mod_skip(buf: i64, len: i64, mut i: i64) -> i64 {
   }
   return i;
 }
+// step35 private fields: splice segment table g490 (start,end,fileid
+// triples), g491 count, g492 file being expanded, g493 arena origin
+// (generated closure/trait-default source inherits its defining file).
+// origin_at(pos) = file id owning expanded-source offset pos, so
+// inline/generic re-parse of a callee body naturally checks against
+// the callee file, not the call site.
+unsafe fn origin_at(g: i64, pos: i64) -> i64 {
+  if pos >= 4000000 { return load64(g, 493); }
+  let mut i: i64 = 0;
+  while i < load64(g, 491) {
+    if pos >= load64(load64(g, 490), i * 3) {
+      if pos < load64(load64(g, 490), i * 3 + 1) { return load64(load64(g, 490), i * 3 + 2); }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
 unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   if load64(g, 401) + (end - start) > 4000000 { mod_die(g, buf, start, 2); }
+  if end > start {
+    if load64(g, 491) >= 8192 { mod_die(g, buf, start, 2); }
+    store64(load64(g, 490), load64(g, 491) * 3, load64(g, 401));
+    store64(load64(g, 490), load64(g, 491) * 3 + 1, load64(g, 401) + (end - start));
+    store64(load64(g, 490), load64(g, 491) * 3 + 2, load64(g, 492));
+    store64(g, 491, load64(g, 491) + 1);
+  }
   let mut i: i64 = start;
   while i < end {
     store8(load64(g, 400), load64(g, 401), load8(buf, i));
@@ -583,6 +611,7 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
             return 0;
           }
           if load64(g, 403) >= 256 { mod_die(g, buf, off, 2); }
+          let fileid: i64 = load64(g, 403);
           store64(load64(g, 402), load64(g, 403) * 2, dev);
           store64(load64(g, 402), load64(g, 403) * 2 + 1, ino);
           store64(g, 403, load64(g, 403) + 1);
@@ -603,6 +632,7 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
             if load8(cand, j) == 47 { cdirlen = j + 1; }
             j = j + 1;
           }
+          store64(g, 494, fileid);
           mod_expand(g, mbuf, total, cand, cdirlen, depth + 1);
           return 1;
         }
@@ -616,6 +646,8 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
 }
 unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64 {
   if depth > 16 { mod_die(g, buf, 0, 2); }
+  let oldfile: i64 = load64(g, 492);
+  store64(g, 492, load64(g, 494));
   let mut i: i64 = 0;
   let mut copyfrom: i64 = 0;
   let mut brace: i64 = 0;
@@ -728,6 +760,7 @@ unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i
     if handled == 0 { i = i + 1; }
   }
   mod_copy(g, buf, copyfrom, len);
+  store64(g, 492, oldfile);
   return 0;
 }
 unsafe fn find_var(g: i64, off: i64, ln: i64) -> i64 {
@@ -1134,6 +1167,15 @@ unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64 {
   while i < load64(e, 2) {
     if load64(e, 3 + i * 6 + 1) == ln {
       if name_eq(g, load64(e, 3 + i * 6), ln, off, ln) == 1 {
+        if which == 0 {
+          let packed: i64 = load64(e, 63);
+          let mut bit: i64 = 1;
+          let mut bi: i64 = 0;
+          while bi < i { bit = bit * 2; bi = bi + 1; }
+          if packed % 256 / bit % 2 == 1 {
+            if origin_at(g, load64(g, 0)) != packed / 256 { die_kind(g, 14); }
+          }
+        }
         store64(g, 127, load64(e, 3 + i * 6 + 2));
         store64(g, 172, load64(e, 3 + i * 6 + 3));
         store64(g, 173, load64(e, 3 + i * 6 + 4));
@@ -1424,6 +1466,7 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("Task"), str_ptr("KajDol"), str_ptr("কাজদল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("break"), str_ptr("thamo"), str_ptr("থামো")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { return 1; }
   if builtin_id(g, off, ln) > 0 { return 1; }
   return 0;
 }
@@ -3636,8 +3679,9 @@ unsafe fn cl_type_put(g: i64, t: i64) -> i64 {
 }
 unsafe fn cl_queue_add(g: i64, start: i64) -> i64 {
   if load64(g, 473) >= 8000 { die(g); }
-  store64(load64(g, 472), load64(g, 473) * 2, start);
-  store64(load64(g, 472), load64(g, 473) * 2 + 1, load64(g, 436));
+  store64(load64(g, 472), load64(g, 473) * 3, start);
+  store64(load64(g, 472), load64(g, 473) * 3 + 1, load64(g, 436));
+  store64(load64(g, 472), load64(g, 473) * 3 + 2, origin_at(g, load64(g, 0)));
   store64(g, 473, load64(g, 473) + 1);
   return 0;
 }
@@ -7787,10 +7831,10 @@ unsafe fn parse_ident_atom(g: i64) -> i64 {
     store64(g, 481, find_fn(g, off, ln));
     if load64(g, 481) >= 0 {
       store64(g, 0, off + ln);
-      if peek(g) != 40 {
+      if peek(g) != 40 { if peek(g) != 58 {
         cl_parse_fn_value(g, off, ln, load64(g, 481));
         return 0;
-      }
+      } }
       store64(g, 0, off);
     }
   }
@@ -11268,12 +11312,14 @@ unsafe fn tr_gen_default(g: i64, tidx: i64, tk: i64, taux: i64, mi: i64) -> i64 
   let savelen: i64 = load64(g, 1);
   store64(g, 1, load64(g, 436));
   store64(g, 0, start);
+  store64(g, 493, origin_at(g, load64(me, 21)));
   store64(g, 437, tk);
   store64(g, 438, taux);
   store64(g, 439, tidx);
   store64(g, 440, 0);
   let before: i64 = load64(g, 21);
   parse_fn(g);
+  store64(g, 493, 0 - 1);
   store64(g, 0, savepos);
   store64(g, 1, savelen);
   if load64(g, 21) == before { die_kind(g, 8); }
@@ -12379,6 +12425,7 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
   store64(e, 1, ln);
   store64(e, 2, 0);
   store64(e, 53, 0 - 1);
+  store64(e, 63, origin_at(g, off) * 256);
   let mut npar: i64 = 0;
   if accept_c(g, 60) == 1 {
     let mut go: i64 = 1;
@@ -12413,6 +12460,8 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
   let mut n: i64 = 0;
   while accept_c(g, 125) == 0 {
     if n >= 8 { die(g); }
+    let ispriv: i64 = accept_kw(g, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন"));
+    if ispriv == 1 { if which != 0 { die(g); } }
     skip(g);
     let moff: i64 = load64(g, 0);
     let mln: i64 = expect_ident(g);
@@ -12438,6 +12487,12 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
         store64(e, 3 + n * 6 + 3, load64(g, 122));
         expect_c(g, 41);
       }
+    }
+    if ispriv == 1 {
+      let mut bit: i64 = 1;
+      let mut bi: i64 = 0;
+      while bi < n { bit = bit * 2; bi = bi + 1; }
+      store64(e, 63, load64(e, 63) + bit);
     }
     n = n + 1;
     store64(e, 2, n);
@@ -14168,6 +14223,9 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   if lsp_word_eq(w, wl, str_ptr("Result")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — Ok/Err (thik/bhul, ঠিক/ভুল), `?` propagates"); }
   if lsp_word_eq(w, wl, str_ptr("folafol")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — thik/bhul, `?` diye choray"); }
   if lsp_word_eq(w, wl, str_ptr("ফলাফল")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — ঠিক/ভুল, `?` দিয়ে ছড়ায়"); }
+  if lsp_word_eq(w, wl, str_ptr("priv")) == 1 { return str_ptr("**priv / gopon / গোপন** — private struct field: only the defining file may access it"); }
+  if lsp_word_eq(w, wl, str_ptr("gopon")) == 1 { return str_ptr("**priv / gopon / গোপন** — gopon field: shudhu songya deoya file-i bebohar korte pare"); }
+  if lsp_word_eq(w, wl, str_ptr("গোপন")) == 1 { return str_ptr("**priv / gopon / গোপন** — গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই ব্যবহার করতে পারে"); }
   if lsp_word_eq(w, wl, str_ptr("main")) == 1 { return str_ptr("**main / mul / মূল** — entry point, returns i64 exit code"); }
   if lsp_word_eq(w, wl, str_ptr("mul")) == 1 { return str_ptr("**main / mul / মূল** — shurur jayga, exit code ferot"); }
   if lsp_word_eq(w, wl, str_ptr("মূল")) == 1 { return str_ptr("**main / mul / মূল** — শুরুর জায়গা, প্রস্থান কোড ফেরত"); }
@@ -14210,7 +14268,7 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   return 0;
 }
 unsafe fn lsp_completion_items() -> i64 {
-  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"}]");
+  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"}]");
 }
 unsafe fn lsp_is_ident(c: i64) -> i64 {
   if c >= 128 { return 1; }
@@ -14721,6 +14779,11 @@ unsafe fn main() -> i64 {
   store64(g, 470, 0);
   store64(g, 471, 0);
   store64(g, 472, base + 47800000);
+  store64(g, 490, base + 48500000);
+  store64(g, 491, 0);
+  store64(g, 492, 0);
+  store64(g, 493, 0 - 1);
+  store64(g, 494, 0);
   store64(g, 473, 0);
   store64(g, 474, 0);
   store64(g, 475, base + 48060000);
@@ -14764,6 +14827,7 @@ unsafe fn main() -> i64 {
     if load8(inpath, ij) == 47 { idirlen = ij + 1; }
     ij = ij + 1;
   }
+  store64(g, 494, 0);
   mod_expand(g, load64(g, 2), total, inpath, idirlen, 0);
   store64(g, 2, load64(g, 400));
   store64(g, 1, load64(g, 401));
@@ -14825,12 +14889,14 @@ unsafe fn main() -> i64 {
   if load64(g, 474) < load64(g, 473) {
     store64(g, 483, load64(g, 0));
     store64(g, 484, load64(g, 1));
-    store64(g, 0, load64(load64(g, 472), load64(g, 474) * 2));
-    store64(g, 1, load64(load64(g, 472), load64(g, 474) * 2 + 1));
+    store64(g, 0, load64(load64(g, 472), load64(g, 474) * 3));
+    store64(g, 1, load64(load64(g, 472), load64(g, 474) * 3 + 1));
+    store64(g, 493, load64(load64(g, 472), load64(g, 474) * 3 + 2));
     store64(g, 474, load64(g, 474) + 1);
     store64(g, 471, 1);
     parse_fn(g);
     store64(g, 471, 0);
+    store64(g, 493, 0 - 1);
     store64(g, 0, load64(g, 483));
     store64(g, 1, load64(g, 484));
   }

@@ -1,7 +1,7 @@
 byabohar std;
 kaj mul() -> songkhya {
   dhoro bodlano mot: songkhya = 0;
-  dhoro bodlano v: vektor<songkhya> = vektor { tottho: 0, poriman: 0, dharon: 0 };
+  dhoro bodlano v: vektor<songkhya> = vektor_notun::<songkhya>();
   dhoro a0: songkhya = vektor_shuru(&bodlano v);
   dhoro bodlano i: songkhya = 0;
   jotokkhon i < 100 { dhoro p: songkhya = vektor_dhokao(&bodlano v, i); i = i + 1; }
@@ -13,20 +13,20 @@ kaj mul() -> songkhya {
   jodi vektor_boshao(&bodlano v, 0, 42) == sotto { mot = mot + 1; }
   dhoro r3: bikolpo<songkhya> = vektor_tolo(&bodlano v);
   milao r3 { kichu(k) => { jodi k == 99 { mot = mot + 1; } } nei => { } }
-  dhoro bodlano le: nijlekha = nijlekha { tottho: 0, akar: 0, dharon: 0 };
+  dhoro bodlano le: nijlekha = nijlekha_notun();
   dhoro a1: songkhya = nijlekha_shuru(&bodlano le);
   jodi lekha_jog(&bodlano le, "pir") == sotto { mot = mot + 1; }
   jodi lekha_jog(&bodlano le, "baba") == sotto { mot = mot + 1; }
   jodi nijlekha_doirgho(&le) == 7 { mot = mot + 1; }
   jodi lekha_mil(&le, "pirbaba") == sotto { mot = mot + 1; }
-  dhoro bodlano ma: manchitro<songkhya, songkhya> = manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 };
+  dhoro bodlano ma: manchitro<songkhya, songkhya> = manchitro_notun::<songkhya, songkhya>();
   dhoro a2: songkhya = manchitro_shuru(&bodlano ma);
   jodi manchitro_rakho(&bodlano ma, 7, 42) == sotto { mot = mot + 1; }
   dhoro r4: bikolpo<songkhya> = manchitro_nao(&ma, 7);
   milao r4 { kichu(k) => { jodi k == 42 { mot = mot + 1; } } nei => { } }
   jodi manchitro_ache(&ma, 8) == mittha { mot = mot + 1; }
   jodi manchitro_sorao(&bodlano ma, 7) == sotto { jodi manchitro_doirgho(&ma) == 0 { mot = mot + 1; } }
-  dhoro bodlano ba: baksho = baksho { thikana: 0 };
+  dhoro bodlano ba: baksho = baksho_notun();
   jodi baksho_shuru(&bodlano ba, 42) == sotto { mot = mot + 1; }
   dhoro r5: bikolpo<songkhya> = baksho_nao(&ba);
   milao r5 { kichu(k) => { jodi k == 42 { mot = mot + 1; } } nei => { } }
@@ -36,7 +36,7 @@ kaj mul() -> songkhya {
   dhoro r6: folafol<songkhya, songkhya> = fail_lekho("std_test_bl.txt", "hello std");
   milao r6 { thik(n) => { jodi n == 9 { mot = mot + 1; } } bhul(bhu) => { } }
   jodi fail_ache("std_test_bl.txt") == sotto { mot = mot + 1; }
-  dhoro bodlano bishoy: nijlekha = nijlekha { tottho: 0, akar: 0, dharon: 0 };
+  dhoro bodlano bishoy: nijlekha = nijlekha_notun();
   dhoro a3: songkhya = nijlekha_shuru(&bodlano bishoy);
   dhoro r7: folafol<songkhya, songkhya> = fail_poro("std_test_bl.txt", &bodlano bishoy);
   milao r7 { thik(n) => { jodi n == 9 { mot = mot + 1; } } bhul(bhu) => { } }

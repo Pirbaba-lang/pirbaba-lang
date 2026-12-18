@@ -17,18 +17,17 @@ kaj pathao_kaj(c: &channel) -> songkhya {
   ferot 55;
 }
 kaj mul() -> songkhya {
-  dhoro bodlano t: suta = suta { niyotron: 0 };
-  t.niyotron = suta_chalu(borgo, 6);
-  jodi t.niyotron == 0 { ferot 1; }
+  dhoro bodlano t: suta = suta_khali();
+  t = suta_moro(suta_chalu(borgo, 6));
   dhoro r0: bikolpo<songkhya> = suta_jogdan(&bodlano t);
   milao r0 {
     kichu(v) => { jodi v != 36 { ferot 2; } },
     nei => { ferot 3; }
   }
-  dhoro bodlano a: paromanu = paromanu { thikana: 0 };
+  dhoro bodlano a: paromanu = paromanu_notun();
   jodi paromanu_shuru(&bodlano a, 0) == mittha { ferot 4; }
-  dhoro bodlano t1: suta = suta { niyotron: suta_chalu(barao, &a) };
-  dhoro bodlano t2: suta = suta { niyotron: suta_chalu(barao, &a) };
+  dhoro bodlano t1: suta = suta_moro(suta_chalu(barao, &a));
+  dhoro bodlano t2: suta = suta_moro(suta_chalu(barao, &a));
   dhoro r1: bikolpo<songkhya> = suta_jogdan(&bodlano t1);
   milao r1 { kichu(v) => { }, nei => { ferot 5; } }
   dhoro r2: bikolpo<songkhya> = suta_jogdan(&bodlano t2);
@@ -36,16 +35,16 @@ kaj mul() -> songkhya {
   jodi paromanu_nao(&a) != 20000 { ferot 7; }
   jodi paromanu_mil_bodol(&a, 20000, 21) != 20000 { ferot 8; }
   jodi paromanu_odal_bodol(&a, 42) != 21 { ferot 9; }
-  dhoro bodlano m: tala = tala { thikana: 0 };
+  dhoro bodlano m: tala = tala_notun();
   jodi tala_shuru(&bodlano m) == mittha { ferot 10; }
   jodi tala_chesta(&m) == mittha { ferot 11; }
   jodi tala_chesta(&m) == sotto { ferot 12; }
   jodi tala_kholo(&m) == mittha { ferot 13; }
   jodi tala_lagao(&m) == mittha { ferot 14; }
   jodi tala_kholo(&m) == mittha { ferot 15; }
-  dhoro bodlano c: channel = channel { thikana: 0 };
+  dhoro bodlano c: channel = channel_notun();
   jodi channel_shuru(&bodlano c, 4) == mittha { ferot 16; }
-  dhoro bodlano tp: suta = suta { niyotron: suta_chalu(pathao_kaj, &c) };
+  dhoro bodlano tp: suta = suta_moro(suta_chalu(pathao_kaj, &c));
   dhoro bodlano sum: songkhya = 0;
   dhoro bodlano i: songkhya = 0;
   jotokkhon i < 10 {

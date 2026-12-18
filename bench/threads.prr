@@ -8,12 +8,12 @@ fn bump(a: &Atomic) -> i64 {
   return i;
 }
 fn main() -> i64 {
-  let mut a: Atomic = Atomic { ptr: 0 };
+  let mut a: Atomic = atomic_new();
   if atomic_init(&mut a, 0) == false { return 1; }
-  let mut t1: Thread = Thread { ctl: thread_spawn(bump, &a) };
-  let mut t2: Thread = Thread { ctl: thread_spawn(bump, &a) };
-  let mut t3: Thread = Thread { ctl: thread_spawn(bump, &a) };
-  let mut t4: Thread = Thread { ctl: thread_spawn(bump, &a) };
+  let mut t1: Thread = thread_wrap(thread_spawn(bump, &a));
+  let mut t2: Thread = thread_wrap(thread_spawn(bump, &a));
+  let mut t3: Thread = thread_wrap(thread_spawn(bump, &a));
+  let mut t4: Thread = thread_wrap(thread_spawn(bump, &a));
   let r1: Option<i64> = thread_join(&mut t1);
   let r2: Option<i64> = thread_join(&mut t2);
   let r3: Option<i64> = thread_join(&mut t3);

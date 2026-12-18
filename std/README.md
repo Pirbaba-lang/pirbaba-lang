@@ -20,8 +20,19 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | net | TcpListener, TcpStream | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33; Bangla টিসিপি_*, Banglish tcp_shono/grohon/jog/pathao/nao/…) |
 | thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
 
-Init pattern (no struct return yet):
-`let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 }; vec_init(&mut v);`
+Owner fields are `priv`/`gopon`/`গোপন` (step35): safe code cannot
+forge Vec/Map/String/Box/Thread/Atomic/Mutex/Channel/Tcp* by writing
+fields. Construct via `vec_new::<T>()`/`ভেক্টর_নতুন::<T>()`/
+`vektor_notun::<T>()`, `map_new::<K, V>()`/`মানচিত্র_নতুন`/
+`manchitro_notun`, `string_new()`/`নিজলেখা_নতুন()`/`nijlekha_notun()`,
+`box_new()`/`বাক্স_নতুন()`/`baksho_notun()`, `atomic_new()`/
+`পরমাণু_নতুন()`/`paromanu_notun()`, `mutex_new()`/`তালা_নতুন()`/
+`tala_notun()`, `channel_new()`/`চ্যানেল_নতুন()`/`channel_notun()`,
+`thread_empty()`/`সুতা_খালি()`/`suta_khali()`, `tcp_listener_new()`/
+`টিসিপি_শ্রোতা_নতুন()`/`tcp_shrota_notun()`, `tcp_stream_new()`/
+`টিসিপি_ধারা_নতুন()`/`tcp_dhara_notun()`. Generic constructors need
+turbofish. `thread_wrap(ctl)`/`সুতা_মোড়ো`/`suta_moro` wraps the raw
+`thread_spawn` handle — the one remaining forge bridge.
 
 Generic collections (step25): `Vec<T>`/`ভেক্টর<T>`/`vektor<T>` and
 `Map<K, V>`/`মানচিত্র<K, V>`/`manchitro<K, V>`. Scalar payloads

@@ -57,18 +57,18 @@ Owner decisions (cannot be closed by code):
    landed both compilers) include: no generic methods, no associated
    types/supertraits, no enum impls, no Drop trait, closure capture
    scalar by-copy only, async executor not stackless, no
-   raw-pointer type, no float type, no package registry,
-   no private fields.
+   raw-pointer type, no float type, no package registry.
+   (Private fields landed step35; file granularity only.)
 
 Safety proof gaps (measured target, not yet proof):
 3. Borrow/move checking is a basic slice: NLL is last-use textual
    scan (not Polonius/CFG), move tracking covers bare-variable
    forms (not partial moves / constructor payloads / call args).
-4. Struct fields are public: std owner types (Vec/Map/Box/String/
-   Thread/Mutex/Channel/Tcp*) can be forged by writing fields
-   directly in safe code; an i64 can carry a forged pointer into
-   unsafe builtins. (Mutex non-owner unlock is now prevented by
-   the owner check, but forging `ptr` bypasses it.)
+4. Owner forge via fields is closed (step35): std owner fields are
+   `priv`, literal/read/write/borrow from another file is a
+   trilingual compile error in both compilers. Remaining bridges:
+   `thread_wrap(ctl)` wraps a raw thread handle, and unsafe code
+   forges by design. Privacy is file-granularity, no friend form.
 5. Allocator is a bump arena: free/non-top grow leaks, no Drop;
    detach leaks thread stack/control; env/task memory never freed.
 

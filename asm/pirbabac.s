@@ -1,4 +1,9 @@
 # Pirbaba stage0 compiler, hand-written x86-64 assembly, syscalls only, no libc.
+# Step35 private fields: priv/gopon/গোপন (kw73) struct fields,
+# file-origin seal via splice segment table (origin_at pos), std
+# owner fields priv + constructors; forge literal/read/write/borrow
+# from another file is die_priv trilingual. Inline/generic re-parse
+# checks callee file; closure/trait-default arena inherits origin.
 # Step32 break/continue (break/thamo/থামো, continue/choluk/চলুক,
 # kw71/72) in main language: innermost-loop globals loop_id/rotate/
 # defer_base/cont_used saved+restored by do_while, inline expansion
@@ -110,6 +115,10 @@ die_loop:
     lea m_loop_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_loop_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_loop_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_priv:
+    lea m_priv_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_priv_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_priv_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 wr2: # rsi cstr -> stderr
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b
@@ -240,9 +249,37 @@ mod_die_large:
     lea m_big_bl(%rip),%rax; mov %rax,err_bl(%rip)
 mod_die_go:
     mov %rdi,srcbase(%rip); lea (%rdi,%rsi),%rax; mov %rax,pos(%rip); jmp diag
+origin_at: # rdi ptr -> rax file id owning that source position, -1 none
+    lea genbuf(%rip),%rax; cmp %rax,%rdi; jb 1f
+    lea 2097152(%rax),%rax; cmp %rax,%rdi; jae 1f
+    lea genbuf(%rip),%rax; sub %rax,%rdi
+    mov $-1,%rax; xor %rcx,%rcx
+2:  cmp gen_org_count(%rip),%rcx; jae 9f
+    lea gen_org_tab(%rip),%rdx; mov %rcx,%r8; shl $4,%r8; add %r8,%rdx
+    cmp %rdi,(%rdx); ja 9f
+    mov 8(%rdx),%rax; inc %rcx; jmp 2b
+1:  lea tr_arena(%rip),%rax; cmp %rax,%rdi; jb 3f
+    lea 500000(%rax),%rax; cmp %rax,%rdi; jae 3f
+    mov arena_origin(%rip),%rax; dec %rax; ret
+3:  lea expbuf(%rip),%rax; sub %rax,%rdi
+    xor %rcx,%rcx
+4:  cmp seg_count(%rip),%rcx; jae 8f
+    lea seg_tab(%rip),%rdx; mov %rcx,%r8; imul $24,%r8; add %r8,%rdx
+    cmp %rdi,(%rdx); ja 5f
+    cmp %rdi,8(%rdx); jbe 5f
+    mov 16(%rdx),%rax; ret
+5:  inc %rcx; jmp 4b
+8:  mov $-1,%rax
+9:  ret
 mod_copy: # rdi buf rsi start rdx end -> append to expbuf
     mov %rdx,%rcx; sub %rsi,%rcx
     mov explen(%rip),%rax; add %rcx,%rax; cmp $4000000,%rax; ja mod_die_large
+    test %rcx,%rcx; jz 7f
+    cmpq $8192,seg_count(%rip); jae mod_die_large
+    push %rcx; lea seg_tab(%rip),%r8; mov seg_count(%rip),%r9; imul $24,%r9; add %r9,%r8
+    mov explen(%rip),%r9; mov %r9,(%r8); add %rcx,%r9; mov %r9,8(%r8)
+    mov cur_file(%rip),%r9; mov %r9,16(%r8); incq seg_count(%rip); pop %rcx
+7:
     push %rcx; lea expbuf(%rip),%r8; add explen(%rip),%r8
     lea (%rdi,%rsi),%rsi; mov %r8,%rdi; cld; rep movsb
     pop %rcx; add %rcx,explen(%rip); ret
@@ -273,13 +310,14 @@ mod_expand_main:
     cmpb $47,(%rax,%rcx); jne 21f; lea 1(%rcx),%r9
 21: inc %rcx; jmp 2b
 3:  lea srcbuf(%rip),%rdi; mov srclen(%rip),%rsi; mov inpath(%rip),%rdx
-    mov %r9,%rcx; xor %r8,%r8; call mod_expand
+    mov %r9,%rcx; xor %r8,%r8; xor %r9,%r9; call mod_expand
     lea expbuf(%rip),%rax; mov %rax,srcbase(%rip); mov %rax,pos(%rip)
     add explen(%rip),%rax; mov %rax,endp(%rip); ret
-mod_expand: # rdi buf rsi len rdx dir rcx dirlen r8 depth
-    push %rbp; mov %rsp,%rbp; sub $96,%rsp
+mod_expand: # rdi buf rsi len rdx dir rcx dirlen r8 depth r9 fileid
+    push %rbp; mov %rsp,%rbp; sub $112,%rsp
     mov %rdi,-8(%rbp); mov %rsi,-16(%rbp); mov %rdx,-24(%rbp)
     mov %rcx,-32(%rbp); mov %r8,-40(%rbp)
+    mov cur_file(%rip),%rax; mov %rax,-104(%rbp); mov %r9,cur_file(%rip)
     movq $0,-48(%rbp); movq $0,-56(%rbp); movq $0,-64(%rbp)
     cmp $16,%r8; jbe mod_exp_loop
     mov -8(%rbp),%rdi; xor %rsi,%rsi; call mod_die_large
@@ -368,6 +406,7 @@ mod_exp_bigerr:
     mov -8(%rbp),%rdi; mov -72(%rbp),%rsi; call mod_die_large
 mod_exp_done:
     mov -8(%rbp),%rdi; mov -56(%rbp),%rsi; mov -16(%rbp),%rdx; call mod_copy
+    mov -104(%rbp),%rax; mov %rax,cur_file(%rip)
     leave; ret
 mod_splice: # rdi seglen rsi depth -> rax 1 spliced / 0 already seen
     push %rbp; mov %rsp,%rbp; sub $96,%rsp
@@ -423,7 +462,8 @@ mod_spl_tail:
 2:  cmpq $256,dedup_count(%rip); jae mod_spl_bigerr
     lea dedup_pairs(%rip),%rax; mov dedup_count(%rip),%rcx; shl $4,%rcx; add %rcx,%rax
     mov -48(%rbp),%rcx; mov %rcx,(%rax)
-    mov -56(%rbp),%rcx; mov %rcx,8(%rax); incq dedup_count(%rip)
+    mov -56(%rbp),%rcx; mov %rcx,8(%rax)
+    mov dedup_count(%rip),%rcx; mov %rcx,-88(%rbp); incq dedup_count(%rip)
     movq $0,-64(%rbp)
 mod_spl_read:
     cmpq $1000000,-64(%rbp); jae mod_spl_bigerr
@@ -440,7 +480,7 @@ mod_spl_read_done:
 11: inc %rcx; jmp 1b
 2:  mov -16(%rbp),%rax; imul $1000000,%rax; lea modbufs(%rip),%rdi; add %rax,%rdi
     mov -64(%rbp),%rsi; mov -72(%rbp),%r8; mov %rdx,%rcx; mov %r8,%rdx
-    mov -16(%rbp),%r8; inc %r8; call mod_expand
+    mov -16(%rbp),%r8; inc %r8; mov -88(%rbp),%r9; call mod_expand
     mov $1,%rax; leave; ret
 mod_spl_seen:
     mov $3,%rax; mov -40(%rbp),%rdi; syscall
@@ -1456,7 +1496,15 @@ find_member: # rax decl entry, rsi name ptr, rdx len -> rax idx or -1
     lea 24(%r12),%rsi; mov %rbx,%rax; shl $5,%rax; add %rax,%rsi
     cmp 8(%rsi),%r14; jne 8f; mov (%rsi),%rdi; xor %rcx,%rcx
 2:  cmp %r14,%rcx; jae 7f; mov (%r13,%rcx),%al; cmp %al,(%rdi,%rcx); jne 8f; inc %rcx; jmp 2b
-7:  mov %r12,%rdi; mov %rbx,%rsi; push %rbx; call member_info; pop %rbx
+7:  push %rdx; push %r8
+    mov 456(%r12),%rax; mov %rax,%rcx; and $255,%rcx
+    mov $1,%rdx; mov %rbx,%r8
+71: test %r8,%r8; jz 72f; shl $1,%rdx; dec %r8; jmp 71b
+72: test %rdx,%rcx; jz 73f
+    shr $8,%rax; push %rax; mov pos(%rip),%rdi; call origin_at; pop %rcx
+    cmp %rcx,%rax; jne die_priv
+73: pop %r8; pop %rdx
+    mov %r12,%rdi; mov %rbx,%rsi; push %rbx; call member_info; pop %rbx
     mov %rbx,%rax; jmp 10f
 8:  inc %rbx; jmp 1b
 9:  mov $-1,%rax
@@ -1585,7 +1633,9 @@ instantiate: # rdi which rsi template idx, args inst_* -> rax decl idx
 24: mov %rax,%rsi
     mov %rbx,%rax; cmpq $0,-8(%rbp); jne 25f; call struct_entry; jmp 26f
 25: call enum_entry
-26: mov %rax,-24(%rbp); mov %rax,%rdi; mov $35,%rcx; cld; rep movsq
+26: mov %rax,-24(%rbp); mov %rax,%rdi; mov 456(%rsi),%rax; mov %rax,-48(%rbp)
+    mov $35,%rcx; cld; rep movsq
+    mov -24(%rbp),%rax; mov -48(%rbp),%rcx; mov %rcx,456(%rax)
     mov -24(%rbp),%rax
     movq $2,296(%rax); mov -16(%rbp),%rcx; mov %rcx,288(%rax)
     mov inst_n(%rip),%rcx; mov %rcx,280(%rax)
@@ -1813,7 +1863,9 @@ parse_decl: # rdi 13 struct / 14 enum
 1:  mov -16(%rbp),%rax; mov -24(%rbp),%rdx; call find_struct; cmp $0,%rax; jge die
     mov structcount(%rip),%rax; cmp $128,%rax; jae die; mov %rax,-32(%rbp)
     call struct_entry; mov %rax,-40(%rbp); incq structcount(%rip)
-2:  mov -40(%rbp),%rax; mov -16(%rbp),%rcx; mov %rcx,(%rax)
+2:  mov -16(%rbp),%rdi; call origin_at; shl $8,%rax
+    mov -40(%rbp),%rcx; mov %rax,456(%rcx)
+    mov -40(%rbp),%rax; mov -16(%rbp),%rcx; mov %rcx,(%rax)
     mov -24(%rbp),%rcx; mov %rcx,8(%rax); movq $0,16(%rax)
     movq $0,280(%rax); movq $-1,288(%rax); movq $0,296(%rax)
     movq $0,304(%rax); movq $0,312(%rax); movq $0,448(%rax)
@@ -1842,7 +1894,9 @@ parse_decl: # rdi 13 struct / 14 enum
 212: mov $123,%rdi; call expectc; xor %rbx,%rbx
 3:  mov $125,%rdi; call acceptc; test %rax,%rax; jnz 9f
     cmp $8,%rbx; jae die
-    call peekident; test %rdx,%rdx; jz die
+    mov $73,%rdi; call acceptkw; mov %rax,-80(%rbp)
+    test %rax,%rax; jz 31f; cmpq $13,-8(%rbp); jne die
+31: call peekident; test %rdx,%rdx; jz die
     mov %rax,-56(%rbp); mov %rdx,-64(%rbp)
     push %rbx; call kwid; pop %rbx; test %rax,%rax; jnz die
     mov -64(%rbp),%rax; add %rax,pos(%rip)
@@ -1863,7 +1917,11 @@ parse_decl: # rdi 13 struct / 14 enum
     pop %rbx; pop %rax
     mov -40(%rbp),%rcx; lea 24(%rcx),%rsi; mov %rbx,%rcx; shl $5,%rcx; add %rcx,%rsi
     mov %rax,16(%rsi); mov parsed_aux(%rip),%rax; mov %rax,24(%rsi)
-5:  inc %rbx; mov -40(%rbp),%rax; mov %rbx,16(%rax)
+5:  cmpq $0,-80(%rbp); je 51f
+    mov $1,%rax; mov %rbx,%rcx
+52: test %rcx,%rcx; jz 53f; shl $1,%rax; dec %rcx; jmp 52b
+53: mov -40(%rbp),%rcx; or %rax,456(%rcx)
+51: inc %rbx; mov -40(%rbp),%rax; mov %rbx,16(%rax)
     mov $44,%rdi; call acceptc; jmp 3b
 9:  test %rbx,%rbx; jz die
     mov -72(%rbp),%rax; mov %rax,gp_n(%rip)
@@ -2487,6 +2545,7 @@ tr_gen_default: # rdi tidx rsi tk rdx taux rcx mi
     mov pos(%rip),%rax; mov %rax,-56(%rbp)
     mov endp(%rip),%rax; mov %rax,-64(%rbp)
     mov srcbase(%rip),%rax; mov %rax,-72(%rbp)
+    mov -40(%rbp),%rax; mov 168(%rax),%rdi; call origin_at; inc %rax; mov %rax,arena_origin(%rip)
     mov -48(%rbp),%rax; mov %rax,pos(%rip); mov %rax,srcbase(%rip)
     mov tr_arena_next(%rip),%rax; mov %rax,endp(%rip)
     mov -16(%rbp),%rax; mov %rax,tr_ctx_kind(%rip)
@@ -2495,6 +2554,7 @@ tr_gen_default: # rdi tidx rsi tk rdx taux rcx mi
     movq $0,tr_ctx_recv(%rip)
     mov fncount(%rip),%rax; mov %rax,-80(%rbp)
     call parse_fn
+    movq $0,arena_origin(%rip)
     mov -56(%rbp),%rax; mov %rax,pos(%rip)
     mov -64(%rbp),%rax; mov %rax,endp(%rip)
     mov -72(%rbp),%rax; mov %rax,srcbase(%rip)
@@ -3250,6 +3310,10 @@ cl_body_done:
     lea -1(%rbx),%rax; mov %rax,-24(%rbp)
     mov -16(%rbp),%rdi; mov -24(%rbp),%rsi; call cap_scan
     mov genctr(%rip),%rax; mov %rax,-32(%rbp); incq genctr(%rip)
+    cmpq $8192,gen_org_count(%rip); jae die
+    mov pos(%rip),%rdi; call origin_at
+    lea gen_org_tab(%rip),%rcx; mov gen_org_count(%rip),%rdx; shl $4,%rdx; add %rdx,%rcx
+    mov genlen(%rip),%rdx; mov %rdx,(%rcx); mov %rax,8(%rcx); incq gen_org_count(%rip)
     lea g_unsafe_fn(%rip),%rdi; call gen_puts
     mov -32(%rbp),%rdi; call gen_putnum
     lea g_env_param(%rip),%rdi; call gen_puts
@@ -8198,6 +8262,9 @@ m_lit_bl: .asciz "purnosongkhya akkhorik songkhyar shimar baire"
 m_loop_en: .asciz "break/continue outside a loop"
 m_loop_bn: .asciz "লুপের বাইরে থামো/চলুক ব্যবহার করা যাবে না"
 m_loop_bl: .asciz "loop-er baire thamo/choluk bebohar kora jabe na"
+m_priv_en: .asciz "private field: only the defining file may access it"
+m_priv_bn: .asciz "গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই এটি ব্যবহার করতে পারে"
+m_priv_bl: .asciz "gopon field: shudhu songya deoya file-i eti bebohar korte pare"
 s_sync0: .asciz "Atomic"; s_sync1: .asciz "paromanu"; s_sync2: .asciz "পরমাণু"
 s_sync3: .asciz "Mutex"; s_sync4: .asciz "tala"; s_sync5: .asciz "তালা"
 s_sync6: .asciz "Channel"; s_sync7: .asciz "channel"; s_sync8: .asciz "চ্যানেল"
@@ -8691,6 +8758,9 @@ kw71_2: .byte 224,166,165,224,166,190,224,166,174,224,167,139
 kw72_0: .byte 99,111,110,116,105,110,117,101
 kw72_1: .byte 99,104,111,108,117,107
 kw72_2: .byte 224,166,154,224,166,178,224,167,129,224,166,149
+kw73_0: .byte 112,114,105,118
+kw73_1: .byte 103,111,112,111,110
+kw73_2: .byte 224,166,151,224,167,139,224,166,170,224,166,168
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -8908,6 +8978,9 @@ kwtab:
  .quad kw72_0,8,72
  .quad kw72_1,6,72
  .quad kw72_2,12,72
+ .quad kw73_0,4,73
+ .quad kw73_1,5,73
+ .quad kw73_2,12,73
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0
@@ -9031,3 +9104,7 @@ cap_types: .skip 32*8; cap_idxs: .skip 32*8
 decl_count29: .quad 0; decl_ptrs29: .skip 64*8; decl_lens29: .skip 64*8
 gen_name_buf: .skip 64
 genbuf: .skip 2097152
+# step35 private-field origin state
+seg_count: .quad 0; seg_tab: .skip 8192*24
+cur_file: .quad 0; arena_origin: .quad 0 # origin+1, 0=none
+gen_org_count: .quad 0; gen_org_tab: .skip 8192*16

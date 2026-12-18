@@ -6,16 +6,25 @@ use alloc;
 // before use; anything else is a compile error (Send/Sync basic check).
 // It returns a control handle i64; store it in Thread.ctl, then
 // thread_join / thread_detach. Honest limits: i64 args can still carry
-// a forged pointer by convention, struct fields are public, detach
+// a forged pointer by convention, owner fields are priv (step35;
+// thread_wrap raw-handle bridge remains), detach
 // leaks stack+control, mutex unlock is owner-checked (tid word),
 // channel carries i64 only and is bounded, no scoped threads/closures.
 // Atomics are seq-cst intent on x86-64: lock xadd/cmpxchg and xchg
 // stores are full barriers; plain atomic_load is a qword load.
 
-struct Thread { ctl: i64 }
-struct Atomic { ptr: i64 }
-struct Mutex { ptr: i64 }
-struct Channel { ptr: i64 }
+struct Thread { priv ctl: i64 }
+struct Atomic { priv ptr: i64 }
+struct Mutex { priv ptr: i64 }
+struct Channel { priv ptr: i64 }
+fn thread_empty() -> Thread { return Thread { ctl: 0 }; }
+// Bridge for the thread_spawn compiler form, which returns a raw
+// control handle i64: wrapping a forged handle is still possible
+// (documented limit; direct field forge is sealed).
+fn thread_wrap(ctl: i64) -> Thread { return Thread { ctl: ctl }; }
+fn atomic_new() -> Atomic { return Atomic { ptr: 0 }; }
+fn mutex_new() -> Mutex { return Mutex { ptr: 0 }; }
+fn channel_new() -> Channel { return Channel { ptr: 0 }; }
 
 // ---- internal runtime (not public API) ----
 fn futex_wait(ptr: i64, val: i64) -> i64 {
@@ -292,10 +301,15 @@ inline fn channel_len(c: &Channel) -> i64 {
 fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 0; return r; }
 
 // ---- বাংলা ----
-কাঠামো সুতা { নিয়ন্ত্রণ: সংখ্যা }
-কাঠামো পরমাণু { ঠিকানা: সংখ্যা }
-কাঠামো তালা { ঠিকানা: সংখ্যা }
-কাঠামো চ্যানেল { ঠিকানা: সংখ্যা }
+কাঠামো সুতা { গোপন নিয়ন্ত্রণ: সংখ্যা }
+কাঠামো পরমাণু { গোপন ঠিকানা: সংখ্যা }
+কাঠামো তালা { গোপন ঠিকানা: সংখ্যা }
+কাঠামো চ্যানেল { গোপন ঠিকানা: সংখ্যা }
+কাজ সুতা_খালি() -> সুতা { ফেরত সুতা { নিয়ন্ত্রণ: 0 }; }
+কাজ সুতা_মোড়ো(ctl: সংখ্যা) -> সুতা { ফেরত সুতা { নিয়ন্ত্রণ: ctl }; }
+কাজ পরমাণু_নতুন() -> পরমাণু { ফেরত পরমাণু { ঠিকানা: 0 }; }
+কাজ তালা_নতুন() -> তালা { ফেরত তালা { ঠিকানা: 0 }; }
+কাজ চ্যানেল_নতুন() -> চ্যানেল { ফেরত চ্যানেল { ঠিকানা: 0 }; }
 কাজ সুতা_যোগদান(t: &বদলানো সুতা) -> বিকল্প<সংখ্যা> {
   যদি t.নিয়ন্ত্রণ == 0 { ফেরত নেই; }
   ধরো বদলানো tmp: Thread = Thread { ctl: t.নিয়ন্ত্রণ };
@@ -399,10 +413,15 @@ fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 
 }
 
 // ---- Banglish ----
-kathamo suta { niyotron: songkhya }
-kathamo paromanu { thikana: songkhya }
-kathamo tala { thikana: songkhya }
-kathamo channel { thikana: songkhya }
+kathamo suta { gopon niyotron: songkhya }
+kathamo paromanu { gopon thikana: songkhya }
+kathamo tala { gopon thikana: songkhya }
+kathamo channel { gopon thikana: songkhya }
+kaj suta_khali() -> suta { ferot suta { niyotron: 0 }; }
+kaj suta_moro(ctl: songkhya) -> suta { ferot suta { niyotron: ctl }; }
+kaj paromanu_notun() -> paromanu { ferot paromanu { thikana: 0 }; }
+kaj tala_notun() -> tala { ferot tala { thikana: 0 }; }
+kaj channel_notun() -> channel { ferot channel { thikana: 0 }; }
 kaj suta_jogdan(t: &bodlano suta) -> bikolpo<songkhya> {
   jodi t.niyotron == 0 { ferot nei; }
   dhoro bodlano tmp: Thread = Thread { ctl: t.niyotron };

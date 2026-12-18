@@ -284,3 +284,23 @@ stage0-only (stage1 has no enum sret), no NRVO, internal ABI only
 enum impls, Drop, float, private fields, package registry,
 stackless async, borrow/move proof, target run-verification,
 owner ratification).
+## Private fields (step35)
+`priv`/`gopon`/`গোপন` struct fields in both compilers (1:1:1):
+only the defining file may access a private field (literal, read,
+write, borrow); cross-file access is a trilingual compile error.
+Module splicing tracks per-segment file origin; inline/generic/
+closure/trait-default bodies keep their defining file's origin, so
+std inline accessors work from user code. Std owner fields sealed
+(Vec/Map/String/Box/Thread/Atomic/Mutex/Channel/TcpListener/
+TcpStream) with trilingual constructors (`vec_new::<T>()`,
+`map_new::<K, V>()`, `string_new()`, `box_new()`, `atomic_new()`,
+`mutex_new()`, `channel_new()`, `thread_empty()`,
+`tcp_listener_new()`, `tcp_stream_new()`); all call sites migrated.
+Also fixed stage1 turbofish-after-instance fn-value misparse and
+stage0 find_member register clobber. Honest limits: file-granularity
+privacy (no module-tree/friend form), `thread_wrap(ctl)` raw-handle
+bridge remains, generic constructors need turbofish, unsafe forges
+by design. 536 tests, stage2==stage3 asm+ELF byte-identical; bench
+run2 all <=1.00 both stages (geomean stage0 0.906x, stage1 0.936x),
+compile fib 7.3ms vs gcc 85.8ms. Verdict stays **NOT_READY** for
+1.0 — next gaps: Drop, borrow CFG, float, generic methods.

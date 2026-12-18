@@ -1,0 +1,13 @@
+use std;
+// step35: priv field same-file access + sealed std owner via constructor
+struct Vault { priv secret: i64, open: i64 }
+fn vault_new(x: i64) -> Vault { return Vault { secret: x, open: 1 }; }
+inline fn vault_get(v: &Vault) -> i64 { return v.secret; }
+fn main() -> i64 {
+  let mut v: Vault = vault_new(40);
+  v.secret = v.secret + 1;
+  let mut xs: Vec<i64> = vec_new::<i64>();
+  let p: i64 = vec_push(&mut xs, vault_get(&v) + v.open);
+  let r: Option<i64> = vec_get(&xs, 0);
+  match r { Some(x) => { return x; } None => { return 0; } }
+}

@@ -17,18 +17,17 @@ fn produce(c: &Channel) -> i64 {
   return 55;
 }
 fn main() -> i64 {
-  let mut t: Thread = Thread { ctl: 0 };
-  t.ctl = thread_spawn(square, 6);
-  if t.ctl == 0 { return 1; }
+  let mut t: Thread = thread_empty();
+  t = thread_wrap(thread_spawn(square, 6));
   let r0: Option<i64> = thread_join(&mut t);
   match r0 {
     Some(v) => { if v != 36 { return 2; } },
     None => { return 3; }
   }
-  let mut a: Atomic = Atomic { ptr: 0 };
+  let mut a: Atomic = atomic_new();
   if atomic_init(&mut a, 0) == false { return 4; }
-  let mut t1: Thread = Thread { ctl: thread_spawn(bump, &a) };
-  let mut t2: Thread = Thread { ctl: thread_spawn(bump, &a) };
+  let mut t1: Thread = thread_wrap(thread_spawn(bump, &a));
+  let mut t2: Thread = thread_wrap(thread_spawn(bump, &a));
   let r1: Option<i64> = thread_join(&mut t1);
   match r1 { Some(v) => { }, None => { return 5; } }
   let r2: Option<i64> = thread_join(&mut t2);
@@ -36,16 +35,16 @@ fn main() -> i64 {
   if atomic_get(&a) != 20000 { return 7; }
   if atomic_compare_exchange(&a, 20000, 21) != 20000 { return 8; }
   if atomic_swap_value(&a, 42) != 21 { return 9; }
-  let mut m: Mutex = Mutex { ptr: 0 };
+  let mut m: Mutex = mutex_new();
   if mutex_init(&mut m) == false { return 10; }
   if mutex_try_lock(&m) == false { return 11; }
   if mutex_try_lock(&m) == true { return 12; }
   if mutex_unlock(&m) == false { return 13; }
   if mutex_lock(&m) == false { return 14; }
   if mutex_unlock(&m) == false { return 15; }
-  let mut c: Channel = Channel { ptr: 0 };
+  let mut c: Channel = channel_new();
   if channel_init(&mut c, 4) == false { return 16; }
-  let mut tp: Thread = Thread { ctl: thread_spawn(produce, &c) };
+  let mut tp: Thread = thread_wrap(thread_spawn(produce, &c));
   let mut sum: i64 = 0;
   let mut i: i64 = 0;
   while i < 10 {

@@ -1,0 +1,12 @@
+byabohar std;
+kathamo bhandar { gopon gopon_man: songkhya, khola: songkhya }
+kaj bhandar_notun(x: songkhya) -> bhandar { ferot bhandar { gopon_man: x, khola: 1 }; }
+shorashori kaj bhandar_nao(v: &bhandar) -> songkhya { ferot v.gopon_man; }
+kaj mul() -> songkhya {
+  dhoro bodlano v: bhandar = bhandar_notun(40);
+  v.gopon_man = v.gopon_man + 1;
+  dhoro bodlano xs: vektor<songkhya> = vektor_notun::<songkhya>();
+  dhoro p: songkhya = vektor_dhokao(&bodlano xs, bhandar_nao(&v) + v.khola);
+  dhoro r: bikolpo<songkhya> = vektor_nao(&xs, 0);
+  milao r { kichu(x) => { ferot x; } nei => { ferot 0; } }
+}

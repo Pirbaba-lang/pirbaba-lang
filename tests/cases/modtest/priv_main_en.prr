@@ -1,0 +1,5 @@
+use priv_owner;
+fn main() -> i64 {
+  let v: PrivVault = priv_vault_new(40);
+  return priv_vault_get(&v) + v.open;
+}

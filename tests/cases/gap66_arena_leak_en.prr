@@ -1,0 +1,59 @@
+// Gap66 characterization test: bump-arena allocator never reuses freed
+// memory (std/alloc.prr: std_free is a no-op, std_alloc only moves brk up).
+// Exit 42 means the leak is present exactly as documented in
+// docs/GAP66_gap.md. When a real free-list/reuse allocator lands, this
+// test MUST fail (exit 3/4/5) and be rewritten to assert reuse instead --
+// do not "fix" it by weakening the deltas.
+use std;
+fn main() -> i64 {
+  // 1. alloc -> free -> alloc same size: reuse would return the same
+  //    block (delta 0); the arena returns the next brk block.
+  let a: i64 = std_alloc(4096);
+  if a == 0 { return 1; }
+  let f1: i64 = std_free(a);
+  let b: i64 = std_alloc(4096);
+  if b == 0 { return 2; }
+  let d1: i64 = b - a;
+  let f2: i64 = std_free(b);
+
+  // 2. Bounded live set, unbounded span: 1001 alloc/free of 64 bytes,
+  //    at most one block live at a time, yet the arena advances by
+  //    1000 * 64 = 64000 bytes. A reusing allocator stays ~flat.
+  let first: i64 = std_alloc(64);
+  if first == 0 { return 6; }
+  let f3: i64 = std_free(first);
+  let mut last: i64 = first;
+  let mut i: i64 = 0;
+  while i < 1000 {
+    let p: i64 = std_alloc(64);
+    if p == 0 { return 7; }
+    last = p;
+    let fp: i64 = std_free(p);
+    i = i + 1;
+  }
+  let d2: i64 = last - first;
+
+  // 3. Same leak through the public Vec API: vec_free then a fresh Vec
+  //    does not reuse the freed buffer.
+  let mut v: Vec<i64> = vec_new::<i64>();
+  let v0: i64 = vec_init(&mut v);
+  let p1: i64 = vec_push(&mut v, 42);
+  let mut vdata: i64 = 0;
+  unsafe { vdata = vec_data_ptr(&v); }
+  let vf: i64 = vec_free(&mut v);
+  let mut w: Vec<i64> = vec_new::<i64>();
+  let w0: i64 = vec_init(&mut w);
+  let p2: i64 = vec_push(&mut w, 42);
+  let mut wdata: i64 = 0;
+  unsafe { wdata = vec_data_ptr(&w); }
+  let d3: i64 = wdata - vdata;
+  let wf: i64 = vec_free(&mut w);
+
+  let o1: i64 = println_i64(d1);
+  let o2: i64 = println_i64(d2);
+  let o3: i64 = println_i64(d3);
+  if d1 != 4096 { return 3; }
+  if d2 != 64000 { return 4; }
+  if d3 <= 0 { return 5; }
+  return 42;
+}

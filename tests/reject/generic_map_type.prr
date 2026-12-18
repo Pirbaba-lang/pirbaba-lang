@@ -1,6 +1,6 @@
 use std;
 fn main() -> i64 {
-  let mut m: Map<i64, bool> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut m: Map<i64, bool> = map_new::<i64, bool>();
   let a: i64 = map_init(&mut m);
   if map_put(&mut m, 7, 42) == true { return 42; }
   return 0;

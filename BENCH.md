@@ -733,3 +733,19 @@ stage1 geomean 0.922x. Compile fib single-binary 8.0ms vs gcc
 adds no cost to non-struct-return benches (no sret lea/spill
 emitted); per-bench >1.00 (sort/stdlib/threads stage0) is the
 same VM-noise pattern as step33, honestly not uniformly <=1.00.
+
+Step35 private fields (2026-12-18): `priv`/`gopon`/`গোপন` struct
+fields, file-origin seal in both compilers (literal/read/write/
+borrow from another file = trilingual compile error; inline/
+generic/closure/trait-default bodies keep defining-file origin).
+Std owner fields sealed (Vec/Map/String/Box/Thread/Atomic/Mutex/
+Channel/Tcp*) with trilingual constructors; `thread_wrap(ctl)` raw
+handle bridge remains. Also fixed stage1 turbofish-after-instance
+fn-value misparse (`vec_new::<T>()` second instantiation) and
+stage0 find_member rdx clobber. 536 tests, stage2==stage3 asm+ELF
+byte-identical. Bench two full runs (median-of-21 per bench): run1
+stage0 geomean 0.997x (fib 1.333 outlier), stage1 0.938x; run2 all
+benches <=1.00 both stages, stage0 geomean 0.906x, stage1 0.936x.
+Compile fib single-binary 7.3ms vs gcc 85.8ms; stage1 self
+single-binary 403ms. Privacy is compile-time only; constructor
+migration shows no runtime regression beyond VM noise.

@@ -20,7 +20,7 @@ fn main() -> i64 {
   if y != 10 { return 12; }
   if via_borrow(y) != 11 { return 13; }
   if y != 10 { return 14; }
-  let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 };
+  let mut v: Vec<i64> = vec_new::<i64>();
   let a: i64 = vec_init(&mut v);
   let mut i: i64 = 0;
   while i < 1000 { let p: i64 = vec_push(&mut v, i % 97); i = i + 1; }
@@ -28,7 +28,7 @@ fn main() -> i64 {
   i = 0;
   while i < 1000 { sum = sum + clamp_pos(vec_at(&v, i)); i = i + 1; }
   if sum != 46995 { return 7; }
-  let mut m: Map<i64, i64> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut m: Map<i64, i64> = map_new::<i64, i64>();
   let b: i64 = map_init(&mut m);
   i = 0;
   while i < 500 { let ok: bool = map_put(&mut m, i, i * 3); i = i + 1; }
@@ -38,7 +38,7 @@ fn main() -> i64 {
     match r { Some(x) => { sum = sum + x; } None => { return 8; } }
     i = i + 1;
   }
-  let mut s: String = String { data: 0, n: 0, cap: 0 };
+  let mut s: String = string_new();
   let c: i64 = string_init(&mut s);
   i = 0;
   while i < 100 { let ok2: bool = string_push_str(&mut s, "pirbaba"); i = i + 1; }

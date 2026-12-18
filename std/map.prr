@@ -3,7 +3,8 @@ use alloc;
 // (EN/BN/Banglish 1:1:1). K=i64/bool; V=i64/bool via put/get, struct V
 // via put_ref/get_ref.
 
-struct Map<K, V> { keys: i64, vals: i64, n: i64, cap: i64 }
+struct Map<K, V> { priv keys: i64, priv vals: i64, priv n: i64, priv cap: i64 }
+fn map_new<K, V>() -> Map<K, V> { return Map { keys: 0, vals: 0, n: 0, cap: 0 }; }
 fn map_init<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return 0; }
 inline fn map_len<K, V>(m: &Map<K, V>) -> i64 { return m.n; }
 inline fn map_hash(k: i64, cap: i64) -> i64 {
@@ -157,7 +158,8 @@ fn map_remove<K, V>(m: &mut Map<K, V>, k: K) -> bool {
 }
 fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return 0; }
 
-কাঠামো মানচিত্র<K, V> { চাবি: সংখ্যা, মান: সংখ্যা, পরিমাণ: সংখ্যা, ধারণ: সংখ্যা }
+কাঠামো মানচিত্র<K, V> { গোপন চাবি: সংখ্যা, গোপন মান: সংখ্যা, গোপন পরিমাণ: সংখ্যা, গোপন ধারণ: সংখ্যা }
+কাজ মানচিত্র_নতুন<K, V>() -> মানচিত্র<K, V> { ফেরত মানচিত্র { চাবি: 0, মান: 0, পরিমাণ: 0, ধারণ: 0 }; }
 কাজ মানচিত্র_শুরু<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা { m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0; ফেরত 0; }
 সরাসরি কাজ মানচিত্র_দৈর্ঘ্য<K, V>(m: &মানচিত্র<K, V>) -> সংখ্যা { ফেরত m.পরিমাণ; }
 সরাসরি কাজ map_hash_bn(k: সংখ্যা, cap: সংখ্যা) -> সংখ্যা {
@@ -311,7 +313,8 @@ fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m
 }
 কাজ মানচিত্র_মুক্ত<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা { m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0; ফেরত 0; }
 
-kathamo manchitro<K, V> { chabi: songkhya, man: songkhya, poriman: songkhya, dharon: songkhya }
+kathamo manchitro<K, V> { gopon chabi: songkhya, gopon man: songkhya, gopon poriman: songkhya, gopon dharon: songkhya }
+kaj manchitro_notun<K, V>() -> manchitro<K, V> { ferot manchitro { chabi: 0, man: 0, poriman: 0, dharon: 0 }; }
 kaj manchitro_shuru<K, V>(m: &bodlano manchitro<K, V>) -> songkhya { m.chabi = 0; m.man = 0; m.poriman = 0; m.dharon = 0; ferot 0; }
 shorashori kaj manchitro_doirgho<K, V>(m: &manchitro<K, V>) -> songkhya { ferot m.poriman; }
 shorashori kaj map_hash_bl(k: songkhya, cap: songkhya) -> songkhya {

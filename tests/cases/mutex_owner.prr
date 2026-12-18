@@ -4,14 +4,13 @@ fn try_unlock(m: &Mutex) -> i64 {
   return 42;
 }
 fn main() -> i64 {
-  let mut m: Mutex = Mutex { ptr: 0 };
+  let mut m: Mutex = mutex_new();
   if mutex_init(&mut m) == false { return 1; }
   if mutex_unlock(&m) == true { return 2; }
   if mutex_lock(&m) == false { return 3; }
   if mutex_lock(&m) == true { return 8; }
   if mutex_try_lock(&m) == true { return 9; }
-  let mut t: Thread = Thread { ctl: thread_spawn(try_unlock, &m) };
-  if t.ctl == 0 { return 4; }
+  let mut t: Thread = thread_wrap(thread_spawn(try_unlock, &m));
   let r: Option<i64> = thread_join(&mut t);
   match r { Some(v) => { if v != 42 { return 5; } } None => { return 6; } }
   if mutex_unlock(&m) == false { return 7; }

@@ -3,13 +3,13 @@ use std;
 struct Point { x: i64, y: i64 }
 fn main() -> i64 {
   let mut total: i64 = 0;
-  let mut vb: Vec<bool> = Vec { data: 0, n: 0, cap: 0 };
+  let mut vb: Vec<bool> = vec_new::<bool>();
   let a0: i64 = vec_init(&mut vb);
   let p0: i64 = vec_push(&mut vb, true);
   let p1: i64 = vec_push(&mut vb, false);
   if vec_at(&vb, 0) == true { total = total + 1; }
   if vec_at(&vb, 1) == false { total = total + 1; }
-  let mut vp: Vec<Point> = Vec { data: 0, n: 0, cap: 0 };
+  let mut vp: Vec<Point> = vec_new::<Point>();
   let a1: i64 = vec_init(&mut vp);
   let mut pt: Point = Point { x: 30, y: 12 };
   let mut i: i64 = 0;
@@ -17,17 +17,17 @@ fn main() -> i64 {
   let mut dst: Point = Point { x: 0, y: 0 };
   if vec_get_ref(&vp, 19, &mut dst) == true { if dst.x == 19 { if dst.y == 12 { total = total + 1; } } }
   if vec_pop_ref(&mut vp, &mut dst) == true { if dst.x == 19 { total = total + 1; } }
-  let mut mb: Map<i64, bool> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut mb: Map<i64, bool> = map_new::<i64, bool>();
   let a2: i64 = map_init(&mut mb);
   if map_put(&mut mb, 7, true) == true { total = total + 1; }
   let o: Option<bool> = map_get(&mb, 7);
   match o { Some(v) => { if v == true { total = total + 1; } } None => { } }
-  let mut mk: Map<bool, i64> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut mk: Map<bool, i64> = map_new::<bool, i64>();
   let a3: i64 = map_init(&mut mk);
   if map_put(&mut mk, true, 42) == true { total = total + 1; }
   let o2: Option<i64> = map_get(&mk, true);
   match o2 { Some(v) => { if v == 42 { total = total + 1; } } None => { } }
-  let mut mp: Map<i64, Point> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut mp: Map<i64, Point> = map_new::<i64, Point>();
   let a4: i64 = map_init(&mut mp);
   pt.x = 40; pt.y = 2;
   i = 0;

@@ -2,7 +2,8 @@ use alloc;
 use io;
 // Pirbaba std: owned String bytes (EN/BN/Banglish 1:1:1)
 
-struct String { data: i64, n: i64, cap: i64 }
+struct String { priv data: i64, priv n: i64, priv cap: i64 }
+fn string_new() -> String { return String { data: 0, n: 0, cap: 0 }; }
 fn string_init(s: &mut String) -> i64 { s.data = 0; s.n = 0; s.cap = 0; return 0; }
 inline fn string_len(s: &String) -> i64 { return s.n; }
 fn string_reserve(s: &mut String, need: i64) -> bool {
@@ -55,7 +56,8 @@ fn println_string(s: &String) -> i64 { let a: i64 = print_string(s); let b: i64 
 fn string_clear(s: &mut String) -> i64 { s.n = 0; return 0; }
 fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 0; s.n = 0; s.cap = 0; return a; }
 
-কাঠামো নিজলেখা { তথ্য: সংখ্যা, আকার: সংখ্যা, ধারণ: সংখ্যা }
+কাঠামো নিজলেখা { গোপন তথ্য: সংখ্যা, গোপন আকার: সংখ্যা, গোপন ধারণ: সংখ্যা }
+কাজ নিজলেখা_নতুন() -> নিজলেখা { ফেরত নিজলেখা { তথ্য: 0, আকার: 0, ধারণ: 0 }; }
 কাজ নিজলেখা_শুরু(s: &বদলানো নিজলেখা) -> সংখ্যা { s.তথ্য = 0; s.আকার = 0; s.ধারণ = 0; ফেরত 0; }
 সরাসরি কাজ নিজলেখা_দৈর্ঘ্য(s: &নিজলেখা) -> সংখ্যা { ফেরত s.আকার; }
 কাজ string_reserve_bn(s: &বদলানো নিজলেখা, need: সংখ্যা) -> বুল {
@@ -108,7 +110,8 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
 কাজ নিজলেখা_খালি(s: &বদলানো নিজলেখা) -> সংখ্যা { s.আকার = 0; ফেরত 0; }
 কাজ নিজলেখা_মুক্ত(s: &বদলানো নিজলেখা) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(s.তথ্য); s.তথ্য = 0; s.আকার = 0; s.ধারণ = 0; ফেরত a; }
 
-kathamo nijlekha { tottho: songkhya, akar: songkhya, dharon: songkhya }
+kathamo nijlekha { gopon tottho: songkhya, gopon akar: songkhya, gopon dharon: songkhya }
+kaj nijlekha_notun() -> nijlekha { ferot nijlekha { tottho: 0, akar: 0, dharon: 0 }; }
 kaj nijlekha_shuru(s: &bodlano nijlekha) -> songkhya { s.tottho = 0; s.akar = 0; s.dharon = 0; ferot 0; }
 shorashori kaj nijlekha_doirgho(s: &nijlekha) -> songkhya { ferot s.akar; }
 kaj string_reserve_bl(s: &bodlano nijlekha, need: songkhya) -> bul {

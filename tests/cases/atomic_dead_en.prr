@@ -1,6 +1,6 @@
 use thread;
 fn main() -> i64 {
-  let mut a: Atomic = Atomic { ptr: 0 };
+  let mut a: Atomic = atomic_new();
   if atomic_init(&mut a, 0) == false { return 1; }
   let old: i64 = atomic_fetch_add(&a, 1);
   atomic_fetch_add(&a, 1);

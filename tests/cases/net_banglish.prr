@@ -1,16 +1,16 @@
 byabohar std;
 kaj mul() -> songkhya {
-  dhoro bodlano l: tcp_shrota = tcp_shrota { fd: 0 - 1 };
+  dhoro bodlano l: tcp_shrota = tcp_shrota_notun();
   jodi tcp_shono(&bodlano l, 0) == mittha { ferot 1; }
   dhoro port: songkhya = tcp_port_bl(&l);
   jodi port <= 0 { ferot 2; }
-  dhoro bodlano client: tcp_dhara = tcp_dhara { fd: 0 - 1 };
+  dhoro bodlano client: tcp_dhara = tcp_dhara_notun();
   jodi tcp_jog(&bodlano client, 127, 0, 0, 1, port) == mittha { ferot 3; }
-  dhoro bodlano server: tcp_dhara = tcp_dhara { fd: 0 - 1 };
+  dhoro bodlano server: tcp_dhara = tcp_dhara_notun();
   jodi tcp_grohon(&l, &bodlano server) == mittha { ferot 4; }
   dhoro sent: folafol<songkhya, songkhya> = tcp_pathao(&client, "pirbaba");
   milao sent { thik(n) => { jodi n != 7 { ferot 5; } } bhul(e) => { ferot 6; } }
-  dhoro bodlano got: nijlekha = nijlekha { tottho: 0, akar: 0, dharon: 0 };
+  dhoro bodlano got: nijlekha = nijlekha_notun();
   dhoro init: songkhya = nijlekha_shuru(&bodlano got);
   dhoro recvd: folafol<songkhya, songkhya> = tcp_nao(&server, &bodlano got, 64);
   milao recvd { thik(n) => { jodi n != 7 { ferot 7; } } bhul(e) => { ferot 8; } }

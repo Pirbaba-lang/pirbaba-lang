@@ -2,7 +2,9 @@ use alloc;
 // Pirbaba std: generic Vec<T> (EN/BN/Banglish 1:1:1). Scalar T=i64/bool via
 // push/get/at/set/pop; struct T via push_ref/get_ref/set_ref/pop_ref.
 
-struct Vec<T> { data: i64, n: i64, cap: i64 }
+struct Vec<T> { priv data: i64, priv n: i64, priv cap: i64 }
+fn vec_new<T>() -> Vec<T> { return Vec { data: 0, n: 0, cap: 0 }; }
+unsafe fn vec_data_ptr<T>(v: &Vec<T>) -> i64 { return v.data; }
 fn vec_init<T>(v: &mut Vec<T>) -> i64 { v.data = 0; v.n = 0; v.cap = 0; return 0; }
 inline fn vec_len<T>(v: &Vec<T>) -> i64 { return v.n; }
 fn vec_grow<T>(v: &mut Vec<T>) -> bool {
@@ -73,7 +75,9 @@ fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   return true;
 }
 
-কাঠামো ভেক্টর<T> { তথ্য: সংখ্যা, পরিমাণ: সংখ্যা, ধারণ: সংখ্যা }
+কাঠামো ভেক্টর<T> { গোপন তথ্য: সংখ্যা, গোপন পরিমাণ: সংখ্যা, গোপন ধারণ: সংখ্যা }
+কাজ ভেক্টর_নতুন<T>() -> ভেক্টর<T> { ফেরত ভেক্টর { তথ্য: 0, পরিমাণ: 0, ধারণ: 0 }; }
+অনিরাপদ কাজ ভেক্টর_তথ্য_ঠিকানা<T>(v: &ভেক্টর<T>) -> সংখ্যা { ফেরত v.তথ্য; }
 কাজ ভেক্টর_শুরু<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা { v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত 0; }
 সরাসরি কাজ ভেক্টর_দৈর্ঘ্য<T>(v: &ভেক্টর<T>) -> সংখ্যা { ফেরত v.পরিমাণ; }
 কাজ ভেক্টর_বাড়াও<T>(v: &বদলানো ভেক্টর<T>) -> বুল {
@@ -144,7 +148,9 @@ fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   ফেরত সত্য;
 }
 
-kathamo vektor<T> { tottho: songkhya, poriman: songkhya, dharon: songkhya }
+kathamo vektor<T> { gopon tottho: songkhya, gopon poriman: songkhya, gopon dharon: songkhya }
+kaj vektor_notun<T>() -> vektor<T> { ferot vektor { tottho: 0, poriman: 0, dharon: 0 }; }
+onirapod kaj vektor_tottho_thikana<T>(v: &vektor<T>) -> songkhya { ferot v.tottho; }
 kaj vektor_shuru<T>(v: &bodlano vektor<T>) -> songkhya { v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot 0; }
 shorashori kaj vektor_doirgho<T>(v: &vektor<T>) -> songkhya { ferot v.poriman; }
 kaj vektor_barao<T>(v: &bodlano vektor<T>) -> bul {

@@ -1,7 +1,7 @@
 use std;
 fn main() -> i64 {
   let mut total: i64 = 0;
-  let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 };
+  let mut v: Vec<i64> = vec_new::<i64>();
   let a0: i64 = vec_init(&mut v);
   let mut i: i64 = 0;
   while i < 100 { let p: i64 = vec_push(&mut v, i); i = i + 1; }
@@ -13,7 +13,7 @@ fn main() -> i64 {
   if vec_set(&mut v, 0, 42) == true { total = total + 1; }
   let r3: Option<i64> = vec_pop(&mut v);
   match r3 { Some(x) => { if x == 99 { total = total + 1; } } None => { } }
-  let mut s: String = String { data: 0, n: 0, cap: 0 };
+  let mut s: String = string_new();
   let a1: i64 = string_init(&mut s);
   if string_push_str(&mut s, "pir") == true { total = total + 1; }
   if string_push_str(&mut s, "baba") == true { total = total + 1; }
@@ -21,7 +21,7 @@ fn main() -> i64 {
   if string_eq_str(&s, "pirbaba") == true { total = total + 1; }
   let r4: Option<i64> = string_byte(&s, 0);
   match r4 { Some(b) => { if b == 112 { total = total + 1; } } None => { } }
-  let mut m: Map<i64, i64> = Map { keys: 0, vals: 0, n: 0, cap: 0 };
+  let mut m: Map<i64, i64> = map_new::<i64, i64>();
   let a2: i64 = map_init(&mut m);
   if map_put(&mut m, 7, 42) == true { total = total + 1; }
   if map_put(&mut m, 7, 43) == true { total = total + 1; }
@@ -29,7 +29,7 @@ fn main() -> i64 {
   match r5 { Some(x) => { if x == 43 { total = total + 1; } } None => { } }
   if map_contains(&m, 8) == false { total = total + 1; }
   if map_remove(&mut m, 7) == true { if map_len(&m) == 0 { total = total + 1; } }
-  let mut b: Box = Box { ptr: 0 };
+  let mut b: Box = box_new();
   if box_init(&mut b, 42) == true { total = total + 1; }
   let r6: Option<i64> = box_get(&b);
   match r6 { Some(x) => { if x == 42 { total = total + 1; } } None => { } }
@@ -40,7 +40,7 @@ fn main() -> i64 {
   let r7: Result<i64, i64> = file_write("std_test_en.txt", "hello std");
   match r7 { Ok(n) => { if n == 9 { total = total + 1; } } Err(e) => { } }
   if file_exists("std_test_en.txt") == true { total = total + 1; }
-  let mut content: String = String { data: 0, n: 0, cap: 0 };
+  let mut content: String = string_new();
   let a3: i64 = string_init(&mut content);
   let r8: Result<i64, i64> = file_read("std_test_en.txt", &mut content);
   match r8 { Ok(n) => { if n == 9 { total = total + 1; } } Err(e) => { } }
