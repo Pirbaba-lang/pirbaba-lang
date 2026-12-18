@@ -1,0 +1,11 @@
+{
+  "main (English)": { "prefix": "main", "body": ["fn main() -> i64 {", "\t$0", "\treturn 42;", "}"], "description": "main / mul / মূল" },
+  "mul (Banglish)": { "prefix": "mul", "body": ["kaj mul() -> songkhya {", "\t$0", "\tferot 42;", "}"], "description": "main / mul / মূল" },
+  "মূল (Bangla)": { "prefix": "মূল", "body": ["কাজ মূল() -> সংখ্যা {", "\t$0", "\tফেরত ৪২;", "}"], "description": "main / mul / মূল" },
+  "fn": { "prefix": "fn", "body": ["fn ${1:name}(${2:x}: i64) -> i64 {", "\t$0", "}"], "description": "fn / kaj / কাজ" },
+  "kaj": { "prefix": "kaj", "body": ["kaj ${1:name}(${2:x}: songkhya) -> songkhya {", "\t$0", "}"], "description": "fn / kaj / কাজ" },
+  "কাজ": { "prefix": "কাজ", "body": ["কাজ ${1:নাম}(${2:ক}: সংখ্যা) -> সংখ্যা {", "\t$0", "}"], "description": "fn / kaj / কাজ" },
+  "while": { "prefix": "while", "body": ["while ${1:cond} {", "\t$0", "}"], "description": "while / jotokkhon / যতক্ষণ" },
+  "struct": { "prefix": "struct", "body": ["struct ${1:Point} { x: i64, y: i64 }"], "description": "struct / kathamo / কাঠামো" },
+  "use std": { "prefix": "use std", "body": ["use std;"], "description": "use / byabohar / ব্যবহার std" }
+}

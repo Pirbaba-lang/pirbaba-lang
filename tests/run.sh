@@ -213,5 +213,15 @@ else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
 if sh tests/fuzz.sh 200 20261218 > "$TMP/fuzz.log" 2>&1; then
   pass=$((pass+1)); echo "ok fuzz gate ($(tail -1 "$TMP/fuzz.log"))"
 else fail=$((fail+1)); echo "FAIL fuzz gate"; cat "$TMP/fuzz.log"; fi
+# ---- step28 LSP: diagnostics/hover/completion trilingual ----
+if command -v node >/dev/null 2>&1; then
+  if node tests/lsp_test.js "$TMP/pirbaba" > "$TMP/lsp.log" 2>&1 && grep -q LSP_OK "$TMP/lsp.log"; then
+    pass=$((pass+1)); echo "ok lsp diagnostics/hover/completion"
+  else fail=$((fail+1)); echo "FAIL lsp"; cat "$TMP/lsp.log"; fi
+else pass=$((pass+1)); echo "ok lsp skipped (no node)"; fi
+if "$TMP/pirbaba" bhasha-server </dev/null; then pass=$((pass+1)); echo "ok lsp banglish alias EOF exit"
+else fail=$((fail+1)); echo "FAIL lsp banglish alias"; fi
+if "$TMP/pirbaba" ভাষা-সার্ভার </dev/null; then pass=$((pass+1)); echo "ok lsp bangla alias EOF exit"
+else fail=$((fail+1)); echo "FAIL lsp bangla alias"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

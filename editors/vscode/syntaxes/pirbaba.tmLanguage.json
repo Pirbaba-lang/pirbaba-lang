@@ -1,0 +1,43 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Pirbaba",
+  "scopeName": "source.pirbaba",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": { "patterns": [
+      { "name": "comment.line.double-slash.pirbaba", "match": "//.*$" },
+      { "name": "comment.block.pirbaba", "begin": "/\\*", "end": "\\*/" }
+    ]},
+    "strings": { "patterns": [
+      { "name": "string.quoted.double.pirbaba", "begin": "\"", "end": "\"",
+        "patterns": [{ "name": "constant.character.escape.pirbaba", "match": "\\\\." }] }
+    ]},
+    "keywords": { "patterns": [
+      { "name": "keyword.control.pirbaba",
+        "match": "\\b(fn|let|return|if|else|while|for|match|break|continue|kaj|dhoro|ferot|jodi|nahole|jotokkhon|jonno|milao)\\b|কাজ|ধরো|ফেরত|যদি|নাহলে|যতক্ষণ|জন্য|মেলাও" },
+      { "name": "storage.modifier.pirbaba",
+        "match": "\\b(mut|unsafe|inline|decl|defer|dyn|bodlano|onirapod|shorashori|ghoshona|sheshe_koro|choloman)\\b|বদলানো|অনিরাপদ|সরাসরি|ঘোষণা|শেষে_করো|চলমান" },
+      { "name": "storage.type.pirbaba",
+        "match": "\\b(struct|enum|trait|impl|mod|use|kathamo|talika|gun|bastobayon|module|byabohar)\\b|কাঠামো|তালিকা|গুণ|বাস্তবায়ন|মডিউল|ব্যবহার" },
+      { "name": "constant.language.pirbaba",
+        "match": "\\b(true|false|self|Self|sotto|mittha|ami|nije)\\b|সত্য|মিথ্যা|আমি|নিজে" }
+    ]},
+    "types": { "patterns": [
+      { "name": "support.type.pirbaba",
+        "match": "\\b(i64|bool|str|Option|Result|Some|None|Ok|Err|songkhya|bul|lekha|bikolpo|folafol|kichu|nei|thik|bhul)\\b|সংখ্যা|বুল|লেখা|বিকল্প|ফলাফল|কিছু|নেই|ঠিক|ভুল" }
+    ]},
+    "numbers": { "patterns": [
+      { "name": "constant.numeric.pirbaba", "match": "\\b[0-9][0-9_]*\\b|[০-৯]+" }
+    ]},
+    "functions": { "patterns": [
+      { "name": "entity.name.function.pirbaba", "match": "[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+    ]}
+  }
+}

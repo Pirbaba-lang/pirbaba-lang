@@ -174,3 +174,15 @@ overflow trap/wrap (now a compile error), and invalid imm64
 cmp/add/sub emission for big constants. `LANGUAGE.md` is the spec
 freeze draft and `STABILITY.md` the stability policy draft —
 both pending owner ratification, freeze gaps listed honestly.
+
+## LSP + VSCode + docs guide (step28)
+`pirbaba lsp` (= `bhasha-server` = `ভাষা-সার্ভার`): stdio JSON-RPC
+language server in the single binary — diagnostics from the real
+compiler check (trilingual EN/BN/Banglish message, mapped to
+line/character), hover (trilingual keyword/type docs), completion
+(trilingual keyword/type table). VSCode extension in
+`editors/vscode/` (TextMate grammar, snippets, no-deps LSP client).
+Guide in three languages: `docs/guide/en.md`, `docs/guide/bn.md`,
+`docs/guide/banglish.md`. Honest limits: completion not scope-aware,
+hover keywords/types only, diagnostics show the first compiler
+error, one open document tracked, no marketplace package yet.

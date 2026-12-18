@@ -603,3 +603,12 @@ gcc-O2 (sort 1.059x stage0, stdlib 1.194x stage1, threads
 1.033x/1.075x this run -- VM noise, still not uniformly <=1.00,
 honestly); compile fib single-binary 6.8ms vs gcc 85.5ms; stage1
 self single-binary 244ms. Fuzz gate adds ~5s to tests/run.sh.
+
+Step28 LSP/docs: pirbaba lsp/bhasha-server/ভাষা-সার্ভার in single
+binary (diagnostics via child self-check, trilingual hover/
+completion), VSCode extension, docs/guide EN/BN/Banglish.
+402 tests, stage2==stage3 byte-identical (suite).
+Bench single run: 6-bench geomean stage0 0.947x, stage1 0.983x vs
+gcc-O2 (stdlib 1.024x/1.093x, threads 1.025x/1.077x this run --
+VM noise, not uniformly <=1.00, honestly); compile fib
+single-binary 6.7ms vs gcc 87.3ms; stage1 self single-binary 257ms.

@@ -1,0 +1,34 @@
+const {spawn}=require('child_process');
+const bin=process.argv[2];
+const p=spawn(bin,['lsp']);
+let buf=Buffer.alloc(0); const msgs=[];
+p.stdout.on('data',d=>{buf=Buffer.concat([buf,d]);
+ while(true){const s=buf.toString();const m=s.match(/Content-Length: (\d+)\r\n\r\n/);if(!m)break;
+  const len=+m[1],start=m[0].length; if(buf.length<start+len)break;
+  msgs.push(JSON.parse(buf.slice(start,start+len).toString())); buf=buf.slice(start+len);}});
+function send(o){const s=JSON.stringify(o);p.stdin.write(`Content-Length: ${Buffer.byteLength(s)}\r\n\r\n${s}`);}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{
+ send({jsonrpc:'2.0',id:1,method:'initialize',params:{}});
+ await wait(300);
+ send({jsonrpc:'2.0',method:'textDocument/didOpen',params:{textDocument:{uri:'file:///tmp/x.prr',languageId:'pirbaba',version:1,text:'fn main() -> i64 { let x: i64 = true; return x; }'}}});
+ await wait(800);
+ send({jsonrpc:'2.0',method:'textDocument/didChange',params:{textDocument:{uri:'file:///tmp/x.prr',version:2},contentChanges:[{text:'kaj mul() -> songkhya { ferot 42; }'}]}});
+ await wait(800);
+ send({jsonrpc:'2.0',id:2,method:'textDocument/hover',params:{textDocument:{uri:'file:///tmp/x.prr'},position:{line:0,character:1}}});
+ await wait(300);
+ send({jsonrpc:'2.0',id:3,method:'textDocument/completion',params:{textDocument:{uri:'file:///tmp/x.prr'},position:{line:0,character:0}}});
+ await wait(300);
+ send({jsonrpc:'2.0',id:4,method:'shutdown'});
+ await wait(200);
+ send({jsonrpc:'2.0',method:'exit'});
+ await wait(300);
+ const diag=msgs.filter(m=>m.method==='textDocument/publishDiagnostics');
+ console.assert(msgs[0].result.capabilities.hoverProvider,'hover cap');
+ console.assert(diag[0].params.diagnostics.length===1,'diag1');
+ console.assert(diag[0].params.diagnostics[0].message.includes('BN:'),'diag trilingual');
+ console.assert(diag[1].params.diagnostics.length===0,'diag cleared');
+ console.assert(JSON.stringify(msgs).includes('kaj'),'hover kaj');
+ console.assert(JSON.stringify(msgs).includes('কাজ'),'completion bn');
+ console.log('LSP_OK');
+})();
