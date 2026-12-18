@@ -186,3 +186,35 @@ Guide in three languages: `docs/guide/en.md`, `docs/guide/bn.md`,
 `docs/guide/banglish.md`. Honest limits: completion not scope-aware,
 hover keywords/types only, diagnostics show the first compiler
 error, one open document tracked, no marketplace package yet.
+
+## Closures + async/await (step29)
+Closure literals `|x: i64| -> i64 { return x + base; }` capture
+enclosing i64/bool locals **by copy** (snapshot at creation, heap
+env, arena lifetime) in both compilers; fn values have type
+`fn(i64) -> i64` / `kaj(songkhya) -> songkhya` /
+`কাজ(সংখ্যা) -> সংখ্যা` (0-3 scalar params, scalar return), named
+functions coerce to fn values, closures pass as arguments and
+return from functions. `async fn` / `ekshathe kaj` /
+`একসাথে কাজ` calls are lazy: they return `Future<T>` /
+`Bhabishyat<T>` / `ভবিষ্যৎ<T>` without running the body.
+`await` / `opekkha` / `অপেক্ষা` inside async fns, `block_on` /
+`chaliye_dao` / `চালিয়ে_দাও` from sync code, `spawn_task` /
+`dol_chalu` / `দল_চালু` runs a future on a real thread returning
+`Task<T>` / `KajDol<T>` / `কাজদল<T>`, plus `ready_task` /
+`prostut` / `প্রস্তুত`, `sleep_task` / `ghumo` / `ঘুমো`,
+`yield_task` / `chharo` / `ছাড়ো` — all 1:1:1, type/move checked
+(fn/Future/Task are non-Copy fat values; use-after-move, await
+outside async, capture of composite/fn/future/ref, assignment to a
+capture are trilingual compile errors). See
+`examples/async_{en,bn,banglish}.prr` (exit 42, both compilers +
+single binary), `tests/cases/closure_capture.prr`,
+`tests/cases/async_lazy.prr`, `tests/reject/{await,closure,future,spawn}_*.prr`.
+Honest limits: executor is lazy-future + thread-backed tasks, not a
+stackless state machine — await runs the future on the awaiting
+thread, sleep blocks that thread, await on a Task joins/blocks; no
+cancellation/waker/select; capture is scalar by-copy only (no
+by-ref/mut capture, no composite/fn/future capture); fn/Future/Task
+cannot be struct/enum/Option/Result payloads, array elements,
+generic arguments or references; async fns are scalar-only, not
+generic/method/trait/unsafe/inline; env/task memory is arena
+(never freed); ARM64/Wasm subset rejects closures/async cleanly.

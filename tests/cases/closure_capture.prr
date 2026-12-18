@@ -1,0 +1,12 @@
+fn make_adder(n: i64) -> fn(i64) -> i64 {
+  let f: fn(i64) -> i64 = |x: i64| -> i64 { return x + n; };
+  return f;
+}
+fn main() -> i64 {
+  let mut base: i64 = 10;
+  let f: fn(i64) -> i64 = |x: i64| -> i64 { return x + base; };
+  base = 100;
+  let g: fn(i64) -> i64 = make_adder(20);
+  if f(2) == 12 { if g(10) == 30 { return 42; } }
+  return 1;
+}

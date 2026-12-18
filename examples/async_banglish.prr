@@ -1,0 +1,20 @@
+// Step29 closure + async/await Banglish: capture copy, fn value,
+// lazy Bhabishyat, thread-backed dol_chalu, chaliye_dao executor.
+ekshathe kaj pore_jog(x: songkhya) -> songkhya {
+  dhoro y: songkhya = opekkha prostut(x + 1);
+  ferot y * 2;
+}
+kaj lagao(f: kaj(songkhya) -> songkhya, v: songkhya) -> songkhya { ferot f(v); }
+kaj ek_barao(x: songkhya) -> songkhya { ferot x + 1; }
+kaj mul() -> songkhya {
+  dhoro vitti: songkhya = 10;
+  dhoro vitti_jog: kaj(songkhya) -> songkhya = |x: songkhya| -> songkhya { ferot x + vitti; };
+  dhoro a: songkhya = lagao(vitti_jog, 5);
+  dhoro g: kaj(songkhya) -> songkhya = ek_barao;
+  dhoro b: songkhya = g(a);
+  dhoro fut: Bhabishyat<songkhya> = pore_jog(10);
+  dhoro c: songkhya = chaliye_dao(fut);
+  dhoro t: KajDol<songkhya> = dol_chalu(pore_jog(1));
+  dhoro d: songkhya = chaliye_dao(t);
+  ferot b + c + d;
+}

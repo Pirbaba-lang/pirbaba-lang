@@ -612,3 +612,18 @@ Bench single run: 6-bench geomean stage0 0.947x, stage1 0.983x vs
 gcc-O2 (stdlib 1.024x/1.093x, threads 1.025x/1.077x this run --
 VM noise, not uniformly <=1.00, honestly); compile fib
 single-binary 6.7ms vs gcc 87.3ms; stage1 self single-binary 257ms.
+
+Step29 closures + async/await (2026-12-18): closure literals with
+scalar by-copy capture, fn values, async fn lazy Future, await,
+block_on, spawn_task (thread-backed Task), ready/sleep/yield —
+trilingual 1:1:1 both compilers, type/move checked. 434 tests,
+stage2==stage3 ELF+asm byte-identical. New bench/async (200k
+closure indirect calls + 50 spawn/join vs C fn-pointer + pthread):
+stage0 0.997x, stage1 0.827x vs gcc-O2 this run. 7-bench geomean
+single run: stage0 0.993x, stage1 0.977x (matrix/stdlib/threads
+>1.0x this run — VM noise, not uniformly <=1.00, honestly);
+compile fib single-binary 7.5ms vs gcc 85.3ms; stage1 self
+single-binary 354ms (compiler grew). Honest executor: lazy future
+runs on awaiting thread, sleep blocks it, await Task joins; no
+stackless state machine/cancellation/waker/select; capture scalar
+by-copy only; env/task arena never freed.

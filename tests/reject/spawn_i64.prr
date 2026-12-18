@@ -1,0 +1,4 @@
+fn main() -> i64 {
+  let t: Task<i64> = spawn_task(42);
+  return block_on(t);
+}

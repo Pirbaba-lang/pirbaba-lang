@@ -1,0 +1,17 @@
+// Lazy future: body must not run until block_on; sleep/yield awaitables.
+async fn job(x: i64) -> i64 {
+  unsafe { let old: i64 = atomic_store(runtime_cell(5), 0, 1); }
+  let s: i64 = await sleep_task(1);
+  let y: i64 = await yield_task();
+  return x + s + y;
+}
+fn main() -> i64 {
+  let fut: Future<i64> = job(40);
+  let mut before: i64 = 9;
+  unsafe { before = atomic_load(runtime_cell(5), 0); }
+  let v: i64 = block_on(fut);
+  let mut after: i64 = 9;
+  unsafe { after = atomic_load(runtime_cell(5), 0); }
+  if before == 0 { if after == 1 { if v == 41 { return 42; } } }
+  return 1;
+}

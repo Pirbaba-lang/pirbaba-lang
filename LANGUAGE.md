@@ -46,8 +46,12 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | Some | kichu | কিছু | | decl | ghoshona | ঘোষণা |
 | None | nei | নেই | | len | doirgho | দৈর্ঘ্য |
 | Result | folafol | ফলাফল | | break/continue | (English only today — freeze gap, §12) | |
-| Ok | thik | ঠিক | | | | |
-| Err | bhul | ভুল | | continue | choluk | চলুক | (target subset only) |
+| Ok | thik | ঠিক | | async | ekshathe | একসাথে |
+| Err | bhul | ভুল | | await | opekkha | অপেক্ষা |
+| Future | Bhabishyat | ভবিষ্যৎ | | Task | KajDol | কাজদল |
+| block_on | chaliye_dao | চালিয়ে_দাও | | spawn_task | dol_chalu | দল_চালু |
+| ready_task | prostut | প্রস্তুত | | sleep_task | ghumo | ঘুমো |
+| yield_task | chharo | ছাড়ো | | continue | choluk | চলুক | (target subset only) |
 
 ## 2. Types
 
@@ -83,7 +87,12 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   conformance check. Object-safety rules enforced (no associated or
   by-value-`self` methods through dyn). No bare `dyn`, no dyn fields/
   payloads/`Option<dyn>`/generic argument yet.
-- Function types only as the `thread_spawn` worker form (§8).
+- Function values `fn(P..) -> R` (0-3 scalar params, scalar
+  return), closure literals `|x: i64| -> i64 { ... }` capturing
+  enclosing i64/bool locals by copy (snapshot, heap env), named
+  functions as values. `Future<T>` / `Task<T>` (T scalar) from
+  `async fn` (§8a). Fn/Future/Task are non-Copy fat values;
+  no payloads/fields/generic arguments/references to them yet.
 
 ## 3. Expressions and statements
 
@@ -173,7 +182,21 @@ check: worker must be a safe
 bounded MPMC i64 Channel (blocks full/empty, close wakes both,
 drains then `None`). Allocator is spinlock-guarded. Limits: detach
 leaks, mutex unlock by non-owner not prevented, no scoped threads/
-closures/generic payload.
+generic payload (closures: step29, §8a).
+
+## 8a. Async/await (step29)
+
+`async fn name(scalar params) -> scalar { body }` (all spellings):
+calling it is lazy, returns `Future<T>` with arguments copied to a
+heap env; the body runs when awaited. `await expr` (async fns
+only) and `block_on(expr)` (sync) consume a `Future<T>`/`Task<T>`
+and yield `T`. `spawn_task(future) -> Task<T>` runs the future on
+a real thread (clone+futex); awaiting/blocking on a Task joins.
+`ready_task(v)`, `sleep_task(ms) -> Future<i64>` (returns ms),
+`yield_task() -> Future<i64>` (0). Honest executor model: lazy
+futures run on the awaiting thread, sleep blocks that thread,
+await on Task blocks the joiner; no stackless state machine,
+cancellation, waker or select yet. Env/task memory is arena.
 
 ## 9. Targets and CLI
 
@@ -231,7 +254,8 @@ is a breaking change under `STABILITY.md`.
   (`thamo`/`থামো`, `choluk`/`চলুক` there); the main x86-64 language
   has no loop-exit statement yet — use a condition or `return`.
 - No struct return, no `&bool`, no generic methods, no associated
-  types/supertraits, no enum impls, no Drop, no closures, no
+  types/supertraits, no enum impls, no Drop, closure capture
+  scalar by-copy only, async executor not stackless (§8a), no
   raw-pointer type, no float type, no net in std, no package
   registry, `fmt` not a reindenter, ARM64 not run-verified (no qemu
   on the dev VM), target subset lacks most of the language.
