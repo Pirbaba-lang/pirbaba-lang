@@ -13342,7 +13342,7 @@ unsafe fn lsp_server() -> i64 {
     if lsp_word_eq(method, mlen, str_ptr("initialize")) == 1 {
       lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
       lsp_putn(st, id);
-      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.4.0\"}}}"));
+      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.5.0\"}}}"));
       lsp_send(st);
     }
     if lsp_word_eq(method, mlen, str_ptr("textDocument/didOpen")) == 1 {
@@ -13442,20 +13442,20 @@ unsafe fn lsp_server() -> i64 {
   return 0;
 }
 unsafe fn main() -> i64 {
-  if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.4.0\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt [file] | version\n")); return 1; }
+  if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt [file] | version\n")); return 1; }
   let mut cli_mode: i64 = 0;
   let mut cli_lang: i64 = 0;
   let mut inpath: i64 = arg(1);
   let mut cli_out: i64 = 0;
   let mut run_first: i64 = argc();
-  if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.4.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.4.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.4.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.4.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.4.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\ntargets: pirbaba build --target arm64|wasm [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.4.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output\nlokkho: pirbaba banao --lokkho arm64|wasm [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.4.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.4.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\ntargets: pirbaba build --target arm64|wasm [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output\nlokkho: pirbaba banao --lokkho arm64|wasm [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\n")); return 0; }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { cli_lang = 1; }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { cli_lang = 2; }
   if cli_eq(arg(1), str_ptr("fmt")) == 1 { cli_lang = 0; }

@@ -2,7 +2,7 @@
 
 Status: **DRAFT for freeze** (step27, 2026-12-18). This document describes
 the language as implemented by both compilers (stage0 assembly seed and
-stage1 self-hosted) at v0.4.0 + step26/27, verified by `tests/run.sh`
+stage1 self-hosted) at v0.5.0 (steps through 29), verified by `tests/run.sh`
 (399 tests) and the fuzz gate (`tests/fuzz.sh`). It becomes normative
 when the project owner ratifies it; until then, where this document and
 the test suite disagree, the test suite is the evidence and this

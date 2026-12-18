@@ -627,3 +627,17 @@ single-binary 354ms (compiler grew). Honest executor: lazy future
 runs on awaiting thread, sleep blocks it, await Task joins; no
 stackless state machine/cancellation/waker/select; capture scalar
 by-copy only; env/task arena never freed.
+
+Release v0.5.0 (2026-12-18): VERSION bumped 0.4.0 -> 0.5.0
+(VERSION, pirbaba.toml, README, LANGUAGE/STABILITY, VSCode
+extension, stage1 CLI/LSP strings). 434 tests,
+stage2==stage3 ELF+asm byte-identical. Bench median of 3 full
+runs (each median-of-21, spawn included), per-bench median
+ratios vs gcc-O2 (fib/matrix/sort/primes/stdlib/threads/async):
+stage0 0.877/0.942/1.002/0.829/1.063/1.045/0.865, geomean of
+medians 0.942x; stage1 0.942/0.909/0.978/0.854/1.158/1.056/
+0.716, geomean of medians 0.935x. Sort/stdlib/threads remain
+at or slower than C on median, honestly; VM noise is large
+(one stage1 matrix run measured 0.458x). Compile fib
+single-binary median 7.7ms vs gcc 87.7ms (~11x faster compile);
+stage1 self single-binary median 354ms.
