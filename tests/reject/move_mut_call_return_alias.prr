@@ -1,0 +1,2 @@
+fn idm(m: &mut i64) -> &mut i64 { return m; }
+fn main() -> i64 { let mut x: i64 = 40; let m: &mut i64 = &mut x; let n: &mut i64 = idm(m); *m = *m + 1; *n = *n + 1; return x; }

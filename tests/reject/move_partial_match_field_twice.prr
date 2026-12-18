@@ -1,0 +1,2 @@
+struct Wrap { opt: Option<i64>, tag: i64 }
+fn main() -> i64 { let w: Wrap = Wrap { opt: Some(42), tag: 1 }; match w.opt { Some(v) => { } None => { } } match w.opt { Some(v) => { return v; } None => { return 0; } } }

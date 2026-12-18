@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut y: i64 = 0; let mut r: &i64 = &y; if true { let g: i64 = 42; r = &g; } return *r; }

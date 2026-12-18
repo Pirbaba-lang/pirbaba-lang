@@ -139,12 +139,29 @@ Checked in **both** compilers, diagnostics trilingual with
   of immutable, `&mut self` method on immutable receiver are errors.
 - Borrow checking: shared XOR mutable; call-argument borrows release
   after the call; last-use (NLL-style) release — mutation after the
-  borrow's last use compiles, live-borrow conflicts reject.
+  borrow's last use compiles, live-borrow conflicts reject. Since
+  step37 borrow/move state is CFG-joined in both compilers:
+  `if`/`else` and `match` arms snapshot/restore/join (moved/mut/
+  field-mask OR, shared max, holder targets union up to 4);
+  `while` joins entry/body/`break` states and rejects a loop-carried
+  move that is not revived by body/`continue` end. Block-scoped
+  holders release at block exit. A borrow of a block-local assigned
+  to an outer holder is a compile error (scope-depth check, field
+  and call-return borrows included). Earlier bare holder call
+  arguments are pinned: a later `&mut` argument cannot release them.
 - Move semantics: struct/enum/Option/Result/`&mut` are non-Copy
   (bare-variable let/assign/return, match scrutinee, struct-literal
   field init and constructor payload move since step36);
   use-after-move is an error, reassignment revives. i64/bool/`&T`/
-  `&str` are Copy.
+  `&str` are Copy. Partial moves (step37): moving a non-Copy field
+  out (`let g = w.inner;`, assign/return/struct-literal/ctor/match
+  scrutinee positions) marks that top-level field moved — reusing
+  it or the whole owner is an error, other fields stay usable,
+  field assignment revives it; droppable-field partial move stays
+  rejected. Call arguments: bare (or parenthesised) Future/fn/Task
+  arguments move; a bare `&mut` holder passed to a `&mut`-returning
+  function transfers (holder moved, result borrows the same target),
+  to other functions it is a reborrow and stays usable after.
 - Drop (step36): compiler-known trait `Drop`/`FeleDao`/`ফেলেদাও`,
   method `drop`/`fele_dao`/`ফেলে_দাও`, signature exactly
   `fn drop(&mut self) -> i64`, safe only, no trait declaration
@@ -176,10 +193,20 @@ Checked in **both** compilers, diagnostics trilingual with
   checks may be elided by interval analysis; semantics unchanged.
 - No null; absence is `Option`. No garbage collector.
 
-Honest limits of the safety proof today: NLL is last-use textual scan,
-not Polonius/CFG; move tracking covers bare-variable forms (let/
-assign/return/match/struct-literal field/constructor payload),
-not partial moves (rejected for droppable fields) or call args.
+Honest limits of the safety proof today: state joins are CFG-shaped
+(step37) but NLL liveness is still a last-use textual scan, not
+Polonius — the conditional-borrow case (mutate in one arm, borrow
+used only in the other) still false-rejects, disjoint-field borrows
+(`&p.x` + `&mut p.y`) reject at whole-variable granularity, and
+holder targets cap at 4 (overflow leaks borrow counts
+conservatively). Loop-carried check is literal: move-then-`break`
+without revive rejects even if the break is unconditional.
+Partial-move mask is top-level-field only (parenthesised/call-arg/
+array-element field moves unmarked; through `&Struct` owner only
+the droppable check applies). Dangling check covers let/assign/
+field-assign holders, not a borrow stored via struct-literal/ctor
+into a pre-existing outer owner. Pinning covers earlier holder
+args only (`f(&mut x, r)` order slips).
 Std owner
 fields are `priv` since step35, so safe code cannot forge
 Vec/Map/Box/String/Thread/Mutex/Channel/Tcp* by writing fields;

@@ -1,0 +1,3 @@
+struct P { x: i64 }
+enum E { A(i64), B }
+fn main() -> i64 { let mut p: P = P { x: 1 }; let e: E = E::A(1); match e { E::A(v) => { let q: P = p; } E::B => { p = P { x: 42 }; } } return p.x; }

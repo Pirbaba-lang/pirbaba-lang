@@ -1,0 +1,2 @@
+struct P { x: i64 }
+fn main() -> i64 { let mut p: P = P { x: 1 }; if true { let q: P = p; } else { p = P { x: 42 }; } return p.x; }

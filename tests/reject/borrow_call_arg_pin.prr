@@ -1,0 +1,2 @@
+fn f(r: &i64, m: &mut i64) -> i64 { *m = 42; return *r; }
+fn main() -> i64 { let mut x: i64 = 1; let r: &i64 = &x; return f(r, &mut x); }

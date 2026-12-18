@@ -1,0 +1,3 @@
+async fn job(x: i64) -> i64 { return x; }
+fn take(f: Future<i64>) -> i64 { return block_on(f); }
+fn main() -> i64 { let fut: Future<i64> = job(21); let a: i64 = take((fut)); let b: i64 = take(fut); return a + b; }

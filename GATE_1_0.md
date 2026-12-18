@@ -62,11 +62,15 @@ Owner decisions (cannot be closed by code):
    allocator free/reuse landed step36, limits in LANGUAGE.md §4/§7.)
 
 Safety proof gaps (measured target, not yet proof):
-3. Borrow/move checking is a basic slice: NLL is last-use textual
-   scan (not Polonius/CFG), move tracking covers bare-variable
-   forms incl. struct-literal field + constructor payload (step36),
-   not partial moves (droppable-field partial move rejected) or
-   call args; conditional move leaks (no runtime drop flags).
+3. Borrow/move checking improved step37 (CFG snapshot/join for
+   if/match/while+break/continue, partial-move field mask,
+   call-arg pinning + `&mut` transfer, dangling scope-depth,
+   block-exit holder release; 13 new rejects + trilingual cfg
+   cases, both compilers) but is still not a proof: NLL liveness
+   is last-use textual scan (not Polonius; conditional-borrow and
+   disjoint-field false rejects), holder targets cap at 4,
+   partial mask top-level only, conditional move leaks (no
+   runtime drop flags).
 4. Owner forge via fields is closed (step35): std owner fields are
    `priv`, literal/read/write/borrow from another file is a
    trilingual compile error in both compilers. Remaining bridges:

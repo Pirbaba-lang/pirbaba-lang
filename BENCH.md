@@ -771,3 +771,22 @@ stage1 self single-binary 420-433ms. Allocator micro (1M pairs,
 64 B): alloc+free ~79ms, alloc-only chunk bump ~103ms (was
 ~1302ms arena brk-per-alloc), glibc malloc/free ~1ms -- spinlock
 + zeroing + no tcache, honestly slower than glibc.
+
+Step37 borrow CFG (2026-12-18): CFG snapshot/join borrow/move
+state (if/match/while+break/continue), partial-move field mask,
+call-arg pinning + &mut transfer, dangling scope-depth, block-exit
+holder release, both compilers. Checker-only: stage0 output
+byte-identical on all previously-compiling examples/cases and
+stage1 source. 600 tests (13 new rejects x2 compilers, cfg
+trilingual x stage0/stage1/single-binary), stage2==stage3 asm+ELF
+byte-identical. Bench two full runs (median-of-21 per bench):
+run1 ratios stage0 fib/matrix/sort/primes/stdlib/threads/async
+1.001/0.944/1.066/0.836/1.055/1.115/0.788 geomean 0.965x,
+stage1 geomean 0.924x; run2 stage0 geomean 0.970x (stdlib 1.078,
+async 1.048), stage1 0.947x (threads 1.038, async 1.075).
+Per-bench >1.00 crossings are the same VM-noise pattern as
+step33-36, honestly not uniformly <=1.00; checker change adds no
+runtime code. Compile fib single-binary 7.9-8.2ms vs gcc 89.2ms;
+stage1 self single-binary 484-488ms (was 420-433ms step36;
+compiler source +~950 lines and O(vars) snapshot per CFG
+construct).

@@ -1,0 +1,28 @@
+kathamo P { x: songkhya }
+kathamo Inner { v: songkhya }
+kathamo Wrap { inner: Inner, tag: songkhya }
+talika E { A(songkhya), B }
+kaj idm(m: &bodlano songkhya) -> &bodlano songkhya { ferot m; }
+kaj mul() -> songkhya {
+  dhoro bodlano p: P = P { x: 1 };
+  jodi sotto { dhoro q: P = p; jodi q.x != 1 { ferot 1; } } nahole { dhoro q: P = p; jodi q.x != 1 { ferot 2; } }
+  p = P { x: 40 };
+  dhoro e: E = E::A(1);
+  milao e { E::A(v) => { dhoro q: P = p; jodi q.x + v != 41 { ferot 3; } } E::B => { dhoro q: P = p; jodi q.x != 40 { ferot 4; } } }
+  p = P { x: 42 };
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 2 { dhoro q: P = p; jodi q.x != 42 { ferot 5; } p = P { x: 42 }; i = i + 1; }
+  dhoro bodlano w: Wrap = Wrap { inner: Inner { v: 40 }, tag: 2 };
+  dhoro g: Inner = w.inner;
+  jodi g.v + w.tag != 42 { ferot 6; }
+  w.inner = Inner { v: 42 };
+  jodi w.inner.v != 42 { ferot 7; }
+  dhoro bodlano x: songkhya = 40;
+  jodi sotto { dhoro r: &songkhya = &x; jodi *r != 40 { ferot 8; } }
+  x = 41;
+  dhoro m: &bodlano songkhya = &bodlano x;
+  dhoro n: &bodlano songkhya = idm(m);
+  *n = *n + 1;
+  jodi x != 42 { ferot 9; }
+  ferot p.x;
+}

@@ -1,0 +1,2 @@
+struct P { x: i64 }
+fn main() -> i64 { let p: P = P { x: 42 }; let mut i: i64 = 0; while i < 2 { let q: P = p; i = i + 1; } return 42; }
