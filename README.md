@@ -518,3 +518,24 @@ remain (stdlib/threads, VM noise). Compile fib single-binary
 passed. Verdict stays **NOT_READY** for 1.0 — next gaps: target
 run-verification, owner ratification, remaining SOUNDNESS.md
 non-claims.
+
+## Inline bug (step45)
+The step44 stage1 inline miscompile is fixed at the root: the
+idir shadow scan computed identifier length by jumping to the
+argument end, so a general inline argument mentioning a callee
+param name (`lv_byte(g, i + n)`) was not detected and read the
+unassigned inline param instead of the caller variable. Stage0's
+scan was already correct. All step44 workarounds are removed
+(no-inline padding comments; `lv_ident_len` direct checks), and
+`tests/cases/ident_len_inline.prr` plus trilingual
+`inline_shadow_{en,bn,banglish}` cases run under stage0, stage1,
+and the single binary. Bench two full runs (median-of-21):
+geomean stage0 0.867/0.866x, stage1 0.898/0.876x vs gcc -O2;
+per-bench crossings above 1.00 remain (stdlib/threads, VM
+noise). Compile fib single-binary 8.1-8.2ms vs gcc
+84.8-86.4ms; stage1 self single-binary 749-759ms (helpers
+inline again in the compiler itself).
+749 tests, stage2==stage3 asm+ELF byte-identical.
+Verdict stays **NOT_READY** for 1.0 — next gaps: target
+run-verification, owner ratification, remaining SOUNDNESS.md
+non-claims.

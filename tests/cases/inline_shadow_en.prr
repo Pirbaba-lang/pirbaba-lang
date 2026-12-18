@@ -1,0 +1,20 @@
+// step45: inline general args mentioning a callee param name must
+// read the caller variable, not the not-yet-assigned inline param.
+fn pick(a: i64, b: i64) -> i64 { if b > 5 { return a + b; } return a + 1; }
+fn pick3(a: i64, b: i64, c: i64) -> i64 { if c > 2 { return a + b + c; } return a; }
+fn total(a: i64, b: i64) -> i64 {
+  let mut i: i64 = 0;
+  let mut s: i64 = 0;
+  while i < 4 {
+    s = s + pick(a + i, i);
+    s = s + pick(i, a + i + 10);
+    s = s + pick3(i, b + i, i + 1);
+    s = s + pick3(b + i, i, a - i);
+    i = i + 1;
+  }
+  return s;
+}
+fn main() -> i64 {
+  if total(10, 20) != 326 { return total(10, 20) % 100; }
+  return 42;
+}

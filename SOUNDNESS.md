@@ -10,8 +10,8 @@ diagnostic in both compilers, `tests/runtime_fail/*.prr` must trap
 fuzz plus release-surface consistency. Stage2 == stage3
 byte-identical (assembly and ELF) is part of the suite.
 
-"Memory-safe as Rust" is the measured target. This document is not
-a machine-checked proof and does not claim full Polonius.
+"Memory-safe as Rust" is the measured target. This document is
+not a machine-checked proof and does not claim full Polonius.
 
 ## 1. Safety invariants (safe code)
 

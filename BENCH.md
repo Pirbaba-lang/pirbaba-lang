@@ -927,3 +927,22 @@ single-binary 726-733ms (was 676-677ms step43; liveness code
 in stage1 source).
 738 tests, stage2==stage3 asm+ELF byte-identical, conformance
 (suite + deep fuzz + surface) passed.
+
+Step45 inline bug (2026-12-19): stage1 idir shadow scan fixed
+(identifier-end scan jumped to arg end, so a general inline arg
+mentioning a callee param name, e.g. lv_byte(g, i + n), read the
+unassigned inline param instead of the caller variable; stage0
+scan was already correct). Step44 workarounds removed: 12
+no-inline padding comments deleted and lv_ident_len restored to
+nested is_ident_byte(lv_byte(..)), so the small helpers inline
+again. Two full runs (median-of-21 per bench): run1 ratios stage0
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.900/0.904/0.955/0.827/1.029/1.008/0.505/0.949 geomean
+0.867x, stage1 geomean 0.898x; run2 stage0
+0.911/0.920/0.904/0.838/1.047/1.021/0.488/0.960 geomean
+0.866x, stage1 geomean 0.876x. Per-bench crossings above 1.00
+remain (stdlib/threads, VM noise). Compile fib single-binary
+8.1-8.2ms vs gcc 84.8-86.4ms; stage1 self single-binary
+749-759ms (was 726-733ms step44; helpers inline again in the
+compiler itself, more expansion work despite smaller source).
+749 tests, stage2==stage3 asm+ELF byte-identical.
