@@ -85,8 +85,8 @@ Single binary `pirbaba` (0.5.0, `VERSION`): `pirbaba version|help`,
 output; see repo root and `examples/hello/`). `run` propagates the child
 exit code; `test` passes on exit 0 or 42; `check` compiles to /dev/null;
 `fmt` reindents by brace depth (step33, string/comment-aware,
-idempotent) plus trailing trim, blank collapse, final newline. No dependency resolution or
-registry yet: manifest is local build config only.
+idempotent) plus trailing trim, blank collapse, final newline.
+Dependencies + local registry landed step43 (see below).
 Release: `sh scripts/release.sh` builds the single binary, verifies
 stage2==stage3, packages `dist/pirbaba-<version>-linux-x86_64.tar.gz`
 (binary + std + examples + docs) and writes/verifies `dist/SHA256SUMS`.
@@ -460,6 +460,37 @@ thread cost (C bench still pthread_create/join x50), not pure
 codegen. Compile fib single-binary 8.0-8.2ms vs gcc
 84.0-84.3ms; stage1 self single-binary 627-633ms.
 713 tests, stage2==stage3 asm+ELF byte-identical.
-Verdict stays **NOT_READY** for 1.0 — next gaps: package
-registry, borrow/move proof, target run-verification, owner
-ratification.
+
+## Package registry (step43)
+`pirbaba.toml` gains `[dependencies]`: `foo = "^1.0.0"` (caret
+default; also `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
+`bar = { path = "../bar" }`. CLI trilingual 1:1:1:
+`add|jog|যোগ <name>[@<req>]`, `fetch|ano|আনো`,
+`publish|prokash|প্রকাশ`, `update|halnagad|হালনাগাদ`, with
+`--registry|--bhandar|--ভাণ্ডার <path>` (else manifest
+`[registry] path`, else `PIRBABA_REGISTRY`, else
+`.pirbaba-registry`). The registry is a local directory
+`<registry>/<name>/<version>/`; published versions are
+immutable (duplicate publish rejects). Resolution picks the
+highest version satisfying every requirement (transitive
+included, one version per name), writes `pirbaba.lock` with
+sha256 tree checksums, and fetches into `vendor/<name>/`;
+tampered registry content fails checksum verification.
+`build|run|test|check` auto-fetch when dependencies exist;
+`use <name>;` resolves `vendor/<name>/src/lib.prr` in both
+compilers (stage0 asm + stage1). Library entry must be
+`src/lib.prr` to publish. Honest limits: local-directory
+registry only (no network/HTTP, no signing/owners/yank),
+single version per name (no multi-version graph), package
+files are `.prr/.toml/.md/.txt/LICENSE` only, no build
+scripts/features/workspaces. Fn cap raised 512 -> 1024 in
+both compilers (stage1 source passed 512 fns).
+Bench two full runs (median-of-21): 8-bench geomean stage0
+0.870/0.885x, stage1 0.851/0.879x vs gcc -O2; per-bench
+crossings above 1.00 remain (stdlib/threads, VM noise).
+Compile fib single-binary 7.9-8.0ms vs gcc 84.6-84.8ms;
+stage1 self single-binary 676-677ms (was 627-633ms step42;
+registry code in stage1).
+723 tests, stage2==stage3 asm+ELF byte-identical.
+Verdict stays **NOT_READY** for 1.0 — next gaps: borrow/move
+proof, target run-verification, owner ratification.

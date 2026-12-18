@@ -264,6 +264,78 @@ ROOT=$PWD
 if (cd "$TMP/winproj" && "$TMP/pirbaba" --target windows "$ROOT/examples/target_en.prr" && test -f a.exe); then
   pass=$((pass+1)); echo "ok windows default output a.exe"
 else fail=$((fail+1)); echo "FAIL windows default output"; fi
+# ---- step43 package registry: deps/lockfile/local registry trilingual ----
+mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
+printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"
+printf 'fn bar_value() -> i64 { return 2; }\n' > "$TMP/reg/bar/src/lib.prr"
+printf '[package]\nname = "foo"\nversion = "1.0.0"\nentry = "src/lib.prr"\n\n[dependencies]\nbar = "^1.0.0"\n' > "$TMP/reg/foo/pirbaba.toml"
+printf 'use bar;\nfn foo_value() -> i64 { return 40 + bar_value(); }\n' > "$TMP/reg/foo/src/lib.prr"
+if (cd "$TMP/reg/bar" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/foo" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/foo/pirbaba.toml" \
+   && (cd "$TMP/reg/foo" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && sed -i 's/^version = "1.1.0"/version = "2.0.0"/' "$TMP/reg/foo/pirbaba.toml" \
+   && printf 'use bar;\nfn foo_value() -> i64 { return 1; }\n' > "$TMP/reg/foo/src/lib.prr" \
+   && (cd "$TMP/reg/foo" && "$TMP/pirbaba" publish --registry ../registry >/dev/null); then
+  pass=$((pass+1)); echo "ok registry publish bar/foo 1.0.0/1.1.0/2.0.0"
+else fail=$((fail+1)); echo "FAIL registry publish"; fi
+printf '[package]\nname = "app"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "app"\n' > "$TMP/reg/app/pirbaba.toml"
+printf 'use foo;\nfn main() -> i64 { return foo_value(); }\n' > "$TMP/reg/app/main.prr"
+if (cd "$TMP/reg/app" && "$TMP/pirbaba" add 'foo@^1.0.0' --registry ../registry >/dev/null) \
+   && grep -q 'foo = "\^1.0.0"' "$TMP/reg/app/pirbaba.toml" \
+   && grep -A1 'name = "foo"' "$TMP/reg/app/pirbaba.lock" | grep -q 'version = "1.1.0"' \
+   && grep -q 'name = "bar"' "$TMP/reg/app/pirbaba.lock" \
+   && grep -q 'checksum = "sha256:[0-9a-f]*"' "$TMP/reg/app/pirbaba.lock" \
+   && test -f "$TMP/reg/app/vendor/foo/src/lib.prr" && test -f "$TMP/reg/app/vendor/bar/src/lib.prr"; then
+  pass=$((pass+1)); echo "ok registry add caret picks 1.1.0 + transitive bar + lock checksum"
+else fail=$((fail+1)); echo "FAIL registry add/lock"; cat "$TMP/reg/app/pirbaba.lock" 2>/dev/null; fi
+if (cd "$TMP/reg/app" && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/app/app"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok registry build with vendor deps exit 42"
+  else fail=$((fail+1)); echo "FAIL registry build exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL registry build"; fi
+if (cd "$TMP/reg/app" && "$TMP/pirbabac" main.prr "$TMP/reg/app0.s") && as "$TMP/reg/app0.s" -o "$TMP/reg/app0.o" && ld "$TMP/reg/app0.o" -o "$TMP/reg/app0"; then
+  set +e; "$TMP/reg/app0"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok registry stage0 vendor module resolution exit 42"
+  else fail=$((fail+1)); echo "FAIL registry stage0 exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL registry stage0 compile"; fi
+mkdir -p "$TMP/reg/app2"
+cp "$TMP/reg/app/main.prr" "$TMP/reg/app/pirbaba.toml" "$TMP/reg/app/pirbaba.lock" "$TMP/reg/app2/"
+if (cd "$TMP/reg/app2" && "$TMP/pirbaba" আনো --ভাণ্ডার ../registry >/dev/null && "$TMP/pirbaba" বানাও >/dev/null); then
+  set +e; "$TMP/reg/app2/app"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok registry bangla fetch/build from lock exit 42"
+  else fail=$((fail+1)); echo "FAIL registry bangla exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL registry bangla fetch/build"; fi
+set +e; (cd "$TMP/reg/foo" && sed -i 's/^version = "2.0.0"/version = "1.1.0"/' pirbaba.toml && "$TMP/pirbaba" publish --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry duplicate publish rejected (immutable)"
+else fail=$((fail+1)); echo "FAIL registry duplicate publish rc=$rc"; fi
+printf 'fn bar_value() -> i64 { return 99; }\n' > "$TMP/reg/registry/bar/1.0.0/src/lib.prr"
+rm -rf "$TMP/reg/app2/vendor"
+set +e; (cd "$TMP/reg/app2" && "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+printf 'fn bar_value() -> i64 { return 2; }\n' > "$TMP/reg/registry/bar/1.0.0/src/lib.prr"
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry tampered content checksum rejected"
+else fail=$((fail+1)); echo "FAIL registry tamper rc=$rc"; fi
+mkdir -p "$TMP/reg/app3"
+printf '[package]\nname = "app3"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "app3"\n\n[dependencies]\nbar = { path = "../bar" }\n' > "$TMP/reg/app3/pirbaba.toml"
+printf 'use bar;\nfn main() -> i64 { return 40 + bar_value(); }\n' > "$TMP/reg/app3/main.prr"
+if (cd "$TMP/reg/app3" && "$TMP/pirbaba" fetch >/dev/null) && grep -q 'source = "path:../bar"' "$TMP/reg/app3/pirbaba.lock"; then
+  set +e; (cd "$TMP/reg/app3" && "$TMP/pirbaba" run >/dev/null); rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok registry path dependency fetch/run exit 42"
+  else fail=$((fail+1)); echo "FAIL registry path dep exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL registry path dep fetch"; fi
+sed -i 's/^version = "1.1.0"/version = "1.2.0"/' "$TMP/reg/foo/pirbaba.toml"
+printf 'use bar;\nfn foo_value() -> i64 { return 40 + bar_value(); }\n' > "$TMP/reg/foo/src/lib.prr"
+if (cd "$TMP/reg/foo" && "$TMP/pirbaba" prokash --bhandar ../registry >/dev/null) \
+   && (cd "$TMP/reg/app" && "$TMP/pirbaba" ano --bhandar ../registry >/dev/null) \
+   && grep -A1 'name = "foo"' "$TMP/reg/app/pirbaba.lock" | grep -q 'version = "1.1.0"' \
+   && (cd "$TMP/reg/app" && "$TMP/pirbaba" halnagad --bhandar ../registry >/dev/null) \
+   && grep -A1 'name = "foo"' "$TMP/reg/app/pirbaba.lock" | grep -q 'version = "1.2.0"'; then
+  pass=$((pass+1)); echo "ok registry banglish publish/fetch keeps lock, update moves to 1.2.0"
+else fail=$((fail+1)); echo "FAIL registry update"; fi
+set +e; (cd "$TMP/reg/app" && "$TMP/pirbaba" add 'nosuchpkg@^1.0.0' --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry unknown package add rejected"
+else fail=$((fail+1)); echo "FAIL registry unknown add rc=$rc"; fi
+
 # ---- step27 fuzz gate: adversarial inputs, no signal/hang/trap ----
 if sh tests/fuzz.sh 200 20261218 > "$TMP/fuzz.log" 2>&1; then
   pass=$((pass+1)); echo "ok fuzz gate ($(tail -1 "$TMP/fuzz.log"))"

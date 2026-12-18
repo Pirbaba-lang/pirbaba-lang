@@ -57,7 +57,10 @@ Owner decisions (cannot be closed by code):
    associated types, supertraits, enum + generic impls landed
    both compilers, 660 tests) include: closure capture
    scalar by-copy only, async cancellation/select absent, no
-   package registry. (Stackless async landed step42: poll/waker
+   network registry/signing. (Package registry landed step43:
+   local-directory registry, deps/lockfile/sha256/vendor fetch,
+   trilingual add/fetch/publish/update, 723 tests; limits in
+   LANGUAGE.md §9. Stackless async landed step42: poll/waker
    executor + heap state machines both compilers; limits in
    LANGUAGE.md §8a. Raw pointers landed step41: *mut/*const
    both compilers, unsafe-only deref/arith/cast, 700 tests;

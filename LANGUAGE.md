@@ -405,7 +405,22 @@ payloads/fields/array elements/generic arguments/references.
   `check` compiles to /dev/null; `fmt` reindents by brace depth
   (2 spaces/level, string/comment-aware, idempotent; step33)
   plus trailing trim, blank collapse, final newline.
-  No dependency resolution/registry yet.
+- Packages (step43): `[dependencies]` in `pirbaba.toml`,
+  `name = "^1.2.0"` (caret default; `~`, `=`, `>=`, `>`, `<=`,
+  `<`, `*`) or `name = { path = "../foo" }`. Commands
+  `add|jog|যোগ`, `fetch|ano|আনো`, `publish|prokash|প্রকাশ`,
+  `update|halnagad|হালনাগাদ` with
+  `--registry|--bhandar|--ভাণ্ডার <path>` (else `[registry] path`,
+  else `PIRBABA_REGISTRY`, else `.pirbaba-registry`). Local
+  directory registry `<registry>/<name>/<version>/`, immutable
+  versions, highest-satisfying resolution (transitive, one
+  version per name), `pirbaba.lock` with sha256 tree checksums,
+  fetch into `vendor/<name>/`, checksum-verified.
+  `build|run|test|check` auto-fetch; `use <name>;` resolves
+  `vendor/<name>/src/lib.prr` in both compilers. Publish
+  requires library entry `src/lib.prr`. Limits: no network
+  registry/signing/yank, no multi-version graph, no build
+  scripts/features/workspaces.
 
 ## 10. Diagnostics
 
@@ -423,7 +438,7 @@ Exceeding a limit is a clean compile error, never a crash:
 
 - Parse nesting depth <= 256 (expressions, blocks, types combined).
 - Integer literal <= i64 max (§1).
-- Array length <= 64; functions <= 512 (stage1) — stage0 seed caps
+- Array length <= 64; functions <= 1024 (both compilers, step43) — stage0 seed caps
   may be lower; the single binary is the reference compiler.
 - Expanded source (after module splice) <= 4 MiB; module depth <= 16.
 - Argument words <= 6 (x86-64), <= 8 (ARM64/Wasm subset).
@@ -440,8 +455,9 @@ is a breaking change under `STABILITY.md`.
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
 - Closure capture scalar by-copy only, async has no
-  cancellation/select/user poll API (§8a), no package
-  registry, ARM64 not run-verified (no qemu
+  cancellation/select/user poll API (§8a), package registry
+  is local-directory only (no network/signing; step43),
+  ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.

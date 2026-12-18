@@ -295,7 +295,8 @@ emitfnlabel: # rax ptr rdx len ; main aliases -> main, else fn_<hash>
 # top level into expbuf before parsing, each file once (dedup by
 # st_dev+st_ino, so repeats/cycles splice once). Search order:
 # <dir>/<path>.prr, <dir>/std/<name>.prr, std/<name>.prr (cwd),
-# <dir>/../std/<name>.prr; <path> is the :: path as directories,
+# <dir>/../std/<name>.prr, then vendor/<name>/src/lib.prr and
+# vendor/<name>/lib.prr (step43 fetched deps; <dir>, cwd, <dir>/../../); <path> is the :: path as directories,
 # <name> its last segment, <dir> the importing file's directory.
 mod_die_syntax: # rdi buf rsi off
     lea m_syn_en(%rip),%rax; mov %rax,err_en(%rip)
@@ -476,11 +477,27 @@ mod_splice: # rdi seglen rsi depth -> rax 1 spliced / 0 already seen
     mov %rsi,%rax; shl $13,%rax; lea pathbufs(%rip),%rcx; add %rcx,%rax
     mov %rax,-80(%rbp); lea 4096(%rax),%rax; mov %rax,-72(%rbp)
 mod_spl_loop:
-    cmpq $4,-24(%rbp); jae mod_spl_notfound
+    cmpq $10,-24(%rbp); jae mod_spl_notfound
     movq $0,-32(%rbp)
     cmpq $0,-24(%rbp); je mod_spl_dir
     cmpq $1,-24(%rbp); je mod_spl_dirstd
     cmpq $2,-24(%rbp); je mod_spl_std
+    cmpq $3,-24(%rbp); je mod_spl_dotdot
+    cmpq $6,-24(%rbp); je mod_spl_vendor
+    cmpq $7,-24(%rbp); je mod_spl_vendor
+    cmpq $8,-24(%rbp); jae mod_spl_dotdot_vendor
+    # which 4,5: <dir>vendor/
+    mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; mov sp_dir(%rip),%rdx
+    mov sp_dirlen(%rip),%rcx; call mod_putn; mov %rax,-32(%rbp)
+mod_spl_vendor:
+    mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; lea s_vendor_slash(%rip),%rdx
+    call mod_puts; mov %rax,-32(%rbp); jmp mod_spl_tail
+mod_spl_dotdot_vendor:
+    mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; mov sp_dir(%rip),%rdx
+    mov sp_dirlen(%rip),%rcx; call mod_putn; mov %rax,-32(%rbp)
+    mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; lea s_dotdot_vendor(%rip),%rdx
+    call mod_puts; mov %rax,-32(%rbp); jmp mod_spl_tail
+mod_spl_dotdot:
     mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; mov sp_dir(%rip),%rdx
     mov sp_dirlen(%rip),%rcx; call mod_putn; mov %rax,-32(%rbp)
     mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; lea s_dotdot_std(%rip),%rdx
@@ -503,8 +520,19 @@ mod_spl_tail:
 21: inc %r9; jmp 2b
 3:  add %r8,%rdx; sub %r8,%rcx
 1:  mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; call mod_putn; mov %rax,-32(%rbp)
+    cmpq $4,-24(%rbp); jb mod_spl_sfx_prr
+    cmpq $5,-24(%rbp); je mod_spl_sfx_lib
+    cmpq $7,-24(%rbp); je mod_spl_sfx_lib
+    cmpq $9,-24(%rbp); je mod_spl_sfx_lib
+    mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; lea s_src_lib(%rip),%rdx
+    call mod_puts; mov %rax,-32(%rbp); jmp mod_spl_sfx_done
+mod_spl_sfx_lib:
+    mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; lea s_lib(%rip),%rdx
+    call mod_puts; mov %rax,-32(%rbp); jmp mod_spl_sfx_done
+mod_spl_sfx_prr:
     mov -72(%rbp),%rdi; mov -32(%rbp),%rsi; lea s_dot_prr(%rip),%rdx
     call mod_puts; mov %rax,-32(%rbp)
+mod_spl_sfx_done:
     cmp $0,%rax; jl mod_spl_next
     mov -72(%rbp),%rdi; movb $0,(%rdi,%rax)
     mov $2,%rax; xor %rsi,%rsi; xor %rdx,%rdx; syscall
@@ -3380,7 +3408,7 @@ register_fn: # rax ptr rdx len, param_count/param_types/fn_ret_type globals
     mov 320(%rsi),%rax; cmp fn_sret_size(%rip),%rax; jne die_type
     mov 24(%rsi),%rax; cmp param_count(%rip),%rax; jne die_type
 206: movq $1,184(%rsi); mov $-1,%rbx; jmp 21f
-20: mov fncount(%rip),%rbx; cmp $512,%rbx; jae die
+20: mov fncount(%rip),%rbx; cmp $1024,%rbx; jae die
     lea fns(%rip),%rsi; mov %rbx,%rax; imul $384,%rax; add %rax,%rsi
     movq $1,184(%rsi); cmpq $0,fn_is_decl(%rip); je 21f; movq $0,184(%rsi)
 21:
@@ -12450,6 +12478,10 @@ s_slash: .asciz "/"
 s_std_slash: .asciz "std/"
 s_dotdot_std: .asciz "../std/"
 s_dot_prr: .asciz ".prr"
+s_vendor_slash: .asciz "vendor/"
+s_dotdot_vendor: .asciz "../../vendor/"
+s_src_lib: .asciz "/src/lib.prr"
+s_lib: .asciz "/lib.prr"
 s_cmpimm_rcx: .asciz " cmpq $"
 s_comma_rcx_nl: .asciz ",%rcx\n"
 s_jae: .asciz " jae "
@@ -13305,7 +13337,7 @@ cp_trunc_out: .quad 0; cp_trunc_flush: .quad 0
 ret_jmp_start: .quad 0; ret_jmp_end: .quad 0; ret_jmp_flush: .quad 0
 inline_body_ptr: .quad 0; inline_body_len: .quad 0; inline_elig: .quad 0
 param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
-fns: .skip 512*384
+fns: .skip 1024*384
 vars: .skip 256*64
 loop_idx: .quad 0; loop_bound: .quad 0; loop_dirty: .quad 0
 parse_depth: .quad 0

@@ -892,3 +892,20 @@ single runs can still cross 1.00. Compile fib single-binary
 627-633ms (was 645-650ms step41, VM noise; executor code in
 both compilers).
 713 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step43 package registry (2026-12-18): deps + lockfile + local
+registry (add/fetch/publish/update trilingual, sha256 tree
+checksums, vendor fetch, auto-fetch on build; vendor module
+resolution in both compilers; fn cap 512 -> 1024 both
+compilers). CLI-only change, no codegen change to existing
+benches. Two full runs (median-of-21 per bench): run1 ratios
+stage0 fib/matrix/sort/primes/stdlib/threads/async/float
+0.931/1.030/0.957/0.850/1.008/1.031/0.431/0.941 geomean
+0.870x, stage1 geomean 0.851x; run2 stage0
+0.920/0.865/0.949/0.858/1.043/1.097/0.537/0.942 geomean
+0.885x, stage1 geomean 0.879x. Per-bench crossings above
+1.00 remain (stdlib/threads, VM noise); single runs can
+still cross 1.00. Compile fib single-binary 7.9-8.0ms vs
+gcc 84.6-84.8ms; stage1 self single-binary 676-677ms (was
+627-633ms step42; registry code in stage1 source).
+723 tests, stage2==stage3 asm+ELF byte-identical.
