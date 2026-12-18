@@ -239,3 +239,17 @@ cannot be struct/enum/Option/Result payloads, array elements,
 generic arguments or references; async fns are scalar-only, not
 generic/method/trait/unsafe/inline; env/task memory is arena
 (never freed); ARM64/Wasm subset rejects closures/async cleanly.
+
+## 1.0 gate audit + break/continue (step32)
+`break`/`thamo`/`থামো` and `continue`/`choluk`/`চলুক` now work in
+the main x86-64 language in both compilers (innermost loop, nested
+loops, rotated-loop continue, defers of exited scopes run, outside
+a loop is a trilingual compile error) — previously target-subset
+only. `GATE_1_0.md` is the honest 1.0 ledger: verdict **NOT_READY**
+(owner ratification of LANGUAGE.md/STABILITY.md and §12 freeze
+gaps remain; safety proof limits, target run-verification and
+per-run bench noise named there). `sh tests/conformance.sh` runs
+the full suite + deep fuzz sweep + release-surface consistency;
+the release tarball now ships LANGUAGE.md, STABILITY.md and
+GATE_1_0.md. Also fixed: an LSP hover back-scan infinite loop for
+words not at document start.

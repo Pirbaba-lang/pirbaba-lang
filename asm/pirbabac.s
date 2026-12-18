@@ -1,4 +1,11 @@
 # Pirbaba stage0 compiler, hand-written x86-64 assembly, syscalls only, no libc.
+# Step32 break/continue (break/thamo/থামো, continue/choluk/চলুক,
+# kw71/72) in main language: innermost-loop globals loop_id/rotate/
+# defer_base/cont_used saved+restored by do_while, inline expansion
+# and parse_fn; break/continue emit defers downto loop_defer_base
+# (exited scopes run theirs, outer defers do not), rotated continue
+# jumps .Lcont before the trailing condition, outside-loop is
+# die_loop (trilingual). scan_has_breakcont kills trip-count proof.
 # Step29 closures+async: fn/Future/Task fat values (kind 23/24/25,
 # %rax=code/control %rdx=env/state), capture-by-copy heap envs and
 # async futures over a header bump allocator (brk arena, futex-PI
@@ -98,6 +105,10 @@ die_literal:
     lea m_lit_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_lit_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_lit_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_loop:
+    lea m_loop_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_loop_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_loop_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 wr2: # rsi cstr -> stderr
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b
@@ -799,6 +810,7 @@ acc_proven: # rdi op -> rax 1 if trip-count bound proves accumulator add safe
     cmpq $0,scan_has_arrwrite(%rip); jne 90f
     cmpq $0,scan_has_deref(%rip); jne 90f
     cmpq $0,scan_has_unsafe(%rip); jne 90f
+    cmpq $0,scan_has_breakcont(%rip); jne 90f
     cmpq $1,scan_target_count(%rip); jne 90f
     cmpq $1,scan_target_acc(%rip); jne 90f
     # x not shadowed by let in outer body
@@ -3713,6 +3725,7 @@ pf_ok:
     movq $0,varcount(%rip); movq $1,nextslot(%rip); movq $0,maxslot(%rip)
     movq $0,regcount(%rip); movq $0,maxregcount(%rip); movq $0,force_frame(%rip); movq $0,borrowed_bitmap(%rip)
     movq $-1,loop_idx(%rip); movq $0,loop_dirty(%rip); movq $0,while_depth(%rip); movq $0,if_depth(%rip); movq $0,chk_idx(%rip)
+    movq $0,loop_id(%rip); movq $0,loop_rotate(%rip); movq $0,loop_defer_base(%rip); movq $0,loop_cont_used(%rip)
     movq $0,inline_budget(%rip); movq $0,cond_positive(%rip); movq $0,cmov_active(%rip)
     mov $40,%rdi; call expectc
     xor %rbx,%rbx
@@ -3981,6 +3994,8 @@ parse_stmt:
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
     cmp $3,%rax; je 992f
     cmp $33,%rax; je 992f
+    cmp $71,%rax; je 992f
+    cmp $72,%rax; je 992f
 991: movq $0,expr_unused(%rip)
 992:
     mov $33,%rdi; call acceptkw; test %rax,%rax; jnz do_unsafe_block
@@ -3990,6 +4005,8 @@ parse_stmt:
     mov $6,%rdi; call acceptkw; test %rax,%rax; jnz do_while
     mov $15,%rdi; call acceptkw; test %rax,%rax; jnz do_match
     mov $34,%rdi; call acceptkw; test %rax,%rax; jnz do_defer
+    mov $71,%rdi; call acceptkw; test %rax,%rax; jnz do_break
+    mov $72,%rdi; call acceptkw; test %rax,%rax; jnz do_continue
     # *r = expr ;
     mov $42,%rdi; call acceptc; test %rax,%rax; jnz do_deref_assign
     mov pos(%rip),%rax; push %rax
@@ -4087,6 +4104,23 @@ parse_stmt:
     add $24,%rsp; mov cur_assign_idx(%rip),%rax; call chk_kill_idx
     mov $59,%rdi; call expectc; ret
 
+do_break: # break/thamo/থামো ; -> defers of exited scopes, jmp .Lend<id>
+    cmpq $0,loop_id(%rip); je die_loop
+    mov loop_defer_base(%rip),%rdi; call emit_defers
+    lea s_jmp(%rip),%rsi; call emits
+    mov loop_id(%rip),%rax; lea s_Lend(%rip),%rsi; call emitlabel
+    lea s_nl(%rip),%rsi; call emits
+    mov $59,%rdi; jmp expectc
+do_continue: # continue/choluk/চলুক ; -> defers, jmp .Lcont (rotated) / .Lloop
+    cmpq $0,loop_id(%rip); je die_loop
+    mov loop_defer_base(%rip),%rdi; call emit_defers
+    lea s_jmp(%rip),%rsi; call emits
+    cmpq $0,loop_rotate(%rip); je 1f
+    movq $1,loop_cont_used(%rip)
+    mov loop_id(%rip),%rax; lea s_Lcont(%rip),%rsi; call emitlabel; jmp 2f
+1:  mov loop_id(%rip),%rax; lea s_Lloop(%rip),%rsi; call emitlabel
+2:  lea s_nl(%rip),%rsi; call emits
+    mov $59,%rdi; jmp expectc
 do_unsafe_block:
     incq unsafe_depth(%rip); call parse_block; decq unsafe_depth(%rip); ret
 do_field_assign: # stack: savedpos, ptr, len ; '.' next. Chain a.b.c = expr;
@@ -4704,6 +4738,7 @@ scan_body:
     movq $0,scan_has_call(%rip); movq $0,scan_has_borrow(%rip)
     movq $0,scan_has_arrwrite(%rip); movq $0,scan_has_deref(%rip)
     movq $0,scan_has_unsafe(%rip); movq $0,scan_overflow(%rip)
+    movq $0,scan_has_breakcont(%rip)
     movq $0,scan_target_count(%rip); movq $0,scan_target_inc(%rip)
     movq $0,scan_target_dec(%rip); movq $0,scan_target_other(%rip)
     movq $0,scan_target_nested(%rip); movq $0,scan_target_acc(%rip)
@@ -4721,7 +4756,9 @@ scan_body:
     call scan_ident_at; mov %rax,-8(%rbp); mov %rdx,-16(%rbp)
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx; mov %rax,-24(%rbp)
     lea (%rbx,%rdx),%rax; mov %rax,-32(%rbp)
-    cmpq $2,-24(%rbp); jne 11f
+    cmpq $71,-24(%rbp); je 1011f; cmpq $72,-24(%rbp); jne 1012f
+1011: movq $1,scan_has_breakcont(%rip)
+1012: cmpq $2,-24(%rbp); jne 11f
     # let: collect declared name (skip mut kw)
     mov -32(%rbp),%rbx; call scan_skip; call scan_ident_at
     test %rdx,%rdx; jz 11f
@@ -4956,7 +4993,8 @@ while_prepare:
     cmpq $0,scan_target_dec(%rip); jne 11f
     testq $1,wp_pre_flags(%rip); jz 11f
     mov wp_pre_lo(%rip),%rax; mov %rax,wp_lo(%rip); orq $1,wp_flags(%rip)
-11: # trip: init lo, top inc>=1, no other/dec
+11: # trip: init lo, top inc>=1, no other/dec, no break/continue
+    cmpq $0,scan_has_breakcont(%rip); jne 30f
     cmpq $0,scan_has_deref(%rip); jne 30f
     cmpq $0,scan_has_unsafe(%rip); jne 30f
     cmpq $0,scan_has_borrow(%rip); jne 30f
@@ -4985,7 +5023,8 @@ while_prepare:
     cmpq $0,scan_target_inc(%rip); jne 21f
     testq $2,wp_pre_flags(%rip); jz 21f
     mov wp_pre_hi(%rip),%rax; mov %rax,wp_hi(%rip); orq $2,wp_flags(%rip)
-21: cmpq $0,scan_has_deref(%rip); jne 30f
+21: cmpq $0,scan_has_breakcont(%rip); jne 30f
+    cmpq $0,scan_has_deref(%rip); jne 30f
     cmpq $0,scan_has_unsafe(%rip); jne 30f
     cmpq $0,scan_has_borrow(%rip); jne 30f
     cmpq $0,scan_target_other(%rip); jne 30f
@@ -5072,10 +5111,21 @@ do_while:
     mov 16(%rsp),%rdi; call scan_body; jmp 754f
 753: movq $1,scan_overflow(%rip)
 754: call while_enter_body
+    push loop_id(%rip); push loop_rotate(%rip)
+    push loop_defer_base(%rip); push loop_cont_used(%rip)
+    mov 144(%rsp),%rax; mov %rax,loop_id(%rip)
+    mov 32(%rsp),%rax; mov %rax,loop_rotate(%rip)
+    mov defer_count(%rip),%rax; mov %rax,loop_defer_base(%rip)
+    movq $0,loop_cont_used(%rip)
     incq while_depth(%rip); call parse_block; decq while_depth(%rip)
+    mov loop_cont_used(%rip),%rax; mov %rax,loop_cont_pending(%rip)
+    pop loop_cont_used(%rip); pop loop_defer_base(%rip)
+    pop loop_rotate(%rip); pop loop_id(%rip)
     mov 64(%rsp),%rax; call rng_kill_var
     cmpq $0,(%rsp); je 76f
-    push pos(%rip)
+    cmpq $0,loop_cont_pending(%rip); je 762f
+    mov 112(%rsp),%rax; lea s_Lcont(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits
+762: push pos(%rip)
     mov 96(%rsp),%rax; mov %rax,loop_dirty(%rip)
     mov 104(%rsp),%rax; mov %rax,loop_bound(%rip)
     mov 112(%rsp),%rax; mov %rax,loop_idx(%rip)
@@ -7243,6 +7293,10 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     mov subst_n(%rip),%rax; mov %rax,-384(%rbp)
     mov defer_count(%rip),%rax; mov %rax,-480(%rbp)
     mov defer_base(%rip),%rax; mov %rax,-488(%rbp)
+    mov loop_id(%rip),%rax; mov %rax,-552(%rbp)
+    mov loop_rotate(%rip),%rax; mov %rax,-560(%rbp)
+    mov loop_defer_base(%rip),%rax; mov %rax,-568(%rbp)
+    mov loop_cont_used(%rip),%rax; mov %rax,-576(%rbp)
     mov fn_body_end(%rip),%rax; mov %rax,-496(%rbp)
     mov cur_param_count(%rip),%rax; mov %rax,-504(%rbp)
     mov hot_depth(%rip),%rax; mov %rax,-544(%rbp)
@@ -7409,6 +7463,7 @@ idir_normal:
 207:
     mov -8(%rbp),%rax; mov 272(%rax),%rax; mov %rax,unsafe_depth(%rip)
     mov defer_count(%rip),%rax; mov %rax,defer_base(%rip)
+    movq $0,loop_id(%rip)
     mov -8(%rbp),%rax; mov 24(%rax),%rax; mov %rax,cur_param_count(%rip)
     mov -8(%rbp),%rax; mov 192(%rax),%rcx; add 200(%rax),%rcx
     mov %rcx,fn_body_end(%rip)
@@ -7416,6 +7471,10 @@ idir_normal:
     call parse_block
     mov -480(%rbp),%rax; mov %rax,defer_count(%rip)
     mov -488(%rbp),%rax; mov %rax,defer_base(%rip)
+    mov -552(%rbp),%rax; mov %rax,loop_id(%rip)
+    mov -560(%rbp),%rax; mov %rax,loop_rotate(%rip)
+    mov -568(%rbp),%rax; mov %rax,loop_defer_base(%rip)
+    mov -576(%rbp),%rax; mov %rax,loop_cont_used(%rip)
     mov -496(%rbp),%rax; mov %rax,fn_body_end(%rip)
     mov -504(%rbp),%rax; mov %rax,cur_param_count(%rip)
     mov -264(%rbp),%rax; mov %rax,unsafe_depth(%rip)
@@ -8061,6 +8120,9 @@ m_dep_bl: .asciz "basa bandha khub gobhir (shima 256)"
 m_lit_en: .asciz "integer literal out of range for i64"
 m_lit_bn: .asciz "পূর্ণসংখ্যা আক্ষরিক সংখ্যার সীমার বাইরে"
 m_lit_bl: .asciz "purnosongkhya akkhorik songkhyar shimar baire"
+m_loop_en: .asciz "break/continue outside a loop"
+m_loop_bn: .asciz "লুপের বাইরে থামো/চলুক ব্যবহার করা যাবে না"
+m_loop_bl: .asciz "loop-er baire thamo/choluk bebohar kora jabe na"
 s_sync0: .asciz "Atomic"; s_sync1: .asciz "paromanu"; s_sync2: .asciz "পরমাণু"
 s_sync3: .asciz "Mutex"; s_sync4: .asciz "tala"; s_sync5: .asciz "তালা"
 s_sync6: .asciz "Channel"; s_sync7: .asciz "channel"; s_sync8: .asciz "চ্যানেল"
@@ -8318,7 +8380,7 @@ s_immend: .asciz ",%rax\n"
 s_call: .asciz " call "
 s_testje: .asciz " test %rax,%rax\n je "
 s_jmp: .asciz " jmp "
-s_Lelse: .asciz ".Lelse"; s_Lend: .asciz ".Lend"; s_Lloop: .asciz ".Lloop"; s_Lret: .asciz ".Lret"; s_Liret: .asciz ".Liret"
+s_Lelse: .asciz ".Lelse"; s_Lend: .asciz ".Lend"; s_Lloop: .asciz ".Lloop"; s_Lret: .asciz ".Lret"; s_Liret: .asciz ".Liret"; s_Lcont: .asciz ".Lcont"
 s_prolog_head: .asciz " push %rbp\n mov %rsp,%rbp\n"
 s_pushsp: .asciz " push "
 s_push_r15: .asciz " push %r15\n"
@@ -8546,6 +8608,12 @@ kw69_2: .byte 224,166,152,224,167,129,224,166,174,224,167,139
 kw70_0: .byte 121,105,101,108,100,95,116,97,115,107
 kw70_1: .byte 99,104,104,97,114,111
 kw70_2: .byte 224,166,155,224,166,190,224,166,161,224,166,188,224,167,139
+kw71_0: .byte 98,114,101,97,107
+kw71_1: .byte 116,104,97,109,111
+kw71_2: .byte 224,166,165,224,166,190,224,166,174,224,167,139
+kw72_0: .byte 99,111,110,116,105,110,117,101
+kw72_1: .byte 99,104,111,108,117,107
+kw72_2: .byte 224,166,154,224,166,178,224,167,129,224,166,149
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -8757,6 +8825,12 @@ kwtab:
  .quad kw70_0,10,70
  .quad kw70_1,6,70
  .quad kw70_2,15,70
+ .quad kw71_0,5,71
+ .quad kw71_1,5,71
+ .quad kw71_2,12,71
+ .quad kw72_0,8,72
+ .quad kw72_1,6,72
+ .quad kw72_2,12,72
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0
@@ -8824,6 +8898,9 @@ scan_assign_ptrs: .skip 64*8; scan_assign_lens: .skip 64*8; scan_assign_count: .
 scan_let_ptrs: .skip 64*8; scan_let_lens: .skip 64*8; scan_let_count: .quad 0
 scan_has_call: .quad 0; scan_has_borrow: .quad 0; scan_has_arrwrite: .quad 0
 scan_has_deref: .quad 0; scan_has_unsafe: .quad 0; scan_overflow: .quad 0
+scan_has_breakcont: .quad 0
+loop_id: .quad 0; loop_rotate: .quad 0; loop_defer_base: .quad 0
+loop_cont_used: .quad 0; loop_cont_pending: .quad 0
 scan_target_ptr: .quad 0; scan_target_len: .quad 0; scan_target_count: .quad 0
 scan_target_inc: .quad 0; scan_target_dec: .quad 0; scan_target_other: .quad 0
 scan_target_nested: .quad 0; scan_target_acc: .quad 0; scan_body_start: .quad 0; scan_body_end: .quad 0

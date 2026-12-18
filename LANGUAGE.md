@@ -1,9 +1,11 @@
 # Pirbaba language specification (freeze draft)
 
-Status: **DRAFT for freeze** (step27, 2026-12-18). This document describes
-the language as implemented by both compilers (stage0 assembly seed and
-stage1 self-hosted) at v0.5.0 (steps through 29), verified by `tests/run.sh`
-(399 tests) and the fuzz gate (`tests/fuzz.sh`). It becomes normative
+Status: **DRAFT for freeze** (step27, audited step32, 2026-12-18). This
+document describes the language as implemented by both compilers
+(stage0 assembly seed and stage1 self-hosted) at v0.5.0 (steps through
+32), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
+the conformance gate (`tests/conformance.sh`). 1.0 gate ledger:
+`GATE_1_0.md` (verdict NOT_READY until owner ratification). It becomes normative
 when the project owner ratifies it; until then, where this document and
 the test suite disagree, the test suite is the evidence and this
 document is the bug. Stability rules for changing it: `STABILITY.md`.
@@ -45,13 +47,13 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
 | Some | kichu | কিছু | | decl | ghoshona | ঘোষণা |
 | None | nei | নেই | | len | doirgho | দৈর্ঘ্য |
-| Result | folafol | ফলাফল | | break/continue | (English only today — freeze gap, §12) | |
+| Result | folafol | ফলাফল | | break | thamo | থামো |
 | Ok | thik | ঠিক | | async | ekshathe | একসাথে |
 | Err | bhul | ভুল | | await | opekkha | অপেক্ষা |
 | Future | Bhabishyat | ভবিষ্যৎ | | Task | KajDol | কাজদল |
 | block_on | chaliye_dao | চালিয়ে_দাও | | spawn_task | dol_chalu | দল_চালু |
 | ready_task | prostut | প্রস্তুত | | sleep_task | ghumo | ঘুমো |
-| yield_task | chharo | ছাড়ো | | continue | choluk | চলুক | (target subset only) |
+| yield_task | chharo | ছাড়ো | | continue | choluk | চলুক |
 
 ## 2. Types
 
@@ -103,8 +105,11 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
   (i64<->bool), `type_words::<T>()`.
 - Statements: `let [mut] x: T = expr;`, assignment, `if/else`,
-  `while`, `return expr;`, `match`, `defer call;`
-  (block-scope LIFO, runs on fallthrough, `return` and `?` paths;
+  `while`, `break`/`continue` (all spellings; innermost loop;
+  outside a loop is a compile error), `return expr;`, `match`,
+  `defer call;`
+  (block-scope LIFO, runs on fallthrough, `return`, `?`, `break`
+  and `continue` paths;
   not on trap — no unwinding), expression statements, `unsafe { }`.
 - Define-before-use for functions/types/traits/impls, except `decl`
   forward declarations. Shadowing is allowed, newest binding wins.
@@ -247,7 +252,8 @@ Exceeding a limit is a clean compile error, never a crash:
 - Expanded source (after module splice) <= 4 MiB; module depth <= 16.
 - Argument words <= 6 (x86-64), <= 8 (ARM64/Wasm subset).
 
-Conformance: `sh tests/run.sh` (positive exit-42 cases in all three
+Conformance: `sh tests/conformance.sh` (full suite + deep fuzz +
+release-surface consistency; step32) and `sh tests/run.sh` (positive exit-42 cases in all three
 languages, reject cases with trilingual diagnostics in both
 compilers, runtime-trap cases, bootstrap stage2 == stage3
 byte-identical for asm and ELF, CLI/target checks) plus
@@ -257,9 +263,6 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- `break`/`continue` exist only in the ARM64/Wasm subset
-  (`thamo`/`থামো`, `choluk`/`চলুক` there); the main x86-64 language
-  has no loop-exit statement yet — use a condition or `return`.
 - No struct return, no `&bool`, no generic methods, no associated
   types/supertraits, no enum impls, no Drop, closure capture
   scalar by-copy only, async executor not stackless (§8a), no

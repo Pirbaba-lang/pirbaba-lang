@@ -1,0 +1,38 @@
+// step32: thamo/choluk (Banglish spelling), nested + defer.
+kaj jog(m: &bodlano songkhya, v: songkhya) -> songkhya { *m = *m + v; ferot 0; }
+kaj mul() -> songkhya {
+  dhoro bodlano s: songkhya = 0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 100 {
+    i = i + 1;
+    jodi i % 2 == 0 { choluk; }
+    jodi i > 9 { thamo; }
+    s = s + i;
+  }
+  jodi s != 25 { ferot 1; }
+  dhoro bodlano bairer: songkhya = 0;
+  dhoro bodlano mot: songkhya = 0;
+  jotokkhon bairer < 3 {
+    bairer = bairer + 1;
+    dhoro bodlano bhitorer: songkhya = 0;
+    jotokkhon sotto {
+      bhitorer = bhitorer + 1;
+      jodi bhitorer == 2 { choluk; }
+      jodi bhitorer > 4 { thamo; }
+      mot = mot + 1;
+    }
+  }
+  jodi mot != 9 { ferot 2; }
+  dhoro bodlano x: songkhya = 0;
+  dhoro chhoya: songkhya = jog(&bodlano x, 0);
+  dhoro bodlano j: songkhya = 0;
+  jotokkhon j < 10 {
+    j = j + 1;
+    sheshe_koro jog(&bodlano x, 1);
+    jodi j == 2 { choluk; }
+    jodi j == 3 { jodi sotto { sheshe_koro jog(&bodlano x, 10); thamo; } }
+    x = x + 100;
+  }
+  jodi x != 113 { ferot 3; }
+  ferot 42;
+}

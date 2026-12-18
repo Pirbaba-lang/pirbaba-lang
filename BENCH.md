@@ -683,3 +683,19 @@ geomean 1.022 (threads stage0 run contended -- stage1 threads
 1.042 in same script, honestly not uniformly <=1.00); stage1
 geomean 0.923. Compile fib single-binary 7.2ms vs gcc 86.5ms;
 stage1 self single-binary 380ms.
+
+Step32 1.0 gate audit (2026-12-18): break/continue
+(break/thamo/থামো, continue/choluk/চলুক) in main language both
+compilers, conformance suite tests/conformance.sh, GATE_1_0.md
+verdict NOT_READY. 467 tests, stage2==stage3 asm+ELF
+byte-identical; conformance deep fuzz 3878 compiler runs 0 bad
+(seed 424242). Bench median of 3 full runs (each median-of-21),
+per-bench median ratios vs gcc-O2
+(fib/matrix/sort/primes/stdlib/threads/async): stage0
+0.964/0.857/0.912/0.856/0.975/1.053/0.708, geomean of medians
+0.897x; stage1 0.948/0.907/0.944/0.856/1.011/0.969/0.745,
+geomean of medians 0.908x. Threads (stage0) and stdlib (stage1)
+remain above 1.00 on median this measurement, honestly; single
+runs cross 1.00 more often (VM noise). Compile fib single-binary
+median 7.5ms vs gcc 86.2ms; stage1 self single-binary median
+394ms. LSP hover back-scan infinite loop fixed (pre-existing).

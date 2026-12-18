@@ -1,0 +1,12 @@
+// continue skips the increment: iterations are not trip-bounded,
+// so the accumulator overflow check must stay and trap (101).
+fn main() -> i64 {
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 {
+    s = s + 400000000000000000;
+    if s < 9000000000000000000 { continue; }
+    i = i + 1;
+  }
+  return 42;
+}

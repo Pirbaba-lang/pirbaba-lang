@@ -1,4 +1,4 @@
-# Pirbaba stability policy (draft, step27)
+# Pirbaba stability policy (draft, step27; audited step32)
 
 Status: **DRAFT**, companion to the `LANGUAGE.md` freeze draft.
 Ratified together with it by the project owner. Until ratification
@@ -79,7 +79,7 @@ Once `LANGUAGE.md` is ratified, these change only per above:
 4. Freeze gaps (`LANGUAGE.md` §12) are closed by explicit steps or
    explicitly deferred at 1.0; they are not forgotten into 1.0.
 
-## 1.0 gate (draft criteria)
+## 1.0 gate (draft criteria; ledger in `GATE_1_0.md`, step32)
 
 - `LANGUAGE.md` ratified, §12 gaps closed or formally deferred.
 - Fuzz gate run long (deep seed sweep) with zero bad, in addition

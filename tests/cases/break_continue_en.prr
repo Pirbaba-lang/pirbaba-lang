@@ -1,0 +1,101 @@
+// step32: break/continue in main language (EN spelling).
+fn add(m: &mut i64, v: i64) -> i64 { *m = *m + v; return 0; }
+inline fn sum_to(n: i64) -> i64 {
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while true {
+    i = i + 1;
+    if i % 2 == 0 { continue; }
+    if i > n { break; }
+    s = s + i;
+  }
+  return s;
+}
+fn main() -> i64 {
+  // rotated loop: continue re-tests the condition, break exits
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 100 {
+    i = i + 1;
+    if i % 2 == 0 { continue; }
+    if i > 9 { break; }
+    s = s + i;
+  }
+  if s != 25 { return 1; }
+  // non-rotated loop (parenthesised condition)
+  let mut t: i64 = 0;
+  let mut k: i64 = 0;
+  while (k < 10) == true {
+    k = k + 1;
+    if k == 3 { continue; }
+    if k == 6 { break; }
+    t = t + k;
+  }
+  if t != 12 { return 2; }
+  // nested loops: inner break/continue target the inner loop only
+  let mut outer: i64 = 0;
+  let mut total: i64 = 0;
+  while outer < 3 {
+    outer = outer + 1;
+    let mut inner: i64 = 0;
+    while true {
+      inner = inner + 1;
+      if inner == 2 { continue; }
+      if inner > 4 { break; }
+      total = total + 1;
+    }
+  }
+  if total != 9 { return 3; }
+  // break inside match arm inside loop
+  let mut m: i64 = 0;
+  let mut hits: i64 = 0;
+  while true {
+    m = m + 1;
+    let o: Option<i64> = Some(m);
+    match o {
+      Some(v) => { if v >= 4 { break; } hits = hits + 1; }
+      None => { return 4; }
+    }
+  }
+  if hits != 3 { return 5; }
+  // inline fn with its own loop, called inside a caller loop;
+  // caller continue afterwards still targets the caller loop
+  let mut c: i64 = 0;
+  let mut acc: i64 = 0;
+  while c < 4 {
+    c = c + 1;
+    acc = acc + sum_to(9);
+    if c < 4 { continue; }
+    acc = acc + 1000;
+  }
+  if acc != 1100 { return 6; }
+  // closure with its own loop inside a caller loop
+  let f: fn(i64) -> i64 = |n: i64| -> i64 {
+    let mut j: i64 = 0;
+    while true { j = j + 1; if j >= n { break; } }
+    return j;
+  };
+  let mut d: i64 = 0;
+  let mut dsum: i64 = 0;
+  while d < 3 { d = d + 1; dsum = dsum + f(d); if d == 2 { continue; } dsum = dsum + 10; }
+  if dsum != 26 { return 7; }
+  // defer: scopes exited by continue/break run theirs (LIFO),
+  // defers outside the loop do not run on break
+  let mut x: i64 = 0;
+  let touch: i64 = add(&mut x, 0);
+  if true {
+    defer add(&mut x, 1000);
+    let mut j: i64 = 0;
+    while j < 10 {
+      j = j + 1;
+      defer add(&mut x, 1);
+      if j == 2 { continue; }
+      if j == 3 { if true { defer add(&mut x, 10); break; } }
+      x = x + 100;
+    }
+    // j=1: x=100 +defer1; j=2: continue +defer1; j=3: break +defer10 +defer1
+    if x != 113 { return 8; }
+  }
+  if x != 1113 { return 9; }
+  return 42;
+}
