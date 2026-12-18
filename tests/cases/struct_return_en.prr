@@ -1,0 +1,76 @@
+// Struct return by value: sret pointer in %r10 (both compilers).
+struct One { v: i64 }
+struct P { x: i64, y: i64 }
+struct Big { a: i64, b: i64, c: i64, ok: bool }
+struct Outer { inner: P, w: i64 }
+struct Pair<T, U> { first: T, second: U }
+decl fn later(n: i64) -> P;
+fn make(n: i64) -> P { return P { x: n, y: 2 }; }
+fn local(n: i64) -> P { let p: P = P { x: n, y: 3 }; return p; }
+fn fwd(n: i64) -> P { return make(n); }
+fn one(n: i64) -> One { return One { v: n }; }
+fn big(n: i64) -> Big { return Big { a: n, b: n + 1, c: n + 2, ok: true }; }
+fn outer(n: i64) -> Outer { return Outer { inner: make(n), w: 4 }; }
+fn six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> P {
+  return P { x: a + b + c + d + e + f, y: 2 };
+}
+fn count(n: i64) -> P {
+  if n == 0 { return P { x: 40, y: 2 }; }
+  return count(n - 1);
+}
+fn maybe(n: i64) -> P { if n > 100 { return make(n); } }
+fn later(n: i64) -> P { return P { x: n, y: 5 }; }
+fn mk<T>(v: T) -> Pair<T, i64> { return Pair { first: v, second: 2 }; }
+fn concrete<T>(v: T) -> P { return P { x: 40, y: 2 }; }
+fn bump(m: &mut i64) -> i64 { *m = *m + 100; return 0; }
+fn snap(m: &mut i64) -> P {
+  let p: P = P { x: *m, y: 2 };
+  defer bump(m);
+  return p;
+}
+trait Maker { fn build(&self) -> P; }
+impl Maker for P {
+  fn build(&self) -> P { return P { x: self.x + 1, y: self.y }; }
+}
+impl P {
+  fn origin() -> Self { return P { x: 40, y: 2 }; }
+  fn shifted(&self, d: i64) -> P { return P { x: self.x + d, y: self.y }; }
+}
+fn via_dyn(d: &dyn Maker) -> P { return d.build(); }
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  let p: P = make(40);
+  if p.x + p.y == 42 { total = total + 1; }
+  if local(39).x + local(39).y == 42 { total = total + 1; }
+  if fwd(40).x == 40 { total = total + 1; }
+  if one(42).v == 42 { total = total + 1; }
+  let bg: Big = big(10);
+  if bg.a + bg.b + bg.c == 33 { if bg.ok { total = total + 1; } }
+  let o: Outer = outer(38);
+  if o.inner.x + o.w == 42 { total = total + 1; }
+  if six(10, 10, 10, 5, 4, 1).x + six(10, 10, 10, 5, 4, 1).y == 42 { total = total + 1; }
+  if count(5).x + count(5).y == 42 { total = total + 1; }
+  let z: P = maybe(1);
+  if z.x + z.y == 0 { total = total + 1; }
+  if later(37).x + later(37).y == 42 { total = total + 1; }
+  let pr: Pair<i64, i64> = mk::<i64>(40);
+  if pr.first + pr.second == 42 { total = total + 1; }
+  let cp: P = concrete::<i64>(0);
+  if cp.x + cp.y == 42 { total = total + 1; }
+  let mut m: i64 = 40;
+  let sn: P = snap(&mut m);
+  if sn.x + sn.y == 42 { if m == 140 { total = total + 1; } }
+  let base: P = P { x: 39, y: 2 };
+  if base.build().x + base.build().y == 42 { total = total + 1; }
+  if P::origin().x + P::origin().y == 42 { total = total + 1; }
+  if base.shifted(1).x + base.shifted(1).y == 42 { total = total + 1; }
+  if via_dyn(&base).x + via_dyn(&base).y == 42 { total = total + 1; }
+  let mut q: P = P { x: 0, y: 0 };
+  q = make(40);
+  if q.x + q.y == 42 { total = total + 1; }
+  let a1: P = make(20);
+  let a2: P = make(20);
+  if a1.x + a2.x + a1.y == 42 { total = total + 1; }
+  if total == 19 { return 42; }
+  return total;
+}

@@ -1,0 +1,4 @@
+struct P { x: i64, y: i64 }
+struct Q { x: i64, y: i64 }
+fn make() -> P { return Q { x: 40, y: 2 }; }
+fn main() -> i64 { let p: P = make(); return p.x + p.y; }

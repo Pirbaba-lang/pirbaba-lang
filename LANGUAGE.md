@@ -71,7 +71,10 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 - Structs: named fields of i64/bool/composite type, literals
   `P { x: 42 }` (missing/duplicate/unknown field = compile error),
   field access/assignment, nested composites (`o.inner.x`).
-  No struct return yet; composite parameters are `&Struct`/`&mut Struct`.
+  Struct return by value (any size, sret pointer in `%r10`, unified
+  both compilers; `main` may not return a struct; fallthrough
+  zero-fills; internal ABI, not C ABI); composite parameters are
+  `&Struct`/`&mut Struct` (no struct by-value parameters yet).
 - Enums: variants with optional single payload; `match` is exhaustive
   (duplicate/unknown/wrong variant = compile error), wildcard `_`.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
@@ -176,7 +179,7 @@ alloc (bump arena over brk), io (`print`/`println`/`print_i64`/…),
 keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
 file IO returning `Result`, thread (§8). Init pattern
 `let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 }; vec_init(&mut v);`
-(no struct return yet). Allocator leaks on free/non-top grow
+(struct return exists since step34; std constructors are a follow-up). Allocator leaks on free/non-top grow
 (arena, no Drop). Net (step33): blocking TCP/IPv4 in std
 (`TcpListener`/`TcpStream`, listen/accept/connect/send/recv/close,
 all names 1:1:1; no DNS/TLS/UDP/async, fd fields public).
@@ -269,7 +272,7 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- No struct return, no generic methods, no associated
+- No generic methods, no associated
   types/supertraits, no enum impls, no Drop, closure capture
   scalar by-copy only, async executor not stackless (§8a), no
   raw-pointer type, no float type, no package

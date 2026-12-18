@@ -716,3 +716,20 @@ individual ratios swung 0.14-6.60), so per-bench >1.00 medians
 comparable to step32's quieter run -- geomean only, honestly.
 Compile fib single-binary median 27.0ms vs gcc 391.7ms under the
 same throttling; stage1 self single-binary median 1687ms.
+
+Step34 struct return (2026-12-18): struct by-value return both
+compilers, sret pointer unified in %r10 with stage0 enum sret
+(caller lea temp,%r10 after arg pops; callee spills %r10 before
+param spill; return copy before defers; fallthrough zero-fill;
+main/wrong/scalar/decl-mismatch rejects; generic/method/assoc/dyn).
+Also fixed stage0 enum-sret 5+param %r10 clobber and method/dyn
+missing sret lea, and stage1 own-assembler "lea - 8(%rbp)" disp
+parse. 514 tests, stage2==stage3 asm+ELF byte-identical. Bench
+single full run (median-of-21 per bench, VM contended): stage0
+ratios fib/matrix/sort/primes/stdlib/threads/async
+0.973/0.944/1.080/0.834/1.015/1.158/0.612, geomean 0.928x;
+stage1 geomean 0.922x. Compile fib single-binary 8.0ms vs gcc
+89.5ms; stage1 self single-binary 406ms. Struct-return codegen
+adds no cost to non-struct-return benches (no sret lea/spill
+emitted); per-bench >1.00 (sort/stdlib/threads stage0) is the
+same VM-noise pattern as step33, honestly not uniformly <=1.00.

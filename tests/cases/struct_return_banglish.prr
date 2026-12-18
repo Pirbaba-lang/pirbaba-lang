@@ -1,0 +1,26 @@
+// Kathamo ferot: sret pointer %r10-e (dui compiler-ei).
+kathamo Bindu { ka: songkhya, kha: songkhya }
+kaj banao(n: songkhya) -> Bindu { ferot Bindu { ka: n, kha: 2 }; }
+kaj sthaniyo(n: songkhya) -> Bindu { dhoro pa: Bindu = Bindu { ka: n, kha: 3 }; ferot pa; }
+kaj chhoy(ka: songkhya, kha: songkhya, ga: songkhya, gha: songkhya, nga: songkhya, cha: songkhya) -> Bindu {
+  ferot Bindu { ka: ka + kha + ga + gha + nga + cha, kha: 2 };
+}
+kaj hoyto(n: songkhya) -> Bindu { jodi n > 100 { ferot banao(n); } }
+bastobayon Bindu {
+  kaj mulbindu() -> Bindu { ferot Bindu { ka: 40, kha: 2 }; }
+  kaj shorano(&ami, d: songkhya) -> Bindu { ferot Bindu { ka: ami.ka + d, kha: ami.kha }; }
+}
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  dhoro pa: Bindu = banao(40);
+  jodi pa.ka + pa.kha == 42 { mot = mot + 1; }
+  jodi sthaniyo(39).ka + sthaniyo(39).kha == 42 { mot = mot + 1; }
+  jodi chhoy(10, 10, 10, 5, 4, 1).ka + chhoy(10, 10, 10, 5, 4, 1).kha == 42 { mot = mot + 1; }
+  dhoro shunno: Bindu = hoyto(1);
+  jodi shunno.ka + shunno.kha == 0 { mot = mot + 1; }
+  jodi Bindu::mulbindu().ka + Bindu::mulbindu().kha == 42 { mot = mot + 1; }
+  dhoro bhitti: Bindu = Bindu { ka: 39, kha: 2 };
+  jodi bhitti.shorano(1).ka + bhitti.shorano(1).kha == 42 { mot = mot + 1; }
+  jodi mot == 6 { ferot 42; }
+  ferot mot;
+}

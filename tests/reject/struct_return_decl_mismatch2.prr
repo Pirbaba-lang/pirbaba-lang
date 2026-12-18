@@ -1,0 +1,4 @@
+struct P { x: i64, y: i64 }
+decl fn f() -> P;
+fn main() -> i64 { let p: P = f(); return p.x + p.y; }
+fn f() -> i64 { return 42; }

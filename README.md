@@ -265,9 +265,22 @@ DNS/TLS/UDP/async, public fd fields); `fmt` brace-depth reindenter
 pre-existing async exit race: stage1 `_start` used thread-exit
 (syscall 60) instead of exit_group (231), so a still-finishing
 task thread could make the process exit 0 instead of main's code.
-497 tests, stage2==stage3 asm+ELF byte-identical. Verdict stays
+## Struct return (step34)
+Struct by-value return in both compilers (EN/BN/Banglish 1:1:1):
+sret pointer unified in `%r10` with stage0 enum/`Option` sret —
+caller `lea temp,%r10` after argument pops, callee spills `%r10`
+before param spill, return copy before defers, fallthrough
+zero-fills. Generic (`Pair<T, i64>`, concrete `-> P`), method,
+associated (`-> Self`), trait static + `&dyn` dispatch, `decl` +
+definition all work; `main -> Struct`, wrong/scalar return and
+decl/def sret mismatch are trilingual rejects. Also fixed stage0
+enum-sret clobbers (5+ params, method/dyn calls). Honest limits:
+no struct by-value parameters, `Option<P>` return remains
+stage0-only (stage1 has no enum sret), no NRVO, internal ABI only
+(not C ABI), target backends still reject struct programs.
+514 tests, stage2==stage3 asm+ELF byte-identical. Verdict stays
 **NOT_READY** for 1.0 — remaining blockers in `GATE_1_0.md`
-(struct return, generic methods, associated types/supertraits,
+(generic methods, associated types/supertraits,
 enum impls, Drop, float, private fields, package registry,
 stackless async, borrow/move proof, target run-verification,
 owner ratification).
