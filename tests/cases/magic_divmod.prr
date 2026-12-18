@@ -1,0 +1,11 @@
+fn main() -> i64 {
+  let mut sum: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 1000 { let a: i64 = i % 97; let b: i64 = i / 97; sum = sum + a + b; i = i + 1; }
+  if sum != 51660 { return 1; }
+  let mut j: i64 = 0;
+  let mut s2: i64 = 0;
+  while j < 500 { let a: i64 = j % 1000003; let b: i64 = j / 7; s2 = s2 + a + b; j = j + 1; }
+  if s2 != 142358 { return 2; }
+  return 42;
+}

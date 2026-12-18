@@ -405,3 +405,29 @@ Compile stdlib program 20.2ms (pirbabac+as+ld, whole std spliced).
 Limits: Vec/Map/Box i64-only, String bytes, bump-arena allocator
 leaks on grow/free, no namespaces/renaming, expanded-source caps
 (4MB total, 1MB/module, depth 16).
+
+Step20 std speed (2026-12-18): explicit trilingual inline marker
+(inline/shorashori/সরাসরি, both compilers; marked body <=1024B,
+<=3 params, scalar/ref/&str params, i64/bool/Option/Result return,
+ineligible bodies fall back to a call) + std hot paths marked
+(vec/map/string/box len/push/get/set/pop/at, grow extracted cold)
++ memcpy/memkopi/মেমকপি and trap/phand/ফাঁদ unsafe builtins
+(rep movsb / jmp .Ltrap101, stage1 assembler taught both)
++ interval-gated magic-number div/mod by constant (0<=x<2^31,
+3<=d<=2^31-1 non-pow2; idiv trap path otherwise)
++ vec_at/ভেক্টর_অ্যাট/vektor_at bounds-trap API (bench get loop now
+uses vec_at; C bench uses unchecked raw array access)
++ field-of-ref direct operands, field inc/dec in place, builtin
+direct simple args, inline multi-arg direct assignment (both
+compilers, borrow release + interval kill preserved).
+286 tests, stage2==stage3 ELF+asm byte-identical.
+Bench median of 3 runs: stdlib stage0 5421us vs gcc-O2 3640us
+= 1.49x slower (was 2.09x step19); stage1-codegen 5586us = 1.53x;
+5-bench geomean stage0 1.015x, stage1 1.040x. Compile fib
+single-binary ~7.3ms vs gcc ~83ms; stage1 self single-binary
+~202ms. Honest: stdlib is still NOT fast-as-C (goal <=1.00x not
+met). Remaining gap is vec push/get loops: per-iteration param
+lea/mov, two bounds compares in vec_at, field loads for n/cap/data
+(no loop-invariant caching), overflow jo, vs C register-resident
+n/cap/data and a 4-instruction pointer-bump get loop. Next gate:
+loop-invariant field/param caching + bounds-check hoisting.

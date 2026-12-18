@@ -7,8 +7,7 @@ fn main() -> i64 {
   let mut sum: i64 = 0;
   i = 0;
   while i < 200000 {
-    let r1: Option<i64> = vec_get(&v, i);
-    match r1 { Some(x) => { sum = sum + x; } None => { return 1; } }
+    sum = sum + vec_at(&v, i);
     i = i + 1;
   }
   let mut m: Map = Map { keys: 0, vals: 0, n: 0, cap: 0 };

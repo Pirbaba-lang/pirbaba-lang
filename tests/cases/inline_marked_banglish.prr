@@ -1,0 +1,9 @@
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro bodlano v: vektor = vektor { tottho: 0, poriman: 0, dharon: 0 };
+  dhoro a: songkhya = vektor_shuru(&bodlano v);
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 100 { dhoro p: songkhya = vektor_dhokao(&bodlano v, i % 97); i = i + 1; }
+  jodi vektor_at(&v, 99) == 2 { ferot 42; }
+  ferot 1;
+}

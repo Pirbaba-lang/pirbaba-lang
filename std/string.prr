@@ -4,7 +4,7 @@ use io;
 
 struct String { data: i64, n: i64, cap: i64 }
 fn string_init(s: &mut String) -> i64 { s.data = 0; s.n = 0; s.cap = 0; return 0; }
-fn string_len(s: &String) -> i64 { return s.n; }
+inline fn string_len(s: &String) -> i64 { return s.n; }
 fn string_reserve(s: &mut String, need: i64) -> bool {
   if need <= s.cap { return true; }
   let mut ncap: i64 = s.cap * 2;
@@ -12,25 +12,25 @@ fn string_reserve(s: &mut String, need: i64) -> bool {
   while ncap < need { ncap = ncap * 2; }
   let nd: i64 = std_alloc(ncap);
   if nd == 0 { return false; }
-  let mut i: i64 = 0;
-  unsafe { while i < s.n { store8(nd, i, load8(s.data, i)); i = i + 1; } }
+  unsafe { let c: i64 = memcpy(nd, s.data, s.n); }
   s.data = nd; s.cap = ncap;
   return true;
 }
-fn string_push_byte(s: &mut String, b: i64) -> bool {
-  if string_reserve(s, s.n + 1) == false { return false; }
+inline fn string_push_byte(s: &mut String, b: i64) -> bool {
+  if s.n + 1 > s.cap { if string_reserve(s, s.n + 1) == false { return false; } }
   unsafe { store8(s.data, s.n, b % 256); }
   s.n = s.n + 1;
   return true;
 }
-fn string_push_str(s: &mut String, t: &str) -> bool {
-  if string_reserve(s, s.n + t.len()) == false { return false; }
-  let mut i: i64 = 0;
-  unsafe { while i < t.len() { store8(s.data, s.n + i, load8(str_ptr(t), i)); i = i + 1; } }
-  s.n = s.n + t.len();
+inline fn string_push_str(s: &mut String, t: &str) -> bool {
+  let len: i64 = t.len();
+  let need: i64 = s.n + len;
+  if need > s.cap { if string_reserve(s, need) == false { return false; } }
+  unsafe { let c: i64 = memcpy(s.data + s.n, str_ptr(t), len); }
+  s.n = need;
   return true;
 }
-fn string_byte(s: &String, i: i64) -> Option<i64> {
+inline fn string_byte(s: &String, i: i64) -> Option<i64> {
   if i < 0 { return None; }
   if i >= s.n { return None; }
   unsafe { return Some(load8(s.data, i)); }
@@ -53,7 +53,7 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
 
 কাঠামো নিজলেখা { তথ্য: সংখ্যা, আকার: সংখ্যা, ধারণ: সংখ্যা }
 কাজ নিজলেখা_শুরু(s: &বদলানো নিজলেখা) -> সংখ্যা { s.তথ্য = 0; s.আকার = 0; s.ধারণ = 0; ফেরত 0; }
-কাজ নিজলেখা_দৈর্ঘ্য(s: &নিজলেখা) -> সংখ্যা { ফেরত s.আকার; }
+সরাসরি কাজ নিজলেখা_দৈর্ঘ্য(s: &নিজলেখা) -> সংখ্যা { ফেরত s.আকার; }
 কাজ string_reserve_bn(s: &বদলানো নিজলেখা, need: সংখ্যা) -> বুল {
   যদি need <= s.ধারণ { ফেরত সত্য; }
   ধরো বদলানো ncap: সংখ্যা = s.ধারণ * 2;
@@ -61,25 +61,25 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
   যতক্ষণ ncap < need { ncap = ncap * 2; }
   ধরো nd: সংখ্যা = বরাদ্দ(ncap);
   যদি nd == 0 { ফেরত মিথ্যা; }
-  ধরো বদলানো i: সংখ্যা = 0;
-  অনিরাপদ { যতক্ষণ i < s.আকার { লেখো৮(nd, i, পড়ো৮(s.তথ্য, i)); i = i + 1; } }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, s.তথ্য, s.আকার); }
   s.তথ্য = nd; s.ধারণ = ncap;
   ফেরত সত্য;
 }
-কাজ বাইট_যোগ(s: &বদলানো নিজলেখা, b: সংখ্যা) -> বুল {
-  যদি string_reserve_bn(s, s.আকার + 1) == মিথ্যা { ফেরত মিথ্যা; }
+সরাসরি কাজ বাইট_যোগ(s: &বদলানো নিজলেখা, b: সংখ্যা) -> বুল {
+  যদি s.আকার + 1 > s.ধারণ { যদি string_reserve_bn(s, s.আকার + 1) == মিথ্যা { ফেরত মিথ্যা; } }
   অনিরাপদ { লেখো৮(s.তথ্য, s.আকার, b % 256); }
   s.আকার = s.আকার + 1;
   ফেরত সত্য;
 }
-কাজ লেখা_যোগ(s: &বদলানো নিজলেখা, t: &লেখা) -> বুল {
-  যদি string_reserve_bn(s, s.আকার + t.দৈর্ঘ্য()) == মিথ্যা { ফেরত মিথ্যা; }
-  ধরো বদলানো i: সংখ্যা = 0;
-  অনিরাপদ { যতক্ষণ i < t.দৈর্ঘ্য() { লেখো৮(s.তথ্য, s.আকার + i, পড়ো৮(লেখাঠিকানা(t), i)); i = i + 1; } }
-  s.আকার = s.আকার + t.দৈর্ঘ্য();
+সরাসরি কাজ লেখা_যোগ(s: &বদলানো নিজলেখা, t: &লেখা) -> বুল {
+  ধরো len: সংখ্যা = t.দৈর্ঘ্য();
+  ধরো need: সংখ্যা = s.আকার + len;
+  যদি need > s.ধারণ { যদি string_reserve_bn(s, need) == মিথ্যা { ফেরত মিথ্যা; } }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(s.তথ্য + s.আকার, লেখাঠিকানা(t), len); }
+  s.আকার = need;
   ফেরত সত্য;
 }
-কাজ নিজলেখা_বাইট(s: &নিজলেখা, i: সংখ্যা) -> বিকল্প<সংখ্যা> {
+সরাসরি কাজ নিজলেখা_বাইট(s: &নিজলেখা, i: সংখ্যা) -> বিকল্প<সংখ্যা> {
   যদি i < 0 { ফেরত নেই; }
   যদি i >= s.আকার { ফেরত নেই; }
   অনিরাপদ { ফেরত কিছু(পড়ো৮(s.তথ্য, i)); }
@@ -102,7 +102,7 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
 
 kathamo nijlekha { tottho: songkhya, akar: songkhya, dharon: songkhya }
 kaj nijlekha_shuru(s: &bodlano nijlekha) -> songkhya { s.tottho = 0; s.akar = 0; s.dharon = 0; ferot 0; }
-kaj nijlekha_doirgho(s: &nijlekha) -> songkhya { ferot s.akar; }
+shorashori kaj nijlekha_doirgho(s: &nijlekha) -> songkhya { ferot s.akar; }
 kaj string_reserve_bl(s: &bodlano nijlekha, need: songkhya) -> bul {
   jodi need <= s.dharon { ferot sotto; }
   dhoro bodlano ncap: songkhya = s.dharon * 2;
@@ -110,25 +110,25 @@ kaj string_reserve_bl(s: &bodlano nijlekha, need: songkhya) -> bul {
   jotokkhon ncap < need { ncap = ncap * 2; }
   dhoro nd: songkhya = boraddo(ncap);
   jodi nd == 0 { ferot mittha; }
-  dhoro bodlano i: songkhya = 0;
-  onirapod { jotokkhon i < s.akar { lekho8(nd, i, poro8(s.tottho, i)); i = i + 1; } }
+  onirapod { dhoro c: songkhya = memkopi(nd, s.tottho, s.akar); }
   s.tottho = nd; s.dharon = ncap;
   ferot sotto;
 }
-kaj bait_jog(s: &bodlano nijlekha, b: songkhya) -> bul {
-  jodi string_reserve_bl(s, s.akar + 1) == mittha { ferot mittha; }
+shorashori kaj bait_jog(s: &bodlano nijlekha, b: songkhya) -> bul {
+  jodi s.akar + 1 > s.dharon { jodi string_reserve_bl(s, s.akar + 1) == mittha { ferot mittha; } }
   onirapod { lekho8(s.tottho, s.akar, b % 256); }
   s.akar = s.akar + 1;
   ferot sotto;
 }
-kaj lekha_jog(s: &bodlano nijlekha, t: &lekha) -> bul {
-  jodi string_reserve_bl(s, s.akar + t.doirgho()) == mittha { ferot mittha; }
-  dhoro bodlano i: songkhya = 0;
-  onirapod { jotokkhon i < t.doirgho() { lekho8(s.tottho, s.akar + i, poro8(lekha_thikana(t), i)); i = i + 1; } }
-  s.akar = s.akar + t.doirgho();
+shorashori kaj lekha_jog(s: &bodlano nijlekha, t: &lekha) -> bul {
+  dhoro len: songkhya = t.doirgho();
+  dhoro need: songkhya = s.akar + len;
+  jodi need > s.dharon { jodi string_reserve_bl(s, need) == mittha { ferot mittha; } }
+  onirapod { dhoro c: songkhya = memkopi(s.tottho + s.akar, lekha_thikana(t), len); }
+  s.akar = need;
   ferot sotto;
 }
-kaj nijlekha_bait(s: &nijlekha, i: songkhya) -> bikolpo<songkhya> {
+shorashori kaj nijlekha_bait(s: &nijlekha, i: songkhya) -> bikolpo<songkhya> {
   jodi i < 0 { ferot nei; }
   jodi i >= s.akar { ferot nei; }
   onirapod { ferot kichu(poro8(s.tottho, i)); }

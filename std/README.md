@@ -12,7 +12,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 |---|---|---|
 | alloc | — | std_alloc, std_free (bump arena over brk) |
 | io | — | print, println, print_i64, println_i64, eprint, eprintln |
-| vec | Vec | vec_init/push/get/set/len/pop/clear/free |
+| vec | Vec | vec_init/push/get/at/set/len/pop/clear/free (at = bounds-trap, exit 101 OOB) |
 | string | String | string_init/push_str/push_byte/len/byte/eq_str/clear/free, print_string, println_string |
 | map | Map | map_init/put/get/contains/remove/len/free |
 | box | Box | box_init/get/set/free |
@@ -26,3 +26,9 @@ generic composite params are not in the language); Map is open-addressing hash;
 allocator is a bump arena, free/grow leak old memory (no reuse, no Drop);
 file paths are &str literals (NUL-terminated), errors are Result<i64,i64>
 with negative errno-ish codes; no threads/net in core std yet.
+
+Hot std functions are marked with the trilingual inline marker
+`inline` / `shorashori` / `সরাসরি` (both compilers; ineligible marked
+bodies fall back to a normal call). Unsafe builtins gained
+`memcpy`/`memkopi`/`মেমকপি` (forward byte copy, rep movsb) and
+`trap`/`phand`/`ফাঁদ` (exit 101 trap).

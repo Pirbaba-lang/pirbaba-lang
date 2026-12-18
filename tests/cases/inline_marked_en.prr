@@ -1,0 +1,17 @@
+struct Counter { n: i64, cap: i64 }
+inline fn bump(c: &mut Counter, x: i64) -> i64 {
+  if c.n == c.cap { return 0 - 1; }
+  c.n = c.n + x;
+  return c.n;
+}
+inline fn get(c: &Counter) -> Option<i64> {
+  if c.n < 0 { return None; }
+  return Some(c.n);
+}
+fn main() -> i64 {
+  let mut c: Counter = Counter { n: 0, cap: 1000 };
+  let mut i: i64 = 0;
+  while i < 10 { let p: i64 = bump(&mut c, i % 97); i = i + 1; }
+  let r: Option<i64> = get(&c);
+  match r { Some(x) => { if x == 45 { return 42; } return 1; } None => { return 2; } }
+}

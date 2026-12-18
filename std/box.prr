@@ -8,11 +8,11 @@ fn box_init(b: &mut Box, x: i64) -> bool {
   unsafe { store64(b.ptr, 0, x); }
   return true;
 }
-fn box_get(b: &Box) -> Option<i64> {
+inline fn box_get(b: &Box) -> Option<i64> {
   if b.ptr == 0 { return None; }
   unsafe { return Some(load64(b.ptr, 0)); }
 }
-fn box_set(b: &mut Box, x: i64) -> bool {
+inline fn box_set(b: &mut Box, x: i64) -> bool {
   if b.ptr == 0 { return box_init(b, x); }
   unsafe { store64(b.ptr, 0, x); }
   return true;
@@ -26,11 +26,11 @@ fn box_free(b: &mut Box) -> i64 { let a: i64 = std_free(b.ptr); b.ptr = 0; retur
   অনিরাপদ { লেখো৬৪(b.ঠিকানা, 0, x); }
   ফেরত সত্য;
 }
-কাজ বাক্স_নাও(b: &বাক্স) -> বিকল্প<সংখ্যা> {
+সরাসরি কাজ বাক্স_নাও(b: &বাক্স) -> বিকল্প<সংখ্যা> {
   যদি b.ঠিকানা == 0 { ফেরত নেই; }
   অনিরাপদ { ফেরত কিছু(পড়ো৬৪(b.ঠিকানা, 0)); }
 }
-কাজ বাক্স_বসাও(b: &বদলানো বাক্স, x: সংখ্যা) -> বুল {
+সরাসরি কাজ বাক্স_বসাও(b: &বদলানো বাক্স, x: সংখ্যা) -> বুল {
   যদি b.ঠিকানা == 0 { ফেরত বাক্স_শুরু(b, x); }
   অনিরাপদ { লেখো৬৪(b.ঠিকানা, 0, x); }
   ফেরত সত্য;
@@ -44,11 +44,11 @@ kaj baksho_shuru(b: &bodlano baksho, x: songkhya) -> bul {
   onirapod { lekho64(b.thikana, 0, x); }
   ferot sotto;
 }
-kaj baksho_nao(b: &baksho) -> bikolpo<songkhya> {
+shorashori kaj baksho_nao(b: &baksho) -> bikolpo<songkhya> {
   jodi b.thikana == 0 { ferot nei; }
   onirapod { ferot kichu(poro64(b.thikana, 0)); }
 }
-kaj baksho_boshao(b: &bodlano baksho, x: songkhya) -> bul {
+shorashori kaj baksho_boshao(b: &bodlano baksho, x: songkhya) -> bul {
   jodi b.thikana == 0 { ferot baksho_shuru(b, x); }
   onirapod { lekho64(b.thikana, 0, x); }
   ferot sotto;

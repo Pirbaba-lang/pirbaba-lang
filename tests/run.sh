@@ -45,6 +45,7 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr tests/cases/nll_defer_bn.prr tests/cases/nll_defer_banglish.prr \
          examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr \
          tests/cases/str_param_en.prr tests/cases/str_param_bn.prr tests/cases/str_param_banglish.prr \
+         tests/cases/inline_marked_en.prr tests/cases/inline_marked_bn.prr tests/cases/inline_marked_banglish.prr tests/cases/magic_divmod.prr \
          tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/cases/modtest/main_banglish.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
