@@ -88,5 +88,26 @@ for comp in pirbabac pirbabac1; do
     pass=$((pass+1)); echo "ok guard $comp sort overflow-elided (2 cold jo left)"
   else fail=$((fail+1)); echo "FAIL guard $comp sort jo count=$(grep -c 'jo .Ltrap101' "$TMP/g.s")"; fi
 done
+# ---- step16 single binary: own assembler/ELF, no as/ld ----
+# pirbabac1 compiles .prr straight to ELF executable (output not .s)
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr; do
+  if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
+    set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"
+    else fail=$((fail+1)); echo "FAIL single-binary $f exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL single-binary $f compile"; fi
+done
+# pirbaba (ELF built by pirbabac1) compiles itself; stage2 == stage3 ELF
+if env -i "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/pirbaba" \
+   && env -i "$TMP/pirbaba" stage1/pirbabac1.prr "$TMP/pirbaba2" \
+   && env -i "$TMP/pirbaba2" stage1/pirbabac1.prr "$TMP/pirbaba3" \
+   && cmp "$TMP/pirbaba2" "$TMP/pirbaba3"; then
+  pass=$((pass+1)); echo "ok single-binary self-host stage2 == stage3 ELF byte-identical"
+else fail=$((fail+1)); echo "FAIL single-binary self-host"; fi
+if env -i "$TMP/pirbaba" examples/struct_bn.prr "$TMP/elf_out"; then
+  set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary pirbaba struct_bn"
+  else fail=$((fail+1)); echo "FAIL single-binary pirbaba struct_bn exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL single-binary pirbaba struct_bn compile"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

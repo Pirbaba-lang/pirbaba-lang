@@ -23,6 +23,10 @@ echo "geomean ratio: $(echo $ratios | awk '{p=1; for(i=1;i<=NF;i++) p*=$i; print
 echo "compile fib gcc -O2 us: $(median_us gcc -O2 bench/fib.c -o "$TMP/fc")"
 "$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s"; as "$TMP/stage1.s" -o "$TMP/stage1.o"; ld "$TMP/stage1.o" -o "$TMP/pirbabac1"
 echo "compile stage1 self (pirbabac1+as+ld) us: $(median_us sh -c "$TMP/pirbabac1 stage1/pirbabac1.prr $TMP/x.s && as $TMP/x.s -o $TMP/x.o && ld $TMP/x.o -o $TMP/x")"
+echo "compile fib single-binary (pirbabac1 ELF, no as/ld) us: $(median_us sh -c "$TMP/pirbabac1 bench/fib.prr $TMP/x")"
+echo "compile stage1 self single-binary (pirbabac1 ELF, no as/ld) us: $(median_us sh -c "$TMP/pirbabac1 stage1/pirbabac1.prr $TMP/x")"
+"$TMP/pirbabac1" bench/fib.prr "$TMP/fib_elf"; "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/pirbaba"
+ls -l "$TMP/fib_elf" "$TMP/pirbaba" | awk '{print $5, $9}' 
 ratios1=""
 for b in fib matrix sort primes; do
   "$TMP/pirbabac1" bench/$b.prr "$TMP/${b}1.s"; as "$TMP/${b}1.s" -o "$TMP/${b}1.o"; ld "$TMP/${b}1.o" -o "$TMP/${b}_stage1"

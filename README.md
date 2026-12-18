@@ -10,13 +10,15 @@ each keyword in English, Bangla script and Banglish 1:1:1 (see `examples/fib_*.p
 Codegen: register-allocated locals, constant folding, compare-branch fusion (BENCH.md).
 Build+test: `sh tests/run.sh` · Bench: `sh bench/bench.sh` (numbers in BENCH.md)
 
-## Stage1 (self-hosting, step6)
-Compiler written in Pirbaba itself: `stage1/pirbabac1.prr`. Stage0 builds
-stage1; stage1 compiles its own source; stage2 asm is byte-identical to
-stage3 asm (bootstrap proof in `tests/run.sh`, 93 tests). Stage1 subset:
-fn/decl/let/mut/return/if/else/while, arithmetic/comparisons/calls,
-string literals + `.len()`, borrow/deref, bounds-checked arrays,
-trilingual keywords, unsafe builtins syscall/load8/store8/load64/
-store64/arg/argc/str_ptr (all EN/Bangla/Banglish 1:1:1).
-Honest limits: stage1 does not yet type/borrow check or handle
-struct/enum/match/Option/Result; both stages emit asm for `as`/`ld`.
+## Stage1 (self-hosting) + single binary (step16)
+Compiler written in Pirbaba itself: `stage1/pirbabac1.prr`, with type/
+mut/borrow checking, struct/enum/match, Option/Result/`?`, trilingual
+diagnostics, and an own two-pass assembler + ELF64 writer.
+`pirbaba input.prr output` compiles straight to a static ELF
+executable — no `as`/`ld` needed; output ending `.s` emits asm text
+instead. Stage0 builds stage1 once; after that pirbaba compiles
+itself with no external toolchain: stage2 == stage3 byte-identical
+for both ELF and asm (proof in `tests/run.sh`, 202 tests).
+Honest limits: assembler covers the instruction forms this compiler
+emits (not general-purpose asm), x86-64 Linux ELF only, borrow
+checker is lexical MVP (no NLL/lifetimes/Drop).

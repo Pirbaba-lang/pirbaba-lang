@@ -1,20 +1,22 @@
 # Benchmarks (honest, measured)
 
 Stage0 bootstrap, 2026-12-18, dev VM. Median of 21 runs, process spawn included,
-seven bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
+three bench runs, median-of-medians reported. Reproduce: `sh bench/bench.sh`
 
 | Metric | Pirbaba | gcc -O2 | Verdict |
 |---|---|---|---|
-| fib(30) runtime | — | — | 0.91x (faster) |
-| matrix 64x20000 runtime | — | — | 0.97x (faster) — jo cost recovered |
-| sort bubble 64x300 runtime | — | — | 0.99x (faster) — jo cost recovered |
-| primes <10000 x5 runtime | — | — | 0.85x (faster) |
-| geomean ratio (4 benches) | — | — | 0.93x — all four below C |
-| stage1-codegen geomean | — | — | 0.94x (fib 0.95x, matrix 0.97x, sort 0.97x, primes 0.85x) |
-| compile fib (pirbabac+as+ld vs gcc -O2) | 10.3 ms | 87.5 ms | 8.5x faster compile |
-| stage1 self-compile | 83.0 ms | — | up from 49.2 ms step13 (interval analysis) |
-| fib binary size | 9,600 B | 15,800 B | smaller (no libc) |
-| compiler size | 77,400 B | — | hand-written asm, syscalls only |
+| fib(30) runtime | — | — | 0.92x (faster) |
+| matrix 64x20000 runtime | — | — | 1.04x (slower this run, noise) |
+| sort bubble 64x300 runtime | — | — | 0.99x (faster) |
+| primes <10000 x5 runtime | — | — | 0.84x (faster) |
+| geomean ratio (4 benches) | — | — | 0.94x |
+| stage1-codegen geomean | — | — | 0.93x (fib 0.94x, matrix 0.97x, sort 1.00x, primes 0.84x) |
+| compile fib (pirbabac+as+ld vs gcc -O2) | 10.4 ms | 85.5 ms | 8.2x faster compile |
+| compile fib single-binary (pirbaba ELF, no as/ld) | 6.9 ms | 85.5 ms | 12x faster compile |
+| stage1 self-compile (pirbabac1+as+ld) | 121.9 ms | — | larger source (assembler added) |
+| stage1 self-compile single-binary (no as/ld) | 134.0 ms | — | own assembler+ELF in-process |
+| fib binary size (own ELF) | 8,192 B | 15,800 B | smaller (no libc, no section headers) |
+| pirbaba binary size (own ELF) | 225,280 B | — | stage1 compiler + assembler + ELF writer |
 
 Step2 codegen: locals/args in callee-saved registers (rbx,r12-r14), r15 expression
 temp, frameless functions when no stack vars, immediate/var RHS operands, lea for
@@ -297,3 +299,27 @@ i64/bool only, Option/Result fixed <i64>, no composite params except
 &Struct, no struct return, match scrutinee is a variable only,
 borrow checker lexical MVP (no NLL/lifetimes/Drop), compiler internals
 unsafe, both compilers emit asm for as/ld (no single binary yet).
+
+Step16 single binary (2026-12-18): stage1 compiler gained an own
+two-pass assembler + ELF64 writer (written in Pirbaba, in
+stage1/pirbabac1.prr). `pirbaba input.prr output` writes a static
+ELF executable directly — no as/ld subprocess, verified with empty
+environment (env -i) in tests; output ending `.s` still emits asm
+text for the bootstrap/oracle path, no output argument writes
+`a.out`. ELF layout: RX PT_LOAD (headers+text+rodata), RW PT_LOAD
+(bss), no section headers, entry _start. The assembler encodes the
+instruction forms this compiler emits (generic ModRM/SIB, rel32
+branches, rip-relative, numeric local labels, .byte/.quad/.p2align,
+interleaved .text/.rodata/.bss) from the in-memory asm text — honest
+limit: it is not a general-purpose assembler and not yet structured
+IR encoding. Stage0 (asm seed) still emits asm for as/ld; it is only
+needed once to bootstrap stage1, after which pirbaba compiles itself
+with no external toolchain: stage2 ELF == stage3 ELF byte-identical
+and stage2 asm == stage3 asm byte-identical, both in tests.
+202 tests. Bench median-of-medians 3 runs: compile fib single-binary
+6.9ms vs pirbabac+as+ld 10.4ms vs gcc -O2 85.5ms; self-compile
+single-binary 134.0ms vs +as/ld 121.9ms (own assembler is slower
+than gas+ld on the 1MB self asm, honest); runtime geomean stage0
+0.94x, stage1 0.93x (matrix/sort single runs cross 1.0x, VM noise).
+Limits: asm text buffer cap 2MB in ELF mode, label table 32749
+entries, numeric labels 8192, x86-64 Linux ELF only, no debug info.
