@@ -2,16 +2,32 @@
 
 // std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
 // Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
+// step23: alloc/extend hold a spinlock (runtime cell 0) so concurrent
+// threads cannot race brk. Uncontended cost is one CAS + one store.
+fn alloc_lock() -> i64 {
+  unsafe {
+    let cell: i64 = runtime_cell(0);
+    while atomic_cas(cell, 0, 0, 1) != 0 { let p: i64 = cpu_pause(); }
+    return 0;
+  }
+}
+fn alloc_unlock() -> i64 {
+  unsafe { return atomic_store(runtime_cell(0), 0, 0); }
+}
 fn std_alloc(bytes: i64) -> i64 {
   if bytes <= 0 { return 0; }
   let rounded: i64 = (bytes + 15) / 16 * 16;
+  let lk: i64 = alloc_lock();
+  let mut out: i64 = 0;
   unsafe {
     let base: i64 = syscall(12, 0, 0, 0);
-    if base <= 0 { return 0; }
-    let r: i64 = syscall(12, base + rounded, 0, 0);
-    if r != base + rounded { return 0; }
-    return base;
+    if base > 0 {
+      let r: i64 = syscall(12, base + rounded, 0, 0);
+      if r == base + rounded { out = base; }
+    }
   }
+  let un: i64 = alloc_unlock();
+  return out;
 }
 fn std_free(ptr: i64) -> i64 { return 0; }
 // std_extend: grow the most recent allocation in place by moving brk.
@@ -22,13 +38,17 @@ fn std_free(ptr: i64) -> i64 { return 0; }
 fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   if ptr == 0 { return 0; }
   if newbytes <= oldbytes { return ptr; }
+  let lk: i64 = alloc_lock();
+  let mut out: i64 = 0;
   unsafe {
     let top: i64 = syscall(12, 0, 0, 0);
-    if ptr + oldbytes != top { return 0; }
-    let r: i64 = syscall(12, ptr + newbytes, 0, 0);
-    if r != ptr + newbytes { return 0; }
-    return ptr;
+    if ptr + oldbytes == top {
+      let r: i64 = syscall(12, ptr + newbytes, 0, 0);
+      if r == ptr + newbytes { out = ptr; }
+    }
   }
+  let un: i64 = alloc_unlock();
+  return out;
 }
 
 // std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
@@ -36,13 +56,17 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
 কাজ বরাদ্দ(bytes: সংখ্যা) -> সংখ্যা {
   যদি bytes <= 0 { ফেরত 0; }
   ধরো rounded: সংখ্যা = (bytes + 15) / 16 * 16;
+  ধরো lk: সংখ্যা = alloc_lock();
+  ধরো বদলানো out: সংখ্যা = 0;
   অনিরাপদ {
     ধরো base: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
-    যদি base <= 0 { ফেরত 0; }
-    ধরো r: সংখ্যা = সিস্টেমকল(12, base + rounded, 0, 0);
-    যদি r != base + rounded { ফেরত 0; }
-    ফেরত base;
+    যদি base > 0 {
+      ধরো r: সংখ্যা = সিস্টেমকল(12, base + rounded, 0, 0);
+      যদি r == base + rounded { out = base; }
+    }
   }
+  ধরো un: সংখ্যা = alloc_unlock();
+  ফেরত out;
 }
 কাজ মুক্ত(ptr: সংখ্যা) -> সংখ্যা { ফেরত 0; }
 // বরাদ্দ_প্রসার: সবচেয়ে সাম্প্রতিক বরাদ্দ brk সরিয়ে জায়গায় বাড়ায়।
@@ -51,13 +75,17 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
 কাজ বরাদ্দ_প্রসার(ptr: সংখ্যা, oldbytes: সংখ্যা, newbytes: সংখ্যা) -> সংখ্যা {
   যদি ptr == 0 { ফেরত 0; }
   যদি newbytes <= oldbytes { ফেরত ptr; }
+  ধরো lk: সংখ্যা = alloc_lock();
+  ধরো বদলানো out: সংখ্যা = 0;
   অনিরাপদ {
     ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
-    যদি ptr + oldbytes != top { ফেরত 0; }
-    ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + newbytes, 0, 0);
-    যদি r != ptr + newbytes { ফেরত 0; }
-    ফেরত ptr;
+    যদি ptr + oldbytes == top {
+      ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + newbytes, 0, 0);
+      যদি r == ptr + newbytes { out = ptr; }
+    }
   }
+  ধরো un: সংখ্যা = alloc_unlock();
+  ফেরত out;
 }
 
 // std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
@@ -65,13 +93,17 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
 kaj boraddo(bytes: songkhya) -> songkhya {
   jodi bytes <= 0 { ferot 0; }
   dhoro rounded: songkhya = (bytes + 15) / 16 * 16;
+  dhoro lk: songkhya = alloc_lock();
+  dhoro bodlano out: songkhya = 0;
   onirapod {
     dhoro base: songkhya = systemcall(12, 0, 0, 0);
-    jodi base <= 0 { ferot 0; }
-    dhoro r: songkhya = systemcall(12, base + rounded, 0, 0);
-    jodi r != base + rounded { ferot 0; }
-    ferot base;
+    jodi base > 0 {
+      dhoro r: songkhya = systemcall(12, base + rounded, 0, 0);
+      jodi r == base + rounded { out = base; }
+    }
   }
+  dhoro un: songkhya = alloc_unlock();
+  ferot out;
 }
 kaj mukto(ptr: songkhya) -> songkhya { ferot 0; }
 // boraddo_prosar: shobcheye samprotik boraddo brk shoriye jaygay baray.
@@ -80,11 +112,15 @@ kaj mukto(ptr: songkhya) -> songkhya { ferot 0; }
 kaj boraddo_prosar(ptr: songkhya, oldbytes: songkhya, newbytes: songkhya) -> songkhya {
   jodi ptr == 0 { ferot 0; }
   jodi newbytes <= oldbytes { ferot ptr; }
+  dhoro lk: songkhya = alloc_lock();
+  dhoro bodlano out: songkhya = 0;
   onirapod {
     dhoro top: songkhya = systemcall(12, 0, 0, 0);
-    jodi ptr + oldbytes != top { ferot 0; }
-    dhoro r: songkhya = systemcall(12, ptr + newbytes, 0, 0);
-    jodi r != ptr + newbytes { ferot 0; }
-    ferot ptr;
+    jodi ptr + oldbytes == top {
+      dhoro r: songkhya = systemcall(12, ptr + newbytes, 0, 0);
+      jodi r == ptr + newbytes { out = ptr; }
+    }
   }
+  dhoro un: songkhya = alloc_unlock();
+  ferot out;
 }

@@ -1,0 +1,7 @@
+use std;
+fn worker(m: &mut Mutex) -> i64 { return 42; }
+fn main() -> i64 {
+  let mut m: Mutex = Mutex { ptr: 0 };
+  let ctl: i64 = thread_spawn(worker, &mut m);
+  return ctl;
+}

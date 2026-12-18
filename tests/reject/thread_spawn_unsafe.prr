@@ -1,0 +1,6 @@
+use std;
+unsafe fn worker(x: i64) -> i64 { return x; }
+fn main() -> i64 {
+  let ctl: i64 = thread_spawn(worker, 42);
+  return ctl;
+}

@@ -1,4 +1,3 @@
-// Pirbaba core std: use std;  /  byabohar std;  /  ব্যবহার std;
 use alloc;
 use io;
 use vec;
@@ -6,3 +5,4 @@ use string;
 use map;
 use box;
 use file;
+use thread;

@@ -1,0 +1,75 @@
+use std;
+fn square(x: i64) -> i64 { return x * x; }
+fn bump(a: &Atomic) -> i64 {
+  let mut i: i64 = 0;
+  while i < 10000 {
+    let old: i64 = atomic_fetch_add(a, 1);
+    i = i + 1;
+  }
+  return atomic_get(a);
+}
+fn produce(c: &Channel) -> i64 {
+  let mut i: i64 = 1;
+  while i <= 10 {
+    if channel_send(c, i) == false { return 0; }
+    i = i + 1;
+  }
+  return 55;
+}
+fn main() -> i64 {
+  let mut t: Thread = Thread { ctl: 0 };
+  t.ctl = thread_spawn(square, 6);
+  if t.ctl == 0 { return 1; }
+  let r0: Option<i64> = thread_join(&mut t);
+  match r0 {
+    Some(v) => { if v != 36 { return 2; } },
+    None => { return 3; }
+  }
+  let mut a: Atomic = Atomic { ptr: 0 };
+  if atomic_init(&mut a, 0) == false { return 4; }
+  let mut t1: Thread = Thread { ctl: thread_spawn(bump, &a) };
+  let mut t2: Thread = Thread { ctl: thread_spawn(bump, &a) };
+  let r1: Option<i64> = thread_join(&mut t1);
+  match r1 { Some(v) => { }, None => { return 5; } }
+  let r2: Option<i64> = thread_join(&mut t2);
+  match r2 { Some(v) => { }, None => { return 6; } }
+  if atomic_get(&a) != 20000 { return 7; }
+  if atomic_compare_exchange(&a, 20000, 21) != 20000 { return 8; }
+  if atomic_swap_value(&a, 42) != 21 { return 9; }
+  let mut m: Mutex = Mutex { ptr: 0 };
+  if mutex_init(&mut m) == false { return 10; }
+  if mutex_try_lock(&m) == false { return 11; }
+  if mutex_try_lock(&m) == true { return 12; }
+  if mutex_unlock(&m) == false { return 13; }
+  if mutex_lock(&m) == false { return 14; }
+  if mutex_unlock(&m) == false { return 15; }
+  let mut c: Channel = Channel { ptr: 0 };
+  if channel_init(&mut c, 4) == false { return 16; }
+  let mut tp: Thread = Thread { ctl: thread_spawn(produce, &c) };
+  let mut sum: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 {
+    let rv: Option<i64> = channel_recv(&c);
+    match rv {
+      Some(v) => { sum = sum + v; },
+      None => { return 17; }
+    }
+    i = i + 1;
+  }
+  let rp: Option<i64> = thread_join(&mut tp);
+  match rp {
+    Some(v) => { if v != 55 { return 18; } },
+    None => { return 19; }
+  }
+  if sum != 55 { return 20; }
+  if channel_close(&c) == false { return 21; }
+  let rc: Option<i64> = channel_recv(&c);
+  match rc {
+    Some(v) => { return 22; },
+    None => { }
+  }
+  if channel_send(&c, 1) == true { return 23; }
+  let y: i64 = thread_yield();
+  let s: i64 = thread_sleep_ms(1);
+  return atomic_get(&a);
+}

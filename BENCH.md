@@ -495,3 +495,26 @@ before). Compile fib single-binary ~6.3ms vs gcc ~86.7ms; stage1
 self single-binary ~179ms (larger compiler source). Bench
 programs do not use traits, so this measures no regression, not
 method-call speed; method calls bypass small-fn inlining.
+
+Step23 threads/channels/atomics/mutex (2026-12-18): compiler form
+thread_spawn/suta_chalu/সুতা_চালু in both compilers with basic
+Send/Sync check (safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64;
+&i64/&mut/&Vec/struct-by-value/unsafe worker rejected trilingually),
+unsafe primitives syscall6/atomic_load/store/add/cas/swap/fn_addr/
+call_ptr/cpu_pause/fence/runtime_cell/clone_thread (all trilingual),
+stage1 assembler lock/xadd/cmpxchg/xchg/mfence/pause/call-*reg.
+std/thread.prr: Thread join/detach/yield/sleep_ms (clone 1MiB stack,
+futex join; join waits cleartid before munmap — munmap-on-done raced
+child exit and segfaulted ~1/6 runs, found by repeat-running the
+bench, fixed and re-verified 80/80), Atomic, futex Mutex, bounded
+MPMC i64 Channel; allocator spinlock (runtime cell 0). 332 tests,
+stage2==stage3 ELF+asm byte-identical. Bench (median-of-21, process
+spawn included): threads (4 threads x 500k contended atomic_fetch_add
+vs C pthread+_Atomic) stage0 87738us vs gcc 85623us = 1.02x,
+stage1-codegen 82846us = 1.03x against its re-measured C — within
+shared-VM noise, not claimed faster; 6-bench geomean stage0 0.933x,
+stage1 0.937x. Compile fib single-binary 6.8ms vs gcc 85.1ms;
+stage1 self single-binary 197ms. Honest limits: Send/Sync is basic
+(i64 forged pointers, public fields), detach leaks stack+control,
+mutex unlock by non-owner unprevented, channel i64-only bounded,
+no scoped threads/closures, atomic load is plain qword load.

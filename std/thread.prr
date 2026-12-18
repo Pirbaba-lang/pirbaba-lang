@@ -1,0 +1,495 @@
+use alloc;
+// Pirbaba std: threads, atomics, mutex, channel (EN/BN/Banglish 1:1:1)
+//
+// thread_spawn(worker, arg) is a compiler form (safe context): worker
+// must be a safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64 defined
+// before use; anything else is a compile error (Send/Sync basic check).
+// It returns a control handle i64; store it in Thread.ctl, then
+// thread_join / thread_detach. Honest limits: i64 args can still carry
+// a forged pointer by convention, struct fields are public, detach
+// leaks stack+control, mutex unlock by non-owner is not prevented,
+// channel carries i64 only and is bounded, no scoped threads/closures.
+// Atomics are seq-cst intent on x86-64: lock xadd/cmpxchg and xchg
+// stores are full barriers; plain atomic_load is a qword load.
+
+struct Thread { ctl: i64 }
+struct Atomic { ptr: i64 }
+struct Mutex { ptr: i64 }
+struct Channel { ptr: i64 }
+
+// ---- internal runtime (not public API) ----
+fn futex_wait(ptr: i64, val: i64) -> i64 {
+  unsafe { return syscall6(202, ptr, 128, val, 0, 0, 0); }
+}
+fn futex_wake(ptr: i64, n: i64) -> i64 {
+  unsafe { return syscall6(202, ptr, 129, n, 0, 0, 0); }
+}
+fn mmap_anon(bytes: i64) -> i64 {
+  unsafe {
+    let r: i64 = syscall6(9, 0, bytes, 3, 34, 0 - 1, 0);
+    if r < 0 { if r > 0 - 4096 { return 0; } }
+    return r;
+  }
+}
+fn munmap_ptr(ptr: i64, bytes: i64) -> i64 {
+  unsafe { return syscall(11, ptr, bytes, 0); }
+}
+// control block qwords: 0 self, 1 state (0 run, 1 done), 2 fn, 3 arg,
+// 4 result, 5 stack base, 6 stack size, 7 tid (cleartid), 8 detached
+fn thread_entry(ctl: i64) -> i64 {
+  unsafe {
+    store64(ctl, 7, syscall(186, 0, 0, 0));
+    let f: i64 = load64(ctl, 2);
+    let a: i64 = load64(ctl, 3);
+    let r: i64 = call_ptr(f, a);
+    store64(ctl, 4, r);
+    let old: i64 = atomic_store(ctl, 1, 1);
+    let w: i64 = futex_wake(ctl + 8, 1);
+    let e: i64 = syscall(60, 0, 0, 0);
+    return trap();
+  }
+}
+fn thread_spawn_raw(f: i64, a: i64) -> i64 {
+  let ctl: i64 = mmap_anon(4096);
+  if ctl == 0 { return 0; }
+  let stack: i64 = mmap_anon(1048576);
+  if stack == 0 { let u: i64 = munmap_ptr(ctl, 4096); return 0; }
+  unsafe {
+    store64(ctl, 0, ctl);
+    store64(ctl, 1, 0);
+    store64(ctl, 2, f);
+    store64(ctl, 3, a);
+    store64(ctl, 4, 0);
+    store64(ctl, 5, stack);
+    store64(ctl, 6, 1048576);
+    store64(ctl, 7, 0);
+    store64(ctl, 8, 0);
+    let tid: i64 = clone_thread(ctl, stack + 1048576, fn_addr(thread_entry));
+    if tid < 0 {
+      let u1: i64 = munmap_ptr(stack, 1048576);
+      let u2: i64 = munmap_ptr(ctl, 4096);
+      return 0;
+    }
+    return ctl;
+  }
+}
+fn chan_lock(ptr: i64) -> i64 {
+  unsafe {
+    while atomic_cas(ptr, 0, 0, 1) != 0 { let p: i64 = cpu_pause(); }
+    return 0;
+  }
+}
+fn chan_unlock(ptr: i64) -> i64 {
+  unsafe { return atomic_store(ptr, 0, 0); }
+}
+
+// ---- Thread ----
+fn thread_join(t: &mut Thread) -> Option<i64> {
+  if t.ctl == 0 { return None; }
+  let ctl: i64 = t.ctl;
+  unsafe {
+    while atomic_load(ctl, 1) != 1 {
+      let w: i64 = futex_wait(ctl + 8, 0);
+    }
+    // kernel clears tid word (CLONE_CHILD_CLEARTID) only after the
+    // thread stops using its stack; munmap before that races exit.
+    // Yield-poll: cleartid futex wake was not delivered on the test VM.
+    while atomic_load(ctl, 7) != 0 {
+      let y: i64 = syscall(24, 0, 0, 0);
+    }
+    let r: i64 = load64(ctl, 4);
+    let stack: i64 = load64(ctl, 5);
+    let ssize: i64 = load64(ctl, 6);
+    t.ctl = 0;
+    let u1: i64 = munmap_ptr(stack, ssize);
+    let u2: i64 = munmap_ptr(ctl, 4096);
+    return Some(r);
+  }
+}
+fn thread_detach(t: &mut Thread) -> bool {
+  if t.ctl == 0 { return false; }
+  unsafe { store64(t.ctl, 8, 1); }
+  t.ctl = 0;
+  return true;
+}
+fn thread_yield() -> i64 {
+  unsafe { return syscall(24, 0, 0, 0); }
+}
+fn thread_sleep_ms(ms: i64) -> i64 {
+  if ms <= 0 { return 0; }
+  let ts: i64 = std_alloc(16);
+  if ts == 0 { return 0 - 1; }
+  unsafe {
+    store64(ts, 0, ms / 1000);
+    store64(ts, 1, (ms % 1000) * 1000000);
+    return syscall(35, ts, 0, 0);
+  }
+}
+
+// ---- Atomic ----
+fn atomic_init(a: &mut Atomic, x: i64) -> bool {
+  a.ptr = std_alloc(8);
+  if a.ptr == 0 { return false; }
+  unsafe { store64(a.ptr, 0, x); }
+  return true;
+}
+inline fn atomic_get(a: &Atomic) -> i64 {
+  unsafe { return atomic_load(a.ptr, 0); }
+}
+inline fn atomic_set(a: &Atomic, x: i64) -> i64 {
+  unsafe { return atomic_store(a.ptr, 0, x); }
+}
+inline fn atomic_fetch_add(a: &Atomic, d: i64) -> i64 {
+  unsafe { return atomic_add(a.ptr, 0, d); }
+}
+inline fn atomic_fetch_sub(a: &Atomic, d: i64) -> i64 {
+  unsafe { return atomic_add(a.ptr, 0, 0 - d); }
+}
+inline fn atomic_compare_exchange(a: &Atomic, expected: i64, desired: i64) -> i64 {
+  unsafe { return atomic_cas(a.ptr, 0, expected, desired); }
+}
+inline fn atomic_swap_value(a: &Atomic, x: i64) -> i64 {
+  unsafe { return atomic_swap(a.ptr, 0, x); }
+}
+fn atomic_free(a: &mut Atomic) -> i64 { let r: i64 = std_free(a.ptr); a.ptr = 0; return r; }
+
+// ---- Mutex (futex: 0 unlocked, 1 locked, 2 locked with waiters) ----
+fn mutex_init(m: &mut Mutex) -> bool {
+  m.ptr = std_alloc(8);
+  if m.ptr == 0 { return false; }
+  unsafe { store64(m.ptr, 0, 0); }
+  return true;
+}
+fn mutex_lock(m: &Mutex) -> bool {
+  if m.ptr == 0 { return false; }
+  unsafe {
+    if atomic_cas(m.ptr, 0, 0, 1) == 0 { return true; }
+    while 1 == 1 {
+      let cur: i64 = atomic_load(m.ptr, 0);
+      if cur == 2 {
+        let w: i64 = futex_wait(m.ptr, 2);
+      } else {
+        if atomic_cas(m.ptr, 0, 1, 2) == 1 {
+          let w2: i64 = futex_wait(m.ptr, 2);
+        }
+      }
+      if atomic_cas(m.ptr, 0, 0, 2) == 0 { return true; }
+    }
+    return false;
+  }
+}
+inline fn mutex_try_lock(m: &Mutex) -> bool {
+  if m.ptr == 0 { return false; }
+  unsafe { return atomic_cas(m.ptr, 0, 0, 1) == 0; }
+}
+fn mutex_unlock(m: &Mutex) -> bool {
+  if m.ptr == 0 { return false; }
+  unsafe {
+    if atomic_swap(m.ptr, 0, 0) == 2 {
+      let w: i64 = futex_wake(m.ptr, 1);
+    }
+    return true;
+  }
+}
+fn mutex_free(m: &mut Mutex) -> i64 { let r: i64 = std_free(m.ptr); m.ptr = 0; return r; }
+
+// ---- Channel: bounded MPMC i64 ring ----
+// words: 0 lock, 1 head, 2 tail, 3 count, 4 cap, 5 closed,
+// 6 send_seq, 7 recv_seq, 8.. ring
+fn channel_init(c: &mut Channel, cap: i64) -> bool {
+  if cap <= 0 { return false; }
+  if cap > 1048576 { return false; }
+  c.ptr = std_alloc((8 + cap) * 8);
+  if c.ptr == 0 { return false; }
+  unsafe { store64(c.ptr, 4, cap); }
+  return true;
+}
+fn channel_send(c: &Channel, x: i64) -> bool {
+  if c.ptr == 0 { return false; }
+  let ptr: i64 = c.ptr;
+  while 1 == 1 {
+    let lk: i64 = chan_lock(ptr);
+    unsafe {
+      if load64(ptr, 5) != 0 {
+        let un: i64 = chan_unlock(ptr);
+        return false;
+      }
+      if load64(ptr, 3) < load64(ptr, 4) {
+        store64(ptr, 8 + load64(ptr, 2), x);
+        store64(ptr, 2, (load64(ptr, 2) + 1) % load64(ptr, 4));
+        store64(ptr, 3, load64(ptr, 3) + 1);
+        store64(ptr, 7, load64(ptr, 7) + 1);
+        let un2: i64 = chan_unlock(ptr);
+        let w: i64 = futex_wake(ptr + 56, 1);
+        return true;
+      }
+      let seq: i64 = load64(ptr, 6);
+      let un3: i64 = chan_unlock(ptr);
+      let w2: i64 = futex_wait(ptr + 48, seq);
+    }
+  }
+  return false;
+}
+fn channel_recv(c: &Channel) -> Option<i64> {
+  if c.ptr == 0 { return None; }
+  let ptr: i64 = c.ptr;
+  while 1 == 1 {
+    let lk: i64 = chan_lock(ptr);
+    unsafe {
+      if load64(ptr, 3) > 0 {
+        let x: i64 = load64(ptr, 8 + load64(ptr, 1));
+        store64(ptr, 1, (load64(ptr, 1) + 1) % load64(ptr, 4));
+        store64(ptr, 3, load64(ptr, 3) - 1);
+        store64(ptr, 6, load64(ptr, 6) + 1);
+        let un: i64 = chan_unlock(ptr);
+        let w: i64 = futex_wake(ptr + 48, 1);
+        return Some(x);
+      }
+      if load64(ptr, 5) != 0 {
+        let un2: i64 = chan_unlock(ptr);
+        return None;
+      }
+      let seq: i64 = load64(ptr, 7);
+      let un3: i64 = chan_unlock(ptr);
+      let w2: i64 = futex_wait(ptr + 56, seq);
+    }
+  }
+  return None;
+}
+fn channel_close(c: &Channel) -> bool {
+  if c.ptr == 0 { return false; }
+  let ptr: i64 = c.ptr;
+  let lk: i64 = chan_lock(ptr);
+  unsafe {
+    if load64(ptr, 5) != 0 {
+      let un: i64 = chan_unlock(ptr);
+      return false;
+    }
+    store64(ptr, 5, 1);
+    store64(ptr, 6, load64(ptr, 6) + 1);
+    store64(ptr, 7, load64(ptr, 7) + 1);
+    let un2: i64 = chan_unlock(ptr);
+    let w1: i64 = futex_wake(ptr + 48, 2147483647);
+    let w2: i64 = futex_wake(ptr + 56, 2147483647);
+    return true;
+  }
+}
+inline fn channel_len(c: &Channel) -> i64 {
+  if c.ptr == 0 { return 0; }
+  unsafe { return atomic_load(c.ptr, 3); }
+}
+fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 0; return r; }
+
+// ---- বাংলা ----
+কাঠামো সুতা { নিয়ন্ত্রণ: সংখ্যা }
+কাঠামো পরমাণু { ঠিকানা: সংখ্যা }
+কাঠামো তালা { ঠিকানা: সংখ্যা }
+কাঠামো চ্যানেল { ঠিকানা: সংখ্যা }
+কাজ সুতা_যোগদান(t: &বদলানো সুতা) -> বিকল্প<সংখ্যা> {
+  যদি t.নিয়ন্ত্রণ == 0 { ফেরত নেই; }
+  ধরো বদলানো tmp: Thread = Thread { ctl: t.নিয়ন্ত্রণ };
+  ধরো r: বিকল্প<সংখ্যা> = thread_join(&বদলানো tmp);
+  t.নিয়ন্ত্রণ = tmp.ctl;
+  ফেরত r;
+}
+কাজ সুতা_ছেড়ে_দাও(t: &বদলানো সুতা) -> বুল {
+  যদি t.নিয়ন্ত্রণ == 0 { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: Thread = Thread { ctl: t.নিয়ন্ত্রণ };
+  ধরো r: বুল = thread_detach(&বদলানো tmp);
+  t.নিয়ন্ত্রণ = tmp.ctl;
+  ফেরত r;
+}
+কাজ সুতা_ছাড়() -> সংখ্যা { ফেরত thread_yield(); }
+কাজ সুতা_ঘুম_মিলি(ms: সংখ্যা) -> সংখ্যা { ফেরত thread_sleep_ms(ms); }
+কাজ পরমাণু_শুরু(a: &বদলানো পরমাণু, x: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Atomic = Atomic { ptr: 0 };
+  যদি atomic_init(&বদলানো tmp, x) == মিথ্যা { ফেরত মিথ্যা; }
+  a.ঠিকানা = tmp.ptr;
+  ফেরত সত্য;
+}
+সরাসরি কাজ পরমাণু_নাও(a: &পরমাণু) -> সংখ্যা {
+  ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
+  ফেরত atomic_get(&tmp);
+}
+সরাসরি কাজ পরমাণু_বসাও(a: &পরমাণু, x: সংখ্যা) -> সংখ্যা {
+  ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
+  ফেরত atomic_set(&tmp, x);
+}
+সরাসরি কাজ পরমাণু_যোগ_নাও(a: &পরমাণু, d: সংখ্যা) -> সংখ্যা {
+  ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
+  ফেরত atomic_fetch_add(&tmp, d);
+}
+সরাসরি কাজ পরমাণু_বিয়োগ_নাও(a: &পরমাণু, d: সংখ্যা) -> সংখ্যা {
+  ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
+  ফেরত atomic_fetch_sub(&tmp, d);
+}
+সরাসরি কাজ পরমাণু_মিল_বদল(a: &পরমাণু, expected: সংখ্যা, desired: সংখ্যা) -> সংখ্যা {
+  ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
+  ফেরত atomic_compare_exchange(&tmp, expected, desired);
+}
+সরাসরি কাজ পরমাণু_অদল_বদল(a: &পরমাণু, x: সংখ্যা) -> সংখ্যা {
+  ধরো tmp: Atomic = Atomic { ptr: a.ঠিকানা };
+  ফেরত atomic_swap_value(&tmp, x);
+}
+কাজ পরমাণু_মুক্ত(a: &বদলানো পরমাণু) -> সংখ্যা {
+  ধরো r: সংখ্যা = মুক্ত(a.ঠিকানা);
+  a.ঠিকানা = 0;
+  ফেরত r;
+}
+কাজ তালা_শুরু(m: &বদলানো তালা) -> বুল {
+  ধরো বদলানো tmp: Mutex = Mutex { ptr: 0 };
+  যদি mutex_init(&বদলানো tmp) == মিথ্যা { ফেরত মিথ্যা; }
+  m.ঠিকানা = tmp.ptr;
+  ফেরত সত্য;
+}
+কাজ তালা_লাগাও(m: &তালা) -> বুল {
+  ধরো tmp: Mutex = Mutex { ptr: m.ঠিকানা };
+  ফেরত mutex_lock(&tmp);
+}
+সরাসরি কাজ তালা_চেষ্টা(m: &তালা) -> বুল {
+  ধরো tmp: Mutex = Mutex { ptr: m.ঠিকানা };
+  ফেরত mutex_try_lock(&tmp);
+}
+কাজ তালা_খোলো(m: &তালা) -> বুল {
+  ধরো tmp: Mutex = Mutex { ptr: m.ঠিকানা };
+  ফেরত mutex_unlock(&tmp);
+}
+কাজ তালা_মুক্ত(m: &বদলানো তালা) -> সংখ্যা {
+  ধরো r: সংখ্যা = মুক্ত(m.ঠিকানা);
+  m.ঠিকানা = 0;
+  ফেরত r;
+}
+কাজ চ্যানেল_শুরু(c: &বদলানো চ্যানেল, cap: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Channel = Channel { ptr: 0 };
+  যদি channel_init(&বদলানো tmp, cap) == মিথ্যা { ফেরত মিথ্যা; }
+  c.ঠিকানা = tmp.ptr;
+  ফেরত সত্য;
+}
+কাজ চ্যানেল_পাঠাও(c: &চ্যানেল, x: সংখ্যা) -> বুল {
+  ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
+  ফেরত channel_send(&tmp, x);
+}
+কাজ চ্যানেল_নাও(c: &চ্যানেল) -> বিকল্প<সংখ্যা> {
+  ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
+  ফেরত channel_recv(&tmp);
+}
+কাজ চ্যানেল_বন্ধ(c: &চ্যানেল) -> বুল {
+  ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
+  ফেরত channel_close(&tmp);
+}
+সরাসরি কাজ চ্যানেল_দৈর্ঘ্য(c: &চ্যানেল) -> সংখ্যা {
+  ধরো tmp: Channel = Channel { ptr: c.ঠিকানা };
+  ফেরত channel_len(&tmp);
+}
+কাজ চ্যানেল_মুক্ত(c: &বদলানো চ্যানেল) -> সংখ্যা {
+  ধরো r: সংখ্যা = মুক্ত(c.ঠিকানা);
+  c.ঠিকানা = 0;
+  ফেরত r;
+}
+
+// ---- Banglish ----
+kathamo suta { niyotron: songkhya }
+kathamo paromanu { thikana: songkhya }
+kathamo tala { thikana: songkhya }
+kathamo channel { thikana: songkhya }
+kaj suta_jogdan(t: &bodlano suta) -> bikolpo<songkhya> {
+  jodi t.niyotron == 0 { ferot nei; }
+  dhoro bodlano tmp: Thread = Thread { ctl: t.niyotron };
+  dhoro r: bikolpo<songkhya> = thread_join(&bodlano tmp);
+  t.niyotron = tmp.ctl;
+  ferot r;
+}
+kaj suta_chere_dao(t: &bodlano suta) -> bul {
+  jodi t.niyotron == 0 { ferot mittha; }
+  dhoro bodlano tmp: Thread = Thread { ctl: t.niyotron };
+  dhoro r: bul = thread_detach(&bodlano tmp);
+  t.niyotron = tmp.ctl;
+  ferot r;
+}
+kaj suta_chhar() -> songkhya { ferot thread_yield(); }
+kaj suta_ghum_ms(ms: songkhya) -> songkhya { ferot thread_sleep_ms(ms); }
+kaj paromanu_shuru(a: &bodlano paromanu, x: songkhya) -> bul {
+  dhoro bodlano tmp: Atomic = Atomic { ptr: 0 };
+  jodi atomic_init(&bodlano tmp, x) == mittha { ferot mittha; }
+  a.thikana = tmp.ptr;
+  ferot sotto;
+}
+shorashori kaj paromanu_nao(a: &paromanu) -> songkhya {
+  dhoro tmp: Atomic = Atomic { ptr: a.thikana };
+  ferot atomic_get(&tmp);
+}
+shorashori kaj paromanu_boshao(a: &paromanu, x: songkhya) -> songkhya {
+  dhoro tmp: Atomic = Atomic { ptr: a.thikana };
+  ferot atomic_set(&tmp, x);
+}
+shorashori kaj paromanu_jog_nao(a: &paromanu, d: songkhya) -> songkhya {
+  dhoro tmp: Atomic = Atomic { ptr: a.thikana };
+  ferot atomic_fetch_add(&tmp, d);
+}
+shorashori kaj paromanu_biyog_nao(a: &paromanu, d: songkhya) -> songkhya {
+  dhoro tmp: Atomic = Atomic { ptr: a.thikana };
+  ferot atomic_fetch_sub(&tmp, d);
+}
+shorashori kaj paromanu_mil_bodol(a: &paromanu, expected: songkhya, desired: songkhya) -> songkhya {
+  dhoro tmp: Atomic = Atomic { ptr: a.thikana };
+  ferot atomic_compare_exchange(&tmp, expected, desired);
+}
+shorashori kaj paromanu_odal_bodol(a: &paromanu, x: songkhya) -> songkhya {
+  dhoro tmp: Atomic = Atomic { ptr: a.thikana };
+  ferot atomic_swap_value(&tmp, x);
+}
+kaj paromanu_mukto(a: &bodlano paromanu) -> songkhya {
+  dhoro r: songkhya = mukto(a.thikana);
+  a.thikana = 0;
+  ferot r;
+}
+kaj tala_shuru(m: &bodlano tala) -> bul {
+  dhoro bodlano tmp: Mutex = Mutex { ptr: 0 };
+  jodi mutex_init(&bodlano tmp) == mittha { ferot mittha; }
+  m.thikana = tmp.ptr;
+  ferot sotto;
+}
+kaj tala_lagao(m: &tala) -> bul {
+  dhoro tmp: Mutex = Mutex { ptr: m.thikana };
+  ferot mutex_lock(&tmp);
+}
+shorashori kaj tala_chesta(m: &tala) -> bul {
+  dhoro tmp: Mutex = Mutex { ptr: m.thikana };
+  ferot mutex_try_lock(&tmp);
+}
+kaj tala_kholo(m: &tala) -> bul {
+  dhoro tmp: Mutex = Mutex { ptr: m.thikana };
+  ferot mutex_unlock(&tmp);
+}
+kaj tala_mukto(m: &bodlano tala) -> songkhya {
+  dhoro r: songkhya = mukto(m.thikana);
+  m.thikana = 0;
+  ferot r;
+}
+kaj channel_shuru(c: &bodlano channel, cap: songkhya) -> bul {
+  dhoro bodlano tmp: Channel = Channel { ptr: 0 };
+  jodi channel_init(&bodlano tmp, cap) == mittha { ferot mittha; }
+  c.thikana = tmp.ptr;
+  ferot sotto;
+}
+kaj channel_pathao(c: &channel, x: songkhya) -> bul {
+  dhoro tmp: Channel = Channel { ptr: c.thikana };
+  ferot channel_send(&tmp, x);
+}
+kaj channel_nao(c: &channel) -> bikolpo<songkhya> {
+  dhoro tmp: Channel = Channel { ptr: c.thikana };
+  ferot channel_recv(&tmp);
+}
+kaj channel_bondho(c: &channel) -> bul {
+  dhoro tmp: Channel = Channel { ptr: c.thikana };
+  ferot channel_close(&tmp);
+}
+shorashori kaj channel_doirgho(c: &channel) -> songkhya {
+  dhoro tmp: Channel = Channel { ptr: c.thikana };
+  ferot channel_len(&tmp);
+}
+kaj channel_mukto(c: &bodlano channel) -> songkhya {
+  dhoro r: songkhya = mukto(c.thikana);
+  c.thikana = 0;
+  ferot r;
+}

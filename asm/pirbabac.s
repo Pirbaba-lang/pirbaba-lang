@@ -72,6 +72,10 @@ die_bounds:
     lea m_bnd_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_bnd_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_bnd_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_thread:
+    lea m_thr_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_thr_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_thr_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 wr2: # rsi cstr -> stderr
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b
@@ -4881,7 +4885,9 @@ parse_atom:
     cmp $21,%rax; je ctor_ok; cmp $22,%rax; je ctor_err
     cmp $38,%rax; je do_builtin
     cmp $39,%rax; je do_builtin
-    cmp $24,%rax; jb 31f; cmp $31,%rax; jbe do_builtin
+    cmp $57,%rax; je do_spawn
+    cmp $45,%rax; jb 30f; cmp $56,%rax; jbe do_builtin
+30: cmp $24,%rax; jb 31f; cmp $31,%rax; jbe do_builtin
 31:
     pop %rdx; pop %rax; push %rax; push %rdx; add %rdx,pos(%rip)
     call clear_const
@@ -6432,6 +6438,72 @@ do_call: # name on stack ptr,len ; '(' consumed. Frame locals:
     movq $2,expr_origin(%rip); movq $1,expr_pending(%rip)
 71: call clear_const; mov %rcx,expr_type(%rip); pop %rdx
     pop %rbx; leave; add $16,%rsp; ret
+# step23: Sync struct names (Atomic/Mutex/Channel trilingual)
+sync_name: # rax ptr rdx len -> rax 1/0
+    push %rbp; mov %rsp,%rbp; sub $32,%rsp; push %rbx
+    mov %rax,-8(%rbp); mov %rdx,-16(%rbp); xor %rbx,%rbx
+1:  cmp $9,%rbx; jae 9f
+    lea sync_tab(%rip),%rax; mov (%rax,%rbx,8),%rdi
+    xor %rcx,%rcx
+2:  cmpb $0,(%rdi,%rcx); je 3f; inc %rcx; jmp 2b
+3:  cmp -16(%rbp),%rcx; jne 8f
+    mov -8(%rbp),%rsi; xor %rcx,%rcx
+4:  cmp -16(%rbp),%rcx; jae 7f
+    mov (%rsi,%rcx),%al; cmp %al,(%rdi,%rcx); jne 8f; inc %rcx; jmp 4b
+7:  mov $1,%rax; jmp 10f
+8:  inc %rbx; jmp 1b
+9:  xor %eax,%eax
+10: pop %rbx; leave; ret
+# thread_spawn(worker, arg): safe form, Send/Sync checked (step23).
+# Worker: safe fn(i64|bool|&SyncStruct) -> i64, defined before use.
+# Emits call to std thread_spawn_raw(fn_addr, arg) -> ctl i64.
+do_spawn: # name ptr/len on stack
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp; push %rbx
+    mov 16(%rbp),%rax; mov 8(%rbp),%rdx; add %rdx,pos(%rip)
+    mov $40,%rdi; call expectc
+    call peekident; test %rdx,%rdx; jz die_thread
+    mov %rax,-8(%rbp); mov %rdx,-16(%rbp); add %rdx,pos(%rip)
+    call find_fn; cmp $0,%rax; jl die_thread
+    imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-24(%rbp)
+    cmpq $1,24(%rax); jne die_thread
+    cmpq $1,16(%rax); jne die_thread
+    cmpq $0,272(%rax); jne die_thread
+    cmpq $0,280(%rax); jne die_thread
+    mov 32(%rax),%rcx; mov %rcx,-32(%rbp)
+    mov 88(%rax),%rcx; mov %rcx,-40(%rbp)
+    cmpq $1,-32(%rbp); je 1f; cmpq $2,-32(%rbp); je 1f
+    cmpq $11,-32(%rbp); jne die_thread
+    mov -40(%rbp),%rax; call struct_entry
+    mov (%rax),%rax; mov -24(%rbp),%rcx
+    push %rax; mov -40(%rbp),%rax; call struct_entry; mov 8(%rax),%rdx; pop %rax
+    call sync_name; test %rax,%rax; jz die_thread
+1:  mov $44,%rdi; call expectc
+    call parse_expr
+    mov expr_type(%rip),%rax; cmp -32(%rbp),%rax; jne die_thread
+    cmpq $11,-32(%rbp); jne 2f
+    mov expr_aux(%rip),%rax; cmp -40(%rbp),%rax; jne die_thread
+2:  mov $41,%rdi; call expectc
+    lea s_raw_spawn(%rip),%rax; mov $16,%rdx; call find_fn; cmp $0,%rax; jl die_thread
+    imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-48(%rbp)
+    cmpq $4,regcount(%rip); jbe 3f
+    lea s_push_r10(%rip),%rsi; call emits
+3:  cmpq $5,regcount(%rip); jbe 4f
+    lea s_push_r11(%rip),%rsi; call emits
+4:  lea s_push(%rip),%rsi; call emits
+    lea s_lea_str(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; mov -16(%rbp),%rdx; call emitfnlabel
+    lea s_rip_rdi(%rip),%rsi; call emits
+    lea s_pop_rsi(%rip),%rsi; call emits
+    lea s_call(%rip),%rsi; call emits
+    mov -48(%rbp),%rax; mov (%rax),%rax; mov -48(%rbp),%rcx; mov 8(%rcx),%rdx; call emitfnlabel
+    lea s_nl(%rip),%rsi; call emits
+    cmpq $5,regcount(%rip); jbe 5f
+    lea s_pop_r11(%rip),%rsi; call emits
+5:  cmpq $4,regcount(%rip); jbe 6f
+    lea s_pop_r10(%rip),%rsi; call emits
+6:  call rng_kill_all; call chk_invalidate; call clear_const
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+    pop %rbx; leave; add $16,%rsp; ret
 # builtins (unsafe primitives, trilingual): syscall(n,a,b,c) load8/store8
 # load64/store64 (qword index) arg(i) argc() str_ptr(&str)
 emit_memcpy_const: # rax=k 0..16, rcx=len rsi=src rdi=dst; byte copy
@@ -6451,17 +6523,37 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     mov $40,%rdi; call expectc
     cmpq $24,-8(%rbp); jne 20f; cmpq $5,regcount(%rip); jbe 20f
     lea s_push_r11(%rip),%rsi; call emits
-20: cmpq $39,-8(%rbp); je bi_trap
+20: cmpq $51,-8(%rbp); je bi_fnaddr
+    cmpq $53,-8(%rbp); je bi_pause
+    cmpq $54,-8(%rbp); je bi_fence
+    cmpq $45,-8(%rbp); je bi_preserve
+    cmpq $52,-8(%rbp); je bi_preserve
+    cmpq $56,-8(%rbp); jne 201f
+bi_preserve:
+    cmpq $4,regcount(%rip); jbe 202f
+    lea s_push_r10(%rip),%rsi; call emits
+202: cmpq $5,regcount(%rip); jbe 201f
+    lea s_push_r11(%rip),%rsi; call emits
+201: cmpq $39,-8(%rbp); je bi_trap
     cmpq $30,-8(%rbp); je bi_argc
     cmpq $31,-8(%rbp); je bi_strptr
     cmpq $29,-8(%rbp); je bi_arg
     # arg count: syscall 4, load 2, store 3
     movq $2,-16(%rbp)
     cmpq $24,-8(%rbp); jne 1f; movq $4,-16(%rbp); jmp 2f
-1:  cmpq $38,-8(%rbp); je 11f
+1:  cmpq $45,-8(%rbp); jne 12f; movq $7,-16(%rbp); jmp 2f
+12: cmpq $49,-8(%rbp); jne 13f; movq $4,-16(%rbp); jmp 2f
+13: cmpq $55,-8(%rbp); jne 14f; movq $1,-16(%rbp); jmp 2f
+14: cmpq $47,-8(%rbp); je 11f; cmpq $48,-8(%rbp); je 11f
+    cmpq $50,-8(%rbp); je 11f; cmpq $56,-8(%rbp); je 11f
+    cmpq $46,-8(%rbp); je bi_direct; cmpq $52,-8(%rbp); je 2f
+15: cmpq $38,-8(%rbp); je 11f
     cmpq $26,-8(%rbp); je 11f; cmpq $28,-8(%rbp); jne bi_direct
 11: movq $3,-16(%rbp)
-    cmpq $24,-8(%rbp); je 2f
+    cmpq $47,-8(%rbp); je bi_direct
+    cmpq $48,-8(%rbp); je bi_direct
+    cmpq $50,-8(%rbp); je bi_direct
+    cmpq $45,-8(%rbp); jae 2f
 bi_direct:
     # direct simple args: var/field/const -> target regs, no push/pop
     mov pos(%rip),%rax; mov %rax,-24(%rbp); xor %rbx,%rbx
@@ -6507,7 +6599,11 @@ bi_er: cmpq $38,-8(%rbp); je bi_em
     lea bi_regs(%rip),%rsi; mov (%rsi,%rbx,8),%rsi; call emits; jmp bi_en
 bi_em: lea bi_mregs(%rip),%rsi; mov (%rsi,%rbx,8),%rsi; call emits
 bi_en: lea s_nl(%rip),%rsi; call emits; inc %rbx; jmp bi_el
-bi_tail: cmpq $25,-8(%rbp); jne 5f; lea s_bi_load8d(%rip),%rsi; call emits; jmp 9f
+bi_tail: cmpq $46,-8(%rbp); jne 41f; lea s_bi_load64d(%rip),%rsi; call emits; jmp 9f
+41: cmpq $47,-8(%rbp); je 42f; cmpq $50,-8(%rbp); jne 43f
+42: lea s_bi_xchgd(%rip),%rsi; call emits; jmp 9f
+43: cmpq $48,-8(%rbp); jne 44f; lea s_bi_xaddd(%rip),%rsi; call emits; jmp 9f
+44: cmpq $25,-8(%rbp); jne 5f; lea s_bi_load8d(%rip),%rsi; call emits; jmp 9f
 5:  cmpq $26,-8(%rbp); jne 6f; lea s_bi_store8d(%rip),%rsi; call emits; jmp 9f
 6:  cmpq $27,-8(%rbp); jne 7f; lea s_bi_load64d(%rip),%rsi; call emits; jmp 9f
 7:  cmpq $38,-8(%rbp); jne 71f
@@ -6536,7 +6632,18 @@ bi_tail: cmpq $25,-8(%rbp); jne 5f; lea s_bi_load8d(%rip),%rsi; call emits; jmp 
 4:  cmpq $25,-8(%rbp); jne 5f; lea s_bi_load8(%rip),%rsi; call emits; jmp 9f
 5:  cmpq $26,-8(%rbp); jne 6f; lea s_bi_store8(%rip),%rsi; call emits; jmp 9f
 6:  cmpq $27,-8(%rbp); jne 7f; lea s_bi_load64(%rip),%rsi; call emits; jmp 9f
-7:  cmpq $38,-8(%rbp); jne 71f
+7:  cmpq $45,-8(%rbp); jne 73f; lea s_bi_syscall6(%rip),%rsi; call emits; jmp bi_restore
+73: cmpq $46,-8(%rbp); jne 74f; lea s_bi_atomic_load(%rip),%rsi; call emits; jmp 9f
+74: cmpq $47,-8(%rbp); je 75f; cmpq $50,-8(%rbp); jne 76f
+75: lea s_bi_atomic_store(%rip),%rsi; call emits; jmp 9f
+76: cmpq $48,-8(%rbp); jne 77f; lea s_bi_atomic_add(%rip),%rsi; call emits; jmp 9f
+77: cmpq $49,-8(%rbp); jne 78f; lea s_bi_atomic_cas(%rip),%rsi; call emits; jmp 9f
+78: cmpq $52,-8(%rbp); jne 79f; lea s_bi_call_ptr(%rip),%rsi; call emits; jmp bi_restore
+79: cmpq $55,-8(%rbp); jne 80f
+    lea s_pop_rcx(%rip),%rsi; call emits; lea s_mov_rcx_rax(%rip),%rsi; call emits
+    lea s_bi_runtime_cell(%rip),%rsi; call emits; jmp 9f
+80: cmpq $56,-8(%rbp); jne 81f; lea s_bi_clone(%rip),%rsi; call emits; jmp bi_restore
+81: cmpq $38,-8(%rbp); jne 71f
     cmpq $0,hot_depth(%rip); je 72f
     cmpq $3,-104(%rbp); jne 72f
     mov -88(%rbp),%rax; cmp -96(%rbp),%rax; jne 72f
@@ -6545,6 +6652,25 @@ bi_tail: cmpq $25,-8(%rbp); jne 5f; lea s_bi_load8d(%rip),%rsi; call emits; jmp 
     call emit_memcpy_const; jmp 9f
 72: lea s_bi_memcpy(%rip),%rsi; call emits; jmp 9f
 71: lea s_bi_store64(%rip),%rsi; call emits; jmp 9f
+bi_restore:
+    cmpq $5,regcount(%rip); jbe 82f
+    lea s_pop_r11(%rip),%rsi; call emits
+82: cmpq $4,regcount(%rip); jbe 9f
+    lea s_pop_r10(%rip),%rsi; call emits; jmp 9f
+bi_pause:
+    mov $41,%rdi; call expectc
+    lea s_bi_pause(%rip),%rsi; call emits; jmp 9f
+bi_fence:
+    mov $41,%rdi; call expectc
+    lea s_bi_fence(%rip),%rsi; call emits; jmp 9f
+bi_fnaddr:
+    call peekident; test %rdx,%rdx; jz die_thread
+    push %rax; push %rdx; add %rdx,pos(%rip)
+    mov 8(%rsp),%rax; mov (%rsp),%rdx; call find_fn; cmp $0,%rax; jl die_thread
+    mov $41,%rdi; call expectc
+    lea s_lea_str(%rip),%rsi; call emits
+    pop %rdx; pop %rax; call emitfnlabel
+    lea s_rip_rax(%rip),%rsi; call emits; jmp 9f
 bi_trap:
     mov $41,%rdi; call expectc
     lea s_jmp_trap(%rip),%rsi; call emits; jmp 9f
@@ -6559,6 +6685,7 @@ bi_strptr:
     call parse_expr; cmpq $8,expr_type(%rip); jne die_type
     mov $41,%rdi; call expectc
 9:  cmpq $38,-8(%rbp); je 91f
+    cmpq $45,-8(%rbp); jae 91f
     cmpq $24,-8(%rbp); je 91f; cmpq $26,-8(%rbp); je 91f; cmpq $28,-8(%rbp); jne 92f
 91: call rng_kill_all
 92: call chk_invalidate; call clear_const; movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
@@ -6616,6 +6743,28 @@ m_uns_bl: .asciz "onirapod prosonger baire onirapod kaj"
 m_tr_en: .asciz "trait/impl/method error"
 m_tr_bn: .asciz "গুণ/বাস্তবায়ন/পদ্ধতিতে ভুল"
 m_tr_bl: .asciz "gun/bastobayon/poddhoti-te bhul"
+m_thr_en: .asciz "thread Send/Sync error: worker must be safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64"
+m_thr_bn: .asciz "সুতা Send/Sync ভুল: কাজটি নিরাপদ fn(সংখ্যা|বুল|&পরমাণু|&তালা|&চ্যানেল) -> সংখ্যা হতে হবে"
+m_thr_bl: .asciz "suta Send/Sync bhul: kajti nirapod fn(songkhya|bul|&paromanu|&tala|&channel) -> songkhya hote hobe"
+s_sync0: .asciz "Atomic"; s_sync1: .asciz "paromanu"; s_sync2: .asciz "পরমাণু"
+s_sync3: .asciz "Mutex"; s_sync4: .asciz "tala"; s_sync5: .asciz "তালা"
+s_sync6: .asciz "Channel"; s_sync7: .asciz "channel"; s_sync8: .asciz "চ্যানেল"
+s_raw_spawn: .asciz "thread_spawn_raw"
+s_pop_rsi: .asciz " pop %rsi\n"
+.section .data
+sync_tab: .quad s_sync0,s_sync1,s_sync2,s_sync3,s_sync4,s_sync5,s_sync6,s_sync7,s_sync8
+.section .rodata
+s_rip_rdi: .asciz "(%rip),%rdi\n"
+s_bi_syscall6: .asciz " pop %r9\n pop %r8\n pop %r10\n pop %rdx\n pop %rsi\n pop %rdi\n pop %rax\n syscall\n"
+s_bi_atomic_load: .asciz " pop %rcx\n pop %rax\n mov (%rax,%rcx,8),%rax\n"
+s_bi_atomic_store: .asciz " pop %rdx\n pop %rcx\n pop %rax\n xchg %rdx,(%rax,%rcx,8)\n mov %rdx,%rax\n"
+s_bi_atomic_add: .asciz " pop %rdx\n pop %rcx\n pop %rax\n lock xadd %rdx,(%rax,%rcx,8)\n mov %rdx,%rax\n"
+s_bi_atomic_cas: .asciz " pop %r8\n pop %rax\n pop %rcx\n pop %rsi\n lock cmpxchg %r8,(%rsi,%rcx,8)\n"
+s_bi_call_ptr: .asciz " pop %rdi\n pop %rcx\n call *%rcx\n"
+s_bi_runtime_cell: .asciz " lea __runtime_cells(%rip),%rcx\n lea (%rcx,%rax,8),%rax\n"
+s_bi_clone: .asciz " pop %r9\n pop %rsi\n pop %r8\n mov $2952960,%rdi\n lea 56(%r8),%r10\n xor %rdx,%rdx\n mov $56,%rax\n syscall\n test %rax,%rax\n jne 1f\n mov %r8,%rdi\n call *%r9\n mov $60,%rax\n xor %rdi,%rdi\n syscall\n1:\n"
+s_bi_pause: .asciz " pause\n"
+s_bi_fence: .asciz " mfence\n"
 s_tr_i64: .asciz "i64"
 s_tr_bool: .asciz "bool"
 s_tr_us: .asciz "__"
@@ -6684,6 +6833,8 @@ s_bi_store8d: .asciz " mov %dl,(%rax,%rcx)\n mov %rdx,%rax\n"
 s_bi_load64d: .asciz " mov (%rax,%rcx,8),%rax\n"
 s_bi_store64d: .asciz " mov %rdx,(%rax,%rcx,8)\n mov %rdx,%rax\n"
 s_bi_memcpyd: .asciz " mov %rcx,%rax\n rep movsb\n"
+s_bi_xchgd: .asciz " xchg %rdx,(%rax,%rcx,8)\n mov %rdx,%rax\n"
+s_bi_xaddd: .asciz " lock xadd %rdx,(%rax,%rcx,8)\n mov %rdx,%rax\n"
 s_jmp_trap: .asciz " jmp .Ltrap101\n"
 s_movabs_pre: .asciz " movabs $"; s_mov_rcx_pre: .asciz " mov %rcx,"; s_movqimm: .asciz " movq $"
 bi_r0: .asciz "%rax"; bi_r1: .asciz "%rcx"; bi_r2: .asciz "%rdx"
@@ -6701,7 +6852,7 @@ s_Larm: .asciz ".Larm"
 s_mov_raxmem_rax: .asciz " mov (%rax),%rax\n"
 s_comma_minus: .asciz ",-"
 s_lea_minus: .asciz " lea -"
-s_header: .asciz ".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $60,%rax\n syscall\n.section .bss\n__argc: .quad 0\n__argv: .quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $60,%rax\n syscall\n"
+s_header: .asciz ".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $60,%rax\n syscall\n.section .bss\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $60,%rax\n syscall\n"
 s_colon: .asciz ":\n"
 s_align: .asciz ".p2align 4\n"
 s_nl: .asciz "\n"
@@ -6953,6 +7104,45 @@ kw43_2: .byte 224,166,168,224,166,191,224,166,156,224,167,135
 kw44_0: .byte 115,101,108,102
 kw44_1: .byte 97,109,105
 kw44_2: .byte 224,166,134,224,166,174,224,166,191
+kw45_0: .byte 115,121,115,99,97,108,108,54
+kw45_1: .byte 115,121,115,116,101,109,99,97,108,108,54
+kw45_2: .byte 224,166,184,224,166,191,224,166,184,224,167,141,224,166,159,224,167,135,224,166,174,224,166,149,224,166,178,224,167,172
+kw46_0: .byte 97,116,111,109,105,99,95,108,111,97,100
+kw46_1: .byte 112,97,114,111,109,97,110,117,95,112,111,114,111
+kw46_2: .byte 224,166,170,224,166,176,224,166,174,224,166,190,224,166,163,224,167,129,95,224,166,170,224,166,161,224,166,188,224,167,139
+kw47_0: .byte 97,116,111,109,105,99,95,115,116,111,114,101
+kw47_1: .byte 112,97,114,111,109,97,110,117,95,108,101,107,104,111
+kw47_2: .byte 224,166,170,224,166,176,224,166,174,224,166,190,224,166,163,224,167,129,95,224,166,178,224,167,135,224,166,150,224,167,139
+kw48_0: .byte 97,116,111,109,105,99,95,97,100,100
+kw48_1: .byte 112,97,114,111,109,97,110,117,95,106,111,103
+kw48_2: .byte 224,166,170,224,166,176,224,166,174,224,166,190,224,166,163,224,167,129,95,224,166,175,224,167,139,224,166,151
+kw49_0: .byte 97,116,111,109,105,99,95,99,97,115
+kw49_1: .byte 112,97,114,111,109,97,110,117,95,98,111,100,111,108
+kw49_2: .byte 224,166,170,224,166,176,224,166,174,224,166,190,224,166,163,224,167,129,95,224,166,172,224,166,166,224,166,178
+kw50_0: .byte 97,116,111,109,105,99,95,115,119,97,112
+kw50_1: .byte 112,97,114,111,109,97,110,117,95,98,111,100,108,97,98,111,100,108,105
+kw50_2: .byte 224,166,170,224,166,176,224,166,174,224,166,190,224,166,163,224,167,129,95,224,166,133,224,166,166,224,166,178,224,166,172,224,166,166,224,166,178
+kw51_0: .byte 102,110,95,97,100,100,114
+kw51_1: .byte 107,97,106,95,116,104,105,107,97,110,97
+kw51_2: .byte 224,166,149,224,166,190,224,166,156,224,167,135,224,166,176,95,224,166,160,224,166,191,224,166,149,224,166,190,224,166,168,224,166,190
+kw52_0: .byte 99,97,108,108,95,112,116,114
+kw52_1: .byte 116,104,105,107,97,110,97,95,100,97,107,111
+kw52_2: .byte 224,166,160,224,166,191,224,166,149,224,166,190,224,166,168,224,166,190,95,224,166,161,224,166,190,224,166,149,224,167,139
+kw53_0: .byte 99,112,117,95,112,97,117,115,101
+kw53_1: .byte 99,112,117,95,98,105,115,104,114,97,109
+kw53_2: .byte 224,166,184,224,166,191,224,166,170,224,166,191,224,166,135,224,166,137,95,224,166,172,224,166,191,224,166,182,224,167,141,224,166,176,224,166,190,224,166,174
+kw54_0: .byte 102,101,110,99,101
+kw54_1: .byte 98,101,114,97
+kw54_2: .byte 224,166,172,224,167,135,224,166,161,224,166,188,224,166,190
+kw55_0: .byte 114,117,110,116,105,109,101,95,99,101,108,108
+kw55_1: .byte 114,117,110,116,105,109,101,95,103,104,111,114
+kw55_2: .byte 224,166,176,224,166,190,224,166,168,224,166,159,224,166,190,224,166,135,224,166,174,95,224,166,152,224,166,176
+kw56_0: .byte 99,108,111,110,101,95,116,104,114,101,97,100
+kw56_1: .byte 115,117,116,97,95,110,111,107,111,108
+kw56_2: .byte 224,166,184,224,167,129,224,166,164,224,166,190,95,224,166,168,224,166,149,224,166,178
+kw57_0: .byte 116,104,114,101,97,100,95,115,112,97,119,110
+kw57_1: .byte 115,117,116,97,95,99,104,97,108,117
+kw57_2: .byte 224,166,184,224,167,129,224,166,164,224,166,190,95,224,166,154,224,166,190,224,166,178,224,167,129
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -7086,6 +7276,45 @@ kwtab:
  .quad kw44_0,4,44
  .quad kw44_1,3,44
  .quad kw44_2,9,44
+ .quad kw45_0,8,45
+ .quad kw45_1,11,45
+ .quad kw45_2,30,45
+ .quad kw46_0,11,46
+ .quad kw46_1,13,46
+ .quad kw46_2,31,46
+ .quad kw47_0,12,47
+ .quad kw47_1,14,47
+ .quad kw47_2,31,47
+ .quad kw48_0,10,48
+ .quad kw48_1,12,48
+ .quad kw48_2,28,48
+ .quad kw49_0,10,49
+ .quad kw49_1,14,49
+ .quad kw49_2,28,49
+ .quad kw50_0,11,50
+ .quad kw50_1,19,50
+ .quad kw50_2,37,50
+ .quad kw51_0,7,51
+ .quad kw51_1,11,51
+ .quad kw51_2,34,51
+ .quad kw52_0,8,52
+ .quad kw52_1,12,52
+ .quad kw52_2,31,52
+ .quad kw53_0,9,53
+ .quad kw53_1,11,53
+ .quad kw53_2,40,53
+ .quad kw54_0,5,54
+ .quad kw54_1,4,54
+ .quad kw54_2,15,54
+ .quad kw55_0,12,55
+ .quad kw55_1,12,55
+ .quad kw55_2,28,55
+ .quad kw56_0,12,56
+ .quad kw56_1,10,56
+ .quad kw56_2,22,56
+ .quad kw57_0,12,57
+ .quad kw57_1,10,57
+ .quad kw57_2,25,57
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0

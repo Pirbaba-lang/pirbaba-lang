@@ -21,7 +21,7 @@ diagnostics, and an own two-pass assembler + ELF64 writer.
 executable — no `as`/`ld` needed; output ending `.s` emits asm text
 instead. Stage0 builds stage1 once; after that pirbaba compiles
 itself with no external toolchain: stage2 == stage3 byte-identical
-for both ELF and asm (proof in `tests/run.sh`, 315 tests).
+for both ELF and asm (proof in `tests/run.sh`, 332 tests).
 Honest limits: assembler covers the instruction forms this compiler
 emits (not general-purpose asm), x86-64 Linux ELF only, borrow
 checker does last-use NLL release, move semantics, defer
@@ -58,3 +58,18 @@ supertraits, no enum impls yet; trait/type/impl must be defined
 before use, receiver must be a simple variable. See
 `tests/cases/trait_{en,bn,banglish}.prr` (exit 42) and
 `tests/reject/trait_*.prr` / `method_*.prr`.
+
+## Threads + atomics + mutex + channel (step23)
+`thread_spawn(worker, arg)` / `suta_chalu` / `সুতা_চালু` is a
+compiler form in both compilers: worker must be a safe
+`fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64` (basic Send/Sync
+check; `&i64`, `&mut`, `&Vec`, struct-by-value and unsafe workers
+are trilingual compile errors). `std/thread.prr` adds Thread
+(join/detach/yield/sleep_ms over clone+futex), Atomic
+(get/set/fetch_add/fetch_sub/compare_exchange/swap), futex Mutex,
+and a bounded MPMC i64 Channel — every public name EN/Bangla/
+Banglish 1:1:1; the allocator is spinlock-guarded for threads.
+See `examples/thread_{en,bn,banglish}.prr` (exit 42) and
+`tests/reject/thread_spawn_*.prr`. Honest limits: i64 can carry a
+forged pointer, fields are public, detach leaks, no scoped
+threads/closures/generic payload yet.
