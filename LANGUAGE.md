@@ -210,6 +210,13 @@ cancellation, waker or select yet. Env/task memory is arena.
   trilingual keywords/digits; overflow/div0 trap. ARM64 emits asm
   text; Wasm emits a module exporting `main` (i64). No
   struct/enum/string/std/unsafe/borrow checking in the subset yet.
+- Windows + macOS (step31, same subset, <= 6 args): `--target
+  windows` (alias `win64`/`pe`) emits a PE32+ x86-64 console
+  executable importing kernel32 `ExitProcess`; `--target macos`
+  (alias `darwin`/`mach-o`) emits a Mach-O 64 x86_64 executable
+  (LC_MAIN, dyld/libSystem load commands, exit syscall). Entry
+  calls `main` and exits with its value; trap exits 101.
+  Header/structure-verified only — not run on Windows/macOS.
 - CLI (all commands trilingual): `build|run|test|check [file]`,
   `fmt [--check|--write] file`, `version`, `help`, legacy
   `pirbaba input.prr [output]`. `pirbaba.toml` manifest
@@ -258,5 +265,6 @@ is a breaking change under `STABILITY.md`.
   scalar by-copy only, async executor not stackless (§8a), no
   raw-pointer type, no float type, no net in std, no package
   registry, `fmt` not a reindenter, ARM64 not run-verified (no qemu
-  on the dev VM), target subset lacks most of the language.
+  on the dev VM), Windows/macOS header-verified only (not run),
+  target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.

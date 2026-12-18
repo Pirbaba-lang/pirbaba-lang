@@ -210,6 +210,41 @@ else fail=$((fail+1)); echo "FAIL target trilingual CLI"; fi
 set +e; "$TMP/pirbaba" --target riscv examples/target_en.prr "$TMP/t.out" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok target unknown rejected"
 else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
+
+# ---- step31 Windows PE/COFF + macOS Mach-O (subset, header-verified) ----
+for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do
+  if "$TMP/pirbaba" --target windows "$f" "$TMP/t.exe" \
+     && [ "$(od -An -tx1 -N2 "$TMP/t.exe" | tr -d ' \n')" = "4d5a" ] \
+     && [ "$(od -An -tx1 -j128 -N4 "$TMP/t.exe" | tr -d ' \n')" = "50450000" ] \
+     && [ "$(od -An -tx1 -j132 -N2 "$TMP/t.exe" | tr -d ' \n')" = "6486" ] \
+     && [ "$(od -An -tx1 -j152 -N2 "$TMP/t.exe" | tr -d ' \n')" = "0b02" ] \
+     && grep -aq 'kernel32.dll' "$TMP/t.exe" && grep -aq 'ExitProcess' "$TMP/t.exe"; then
+    if command -v objdump >/dev/null 2>&1; then
+      if objdump -x "$TMP/t.exe" 2>/dev/null | grep -q 'pei-x86-64' && objdump -p "$TMP/t.exe" 2>/dev/null | grep -q 'ExitProcess'; then
+        pass=$((pass+1)); echo "ok windows $f PE32+ x86-64 import ExitProcess (objdump)"
+      else fail=$((fail+1)); echo "FAIL windows $f objdump"; fi
+    else pass=$((pass+1)); echo "ok windows $f PE32+ header (no objdump)"; fi
+  else fail=$((fail+1)); echo "FAIL windows $f compile/header"; fi
+  if "$TMP/pirbaba" --target macos "$f" "$TMP/t_macho" \
+     && [ "$(od -An -tx1 -N4 "$TMP/t_macho" | tr -d ' \n')" = "cffaedfe" ] \
+     && [ "$(od -An -tx1 -j4 -N4 "$TMP/t_macho" | tr -d ' \n')" = "07000001" ] \
+     && [ "$(od -An -tx1 -j12 -N4 "$TMP/t_macho" | tr -d ' \n')" = "02000000" ] \
+     && grep -aq '__TEXT' "$TMP/t_macho" && grep -aq '/usr/lib/dyld' "$TMP/t_macho" \
+     && grep -aq '/usr/lib/libSystem.B.dylib' "$TMP/t_macho"; then
+    pass=$((pass+1)); echo "ok macos $f Mach-O 64 x86_64 header"
+  else fail=$((fail+1)); echo "FAIL macos $f compile/header"; fi
+done
+if "$TMP/pirbaba" banao --lokkho windows examples/target_banglish.prr "$TMP/t.exe" \
+   && "$TMP/pirbaba" বানাও --লক্ষ্য macos examples/target_bn.prr "$TMP/t_macho" \
+   && "$TMP/pirbaba" --target win64 examples/target_en.prr "$TMP/t.exe" \
+   && "$TMP/pirbaba" --target darwin examples/target_en.prr "$TMP/t_macho"; then
+  pass=$((pass+1)); echo "ok windows/macos trilingual CLI + aliases"
+else fail=$((fail+1)); echo "FAIL windows/macos trilingual CLI"; fi
+mkdir -p "$TMP/winproj"
+ROOT=$PWD
+if (cd "$TMP/winproj" && "$TMP/pirbaba" --target windows "$ROOT/examples/target_en.prr" && test -f a.exe); then
+  pass=$((pass+1)); echo "ok windows default output a.exe"
+else fail=$((fail+1)); echo "FAIL windows default output"; fi
 # ---- step27 fuzz gate: adversarial inputs, no signal/hang/trap ----
 if sh tests/fuzz.sh 200 20261218 > "$TMP/fuzz.log" 2>&1; then
   pass=$((pass+1)); echo "ok fuzz gate ($(tail -1 "$TMP/fuzz.log"))"

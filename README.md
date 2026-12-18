@@ -147,8 +147,9 @@ the command spelling; `version` output stays `pirbaba 0.5.0`
 in all three. CLI tests cover all three languages.
 
 ## ARM64 + WebAssembly backends (step26)
-`pirbaba build --target arm64|wasm [file] [output]` — also
-`banao --lokkho arm64|wasm` and `বানাও --লক্ষ্য arm64|wasm` (1:1:1).
+`pirbaba build --target arm64|wasm|windows|macos [file] [output]` — also
+`banao --lokkho arm64|wasm|windows|macos` and
+`বানাও --লক্ষ্য arm64|wasm|windows|macos` (1:1:1).
 Subset compiler in the single binary: fn/let/mut/return/if/else/
 while/break/continue, i64/bool, arithmetic/comparison/logic/
 bitwise/shift, calls/recursion (<=8 args), trilingual keywords and
@@ -161,6 +162,26 @@ node (main=42) and clang-assemble for aarch64 (e_machine=183).
 Honest limits: no struct/enum/string/std/unsafe/borrow checking in
 the target subset yet, no qemu on the dev VM so ARM code is
 assemble/link-verified, not run-verified; stage0 stays x86-64 seed.
+
+## Windows + macOS targets (step31)
+Same subset compiler, x86-64 machine code emitted directly:
+`--target windows` (alias `win64`/`pe`, default output `a.exe`)
+writes a PE32+ console executable (MZ + PE signature, machine
+0x8664, one `.text` section, kernel32 `ExitProcess` import — entry
+calls `main`, exits with its value; overflow/div0 trap exits 101).
+`--target macos` (alias `darwin`/`mach-o`) writes a Mach-O 64
+x86_64 executable (`__TEXT` segment, LC_MAIN, dyld + libSystem
+load commands; entry calls `main`, exits via the macOS exit
+syscall, trap exits 101). Verified in `tests/run.sh` by header
+bytes for all three example languages plus `objdump` PE import
+parsing when available; the emitted x86-64 code was additionally
+extracted and executed on the dev VM during development (exit 42
+on an ops/loop program). Honest limits: **not run on Windows or
+macOS** — no such machine here, so this is header/structure
+verification only, no run claim; subset only (no
+struct/enum/string/std/unsafe/borrow checking, <=6 args), no
+debug info, no relocations/signing/notarization, Mach-O has no
+`__LINKEDIT`/chained fixups.
 
 ## Fuzz gate + spec freeze draft (step27)
 `sh tests/fuzz.sh [iterations] [seed]` feeds deterministic

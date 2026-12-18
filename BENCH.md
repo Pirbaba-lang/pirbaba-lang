@@ -662,3 +662,24 @@ single runs still cross 1.00 (e.g. stage0 fib 1.145x and
 threads 1.011x in individual runs of the same set), honestly.
 Compile fib single-binary median 7.3ms vs gcc 85.7ms; stage1
 self single-binary median 364ms.
+
+Step31 Windows/macOS (2026-12-18): subset backend now also emits
+x86-64 machine code wrapped as PE32+ (`--target windows`, kernel32
+ExitProcess import, default a.exe) and Mach-O 64 (`--target
+macos`, LC_MAIN + dyld/libSystem, exit syscall), trilingual CLI
+(--lokkho/--লক্ষ্য, aliases win64/pe/darwin/mach-o). 450 tests,
+stage2==stage3 ELF+asm byte-identical (suite). Header-verified in
+tests/run.sh for target_{en,bn,banglish} (MZ/PE/machine 0x8664/
+PE32+ magic + objdump import parse; Mach-O magic/cpu/filetype +
+__TEXT/dyld/libSystem strings); emitted x86-64 code extracted and
+run on the dev VM during development (ops/loop program exit 42,
+after fixing negative disp32 encoding and a shift reg encoding).
+NOT run on Windows or macOS -- no run claim. Target compile
+examples/target_en.prr avg of 21: windows 876us, macos 702us
+(arm64 875us, wasm 666us); output sizes 1536B PE, 775B Mach-O.
+Bench single run this step: stage0 ratios fib/matrix/sort/primes/
+stdlib/threads/async 0.904/0.899/1.004/0.842/0.970/2.132/0.822,
+geomean 1.022 (threads stage0 run contended -- stage1 threads
+1.042 in same script, honestly not uniformly <=1.00); stage1
+geomean 0.923. Compile fib single-binary 7.2ms vs gcc 86.5ms;
+stage1 self single-binary 380ms.
