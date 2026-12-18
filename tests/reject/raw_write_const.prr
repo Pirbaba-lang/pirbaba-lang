@@ -1,0 +1,2 @@
+fn p0() -> *const i64 { unsafe { return cast::<*const i64>(0); } }
+fn main() -> i64 { let p: *const i64 = p0(); unsafe { *p = 1; } return 42; }

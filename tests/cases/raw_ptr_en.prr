@@ -1,0 +1,75 @@
+// step41 raw pointers: *mut T / *const T, unsafe-only deref/arith/cast.
+struct Pair { a: i64, b: i64 }
+struct Node { v: i64, next: *mut Node }
+unsafe fn bump(p: *mut i64) -> i64 { *p = *p + 1; return *p; }
+fn idp<T>(p: *mut T) -> *mut T { return p; }
+fn null_node() -> *mut Node { unsafe { return cast::<*mut Node>(0); } }
+fn p0() -> *mut i64 { unsafe { return cast::<*mut i64>(0); } }
+fn fp0() -> *mut bool { unsafe { return cast::<*mut bool>(0); } }
+fn dp0() -> *mut f64 { unsafe { return cast::<*mut f64>(0); } }
+fn pp0() -> *mut *mut i64 { unsafe { return cast::<*mut *mut i64>(0); } }
+fn main() -> i64 {
+  let mut x: i64 = 40;
+  let mut p: *mut i64 = idp::<i64>(p0());
+  unsafe { p = cast::<*mut i64>(&mut x); }
+  unsafe { *p = *p + 1; }
+  if x != 41 { return 1; }
+  let c: *const i64 = p;
+  unsafe { if *c != 41 { return 2; } }
+  let mut z: i64 = 0;
+  unsafe { z = bump(p); }
+  if z != 42 { return 3; }
+  if x != 42 { return 4; }
+  let n: *mut i64 = p0();
+  if p == n { return 5; }
+  let n2v: *mut i64 = p0();
+  if n != n2v { return 6; }
+  let mut addr: i64 = 0;
+  unsafe { addr = cast::<i64>(p); }
+  if addr == 0 { return 7; }
+  let mut s: Pair = Pair { a: 10, b: 20 };
+  let mut pa: *mut i64 = p0();
+  unsafe { pa = cast::<*mut i64>(&mut s.a); }
+  let mut pb: *mut i64 = p0();
+  unsafe { pb = pa + 1; }
+  unsafe { *pb = 30; }
+  if s.b != 30 { return 8; }
+  let mut back: *mut i64 = p0();
+  unsafe { back = pb - 1; }
+  unsafe { if *back != 10 { return 9; } }
+  let mut diff: i64 = 0;
+  unsafe { diff = pb - pa; }
+  if diff != 1 { return 10; }
+  if pa >= pb { return 11; }
+  let o: Option<*mut i64> = Some(p);
+  match o { Some(pp) => { unsafe { if *pp != 42 { return 12; } } } None => { return 13; } }
+  let gp: *mut i64 = idp::<i64>(p);
+  if gp != p { return 14; }
+  let mut flag: bool = false;
+  let mut fp: *mut bool = fp0();
+  unsafe { fp = cast::<*mut bool>(&mut flag); }
+  unsafe { *fp = true; }
+  if flag == false { return 15; }
+  let mut f: f64 = 1.5;
+  let mut dp: *mut f64 = dp0();
+  unsafe { dp = cast::<*mut f64>(&mut f); }
+  unsafe { *dp = *dp + 0.5; }
+  if f != 2.0 { return 16; }
+  let mut tail: Node = Node { v: 7, next: null_node() };
+  let mut head: Node = Node { v: 5, next: null_node() };
+  unsafe { head.next = cast::<*mut Node>(&mut tail); }
+  let mut hp: *mut Node = null_node();
+  unsafe { hp = cast::<*mut Node>(&mut head); }
+  unsafe { if hp.v != 5 { return 17; } }
+  let mut np: *mut Node = null_node();
+  unsafe { np = hp.next; }
+  unsafe { if np.v != 7 { return 18; } }
+  unsafe { np.v = 8; }
+  if tail.v != 8 { return 19; }
+  let mut pp: *mut *mut i64 = pp0();
+  let pp2: *mut *mut i64 = pp0();
+  if pp != pp2 { return 20; }
+  unsafe { pp = cast::<*mut *mut i64>(addr); }
+  if pp == pp2 { return 21; }
+  return 42;
+}

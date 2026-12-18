@@ -1,0 +1,2 @@
+fn p0() -> *mut i64 { unsafe { return cast::<*mut i64>(0); } }
+fn main() -> i64 { let p: *mut i64 = p0(); let q: *mut i64 = p + 1; return 42; }

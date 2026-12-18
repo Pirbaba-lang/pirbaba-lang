@@ -45,6 +45,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | f64 | doshomik64 | দশমিক৬৪ | | | | |
 | bool | bul | বুল | | use | byabohar | ব্যবহার |
 | priv | gopon | গোপন | | type | prokar | প্রকার |
+| const | sthir | স্থির | | | | |
 | str | lekha | লেখা | | inline | shorashori | সরাসরি |
 | Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
 | Some | kichu | কিছু | | decl | ghoshona | ঘোষণা |
@@ -82,6 +83,32 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   Std: `print_f64`/`println_f64` (fixed 6 decimals, scientific
   outside 0.0001..1e12, NaN/inf; not shortest round-trip) and
   `parse_f64 -> Option<f64>`, trilingual mirrors in `std/io`.
+- Raw pointers `*mut T` / `*const T` (step41; `*bodlano T` /
+  `*sthir T`, `*বদলানো T` / `*স্থির T`; bare `*T` is an error).
+  Pointee: i64/bool/f64/struct/enum/Option/Result/type-param/
+  projection/raw pointer (nested `*mut *mut i64` works; no
+  array/`&str`/reference/dyn/fn/Future/Task/Self pointee).
+  Raw pointers are Copy, one word, no borrow/move/dangling
+  tracking, and may be stored in struct fields, enum/Option/
+  Result payloads and generic arguments, passed and returned
+  (including `fn f<T>(p: *mut T) -> *mut T`, turbofish or
+  inference), and compared (`== != < <= > >=`, same type,
+  unsigned) in safe code. `*mut T` coerces to `*const T`.
+  Dereference read/write (`*p`, `*p = v`, `p.field`,
+  `p.field = v`), pointer arithmetic (`p + n`, `p - n` scaled
+  by pointee size, overflow traps; `p - q` is the element
+  difference) and every cast involving a raw pointer
+  (`cast::<*mut T>(addr)`, `cast::<i64>(p)`, ptr-to-ptr,
+  `&T`→`*const T`, `&mut T`→`*mut T`/`*const T` with matching
+  pointee) require an unsafe context; write through `*const`
+  is a compile error. Null is `cast::<*mut T>(0)` in unsafe.
+  Limits: deref is `*ident` only (`*(p + 1)` needs a temp),
+  no method call or `&p` borrow on a raw pointer, no
+  `impl Trait for *mut T`, mixed `*const`/`*mut` compare or
+  subtract rejects, bool pointee is a full word, and
+  `cast::<*mut T>(&mut x)` does not release `x`'s borrow flag
+  (plain reads of `x` stay legal; reborrow conflicts).
+  Null/dangling dereference segfaults (no check, Rust parity).
 - References `&T`, `&mut T` (T = i64, bool, struct; `&str`
   param/return). `&bool`/`&mut bool` (step33) borrow locals and
   bool struct fields, deref to bool, assign through `&mut bool`
@@ -268,8 +295,9 @@ error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
 `trap`, `atomic_load/store/add/cas/swap`, `fn_addr`, `call_ptr`,
 `cpu_pause`, `fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
 Unsafe code can violate every guarantee in §4; the compiler itself
-is `unsafe fn` internally. There is no raw-pointer type in the
-surface language yet; addresses are i64.
+is `unsafe fn` internally. Raw pointers (`*mut T`/`*const T`,
+§2) are the typed address surface; deref/arithmetic/cast are
+unsafe-only, and the i64-address builtins above remain.
 
 ## 6. Modules
 
@@ -395,8 +423,7 @@ is a breaking change under `STABILITY.md`.
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
 - Closure capture scalar by-copy only, async executor not
-  stackless (§8a), no
-  raw-pointer type, no package
+  stackless (§8a), no package
   registry, ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.

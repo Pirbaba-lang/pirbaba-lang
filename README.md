@@ -413,3 +413,25 @@ Per-bench crossings above 1.00 remain in some runs
 Verdict stays **NOT_READY** for 1.0 — next gaps: stackless
 async, package registry, raw-pointer type, borrow/move
 proof, target run-verification, owner ratification.
+
+## Raw pointers (step41)
+`*mut T` / `*const T` (`*bodlano`/`*sthir`, `*বদলানো`/`*স্থির`)
+in both compilers, trilingual 1:1:1: Copy, one word, no
+borrow/move tracking; struct-field/enum/Option/Result payload,
+generic `*mut T`, param/return, safe same-type comparison,
+`*mut`→`*const` coercion. Deref read/write, `p.field`
+read/write, scaled `p ± n`, element-difference `p - q`, and
+every pointer cast (`cast::<*mut T>(addr)`, `cast::<i64>(p)`,
+`&T`→`*const T`, `&mut T`→`*mut T`) are unsafe-only; write
+through `*const` rejects. Limits: `*ident` deref only, no
+method/`&p`/`impl for *mut T`, mixed const/mut compare
+rejects, cast from `&mut x` keeps `x`'s borrow flag, null
+deref segfaults. Bench two full runs (median-of-21): 8-bench
+geomean stage0 0.941/0.936x, stage1 0.913/0.907x vs gcc -O2
+(stdlib/threads stage0 cross 1.00 in both runs, VM noise).
+Compile fib single-binary 8.1-8.2ms vs gcc 84.6-85.2ms;
+stage1 self single-binary 645-650ms (compiler growth).
+700 tests, stage2==stage3 asm+ELF byte-identical.
+Verdict stays **NOT_READY** for 1.0 — next gaps: stackless
+async, package registry, borrow/move proof, target
+run-verification, owner ratification.

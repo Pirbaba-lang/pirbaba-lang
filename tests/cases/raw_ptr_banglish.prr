@@ -1,0 +1,53 @@
+// step41 raw pointer: *bodlano T / *sthir T, onirapod chara deref/arith/cast na.
+kathamo jora { ka: songkhya, kha: songkhya }
+kathamo git { man: songkhya, porer: *bodlano git }
+onirapod kaj barao(p: *bodlano songkhya) -> songkhya { *p = *p + 1; ferot *p; }
+kaj porichoy<T>(p: *bodlano T) -> *bodlano T { ferot p; }
+kaj shunno_git() -> *bodlano git { onirapod { ferot rupantor::<*bodlano git>(0); } }
+kaj shunno() -> *bodlano songkhya { onirapod { ferot rupantor::<*bodlano songkhya>(0); } }
+kaj shunno_bul() -> *bodlano bul { onirapod { ferot rupantor::<*bodlano bul>(0); } }
+kaj mul() -> songkhya {
+  dhoro bodlano x: songkhya = 40;
+  dhoro bodlano p: *bodlano songkhya = shunno();
+  onirapod { p = rupantor::<*bodlano songkhya>(&bodlano x); }
+  onirapod { *p = *p + 1; }
+  jodi x != 41 { ferot 1; }
+  dhoro c: *sthir songkhya = p;
+  onirapod { jodi *c != 41 { ferot 2; } }
+  dhoro bodlano z: songkhya = 0;
+  onirapod { z = barao(p); }
+  jodi z != 42 { ferot 3; }
+  dhoro n: *bodlano songkhya = shunno();
+  jodi p == n { ferot 4; }
+  dhoro bodlano s: jora = jora { ka: 10, kha: 20 };
+  dhoro bodlano pa: *bodlano songkhya = shunno();
+  onirapod { pa = rupantor::<*bodlano songkhya>(&bodlano s.ka); }
+  dhoro bodlano pb: *bodlano songkhya = shunno();
+  onirapod { pb = pa + 1; }
+  onirapod { *pb = 30; }
+  jodi s.kha != 30 { ferot 5; }
+  dhoro bodlano diff: songkhya = 0;
+  onirapod { diff = pb - pa; }
+  jodi diff != 1 { ferot 6; }
+  jodi pa >= pb { ferot 7; }
+  dhoro o: bikolpo<*bodlano songkhya> = kichu(p);
+  milao o { kichu(pp) => { onirapod { jodi *pp != 42 { ferot 8; } } } nei => { ferot 9; } }
+  dhoro gp: *bodlano songkhya = porichoy::<songkhya>(p);
+  jodi gp != p { ferot 10; }
+  dhoro bodlano flag: bul = mittha;
+  dhoro bodlano fp: *bodlano bul = shunno_bul();
+  onirapod { fp = rupantor::<*bodlano bul>(&bodlano flag); }
+  onirapod { *fp = sotto; }
+  jodi flag == mittha { ferot 11; }
+  dhoro bodlano tail: git = git { man: 7, porer: shunno_git() };
+  dhoro bodlano head: git = git { man: 5, porer: shunno_git() };
+  onirapod { head.porer = rupantor::<*bodlano git>(&bodlano tail); }
+  dhoro bodlano hp: *bodlano git = shunno_git();
+  onirapod { hp = rupantor::<*bodlano git>(&bodlano head); }
+  onirapod { jodi hp.man != 5 { ferot 12; } }
+  dhoro bodlano np: *bodlano git = shunno_git();
+  onirapod { np = hp.porer; }
+  onirapod { np.man = 8; }
+  jodi tail.man != 8 { ferot 13; }
+  ferot 42;
+}

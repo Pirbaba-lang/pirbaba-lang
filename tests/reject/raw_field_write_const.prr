@@ -1,0 +1,3 @@
+struct Node { v: i64 }
+fn p0() -> *const Node { unsafe { return cast::<*const Node>(0); } }
+fn main() -> i64 { let p: *const Node = p0(); unsafe { p.v = 1; } return 42; }

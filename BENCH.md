@@ -855,3 +855,20 @@ single runs can still cross 1.00. Compile fib single-binary
 620-623ms (was 584-585ms step39; xmm codegen in both
 compilers + stage1 source growth).
 671 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step41 raw pointers (2026-12-18): *mut T / *const T
+(const/sthir/স্থির) both compilers, trilingual; unsafe-only
+deref/arith/cast, Copy, no borrow tracking. Checker/codegen
+for new forms only; no runtime change to existing benches.
+Two full runs (median-of-21 per bench): run1 ratios stage0
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.927/0.894/0.973/0.839/1.034/1.034/0.904/0.938 geomean
+0.941x, stage1 geomean 0.913x; run2 stage0
+0.947/0.943/0.957/0.860/1.022/1.031/0.805/0.944 geomean
+0.936x, stage1 geomean 0.907x. Per-bench crossings above
+1.00 remain (stdlib/threads stage0 both runs, VM noise);
+single runs can still cross 1.00. Compile fib single-binary
+8.1-8.2ms vs gcc 84.6-85.2ms; stage1 self single-binary
+645-650ms (was 620-623ms step40; raw-pointer code in both
+compilers + stage1 source growth).
+700 tests, stage2==stage3 asm+ELF byte-identical.

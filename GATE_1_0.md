@@ -57,7 +57,9 @@ Owner decisions (cannot be closed by code):
    associated types, supertraits, enum + generic impls landed
    both compilers, 660 tests) include: closure capture
    scalar by-copy only, async executor not stackless, no
-   raw-pointer type, no package registry. (Float landed step38:
+   package registry. (Raw pointers landed step41: *mut/*const
+   both compilers, unsafe-only deref/arith/cast, 700 tests;
+   limits in LANGUAGE.md §2. Float landed step38:
    f64/doshomik64/দশমিক৬৪ both compilers; limits in LANGUAGE.md §2.)
    (Private fields landed step35, file granularity only; Drop +
    allocator free/reuse landed step36, limits in LANGUAGE.md §4/§7.)

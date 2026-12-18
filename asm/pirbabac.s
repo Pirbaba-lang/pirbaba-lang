@@ -78,6 +78,10 @@
 # 16/17 &param/&mut param 18/19/20 Self/&Self/&mut Self 21 &dyn 22 &mut dyn
 # 26 &bool 27 &mut bool (step33). 28 f64 29 &f64 30 &mut f64 (step38,
 # bits in GPR, xmm transient, compile-time literal bits movabs).
+# 31/32 &enum/&mut enum 33 projection 34/35 &/&mut projection.
+# 36 *const T 37 *mut T (step41, const/sthir/স্থির kw79; aux=interned
+# pointee via pool_arg(aux,0), Copy, not a ref; deref/arith/cast unsafe,
+# *mut T coerces to *const T by pointee compare, aux ids differ).
 # (aux=trait idx; fat ptr %rax=data %rdx=vtable, like &str).
 # 23 fn (aux sig: nparams bits0-1, param kind-1 bits2-4, ret kind-1
 # bit5; params/ret i64|bool, 0..3 params) 24 Future<T> 25 Task<T>
@@ -1040,6 +1044,7 @@ is_copy_type: # rax type -> rax 1/0
     cmp $1,%rax; je 1f; cmp $2,%rax; je 1f; cmp $4,%rax; je 1f
     cmp $8,%rax; je 1f; cmp $11,%rax; je 1f; cmp $21,%rax; je 1f; cmp $26,%rax; je 1f
     cmp $28,%rax; je 1f; cmp $29,%rax; je 1f; cmp $31,%rax; je 1f
+    cmp $36,%rax; je 1f; cmp $37,%rax; je 1f
     xor %eax,%eax; ret
 1:  mov $1,%rax; ret
 move_or_copy: # rdi src idx or -1; expr_type/expr_targ/expr_pending set
@@ -2063,6 +2068,7 @@ valid_member_kind: # rax kind -> rax 1 if allowed as field/payload type
     cmp $1,%rax; je 1f; cmp $2,%rax; je 1f; cmp $6,%rax; je 1f
     cmp $7,%rax; je 1f; cmp $9,%rax; je 1f; cmp $10,%rax; je 1f
     cmp $13,%rax; je 1f; cmp $28,%rax; je 1f; cmp $33,%rax; je 1f
+    cmp $36,%rax; je 1f; cmp $37,%rax; je 1f
     xor %eax,%eax; ret
 1:  mov $1,%rax; ret
 # parse_decl_type: rdi which(0 struct 1 enum), rsi decl idx, pos after name.
@@ -2244,7 +2250,8 @@ pt_ref_proj: # rax proj/resolved kind, -8 mut, parsed_aux set
     mov -48(%rbp),%rax; mov %rax,parsed_lt_len(%rip)
     cmpq $0,-8(%rbp); jne 11f; mov $4,%rax; leave; ret
 11: mov $5,%rax; leave; ret
-1:  mov $91,%rdi; call acceptc; test %rax,%rax; jz 2f
+1:  mov $42,%rdi; call acceptc; test %rax,%rax; jnz pt_ptr
+    mov $91,%rdi; call acceptc; test %rax,%rax; jz 2f
     call parse_type; cmp $1,%rax; jne die_type
     mov $59,%rdi; call expectc
     call scan_number; test %rdx,%rdx; jz die
@@ -2374,6 +2381,30 @@ pt_fn_ret:
     mov -64(%rbp),%rax; or %rax,-72(%rbp)
     mov -72(%rbp),%rax; mov %rax,parsed_aux(%rip)
     mov $23,%rax; leave; ret
+pt_ptr: # *const T (36) / *mut T (37); bare *T is die_type
+    mov $79,%rdi; call acceptkw; test %rax,%rax; jnz pt_ptr_const
+    mov $9,%rdi; call acceptkw; test %rax,%rax; jz die_type
+    movq $37,-64(%rbp); jmp pt_ptr_pointee
+pt_ptr_const:
+    movq $36,-64(%rbp)
+pt_ptr_pointee:
+    call parse_type
+    mov %rax,-32(%rbp); mov parsed_aux(%rip),%rax; mov %rax,-40(%rbp)
+    cmpq $1,-32(%rbp); je pt_ptr_ok
+    cmpq $2,-32(%rbp); je pt_ptr_ok
+    cmpq $28,-32(%rbp); je pt_ptr_ok
+    cmpq $6,-32(%rbp); je pt_ptr_ok
+    cmpq $7,-32(%rbp); je pt_ptr_ok
+    cmpq $9,-32(%rbp); je pt_ptr_ok
+    cmpq $10,-32(%rbp); je pt_ptr_ok
+    cmpq $13,-32(%rbp); je pt_ptr_ok
+    cmpq $33,-32(%rbp); je pt_ptr_ok
+    cmpq $36,-32(%rbp); je pt_ptr_ok
+    cmpq $37,-32(%rbp); jne die_type
+pt_ptr_ok:
+    mov -64(%rbp),%rdi; mov -32(%rbp),%rsi; mov -40(%rbp),%rdx
+    xor %rcx,%rcx; xor %r8,%r8; call intern_type
+    mov %rax,parsed_aux(%rip); mov -64(%rbp),%rax; leave; ret
 parse_scalar_type: # -> rax 1 i64 / 2 bool / 28 f64 (all spellings)
     call parse_type; cmp $1,%rax; je 1f; cmp $2,%rax; je 1f; cmp $28,%rax; jne die_type
 1:  ret
@@ -2616,6 +2647,7 @@ type_has_param: # rdi kind rsi aux -> rax 1/0
     cmp $11,%rdi; je 6f; cmp $12,%rdi; je 6f
     cmp $31,%rdi; je 6f; cmp $32,%rdi; je 6f
     cmp $33,%rdi; je 33f; cmp $34,%rdi; je 33f; cmp $35,%rdi; je 33f
+    cmp $36,%rdi; je 33f; cmp $37,%rdi; je 33f
     xor %eax,%eax; jmp 99f
 33: mov -16(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
     mov %rax,%rdi; mov %rdx,%rsi; call type_has_param; jmp 99f
@@ -2644,6 +2676,7 @@ subst_type: # rdi kind rsi aux -> rax kind rdx aux (subst_* context)
     cmp $16,%rdi; je 161f; cmp $17,%rdi; je 171f
     cmp $18,%rdi; je 18f; cmp $19,%rdi; je 18f; cmp $20,%rdi; je 18f
     cmp $33,%rdi; je 33f; cmp $34,%rdi; je 33f; cmp $35,%rdi; je 33f
+    cmp $36,%rdi; je subst_ptr; cmp $37,%rdi; je subst_ptr
     cmp $9,%rdi; je 9f; cmp $10,%rdi; je 10f
     cmp $6,%rdi; je 6f; cmp $7,%rdi; je 6f
     cmp $11,%rdi; je 6f; cmp $12,%rdi; je 6f
@@ -2678,6 +2711,16 @@ subst_type: # rdi kind rsi aux -> rax kind rdx aux (subst_* context)
 331: mov $33,%rdi; mov -24(%rbp),%rsi; mov -32(%rbp),%rdx
     mov -40(%rbp),%rcx; mov -48(%rbp),%r8; call intern_type
     mov %rax,%rdx; mov -8(%rbp),%rax; jmp 99f
+subst_ptr: # recurse pointee, re-intern same ptr kind
+    cmpq $0,-16(%rbp); je subst_ptr_id
+    mov -16(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    mov %rax,%rdi; mov %rdx,%rsi; call subst_type
+    mov %rax,-24(%rbp); mov %rdx,-32(%rbp)
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; mov -32(%rbp),%rdx
+    xor %rcx,%rcx; xor %r8,%r8; call intern_type
+    mov %rax,%rdx; mov -8(%rbp),%rax; jmp 99f
+subst_ptr_id:
+    mov -8(%rbp),%rax; mov -16(%rbp),%rdx; jmp 99f
 13: cmp subst_n(%rip),%rsi; jae 131f
     lea subst_kind(%rip),%rax; mov (%rax,%rsi,8),%rax; test %rax,%rax; jz 131f
     lea subst_aux(%rip),%rdx; mov (%rdx,%rsi,8),%rdx; jmp 99f
@@ -2850,7 +2893,12 @@ tc_proj: mov -8(%rbp),%rax; cmp -24(%rbp),%rax; jne 9f
 tc_m1: cmpq $4,-8(%rbp); jne tc_m2; cmpq $5,-24(%rbp); je 8f; jmp 9f
 tc_m2: cmpq $26,-8(%rbp); jne tc_m21; cmpq $27,-24(%rbp); je 8f; jmp 9f
 tc_m21: cmpq $29,-8(%rbp); jne tc_m3; cmpq $30,-24(%rbp); je 8f; jmp 9f
-tc_m3: cmpq $16,-8(%rbp); jne 9f; cmpq $17,-24(%rbp); jne 9f
+tc_m3: cmpq $36,-8(%rbp); jne tc_m4; cmpq $37,-24(%rbp); jne 9f
+    mov -16(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    mov %rax,-40(%rbp); mov %rdx,-48(%rbp)
+    mov -32(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    cmp -40(%rbp),%rax; jne 9f; cmp -48(%rbp),%rdx; je 8f; jmp 9f
+tc_m4: cmpq $16,-8(%rbp); jne 9f; cmpq $17,-24(%rbp); jne 9f
     mov -16(%rbp),%rax; cmp -32(%rbp),%rax; je 8f; jmp 9f
 tc_same:
     cmpq $9,-8(%rbp); je 91f; cmpq $10,-8(%rbp); je 92f
@@ -2860,6 +2908,7 @@ tc_same:
     cmpq $6,-8(%rbp); je 6f; cmpq $7,-8(%rbp); je 6f
     cmpq $11,-8(%rbp); je 6f; cmpq $12,-8(%rbp); je 6f
     cmpq $31,-8(%rbp); je 6f; cmpq $32,-8(%rbp); je 6f
+    cmpq $36,-8(%rbp); je 65f; cmpq $37,-8(%rbp); je 65f
     jmp 8f
 65: mov -16(%rbp),%rax; cmp -32(%rbp),%rax; je 8f; jmp 9f
 6:  mov -16(%rbp),%rax; cmp -32(%rbp),%rax; je 8f
@@ -2905,8 +2954,10 @@ unify_type: # rdi patk rsi pata rdx actk rcx acta -> rax 1/0 (subst slots)
     movq $4,-24(%rbp); jmp 202f
 204: cmpq $26,-8(%rbp); jne 205f; cmpq $27,-24(%rbp); jne 205f
     movq $26,-24(%rbp); jmp 202f
-205: cmpq $29,-8(%rbp); jne 202f; cmpq $30,-24(%rbp); jne 202f
-    movq $29,-24(%rbp)
+205: cmpq $29,-8(%rbp); jne 206f; cmpq $30,-24(%rbp); jne 206f
+    movq $29,-24(%rbp); jmp 202f
+206: cmpq $36,-8(%rbp); jne 202f; cmpq $37,-24(%rbp); jne 202f
+    movq $36,-24(%rbp)
 202:
     mov -8(%rbp),%rax; cmp -24(%rbp),%rax; jne 9f
     cmpq $9,-8(%rbp); je 91f; cmpq $10,-8(%rbp); je 92f
@@ -2916,8 +2967,16 @@ unify_type: # rdi patk rsi pata rdx actk rcx acta -> rax 1/0 (subst slots)
     cmpq $6,-8(%rbp); je 6f; cmpq $7,-8(%rbp); je 6f
     cmpq $11,-8(%rbp); je 6f; cmpq $12,-8(%rbp); je 6f
     cmpq $31,-8(%rbp); je 6f; cmpq $32,-8(%rbp); je 6f
+    cmpq $36,-8(%rbp); je unify_ptr; cmpq $37,-8(%rbp); je unify_ptr
     jmp 8f
 65: mov -16(%rbp),%rax; cmp -32(%rbp),%rax; je 8f; jmp 9f
+unify_ptr: # recurse pointee (pattern may be *mut T / *const T)
+    cmpq $0,-16(%rbp); je 8f; cmpq $0,-32(%rbp); je 8f
+    mov -16(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    mov %rax,-40(%rbp); mov %rdx,-48(%rbp)
+    mov -32(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    mov %rdx,%rcx; mov %rax,%rdx; mov -40(%rbp),%rdi; mov -48(%rbp),%rsi
+    call unify_type; pop %rbx; leave; ret
 13: mov -16(%rbp),%rcx; cmp $4,%rcx; jae 9f
     lea subst_kind(%rip),%rax; cmpq $0,(%rax,%rcx,8); jne 131f
     mov -24(%rbp),%rax; lea subst_kind(%rip),%rdx; mov %rax,(%rdx,%rcx,8)
@@ -7096,21 +7155,35 @@ do_unsafe_block:
     incq unsafe_depth(%rip); call parse_block; decq unsafe_depth(%rip); ret
 do_field_assign: # stack: savedpos, ptr, len ; '.' next. Chain a.b.c = expr;
     push %rbp; mov %rsp,%rbp; sub $144,%rsp
-    movq $0,-112(%rbp); movq $0,-120(%rbp)
+    movq $0,-112(%rbp); movq $0,-120(%rbp); movq $-1,-128(%rbp)
     mov 16(%rbp),%rax; mov 8(%rbp),%rdx; call findvaridx; cmp $0,%rax; jl die_unknown
     mov %rax,-80(%rbp); call check_not_moved
     push %rax; call rng_mark; pop %rax; push %rax; call rng_kill_var; pop %rax
     call varentry; mov %rax,-8(%rbp)
     mov 16(%rax),%rcx; mov %rcx,-48(%rbp)
     cmpq $6,24(%rax); je 1f
-    cmpq $12,24(%rax); je 2f; cmpq $11,24(%rax); je die_mut; jmp die_type
+    cmpq $12,24(%rax); je 2f; cmpq $11,24(%rax); je die_mut
+    cmpq $36,24(%rax); je fa_const; cmpq $37,24(%rax); je fa_ptr
+    jmp die_type
+fa_const:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe; jmp die_mut
+fa_ptr:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    mov -8(%rbp),%rax; mov 40(%rax),%rdi; xor %rsi,%rsi; call pool_arg
+    cmp $6,%rax; jne die_type; mov %rdx,-128(%rbp)
+    movq $1,-40(%rbp); jmp 3f
 1:  cmpq $0,32(%rax); je die_mut
     mov -80(%rbp),%rax; call nll_release
     mov -8(%rbp),%rax
     cmpq $0,48(%rax); jne die_borrow; cmpq $0,56(%rax); jne die_borrow
     movq $0,-40(%rbp); jmp 3f
 2:  movq $1,-40(%rbp)
-3:  movq $6,-16(%rbp); mov -8(%rbp),%rax; mov 40(%rax),%rax; mov %rax,-24(%rbp)
+3:  movq $6,-16(%rbp)
+    cmpq $0,-128(%rbp); jl fa_decl_var
+    mov -128(%rbp),%rax; mov %rax,-24(%rbp); jmp fa_decl_done
+fa_decl_var:
+    mov -8(%rbp),%rax; mov 40(%rax),%rax; mov %rax,-24(%rbp)
+fa_decl_done:
     movq $0,-32(%rbp)
     mov $6,%rax; mov -24(%rbp),%rdi; call type_size; mov %rax,-56(%rbp)
 4:  mov $46,%rdi; call expectc
@@ -7126,6 +7199,7 @@ fa_chain1: incq -120(%rbp)
     mov member_aux(%rip),%rax; mov %rax,-24(%rbp)
     call peekc; cmp $46,%rax; je 4b
     cmpq $1,-120(%rbp); jbe fa_chain2
+    cmpq $0,-128(%rbp); jge fa_chain2
     mov -80(%rbp),%rdi; mov -112(%rbp),%rsi; call check_field_not_moved
 fa_chain2:
     mov $61,%rdi; call expectc
@@ -7170,6 +7244,7 @@ fa_rhs:
     mov (%rax,%rcx,8),%rdi; call check_dangling
 fa_nodangle:
     cmpq $1,-120(%rbp); jne fa_norevive
+    cmpq $0,-128(%rbp); jge fa_norevive
     mov -80(%rbp),%rdi; mov -112(%rbp),%rsi; call clear_field_moved
 fa_norevive:
     cmpq $6,-16(%rbp); jne fa_store
@@ -7459,7 +7534,42 @@ do_deref_assign:
     call peekident; test %rdx,%rdx; jz die
     push %rax; push %rdx; add %rdx,pos(%rip)
     pop %rdx; pop %rax; call findvaridx; cmp $0,%rax; jl die_unknown
-    call varentry; cmpq $5,24(%rax); je 1f; cmpq $27,24(%rax); je 1f; cmpq $30,24(%rax); jne die_borrow
+    call varentry; cmpq $36,24(%rax); je dda_const; cmpq $37,24(%rax); je dda_ptr
+    cmpq $5,24(%rax); je 1f; cmpq $27,24(%rax); je 1f; cmpq $30,24(%rax); jne die_borrow
+    jmp 1f
+dda_const:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe; jmp die_mut
+dda_ptr:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    mov %rax,-8(%rbp)
+    mov 40(%rax),%rdi; xor %rsi,%rsi; call pool_arg
+    mov %rax,-16(%rbp); mov %rdx,-24(%rbp)
+    mov -16(%rbp),%rax; mov %rax,hint_kind(%rip)
+    mov -24(%rbp),%rax; mov %rax,hint_aux(%rip)
+    mov -8(%rbp),%rax; mov 16(%rax),%rax; call emit_var_load
+    lea s_push(%rip),%rsi; call emits
+    mov $61,%rdi; call expectc
+    mov $59,%rdi; xor %rsi,%rsi; call check_partial_move
+    mov $59,%rdi; call bare_var_ahead; mov %rax,-32(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    cmpq $28,-16(%rbp); jne dda_rhs; call fdest_begin_scratch
+dda_rhs:
+    call parse_expr
+    cmpq $28,-16(%rbp); jne dda_chk; call fdest_finish_rax
+dda_chk:
+    mov -16(%rbp),%rdi; mov -24(%rbp),%rsi; call check_expr_typed
+    mov -32(%rbp),%rdi; call move_bare
+    call apply_partial_move
+    cmpq $6,-16(%rbp); jne dda_store
+    mov -24(%rbp),%rdi; call droppable_aux; test %rax,%rax; jz dda_store
+    xor %rdi,%rdi; mov -24(%rbp),%rsi; call emit_drop_at_ptr
+dda_store:
+    lea s_pop_rcx(%rip),%rsi; call emits
+    xor %rdi,%rdi; mov -16(%rbp),%rsi; mov -24(%rbp),%rdx
+    call emit_store_typed_ptr
+    call chk_invalidate
+    mov $59,%rdi; call expectc; leave; ret
 1:  push %rax; mov 16(%rax),%rax; call emit_var_load
     lea s_push(%rip),%rsi; call emits; pop %rax
     push 24(%rax)
@@ -7863,8 +7973,10 @@ scan_body:
     call scan_ident_at; mov %rax,-8(%rbp); mov %rdx,-16(%rbp)
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx; mov %rax,-24(%rbp)
     lea (%rbx,%rdx),%rax; mov %rax,-32(%rbp)
-    cmpq $71,-24(%rbp); je 1011f; cmpq $72,-24(%rbp); jne 1012f
+    cmpq $71,-24(%rbp); je 1011f; cmpq $72,-24(%rbp); jne 1013f
 1011: movq $1,scan_has_breakcont(%rip)
+1013: cmpq $33,-24(%rbp); jne 1012f
+    movq $1,scan_has_unsafe(%rip)
 1012: cmpq $2,-24(%rbp); jne 11f
     # let: collect declared name (skip mut kw)
     mov -32(%rbp),%rbx; call scan_skip; call scan_ident_at
@@ -8464,6 +8576,44 @@ emit_setcc: # rdi op, rsi has_eq
 22: test %rsi,%rsi; jnz 23f; lea s_setl(%rip),%rsi; jmp 30f
 23: lea s_setle(%rip),%rsi
 30: call emits; lea s_movzb(%rip),%rsi; jmp emits
+emit_usetcc: # rdi op, rsi has_eq; unsigned (raw ptr compare)
+    cmp $61,%rdi; je 20f; cmp $33,%rdi; je 21f; cmp $60,%rdi; je 22f
+    test %rsi,%rsi; jnz 24f; lea s_seta(%rip),%rsi; jmp 30f
+24: lea s_setae(%rip),%rsi; jmp 30f
+20: lea s_sete(%rip),%rsi; jmp 30f
+21: lea s_setne(%rip),%rsi; jmp 30f
+22: test %rsi,%rsi; jnz 23f; lea s_setb(%rip),%rsi; jmp 30f
+23: lea s_setbe(%rip),%rsi
+30: call emits; lea s_movzb(%rip),%rsi; jmp emits
+emit_ucmov_cc: # rdi op, rsi has_eq: unsigned cmov on true condition
+    push %rdi; push %rsi; call emit_cmov_src; pop %rsi; pop %rdi
+    cmp $61,%rdi; je 20f; cmp $33,%rdi; je 21f; cmp $60,%rdi; je 22f
+    test %rsi,%rsi; jnz 24f; lea s_cmova(%rip),%rsi; jmp 30f
+24: lea s_cmovae(%rip),%rsi; jmp 30f
+20: lea s_cmove(%rip),%rsi; jmp 30f
+21: lea s_cmovne(%rip),%rsi; jmp 30f
+22: test %rsi,%rsi; jnz 23f; lea s_cmovb(%rip),%rsi; jmp 30f
+23: lea s_cmovbe(%rip),%rsi
+30: call emits; jmp emit_cmov_tail
+emit_ucond_jump: # unsigned jump for cmp op in rdi, has_eq rsi
+    cmpq $0,cmov_active(%rip); jne emit_ucmov_cc
+    cmpq $0,cond_positive(%rip); je 10f
+    cmp $61,%rdi; je 50f; cmp $33,%rdi; je 51f; cmp $60,%rdi; je 52f
+    test %rsi,%rsi; jnz 54f; lea s_ja(%rip),%rsi; jmp 30f
+54: lea s_jae(%rip),%rsi; jmp 30f
+50: lea s_je(%rip),%rsi; jmp 30f
+51: lea s_jne(%rip),%rsi; jmp 30f
+52: test %rsi,%rsi; jnz 53f; lea s_jb(%rip),%rsi; jmp 30f
+53: lea s_jbe(%rip),%rsi; jmp 30f
+10: cmp $61,%rdi; je 20f; cmp $33,%rdi; je 21f; cmp $60,%rdi; je 22f
+    test %rsi,%rsi; jnz 24f; lea s_jbe(%rip),%rsi; jmp 30f
+24: lea s_jb(%rip),%rsi; jmp 30f
+20: lea s_jne(%rip),%rsi; jmp 30f
+21: lea s_je(%rip),%rsi; jmp 30f
+22: test %rsi,%rsi; jnz 23f; lea s_jae(%rip),%rsi; jmp 30f
+23: lea s_ja(%rip),%rsi
+30: call emits; mov cond_label(%rip),%rax; mov cond_prefix(%rip),%rsi
+    call emitlabel; lea s_nl(%rip),%rsi; jmp emits
 emit_fsetcc: # rdi op, rsi has_eq; ucomisd flags set, NaN unordered
     cmp $61,%rdi; je 20f; cmp $33,%rdi; je 21f; cmp $60,%rdi; je 22f
     test %rsi,%rsi; jnz 24f; lea s_fseta(%rip),%rsi; jmp 30f
@@ -8561,17 +8711,21 @@ parse_cmp:
 4010: call parse_add
     mov fdest_done(%rip),%rax; mov %rax,-144(%rbp)
     mov expr_type(%rip),%rax; mov %rax,-96(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-176(%rbp)
     mov const_valid(%rip),%rax; mov %rax,-32(%rbp)
     mov const_val(%rip),%rax; mov %rax,-40(%rbp)
     mov expr_lo(%rip),%rax; mov %rax,-104(%rbp)
     mov expr_hi(%rip),%rax; mov %rax,-112(%rbp)
     mov expr_flags(%rip),%rax; mov %rax,-120(%rbp)
+pc_loop:
 1:  call skip; mov pos(%rip),%rax; cmp endp(%rip),%rax; jae 90f
     movzbq (%rax),%rcx; xor %rdx,%rdx
     cmp $61,%rcx; je 2f; cmp $33,%rcx; je 2f; cmp $60,%rcx; je 3f; cmp $62,%rcx; je 3f; jmp 90f
 2:  cmpb $61,1(%rax); jne 90f; mov $2,%rdx; jmp 4f
 3:  cmpb $61,1(%rax); jne 4f; mov $1,%rdx
 4:  mov %rcx,-48(%rbp); mov %rdx,-56(%rbp)
+    cmpq $36,-96(%rbp); je pc_ptr
+    cmpq $37,-96(%rbp); je pc_ptr
     cmpq $28,-96(%rbp); je 403f
     cmpq $6,-96(%rbp); jae die_type
     cmp $60,%rcx; je 401f; cmp $62,%rcx; jne 402f
@@ -8617,6 +8771,29 @@ parse_cmp:
     movq $0,-32(%rbp); call clear_const
     movq $0,-8(%rbp); movq $0,-88(%rbp); movq $0,-80(%rbp)
     jmp 1b
+pc_ptr: # raw ptr compare: same kind+aux, safe, unsigned
+    lea s_push(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; test %rax,%rax; jz pc_ptr_op1
+    addq $2,pos(%rip); jmp pc_ptr_rhs
+pc_ptr_op1:
+    incq pos(%rip)
+pc_ptr_rhs:
+    call parse_add
+    mov expr_type(%rip),%rax; cmp -96(%rbp),%rax; jne die_type
+    mov expr_aux(%rip),%rax; cmp -176(%rbp),%rax; jne die_type
+    lea s_cmp(%rip),%rsi; call emits
+    movq $2,expr_type(%rip); movq $2,-96(%rbp); movq $0,expr_aux(%rip)
+    movq $0,-32(%rbp); call clear_const
+    cmpq $0,-8(%rbp); je pc_ptr_setcc
+    call peek_cmp_op; test %rax,%rax; jnz pc_ptr_setcc
+    movq $0,-8(%rbp); movq $1,cond_done(%rip)
+    mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_ucond_jump
+    jmp pc_ptr_done
+pc_ptr_setcc:
+    mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_usetcc
+pc_ptr_done:
+    movq $0,-88(%rbp); movq $0,-80(%rbp)
+    jmp pc_loop
 404:
     cmpq $0,-88(%rbp); jne 40f; movq $0,-80(%rbp)
 40: movq $0,-88(%rbp)
@@ -8779,14 +8956,18 @@ parse_add:
     mov flushctr(%rip),%rax; mov %rax,-16(%rbp)
     call parse_mul
     mov expr_type(%rip),%rax; mov %rax,-80(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-88(%rbp)
     cmpq $28,-80(%rbp); jne 101f; call emit_fdest_from_rax
 101: mov const_valid(%rip),%rax; mov %rax,-24(%rbp)
     mov const_val(%rip),%rax; mov %rax,-32(%rbp)
     mov expr_lo(%rip),%rax; mov %rax,-104(%rbp)
     mov expr_hi(%rip),%rax; mov %rax,-112(%rbp)
     mov expr_flags(%rip),%rax; mov %rax,-120(%rbp)
+pa_loop:
 1:  call peekc; cmp $43,%rax; je 2f; cmp $45,%rax; je 2f; leave; ret
 2:  mov %rax,-40(%rbp); cmpq $28,-80(%rbp); je 201f
+    cmpq $36,-80(%rbp); je pa_ptr
+    cmpq $37,-80(%rbp); je pa_ptr
     cmpq $1,-80(%rbp); jne die_type
     cmpq $0,-72(%rbp); jne 20f; movq $0,-64(%rbp); movq $-1,-128(%rbp)
 20: movq $0,-72(%rbp)
@@ -8931,6 +9112,43 @@ parse_add:
     mov expr_lo(%rip),%rax; mov %rax,-104(%rbp); mov expr_hi(%rip),%rax; mov %rax,-112(%rbp)
     mov expr_flags(%rip),%rax; mov %rax,-120(%rbp); jmp 1b
 
+pa_ptr: # raw ptr arith: p+n / p-n scaled, p-p element diff; unsafe
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    lea s_push(%rip),%rsi; call emits; incq pos(%rip); call parse_mul
+    mov -88(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    mov %rdx,%rdi; call type_size; imul $8,%rax; mov %rax,-96(%rbp)
+    cmpq $1,expr_type(%rip); je pa_ptr_i64
+    cmpq $45,-40(%rbp); jne die_type
+    mov expr_type(%rip),%rax; cmp -80(%rbp),%rax; jne die_type
+    mov expr_aux(%rip),%rax; cmp -88(%rbp),%rax; jne die_type
+    lea s_pop_rcx(%rip),%rsi; call emits
+    lea s_ptr_diff1(%rip),%rsi; call emits
+    mov -96(%rbp),%rax; call emitnum
+    lea s_ptr_diff2(%rip),%rsi; call emits
+    movq $1,expr_type(%rip); movq $1,-80(%rbp); movq $0,expr_aux(%rip)
+    movq $0,-88(%rbp); jmp pa_ptr_done
+pa_ptr_i64:
+    lea s_imulimm(%rip),%rsi; call emits
+    mov -96(%rbp),%rax; call emitnum
+    xor %eax,%eax; call emit_comma_rax_jo
+    lea s_pop_rcx(%rip),%rsi; call emits
+    cmpq $43,-40(%rbp); je pa_ptr_add
+    lea s_ptr_sub(%rip),%rsi; call emits; jmp pa_ptr_res
+pa_ptr_add:
+    lea s_add_rcx(%rip),%rsi; call emits
+pa_ptr_res:
+    mov -80(%rbp),%rax; mov %rax,expr_type(%rip)
+    mov -88(%rbp),%rax; mov %rax,expr_aux(%rip)
+pa_ptr_done:
+    movq $0,-24(%rbp); call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    call clear_expr_targ
+    movq $0,-72(%rbp); movq $0,-64(%rbp); movq $-1,-128(%rbp)
+    movq $0,expr_lo(%rip); movq $0,expr_hi(%rip)
+    mov expr_lo(%rip),%rax; mov %rax,-104(%rbp)
+    mov expr_hi(%rip),%rax; mov %rax,-112(%rbp)
+    mov expr_flags(%rip),%rax; mov %rax,-120(%rbp)
+    jmp pa_loop
 parse_mul:
     push %rbp; mov %rsp,%rbp; sub $184,%rsp; mov %rbx,-144(%rbp)
     movq $-1,lhs_idx(%rip); mov $1,%rdi; call peek_lhs_var; mov %rax,-64(%rbp); movq $1,-72(%rbp)
@@ -9260,6 +9478,8 @@ pf_dot3:
     cmpq $6,expr_type(%rip); je pf_field
     cmpq $11,expr_type(%rip); je pf_field
     cmpq $12,expr_type(%rip); je pf_field
+    cmpq $36,expr_type(%rip); je pf_field
+    cmpq $37,expr_type(%rip); je pf_field
     jmp pf_done
 pf_len: incq pos(%rip); mov $23,%rdi; call acceptkw; test %rax,%rax; jz die
     mov $40,%rdi; call expectc; mov $41,%rdi; call expectc
@@ -9277,9 +9497,20 @@ pf_field: incq pos(%rip)
     call peekc; cmp $40,%rax; jne pf_field_go
     mov 8(%rsp),%rdi; mov (%rsp),%rsi; call is_drop_method_name
     test %rax,%rax; jz pf_field_go
+    cmpq $36,expr_type(%rip); je pf_field_go
+    cmpq $37,expr_type(%rip); je pf_field_go
     mov expr_aux(%rip),%rdi; call has_drop_impl; test %rax,%rax; jnz die_drop
 pf_field_go:
-    mov expr_aux(%rip),%rax; call struct_entry
+    cmpq $36,expr_type(%rip); je pf_ptr
+    cmpq $37,expr_type(%rip); jne pf_decl
+pf_ptr:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    mov expr_aux(%rip),%rdi; xor %rsi,%rsi; call pool_arg
+    cmp $6,%rax; jne die_type; mov %rdx,%rax; jmp pf_decl2
+pf_decl:
+    mov expr_aux(%rip),%rax
+pf_decl2:
+    call struct_entry
     pop %rdx; pop %rsi; call find_member; cmp $0,%rax; jl die_unknown
     push member_type(%rip); push member_aux(%rip); push member_off(%rip)
     mov (%rsp),%rdi; mov 16(%rsp),%rsi; mov 8(%rsp),%rdx
@@ -9698,13 +9929,20 @@ sl_nodangle:
 do_field_access: # name ptr/len on stack, '.' next (first segment)
     call fdest_push_clear
     push %rbp; mov %rsp,%rbp; sub $96,%rsp
+    movq $-1,-80(%rbp); movq $0,-88(%rbp)
     mov 16(%rbp),%rax; mov 8(%rbp),%rdx; call findvaridx; cmp $0,%rax; jl die_unknown
     mov %rax,-56(%rbp)
     call check_not_moved
     call varentry; mov %rax,-8(%rbp)
     cmpq $8,24(%rax); je 8f
     cmpq $6,24(%rax); je 1f; cmpq $11,24(%rax); je 2f; cmpq $12,24(%rax); je 2f
+    cmpq $36,24(%rax); je dfa_ptr; cmpq $37,24(%rax); je dfa_ptr
     jmp die_type
+dfa_ptr:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    mov -8(%rbp),%rax; mov 40(%rax),%rdi; xor %rsi,%rsi; call pool_arg
+    cmp $6,%rax; jne die_type; mov %rdx,-80(%rbp)
+    movq $1,-88(%rbp); movq $1,-64(%rbp); jmp 3f
 8:  movq $8,expr_type(%rip); movq $0,expr_aux(%rip)
     mov 16(%rbp),%rax; mov 8(%rbp),%rdx; call findvaridx; mov %rax,-16(%rbp)
     call clear_const
@@ -9716,10 +9954,17 @@ do_field_access: # name ptr/len on stack, '.' next (first segment)
 3:  incq pos(%rip)
     call peekident; test %rdx,%rdx; jz die
     mov %rax,-16(%rbp); mov %rdx,-24(%rbp); add %rdx,pos(%rip)
-    mov -8(%rbp),%rax; mov 40(%rax),%rax; call struct_entry
+    cmpq $0,-80(%rbp); jl dfa_decl_var
+    mov -80(%rbp),%rax; jmp dfa_decl
+dfa_decl_var:
+    mov -8(%rbp),%rax; mov 40(%rax),%rax
+dfa_decl:
+    call struct_entry
     mov -16(%rbp),%rsi; mov -24(%rbp),%rdx; call find_member; cmp $0,%rax; jl die_unknown
     mov %rax,-72(%rbp)
+    cmpq $0,-88(%rbp); jne dfa_nochk
     mov -56(%rbp),%rdi; mov %rax,%rsi; call check_field_not_moved
+dfa_nochk:
     mov member_type(%rip),%rax; mov %rax,-32(%rbp)
     mov member_aux(%rip),%rax; mov %rax,-40(%rbp)
     mov member_off(%rip),%rax; mov %rax,-48(%rbp)
@@ -10131,9 +10376,25 @@ parse_deref: # * ident
     push %rax; push %rdx; add %rdx,pos(%rip)
     pop %rdx; pop %rax; call findvaridx; cmp $0,%rax; jl die_unknown
     call check_not_moved
-    call varentry; cmpq $4,24(%rax); je 1f; cmpq $5,24(%rax); je 1f
+    call varentry; cmpq $36,24(%rax); je pd_ptr; cmpq $37,24(%rax); je pd_ptr
+    cmpq $4,24(%rax); je 1f; cmpq $5,24(%rax); je 1f
     cmpq $29,24(%rax); je 3f; cmpq $30,24(%rax); je 3f
     cmpq $26,24(%rax); je 2f; cmpq $27,24(%rax); jne die_type
+    jmp 2f
+pd_ptr:
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    push %rax
+    mov 40(%rax),%rdi; xor %rsi,%rsi; call pool_arg
+    push %rax; push %rdx
+    mov 16(%rsp),%rax; mov 16(%rax),%rax; call emit_var_load
+    cmpq $6,8(%rsp); je pd_done
+    xor %rdi,%rdi; mov 8(%rsp),%rsi; mov (%rsp),%rdx
+    call emit_field_from_ptr
+pd_done:
+    pop %rdx; pop %rax; add $8,%rsp
+    mov %rax,expr_type(%rip); mov %rdx,expr_aux(%rip)
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    call clear_expr_targ; call clear_const; ret
 2:  mov 16(%rax),%rax; call emit_var_load
     lea s_mov_raxmem_rax(%rip),%rsi; call emits
     call clear_const; movq $2,expr_type(%rip); movq $0,expr_aux(%rip); movq $-1,expr_target(%rip); movq $0,expr_origin(%rip); ret
@@ -10838,7 +11099,7 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     lea exp_kind(%rip),%rcx; mov (%rcx,%rbx,8),%rax
     cmp $1,%rax; je 976f; cmp $2,%rax; je 976f; cmp $8,%rax; je 976f
     cmp $28,%rax; je 976f; cmp $6,%rax; je 976f; cmp $7,%rax; je 976f
-    cmp $33,%rax; je 976f
+    cmp $33,%rax; je 976f; cmp $36,%rax; je 976f; cmp $37,%rax; je 976f
     push %rax; call is_ref_type; test %rax,%rax; pop %rax; jz die_type
 976: mov %rbx,%rcx; add exp_offset(%rip),%rcx
     lea subst_kind(%rip),%rdx; mov %rax,(%rdx,%rcx,8)
@@ -10965,6 +11226,7 @@ idir_bare:
     lea subst_kind(%rip),%rcx; mov (%rcx,%rbx,8),%rax
     cmp $1,%rax; je 204f; cmp $2,%rax; je 204f; cmp $8,%rax; je 204f
     cmp $28,%rax; je 204f; cmp $33,%rax; je 204f; cmp $13,%rax; je 204f
+    cmp $36,%rax; je 204f; cmp $37,%rax; je 204f
     cmp $6,%rax; je 2020f; cmp $7,%rax; je 2020f
     push %rax; call is_ref_type; test %rax,%rax; pop %rax; jnz 204f
     jmp die_type
@@ -11170,12 +11432,19 @@ do_builtin25: # rax kwid 59 type_words / 60 ref_addr / 61 cast; name on stack
     movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     leave; add $16,%rsp; ret
-61: cmpq $1,-16(%rbp); je 62f; cmpq $2,-16(%rbp); je 62f; cmpq $28,-16(%rbp); jne die_type
+61: cmpq $1,-16(%rbp); je 62f; cmpq $2,-16(%rbp); je 62f; cmpq $28,-16(%rbp); je 62f
+    cmpq $36,-16(%rbp); je 62f; cmpq $37,-16(%rbp); jne die_type
 62: movq $0,hint_kind(%rip)
     mov $40,%rdi; call expectc; call parse_expr
-    cmpq $1,expr_type(%rip); je 63f; cmpq $2,expr_type(%rip); je 63f; cmpq $28,expr_type(%rip); jne die_type
-63: mov %rax,-32(%rbp); mov expr_type(%rip),%rax; mov %rax,-40(%rbp)
+    mov expr_type(%rip),%rax; mov %rax,-40(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-56(%rbp)
     mov $41,%rdi; call expectc
+    cmpq $36,-16(%rbp); je cast_ptr
+    cmpq $37,-16(%rbp); je cast_ptr
+    cmpq $36,-40(%rbp); je cast_ptr
+    cmpq $37,-40(%rbp); je cast_ptr
+    cmpq $1,-40(%rbp); je 63f; cmpq $2,-40(%rbp); je 63f; cmpq $28,-40(%rbp); jne die_type
+63:
     cmpq $28,-16(%rbp); je 65f
     cmpq $28,-40(%rbp); je 66f
     cmpq $2,-16(%rbp); jne 64f
@@ -11191,7 +11460,84 @@ do_builtin25: # rax kwid 59 type_words / 60 ref_addr / 61 cast; name on stack
     lea s_cast_to_f64(%rip),%rsi; call emits; jmp 64f
 66: cmpq $2,-16(%rbp); je 67f
     lea s_cast_f64_i64(%rip),%rsi; call emits; jmp 64f
-67: lea s_cast_f64_bool(%rip),%rsi; call emits
+67: lea s_cast_f64_bool(%rip),%rsi; call emits; jmp 64f
+cast_ptr: # ptr-involved cast: unsafe, identity codegen
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    movq $0,-64(%rbp)
+    cmpq $36,-16(%rbp); je cast_tptr
+    cmpq $37,-16(%rbp); jne cast_ti64
+cast_tptr:
+    cmpq $1,-40(%rbp); je cast_ok
+    cmpq $36,-40(%rbp); je cast_ok
+    cmpq $37,-40(%rbp); je cast_ok
+    mov -24(%rbp),%rdi; xor %rsi,%rsi; call pool_arg
+    push %rax; push %rdx
+    cmpq $36,-16(%rbp); je cast_t36
+    cmpq $5,-40(%rbp); jne cast_t37_bool
+    cmpq $1,8(%rsp); je cast_ok_pop
+cast_t37_bool:
+    cmpq $27,-40(%rbp); jne cast_t37_f64
+    cmpq $2,8(%rsp); je cast_ok_pop
+cast_t37_f64:
+    cmpq $30,-40(%rbp); jne cast_t37_struct
+    cmpq $28,8(%rsp); je cast_ok_pop
+cast_t37_struct:
+    cmpq $12,-40(%rbp); jne cast_t37_enum
+    cmpq $6,8(%rsp); jne cast_bad_pop
+    mov -56(%rbp),%rax; cmp (%rsp),%rax; je cast_ok_pop; jmp cast_bad_pop
+cast_t37_enum:
+    cmpq $32,-40(%rbp); jne cast_bad_pop
+    cmpq $7,8(%rsp); jne cast_bad_pop
+    mov -56(%rbp),%rax; cmp (%rsp),%rax; je cast_ok_pop; jmp cast_bad_pop
+cast_t36:
+    cmpq $4,-40(%rbp); je cast_t36_i64
+    cmpq $5,-40(%rbp); jne cast_t36_bool
+cast_t36_i64:
+    cmpq $1,8(%rsp); je cast_ok_pop; jmp cast_bad_pop
+cast_t36_bool:
+    cmpq $26,-40(%rbp); je cast_t36_bool2
+    cmpq $27,-40(%rbp); jne cast_t36_f64
+cast_t36_bool2:
+    cmpq $2,8(%rsp); je cast_ok_pop; jmp cast_bad_pop
+cast_t36_f64:
+    cmpq $29,-40(%rbp); je cast_t36_f642
+    cmpq $30,-40(%rbp); jne cast_t36_struct
+cast_t36_f642:
+    cmpq $28,8(%rsp); je cast_ok_pop; jmp cast_bad_pop
+cast_t36_struct:
+    cmpq $11,-40(%rbp); je cast_t36_struct2
+    cmpq $12,-40(%rbp); jne cast_t36_enum
+cast_t36_struct2:
+    cmpq $6,8(%rsp); jne cast_bad_pop
+    mov -56(%rbp),%rax; cmp (%rsp),%rax; je cast_ok_pop; jmp cast_bad_pop
+cast_t36_enum:
+    cmpq $31,-40(%rbp); je cast_t36_enum2
+    cmpq $32,-40(%rbp); jne cast_bad_pop
+cast_t36_enum2:
+    cmpq $7,8(%rsp); jne cast_bad_pop
+    mov -56(%rbp),%rax; cmp (%rsp),%rax; je cast_ok_pop
+cast_bad_pop:
+    add $16,%rsp; jmp die_type
+cast_ok_pop:
+    add $16,%rsp
+cast_ok:
+    movq $1,-64(%rbp); jmp cast_done
+cast_ti64:
+    cmpq $1,-16(%rbp); jne die_type
+    cmpq $36,-40(%rbp); je cast_done
+    cmpq $37,-40(%rbp); jne die_type
+cast_done:
+    mov -16(%rbp),%rax; mov %rax,expr_type(%rip)
+    movq $0,expr_aux(%rip)
+    cmpq $36,-16(%rbp); je cast_aux
+    cmpq $37,-16(%rbp); jne cast_clear
+cast_aux:
+    mov -24(%rbp),%rax; mov %rax,expr_aux(%rip)
+cast_clear:
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    call clear_expr_targ; call clear_const
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    leave; add $16,%rsp; ret
 64: mov -16(%rbp),%rax; mov %rax,expr_type(%rip); movq $0,expr_aux(%rip)
     cmpq $28,-16(%rbp); je 641f
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
@@ -11228,6 +11574,7 @@ parse_turbofish_types: # pos at '::<' -> exp_*, gen_explicit=1, pos after '>'
     call parse_type; cmp $1,%rax; je 2f; cmp $2,%rax; je 2f
     cmp $8,%rax; je 2f; cmp $28,%rax; je 2f
     cmp $6,%rax; je 2f; cmp $7,%rax; je 2f; cmp $33,%rax; je 2f
+    cmp $36,%rax; je 2f; cmp $37,%rax; je 2f
     push %rax; call is_ref_type; test %rax,%rax; pop %rax; jz die_type
 2:  mov exp_n(%rip),%rcx
     lea exp_kind(%rip),%rdx; mov %rax,(%rdx,%rcx,8)
@@ -12138,6 +12485,11 @@ s_fsetb: .asciz " setb %al\n setnp %dl\n and %dl,%al\n movzbq %al,%rax\n"
 s_fsetbe: .asciz " setbe %al\n setnp %dl\n and %dl,%al\n movzbq %al,%rax\n"
 s_fseta: .asciz " seta %al\n movzbq %al,%rax\n"
 s_fsetae: .asciz " setae %al\n movzbq %al,%rax\n"
+s_setb: .asciz " setb %al\n"; s_setbe: .asciz " setbe %al\n"
+s_seta: .asciz " seta %al\n"; s_setae: .asciz " setae %al\n"
+s_ptr_sub: .asciz " sub %rax,%rcx\n jo .Ltrap101\n mov %rcx,%rax\n"
+s_ptr_diff1: .asciz " sub %rax,%rcx\n jo .Ltrap101\n mov %rcx,%rax\n cqo\n mov $"
+s_ptr_diff2: .asciz ",%rcx\n idiv %rcx\n"
 s_sete: .asciz " sete %al\n"; s_setne: .asciz " setne %al\n"
 s_setl: .asciz " setl %al\n"; s_setle: .asciz " setle %al\n"
 s_setg: .asciz " setg %al\n"; s_setge: .asciz " setge %al\n"
@@ -12177,6 +12529,8 @@ s_pop_r15: .asciz " pop %r15\n"; s_popsp: .asciz " pop "; s_ret_only: .asciz " r
 s_push_r10: .asciz " push %r10\n"; s_push_r11: .asciz " push %r11\n"
 s_pop_r10: .asciz " pop %r10\n"; s_pop_r11: .asciz " pop %r11\n"
 s_je: .asciz " je "; s_jne: .asciz " jne "; s_jl: .asciz " jl "
+s_cmovb: .asciz " cmovb "; s_cmovbe: .asciz " cmovbe "
+s_cmova: .asciz " cmova "; s_cmovae: .asciz " cmovae "
 s_cmove: .asciz " cmove "; s_cmovne: .asciz " cmovne "; s_cmovl: .asciz " cmovl "
 s_cmovle: .asciz " cmovle "; s_cmovg: .asciz " cmovg "; s_cmovge: .asciz " cmovge "
 s_testjne: .asciz " test %rax,%rax\n jne "
@@ -12444,6 +12798,9 @@ kw77_2: .byte 224,166,172,224,166,191,224,166,159,95,224,166,166,224,166,182,224
 kw78_0: .byte 116,121,112,101
 kw78_1: .byte 112,114,111,107,97,114
 kw78_2: .byte 224,166,170,224,167,141,224,166,176,224,166,149,224,166,190,224,166,176
+kw79_0: .byte 99,111,110,115,116
+kw79_1: .byte 115,116,104,105,114
+kw79_2: .byte 224,166,184,224,167,141,224,166,165,224,166,191,224,166,176
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -12679,6 +13036,9 @@ kwtab:
  .quad kw78_0,4,78
  .quad kw78_1,6,78
  .quad kw78_2,18,78
+ .quad kw79_0,5,79
+ .quad kw79_1,5,79
+ .quad kw79_2,15,79
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0
