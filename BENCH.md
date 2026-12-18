@@ -830,3 +830,28 @@ single-binary 8.0-8.5ms vs gcc 87.1-87.4ms; stage1 self
 single-binary 584-585ms (was 514-524ms step38; compiler
 source growth from step39 in both compilers).
 660 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step40 float xmm speed (2026-12-18): f64 locals/params are
+xmm8-xmm15 resident in both compilers (up to 8; borrowed or
+method-receiver f64 vars and the 9th+ live f64 fall back to a
+stack slot), destination-directed float expressions (bench
+accumulators update in place, alias-unsafe assignments go via
+scratch), direct xmm RHS operands, fused NaN-exact float
+compare branches, caller-save xmm spill around user calls.
+Internal ABI unchanged (f64 bits in GPRs at call/return).
+Borrow-in-loop write visibility fixed for f64 (borrowed vars
+get a memory home before allocation). Two full runs
+(median-of-21 per bench): run1 ratios stage0
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.940/0.906/1.005/0.843/0.997/0.995/0.675/0.903 geomean
+0.901x, stage1 geomean 0.934x (float 0.945, threads 1.112);
+run2 stage0 0.917/0.865/0.964/0.848/1.041/1.125/0.964/0.927
+geomean 0.953x, stage1 geomean 0.906x (float 0.938).
+Float bench: 3.42/3.41x (step39 stage0) -> 0.903/0.927x;
+stage1 3.32/3.45x -> 0.945/0.938x. Per-bench crossings above
+1.00 remain in some runs (sort/stdlib/threads, VM noise);
+single runs can still cross 1.00. Compile fib single-binary
+8.2-8.3ms vs gcc 86.6-88.0ms; stage1 self single-binary
+620-623ms (was 584-585ms step39; xmm codegen in both
+compilers + stage1 source growth).
+671 tests, stage2==stage3 asm+ELF byte-identical.

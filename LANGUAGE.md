@@ -70,7 +70,11 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   (f64->i64 saturates, NaN->0; f64->bool is `!= 0`, NaN true);
   `f64_bits`/`doshomik64_bit`/`দশমিক৬৪_বিট` and
   `bits_f64`/`bit_doshomik64`/`বিট_দশমিক৬৪` are identity bitcasts.
-  Bits live in a GPR (internal ABI unchanged), so f64 works as
+  Locals/params are xmm8-xmm15 resident (up to 8 live; borrowed
+  or method-receiver f64 vars and further live f64 vars use a
+  stack slot), expressions are destination-directed and float
+  compares fuse into NaN-exact branches; the internal ABI still
+  passes f64 bits in GPRs, so f64 works as
   struct field, enum/Option/Result payload, generic argument,
   closure capture/param/return, async param/return and
   `&f64`/`&mut f64`. Deferred: `[f64; N]` arrays, `Map<f64, V>`

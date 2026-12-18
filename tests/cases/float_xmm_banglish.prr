@@ -1,0 +1,59 @@
+// step40: xmm-resident f64 locals, destination-directed expr, fused compare
+shorashori kaj twice(x: doshomik64) -> doshomik64 { dhoro y: doshomik64 = x * 2.0; ferot y; }
+kaj rec(n: songkhya, acc: doshomik64) -> doshomik64 {
+  dhoro keep: doshomik64 = acc + 1.0;
+  jodi n == 0 { ferot keep; }
+  dhoro r: doshomik64 = rec(n - 1, keep);
+  ferot r + keep;
+}
+kaj mul() -> songkhya {
+  dhoro bodlano x: doshomik64 = 1.0;
+  dhoro bodlano s: doshomik64 = 0.0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 3 {
+    s = s + x;
+    dhoro r: &bodlano doshomik64 = &bodlano x;
+    *r = *r + 1.0;
+    i = i + 1;
+  }
+  jodi s != 6.0 { ferot 1; }
+  jodi x != 4.0 { ferot 2; }
+  dhoro bodlano v: doshomik64 = 1250.0;
+  v = 0.0 - v;
+  jodi v != 0.0 - 1250.0 { ferot 3; }
+  v = v + v;
+  jodi v != 0.0 - 2500.0 { ferot 4; }
+  dhoro nan: doshomik64 = 0.0 / 0.0;
+  jodi nan == nan { ferot 5; }
+  jodi nan != nan { } nahole { ferot 6; }
+  jodi nan < 1.0 { ferot 7; }
+  jodi nan <= 1.0 { ferot 8; }
+  jodi nan > 1.0 { ferot 9; }
+  jodi nan >= 1.0 { ferot 10; }
+  dhoro bodlano w: songkhya = 0;
+  jotokkhon nan < 1.0 { w = w + 1; }
+  jodi w != 0 { ferot 11; }
+  jotokkhon nan != nan { w = w + 1; jodi w == 3 { thamo; } }
+  jodi w != 3 { ferot 12; }
+  dhoro a1: doshomik64 = 1.0; dhoro a2: doshomik64 = 2.0; dhoro a3: doshomik64 = 3.0;
+  dhoro a4: doshomik64 = 4.0; dhoro a5: doshomik64 = 5.0; dhoro a6: doshomik64 = 6.0;
+  dhoro a7: doshomik64 = 7.0; dhoro a8: doshomik64 = 8.0; dhoro a9: doshomik64 = 9.0;
+  dhoro a10: doshomik64 = 10.0;
+  dhoro bodlano tot: doshomik64 = a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10;
+  tot = tot * 2.0 - 5.0;
+  jodi tot != 105.0 { ferot 13; }
+  jodi twice(21.0) != 42.0 { ferot 14; }
+  jodi rec(3, 0.0) != 10.0 { ferot 15; }
+  dhoro bodlano k: doshomik64 = 1.0;
+  dhoro bodlano acc: doshomik64 = 0.0;
+  dhoro bodlano j: songkhya = 0;
+  jotokkhon j < 4 {
+    k = k * 2.0 + 1.0;
+    acc = acc + k * k - k / 3.0;
+    jodi k > 20.0 { k = k - 10.0; }
+    j = j + 1;
+  }
+  jodi k != 21.0 { ferot 16; }
+  jodi acc <= 0.0 { ferot 17; }
+  ferot 42;
+}

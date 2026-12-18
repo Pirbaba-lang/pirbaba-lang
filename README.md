@@ -390,5 +390,26 @@ without float stage0 0.922/0.918x, stage1 0.903/0.932x
 Compile fib single-binary 8.0-8.5ms vs gcc 87.1-87.4ms;
 stage1 self single-binary ~584-585ms (compiler growth).
 Verdict stays **NOT_READY** for 1.0 — next gaps: stackless
-async, package registry, raw-pointer type, float xmm speed,
+async, package registry, raw-pointer type,
 borrow/move proof, target run-verification, owner ratification.
+
+## Float xmm speed (step40)
+f64 locals/params are xmm8-xmm15 resident in both compilers
+(up to 8 live; borrowed/method-receiver f64 vars and the 9th+
+live f64 use a stack slot), float expressions are
+destination-directed (accumulators update in place;
+alias-unsafe assignments go via scratch), RHS xmm operands
+are direct, float compares fuse into NaN-exact branches, and
+xmm locals are caller-saved around user calls. Internal ABI
+unchanged (f64 bits in GPRs at call/return). Borrow-in-loop
+write visibility fixed for f64. Bench two full runs
+(median-of-21): float stage0 0.903/0.927x, stage1
+0.945/0.938x vs gcc -O2 (was ~3.4x, step38/39); 8-bench
+geomean stage0 0.901/0.953x, stage1 0.934/0.906x.
+Per-bench crossings above 1.00 remain in some runs
+(sort/stdlib/threads, VM noise). Compile fib single-binary
+8.2-8.3ms vs gcc 86.6-88.0ms; stage1 self single-binary
+620-623ms. 671 tests, stage2==stage3 asm+ELF byte-identical.
+Verdict stays **NOT_READY** for 1.0 — next gaps: stackless
+async, package registry, raw-pointer type, borrow/move
+proof, target run-verification, owner ratification.
