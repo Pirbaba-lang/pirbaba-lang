@@ -7,7 +7,7 @@ use alloc;
 // It returns a control handle i64; store it in Thread.ctl, then
 // thread_join / thread_detach. Honest limits: i64 args can still carry
 // a forged pointer by convention, struct fields are public, detach
-// leaks stack+control, mutex unlock by non-owner is not prevented,
+// leaks stack+control, mutex unlock is owner-checked (tid word),
 // channel carries i64 only and is bounded, no scoped threads/closures.
 // Atomics are seq-cst intent on x86-64: lock xadd/cmpxchg and xchg
 // stores are full barriers; plain atomic_load is a qword load.
@@ -152,17 +152,23 @@ inline fn atomic_swap_value(a: &Atomic, x: i64) -> i64 {
 }
 fn atomic_free(a: &mut Atomic) -> i64 { let r: i64 = std_free(a.ptr); a.ptr = 0; return r; }
 
-// ---- Mutex (futex: 0 unlocked, 1 locked, 2 locked with waiters) ----
+// ---- Mutex (word0 futex: 0 unlocked, 1 locked, 2 locked+waiters;
+// word1 owner tid, 0 = none; unlock by a non-owner and relock by
+// the owner return false instead of corrupting/deadlocking) ----
+fn mutex_tid() -> i64 {
+  unsafe { return syscall(186, 0, 0, 0); }
+}
 fn mutex_init(m: &mut Mutex) -> bool {
-  m.ptr = std_alloc(8);
+  m.ptr = std_alloc(16);
   if m.ptr == 0 { return false; }
-  unsafe { store64(m.ptr, 0, 0); }
+  unsafe { store64(m.ptr, 0, 0); store64(m.ptr, 1, 0); }
   return true;
 }
 fn mutex_lock(m: &Mutex) -> bool {
   if m.ptr == 0 { return false; }
   unsafe {
-    if atomic_cas(m.ptr, 0, 0, 1) == 0 { return true; }
+    if atomic_load(m.ptr, 1) == mutex_tid() { return false; }
+    if atomic_cas(m.ptr, 0, 0, 1) == 0 { let o: i64 = atomic_store(m.ptr, 1, mutex_tid()); return true; }
     while 1 == 1 {
       let cur: i64 = atomic_load(m.ptr, 0);
       if cur == 2 {
@@ -172,18 +178,24 @@ fn mutex_lock(m: &Mutex) -> bool {
           let w2: i64 = futex_wait(m.ptr, 2);
         }
       }
-      if atomic_cas(m.ptr, 0, 0, 2) == 0 { return true; }
+      if atomic_cas(m.ptr, 0, 0, 2) == 0 { let o2: i64 = atomic_store(m.ptr, 1, mutex_tid()); return true; }
     }
     return false;
   }
 }
-inline fn mutex_try_lock(m: &Mutex) -> bool {
+fn mutex_try_lock(m: &Mutex) -> bool {
   if m.ptr == 0 { return false; }
-  unsafe { return atomic_cas(m.ptr, 0, 0, 1) == 0; }
+  unsafe {
+    if atomic_cas(m.ptr, 0, 0, 1) != 0 { return false; }
+    let o: i64 = atomic_store(m.ptr, 1, mutex_tid());
+    return true;
+  }
 }
 fn mutex_unlock(m: &Mutex) -> bool {
   if m.ptr == 0 { return false; }
   unsafe {
+    if atomic_load(m.ptr, 1) != mutex_tid() { return false; }
+    let o: i64 = atomic_store(m.ptr, 1, 0);
     if atomic_swap(m.ptr, 0, 0) == 2 {
       let w: i64 = futex_wake(m.ptr, 1);
     }

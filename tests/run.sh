@@ -52,7 +52,7 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr \
          examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr \
          examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr \
-         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr; do
+         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -110,7 +110,7 @@ for comp in pirbabac pirbabac1; do
 done
 # ---- step16 single binary: own assembler/ELF, no as/ld ----
 # pirbabac1 compiles .prr straight to ELF executable (output not .s)
-for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr bench/async.prr tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr; do
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr bench/async.prr tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr; do
   if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
     set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"
@@ -150,6 +150,10 @@ set +e; "$TMP/pirbaba" fmt --check "$TMP/proj/f.prr" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 1 ] && "$TMP/pirbaba" fmt --write "$TMP/proj/f.prr" && "$TMP/pirbaba" fmt --check "$TMP/proj/f.prr"; then
   pass=$((pass+1)); echo "ok cli fmt check/write"
 else fail=$((fail+1)); echo "FAIL cli fmt"; fi
+printf 'fn main() -> i64 {\nlet x: i64 = 1;\nif x == 1 {\nreturn 42; // } ignored\n}\nreturn 0;\n}\n' > "$TMP/proj/reindent.prr"
+if "$TMP/pirbaba" fmt --write "$TMP/proj/reindent.prr" && "$TMP/pirbaba" fmt --check "$TMP/proj/reindent.prr" && grep -q '^    return 42;' "$TMP/proj/reindent.prr" && grep -q '^  }$' "$TMP/proj/reindent.prr"; then
+  pass=$((pass+1)); echo "ok cli fmt reindent"
+else fail=$((fail+1)); echo "FAIL cli fmt reindent"; cat "$TMP/proj/reindent.prr"; fi
 if (cd examples/hello && "$TMP/pirbaba" build >/dev/null && ./hello >/dev/null; test $? = 42); then
   pass=$((pass+1)); echo "ok cli hello example"; rm -f examples/hello/hello
 else fail=$((fail+1)); echo "FAIL cli hello"; rm -f examples/hello/hello; fi

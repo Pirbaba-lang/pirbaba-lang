@@ -699,3 +699,20 @@ remain above 1.00 on median this measurement, honestly; single
 runs cross 1.00 more often (VM noise). Compile fib single-binary
 median 7.5ms vs gcc 86.2ms; stage1 self single-binary median
 394ms. LSP hover back-scan infinite loop fixed (pre-existing).
+
+Step33 gap-fix (2026-12-18): &bool/&mut bool both compilers, std
+net (blocking TCP/IPv4), fmt brace-depth reindenter, mutex owner
+enforcement; fixed stage1 _start thread-exit (60) -> exit_group
+(231) async exit-code race found by suite flake (also present at
+step32 HEAD). 497 tests, stage2==stage3 asm+ELF byte-identical.
+Bench median of 3 full runs (each median-of-21), per-bench median
+ratios vs gcc-O2 (fib/matrix/sort/primes/stdlib/threads/async):
+stage0 0.640/0.893/1.272/0.945/1.115/1.117/0.643, geomean of
+medians 0.918x; stage1 1.028/0.985/0.732/0.846/0.722/1.005/1.008,
+geomean of medians 0.895x. VM was heavily CPU-throttled during
+this measurement (gcc fib compile median 392ms vs ~86ms normal;
+individual ratios swung 0.14-6.60), so per-bench >1.00 medians
+(sort/stdlib/threads stage0, fib/threads/async stage1) are not
+comparable to step32's quieter run -- geomean only, honestly.
+Compile fib single-binary median 27.0ms vs gcc 391.7ms under the
+same throttling; stage1 self single-binary median 1687ms.

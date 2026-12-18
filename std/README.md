@@ -17,6 +17,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | map | Map<K, V> | map_init/put/get/contains/remove/len/free + put_ref/get_ref |
 | box | Box | box_init/get/set/free |
 | file | — | file_write, file_read, file_exists, file_remove |
+| net | TcpListener, TcpStream | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33; Bangla টিসিপি_*, Banglish tcp_shono/grohon/jog/pathao/nao/…) |
 | thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
 
 Init pattern (no struct return yet):
@@ -34,11 +35,12 @@ unsafe `ref_addr`/`dhar_thikana`/`ধারের_ঠিকানা`; `cast::<T
 
 Honest limits: Box holds i64, String holds bytes; Vec/Map are generic
 (step25) but map keys are scalar only (i64/bool), struct values need
-the ref API, bool payloads cannot use the ref API (no `&bool`), and
+the ref API, bool payloads use the scalar API, and
 dyn trait objects cannot be collection elements; Map is open-addressing hash;
 allocator is a bump arena: vec/string grow extends in place when the block is the brk top (std_extend), otherwise alloc+copy; free and non-top grow leak old memory (no reuse, no Drop);
 file paths are &str literals (NUL-terminated), errors are Result<i64,i64>
-with negative errno-ish codes; no net in core std yet.
+with negative errno-ish codes; net is blocking TCP/IPv4 only
+(no DNS/TLS/UDP/async, public fd fields, init `TcpListener { fd: 0 - 1 }`).
 
 Threads (step23): `thread_spawn(worker, arg)` / `suta_chalu` /
 `সুতা_চালু` is a compiler form in both compilers with a basic
@@ -54,7 +56,8 @@ Atomics are seq-cst intent on x86-64 (lock xadd/cmpxchg, xchg
 store; plain qword load). Allocator holds a spinlock so threads
 cannot race brk. Honest limits: i64 args can carry a forged
 pointer, struct fields are public/forgable, mutex unlock by
-non-owner is not prevented, no scoped threads/closures/generic
+non-owner unlock / owner relock return false (owner tid word;
+fields still forgable), no scoped threads/closures/generic
 channel payload, 1MiB stack per thread.
 
 Hot std functions are marked with the trilingual inline marker

@@ -4,6 +4,8 @@
 # backends. Oracle: every run must exit 0 (compiled) or 1 (clean
 # diagnostic) within the timeout -- never a signal (segfault/abort),
 # never a hang, never a runtime trap (101) inside the compiler itself.
+# Timeout is wall-clock: 10s (step33) because shared-CPU throttling
+# made a 0.3s-CPU compile take >2s wall; a real hang still trips it.
 # If a compiler accepts an input, its emitted asm must assemble.
 # Deterministic: same seed -> same cases. Usage:
 #   sh tests/fuzz.sh [iterations] [seed]
@@ -21,7 +23,7 @@ runs=0; bad=0; accepted=0
 check() { # file label
   for comp in pirbabac pirbaba; do
     runs=$((runs+1))
-    timeout 2 "$TMP/$comp" "$1" "$TMP/out.s" >/dev/null 2>/dev/null; rc=$?
+    timeout 10 "$TMP/$comp" "$1" "$TMP/out.s" >/dev/null 2>/dev/null; rc=$?
     case $rc in
       0) accepted=$((accepted+1))
          if ! as "$TMP/out.s" -o "$TMP/out.o" 2>/dev/null; then
@@ -38,7 +40,7 @@ check() { # file label
   if [ "${CHECK_TARGET:-0}" = 1 ]; then
     for tgt in wasm arm64; do
       runs=$((runs+1))
-      timeout 2 "$TMP/pirbaba" --target "$tgt" "$1" "$TMP/out.bin" >/dev/null 2>/dev/null; rc=$?
+      timeout 10 "$TMP/pirbaba" --target "$tgt" "$1" "$TMP/out.bin" >/dev/null 2>/dev/null; rc=$?
       case $rc in
         0|1) ;;
         *) bad=$((bad+1)); echo "FUZZ FAIL target-$tgt $2: exit=$rc"

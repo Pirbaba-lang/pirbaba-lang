@@ -1,0 +1,1 @@
+fn main() -> i64 { let mut flag: bool = false; let r: &bool = &flag; let m: &mut bool = &mut flag; if *r == true { return 1; } *m = true; return 42; }

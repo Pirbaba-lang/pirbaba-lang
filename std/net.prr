@@ -1,0 +1,230 @@
+use alloc;
+use string;
+// Pirbaba std: TCP/IPv4 net (EN/BN/Banglish 1:1:1)
+// Blocking sockets only. Init pattern (no struct return yet):
+//   let mut l: TcpListener = TcpListener { fd: 0 - 1 };
+//   tcp_listen(&mut l, 0); let port: i64 = tcp_port(&l);
+// Honest limits: IPv4 only, no DNS/TLS/UDP/async, fd fields are
+// public/forgable like other std owners, recv appends to String.
+
+struct TcpListener { fd: i64 }
+struct TcpStream { fd: i64 }
+
+fn tcp_sockaddr(port: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
+  let p: i64 = std_alloc(16);
+  if p == 0 { return 0; }
+  unsafe {
+    store8(p, 0, 2); store8(p, 1, 0);
+    store8(p, 2, port / 256); store8(p, 3, port % 256);
+    store8(p, 4, a); store8(p, 5, b); store8(p, 6, c); store8(p, 7, d);
+  }
+  return p;
+}
+fn tcp_socket() -> i64 {
+  unsafe { return syscall(41, 2, 1, 0); }
+}
+fn tcp_listen(l: &mut TcpListener, port: i64) -> bool {
+  if port < 0 { return false; }
+  if port > 65535 { return false; }
+  let fd: i64 = tcp_socket();
+  if fd < 0 { return false; }
+  let one: i64 = std_alloc(8);
+  if one != 0 {
+    unsafe {
+      store64(one, 0, 1);
+      let so: i64 = syscall6(54, fd, 1, 2, one, 4, 0);
+    }
+  }
+  let addr: i64 = tcp_sockaddr(port, 0, 0, 0, 0);
+  if addr == 0 { unsafe { let c0: i64 = syscall(3, fd, 0, 0); } return false; }
+  unsafe {
+    if syscall(49, fd, addr, 16) != 0 { let c1: i64 = syscall(3, fd, 0, 0); return false; }
+    if syscall(50, fd, 128, 0) != 0 { let c2: i64 = syscall(3, fd, 0, 0); return false; }
+  }
+  l.fd = fd;
+  return true;
+}
+fn tcp_port(l: &TcpListener) -> i64 {
+  if l.fd < 0 { return 0 - 1; }
+  let addr: i64 = std_alloc(16);
+  let lenp: i64 = std_alloc(8);
+  if addr == 0 { return 0 - 1; }
+  if lenp == 0 { return 0 - 1; }
+  unsafe {
+    store64(lenp, 0, 16);
+    if syscall(51, l.fd, addr, lenp) != 0 { return 0 - 1; }
+    return load8(addr, 2) * 256 + load8(addr, 3);
+  }
+}
+fn tcp_accept(l: &TcpListener, s: &mut TcpStream) -> bool {
+  if l.fd < 0 { return false; }
+  unsafe {
+    let mut fd: i64 = syscall(43, l.fd, 0, 0);
+    while fd == 0 - 4 { fd = syscall(43, l.fd, 0, 0); }
+    if fd < 0 { return false; }
+    s.fd = fd;
+    return true;
+  }
+}
+fn tcp_connect(s: &mut TcpStream, a: i64, b: i64, c: i64, d: i64, port: i64) -> bool {
+  if a < 0 { return false; } if a > 255 { return false; }
+  if b < 0 { return false; } if b > 255 { return false; }
+  if c < 0 { return false; } if c > 255 { return false; }
+  if d < 0 { return false; } if d > 255 { return false; }
+  if port < 0 { return false; }
+  if port > 65535 { return false; }
+  let fd: i64 = tcp_socket();
+  if fd < 0 { return false; }
+  let addr: i64 = tcp_sockaddr(port, a, b, c, d);
+  if addr == 0 { unsafe { let c0: i64 = syscall(3, fd, 0, 0); } return false; }
+  unsafe {
+    if syscall(42, fd, addr, 16) != 0 { let c1: i64 = syscall(3, fd, 0, 0); return false; }
+  }
+  s.fd = fd;
+  return true;
+}
+fn tcp_send(s: &TcpStream, data: &str) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  unsafe {
+    let mut sent: i64 = 0;
+    while sent < data.len() {
+      let mut n: i64 = syscall6(44, s.fd, str_ptr(data) + sent, data.len() - sent, 16384, 0, 0);
+      while n == 0 - 4 { n = syscall6(44, s.fd, str_ptr(data) + sent, data.len() - sent, 16384, 0, 0); }
+      if n <= 0 { return Err(n); }
+      sent = sent + n;
+    }
+    return Ok(sent);
+  }
+}
+fn tcp_recv(s: &TcpStream, out: &mut String, max: i64) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  if max <= 0 { return Err(0 - 1); }
+  let buf: i64 = std_alloc(4096);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let want: i64 = max;
+    let mut capped: i64 = want;
+    if capped > 4096 { capped = 4096; }
+    let mut got: i64 = syscall6(45, s.fd, buf, capped, 0, 0, 0);
+    while got == 0 - 4 { got = syscall6(45, s.fd, buf, capped, 0, 0, 0); }
+    if got < 0 { return Err(got); }
+    let mut i: i64 = 0;
+    while i < got {
+      if string_push_byte(out, load8(buf, i)) == false { return Err(0 - 1); }
+      i = i + 1;
+    }
+    return Ok(got);
+  }
+}
+fn tcp_close_stream(s: &mut TcpStream) -> bool {
+  if s.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, s.fd, 0, 0); }
+  s.fd = 0 - 1;
+  return true;
+}
+fn tcp_close_listener(l: &mut TcpListener) -> bool {
+  if l.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, l.fd, 0, 0); }
+  l.fd = 0 - 1;
+  return true;
+}
+
+// ---- Bangla ----
+কাঠামো টিসিপি_শ্রোতা { fd: সংখ্যা }
+কাঠামো টিসিপি_ধারা { fd: সংখ্যা }
+কাজ টিসিপি_শোনো(l: &বদলানো টিসিপি_শ্রোতা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: TcpListener = TcpListener { fd: 0 - 1 };
+  যদি tcp_listen(&বদলানো tmp, port) == মিথ্যা { ফেরত মিথ্যা; }
+  l.fd = tmp.fd;
+  ফেরত সত্য;
+}
+কাজ টিসিপি_পোর্ট(l: &টিসিপি_শ্রোতা) -> সংখ্যা {
+  ধরো tmp: TcpListener = TcpListener { fd: l.fd };
+  ফেরত tcp_port(&tmp);
+}
+কাজ টিসিপি_গ্রহণ(l: &টিসিপি_শ্রোতা, s: &বদলানো টিসিপি_ধারা) -> বুল {
+  ধরো tmp: TcpListener = TcpListener { fd: l.fd };
+  ধরো বদলানো ts: TcpStream = TcpStream { fd: 0 - 1 };
+  যদি tcp_accept(&tmp, &বদলানো ts) == মিথ্যা { ফেরত মিথ্যা; }
+  s.fd = ts.fd;
+  ফেরত সত্য;
+}
+কাজ টিসিপি_যোগ(s: &বদলানো টিসিপি_ধারা, a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো ts: TcpStream = TcpStream { fd: 0 - 1 };
+  যদি tcp_connect(&বদলানো ts, a, b, c, d, port) == মিথ্যা { ফেরত মিথ্যা; }
+  s.fd = ts.fd;
+  ফেরত সত্য;
+}
+কাজ টিসিপি_পাঠাও(s: &টিসিপি_ধারা, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: TcpStream = TcpStream { fd: s.fd };
+  ফেরত tcp_send(&tmp, data);
+}
+কাজ টিসিপি_নাও(s: &টিসিপি_ধারা, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: TcpStream = TcpStream { fd: s.fd };
+  ধরো বদলানো ts: String = String { data: out.তথ্য, n: out.আকার, cap: out.ধারণ };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp_recv(&tmp, &বদলানো ts, max);
+  out.তথ্য = ts.data; out.আকার = ts.n; out.ধারণ = ts.cap;
+  ফেরত r;
+}
+কাজ টিসিপি_ধারা_বন্ধ(s: &বদলানো টিসিপি_ধারা) -> বুল {
+  ধরো বদলানো tmp: TcpStream = TcpStream { fd: s.fd };
+  ধরো r: বুল = tcp_close_stream(&বদলানো tmp);
+  s.fd = tmp.fd;
+  ফেরত r;
+}
+কাজ টিসিপি_শ্রোতা_বন্ধ(l: &বদলানো টিসিপি_শ্রোতা) -> বুল {
+  ধরো বদলানো tmp: TcpListener = TcpListener { fd: l.fd };
+  ধরো r: বুল = tcp_close_listener(&বদলানো tmp);
+  l.fd = tmp.fd;
+  ফেরত r;
+}
+
+// ---- Banglish ----
+kathamo tcp_shrota { fd: songkhya }
+kathamo tcp_dhara { fd: songkhya }
+kaj tcp_shono(l: &bodlano tcp_shrota, port: songkhya) -> bul {
+  dhoro bodlano tmp: TcpListener = TcpListener { fd: 0 - 1 };
+  jodi tcp_listen(&bodlano tmp, port) == mittha { ferot mittha; }
+  l.fd = tmp.fd;
+  ferot sotto;
+}
+kaj tcp_port_bl(l: &tcp_shrota) -> songkhya {
+  dhoro tmp: TcpListener = TcpListener { fd: l.fd };
+  ferot tcp_port(&tmp);
+}
+kaj tcp_grohon(l: &tcp_shrota, s: &bodlano tcp_dhara) -> bul {
+  dhoro tmp: TcpListener = TcpListener { fd: l.fd };
+  dhoro bodlano ts: TcpStream = TcpStream { fd: 0 - 1 };
+  jodi tcp_accept(&tmp, &bodlano ts) == mittha { ferot mittha; }
+  s.fd = ts.fd;
+  ferot sotto;
+}
+kaj tcp_jog(s: &bodlano tcp_dhara, a: songkhya, b: songkhya, c: songkhya, d: songkhya, port: songkhya) -> bul {
+  dhoro bodlano ts: TcpStream = TcpStream { fd: 0 - 1 };
+  jodi tcp_connect(&bodlano ts, a, b, c, d, port) == mittha { ferot mittha; }
+  s.fd = ts.fd;
+  ferot sotto;
+}
+kaj tcp_pathao(s: &tcp_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
+  dhoro tmp: TcpStream = TcpStream { fd: s.fd };
+  ferot tcp_send(&tmp, data);
+}
+kaj tcp_nao(s: &tcp_dhara, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
+  dhoro tmp: TcpStream = TcpStream { fd: s.fd };
+  dhoro bodlano ts: String = String { data: out.tottho, n: out.akar, cap: out.dharon };
+  dhoro r: folafol<songkhya, songkhya> = tcp_recv(&tmp, &bodlano ts, max);
+  out.tottho = ts.data; out.akar = ts.n; out.dharon = ts.cap;
+  ferot r;
+}
+kaj tcp_dhara_bondho(s: &bodlano tcp_dhara) -> bul {
+  dhoro bodlano tmp: TcpStream = TcpStream { fd: s.fd };
+  dhoro r: bul = tcp_close_stream(&bodlano tmp);
+  s.fd = tmp.fd;
+  ferot r;
+}
+kaj tcp_shrota_bondho(l: &bodlano tcp_shrota) -> bul {
+  dhoro bodlano tmp: TcpListener = TcpListener { fd: l.fd };
+  dhoro r: bul = tcp_close_listener(&bodlano tmp);
+  l.fd = tmp.fd;
+  ferot r;
+}

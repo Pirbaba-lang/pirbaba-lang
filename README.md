@@ -83,8 +83,8 @@ Single binary `pirbaba` (0.5.0, `VERSION`): `pirbaba version|help`,
 `pirbaba.toml` in the current directory (`[package]` name/version/entry/
 output; see repo root and `examples/hello/`). `run` propagates the child
 exit code; `test` passes on exit 0 or 42; `check` compiles to /dev/null;
-`fmt` is conservative (trailing-whitespace trim, blank-line collapse,
-final newline) — not a full reindenter yet. No dependency resolution or
+`fmt` reindents by brace depth (step33, string/comment-aware,
+idempotent) plus trailing trim, blank collapse, final newline. No dependency resolution or
 registry yet: manifest is local build config only.
 Release: `sh scripts/release.sh` builds the single binary, verifies
 stage2==stage3, packages `dist/pirbaba-<version>-linux-x86_64.tar.gz`
@@ -129,8 +129,8 @@ trilingual builtins: `type_words::<T>()`/`prokar_shobdo`/
 `dhar_thikana`/`ধারের_ঠিকানা` (data pointer of a reference).
 Honest limits: map keys are scalar only (i64/bool, single-word
 hash); struct values need the ref API (scalar API rejects them at
-instantiation); `&bool` does not exist, so bool payloads use the
-scalar API; nested generic inference (e.g. `&Vec<Option<T>>`)
+instantiation); bool payloads use the scalar API (`&bool` exists
+since step33 for locals/fields/params/returns); nested generic inference (e.g. `&Vec<Option<T>>`)
 needs turbofish; generic std functions cannot carry the inline
 marker, so the stdlib bench regressed (see BENCH.md); allocator
 still leaks on grow/free (arena, no Drop).
@@ -253,3 +253,21 @@ the full suite + deep fuzz sweep + release-surface consistency;
 the release tarball now ships LANGUAGE.md, STABILITY.md and
 GATE_1_0.md. Also fixed: an LSP hover back-scan infinite loop for
 words not at document start.
+
+## Gap-fix (step33)
+Closed from the GATE_1_0 ledger: `&bool`/`&mut bool` in both
+compilers (locals, bool fields, params, lifetime returns, NLL/move,
+trilingual cases + rejects); std net — blocking TCP/IPv4
+(`TcpListener`/`TcpStream`, trilingual API, loopback cases; no
+DNS/TLS/UDP/async, public fd fields); `fmt` brace-depth reindenter
+(string/comment-aware, idempotent); mutex owner enforcement
+(non-owner unlock / owner relock return false). Also fixed a
+pre-existing async exit race: stage1 `_start` used thread-exit
+(syscall 60) instead of exit_group (231), so a still-finishing
+task thread could make the process exit 0 instead of main's code.
+497 tests, stage2==stage3 asm+ELF byte-identical. Verdict stays
+**NOT_READY** for 1.0 — remaining blockers in `GATE_1_0.md`
+(struct return, generic methods, associated types/supertraits,
+enum impls, Drop, float, private fields, package registry,
+stackless async, borrow/move proof, target run-verification,
+owner ratification).

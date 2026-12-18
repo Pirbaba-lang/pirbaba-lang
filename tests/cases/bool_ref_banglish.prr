@@ -1,0 +1,20 @@
+kathamo bindu { x: songkhya, y: bul }
+kaj pao(r: &bul) -> &bul { ferot r; }
+kaj ultao(r: &bodlano bul) -> songkhya { *r = sotto; ferot 0; }
+kaj mul() -> songkhya {
+  dhoro bodlano flag: bul = mittha;
+  dhoro r: &bul = &flag;
+  jodi *r == sotto { ferot 1; }
+  dhoro r2: &bul = r;
+  dhoro gr: &bul = pao(r2);
+  jodi *gr == sotto { ferot 2; }
+  dhoro bodlano flag2: bul = mittha;
+  dhoro z: songkhya = ultao(&bodlano flag2);
+  flag = flag2;
+  jodi flag == mittha { ferot 3; }
+  dhoro bodlano p: bindu = bindu { x: 1, y: mittha };
+  dhoro py: &bodlano bul = &bodlano p.y;
+  *py = sotto;
+  jodi p.y == mittha { ferot 4; }
+  ferot 42;
+}

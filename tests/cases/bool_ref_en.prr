@@ -1,0 +1,20 @@
+struct Point { x: i64, y: bool }
+fn get(r: &bool) -> &bool { return r; }
+fn flip(r: &mut bool) -> i64 { *r = true; return 0; }
+fn main() -> i64 {
+  let mut flag: bool = false;
+  let r: &bool = &flag;
+  if *r == true { return 1; }
+  let r2: &bool = r;
+  let gr: &bool = get(r2);
+  if *gr == true { return 2; }
+  let mut flag2: bool = false;
+  let z: i64 = flip(&mut flag2);
+  flag = flag2;
+  if flag == false { return 3; }
+  let mut p: Point = Point { x: 1, y: false };
+  let py: &mut bool = &mut p.y;
+  *py = true;
+  if p.y == false { return 4; }
+  return 42;
+}

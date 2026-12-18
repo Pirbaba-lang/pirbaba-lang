@@ -1,6 +1,6 @@
 # Pirbaba language specification (freeze draft)
 
-Status: **DRAFT for freeze** (step27, audited step32, 2026-12-18). This
+Status: **DRAFT for freeze** (step27, audited step33, 2026-12-18). This
 document describes the language as implemented by both compilers
 (stage0 assembly seed and stage1 self-hosted) at v0.5.0 (steps through
 32), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
@@ -58,8 +58,10 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 ## 2. Types
 
 - `i64`, `bool` (distinct; no implicit conversion), `&str`.
-- References `&T`, `&mut T` (T = i64, struct, `&str` param/return;
-  no `&bool` yet). Reference returns with basic lifetime elision:
+- References `&T`, `&mut T` (T = i64, bool, struct; `&str`
+  param/return). `&bool`/`&mut bool` (step33) borrow locals and
+  bool struct fields, deref to bool, assign through `&mut bool`
+  only, and follow the same shared-XOR-mut/NLL/move rules. Reference returns with basic lifetime elision:
   one reference parameter tied to the reference return
   (`fn get(r: &i64) -> &i64`, explicit `<'a>` also accepted);
   returning a borrow of a local is a compile error.
@@ -175,7 +177,9 @@ keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
 file IO returning `Result`, thread (§8). Init pattern
 `let mut v: Vec<i64> = Vec { data: 0, n: 0, cap: 0 }; vec_init(&mut v);`
 (no struct return yet). Allocator leaks on free/non-top grow
-(arena, no Drop). No net in core std yet.
+(arena, no Drop). Net (step33): blocking TCP/IPv4 in std
+(`TcpListener`/`TcpStream`, listen/accept/connect/send/recv/close,
+all names 1:1:1; no DNS/TLS/UDP/async, fd fields public).
 
 ## 8. Threads
 
@@ -186,7 +190,8 @@ check: worker must be a safe
 1 MiB stack), Atomic (seq-cst intent on x86-64), futex Mutex,
 bounded MPMC i64 Channel (blocks full/empty, close wakes both,
 drains then `None`). Allocator is spinlock-guarded. Limits: detach
-leaks, mutex unlock by non-owner not prevented, no scoped threads/
+leaks, mutex owner-checked (non-owner unlock and owner relock
+return false; fields still public/forgable), no scoped threads/
 generic payload (closures: step29, §8a).
 
 ## 8a. Async/await (step29)
@@ -227,8 +232,9 @@ cancellation, waker or select yet. Env/task memory is arena.
   `pirbaba input.prr [output]`. `pirbaba.toml` manifest
   (`[package]` name/version/entry/output) supplies defaults.
   `run` propagates exit code; `test` passes on exit 0 or 42;
-  `check` compiles to /dev/null; `fmt` is whitespace-conservative
-  (trailing trim, blank collapse, final newline), not a reindenter.
+  `check` compiles to /dev/null; `fmt` reindents by brace depth
+  (2 spaces/level, string/comment-aware, idempotent; step33)
+  plus trailing trim, blank collapse, final newline.
   No dependency resolution/registry yet.
 
 ## 10. Diagnostics
@@ -263,11 +269,11 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- No struct return, no `&bool`, no generic methods, no associated
+- No struct return, no generic methods, no associated
   types/supertraits, no enum impls, no Drop, closure capture
   scalar by-copy only, async executor not stackless (§8a), no
-  raw-pointer type, no float type, no net in std, no package
-  registry, `fmt` not a reindenter, ARM64 not run-verified (no qemu
+  raw-pointer type, no float type, no package
+  registry, ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.

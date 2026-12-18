@@ -1,12 +1,12 @@
-# Pirbaba 1.0 gate audit (step32)
+# Pirbaba 1.0 gate audit (step33)
 
 Verdict: **NOT_READY** for 1.0. This file is the honest gate ledger:
-what was measured, what was fixed in step32, and what still blocks a
+what was measured, what was fixed in step32-33, and what still blocks a
 1.0 claim. Passing tests is evidence, not a 1.0 claim.
 
-## Measured at step32
+## Measured at step33
 
-- Full suite `sh tests/run.sh`: see BENCH.md step32 entry for the
+- Full suite `sh tests/run.sh`: see BENCH.md step33 entry for the
   count from the final run of this step (positive EN/BN/Banglish,
   reject + runtime-trap in both compilers, bootstrap
   stage2 == stage3 byte-identical asm + ELF, CLI/targets/LSP,
@@ -14,9 +14,26 @@ what was measured, what was fixed in step32, and what still blocks a
 - Conformance: `sh tests/conformance.sh` = full suite + deep
   deterministic fuzz sweep + release-surface consistency checks.
 - Bench: median-of-3 full runs vs gcc -O2 recorded in BENCH.md
-  step32; compile time measured the same way.
+  step33; compile time measured the same way.
 - Bootstrap: stage0 assembly seed builds stage1; stage1 compiles
   itself, stage2 == stage3 byte-identical (asm and ELF), in suite.
+
+## Fixed in step33 (gap-fix)
+
+- `&bool`/`&mut bool` in both compilers: locals, bool struct
+  fields, params, elided/explicit-lifetime returns, shared copy,
+  `&mut` move, deref/assign, NLL/release, inline-marked params,
+  `ref_addr`; EN/BN/Banglish cases + reject cases. Generic `&T`
+  with T=bool resolves in type position; `&Self` for bool impls
+  and `&bool`->`&dyn` coercion are not claimed.
+- Std net: blocking TCP/IPv4 (`std/net.prr`), trilingual API,
+  ephemeral-port loopback cases in all three languages.
+  Limits: no DNS/TLS/UDP/async, public fd fields.
+- `fmt` is now a brace-depth reindenter (string/comment-aware,
+  idempotent, `--check` after `--write` in suite).
+- Mutex owner enforcement: owner tid word; non-owner unlock and
+  owner relock return false (was: not prevented / deadlock).
+  Fields remain public/forgable, so this is a check, not a proof.
 
 ## Fixed in step32
 
@@ -36,21 +53,22 @@ Owner decisions (cannot be closed by code):
 1. `LANGUAGE.md` + `STABILITY.md` ratification by the project owner.
    Until ratified they are drafts; 1.0 freezes them.
 2. §12 freeze gaps: each closed by a step or explicitly deferred
-   by the owner at 1.0. Remaining after step32 include: no struct
-   return, no `&bool`, no generic methods, no associated
+   by the owner at 1.0. Remaining after step33 include: no struct
+   return, no generic methods, no associated
    types/supertraits, no enum impls, no Drop trait, closure capture
    scalar by-copy only, async executor not stackless, no
-   raw-pointer type, no float type, no net in std, no package
-   registry, `fmt` not a reindenter.
+   raw-pointer type, no float type, no package registry,
+   no private fields.
 
 Safety proof gaps (measured target, not yet proof):
 3. Borrow/move checking is a basic slice: NLL is last-use textual
    scan (not Polonius/CFG), move tracking covers bare-variable
    forms (not partial moves / constructor payloads / call args).
 4. Struct fields are public: std owner types (Vec/Map/Box/String/
-   Thread/Mutex/Channel) can be forged by writing fields directly
-   in safe code; an i64 can carry a forged pointer into unsafe
-   builtins; mutex unlock by non-owner is not prevented.
+   Thread/Mutex/Channel/Tcp*) can be forged by writing fields
+   directly in safe code; an i64 can carry a forged pointer into
+   unsafe builtins. (Mutex non-owner unlock is now prevented by
+   the owner check, but forging `ptr` bypasses it.)
 5. Allocator is a bump arena: free/non-top grow leaks, no Drop;
    detach leaks thread stack/control; env/task memory never freed.
 
