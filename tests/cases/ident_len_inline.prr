@@ -1,0 +1,33 @@
+// Known stage1 inline-expansion bug (step44): nested small calls
+// is_ident_byte(lv_byte(..)) inside a while loop miscompile under
+// stage1 (returns 3 for "return"); stage0 passes. lv_ident_len in
+// stage1 works around it with direct checks. Not in the stage1
+// list in tests/run.sh until the inline bug itself is fixed.
+unsafe fn lv_byte(p: i64, i: i64) -> i64 { return load8(p, i); }
+unsafe fn is_ident_byte(c: i64) -> i64 {
+  if c >= 128 { return 1; }
+  if c == 95 { return 1; }
+  if c >= 48 { if c <= 57 { return 1; } }
+  if c >= 65 { if c <= 90 { return 1; } }
+  if c >= 97 { if c <= 122 { return 1; } }
+  return 0;
+}
+unsafe fn lv_ident_len(p: i64, i: i64, end: i64) -> i64 {
+  let mut n: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if i + n < end {
+      if is_ident_byte(lv_byte(p, i + n)) == 1 { n = n + 1; go = 1; }
+    }
+  }
+  return n;
+}
+fn main() -> i64 {
+  unsafe {
+    let p: i64 = str_ptr("return x;");
+    let n: i64 = lv_ident_len(p, 0, 9);
+    if n != 6 { return n; }
+  }
+  return 42;
+}

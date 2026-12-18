@@ -34,6 +34,8 @@ check "gate audit present" GATE_1_0.md "NOT_READY"
 check "release ships LANGUAGE.md" scripts/release.sh "LANGUAGE.md"
 check "release ships STABILITY.md" scripts/release.sh "STABILITY.md"
 check "release ships GATE_1_0.md" scripts/release.sh "GATE_1_0.md"
+check "soundness model present" SOUNDNESS.md "not a machine-checked proof"
+check "release ships SOUNDNESS.md" scripts/release.sh "SOUNDNESS.md"
 [ "$fail" = 0 ] || { echo "== conformance FAILED (surface) =="; exit 1; }
 echo "== conformance passed (suite + deep fuzz + surface) =="
 echo "NOTE: passing conformance is not a 1.0 claim; see GATE_1_0.md."

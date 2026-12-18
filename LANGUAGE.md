@@ -252,8 +252,9 @@ Checked in **both** compilers, diagnostics trilingual with
   (`let g = w.inner;`) is rejected. Limits: no drop for
   temporaries, array/enum/Option/Result locals containing
   droppable values (match binding still drops), closure captures,
-  Future/Task; conditional move leaks instead of double-dropping
-  (compile-time moved flag, no runtime drop flags); trap/panic
+  Future/Task; conditional move drops exactly once via a runtime
+  drop flag (step44, SOUNDNESS.md §3; parameters/temporaries keep
+  compile-time moved behaviour and can still leak); trap/panic
   does not unwind drops; Vec/Map drop frees the buffer, elements
   are not dropped; Thread drop detaches, Channel drop closes but
   does not free the buffer.
@@ -264,13 +265,17 @@ Checked in **both** compilers, diagnostics trilingual with
   checks may be elided by interval analysis; semantics unchanged.
 - No null; absence is `Option`. No garbage collector.
 
-Honest limits of the safety proof today: state joins are CFG-shaped
-(step37) but NLL liveness is still a last-use textual scan, not
-Polonius — the conditional-borrow case (mutate in one arm, borrow
-used only in the other) still false-rejects, disjoint-field borrows
-(`&p.x` + `&mut p.y`) reject at whole-variable granularity, and
-holder targets cap at 4 (overflow leaks borrow counts
-conservatively). Loop-carried check is literal: move-then-`break`
+Honest limits of the safety proof today (SOUNDNESS.md): state
+joins are CFG-shaped (step37), loan liveness is a structured CFG
+may-analysis (step44: conditional-borrow and dead-before-loop
+cases accept, use-after-branch and loop back-edge still reject),
+and disjoint top-level field borrows (`&p.x` + `&mut p.y`) accept
+(step44). It is still not Polonius: no origin subset/outlives
+solving, conservative textual fallback for structural surprise /
+later same-name shadows / inline expansion / defer re-parse, a
+demotion gate that keeps loop-declared holders live inside loops,
+nested-field granularity is top-level only, and holder targets
+cap at 4 (overflow leaks borrow counts conservatively). Loop-carried check is literal: move-then-`break`
 without revive rejects even if the break is unconditional.
 Partial-move mask is top-level-field only (parenthesised/call-arg/
 array-element field moves unmarked; through `&Struct` owner only

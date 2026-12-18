@@ -15,7 +15,7 @@ ld "$TMP/stage1.o" -o "$TMP/pirbaba"
 cmp "$TMP/pirbaba2" "$TMP/pirbaba3"
 mkdir -p dist "dist/pirbaba-$VERSION"
 cp "$TMP/pirbaba" "dist/pirbaba-$VERSION/pirbaba"
-cp -r std examples README.md BENCH.md CHARTER.md LANGUAGE.md STABILITY.md GATE_1_0.md VERSION pirbaba.toml "dist/pirbaba-$VERSION/"
+cp -r std examples README.md BENCH.md CHARTER.md LANGUAGE.md STABILITY.md GATE_1_0.md SOUNDNESS.md VERSION pirbaba.toml "dist/pirbaba-$VERSION/"
 tar -czf "dist/pirbaba-$VERSION-linux-x86_64.tar.gz" -C dist "pirbaba-$VERSION"
 rm -rf "dist/pirbaba-$VERSION"
 cd dist

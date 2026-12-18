@@ -494,3 +494,27 @@ registry code in stage1).
 723 tests, stage2==stage3 asm+ELF byte-identical.
 Verdict stays **NOT_READY** for 1.0 — next gaps: borrow/move
 proof, target run-verification, owner ratification.
+
+## Proof (step44)
+Borrow checking gains structured CFG loan liveness (conditional
+borrow and dead-before-loop accept; use-after-branch and loop
+back-edge still reject), disjoint top-level field borrows
+(`&p.x` + `&mut p.y`, `&mut` + `&mut`, field assignment), and a
+runtime drop flag so a conditional move drops exactly once on
+either path instead of leaking. `SOUNDNESS.md` states the safety
+invariants, borrow/move/drop rules, unsafe boundary, and explicit
+non-claims (not Polonius, not a machine-checked proof) as a
+conformance contract; it ships in the release tarball. Found and
+worked around a stage1 inline-expansion miscompile (small helpers
+with early returns inside loops; regression case
+`tests/cases/ident_len_inline.prr`, stage0 passes, stage1 list
+excludes it until the inline bug itself is fixed).
+Bench two full runs (median-of-21): geomean stage0 0.854x,
+stage1 0.904/0.845x vs gcc -O2; per-bench crossings above 1.00
+remain (stdlib/threads, VM noise). Compile fib single-binary
+7.9-8.1ms vs gcc 85.3-86.3ms; stage1 self single-binary
+726-733ms.
+738 tests, stage2==stage3 asm+ELF byte-identical, conformance
+passed. Verdict stays **NOT_READY** for 1.0 — next gaps: target
+run-verification, owner ratification, remaining SOUNDNESS.md
+non-claims.

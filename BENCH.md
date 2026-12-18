@@ -909,3 +909,21 @@ still cross 1.00. Compile fib single-binary 7.9-8.0ms vs
 gcc 84.6-84.8ms; stage1 self single-binary 676-677ms (was
 627-633ms step42; registry code in stage1 source).
 723 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step44 proof (2026-12-19): CFG loan liveness + disjoint-field
+borrows + conditional-move drop flag + SOUNDNESS.md, both
+compilers. Borrow checking is compile-time; drop flag adds one
+movq/cmpq per droppable local registration/move/scope-exit, no
+bench uses droppable locals in hot paths. Two full runs
+(median-of-21 per bench): run1 stage1 ratios
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.970/0.914/0.902/0.859/0.987/1.006/0.706/0.932 geomean
+0.904x; run2 stage0 0.918/0.882/0.951/0.853/1.062/0.988/
+0.434/0.944 geomean 0.854x, stage1 geomean 0.845x. Per-bench
+crossings above 1.00 remain (stdlib/threads, VM noise; async
+ratio swings with thread cost in the C bench). Compile fib
+single-binary 7.9-8.1ms vs gcc 85.3-86.3ms; stage1 self
+single-binary 726-733ms (was 676-677ms step43; liveness code
+in stage1 source).
+738 tests, stage2==stage3 asm+ELF byte-identical, conformance
+(suite + deep fuzz + surface) passed.

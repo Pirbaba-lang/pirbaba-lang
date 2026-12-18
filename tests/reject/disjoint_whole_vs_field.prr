@@ -1,0 +1,8 @@
+struct P { x: i64, y: i64 }
+fn main() -> i64 {
+  let mut p: P = P { x: 40, y: 1 };
+  let a: &mut i64 = &mut p.x;
+  let b: &mut i64 = &mut p.y;
+  p.x = 3;
+  return *a + *b;
+}
