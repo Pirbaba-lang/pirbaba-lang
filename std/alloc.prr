@@ -14,6 +14,22 @@ fn std_alloc(bytes: i64) -> i64 {
   }
 }
 fn std_free(ptr: i64) -> i64 { return 0; }
+// std_extend: grow the most recent allocation in place by moving brk.
+// Returns ptr when ptr+oldbytes is exactly the current brk top and the
+// extension succeeds (no copy, no extra page faults on abandoned blocks);
+// returns 0 otherwise and the caller falls back to alloc+copy. oldbytes
+// must be the exact size passed to std_alloc (already 16-rounded there).
+fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
+  if ptr == 0 { return 0; }
+  if newbytes <= oldbytes { return ptr; }
+  unsafe {
+    let top: i64 = syscall(12, 0, 0, 0);
+    if ptr + oldbytes != top { return 0; }
+    let r: i64 = syscall(12, ptr + newbytes, 0, 0);
+    if r != ptr + newbytes { return 0; }
+    return ptr;
+  }
+}
 
 // std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
 // Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
@@ -29,6 +45,20 @@ fn std_free(ptr: i64) -> i64 { return 0; }
   }
 }
 কাজ মুক্ত(ptr: সংখ্যা) -> সংখ্যা { ফেরত 0; }
+// বরাদ্দ_প্রসার: সবচেয়ে সাম্প্রতিক বরাদ্দ brk সরিয়ে জায়গায় বাড়ায়।
+// ptr+oldbytes ঠিক বর্তমান brk শীর্ষ হলে ptr ফেরত (কপি নেই, পরিত্যক্ত
+// ব্লকে বাড়তি page fault নেই); নইলে 0, ডাককারী alloc+copy-তে ফিরবে।
+কাজ বরাদ্দ_প্রসার(ptr: সংখ্যা, oldbytes: সংখ্যা, newbytes: সংখ্যা) -> সংখ্যা {
+  যদি ptr == 0 { ফেরত 0; }
+  যদি newbytes <= oldbytes { ফেরত ptr; }
+  অনিরাপদ {
+    ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+    যদি ptr + oldbytes != top { ফেরত 0; }
+    ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + newbytes, 0, 0);
+    যদি r != ptr + newbytes { ফেরত 0; }
+    ফেরত ptr;
+  }
+}
 
 // std_alloc: bump allocator over brk. Fresh pages are zeroed by kernel.
 // Honest limit: no reuse; std_free is a no-op marker (arena lifetime).
@@ -44,3 +74,17 @@ kaj boraddo(bytes: songkhya) -> songkhya {
   }
 }
 kaj mukto(ptr: songkhya) -> songkhya { ferot 0; }
+// boraddo_prosar: shobcheye samprotik boraddo brk shoriye jaygay baray.
+// ptr+oldbytes thik bortoman brk shirsho hole ptr ferot (kopi nei,
+// porityokto block-e barti page fault nei); noile 0, dakkari alloc+copy-te firbe.
+kaj boraddo_prosar(ptr: songkhya, oldbytes: songkhya, newbytes: songkhya) -> songkhya {
+  jodi ptr == 0 { ferot 0; }
+  jodi newbytes <= oldbytes { ferot ptr; }
+  onirapod {
+    dhoro top: songkhya = systemcall(12, 0, 0, 0);
+    jodi ptr + oldbytes != top { ferot 0; }
+    dhoro r: songkhya = systemcall(12, ptr + newbytes, 0, 0);
+    jodi r != ptr + newbytes { ferot 0; }
+    ferot ptr;
+  }
+}

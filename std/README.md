@@ -10,7 +10,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 
 | Module | Types | Functions |
 |---|---|---|
-| alloc | — | std_alloc, std_free (bump arena over brk) |
+| alloc | — | std_alloc, std_free, std_extend (bump arena over brk, in-place brk-top grow) |
 | io | — | print, println, print_i64, println_i64, eprint, eprintln |
 | vec | Vec | vec_init/push/get/at/set/len/pop/clear/free (at = bounds-trap, exit 101 OOB) |
 | string | String | string_init/push_str/push_byte/len/byte/eq_str/clear/free, print_string, println_string |
@@ -23,7 +23,7 @@ Init pattern (no struct return yet):
 
 Honest limits: Vec/Map/Box hold i64, String holds bytes (not generic yet —
 generic composite params are not in the language); Map is open-addressing hash;
-allocator is a bump arena, free/grow leak old memory (no reuse, no Drop);
+allocator is a bump arena: vec/string grow extends in place when the block is the brk top (std_extend), otherwise alloc+copy; free and non-top grow leak old memory (no reuse, no Drop);
 file paths are &str literals (NUL-terminated), errors are Result<i64,i64>
 with negative errno-ish codes; no threads/net in core std yet.
 

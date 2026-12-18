@@ -10,6 +10,10 @@ fn string_reserve(s: &mut String, need: i64) -> bool {
   let mut ncap: i64 = s.cap * 2;
   if ncap < 16 { ncap = 16; }
   while ncap < need { ncap = ncap * 2; }
+  if s.data != 0 {
+    let ext: i64 = std_extend(s.data, s.cap, ncap);
+    if ext != 0 { s.cap = ncap; return true; }
+  }
   let nd: i64 = std_alloc(ncap);
   if nd == 0 { return false; }
   unsafe { let c: i64 = memcpy(nd, s.data, s.n); }
@@ -59,6 +63,10 @@ fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 
   ধরো বদলানো ncap: সংখ্যা = s.ধারণ * 2;
   যদি ncap < 16 { ncap = 16; }
   যতক্ষণ ncap < need { ncap = ncap * 2; }
+  যদি s.তথ্য != 0 {
+    ধরো ext: সংখ্যা = বরাদ্দ_প্রসার(s.তথ্য, s.ধারণ, ncap);
+    যদি ext != 0 { s.ধারণ = ncap; ফেরত সত্য; }
+  }
   ধরো nd: সংখ্যা = বরাদ্দ(ncap);
   যদি nd == 0 { ফেরত মিথ্যা; }
   অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, s.তথ্য, s.আকার); }
@@ -108,6 +116,10 @@ kaj string_reserve_bl(s: &bodlano nijlekha, need: songkhya) -> bul {
   dhoro bodlano ncap: songkhya = s.dharon * 2;
   jodi ncap < 16 { ncap = 16; }
   jotokkhon ncap < need { ncap = ncap * 2; }
+  jodi s.tottho != 0 {
+    dhoro ext: songkhya = boraddo_prosar(s.tottho, s.dharon, ncap);
+    jodi ext != 0 { s.dharon = ncap; ferot sotto; }
+  }
   dhoro nd: songkhya = boraddo(ncap);
   jodi nd == 0 { ferot mittha; }
   onirapod { dhoro c: songkhya = memkopi(nd, s.tottho, s.akar); }

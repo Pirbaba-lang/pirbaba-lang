@@ -7,6 +7,10 @@ inline fn vec_len(v: &Vec) -> i64 { return v.n; }
 fn vec_grow(v: &mut Vec) -> bool {
   let mut ncap: i64 = v.cap * 2;
   if ncap < 8 { ncap = 8; }
+  if v.data != 0 {
+    let ext: i64 = std_extend(v.data, v.cap * 8, ncap * 8);
+    if ext != 0 { v.cap = ncap; return true; }
+  }
   let nd: i64 = std_alloc(ncap * 8);
   if nd == 0 { return false; }
   unsafe { let c: i64 = memcpy(nd, v.data, v.n * 8); }
@@ -49,6 +53,10 @@ fn vec_free(v: &mut Vec) -> i64 { let a: i64 = std_free(v.data); v.data = 0; v.n
 কাজ ভেক্টর_বাড়াও(v: &বদলানো ভেক্টর) -> বুল {
   ধরো বদলানো ncap: সংখ্যা = v.ধারণ * 2;
   যদি ncap < 8 { ncap = 8; }
+  যদি v.তথ্য != 0 {
+    ধরো ext: সংখ্যা = বরাদ্দ_প্রসার(v.তথ্য, v.ধারণ * 8, ncap * 8);
+    যদি ext != 0 { v.ধারণ = ncap; ফেরত সত্য; }
+  }
   ধরো nd: সংখ্যা = বরাদ্দ(ncap * 8);
   যদি nd == 0 { ফেরত মিথ্যা; }
   অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(nd, v.তথ্য, v.পরিমাণ * 8); }
@@ -91,6 +99,10 @@ shorashori kaj vektor_doirgho(v: &vektor) -> songkhya { ferot v.poriman; }
 kaj vektor_barao(v: &bodlano vektor) -> bul {
   dhoro bodlano ncap: songkhya = v.dharon * 2;
   jodi ncap < 8 { ncap = 8; }
+  jodi v.tottho != 0 {
+    dhoro ext: songkhya = boraddo_prosar(v.tottho, v.dharon * 8, ncap * 8);
+    jodi ext != 0 { v.dharon = ncap; ferot sotto; }
+  }
   dhoro nd: songkhya = boraddo(ncap * 8);
   jodi nd == 0 { ferot mittha; }
   onirapod { dhoro c: songkhya = memkopi(nd, v.tottho, v.poriman * 8); }

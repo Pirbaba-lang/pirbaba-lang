@@ -431,3 +431,46 @@ lea/mov, two bounds compares in vec_at, field loads for n/cap/data
 (no loop-invariant caching), overflow jo, vs C register-resident
 n/cap/data and a 4-instruction pointer-bump get loop. Next gate:
 loop-invariant field/param caching + bounds-check hoisting.
+
+Step21 std speed (2026-12-18): hot-path specialization inside
+inline-marked expansions only (both compilers, mirrored), plus
+allocator in-place grow. Diagnosis first: hand-written register
+caching of v.data/v.n/v.cap across the push loop measured only ~2%
+in isolation — the 1.49x gap was mostly allocator page faults
+(bump arena abandons old blocks on doubling grow, faulting ~2x the
+final size; C realloc mremaps), map hash idivs, the vec_at i<0
+compare, and rep movsb for 7-byte string appends. No general LICM
+was implemented; instead:
++ std_extend/বরাদ্দ_প্রসার/boraddo_prosar: grow the most recent
+  allocation in place by moving brk when it is exactly the brk top
+  (vec/string grow; alloc+copy fallback when another allocation
+  intervened, semantics unchanged).
++ inline param intervals from args (simple/const/general, single
+  and multi-arg) + cond-var body interval kept across inline calls
+  when never borrowed (stage1; stage0 already kept it).
++ interval-proven comparison folding in hot expansions: vec_at
+  i<0 compare folds away when the caller loop proves i>=0; the
+  i>=v.n trap compare stays (runtime_fail/vec_at_oob guard, exit
+  101 both compilers).
++ div/mod-by-const result intervals + x%var power-of-two fast path
+  (and-mask, guarded idiv fallback; map_hash %cap no longer idiv,
+  traps for 0/negative/non-pow2 preserved) + stage1 magic div/mod
+  LHS-interval bug fix (i%97 in push loop is magic in both).
++ read-only i64 inline param aliasing: param shares the simple var
+  arg's register/slot, no per-iteration mov (blocked when param is
+  assigned/borrowed, body borrows anything, write-capable unsafe
+  builtin present, or same var is borrowed in the call).
++ &str literal length interval through t.len() + hot memcpy with
+  const len 0..16 as forward byte copy (overlap semantics kept;
+  movzbq/mov %dl forms the stage1 assembler accepts).
+290 tests, stage2==stage3 ELF+asm byte-identical.
+Bench median of 3 runs (each median-of-21): stdlib stage0 3372us
+vs gcc-O2 3520us = 0.96x (median of per-run ratios 0.97x);
+stage1-codegen 3324us = 0.94x (median ratio 0.93x); 5-bench
+geomean stage0 0.93x, stage1 0.93x. Goal <=1.00x met on median
+for both compilers, honestly with noise: individual runs crossed
+1.00x (stage0 up to 0.99x, stage1 up to 1.02x in the final set;
+earlier sets up to 1.07x stage1) on this shared 1.5-CPU VM.
+Remaining costs: string append param stack roundtrip, map field
+loads, vec field loads per iteration (no LICM), overflow jo on
+accumulators. Allocator still leaks on free/non-top grow.
