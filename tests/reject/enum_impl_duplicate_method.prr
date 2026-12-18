@@ -1,0 +1,6 @@
+enum Sign { Neg, Pos(i64) }
+impl Sign {
+  fn code(&self) -> i64 { return 1; }
+  fn code(&self) -> i64 { return 2; }
+}
+fn main() -> i64 { let s: Sign = Sign::Neg; return s.code(); }

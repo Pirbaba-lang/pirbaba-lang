@@ -1,0 +1,4 @@
+trait Source { type Item; fn get(&self) -> Self::Item; }
+struct S { x: i64 }
+impl Source for S { type Item = i64; fn get(&self) -> i64 { return self.x; } }
+fn main() -> i64 { let s: S = S { x: 1 }; let d: &dyn Source = &s; return d.get(); }

@@ -1,0 +1,112 @@
+// Step39: generic method, associated type, supertrait, enum impl (Banglish).
+gun Namwala {
+  kaj nam_code(&ami) -> songkhya;
+}
+gun Akar: Namwala {
+  prokar Upadan;
+  kaj khetrofol(&ami) -> songkhya;
+  kaj upadan_dao(&ami) -> nije::Upadan;
+  kaj code_dao<T: Namwala>(&ami, x: &T) -> songkhya;
+  kaj bornona(&ami) -> songkhya { ferot ami.khetrofol() + ami.nam_code(); }
+  kaj bechhe_nao<T>(&ami, x: T) -> T { ferot x; }
+}
+gun Joralo: Namwala {
+  kaj jor(&ami) -> songkhya;
+}
+kathamo Borgo { bahu: songkhya }
+bastobayon Namwala jonno Borgo {
+  kaj nam_code(&ami) -> songkhya { ferot 2; }
+}
+bastobayon Akar jonno Borgo {
+  prokar Upadan = songkhya;
+  kaj khetrofol(&ami) -> songkhya { ferot ami.bahu * ami.bahu; }
+  kaj upadan_dao(&ami) -> songkhya { ferot ami.bahu + 1; }
+  kaj code_dao<T: Namwala>(&ami, x: &T) -> songkhya { ferot x.nam_code() * 10; }
+}
+bastobayon Joralo jonno Borgo {
+  kaj jor(&ami) -> songkhya { ferot ami.nam_code() + 5; }
+}
+bastobayon Borgo {
+  kaj pochondo<T>(&ami, potaka: bul, a: T, b: T) -> T { jodi potaka { ferot a; } ferot b; }
+}
+kathamo Potaka { chalu: bul }
+bastobayon Namwala jonno Potaka {
+  kaj nam_code(&ami) -> songkhya { ferot 3; }
+}
+bastobayon Akar jonno Potaka {
+  prokar Upadan = bul;
+  kaj khetrofol(&ami) -> songkhya { ferot 1; }
+  kaj upadan_dao(&ami) -> bul { ferot ami.chalu; }
+  kaj code_dao<T: Namwala>(&ami, x: &T) -> songkhya { ferot x.nam_code(); }
+}
+kaj mapo<S: Akar<Upadan = songkhya>>(s: &S) -> songkhya { ferot s.bornona() + s.upadan_dao(); }
+kaj upadan_nao<S: Akar>(s: &S) -> S::Upadan { ferot s.upadan_dao(); }
+talika Chinho { Rinattok, Shunno, Dhonattok(songkhya) }
+bastobayon Chinho {
+  kaj code(&ami) -> songkhya {
+    milao ami {
+      Rinattok => { ferot 0 - 1; }
+      Shunno => { ferot 0; }
+      Dhonattok(v) => { ferot v; }
+    }
+  }
+  kaj banao(x: songkhya) -> Chinho {
+    jodi x > 0 { ferot Chinho::Dhonattok(x); }
+    jodi x < 0 { ferot Chinho::Rinattok; }
+    ferot Chinho::Shunno;
+  }
+  kaj bechhe_nao<T>(&ami, x: T) -> T { ferot x; }
+}
+bastobayon Namwala jonno Chinho {
+  kaj nam_code(&ami) -> songkhya { ferot 4; }
+}
+talika Hoyto<T> { NeiKichu, Ache(T) }
+bastobayon<T> Hoyto<T> {
+  kaj ache_ki(&ami) -> bul {
+    milao ami {
+      Ache(v) => { ferot sotto; }
+      NeiKichu => { ferot mittha; }
+    }
+  }
+  kaj pao_nahole(&ami, d: T) -> T {
+    milao ami {
+      Ache(v) => { ferot v; }
+      NeiKichu => { ferot d; }
+    }
+  }
+}
+bastobayon<T> Namwala jonno Hoyto<T> {
+  kaj nam_code(&ami) -> songkhya { ferot 6; }
+}
+kathamo Jora<T> { prothom: T }
+bastobayon<T> Jora<T> {
+  kaj pao(&ami) -> T { ferot ami.prothom; }
+}
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  dhoro b: Borgo = Borgo { bahu: 3 };
+  jodi b.bornona() == 11 { mot = mot + 1; }
+  jodi mapo(&b) == 15 { mot = mot + 1; }
+  dhoro v: Borgo::Upadan = upadan_nao(&b);
+  jodi v == 4 { mot = mot + 1; }
+  dhoro p: Potaka = Potaka { chalu: sotto };
+  jodi upadan_nao(&p) == sotto { mot = mot + 1; }
+  jodi b.bechhe_nao(42) == 42 { mot = mot + 1; }
+  jodi b.bechhe_nao::<bul>(sotto) == sotto { mot = mot + 1; }
+  jodi b.pochondo::<songkhya>(mittha, 1, 9) == 9 { mot = mot + 1; }
+  jodi b.code_dao(&p) == 30 { mot = mot + 1; }
+  dhoro d: &choloman Joralo = &b;
+  jodi d.jor() + d.nam_code() == 9 { mot = mot + 1; }
+  dhoro s: Chinho = Chinho::banao(5);
+  jodi s.code() == 5 { mot = mot + 1; }
+  jodi s.nam_code() == 4 { mot = mot + 1; }
+  jodi s.bechhe_nao(sotto) == sotto { mot = mot + 1; }
+  dhoro m: Hoyto<songkhya> = Hoyto::Ache(8);
+  jodi m.ache_ki() == sotto { mot = mot + 1; }
+  jodi m.pao_nahole(0) == 8 { mot = mot + 1; }
+  jodi m.nam_code() == 6 { mot = mot + 1; }
+  dhoro j: Jora<songkhya> = Jora { prothom: 7 };
+  jodi j.pao() == 7 { mot = mot + 1; }
+  jodi mot == 16 { ferot 42; }
+  ferot mot;
+}

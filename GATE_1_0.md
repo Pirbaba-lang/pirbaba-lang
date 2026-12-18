@@ -53,9 +53,9 @@ Owner decisions (cannot be closed by code):
 1. `LANGUAGE.md` + `STABILITY.md` ratification by the project owner.
    Until ratified they are drafts; 1.0 freezes them.
 2. §12 freeze gaps: each closed by a step or explicitly deferred
-   by the owner at 1.0. Remaining after step34 (struct return
-   landed both compilers) include: no generic methods, no associated
-   types/supertraits, no enum impls, closure capture
+   by the owner at 1.0. Remaining after step39 (generic methods,
+   associated types, supertraits, enum + generic impls landed
+   both compilers, 660 tests) include: closure capture
    scalar by-copy only, async executor not stackless, no
    raw-pointer type, no package registry. (Float landed step38:
    f64/doshomik64/দশমিক৬৪ both compilers; limits in LANGUAGE.md §2.)

@@ -1,0 +1,5 @@
+trait Named { fn name_code(&self) -> i64; }
+struct S { x: i64 }
+struct Plain { x: i64 }
+impl S { fn code_of<T: Named>(&self, v: &T) -> i64 { return v.name_code(); } }
+fn main() -> i64 { let s: S = S { x: 1 }; let p: Plain = Plain { x: 2 }; return s.code_of(&p); }

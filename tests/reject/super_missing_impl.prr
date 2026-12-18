@@ -1,0 +1,5 @@
+trait A { fn a(&self) -> i64; }
+trait B: A { fn b(&self) -> i64; }
+struct S { x: i64 }
+impl B for S { fn b(&self) -> i64 { return self.x; } }
+fn main() -> i64 { let s: S = S { x: 1 }; return s.b(); }

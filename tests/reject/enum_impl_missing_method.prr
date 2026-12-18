@@ -1,0 +1,4 @@
+trait Named { fn name_code(&self) -> i64; }
+enum Sign { Neg, Pos(i64) }
+impl Named for Sign { }
+fn main() -> i64 { let s: Sign = Sign::Neg; return s.name_code(); }

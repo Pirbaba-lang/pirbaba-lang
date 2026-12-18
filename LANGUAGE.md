@@ -44,7 +44,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | i64 | songkhya | সংখ্যা | | mod | module | মডিউল |
 | f64 | doshomik64 | দশমিক৬৪ | | | | |
 | bool | bul | বুল | | use | byabohar | ব্যবহার |
-| priv | gopon | গোপন | | | | |
+| priv | gopon | গোপন | | type | prokar | প্রকার |
 | str | lekha | লেখা | | inline | shorashori | সরাসরি |
 | Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
 | Some | kichu | কিছু | | decl | ghoshona | ঘোষণা |
@@ -115,10 +115,31 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   `fn f<T: Shape>(s: &T)` (up to 2 bounds). Conformance is checked:
   missing/extra/duplicate method, signature mismatch, duplicate impl,
   unknown trait/method, unsatisfied bound are compile errors.
+  Step39 adds, in both compilers 1:1:1: generic methods
+  (`fn pick<T>(&self, x: T) -> T`, bounds on method params,
+  required + default, inference and turbofish `s.pick::<bool>(true)`,
+  monomorphized); associated types (`type`/`prokar`/`প্রকার`:
+  trait `type Item;`, impl `type Item = i64;`, `Self::Item` in
+  signatures, concrete projection `Square::Item`, generic
+  projection `S::Item`, bound equality `S: Shape<Item = i64>`;
+  missing/extra/mismatched assoc type, unknown projection and
+  binding mismatch are compile errors); supertraits
+  (`trait Shape: Named`, multiple with `+`; subtrait impl requires
+  the supertrait impl, supertrait methods resolve on subtrait
+  receivers and through `T: Shape` bounds and `&dyn` vtables);
+  enum impls (inherent + trait, `&self`/`&mut self` with
+  `match self`, associated functions returning the enum) and
+  generic impls (`impl<T> Maybe<T>`, `impl<T> Named for Maybe<T>`,
+  `impl<T> Pair<T>`). Limits: no by-value `self` for struct/enum,
+  no GATs, impl+method generic params <= 2 combined, <= 4
+  supertraits and <= 4 associated types per trait, supertrait must
+  be declared before the subtrait, receiver must be a bare
+  variable.
 - `&dyn Trait` / `&mut dyn Trait`: fat pointer (data + vtable),
   coercion from `&T`/`&mut T` at let/assignment/argument/return with
   conformance check. Object-safety rules enforced (no associated or
-  by-value-`self` methods through dyn). No bare `dyn`, no dyn fields/
+  by-value-`self` methods, and no generic methods or associated
+  types in the trait or any supertrait, through dyn). No bare `dyn`, no dyn fields/
   payloads/`Option<dyn>`/generic argument yet.
 - Function values `fn(P..) -> R` (0-3 scalar params, scalar
   return), closure literals `|x: i64| -> i64 { ... }` capturing
@@ -369,9 +390,8 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- No generic methods, no associated
-  types/supertraits, no enum impls, closure capture
-  scalar by-copy only, async executor not stackless (§8a), no
+- Closure capture scalar by-copy only, async executor not
+  stackless (§8a), no
   raw-pointer type, no package
   registry, ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),

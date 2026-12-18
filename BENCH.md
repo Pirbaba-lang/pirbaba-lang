@@ -811,3 +811,22 @@ Compile fib single-binary 7.9-8.2ms vs gcc 85.2-87.1ms;
 stage1 self single-binary 514-524ms (was 484-488ms step37;
 float code in both compilers + stage1 source growth).
 621 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step39 generic methods/associated types/supertraits/enum impls
+(2026-12-18): both compilers, trilingual; checker/codegen for
+new forms only, no runtime change to existing benches. Two full
+runs (median-of-21 per bench): run1 ratios stage0
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.967/0.908/0.903/0.852/1.046/0.964/0.833/3.421 geomean
+1.086x, stage1 geomean 1.062x (float 3.320); run2 stage0
+0.965/0.909/0.871/0.846/1.051/0.990/0.820/3.413 geomean
+1.082x, stage1 1.098x (float 3.454). 7-bench geomean without
+float: stage0 0.922/0.918x, stage1 0.903/0.932x; stdlib
+stage0 crosses 1.00 in both runs (1.046/1.051x), other
+per-bench crossings are VM noise. Float remains ~3.4x slower
+than C (step38 GPR-resident gap), so the 8-bench geomean
+stays above 1.00 until xmm-resident allocation. Compile fib
+single-binary 8.0-8.5ms vs gcc 87.1-87.4ms; stage1 self
+single-binary 584-585ms (was 514-524ms step38; compiler
+source growth from step39 in both compilers).
+660 tests, stage2==stage3 asm+ELF byte-identical.

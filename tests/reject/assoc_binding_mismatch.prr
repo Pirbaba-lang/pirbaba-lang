@@ -1,0 +1,5 @@
+trait Source { type Item; fn get(&self) -> Self::Item; }
+struct S { x: bool }
+impl Source for S { type Item = bool; fn get(&self) -> bool { return self.x; } }
+fn use_it<T: Source<Item = i64>>(s: &T) -> i64 { return s.get(); }
+fn main() -> i64 { let s: S = S { x: true }; return use_it(&s); }

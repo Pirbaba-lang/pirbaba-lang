@@ -54,8 +54,9 @@ or turbofish) with conformance checking: missing/extra/duplicate
 methods, signature mismatch, duplicate impl, unknown trait/method,
 and unsatisfied bounds are trilingual compile errors. Static
 dispatch in step22 (direct calls, monomorphized bounds); `dyn`
-trait objects arrived in step25. No generic methods, no associated types, no
-supertraits, no enum impls yet; trait/type/impl must be defined
+trait objects arrived in step25; generic methods, associated
+types, supertraits and enum impls arrived in step39 (below).
+Trait/type/impl must be defined
 before use, receiver must be a simple variable. See
 `tests/cases/trait_{en,bn,banglish}.prr` (exit 42) and
 `tests/reject/trait_*.prr` / `method_*.prr`.
@@ -112,8 +113,9 @@ argument; no concrete-to-dyn coercion in generic-call arguments
 (pass an existing dyn value); `Self` return / by-value `Self`
 parameter through dyn rejected (`&Self`/`&mut Self` parameters map
 to `&dyn`/`&mut dyn`); receiver must be a simple variable;
-trait/impl must be defined before use; no supertraits, associated
-types or generic methods.
+trait/impl must be defined before use; supertraits,
+associated types and generic methods landed in step39
+(generic-method/assoc traits are not object-safe).
 
 Generic collections: `Vec<T>`/`ভেক্টর<T>`/`vektor<T>` and
 `Map<K, V>`/`মানচিত্র<K, V>`/`manchitro<K, V>` in std, all names
@@ -353,3 +355,40 @@ C (GPR-resident bits, xmm round-trip per op; BENCH.md).
 stays **NOT_READY** for 1.0 — next gaps: generic methods,
 associated types/supertraits, enum impls, stackless async,
 package registry, owner ratification.
+
+## Generic methods + associated types + supertraits + enum impls (step39)
+Both compilers, EN/Bangla/Banglish 1:1:1 (`type`/`prokar`/`প্রকার`
+is the associated-type keyword). Generic methods inherent, trait
+required/default and impl, with bounds, call inference and
+turbofish, monomorphized. Associated types: trait declaration,
+impl binding, `Self::Item`, concrete projection `Square::Item`,
+generic projection `S::Item`, bound equality
+`S: Shape<Item = i64>`; missing/extra/mismatched assoc type,
+unknown projection and binding mismatch reject trilingually.
+Supertraits `trait Shape: Named` (multiple with `+`): subtrait
+impl requires supertrait impl, supertrait methods resolve on
+subtrait receivers, through `T: Shape` bounds and through
+`&dyn` vtables (flattened). Enum inherent/trait impls with
+`match self`, associated functions returning the enum, and
+generic impls `impl<T> Maybe<T>` / `impl<T> Named for Maybe<T>`
+/ `impl<T> Pair<T>`. Object safety: `&dyn` on a trait (or
+supertrait) with generic methods or associated types rejects.
+Also fixed: pre-existing stage0 segfault in 4+-parameter
+inline/generic calls, and a variable shadowing a same-named
+struct being misparsed as a struct literal (both compilers).
+Honest limits: no by-value `self` for struct/enum, no GATs,
+impl+method generic params <= 2 combined, <= 4 supertraits /
+<= 4 associated types per trait, supertrait declared before
+subtrait, receiver must be a bare variable, concrete projection
+with two same-named assoc types resolves to the first (no
+ambiguity error). 660 tests, stage2==stage3 asm+ELF
+byte-identical. Bench two full runs (median-of-21): 8-bench
+geomean stage0 1.086/1.082x, stage1 1.062/1.098x vs gcc -O2
+(float bench ~3.4x dominates, step38 gap); 7-bench geomean
+without float stage0 0.922/0.918x, stage1 0.903/0.932x
+(stdlib stage0 1.046/1.051x crosses 1.00, VM noise).
+Compile fib single-binary 8.0-8.5ms vs gcc 87.1-87.4ms;
+stage1 self single-binary ~584-585ms (compiler growth).
+Verdict stays **NOT_READY** for 1.0 — next gaps: stackless
+async, package registry, raw-pointer type, float xmm speed,
+borrow/move proof, target run-verification, owner ratification.
