@@ -669,6 +669,61 @@ checked at cleanup-generation point, not the panic point.
 - CLI (all commands trilingual): `build|run|test|check [file]`,
   `fmt [--check|--write] file`, `version`, `help`, legacy
   `pirbaba input.prr [output]`.
+- Tooling (step47, stage1 binary only; stage0 stays the seed):
+  - Debug info: `build --debug|--dibag|--ডিবাগ [file] [output]`
+    (also legacy `pirbaba file [output] --debug`). Level is
+    **per-function DWARF5**: `.debug_abbrev`/`.debug_info`/
+    `.debug_line` ELF sections (plus `.text`/`.rodata`/`.bss`/
+    `.shstrtab` section headers) with one `DW_TAG_subprogram`
+    per top-level entry-file function (name, `low_pc`,
+    `high_pc` size, `decl_line`) and one line-program row per
+    function. `.s` output carries the same sections as asm
+    directives (label-valued `low_pc`, no `high_pc`) plus
+    `# pirbaba debug: fn <name> line <n>` comments. No
+    variables, types, scopes, inline frames, or per-statement
+    rows; generic/`const`/`decl` functions and functions from
+    spliced modules are not in the table; `--debug` with
+    `--target` is an error. Verified with `readelf`/`objdump`
+    in the suite.
+  - Incremental cache: `build` (all spellings) is cached at
+    **whole-program granularity** in `.pirbaba-cache/<sha256>.bin`
+    in the working directory. The key hashes the compiler
+    version, debug flag, output kind (ELF vs `.s`), entry path
+    and bytes, every resolved `mod`/`use` dependency path and
+    bytes recursively (same candidate search as module
+    splicing; dep scan window 1 MiB per file), and
+    `pirbaba.toml`/`pirbaba.lock` when present. A hit copies
+    the stored output byte-identically (executable bit restored
+    for ELF) and prints `cache: hit` (trilingual); a miss
+    prints `cache: miss`, compiles, and stores the output.
+    `--no-cache|--cache-chhara|--ক্যাশ-ছাড়া` opts out. No
+    per-function/per-module reuse, no cache eviction or
+    locking, no caching for `run`/`test`/`check`/legacy mode.
+  - Lint: `lint|poramorsho|পরামর্শ
+    [--deny-warnings|--sotorko-nishedh|--সতর্কতা-নিষেধ]
+    file.prr`. Textual per-function checks, diagnostics in the
+    command language with stable English lint codes:
+    `unused-variable` (let/param never read in its function;
+    `_`-prefixed exempt), `unused-function` (non-`pub`
+    top-level fn never referenced in the file; `main` exempt),
+    `unreachable-code` (statement after `return`/`break`/
+    `continue` in the same block), `needless-mut` (`let mut`
+    read but never assigned, `&mut`-borrowed, or
+    member-accessed), `eq-bool` (`== true`/`!= false` style,
+    all spellings). Exit 0 clean or warnings-only, 1 with
+    `--deny-warnings` and any warning, 1 on usage/read error.
+    Limits: name-based (shadowing can mask or merge uses), one
+    file, no type/flow analysis, no autofix; caps 2048 items,
+    2048 let/param variables, 8192 warnings per file.
+  - Docs: `doc|noti|নথি file.prr [output]
+    [--format|--akriti|--আকৃতি html|markdown]`. Extracts
+    leading `//!` module docs and `///` blocks above top-level
+    `fn`/`struct`/`enum`/`trait` items and trait/impl methods,
+    with their signatures, to Markdown (default/stdout) or
+    HTML (`.html` output or `--format html`); headings and
+    item-kind labels in the command language. Limits: one
+    file, signature is source text up to `{`/`;`, no
+    cross-references, search, or themes.
 - Miri-like UB interpreter (step46): `pirbaba miri file.prr`
   (Bangla `pirbaba মিরি file.prr`; the Banglish spelling is also
   `miri`, the transliteration of মিরি). Interprets a documented

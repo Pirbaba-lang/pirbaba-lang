@@ -117,6 +117,17 @@ Speed/compile:
 - Generics, traits + dyn, closures, async, threads/atomics/mutex/
   channel, core std, LSP, ARM64/Wasm/Windows/macOS subset targets.
 - Releases v0.4.0/v0.5.0 with tarball + SHA256SUMS read-back.
+- Tooling (step47 slice E): per-function DWARF5 debug info
+  (`build --debug`, ELF sections + asm directives, readelf/
+  objdump-verified in suite), whole-program sha256 build cache
+  in `.pirbaba-cache` (hit byte-identical, dep change misses,
+  `--no-cache` opt-out), `lint` with five checks and
+  `--deny-warnings`, `doc` extracting `///` + signatures to
+  Markdown/HTML — all trilingual 1:1:1. Honest limits: debug
+  is per-function only (no variables/types/statement rows,
+  entry file only), cache is whole-program (no per-module
+  reuse/eviction/locking), lint is textual/name-based, doc is
+  single-file. None of these close the 1.0 blockers above.
 
 ## 1.0 exit criteria
 
