@@ -1,0 +1,6 @@
+// step46: catch_unwind fn must take no params and return i64.
+fn f(x: i64) -> i64 { return x; }
+fn main() -> i64 {
+  let r: Result<i64, i64> = catch_unwind(f);
+  return 0;
+}

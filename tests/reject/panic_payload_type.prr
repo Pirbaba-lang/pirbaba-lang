@@ -1,0 +1,2 @@
+// step46: panic payload must be i64.
+fn main() -> i64 { panic!("boom"); return 0; }

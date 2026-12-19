@@ -1,0 +1,22 @@
+// step46 miri ok: fn/let/if/while/arithmetic/calls/arrays/refs.
+fn fib(n: i64) -> i64 {
+  if n < 2 { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+fn main() -> i64 {
+  let mut a: [i64; 5] = [10, 20, 30, 40, 50];
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 5 { s = s + a[i]; i = i + 1; }
+  let p: *mut i64 = &mut a[2];
+  unsafe { *p = *p + 12; }
+  let r: &i64 = &a[0];
+  if *r != 10 { return 1; }
+  if s != 150 { return 2; }
+  if a[2] != 42 { return 3; }
+  if fib(10) != 55 { return 4; }
+  let x: i64 = 0;
+  if x != 0 && 10 / x > 1 { return 5; }
+  println_i64(s);
+  return 42;
+}

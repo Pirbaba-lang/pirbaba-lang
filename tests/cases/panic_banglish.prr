@@ -1,0 +1,44 @@
+// step46 panik: panik!/panik sheshe_koro + FeleDao porishkar LIFO
+// chalay; panik_dhoro thik(man) / bhul(panik_man) ferot dey.
+byabohar std;
+kathamo pahara { porichoy: songkhya }
+bastobayon FeleDao jonno pahara {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod {
+      dhoro c: songkhya = runtime_ghor(7);
+      lekho64(c, 0, poro64(c, 0) * 10 + ami.porichoy);
+    }
+    ferot 0;
+  }
+}
+kaj krom() -> songkhya { onirapod { ferot poro64(runtime_ghor(7), 0); } }
+kaj shunno() -> songkhya { onirapod { lekho64(runtime_ghor(7), 0, 0); } ferot 0; }
+kaj chinho(k: songkhya) -> songkhya {
+  onirapod {
+    dhoro c: songkhya = runtime_ghor(7);
+    lekho64(c, 0, poro64(c, 0) * 10 + k);
+  }
+  ferot 0;
+}
+kaj bishforon() -> songkhya {
+  dhoro p: pahara = pahara { porichoy: 3 };
+  sheshe_koro chinho(4);
+  panik!(7);
+  ferot 0;
+}
+kaj shanto() -> songkhya { ferot 40; }
+kaj mul() -> songkhya {
+  dhoro f1: folafol<songkhya, songkhya> = panik_dhoro(shanto);
+  milao f1 { thik(man) => { jodi man != 40 { ferot 1; } } bhul(truti) => { ferot 2; } }
+  dhoro j0: songkhya = shunno();
+  jodi sotto {
+    dhoro p: pahara = pahara { porichoy: 1 };
+    dhoro f2: folafol<songkhya, songkhya> = panik_dhoro(bishforon);
+    milao f2 { thik(man) => { ferot 3; } bhul(truti) => { jodi truti != 7 { ferot 4; } } }
+    jodi krom() != 43 { ferot 5; }
+  }
+  jodi krom() != 431 { ferot 6; }
+  dhoro f3: folafol<songkhya, songkhya> = panik_dhoro(|| -> songkhya { panik(9); ferot 0; });
+  milao f3 { thik(man) => { ferot 7; } bhul(truti) => { jodi truti != 9 { ferot 8; } } }
+  ferot 42;
+}

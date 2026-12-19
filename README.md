@@ -560,3 +560,36 @@ crossed 1MiB).
 Verdict stays **NOT_READY** for 1.0 — next gaps: target
 run-verification, owner ratification, remaining SOUNDNESS.md
 non-claims.
+
+## Panic unwind + miri interpreter (step46)
+`panic(value)` / `panic!(value)` (panik/প্যানিক, i64 payload,
+`panic()` = 0) prints a trilingual stderr message, then unwinds:
+live `defer` + Drop cleanup runs LIFO across frames on the
+current thread down to the nearest `catch_unwind(f)`
+(panik_dhoro/প্যানিক_ধরো), which returns `Result<i64, i64>` —
+`Ok(value)` or `Err(panic_value)`. Uncaught panic runs all
+same-thread cleanup, then exits 101; panic during unwinding
+with no inner catch aborts 101 skipping remaining cleanup.
+Both compilers, identical semantics; programs naming neither
+builtin pay no registration cost. Limits: arithmetic/bounds
+traps and `trap()` stay abort-style 101 (not catchable), panic
+is i64-typed not never, uncaught worker-thread panic exits the
+process, panic across async suspension unsupported.
+`pirbaba miri file.prr` (= `pirbaba মিরি file.prr`; Banglish
+spelling also `miri`) is a Miri-like UB-check interpreter in the
+single binary over a documented subset (fn/let/if/while/
+arithmetic/calls/arrays/refs/raw-pointer subset, abstract
+allocations): OOB index, div/mod by zero, signed overflow,
+use-after-free/double-free/invalid free, dangling/null deref,
+uninitialized read, interpreted panic — trilingual diagnostic,
+exit 101; clean run exit 0 with main's return value; syntax/
+unsupported/limit errors exit 1. Subset interpreter, not full
+Miri: no struct/enum/match/closure/async/generic/std execution.
+Merged with step46 slices A-D (macros/cfg, scalar/composite
+types, const generics/GAT/HRTB/iterator, lifetimes/variance/
+Send-Sync-Unpin/Pin/drop-check): panic keyword/builtin ids
+renumbered after the slice-B types, `panic!` passes through the
+macro preprocessor as the builtin (macro/const named
+panic/catch_unwind rejected), LANGUAGE panic section is §8c
+(§8b is macros). 969 tests, stage2==stage3 asm+ELF
+byte-identical. Verdict stays **NOT_READY** for 1.0.

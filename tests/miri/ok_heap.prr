@@ -1,0 +1,13 @@
+// step46 miri ok: modelled heap alloc/write/read/free.
+fn main() -> i64 {
+  let p: *mut i64 = miri_alloc(3);
+  unsafe {
+    *p = 10;
+    *(p + 1) = 20;
+    p[2] = 12;
+  }
+  let mut s: i64 = 0;
+  unsafe { s = *p + *(p + 1) + p[2]; }
+  let f: i64 = miri_free(p);
+  return s;
+}

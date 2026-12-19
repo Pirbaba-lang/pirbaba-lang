@@ -1,0 +1,12 @@
+// step46: panic during unwinding (in defer) with no inner catch
+// aborts immediately with exit 101, skipping remaining cleanup.
+use std;
+fn note(x: i64) -> i64 { let z: i64 = println_i64(x); return 0; }
+fn bad() -> i64 { panic!(9); return 0; }
+fn inner() -> i64 {
+  defer note(1);
+  defer bad();
+  panic!(7);
+  return 0;
+}
+fn main() -> i64 { return inner(); }

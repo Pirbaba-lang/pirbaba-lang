@@ -67,6 +67,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | target_arch | lokkho_sthapotto | লক্ষ্য_স্থাপত্য | | target_family | lokkho_poribar | লক্ষ্য_পরিবার |
 | debug_assertions | truti_jachai | ত্রুটি_যাচাই | | test | porikkha | পরীক্ষা |
 | feature | baisishtya | বৈশিষ্ট্য | | | | |
+| panic | panik | প্যানিক | | catch_unwind | panik_dhoro | প্যানিক_ধরো |
 
 ## 2. Types
 
@@ -274,8 +275,14 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   outside a loop is a compile error), `return expr;`, `match`,
   `defer call;`
   (block-scope LIFO, runs on fallthrough, `return`, `?`, `break`
-  and `continue` paths;
-  not on trap — no unwinding), expression statements, `unsafe { }`.
+  and `continue` paths, and on explicit `panic` unwinding, §8c;
+  not on arithmetic/bounds trap), expression statements,
+  `unsafe { }`.
+- Panic (step46, §8c): `panic(value)` / `panic!(value)` (all
+  spellings; payload i64, `panic()` payload 0) is an i64-typed
+  diverging expression. `catch_unwind(f)` (all spellings) takes a
+  `fn() -> i64` value (named fn, closure, fn variable) and returns
+  `Result<i64, i64>`: `Ok(value)` or `Err(panic_value)`.
 - Define-before-use for functions/types/traits/impls, except `decl`
   forward declarations. Shadowing is allowed, newest binding wins.
 - `main`/`mul`/`মূল` returns i64; its value is the process exit code
@@ -336,8 +343,9 @@ Checked in **both** compilers, diagnostics trilingual with
   droppable values (match binding still drops), closure captures,
   Future/Task; conditional move drops exactly once via a runtime
   drop flag (step44, SOUNDNESS.md §3; parameters/temporaries keep
-  compile-time moved behaviour and can still leak); trap/panic
-  does not unwind drops; Vec/Map drop frees the buffer, elements
+  compile-time moved behaviour and can still leak); arithmetic/
+  bounds traps do not unwind drops, explicit `panic` does (§8c);
+  Vec/Map drop frees the buffer, elements
   are not dropped; Thread drop detaches, Channel drop closes but
   does not free the buffer.
 - Lifetimes, variance, auto traits, Pin, drop check (step46d):
@@ -600,6 +608,45 @@ diagnostics are trilingual 1:1:1 (§1 table).
   reserved after definition: shadowing one with a local is an
   error, and substitution is not block-scoped.
 
+## 8c. Panic unwind (step46)
+
+`panic(value)` / `panic!(value)` (all spellings, payload i64,
+`panic()` = payload 0) prints a trilingual message to stderr
+(`EN: panic: N` / `BN: প্যানিক: N` / `Banglish: panik: N`, even
+when caught), then unwinds: every live `defer` and Drop cleanup
+on the current thread runs LIFO across frames, interleaved by
+registration order, down to the nearest enclosing `catch_unwind`
+on the same thread. `catch_unwind(f)` (all spellings) calls the
+`fn() -> i64` value `f` and returns `Result<i64, i64>` —
+`Ok(value)` on normal return, `Err(panic_value)` after unwinding.
+Cleanup outside the catch (caller frames) stays live and runs on
+its normal path. With no enclosing catch, all same-thread cleanup
+runs and the process exits 101. A second panic during unwinding
+with no newer inner catch aborts immediately with exit 101,
+skipping remaining cleanup; a panic inside cleanup that is caught
+by an inner `catch_unwind` inside the deferred/drop function is
+allowed and the outer unwind then continues. Both compilers
+implement this identically; programs that never name
+panic/catch_unwind pay no cleanup-registration cost.
+`panic!(...)` is the builtin, not a macro invocation (§8b
+preprocessor passes it through; a macro body may expand to it);
+`panic`/`catch_unwind` (all spellings) are reserved names —
+macro/const definitions using them are rejected.
+
+Limits: arithmetic/bounds traps and the `trap()` builtin remain
+abort-style exit 101 — they do not unwind and are not catchable.
+Panic is an i64-typed expression, not a never type (bool/struct
+contexts reject it). Uncaught panic in a worker thread exits the
+whole process 101 (no per-thread panic death). Panic across an
+async suspension/task boundary is unsupported: defer/drop live
+across `await` may unwind through a stale frame, and catching
+around `block_on` may leave executor task state stale. A `defer`
+referencing a name shadowed later in the same block reads the
+shadow slot if panic fires before the shadow declaration executes
+(existing cleanup re-parse behaviour). Defer arguments evaluate
+at cleanup time with current frame values; moved/revived state is
+checked at cleanup-generation point, not the panic point.
+
 ## 9. Targets and CLI
 
 - x86-64 Linux (primary): single binary `pirbaba input.prr output`
@@ -621,7 +668,37 @@ diagnostics are trilingual 1:1:1 (§1 table).
   Header/structure-verified only — not run on Windows/macOS.
 - CLI (all commands trilingual): `build|run|test|check [file]`,
   `fmt [--check|--write] file`, `version`, `help`, legacy
-  `pirbaba input.prr [output]`. `pirbaba.toml` manifest
+  `pirbaba input.prr [output]`.
+- Miri-like UB interpreter (step46): `pirbaba miri file.prr`
+  (Bangla `pirbaba মিরি file.prr`; the Banglish spelling is also
+  `miri`, the transliteration of মিরি). Interprets a documented
+  subset — top-level `fn` (all spellings), `let`/assignment/
+  compound assignment, `if`/`else`, `while`, `break`/`continue`,
+  `return`, `unsafe` blocks, i64/bool arithmetic/comparison/logic
+  with short-circuit, calls/recursion, arrays (literal, repeat,
+  index), references and a raw-pointer subset (`&x`, `&mut a[i]`,
+  `*p`, `p + n`, `p - q`, `p[i]`), scalar `const`, `cast::<T>(x)`,
+  `panic` — over abstract allocations (pointer = allocation +
+  offset, never a real address). Modelled builtins, no import
+  needed: `print_i64`/`println_i64` and `println("...")`/`print`
+  string literal (all spellings), `std_alloc(bytes)`/
+  `std_free(p)` (all spellings), `miri_alloc(cells)`/
+  `miri_free(p)`. UB is reported with a trilingual diagnostic
+  (`error at line:col` + `EN:`/`BN:`/`Banglish:`) and exit 101:
+  array index out of bounds, pointer out of bounds, division/
+  modulo by zero, signed overflow (incl. negation and
+  `INT_MIN / -1`), use-after-free, double/invalid free, dangling
+  (scope-dead) allocation use, null dereference, uninitialized
+  read, interpreted `panic`. Clean run exits 0 and prints main's
+  return value in the command language. Syntax errors,
+  unsupported constructs, unknown names, missing main/file, and
+  step (10,000,000) / recursion (512) limits exit 1 with the same
+  trilingual diagnostic shape. `use`/`mod` lines are skipped (no
+  module splicing). Limits: subset interpreter, not full Miri —
+  no struct/enum/match/closure/async/generic/dyn/f64/`defer`/
+  `catch_unwind`/std execution, no bitwise/shift operators (not
+  in the language), heap cells are i64-sized, caps: 1M cells,
+  65536 allocations, 8192 live variables, 256 functions. `pirbaba.toml` manifest
   (`[package]` name/version/entry/output) supplies defaults.
   `run` propagates exit code; `test` passes on exit 0 or 42;
   `check` compiles to /dev/null; `fmt` reindents by brace depth
@@ -690,6 +767,11 @@ is a breaking change under `STABILITY.md`.
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
+- Panic unwind (step46, §8c): traps are not catchable, no
+  per-thread panic death, panic across async suspension
+  unsupported. Miri interpreter (§9) is a subset checker, not
+  full Miri: no struct/enum/match/closure/async/generic/std
+  execution.
 
 ## Step46 slice C
 
