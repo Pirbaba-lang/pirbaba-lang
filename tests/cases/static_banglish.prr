@@ -1,0 +1,16 @@
+// R6: sthayi bodlano songkhya/bul, onirapod byabohar.
+sthayi bodlano GONA: songkhya = 5;
+sthayi bodlano CHINHO: bul = mittha;
+kaj baro() -> songkhya { onirapod { GONA = GONA + 1; ferot GONA; } }
+kaj mul() -> songkhya {
+  onirapod {
+    jodi CHINHO { ferot 1; }
+    CHINHO = sotto;
+    dhoro a: songkhya = baro();
+    dhoro b: songkhya = baro();
+    jodi a != 6 { ferot 2; }
+    jodi b != 7 { ferot 3; }
+    jodi GONA != 7 { ferot 4; }
+    ferot 42;
+  }
+}

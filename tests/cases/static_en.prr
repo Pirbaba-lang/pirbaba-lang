@@ -1,0 +1,16 @@
+// R6: static mut i64/bool, unsafe access, cross-function state.
+static mut COUNT: i64 = 5;
+static mut FLAG: bool = false;
+fn bump() -> i64 { unsafe { COUNT = COUNT + 1; return COUNT; } }
+fn main() -> i64 {
+  unsafe {
+    if FLAG { return 1; }
+    FLAG = true;
+    let a: i64 = bump();
+    let b: i64 = bump();
+    if a != 6 { return 2; }
+    if b != 7 { return 3; }
+    if COUNT != 7 { return 4; }
+    return 42;
+  }
+}

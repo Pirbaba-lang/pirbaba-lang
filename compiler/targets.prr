@@ -600,18 +600,18 @@ unsafe fn be_op_info(b: i64) -> i64 {
   if c == 33 { if c2 == 61 { store64(b, 22, 7); store64(b, 23, 3); return 2; } }
   if c == 60 { if c2 == 61 { store64(b, 22, 9); store64(b, 23, 4); return 2; } }
   if c == 62 { if c2 == 61 { store64(b, 22, 11); store64(b, 23, 4); return 2; } }
-  if c == 60 { if c2 == 60 { store64(b, 22, 15); store64(b, 23, 5); return 2; } }
-  if c == 62 { if c2 == 62 { store64(b, 22, 16); store64(b, 23, 5); return 2; } }
+  if c == 60 { if c2 == 60 { store64(b, 22, 15); store64(b, 23, 7); return 2; } }
+  if c == 62 { if c2 == 62 { store64(b, 22, 16); store64(b, 23, 7); return 2; } }
   if c == 60 { store64(b, 22, 8); store64(b, 23, 4); return 1; }
   if c == 62 { store64(b, 22, 10); store64(b, 23, 4); return 1; }
-  if c == 43 { store64(b, 22, 1); store64(b, 23, 6); return 1; }
-  if c == 45 { if c2 != 62 { store64(b, 22, 2); store64(b, 23, 6); return 1; } }
-  if c == 42 { store64(b, 22, 3); store64(b, 23, 7); return 1; }
-  if c == 47 { store64(b, 22, 4); store64(b, 23, 7); return 1; }
-  if c == 37 { store64(b, 22, 5); store64(b, 23, 7); return 1; }
-  if c == 38 { store64(b, 22, 12); store64(b, 23, 3); return 1; }
-  if c == 124 { store64(b, 22, 13); store64(b, 23, 3); return 1; }
-  if c == 94 { store64(b, 22, 14); store64(b, 23, 3); return 1; }
+  if c == 43 { store64(b, 22, 1); store64(b, 23, 8); return 1; }
+  if c == 45 { if c2 != 62 { store64(b, 22, 2); store64(b, 23, 8); return 1; } }
+  if c == 42 { store64(b, 22, 3); store64(b, 23, 9); return 1; }
+  if c == 47 { store64(b, 22, 4); store64(b, 23, 9); return 1; }
+  if c == 37 { store64(b, 22, 5); store64(b, 23, 9); return 1; }
+  if c == 38 { store64(b, 22, 12); store64(b, 23, 6); return 1; }
+  if c == 124 { store64(b, 22, 13); store64(b, 23, 4); return 1; }
+  if c == 94 { store64(b, 22, 14); store64(b, 23, 5); return 1; }
   return 0;
 }
 unsafe fn be_expr(b: i64, minp: i64) -> i64 {

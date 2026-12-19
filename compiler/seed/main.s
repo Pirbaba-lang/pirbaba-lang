@@ -244,14 +244,87 @@ wr2num: # rax unsigned -> stderr
     add $32,%rsp; ret
 diag:
     lea s_errat(%rip),%rsi; call wr2
-    # line:col (codepoint col) from srcbuf to pos
-    mov srcbase(%rip),%rsi; mov pos(%rip),%rcx; mov $1,%rbx; mov $1,%r12
-1:  cmp %rcx,%rsi; jae 3f; movzbq (%rsi),%rax
-    cmp $10,%rax; jne 2f; inc %rbx; mov $1,%r12; inc %rsi; jmp 1b
-2:  mov %rax,%rdx; and $192,%rdx; cmp $128,%rdx; je 21f; inc %r12
-21: inc %rsi; jmp 1b
-3:  mov %rbx,%rax; call wr2num; lea s_colon2(%rip),%rsi; call wr2
-    mov %r12,%rax; call wr2num; lea s_nl(%rip),%rsi; call wr2
+    # R9: original file:line:col via segment table when pos is in
+    # expbuf (pre-pp) or ppbuf (post-pp); else expanded line:col.
+    movq $-1,diag_fid(%rip); movq $0,diag_segstart(%rip)
+    mov $1,%rbx; mov $1,%r12
+    mov pos(%rip),%rax
+    lea expbuf(%rip),%rcx; cmp %rcx,%rax; jb diag_ppbuf_check
+    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_ppbuf_check
+    sub %rcx,%rax; jmp diag_seg_lookup
+diag_ppbuf_check:
+    lea ppbuf(%rip),%rcx; cmp %rcx,%rax; jb diag_line_calc
+    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_line_calc
+    sub %rcx,%rax
+diag_seg_lookup:
+    xor %rcx,%rcx
+1:  cmp seg_count(%rip),%rcx; jae diag_line_calc
+    lea seg_tab(%rip),%rdx; mov %rcx,%r8; imul $24,%r8; add %r8,%rdx
+    cmp %rax,(%rdx); ja 2f
+    cmp %rax,8(%rdx); jbe 2f
+    mov 16(%rdx),%r8; mov %r8,diag_fid(%rip)
+    mov (%rdx),%r8; mov %r8,diag_segstart(%rip)
+    lea seg_line_tab(%rip),%rdx; mov %rcx,%r8; shl $4,%r8; add %r8,%rdx
+    mov (%rdx),%rbx; mov 8(%rdx),%r12
+    jmp diag_line_calc
+2:  inc %rcx; jmp 1b
+diag_line_calc:
+    mov srcbase(%rip),%rsi
+    cmpq $0,diag_fid(%rip); jl 1f
+    mov pos(%rip),%rax
+    lea expbuf(%rip),%rcx; cmp %rcx,%rax; jb 11f
+    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae 11f
+    lea expbuf(%rip),%rsi; add diag_segstart(%rip),%rsi; jmp 1f
+11: lea ppbuf(%rip),%rsi; add diag_segstart(%rip),%rsi
+1:  mov pos(%rip),%rcx
+2:  cmp %rcx,%rsi; jae 4f; movzbq (%rsi),%rax
+    cmp $10,%rax; jne 3f; inc %rbx; mov $1,%r12; inc %rsi; jmp 2b
+3:  mov %rax,%rdx; and $192,%rdx; cmp $128,%rdx; je 31f; inc %r12
+31: inc %rsi; jmp 2b
+4:  cmpq $0,diag_fid(%rip); jl diag_print_line
+    cmpq $256,diag_fid(%rip); jae diag_print_line
+    lea file_path_tab(%rip),%rax; mov diag_fid(%rip),%rcx; shl $4,%rcx; add %rcx,%rax
+    cmpq $0,8(%rax); je diag_print_line
+    lea file_path_arena(%rip),%rsi; add (%rax),%rsi
+    mov 8(%rax),%rdx; mov $1,%rax; mov $2,%rdi; syscall
+    lea s_colon2(%rip),%rsi; call wr2
+diag_print_line:
+    mov %rbx,%rax; call wr2num; lea s_colon2(%rip),%rsi; call wr2
+    mov %r12,%rax; call wr2num
+    # snippet + caret
+    cmpq $0,diag_fid(%rip); jl diag_nl
+    mov pos(%rip),%r13
+    lea expbuf(%rip),%rcx; cmp %rcx,%r13; jb 51f
+    lea 4000000(%rcx),%rdx; cmp %rdx,%r13; jae 51f
+    lea expbuf(%rip),%r14; add diag_segstart(%rip),%r14; jmp 52f
+51: lea ppbuf(%rip),%r14; add diag_segstart(%rip),%r14
+52: mov %r13,%r15
+53: cmp %r14,%r15; jbe 54f
+    cmpb $10,-1(%r15); je 54f
+    dec %r15; jmp 53b
+54: mov %r13,%rbx
+55: cmpb $10,(%rbx); je 56f
+    cmpb $0,(%rbx); je 56f
+    inc %rbx; jmp 55b
+56: mov %rbx,%rax; sub %r15,%rax
+    cmp $0,%rax; je diag_nl
+    cmp $240,%rax; ja diag_nl
+    lea s_nl(%rip),%rsi; call wr2
+    lea diag_two_spaces(%rip),%rsi; call wr2
+    mov %r15,%rsi; mov %rbx,%rdx; sub %r15,%rdx
+    mov $1,%rax; mov $2,%rdi; syscall
+    lea s_nl(%rip),%rsi; call wr2
+    lea diag_two_spaces(%rip),%rsi; call wr2
+57: cmp %r13,%r15; jae 59f
+    movzbq (%r15),%rax
+    cmp $9,%rax; je 58f
+    mov %rax,%rdx; and $192,%rdx; cmp $128,%rdx; je 581f
+    lea diag_space(%rip),%rsi; call wr2; jmp 581f
+58: lea diag_tab(%rip),%rsi; call wr2
+581: inc %r15; jmp 57b
+59: lea diag_caret(%rip),%rsi; call wr2
+diag_nl:
+    lea s_nl(%rip),%rsi; call wr2
     lea s_en(%rip),%rsi; call wr2; mov err_en(%rip),%rsi; call wr2; lea s_nl(%rip),%rsi; call wr2
     lea s_bn(%rip),%rsi; call wr2; mov err_bn(%rip),%rsi; call wr2; lea s_nl(%rip),%rsi; call wr2
     lea s_bl(%rip),%rsi; call wr2; mov err_bl(%rip),%rsi; call wr2; lea s_nl(%rip),%rsi; call wr2

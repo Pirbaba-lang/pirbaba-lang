@@ -577,7 +577,10 @@ rhs_call: # rsi=op_len -> rax 1 if RHS is a call (pos restored)
 peek_cmp_op: # -> rax 1 if a comparison operator follows
     call skip; mov pos(%rip),%rax; cmp endp(%rip),%rax; jae 9f
     movzbq (%rax),%rcx
-    cmp $60,%rcx; je 8f; cmp $62,%rcx; je 8f
+    cmp $60,%rcx; je 7f; cmp $62,%rcx; je 7f
+    jmp 6f
+7:  cmpb %cl,1(%rax); je 9f; jmp 8f
+6:
     cmp $61,%rcx; je 1f; cmp $33,%rcx; jne 9f
 1:  cmpb $61,1(%rax); jne 9f
 8:  mov $1,%rax; ret
@@ -833,7 +836,7 @@ parse_cmp:
     call falloc_scratch; mov %rax,-136(%rbp); cmp $0,%rax; jl 4010f
     movq $1,-168(%rbp)
     inc %rax; mov %rax,fdest(%rip)
-4010: call parse_add
+4010: call parse_bitor
     mov fdest_done(%rip),%rax; mov %rax,-144(%rbp)
     mov expr_type(%rip),%rax; mov %rax,-96(%rbp)
     mov expr_aux(%rip),%rax; mov %rax,-176(%rbp)
@@ -867,7 +870,7 @@ pc_no_lang:
 4032: movq $0,fdest(%rip); movq $0,fdest_done(%rip)
     call falloc_scratch; mov %rax,-152(%rbp); cmp $0,%rax; jl 4034f
     inc %rax; mov %rax,fdest(%rip)
-4034: call parse_add
+4034: call parse_bitor
     mov fdest_done(%rip),%rax; mov %rax,-160(%rbp)
     movq $0,fdest(%rip); movq $0,fdest_done(%rip)
     cmpq $28,expr_type(%rip); jne die_type
@@ -907,7 +910,7 @@ pc_lang: # new scalar compare; lhs %rax -96 kind -48 op -56 eqflag
 pc_lang_op1:
     incq pos(%rip)
 pc_lang_rhs:
-    call parse_add
+    call parse_bitor
     mov -96(%rbp),%rdi; call lang_rhs_ok
     lea s46s_mov_rax_rcx(%rip),%rsi; call emits
     lea s46s_pop_rax(%rip),%rsi; call emits
@@ -933,7 +936,7 @@ pc_ptr: # raw ptr compare: same kind+aux, safe, unsigned
 pc_ptr_op1:
     incq pos(%rip)
 pc_ptr_rhs:
-    call parse_add
+    call parse_bitor
     mov expr_type(%rip),%rax; cmp -96(%rbp),%rax; jne die_type
     mov expr_aux(%rip),%rax; cmp -176(%rbp),%rax; jne die_type
     lea s_cmp(%rip),%rsi; call emits
@@ -966,7 +969,7 @@ pc_ptr_done:
     lea s_push(%rip),%rsi; call emits
     mov -56(%rbp),%rax; test %rax,%rax; jz 46f; addq $2,pos(%rip); jmp 47f
 46: incq pos(%rip)
-47: call parse_add
+47: call parse_bitor
     cmpq $0,const_valid(%rip); je 48f
     # const RHS: fold or immediate cmp (truncate push+rhs)
     mov -72(%rbp),%rax; cmp flushctr(%rip),%rax; jne 48f
@@ -1015,7 +1018,7 @@ pc_ptr_done:
     lea s_mov_r15(%rip),%rsi; call emits
     mov -56(%rbp),%rax; test %rax,%rax; jz 61f; addq $2,pos(%rip); jmp 62f
 61: incq pos(%rip)
-62: call parse_add; decq temp_depth(%rip)
+62: call parse_bitor; decq temp_depth(%rip)
     mov expr_type(%rip),%rax; cmp -96(%rbp),%rax; jne die_type
     lea s_cmp_r15(%rip),%rsi; call emits; jmp 80f
 70: mov expr_type(%rip),%rax; cmp -96(%rbp),%rax; jne die_type
@@ -1105,6 +1108,174 @@ pc_ptr_done:
     mov -136(%rbp),%rdi; call ffree_scratch
 905: leave; ret
 
+
+parse_bitor:
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp
+    call parse_bitxor
+    mov expr_type(%rip),%rax; mov %rax,-8(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-16(%rbp)
+parse_bitor_loop:
+    call peekc; cmp $124,%rax; jne parse_bitor_done
+    mov %rax,-24(%rbp)
+    mov pos(%rip),%rax; cmp endp(%rip),%rax; jae parse_bitor_done
+    movzbq 1(%rax),%rax; cmp $124,%rax; je parse_bitor_done
+    # validate LHS kind: 1 i64, 2 bool (not shift), 38..46 sized int
+    cmpq $1,-8(%rbp); je parse_bitor_ok
+    cmpq $2,-8(%rbp); je parse_bitor_bool
+    cmpq $38,-8(%rbp); jb die_type
+    cmpq $46,-8(%rbp); ja die_type
+    jmp parse_bitor_ok
+parse_bitor_bool:
+    cmpq $60,-24(%rbp); je die_type
+    cmpq $62,-24(%rbp); je die_type
+parse_bitor_ok:
+    push fdest(%rip); push fdest_done(%rip)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    lea s_push(%rip),%rsi; call emits
+    addq $1,pos(%rip)
+    call parse_bitxor
+    cmpq $38,-8(%rbp); jb parse_bitor_rhs_plain
+    mov -8(%rbp),%rdi; call lang_rhs_ok; jmp parse_bitor_emit
+parse_bitor_rhs_plain:
+    mov expr_type(%rip),%rax; cmp -8(%rbp),%rax; jne die_type
+parse_bitor_emit:
+    lea s46s_mov_rax_rcx(%rip),%rsi; call emits
+    lea s46s_pop_rax(%rip),%rsi; call emits
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; call lang_emit_bitop
+    pop %rax; mov %rax,fdest_done(%rip)
+    pop %rax; mov %rax,fdest(%rip)
+    mov -8(%rbp),%rax; mov %rax,expr_type(%rip)
+    mov -16(%rbp),%rax; mov %rax,expr_aux(%rip)
+    call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    jmp parse_bitor_loop
+parse_bitor_done:
+    leave; ret
+
+parse_bitxor:
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp
+    call parse_bitand
+    mov expr_type(%rip),%rax; mov %rax,-8(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-16(%rbp)
+parse_bitxor_loop:
+    call peekc; cmp $94,%rax; jne parse_bitxor_done
+    mov %rax,-24(%rbp)
+    mov pos(%rip),%rax; cmp endp(%rip),%rax; jae parse_bitxor_done
+    movzbq 1(%rax),%rax; cmp $94,%rax; je parse_bitxor_done
+    # validate LHS kind: 1 i64, 2 bool (not shift), 38..46 sized int
+    cmpq $1,-8(%rbp); je parse_bitxor_ok
+    cmpq $2,-8(%rbp); je parse_bitxor_bool
+    cmpq $38,-8(%rbp); jb die_type
+    cmpq $46,-8(%rbp); ja die_type
+    jmp parse_bitxor_ok
+parse_bitxor_bool:
+    cmpq $60,-24(%rbp); je die_type
+    cmpq $62,-24(%rbp); je die_type
+parse_bitxor_ok:
+    push fdest(%rip); push fdest_done(%rip)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    lea s_push(%rip),%rsi; call emits
+    addq $1,pos(%rip)
+    call parse_bitand
+    cmpq $38,-8(%rbp); jb parse_bitxor_rhs_plain
+    mov -8(%rbp),%rdi; call lang_rhs_ok; jmp parse_bitxor_emit
+parse_bitxor_rhs_plain:
+    mov expr_type(%rip),%rax; cmp -8(%rbp),%rax; jne die_type
+parse_bitxor_emit:
+    lea s46s_mov_rax_rcx(%rip),%rsi; call emits
+    lea s46s_pop_rax(%rip),%rsi; call emits
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; call lang_emit_bitop
+    pop %rax; mov %rax,fdest_done(%rip)
+    pop %rax; mov %rax,fdest(%rip)
+    mov -8(%rbp),%rax; mov %rax,expr_type(%rip)
+    mov -16(%rbp),%rax; mov %rax,expr_aux(%rip)
+    call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    jmp parse_bitxor_loop
+parse_bitxor_done:
+    leave; ret
+
+parse_bitand:
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp
+    call parse_shift
+    mov expr_type(%rip),%rax; mov %rax,-8(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-16(%rbp)
+parse_bitand_loop:
+    call peekc; cmp $38,%rax; jne parse_bitand_done
+    mov %rax,-24(%rbp)
+    mov pos(%rip),%rax; cmp endp(%rip),%rax; jae parse_bitand_done
+    movzbq 1(%rax),%rax; cmp $38,%rax; je parse_bitand_done
+    # validate LHS kind: 1 i64, 2 bool (not shift), 38..46 sized int
+    cmpq $1,-8(%rbp); je parse_bitand_ok
+    cmpq $2,-8(%rbp); je parse_bitand_bool
+    cmpq $38,-8(%rbp); jb die_type
+    cmpq $46,-8(%rbp); ja die_type
+    jmp parse_bitand_ok
+parse_bitand_bool:
+    cmpq $60,-24(%rbp); je die_type
+    cmpq $62,-24(%rbp); je die_type
+parse_bitand_ok:
+    push fdest(%rip); push fdest_done(%rip)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    lea s_push(%rip),%rsi; call emits
+    addq $1,pos(%rip)
+    call parse_shift
+    cmpq $38,-8(%rbp); jb parse_bitand_rhs_plain
+    mov -8(%rbp),%rdi; call lang_rhs_ok; jmp parse_bitand_emit
+parse_bitand_rhs_plain:
+    mov expr_type(%rip),%rax; cmp -8(%rbp),%rax; jne die_type
+parse_bitand_emit:
+    lea s46s_mov_rax_rcx(%rip),%rsi; call emits
+    lea s46s_pop_rax(%rip),%rsi; call emits
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; call lang_emit_bitop
+    pop %rax; mov %rax,fdest_done(%rip)
+    pop %rax; mov %rax,fdest(%rip)
+    mov -8(%rbp),%rax; mov %rax,expr_type(%rip)
+    mov -16(%rbp),%rax; mov %rax,expr_aux(%rip)
+    call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    jmp parse_bitand_loop
+parse_bitand_done:
+    leave; ret
+
+parse_shift:
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp
+    call parse_add
+    mov expr_type(%rip),%rax; mov %rax,-8(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-16(%rbp)
+parse_shift_loop:
+    call peekc; cmp $60,%rax; je parse_shift_chk
+    cmp $62,%rax; jne parse_shift_done
+parse_shift_chk:
+    mov %rax,-24(%rbp)
+    mov pos(%rip),%rax; cmp endp(%rip),%rax; jae parse_shift_done
+    movzbq 1(%rax),%rax; cmp -24(%rbp),%rax; jne parse_shift_done
+    cmpq $1,-8(%rbp); je parse_shift_ok
+    cmpq $38,-8(%rbp); jb die_type
+    cmpq $46,-8(%rbp); ja die_type
+parse_shift_ok:
+    push fdest(%rip); push fdest_done(%rip)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    lea s_push(%rip),%rsi; call emits
+    addq $2,pos(%rip)
+    call parse_add
+    cmpq $38,-8(%rbp); jb parse_shift_rhs_plain
+    mov -8(%rbp),%rdi; call lang_rhs_ok; jmp parse_shift_emit
+parse_shift_rhs_plain:
+    mov expr_type(%rip),%rax; cmp -8(%rbp),%rax; jne die_type
+parse_shift_emit:
+    lea s46s_mov_rax_rcx(%rip),%rsi; call emits
+    lea s46s_pop_rax(%rip),%rsi; call emits
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; call lang_emit_bitop
+    pop %rax; mov %rax,fdest_done(%rip)
+    pop %rax; mov %rax,fdest(%rip)
+    mov -8(%rbp),%rax; mov %rax,expr_type(%rip)
+    mov -16(%rbp),%rax; mov %rax,expr_aux(%rip)
+    call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    jmp parse_shift_loop
+parse_shift_done:
+    leave; ret
 parse_add:
     push %rbp; mov %rsp,%rbp; sub $176,%rsp
     movq $-1,lhs_idx(%rip); mov $0,%rdi; call peek_lhs_var; mov %rax,-64(%rbp); movq $1,-72(%rbp)

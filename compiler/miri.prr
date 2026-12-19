@@ -1074,17 +1074,19 @@ unsafe fn miri_eval_unary(m: i64) -> i64 {
 unsafe fn miri_binop_prec(m: i64) -> i64 {
   let c: i64 = miri_peek(m);
   let c2: i64 = miri_peek2(m);
-  if c == 124 { if c2 == 124 { return 1; } return 0; }
-  if c == 38 { if c2 == 38 { return 2; } return 0; }
-  if c == 61 { if c2 == 61 { return 6; } return 0; }
-  if c == 33 { if c2 == 61 { return 6; } return 0; }
-  if c == 60 { return 7; }
-  if c == 62 { return 7; }
-  if c == 43 { return 9; }
-  if c == 45 { return 9; }
-  if c == 42 { return 10; }
-  if c == 47 { return 10; }
-  if c == 37 { return 10; }
+  // || && cmp | ^ & shift add mul (Rust order, R7)
+  if c == 124 { if c2 == 124 { return 1; } return 4; }
+  if c == 38 { if c2 == 38 { return 2; } return 6; }
+  if c == 94 { return 5; }
+  if c == 61 { if c2 == 61 { return 3; } return 0; }
+  if c == 33 { if c2 == 61 { return 3; } return 0; }
+  if c == 60 { if c2 == 60 { return 7; } return 3; }
+  if c == 62 { if c2 == 62 { return 7; } return 3; }
+  if c == 43 { return 8; }
+  if c == 45 { return 8; }
+  if c == 42 { return 9; }
+  if c == 47 { return 9; }
+  if c == 37 { return 9; }
   return 0;
 }
 unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
@@ -1109,6 +1111,8 @@ unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
       if c2 == 61 { oplen = 2; }
       if c == 38 { if c2 == 38 { oplen = 2; } }
       if c == 124 { if c2 == 124 { oplen = 2; } }
+      if c == 60 { if c2 == 60 { oplen = 2; } }
+      if c == 62 { if c2 == 62 { oplen = 2; } }
       store64(m, 2, pos + oplen);
       let saveeval: i64 = load64(m, 3);
       if c == 38 {
@@ -1148,6 +1152,27 @@ unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
             }
           }
         }
+        if c == 38 {
+          if oplen == 1 { lhs = lhs & rhs; }
+        }
+        if c == 124 {
+          if oplen == 1 { lhs = lhs | rhs; }
+        }
+        if c == 94 { lhs = lhs ^ rhs; }
+        if c == 60 {
+          if c2 == 60 {
+            if rhs < 0 { lhs = miri_ovf(m, pos); }
+            if rhs > 63 { lhs = miri_ovf(m, pos); }
+            if rhs >= 0 { if rhs <= 63 { lhs = lhs << rhs; } }
+          }
+        }
+        if c == 62 {
+          if c2 == 62 {
+            if rhs < 0 { lhs = miri_ovf(m, pos); }
+            if rhs > 63 { lhs = miri_ovf(m, pos); }
+            if rhs >= 0 { if rhs <= 63 { lhs = lhs >> rhs; } }
+          }
+        }
         if c == 61 {
           let mut eq: i64 = 0;
           if lhs == rhs { eq = 1; }
@@ -1164,8 +1189,10 @@ unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
             if lhs > rhs { lhs = 0; }
           }
           if c2 != 61 {
-            if lhs < rhs { lhs = 1; }
-            if lhs >= rhs { lhs = 0; }
+            if c2 != 60 {
+              if lhs < rhs { lhs = 1; }
+              if lhs >= rhs { lhs = 0; }
+            }
           }
         }
         if c == 62 {
@@ -1174,8 +1201,10 @@ unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
             if lhs < rhs { lhs = 0; }
           }
           if c2 != 61 {
-            if lhs > rhs { lhs = 1; }
-            if lhs <= rhs { lhs = 0; }
+            if c2 != 62 {
+              if lhs > rhs { lhs = 1; }
+              if lhs <= rhs { lhs = 0; }
+            }
           }
         }
         if c == 43 {

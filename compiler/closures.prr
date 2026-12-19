@@ -4855,7 +4855,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
   }
   if c == 45 {
     store64(g, 0, load64(g, 0) + 1);
-    parse_expr(g, 4);
+    parse_expr(g, 8);
     if load64(g, 63) == 30 {
       if load64(g, 367) == 1 { fdest_to_rax(g); }
       es(g, str_ptr(" movabs $-9223372036854775808,%rcx\n xor %rcx,%rax\n"));
@@ -4902,7 +4902,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
   }
   if c == 33 {
     store64(g, 0, load64(g, 0) + 1);
-    parse_expr(g, 4);
+    parse_expr(g, 8);
     if load64(g, 63) != 2 { die_kind(g, 1); }
     es(g, str_ptr(" test %rax,%rax\n sete %al\n movzbq %al,%rax\n"));
     store64(g, 63, 2);

@@ -1,0 +1,25 @@
+// R2: std regex compile/search/find, bhul pattern, linear-time.
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro bodlano r: regeks = regeks_notun();
+  dhoro c1: folafol<songkhya, songkhya> = regeks_toiri("h[ae]llo+ (world|pirbaba)", &bodlano r);
+  milao c1 { thik(v) => { } bhul(e) => { ferot 1; } }
+  jodi regeks_mil_ki(&r, "say hallooo pirbaba!") == mittha { ferot 2; }
+  jodi regeks_mil_ki(&r, "say hillo world") { ferot 3; }
+  jodi regeks_khojo(&bodlano r, "xx hello world yy") == mittha { ferot 4; }
+  jodi regeks_shuru(&r) != 3 { ferot 5; }
+  jodi regeks_shesh(&r) != 14 { ferot 6; }
+  dhoro c2: folafol<songkhya, songkhya> = regeks_toiri("^\\d{2,4}$", &bodlano r);
+  milao c2 { thik(v) => { } bhul(e) => { ferot 7; } }
+  jodi regeks_mil_ki(&r, "123") == mittha { ferot 8; }
+  jodi regeks_mil_ki(&r, "12345") { ferot 9; }
+  dhoro c3: folafol<songkhya, songkhya> = regeks_toiri("([", &bodlano r);
+  milao c3 { thik(v) => { ferot 10; } bhul(e) => { } }
+  dhoro c4: folafol<songkhya, songkhya> = regeks_toiri("(?i)pirbaba", &bodlano r);
+  milao c4 { thik(v) => { } bhul(e) => { ferot 11; } }
+  jodi regeks_mil_ki(&r, "PIRBABA") == mittha { ferot 12; }
+  dhoro c5: folafol<songkhya, songkhya> = regeks_toiri("(a+)+$", &bodlano r);
+  milao c5 { thik(v) => { } bhul(e) => { ferot 13; } }
+  jodi regeks_mil_ki(&r, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaab") { ferot 14; }
+  ferot 42;
+}

@@ -44,6 +44,16 @@ origin_at: # rdi ptr -> rax file id owning that source position, -1 none
 5:  inc %rcx; jmp 4b
 8:  mov $-1,%rax
 9:  ret
+mod_register_path: # rdi fid rsi ptr rdx len
+    cmp $0,%rdi; jl 9f; cmp $256,%rdi; jae 9f
+    lea file_path_tab(%rip),%rax; mov %rdi,%rcx; shl $4,%rcx; add %rcx,%rax
+    cmpq $0,8(%rax); jne 9f
+    mov file_path_len(%rip),%rcx
+    lea (%rcx,%rdx),%r8; cmp $200000,%r8; ja 9f
+    mov %rcx,(%rax); mov %rdx,8(%rax); mov %r8,file_path_len(%rip)
+    lea file_path_arena(%rip),%rdi; add %rcx,%rdi
+    mov %rdx,%rcx; cld; rep movsb
+9:  ret
 mod_copy: # rdi buf rsi start rdx end -> append to expbuf (char lits
 # rewritten to char_of(cp) so textual scanners stay safe)
     push %rbp; mov %rsp,%rbp; sub $80,%rsp; push %rbx; push %r12
@@ -56,7 +66,19 @@ mod_copy: # rdi buf rsi start rdx end -> append to expbuf (char lits
     lea seg_tab(%rip),%r8; mov seg_count(%rip),%r9; imul $24,%r9; add %r9,%r8
     mov %r8,-32(%rbp)
     mov explen(%rip),%r9; mov %r9,(%r8)
-    mov cur_file(%rip),%r9; mov %r9,16(%r8); incq seg_count(%rip)
+    mov cur_file(%rip),%r9; mov %r9,16(%r8)
+    # R9 original line/col of segment start
+    lea seg_line_tab(%rip),%r8; mov seg_count(%rip),%r9; shl $4,%r9; add %r9,%r8
+    movq $1,(%r8); movq $1,8(%r8)
+    xor %rcx,%rcx
+61: cmp -16(%rbp),%rcx; jae 69f
+    mov -8(%rbp),%rax; movzbq (%rax,%rcx),%rax
+    cmp $10,%rax; jne 62f
+    incq (%r8); movq $1,8(%r8); jmp 63f
+62: cmp $128,%rax; jb 64f; cmp $192,%rax; jb 63f
+64: incq 8(%r8)
+63: inc %rcx; jmp 61b
+69: incq seg_count(%rip)
     mov -16(%rbp),%rax; mov %rax,-40(%rbp) # i
     movq $0,-48(%rbp) # state
 1:  mov -40(%rbp),%rax; cmp -24(%rbp),%rax; jae 9f
@@ -132,7 +154,11 @@ mod_expand_main:
 2:  cmpb $0,(%rax,%rcx); je 3f
     cmpb $47,(%rax,%rcx); jne 21f; lea 1(%rcx),%r9
 21: inc %rcx; jmp 2b
-3:  lea srcbuf(%rip),%rdi; mov srclen(%rip),%rsi; mov inpath(%rip),%rdx
+3:  push %r9; push %rcx
+    xor %rdi,%rdi; mov inpath(%rip),%rsi; mov %rcx,%rdx
+    call mod_register_path
+    pop %rcx; pop %r9
+    lea srcbuf(%rip),%rdi; mov srclen(%rip),%rsi; mov inpath(%rip),%rdx
     mov %r9,%rcx; xor %r8,%r8; xor %r9,%r9; call mod_expand
     call pp_run
     lea ppbuf(%rip),%rax; mov %rax,srcbase(%rip); mov %rax,pos(%rip)
@@ -380,6 +406,8 @@ mod_spl_sfx_done:
     mov -48(%rbp),%rcx; mov %rcx,(%rax)
     mov -56(%rbp),%rcx; mov %rcx,8(%rax)
     mov dedup_count(%rip),%rcx; mov %rcx,-88(%rbp); incq dedup_count(%rip)
+    mov -88(%rbp),%rdi; mov -72(%rbp),%rsi; mov -32(%rbp),%rdx
+    call mod_register_path
     movq $0,-64(%rbp)
 mod_spl_read:
     cmpq $1000000,-64(%rbp); jae mod_spl_bigerr

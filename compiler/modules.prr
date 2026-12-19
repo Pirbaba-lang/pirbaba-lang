@@ -117,6 +117,24 @@ unsafe fn origin_at(g: i64, pos: i64) -> i64 {
   }
   return 0 - 1;
 }
+// R9: file-id -> path table (g520: 256 x (arena_off,len), arena
+// after the table) and per-segment original line/col (g519).
+unsafe fn mod_register_path(g: i64, fid: i64, ptr: i64, len: i64) -> i64 {
+  if fid < 0 { return 0; }
+  if fid >= 256 { return 0; }
+  if load64(g, 279) == 0 { return 0; }
+  let tab: i64 = load64(g, 279);
+  if load64(tab, fid * 2 + 1) > 0 { return 0; }
+  let arena: i64 = tab + 4096;
+  let off: i64 = load64(g, 280);
+  if off + len > 150000 { return 0; }
+  let mut i: i64 = 0;
+  while i < len { store8(arena, off + i, load8(ptr, i)); i = i + 1; }
+  store64(tab, fid * 2, off);
+  store64(tab, fid * 2 + 1, len);
+  store64(g, 280, off + len);
+  return 0;
+}
 unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   if load64(g, 401) + (end - start) * 2 + 64 > 4000000 { mod_die(g, buf, start, 2); }
   let mut seg: i64 = 0 - 1;
@@ -127,6 +145,22 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
     store64(load64(g, 490), seg * 3 + 1, load64(g, 401) + (end - start));
     store64(load64(g, 490), seg * 3 + 2, load64(g, 492));
     store64(g, 491, seg + 1);
+    if load64(g, 278) != 0 {
+      let mut oline: i64 = 1;
+      let mut ocol: i64 = 1;
+      let mut oi: i64 = 0;
+      while oi < start {
+        let oc: i64 = load8(buf, oi);
+        if oc == 10 { oline = oline + 1; ocol = 1; }
+        if oc != 10 {
+          if oc < 128 { ocol = ocol + 1; }
+          if oc >= 192 { ocol = ocol + 1; }
+        }
+        oi = oi + 1;
+      }
+      store64(load64(g, 278), seg * 2, oline);
+      store64(load64(g, 278), seg * 2 + 1, ocol);
+    }
   }
   // rewrite char literals 'x' to char_of(cp) while copying,
   // so every textual scanner downstream stays char-literal-blind
@@ -514,6 +548,7 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
           }
           if load64(g, 403) >= 256 { mod_die(g, buf, off, 2); }
           let fileid: i64 = load64(g, 403);
+          let rpath2: i64 = mod_register_path(g, fileid, cand, n);
           store64(load64(g, 402), load64(g, 403) * 2, dev);
           store64(load64(g, 402), load64(g, 403) * 2 + 1, ino);
           store64(g, 403, load64(g, 403) + 1);

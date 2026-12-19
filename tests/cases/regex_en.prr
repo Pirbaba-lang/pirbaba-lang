@@ -1,0 +1,25 @@
+// R2: std regex compile/search/find, invalid pattern, linear-time.
+use std;
+fn main() -> i64 {
+  let mut r: Regex = regex_new();
+  let c1: Result<i64, i64> = regex_compile("h[ae]llo+ (world|pirbaba)", &mut r);
+  match c1 { Ok(v) => { } Err(e) => { return 1; } }
+  if regex_is_match(&r, "say hallooo pirbaba!") == false { return 2; }
+  if regex_is_match(&r, "say hillo world") { return 3; }
+  if regex_find(&mut r, "xx hello world yy") == false { return 4; }
+  if regex_match_start(&r) != 3 { return 5; }
+  if regex_match_end(&r) != 14 { return 6; }
+  let c2: Result<i64, i64> = regex_compile("^\\d{2,4}$", &mut r);
+  match c2 { Ok(v) => { } Err(e) => { return 7; } }
+  if regex_is_match(&r, "123") == false { return 8; }
+  if regex_is_match(&r, "12345") { return 9; }
+  let c3: Result<i64, i64> = regex_compile("([", &mut r);
+  match c3 { Ok(v) => { return 10; } Err(e) => { } }
+  let c4: Result<i64, i64> = regex_compile("(?i)pirbaba", &mut r);
+  match c4 { Ok(v) => { } Err(e) => { return 11; } }
+  if regex_is_match(&r, "PIRBABA") == false { return 12; }
+  let c5: Result<i64, i64> = regex_compile("(a+)+$", &mut r);
+  match c5 { Ok(v) => { } Err(e) => { return 13; } }
+  if regex_is_match(&r, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaab") { return 14; }
+  return 42;
+}

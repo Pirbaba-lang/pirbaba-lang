@@ -1,0 +1,932 @@
+use alloc;
+use io;
+use vec;
+use string;
+// Pirbaba std: filesystem, directory listing, stat, chunked reader,
+// read-only mmap, argv strings (EN/BN/Banglish 1:1:1).
+// Linux x86-64 syscalls. Paths are NUL-terminated &str values.
+// Errors are negative errno values inside Err(..), like file_*.
+// Entry names / file bytes / argv are bytes; no UTF-8 validation.
+
+// ---- internal raw core (shared by the three public surfaces) ----
+fn fs_i_load32(ptr: i64, off: i64) -> i64 {
+  unsafe {
+    return load8(ptr, off) + load8(ptr, off + 1) * 256
+      + load8(ptr, off + 2) * 65536 + load8(ptr, off + 3) * 16777216;
+  }
+}
+// out words: mode, size, mtime, ino, dev (x86-64 struct stat)
+fn fs_i_stat(pathptr: i64, follow: i64, outptr: i64) -> i64 {
+  unsafe {
+    let buf: i64 = std_alloc(144);
+    if buf == 0 { return 0 - 12; }
+    let mut nr: i64 = 6;
+    if follow == 1 { nr = 4; }
+    let mut r: i64 = syscall(nr, pathptr, buf, 0);
+    while r == 0 - 4 { r = syscall(nr, pathptr, buf, 0); }
+    if r < 0 { let f: i64 = std_free(buf); return r; }
+    store64(outptr, 0, fs_i_load32(buf, 24));
+    store64(outptr, 1, load64(buf, 6));
+    store64(outptr, 2, load64(buf, 11));
+    store64(outptr, 3, load64(buf, 1));
+    store64(outptr, 4, load64(buf, 0));
+    let f2: i64 = std_free(buf);
+    return 0;
+  }
+}
+// Append raw bytes to a String-shaped owner (data/n/cap words).
+fn fs_i_str_append(strptr: i64, src: i64, len: i64) -> i64 {
+  unsafe {
+    if len < 0 { return 0; }
+    let mut data: i64 = load64(strptr, 0);
+    let n: i64 = load64(strptr, 1);
+    let mut cap: i64 = load64(strptr, 2);
+    let need: i64 = n + len;
+    if need > cap {
+      let mut ncap: i64 = cap * 2;
+      if ncap < 16 { ncap = 16; }
+      while ncap < need { ncap = ncap * 2; }
+      let nd: i64 = std_alloc(ncap);
+      if nd == 0 { return 0; }
+      let c: i64 = memcpy(nd, data, n);
+      let fr: i64 = std_free(data);
+      data = nd;
+      cap = ncap;
+      store64(strptr, 0, data);
+      store64(strptr, 2, cap);
+    }
+    let c2: i64 = memcpy(data + n, src, len);
+    store64(strptr, 1, need);
+    return 1;
+  }
+}
+fn fs_i_dir_open(pathptr: i64) -> i64 {
+  unsafe {
+    let mut fd: i64 = syscall(2, pathptr, 65536, 0);
+    while fd == 0 - 4 { fd = syscall(2, pathptr, 65536, 0); }
+    if fd < 0 { return fd; }
+    let st: i64 = std_alloc(16384);
+    if st == 0 { let c: i64 = syscall(3, fd, 0, 0); return 0 - 12; }
+    store64(st, 0, fd);
+    store64(st, 1, 0);
+    store64(st, 2, 0);
+    store64(st, 3, 0);
+    store64(st, 4, 0);
+    store64(st, 5, 0);
+    return st;
+  }
+}
+// 1 = entry (name replaced in strptr), 0 = end, <0 = -errno.
+// "." and ".." are skipped. d_type/ino stay in state words 3/4.
+fn fs_i_dir_next(st: i64, strptr: i64) -> i64 {
+  unsafe {
+    if st == 0 { return 0 - 22; }
+    let fd: i64 = load64(st, 0);
+    if fd < 0 { return 0 - 9; }
+    let mut go: i64 = 1;
+    while go == 1 {
+      let mut pos: i64 = load64(st, 1);
+      let mut len: i64 = load64(st, 2);
+      if pos >= len {
+        let mut got: i64 = syscall(217, fd, st + 1024, 8192);
+        while got == 0 - 4 { got = syscall(217, fd, st + 1024, 8192); }
+        if got < 0 { return got; }
+        if got == 0 { store64(st, 2, 0); return 0; }
+        pos = 0;
+        len = got;
+        store64(st, 1, 0);
+        store64(st, 2, got);
+      }
+      let buf: i64 = st + 1024 + pos;
+      let reclen: i64 = load8(buf, 16) + load8(buf, 17) * 256;
+      if reclen < 20 { return 0 - 5; }
+      if pos + reclen > len { return 0 - 5; }
+      let dtype: i64 = load8(buf, 18);
+      let ino: i64 = load64(buf, 0);
+      let mut nlen: i64 = 0;
+      let mut copying: i64 = 1;
+      while copying == 1 {
+        if nlen >= reclen - 19 { copying = 0; }
+        if nlen >= 511 { copying = 0; }
+        if copying == 1 {
+          let b: i64 = load8(buf, 19 + nlen);
+          if b == 0 { copying = 0; }
+          if b != 0 {
+            store8(st + 9216, nlen, b);
+            nlen = nlen + 1;
+          }
+        }
+      }
+      store64(st, 1, pos + reclen);
+      store64(st, 3, dtype);
+      store64(st, 4, ino);
+      store64(st, 5, nlen);
+      let mut dot: i64 = 0;
+      if nlen == 1 { if load8(st + 9216, 0) == 46 { dot = 1; } }
+      if nlen == 2 {
+        if load8(st + 9216, 0) == 46 {
+          if load8(st + 9216, 1) == 46 { dot = 1; }
+        }
+      }
+      if dot == 0 {
+        store64(strptr, 1, 0);
+        if fs_i_str_append(strptr, st + 9216, nlen) == 0 { return 0 - 12; }
+        return 1;
+      }
+    }
+    return 0;
+  }
+}
+fn fs_i_dir_close(st: i64) -> i64 {
+  unsafe {
+    if st == 0 { return 0; }
+    let fd: i64 = load64(st, 0);
+    store64(st, 0, 0 - 1);
+    if fd >= 0 { let c: i64 = syscall(3, fd, 0, 0); }
+    let f: i64 = std_free(st);
+    return 0;
+  }
+}
+fn fs_i_reader_open(pathptr: i64) -> i64 {
+  unsafe {
+    let mut fd: i64 = syscall(2, pathptr, 0, 0);
+    while fd == 0 - 4 { fd = syscall(2, pathptr, 0, 0); }
+    if fd < 0 { return fd; }
+    let st: i64 = std_alloc(64);
+    if st == 0 { let c: i64 = syscall(3, fd, 0, 0); return 0 - 12; }
+    store64(st, 0, fd);
+    return st;
+  }
+}
+// Append up to cap bytes to strptr; Ok bytes appended (0 = EOF).
+fn fs_i_reader_read(st: i64, strptr: i64, cap: i64) -> i64 {
+  unsafe {
+    if st == 0 { return 0 - 22; }
+    if cap <= 0 { return 0 - 22; }
+    let fd: i64 = load64(st, 0);
+    if fd < 0 { return 0 - 9; }
+    let buf: i64 = std_alloc(cap);
+    if buf == 0 { return 0 - 12; }
+    let mut got: i64 = syscall(0, fd, buf, cap);
+    while got == 0 - 4 { got = syscall(0, fd, buf, cap); }
+    if got < 0 { let f: i64 = std_free(buf); return got; }
+    if got > 0 {
+      if fs_i_str_append(strptr, buf, got) == 0 {
+        let f2: i64 = std_free(buf);
+        return 0 - 12;
+      }
+    }
+    let f3: i64 = std_free(buf);
+    return got;
+  }
+}
+fn fs_i_reader_close(st: i64) -> i64 {
+  unsafe {
+    if st == 0 { return 0; }
+    let fd: i64 = load64(st, 0);
+    store64(st, 0, 0 - 1);
+    if fd >= 0 { let c: i64 = syscall(3, fd, 0, 0); }
+    let f: i64 = std_free(st);
+    return 0;
+  }
+}
+// out words: ptr, len. Empty file maps to ptr 0, len 0.
+fn fs_i_map_open(pathptr: i64, outptr: i64) -> i64 {
+  unsafe {
+    let tmp: i64 = std_alloc(40);
+    if tmp == 0 { return 0 - 12; }
+    let sr: i64 = fs_i_stat(pathptr, 1, tmp);
+    if sr < 0 { let f: i64 = std_free(tmp); return sr; }
+    let size: i64 = load64(tmp, 1);
+    let f2: i64 = std_free(tmp);
+    if size < 0 { return 0 - 22; }
+    store64(outptr, 0, 0);
+    store64(outptr, 1, 0);
+    if size == 0 { return 0; }
+    let mut fd: i64 = syscall(2, pathptr, 0, 0);
+    while fd == 0 - 4 { fd = syscall(2, pathptr, 0, 0); }
+    if fd < 0 { return fd; }
+    let ptr: i64 = syscall6(9, 0, size, 1, 2, fd, 0);
+    let c: i64 = syscall(3, fd, 0, 0);
+    if ptr < 0 {
+      if ptr > 0 - 4096 { return ptr; }
+    }
+    store64(outptr, 0, ptr);
+    store64(outptr, 1, size);
+    return 0;
+  }
+}
+fn fs_i_map_close(ptr: i64, len: i64) -> i64 {
+  unsafe {
+    if ptr != 0 {
+      if len > 0 { let r: i64 = syscall(11, ptr, len, 0); }
+    }
+    return 0;
+  }
+}
+fn fs_i_arg_ptr(i: i64) -> i64 {
+  unsafe {
+    if i < 0 { return 0; }
+    if i >= argc() { return 0; }
+    return arg(i);
+  }
+}
+fn fs_i_arg_len(i: i64) -> i64 {
+  unsafe {
+    let p: i64 = fs_i_arg_ptr(i);
+    if p == 0 { return 0 - 1; }
+    let mut n: i64 = 0;
+    while load8(p, n) != 0 { n = n + 1; }
+    return n;
+  }
+}
+fn fs_i_arg_copy(i: i64, strptr: i64) -> i64 {
+  unsafe {
+    let p: i64 = fs_i_arg_ptr(i);
+    if p == 0 { return 0; }
+    let n: i64 = fs_i_arg_len(i);
+    store64(strptr, 1, 0);
+    return fs_i_str_append(strptr, p, n);
+  }
+}
+
+
+struct FileInfo { priv mode: i64, priv size: i64, priv mtime: i64, priv ino: i64, priv dev: i64 }
+fn file_info_new() -> FileInfo { return FileInfo { mode: 0, size: 0, mtime: 0, ino: 0, dev: 0 }; }
+fn file_info(path: &str, info: &mut FileInfo) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = fs_i_stat(str_ptr(path), 1, ref_addr(info));
+    if r < 0 { return Err(r); }
+    return Ok(0);
+  }
+}
+fn file_info_link(path: &str, info: &mut FileInfo) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = fs_i_stat(str_ptr(path), 0, ref_addr(info));
+    if r < 0 { return Err(r); }
+    return Ok(0);
+  }
+}
+fn file_info_mode(info: &FileInfo) -> i64 { return info.mode; }
+fn file_info_size(info: &FileInfo) -> i64 { return info.size; }
+fn file_info_mtime(info: &FileInfo) -> i64 { return info.mtime; }
+fn file_info_ino(info: &FileInfo) -> i64 { return info.ino; }
+fn file_info_dev(info: &FileInfo) -> i64 { return info.dev; }
+fn file_info_is_dir(info: &FileInfo) -> bool { return (info.mode & 61440) == 16384; }
+fn file_info_is_file(info: &FileInfo) -> bool { return (info.mode & 61440) == 32768; }
+fn file_info_is_link(info: &FileInfo) -> bool { return (info.mode & 61440) == 40960; }
+fn path_is_dir(path: &str) -> bool {
+  let mut info: FileInfo = file_info_new();
+  let r: Result<i64, i64> = file_info(path, &mut info);
+  if file_info_is_dir(&info) { return true; }
+  return false;
+}
+fn path_is_file(path: &str) -> bool {
+  let mut info: FileInfo = file_info_new();
+  let r: Result<i64, i64> = file_info(path, &mut info);
+  if file_info_is_file(&info) { return true; }
+  return false;
+}
+fn path_is_link(path: &str) -> bool {
+  let mut info: FileInfo = file_info_new();
+  let r: Result<i64, i64> = file_info_link(path, &mut info);
+  if file_info_is_link(&info) { return true; }
+  return false;
+}
+struct DirReader { priv state: i64 }
+fn dir_reader_new() -> DirReader { return DirReader { state: 0 }; }
+fn dir_open(path: &str, d: &mut DirReader) -> Result<i64, i64> {
+  unsafe {
+    let st: i64 = fs_i_dir_open(str_ptr(path));
+    if st < 0 { return Err(st); }
+    d.state = st;
+    return Ok(0);
+  }
+}
+fn dir_next(d: &mut DirReader, name: &mut String) -> Result<bool, i64> {
+  unsafe {
+    let r: i64 = fs_i_dir_next(d.state, ref_addr(name));
+    if r < 0 { return Err(r); }
+    if r == 0 { return Ok(false); }
+    return Ok(true);
+  }
+}
+fn dir_entry_type(d: &DirReader) -> i64 {
+  unsafe {
+    if d.state == 0 { return 0; }
+    return load64(d.state, 3);
+  }
+}
+fn dir_entry_ino(d: &DirReader) -> i64 {
+  unsafe {
+    if d.state == 0 { return 0; }
+    return load64(d.state, 4);
+  }
+}
+fn dir_close(d: &mut DirReader) -> i64 {
+  let r: i64 = fs_i_dir_close(d.state);
+  d.state = 0;
+  return r;
+}
+impl Drop for DirReader {
+fn drop(&mut self) -> i64 { let r: i64 = fs_i_dir_close(self.state); self.state = 0; return r; }
+}
+fn dir_list(path: &str, names: &mut Vec<String>) -> Result<i64, i64> {
+  let mut d: DirReader = dir_reader_new();
+  let opened: Result<i64, i64> = dir_open(path, &mut d);
+  match opened { Ok(v) => { } Err(e) => { return Err(e); } }
+  let mut count: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let mut name: String = string_new();
+    let step: Result<bool, i64> = dir_next(&mut d, &mut name);
+    let mut more: i64 = 0;
+    match step { Ok(v) => { if v { more = 1; } } Err(e) => { let closed2: i64 = dir_close(&mut d); return Err(e); } }
+    if more == 0 { go = 0; }
+    if more == 1 {
+      let pushed: i64 = vec_push_ref(names, &name);
+      let reset: i64 = string_init(&mut name);
+      count = count + 1;
+    }
+  }
+  let closed: i64 = dir_close(&mut d);
+  return Ok(count);
+}
+struct FileReader { priv state: i64 }
+fn file_reader_new() -> FileReader { return FileReader { state: 0 }; }
+fn file_reader_open(path: &str, r: &mut FileReader) -> Result<i64, i64> {
+  unsafe {
+    let st: i64 = fs_i_reader_open(str_ptr(path));
+    if st < 0 { return Err(st); }
+    r.state = st;
+    return Ok(0);
+  }
+}
+fn file_reader_read(r: &mut FileReader, out: &mut String, cap: i64) -> Result<i64, i64> {
+  unsafe {
+    let got: i64 = fs_i_reader_read(r.state, ref_addr(out), cap);
+    if got < 0 { return Err(got); }
+    return Ok(got);
+  }
+}
+fn file_reader_close(r: &mut FileReader) -> i64 {
+  let x: i64 = fs_i_reader_close(r.state);
+  r.state = 0;
+  return x;
+}
+impl Drop for FileReader {
+fn drop(&mut self) -> i64 { let r: i64 = fs_i_reader_close(self.state); self.state = 0; return r; }
+}
+struct FileMap { priv ptr: i64, priv size: i64 }
+fn file_map_new() -> FileMap { return FileMap { ptr: 0, size: 0 }; }
+fn file_map_open(path: &str, m: &mut FileMap) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = fs_i_map_open(str_ptr(path), ref_addr(m));
+    if r < 0 { return Err(r); }
+    return Ok(m.size);
+  }
+}
+fn file_map_len(m: &FileMap) -> i64 { return m.size; }
+fn file_map_byte(m: &FileMap, i: i64) -> Option<i64> {
+  unsafe {
+    if i < 0 { return None; }
+    if i >= m.size { return None; }
+    return Some(load8(m.ptr, i));
+  }
+}
+fn file_map_copy(m: &FileMap, start: i64, len: i64, out: &mut String) -> bool {
+  unsafe {
+    if start < 0 { return false; }
+    if len < 0 { return false; }
+    if start + len > m.size { return false; }
+    if fs_i_str_append(ref_addr(out), m.ptr + start, len) == 0 { return false; }
+    return true;
+  }
+}
+fn file_map_close(m: &mut FileMap) -> i64 {
+  let r: i64 = fs_i_map_close(m.ptr, m.size);
+  m.ptr = 0;
+  m.size = 0;
+  return r;
+}
+impl Drop for FileMap {
+fn drop(&mut self) -> i64 { let r: i64 = fs_i_map_close(self.ptr, self.size); self.ptr = 0; self.size = 0; return r; }
+}
+fn args_count() -> i64 { unsafe { return argc(); } }
+fn arg_len(i: i64) -> i64 { return fs_i_arg_len(i); }
+fn arg_copy(i: i64, out: &mut String) -> bool {
+  unsafe {
+    if fs_i_arg_copy(i, ref_addr(out)) == 0 { return false; }
+    return true;
+  }
+}
+fn arg_eq(i: i64, t: &str) -> bool {
+  unsafe {
+    let p: i64 = fs_i_arg_ptr(i);
+    if p == 0 { return false; }
+    if fs_i_arg_len(i) != t.len() { return false; }
+    let mut j: i64 = 0;
+    while j < t.len() {
+      if load8(p, j) != load8(str_ptr(t), j) { return false; }
+      j = j + 1;
+    }
+    return true;
+  }
+}
+fn args_all(names: &mut Vec<String>) -> i64 {
+  let total: i64 = args_count();
+  let mut i: i64 = 0;
+  while i < total {
+    let mut name: String = string_new();
+    let copied: bool = arg_copy(i, &mut name);
+    let pushed: i64 = vec_push_ref(names, &name);
+    let reset: i64 = string_init(&mut name);
+    i = i + 1;
+  }
+  return total;
+}
+
+কাঠামো ফাইলতথ্য { গোপন ধরন: সংখ্যা, গোপন আকার: সংখ্যা, গোপন বদলসময়: সংখ্যা, গোপন ইনোড: সংখ্যা, গোপন যন্ত্র: সংখ্যা }
+কাজ ফাইলতথ্য_নতুন() -> ফাইলতথ্য { ফেরত ফাইলতথ্য { ধরন: 0, আকার: 0, বদলসময়: 0, ইনোড: 0, যন্ত্র: 0 }; }
+কাজ ফাইল_তথ্য(path: &লেখা, info: &বদলানো ফাইলতথ্য) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = fs_i_stat(লেখাঠিকানা(path), 1, ধারের_ঠিকানা(info));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(0);
+  }
+}
+কাজ ফাইল_তথ্য_লিংক(path: &লেখা, info: &বদলানো ফাইলতথ্য) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = fs_i_stat(লেখাঠিকানা(path), 0, ধারের_ঠিকানা(info));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(0);
+  }
+}
+কাজ ফাইলতথ্য_ধরন(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.ধরন; }
+কাজ ফাইলতথ্য_আকার(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.আকার; }
+কাজ ফাইলতথ্য_বদলসময়(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.বদলসময়; }
+কাজ ফাইলতথ্য_ইনোড(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.ইনোড; }
+কাজ ফাইলতথ্য_যন্ত্র(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.যন্ত্র; }
+কাজ ফাইলতথ্য_ডির_কি(info: &ফাইলতথ্য) -> বুল { ফেরত (info.ধরন & 61440) == 16384; }
+কাজ ফাইলতথ্য_ফাইল_কি(info: &ফাইলতথ্য) -> বুল { ফেরত (info.ধরন & 61440) == 32768; }
+কাজ ফাইলতথ্য_লিংক_কি(info: &ফাইলতথ্য) -> বুল { ফেরত (info.ধরন & 61440) == 40960; }
+কাজ পথ_ডির_কি(path: &লেখা) -> বুল {
+  ধরো বদলানো info: ফাইলতথ্য = ফাইলতথ্য_নতুন();
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = ফাইল_তথ্য(path, &বদলানো info);
+  যদি ফাইলতথ্য_ডির_কি(&info) { ফেরত সত্য; }
+  ফেরত মিথ্যা;
+}
+কাজ পথ_ফাইল_কি(path: &লেখা) -> বুল {
+  ধরো বদলানো info: ফাইলতথ্য = ফাইলতথ্য_নতুন();
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = ফাইল_তথ্য(path, &বদলানো info);
+  যদি ফাইলতথ্য_ফাইল_কি(&info) { ফেরত সত্য; }
+  ফেরত মিথ্যা;
+}
+কাজ পথ_লিংক_কি(path: &লেখা) -> বুল {
+  ধরো বদলানো info: ফাইলতথ্য = ফাইলতথ্য_নতুন();
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = ফাইল_তথ্য_লিংক(path, &বদলানো info);
+  যদি ফাইলতথ্য_লিংক_কি(&info) { ফেরত সত্য; }
+  ফেরত মিথ্যা;
+}
+কাঠামো ডিরপাঠক { গোপন অবস্থা: সংখ্যা }
+কাজ ডিরপাঠক_নতুন() -> ডিরপাঠক { ফেরত ডিরপাঠক { অবস্থা: 0 }; }
+কাজ ডির_খোলো(path: &লেখা, d: &বদলানো ডিরপাঠক) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো st: সংখ্যা = fs_i_dir_open(লেখাঠিকানা(path));
+    যদি st < 0 { ফেরত ভুল(st); }
+    d.অবস্থা = st;
+    ফেরত ঠিক(0);
+  }
+}
+কাজ ডির_পরবর্তী(d: &বদলানো ডিরপাঠক, name: &বদলানো নিজলেখা) -> ফলাফল<বুল, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = fs_i_dir_next(d.অবস্থা, ধারের_ঠিকানা(name));
+    যদি r < 0 { ফেরত ভুল(r); }
+    যদি r == 0 { ফেরত ঠিক(মিথ্যা); }
+    ফেরত ঠিক(সত্য);
+  }
+}
+কাজ ডির_প্রকার(d: &ডিরপাঠক) -> সংখ্যা {
+  অনিরাপদ {
+    যদি d.অবস্থা == 0 { ফেরত 0; }
+    ফেরত পড়ো৬৪(d.অবস্থা, 3);
+  }
+}
+কাজ ডির_ইনোড(d: &ডিরপাঠক) -> সংখ্যা {
+  অনিরাপদ {
+    যদি d.অবস্থা == 0 { ফেরত 0; }
+    ফেরত পড়ো৬৪(d.অবস্থা, 4);
+  }
+}
+কাজ ডির_বন্ধ(d: &বদলানো ডিরপাঠক) -> সংখ্যা {
+  ধরো r: সংখ্যা = fs_i_dir_close(d.অবস্থা);
+  d.অবস্থা = 0;
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য ডিরপাঠক {
+কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: সংখ্যা = fs_i_dir_close(আমি.অবস্থা); আমি.অবস্থা = 0; ফেরত r; }
+}
+কাজ ডির_তালিকা(path: &লেখা, names: &বদলানো ভেক্টর<নিজলেখা>) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো d: ডিরপাঠক = ডিরপাঠক_নতুন();
+  ধরো opened: ফলাফল<সংখ্যা, সংখ্যা> = ডির_খোলো(path, &বদলানো d);
+  মেলাও opened { ঠিক(v) => { } ভুল(e) => { ফেরত ভুল(e); } }
+  ধরো বদলানো count: সংখ্যা = 0;
+  ধরো বদলানো go: সংখ্যা = 1;
+  যতক্ষণ go == 1 {
+    ধরো বদলানো name: নিজলেখা = নিজলেখা_নতুন();
+    ধরো step: ফলাফল<বুল, সংখ্যা> = ডির_পরবর্তী(&বদলানো d, &বদলানো name);
+    ধরো বদলানো more: সংখ্যা = 0;
+    মেলাও step { ঠিক(v) => { যদি v { more = 1; } } ভুল(e) => { ধরো closed2: সংখ্যা = ডির_বন্ধ(&বদলানো d); ফেরত ভুল(e); } }
+    যদি more == 0 { go = 0; }
+    যদি more == 1 {
+      ধরো pushed: সংখ্যা = ভেক্টর_ঢোকাও_ধার(names, &name);
+      ধরো reset: সংখ্যা = নিজলেখা_শুরু(&বদলানো name);
+      count = count + 1;
+    }
+  }
+  ধরো closed: সংখ্যা = ডির_বন্ধ(&বদলানো d);
+  ফেরত ঠিক(count);
+}
+কাঠামো ফাইলপাঠক { গোপন অবস্থা: সংখ্যা }
+কাজ ফাইলপাঠক_নতুন() -> ফাইলপাঠক { ফেরত ফাইলপাঠক { অবস্থা: 0 }; }
+কাজ ফাইলপাঠক_খোলো(path: &লেখা, r: &বদলানো ফাইলপাঠক) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো st: সংখ্যা = fs_i_reader_open(লেখাঠিকানা(path));
+    যদি st < 0 { ফেরত ভুল(st); }
+    r.অবস্থা = st;
+    ফেরত ঠিক(0);
+  }
+}
+কাজ ফাইলপাঠক_পড়ো(r: &বদলানো ফাইলপাঠক, out: &বদলানো নিজলেখা, cap: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো got: সংখ্যা = fs_i_reader_read(r.অবস্থা, ধারের_ঠিকানা(out), cap);
+    যদি got < 0 { ফেরত ভুল(got); }
+    ফেরত ঠিক(got);
+  }
+}
+কাজ ফাইলপাঠক_বন্ধ(r: &বদলানো ফাইলপাঠক) -> সংখ্যা {
+  ধরো x: সংখ্যা = fs_i_reader_close(r.অবস্থা);
+  r.অবস্থা = 0;
+  ফেরত x;
+}
+বাস্তবায়ন ফেলেদাও জন্য ফাইলপাঠক {
+কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: সংখ্যা = fs_i_reader_close(আমি.অবস্থা); আমি.অবস্থা = 0; ফেরত r; }
+}
+কাঠামো ফাইলমানচিত্র { গোপন ঠিকানা: সংখ্যা, গোপন আকার: সংখ্যা }
+কাজ ফাইলমানচিত্র_নতুন() -> ফাইলমানচিত্র { ফেরত ফাইলমানচিত্র { ঠিকানা: 0, আকার: 0 }; }
+কাজ ফাইলমানচিত্র_খোলো(path: &লেখা, m: &বদলানো ফাইলমানচিত্র) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = fs_i_map_open(লেখাঠিকানা(path), ধারের_ঠিকানা(m));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(m.আকার);
+  }
+}
+কাজ ফাইলমানচিত্র_দৈর্ঘ্য(m: &ফাইলমানচিত্র) -> সংখ্যা { ফেরত m.আকার; }
+কাজ ফাইলমানচিত্র_বাইট(m: &ফাইলমানচিত্র, i: সংখ্যা) -> বিকল্প<সংখ্যা> {
+  অনিরাপদ {
+    যদি i < 0 { ফেরত নেই; }
+    যদি i >= m.আকার { ফেরত নেই; }
+    ফেরত কিছু(পড়ো৮(m.ঠিকানা, i));
+  }
+}
+কাজ ফাইলমানচিত্র_নকল(m: &ফাইলমানচিত্র, start: সংখ্যা, len: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ {
+    যদি start < 0 { ফেরত মিথ্যা; }
+    যদি len < 0 { ফেরত মিথ্যা; }
+    যদি start + len > m.আকার { ফেরত মিথ্যা; }
+    যদি fs_i_str_append(ধারের_ঠিকানা(out), m.ঠিকানা + start, len) == 0 { ফেরত মিথ্যা; }
+    ফেরত সত্য;
+  }
+}
+কাজ ফাইলমানচিত্র_বন্ধ(m: &বদলানো ফাইলমানচিত্র) -> সংখ্যা {
+  ধরো r: সংখ্যা = fs_i_map_close(m.ঠিকানা, m.আকার);
+  m.ঠিকানা = 0;
+  m.আকার = 0;
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য ফাইলমানচিত্র {
+কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: সংখ্যা = fs_i_map_close(আমি.ঠিকানা, আমি.আকার); আমি.ঠিকানা = 0; আমি.আকার = 0; ফেরত r; }
+}
+কাজ যুক্তিসমূহ_গণনা() -> সংখ্যা { অনিরাপদ { ফেরত যুক্তিগণনা(); } }
+কাজ যুক্তি_দৈর্ঘ্য(i: সংখ্যা) -> সংখ্যা { ফেরত fs_i_arg_len(i); }
+কাজ যুক্তি_নকল(i: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ {
+    যদি fs_i_arg_copy(i, ধারের_ঠিকানা(out)) == 0 { ফেরত মিথ্যা; }
+    ফেরত সত্য;
+  }
+}
+কাজ যুক্তি_মিল(i: সংখ্যা, t: &লেখা) -> বুল {
+  অনিরাপদ {
+    ধরো p: সংখ্যা = fs_i_arg_ptr(i);
+    যদি p == 0 { ফেরত মিথ্যা; }
+    যদি fs_i_arg_len(i) != t.দৈর্ঘ্য() { ফেরত মিথ্যা; }
+    ধরো বদলানো j: সংখ্যা = 0;
+    যতক্ষণ j < t.দৈর্ঘ্য() {
+      যদি পড়ো৮(p, j) != পড়ো৮(লেখাঠিকানা(t), j) { ফেরত মিথ্যা; }
+      j = j + 1;
+    }
+    ফেরত সত্য;
+  }
+}
+কাজ যুক্তিসমূহ_সব(names: &বদলানো ভেক্টর<নিজলেখা>) -> সংখ্যা {
+  ধরো total: সংখ্যা = যুক্তিসমূহ_গণনা();
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < total {
+    ধরো বদলানো name: নিজলেখা = নিজলেখা_নতুন();
+    ধরো copied: বুল = যুক্তি_নকল(i, &বদলানো name);
+    ধরো pushed: সংখ্যা = ভেক্টর_ঢোকাও_ধার(names, &name);
+    ধরো reset: সংখ্যা = নিজলেখা_শুরু(&বদলানো name);
+    i = i + 1;
+  }
+  ফেরত total;
+}
+
+kathamo failtottho { gopon dhoron: songkhya, gopon akar: songkhya, gopon bodolsomoy: songkhya, gopon inode: songkhya, gopon jontro: songkhya }
+kaj failtottho_notun() -> failtottho { ferot failtottho { dhoron: 0, akar: 0, bodolsomoy: 0, inode: 0, jontro: 0 }; }
+kaj fail_tottho(path: &lekha, info: &bodlano failtottho) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = fs_i_stat(lekha_thikana(path), 1, dhar_thikana(info));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(0);
+  }
+}
+kaj fail_tottho_link(path: &lekha, info: &bodlano failtottho) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = fs_i_stat(lekha_thikana(path), 0, dhar_thikana(info));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(0);
+  }
+}
+kaj failtottho_dhoron(info: &failtottho) -> songkhya { ferot info.dhoron; }
+kaj failtottho_akar(info: &failtottho) -> songkhya { ferot info.akar; }
+kaj failtottho_bodolsomoy(info: &failtottho) -> songkhya { ferot info.bodolsomoy; }
+kaj failtottho_inode(info: &failtottho) -> songkhya { ferot info.inode; }
+kaj failtottho_jontro(info: &failtottho) -> songkhya { ferot info.jontro; }
+kaj failtottho_dir_ki(info: &failtottho) -> bul { ferot (info.dhoron & 61440) == 16384; }
+kaj failtottho_fail_ki(info: &failtottho) -> bul { ferot (info.dhoron & 61440) == 32768; }
+kaj failtottho_link_ki(info: &failtottho) -> bul { ferot (info.dhoron & 61440) == 40960; }
+kaj poth_dir_ki(path: &lekha) -> bul {
+  dhoro bodlano info: failtottho = failtottho_notun();
+  dhoro r: folafol<songkhya, songkhya> = fail_tottho(path, &bodlano info);
+  jodi failtottho_dir_ki(&info) { ferot sotto; }
+  ferot mittha;
+}
+kaj poth_fail_ki(path: &lekha) -> bul {
+  dhoro bodlano info: failtottho = failtottho_notun();
+  dhoro r: folafol<songkhya, songkhya> = fail_tottho(path, &bodlano info);
+  jodi failtottho_fail_ki(&info) { ferot sotto; }
+  ferot mittha;
+}
+kaj poth_link_ki(path: &lekha) -> bul {
+  dhoro bodlano info: failtottho = failtottho_notun();
+  dhoro r: folafol<songkhya, songkhya> = fail_tottho_link(path, &bodlano info);
+  jodi failtottho_link_ki(&info) { ferot sotto; }
+  ferot mittha;
+}
+kathamo dirpathok { gopon obostha: songkhya }
+kaj dirpathok_notun() -> dirpathok { ferot dirpathok { obostha: 0 }; }
+kaj dir_kholo(path: &lekha, d: &bodlano dirpathok) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro st: songkhya = fs_i_dir_open(lekha_thikana(path));
+    jodi st < 0 { ferot bhul(st); }
+    d.obostha = st;
+    ferot thik(0);
+  }
+}
+kaj dir_poroborti(d: &bodlano dirpathok, name: &bodlano nijlekha) -> folafol<bul, songkhya> {
+  onirapod {
+    dhoro r: songkhya = fs_i_dir_next(d.obostha, dhar_thikana(name));
+    jodi r < 0 { ferot bhul(r); }
+    jodi r == 0 { ferot thik(mittha); }
+    ferot thik(sotto);
+  }
+}
+kaj dir_prokar(d: &dirpathok) -> songkhya {
+  onirapod {
+    jodi d.obostha == 0 { ferot 0; }
+    ferot poro64(d.obostha, 3);
+  }
+}
+kaj dir_inode(d: &dirpathok) -> songkhya {
+  onirapod {
+    jodi d.obostha == 0 { ferot 0; }
+    ferot poro64(d.obostha, 4);
+  }
+}
+kaj dir_bondho(d: &bodlano dirpathok) -> songkhya {
+  dhoro r: songkhya = fs_i_dir_close(d.obostha);
+  d.obostha = 0;
+  ferot r;
+}
+bastobayon FeleDao jonno dirpathok {
+kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: songkhya = fs_i_dir_close(ami.obostha); ami.obostha = 0; ferot r; }
+}
+kaj dir_talika(path: &lekha, names: &bodlano vektor<nijlekha>) -> folafol<songkhya, songkhya> {
+  dhoro bodlano d: dirpathok = dirpathok_notun();
+  dhoro opened: folafol<songkhya, songkhya> = dir_kholo(path, &bodlano d);
+  milao opened { thik(v) => { } bhul(e) => { ferot bhul(e); } }
+  dhoro bodlano count: songkhya = 0;
+  dhoro bodlano go: songkhya = 1;
+  jotokkhon go == 1 {
+    dhoro bodlano name: nijlekha = nijlekha_notun();
+    dhoro step: folafol<bul, songkhya> = dir_poroborti(&bodlano d, &bodlano name);
+    dhoro bodlano more: songkhya = 0;
+    milao step { thik(v) => { jodi v { more = 1; } } bhul(e) => { dhoro closed2: songkhya = dir_bondho(&bodlano d); ferot bhul(e); } }
+    jodi more == 0 { go = 0; }
+    jodi more == 1 {
+      dhoro pushed: songkhya = vektor_dhokao_dhar(names, &name);
+      dhoro reset: songkhya = nijlekha_shuru(&bodlano name);
+      count = count + 1;
+    }
+  }
+  dhoro closed: songkhya = dir_bondho(&bodlano d);
+  ferot thik(count);
+}
+kathamo failpathok { gopon obostha: songkhya }
+kaj failpathok_notun() -> failpathok { ferot failpathok { obostha: 0 }; }
+kaj failpathok_kholo(path: &lekha, r: &bodlano failpathok) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro st: songkhya = fs_i_reader_open(lekha_thikana(path));
+    jodi st < 0 { ferot bhul(st); }
+    r.obostha = st;
+    ferot thik(0);
+  }
+}
+kaj failpathok_poro(r: &bodlano failpathok, out: &bodlano nijlekha, cap: songkhya) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro got: songkhya = fs_i_reader_read(r.obostha, dhar_thikana(out), cap);
+    jodi got < 0 { ferot bhul(got); }
+    ferot thik(got);
+  }
+}
+kaj failpathok_bondho(r: &bodlano failpathok) -> songkhya {
+  dhoro x: songkhya = fs_i_reader_close(r.obostha);
+  r.obostha = 0;
+  ferot x;
+}
+bastobayon FeleDao jonno failpathok {
+kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: songkhya = fs_i_reader_close(ami.obostha); ami.obostha = 0; ferot r; }
+}
+kathamo failmanchitro { gopon thikana: songkhya, gopon akar: songkhya }
+kaj failmanchitro_notun() -> failmanchitro { ferot failmanchitro { thikana: 0, akar: 0 }; }
+kaj failmanchitro_kholo(path: &lekha, m: &bodlano failmanchitro) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = fs_i_map_open(lekha_thikana(path), dhar_thikana(m));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(m.akar);
+  }
+}
+kaj failmanchitro_doirgho(m: &failmanchitro) -> songkhya { ferot m.akar; }
+kaj failmanchitro_bait(m: &failmanchitro, i: songkhya) -> bikolpo<songkhya> {
+  onirapod {
+    jodi i < 0 { ferot nei; }
+    jodi i >= m.akar { ferot nei; }
+    ferot kichu(poro8(m.thikana, i));
+  }
+}
+kaj failmanchitro_nokol(m: &failmanchitro, start: songkhya, len: songkhya, out: &bodlano nijlekha) -> bul {
+  onirapod {
+    jodi start < 0 { ferot mittha; }
+    jodi len < 0 { ferot mittha; }
+    jodi start + len > m.akar { ferot mittha; }
+    jodi fs_i_str_append(dhar_thikana(out), m.thikana + start, len) == 0 { ferot mittha; }
+    ferot sotto;
+  }
+}
+kaj failmanchitro_bondho(m: &bodlano failmanchitro) -> songkhya {
+  dhoro r: songkhya = fs_i_map_close(m.thikana, m.akar);
+  m.thikana = 0;
+  m.akar = 0;
+  ferot r;
+}
+bastobayon FeleDao jonno failmanchitro {
+kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: songkhya = fs_i_map_close(ami.thikana, ami.akar); ami.thikana = 0; ami.akar = 0; ferot r; }
+}
+kaj juktisomuho_gona() -> songkhya { onirapod { ferot jukti_gona(); } }
+kaj jukti_doirgho(i: songkhya) -> songkhya { ferot fs_i_arg_len(i); }
+kaj jukti_nokol(i: songkhya, out: &bodlano nijlekha) -> bul {
+  onirapod {
+    jodi fs_i_arg_copy(i, dhar_thikana(out)) == 0 { ferot mittha; }
+    ferot sotto;
+  }
+}
+kaj jukti_mil(i: songkhya, t: &lekha) -> bul {
+  onirapod {
+    dhoro p: songkhya = fs_i_arg_ptr(i);
+    jodi p == 0 { ferot mittha; }
+    jodi fs_i_arg_len(i) != t.doirgho() { ferot mittha; }
+    dhoro bodlano j: songkhya = 0;
+    jotokkhon j < t.doirgho() {
+      jodi poro8(p, j) != poro8(lekha_thikana(t), j) { ferot mittha; }
+      j = j + 1;
+    }
+    ferot sotto;
+  }
+}
+kaj juktisomuho_sob(names: &bodlano vektor<nijlekha>) -> songkhya {
+  dhoro total: songkhya = juktisomuho_gona();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < total {
+    dhoro bodlano name: nijlekha = nijlekha_notun();
+    dhoro copied: bul = jukti_nokol(i, &bodlano name);
+    dhoro pushed: songkhya = vektor_dhokao_dhar(names, &name);
+    dhoro reset: songkhya = nijlekha_shuru(&bodlano name);
+    i = i + 1;
+  }
+  ferot total;
+}
+
+// ---- R11: signal disposition (Linux x86-64 rt_sigaction) ----
+// Ignore/default only; installing a Pirbaba handler needs a restorer
+// trampoline and is not offered. Default SIGPIPE disposition is
+// terminate; ignore it to get -EPIPE from writes instead.
+unsafe fn fs_i_signal(signum: i64, handler: i64) -> i64 {
+  if signum < 1 { return 0 - 22; }
+  if signum > 64 { return 0 - 22; }
+  let buf: i64 = std_alloc(64);
+  if buf == 0 { return 0 - 12; }
+  let mut i: i64 = 0;
+  while i < 8 { store64(buf, i, 0); i = i + 1; }
+  store64(buf, 0, handler);
+  let r: i64 = syscall6(13, signum, buf, 0, 8, 0, 0);
+  let f: i64 = std_free(buf);
+  return r;
+}
+fn signal_ignore(signum: i64) -> bool {
+  unsafe { if fs_i_signal(signum, 1) == 0 { return true; } }
+  return false;
+}
+fn signal_default(signum: i64) -> bool {
+  unsafe { if fs_i_signal(signum, 0) == 0 { return true; } }
+  return false;
+}
+fn sigpipe_ignore() -> bool { return signal_ignore(13); }
+kaj signal_upekkha(signum: songkhya) -> bul {
+  onirapod { jodi fs_i_signal(signum, 1) == 0 { ferot sotto; } }
+  ferot mittha;
+}
+kaj signal_sadharon(signum: songkhya) -> bul {
+  onirapod { jodi fs_i_signal(signum, 0) == 0 { ferot sotto; } }
+  ferot mittha;
+}
+kaj sigpipe_upekkha() -> bul { ferot signal_upekkha(13); }
+কাজ সিগন্যাল_উপেক্ষা(signum: সংখ্যা) -> বুল {
+  অনিরাপদ { যদি fs_i_signal(signum, ১) == ০ { ফেরত সত্য; } }
+  ফেরত মিথ্যা;
+}
+কাজ সিগন্যাল_সাধারণ(signum: সংখ্যা) -> বুল {
+  অনিরাপদ { যদি fs_i_signal(signum, ০) == ০ { ফেরত সত্য; } }
+  ফেরত মিথ্যা;
+}
+কাজ সিগপাইপ_উপেক্ষা() -> বুল { ফেরত সিগন্যাল_উপেক্ষা(১৩); }
+
+// ---- R13: memchr byte scan ----
+// Word-at-a-time: one 8-byte load, bytes extracted with shifts.
+// Not SIMD (no byte-compare/shuffle in the language yet) and not
+// SWAR haszero (checked arithmetic would trap on the subtraction).
+unsafe fn fs_i_memchr(ptr: i64, len: i64, byte: i64, from: i64) -> i64 {
+  let b: i64 = byte & 255;
+  let mut i: i64 = from;
+  if i < 0 { i = 0; }
+  while i + 8 <= len {
+    let w: i64 = load64(ptr, i);
+    let mut k: i64 = 0;
+    while k < 8 {
+      if ((w >> (k * 8)) & 255) == b { return i + k; }
+      k = k + 1;
+    }
+    i = i + 8;
+  }
+  while i < len {
+    if load8(ptr, i) == b { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+fn memchr_str(text: &str, byte: i64) -> i64 {
+  unsafe { return fs_i_memchr(str_ptr(text), text.len(), byte, 0); }
+}
+fn memchr_string(text: &String, byte: i64) -> i64 {
+  unsafe { return fs_i_memchr(string_data_ptr(text), string_len(text), byte, 0); }
+}
+fn memchr_string_from(text: &String, byte: i64, from: i64) -> i64 {
+  unsafe { return fs_i_memchr(string_data_ptr(text), string_len(text), byte, from); }
+}
+kaj memchr_lekha(text: &lekha, byte: songkhya) -> songkhya {
+  onirapod { ferot fs_i_memchr(lekha_thikana(text), text.doirgho(), byte, 0); }
+}
+kaj memchr_nijlekha(text: &nijlekha, byte: songkhya) -> songkhya {
+  onirapod { ferot fs_i_memchr(nijlekha_tottho_thikana(text), nijlekha_doirgho(text), byte, 0); }
+}
+kaj memchr_nijlekha_theke(text: &nijlekha, byte: songkhya, from: songkhya) -> songkhya {
+  onirapod { ferot fs_i_memchr(nijlekha_tottho_thikana(text), nijlekha_doirgho(text), byte, from); }
+}
+কাজ মেমচর_লেখা(text: &লেখা, byte: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ফেরত fs_i_memchr(লেখাঠিকানা(text), text.দৈর্ঘ্য(), byte, ০); }
+}
+কাজ মেমচর_নিজলেখা(text: &নিজলেখা, byte: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ফেরত fs_i_memchr(নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), byte, ০); }
+}
+কাজ মেমচর_নিজলেখা_থেকে(text: &নিজলেখা, byte: সংখ্যা, from: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ফেরত fs_i_memchr(নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), byte, from); }
+}

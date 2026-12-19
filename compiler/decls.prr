@@ -125,6 +125,7 @@ decl unsafe fn tr_dyn_call(g: i64, vidx: i64, off: i64, ln: i64, moff: i64, mln:
 decl unsafe fn tr_emit_vtables(g: i64) -> i64;
 decl unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64;
 decl unsafe fn backend_compile_lib(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64;
+decl unsafe fn mod_register_path(g: i64, fid: i64, ptr: i64, len: i64) -> i64;
 decl unsafe fn pp_init(g: i64, outbuf: i64) -> i64;
 decl unsafe fn pp_die(g: i64, kind: i64) -> i64;
 decl unsafe fn pp_out_c(g: i64, c: i64) -> i64;
@@ -167,6 +168,11 @@ decl unsafe fn ce_braced(g: i64, exec: i64) -> i64;
 decl unsafe fn ce_stmt(g: i64, bound: i64) -> i64;
 decl unsafe fn pp_macro_def(g: i64, buf: i64, i0: i64, end: i64, is_rules: i64) -> i64;
 decl unsafe fn pp_macro_invoke(g: i64, buf: i64, ns: i64, ne: i64, end: i64) -> i64;
+decl unsafe fn pp_is_reserved(buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_reserved_die(g: i64, buf: i64, i: i64, len: i64) -> i64;
+decl unsafe fn pp_prev_word(g: i64, buf: i64, i: i64) -> i64;
+decl unsafe fn pp_find_static(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_static_item(g: i64, buf: i64, i0: i64, end: i64) -> i64;
 decl unsafe fn pp_const_item(g: i64, buf: i64, i0: i64, end: i64) -> i64;
 decl unsafe fn pp_const_fn(g: i64, buf: i64, i0: i64, end: i64) -> i64;
 decl unsafe fn pp_emit_mangled(g: i64, buf: i64, off: i64, len: i64) -> i64;
@@ -300,6 +306,31 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   let mut col: i64 = 1;
   let mut i: i64 = 0;
   let pos: i64 = load64(g, 0);
+  // R9: original file:line:col via splice segment table when the
+  // position is in preprocessed source; generated arena positions
+  // fall back to expanded line:col.
+  let mut pfid: i64 = 0 - 1;
+  let mut segstart: i64 = 0;
+  if pos < 4000000 {
+    if load64(g, 490) != 0 {
+      let mut si2: i64 = 0;
+      while si2 < load64(g, 491) {
+        if pos >= load64(load64(g, 490), si2 * 3) {
+          if pos < load64(load64(g, 490), si2 * 3 + 1) {
+            pfid = load64(load64(g, 490), si2 * 3 + 2);
+            segstart = load64(load64(g, 490), si2 * 3);
+            if load64(g, 278) != 0 {
+              line = load64(load64(g, 278), si2 * 2);
+              col = load64(load64(g, 278), si2 * 2 + 1);
+            }
+            si2 = load64(g, 491);
+          }
+        }
+        si2 = si2 + 1;
+      }
+    }
+  }
+  i = segstart;
   while i < pos {
     if i < load64(g, 1) {
       let c: i64 = load8(load64(g, 2), i);
@@ -312,9 +343,57 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
     i = i + 1;
   }
   wr2(g, str_ptr("error at "));
+  if pfid >= 0 {
+    if load64(g, 279) != 0 {
+      if pfid < 256 {
+        let plen: i64 = load64(load64(g, 279), pfid * 2 + 1);
+        if plen > 0 {
+          let pw: i64 = syscall(1, 2, load64(g, 279) + 4096 + load64(load64(g, 279), pfid * 2), plen);
+          wr2(g, str_ptr(":"));
+        }
+      }
+    }
+  }
   wr2num(g, line);
   wr2(g, str_ptr(":"));
   wr2num(g, col);
+  // source snippet + caret (preprocessed text of the original line)
+  if pfid >= 0 {
+    if pos < load64(g, 1) {
+      let mut ls: i64 = pos;
+      while ls > segstart {
+        if load8(load64(g, 2), ls - 1) == 10 { break; }
+        ls = ls - 1;
+      }
+      let mut le: i64 = pos;
+      let mut lgo: i64 = 1;
+      while lgo == 1 {
+        if le >= load64(g, 1) { lgo = 0; }
+        if lgo == 1 {
+          if load8(load64(g, 2), le) == 10 { lgo = 0; }
+          if lgo == 1 { le = le + 1; }
+        }
+      }
+      if le - ls > 0 {
+        if le - ls <= 240 {
+          wr2(g, str_ptr("\n  "));
+          let sw: i64 = syscall(1, 2, load64(g, 2) + ls, le - ls);
+          wr2(g, str_ptr("\n  "));
+          let mut ci2: i64 = ls;
+          while ci2 < pos {
+            let cc: i64 = load8(load64(g, 2), ci2);
+            if cc == 9 { wr2(g, str_ptr("\t")); }
+            if cc != 9 {
+              if cc < 128 { wr2(g, str_ptr(" ")); }
+              if cc >= 192 { wr2(g, str_ptr(" ")); }
+            }
+            ci2 = ci2 + 1;
+          }
+          wr2(g, str_ptr("^"));
+        }
+      }
+    }
+  }
   wr2(g, str_ptr("\nEN: "));
   if kind == 0 { wr2(g, str_ptr("syntax error")); }
   if kind == 1 { wr2(g, str_ptr("type mismatch")); }

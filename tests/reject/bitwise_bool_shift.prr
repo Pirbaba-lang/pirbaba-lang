@@ -1,0 +1,5 @@
+fn main() -> i64 {
+  let t: bool = true;
+  let u: bool = t << 1;
+  return 42;
+}

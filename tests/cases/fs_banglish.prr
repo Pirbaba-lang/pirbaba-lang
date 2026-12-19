@@ -1,0 +1,48 @@
+// R1/R3/R4/R5: dir talika, stat/lstat, chunked reader, mmap, argv.
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro bodlano info: failtottho = failtottho_notun();
+  dhoro r1: folafol<songkhya, songkhya> = fail_tottho("README.md", &bodlano info);
+  milao r1 { thik(v) => { } bhul(e) => { ferot 1; } }
+  jodi failtottho_fail_ki(&info) == mittha { ferot 2; }
+  jodi failtottho_akar(&info) <= 0 { ferot 3; }
+  jodi failtottho_inode(&info) == 0 { ferot 3; }
+  jodi poth_dir_ki("std") == mittha { ferot 4; }
+  jodi poth_fail_ki("std") { ferot 5; }
+  dhoro bodlano names: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro r2: folafol<songkhya, songkhya> = dir_talika("std", &bodlano names);
+  milao r2 { thik(n) => { jodi n < 10 { ferot 6; } } bhul(e) => { ferot 6; } }
+  jodi vektor_doirgho(&names) < 10 { ferot 7; }
+  dhoro bodlano d: dirpathok = dirpathok_notun();
+  dhoro r3: folafol<songkhya, songkhya> = dir_kholo("std", &bodlano d);
+  milao r3 { thik(v) => { } bhul(e) => { ferot 8; } }
+  dhoro bodlano name: nijlekha = nijlekha_notun();
+  dhoro r4: folafol<bul, songkhya> = dir_poroborti(&bodlano d, &bodlano name);
+  milao r4 { thik(more) => { jodi more == mittha { ferot 9; } } bhul(e) => { ferot 9; } }
+  jodi nijlekha_doirgho(&name) == 0 { ferot 10; }
+  jodi dir_inode(&d) == 0 { ferot 11; }
+  dhoro dc: songkhya = dir_bondho(&bodlano d);
+  dhoro bodlano rd: failpathok = failpathok_notun();
+  dhoro r5: folafol<songkhya, songkhya> = failpathok_kholo("README.md", &bodlano rd);
+  milao r5 { thik(v) => { } bhul(e) => { ferot 12; } }
+  dhoro bodlano chunk: nijlekha = nijlekha_notun();
+  dhoro r6: folafol<songkhya, songkhya> = failpathok_poro(&bodlano rd, &bodlano chunk, 4);
+  milao r6 { thik(n) => { jodi n != 4 { ferot 13; } } bhul(e) => { ferot 13; } }
+  jodi lekha_mil(&chunk, "# Pi") == mittha { ferot 14; }
+  dhoro bodlano m: failmanchitro = failmanchitro_notun();
+  dhoro r7: folafol<songkhya, songkhya> = failmanchitro_kholo("README.md", &bodlano m);
+  milao r7 { thik(n) => { jodi n != failtottho_akar(&info) { ferot 15; } } bhul(e) => { ferot 15; } }
+  dhoro b0: bikolpo<songkhya> = failmanchitro_bait(&m, 0);
+  milao b0 { kichu(b) => { jodi b != 35 { ferot 16; } } nei => { ferot 16; } }
+  dhoro bodlano piece: nijlekha = nijlekha_notun();
+  jodi failmanchitro_nokol(&m, 2, 7, &bodlano piece) == mittha { ferot 17; }
+  jodi lekha_mil(&piece, "Pirbaba") == mittha { ferot 18; }
+  jodi juktisomuho_gona() < 1 { ferot 19; }
+  jodi jukti_doirgho(9999) != 0 - 1 { ferot 20; }
+  dhoro bodlano a0: nijlekha = nijlekha_notun();
+  jodi jukti_nokol(0, &bodlano a0) == mittha { ferot 21; }
+  jodi nijlekha_doirgho(&a0) != jukti_doirgho(0) { ferot 22; }
+  dhoro bodlano all: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  jodi juktisomuho_sob(&bodlano all) != juktisomuho_gona() { ferot 23; }
+  ferot 42;
+}

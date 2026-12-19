@@ -9,7 +9,35 @@
 // 166 rodbase 167 bssbase 168 numlabs 169 nnumlabs 170 elfmode
 // 171 elfbuf. Operand A slots 200.., B 220.., mnemonic 240/241.
 unsafe fn asm_die(g: i64) -> i64 {
-  wr2(g, str_ptr("EN: assembler error\nBN: অ্যাসেম্বলারে ভুল\nBanglish: assembler-e bhul\n"));
+  // R8: locate the failure in the emitted asm (line + text) so a
+  // codegen/assembler mismatch is debuggable, never unlocated.
+  let buf: i64 = load64(g, 150);
+  let len: i64 = load64(g, 151);
+  let mut pos: i64 = load64(g, 152);
+  if pos > len { pos = len; }
+  if pos < 0 { pos = 0; }
+  let mut line: i64 = 1;
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < pos {
+    if load8(buf, i) == 10 { line = line + 1; start = i + 1; }
+    i = i + 1;
+  }
+  let mut end: i64 = start;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if end < len {
+      if load8(buf, end) != 10 { end = end + 1; go = 1; }
+    }
+  }
+  wr2(g, str_ptr("error at asm:"));
+  wr2num(g, line);
+  wr2(g, str_ptr(": "));
+  if end > start {
+    let w: i64 = syscall(1, 2, buf + start, end - start);
+  }
+  wr2(g, str_ptr("\nEN: assembler error (compiler bug: emitted asm rejected)\nBN: অ্যাসেম্বলারে ভুল (কম্পাইলার বাগ: তৈরি asm গৃহীত হয়নি)\nBanglish: assembler-e bhul (compiler bug: toiri asm grihito hoyni)\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
 }

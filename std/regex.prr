@@ -1,0 +1,1291 @@
+use alloc;
+use io;
+use string;
+// Pirbaba std: regex (EN/BN/Banglish 1:1:1), Thompson NFA / Pike VM,
+// byte-oriented, linear-time search (no backtracking). Upstreamed
+// from pirbaba-ripgrep's engine. Syntax: literal, ., *, +, ?, [abc],
+// [^abc], [a-z], ^, $, |, (), (?:...), (?i), {m,n} {m,} {m} {,n}
+// (m,n <= 255), \d \w \s \D \W \S, \b \B, escapes \n \t \r
+// and escaped punctuation. . does not match newline; ^/$ are line
+// anchors. No capture groups. Pattern length <= 8192 bytes.
+// find returns the leftmost-longest span (byte offsets).
+
+// regex_i_engine.prr -- Thompson NFA regex engine (Pike VM), byte-oriented.
+// API: regex_i_compile(pat, patlen) -> prog addr (std_alloc) ba 0 parse bhul-e;
+//      regex_i_search(prog, text, textlen, icase) -> 1 match (jekono jaygay), 0 na_tmp.
+// Support: literal, ., *, +, ?, [abc], [^abc], [a-z], ^, $, |, (),
+//          \d \w \s \D \W \S \. \* \\ \n \t \r, \b \B, (?:...), (?i).
+// {m,n} {m,} {m} {,n} support ache (m,n <= 255, AST expansion). ^ line-er shuru, $ line-er shesh
+// (text-e \n thakle tar age/poreo), . \n match kore na_tmp.
+//
+// Prog buffer (songkhya word): header 24 word, tarpor state-gulo,
+// tarpor scratch (visited / clist / nlist / stack).
+// Header: 0 magic, 1 nstates, 2 start, 3 maxstates, 4 pat, 5 patlen,
+//   6 pos (parse), 7 err, 8 scratch_off, 9 gen, 10 ast, 11 nnodes,
+//   12 maxnodes, 13 text, 14 textlen, 15 pat_icase, 16 eff_icase.
+// State/node: 12 word -- 0 op/type, 1 outm/baam, 2 out2/daan_dik, 3 argm,
+//   4..11 class bitmap (8 x 32 bit = 256 byte).
+// Op/type: 1 CHAR, 2 ANY, 3 CLASS, 4 BOL, 5 EOL, 6 WB, 7 NWB,
+//   8 EMPTY, 9 CONCAT, 10 ALT, 11 STAR, 12 PLUS, 13 QUEST,
+//   20 SPLIT, 21 JMP, 22 MATCH.
+
+ghoshona kaj regex_i_parse_alt(p: songkhya) -> songkhya;
+ghoshona kaj regex_i_parse_atom(p: songkhya) -> songkhya;
+
+// ---- kancha memory access (onirapod bhitore) ----
+onirapod kaj regex_i_ld(p: songkhya, i: songkhya) -> songkhya {
+  onirapod { ferot poro64(p, i); }
+}
+onirapod kaj regex_i_st(p: songkhya, i: songkhya, v: songkhya) -> songkhya {
+  onirapod { dhoro t: songkhya = lekho64(p, i, v); }
+  ferot v;
+}
+onirapod kaj regex_i_byte(ptr: songkhya, i: songkhya) -> songkhya {
+  onirapod { ferot poro8(ptr, i); }
+}
+onirapod kaj regex_i_zero(p: songkhya, off: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n {
+    dhoro t: songkhya = regex_i_st(p, off + i, 0);
+    i = i + 1;
+  }
+  ferot 0;
+}
+
+// ---- state access ----
+onirapod kaj regex_i_sget(p: songkhya, s: songkhya, f: songkhya) -> songkhya {
+  ferot regex_i_ld(p, 24 + s * 12 + f);
+}
+onirapod kaj regex_i_sset(p: songkhya, s: songkhya, f: songkhya, v: songkhya) -> songkhya {
+  ferot regex_i_st(p, 24 + s * 12 + f, v);
+}
+onirapod kaj regex_i_new_state(p: songkhya, op: songkhya, outm: songkhya, out2: songkhya, argm: songkhya) -> songkhya {
+  dhoro n: songkhya = regex_i_ld(p, 1);
+  jodi n >= regex_i_ld(p, 3) {
+    dhoro t: songkhya = regex_i_st(p, 7, 1);
+    ferot 0 - 1;
+  }
+  dhoro z: songkhya = regex_i_zero(p, 24 + n * 12, 12);
+  dhoro a: songkhya = regex_i_sset(p, n, 0, op);
+  dhoro b: songkhya = regex_i_sset(p, n, 1, outm);
+  dhoro c: songkhya = regex_i_sset(p, n, 2, out2);
+  dhoro d: songkhya = regex_i_sset(p, n, 3, argm);
+  dhoro e: songkhya = regex_i_st(p, 1, n + 1);
+  ferot n;
+}
+
+// ---- AST node access (ast buffer header 10-e) ----
+onirapod kaj regex_i_nget(p: songkhya, s: songkhya, f: songkhya) -> songkhya {
+  ferot regex_i_ld(regex_i_ld(p, 10), s * 12 + f);
+}
+onirapod kaj regex_i_nset(p: songkhya, s: songkhya, f: songkhya, v: songkhya) -> songkhya {
+  ferot regex_i_st(regex_i_ld(p, 10), s * 12 + f, v);
+}
+onirapod kaj regex_i_node(p: songkhya, ty: songkhya, baam: songkhya, daan_dik: songkhya, argm: songkhya) -> songkhya {
+  dhoro n: songkhya = regex_i_ld(p, 11);
+  jodi n >= regex_i_ld(p, 12) {
+    dhoro t: songkhya = regex_i_st(p, 7, 1);
+    ferot 0 - 1;
+  }
+  dhoro z: songkhya = regex_i_zero(regex_i_ld(p, 10), n * 12, 12);
+  dhoro a: songkhya = regex_i_nset(p, n, 0, ty);
+  dhoro b: songkhya = regex_i_nset(p, n, 1, baam);
+  dhoro c: songkhya = regex_i_nset(p, n, 2, daan_dik);
+  dhoro d: songkhya = regex_i_nset(p, n, 3, argm);
+  dhoro e: songkhya = regex_i_st(p, 11, n + 1);
+  ferot n;
+}
+onirapod kaj regex_i_err(p: songkhya) -> songkhya {
+  dhoro t: songkhya = regex_i_st(p, 7, 1);
+  ferot 0 - 1;
+}
+
+// ---- byte shreni (class) ----
+onirapod kaj regex_i_is_digit(c: songkhya) -> songkhya {
+  jodi c >= 48 { jodi c <= 57 { ferot 1; } }
+  ferot 0;
+}
+onirapod kaj regex_i_is_word(c: songkhya) -> songkhya {
+  jodi regex_i_is_digit(c) == 1 { ferot 1; }
+  jodi c >= 65 { jodi c <= 90 { ferot 1; } }
+  jodi c >= 97 { jodi c <= 122 { ferot 1; } }
+  jodi c == 95 { ferot 1; }
+  ferot 0;
+}
+onirapod kaj regex_i_is_space(c: songkhya) -> songkhya {
+  jodi c == 32 { ferot 1; }
+  jodi c >= 9 { jodi c <= 13 { ferot 1; } }
+  ferot 0;
+}
+// kind: d/w/s/D/W/S (100/119/115/68/87/83)
+onirapod kaj regex_i_class_match(kind: songkhya, c: songkhya) -> songkhya {
+  dhoro bodlano m: songkhya = 0;
+  jodi kind == 100 { m = regex_i_is_digit(c); }
+  jodi kind == 68 { m = regex_i_is_digit(c); }
+  jodi kind == 119 { m = regex_i_is_word(c); }
+  jodi kind == 87 { m = regex_i_is_word(c); }
+  jodi kind == 115 { m = regex_i_is_space(c); }
+  jodi kind == 83 { m = regex_i_is_space(c); }
+  jodi kind < 97 { ferot 1 - m; }
+  ferot m;
+}
+onirapod kaj regex_i_is_class_kind(c: songkhya) -> songkhya {
+  jodi c == 100 { ferot 1; }
+  jodi c == 68 { ferot 1; }
+  jodi c == 119 { ferot 1; }
+  jodi c == 87 { ferot 1; }
+  jodi c == 115 { ferot 1; }
+  jodi c == 83 { ferot 1; }
+  ferot 0;
+}
+// escape akkhor -> byte, ba -1 (ojana alphanumeric escape)
+onirapod kaj regex_i_escape_char(c: songkhya) -> songkhya {
+  jodi c == 110 { ferot 10; }
+  jodi c == 116 { ferot 9; }
+  jodi c == 114 { ferot 13; }
+  jodi c == 102 { ferot 12; }
+  jodi c == 118 { ferot 11; }
+  jodi c == 48 { ferot 0; }
+  jodi regex_i_is_word(c) == 1 { ferot 0 - 1; }
+  ferot c;
+}
+onirapod kaj regex_i_fold(c: songkhya) -> songkhya {
+  jodi c >= 65 { jodi c <= 90 { ferot c + 32; } }
+  ferot c;
+}
+onirapod kaj regex_i_swap_case(c: songkhya) -> songkhya {
+  jodi c >= 65 { jodi c <= 90 { ferot c + 32; } }
+  jodi c >= 97 { jodi c <= 122 { ferot c - 32; } }
+  ferot c;
+}
+
+// ---- class bitmap (AST node-e) ----
+onirapod kaj regex_i_pow2(n: songkhya) -> songkhya {
+  dhoro bodlano r: songkhya = 1;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n { r = r * 2; i = i + 1; }
+  ferot r;
+}
+// header 20-te pow2 table (32 word), compile-e banao; na thakle hisab
+onirapod kaj regex_i_pow2_fast(p: songkhya, n: songkhya) -> songkhya {
+  dhoro tbl: songkhya = regex_i_ld(p, 20);
+  jodi tbl == 0 { ferot regex_i_pow2(n); }
+  ferot regex_i_ld(tbl, n);
+}
+onirapod kaj regex_i_bm_set(p: songkhya, node: songkhya, c: songkhya) -> songkhya {
+  dhoro w: songkhya = 4 + c / 32;
+  dhoro old: songkhya = regex_i_nget(p, node, w);
+  dhoro bit: songkhya = regex_i_pow2_fast(p, c % 32);
+  jodi (old / bit) % 2 == 1 { ferot old; }
+  ferot regex_i_nset(p, node, w, old + bit);
+}
+onirapod kaj regex_i_bm_range(p: songkhya, node: songkhya, lo: songkhya, hi: songkhya) -> songkhya {
+  dhoro bodlano c: songkhya = lo;
+  jotokkhon c <= hi {
+    dhoro t: songkhya = regex_i_bm_set(p, node, c);
+    c = c + 1;
+  }
+  ferot 0;
+}
+onirapod kaj regex_i_bm_class(p: songkhya, node: songkhya, kind: songkhya) -> songkhya {
+  dhoro bodlano c: songkhya = 0;
+  jotokkhon c < 256 {
+    jodi regex_i_class_match(kind, c) == 1 {
+      dhoro t: songkhya = regex_i_bm_set(p, node, c);
+    }
+    c = c + 1;
+  }
+  ferot 0;
+}
+onirapod kaj regex_i_bm_negate(p: songkhya, node: songkhya) -> songkhya {
+  dhoro bodlano w: songkhya = 0;
+  jotokkhon w < 8 {
+    dhoro old: songkhya = regex_i_nget(p, node, 4 + w);
+    dhoro t: songkhya = regex_i_nset(p, node, 4 + w, 4294967295 - old);
+    w = w + 1;
+  }
+  ferot 0;
+}
+
+// ---- parser sahajjo ----
+onirapod kaj regex_i_peek_at(p: songkhya, off: songkhya) -> songkhya {
+  dhoro pos: songkhya = regex_i_ld(p, 6) + off;
+  jodi pos >= regex_i_ld(p, 5) { ferot 0 - 1; }
+  ferot regex_i_byte(regex_i_ld(p, 4), pos);
+}
+onirapod kaj regex_i_peek(p: songkhya) -> songkhya {
+  ferot regex_i_peek_at(p, 0);
+}
+onirapod kaj regex_i_next(p: songkhya) -> songkhya {
+  dhoro c: songkhya = regex_i_peek(p);
+  jodi c >= 0 {
+    dhoro t: songkhya = regex_i_st(p, 6, regex_i_ld(p, 6) + 1);
+  }
+  ferot c;
+}
+// ekhane {m,n} dhoroner brace ache kina (thakle compile 0)
+onirapod kaj regex_i_brace_quant(p: songkhya) -> songkhya {
+  jodi regex_i_peek(p) != 123 { ferot 0; }
+  jodi regex_i_is_digit(regex_i_peek_at(p, 1)) == 1 { ferot 1; }
+  jodi regex_i_peek_at(p, 1) == 44 {
+    jodi regex_i_is_digit(regex_i_peek_at(p, 2)) == 1 { ferot 1; }
+  }
+  ferot 0;
+}
+
+// class-er ekta item: >=0 byte, -2 \d jatiyo merge hoyeche, -1 bhul
+onirapod kaj regex_i_class_item(p: songkhya, node: songkhya) -> songkhya {
+  dhoro c: songkhya = regex_i_next(p);
+  jodi c < 0 { ferot regex_i_err(p); }
+  jodi c != 92 { ferot c; }
+  dhoro e: songkhya = regex_i_next(p);
+  jodi e < 0 { ferot regex_i_err(p); }
+  jodi regex_i_is_class_kind(e) == 1 {
+    dhoro t: songkhya = regex_i_bm_class(p, node, e);
+    ferot 0 - 2;
+  }
+  jodi e == 98 { ferot 8; }
+  dhoro d: songkhya = regex_i_escape_char(e);
+  jodi d < 0 { ferot regex_i_err(p); }
+  ferot d;
+}
+// [ ... ] parse; dhukte peek '['
+onirapod kaj regex_i_parse_class(p: songkhya) -> songkhya {
+  dhoro bodlano negate: songkhya = 0;
+  dhoro bodlano first: songkhya = 1;
+  dhoro bodlano done: songkhya = 0;
+  dhoro open: songkhya = regex_i_next(p);
+  jodi regex_i_peek(p) == 94 {
+    dhoro t: songkhya = regex_i_next(p);
+    negate = 1;
+  }
+  dhoro node: songkhya = regex_i_node(p, 3, 0 - 1, 0 - 1, 0);
+  jodi node < 0 { ferot 0 - 1; }
+  jotokkhon done == 0 {
+    dhoro c: songkhya = regex_i_peek(p);
+    jodi c < 0 { ferot regex_i_err(p); }
+    jodi c == 93 {
+      jodi first == 0 {
+        dhoro t: songkhya = regex_i_next(p);
+        done = 1;
+      }
+    }
+    jodi done == 0 {
+      dhoro lo: songkhya = regex_i_class_item(p, node);
+      jodi lo == 0 - 1 { ferot 0 - 1; }
+      jodi lo >= 0 {
+        dhoro bodlano ranged: songkhya = 0;
+        jodi regex_i_peek(p) == 45 {
+          jodi regex_i_peek_at(p, 1) >= 0 {
+            jodi regex_i_peek_at(p, 1) != 93 {
+              dhoro dash: songkhya = regex_i_next(p);
+              dhoro hi: songkhya = regex_i_class_item(p, node);
+              jodi hi < 0 { ferot regex_i_err(p); }
+              jodi hi < lo { ferot regex_i_err(p); }
+              dhoro r: songkhya = regex_i_bm_range(p, node, lo, hi);
+              ranged = 1;
+            }
+          }
+        }
+        jodi ranged == 0 {
+          dhoro s: songkhya = regex_i_bm_set(p, node, lo);
+        }
+      }
+      first = 0;
+    }
+  }
+  jodi negate == 1 {
+    dhoro t: songkhya = regex_i_bm_negate(p, node);
+  }
+  // argm = negate flag: icase-e [^a] jeno 'A'-o na_tmp match kore
+  dhoro na_tmp: songkhya = regex_i_nset(p, node, 3, negate);
+  ferot node;
+}
+// \ er porer akkhor e theke node
+onirapod kaj regex_i_escape_node(p: songkhya, e: songkhya) -> songkhya {
+  jodi regex_i_is_class_kind(e) == 1 {
+    dhoro node: songkhya = regex_i_node(p, 3, 0 - 1, 0 - 1, 0);
+    jodi node < 0 { ferot 0 - 1; }
+    dhoro t: songkhya = regex_i_bm_class(p, node, e);
+    ferot node;
+  }
+  jodi e == 98 { ferot regex_i_node(p, 6, 0 - 1, 0 - 1, 0); }
+  jodi e == 66 { ferot regex_i_node(p, 7, 0 - 1, 0 - 1, 0); }
+  jodi e == 65 { ferot regex_i_node(p, 4, 0 - 1, 0 - 1, 0); }
+  jodi e == 122 { ferot regex_i_node(p, 5, 0 - 1, 0 - 1, 0); }
+  dhoro c: songkhya = regex_i_escape_char(e);
+  jodi c < 0 { ferot regex_i_err(p); }
+  ferot regex_i_node(p, 1, 0 - 1, 0 - 1, c);
+}
+// ( er pore (?...) ongsho; ferot 1 group, 0 khali (?i), -1 bhul
+onirapod kaj regex_i_group_prefix(p: songkhya) -> songkhya {
+  jodi regex_i_peek(p) != 63 { ferot 1; }
+  dhoro q: songkhya = regex_i_next(p);
+  jodi regex_i_peek(p) == 58 {
+    dhoro t: songkhya = regex_i_next(p);
+    ferot 1;
+  }
+  jodi regex_i_peek(p) == 105 {
+    dhoro t: songkhya = regex_i_next(p);
+    dhoro s: songkhya = regex_i_st(p, 15, 1);
+    jodi regex_i_peek(p) == 58 {
+      dhoro u: songkhya = regex_i_next(p);
+      ferot 1;
+    }
+    jodi regex_i_peek(p) == 41 {
+      dhoro u: songkhya = regex_i_next(p);
+      ferot 0;
+    }
+  }
+  ferot regex_i_err(p);
+}
+onirapod kaj regex_i_parse_atom(p: songkhya) -> songkhya {
+  dhoro c: songkhya = regex_i_peek(p);
+  jodi c == 40 {
+    dhoro t: songkhya = regex_i_next(p);
+    dhoro g: songkhya = regex_i_group_prefix(p);
+    jodi g < 0 { ferot 0 - 1; }
+    jodi g == 0 { ferot regex_i_node(p, 8, 0 - 1, 0 - 1, 0); }
+    dhoro node: songkhya = regex_i_parse_alt(p);
+    jodi node < 0 { ferot 0 - 1; }
+    jodi regex_i_peek(p) != 41 { ferot regex_i_err(p); }
+    dhoro u: songkhya = regex_i_next(p);
+    ferot node;
+  }
+  jodi c == 91 { ferot regex_i_parse_class(p); }
+  jodi c == 46 {
+    dhoro t: songkhya = regex_i_next(p);
+    ferot regex_i_node(p, 2, 0 - 1, 0 - 1, 0);
+  }
+  jodi c == 94 {
+    dhoro t: songkhya = regex_i_next(p);
+    ferot regex_i_node(p, 4, 0 - 1, 0 - 1, 0);
+  }
+  jodi c == 36 {
+    dhoro t: songkhya = regex_i_next(p);
+    ferot regex_i_node(p, 5, 0 - 1, 0 - 1, 0);
+  }
+  jodi c == 92 {
+    dhoro t: songkhya = regex_i_next(p);
+    dhoro e: songkhya = regex_i_next(p);
+    jodi e < 0 { ferot regex_i_err(p); }
+    ferot regex_i_escape_node(p, e);
+  }
+  jodi c == 42 { ferot regex_i_err(p); }
+  jodi c == 43 { ferot regex_i_err(p); }
+  jodi c == 63 { ferot regex_i_err(p); }
+  jodi regex_i_brace_quant(p) == 1 { ferot regex_i_err(p); }
+  dhoro t: songkhya = regex_i_next(p);
+  ferot regex_i_node(p, 1, 0 - 1, 0 - 1, c);
+}
+// {m,n} expansion: atom node share kore bar bar emit hoy.
+// header 17=m, 18=n (-1 = oshim), 19=digit paoa geche kina
+onirapod kaj regex_i_brace_num(p: songkhya) -> songkhya {
+  dhoro bodlano v: songkhya = 0;
+  dhoro bodlano any: songkhya = 0;
+  jotokkhon regex_i_is_digit(regex_i_peek(p)) == 1 {
+    v = v * 10 + (regex_i_next(p) - 48);
+    any = 1;
+    jodi v > 255 { ferot 0 - 2; }
+  }
+  dhoro t: songkhya = regex_i_st(p, 19, any);
+  ferot v;
+}
+onirapod kaj regex_i_concat2(p: songkhya, a: songkhya, b: songkhya) -> songkhya {
+  jodi a == 0 - 2 { ferot b; }
+  jodi b == 0 - 2 { ferot a; }
+  ferot regex_i_node(p, 9, a, b, 0);
+}
+onirapod kaj regex_i_repeat(p: songkhya, atom: songkhya, m: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano result: songkhya = 0 - 2;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < m {
+    result = regex_i_concat2(p, result, atom);
+    jodi result < 0 { ferot 0 - 1; }
+    i = i + 1;
+  }
+  jodi n == 0 - 1 {
+    dhoro star: songkhya = regex_i_node(p, 11, atom, 0 - 1, 0);
+    jodi star < 0 { ferot 0 - 1; }
+    ferot regex_i_concat2(p, result, star);
+  }
+  dhoro extra: songkhya = n - m;
+  jodi extra == 0 {
+    jodi result == 0 - 2 { ferot regex_i_node(p, 8, 0 - 1, 0 - 1, 0); }
+    ferot result;
+  }
+  // nested optional: (a(a(a)?)?)?
+  dhoro bodlano opt: songkhya = regex_i_node(p, 13, atom, 0 - 1, 0);
+  jodi opt < 0 { ferot 0 - 1; }
+  dhoro bodlano j: songkhya = 1;
+  jotokkhon j < extra {
+    dhoro inner: songkhya = regex_i_concat2(p, atom, opt);
+    jodi inner < 0 { ferot 0 - 1; }
+    opt = regex_i_node(p, 13, inner, 0 - 1, 0);
+    jodi opt < 0 { ferot 0 - 1; }
+    j = j + 1;
+  }
+  ferot regex_i_concat2(p, result, opt);
+}
+onirapod kaj regex_i_apply_brace(p: songkhya, atom: songkhya) -> songkhya {
+  dhoro open: songkhya = regex_i_next(p);
+  dhoro bodlano m: songkhya = regex_i_brace_num(p);
+  jodi m == 0 - 2 { ferot regex_i_err(p); }
+  dhoro m_any: songkhya = regex_i_ld(p, 19);
+  dhoro bodlano n: songkhya = m;
+  jodi regex_i_peek(p) == 44 {
+    dhoro comma: songkhya = regex_i_next(p);
+    n = regex_i_brace_num(p);
+    jodi n == 0 - 2 { ferot regex_i_err(p); }
+    jodi regex_i_ld(p, 19) == 0 { n = 0 - 1; }
+  }
+  jodi regex_i_peek(p) != 125 { ferot regex_i_err(p); }
+  dhoro close: songkhya = regex_i_next(p);
+  jodi m_any == 0 {
+    jodi n == 0 - 1 { ferot regex_i_err(p); }
+    m = 0;
+  }
+  jodi n >= 0 {
+    jodi n < m { ferot regex_i_err(p); }
+  }
+  ferot regex_i_repeat(p, atom, m, n);
+}
+onirapod kaj regex_i_parse_concat(p: songkhya) -> songkhya {
+  dhoro bodlano baam: songkhya = 0 - 1;
+  dhoro bodlano have: songkhya = 0;
+  dhoro bodlano done: songkhya = 0;
+  jotokkhon done == 0 {
+    dhoro c: songkhya = regex_i_peek(p);
+    jodi c < 0 { done = 1; }
+    jodi c == 124 { done = 1; }
+    jodi c == 41 { done = 1; }
+    jodi done == 0 {
+      dhoro bodlano atom: songkhya = regex_i_parse_atom(p);
+      jodi atom < 0 { ferot 0 - 1; }
+      dhoro bodlano qdone: songkhya = 0;
+      jotokkhon qdone == 0 {
+        dhoro q: songkhya = regex_i_peek(p);
+        dhoro bodlano ty: songkhya = 0;
+        jodi q == 42 { ty = 11; }
+        jodi q == 43 { ty = 12; }
+        jodi q == 63 { ty = 13; }
+        jodi q == 123 {
+          jodi regex_i_brace_quant(p) == 1 { ty = 14; }
+        }
+        jodi ty == 0 { qdone = 1; }
+        jodi ty == 14 {
+          atom = regex_i_apply_brace(p, atom);
+          jodi atom < 0 { ferot 0 - 1; }
+          jodi regex_i_peek(p) == 63 {
+            dhoro lazy2: songkhya = regex_i_next(p);
+          }
+        }
+        jodi ty != 0 {
+          jodi ty != 14 {
+          dhoro t: songkhya = regex_i_next(p);
+          jodi regex_i_peek(p) == 63 {
+            dhoro lazy: songkhya = regex_i_next(p);
+            ty = ty + 4;
+          }
+          atom = regex_i_node(p, ty, atom, 0 - 1, 0);
+          jodi atom < 0 { ferot 0 - 1; }
+          }
+        }
+      }
+      jodi have == 0 {
+        baam = atom;
+        have = 1;
+      } nahole {
+        baam = regex_i_node(p, 9, baam, atom, 0);
+        jodi baam < 0 { ferot 0 - 1; }
+      }
+    }
+  }
+  jodi have == 0 { ferot regex_i_node(p, 8, 0 - 1, 0 - 1, 0); }
+  ferot baam;
+}
+onirapod kaj regex_i_parse_alt(p: songkhya) -> songkhya {
+  dhoro bodlano baam: songkhya = regex_i_parse_concat(p);
+  jodi baam < 0 { ferot 0 - 1; }
+  jotokkhon regex_i_peek(p) == 124 {
+    dhoro t: songkhya = regex_i_next(p);
+    dhoro daan_dik: songkhya = regex_i_parse_concat(p);
+    jodi daan_dik < 0 { ferot 0 - 1; }
+    baam = regex_i_node(p, 10, baam, daan_dik, 0);
+    jodi baam < 0 { ferot 0 - 1; }
+  }
+  ferot baam;
+}
+
+// ---- AST theke NFA (continuation: next state jana) ----
+onirapod kaj regex_i_emit_leaf(p: songkhya, node: songkhya, next: songkhya) -> songkhya {
+  dhoro ty: songkhya = regex_i_nget(p, node, 0);
+  dhoro s: songkhya = regex_i_new_state(p, ty, next, 0 - 1, regex_i_nget(p, node, 3));
+  jodi s < 0 { ferot 0 - 1; }
+  jodi ty == 3 {
+    dhoro bodlano w: songkhya = 0;
+    jotokkhon w < 8 {
+      dhoro t: songkhya = regex_i_sset(p, s, 4 + w, regex_i_nget(p, node, 4 + w));
+      w = w + 1;
+    }
+  }
+  ferot s;
+}
+onirapod kaj regex_i_emit(p: songkhya, node: songkhya, next: songkhya) -> songkhya {
+  dhoro ty: songkhya = regex_i_nget(p, node, 0);
+  dhoro baam: songkhya = regex_i_nget(p, node, 1);
+  dhoro daan_dik: songkhya = regex_i_nget(p, node, 2);
+  jodi ty == 8 { ferot next; }
+  jodi ty == 9 {
+    dhoro mid: songkhya = regex_i_emit(p, daan_dik, next);
+    jodi mid < 0 { ferot 0 - 1; }
+    ferot regex_i_emit(p, baam, mid);
+  }
+  jodi ty == 10 {
+    dhoro a: songkhya = regex_i_emit(p, baam, next);
+    jodi a < 0 { ferot 0 - 1; }
+    dhoro b: songkhya = regex_i_emit(p, daan_dik, next);
+    jodi b < 0 { ferot 0 - 1; }
+    ferot regex_i_new_state(p, 20, a, b, 0);
+  }
+  jodi ty == 11 {
+    dhoro s: songkhya = regex_i_new_state(p, 20, 0 - 1, next, 0);
+    jodi s < 0 { ferot 0 - 1; }
+    dhoro a: songkhya = regex_i_emit(p, baam, s);
+    jodi a < 0 { ferot 0 - 1; }
+    dhoro t: songkhya = regex_i_sset(p, s, 1, a);
+    ferot s;
+  }
+  jodi ty == 12 {
+    dhoro s: songkhya = regex_i_new_state(p, 20, 0 - 1, next, 0);
+    jodi s < 0 { ferot 0 - 1; }
+    dhoro a: songkhya = regex_i_emit(p, baam, s);
+    jodi a < 0 { ferot 0 - 1; }
+    dhoro t: songkhya = regex_i_sset(p, s, 1, a);
+    ferot a;
+  }
+  jodi ty == 13 {
+    dhoro a: songkhya = regex_i_emit(p, baam, next);
+    jodi a < 0 { ferot 0 - 1; }
+    ferot regex_i_new_state(p, 20, a, next, 0);
+  }
+  jodi ty == 15 {
+    dhoro s: songkhya = regex_i_new_state(p, 20, next, 0 - 1, 0);
+    jodi s < 0 { ferot 0 - 1; }
+    dhoro a: songkhya = regex_i_emit(p, baam, s);
+    jodi a < 0 { ferot 0 - 1; }
+    dhoro t: songkhya = regex_i_sset(p, s, 2, a);
+    ferot s;
+  }
+  jodi ty == 16 {
+    dhoro s: songkhya = regex_i_new_state(p, 20, next, 0 - 1, 0);
+    jodi s < 0 { ferot 0 - 1; }
+    dhoro a: songkhya = regex_i_emit(p, baam, s);
+    jodi a < 0 { ferot 0 - 1; }
+    dhoro t: songkhya = regex_i_sset(p, s, 2, a);
+    ferot a;
+  }
+  jodi ty == 17 {
+    dhoro a: songkhya = regex_i_emit(p, baam, next);
+    jodi a < 0 { ferot 0 - 1; }
+    ferot regex_i_new_state(p, 20, next, a, 0);
+  }
+  ferot regex_i_emit_leaf(p, node, next);
+}
+
+// ---- compile ----
+onirapod kaj regex_i_compile(pat: songkhya, patlen: songkhya) -> songkhya {
+  jodi patlen < 0 { ferot 0; }
+  jodi patlen > 8192 { ferot 0; }
+  jodi patlen > 0 {
+    jodi pat == 0 { ferot 0; }
+  }
+  dhoro max: songkhya = patlen * 32 + 4096;
+  dhoro scratch: songkhya = 24 + max * 12;
+  dhoro total: songkhya = scratch + max * 5 + 16;
+  dhoro p: songkhya = std_alloc(total * 8);
+  jodi p == 0 { ferot 0; }
+  dhoro ast: songkhya = std_alloc(max * 96);
+  jodi ast == 0 {
+    dhoro f: songkhya = std_free(p);
+    ferot 0;
+  }
+  dhoro z1: songkhya = regex_i_zero(p, 0, 24);
+  dhoro z2: songkhya = regex_i_zero(p, scratch, max);
+  dhoro h0: songkhya = regex_i_st(p, 0, 827364501);
+  dhoro h3: songkhya = regex_i_st(p, 3, max);
+  dhoro h4: songkhya = regex_i_st(p, 4, pat);
+  dhoro h5: songkhya = regex_i_st(p, 5, patlen);
+  dhoro h8: songkhya = regex_i_st(p, 8, scratch);
+  dhoro h10: songkhya = regex_i_st(p, 10, ast);
+  dhoro h12: songkhya = regex_i_st(p, 12, max);
+  dhoro powtbl: songkhya = std_alloc(256);
+  jodi powtbl != 0 {
+    dhoro bodlano pw: songkhya = 0;
+    jotokkhon pw < 32 {
+      dhoro pv: songkhya = regex_i_st(powtbl, pw, regex_i_pow2(pw));
+      pw = pw + 1;
+    }
+    dhoro h20: songkhya = regex_i_st(p, 20, powtbl);
+  }
+  dhoro root: songkhya = regex_i_parse_alt(p);
+  dhoro bodlano bad: songkhya = 0;
+  jodi root < 0 { bad = 1; }
+  jodi regex_i_ld(p, 7) != 0 { bad = 1; }
+  jodi regex_i_ld(p, 6) != patlen { bad = 1; }
+  dhoro bodlano start: songkhya = 0 - 1;
+  jodi bad == 0 {
+    dhoro m: songkhya = regex_i_new_state(p, 22, 0 - 1, 0 - 1, 0);
+    jodi m < 0 { bad = 1; }
+    jodi bad == 0 {
+      start = regex_i_emit(p, root, m);
+      jodi start < 0 { bad = 1; }
+    }
+  }
+  dhoro fa: songkhya = std_free(ast);
+  jodi bad == 1 {
+    dhoro fp: songkhya = std_free(p);
+    ferot 0;
+  }
+  dhoro h2: songkhya = regex_i_st(p, 2, start);
+  dhoro h9: songkhya = regex_i_st(p, 9, 0);
+  ferot p;
+}
+
+// ---- search: Pike VM ----
+onirapod kaj regex_i_at_bol(p: songkhya, pos: songkhya) -> songkhya {
+  jodi pos == 0 { ferot 1; }
+  jodi regex_i_byte(regex_i_ld(p, 13), pos - 1) == 10 { ferot 1; }
+  ferot 0;
+}
+onirapod kaj regex_i_at_eol(p: songkhya, pos: songkhya) -> songkhya {
+  dhoro len: songkhya = regex_i_ld(p, 14);
+  jodi pos >= len { ferot 1; }
+  dhoro c: songkhya = regex_i_byte(regex_i_ld(p, 13), pos);
+  jodi c == 10 { ferot 1; }
+  jodi c == 13 {
+    jodi pos + 1 >= len { ferot 1; }
+    jodi regex_i_byte(regex_i_ld(p, 13), pos + 1) == 10 { ferot 1; }
+  }
+  ferot 0;
+}
+onirapod kaj regex_i_at_wb(p: songkhya, pos: songkhya) -> songkhya {
+  dhoro bodlano lw: songkhya = 0;
+  dhoro bodlano rw: songkhya = 0;
+  jodi pos > 0 {
+    lw = regex_i_is_word(regex_i_byte(regex_i_ld(p, 13), pos - 1));
+  }
+  jodi pos < regex_i_ld(p, 14) {
+    rw = regex_i_is_word(regex_i_byte(regex_i_ld(p, 13), pos));
+  }
+  jodi lw != rw { ferot 1; }
+  ferot 0;
+}
+onirapod kaj regex_i_next_gen(p: songkhya) -> songkhya {
+  dhoro bodlano g: songkhya = regex_i_ld(p, 9) + 1;
+  jodi g > 1000000000 {
+    dhoro z: songkhya = regex_i_zero(p, regex_i_ld(p, 8), regex_i_ld(p, 3));
+    g = 1;
+  }
+  dhoro t: songkhya = regex_i_st(p, 9, g);
+  ferot g;
+}
+// epsilon closure: state list-e jog, notun count ferot.
+// visited generation mark diye loop atkay; stack scratch-e.
+onirapod kaj regex_i_add(p: songkhya, list_off: songkhya, count: songkhya, state: songkhya, pos: songkhya, gen: songkhya) -> songkhya {
+  dhoro scratch: songkhya = regex_i_ld(p, 8);
+  dhoro stack_off: songkhya = scratch + regex_i_ld(p, 3) * 3;
+  dhoro bodlano sp: songkhya = 0;
+  dhoro bodlano n: songkhya = count;
+  dhoro push0: songkhya = regex_i_st(p, stack_off, state);
+  sp = 1;
+  jotokkhon sp > 0 {
+    sp = sp - 1;
+    dhoro s: songkhya = regex_i_ld(p, stack_off + sp);
+    jodi s >= 0 {
+      jodi regex_i_ld(p, scratch + s) != gen {
+        dhoro mark: songkhya = regex_i_st(p, scratch + s, gen);
+        dhoro op: songkhya = regex_i_sget(p, s, 0);
+        dhoro bodlano follow: songkhya = 0 - 1;
+        dhoro bodlano follow2: songkhya = 0 - 1;
+        jodi op == 20 {
+          follow = regex_i_sget(p, s, 1);
+          follow2 = regex_i_sget(p, s, 2);
+        }
+        jodi op == 21 { follow = regex_i_sget(p, s, 1); }
+        jodi op == 4 {
+          jodi regex_i_at_bol(p, pos) == 1 { follow = regex_i_sget(p, s, 1); }
+        }
+        jodi op == 5 {
+          jodi regex_i_at_eol(p, pos) == 1 { follow = regex_i_sget(p, s, 1); }
+        }
+        jodi op == 6 {
+          jodi regex_i_at_wb(p, pos) == 1 { follow = regex_i_sget(p, s, 1); }
+        }
+        jodi op == 7 {
+          jodi regex_i_at_wb(p, pos) == 0 { follow = regex_i_sget(p, s, 1); }
+        }
+        jodi op == 20 {
+          dhoro q1: songkhya = regex_i_st(p, stack_off + sp, follow2);
+          sp = sp + 1;
+          dhoro q2: songkhya = regex_i_st(p, stack_off + sp, follow);
+          sp = sp + 1;
+        } nahole jodi op == 21 {
+          dhoro q1: songkhya = regex_i_st(p, stack_off + sp, follow);
+          sp = sp + 1;
+        } nahole jodi op >= 4 {
+          jodi op <= 7 {
+            jodi follow >= 0 {
+              dhoro q1: songkhya = regex_i_st(p, stack_off + sp, follow);
+              sp = sp + 1;
+            }
+          }
+        }
+        jodi op <= 3 {
+          dhoro put: songkhya = regex_i_st(p, list_off + n, s);
+          n = n + 1;
+        }
+        jodi op == 22 {
+          dhoro put: songkhya = regex_i_st(p, list_off + n, s);
+          n = n + 1;
+        }
+      }
+    }
+  }
+  ferot n;
+}
+onirapod kaj regex_i_bm_test(p: songkhya, s: songkhya, c: songkhya) -> songkhya {
+  dhoro w: songkhya = regex_i_sget(p, s, 4 + c / 32);
+  jodi (w / regex_i_pow2_fast(p, c % 32)) % 2 == 1 { ferot 1; }
+  ferot 0;
+}
+onirapod kaj regex_i_state_matches(p: songkhya, s: songkhya, c: songkhya) -> songkhya {
+  dhoro op: songkhya = regex_i_sget(p, s, 0);
+  jodi op == 1 {
+    dhoro argm: songkhya = regex_i_sget(p, s, 3);
+    jodi argm == c { ferot 1; }
+    jodi regex_i_ld(p, 16) == 1 {
+      jodi regex_i_fold(argm) == regex_i_fold(c) { ferot 1; }
+    }
+    ferot 0;
+  }
+  jodi op == 2 {
+    jodi c == 10 { ferot 0; }
+    ferot 1;
+  }
+  jodi op == 3 {
+    jodi regex_i_ld(p, 16) == 0 { ferot regex_i_bm_test(p, s, c); }
+    jodi regex_i_sget(p, s, 3) == 1 {
+      // negated class: duita case-i bitmap-e thakte hobe
+      jodi regex_i_bm_test(p, s, c) == 0 { ferot 0; }
+      ferot regex_i_bm_test(p, s, regex_i_swap_case(c));
+    }
+    jodi regex_i_bm_test(p, s, c) == 1 { ferot 1; }
+    ferot regex_i_bm_test(p, s, regex_i_swap_case(c));
+  }
+  ferot 0;
+}
+onirapod kaj regex_i_list_has_match(p: songkhya, list_off: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n {
+    dhoro s: songkhya = regex_i_ld(p, list_off + i);
+    jodi regex_i_sget(p, s, 0) == 22 { ferot 1; }
+    i = i + 1;
+  }
+  ferot 0;
+}
+onirapod kaj regex_i_search(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya) -> songkhya {
+  jodi prog == 0 { ferot 0; }
+  jodi regex_i_ld(prog, 0) != 827364501 { ferot 0; }
+  jodi textlen < 0 { ferot 0; }
+  jodi textlen > 0 {
+    jodi text == 0 { ferot 0; }
+  }
+  dhoro max: songkhya = regex_i_ld(prog, 3);
+  dhoro scratch: songkhya = regex_i_ld(prog, 8);
+  dhoro bodlano clist_off: songkhya = scratch + max;
+  dhoro bodlano nlist_off: songkhya = scratch + max * 2;
+  dhoro bodlano clist_n: songkhya = 0;
+  dhoro bodlano nlist_n: songkhya = 0;
+  dhoro bodlano eff: songkhya = regex_i_ld(prog, 15);
+  jodi icase != 0 { eff = 1; }
+  dhoro c13: songkhya = regex_i_st(prog, 13, text);
+  dhoro c14: songkhya = regex_i_st(prog, 14, textlen);
+  dhoro c16: songkhya = regex_i_st(prog, 16, eff);
+  dhoro bodlano clist_gen: songkhya = regex_i_next_gen(prog);
+  dhoro bodlano nlist_gen: songkhya = 0;
+  dhoro bodlano pos: songkhya = 0;
+  jotokkhon pos <= textlen {
+    clist_n = regex_i_add(prog, clist_off, clist_n, regex_i_ld(prog, 2), pos, clist_gen);
+    jodi regex_i_list_has_match(prog, clist_off, clist_n) == 1 { ferot 1; }
+    jodi pos == textlen { ferot 0; }
+    dhoro c: songkhya = regex_i_byte(text, pos);
+    nlist_n = 0;
+    nlist_gen = regex_i_next_gen(prog);
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < clist_n {
+      dhoro s: songkhya = regex_i_ld(prog, clist_off + i);
+      jodi regex_i_state_matches(prog, s, c) == 1 {
+        nlist_n = regex_i_add(prog, nlist_off, nlist_n, regex_i_sget(prog, s, 1), pos + 1, nlist_gen);
+      }
+      i = i + 1;
+    }
+    dhoro tmp_off: songkhya = clist_off;
+    clist_off = nlist_off;
+    nlist_off = tmp_off;
+    clist_n = nlist_n;
+    clist_gen = nlist_gen;
+    pos = pos + 1;
+  }
+  ferot 0;
+}
+
+// ---- span search (-o): leftmost-longest subset ----
+// regex_i_match_end_at: start theke anchored match-er sobcheye lomba shesh,
+// na mille -1. regex_i_find_span: prothom start khuje spanbuf[0]=start,
+// spanbuf[1]=end (word) lekhe, mille 1.
+onirapod kaj regex_i_vm_setup(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya) -> songkhya {
+  dhoro bodlano eff: songkhya = regex_i_ld(prog, 15);
+  jodi icase != 0 { eff = 1; }
+  dhoro a: songkhya = regex_i_st(prog, 13, text);
+  dhoro b: songkhya = regex_i_st(prog, 14, textlen);
+  dhoro c: songkhya = regex_i_st(prog, 16, eff);
+  ferot 0;
+}
+onirapod kaj regex_i_match_end_at(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya, start: songkhya) -> songkhya {
+  jodi prog == 0 { ferot 0 - 1; }
+  dhoro setup: songkhya = regex_i_vm_setup(prog, text, textlen, icase);
+  dhoro max: songkhya = regex_i_ld(prog, 3);
+  dhoro scratch: songkhya = regex_i_ld(prog, 8);
+  dhoro bodlano clist_off: songkhya = scratch + max;
+  dhoro bodlano nlist_off: songkhya = scratch + max * 2;
+  dhoro bodlano clist_n: songkhya = 0;
+  dhoro bodlano nlist_n: songkhya = 0;
+  dhoro bodlano clist_gen: songkhya = regex_i_next_gen(prog);
+  dhoro bodlano nlist_gen: songkhya = 0;
+  dhoro bodlano last: songkhya = 0 - 1;
+  dhoro bodlano pos: songkhya = start;
+  dhoro bodlano done: songkhya = 0;
+  clist_n = regex_i_add(prog, clist_off, 0, regex_i_ld(prog, 2), pos, clist_gen);
+  jotokkhon done == 0 {
+    jodi regex_i_list_has_match(prog, clist_off, clist_n) == 1 { last = pos; }
+    jodi pos >= textlen { done = 1; }
+    jodi clist_n == 0 { done = 1; }
+    jodi done == 0 {
+      dhoro ch: songkhya = regex_i_byte(text, pos);
+      nlist_n = 0;
+      nlist_gen = regex_i_next_gen(prog);
+      dhoro bodlano i: songkhya = 0;
+      jotokkhon i < clist_n {
+        dhoro s: songkhya = regex_i_ld(prog, clist_off + i);
+        jodi regex_i_state_matches(prog, s, ch) == 1 {
+          nlist_n = regex_i_add(prog, nlist_off, nlist_n, regex_i_sget(prog, s, 1), pos + 1, nlist_gen);
+        }
+        i = i + 1;
+      }
+      dhoro tmp_off: songkhya = clist_off;
+      clist_off = nlist_off;
+      nlist_off = tmp_off;
+      clist_n = nlist_n;
+      clist_gen = nlist_gen;
+      pos = pos + 1;
+    }
+  }
+  ferot last;
+}
+onirapod kaj regex_i_find_span_from(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya, from: songkhya, spanbuf: songkhya) -> songkhya {
+  dhoro bodlano start: songkhya = from;
+  jotokkhon start <= textlen {
+    dhoro endpos: songkhya = regex_i_match_end_at(prog, text, textlen, icase, start);
+    jodi endpos >= 0 {
+      dhoro a: songkhya = regex_i_st(spanbuf, 0, start);
+      dhoro b: songkhya = regex_i_st(spanbuf, 1, endpos);
+      ferot 1;
+    }
+    start = start + 1;
+  }
+  ferot 0;
+}
+
+onirapod kaj regex_i_find_span(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya, spanbuf: songkhya) -> songkhya {
+  ferot regex_i_find_span_from(prog, text, textlen, icase, 0, spanbuf);
+}
+
+// R14: leftmost-first (Perl/Rust-regex priority) span. Pike VM
+// thread order is priority order; when the match state is reached,
+// lower-priority threads are cut and higher-priority threads keep
+// running. Capture groups are still not exposed (no tagged NFA).
+onirapod kaj regex_i_list_match_index(prog: songkhya, list_off: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n {
+    dhoro s: songkhya = regex_i_ld(prog, list_off + i);
+    jodi regex_i_sget(prog, s, 0) == 22 { ferot i; }
+    i = i + 1;
+  }
+  ferot 0 - 1;
+}
+onirapod kaj regex_i_match_first_at(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya, start: songkhya) -> songkhya {
+  jodi prog == 0 { ferot 0 - 1; }
+  dhoro setup: songkhya = regex_i_vm_setup(prog, text, textlen, icase);
+  dhoro max: songkhya = regex_i_ld(prog, 3);
+  dhoro scratch: songkhya = regex_i_ld(prog, 8);
+  dhoro bodlano clist_off: songkhya = scratch + max;
+  dhoro bodlano nlist_off: songkhya = scratch + max * 2;
+  dhoro bodlano clist_n: songkhya = 0;
+  dhoro bodlano nlist_n: songkhya = 0;
+  dhoro bodlano clist_gen: songkhya = regex_i_next_gen(prog);
+  dhoro bodlano nlist_gen: songkhya = 0;
+  dhoro bodlano last: songkhya = 0 - 1;
+  dhoro bodlano pos: songkhya = start;
+  dhoro bodlano done: songkhya = 0;
+  clist_n = regex_i_add(prog, clist_off, 0, regex_i_ld(prog, 2), pos, clist_gen);
+  jotokkhon done == 0 {
+    dhoro mi: songkhya = regex_i_list_match_index(prog, clist_off, clist_n);
+    jodi mi >= 0 { last = pos; clist_n = mi; }
+    jodi pos >= textlen { done = 1; }
+    jodi clist_n == 0 { done = 1; }
+    jodi done == 0 {
+      dhoro ch: songkhya = regex_i_byte(text, pos);
+      nlist_n = 0;
+      nlist_gen = regex_i_next_gen(prog);
+      dhoro bodlano i: songkhya = 0;
+      jotokkhon i < clist_n {
+        dhoro s: songkhya = regex_i_ld(prog, clist_off + i);
+        jodi regex_i_state_matches(prog, s, ch) == 1 {
+          nlist_n = regex_i_add(prog, nlist_off, nlist_n, regex_i_sget(prog, s, 1), pos + 1, nlist_gen);
+        }
+        i = i + 1;
+      }
+      dhoro tmp_off: songkhya = clist_off;
+      clist_off = nlist_off;
+      nlist_off = tmp_off;
+      clist_n = nlist_n;
+      clist_gen = nlist_gen;
+      pos = pos + 1;
+    }
+  }
+  ferot last;
+}
+onirapod kaj regex_i_find_first_from(prog: songkhya, text: songkhya, textlen: songkhya, icase: songkhya, from: songkhya, spanbuf: songkhya) -> songkhya {
+  dhoro bodlano start: songkhya = from;
+  jotokkhon start <= textlen {
+    dhoro endpos: songkhya = regex_i_match_first_at(prog, text, textlen, icase, start);
+    jodi endpos >= 0 {
+      dhoro a: songkhya = regex_i_st(spanbuf, 0, start);
+      dhoro b: songkhya = regex_i_st(spanbuf, 1, endpos);
+      ferot 1;
+    }
+    start = start + 1;
+  }
+  ferot 0;
+}
+
+fn regex_i_free(prog: i64) -> i64 {
+  unsafe {
+    if prog == 0 { return 0; }
+    let tbl: i64 = regex_i_ld(prog, 20);
+    if tbl != 0 { let f: i64 = std_free(tbl); }
+    let f2: i64 = std_free(prog);
+    return 0;
+  }
+}
+
+struct Regex { priv prog: i64, priv span_start: i64, priv span_end: i64 }
+fn regex_new() -> Regex { return Regex { prog: 0, span_start: 0 - 1, span_end: 0 - 1 }; }
+fn regex_compile(pattern: &str, r: &mut Regex) -> Result<i64, i64> {
+  unsafe {
+    let old: i64 = regex_i_free(r.prog);
+    r.prog = 0;
+    r.span_start = 0 - 1;
+    r.span_end = 0 - 1;
+    let prog: i64 = regex_i_compile(str_ptr(pattern), pattern.len());
+    if prog == 0 { return Err(0 - 22); }
+    r.prog = prog;
+    return Ok(0);
+  }
+}
+fn regex_compile_string(pattern: &String, r: &mut Regex) -> Result<i64, i64> {
+  unsafe {
+    let old: i64 = regex_i_free(r.prog);
+    r.prog = 0;
+    r.span_start = 0 - 1;
+    r.span_end = 0 - 1;
+    let prog: i64 = regex_i_compile(string_data_ptr(pattern), string_len(pattern));
+    if prog == 0 { return Err(0 - 22); }
+    r.prog = prog;
+    return Ok(0);
+  }
+}
+fn regex_is_match(r: &Regex, text: &str) -> bool {
+  unsafe {
+    if r.prog == 0 { return false; }
+    if regex_i_search(r.prog, str_ptr(text), text.len(), 0) == 1 { return true; }
+    return false;
+  }
+}
+fn regex_is_match_string(r: &Regex, text: &String) -> bool {
+  unsafe {
+    if r.prog == 0 { return false; }
+    if regex_i_search(r.prog, string_data_ptr(text), string_len(text), 0) == 1 { return true; }
+    return false;
+  }
+}
+fn regex_find(r: &mut Regex, text: &str) -> bool {
+  unsafe {
+    r.span_start = 0 - 1;
+    r.span_end = 0 - 1;
+    if r.prog == 0 { return false; }
+    if regex_i_find_span(r.prog, str_ptr(text), text.len(), 0, ref_addr(r) + 8) == 1 { return true; }
+    return false;
+  }
+}
+fn regex_find_string(r: &mut Regex, text: &String) -> bool {
+  unsafe {
+    r.span_start = 0 - 1;
+    r.span_end = 0 - 1;
+    if r.prog == 0 { return false; }
+    if regex_i_find_span(r.prog, string_data_ptr(text), string_len(text), 0, ref_addr(r) + 8) == 1 { return true; }
+    return false;
+  }
+}
+fn regex_match_start(r: &Regex) -> i64 { return r.span_start; }
+fn regex_match_end(r: &Regex) -> i64 { return r.span_end; }
+fn regex_free(r: &mut Regex) -> i64 {
+  let x: i64 = regex_i_free(r.prog);
+  r.prog = 0;
+  r.span_start = 0 - 1;
+  r.span_end = 0 - 1;
+  return x;
+}
+impl Drop for Regex {
+  fn drop(&mut self) -> i64 { let x: i64 = regex_i_free(self.prog); self.prog = 0; return x; }
+}
+
+কাঠামো রেজেক্স { গোপন প্রোগ্রাম: সংখ্যা, গোপন শুরু: সংখ্যা, গোপন শেষ: সংখ্যা }
+কাজ রেজেক্স_নতুন() -> রেজেক্স { ফেরত রেজেক্স { প্রোগ্রাম: 0, শুরু: 0 - 1, শেষ: 0 - 1 }; }
+কাজ রেজেক্স_তৈরি(pattern: &লেখা, r: &বদলানো রেজেক্স) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো old: সংখ্যা = regex_i_free(r.প্রোগ্রাম);
+    r.প্রোগ্রাম = 0;
+    r.শুরু = 0 - 1;
+    r.শেষ = 0 - 1;
+    ধরো prog: সংখ্যা = regex_i_compile(লেখাঠিকানা(pattern), pattern.দৈর্ঘ্য());
+    যদি prog == 0 { ফেরত ভুল(0 - 22); }
+    r.প্রোগ্রাম = prog;
+    ফেরত ঠিক(0);
+  }
+}
+কাজ রেজেক্স_তৈরি_নিজলেখা(pattern: &নিজলেখা, r: &বদলানো রেজেক্স) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো old: সংখ্যা = regex_i_free(r.প্রোগ্রাম);
+    r.প্রোগ্রাম = 0;
+    r.শুরু = 0 - 1;
+    r.শেষ = 0 - 1;
+    ধরো prog: সংখ্যা = regex_i_compile(নিজলেখা_তথ্য_ঠিকানা(pattern), নিজলেখা_দৈর্ঘ্য(pattern));
+    যদি prog == 0 { ফেরত ভুল(0 - 22); }
+    r.প্রোগ্রাম = prog;
+    ফেরত ঠিক(0);
+  }
+}
+কাজ রেজেক্স_মিল_কি(r: &রেজেক্স, text: &লেখা) -> বুল {
+  অনিরাপদ {
+    যদি r.প্রোগ্রাম == 0 { ফেরত মিথ্যা; }
+    যদি regex_i_search(r.প্রোগ্রাম, লেখাঠিকানা(text), text.দৈর্ঘ্য(), 0) == 1 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+কাজ রেজেক্স_মিল_নিজলেখা_কি(r: &রেজেক্স, text: &নিজলেখা) -> বুল {
+  অনিরাপদ {
+    যদি r.প্রোগ্রাম == 0 { ফেরত মিথ্যা; }
+    যদি regex_i_search(r.প্রোগ্রাম, নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), 0) == 1 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+কাজ রেজেক্স_খোঁজো(r: &বদলানো রেজেক্স, text: &লেখা) -> বুল {
+  অনিরাপদ {
+    r.শুরু = 0 - 1;
+    r.শেষ = 0 - 1;
+    যদি r.প্রোগ্রাম == 0 { ফেরত মিথ্যা; }
+    যদি regex_i_find_span(r.প্রোগ্রাম, লেখাঠিকানা(text), text.দৈর্ঘ্য(), 0, ধারের_ঠিকানা(r) + 8) == 1 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+কাজ রেজেক্স_খোঁজো_নিজলেখা(r: &বদলানো রেজেক্স, text: &নিজলেখা) -> বুল {
+  অনিরাপদ {
+    r.শুরু = 0 - 1;
+    r.শেষ = 0 - 1;
+    যদি r.প্রোগ্রাম == 0 { ফেরত মিথ্যা; }
+    যদি regex_i_find_span(r.প্রোগ্রাম, নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), 0, ধারের_ঠিকানা(r) + 8) == 1 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+কাজ রেজেক্স_শুরু(r: &রেজেক্স) -> সংখ্যা { ফেরত r.শুরু; }
+কাজ রেজেক্স_শেষ(r: &রেজেক্স) -> সংখ্যা { ফেরত r.শেষ; }
+কাজ রেজেক্স_মুক্ত(r: &বদলানো রেজেক্স) -> সংখ্যা {
+  ধরো x: সংখ্যা = regex_i_free(r.প্রোগ্রাম);
+  r.প্রোগ্রাম = 0;
+  r.শুরু = 0 - 1;
+  r.শেষ = 0 - 1;
+  ফেরত x;
+}
+বাস্তবায়ন ফেলেদাও জন্য রেজেক্স {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো x: সংখ্যা = regex_i_free(আমি.প্রোগ্রাম); আমি.প্রোগ্রাম = 0; ফেরত x; }
+}
+
+kathamo regeks { gopon program: songkhya, gopon shuru: songkhya, gopon shesh: songkhya }
+kaj regeks_notun() -> regeks { ferot regeks { program: 0, shuru: 0 - 1, shesh: 0 - 1 }; }
+kaj regeks_toiri(pattern: &lekha, r: &bodlano regeks) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro old: songkhya = regex_i_free(r.program);
+    r.program = 0;
+    r.shuru = 0 - 1;
+    r.shesh = 0 - 1;
+    dhoro prog: songkhya = regex_i_compile(lekha_thikana(pattern), pattern.doirgho());
+    jodi prog == 0 { ferot bhul(0 - 22); }
+    r.program = prog;
+    ferot thik(0);
+  }
+}
+kaj regeks_toiri_nijlekha(pattern: &nijlekha, r: &bodlano regeks) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro old: songkhya = regex_i_free(r.program);
+    r.program = 0;
+    r.shuru = 0 - 1;
+    r.shesh = 0 - 1;
+    dhoro prog: songkhya = regex_i_compile(nijlekha_tottho_thikana(pattern), nijlekha_doirgho(pattern));
+    jodi prog == 0 { ferot bhul(0 - 22); }
+    r.program = prog;
+    ferot thik(0);
+  }
+}
+kaj regeks_mil_ki(r: &regeks, text: &lekha) -> bul {
+  onirapod {
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_search(r.program, lekha_thikana(text), text.doirgho(), 0) == 1 { ferot sotto; }
+    ferot mittha;
+  }
+}
+kaj regeks_mil_nijlekha_ki(r: &regeks, text: &nijlekha) -> bul {
+  onirapod {
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_search(r.program, nijlekha_tottho_thikana(text), nijlekha_doirgho(text), 0) == 1 { ferot sotto; }
+    ferot mittha;
+  }
+}
+kaj regeks_khojo(r: &bodlano regeks, text: &lekha) -> bul {
+  onirapod {
+    r.shuru = 0 - 1;
+    r.shesh = 0 - 1;
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_find_span(r.program, lekha_thikana(text), text.doirgho(), 0, dhar_thikana(r) + 8) == 1 { ferot sotto; }
+    ferot mittha;
+  }
+}
+kaj regeks_khojo_nijlekha(r: &bodlano regeks, text: &nijlekha) -> bul {
+  onirapod {
+    r.shuru = 0 - 1;
+    r.shesh = 0 - 1;
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_find_span(r.program, nijlekha_tottho_thikana(text), nijlekha_doirgho(text), 0, dhar_thikana(r) + 8) == 1 { ferot sotto; }
+    ferot mittha;
+  }
+}
+kaj regeks_shuru(r: &regeks) -> songkhya { ferot r.shuru; }
+kaj regeks_shesh(r: &regeks) -> songkhya { ferot r.shesh; }
+kaj regeks_mukto(r: &bodlano regeks) -> songkhya {
+  dhoro x: songkhya = regex_i_free(r.program);
+  r.program = 0;
+  r.shuru = 0 - 1;
+  r.shesh = 0 - 1;
+  ferot x;
+}
+bastobayon FeleDao jonno regeks {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro x: songkhya = regex_i_free(ami.program); ami.program = 0; ferot x; }
+}
+
+// R14 public: leftmost-first find + from-offset variants (for -o
+// iteration). regex_find stays leftmost-longest.
+fn regex_find_first(r: &mut Regex, text: &str) -> bool {
+  unsafe {
+    if r.prog == 0 { return false; }
+    if regex_i_find_first_from(r.prog, str_ptr(text), text.len(), 0, 0, ref_addr(r) + 8) == 1 { return true; }
+  }
+  return false;
+}
+fn regex_find_first_string(r: &mut Regex, text: &String) -> bool {
+  unsafe {
+    if r.prog == 0 { return false; }
+    if regex_i_find_first_from(r.prog, string_data_ptr(text), string_len(text), 0, 0, ref_addr(r) + 8) == 1 { return true; }
+  }
+  return false;
+}
+fn regex_find_first_from(r: &mut Regex, text: &String, from: i64) -> bool {
+  unsafe {
+    if r.prog == 0 { return false; }
+    if regex_i_find_first_from(r.prog, string_data_ptr(text), string_len(text), 0, from, ref_addr(r) + 8) == 1 { return true; }
+  }
+  return false;
+}
+fn regex_find_from(r: &mut Regex, text: &String, from: i64) -> bool {
+  unsafe {
+    if r.prog == 0 { return false; }
+    if regex_i_find_span_from(r.prog, string_data_ptr(text), string_len(text), 0, from, ref_addr(r) + 8) == 1 { return true; }
+  }
+  return false;
+}
+kaj regeks_prothom_khojo(r: &bodlano regeks, text: &lekha) -> bul {
+  onirapod {
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_find_first_from(r.program, lekha_thikana(text), text.doirgho(), 0, 0, dhar_thikana(r) + 8) == 1 { ferot sotto; }
+  }
+  ferot mittha;
+}
+kaj regeks_prothom_khojo_nijlekha(r: &bodlano regeks, text: &nijlekha) -> bul {
+  onirapod {
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_find_first_from(r.program, nijlekha_tottho_thikana(text), nijlekha_doirgho(text), 0, 0, dhar_thikana(r) + 8) == 1 { ferot sotto; }
+  }
+  ferot mittha;
+}
+kaj regeks_prothom_khojo_theke(r: &bodlano regeks, text: &nijlekha, from: songkhya) -> bul {
+  onirapod {
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_find_first_from(r.program, nijlekha_tottho_thikana(text), nijlekha_doirgho(text), 0, from, dhar_thikana(r) + 8) == 1 { ferot sotto; }
+  }
+  ferot mittha;
+}
+kaj regeks_khojo_theke(r: &bodlano regeks, text: &nijlekha, from: songkhya) -> bul {
+  onirapod {
+    jodi r.program == 0 { ferot mittha; }
+    jodi regex_i_find_span_from(r.program, nijlekha_tottho_thikana(text), nijlekha_doirgho(text), 0, from, dhar_thikana(r) + 8) == 1 { ferot sotto; }
+  }
+  ferot mittha;
+}
+কাজ রেজেক্স_প্রথম_খোঁজো(r: &বদলানো রেজেক্স, text: &লেখা) -> বুল {
+  অনিরাপদ {
+    যদি r.প্রোগ্রাম == ০ { ফেরত মিথ্যা; }
+    যদি regex_i_find_first_from(r.প্রোগ্রাম, লেখাঠিকানা(text), text.দৈর্ঘ্য(), ০, ০, ধারের_ঠিকানা(r) + ৮) == ১ { ফেরত সত্য; }
+  }
+  ফেরত মিথ্যা;
+}
+কাজ রেজেক্স_প্রথম_খোঁজো_নিজলেখা(r: &বদলানো রেজেক্স, text: &নিজলেখা) -> বুল {
+  অনিরাপদ {
+    যদি r.প্রোগ্রাম == ০ { ফেরত মিথ্যা; }
+    যদি regex_i_find_first_from(r.প্রোগ্রাম, নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), ০, ০, ধারের_ঠিকানা(r) + ৮) == ১ { ফেরত সত্য; }
+  }
+  ফেরত মিথ্যা;
+}
+কাজ রেজেক্স_প্রথম_খোঁজো_থেকে(r: &বদলানো রেজেক্স, text: &নিজলেখা, from: সংখ্যা) -> বুল {
+  অনিরাপদ {
+    যদি r.প্রোগ্রাম == ০ { ফেরত মিথ্যা; }
+    যদি regex_i_find_first_from(r.প্রোগ্রাম, নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), ০, from, ধারের_ঠিকানা(r) + ৮) == ১ { ফেরত সত্য; }
+  }
+  ফেরত মিথ্যা;
+}
+কাজ রেজেক্স_খোঁজো_থেকে(r: &বদলানো রেজেক্স, text: &নিজলেখা, from: সংখ্যা) -> বুল {
+  অনিরাপদ {
+    যদি r.প্রোগ্রাম == ০ { ফেরত মিথ্যা; }
+    যদি regex_i_find_span_from(r.প্রোগ্রাম, নিজলেখা_তথ্য_ঠিকানা(text), নিজলেখা_দৈর্ঘ্য(text), ০, from, ধারের_ঠিকানা(r) + ৮) == ১ { ফেরত সত্য; }
+  }
+  ফেরত মিথ্যা;
+}

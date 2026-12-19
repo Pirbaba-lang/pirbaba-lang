@@ -1,0 +1,3 @@
+// R6: static mut access outside unsafe is rejected.
+static mut C: i64 = 0;
+fn main() -> i64 { C = 42; return C; }

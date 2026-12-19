@@ -4,6 +4,22 @@ Verdict: **NOT_READY** for 1.0. This file is the honest gate ledger:
 what was measured, what was fixed in step32-33, and what still blocks a
 1.0 claim. Passing tests is evidence, not a 1.0 claim.
 
+## Ripgrep dogfood R1-R14 (2026-12-20)
+
+Fixed in both compilers, trilingual, with regression tests:
+R8 constant-left comparison assembler error (located asm error),
+R7 runtime bitwise/shift, R1 readdir, R5 stat/lstat, R4 argv
+strings, R2 std regex, R3 mmap + chunked reader, R6 `static mut`
+i64/bool unsafe-access globals, R9 original `file:line:col`
+diagnostics with snippet, R10 reserved-identifier diagnostic,
+R11 signal ignore/default (SIGPIPE), R12 symlink d_type +
+lstat/dev/ino (via R1/R5 fs slice), R13 memchr word-at-a-time
+scan (not SIMD), R14 leftmost-first regex span + lazy quantifiers
+(no capture groups). Still missing, honestly: runtime `&&`/`||`,
+compound assignment, integer bitwise-not, regex captures, SIMD
+byte scan, signal handlers (ignore/default only), SQLite, GUI.
+Verdict remains NOT_READY.
+
 ## Measured at step33
 
 - Full suite `sh tests/run.sh`: see BENCH.md step33 entry for the

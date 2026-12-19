@@ -1,0 +1,33 @@
+// R8 regression: constant on the LEFT of a fused condition
+// (while 9 < n) emitted cmpq %reg,$imm in stage1 -- invalid
+// AT&T, unlocated "assembler error" from the own assembler.
+unsafe fn digits(x: i64) -> i64 {
+  let mut n: i64 = x;
+  if n < 0 { n = 0 - n; }
+  let mut c: i64 = 1;
+  while 9 < n {
+    n = n / 10;
+    c = c + 1;
+  }
+  return c;
+}
+fn main() -> i64 {
+  let mut x: i64 = 12345;
+  let mut c: i64 = 0;
+  while 9 < x { x = x / 10; c = c + 1; }
+  if c != 4 { return 1; }
+  if x != 1 { return 2; }
+  if 5 <= c { return 3; }
+  if 4 <= c { c = c + 10; }
+  if 100 > x { c = c + 1; }
+  if 0 == x { return 4; }
+  if 1 == x { c = c + 2; }
+  if 17 != c { return 5; }
+  if 17 >= c { c = c + 20; }
+  if 100 < c { return 6; }
+  unsafe {
+    if digits(0 - 12345) != 5 { return 7; }
+  }
+  if c != 37 { return 8; }
+  return 42;
+}

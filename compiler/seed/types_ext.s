@@ -141,6 +141,52 @@ lang_emit_arith: # rdi kind rsi op; emitted lhs %rax rhs %rcx -> %rax
 483: lea s46s_mulss(%rip),%rsi
 484: call emits; lea s46s_f32_post(%rip),%rsi; call emits
     leave; ret
+lang_emit_bitop: # rdi kind rsi op; lhs %rax rhs %rcx -> %rax
+    push %rbp; mov %rsp,%rbp; sub $32,%rsp
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
+    cmpq $38,-16(%rbp); je lb_and
+    cmpq $124,-16(%rbp); je lb_or
+    cmpq $94,-16(%rbp); je lb_xor
+    # shift: amount in %rcx must be < width (unsigned: negatives trap)
+    mov $64,%rax
+    cmpq $38,-8(%rbp); je lb_w8
+    cmpq $41,-8(%rbp); je lb_w8
+    cmpq $39,-8(%rbp); je lb_w16
+    cmpq $42,-8(%rbp); je lb_w16
+    cmpq $40,-8(%rbp); je lb_w32
+    cmpq $43,-8(%rbp); je lb_w32
+    jmp lb_wgo
+lb_w8: mov $8,%rax; jmp lb_wgo
+lb_w16: mov $16,%rax; jmp lb_wgo
+lb_w32: mov $32,%rax
+lb_wgo:
+    mov %rax,-24(%rbp)
+    lea s_bit_cmpw(%rip),%rsi; call emits
+    mov -24(%rbp),%rax; call emitnum
+    lea s_bit_cmpw2(%rip),%rsi; call emits
+    cmpq $60,-16(%rbp); je lb_shl
+    cmpq $41,-8(%rbp); je lb_shr
+    cmpq $42,-8(%rbp); je lb_shr
+    cmpq $43,-8(%rbp); je lb_shr
+    cmpq $44,-8(%rbp); je lb_shr
+    cmpq $45,-8(%rbp); je lb_shr
+    lea s_bit_sar(%rip),%rsi; call emits; jmp lb_trunc
+lb_shr:
+    lea s_bit_shr(%rip),%rsi; call emits; jmp lb_trunc
+lb_shl:
+    lea s_bit_shl(%rip),%rsi; call emits; jmp lb_trunc
+lb_and:
+    lea s_bit_and(%rip),%rsi; call emits; jmp lb_trunc
+lb_or:
+    lea s_bit_or(%rip),%rsi; call emits; jmp lb_trunc
+lb_xor:
+    lea s_bit_xor(%rip),%rsi; call emits
+lb_trunc:
+    cmpq $38,-8(%rbp); jb lb_done
+    cmpq $46,-8(%rbp); ja lb_done
+    mov -8(%rbp),%rdi; call lang_emit_trunc
+lb_done:
+    leave; ret
 lang_emit_cmp: # rdi kind rsi code 0eq 1ne 2lt 3le 4gt 5ge; lhs %rax rhs %rcx
     push %rbp; mov %rsp,%rbp; sub $32,%rsp
     mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
@@ -2189,7 +2235,7 @@ register_fn: # rax ptr rdx len, param_count/param_types/fn_ret_type globals
     mov 320(%rsi),%rax; cmp fn_sret_size(%rip),%rax; jne die_type
     mov 24(%rsi),%rax; cmp param_count(%rip),%rax; jne die_type
 206: movq $1,184(%rsi); mov $-1,%rbx; jmp 21f
-20: mov fncount(%rip),%rbx; cmp $2048,%rbx; jae die
+20: mov fncount(%rip),%rbx; cmp $8192,%rbx; jae die
     lea fns(%rip),%rsi; mov %rbx,%rax; imul $384,%rax; add %rax,%rsi
     movq $1,184(%rsi); cmpq $0,fn_is_decl(%rip); je 21f; movq $0,184(%rsi)
 21:

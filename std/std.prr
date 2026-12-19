@@ -5,6 +5,8 @@ use string;
 use map;
 use box;
 use file;
+use fs;
+use regex;
 use thread;
 use net;
 use safety;

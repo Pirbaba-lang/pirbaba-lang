@@ -1,0 +1,3 @@
+// R10: Ok/thik constructor cannot be a parameter name.
+kaj f(thik: songkhya) -> songkhya { ferot thik; }
+kaj mul() -> songkhya { ferot f(42); }

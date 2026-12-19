@@ -1,0 +1,48 @@
+// R1/R3/R4/R5: dir listing, stat/lstat, chunked reader, mmap, argv.
+use std;
+fn main() -> i64 {
+  let mut info: FileInfo = file_info_new();
+  let r1: Result<i64, i64> = file_info("README.md", &mut info);
+  match r1 { Ok(v) => { } Err(e) => { return 1; } }
+  if file_info_is_file(&info) == false { return 2; }
+  if file_info_size(&info) <= 0 { return 3; }
+  if file_info_ino(&info) == 0 { return 3; }
+  if path_is_dir("std") == false { return 4; }
+  if path_is_file("std") { return 5; }
+  let mut names: Vec<String> = vec_new::<String>();
+  let r2: Result<i64, i64> = dir_list("std", &mut names);
+  match r2 { Ok(n) => { if n < 10 { return 6; } } Err(e) => { return 6; } }
+  if vec_len(&names) < 10 { return 7; }
+  let mut d: DirReader = dir_reader_new();
+  let r3: Result<i64, i64> = dir_open("std", &mut d);
+  match r3 { Ok(v) => { } Err(e) => { return 8; } }
+  let mut name: String = string_new();
+  let r4: Result<bool, i64> = dir_next(&mut d, &mut name);
+  match r4 { Ok(more) => { if more == false { return 9; } } Err(e) => { return 9; } }
+  if string_len(&name) == 0 { return 10; }
+  if dir_entry_ino(&d) == 0 { return 11; }
+  let dc: i64 = dir_close(&mut d);
+  let mut rd: FileReader = file_reader_new();
+  let r5: Result<i64, i64> = file_reader_open("README.md", &mut rd);
+  match r5 { Ok(v) => { } Err(e) => { return 12; } }
+  let mut chunk: String = string_new();
+  let r6: Result<i64, i64> = file_reader_read(&mut rd, &mut chunk, 4);
+  match r6 { Ok(n) => { if n != 4 { return 13; } } Err(e) => { return 13; } }
+  if string_eq_str(&chunk, "# Pi") == false { return 14; }
+  let mut m: FileMap = file_map_new();
+  let r7: Result<i64, i64> = file_map_open("README.md", &mut m);
+  match r7 { Ok(n) => { if n != file_info_size(&info) { return 15; } } Err(e) => { return 15; } }
+  let b0: Option<i64> = file_map_byte(&m, 0);
+  match b0 { Some(b) => { if b != 35 { return 16; } } None => { return 16; } }
+  let mut piece: String = string_new();
+  if file_map_copy(&m, 2, 7, &mut piece) == false { return 17; }
+  if string_eq_str(&piece, "Pirbaba") == false { return 18; }
+  if args_count() < 1 { return 19; }
+  if arg_len(9999) != 0 - 1 { return 20; }
+  let mut a0: String = string_new();
+  if arg_copy(0, &mut a0) == false { return 21; }
+  if string_len(&a0) != arg_len(0) { return 22; }
+  let mut all: Vec<String> = vec_new::<String>();
+  if args_all(&mut all) != args_count() { return 23; }
+  return 42;
+}

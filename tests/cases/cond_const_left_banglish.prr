@@ -1,0 +1,32 @@
+// R8 regression: shorto-te sthir baame (jotokkhon 9 < n) stage1-e
+// cmpq %reg,$imm ber hoto -- bhul AT&T, thikana-charha assembler bhul.
+onirapod kaj ongko_gona(x: songkhya) -> songkhya {
+  dhoro bodlano n: songkhya = x;
+  jodi n < 0 { n = 0 - n; }
+  dhoro bodlano gona: songkhya = 1;
+  jotokkhon 9 < n {
+    n = n / 10;
+    gona = gona + 1;
+  }
+  ferot gona;
+}
+kaj mul() -> songkhya {
+  dhoro bodlano x: songkhya = 12345;
+  dhoro bodlano c: songkhya = 0;
+  jotokkhon 9 < x { x = x / 10; c = c + 1; }
+  jodi c != 4 { ferot 1; }
+  jodi x != 1 { ferot 2; }
+  jodi 5 <= c { ferot 3; }
+  jodi 4 <= c { c = c + 10; }
+  jodi 100 > x { c = c + 1; }
+  jodi 0 == x { ferot 4; }
+  jodi 1 == x { c = c + 2; }
+  jodi 17 != c { ferot 5; }
+  jodi 17 >= c { c = c + 20; }
+  jodi 100 < c { ferot 6; }
+  onirapod {
+    jodi ongko_gona(0 - 12345) != 5 { ferot 7; }
+  }
+  jodi c != 37 { ferot 8; }
+  ferot 42;
+}

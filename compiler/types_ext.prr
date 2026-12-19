@@ -78,7 +78,7 @@ unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
     }
     i = i + 1;
   }
-  if load64(g, 124) >= 128 { die_kind(g, 10); }
+  if load64(g, 124) >= 1024 { die_kind(g, 10); }
   let idx: i64 = load64(g, 124);
   store64(g, 124, idx + 1);
   let e2: i64 = decl_ptr(g, 0, idx);

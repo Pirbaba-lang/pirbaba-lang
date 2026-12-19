@@ -41,7 +41,34 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
     }
     i = i + 1;
   }
+  // R9: map to original file:line:col via segment table
+  let mut pfid: i64 = load64(st, 10);
+  let mut si2: i64 = 0;
+  while si2 < load64(g, 491) {
+    if load64(st, 12) >= load64(load64(g, 490), si2 * 3) {
+      if load64(st, 12) < load64(load64(g, 490), si2 * 3 + 1) {
+        pfid = load64(load64(g, 490), si2 * 3 + 2);
+        if load64(g, 278) != 0 {
+          if line == 1 { col = col + load64(load64(g, 278), si2 * 2 + 1) - 1; }
+          line = line + load64(load64(g, 278), si2 * 2) - 1;
+        }
+        si2 = load64(g, 491);
+      }
+    }
+    si2 = si2 + 1;
+  }
   wr2(g, str_ptr("error at "));
+  if load64(g, 279) != 0 {
+    if pfid >= 0 {
+      if pfid < 256 {
+        let plen: i64 = load64(load64(g, 279), pfid * 2 + 1);
+        if plen > 0 {
+          let pw: i64 = syscall(1, 2, load64(g, 279) + 4096 + load64(load64(g, 279), pfid * 2), plen);
+          wr2(g, str_ptr(":"));
+        }
+      }
+    }
+  }
   wr2num(g, line);
   wr2(g, str_ptr(":"));
   wr2num(g, col);
@@ -52,6 +79,12 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   if kind == 18 { wr2(g, str_ptr("visibility/use error: bad pub/priv placement or bad use rename")); }
   if kind == 19 { wr2(g, str_ptr("derive error: derive needs a non-generic struct with derivable fields")); }
   if kind == 20 { wr2(g, str_ptr("preprocessor output too large")); }
+  if kind == 21 {
+    wr2(g, str_ptr("reserved word: '"));
+    let w1: i64 = syscall(1, 2, buf + load64(st, 50), load64(st, 51));
+    wr2(g, str_ptr("' is a keyword/builtin and cannot be used as a name; rename it"));
+  }
+  if kind == 22 { wr2(g, str_ptr("static error: static mut needs i64/bool, const initializer, unique name; access is unsafe-only and the name cannot be shadowed")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 15 { wr2(g, str_ptr("ম্যাক্রো ভুল: অজানা ম্যাক্রো, ভুল আর্গুমেন্ট সংখ্যা, খারাপ সংজ্ঞা অথবা বিস্তার খুব গভীর")); }
   if kind == 16 { wr2(g, str_ptr("অ্যাট্রিবিউট/শর্ত ভুল: অজানা অ্যাট্রিবিউট, খারাপ শর্ত অথবা ভুল জায়গায় অ্যাট্রিবিউট")); }
@@ -59,6 +92,12 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   if kind == 18 { wr2(g, str_ptr("দৃশ্যমানতা/ব্যবহার ভুল: খারাপ প্রকাশ্য/গোপন অবস্থান অথবা খারাপ নাম বদল")); }
   if kind == 19 { wr2(g, str_ptr("উদ্ভূত ভুল: উদ্ভূতের জন্য অ-জেনেরিক কাঠামো ও উদ্ভবযোগ্য ফিল্ড দরকার")); }
   if kind == 20 { wr2(g, str_ptr("প্রিপ্রসেসর আউটপুট খুব বড়")); }
+  if kind == 21 {
+    wr2(g, str_ptr("সংরক্ষিত শব্দ: '"));
+    let w2: i64 = syscall(1, 2, buf + load64(st, 50), load64(st, 51));
+    wr2(g, str_ptr("' একটি কীওয়ার্ড/বিল্টইন, নাম হিসেবে ব্যবহার করা যাবে না; নাম বদলান"));
+  }
+  if kind == 22 { wr2(g, str_ptr("স্থায়ী ভুল: স্থায়ী বদলানো-তে সংখ্যা/বুল, স্থির প্রাথমিক মান, অনন্য নাম দরকার; ব্যবহার অনিরাপদেই এবং নাম ছায়া করা যাবে না")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 15 { wr2(g, str_ptr("makro bhul: ojana makro, bhul argument songkhya, kharap songya othoba bistar khub gobhir")); }
   if kind == 16 { wr2(g, str_ptr("attribute/shorto bhul: ojana attribute, kharap shorto othoba bhul jaygay attribute")); }
@@ -66,6 +105,12 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   if kind == 18 { wr2(g, str_ptr("drishyomanota/byabohar bhul: kharap prokashyo/gopon obosthan othoba kharap nam bodol")); }
   if kind == 19 { wr2(g, str_ptr("udbhuto bhul: udbhuter jonno o-generic kathamo o udbhob-joggo field dorkar")); }
   if kind == 20 { wr2(g, str_ptr("preprocessor output khub boro")); }
+  if kind == 21 {
+    wr2(g, str_ptr("reserved shobdo: '"));
+    let w3: i64 = syscall(1, 2, buf + load64(st, 50), load64(st, 51));
+    wr2(g, str_ptr("' ekta keyword/builtin, nam hisebe byabohar kora jabe na; nam bodlan"));
+  }
+  if kind == 22 { wr2(g, str_ptr("sthayi bhul: sthayi bodlano-te songkhya/bul, sthir prathomik man, ononno nam dorkar; byabohar onirapod-ei ebong nam chhaya kora jabe na")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
@@ -284,7 +329,6 @@ unsafe fn pp_is_any_kw(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { return 1; }
-  if pp_kw3(buf, off, len, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro"), str_ptr("makro"), str_ptr("ম্যাক্রো")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("cfg"), str_ptr("shorto"), str_ptr("শর্ত")) == 1 { return 1; }
@@ -735,14 +779,15 @@ unsafe fn ce_binop(g: i64, op: i64, a: i64, at: i64, b: i64, bt: i64) -> i64 {
   return 0;
 }
 unsafe fn ce_op_prec(op: i64) -> i64 {
+  // || && cmp | ^ & shift add mul (Rust order, R7)
   if op == 13 { return 1; }
   if op == 12 { return 2; }
-  if op == 15 { return 3; }
-  if op == 16 { return 4; }
-  if op == 14 { return 5; }
-  if op == 6 { return 6; }
-  if op == 7 { return 6; }
-  if op >= 8 { if op <= 11 { return 6; } }
+  if op == 6 { return 3; }
+  if op == 7 { return 3; }
+  if op >= 8 { if op <= 11 { return 3; } }
+  if op == 15 { return 4; }
+  if op == 16 { return 5; }
+  if op == 14 { return 6; }
   if op == 17 { return 7; }
   if op == 18 { return 7; }
   if op == 1 { return 8; }
@@ -1362,7 +1407,6 @@ unsafe fn pp_hyg_kw(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("self"), str_ptr("ami"), str_ptr("আমি")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("Self"), str_ptr("nije"), str_ptr("নিজে")) == 1 { return 1; }
-  if pp_kw3(buf, off, len, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("in"), str_ptr("moddhe"), str_ptr("মধ্যে")) == 1 { return 1; }
@@ -2766,12 +2810,14 @@ unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   let spriv: i64 = load64(st, 20);
   let sseg: i64 = load64(st, 21);
   let sangle: i64 = load64(st, 43);
+  let sparen: i64 = load64(st, 52);
   store64(st, 11, buf);
   store64(st, 12, start);
   store64(st, 13, end);
   store64(st, 14, 0);
   store64(st, 15, 0);
   store64(st, 43, 0);
+  store64(st, 52, 0);
   pp_clear_pending(g);
   store64(st, 21, start);
   let mut go: i64 = 1;
@@ -2855,6 +2901,21 @@ unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64 {
         }
       }
       if handled == 0 {
+        if c == 59 {
+          if load64(st, 58) == 1 {
+            if load64(st, 14) == load64(st, 55) {
+              if load64(st, 52) == load64(st, 56) {
+                handled = 1;
+                pp_out_s(g, str_ptr(");"));
+                store64(st, 58, 0);
+                store64(st, 12, i + 1);
+                store64(st, 15, 3);
+              }
+            }
+          }
+        }
+      }
+      if handled == 0 {
         if pp_has_pending(g) == 1 {
           let mut ws: i64 = 0;
           if c == 32 { ws = 1; }
@@ -2865,6 +2926,8 @@ unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64 {
         }
         if c == 123 { store64(st, 14, load64(st, 14) + 1); }
         if c == 125 { store64(st, 14, load64(st, 14) - 1); }
+        if c == 40 { store64(st, 52, load64(st, 52) + 1); }
+        if c == 41 { if load64(st, 52) > 0 { store64(st, 52, load64(st, 52) - 1); } }
         if c == 60 { store64(st, 43, load64(st, 43) + 1); }
         if c == 62 { if load64(st, 43) > 0 { store64(st, 43, load64(st, 43) - 1); } }
         if load64(st, 1) >= 3999990 { pp_die(g, 20); }
@@ -2898,7 +2961,224 @@ unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   store64(st, 20, spriv);
   store64(st, 21, sseg);
   store64(st, 43, sangle);
+  store64(st, 52, sparen);
   return 0;
+}
+
+
+// R6: static mut NAME: i64|bool = const-expr; (sthayi bodlano /
+// স্থায়ী বদলানো). Desugars to generated unsafe get/set over a
+// runtime cell (16+idx, max 64 statics), lazily mmap-initialized
+// with the const value. Reads/writes rewrite to get()/set(..), so
+// access outside unsafe is the normal unsafe diagnostic. The name
+// is reserved after declaration (no shadowing), like const.
+unsafe fn pp_find_static(g: i64, buf: i64, off: i64, len: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  let tab: i64 = st + 3604480;
+  let mut i: i64 = 0;
+  while i < load64(st, 57) {
+    if load64(tab, i * 4 + 1) == len {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < len {
+        if load8(load64(tab, i * 4), j) != load8(buf, off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return i; }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn pp_static_item(g: i64, buf: i64, i0: i64, end: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  let mut i: i64 = pp_skip_ws(buf, end, i0);
+  let ms: i64 = i;
+  let me: i64 = pp_ident_end(buf, end, ms);
+  if pp_kw3(buf, ms, me - ms, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 0 { pp_die(g, 22); }
+  i = pp_skip_ws(buf, end, me);
+  let ns: i64 = i;
+  let ne: i64 = pp_ident_end(buf, end, ns);
+  if ne == ns { pp_die(g, 22); }
+  if pp_is_reserved(buf, ns, ne - ns) == 1 { pp_reserved_die(g, buf, ns, ne - ns); }
+  if pp_find_static(g, buf, ns, ne - ns) >= 0 { pp_die(g, 22); }
+  if pp_find_const(g, buf, ns, ne - ns) >= 0 { pp_die(g, 22); }
+  i = pp_skip_ws(buf, end, ne);
+  if i >= end { pp_die(g, 22); }
+  if load8(buf, i) != 58 { pp_die(g, 22); }
+  i = pp_skip_ws(buf, end, i + 1);
+  let ts: i64 = i;
+  let te: i64 = pp_ident_end(buf, end, ts);
+  let decl_t: i64 = pp_scalar_type(buf, ts, te - ts);
+  if decl_t == 0 { pp_die(g, 22); }
+  if decl_t == 3 { pp_die(g, 22); }
+  i = pp_skip_ws(buf, end, te);
+  if i >= end { pp_die(g, 22); }
+  if load8(buf, i) != 61 { pp_die(g, 22); }
+  let es: i64 = i + 1;
+  let mut semi: i64 = es;
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if semi >= end { pp_die(g, 22); }
+    let c: i64 = load8(buf, semi);
+    if c == 40 { depth = depth + 1; }
+    if c == 123 { depth = depth + 1; }
+    if c == 91 { depth = depth + 1; }
+    if c == 41 { depth = depth - 1; }
+    if c == 125 { depth = depth - 1; }
+    if c == 93 { depth = depth - 1; }
+    if c == 59 { if depth == 0 { go = 0; } }
+    if go == 1 { semi = semi + 1; }
+  }
+  store64(st, 23, buf);
+  store64(st, 24, es);
+  store64(st, 25, semi);
+  store64(st, 27, 0);
+  let v: i64 = ce_expr(g, 1);
+  ce_skip(g);
+  if load64(st, 24) != semi { pp_die(g, 22); }
+  if load64(st, 34) != decl_t { pp_die(g, 22); }
+  if load64(st, 57) >= 64 { pp_die(g, 22); }
+  let idx: i64 = load64(st, 57);
+  let tab: i64 = st + 3604480;
+  store64(tab, idx * 4, pp_arena_put(g, buf, ns, ne - ns));
+  store64(tab, idx * 4 + 1, ne - ns);
+  store64(tab, idx * 4 + 2, decl_t);
+  store64(tab, idx * 4 + 3, v);
+  store64(st, 57, idx + 1);
+  // generated accessors
+  pp_out_s(g, str_ptr("unsafe fn __pir_static_"));
+  pp_out_num(g, idx);
+  pp_out_s(g, str_ptr("_ptr() -> i64 { let c: i64 = runtime_cell("));
+  pp_out_num(g, 16 + idx);
+  pp_out_s(g, str_ptr("); let p: i64 = load64(c, 0); if p != 0 { return p; } let q: i64 = syscall6(9, 0, 4096, 3, 34, 0 - 1, 0); store64(q, 0, "));
+  pp_out_num(g, v);
+  pp_out_s(g, str_ptr("); let old: i64 = atomic_cas(c, 0, 0, q); if old != 0 { return old; } return q; }\n"));
+  pp_out_s(g, str_ptr("unsafe fn __pir_static_"));
+  pp_out_num(g, idx);
+  if decl_t == 1 { pp_out_s(g, str_ptr("_get() -> i64 { return load64(__pir_static_")); }
+  if decl_t == 2 { pp_out_s(g, str_ptr("_get() -> bool { return load64(__pir_static_")); }
+  pp_out_num(g, idx);
+  if decl_t == 1 { pp_out_s(g, str_ptr("_ptr(), 0); }\n")); }
+  if decl_t == 2 { pp_out_s(g, str_ptr("_ptr(), 0) != 0; }\n")); }
+  pp_out_s(g, str_ptr("unsafe fn __pir_static_"));
+  pp_out_num(g, idx);
+  if decl_t == 1 {
+    pp_out_s(g, str_ptr("_set(v: i64) -> i64 { store64(__pir_static_"));
+    pp_out_num(g, idx);
+    pp_out_s(g, str_ptr("_ptr(), 0, v); return 0; }\n"));
+  }
+  if decl_t == 2 {
+    pp_out_s(g, str_ptr("_set(v: bool) -> i64 { if v { store64(__pir_static_"));
+    pp_out_num(g, idx);
+    pp_out_s(g, str_ptr("_ptr(), 0, 1); } else { store64(__pir_static_"));
+    pp_out_num(g, idx);
+    pp_out_s(g, str_ptr("_ptr(), 0, 0); } return 0; }\n"));
+  }
+  return semi + 1;
+}
+// R10: reserved keyword/builtin/type names cannot be binding names.
+unsafe fn pp_is_reserved(buf: i64, off: i64, len: i64) -> i64 {
+  if pp_kw3(buf, off, len, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("while"), str_ptr("jotokkhon"), str_ptr("যতক্ষণ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("true"), str_ptr("sotto"), str_ptr("সত্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("false"), str_ptr("mittha"), str_ptr("মিথ্যা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("enum"), str_ptr("talika"), str_ptr("তালিকা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("match"), str_ptr("milao"), str_ptr("মেলাও")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("dyn"), str_ptr("choloman"), str_ptr("চলমান")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("break"), str_ptr("thamo"), str_ptr("থামো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("await"), str_ptr("opekkha"), str_ptr("অপেক্ষা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("macro"), str_ptr("makro"), str_ptr("ম্যাক্রো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("inline"), str_ptr("shorashori"), str_ptr("সরাসরি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("static"), str_ptr("sthayi"), str_ptr("স্থায়ী")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("i64"), str_ptr("songkhya"), str_ptr("সংখ্যা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("str"), str_ptr("lekha"), str_ptr("লেখা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("f64"), str_ptr("doshomik64"), str_ptr("দশমিক৬৪")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("f32"), str_ptr("doshomik32"), str_ptr("দশমিক৩২")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("char"), str_ptr("akkhor"), str_ptr("অক্ষর")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Option"), str_ptr("bikolpo"), str_ptr("বিকল্প")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Result"), str_ptr("folafol"), str_ptr("ফলাফল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Future"), str_ptr("Bhabishyat"), str_ptr("ভবিষ্যৎ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Task"), str_ptr("KajDol"), str_ptr("কাজদল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Self"), str_ptr("nije"), str_ptr("নিজে")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("arg"), str_ptr("jukti"), str_ptr("যুক্তি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("argc"), str_ptr("jukti_gona"), str_ptr("যুক্তিগণনা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("panic"), str_ptr("panik"), str_ptr("প্যানিক")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("block_on"), str_ptr("chaliye_dao"), str_ptr("চালিয়ে_দাও")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("spawn_task"), str_ptr("dol_chalu"), str_ptr("দল_চালু")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("ready_task"), str_ptr("prostut"), str_ptr("প্রস্তুত")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("sleep_task"), str_ptr("ghumo"), str_ptr("ঘুমো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("yield_task"), str_ptr("chharo"), str_ptr("ছাড়ো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("cancel_task"), str_ptr("kaj_batil"), str_ptr("কাজ_বাতিল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("select2"), str_ptr("bachai2"), str_ptr("বাছাই২")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("select3"), str_ptr("bachai3"), str_ptr("বাছাই৩")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("select4"), str_ptr("bachai4"), str_ptr("বাছাই৪")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn pp_reserved_die(g: i64, buf: i64, i: i64, len: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  store64(st, 50, i);
+  store64(st, 51, len);
+  store64(st, 12, i);
+  pp_die(g, 21);
+  return 0;
+}
+
+unsafe fn pp_prev_word(g: i64, buf: i64, i: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  let mut j: i64 = i;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if j > 0 {
+      let c: i64 = load8(buf, j - 1);
+      if c == 32 { j = j - 1; go = 1; }
+      if c == 9 { j = j - 1; go = 1; }
+      if c == 10 { j = j - 1; go = 1; }
+      if c == 13 { j = j - 1; go = 1; }
+    }
+  }
+  store64(st, 54, j);
+  go = 1;
+  while go == 1 {
+    go = 0;
+    if j > 0 {
+      let c2: i64 = load8(buf, j - 1);
+      if c2 >= 128 { j = j - 1; go = 1; }
+      if c2 >= 65 { if c2 <= 90 { j = j - 1; go = 1; } }
+      if c2 >= 97 { if c2 <= 122 { j = j - 1; go = 1; } }
+      if c2 >= 48 { if c2 <= 57 { j = j - 1; go = 1; } }
+      if c2 == 95 { j = j - 1; go = 1; }
+    }
+  }
+  store64(st, 53, j);
+  return j;
 }
 unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
   let st: i64 = load64(g, 407);
@@ -2914,6 +3194,136 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
       store64(st, 15, 3);
       pp_out_c(g, 10);
       return 0;
+    }
+  }
+  // R10 reserved binding name: after let/mut/fn/struct/enum (prev 4),
+  // or field/param position (name ':' after ( , { | or pub/priv).
+  if pp_is_reserved(buf, i, len) == 1 {
+    if load64(st, 15) == 4 {
+      // binding only after let/fn/struct/enum/trait/macro/type, or
+      // let mut; prefixes (unsafe/pub/decl/...) and &mut T are not.
+      let pw: i64 = pp_prev_word(g, buf, i);
+      let pwl: i64 = load64(st, 54) - pw;
+      let mut rbind: i64 = 0;
+      if pp_kw3(buf, pw, pwl, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("enum"), str_ptr("talika"), str_ptr("তালিকা")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("macro"), str_ptr("makro"), str_ptr("ম্যাক্রো")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার")) == 1 { rbind = 1; }
+      if pp_kw3(buf, pw, pwl, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 {
+        let pw2: i64 = pp_prev_word(g, buf, pw);
+        let pwl2: i64 = load64(st, 54) - pw2;
+        if pp_kw3(buf, pw2, pwl2, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")) == 1 { rbind = 1; }
+      }
+      if rbind == 1 {
+        let mut rmod: i64 = 0;
+        if pp_kw3(buf, i, len, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 {
+          let mn1: i64 = pp_skip_ws(buf, end, e);
+          if mn1 < end {
+            let mc: i64 = load8(buf, mn1);
+            if mc >= 128 { rmod = 1; }
+            if mc >= 65 { if mc <= 90 { rmod = 1; } }
+            if mc >= 97 { if mc <= 122 { rmod = 1; } }
+            if mc == 95 { rmod = 1; }
+          }
+        }
+        // let-else pattern constructor: let Some(x) = ... else
+        if pp_kw3(buf, i, len, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { rmod = 1; }
+        if pp_kw3(buf, i, len, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 { rmod = 1; }
+        if pp_kw3(buf, i, len, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 {
+          let on1: i64 = pp_skip_ws(buf, end, e);
+          if on1 < end { if load8(buf, on1) == 40 { rmod = 1; } }
+        }
+        if pp_kw3(buf, i, len, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 {
+          let on2: i64 = pp_skip_ws(buf, end, e);
+          if on2 < end { if load8(buf, on2) == 40 { rmod = 1; } }
+        }
+        if rmod == 0 { pp_reserved_die(g, buf, i, len); }
+      }
+    }
+    let rn1: i64 = pp_skip_ws(buf, end, e);
+    if rn1 < end {
+      if load8(buf, rn1) == 58 {
+        let mut rdbl: i64 = 0;
+        if rn1 + 1 < end { if load8(buf, rn1 + 1) == 58 { rdbl = 1; } }
+        if rdbl == 0 {
+          let mut rj: i64 = i;
+          let mut rgo: i64 = 1;
+          while rgo == 1 {
+            rgo = 0;
+            if rj > 0 {
+              let rc: i64 = load8(buf, rj - 1);
+              if rc == 32 { rj = rj - 1; rgo = 1; }
+              if rc == 9 { rj = rj - 1; rgo = 1; }
+              if rc == 10 { rj = rj - 1; rgo = 1; }
+              if rc == 13 { rj = rj - 1; rgo = 1; }
+            }
+          }
+          if rj > 0 {
+            let rp: i64 = load8(buf, rj - 1);
+            if rp == 40 { pp_reserved_die(g, buf, i, len); }
+            if rp == 44 { pp_reserved_die(g, buf, i, len); }
+            if rp == 123 { pp_reserved_die(g, buf, i, len); }
+            if rp == 124 { pp_reserved_die(g, buf, i, len); }
+            if rp == 60 { pp_reserved_die(g, buf, i, len); }
+            let cw: i64 = pp_prev_word(g, buf, i);
+            let cwl: i64 = load64(st, 54) - cw;
+            if pp_kw3(buf, cw, cwl, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { pp_reserved_die(g, buf, i, len); }
+          }
+        }
+      }
+    }
+  }
+  if load64(st, 52) == 0 {
+    let mut sfield: i64 = 0;
+    if pp_kw3(buf, i, len, str_ptr("self"), str_ptr("ami"), str_ptr("আমি")) == 1 { sfield = 1; }
+    if pp_kw3(buf, i, len, str_ptr("len"), str_ptr("doirgho"), str_ptr("দৈর্ঘ্য")) == 1 { sfield = 1; }
+    if sfield == 1 {
+      let sn1: i64 = pp_skip_ws(buf, end, e);
+      if sn1 < end {
+        if load8(buf, sn1) == 58 {
+          let mut sdbl: i64 = 0;
+          if sn1 + 1 < end { if load8(buf, sn1 + 1) == 58 { sdbl = 1; } }
+          if sdbl == 0 {
+            // field position only: after { or , or pub/priv word;
+            // let/param len/self bindings stay legal.
+            let mut sj: i64 = i;
+            let mut sgo: i64 = 1;
+            while sgo == 1 {
+              sgo = 0;
+              if sj > 0 {
+                let sc: i64 = load8(buf, sj - 1);
+                if sc == 32 { sj = sj - 1; sgo = 1; }
+                if sc == 9 { sj = sj - 1; sgo = 1; }
+                if sc == 10 { sj = sj - 1; sgo = 1; }
+                if sc == 13 { sj = sj - 1; sgo = 1; }
+              }
+            }
+            if sj > 0 {
+              let sp: i64 = load8(buf, sj - 1);
+              if sp == 123 { pp_reserved_die(g, buf, i, len); }
+              if sp == 44 { pp_reserved_die(g, buf, i, len); }
+              let se: i64 = sj;
+              sgo = 1;
+              while sgo == 1 {
+                sgo = 0;
+                if sj > 0 {
+                  let sc2: i64 = load8(buf, sj - 1);
+                  if sc2 >= 128 { sj = sj - 1; sgo = 1; }
+                  if sc2 >= 65 { if sc2 <= 90 { sj = sj - 1; sgo = 1; } }
+                  if sc2 >= 97 { if sc2 <= 122 { sj = sj - 1; sgo = 1; } }
+                  if sc2 == 95 { sj = sj - 1; sgo = 1; }
+                }
+              }
+              if pp_kw3(buf, sj, se - sj, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { pp_reserved_die(g, buf, i, len); }
+              if pp_kw3(buf, sj, se - sj, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { pp_reserved_die(g, buf, i, len); }
+            }
+          }
+        }
+      }
     }
   }
   // pub prefix
@@ -2993,6 +3403,19 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
     if load64(st, 16) != 0 { pp_die(g, 19); }
     if load64(st, 18) != 0 { pp_die(g, 16); }
     let ni: i64 = pp_macro_def(g, buf, e, end, is_macro - 1);
+    store64(st, 12, ni);
+    pp_clear_pending(g);
+    store64(st, 15, 3);
+    pp_out_c(g, 10);
+    return 0;
+  }
+  // R6 static mut item
+  if pp_kw3(buf, i, len, str_ptr("static"), str_ptr("sthayi"), str_ptr("স্থায়ী")) == 1 {
+    if brace != 0 { pp_die(g, 22); }
+    if load64(st, 16) != 0 { pp_die(g, 19); }
+    if load64(st, 18) != 0 { pp_die(g, 16); }
+    if load64(st, 20) == 1 { pp_die(g, 22); }
+    let ni: i64 = pp_static_item(g, buf, e, end);
     store64(st, 12, ni);
     pp_clear_pending(g);
     store64(st, 15, 3);
@@ -3241,6 +3664,44 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
       return 0;
     }
   }
+  // R6 static read/write substitution + shadow guard
+  let sidx: i64 = pp_find_static(g, buf, i, len);
+  if sidx >= 0 {
+    if load64(st, 15) == 4 { pp_die(g, 22); }
+    if subst_ok == 1 {
+      let an1: i64 = pp_skip_ws(buf, end, e);
+      let mut is_assign: i64 = 0;
+      if an1 < end {
+        if load8(buf, an1) == 61 {
+          is_assign = 1;
+          if an1 + 1 < end { if load8(buf, an1 + 1) == 61 { is_assign = 0; } }
+        }
+      }
+      if is_assign == 1 {
+        if load64(st, 58) == 1 { pp_die(g, 22); }
+        pp_out_s(g, str_ptr("__pir_static_"));
+        pp_out_num(g, sidx);
+        pp_out_s(g, str_ptr("_set("));
+        store64(st, 58, 1);
+        store64(st, 55, brace);
+        store64(st, 56, load64(st, 52));
+        store64(st, 12, an1 + 1);
+        store64(st, 15, 3);
+        return 0;
+      }
+      pp_out_s(g, str_ptr("__pir_static_"));
+      pp_out_num(g, sidx);
+      pp_out_s(g, str_ptr("_get()"));
+      store64(st, 12, e);
+      store64(st, 15, 1);
+      return 0;
+    }
+    // field/param position with a static name: shadowing, reject
+    let cn1: i64 = pp_skip_ws(buf, end, e);
+    if cn1 < end {
+      if load8(buf, cn1) == 58 { pp_die(g, 22); }
+    }
+  }
   // verbatim; track declaration-keyword prev for shadow guard
   pp_out_n(g, buf, i, len);
   store64(st, 12, e);
@@ -3259,6 +3720,8 @@ unsafe fn pp_run(g: i64) -> i64 {
   let segtab: i64 = load64(g, 490);
   let nseg: i64 = load64(g, 491);
   let newseg: i64 = st + 3407872;
+  let segline: i64 = load64(g, 278);
+  let newsegline: i64 = st + 3606528;
   let mut outn: i64 = 0;
   let mut s: i64 = 0;
   while s < nseg {
@@ -3272,6 +3735,10 @@ unsafe fn pp_run(g: i64) -> i64 {
       store64(newseg, outn * 3, out_start);
       store64(newseg, outn * 3 + 1, load64(st, 1));
       store64(newseg, outn * 3 + 2, fid);
+      if segline != 0 {
+        store64(newsegline, outn * 2, load64(segline, s * 2));
+        store64(newsegline, outn * 2 + 1, load64(segline, s * 2 + 1));
+      }
       outn = outn + 1;
     }
     s = s + 1;
@@ -3280,6 +3747,13 @@ unsafe fn pp_run(g: i64) -> i64 {
   while k < outn * 3 {
     store64(segtab, k, load64(newseg, k));
     k = k + 1;
+  }
+  if segline != 0 {
+    let mut k2: i64 = 0;
+    while k2 < outn * 2 {
+      store64(segline, k2, load64(newsegline, k2));
+      k2 = k2 + 1;
+    }
   }
   store64(g, 491, outn);
   store64(g, 400, load64(st, 0));

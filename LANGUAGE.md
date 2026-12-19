@@ -269,9 +269,16 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 
 ## 3. Expressions and statements
 
-- Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, logic
- `&& || !`, bitwise/shift in the target subset, unary `- ! * & &mut`,
- compound assignment `+= -= *= /= %=`, calls (<= 6 argument words on
+- Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, unary
+ `!` (bool), bitwise `& | ^` and shifts `<< >>` (both compilers,
+ const expressions, Miri subset and target subset; Rust-like
+ precedence comparison < `|` < `^` < `&` < shift < add < mul;
+ integer result type is the LHS type, RHS same type or a literal
+ fitting it; shift amount negative or >= width traps exit 101,
+ left-shift overflow bits are discarded, signed `>>` arithmetic,
+ unsigned `>>` logical, narrow results truncate; bool `& | ^`
+ non-short-circuit; float/char/pointer/SIMD bitwise rejected),
+ unary `- ! * & &mut`, calls (<= 6 argument words on
  x86-64; `&str`/slice/`dyn` take 2; a declaration over the limit
  is a located trilingual compile error naming the limit — pack
  extras into a struct or array), recursion, method calls on simple-variable
@@ -299,7 +306,17 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 ## 4. Safety model (safe code)
 
 Checked in **both** compilers, diagnostics trilingual with
-`error at line:col` + `EN:`/`BN:`/`Banglish:` lines:
+`error at path:line:col` (original module file, not the spliced
+source) + source snippet and caret + `EN:`/`BN:`/`Banglish:`
+lines. Generated-code positions with no segment fall back to
+expanded `line:col`; macro-expansion positions point at the
+preprocessed text. Reserved words (keywords/types/builtins in all
+three spellings, e.g. `arg`/`jukti`/`যুক্তি`, `thik`/`Ok`) used as
+a binding/parameter/field name are rejected with a diagnostic
+naming the identifier; `len`/`doirgho`/`দৈর্ঘ্য` and
+`self`/`ami`/`আমি` are field-only reserved, and soft words
+(`na`, `out`, `decl`, `priv`, sized type names) remain usable as
+bindings where they already worked:
 
 - Type checking: let/return/argument/condition/arithmetic/field/
  variant/payload/generic instantiation.
@@ -796,6 +813,16 @@ diagnostics are trilingual 1:1:1 (§1 table).
  const/const-fn names are compile errors. Const names are
  reserved after definition: shadowing one with a local is an
  error, and substitution is not block-scoped.
+ **Mutable globals**: `static mut NAME: i64|bool = const-expr;`
+ (`sthayi bodlano` / `স্থায়ী বদলানো`), top-level only, at most 64,
+ const initializer only. Reads and `NAME = expr;` assignment
+ statements desugar to generated unsafe accessors over a lazily
+ mapped page, so access outside `unsafe` is a compile error and
+ the name cannot be shadowed. No `&NAME`, field/method access or
+ non-scalar statics; thread sharing is racy like Rust
+ `static mut` unless the program synchronizes (std Atomics are
+ the safe concurrent option). Not supported in the target subset,
+ Miri subset or prebuilt packages.
 
 ## 8c. Panic unwind
 
@@ -1015,8 +1042,7 @@ checked at cleanup-generation point, not the panic point.
  trilingual diagnostic shape. `use`/`mod` lines are skipped (no
  module splicing). Limits: subset interpreter, not full Miri —
  no struct/enum/match/closure/async/generic/dyn/f64/`defer`/
- `catch_unwind`/std execution, no bitwise/shift operators (not
- in the language), heap cells are i64-sized, caps: 1M cells,
+ `catch_unwind`/std execution, no `static mut`, heap cells are i64-sized, caps: 1M cells,
  65536 allocations, 8192 live variables, 256 functions. `pirbaba.toml` manifest
  (`[package]` name/version/entry/output) supplies defaults.
  `run` propagates exit code; `test` passes on exit 0 or 42;

@@ -1,0 +1,33 @@
+// R11 signal ignore/default, R13 memchr, R14 leftmost-first span.
+use std;
+fn main() -> i64 {
+  if sigpipe_ignore() != true { return 1; }
+  if signal_default(13) != true { return 2; }
+  if signal_ignore(0) != false { return 3; }
+  if memchr_str("hello world", 111) != 4 { return 4; }
+  if memchr_str("hello", 122) != 0 - 1 { return 5; }
+  let mut s: String = string_new();
+  let a: bool = string_push_str(&mut s, "0123456789abcdefXyz");
+  if memchr_string(&s, 88) != 16 { return 6; }
+  if memchr_string_from(&s, 48, 1) != 0 - 1 { return 7; }
+  let mut r: Regex = regex_new();
+  let c: Result<i64, i64> = regex_compile("a|ab", &mut r);
+  if regex_find_first(&mut r, "ab") != true { return 8; }
+  if regex_match_start(&r) != 0 { return 9; }
+  if regex_match_end(&r) != 1 { return 10; }
+  let c2: Result<i64, i64> = regex_compile("ab|a", &mut r);
+  if regex_find_first(&mut r, "ab") != true { return 11; }
+  if regex_match_end(&r) != 2 { return 12; }
+  let c3: Result<i64, i64> = regex_compile("a+?", &mut r);
+  if regex_find_first(&mut r, "aaa") != true { return 13; }
+  if regex_match_end(&r) != 1 { return 14; }
+  let c4: Result<i64, i64> = regex_compile("a+", &mut r);
+  if regex_find_first(&mut r, "aaa") != true { return 15; }
+  if regex_match_end(&r) != 3 { return 16; }
+  let mut t: String = string_new();
+  let b: bool = string_push_str(&mut t, "a1 a2 a3");
+  let c5: Result<i64, i64> = regex_compile("a[0-9]", &mut r);
+  if regex_find_first_from(&mut r, &t, 3) != true { return 17; }
+  if regex_match_start(&r) != 3 { return 18; }
+  return 42;
+}

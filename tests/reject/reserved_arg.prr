@@ -1,0 +1,2 @@
+// R10: builtin name cannot be a binding name.
+fn main() -> i64 { let arg: i64 = 42; return arg; }

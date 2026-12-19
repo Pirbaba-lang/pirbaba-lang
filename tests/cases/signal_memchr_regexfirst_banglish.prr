@@ -1,0 +1,12 @@
+// R11/R13/R14 banglish.
+byabohar std;
+kaj mul() -> songkhya {
+  jodi sigpipe_upekkha() != sotto { ferot 1; }
+  jodi signal_sadharon(13) != sotto { ferot 2; }
+  jodi memchr_lekha("hello world", 111) != 4 { ferot 3; }
+  dhoro bodlano r: regeks = regeks_notun();
+  dhoro c: folafol<songkhya, songkhya> = regeks_toiri("a|ab", &bodlano r);
+  jodi regeks_prothom_khojo(&bodlano r, "ab") != sotto { ferot 4; }
+  jodi regeks_shesh(&r) != 1 { ferot 5; }
+  ferot 42;
+}

@@ -1,0 +1,4 @@
+fn diag_helper() -> i64 {
+  let x: i64 = true;
+  return x;
+}
