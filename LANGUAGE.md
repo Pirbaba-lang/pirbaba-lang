@@ -2,7 +2,7 @@
 
 Status: **DRAFT for freeze** (audited, 2026-12-18). This
 document describes the language as implemented by both compilers
-(stage0 assembly seed and stage1 self-hosted) at v0.9.0 (constant-time crypto hardening), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
+(stage0 assembly seed and stage1 self-hosted) at v0.10.0 (registry sparse index/search/info, install UX, macro hygiene, iterator chaining, std JSON+HTTP+WebSocket, speed slice), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
 the conformance gate (`tests/conformance.sh`). 1.0 gate ledger:
 `GATE_1_0.md` (verdict NOT_READY until owner ratification). It becomes normative
 when the project owner ratifies it; until then, where this document and

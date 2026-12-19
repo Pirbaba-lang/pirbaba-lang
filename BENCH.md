@@ -1352,3 +1352,8 @@ vec_at sum loop scalar bounds-checked vs gcc vectorized
 reduction, threads lock-xadd contention on 1.5 CPU with
 pointer reload + dead const-arg materialization per iteration,
 fib gcc recursion transform. 1.0 verdict NOT_READY unchanged.
+
+v0.10.0 release tree (WebSocket 255c3d4d merged, version bump):
+full suite 1306/1306, stage2==stage3 asm+ELF byte-identical
+in suite. No new bench run for the bump; numbers above stand,
+per-bench <=1.00 still NOT reliably proven on this VM.

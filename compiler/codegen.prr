@@ -8703,7 +8703,10 @@ unsafe fn parse_stmt(g: i64) -> i64 {
                       let tidx: i64 = find_idx(g, off, ln);
                       if tidx >= 0 { store64(load64(g, 23), tidx, 0); }
                     }
-                    let skind: i64 = try_simple(g, 3);
+                    // additive context (prec 2): a following * / %
+                    // (prec 3) must rewind to parse_expr(3) below,
+                    // else s = s + i * 2 strands the * (stage1 bug)
+                    let skind: i64 = try_simple(g, 2);
                     if skind > 0 {
                       if load64(g, 63) != 1 { die_kind(g, 1); }
                     }

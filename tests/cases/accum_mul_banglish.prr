@@ -1,0 +1,27 @@
+// regression: accumulator s = s + i * 2 stage1 syntax error chhilo
+// (try_simple khali i niye * fele dito); stage0 thik chhilo
+kaj mul() -> songkhya {
+  dhoro bodlano s: songkhya = 0;
+  dhoro bodlano t: songkhya = 0;
+  dhoro bodlano u: songkhya = 200;
+  dhoro bodlano v: songkhya = 0;
+  dhoro bodlano w: songkhya = 0;
+  dhoro bodlano z: songkhya = 0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 10 {
+    s = s + i * 2;
+    t = t + i * 2 + i * 3;
+    u = u - i * 2;
+    v = v + i / 3;
+    w = w + i % 3;
+    z = z + 2 * i;
+    i = i + 1;
+  }
+  jodi s != 90 { ferot 1; }
+  jodi t != 225 { ferot 2; }
+  jodi u != 110 { ferot 3; }
+  jodi v != 12 { ferot 4; }
+  jodi w != 9 { ferot 5; }
+  jodi z != 90 { ferot 6; }
+  ferot 42;
+}
