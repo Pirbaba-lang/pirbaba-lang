@@ -1,0 +1,90 @@
+// Pirbaba std: safety markers (EN/BN/Banglish 1:1:1) -- step46.
+// Needs Box: use std; (or use box; before use safety;)
+//
+// Pin<P> wraps a pointer-like P (in practice &mut T or Box): the
+// pointee must not move while pinned. The compiler rejects moving
+// out of a Pin (*pin_var) and pin_get_mut on a non-Unpin T.
+// PhantomData<T> is covariant in T, PhantomFn<T> contravariant
+// (fn(T) position), Cell<T> invariant and !Sync, PhantomPinned
+// makes its owner !Unpin. Send/Sync/Unpin are auto traits derived
+// from fields by the compiler; bounds are written T: Send /
+// T: Sync / T: Unpin (pathano/miliye/pin_khola,
+// পাঠানো/মিলিয়ে/পিন_খোলা).
+// Honest limits: Box is the i64 box, so Pin<Box> pins an i64 box,
+// not Pin<Box<T>> for arbitrary T; pin_get_mut needs an explicit
+// turbofish type; Cell<T> stores one word (scalar/ref T).
+
+struct Pin<P> { priv p: P }
+struct PhantomData<T> { priv z: i64 }
+struct PhantomFn<T> { priv z: i64 }
+struct PhantomPinned { priv z: i64 }
+struct Cell<T> { priv v: T }
+
+fn phantom_pinned() -> PhantomPinned { return PhantomPinned { z: 0 }; }
+fn pin_mut<T>(r: &mut T) -> Pin<&mut T> { return Pin { p: r }; }
+fn pin_get_mut<T>(p: &mut Pin<&mut T>) -> &mut T { return p.p; }
+fn pin_as_ref<T>(p: &Pin<&mut T>) -> &T { return p.p; }
+fn pin_box_new(x: i64) -> Pin<Box> {
+  let mut b: Box = box_new();
+  let ok: bool = box_init(&mut b, x);
+  return Pin { p: b };
+}
+fn pin_box_get(p: &Pin<Box>) -> Option<i64> { return box_get(&p.p); }
+fn phantom_data<T>() -> PhantomData<T> { return PhantomData { z: 0 }; }
+fn phantom_fn<T>() -> PhantomFn<T> { return PhantomFn { z: 0 }; }
+fn cell_new<T>(x: T) -> Cell<T> { return Cell { v: x }; }
+fn cell_get<T>(c: &Cell<T>) -> T { return c.v; }
+fn cell_set<T>(c: &Cell<T>, x: T) -> i64 {
+  unsafe { store64(ref_addr(c), 0, cast::<i64>(x)); }
+  return 0;
+}
+
+কাঠামো পিন<P> { গোপন প: P }
+কাঠামো ছায়াডেটা<T> { গোপন শূন্য: সংখ্যা }
+কাঠামো ছায়াকাজ<T> { গোপন শূন্য: সংখ্যা }
+কাঠামো ছায়াপিন { গোপন শূন্য: সংখ্যা }
+কাঠামো ঘর<T> { গোপন মান: T }
+
+কাজ ছায়াপিন_নতুন() -> ছায়াপিন { ফেরত ছায়াপিন { শূন্য: 0 }; }
+কাজ পিন_নাও<T>(r: &বদলানো T) -> পিন<&বদলানো T> { ফেরত পিন { প: r }; }
+কাজ পিন_বদলানো<T>(p: &বদলানো পিন<&বদলানো T>) -> &বদলানো T { ফেরত p.প; }
+কাজ পিন_দেখো<T>(p: &পিন<&বদলানো T>) -> &T { ফেরত p.প; }
+কাজ পিন_বাক্স_নতুন(x: সংখ্যা) -> পিন<বাক্স> {
+  ধরো বদলানো b: বাক্স = বাক্স_নতুন();
+  ধরো ok: বুল = বাক্স_শুরু(&বদলানো b, x);
+  ফেরত পিন { প: b };
+}
+কাজ পিন_বাক্স_নাও(p: &পিন<বাক্স>) -> বিকল্প<সংখ্যা> { ফেরত বাক্স_নাও(&p.প); }
+কাজ ছায়াডেটা_নতুন<T>() -> ছায়াডেটা<T> { ফেরত ছায়াডেটা { শূন্য: 0 }; }
+কাজ ছায়াকাজ_নতুন<T>() -> ছায়াকাজ<T> { ফেরত ছায়াকাজ { শূন্য: 0 }; }
+কাজ ঘর_নতুন<T>(x: T) -> ঘর<T> { ফেরত ঘর { মান: x }; }
+কাজ ঘর_নাও<T>(c: &ঘর<T>) -> T { ফেরত c.মান; }
+কাজ ঘর_বসাও<T>(c: &ঘর<T>, x: T) -> সংখ্যা {
+  অনিরাপদ { লেখো৬৪(ধারের_ঠিকানা(c), 0, রূপান্তর::<সংখ্যা>(x)); }
+  ফেরত 0;
+}
+
+kathamo pin<P> { gopon p: P }
+kathamo chhaya_data<T> { gopon shunno: songkhya }
+kathamo chhaya_kaj<T> { gopon shunno: songkhya }
+kathamo chhaya_pin { gopon shunno: songkhya }
+kathamo ghor<T> { gopon man: T }
+
+kaj chhaya_pin_notun() -> chhaya_pin { ferot chhaya_pin { shunno: 0 }; }
+kaj pin_nao<T>(r: &bodlano T) -> pin<&bodlano T> { ferot pin { p: r }; }
+kaj pin_bodlano<T>(p: &bodlano pin<&bodlano T>) -> &bodlano T { ferot p.p; }
+kaj pin_dekho<T>(p: &pin<&bodlano T>) -> &T { ferot p.p; }
+kaj pin_baksho_notun(x: songkhya) -> pin<baksho> {
+  dhoro bodlano b: baksho = baksho_notun();
+  dhoro ok: bul = baksho_shuru(&bodlano b, x);
+  ferot pin { p: b };
+}
+kaj pin_baksho_nao(p: &pin<baksho>) -> bikolpo<songkhya> { ferot baksho_nao(&p.p); }
+kaj chhaya_data_notun<T>() -> chhaya_data<T> { ferot chhaya_data { shunno: 0 }; }
+kaj chhaya_kaj_notun<T>() -> chhaya_kaj<T> { ferot chhaya_kaj { shunno: 0 }; }
+kaj ghor_notun<T>(x: T) -> ghor<T> { ferot ghor { man: x }; }
+kaj ghor_nao<T>(c: &ghor<T>) -> T { ferot c.man; }
+kaj ghor_boshao<T>(c: &ghor<T>, x: T) -> songkhya {
+  onirapod { lekho64(dhar_thikana(c), 0, rupantor::<songkhya>(x)); }
+  ferot 0;
+}

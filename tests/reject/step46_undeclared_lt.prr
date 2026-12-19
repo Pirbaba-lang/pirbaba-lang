@@ -1,0 +1,2 @@
+struct Ref<'a> { r: &'b i64 }
+fn main() -> i64 { return 42; }

@@ -1,0 +1,10 @@
+struct Ref<'a> { r: &'a i64 }
+fn main() -> i64 {
+  let base: i64 = 1;
+  let mut out: Ref = Ref { r: &base };
+  if true {
+    let v: i64 = 42;
+    out = Ref { r: &v };
+  }
+  return *out.r;
+}

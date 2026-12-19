@@ -1,7 +1,8 @@
 use std;
-fn worker(x: &i64) -> i64 { return 42; }
+// step46: &Cell<i64> is not Sync, so it cannot be shared with a thread.
+fn worker(x: &Cell<i64>) -> i64 { return 42; }
 fn main() -> i64 {
-  let v: i64 = 1;
-  let ctl: i64 = thread_spawn(worker, &v);
+  let c: Cell<i64> = cell_new::<i64>(1);
+  let ctl: i64 = thread_spawn(worker, &c);
   return ctl;
 }
