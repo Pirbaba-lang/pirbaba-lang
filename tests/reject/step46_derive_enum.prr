@@ -1,0 +1,3 @@
+#[derive(Clone)]
+enum E { A, B }
+fn main() -> i64 { return 42; }

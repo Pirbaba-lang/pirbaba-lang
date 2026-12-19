@@ -539,3 +539,24 @@ inline again in the compiler itself).
 Verdict stays **NOT_READY** for 1.0 — next gaps: target
 run-verification, owner ratification, remaining SOUNDNESS.md
 non-claims.
+
+## Macros/attributes/cfg/pub/use-rename/const (step46 slice A)
+Both compilers gain a checked textual preprocessor after module
+splice (segment/file-origin preserving): declarative macros
+(`macro`/`macro_rules!`, arm by arg count, `$param` substitution,
+no hygiene), attributes `#[derive(Clone, PartialEq, Debug)]`
+(real inherent impls, all three method spellings; non-generic
+struct only), `#[cfg(...)]` item inclusion + `cfg!(...)`
+expression (not/all/any, target_os/arch/family;
+debug_assertions/test/feature always false; cfg cannot gate
+use/mod), `pub` marker + `priv` file-private items, `use x as y`
+namespace/item/bare renaming, and `const` items + `const fn`
+compile-time scalar evaluation (i64/bool, overflow/div-zero/
+non-const rejected trilingually). All keywords/diagnostics
+1:1:1 EN/Banglish/Bangla; see LANGUAGE.md §8b for syntax and
+honest limits. Main input cap raised 1MiB -> 3MiB (stage1 source
+crossed 1MiB).
+804 tests, stage2==stage3 asm+ELF byte-identical.
+Verdict stays **NOT_READY** for 1.0 — next gaps: target
+run-verification, owner ratification, remaining SOUNDNESS.md
+non-claims.

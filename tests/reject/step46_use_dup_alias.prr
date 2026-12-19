@@ -1,0 +1,3 @@
+use foo as bar;
+use baz as bar;
+fn main() -> i64 { return 42; }

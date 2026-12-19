@@ -1,0 +1,5 @@
+byabohar helper as h;
+kaj mul() -> songkhya {
+  dhoro p: h::ModPair = h::ModPair { a: 40, b: 2 };
+  ferot h::mod_total(&p);
+}

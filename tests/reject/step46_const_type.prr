@@ -1,0 +1,2 @@
+const X: bool = 1;
+fn main() -> i64 { return 42; }

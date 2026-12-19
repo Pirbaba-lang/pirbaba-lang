@@ -1,0 +1,2 @@
+#[cfg(bogus_key)]
+fn main() -> i64 { return 42; }

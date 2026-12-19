@@ -1,0 +1,32 @@
+makro add2 { ($a, $b) => { (($a) + ($b)) }; ($a) => { (($a) + 2) } }
+makro_niom! twice { ($x:expr) => { (($x) * 2) } }
+sthir BASE: songkhya = 20;
+sthir kaj fib(n: songkhya) -> songkhya {
+  dhoro bodlano a: songkhya = 0;
+  dhoro bodlano b: songkhya = 1;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n { dhoro t: songkhya = a + b; a = b; b = t; i = i + 1; }
+  ferot a;
+}
+sthir F: songkhya = fib(6);
+sthir FLAG: bul = BASE > 10 && shorto!(lokkho_os = "linux");
+#[udbhuto(Klon, AngshikSoman, Dibag)]
+prokashyo kathamo Point { prokashyo x: songkhya, y: bul }
+#[shorto(lokkho_os = "windows")]
+kaj os_val() -> songkhya { ferot 1; }
+#[shorto(lokkho_os = "linux")]
+kaj os_val() -> songkhya { ferot 2; }
+#[shorto(na(jekono(lokkho_os = "windows", lokkho_os = "macos")))]
+sthir OS_OK: bul = sotto;
+gopon kaj helper(v: songkhya) -> songkhya { ferot v + 1; }
+prokashyo kaj mul() -> songkhya {
+  dhoro p: Point = Point { x: add2!(BASE, F), y: sotto };
+  dhoro q: Point = p.klon();
+  jodi p.soman(&q) != sotto { ferot 1; }
+  dhoro d: songkhya = p.dibag();
+  jodi FLAG != sotto { ferot 2; }
+  jodi OS_OK != sotto { ferot 3; }
+  jodi shorto!(lokkho_sthapotto = "x86_64") != sotto { ferot 4; }
+  jodi shorto!(truti_jachai) { ferot 5; }
+  ferot helper(twice!(add2!(q.x)) - 19) + os_val() - 2;
+}

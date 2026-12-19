@@ -1,0 +1,2 @@
+const X: i64 = y + 1;
+fn main() -> i64 { return X; }

@@ -57,6 +57,16 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | block_on | chaliye_dao | চালিয়ে_দাও | | spawn_task | dol_chalu | দল_চালু |
 | ready_task | prostut | প্রস্তুত | | sleep_task | ghumo | ঘুমো |
 | yield_task | chharo | ছাড়ো | | continue | choluk | চলুক |
+| pub | prokashyo | প্রকাশ্য | | macro | makro | ম্যাক্রো |
+| macro_rules | makro_niom | ম্যাক্রো_নিয়ম | | derive | udbhuto | উদ্ভূত |
+| Clone | Klon | ক্লোন | | PartialEq | AngshikSoman | আংশিকসমান |
+| Debug | Dibag | ডিবাগ | | cfg | shorto | শর্ত |
+| as | hisebe | হিসেবে | | allow | anumoti | অনুমতি |
+| not | na | না | | all | shob | সব |
+| any | jekono | যেকোনো | | target_os | lokkho_os | লক্ষ্য_ওএস |
+| target_arch | lokkho_sthapotto | লক্ষ্য_স্থাপত্য | | target_family | lokkho_poribar | লক্ষ্য_পরিবার |
+| debug_assertions | truti_jachai | ত্রুটি_যাচাই | | test | porikkha | পরীক্ষা |
+| feature | baisishtya | বৈশিষ্ট্য | | | | |
 
 ## 2. Types
 
@@ -309,8 +319,15 @@ unsafe-only, and the i64-address builtins above remain.
 `mod name;` / `use name;` / `use std::vec;` (all spellings): splice
 imports, deduplicated, cycle-safe, nested imports resolve relative to
 the importing file; search input dir, input/std, cwd/std, input/../std.
-No namespaces or renaming yet: spliced names are global. Missing
-module is a trilingual compile error.
+Spliced names are global. Missing module is a trilingual compile
+error. Renaming (step46): `use helper as h;` splices `helper` and
+binds namespace alias `h` (`h::name`); `use helper::item as x;`
+splices `helper` and renames `item` to `x`; `use item as x;` renames
+an already-spliced name. `as` spellings: `hisebe` / `হিসেবে`.
+Duplicate or keyword aliases are compile errors. Substitution is
+textual with guards: not after `.`, not in field-name position
+(`ident:`), and declaring a local/item with an alias name is an
+error. A bare namespace alias (not `alias::name`) is an error.
 
 ## 7. Core std (`use std;`)
 
@@ -383,6 +400,73 @@ instead of hanging; async fns scalar-only, not
 generic/method/trait/unsafe/inline; fn/Future/Task cannot be
 payloads/fields/array elements/generic arguments/references.
 
+## 8b. Macros, attributes, cfg, visibility, const (step46)
+
+Implemented as a checked textual preprocessor in both compilers,
+running after module splice, segment by segment (file-origin ids
+preserved, so `priv` field/item checks keep working). Definitions
+from an imported file are usable after its `use`. All keywords and
+diagnostics are trilingual 1:1:1 (§1 table).
+
+- **Macros**: `macro name { ($a, $b) => { body }; ($a) => { body } }`
+  or `macro_rules! name { ($x:expr) => { body } }` (fragment
+  specifiers accepted and ignored). Invocation `name!(args)` selects
+  an arm by argument count (<= 4 params/args), substitutes `$param`
+  verbatim (no hygiene), and rescans the expansion (nesting depth
+  <= 32). Define before use; unknown macro, wrong arity, duplicate
+  definition, or a definition inside a function is a compile error.
+  Statement macros rely on the invocation site's `;`.
+- **Attributes**: `#[...]` before a top-level item only (inside a
+  function is an error); stacked attributes merge. Known:
+  `derive(...)`, `cfg(...)`, `inline` (same as the `inline` prefix,
+  fn only), `allow(ident, ...)` (validated, no-op). Unknown
+  attributes are compile errors.
+- **Derive**: `#[derive(Clone, PartialEq, Debug)]` on a non-generic
+  struct generates a real inherent impl with all three method
+  spellings (`clone`/`klon`/`ক্লোন`, `eq`/`soman`/`সমান`,
+  `debug`/`dibag`/`ডিবাগ`). Clone is fieldwise copy (nested struct
+  fields via their own `.clone()`, which must also derive Clone);
+  PartialEq is fieldwise `!=` (`&str` bytewise, nested via `.eq()`);
+  Debug prints `Name { field: value, ... }` to stdout and returns
+  `i64` 0 (f64 prints 6 fractional digits). Derivable field types:
+  i64/bool/f64/`&str`/raw pointer/registered struct (enum fields
+  Clone only). Derive on an enum, a generic struct, or with an
+  unknown name is a compile error.
+- **cfg**: `#[cfg(cond)]` includes or excludes the whole following
+  item; `cfg!(cond)` is a bool expression anywhere, including const
+  context. Conditions: `key`, `key = "value"`, `not(...)`,
+  `all(...)`, `any(...)`. Keys: `target_os`
+  (linux/windows/macos), `target_arch` (x86_64/arm64/wasm32),
+  `target_family` (unix/windows), `debug_assertions`, `test`,
+  `feature = "..."` (the last three are always false in this
+  slice). Unknown key/value is a compile error. cfg cannot gate
+  `use`/`mod` (splice happens first). The stage1 target-subset
+  backend (arm64/wasm/windows/macos) does not preprocess yet.
+- **Visibility**: `pub` before fn/struct/enum/trait/impl/const/
+  macro/inline/async/unsafe/decl and struct fields is an explicit
+  public marker (default visibility is already public; `pub use` /
+  `pub mod` are rejected, no re-export). `priv` before
+  fn/struct/enum/const/macro (incl. `priv inline/async/unsafe fn`,
+  `priv const fn`, derive structs) makes the item file-private:
+  other files get unknown-name. `priv main`, `pub priv`, and
+  misplaced `pub`/`priv` are compile errors. Field `priv` keeps
+  its step35 meaning.
+- **Const items**: `const NAME: i64|bool = expr;` (type optional)
+  is evaluated at compile time and substituted as a literal after
+  its definition. **Const fn**: `const fn f(params) -> i64|bool`
+  with i64/bool params (<= 6); the body is interpreted at compile
+  time (let/assign/compound-assign/return/if-else/while/break/
+  continue) and also emitted as a plain runtime fn, so the body
+  must be valid runtime code too. Const expressions: literals
+  (ASCII/Bangla/mixed digits), `true`/`false`, earlier consts,
+  const-fn calls (recursion depth <= 128), `cfg!(...)`, unary
+  `-`/`!`/`+`, and `+ - * / % == != < <= > >= && || & | ^ << >>`
+  with short-circuit `&&`/`||`. Non-const names/calls, type
+  mismatch, overflow, division by zero, bad shifts, and duplicate
+  const/const-fn names are compile errors. Const names are
+  reserved after definition: shadowing one with a local is an
+  error, and substitution is not block-scoped.
+
 ## 9. Targets and CLI
 
 - x86-64 Linux (primary): single binary `pirbaba input.prr output`
@@ -433,7 +517,9 @@ Compile errors exit 1 and print, in order: `error at line:col`
 (codepoint column), then `EN:`, `BN:`, `Banglish:` messages.
 Error classes: syntax, type, mut, borrow, unknown name, bounds,
 unsafe, use-of-moved, trait/impl/method, thread Send/Sync,
-nesting-too-deep, literal-out-of-range. The compiler must never
+nesting-too-deep, literal-out-of-range, macro, attribute/cfg,
+const, visibility/use, derive, preprocessor-output-too-large
+(step46). The compiler must never
 crash, hang, or trap on any input: exit 0 or 1 only — enforced by
 the fuzz gate (§11). Runtime traps exit 101.
 
@@ -446,6 +532,11 @@ Exceeding a limit is a clean compile error, never a crash:
 - Array length <= 64; functions <= 1024 (both compilers, step43) — stage0 seed caps
   may be lower; the single binary is the reference compiler.
 - Expanded source (after module splice) <= 4 MiB; module depth <= 16.
+  Main input file <= 3 MiB; each spliced module file <= 1 MiB.
+- Preprocessor (step46): output <= 4 MiB; macros <= 256 (arms
+  <= 1024, params/args <= 4, expansion depth <= 32); consts <= 512;
+  const fns <= 256 (params <= 6, call depth <= 128); renames
+  <= 512; registered structs <= 512; derive fields <= 64.
 - Argument words <= 6 (x86-64), <= 8 (ARM64/Wasm subset).
 
 Conformance: `sh tests/conformance.sh` (full suite + deep fuzz +

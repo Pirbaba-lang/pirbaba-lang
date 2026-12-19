@@ -1,0 +1,32 @@
+macro add2 { ($a, $b) => { (($a) + ($b)) }; ($a) => { (($a) + 2) } }
+macro_rules! twice { ($x:expr) => { (($x) * 2) } }
+const BASE: i64 = 20;
+const fn fib(n: i64) -> i64 {
+  let mut a: i64 = 0;
+  let mut b: i64 = 1;
+  let mut i: i64 = 0;
+  while i < n { let t: i64 = a + b; a = b; b = t; i = i + 1; }
+  return a;
+}
+const F: i64 = fib(6);
+const FLAG: bool = BASE > 10 && cfg!(target_os = "linux");
+#[derive(Clone, PartialEq, Debug)]
+pub struct Point { pub x: i64, y: bool }
+#[cfg(target_os = "windows")]
+fn os_val() -> i64 { return 1; }
+#[cfg(target_os = "linux")]
+fn os_val() -> i64 { return 2; }
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const OS_OK: bool = true;
+priv fn helper(v: i64) -> i64 { return v + 1; }
+pub fn main() -> i64 {
+  let p: Point = Point { x: add2!(BASE, F), y: true };
+  let q: Point = p.clone();
+  if p.eq(&q) == false { return 1; }
+  let d: i64 = p.debug();
+  if FLAG != true { return 2; }
+  if OS_OK != true { return 3; }
+  if cfg!(target_arch = "x86_64") != true { return 4; }
+  if cfg!(debug_assertions) { return 5; }
+  return helper(twice!(add2!(q.x)) - 19) + os_val() - 2;
+}

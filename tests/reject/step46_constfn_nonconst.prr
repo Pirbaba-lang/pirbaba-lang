@@ -1,0 +1,2 @@
+const fn f(n: i64) -> i64 { return g(n); }
+fn main() -> i64 { return 42; }

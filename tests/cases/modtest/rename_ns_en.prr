@@ -1,0 +1,5 @@
+use helper as h;
+fn main() -> i64 {
+  let p: h::ModPair = h::ModPair { a: 40, b: 2 };
+  return h::mod_total(&p);
+}
