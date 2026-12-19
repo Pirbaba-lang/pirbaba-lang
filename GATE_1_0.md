@@ -56,13 +56,18 @@ Owner decisions (cannot be closed by code):
    by the owner at 1.0. Remaining after step39 (generic methods,
    associated types, supertraits, enum + generic impls landed
    both compilers, 660 tests) include: closure capture
-   scalar by-copy only, async cancellation/select absent, no
+   scalar by-copy only, no
    network registry/signing. (Package registry landed step43:
    local-directory registry, deps/lockfile/sha256/vendor fetch,
    trilingual add/fetch/publish/update, 723 tests; limits in
    LANGUAGE.md §9. Stackless async landed step42: poll/waker
    executor + heap state machines both compilers; limits in
-   LANGUAGE.md §8a. Raw pointers landed step41: *mut/*const
+   LANGUAGE.md §8a. Async cancellation/select landed step47:
+   cancel_task/select2 trilingual both compilers, cancelled
+   block_on/await yields -1, select loser cancelled/abandoned;
+   shallow (awaited spawned child detaches), drop does not
+   cancel, 2-way only; limits in LANGUAGE.md §8a. Raw pointers
+   landed step41: *mut/*const
    both compilers, unsafe-only deref/arith/cast, 700 tests;
    limits in LANGUAGE.md §2. Float landed step38:
    f64/doshomik64/দশমিক৬৪ both compilers; limits in LANGUAGE.md §2.)

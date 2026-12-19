@@ -1,0 +1,66 @@
+// Step47 async cancel/select: cancel_task prevents the side effect
+// and block_on/await on a cancelled task yields -1; select2 picks
+// the first Ready (ready/yield/spawned) and the loser (sleeping
+// future or spawned task) never runs to completion.
+async fn victim(tag: i64) -> i64 {
+  let s: i64 = await sleep_task(30);
+  unsafe { let o: i64 = atomic_store(runtime_cell(7), tag, 99); }
+  return tag;
+}
+async fn quick(v: i64) -> i64 {
+  let y: i64 = await yield_task();
+  return v + y;
+}
+async fn parent_await_cancel() -> i64 {
+  let t: Task<i64> = spawn_task(victim(1));
+  let c: i64 = cancel_task(t);
+  if c != 1 { return 20; }
+  let v: i64 = await t;
+  return v;
+}
+async fn parent_select() -> i64 {
+  let v: i64 = await select2(quick(3), sleep_task(50));
+  return v;
+}
+fn main() -> i64 {
+  // cancel before first poll: never runs, sentinel -1, idempotent
+  let t0: Task<i64> = spawn_task(victim(0));
+  if cancel_task(t0) != 1 { return 1; }
+  if cancel_task(t0) != 0 { return 2; }
+  if block_on(t0) != 0 - 1 { return 3; }
+  // cancel after suspension on sleep timer
+  let t2: Task<i64> = spawn_task(victim(2));
+  if block_on(yield_task()) != 0 { return 4; }
+  if cancel_task(t2) != 1 { return 5; }
+  if block_on(t2) != 0 - 1 { return 6; }
+  // await on cancelled inside async yields -1
+  if block_on(parent_await_cancel()) != 0 - 1 { return 7; }
+  // cancel of a completed task returns 0, value intact
+  let td: Task<i64> = spawn_task(quick(4));
+  if block_on(sleep_task(1)) != 1 { return 8; }
+  if cancel_task(td) != 0 { return 9; }
+  if block_on(td) != 4 { return 10; }
+  // select: ready beats sleep, first ready wins, yield beats sleep
+  if block_on(select2(sleep_task(60), ready_task(7))) != 7 { return 11; }
+  if block_on(select2(ready_task(11), ready_task(22))) != 11 { return 12; }
+  if block_on(select2(yield_task(), sleep_task(50))) != 0 { return 13; }
+  // select inside async: quick future beats sleep
+  if block_on(parent_select()) != 3 { return 14; }
+  // select: ready beats spawned sleeping loser (cancelled)
+  let tl: Task<i64> = spawn_task(victim(3));
+  if block_on(select2(ready_task(5), tl)) != 5 { return 15; }
+  // select: spawned fast beats spawned slow (both awaited as tasks)
+  let ta: Task<i64> = spawn_task(victim(4));
+  let tb: Task<i64> = spawn_task(quick(8));
+  if block_on(select2(ta, tb)) != 8 { return 16; }
+  // drive executor past every victim deadline: no side effect ran
+  if block_on(sleep_task(80)) != 80 { return 17; }
+  unsafe {
+    if atomic_load(runtime_cell(7), 0) != 0 { return 18; }
+    if atomic_load(runtime_cell(7), 1) != 0 { return 19; }
+    if atomic_load(runtime_cell(7), 2) != 0 { return 21; }
+    if atomic_load(runtime_cell(7), 3) != 0 { return 22; }
+    if atomic_load(runtime_cell(7), 4) != 0 { return 23; }
+  }
+  return 42;
+}

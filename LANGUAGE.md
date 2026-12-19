@@ -57,6 +57,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | block_on | chaliye_dao | চালিয়ে_দাও | | spawn_task | dol_chalu | দল_চালু |
 | ready_task | prostut | প্রস্তুত | | sleep_task | ghumo | ঘুমো |
 | yield_task | chharo | ছাড়ো | | continue | choluk | চলুক |
+| cancel_task | kaj_batil | কাজ_বাতিল | | select2 | bachai2 | বাছাই২ |
 | pub | prokashyo | প্রকাশ্য | | macro | makro | ম্যাক্রো |
 | macro_rules | makro_niom | ম্যাক্রো_নিয়ম | | derive | udbhuto | উদ্ভূত |
 | Clone | Klon | ক্লোন | | PartialEq | AngshikSoman | আংশিকসমান |
@@ -524,6 +525,26 @@ task, and may never run if never driven. `ready_task(v)`,
 `sleep_task(ms) -> Future<i64>` (timer, returns ms),
 `yield_task() -> Future<i64>` (0, wakes itself and suspends once).
 
+Cancellation/select (step47): `cancel_task(task) -> i64`
+(`kaj_batil`/`কাজ_বাতিল`) cancels a spawned `Task<T>` without
+consuming it: returns 1 if newly cancelled, 0 if already completed
+or cancelled. A cancelled task is never polled again — ready-queue
+entries are skipped, sleep timers wake into a no-op, and waiters
+are woken immediately — so its remaining body (including after a
+sleep/yield suspension) never runs. `block_on`/`await` on a
+cancelled task yields the sentinel `-1` (for `bool`/`f64` tasks the
+same all-ones word, i.e. `true`/NaN bits; prefer checking the
+`cancel_task` return). Cancelling a completed task is a no-op and
+its value stays available. `select2(a, b) -> Future<T>`
+(`bachai2`/`বাছাই২`) consumes two `Future<T>`/`Task<T>` of the
+same `T` (mixing allowed): each poll polls `a` then `b`, the first
+Ready wins (so `a` wins ties) and the loser is cancelled if it is
+a Task, or simply never polled again if it is a Future. Use it via
+`await select2(..)` inside async or `block_on(select2(..))` in
+sync code; it works over ready/yield/sleep futures and spawned
+tasks. If the winner is an already-cancelled task, select yields
+`-1` and still cancels the loser.
+
 Stackless model (step42): every future is polled as
 `poll(state, waker) -> Ready(value) | Pending`. An async fn body is
 a heap state machine: at each `await` it stores the child future,
@@ -533,8 +554,13 @@ deadline, task completion) and resume dispatch restores the frame
 and re-polls the child. Tasks interleave deterministically on the
 driving thread; sleep does not block other tasks. A live borrow
 across `await` is a compile error (frame address changes between
-polls). Limits: no cancellation, no select, no user-visible
-poll/waker API; dropping a Future/Task does not cancel it;
+polls). Limits: no user-visible poll/waker API; cancellation is
+shallow — cancelling a task (or a select loser future) does not
+cancel a spawned child task it was awaiting (that child is
+detached and may still run), and a loser future's already-armed
+sleep timer may wake the parent once spuriously (harmless re-poll);
+dropping a Future/Task does not cancel it (explicit `cancel_task`
+only); select is exactly 2-way, no timeout combinator;
 env/task memory is arena (never freed, 8512 bytes per async
 future); a task that can never be woken traps 101 in `block_on`
 instead of hanging; async fns scalar-only, not
