@@ -14,7 +14,7 @@ Design targets, measured at every change (see `BENCH.md`):
 - **Compile-time fast as Go** — a single self-hosted binary with its
   own assembler and ELF writer; no external toolchain at use time.
 
-Current version: **0.7.0** (pre-1.0; the 1.0 gate ledger is
+Current version: **0.8.0** (pre-1.0; the 1.0 gate ledger is
 `GATE_1_0.md`, the language specification draft is `LANGUAGE.md`).
 
 ## Quick start

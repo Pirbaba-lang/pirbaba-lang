@@ -1258,3 +1258,14 @@ ed25519 + target library mode + multi-target registry).
 Non-native artifacts not run-verified on real ARM/Windows/
 macOS hardware; Ed25519 not constant-time; 1.0 verdict
 NOT_READY unchanged.
+
+Release v0.8.0 (2026-12-19): VERSION bumped 0.7.0 -> 0.8.0
+(professional compiler structure, borrow certificate checker,
+prebuilt multi-target + Ed25519 signing). Suite and bench as
+recorded in the entries above (1221/1221, geomean stage0 0.856x /
+stage1 0.875x median-of-21 vs gcc -O2, per-bench crossings remain,
+no per-bench claim). NOT 1.0: GATE_1_0 verdict NOT_READY, spec
+ratification owed, non-native targets not run-verified on real
+ARM/Windows/macOS hardware, borrow certificate is a checked fact
+trace not a compiler proof, Ed25519/TLS private-key operations
+not constant-time.
