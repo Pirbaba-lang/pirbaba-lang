@@ -86,6 +86,9 @@
 // Arithmetic/bounds traps still abort without unwinding.
 // State g is a heap block: 0 pos, 1 srclen, 2 src, 3 out, 4 outpos,
 // 5 outfd, 6 labelctr, 7 varcount, 8 nextslot, 9 vars, 10 retlabel, 11 strctr.
+// Step49: native TLS 1.3 client core shared with std (registry
+// HTTPS transport; std/tls_core.prr spliced via ../std search).
+use tls_core;
 decl unsafe fn die(g: i64) -> i64;
 decl unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64;
 decl unsafe fn drop_flag_slot(g: i64, idx: i64) -> i64;
@@ -33271,11 +33274,12 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 }
 // ---- step47 registry network/signing/yank, step48 https/auth/owners ----
 // Registry may be http://<ipv4|localhost>[:port][/prefix] (plain HTTP,
-// raw TCP, no DNS) or https://<host>[:port][/prefix] (step48: TLS via
-// external curl, certificate verification always on, never -k; token
-// passed in curl config on stdin, never argv/logs; PIRBABA_CURL
-// overrides the curl path, PIRBABA_REGISTRY_CA adds a CA bundle for
-// private CAs, still verified). Not crates.io. Endpoints under prefix:
+// raw TCP, no DNS) or https://<host>[:port][/prefix] (step49: native
+// TLS 1.3 client in std/tls_core.prr, certificate + hostname
+// verification always on, DNS A via resolv.conf; token only in the
+// Authorization header inside TLS, never argv/logs;
+// PIRBABA_REGISTRY_CA overrides the system CA bundle for private
+// CAs, still verified). Not crates.io. Endpoints under prefix:
 //   GET  /index/<name> -> "<ver> <yanked> <checksum|-> <sig|->" lines
 //   GET  /packages/<name>/<ver>/meta -> checksum=/signature=/yanked=
 //   GET  /packages/<name>/<ver>/files -> relative path lines
@@ -33309,7 +33313,7 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 // new resolution; an existing lock still fetches them.
 // stats: 4 http body off, 5 http body len, 7 registry ptr,
 // 8 sign-key flag ptr, 9 token flag ptr, 10 last http status,
-// 11 last curl exit, 12 plain-http token warned, 13 user flag ptr,
+// 11 last tls error class (60 cert verify, 77 CA unreadable),
 // 14 add-owner ptr, 15 remove-owner ptr.
 unsafe fn reg_env(pat: i64, dst: i64) -> i64 {
   let base: i64 = reg_base();
@@ -33379,7 +33383,7 @@ unsafe fn reg_user(dst: i64) -> i64 {
   }
   return reg_env(str_ptr("PIRBABA_REGISTRY_USER="), dst);
 }
-// token charset: no space/quote/backslash/CR/LF (header + curl-config
+// token charset: no space/quote/backslash/CR/LF (header
 // injection impossible), 1..512 chars.
 unsafe fn reg_valid_token(p: i64) -> i64 {
   let n: i64 = cli_len(p);
@@ -33424,20 +33428,6 @@ unsafe fn reg_valid_user(p: i64) -> i64 {
   let c0: i64 = load8(p, 0);
   if c0 >= 97 { if c0 <= 122 { return 1; } }
   if c0 >= 48 { if c0 <= 57 { return 1; } }
-  return 0;
-}
-// curl for https transport: PIRBABA_CURL > well-known paths.
-// dst >= 512. Returns 1 if an executable path was found.
-unsafe fn reg_curl_path(dst: i64) -> i64 {
-  let n: i64 = reg_env(str_ptr("PIRBABA_CURL="), dst);
-  if n > 0 {
-    if reg_exists(dst) == 1 { return 1; }
-    return 0;
-  }
-  if reg_exists(str_ptr("/usr/bin/curl")) == 1 { let c: i64 = reg_cpy(dst, str_ptr("/usr/bin/curl")); return 1; }
-  if reg_exists(str_ptr("/usr/local/bin/curl")) == 1 { let c2: i64 = reg_cpy(dst, str_ptr("/usr/local/bin/curl")); return 1; }
-  if reg_exists(str_ptr("/bin/curl")) == 1 { let c3: i64 = reg_cpy(dst, str_ptr("/bin/curl")); return 1; }
-  store8(dst, 0, 0);
   return 0;
 }
 // https URL shape: https://host[:port][/prefix], host/prefix in a
@@ -33489,10 +33479,6 @@ unsafe fn reg_check_registry(regpath: i64) -> i64 {
   if reg_is_https(regpath) == 1 {
     if reg_valid_https_url(regpath) == 0 {
       return reg_err(str_ptr("error: invalid https registry url (want https://host[:port][/prefix], no userinfo/query)\n"), str_ptr("bhul: https registry url thik na (chai https://host[:port][/prefix], userinfo/query na)\n"), str_ptr("ভুল: https রেজিস্ট্রি url ঠিক না (চাই https://host[:port][/prefix], userinfo/query না)\n"));
-    }
-    let curlp: i64 = base + 5574656 + 69632;
-    if reg_curl_path(curlp) == 0 {
-      return reg_err(str_ptr("error: https registry needs curl for verified TLS (install curl or set PIRBABA_CURL)\n"), str_ptr("bhul: https registry-r jonno jachai-kora TLS-e curl lagbe (curl bosao ba PIRBABA_CURL dao)\n"), str_ptr("ভুল: https রেজিস্ট্রির জন্য যাচাই-করা TLS-এ curl লাগবে (curl বসাও বা PIRBABA_CURL দাও)\n"));
     }
     return 0;
   }
@@ -33826,173 +33812,178 @@ unsafe fn reg_cat_crlf(dst: i64) -> i64 {
   store8(dst, n + 2, 0);
   return n + 2;
 }
-// https transport via external curl (step48): TLS + certificate
-// verification by curl (never -k/--insecure; --proto =https pins the
-// scheme, no redirects followed). Token/user go in a curl config on
-// stdin (pipe), never argv, URL or logs. Body/response via temp
-// files under .pirbaba-http-cache/ (unlinked after). Returns HTTP
-// status, or -1 with stats 11 = curl exit (60 = cert verify failed).
-unsafe fn reg_curl_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
+// https transport via native TLS 1.3 (step49, std/tls_core.prr):
+// certificate + hostname verification always on (system CA bundle
+// or PIRBABA_REGISTRY_CA), DNS A via resolv.conf, no redirects.
+// Token/user only in headers inside TLS. Returns HTTP status, or
+// -1 with stats 11 = 60 (certificate verification failed) / 77
+// (CA bundle unreadable) / 0 (other transport failure).
+decl unsafe fn reg_parse_response(total: i64) -> i64;
+unsafe fn reg_tls_arena() -> i64 {
+  let cell: i64 = runtime_cell(13);
+  let cur: i64 = load64(cell, 0);
+  if cur != 0 { return cur; }
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 2621440, 0, 0);
+  if r != base + 2621440 { return 0; }
+  store64(cell, 0, base);
+  return base;
+}
+// Parse https://host[:port][/prefix]; host to env+82000, prefix to
+// prefixdst. Returns port or -1.
+unsafe fn reg_https_parse(url: i64, prefixdst: i64) -> i64 {
+  let base: i64 = reg_base();
+  if reg_is_https(url) == 0 { return 0 - 1; }
+  let p: i64 = url + 8;
+  let mut hend: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = load8(p, hend);
+    if c == 0 { go = 0; }
+    if c == 58 { go = 0; }
+    if c == 47 { go = 0; }
+    if go == 1 { hend = hend + 1; }
+  }
+  if hend == 0 { return 0 - 1; }
+  if hend > 253 { return 0 - 1; }
+  let host: i64 = base + 5574656 + 82000;
+  let hc: i64 = reg_cpyn(host, p, hend);
+  let mut port: i64 = 443;
+  let mut rest: i64 = p + hend;
+  if load8(rest, 0) == 58 {
+    rest = rest + 1;
+    port = 0;
+    let mut digits: i64 = 0;
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      let c2: i64 = load8(rest, 0);
+      if c2 >= 48 {
+        if c2 <= 57 {
+          port = port * 10 + c2 - 48;
+          digits = digits + 1;
+          rest = rest + 1;
+        }
+      }
+      if c2 < 48 { go2 = 0; }
+      if c2 > 57 { go2 = 0; }
+    }
+    if digits == 0 { return 0 - 1; }
+    if port <= 0 { return 0 - 1; }
+    if port > 65535 { return 0 - 1; }
+  }
+  let pc: i64 = reg_cpy(prefixdst, rest);
+  let plen: i64 = cli_len(prefixdst);
+  if plen > 0 {
+    if load8(prefixdst, plen - 1) == 47 { store8(prefixdst, plen - 1, 0); }
+  }
+  return port;
+}
+unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 11, 0);
-  let curlp: i64 = base + 5574656 + 69632;
-  if reg_curl_path(curlp) == 0 { store64(reg_stats(), 11, 127); return 0 - 1; }
-  let url: i64 = base + 5574656 + 65536;
-  let uc: i64 = reg_cpy(url, regpath);
-  let ulen: i64 = cli_len(url);
-  if ulen > 0 {
-    if load8(url, ulen - 1) == 47 { store8(url, ulen - 1, 0); }
-  }
-  let uc2: i64 = reg_cat(url, suffix);
-  let pid: i64 = syscall(39, 0, 0, 0);
-  let pidbuf: i64 = base + 5574656 + 75700;
-  let pn: i64 = reg_itoa(pid, pidbuf);
-  let reqfile: i64 = base + 5574656 + 70144;
-  let r1: i64 = reg_cpy(reqfile, str_ptr(".pirbaba-http-cache/curl-"));
-  let r2: i64 = reg_cat(reqfile, pidbuf);
-  let r3: i64 = reg_cat(reqfile, str_ptr(".req"));
-  let respfile: i64 = base + 5574656 + 70656;
-  let r4: i64 = reg_cpy(respfile, str_ptr(".pirbaba-http-cache/curl-"));
-  let r5: i64 = reg_cat(respfile, pidbuf);
-  let r6: i64 = reg_cat(respfile, str_ptr(".resp"));
-  let statfile: i64 = base + 5574656 + 71168;
-  let r7: i64 = reg_cpy(statfile, str_ptr(".pirbaba-http-cache/curl-"));
-  let r8: i64 = reg_cat(statfile, pidbuf);
-  let r9: i64 = reg_cat(statfile, str_ptr(".status"));
-  let mk: i64 = reg_mkdir_p(str_ptr(".pirbaba-http-cache"));
-  if bodylen > 0 {
-    let wf: i64 = reg_write_file(reqfile, body, bodylen);
-    if wf < 0 { return 0 - 1; }
-  }
-  let ca: i64 = base + 5574656 + 74752;
-  let calen: i64 = reg_env(str_ptr("PIRBABA_REGISTRY_CA="), ca);
-  if calen > 0 {
-    if reg_exists(ca) == 0 { store64(reg_stats(), 11, 77); return 0 - 1; }
-  }
-  let config: i64 = base + 5574656 + 71680;
-  store8(config, 0, 0);
-  let tok: i64 = base + 5574656 + 60000;
-  let tlen: i64 = reg_token(tok);
-  if tlen > 0 {
-    let c1: i64 = reg_cat(config, str_ptr("header = \"Authorization: Bearer "));
-    let c2: i64 = reg_cat(config, tok);
-    let c3: i64 = reg_cat(config, str_ptr("\"\n"));
-  }
-  let usr: i64 = base + 5574656 + 61024;
-  let ulen2: i64 = reg_user(usr);
-  if ulen2 > 0 {
-    let c4: i64 = reg_cat(config, str_ptr("header = \"X-Pirbaba-User: "));
-    let c5: i64 = reg_cat(config, usr);
-    let c6: i64 = reg_cat(config, str_ptr("\"\n"));
-  }
-  let dataarg: i64 = base + 5574656 + 75264;
-  let d1: i64 = reg_cpy(dataarg, str_ptr("@"));
-  let d2: i64 = reg_cat(dataarg, reqfile);
-  let argv: i64 = base + 5574656 + 73728;
-  let mut an: i64 = 0;
-  store64(argv, an, curlp); an = an + 1;
-  store64(argv, an, str_ptr("-q")); an = an + 1;
-  store64(argv, an, str_ptr("-sS")); an = an + 1;
-  store64(argv, an, str_ptr("--proto")); an = an + 1;
-  store64(argv, an, str_ptr("=https")); an = an + 1;
-  store64(argv, an, str_ptr("--proto-redir")); an = an + 1;
-  store64(argv, an, str_ptr("=https")); an = an + 1;
-  store64(argv, an, str_ptr("--tlsv1.2")); an = an + 1;
-  store64(argv, an, str_ptr("--connect-timeout")); an = an + 1;
-  store64(argv, an, str_ptr("10")); an = an + 1;
-  store64(argv, an, str_ptr("--max-time")); an = an + 1;
-  store64(argv, an, str_ptr("60")); an = an + 1;
-  store64(argv, an, str_ptr("-K")); an = an + 1;
-  store64(argv, an, str_ptr("-")); an = an + 1;
-  store64(argv, an, str_ptr("-X")); an = an + 1;
-  store64(argv, an, method); an = an + 1;
-  if bodylen > 0 {
-    store64(argv, an, str_ptr("--data-binary")); an = an + 1;
-    store64(argv, an, dataarg); an = an + 1;
-  }
-  if calen > 0 {
-    store64(argv, an, str_ptr("--cacert")); an = an + 1;
-    store64(argv, an, ca); an = an + 1;
-  }
-  store64(argv, an, str_ptr("-o")); an = an + 1;
-  store64(argv, an, respfile); an = an + 1;
-  store64(argv, an, str_ptr("-w")); an = an + 1;
-  store64(argv, an, str_ptr("%{http_code}")); an = an + 1;
-  store64(argv, an, str_ptr("--")); an = an + 1;
-  store64(argv, an, url); an = an + 1;
-  store64(argv, an, 0);
-  let envp: i64 = base + 5574656 + 74240;
-  store64(envp, 0, 0);
-  let pipefds: i64 = base + 5574656 + 75776;
-  if syscall(22, pipefds, 0, 0) != 0 { return 0 - 1; }
-  let pipe_r: i64 = load64(pipefds, 0) % 4294967296;
-  let pipe_w: i64 = load64(pipefds, 0) / 4294967296;
-  let statfd: i64 = syscall(2, statfile, 577, 420);
-  if statfd < 0 { return 0 - 1; }
-  let nullfd: i64 = syscall(2, str_ptr("/dev/null"), 1, 0);
-  let child: i64 = syscall(57, 0, 0, 0);
-  if child == 0 {
-    let d3: i64 = syscall(33, pipe_r, 0, 0);
-    let d4: i64 = syscall(33, statfd, 1, 0);
-    if nullfd >= 0 { let d5: i64 = syscall(33, nullfd, 2, 0); }
-    let cl1: i64 = syscall(3, pipe_r, 0, 0);
-    let cl2: i64 = syscall(3, pipe_w, 0, 0);
-    let e: i64 = syscall(59, curlp, argv, envp);
-    let x: i64 = syscall(60, 127, 0, 0);
-    return 127;
-  }
-  let cl3: i64 = syscall(3, pipe_r, 0, 0);
-  let clen2: i64 = cli_len(config);
-  let mut sent: i64 = 0;
-  while sent < clen2 {
-    let n: i64 = syscall(1, pipe_w, config + sent, clen2 - sent);
-    if n <= 0 { sent = clen2; }
-    if n > 0 { sent = sent + n; }
-  }
-  let cl4: i64 = syscall(3, pipe_w, 0, 0);
-  let cl5: i64 = syscall(3, statfd, 0, 0);
-  if nullfd >= 0 { let cl6: i64 = syscall(3, nullfd, 0, 0); }
-  if child < 0 { return 0 - 1; }
-  let status: i64 = base + 5574656 + 75800;
-  store64(status, 0, 0);
-  let w: i64 = syscall(61, child, status, 0);
-  let st: i64 = load64(status, 0);
-  let mut exitcode: i64 = st / 256 % 256;
-  if st % 128 != 0 { exitcode = 128 + st % 128; }
-  store64(reg_stats(), 11, exitcode);
-  let statbuf: i64 = base + 5574656 + 75864;
-  let slen: i64 = cli_read(statfile, statbuf, 64);
-  let mut httpstatus: i64 = 0;
-  if slen > 0 {
-    store8(statbuf, slen, 0);
-    let mut i: i64 = 0;
-    while load8(statbuf, i) != 0 {
-      let c: i64 = load8(statbuf, i);
-      if c >= 48 { if c <= 57 { httpstatus = httpstatus * 10 + c - 48; } }
-      i = i + 1;
+  let prefix: i64 = base + 5574656 + 50720;
+  let port: i64 = reg_https_parse(regpath, prefix);
+  if port < 0 { return 0 - 1; }
+  let host: i64 = base + 5574656 + 82000;
+  let arena: i64 = reg_tls_arena();
+  if arena == 0 { return 0 - 1; }
+  let ctx: i64 = arena;
+  let ca: i64 = arena + 1310720;
+  let capath: i64 = base + 5574656 + 74752;
+  let calen_env: i64 = reg_env(str_ptr("PIRBABA_REGISTRY_CA="), capath);
+  let mut calen: i64 = 0 - 1;
+  if calen_env > 0 {
+    calen = cli_read(capath, ca, 1048576);
+    if calen < 1 {
+      store64(reg_stats(), 11, 77);
+      return 0 - 1;
     }
   }
-  store64(reg_stats(), 10, httpstatus);
+  if calen_env == 0 {
+    calen = cli_read(str_ptr("/etc/ssl/certs/ca-certificates.crt"), ca, 1048576);
+    if calen < 1 { calen = cli_read(str_ptr("/etc/pki/tls/certs/ca-bundle.crt"), ca, 1048576); }
+    if calen < 1 { calen = cli_read(str_ptr("/etc/ssl/cert.pem"), ca, 1048576); }
+    if calen < 1 {
+      store64(reg_stats(), 11, 77);
+      return 0 - 1;
+    }
+  }
+  let fd: i64 = tls49_https_connect(ctx, host, cli_len(host), port, ca, calen);
+  if fd < 0 {
+    let te: i64 = tls49_error(ctx);
+    if te == 16 { store64(reg_stats(), 11, 60); }
+    if te == 17 { store64(reg_stats(), 11, 60); }
+    if te == 18 { store64(reg_stats(), 11, 60); }
+    return 0 - 1;
+  }
+  let hdr: i64 = base + 524288;
+  let h1: i64 = reg_cpy(hdr, method);
+  let h2: i64 = reg_cat(hdr, str_ptr(" "));
+  let h3: i64 = reg_cat(hdr, prefix);
+  let h4: i64 = reg_cat(hdr, suffix);
+  let h5: i64 = reg_cat(hdr, str_ptr(" HTTP/1.1"));
+  let h5b: i64 = reg_cat_crlf(hdr);
+  let h5c: i64 = reg_cat(hdr, str_ptr("Host: "));
+  let h5d: i64 = reg_cat(hdr, host);
+  if port != 443 {
+    let h5e: i64 = reg_cat(hdr, str_ptr(":"));
+    let pnum: i64 = base + 5574656 + 57200;
+    let pn: i64 = reg_itoa(port, pnum);
+    let h5f: i64 = reg_cat(hdr, pnum);
+  }
+  let h5g: i64 = reg_cat_crlf(hdr);
+  let tok: i64 = base + 5574656 + 60000;
+  if reg_token(tok) > 0 {
+    let ha1: i64 = reg_cat(hdr, str_ptr("Authorization: Bearer "));
+    let ha2: i64 = reg_cat(hdr, tok);
+    let ha3: i64 = reg_cat_crlf(hdr);
+  }
+  let usr: i64 = base + 5574656 + 61024;
+  if reg_user(usr) > 0 {
+    let hb1: i64 = reg_cat(hdr, str_ptr("X-Pirbaba-User: "));
+    let hb2: i64 = reg_cat(hdr, usr);
+    let hb3: i64 = reg_cat_crlf(hdr);
+  }
+  let h6a: i64 = reg_cat(hdr, str_ptr("Content-Length: "));
+  let num: i64 = base + 5574656 + 57200;
+  let hn: i64 = reg_itoa(bodylen, num);
+  let h6: i64 = reg_cat(hdr, num);
+  let h7: i64 = reg_cat_crlf(hdr);
+  let h8: i64 = reg_cat(hdr, str_ptr("Connection: close"));
+  let h9: i64 = reg_cat_crlf(hdr);
+  let h10: i64 = reg_cat_crlf(hdr);
+  if tls49_send(ctx, fd, hdr, cli_len(hdr)) < 0 {
+    let cl0: i64 = tls49_close(ctx, fd);
+    let c0: i64 = syscall(3, fd, 0, 0);
+    return 0 - 1;
+  }
+  if bodylen > 0 {
+    if tls49_send(ctx, fd, body, bodylen) < 0 {
+      let cl1: i64 = tls49_close(ctx, fd);
+      let c1: i64 = syscall(3, fd, 0, 0);
+      return 0 - 1;
+    }
+  }
   let resp: i64 = base + 786432;
-  let blen: i64 = cli_read(respfile, resp, 4194304);
-  let u1: i64 = syscall(87, reqfile, 0, 0);
-  let u2: i64 = syscall(87, respfile, 0, 0);
-  let u3: i64 = syscall(87, statfile, 0, 0);
-  if exitcode != 0 { return 0 - 1; }
-  if blen < 0 { return 0 - 1; }
-  if blen >= 4194304 { return 0 - 1; }
-  if httpstatus < 100 { return 0 - 1; }
-  if httpstatus > 599 { return 0 - 1; }
-  store64(reg_stats(), 4, 0);
-  store64(reg_stats(), 5, blen);
-  store8(resp, blen, 0);
-  return httpstatus;
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if total >= 4194303 { go = 0; }
+    if go == 1 {
+      let n: i64 = tls49_recv(ctx, fd, resp + total, 4194303 - total);
+      if n <= 0 { go = 0; }
+      if n > 0 { total = total + n; }
+    }
+  }
+  let cl2: i64 = tls49_close(ctx, fd);
+  let c2: i64 = syscall(3, fd, 0, 0);
+  return reg_parse_response(total);
 }
 unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 10, 0);
   if reg_is_https(regpath) == 1 {
-    return reg_curl_req(method, regpath, suffix, body, bodylen);
+    return reg_https_req(method, regpath, suffix, body, bodylen);
   }
   let prefix: i64 = base + 5574656 + 50720;
   let port: i64 = reg_http_parse(regpath, prefix);
@@ -34074,6 +34065,11 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
     }
   }
   let c3: i64 = syscall(3, fd, 0, 0);
+  return reg_parse_response(total);
+}
+unsafe fn reg_parse_response(total: i64) -> i64 {
+  let base: i64 = reg_base();
+  let resp: i64 = base + 786432;
   if total < 12 { return 0 - 1; }
   if reg_starts(resp, str_ptr("HTTP/")) == 0 { return 0 - 1; }
   let status: i64 = (load8(resp, 9) - 48) * 100 + (load8(resp, 10) - 48) * 10 + load8(resp, 11) - 48;
@@ -34305,9 +34301,6 @@ unsafe fn reg_auth_error() -> i64 {
   if ce == 77 {
     return reg_err(str_ptr("error: https CA bundle not readable (PIRBABA_REGISTRY_CA)\n"), str_ptr("bhul: https CA bundle pora jay na (PIRBABA_REGISTRY_CA)\n"), str_ptr("ভুল: https CA বান্ডল পড়া যায় না (PIRBABA_REGISTRY_CA)\n"));
   }
-  if ce == 127 {
-    return reg_err(str_ptr("error: https registry needs curl for verified TLS (install curl or set PIRBABA_CURL)\n"), str_ptr("bhul: https registry-r jonno jachai-kora TLS-e curl lagbe (curl bosao ba PIRBABA_CURL dao)\n"), str_ptr("ভুল: https রেজিস্ট্রির জন্য যাচাই-করা TLS-এ curl লাগবে (curl বসাও বা PIRBABA_CURL দাও)\n"));
-  }
   return reg_err(str_ptr("error: registry request failed (unreachable?)\n"), str_ptr("bhul: registry request byartho (paoa jay ni?)\n"), str_ptr("ভুল: রেজিস্ট্রি অনুরোধ ব্যর্থ (পাওয়া যায়নি?)\n"));
 }
 unsafe fn reg_fetch_fail(name: i64) -> i64 {
@@ -34329,6 +34322,12 @@ unsafe fn reg_fetch_fail(name: i64) -> i64 {
     let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
     let e2: i64 = reg_eprint(name);
     let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https certificate verification failed)\n"), str_ptr(" (https certificate jachai byartho)\n"), str_ptr(" (https সার্টিফিকেট যাচাই ব্যর্থ)\n")));
+    return 1;
+  }
+  if ce == 77 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https CA bundle not readable; PIRBABA_REGISTRY_CA)\n"), str_ptr(" (https CA bundle pora jay na; PIRBABA_REGISTRY_CA)\n"), str_ptr(" (https CA বান্ডল পড়া যায় না; PIRBABA_REGISTRY_CA)\n")));
     return 1;
   }
   let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));

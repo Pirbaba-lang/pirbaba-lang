@@ -169,7 +169,7 @@ fn main() -> i64 {
     None => { return 74; }
   }
   // ---- TLS wire format: record build/parse ----
-  if tls_supported() == true { return 75; }
+  if tls_supported() == false { return 75; }
   let mut payload: String = string_new();
   let pp: bool = string_push_str(&mut payload, "hi");
   let mut rec: String = string_new();
@@ -271,9 +271,9 @@ fn main() -> i64 {
   if tls_parse_alert(&alert, &mut level, &mut desc) == false { return 97; }
   if level != 2 { return 98; }
   if desc != 40 { return 99; }
-  // ---- TLS session API fails closed; probe to closed port fails ----
+  // ---- TLS session API: connect to closed port fails closed ----
   let mut client: TlsClient = tls_client_new();
-  if tls_connect(&mut client, &loopback, 443, "example.com") == true { return 100; }
+  if tls_connect(&mut client, &loopback, 1, "example.com") == true { return 100; }
   if tls_close(&mut client) == false { return 105; }
   let mut probe2: UdpSocket = udp_socket_new();
   if udp_bind(&mut probe2, 0) == false { return 102; }

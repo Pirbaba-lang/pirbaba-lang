@@ -17,7 +17,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | map | Map<K, V> | map_init/put/get/contains/remove/len/free + put_ref/get_ref |
 | box | Box | box_init/get/set/free |
 | file | — | file_write, file_read, file_exists, file_remove |
-| net | TcpListener, TcpStream, UdpSocket, Ipv4Addr, TlsClient | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33); step47: udp_bind/port/connect/send_to/send_to_bytes/recv_from/send/send_bytes/recv/set_timeout_ms/close, dns_parse_ipv4/build_query/build_a_response/parse_a_response/parse_resolv_conf/nameserver/resolve_a/resolve_a_server, tls_supported/record_build/record_parse/build_client_hello/parse_server_hello/parse_alert/probe/connect/close (Bangla টিসিপি_*/ইউডিপি_*/ডিএনএস_*/টিএলএস_*, Banglish tcp_*/udp_*/dns_*/tls_*) |
+| net | TcpListener, TcpStream, UdpSocket, Ipv4Addr, TlsClient | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33); step47: udp_bind/port/connect/send_to/send_to_bytes/recv_from/send/send_bytes/recv/set_timeout_ms/close, dns_parse_ipv4/build_query/build_a_response/parse_a_response/parse_resolv_conf/nameserver/resolve_a/resolve_a_server, tls_supported/record_build/record_parse/build_client_hello/parse_server_hello/parse_alert/probe/connect/connect_ca/connect_host/connect_host_ca/send/send_bytes/recv/error/close (Bangla টিসিপি_*/ইউডিপি_*/ডিএনএস_*/টিএলএস_*, Banglish tcp_*/udp_*/dns_*/tls_*) |
 | thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, step46d derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
 | safety | Pin<P>, PhantomData<T>, PhantomFn<T>, PhantomPinned, Cell<T> | pin_mut/pin_get_mut (Unpin-checked)/pin_as_ref/pin_box_new/pin_box_get, phantom_data/phantom_fn/phantom_pinned, cell_new/get/set (step46d; পিন/ছায়াডেটা/ছায়াকাজ/ছায়াপিন/ঘর, pin/chhaya_data/chhaya_pin/ghor) |
 
@@ -66,17 +66,24 @@ servers, `dns_resolve_a` via first IPv4 `nameserver` in
 /etc/resolv.conf or `dns_resolve_a_server` explicit server
 (700 ms timeout, 2 attempts); no AAAA, CNAME chasing, TCP
 retry, search domains, caching or DNSSEC.
-TLS is wire-format only, NOT a session: `tls_record_build`/
-`tls_record_parse`, `tls_build_client_hello` (TLS 1.3-capable
-hello, caller supplies random/session-id/X25519 key-share
-bytes), `tls_parse_server_hello` (negotiated version/cipher/
-key-share group; HelloRetryRequest rejected), `tls_parse_alert`,
-and `tls_probe` (TCP connect, send ClientHello, parse
-ServerHello, close; probe key-share is random, no private key).
-No X25519/key schedule/AEAD/certificate verification exists:
-`tls_supported()` returns false and `tls_connect()` fails
-closed without opening a socket or plaintext fallback. Never
-send secrets over `tls_probe`.
+TLS (step49): native verified TLS 1.3 client —
+`tls_supported()` is true; `tls_connect` (system CA),
+`tls_connect_ca` (explicit CA file, IP-SAN verify),
+`tls_connect_host`/`tls_connect_host_ca` (DNS A + hostname
+verify), `tls_send`/`tls_send_bytes`/`tls_recv`/`tls_error`/
+`tls_close`, BN `টিএলএস_যোগ*`/`টিএলএস_পাঠাও`/`টিএলএস_নাও`/
+`টিএলএস_বন্ধ`, Banglish `tls_jog*`/`tls_pathao`/`tls_nao`/
+`tls_bondho` (1:1:1). One suite only
+(TLS_CHACHA20_POLY1305_SHA256 + X25519), RSA-PSS/ECDSA
+CertificateVerify, X.509 chain/hostname/validity vs system
+or explicit CA bundle; no TLS 1.2/HelloRetryRequest/PSK/
+client certs/revocation/IPv6, fail-closed. Wire helpers
+remain: `tls_record_build`/`tls_record_parse`,
+`tls_build_client_hello`, `tls_parse_server_hello`,
+`tls_parse_alert`, `tls_probe` (unauthenticated — never send
+secrets over it). Internal slices: `tls_crypto.prr`,
+`tls_x509.prr`, `tls_core.prr` (also spliced into the
+stage1 registry HTTPS transport).
 
 Threads (step23): `thread_spawn(worker, arg)` / `suta_chalu` /
 `সুতা_চালু` is a compiler form in both compilers with a basic

@@ -534,12 +534,12 @@ default; also `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
 registry is a local directory `<registry>/<name>/<version>/`,
 plain HTTP `http://<ipv4|localhost>[:port][/prefix]` via
 raw TCP in the stage1 CLI, or HTTPS
-`https://<host>[:port][/prefix]` via external curl with
-certificate verification always on (never `-k`,
-`--proto =https`, no redirects, token in curl config on
-stdin — never argv/URL/logs; `PIRBABA_CURL` overrides the
-curl path, `PIRBABA_REGISTRY_CA` adds a private-CA bundle,
-still verified). Endpoints: `GET /index/<name>`,
+`https://<host>[:port][/prefix]` via the native TLS 1.3
+client (step49, `std/tls_core.prr`, no external curl) with
+certificate + hostname verification always on, no
+redirects, token only in the `Authorization` header inside
+TLS — never argv/URL/logs; `PIRBABA_REGISTRY_CA` overrides
+the system CA bundle for private CAs, still verified). Endpoints: `GET /index/<name>`,
 `GET|PUT /packages/<name>/<version>/meta`,
 `GET /packages/<name>/<version>/files`,
 `GET|PUT /packages/<name>/<version>/files/<rel>`,
@@ -570,9 +570,10 @@ from new resolution; existing locks still fetch them.
 `build|run|test|check` auto-fetch when dependencies exist;
 `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
 compilers (stage0 asm + stage1). Library entry must be
-`src/lib.prr` to publish. Honest limits: HTTPS needs
-external curl (no native TLS; plain HTTP no DNS beyond
-localhost/dotted IPv4), single bearer token + declared user
+`src/lib.prr` to publish. Honest limits: native TLS is
+one suite only (TLS_CHACHA20_POLY1305_SHA256 + X25519, no
+TLS 1.2/HelloRetryRequest/PSK/client certs; plain HTTP no
+DNS beyond localhost/dotted IPv4), single bearer token + declared user
 (no accounts/issuance/rotation, no client read ACLs), not
 crates.io, HMAC shared-secret signing only, single version
 per name (no multi-version graph), package files are

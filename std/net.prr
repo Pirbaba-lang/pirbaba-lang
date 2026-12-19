@@ -1,13 +1,16 @@
 use alloc;
 use string;
+use tls_core;
 // Pirbaba std: TCP/UDP/DNS/TLS-wire IPv4 net (EN/BN/Banglish 1:1:1)
 // Blocking sockets only. Init pattern:
 //   let mut l: TcpListener = tcp_listener_new();
 //   tcp_listen(&mut l, 0); let port: i64 = tcp_port(&l);
 // step47 adds UDP, DNS A resolver and TLS record/hello layer.
 // Honest limits: IPv4 only, no async, fd fields priv (step35),
-// recv appends to String, NO verified TLS session (tls_connect
-// fails closed; see step47 section below).
+// recv appends to String. Step49: native verified TLS 1.3 client
+// (tls_connect/tls_send/tls_recv, ChaCha20-Poly1305 + x25519,
+// certificate chain + hostname verification, system CA bundle or
+// explicit CA file; see tls_core.prr for suite limits).
 
 struct TcpListener { priv fd: i64 }
 struct TcpStream { priv fd: i64 }
@@ -157,21 +160,20 @@ impl Drop for TcpStream {
 // resolver over UDP (explicit server, or first IPv4 nameserver in
 // /etc/resolv.conf); no AAAA/CNAME chasing (CNAME answers are
 // skipped, a following A in the same reply is used), no TCP retry,
-// no search domains, no caching, no DNSSEC. TLS: record layer +
-// ClientHello builder + ServerHello/alert parser + probe (TCP
-// connect, send ClientHello, parse ServerHello, close). There is
-// NO verified TLS session: no X25519/key schedule/AEAD/certificate
-// verification, tls_supported() is false and tls_connect() fails
-// closed without opening a socket. Never send secrets via probe.
+// no search domains, no caching, no DNSSEC. TLS record layer +
+// ClientHello builder + ServerHello/alert parser + probe remain
+// wire-format helpers; step49 adds the verified TLS 1.3 session
+// API below (tls_connect/send/recv/close). Never send secrets via
+// probe (it is unauthenticated).
 struct UdpSocket { priv fd: i64, priv connected: i64 }
 struct Ipv4Addr { a: i64, b: i64, c: i64, d: i64 }
-struct TlsClient { priv fd: i64, priv state: i64 }
+struct TlsClient { priv fd: i64, priv state: i64, priv ctx: i64 }
 fn ipv4_new(a: i64, b: i64, c: i64, d: i64) -> Ipv4Addr {
   return Ipv4Addr { a: a, b: b, c: c, d: d };
 }
 fn udp_socket_new() -> UdpSocket { return UdpSocket { fd: 0 - 1, connected: 0 }; }
-fn tls_client_new() -> TlsClient { return TlsClient { fd: 0 - 1, state: 0 }; }
-fn tls_supported() -> bool { return false; }
+fn tls_client_new() -> TlsClient { return TlsClient { fd: 0 - 1, state: 0, ctx: 0 }; }
+fn tls_supported() -> bool { return true; }
 
 fn net47_octet(x: i64) -> bool {
   if x < 0 { return false; }
@@ -1452,14 +1454,253 @@ fn tls_probe(addr: &Ipv4Addr, port: i64, server_name: &str, version: &mut i64, c
     return ok;
   }
 }
+// ---- step49: verified TLS 1.3 session API (EN) ----
+// tls_connect uses the system CA bundle; tls_connect_ca takes an
+// explicit PEM/DER bundle path (private CA). Host variants resolve
+// DNS A (resolv.conf) and verify the hostname; addr variants verify
+// server_name against the certificate (IP SAN if it is an IPv4
+// literal). Suite limits in tls_core.prr. Failure closes the socket
+// and leaves client reusable; tls_error gives the core error code.
+fn net49_read_file(path: &str, cap: i64) -> (i64, i64) {
+  let buf: i64 = std_alloc(cap);
+  if buf == 0 { return (0, 0 - 1); }
+  unsafe {
+    let fd: i64 = syscall(2, str_ptr(path), 0, 0);
+    if fd < 0 { let f0: i64 = std_free(buf); return (0, 0 - 1); }
+    let mut total: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if total >= cap { go = 0; }
+      if go == 1 {
+        let n: i64 = syscall(0, fd, buf + total, cap - total);
+        if n == 0 - 4 { total = total; }
+        if n <= 0 {
+          if n != 0 - 4 { go = 0; }
+        }
+        if n > 0 { total = total + n; }
+      }
+    }
+    let c: i64 = syscall(3, fd, 0, 0);
+    if total < 1 { let f1: i64 = std_free(buf); return (0, 0 - 1); }
+    if total >= cap { let f2: i64 = std_free(buf); return (0, 0 - 1); }
+    return (buf, total);
+  }
+}
+fn net49_system_ca() -> (i64, i64) {
+  let (b1, l1) = net49_read_file("/etc/ssl/certs/ca-certificates.crt", 1048576);
+  if l1 > 0 { return (b1, l1); }
+  let (b2, l2) = net49_read_file("/etc/pki/tls/certs/ca-bundle.crt", 1048576);
+  if l2 > 0 { return (b2, l2); }
+  let (b3, l3) = net49_read_file("/etc/ssl/cert.pem", 1048576);
+  if l3 > 0 { return (b3, l3); }
+  return (0, 0 - 1);
+}
+fn net49_tls_start(client: &mut TlsClient, fd: i64, host: &str, ca: i64, calen: i64) -> bool {
+  unsafe {
+    let ctx: i64 = std_alloc(tls49_ctx_size());
+    if ctx == 0 { return false; }
+    if tls49_connect(ctx, fd, str_ptr(host), host.len(), ca, calen) == 0 {
+      client.state = tls49_error(ctx);
+      let f: i64 = std_free(ctx);
+      return false;
+    }
+    client.fd = fd;
+    client.ctx = ctx;
+    client.state = 1;
+    return true;
+  }
+}
+fn net49_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
+  // write "a.b.c.d" at buf, return len (verify name for addr API)
+  let mut pos: i64 = 0;
+  let mut part: i64 = 0;
+  while part < 4 {
+    let mut v: i64 = addr.a;
+    if part == 1 { v = addr.b; }
+    if part == 2 { v = addr.c; }
+    if part == 3 { v = addr.d; }
+    if v >= 100 {
+      unsafe { store8(buf, pos, 48 + v / 100); }
+      pos = pos + 1;
+    }
+    if v >= 10 {
+      unsafe { store8(buf, pos, 48 + (v / 10) % 10); }
+      pos = pos + 1;
+    }
+    unsafe { store8(buf, pos, 48 + v % 10); }
+    pos = pos + 1;
+    if part < 3 {
+      unsafe { store8(buf, pos, 46); }
+      pos = pos + 1;
+    }
+    part = part + 1;
+  }
+  return pos;
+}
+// Explicit-CA addr connect: certificate is verified against the
+// dotted-quad IP SAN. For hostname verification use
+// tls_connect_host_ca (6-arg-word limit shapes this API).
+fn tls_connect_ca(client: &mut TlsClient, addr: &Ipv4Addr, port: i64, ca_path: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net47_addr_ok(addr, port) == false { return false; }
+  let (ca, calen) = net49_read_file(ca_path, 1048576);
+  if calen < 1 { return false; }
+  let mut stream: TcpStream = tcp_stream_new();
+  if tcp_connect(&mut stream, addr.a, addr.b, addr.c, addr.d, port) == false {
+    let f0: i64 = std_free(ca);
+    return false;
+  }
+  let t: bool = net47_set_timeout(stream.fd, 10000);
+  let namebuf: i64 = std_alloc(16);
+  if namebuf == 0 {
+    let f9: i64 = std_free(ca);
+    let c9: bool = tcp_close_stream(&mut stream);
+    return false;
+  }
+  let nlen: i64 = net49_dotted(addr, namebuf);
+  let mut ok: bool = false;
+  unsafe {
+    let ctx: i64 = std_alloc(tls49_ctx_size());
+    if ctx != 0 {
+      if tls49_connect(ctx, stream.fd, namebuf, nlen, ca, calen) == 1 {
+        client.fd = stream.fd;
+        client.ctx = ctx;
+        client.state = 1;
+        ok = true;
+      }
+      if ok == false {
+        client.state = tls49_error(ctx);
+        let fx: i64 = std_free(ctx);
+      }
+    }
+  }
+  let f1: i64 = std_free(ca);
+  let f2: i64 = std_free(namebuf);
+  if ok == false {
+    let c: bool = tcp_close_stream(&mut stream);
+    return false;
+  }
+  forget(stream);
+  return true;
+}
 fn tls_connect(client: &mut TlsClient, addr: &Ipv4Addr, port: i64, server_name: &str) -> bool {
-  // Fail closed: no verified TLS session implementation exists yet
-  // (key schedule, AEAD and certificate verification are missing).
-  // No socket is opened and no plaintext fallback happens.
-  if client.state != 0 { return false; }
-  return false;
+  if client.state == 1 { return false; }
+  if net47_addr_ok(addr, port) == false { return false; }
+  let (ca, calen) = net49_system_ca();
+  if calen < 1 { return false; }
+  let mut stream: TcpStream = tcp_stream_new();
+  if tcp_connect(&mut stream, addr.a, addr.b, addr.c, addr.d, port) == false {
+    let f0: i64 = std_free(ca);
+    return false;
+  }
+  let t: bool = net47_set_timeout(stream.fd, 10000);
+  let ok: bool = net49_tls_start(client, stream.fd, server_name, ca, calen);
+  let f1: i64 = std_free(ca);
+  if ok == false {
+    let c: bool = tcp_close_stream(&mut stream);
+    return false;
+  }
+  forget(stream);
+  return true;
+}
+fn tls_connect_host_ca(client: &mut TlsClient, host: &str, port: i64, ca_path: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net47_port_ok(port) == false { return false; }
+  let (ca, calen) = net49_read_file(ca_path, 1048576);
+  if calen < 1 { return false; }
+  unsafe {
+    let ctx: i64 = std_alloc(tls49_ctx_size());
+    if ctx == 0 { let f0: i64 = std_free(ca); return false; }
+    let fd: i64 = tls49_https_connect(ctx, str_ptr(host), host.len(), port, ca, calen);
+    let f1: i64 = std_free(ca);
+    if fd < 0 {
+      client.state = tls49_error(ctx);
+      let f2: i64 = std_free(ctx);
+      return false;
+    }
+    client.fd = fd;
+    client.ctx = ctx;
+    client.state = 1;
+    return true;
+  }
+}
+fn tls_connect_host(client: &mut TlsClient, host: &str, port: i64) -> bool {
+  if client.state == 1 { return false; }
+  if net47_port_ok(port) == false { return false; }
+  let (ca, calen) = net49_system_ca();
+  if calen < 1 { return false; }
+  unsafe {
+    let ctx: i64 = std_alloc(tls49_ctx_size());
+    if ctx == 0 { let f0: i64 = std_free(ca); return false; }
+    let fd: i64 = tls49_https_connect(ctx, str_ptr(host), host.len(), port, ca, calen);
+    let f1: i64 = std_free(ca);
+    if fd < 0 {
+      client.state = tls49_error(ctx);
+      let f2: i64 = std_free(ctx);
+      return false;
+    }
+    client.fd = fd;
+    client.ctx = ctx;
+    client.state = 1;
+    return true;
+  }
+}
+fn tls_send(client: &TlsClient, data: &str) -> Result<i64, i64> {
+  if client.state != 1 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = tls49_send(client.ctx, client.fd, str_ptr(data), data.len());
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+fn tls_send_bytes(client: &TlsClient, data: &String) -> Result<i64, i64> {
+  if client.state != 1 { return Err(0 - 1); }
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = tls49_send(client.ctx, client.fd, buf, len);
+    let f: i64 = std_free(buf);
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+fn tls_recv(client: &mut TlsClient, out: &mut String, max: i64) -> Result<i64, i64> {
+  if client.state != 1 { return Err(0 - 1); }
+  if max <= 0 { return Err(0 - 1); }
+  let mut cap: i64 = max;
+  if cap > 16384 { cap = 16384; }
+  let buf: i64 = std_alloc(16384);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = tls49_recv(client.ctx, client.fd, buf, cap);
+    if n < 0 { let f0: i64 = std_free(buf); return Err(n); }
+    let mut i: i64 = 0;
+    while i < n {
+      if string_push_byte(out, load8(buf, i)) == false {
+        let f1: i64 = std_free(buf);
+        return Err(0 - 1);
+      }
+      i = i + 1;
+    }
+    let f2: i64 = std_free(buf);
+    return Ok(n);
+  }
+}
+fn tls_error(client: &TlsClient) -> i64 {
+  if client.ctx != 0 {
+    unsafe { return tls49_error(client.ctx); }
+  }
+  if client.state != 1 { return client.state; }
+  return 0;
 }
 fn tls_close(client: &mut TlsClient) -> bool {
+  if client.ctx != 0 {
+    unsafe {
+      let r: i64 = tls49_close(client.ctx, client.fd);
+      let f: i64 = std_free(client.ctx);
+    }
+    client.ctx = 0;
+  }
   if client.fd >= 0 {
     unsafe { let c: i64 = syscall(3, client.fd, 0, 0); }
     client.fd = 0 - 1;
@@ -1555,14 +1796,14 @@ impl Drop for TlsClient {
 }
 
 // ---- step47: ইউডিপি + ডিএনএস + টিএলএস রেকর্ড/হ্যালো (বাংলা) ----
-// টিএলএস সেশন নেই: টিএলএস_সমর্থিত() মিথ্যা, টিএলএস_যোগ() বন্ধ হয়ে ব্যর্থ হয়।
+// step49: যাচাই-করা TLS 1.3 সেশন (টিএলএস_যোগ/পাঠাও/নাও/বন্ধ)।
 কাঠামো ইউডিপি_সকেট { গোপন fd: সংখ্যা, গোপন connected: সংখ্যা }
 কাঠামো আইপি৪_ঠিকানা { a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা }
-কাঠামো টিএলএস_ক্লায়েন্ট { গোপন fd: সংখ্যা, গোপন state: সংখ্যা }
+কাঠামো টিএলএস_ক্লায়েন্ট { গোপন fd: সংখ্যা, গোপন state: সংখ্যা, গোপন ctx: সংখ্যা }
 কাজ আইপি৪_নতুন(a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা) -> আইপি৪_ঠিকানা { ফেরত আইপি৪_ঠিকানা { a: a, b: b, c: c, d: d }; }
 কাজ ইউডিপি_সকেট_নতুন() -> ইউডিপি_সকেট { ফেরত ইউডিপি_সকেট { fd: 0 - 1, connected: 0 }; }
-কাজ টিএলএস_ক্লায়েন্ট_নতুন() -> টিএলএস_ক্লায়েন্ট { ফেরত টিএলএস_ক্লায়েন্ট { fd: 0 - 1, state: 0 }; }
-কাজ টিএলএস_সমর্থিত() -> বুল { ফেরত মিথ্যা; }
+কাজ টিএলএস_ক্লায়েন্ট_নতুন() -> টিএলএস_ক্লায়েন্ট { ফেরত টিএলএস_ক্লায়েন্ট { fd: 0 - 1, state: 0, ctx: 0 }; }
+কাজ টিএলএস_সমর্থিত() -> বুল { ফেরত সত্য; }
 
 কাজ net47_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
   ধরো বদলানো i: সংখ্যা = 0;
@@ -1787,19 +2028,80 @@ impl Drop for TlsClient {
   ফেরত r;
 }
 কাজ টিএলএস_যোগ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, server_name: &লেখা) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
   ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
   ধরো r: বুল = tls_connect(&বদলানো tmp, &en_addr, port, server_name);
   client.fd = tmp.fd;
   client.state = tmp.state;
+  client.ctx = tmp.ctx;
   ভুলে_যাও(tmp);
   ফেরত r;
 }
 কাজ টিএলএস_বন্ধ(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
   ধরো r: বুল = tls_close(&বদলানো tmp);
   client.fd = tmp.fd;
   client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো r: বুল = tls_connect_ca(&বদলানো tmp, &en_addr, port, ca_path);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_হোস্ট(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো r: বুল = tls_connect_host(&বদলানো tmp, host, port);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_হোস্ট_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো r: বুল = tls_connect_host_ca(&বদলানো tmp, host, port, ca_path);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send(&tmp, data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_বাইট_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send_bytes(&tmp, &en_data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_নাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_out: String = string_new();
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_recv(&বদলানো tmp, &বদলানো en_out, max);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  ভুলে_যাও(tmp);
+  যদি net47_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ফেরত r;
+}
+কাজ টিএলএস_ভুল(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  ধরো r: সংখ্যা = tls_error(&tmp);
   ভুলে_যাও(tmp);
   ফেরত r;
 }
@@ -1890,14 +2192,14 @@ bastobayon FeleDao jonno tcp_dhara {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp_dhara_bondho(ami); ferot 0; }
 }
 // ---- step47: UDP + DNS + TLS record/hello (Banglish) ----
-// TLS session nai: tls_shomorthito() mittha, tls_jog() bondho hoye byartho hoy.
+// step49: jachai-kora TLS 1.3 session (tls_jog/pathao/nao/bondho).
 kathamo udp_soket { gopon fd: songkhya, gopon connected: songkhya }
 kathamo ipv4_thikana { a: songkhya, b: songkhya, c: songkhya, d: songkhya }
-kathamo tls_klayent { gopon fd: songkhya, gopon state: songkhya }
+kathamo tls_klayent { gopon fd: songkhya, gopon state: songkhya, gopon ctx: songkhya }
 kaj ipv4_notun(a: songkhya, b: songkhya, c: songkhya, d: songkhya) -> ipv4_thikana { ferot ipv4_thikana { a: a, b: b, c: c, d: d }; }
 kaj udp_soket_notun() -> udp_soket { ferot udp_soket { fd: 0 - 1, connected: 0 }; }
-kaj tls_klayent_notun() -> tls_klayent { ferot tls_klayent { fd: 0 - 1, state: 0 }; }
-kaj tls_shomorthito() -> bul { ferot mittha; }
+kaj tls_klayent_notun() -> tls_klayent { ferot tls_klayent { fd: 0 - 1, state: 0, ctx: 0 }; }
+kaj tls_shomorthito() -> bul { ferot sotto; }
 
 kaj net47_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
   dhoro bodlano i: songkhya = 0;
@@ -2122,19 +2424,80 @@ kaj tls_porikkha(addr: &ipv4_thikana, port: songkhya, server_name: &lekha, versi
   ferot r;
 }
 kaj tls_jog(client: &bodlano tls_klayent, addr: &ipv4_thikana, port: songkhya, server_name: &lekha) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
   dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
   dhoro r: bul = tls_connect(&bodlano tmp, &en_addr, port, server_name);
   client.fd = tmp.fd;
   client.state = tmp.state;
+  client.ctx = tmp.ctx;
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_bondho(client: &bodlano tls_klayent) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
   dhoro r: bul = tls_close(&bodlano tmp);
   client.fd = tmp.fd;
   client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog_ca(client: &bodlano tls_klayent, addr: &ipv4_thikana, port: songkhya, ca_path: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro r: bul = tls_connect_ca(&bodlano tmp, &en_addr, port, ca_path);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog_host(client: &bodlano tls_klayent, host: &lekha, port: songkhya) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro r: bul = tls_connect_host(&bodlano tmp, host, port);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog_host_ca(client: &bodlano tls_klayent, host: &lekha, port: songkhya, ca_path: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro r: bul = tls_connect_host_ca(&bodlano tmp, host, port, ca_path);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_pathao(client: &tls_klayent, data: &lekha) -> folafol<songkhya, songkhya> {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro r: folafol<songkhya, songkhya> = tls_send(&tmp, data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_byte_pathao(client: &tls_klayent, data: &nijlekha) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro r: folafol<songkhya, songkhya> = tls_send_bytes(&tmp, &en_data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_nao(client: &bodlano tls_klayent, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_out: String = string_new();
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro r: folafol<songkhya, songkhya> = tls_recv(&bodlano tmp, &bodlano en_out, max);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  client.ctx = tmp.ctx;
+  bhule_jao(tmp);
+  jodi net47_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
+  ferot r;
+}
+kaj tls_bhul(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro r: songkhya = tls_error(&tmp);
   bhule_jao(tmp);
   ferot r;
 }

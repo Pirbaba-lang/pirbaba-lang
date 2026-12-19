@@ -512,12 +512,26 @@ DNS (step47): A-record only over UDP — query builder,
 compression-aware response parser, fake-server response
 builder, resolver via /etc/resolv.conf first IPv4 nameserver
 or explicit server (700 ms, 2 attempts); no AAAA/CNAME
-chasing/TCP retry/search domains/cache/DNSSEC. TLS (step47):
-record layer + ClientHello builder + ServerHello/alert
-parser + `tls_probe` only; no verified TLS session (no
-X25519/key schedule/AEAD/certificate verification),
-`tls_supported()` is false and `tls_connect()` fails closed
-with no socket and no plaintext fallback. No async/IPv6.
+chasing/TCP retry/search domains/cache/DNSSEC. TLS
+(step47 wire helpers + step49 native client): verified
+TLS 1.3 session, trilingual — `tls_connect` (system CA),
+`tls_connect_ca` (explicit CA file, dotted-quad IP SAN),
+`tls_connect_host`/`tls_connect_host_ca` (DNS A + hostname
+verification), `tls_send`/`tls_send_bytes`/`tls_recv`
+(appends plaintext)/`tls_error`/`tls_close`; BN
+`টিএলএস_যোগ*`/`টিএলএস_পাঠাও`/`টিএলএস_নাও`/`টিএলএস_বন্ধ`,
+Banglish `tls_jog*`/`tls_pathao`/`tls_nao`/`tls_bondho`
+(1:1:1). X25519 + HKDF key schedule + ChaCha20-Poly1305
+AEAD + X.509 chain/hostname/IP-SAN/validity verification
+(system bundle `/etc/ssl/certs/ca-certificates.crt` etc.
+or explicit CA; PEM or DER). One cipher suite only
+(TLS_CHACHA20_POLY1305_SHA256), X25519 only, RSA-PSS
+(sha256/384/512) + ECDSA P-256/P-384 CertificateVerify;
+no TLS 1.2, HelloRetryRequest, PSK/resumption, client
+certificates, revocation or IPv6; unsupported servers
+fail closed, never plaintext. `tls_probe` stays an
+unauthenticated wire-format helper — never send secrets
+through it. No async/IPv6.
 
 ## 8. Threads
 
@@ -946,13 +960,12 @@ checked at cleanup-generation point, not the panic point.
   Registry is a local directory `<registry>/<name>/<version>/`,
   plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
   (raw TCP in the stage1 CLI), or HTTPS
-  `https://<host>[:port][/prefix]` via external `curl`
-  (step48; certificate verification always on, never `-k`,
-  `--proto =https`, no redirects followed, TLS >= 1.2;
-  `PIRBABA_CURL` overrides the curl path,
-  `PIRBABA_REGISTRY_CA` adds a CA bundle for private CAs,
-  still verified; missing curl is an honest error, never a
-  plaintext fallback). Endpoints under the prefix:
+  `https://<host>[:port][/prefix]` via the native TLS 1.3
+  client (step49; certificate + hostname verification
+  always on, no redirects followed, DNS A resolution;
+  `PIRBABA_REGISTRY_CA` overrides the system CA bundle for
+  private CAs, still verified; verification failure is an
+  honest error, never a plaintext fallback). Endpoints under the prefix:
   `GET /index/<name>` version/yanked/checksum/signature lines,
   `GET|PUT /packages/<name>/<version>/meta` (checksum=/
   signature=/yanked=/owners= fields),
@@ -965,8 +978,8 @@ checked at cleanup-generation point, not the panic point.
   HTTP(S) packages stage into `.pirbaba-http-cache/`).
   Auth (step48): token + user are sent as
   `Authorization: Bearer` + `X-Pirbaba-User` on HTTP(S)
-  requests; the token never appears in argv (curl config on
-  stdin), URLs or output, and a plain-HTTP token warns
+  requests; the token never appears in argv, URLs or
+  output, and a plain-HTTP token warns
   (cleartext). 401/403 responses surface as authentication /
   not-authorized errors. Owners (step48): a per-package owner
   list (local `<registry>/<name>/.pirbaba-owners`, HTTP(S)
@@ -993,7 +1006,9 @@ checked at cleanup-generation point, not the panic point.
   fetches them. `build|run|test|check` auto-fetch;
   `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
   compilers. Publish requires library entry `src/lib.prr`.
-  Limits: HTTPS needs external curl (no native TLS client;
+  Limits: native TLS is TLS 1.3 with one cipher suite
+  (TLS_CHACHA20_POLY1305_SHA256 + X25519; no TLS 1.2,
+  HelloRetryRequest, PSK/resumption, client certificates;
   plain HTTP has no DNS beyond localhost/dotted IPv4), auth
   is a single bearer token + declared user (no account
   system, token issuance/rotation, or per-user read ACLs in
@@ -1045,9 +1060,9 @@ is a breaking change under `STABILITY.md`.
   mutation is not detected as `&mut` capture, by-reference capture
   escape through call arguments is tracked conservatively), async
   cancellation/select is step48 deep-cancel + select2/3/4 with no
-  user poll API (§8a), package registry HTTPS rides external curl
-  (no native TLS) with bearer-token auth/owners and HMAC-only
-  signing (step48, §9),
+  user poll API (§8a), package registry HTTPS is native
+  TLS 1.3 one-suite (step49, §9) with bearer-token
+  auth/owners and HMAC-only signing,
   ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.

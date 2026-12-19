@@ -1,0 +1,1125 @@
+// Pirbaba step49: native TLS 1.3 client core (shared by std net and
+// the stage1 compiler registry; both splice this file, so it uses
+// only i64 raw buffers + unsafe builtins, no allocation, no globals).
+// Suite: TLS_CHACHA20_POLY1305_SHA256 (0x1303) only, key share
+// x25519 only, signature algorithms rsa_pss_rsae_sha256/384/512 and
+// ecdsa_secp256r1_sha256 / ecdsa_secp384r1_sha384. Certificate chain
+// verification via tls_x509 (hostname, validity, CA bundle PEM/DER).
+// No HelloRetryRequest, no PSK/resumption, no client certificates,
+// no TLS 1.2 fallback: a server that cannot do the above fails the
+// handshake closed. Caller allocates ctx (tls49_ctx_size bytes),
+// connects the TCP fd (with a timeout), and supplies the CA bundle.
+use tls_crypto;
+use tls_x509;
+
+// ctx layout: crypto 0..262144, state qwords 262144, secrets 266240,
+// record-in 270336 (18496), record-out/plain 288832 (18496),
+// handshake transcript+stream 307328 (262144), plaintext leftover
+// 569472 (16384), leaf-key 585856 (8192), certs concat 594048
+// (262144). Total 1048576.
+unsafe fn tls49_ctx_size() -> i64 { return 1310720; }
+unsafe fn tls49_state(ctx: i64) -> i64 { return ctx + 262144; }
+unsafe fn tls49_sec(ctx: i64) -> i64 { return ctx + 266240; }
+unsafe fn tls49_rin(ctx: i64) -> i64 { return ctx + 270336; }
+unsafe fn tls49_rout(ctx: i64) -> i64 { return ctx + 288832; }
+unsafe fn tls49_hs(ctx: i64) -> i64 { return ctx + 307328; }
+unsafe fn tls49_plain(ctx: i64) -> i64 { return ctx + 569472; }
+unsafe fn tls49_leaf(ctx: i64) -> i64 { return ctx + 585856; }
+unsafe fn tls49_certs(ctx: i64) -> i64 { return ctx + 594048; }
+unsafe fn tls49_cader(ctx: i64) -> i64 { return ctx + 856192; }
+// state qwords: 0 err, 1 transcript len, 2 hs parse off (in stream
+// region after transcript? no: stream shares hs buffer, parse off
+// counts consumed handshake bytes), 3 plain off, 4 plain len,
+// 5 client seq, 6 server seq, 7 closed, 8 hs stream len (decrypted
+// handshake bytes appended after transcript region is separate:
+// stream at hs+131072, cap 131072), 9 stream parse off,
+// 10 certs len, 11 leaf len, 12 saw cert, 13 saw certverify,
+// 14 saw finished, 15 app keys active
+unsafe fn tls49_stream(ctx: i64) -> i64 { return ctx + 307328 + 131072; }
+unsafe fn tls49_err(ctx: i64, code: i64) -> i64 {
+  store64(tls49_state(ctx), 0, code);
+  return 0;
+}
+unsafe fn tls49_error(ctx: i64) -> i64 { return load64(tls49_state(ctx), 0); }
+unsafe fn tls49_init(ctx: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 64 {
+    store64(tls49_state(ctx), i, 0);
+    i = i + 1;
+  }
+  let r: i64 = tc49_init(ctx);
+  return 1;
+}
+unsafe fn tls49_u16(buf: i64, i: i64) -> i64 {
+  return load8(buf, i) * 256 + load8(buf, i + 1);
+}
+unsafe fn tls49_put8(buf: i64, i: i64, v: i64) -> i64 {
+  store8(buf, i, v % 256);
+  return i + 1;
+}
+unsafe fn tls49_put16(buf: i64, i: i64, v: i64) -> i64 {
+  store8(buf, i, (v / 256) % 256);
+  store8(buf, i + 1, v % 256);
+  return i + 2;
+}
+unsafe fn tls49_put24(buf: i64, i: i64, v: i64) -> i64 {
+  store8(buf, i, (v / 65536) % 256);
+  store8(buf, i + 1, (v / 256) % 256);
+  store8(buf, i + 2, v % 256);
+  return i + 3;
+}
+unsafe fn tls49_random(buf: i64, len: i64) -> i64 {
+  let mut off: i64 = 0;
+  while off < len {
+    let n: i64 = syscall(318, buf + off, len - off, 0);
+    if n == 0 - 4 { off = off; }
+    if n <= 0 {
+      if n != 0 - 4 { return 0; }
+    }
+    if n > 0 { off = off + n; }
+  }
+  return 1;
+}
+unsafe fn tls49_write_all(fd: i64, buf: i64, len: i64) -> i64 {
+  let mut sent: i64 = 0;
+  while sent < len {
+    let n: i64 = syscall6(44, fd, buf + sent, len - sent, 16384, 0, 0);
+    if n == 0 - 4 { sent = sent; }
+    if n <= 0 {
+      if n != 0 - 4 { return 0; }
+    }
+    if n > 0 { sent = sent + n; }
+  }
+  return 1;
+}
+unsafe fn tls49_read_exact(fd: i64, buf: i64, len: i64) -> i64 {
+  let mut got: i64 = 0;
+  while got < len {
+    let n: i64 = syscall(0, fd, buf + got, len - got);
+    if n == 0 - 4 { got = got; }
+    if n <= 0 {
+      if n != 0 - 4 { return 0; }
+    }
+    if n > 0 { got = got + n; }
+  }
+  return 1;
+}
+// Read one record into rin: returns payload len, type in state 20,
+// or -1 error. Payload at rin+5.
+unsafe fn tls49_read_record(ctx: i64, fd: i64) -> i64 {
+  let rin: i64 = tls49_rin(ctx);
+  if tls49_read_exact(fd, rin, 5) == 0 { return 0 - 1; }
+  let ctype: i64 = load8(rin, 0);
+  if ctype < 20 { return 0 - 1; }
+  if ctype > 23 { return 0 - 1; }
+  let ver: i64 = tls49_u16(rin, 1);
+  if ver < 768 { return 0 - 1; }
+  if ver > 772 { return 0 - 1; }
+  let pl: i64 = tls49_u16(rin, 3);
+  if pl > 18432 { return 0 - 1; }
+  if tls49_read_exact(fd, rin + 5, pl) == 0 { return 0 - 1; }
+  store64(tls49_state(ctx), 20, ctype);
+  return pl;
+}
+// Decrypt rin record with key/iv/seq (secret area offsets passed as
+// key pointer). Plaintext (inner type stripped) to rout, returns
+// inner type in state 21 and length, or -1.
+unsafe fn tls49_decrypt(ctx: i64, key: i64, iv: i64, seq: i64, pl: i64) -> i64 {
+  let rin: i64 = tls49_rin(ctx);
+  let rout: i64 = tls49_rout(ctx);
+  if pl < 17 { return 0 - 1; }
+  let p: i64 = tc49_aead_params(ctx, key, iv, seq, rin, 5);
+  let n: i64 = tc49_aead_open(ctx, rin + 5, pl, rout);
+  if n < 1 { return 0 - 1; }
+  let mut end: i64 = n;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if end <= 0 { go = 0; }
+    if go == 1 {
+      if load8(rout, end - 1) == 0 { end = end - 1; }
+      if end > 0 {
+        if load8(rout, end - 1) != 0 { go = 0; }
+      }
+    }
+  }
+  if end < 1 { return 0 - 1; }
+  store64(tls49_state(ctx), 21, load8(rout, end - 1));
+  return end - 1;
+}
+// Encrypt plain (rout+64 scratch is NOT used; plain at buf) with
+// inner type, write record to rout, send. Returns 1/0.
+unsafe fn tls49_encrypt_send(ctx: i64, fd: i64, key: i64, iv: i64, seq: i64, inner: i64) -> i64 {
+  // plain bytes + len prepared by caller at rout+1024, len state 22
+  let rout: i64 = tls49_rout(ctx);
+  let plen: i64 = load64(tls49_state(ctx), 22);
+  let plain: i64 = rout + 1024;
+  store8(plain, plen, inner);
+  let total: i64 = plen + 1 + 16;
+  store8(rout, 0, 23);
+  store8(rout, 1, 3);
+  store8(rout, 2, 3);
+  store8(rout, 3, total / 256);
+  store8(rout, 4, total % 256);
+  let p: i64 = tc49_aead_params(ctx, key, iv, seq, rout, 5);
+  let n: i64 = tc49_aead_seal(ctx, plain, plen + 1, rout + 5);
+  if n != total { return 0; }
+  return tls49_write_all(fd, rout, 5 + total);
+}
+// secret area offsets (bytes): 0 early, 32 derived, 64 handshake,
+// 96 master, 128 c_hs, 160 s_hs, 192 c_app, 224 s_app,
+// 256 c_hs_key, 288 c_hs_iv, 320 s_hs_key, 352 s_hs_iv,
+// 384 c_app_key, 416 c_app_iv, 448 s_app_key, 480 s_app_iv,
+// 512 priv, 544 pub, 576 shared, 608 random, 640 session,
+// 672 hash tmp, 704 hash tmp2, 736 zeros, 768 finished tmp,
+// 800 label info tmp (512), 1400 certverify content (512),
+// 2000 server pub, 2048 scratch keys
+unsafe fn tls49_label_hash(ctx: i64, secret: i64, label: i64, llen: i64, out: i64) -> i64 {
+  let p: i64 = tc49_hkdf_label_params(ctx, 32);
+  return tc49_hkdf_label(ctx, secret, label, llen, tls49_sec(ctx) + 672, out);
+}
+unsafe fn tls49_label_empty(ctx: i64, secret: i64, label: i64, llen: i64, out: i64) -> i64 {
+  let p: i64 = tc49_hkdf_label_params(ctx, 32);
+  return tc49_hkdf_label(ctx, secret, label, llen, 0, out);
+}
+unsafe fn tls49_derive_keys(ctx: i64, secret: i64, key_out: i64, iv_out: i64) -> i64 {
+  let a: i64 = tls49_label_empty(ctx, secret, str_ptr("key"), 3, key_out);
+  let p: i64 = tc49_hkdf_label_params(ctx, 12);
+  let b: i64 = tc49_hkdf_label(ctx, secret, str_ptr("iv"), 2, 0, iv_out);
+  return 1;
+}
+unsafe fn tls49_transcript_hash(ctx: i64, out: i64) -> i64 {
+  let n: i64 = load64(tls49_state(ctx), 1);
+  let r: i64 = tc49_sha256(ctx, tls49_hs(ctx), n, out);
+  return 1;
+}
+unsafe fn tls49_transcript_add(ctx: i64, buf: i64, len: i64) -> i64 {
+  let n: i64 = load64(tls49_state(ctx), 1);
+  if n + len > 131072 { return 0; }
+  let m: i64 = memcpy(tls49_hs(ctx) + n, buf, len);
+  store64(tls49_state(ctx), 1, n + len);
+  return 1;
+}
+unsafe fn tls49_is_ipv4(host: i64, hlen: i64, out4: i64) -> i64 {
+  let mut part: i64 = 0;
+  let mut val: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut i: i64 = 0;
+  while i <= hlen {
+    let mut c: i64 = 0;
+    if i < hlen { c = load8(host, i); }
+    if c >= 48 {
+      if c <= 57 {
+        val = val * 10 + c - 48;
+        digits = digits + 1;
+        if val > 255 { return 0; }
+      }
+    }
+    if c == 46 {
+      if digits == 0 { return 0; }
+      if part > 3 { return 0; }
+      store8(out4, part, val);
+      part = part + 1;
+      val = 0;
+      digits = 0;
+    }
+    if c == 0 {
+      if digits == 0 { return 0; }
+      if part != 3 { return 0; }
+      store8(out4, part, val);
+      return 1;
+    }
+    if c != 46 {
+      if c != 0 {
+        if c < 48 { return 0; }
+        if c > 57 { return 0; }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+// DNS A resolve: IPv4 literal / localhost / resolv.conf nameserver.
+unsafe fn tls49_resolve(ctx: i64, host: i64, hlen: i64, out4: i64) -> i64 {
+  if tls49_is_ipv4(host, hlen, out4) == 1 { return 1; }
+  if hlen == 9 {
+    let lh: i64 = str_ptr("localhost");
+    let mut same: i64 = 1;
+    let mut i: i64 = 0;
+    while i < 9 {
+      if load8(host, i) != load8(lh, i) { same = 0; }
+      i = i + 1;
+    }
+    if same == 1 {
+      store8(out4, 0, 127);
+      store8(out4, 1, 0);
+      store8(out4, 2, 0);
+      store8(out4, 3, 1);
+      return 1;
+    }
+  }
+  if hlen < 1 { return 0; }
+  if hlen > 253 { return 0; }
+  let sec: i64 = tls49_sec(ctx);
+  let ns: i64 = sec + 2100;
+  store8(ns, 0, 0);
+  let rbuf: i64 = sec + 2200;
+  let fd0: i64 = syscall(2, str_ptr("/etc/resolv.conf"), 0, 0);
+  if fd0 >= 0 {
+    let got: i64 = syscall(0, fd0, rbuf, 1800);
+    let c0: i64 = syscall(3, fd0, 0, 0);
+    if got > 0 {
+      let pat: i64 = str_ptr("nameserver");
+      let mut i2: i64 = 0;
+      let mut found: i64 = 0;
+      while i2 + 10 < got {
+        if found == 0 {
+          let mut ok: i64 = 1;
+          let mut j: i64 = 0;
+          while j < 10 {
+            if load8(rbuf, i2 + j) != load8(pat, j) { ok = 0; }
+            j = j + 1;
+          }
+          if ok == 1 {
+            let mut q: i64 = i2 + 10;
+            let mut go: i64 = 1;
+            while go == 1 {
+              if q >= got { go = 0; }
+              if go == 1 {
+                let c: i64 = load8(rbuf, q);
+                if c == 32 { q = q + 1; }
+                if c == 9 { q = q + 1; }
+                if c != 32 {
+                  if c != 9 { go = 0; }
+                }
+              }
+            }
+            let mut e: i64 = q;
+            let mut go2: i64 = 1;
+            while go2 == 1 {
+              if e >= got { go2 = 0; }
+              if go2 == 1 {
+                let c2: i64 = load8(rbuf, e);
+                if c2 >= 48 {
+                  if c2 <= 57 { e = e + 1; }
+                }
+                if c2 == 46 { e = e + 1; }
+                if c2 != 46 {
+                  if c2 < 48 { go2 = 0; }
+                  if c2 > 57 { go2 = 0; }
+                }
+              }
+            }
+            if tls49_is_ipv4(rbuf + q, e - q, ns) == 1 { found = 1; }
+            i2 = got;
+          }
+        }
+        i2 = i2 + 1;
+      }
+    }
+  }
+  if load8(ns, 0) == 0 {
+    if load8(ns, 1) == 0 {
+      if load8(ns, 2) == 0 {
+        if load8(ns, 3) == 0 { return tls49_err(ctx, 40); }
+      }
+    }
+  }
+  // build query at sec+3000, id from random
+  let q: i64 = sec + 3000;
+  let idbuf: i64 = sec + 2900;
+  if tls49_random(idbuf, 2) == 0 { return tls49_err(ctx, 41); }
+  let mut pos: i64 = 0;
+  pos = tls49_put8(q, pos, load8(idbuf, 0));
+  pos = tls49_put8(q, pos, load8(idbuf, 1));
+  pos = tls49_put16(q, pos, 256);
+  pos = tls49_put16(q, pos, 1);
+  pos = tls49_put16(q, pos, 0);
+  pos = tls49_put16(q, pos, 0);
+  pos = tls49_put16(q, pos, 0);
+  let mut start: i64 = 0;
+  let mut i3: i64 = 0;
+  while i3 <= hlen {
+    let mut c3: i64 = 46;
+    if i3 < hlen { c3 = load8(host, i3); }
+    if c3 == 46 {
+      let lab: i64 = i3 - start;
+      if lab < 1 { return tls49_err(ctx, 42); }
+      if lab > 63 { return tls49_err(ctx, 42); }
+      pos = tls49_put8(q, pos, lab);
+      let m: i64 = memcpy(q + pos, host + start, lab);
+      pos = pos + lab;
+      start = i3 + 1;
+    }
+    i3 = i3 + 1;
+  }
+  pos = tls49_put8(q, pos, 0);
+  pos = tls49_put16(q, pos, 1);
+  pos = tls49_put16(q, pos, 1);
+  let fd: i64 = syscall(41, 2, 2, 0);
+  if fd < 0 { return tls49_err(ctx, 43); }
+  let tv: i64 = sec + 2908;
+  store64(tv, 0, 3);
+  store64(tv, 1, 0);
+  let so: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+  let addr: i64 = sec + 2930;
+  let mut ai: i64 = 0;
+  while ai < 16 {
+    store8(addr, ai, 0);
+    ai = ai + 1;
+  }
+  store8(addr, 0, 2);
+  store8(addr, 2, 0);
+  store8(addr, 3, 53);
+  store8(addr, 4, load8(ns, 0));
+  store8(addr, 5, load8(ns, 1));
+  store8(addr, 6, load8(ns, 2));
+  store8(addr, 7, load8(ns, 3));
+  let sent: i64 = syscall6(44, fd, q, pos, 0, addr, 16);
+  if sent != pos {
+    let c1: i64 = syscall(3, fd, 0, 0);
+    return tls49_err(ctx, 44);
+  }
+  let resp: i64 = sec + 3400;
+  let mut total: i64 = 0;
+  let mut tries: i64 = 0;
+  while tries < 4 {
+    let n: i64 = syscall(0, fd, resp, 600);
+    if n > 0 {
+      if load8(resp, 0) == load8(q, 0) {
+        if load8(resp, 1) == load8(q, 1) {
+          total = n;
+          tries = 4;
+        }
+      }
+    }
+    if n <= 0 { tries = 4; }
+    tries = tries + 1;
+  }
+  let c2: i64 = syscall(3, fd, 0, 0);
+  if total < 12 { return tls49_err(ctx, 45); }
+  let qd: i64 = tls49_u16(resp, 4);
+  let an: i64 = tls49_u16(resp, 6);
+  let mut p2: i64 = 12;
+  let mut qi: i64 = 0;
+  while qi < qd {
+    let mut go3: i64 = 1;
+    while go3 == 1 {
+      if p2 >= total { return tls49_err(ctx, 46); }
+      let l: i64 = load8(resp, p2);
+      if l == 0 { p2 = p2 + 1; go3 = 0; }
+      if l >= 192 { p2 = p2 + 2; go3 = 0; }
+      if l > 0 {
+        if l < 192 { p2 = p2 + 1 + l; }
+      }
+    }
+    p2 = p2 + 4;
+    qi = qi + 1;
+  }
+  let mut ai2: i64 = 0;
+  while ai2 < an {
+    let mut go4: i64 = 1;
+    while go4 == 1 {
+      if p2 >= total { return tls49_err(ctx, 47); }
+      let l2: i64 = load8(resp, p2);
+      if l2 == 0 { p2 = p2 + 1; go4 = 0; }
+      if l2 >= 192 { p2 = p2 + 2; go4 = 0; }
+      if l2 > 0 {
+        if l2 < 192 { p2 = p2 + 1 + l2; }
+      }
+    }
+    if p2 + 10 > total { return tls49_err(ctx, 47); }
+    let rtype: i64 = tls49_u16(resp, p2);
+    let rdlen: i64 = tls49_u16(resp, p2 + 8);
+    p2 = p2 + 10;
+    if p2 + rdlen > total { return tls49_err(ctx, 47); }
+    if rtype == 1 {
+      if rdlen == 4 {
+        store8(out4, 0, load8(resp, p2));
+        store8(out4, 1, load8(resp, p2 + 1));
+        store8(out4, 2, load8(resp, p2 + 2));
+        store8(out4, 3, load8(resp, p2 + 3));
+        return 1;
+      }
+    }
+    p2 = p2 + rdlen;
+    ai2 = ai2 + 1;
+  }
+  return tls49_err(ctx, 48);
+}
+unsafe fn tls49_tcp_connect(ctx: i64, host: i64, hlen: i64, port: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let ip: i64 = sec + 2050;
+  if tls49_resolve(ctx, host, hlen, ip) == 0 { return 0 - 1; }
+  let fd: i64 = syscall(41, 2, 1, 0);
+  if fd < 0 { return 0 - 1; }
+  let tv: i64 = sec + 2060;
+  store64(tv, 0, 10);
+  store64(tv, 1, 0);
+  let so1: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+  let so2: i64 = syscall6(54, fd, 1, 21, tv, 16, 0);
+  let addr: i64 = sec + 2080;
+  let mut ai: i64 = 0;
+  while ai < 16 {
+    store8(addr, ai, 0);
+    ai = ai + 1;
+  }
+  store8(addr, 0, 2);
+  store8(addr, 2, port / 256);
+  store8(addr, 3, port % 256);
+  store8(addr, 4, load8(ip, 0));
+  store8(addr, 5, load8(ip, 1));
+  store8(addr, 6, load8(ip, 2));
+  store8(addr, 7, load8(ip, 3));
+  if syscall(42, fd, addr, 16) != 0 {
+    let c: i64 = syscall(3, fd, 0, 0);
+    let e: i64 = tls49_err(ctx, 49);
+    return 0 - 1;
+  }
+  return fd;
+}
+// Build ClientHello record at rout, return record length or -1.
+// Handshake message also appended to transcript by caller from rout+5.
+unsafe fn tls49_client_hello(ctx: i64, host: i64, hlen: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let rout: i64 = tls49_rout(ctx);
+  let ip: i64 = sec + 2050;
+  let isip: i64 = tls49_is_ipv4(host, hlen, ip);
+  let mut ext_total: i64 = 0;
+  // supported_versions 7, supported_groups 8, key_share 42,
+  // signature_algorithms 14, psk modes 7, alpn 14
+  ext_total = 7 + 8 + 42 + 14 + 6 + 15;
+  if isip == 0 { ext_total = ext_total + 9 + hlen; }
+  let body_len: i64 = 2 + 32 + 1 + 32 + 2 + 2 + 1 + 1 + 2 + ext_total;
+  let mut pos: i64 = 0;
+  pos = tls49_put8(rout, pos, 22);
+  pos = tls49_put16(rout, pos, 771);
+  pos = tls49_put16(rout, pos, 4 + body_len);
+  pos = tls49_put8(rout, pos, 1);
+  pos = tls49_put24(rout, pos, body_len);
+  pos = tls49_put16(rout, pos, 771);
+  let m1: i64 = memcpy(rout + pos, sec + 608, 32);
+  pos = pos + 32;
+  pos = tls49_put8(rout, pos, 32);
+  let m2: i64 = memcpy(rout + pos, sec + 640, 32);
+  pos = pos + 32;
+  pos = tls49_put16(rout, pos, 2);
+  pos = tls49_put16(rout, pos, 4867);
+  pos = tls49_put8(rout, pos, 1);
+  pos = tls49_put8(rout, pos, 0);
+  pos = tls49_put16(rout, pos, ext_total);
+  if isip == 0 {
+    pos = tls49_put16(rout, pos, 0);
+    pos = tls49_put16(rout, pos, 5 + hlen);
+    pos = tls49_put16(rout, pos, 3 + hlen);
+    pos = tls49_put8(rout, pos, 0);
+    pos = tls49_put16(rout, pos, hlen);
+    let m3: i64 = memcpy(rout + pos, host, hlen);
+    pos = pos + hlen;
+  }
+  pos = tls49_put16(rout, pos, 43);
+  pos = tls49_put16(rout, pos, 3);
+  pos = tls49_put8(rout, pos, 2);
+  pos = tls49_put16(rout, pos, 772);
+  pos = tls49_put16(rout, pos, 10);
+  pos = tls49_put16(rout, pos, 4);
+  pos = tls49_put16(rout, pos, 2);
+  pos = tls49_put16(rout, pos, 29);
+  pos = tls49_put16(rout, pos, 51);
+  pos = tls49_put16(rout, pos, 38);
+  pos = tls49_put16(rout, pos, 36);
+  pos = tls49_put16(rout, pos, 29);
+  pos = tls49_put16(rout, pos, 32);
+  let m4: i64 = memcpy(rout + pos, sec + 544, 32);
+  pos = pos + 32;
+  pos = tls49_put16(rout, pos, 13);
+  pos = tls49_put16(rout, pos, 10);
+  pos = tls49_put16(rout, pos, 8);
+  pos = tls49_put16(rout, pos, 2052);
+  pos = tls49_put16(rout, pos, 1027);
+  pos = tls49_put16(rout, pos, 2053);
+  pos = tls49_put16(rout, pos, 1283);
+  pos = tls49_put16(rout, pos, 45);
+  pos = tls49_put16(rout, pos, 2);
+  pos = tls49_put8(rout, pos, 1);
+  pos = tls49_put8(rout, pos, 1);
+  pos = tls49_put16(rout, pos, 16);
+  pos = tls49_put16(rout, pos, 11);
+  pos = tls49_put16(rout, pos, 9);
+  pos = tls49_put8(rout, pos, 8);
+  let alpn: i64 = str_ptr("http/1.1");
+  let m5: i64 = memcpy(rout + pos, alpn, 8);
+  pos = pos + 8;
+  return pos;
+}
+// Parse ServerHello in rin (payload pl). Copy server pub to sec+2000.
+unsafe fn tls49_parse_server_hello(ctx: i64, pl: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let rin: i64 = tls49_rin(ctx);
+  let buf: i64 = rin + 5;
+  if pl < 4 { return tls49_err(ctx, 2); }
+  if load8(buf, 0) != 2 { return tls49_err(ctx, 2); }
+  let hslen: i64 = load8(buf, 1) * 65536 + load8(buf, 2) * 256 + load8(buf, 3);
+  if hslen + 4 != pl { return tls49_err(ctx, 2); }
+  let end: i64 = 4 + hslen;
+  let mut pos: i64 = 4;
+  if pos + 2 + 32 + 1 > end { return tls49_err(ctx, 2); }
+  if tls49_u16(buf, pos) != 771 { return tls49_err(ctx, 3); }
+  pos = pos + 2;
+  // HelloRetryRequest random check
+  let hrr: i64 = str_ptr("x");
+  if load8(buf, pos) == 207 {
+    if load8(buf, pos + 1) == 33 {
+      if load8(buf, pos + 2) == 173 {
+        if load8(buf, pos + 3) == 116 { return tls49_err(ctx, 4); }
+      }
+    }
+  }
+  pos = pos + 32;
+  let sidlen: i64 = load8(buf, pos);
+  pos = pos + 1;
+  if sidlen != 32 { return tls49_err(ctx, 5); }
+  if pos + 32 > end { return tls49_err(ctx, 5); }
+  if tc49_ct_eq(buf + pos, sec + 640, 32) == 0 { return tls49_err(ctx, 5); }
+  pos = pos + 32;
+  if pos + 3 > end { return tls49_err(ctx, 6); }
+  if tls49_u16(buf, pos) != 4867 { return tls49_err(ctx, 6); }
+  pos = pos + 2;
+  if load8(buf, pos) != 0 { return tls49_err(ctx, 6); }
+  pos = pos + 1;
+  if pos + 2 > end { return tls49_err(ctx, 7); }
+  let extlen: i64 = tls49_u16(buf, pos);
+  pos = pos + 2;
+  if pos + extlen != end { return tls49_err(ctx, 7); }
+  let eend: i64 = pos + extlen;
+  let mut saw_ver: i64 = 0;
+  let mut saw_ks: i64 = 0;
+  while pos < eend {
+    if pos + 4 > eend { return tls49_err(ctx, 7); }
+    let etype: i64 = tls49_u16(buf, pos);
+    let elen: i64 = tls49_u16(buf, pos + 2);
+    pos = pos + 4;
+    if pos + elen > eend { return tls49_err(ctx, 7); }
+    if etype == 43 {
+      if elen != 2 { return tls49_err(ctx, 8); }
+      if tls49_u16(buf, pos) != 772 { return tls49_err(ctx, 8); }
+      saw_ver = 1;
+    }
+    if etype == 51 {
+      if elen != 36 { return tls49_err(ctx, 9); }
+      if tls49_u16(buf, pos) != 29 { return tls49_err(ctx, 9); }
+      if tls49_u16(buf, pos + 2) != 32 { return tls49_err(ctx, 9); }
+      let m: i64 = memcpy(sec + 2000, buf + pos + 4, 32);
+      saw_ks = 1;
+    }
+    pos = pos + elen;
+  }
+  if saw_ver == 0 { return tls49_err(ctx, 8); }
+  if saw_ks == 0 { return tls49_err(ctx, 9); }
+  return 1;
+}
+unsafe fn tls49_b64val(c: i64) -> i64 {
+  if c >= 65 { if c <= 90 { return c - 65; } }
+  if c >= 97 { if c <= 122 { return c - 71; } }
+  if c >= 48 { if c <= 57 { return c + 4; } }
+  if c == 43 { return 62; }
+  if c == 47 { return 63; }
+  return 0 - 1;
+}
+// Decode PEM CERTIFICATE blocks to DER at tls49_cader (cap 393216).
+// Returns decoded len > 0, 0 if input is not PEM, -1 on error. This
+// lets a full system CA bundle (>>3KB) reach tx49_verify_chain,
+// whose own PEM scratch is small; DER bundles pass through.
+unsafe fn tls49_pem_decode(ctx: i64, ca: i64, calen: i64) -> i64 {
+  let begin: i64 = str_ptr("-----BEGIN CERTIFICATE-----");
+  let endm: i64 = str_ptr("-----END CERTIFICATE-----");
+  let out: i64 = tls49_cader(ctx);
+  let mut olen: i64 = 0;
+  let mut i: i64 = 0;
+  let mut found: i64 = 0;
+  while i + 27 <= calen {
+    let mut matchb: i64 = 1;
+    let mut j: i64 = 0;
+    while j < 27 {
+      if load8(ca, i + j) != load8(begin, j) { matchb = 0; }
+      j = j + 1;
+    }
+    if matchb == 0 { i = i + 1; }
+    if matchb == 1 {
+      found = 1;
+      i = i + 27;
+      let mut acc: i64 = 0;
+      let mut nbits: i64 = 0;
+      let mut done: i64 = 0;
+      while done == 0 {
+        if i >= calen { return 0 - 1; }
+        let mut matche: i64 = 0;
+        if i + 25 <= calen {
+          matche = 1;
+          let mut k: i64 = 0;
+          while k < 25 {
+            if load8(ca, i + k) != load8(endm, k) { matche = 0; }
+            k = k + 1;
+          }
+        }
+        if matche == 1 {
+          i = i + 25;
+          done = 1;
+        }
+        if matche == 0 {
+          let c: i64 = load8(ca, i);
+          i = i + 1;
+          if c == 61 {
+            // padding: correct bytes already emitted, emit nothing
+            acc = acc;
+          }
+          if c != 61 {
+            let v: i64 = tls49_b64val(c);
+            if v >= 0 {
+              acc = acc * 64 + v;
+              nbits = nbits + 6;
+            }
+            if v < 0 {
+              if c != 10 {
+                if c != 13 {
+                  if c != 32 {
+                    if c != 9 { return 0 - 1; }
+                  }
+                }
+              }
+            }
+          }
+          if nbits >= 8 {
+            nbits = nbits - 8;
+            let mut div: i64 = 1;
+            let mut t: i64 = 0;
+            while t < nbits {
+              div = div * 2;
+              t = t + 1;
+            }
+            if olen >= 393216 { return 0 - 1; }
+            store8(out, olen, (acc / div) % 256);
+            olen = olen + 1;
+            acc = acc % div;
+          }
+        }
+      }
+    }
+  }
+  if found == 0 { return 0; }
+  if olen < 1 { return 0 - 1; }
+  return olen;
+}
+// Process one decrypted handshake message from stream. msg at
+// stream+off, total msglen incl 4-byte header. Caller appended to
+// transcript already except CertificateVerify/Finished handled by
+// caller ordering: this fn assumes transcript includes all prior
+// messages but NOT current; it appends current at the right point.
+// Returns 1 ok, 0 error. host/ca packed in state via pointers:
+// state 30 host ptr, 31 host len, 32 ca ptr, 33 ca len.
+unsafe fn tls49_hs_message(ctx: i64, msg: i64, msglen: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let st: i64 = tls49_state(ctx);
+  let mtype: i64 = load8(msg, 0);
+  let blen: i64 = load8(msg, 1) * 65536 + load8(msg, 2) * 256 + load8(msg, 3);
+  if blen + 4 != msglen { return tls49_err(ctx, 10); }
+  let body: i64 = msg + 4;
+  if mtype == 8 {
+    // EncryptedExtensions: validate extension list framing
+    if blen < 2 { return tls49_err(ctx, 11); }
+    let extlen: i64 = tls49_u16(body, 0);
+    if extlen + 2 != blen { return tls49_err(ctx, 11); }
+    let mut pos: i64 = 2;
+    let eend: i64 = 2 + extlen;
+    while pos < eend {
+      if pos + 4 > eend { return tls49_err(ctx, 11); }
+      let elen: i64 = tls49_u16(body, pos + 2);
+      pos = pos + 4;
+      if pos + elen > eend { return tls49_err(ctx, 11); }
+      pos = pos + elen;
+    }
+    if tls49_transcript_add(ctx, msg, msglen) == 0 { return tls49_err(ctx, 12); }
+    return 1;
+  }
+  if mtype == 11 {
+    if load64(st, 12) == 1 { return tls49_err(ctx, 13); }
+    if blen < 1 { return tls49_err(ctx, 13); }
+    let ctxlen: i64 = load8(body, 0);
+    if ctxlen != 0 { return tls49_err(ctx, 13); }
+    if blen < 4 { return tls49_err(ctx, 13); }
+    let listlen: i64 = load8(body, 1) * 65536 + load8(body, 2) * 256 + load8(body, 3);
+    if listlen + 4 != blen { return tls49_err(ctx, 13); }
+    let mut pos2: i64 = 4;
+    let cend: i64 = 4 + listlen;
+    let certs: i64 = tls49_certs(ctx);
+    let mut clen: i64 = 0;
+    let mut count: i64 = 0;
+    while pos2 < cend {
+      if pos2 + 3 > cend { return tls49_err(ctx, 14); }
+      let dlen: i64 = load8(body, pos2) * 65536 + load8(body, pos2 + 1) * 256 + load8(body, pos2 + 2);
+      pos2 = pos2 + 3;
+      if dlen < 1 { return tls49_err(ctx, 14); }
+      if pos2 + dlen + 2 > cend { return tls49_err(ctx, 14); }
+      if clen + dlen > 262144 { return tls49_err(ctx, 14); }
+      let m: i64 = memcpy(certs + clen, body + pos2, dlen);
+      if count == 0 { store64(st, 11, dlen); }
+      clen = clen + dlen;
+      count = count + 1;
+      pos2 = pos2 + dlen;
+      let xlen: i64 = tls49_u16(body, pos2);
+      pos2 = pos2 + 2 + xlen;
+      if pos2 > cend { return tls49_err(ctx, 14); }
+    }
+    if count < 1 { return tls49_err(ctx, 14); }
+    store64(st, 10, clen);
+    store64(st, 12, 1);
+    if tls49_transcript_add(ctx, msg, msglen) == 0 { return tls49_err(ctx, 12); }
+    return 1;
+  }
+  if mtype == 15 {
+    if load64(st, 12) == 0 { return tls49_err(ctx, 15); }
+    if load64(st, 13) == 1 { return tls49_err(ctx, 15); }
+    if blen < 4 { return tls49_err(ctx, 15); }
+    let alg: i64 = tls49_u16(body, 0);
+    let slen: i64 = tls49_u16(body, 2);
+    if slen + 4 != blen { return tls49_err(ctx, 15); }
+    let sig: i64 = body + 4;
+    // verify chain first
+    let host: i64 = load64(st, 30);
+    let hlen: i64 = load64(st, 31);
+    let ca: i64 = load64(st, 32);
+    let calen: i64 = load64(st, 33);
+    let declen: i64 = tls49_pem_decode(ctx, ca, calen);
+    if declen < 0 { return tls49_err(ctx, 16); }
+    let mut cabuf: i64 = ca;
+    let mut cablen: i64 = calen;
+    if declen > 0 {
+      cabuf = tls49_cader(ctx);
+      cablen = declen;
+    }
+    let sh2: i64 = tx49_set_host(ctx, host, hlen);
+    if tx49_verify_chain(ctx, tls49_certs(ctx), load64(st, 10), cabuf, cablen, host) == 0 {
+      return tls49_err(ctx, 16);
+    }
+    let ltype: i64 = tx49_leaf_key(ctx, tls49_certs(ctx), load64(st, 11), tls49_leaf(ctx));
+    if ltype == 0 { return tls49_err(ctx, 17); }
+    // content: 64 spaces + context + 0 + transcript hash
+    let content: i64 = sec + 1400;
+    let mut i: i64 = 0;
+    while i < 64 {
+      store8(content, i, 32);
+      i = i + 1;
+    }
+    let ctxt: i64 = str_ptr("TLS 1.3, server CertificateVerify");
+    let m2: i64 = memcpy(content + 64, ctxt, 33);
+    store8(content, 97, 0);
+    let th: i64 = tls49_transcript_hash(ctx, content + 98);
+    let clen2: i64 = 98 + 32;
+    let leaf: i64 = tls49_leaf(ctx);
+    let mut ok: i64 = 0;
+    if ltype == 1 {
+      let nlen: i64 = load64(leaf, 1);
+      let elen: i64 = load64(leaf, 2);
+      let pp: i64 = tc49_rsa_params(ctx, leaf + 32, nlen, leaf + 32 + nlen, elen);
+      let pp9: i64 = tc49_rsa_sig_params(ctx, sig, slen);
+      if alg == 2052 { ok = tc49_rsa_verify(ctx, content, clen2, 1, 256); }
+      if alg == 2053 { ok = tc49_rsa_verify(ctx, content, clen2, 1, 384); }
+      if alg == 2054 { ok = tc49_rsa_verify(ctx, content, clen2, 1, 512); }
+    }
+    if ltype == 2 {
+      if alg == 1027 {
+        let pp2: i64 = tc49_ecdsa_params(ctx, 256, leaf + 32, sig, slen);
+        ok = tc49_ecdsa_verify(ctx, content, clen2, 256);
+      }
+    }
+    if ltype == 3 {
+      if alg == 1283 {
+        let pp3: i64 = tc49_ecdsa_params(ctx, 384, leaf + 32, sig, slen);
+        ok = tc49_ecdsa_verify(ctx, content, clen2, 384);
+      }
+    }
+    if ok == 0 { return tls49_err(ctx, 18); }
+    store64(st, 13, 1);
+    if tls49_transcript_add(ctx, msg, msglen) == 0 { return tls49_err(ctx, 12); }
+    return 1;
+  }
+  if mtype == 20 {
+    if load64(st, 13) == 0 { return tls49_err(ctx, 19); }
+    if blen != 32 { return tls49_err(ctx, 19); }
+    let fkey: i64 = sec + 768;
+    let a: i64 = tls49_label_empty(ctx, sec + 160, str_ptr("finished"), 8, fkey);
+    let th2: i64 = tls49_transcript_hash(ctx, sec + 704);
+    let h: i64 = tc49_hmac256(ctx, fkey, 32, sec + 704, 32, sec + 672);
+    if tc49_ct_eq(sec + 672, body, 32) == 0 { return tls49_err(ctx, 20); }
+    store64(st, 14, 1);
+    if tls49_transcript_add(ctx, msg, msglen) == 0 { return tls49_err(ctx, 12); }
+    return 1;
+  }
+  return tls49_err(ctx, 21);
+}
+unsafe fn tls49_connect(ctx: i64, fd: i64, host: i64, hlen: i64, ca: i64, calen: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let st: i64 = tls49_state(ctx);
+  let ini: i64 = tls49_init(ctx);
+  store64(st, 30, host);
+  store64(st, 31, hlen);
+  store64(st, 32, ca);
+  store64(st, 33, calen);
+  if calen < 1 { return tls49_err(ctx, 1); }
+  if tls49_random(sec + 512, 32) == 0 { return tls49_err(ctx, 1); }
+  if tls49_random(sec + 608, 64) == 0 { return tls49_err(ctx, 1); }
+  let bp: i64 = tc49_x25519_base(ctx, sec + 512, sec + 544);
+  let chlen: i64 = tls49_client_hello(ctx, host, hlen);
+  if chlen < 0 { return tls49_err(ctx, 1); }
+  if tls49_transcript_add(ctx, tls49_rout(ctx) + 5, chlen - 5) == 0 { return tls49_err(ctx, 1); }
+  if tls49_write_all(fd, tls49_rout(ctx), chlen) == 0 { return tls49_err(ctx, 1); }
+  // ServerHello (skip CCS / alert)
+  let mut pl: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    pl = tls49_read_record(ctx, fd);
+    if pl < 0 { return tls49_err(ctx, 2); }
+    let ct: i64 = load64(st, 20);
+    if ct == 22 { go = 0; }
+    if ct == 21 { return tls49_err(ctx, 2); }
+    if ct == 23 { return tls49_err(ctx, 2); }
+  }
+  if tls49_parse_server_hello(ctx, pl) == 0 { return 0; }
+  if tls49_transcript_add(ctx, tls49_rin(ctx) + 5, pl) == 0 { return tls49_err(ctx, 2); }
+  if tc49_x25519(ctx, sec + 512, sec + 2000, sec + 576) == 0 { return tls49_err(ctx, 9); }
+  // key schedule
+  let mut zi: i64 = 0;
+  while zi < 32 {
+    store8(sec + 736, zi, 0);
+    zi = zi + 1;
+  }
+  let e1: i64 = tc49_hkdf_extract(ctx, sec + 736, 32, sec + 736, 32, sec + 0);
+  let eh: i64 = tc49_sha256(ctx, sec + 736, 0, sec + 672);
+  let d1: i64 = tls49_label_hash(ctx, sec + 0, str_ptr("derived"), 7, sec + 32);
+  let h1: i64 = tc49_hkdf_extract(ctx, sec + 32, 32, sec + 576, 32, sec + 64);
+  let th: i64 = tls49_transcript_hash(ctx, sec + 672);
+  let c1: i64 = tls49_label_hash(ctx, sec + 64, str_ptr("c hs traffic"), 12, sec + 128);
+  let s1: i64 = tls49_label_hash(ctx, sec + 64, str_ptr("s hs traffic"), 12, sec + 160);
+  let k1: i64 = tls49_derive_keys(ctx, sec + 128, sec + 256, sec + 288);
+  let k2: i64 = tls49_derive_keys(ctx, sec + 160, sec + 320, sec + 352);
+  // encrypted server flight
+  let mut sseq: i64 = 0;
+  let mut rounds: i64 = 0;
+  while load64(st, 14) == 0 {
+    rounds = rounds + 1;
+    if rounds > 64 { return tls49_err(ctx, 22); }
+    let pl2: i64 = tls49_read_record(ctx, fd);
+    if pl2 < 0 { return tls49_err(ctx, 22); }
+    let ct2: i64 = load64(st, 20);
+    // ct2 == 20: middlebox CCS, ignore
+    if ct2 == 21 { return tls49_err(ctx, 23); }
+    if ct2 == 22 { return tls49_err(ctx, 23); }
+    if ct2 == 23 {
+      let n: i64 = tls49_decrypt(ctx, sec + 320, sec + 352, sseq, pl2);
+      sseq = sseq + 1;
+      if n < 0 { return tls49_err(ctx, 24); }
+      let inner: i64 = load64(st, 21);
+      if inner == 21 { return tls49_err(ctx, 25); }
+      if inner != 22 { return tls49_err(ctx, 25); }
+      let slen: i64 = load64(st, 8);
+      if slen + n > 131072 { return tls49_err(ctx, 26); }
+      let m: i64 = memcpy(tls49_stream(ctx) + slen, tls49_rout(ctx), n);
+      store64(st, 8, slen + n);
+      // parse complete messages
+      let mut pgo: i64 = 1;
+      while pgo == 1 {
+        let off: i64 = load64(st, 9);
+        let avail: i64 = load64(st, 8) - off;
+        if avail < 4 { pgo = 0; }
+        if avail >= 4 {
+          let msg: i64 = tls49_stream(ctx) + off;
+          let blen: i64 = load8(msg, 1) * 65536 + load8(msg, 2) * 256 + load8(msg, 3);
+          if blen + 4 > avail { pgo = 0; }
+          if blen + 4 <= avail {
+            if tls49_hs_message(ctx, msg, blen + 4) == 0 { return 0; }
+            store64(st, 9, off + blen + 4);
+            if load64(st, 14) == 1 { pgo = 0; }
+          }
+        }
+      }
+    }
+  }
+  // master + app secrets from transcript through server Finished
+  let eh2: i64 = tc49_sha256(ctx, sec + 736, 0, sec + 672);
+  let d2: i64 = tls49_label_hash(ctx, sec + 64, str_ptr("derived"), 7, sec + 32);
+  let mst: i64 = tc49_hkdf_extract(ctx, sec + 32, 32, sec + 736, 32, sec + 96);
+  let th3: i64 = tls49_transcript_hash(ctx, sec + 672);
+  let ca1: i64 = tls49_label_hash(ctx, sec + 96, str_ptr("c ap traffic"), 12, sec + 192);
+  let sa1: i64 = tls49_label_hash(ctx, sec + 96, str_ptr("s ap traffic"), 12, sec + 224);
+  let k3: i64 = tls49_derive_keys(ctx, sec + 192, sec + 384, sec + 416);
+  let k4: i64 = tls49_derive_keys(ctx, sec + 224, sec + 448, sec + 480);
+  // client Finished encrypted with client handshake key seq 0
+  let fkey: i64 = sec + 768;
+  let fa: i64 = tls49_label_empty(ctx, sec + 128, str_ptr("finished"), 8, fkey);
+  let fh: i64 = tc49_hmac256(ctx, fkey, 32, sec + 672, 32, sec + 704);
+  let plain: i64 = tls49_rout(ctx) + 1024;
+  store8(plain, 0, 20);
+  store8(plain, 1, 0);
+  store8(plain, 2, 0);
+  store8(plain, 3, 32);
+  let fm: i64 = memcpy(plain + 4, sec + 704, 32);
+  store64(st, 22, 36);
+  if tls49_encrypt_send(ctx, fd, sec + 256, sec + 288, 0, 22) == 0 { return tls49_err(ctx, 27); }
+  store64(st, 5, 0);
+  store64(st, 6, 0);
+  store64(st, 15, 1);
+  // wipe handshake secrets + priv
+  let w1: i64 = tc49_wipe(sec + 512, 32);
+  let w2: i64 = tc49_wipe(sec + 576, 32);
+  let w3: i64 = tc49_wipe(sec + 0, 128);
+  return 1;
+}
+unsafe fn tls49_send(ctx: i64, fd: i64, buf: i64, len: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let st: i64 = tls49_state(ctx);
+  if load64(st, 15) == 0 { return 0 - 1; }
+  let mut sent: i64 = 0;
+  while sent < len {
+    let mut chunk: i64 = len - sent;
+    if chunk > 16383 { chunk = 16383; }
+    let plain: i64 = tls49_rout(ctx) + 1024;
+    let m: i64 = memcpy(plain, buf + sent, chunk);
+    store64(st, 22, chunk);
+    let seq: i64 = load64(st, 5);
+    if tls49_encrypt_send(ctx, fd, sec + 384, sec + 416, seq, 23) == 0 { return 0 - 1; }
+    store64(st, 5, seq + 1);
+    sent = sent + chunk;
+  }
+  return sent;
+}
+// Handle post-handshake handshake plaintext in rout (len n).
+unsafe fn tls49_post_hs(ctx: i64, fd: i64, n: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let st: i64 = tls49_state(ctx);
+  let buf: i64 = tls49_rout(ctx);
+  let mut off: i64 = 0;
+  while off + 4 <= n {
+    let mtype: i64 = load8(buf, off);
+    let blen: i64 = load8(buf, off + 1) * 65536 + load8(buf, off + 2) * 256 + load8(buf, off + 3);
+    if off + 4 + blen > n { return 0; }
+    if mtype == 24 {
+      if blen != 1 { return 0; }
+      let req: i64 = load8(buf, off + 4);
+      // update server keys
+      let u1: i64 = tls49_label_empty(ctx, sec + 224, str_ptr("traffic upd"), 11, sec + 2048);
+      let m1: i64 = memcpy(sec + 224, sec + 2048, 32);
+      let k1: i64 = tls49_derive_keys(ctx, sec + 224, sec + 448, sec + 480);
+      store64(st, 6, 0);
+      if req == 1 {
+        let plain: i64 = tls49_rout(ctx) + 1024;
+        store8(plain, 0, 24);
+        store8(plain, 1, 0);
+        store8(plain, 2, 0);
+        store8(plain, 3, 1);
+        store8(plain, 4, 0);
+        store64(st, 22, 5);
+        let seq: i64 = load64(st, 5);
+        if tls49_encrypt_send(ctx, fd, sec + 384, sec + 416, seq, 22) == 0 { return 0; }
+        let u2: i64 = tls49_label_empty(ctx, sec + 192, str_ptr("traffic upd"), 11, sec + 2048);
+        let m2: i64 = memcpy(sec + 192, sec + 2048, 32);
+        let k2: i64 = tls49_derive_keys(ctx, sec + 192, sec + 384, sec + 416);
+        store64(st, 5, 0);
+      }
+    }
+    off = off + 4 + blen;
+  }
+  if off != n { return 0; }
+  return 1;
+}
+unsafe fn tls49_recv(ctx: i64, fd: i64, out: i64, cap: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let st: i64 = tls49_state(ctx);
+  if load64(st, 15) == 0 { return 0 - 1; }
+  let poff: i64 = load64(st, 3);
+  let plen2: i64 = load64(st, 4);
+  if plen2 > poff {
+    let mut n: i64 = plen2 - poff;
+    if n > cap { n = cap; }
+    let m: i64 = memcpy(out, tls49_plain(ctx) + poff, n);
+    store64(st, 3, poff + n);
+    if poff + n >= plen2 {
+      store64(st, 3, 0);
+      store64(st, 4, 0);
+    }
+    return n;
+  }
+  if load64(st, 7) == 1 { return 0; }
+  let mut rounds: i64 = 0;
+  while rounds < 128 {
+    rounds = rounds + 1;
+    let pl: i64 = tls49_read_record(ctx, fd);
+    if pl < 0 {
+      // EOF (with or without close_notify) ends the stream;
+      // callers that need completeness check Content-Length.
+      store64(st, 7, 1);
+      return 0;
+    }
+    let ct: i64 = load64(st, 20);
+    if ct == 20 { rounds = rounds; }
+    if ct == 21 { return 0 - 1; }
+    if ct == 22 { return 0 - 1; }
+    if ct == 23 {
+      let seq: i64 = load64(st, 6);
+      let n2: i64 = tls49_decrypt(ctx, sec + 448, sec + 480, seq, pl);
+      store64(st, 6, seq + 1);
+      if n2 < 0 { let e52: i64 = tls49_err(ctx, 52); return 0 - 1; }
+      let inner: i64 = load64(st, 21);
+      if inner == 21 {
+        if n2 >= 2 {
+          if load8(tls49_rout(ctx), 1) == 0 {
+            store64(st, 7, 1);
+            return 0;
+          }
+        }
+        return 0 - 1;
+      }
+      if inner == 22 {
+        if tls49_post_hs(ctx, fd, n2) == 0 { let e53: i64 = tls49_err(ctx, 53); return 0 - 1; }
+      }
+      if inner == 23 {
+        if n2 > 16384 { return 0 - 1; }
+        let m2: i64 = memcpy(tls49_plain(ctx), tls49_rout(ctx), n2);
+        store64(st, 3, 0);
+        store64(st, 4, n2);
+        if n2 == 0 { rounds = rounds; }
+        if n2 > 0 { return tls49_recv(ctx, fd, out, cap); }
+      }
+      if inner != 21 {
+        if inner != 22 {
+          if inner != 23 { return 0 - 1; }
+        }
+      }
+    }
+  }
+  return 0 - 1;
+}
+unsafe fn tls49_close(ctx: i64, fd: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let st: i64 = tls49_state(ctx);
+  if load64(st, 15) == 1 {
+    if load64(st, 7) == 0 {
+      let plain: i64 = tls49_rout(ctx) + 1024;
+      store8(plain, 0, 1);
+      store8(plain, 1, 0);
+      store64(st, 22, 2);
+      let seq: i64 = load64(st, 5);
+      let r: i64 = tls49_encrypt_send(ctx, fd, sec + 384, sec + 416, seq, 21);
+      store64(st, 7, 1);
+    }
+  }
+  let w: i64 = tc49_wipe(sec, 1024);
+  return 1;
+}
+unsafe fn tls49_https_connect(ctx: i64, host: i64, hlen: i64, port: i64, ca: i64, calen: i64) -> i64 {
+  let fd: i64 = tls49_tcp_connect(ctx, host, hlen, port);
+  if fd < 0 { return 0 - 1; }
+  if tls49_connect(ctx, fd, host, hlen, ca, calen) == 0 {
+    let c: i64 = syscall(3, fd, 0, 0);
+    return 0 - 1;
+  }
+  return fd;
+}

@@ -163,7 +163,7 @@ kaj mul() -> songkhya {
     kichu(v) => { jodi v != 42 { ferot 73; } },
     nei => { ferot 74; }
   }
-  jodi tls_shomorthito() == sotto { ferot 75; }
+  jodi tls_shomorthito() == mittha { ferot 75; }
   dhoro bodlano payload: nijlekha = nijlekha_notun();
   dhoro pp: bul = lekha_jog(&bodlano payload, "hi");
   dhoro bodlano rec: nijlekha = nijlekha_notun();
@@ -263,7 +263,7 @@ kaj mul() -> songkhya {
   jodi level != 2 { ferot 98; }
   jodi desc != 40 { ferot 99; }
   dhoro bodlano client: tls_klayent = tls_klayent_notun();
-  jodi tls_jog(&bodlano client, &loopback, 443, "example.com") == sotto { ferot 100; }
+  jodi tls_jog(&bodlano client, &loopback, 1, "example.com") == sotto { ferot 100; }
   jodi tls_bondho(&bodlano client) == mittha { ferot 105; }
   dhoro bodlano probe2: udp_soket = udp_soket_notun();
   jodi udp_badho(&bodlano probe2, 0) == mittha { ferot 102; }

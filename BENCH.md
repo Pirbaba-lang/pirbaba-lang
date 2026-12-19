@@ -1089,3 +1089,25 @@ round2 runs; threads stage1 1.002 in this run and crosses
 -- not reliably <=1.00, no per-bench/per-run claim. Compile
 fib single-binary 10.1ms vs gcc 83.9ms; stage1 self
 single-binary 978ms. 1.0 verdict NOT_READY unchanged.
+
+Step49 native TLS 1.3 (2026-12-19): std + registry HTTPS client
+in Pirbaba (std/tls_crypto.prr + tls_x509.prr + tls_core.prr,
+spliced into std/net and stage1 registry; external curl
+transport removed). One suite TLS_CHACHA20_POLY1305_SHA256 +
+X25519, HKDF key schedule, RSA-PSS/ECDSA CertificateVerify,
+X.509 chain/hostname/validity vs system/explicit CA. Suite
+1152 tests (1137 + tls49 EN/BN/Banglish stage0+stage1+
+single-binary, https native publish/deny/hostname-fetch/
+CA-error, std RSA-chain + EC-leaf handshake stage0+stage1,
+BN/Banglish handshake), stage2==stage3 ELF byte-identical.
+bench.sh median-of-21 vs gcc -O2: stage0 ratios
+0.938/0.864/0.931/0.853/1.016/0.972/0.523/0.937 geomean
+0.864x; stage1 1.026/0.913/0.897/0.848/0.968/0.931/0.467/
+0.935 geomean 0.853x. Per-bench crossings above 1.00 remain
+(stage0 stdlib 1.016, stage1 fib 1.026 this run; VM noise,
+no per-bench claim). Compile fib single-binary 10.4ms vs
+gcc 82.9ms; stage1 self single-binary 1147ms (TLS source
+spliced in, was 978ms step48); pirbaba binary 1478656
+bytes. TLS handshake+HTTP GET vs local Node RSA-2048
+self-signed server: 42-53ms per run incl. process spawn
+(5 runs). 1.0 verdict NOT_READY unchanged.

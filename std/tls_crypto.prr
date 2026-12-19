@@ -1,0 +1,1728 @@
+// Pirbaba std: TLS 1.3 crypto slice (step49) -- tc49_*
+//
+// Raw-pointer, allocation-free primitives for a TLS 1.3 client:
+// SHA-256/384/512, HMAC-SHA256, HKDF (RFC5869) + TLS1.3
+// HKDF-Expand-Label, ChaCha20 + Poly1305 AEAD (RFC8439,
+// nonce = iv XOR seq), X25519 (RFC7748), RSA PKCS1-v1_5 /
+// PSS-MGF1 verify (1024..4096, hash 256/384/512) and ECDSA
+// P-256/P-384 verify (DER sig, uncompressed pubk point).
+//
+// Contract: caller owns a ctx buffer of >= 262144 bytes and
+// calls tc49_init(ctx) once (builds byte xor/and tables and
+// constants; uses 252928 bytes). Every other tc49_* fn takes
+// ctx first (except tc49_ct_eq / tc49_wipe) and uses ctx
+// scratch: NOT reentrant, one ctx per thread, calls must not
+// nest across subsystems sharing scratch (the public fns
+// already sequence their internals correctly). No allocation,
+// no globals. Buffers must not alias ctx. Inputs/outputs must
+// Signature notes: HKDF-Expand-Label olen and RSA sig are
+// packed via tc49_hkdf_label_params / tc49_rsa_sig_params
+// (7 values exceed the 6-arg language limit). Buffers must
+// not alias each other except: tc49_chacha20 is in-place,
+// aead seal out may equal plain, aead open out may equal
+// cipher. seq >= 0. Hash input total < 2^59 bytes.
+//
+// Returns: hash/hmac/extract/chacha/poly/params/init/wipe = 1;
+// hkdf_expand/label = olen (0 = invalid olen/llen);
+// aead_seal = plen+16; aead_open = plen or -1 (tag mismatch,
+// out untouched); x25519 = 1, or 0 if shared secret is all
+// zero (out still written); x25519_base = 1; rsa/ecdsa
+// verify = 1 valid / 0 invalid; ct_eq = 1 equal / 0 not.
+//
+// Ctx layout (byte offsets):
+//   0 xor table 256x256, 65536 and table 256x256,
+//   131072 pow2 table, 131584 params slots (aead/rsa/ecdsa),
+//   131840 hash state/W/K (256+512), 135872 hash block+meta,
+//   136192 hmac/hkdf scratch, 136424 label buf,
+//   137464 chacha state/block, 137784 poly1305 state,
+//   138048 aead nonce/polykey, 138112 byte scratch/digests,
+//   139264 bignum arrays (radix 2^26, 192 limbs each),
+//   239104 RSA EM/DB/MGF buffers, end 252928.
+//
+// Honest limits: NOT side-channel hardened -- bignum modmul
+// is double-and-add branching on operand bits, ECDSA scalar
+// mul branches on (public) u1/u2, X25519 ladder cswap is
+// arithmetic but field ops branch on secret-derived bits.
+// Only the AEAD tag compare (tc49_ct_eq) is constant-time
+// in len. Verify-only RSA/ECDSA (no signing, no private-key
+// ops besides X25519). HKDF/HMAC are SHA-256 only.
+
+unsafe fn tc49_pow2(ctx: i64, i: i64) -> i64 { return load64(ctx + 131072, i); }
+unsafe fn tc49_xor8(ctx: i64, a: i64, b: i64) -> i64 { return load8(ctx, a * 256 + b); }
+unsafe fn tc49_and8(ctx: i64, a: i64, b: i64) -> i64 { return load8(ctx + 65536, a * 256 + b); }
+// xor32/and32 split words via memory (params slots 24/25 scratch)
+unsafe fn tc49_xor32(ctx: i64, a: i64, b: i64) -> i64 {
+  let sa: i64 = ctx + 131776;
+  let sb: i64 = ctx + 131784;
+  store64(sa, 0, a); store64(sb, 0, b);
+  return load8(ctx, load8(sa, 0) * 256 + load8(sb, 0))
+    + load8(ctx, load8(sa, 1) * 256 + load8(sb, 1)) * 256
+    + load8(ctx, load8(sa, 2) * 256 + load8(sb, 2)) * 65536
+    + load8(ctx, load8(sa, 3) * 256 + load8(sb, 3)) * 16777216;
+}
+unsafe fn tc49_and32(ctx: i64, a: i64, b: i64) -> i64 {
+  let sa: i64 = ctx + 131776;
+  let sb: i64 = ctx + 131784;
+  store64(sa, 0, a); store64(sb, 0, b);
+  let t: i64 = ctx + 65536;
+  return load8(t, load8(sa, 0) * 256 + load8(sb, 0))
+    + load8(t, load8(sa, 1) * 256 + load8(sb, 1)) * 256
+    + load8(t, load8(sa, 2) * 256 + load8(sb, 2)) * 65536
+    + load8(t, load8(sa, 3) * 256 + load8(sb, 3)) * 16777216;
+}
+unsafe fn tc49_add32(a: i64, b: i64) -> i64 { return (a + b) % 4294967296; }
+unsafe fn tc49_rotr32(ctx: i64, x: i64, n: i64) -> i64 {
+  return x / tc49_pow2(ctx, n) + (x % tc49_pow2(ctx, n)) * tc49_pow2(ctx, 32 - n);
+}
+unsafe fn tc49_rotl32(ctx: i64, x: i64, n: i64) -> i64 {
+  return (x * tc49_pow2(ctx, n)) % 4294967296 + x / tc49_pow2(ctx, 32 - n);
+}
+unsafe fn tc49_ct_eq(a: i64, b: i64, len: i64) -> i64 {
+  let mut acc: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    let d: i64 = load8(a, i) - load8(b, i);
+    if d < 0 { acc = acc - d; } else { acc = acc + d; }
+    i = i + 1;
+  }
+  if acc == 0 { return 1; }
+  return 0;
+}
+unsafe fn tc49_wipe(buf: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < len { store8(buf, i, 0); i = i + 1; }
+  return 1;
+}
+unsafe fn tc49_hexval(c: i64) -> i64 {
+  if c >= 97 { return c - 87; }
+  if c >= 65 { return c - 55; }
+  return c - 48;
+}
+unsafe fn tc49_hex_bytes(ctx: i64, dst: i64, hex: i64, hexlen: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i * 2 < hexlen {
+    store8(dst, i, tc49_hexval(load8(hex, i * 2)) * 16 + tc49_hexval(load8(hex, i * 2 + 1)));
+    i = i + 1;
+  }
+  return i;
+}
+
+unsafe fn tc49_init(ctx: i64) -> i64 {
+  let mut a: i64 = 0;
+  while a < 256 {
+    let mut b: i64 = 0;
+    while b < 256 {
+      let mut x: i64 = 0;
+      let mut d: i64 = 0;
+      let mut m: i64 = 1;
+      let mut aa: i64 = a;
+      let mut bb: i64 = b;
+      while m < 256 {
+        let abit: i64 = aa % 2;
+        let bbit: i64 = bb % 2;
+        if abit != bbit { x = x + m; }
+        if abit + bbit == 2 { d = d + m; }
+        aa = aa / 2; bb = bb / 2; m = m * 2;
+      }
+      store8(ctx, a * 256 + b, x);
+      store8(ctx + 65536, a * 256 + b, d);
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  let mut p: i64 = 1;
+  let mut i: i64 = 0;
+  while i < 62 { store64(ctx + 131072, i, p); p = p * 2; i = i + 1; }
+  store64(ctx + 131072, 62, p);
+  store64(ctx + 131072, 63, 0);
+  store64(ctx + 132416, 0, 1116352408);
+  store64(ctx + 132416, 1, 1899447441);
+  store64(ctx + 132416, 2, 3049323471);
+  store64(ctx + 132416, 3, 3921009573);
+  store64(ctx + 132416, 4, 961987163);
+  store64(ctx + 132416, 5, 1508970993);
+  store64(ctx + 132416, 6, 2453635748);
+  store64(ctx + 132416, 7, 2870763221);
+  store64(ctx + 132416, 8, 3624381080);
+  store64(ctx + 132416, 9, 310598401);
+  store64(ctx + 132416, 10, 607225278);
+  store64(ctx + 132416, 11, 1426881987);
+  store64(ctx + 132416, 12, 1925078388);
+  store64(ctx + 132416, 13, 2162078206);
+  store64(ctx + 132416, 14, 2614888103);
+  store64(ctx + 132416, 15, 3248222580);
+  store64(ctx + 132416, 16, 3835390401);
+  store64(ctx + 132416, 17, 4022224774);
+  store64(ctx + 132416, 18, 264347078);
+  store64(ctx + 132416, 19, 604807628);
+  store64(ctx + 132416, 20, 770255983);
+  store64(ctx + 132416, 21, 1249150122);
+  store64(ctx + 132416, 22, 1555081692);
+  store64(ctx + 132416, 23, 1996064986);
+  store64(ctx + 132416, 24, 2554220882);
+  store64(ctx + 132416, 25, 2821834349);
+  store64(ctx + 132416, 26, 2952996808);
+  store64(ctx + 132416, 27, 3210313671);
+  store64(ctx + 132416, 28, 3336571891);
+  store64(ctx + 132416, 29, 3584528711);
+  store64(ctx + 132416, 30, 113926993);
+  store64(ctx + 132416, 31, 338241895);
+  store64(ctx + 132416, 32, 666307205);
+  store64(ctx + 132416, 33, 773529912);
+  store64(ctx + 132416, 34, 1294757372);
+  store64(ctx + 132416, 35, 1396182291);
+  store64(ctx + 132416, 36, 1695183700);
+  store64(ctx + 132416, 37, 1986661051);
+  store64(ctx + 132416, 38, 2177026350);
+  store64(ctx + 132416, 39, 2456956037);
+  store64(ctx + 132416, 40, 2730485921);
+  store64(ctx + 132416, 41, 2820302411);
+  store64(ctx + 132416, 42, 3259730800);
+  store64(ctx + 132416, 43, 3345764771);
+  store64(ctx + 132416, 44, 3516065817);
+  store64(ctx + 132416, 45, 3600352804);
+  store64(ctx + 132416, 46, 4094571909);
+  store64(ctx + 132416, 47, 275423344);
+  store64(ctx + 132416, 48, 430227734);
+  store64(ctx + 132416, 49, 506948616);
+  store64(ctx + 132416, 50, 659060556);
+  store64(ctx + 132416, 51, 883997877);
+  store64(ctx + 132416, 52, 958139571);
+  store64(ctx + 132416, 53, 1322822218);
+  store64(ctx + 132416, 54, 1537002063);
+  store64(ctx + 132416, 55, 1747873779);
+  store64(ctx + 132416, 56, 1955562222);
+  store64(ctx + 132416, 57, 2024104815);
+  store64(ctx + 132416, 58, 2227730452);
+  store64(ctx + 132416, 59, 2361852424);
+  store64(ctx + 132416, 60, 2428436474);
+  store64(ctx + 132416, 61, 2756734187);
+  store64(ctx + 132416, 62, 3204031479);
+  store64(ctx + 132416, 63, 3329325298);
+  store64(ctx + 134336, 0, 1116352408); store64(ctx + 134336, 1, 3609767458);
+  store64(ctx + 134336, 2, 1899447441); store64(ctx + 134336, 3, 602891725);
+  store64(ctx + 134336, 4, 3049323471); store64(ctx + 134336, 5, 3964484399);
+  store64(ctx + 134336, 6, 3921009573); store64(ctx + 134336, 7, 2173295548);
+  store64(ctx + 134336, 8, 961987163); store64(ctx + 134336, 9, 4081628472);
+  store64(ctx + 134336, 10, 1508970993); store64(ctx + 134336, 11, 3053834265);
+  store64(ctx + 134336, 12, 2453635748); store64(ctx + 134336, 13, 2937671579);
+  store64(ctx + 134336, 14, 2870763221); store64(ctx + 134336, 15, 3664609560);
+  store64(ctx + 134336, 16, 3624381080); store64(ctx + 134336, 17, 2734883394);
+  store64(ctx + 134336, 18, 310598401); store64(ctx + 134336, 19, 1164996542);
+  store64(ctx + 134336, 20, 607225278); store64(ctx + 134336, 21, 1323610764);
+  store64(ctx + 134336, 22, 1426881987); store64(ctx + 134336, 23, 3590304994);
+  store64(ctx + 134336, 24, 1925078388); store64(ctx + 134336, 25, 4068182383);
+  store64(ctx + 134336, 26, 2162078206); store64(ctx + 134336, 27, 991336113);
+  store64(ctx + 134336, 28, 2614888103); store64(ctx + 134336, 29, 633803317);
+  store64(ctx + 134336, 30, 3248222580); store64(ctx + 134336, 31, 3479774868);
+  store64(ctx + 134336, 32, 3835390401); store64(ctx + 134336, 33, 2666613458);
+  store64(ctx + 134336, 34, 4022224774); store64(ctx + 134336, 35, 944711139);
+  store64(ctx + 134336, 36, 264347078); store64(ctx + 134336, 37, 2341262773);
+  store64(ctx + 134336, 38, 604807628); store64(ctx + 134336, 39, 2007800933);
+  store64(ctx + 134336, 40, 770255983); store64(ctx + 134336, 41, 1495990901);
+  store64(ctx + 134336, 42, 1249150122); store64(ctx + 134336, 43, 1856431235);
+  store64(ctx + 134336, 44, 1555081692); store64(ctx + 134336, 45, 3175218132);
+  store64(ctx + 134336, 46, 1996064986); store64(ctx + 134336, 47, 2198950837);
+  store64(ctx + 134336, 48, 2554220882); store64(ctx + 134336, 49, 3999719339);
+  store64(ctx + 134336, 50, 2821834349); store64(ctx + 134336, 51, 766784016);
+  store64(ctx + 134336, 52, 2952996808); store64(ctx + 134336, 53, 2566594879);
+  store64(ctx + 134336, 54, 3210313671); store64(ctx + 134336, 55, 3203337956);
+  store64(ctx + 134336, 56, 3336571891); store64(ctx + 134336, 57, 1034457026);
+  store64(ctx + 134336, 58, 3584528711); store64(ctx + 134336, 59, 2466948901);
+  store64(ctx + 134336, 60, 113926993); store64(ctx + 134336, 61, 3758326383);
+  store64(ctx + 134336, 62, 338241895); store64(ctx + 134336, 63, 168717936);
+  store64(ctx + 134336, 64, 666307205); store64(ctx + 134336, 65, 1188179964);
+  store64(ctx + 134336, 66, 773529912); store64(ctx + 134336, 67, 1546045734);
+  store64(ctx + 134336, 68, 1294757372); store64(ctx + 134336, 69, 1522805485);
+  store64(ctx + 134336, 70, 1396182291); store64(ctx + 134336, 71, 2643833823);
+  store64(ctx + 134336, 72, 1695183700); store64(ctx + 134336, 73, 2343527390);
+  store64(ctx + 134336, 74, 1986661051); store64(ctx + 134336, 75, 1014477480);
+  store64(ctx + 134336, 76, 2177026350); store64(ctx + 134336, 77, 1206759142);
+  store64(ctx + 134336, 78, 2456956037); store64(ctx + 134336, 79, 344077627);
+  store64(ctx + 134336, 80, 2730485921); store64(ctx + 134336, 81, 1290863460);
+  store64(ctx + 134336, 82, 2820302411); store64(ctx + 134336, 83, 3158454273);
+  store64(ctx + 134336, 84, 3259730800); store64(ctx + 134336, 85, 3505952657);
+  store64(ctx + 134336, 86, 3345764771); store64(ctx + 134336, 87, 106217008);
+  store64(ctx + 134336, 88, 3516065817); store64(ctx + 134336, 89, 3606008344);
+  store64(ctx + 134336, 90, 3600352804); store64(ctx + 134336, 91, 1432725776);
+  store64(ctx + 134336, 92, 4094571909); store64(ctx + 134336, 93, 1467031594);
+  store64(ctx + 134336, 94, 275423344); store64(ctx + 134336, 95, 851169720);
+  store64(ctx + 134336, 96, 430227734); store64(ctx + 134336, 97, 3100823752);
+  store64(ctx + 134336, 98, 506948616); store64(ctx + 134336, 99, 1363258195);
+  store64(ctx + 134336, 100, 659060556); store64(ctx + 134336, 101, 3750685593);
+  store64(ctx + 134336, 102, 883997877); store64(ctx + 134336, 103, 3785050280);
+  store64(ctx + 134336, 104, 958139571); store64(ctx + 134336, 105, 3318307427);
+  store64(ctx + 134336, 106, 1322822218); store64(ctx + 134336, 107, 3812723403);
+  store64(ctx + 134336, 108, 1537002063); store64(ctx + 134336, 109, 2003034995);
+  store64(ctx + 134336, 110, 1747873779); store64(ctx + 134336, 111, 3602036899);
+  store64(ctx + 134336, 112, 1955562222); store64(ctx + 134336, 113, 1575990012);
+  store64(ctx + 134336, 114, 2024104815); store64(ctx + 134336, 115, 1125592928);
+  store64(ctx + 134336, 116, 2227730452); store64(ctx + 134336, 117, 2716904306);
+  store64(ctx + 134336, 118, 2361852424); store64(ctx + 134336, 119, 442776044);
+  store64(ctx + 134336, 120, 2428436474); store64(ctx + 134336, 121, 593698344);
+  store64(ctx + 134336, 122, 2756734187); store64(ctx + 134336, 123, 3733110249);
+  store64(ctx + 134336, 124, 3204031479); store64(ctx + 134336, 125, 2999351573);
+  store64(ctx + 134336, 126, 3329325298); store64(ctx + 134336, 127, 3815920427);
+  store64(ctx + 134336, 128, 3391569614); store64(ctx + 134336, 129, 3928383900);
+  store64(ctx + 134336, 130, 3515267271); store64(ctx + 134336, 131, 566280711);
+  store64(ctx + 134336, 132, 3940187606); store64(ctx + 134336, 133, 3454069534);
+  store64(ctx + 134336, 134, 4118630271); store64(ctx + 134336, 135, 4000239992);
+  store64(ctx + 134336, 136, 116418474); store64(ctx + 134336, 137, 1914138554);
+  store64(ctx + 134336, 138, 174292421); store64(ctx + 134336, 139, 2731055270);
+  store64(ctx + 134336, 140, 289380356); store64(ctx + 134336, 141, 3203993006);
+  store64(ctx + 134336, 142, 460393269); store64(ctx + 134336, 143, 320620315);
+  store64(ctx + 134336, 144, 685471733); store64(ctx + 134336, 145, 587496836);
+  store64(ctx + 134336, 146, 852142971); store64(ctx + 134336, 147, 1086792851);
+  store64(ctx + 134336, 148, 1017036298); store64(ctx + 134336, 149, 365543100);
+  store64(ctx + 134336, 150, 1126000580); store64(ctx + 134336, 151, 2618297676);
+  store64(ctx + 134336, 152, 1288033470); store64(ctx + 134336, 153, 3409855158);
+  store64(ctx + 134336, 154, 1501505948); store64(ctx + 134336, 155, 4234509866);
+  store64(ctx + 134336, 156, 1607167915); store64(ctx + 134336, 157, 987167468);
+  store64(ctx + 134336, 158, 1816402316); store64(ctx + 134336, 159, 1246189591);
+  let z: i64 = tc49_wipe(ctx + 137448, 16);
+  let z2: i64 = tc49_wipe(ctx + 131584, 256);
+  let z3: i64 = tc49_wipe(ctx + 231424, 1536);
+  return 1;
+}
+
+unsafe fn tc49_sha256_compress(ctx: i64) -> i64 {
+  let blk: i64 = ctx + 135872;
+  let w: i64 = ctx + 131904;
+  let mut i: i64 = 0;
+  while i < 16 {
+    store64(w, i, load8(blk, i * 4) * 16777216 + load8(blk, i * 4 + 1) * 65536
+      + load8(blk, i * 4 + 2) * 256 + load8(blk, i * 4 + 3));
+    i = i + 1;
+  }
+  i = 16;
+  while i < 64 {
+    let x: i64 = load64(w, i - 15);
+    let y: i64 = load64(w, i - 2);
+    let s0: i64 = tc49_xor32(ctx, tc49_xor32(ctx, tc49_rotr32(ctx, x, 7), tc49_rotr32(ctx, x, 18)), x / 8);
+    let s1: i64 = tc49_xor32(ctx, tc49_xor32(ctx, tc49_rotr32(ctx, y, 17), tc49_rotr32(ctx, y, 19)), y / 1024);
+    store64(w, i, (load64(w, i - 16) + s0 + load64(w, i - 7) + s1) % 4294967296);
+    i = i + 1;
+  }
+  let st: i64 = ctx + 131840;
+  let mut a: i64 = load64(st, 0);
+  let mut b: i64 = load64(st, 1);
+  let mut c: i64 = load64(st, 2);
+  let mut d: i64 = load64(st, 3);
+  let mut e: i64 = load64(st, 4);
+  let mut f: i64 = load64(st, 5);
+  let mut g: i64 = load64(st, 6);
+  let mut h: i64 = load64(st, 7);
+  i = 0;
+  while i < 64 {
+    let bs1: i64 = tc49_xor32(ctx, tc49_xor32(ctx, tc49_rotr32(ctx, e, 6), tc49_rotr32(ctx, e, 11)), tc49_rotr32(ctx, e, 25));
+    let ch: i64 = tc49_xor32(ctx, tc49_and32(ctx, e, f), tc49_and32(ctx, 4294967295 - e, g));
+    let t1: i64 = (h + bs1 + ch + load64(ctx + 132416, i) + load64(w, i)) % 4294967296;
+    let bs0: i64 = tc49_xor32(ctx, tc49_xor32(ctx, tc49_rotr32(ctx, a, 2), tc49_rotr32(ctx, a, 13)), tc49_rotr32(ctx, a, 22));
+    let maj: i64 = tc49_xor32(ctx, tc49_xor32(ctx, tc49_and32(ctx, a, b), tc49_and32(ctx, a, c)), tc49_and32(ctx, b, c));
+    let t2: i64 = (bs0 + maj) % 4294967296;
+    h = g; g = f; f = e; e = (d + t1) % 4294967296;
+    d = c; c = b; b = a; a = (t1 + t2) % 4294967296;
+    i = i + 1;
+  }
+  store64(st, 0, (load64(st, 0) + a) % 4294967296);
+  store64(st, 1, (load64(st, 1) + b) % 4294967296);
+  store64(st, 2, (load64(st, 2) + c) % 4294967296);
+  store64(st, 3, (load64(st, 3) + d) % 4294967296);
+  store64(st, 4, (load64(st, 4) + e) % 4294967296);
+  store64(st, 5, (load64(st, 5) + f) % 4294967296);
+  store64(st, 6, (load64(st, 6) + g) % 4294967296);
+  store64(st, 7, (load64(st, 7) + h) % 4294967296);
+  return 1;
+}
+
+unsafe fn tc49_copy64(dst: i64, src: i64) -> i64 {
+  store64(dst, 0, load64(src, 0)); store64(dst, 1, load64(src, 1)); return 1;
+}
+unsafe fn tc49_add64(ctx: i64, dst: i64, x: i64, y: i64) -> i64 {
+  let lo: i64 = load64(x, 1) + load64(y, 1);
+  let carry: i64 = lo / 4294967296;
+  store64(dst, 1, lo % 4294967296);
+  store64(dst, 0, (load64(x, 0) + load64(y, 0) + carry) % 4294967296);
+  return 1;
+}
+unsafe fn tc49_xor64(ctx: i64, dst: i64, x: i64, y: i64) -> i64 {
+  store64(dst, 0, tc49_xor32(ctx, load64(x, 0), load64(y, 0)));
+  store64(dst, 1, tc49_xor32(ctx, load64(x, 1), load64(y, 1)));
+  return 1;
+}
+unsafe fn tc49_and64(ctx: i64, dst: i64, x: i64, y: i64) -> i64 {
+  store64(dst, 0, tc49_and32(ctx, load64(x, 0), load64(y, 0)));
+  store64(dst, 1, tc49_and32(ctx, load64(x, 1), load64(y, 1)));
+  return 1;
+}
+unsafe fn tc49_rotr64(ctx: i64, dst: i64, src: i64, n: i64) -> i64 {
+  let hi: i64 = load64(src, 0);
+  let lo: i64 = load64(src, 1);
+  if n < 32 {
+    store64(dst, 0, hi / tc49_pow2(ctx, n) + (lo % tc49_pow2(ctx, n)) * tc49_pow2(ctx, 32 - n));
+    store64(dst, 1, lo / tc49_pow2(ctx, n) + (hi % tc49_pow2(ctx, n)) * tc49_pow2(ctx, 32 - n));
+  } else {
+    let m: i64 = n - 32;
+    store64(dst, 0, lo / tc49_pow2(ctx, m) + (hi % tc49_pow2(ctx, m)) * tc49_pow2(ctx, 32 - m));
+    store64(dst, 1, hi / tc49_pow2(ctx, m) + (lo % tc49_pow2(ctx, m)) * tc49_pow2(ctx, 32 - m));
+  }
+  return 1;
+}
+unsafe fn tc49_shr64(ctx: i64, dst: i64, src: i64, n: i64) -> i64 {
+  let hi: i64 = load64(src, 0);
+  let lo: i64 = load64(src, 1);
+  store64(dst, 0, hi / tc49_pow2(ctx, n));
+  store64(dst, 1, lo / tc49_pow2(ctx, n) + (hi % tc49_pow2(ctx, n)) * tc49_pow2(ctx, 32 - n));
+  return 1;
+}
+unsafe fn tc49_sha512_compress(ctx: i64) -> i64 {
+  let blk: i64 = ctx + 135872;
+  let w: i64 = ctx + 133056;
+  let t0: i64 = ctx + 135744;
+  let t1: i64 = ctx + 135760;
+  let t2: i64 = ctx + 135776;
+  let t3: i64 = ctx + 135792;
+  let mut i: i64 = 0;
+  while i < 16 {
+    store64(w, i * 2, load8(blk, i * 8) * 16777216 + load8(blk, i * 8 + 1) * 65536
+      + load8(blk, i * 8 + 2) * 256 + load8(blk, i * 8 + 3));
+    store64(w, i * 2 + 1, load8(blk, i * 8 + 4) * 16777216 + load8(blk, i * 8 + 5) * 65536
+      + load8(blk, i * 8 + 6) * 256 + load8(blk, i * 8 + 7));
+    i = i + 1;
+  }
+  i = 16;
+  while i < 80 {
+    let x15: i64 = w + (i - 15) * 16;
+    let x2: i64 = w + (i - 2) * 16;
+    let r1: i64 = tc49_rotr64(ctx, t0, x15, 1);
+    let r2: i64 = tc49_rotr64(ctx, t1, x15, 8);
+    let r3: i64 = tc49_xor64(ctx, t0, t0, t1);
+    let r4: i64 = tc49_shr64(ctx, t1, x15, 7);
+    let r5: i64 = tc49_xor64(ctx, t0, t0, t1);
+    let r6: i64 = tc49_rotr64(ctx, t1, x2, 19);
+    let r7: i64 = tc49_rotr64(ctx, t2, x2, 61);
+    let r8: i64 = tc49_xor64(ctx, t1, t1, t2);
+    let r9: i64 = tc49_shr64(ctx, t2, x2, 6);
+    let r10: i64 = tc49_xor64(ctx, t1, t1, t2);
+    let wi: i64 = w + i * 16;
+    let r11: i64 = tc49_add64(ctx, wi, w + (i - 16) * 16, t0);
+    let r12: i64 = tc49_add64(ctx, wi, wi, w + (i - 7) * 16);
+    let r13: i64 = tc49_add64(ctx, wi, wi, t1);
+    i = i + 1;
+  }
+  let wk: i64 = ctx + 135616;
+  let st: i64 = ctx + 132928;
+  i = 0;
+  while i < 16 { store64(wk, i, load64(st, i)); i = i + 1; }
+  i = 0;
+  while i < 80 {
+    let wa: i64 = wk; let wb: i64 = wk + 16; let wc: i64 = wk + 32; let wd: i64 = wk + 48;
+    let we: i64 = wk + 64; let wf: i64 = wk + 80; let wg: i64 = wk + 96; let wh: i64 = wk + 112;
+    let s1: i64 = tc49_rotr64(ctx, t0, we, 14);
+    let s2: i64 = tc49_rotr64(ctx, t1, we, 18);
+    let s3: i64 = tc49_xor64(ctx, t0, t0, t1);
+    let s4: i64 = tc49_rotr64(ctx, t1, we, 41);
+    let s5: i64 = tc49_xor64(ctx, t0, t0, t1);
+    let c1: i64 = tc49_and64(ctx, t1, we, wf);
+    store64(t2, 0, 4294967295 - load64(we, 0));
+    store64(t2, 1, 4294967295 - load64(we, 1));
+    let c2: i64 = tc49_and64(ctx, t2, t2, wg);
+    let c3: i64 = tc49_xor64(ctx, t1, t1, t2);
+    let u1: i64 = tc49_add64(ctx, t3, wh, t0);
+    let u2: i64 = tc49_add64(ctx, t3, t3, t1);
+    let u3: i64 = tc49_add64(ctx, t3, t3, ctx + 134336 + i * 16);
+    let u4: i64 = tc49_add64(ctx, t3, t3, w + i * 16);
+    let v1: i64 = tc49_rotr64(ctx, t0, wa, 28);
+    let v2: i64 = tc49_rotr64(ctx, t1, wa, 34);
+    let v3: i64 = tc49_xor64(ctx, t0, t0, t1);
+    let v4: i64 = tc49_rotr64(ctx, t1, wa, 39);
+    let v5: i64 = tc49_xor64(ctx, t0, t0, t1);
+    let m1: i64 = tc49_and64(ctx, t1, wa, wb);
+    let m2: i64 = tc49_and64(ctx, t2, wa, wc);
+    let m3: i64 = tc49_xor64(ctx, t1, t1, t2);
+    let m4: i64 = tc49_and64(ctx, t2, wb, wc);
+    let m5: i64 = tc49_xor64(ctx, t1, t1, t2);
+    let u5: i64 = tc49_add64(ctx, t0, t0, t1);
+    let k1: i64 = tc49_copy64(wh, wg);
+    let k2: i64 = tc49_copy64(wg, wf);
+    let k3: i64 = tc49_copy64(wf, we);
+    let k4: i64 = tc49_add64(ctx, we, wd, t3);
+    let k5: i64 = tc49_copy64(wd, wc);
+    let k6: i64 = tc49_copy64(wc, wb);
+    let k7: i64 = tc49_copy64(wb, wa);
+    let k8: i64 = tc49_add64(ctx, wa, t3, t0);
+    i = i + 1;
+  }
+  i = 0;
+  while i < 8 {
+    let q: i64 = tc49_add64(ctx, st + i * 16, st + i * 16, wk + i * 16);
+    i = i + 1;
+  }
+  return 1;
+}
+
+unsafe fn tc49_hlen(alg: i64) -> i64 {
+  if alg == 256 { return 32; }
+  if alg == 384 { return 48; }
+  return 64;
+}
+unsafe fn tc49_hash_init(ctx: i64, alg: i64) -> i64 {
+  let meta: i64 = ctx + 136128;
+  store64(meta, 0, alg); store64(meta, 1, 0); store64(meta, 2, 0);
+  if alg == 256 {
+    store64(ctx + 131840, 0, 1779033703);
+    store64(ctx + 131840, 1, 3144134277);
+    store64(ctx + 131840, 2, 1013904242);
+    store64(ctx + 131840, 3, 2773480762);
+    store64(ctx + 131840, 4, 1359893119);
+    store64(ctx + 131840, 5, 2600822924);
+    store64(ctx + 131840, 6, 528734635);
+    store64(ctx + 131840, 7, 1541459225);
+  } else {
+    if alg == 384 {
+      store64(ctx + 132928, 0, 3418070365); store64(ctx + 132928, 1, 3238371032);
+      store64(ctx + 132928, 2, 1654270250); store64(ctx + 132928, 3, 914150663);
+      store64(ctx + 132928, 4, 2438529370); store64(ctx + 132928, 5, 812702999);
+      store64(ctx + 132928, 6, 355462360); store64(ctx + 132928, 7, 4144912697);
+      store64(ctx + 132928, 8, 1731405415); store64(ctx + 132928, 9, 4290775857);
+      store64(ctx + 132928, 10, 2394180231); store64(ctx + 132928, 11, 1750603025);
+      store64(ctx + 132928, 12, 3675008525); store64(ctx + 132928, 13, 1694076839);
+      store64(ctx + 132928, 14, 1203062813); store64(ctx + 132928, 15, 3204075428);
+    } else {
+      store64(ctx + 132928, 0, 1779033703); store64(ctx + 132928, 1, 4089235720);
+      store64(ctx + 132928, 2, 3144134277); store64(ctx + 132928, 3, 2227873595);
+      store64(ctx + 132928, 4, 1013904242); store64(ctx + 132928, 5, 4271175723);
+      store64(ctx + 132928, 6, 2773480762); store64(ctx + 132928, 7, 1595750129);
+      store64(ctx + 132928, 8, 1359893119); store64(ctx + 132928, 9, 2917565137);
+      store64(ctx + 132928, 10, 2600822924); store64(ctx + 132928, 11, 725511199);
+      store64(ctx + 132928, 12, 528734635); store64(ctx + 132928, 13, 4215389547);
+      store64(ctx + 132928, 14, 1541459225); store64(ctx + 132928, 15, 327033209);
+    }
+  }
+  return 1;
+}
+unsafe fn tc49_hash_feed(ctx: i64, byte: i64) -> i64 {
+  let meta: i64 = ctx + 136128;
+  let alg: i64 = load64(meta, 0);
+  let mut bs: i64 = 128;
+  if alg == 256 { bs = 64; }
+  let pos: i64 = load64(meta, 1);
+  store8(ctx + 135872, pos, byte);
+  if pos + 1 == bs {
+    if alg == 256 { let c: i64 = tc49_sha256_compress(ctx); }
+    if alg != 256 { let c: i64 = tc49_sha512_compress(ctx); }
+    store64(meta, 1, 0);
+  } else {
+    store64(meta, 1, pos + 1);
+  }
+  return 1;
+}
+unsafe fn tc49_hash_update(ctx: i64, buf: i64, len: i64) -> i64 {
+  let meta: i64 = ctx + 136128;
+  store64(meta, 2, load64(meta, 2) + len);
+  let alg: i64 = load64(meta, 0);
+  let mut bs: i64 = 128;
+  if alg == 256 { bs = 64; }
+  let mut off: i64 = 0;
+  while off < len {
+    if load64(meta, 1) == 0 {
+      if len - off >= bs {
+        let c: i64 = memcpy(ctx + 135872, buf + off, bs);
+        if alg == 256 { let k: i64 = tc49_sha256_compress(ctx); }
+        if alg != 256 { let k: i64 = tc49_sha512_compress(ctx); }
+        off = off + bs;
+      } else {
+        let f: i64 = tc49_hash_feed(ctx, load8(buf, off));
+        off = off + 1;
+      }
+    } else {
+      let f: i64 = tc49_hash_feed(ctx, load8(buf, off));
+      off = off + 1;
+    }
+  }
+  return 1;
+}
+unsafe fn tc49_hash_final(ctx: i64, out: i64) -> i64 {
+  let meta: i64 = ctx + 136128;
+  let alg: i64 = load64(meta, 0);
+  let total: i64 = load64(meta, 2);
+  let mut bs: i64 = 128;
+  let mut lf: i64 = 16;
+  if alg == 256 { bs = 64; lf = 8; }
+  let f0: i64 = tc49_hash_feed(ctx, 128);
+  while load64(meta, 1) != bs - lf {
+    let f: i64 = tc49_hash_feed(ctx, 0);
+  }
+  if alg != 256 {
+    let mut z: i64 = 0;
+    while z < 8 { let f: i64 = tc49_hash_feed(ctx, 0); z = z + 1; }
+  }
+  let bits: i64 = total * 8;
+  let mut i: i64 = 0;
+  while i < 8 {
+    let f: i64 = tc49_hash_feed(ctx, bits / tc49_pow2(ctx, 56 - i * 8) % 256);
+    i = i + 1;
+  }
+  if alg == 256 {
+    let mut j: i64 = 0;
+    while j < 8 {
+      let v: i64 = load64(ctx + 131840, j);
+      store8(out, j * 4, v / 16777216 % 256);
+      store8(out, j * 4 + 1, v / 65536 % 256);
+      store8(out, j * 4 + 2, v / 256 % 256);
+      store8(out, j * 4 + 3, v % 256);
+      j = j + 1;
+    }
+  } else {
+    let words: i64 = tc49_hlen(alg) / 4;
+    let mut j: i64 = 0;
+    while j < words {
+      let v: i64 = load64(ctx + 132928, j);
+      store8(out, j * 4, v / 16777216 % 256);
+      store8(out, j * 4 + 1, v / 65536 % 256);
+      store8(out, j * 4 + 2, v / 256 % 256);
+      store8(out, j * 4 + 3, v % 256);
+      j = j + 1;
+    }
+  }
+  return 1;
+}
+unsafe fn tc49_hash(ctx: i64, alg: i64, buf: i64, len: i64, out: i64) -> i64 {
+  let a: i64 = tc49_hash_init(ctx, alg);
+  let b: i64 = tc49_hash_update(ctx, buf, len);
+  let c: i64 = tc49_hash_final(ctx, out);
+  return tc49_hlen(alg);
+}
+unsafe fn tc49_sha256(ctx: i64, buf: i64, len: i64, out: i64) -> i64 {
+  let r: i64 = tc49_hash(ctx, 256, buf, len, out); return 1;
+}
+unsafe fn tc49_sha384(ctx: i64, buf: i64, len: i64, out: i64) -> i64 {
+  let r: i64 = tc49_hash(ctx, 384, buf, len, out); return 1;
+}
+unsafe fn tc49_sha512(ctx: i64, buf: i64, len: i64, out: i64) -> i64 {
+  let r: i64 = tc49_hash(ctx, 512, buf, len, out); return 1;
+}
+
+unsafe fn tc49_hmac_start(ctx: i64, key: i64, klen: i64) -> i64 {
+  let kb: i64 = ctx + 136256;
+  let w: i64 = tc49_wipe(kb, 64);
+  if klen > 64 {
+    let h: i64 = tc49_sha256(ctx, key, klen, kb);
+  } else {
+    if klen > 0 { let c: i64 = memcpy(kb, key, klen); }
+  }
+  let mut i: i64 = 0;
+  while i < 64 {
+    store8(ctx + 136192, i, tc49_xor8(ctx, load8(kb, i), 92));
+    store8(kb, i, tc49_xor8(ctx, load8(kb, i), 54));
+    i = i + 1;
+  }
+  let a: i64 = tc49_hash_init(ctx, 256);
+  let b: i64 = tc49_hash_update(ctx, kb, 64);
+  return 1;
+}
+unsafe fn tc49_hmac_upd(ctx: i64, buf: i64, len: i64) -> i64 {
+  return tc49_hash_update(ctx, buf, len);
+}
+unsafe fn tc49_hmac_end(ctx: i64, out: i64) -> i64 {
+  let a: i64 = tc49_hash_final(ctx, ctx + 136320);
+  let b: i64 = tc49_hash_init(ctx, 256);
+  let c: i64 = tc49_hash_update(ctx, ctx + 136192, 64);
+  let d: i64 = tc49_hash_update(ctx, ctx + 136320, 32);
+  let e: i64 = tc49_hash_final(ctx, out);
+  return 1;
+}
+unsafe fn tc49_hmac256(ctx: i64, key: i64, klen: i64, msg: i64, mlen: i64, out: i64) -> i64 {
+  let a: i64 = tc49_hmac_start(ctx, key, klen);
+  let b: i64 = tc49_hmac_upd(ctx, msg, mlen);
+  let c: i64 = tc49_hmac_end(ctx, out);
+  return 1;
+}
+unsafe fn tc49_hkdf_extract(ctx: i64, salt: i64, slen: i64, ikm: i64, ilen: i64, out: i64) -> i64 {
+  if slen == 0 {
+    let w: i64 = tc49_wipe(ctx + 138112, 32);
+    return tc49_hmac256(ctx, ctx + 138112, 32, ikm, ilen, out);
+  }
+  return tc49_hmac256(ctx, salt, slen, ikm, ilen, out);
+}
+unsafe fn tc49_hkdf_expand(ctx: i64, prk: i64, info: i64, ilen: i64, out: i64, olen: i64) -> i64 {
+  if olen < 1 { return 0; }
+  if olen > 8160 { return 0; }
+  let mut done: i64 = 0;
+  let mut counter: i64 = 1;
+  let mut tlen: i64 = 0;
+  while done < olen {
+    let a: i64 = tc49_hmac_start(ctx, prk, 32);
+    if tlen > 0 { let b: i64 = tc49_hmac_upd(ctx, ctx + 136384, 32); }
+    if ilen > 0 { let c: i64 = tc49_hmac_upd(ctx, info, ilen); }
+    store8(ctx + 136416, 0, counter);
+    let d: i64 = tc49_hmac_upd(ctx, ctx + 136416, 1);
+    let e: i64 = tc49_hmac_end(ctx, ctx + 136384);
+    let mut take: i64 = olen - done;
+    if take > 32 { take = 32; }
+    let f: i64 = memcpy(out + done, ctx + 136384, take);
+    done = done + take;
+    tlen = 32;
+    counter = counter + 1;
+  }
+  return olen;
+}
+// NOTE: HKDF-Expand-Label needs 7 values; olen is packed via
+// tc49_hkdf_label_params first (language limit is 6 args).
+unsafe fn tc49_hkdf_label_params(ctx: i64, olen: i64) -> i64 {
+  store64(ctx + 131584, 19, olen);
+  return 1;
+}
+unsafe fn tc49_hkdf_label(ctx: i64, secret: i64, label: i64, llen: i64, hash: i64, out: i64) -> i64 {
+  let olen: i64 = load64(ctx + 131584, 19);
+  if llen < 0 { return 0; }
+  if llen > 249 { return 0; }
+  if olen < 1 { return 0; }
+  if olen > 8160 { return 0; }
+  let buf: i64 = ctx + 136424;
+  store8(buf, 0, olen / 256 % 256);
+  store8(buf, 1, olen % 256);
+  store8(buf, 2, llen + 6);
+  store8(buf, 3, 116); store8(buf, 4, 108); store8(buf, 5, 115);
+  store8(buf, 6, 49); store8(buf, 7, 51); store8(buf, 8, 32);
+  if llen > 0 { let c: i64 = memcpy(buf + 9, label, llen); }
+  let mut pos: i64 = 9 + llen;
+  if hash == 0 {
+    store8(buf, pos, 0);
+    pos = pos + 1;
+  } else {
+    store8(buf, pos, 32);
+    let c: i64 = memcpy(buf + pos + 1, hash, 32);
+    pos = pos + 33;
+  }
+  return tc49_hkdf_expand(ctx, secret, buf, pos, out, olen);
+}
+
+unsafe fn tc49_chacha_qr(ctx: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
+  let x: i64 = ctx + 137592;
+  store64(x, a, (load64(x, a) + load64(x, b)) % 4294967296);
+  store64(x, d, tc49_rotl32(ctx, tc49_xor32(ctx, load64(x, d), load64(x, a)), 16));
+  store64(x, c, (load64(x, c) + load64(x, d)) % 4294967296);
+  store64(x, b, tc49_rotl32(ctx, tc49_xor32(ctx, load64(x, b), load64(x, c)), 12));
+  store64(x, a, (load64(x, a) + load64(x, b)) % 4294967296);
+  store64(x, d, tc49_rotl32(ctx, tc49_xor32(ctx, load64(x, d), load64(x, a)), 8));
+  store64(x, c, (load64(x, c) + load64(x, d)) % 4294967296);
+  store64(x, b, tc49_rotl32(ctx, tc49_xor32(ctx, load64(x, b), load64(x, c)), 7));
+  return 1;
+}
+unsafe fn tc49_load32le(buf: i64, off: i64) -> i64 {
+  return load8(buf, off) + load8(buf, off + 1) * 256
+    + load8(buf, off + 2) * 65536 + load8(buf, off + 3) * 16777216;
+}
+unsafe fn tc49_chacha_block(ctx: i64, key: i64, nonce: i64, counter: i64, out: i64) -> i64 {
+  let st: i64 = ctx + 137464;
+  store64(st, 0, 1634760805); store64(st, 1, 857760878);
+  store64(st, 2, 2036477234); store64(st, 3, 1797285236);
+  let mut i: i64 = 0;
+  while i < 8 { store64(st, 4 + i, tc49_load32le(key, i * 4)); i = i + 1; }
+  store64(st, 12, counter % 4294967296);
+  i = 0;
+  while i < 3 { store64(st, 13 + i, tc49_load32le(nonce, i * 4)); i = i + 1; }
+  i = 0;
+  while i < 16 { store64(ctx + 137592, i, load64(st, i)); i = i + 1; }
+  let mut round: i64 = 0;
+  while round < 10 {
+    let q04: i64 = tc49_chacha_qr(ctx, 0, 4, 8, 12);
+    let q15: i64 = tc49_chacha_qr(ctx, 1, 5, 9, 13);
+    let q26: i64 = tc49_chacha_qr(ctx, 2, 6, 10, 14);
+    let q37: i64 = tc49_chacha_qr(ctx, 3, 7, 11, 15);
+    let q05: i64 = tc49_chacha_qr(ctx, 0, 5, 10, 15);
+    let q16: i64 = tc49_chacha_qr(ctx, 1, 6, 11, 12);
+    let q27: i64 = tc49_chacha_qr(ctx, 2, 7, 8, 13);
+    let q34: i64 = tc49_chacha_qr(ctx, 3, 4, 9, 14);
+    round = round + 1;
+  }
+  i = 0;
+  while i < 16 {
+    let v: i64 = (load64(ctx + 137592, i) + load64(st, i)) % 4294967296;
+    store8(out, i * 4, v % 256);
+    store8(out, i * 4 + 1, v / 256 % 256);
+    store8(out, i * 4 + 2, v / 65536 % 256);
+    store8(out, i * 4 + 3, v / 16777216 % 256);
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_chacha20(ctx: i64, key: i64, nonce: i64, counter: i64, buf: i64, len: i64) -> i64 {
+  let mut off: i64 = 0;
+  let mut ctr: i64 = counter;
+  while off < len {
+    let b: i64 = tc49_chacha_block(ctx, key, nonce, ctr, ctx + 137720);
+    let mut take: i64 = len - off;
+    if take > 64 { take = 64; }
+    let mut i: i64 = 0;
+    while i < take {
+      store8(buf, off + i, tc49_xor8(ctx, load8(buf, off + i), load8(ctx + 137720, i)));
+      i = i + 1;
+    }
+    off = off + take;
+    ctr = ctr + 1;
+  }
+  return 1;
+}
+
+unsafe fn tc49_poly_load26(ctx: i64, src: i64, dst: i64) -> i64 {
+  let mut k: i64 = 0;
+  while k < 5 {
+    let bitpos: i64 = k * 26;
+    let byteidx: i64 = bitpos / 8;
+    let shift: i64 = bitpos % 8;
+    let v: i64 = load8(src, byteidx) + load8(src, byteidx + 1) * 256
+      + load8(src, byteidx + 2) * 65536 + load8(src, byteidx + 3) * 16777216;
+    store64(dst, k, v / tc49_pow2(ctx, shift) % 67108864);
+    k = k + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_poly_start(ctx: i64, key: i64) -> i64 {
+  let tmp: i64 = ctx + 138016;
+  let w: i64 = tc49_wipe(tmp, 24);
+  let c: i64 = memcpy(tmp, key, 16);
+  store8(tmp, 3, load8(tmp, 3) % 16);
+  store8(tmp, 7, load8(tmp, 7) % 16);
+  store8(tmp, 11, load8(tmp, 11) % 16);
+  store8(tmp, 15, load8(tmp, 15) % 16);
+  store8(tmp, 4, load8(tmp, 4) - load8(tmp, 4) % 4);
+  store8(tmp, 8, load8(tmp, 8) - load8(tmp, 8) % 4);
+  store8(tmp, 12, load8(tmp, 12) - load8(tmp, 12) % 4);
+  let l: i64 = tc49_poly_load26(ctx, tmp, ctx + 137784);
+  let mut i: i64 = 0;
+  while i < 5 {
+    store64(ctx + 137832, i, load64(ctx + 137784, i) * 5);
+    store64(ctx + 137880, i, 0);
+    i = i + 1;
+  }
+  let c2: i64 = memcpy(ctx + 137976, key + 16, 16);
+  store64(ctx + 138040, 0, 0);
+  return 1;
+}
+unsafe fn tc49_poly_block(ctx: i64, ptr: i64, blen: i64) -> i64 {
+  let tmp: i64 = ctx + 138016;
+  let w: i64 = tc49_wipe(tmp, 24);
+  let c: i64 = memcpy(tmp, ptr, blen);
+  store8(tmp, blen, 1);
+  let l: i64 = tc49_poly_load26(ctx, tmp, ctx + 137928);
+  let h0: i64 = load64(ctx + 137880, 0) + load64(ctx + 137928, 0);
+  let h1: i64 = load64(ctx + 137880, 1) + load64(ctx + 137928, 1);
+  let h2: i64 = load64(ctx + 137880, 2) + load64(ctx + 137928, 2);
+  let h3: i64 = load64(ctx + 137880, 3) + load64(ctx + 137928, 3);
+  let h4: i64 = load64(ctx + 137880, 4) + load64(ctx + 137928, 4);
+  let r0: i64 = load64(ctx + 137784, 0);
+  let r1: i64 = load64(ctx + 137784, 1);
+  let r2: i64 = load64(ctx + 137784, 2);
+  let r3: i64 = load64(ctx + 137784, 3);
+  let r4: i64 = load64(ctx + 137784, 4);
+  let s1: i64 = load64(ctx + 137832, 1);
+  let s2: i64 = load64(ctx + 137832, 2);
+  let s3: i64 = load64(ctx + 137832, 3);
+  let s4: i64 = load64(ctx + 137832, 4);
+  let mut d0: i64 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+  let mut d1: i64 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+  let mut d2: i64 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+  let mut d3: i64 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+  let mut d4: i64 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+  let mut carry: i64 = d0 / 67108864;
+  store64(ctx + 137880, 0, d0 % 67108864);
+  d1 = d1 + carry; carry = d1 / 67108864;
+  store64(ctx + 137880, 1, d1 % 67108864);
+  d2 = d2 + carry; carry = d2 / 67108864;
+  store64(ctx + 137880, 2, d2 % 67108864);
+  d3 = d3 + carry; carry = d3 / 67108864;
+  store64(ctx + 137880, 3, d3 % 67108864);
+  d4 = d4 + carry; carry = d4 / 67108864;
+  store64(ctx + 137880, 4, d4 % 67108864);
+  let h0b: i64 = load64(ctx + 137880, 0) + carry * 5;
+  store64(ctx + 137880, 0, h0b % 67108864);
+  store64(ctx + 137880, 1, load64(ctx + 137880, 1) + h0b / 67108864);
+  return 1;
+}
+unsafe fn tc49_poly_upd(ctx: i64, buf: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < len {
+    let buflen: i64 = load64(ctx + 138040, 0);
+    if buflen == 0 {
+      if len - i >= 16 {
+        let b: i64 = tc49_poly_block(ctx, buf + i, 16);
+        i = i + 16;
+      } else {
+        store8(ctx + 137992, buflen, load8(buf, i));
+        store64(ctx + 138040, 0, buflen + 1);
+        i = i + 1;
+      }
+    } else {
+      store8(ctx + 137992, buflen, load8(buf, i));
+      if buflen + 1 == 16 {
+        let b: i64 = tc49_poly_block(ctx, ctx + 137992, 16);
+        store64(ctx + 138040, 0, 0);
+      } else {
+        store64(ctx + 138040, 0, buflen + 1);
+      }
+      i = i + 1;
+    }
+  }
+  return 1;
+}
+unsafe fn tc49_poly_end(ctx: i64, tag: i64) -> i64 {
+  let buflen: i64 = load64(ctx + 138040, 0);
+  if buflen > 0 {
+    let b: i64 = tc49_poly_block(ctx, ctx + 137992, buflen);
+    store64(ctx + 138040, 0, 0);
+  }
+  let mut h0: i64 = load64(ctx + 137880, 0);
+  let mut h1: i64 = load64(ctx + 137880, 1);
+  let mut h2: i64 = load64(ctx + 137880, 2);
+  let mut h3: i64 = load64(ctx + 137880, 3);
+  let mut h4: i64 = load64(ctx + 137880, 4);
+  let mut carry: i64 = h1 / 67108864; h1 = h1 % 67108864; h2 = h2 + carry;
+  carry = h2 / 67108864; h2 = h2 % 67108864; h3 = h3 + carry;
+  carry = h3 / 67108864; h3 = h3 % 67108864; h4 = h4 + carry;
+  carry = h4 / 67108864; h4 = h4 % 67108864; h0 = h0 + (carry * 5);
+  carry = h0 / 67108864; h0 = h0 % 67108864; h1 = h1 + carry;
+  let mut g0: i64 = h0 + 5; carry = g0 / 67108864; g0 = g0 % 67108864;
+  let mut g1: i64 = h1 + carry; carry = g1 / 67108864; g1 = g1 % 67108864;
+  let mut g2: i64 = h2 + carry; carry = g2 / 67108864; g2 = g2 % 67108864;
+  let mut g3: i64 = h3 + carry; carry = g3 / 67108864; g3 = g3 % 67108864;
+  let g4: i64 = h4 + carry - 67108864;
+  let mut sel: i64 = 0;
+  if g4 >= 0 { sel = 1; }
+  if sel == 1 { h0 = g0; }
+  if sel == 1 { h1 = g1; }
+  if sel == 1 { h2 = g2; }
+  if sel == 1 { h3 = g3; }
+  if sel == 1 { h4 = g4; }
+  let limb: i64 = ctx + 137928;
+  store64(limb, 0, h0);
+  store64(limb, 1, h1);
+  store64(limb, 2, h2);
+  store64(limb, 3, h3);
+  store64(limb, 4, h4);
+  let mut fcarry: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 16 {
+    let byte: i64 = load64(limb, 0) % 256;
+    let mut j: i64 = 0;
+    while j < 4 {
+      store64(limb, j, load64(limb, j) / 256 + (load64(limb, j + 1) % 256) * 262144);
+      j = j + 1;
+    }
+    store64(limb, 4, load64(limb, 4) / 256);
+    let sum: i64 = byte + load8(ctx + 137976, i) + fcarry;
+    store8(tag, i, sum % 256);
+    fcarry = sum / 256;
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_poly1305(ctx: i64, key: i64, buf: i64, len: i64, tag: i64) -> i64 {
+  let a: i64 = tc49_poly_start(ctx, key);
+  let b: i64 = tc49_poly_upd(ctx, buf, len);
+  let c: i64 = tc49_poly_end(ctx, tag);
+  return 1;
+}
+
+unsafe fn tc49_aead_params(ctx: i64, key: i64, iv: i64, seq: i64, aad: i64, aadlen: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  store64(p, 0, key); store64(p, 1, iv); store64(p, 2, seq);
+  store64(p, 3, aad); store64(p, 4, aadlen);
+  return 1;
+}
+unsafe fn tc49_aead_nonce(ctx: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let iv: i64 = load64(p, 1);
+  let mut seq: i64 = load64(p, 2);
+  let nonce: i64 = ctx + 138048;
+  let c: i64 = memcpy(nonce, iv, 12);
+  let mut i: i64 = 7;
+  while i >= 0 {
+    store8(nonce, 4 + i, tc49_xor8(ctx, load8(nonce, 4 + i), seq % 256));
+    seq = seq / 256;
+    i = i - 1;
+  }
+  return 1;
+}
+unsafe fn tc49_aead_tag(ctx: i64, cipher: i64, clen: i64, tag: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let aad: i64 = load64(p, 3);
+  let aadlen: i64 = load64(p, 4);
+  let a: i64 = tc49_poly_start(ctx, ctx + 138064);
+  if aadlen > 0 { let b: i64 = tc49_poly_upd(ctx, aad, aadlen); }
+  let pad1: i64 = (16 - aadlen % 16) % 16;
+  if pad1 > 0 { let b: i64 = tc49_poly_upd(ctx, ctx + 137448, pad1); }
+  if clen > 0 { let b: i64 = tc49_poly_upd(ctx, cipher, clen); }
+  let pad2: i64 = (16 - clen % 16) % 16;
+  if pad2 > 0 { let b: i64 = tc49_poly_upd(ctx, ctx + 137448, pad2); }
+  let lenblk: i64 = ctx + 138096;
+  let mut i: i64 = 0;
+  let mut v: i64 = aadlen;
+  while i < 8 { store8(lenblk, i, v % 256); v = v / 256; i = i + 1; }
+  v = clen; i = 0;
+  while i < 8 { store8(lenblk, 8 + i, v % 256); v = v / 256; i = i + 1; }
+  let b: i64 = tc49_poly_upd(ctx, lenblk, 16);
+  let c: i64 = tc49_poly_end(ctx, tag);
+  return 1;
+}
+unsafe fn tc49_aead_prep(ctx: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let n: i64 = tc49_aead_nonce(ctx);
+  let b: i64 = tc49_chacha_block(ctx, load64(p, 0), ctx + 138048, 0, ctx + 137720);
+  let c: i64 = memcpy(ctx + 138064, ctx + 137720, 32);
+  return 1;
+}
+unsafe fn tc49_aead_seal(ctx: i64, plain: i64, plen: i64, out: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let prep: i64 = tc49_aead_prep(ctx);
+  if plen > 0 {
+    if out != plain { let c: i64 = memcpy(out, plain, plen); }
+    let e: i64 = tc49_chacha20(ctx, load64(p, 0), ctx + 138048, 1, out, plen);
+  }
+  let t: i64 = tc49_aead_tag(ctx, out, plen, out + plen);
+  return plen + 16;
+}
+unsafe fn tc49_aead_open(ctx: i64, cipher: i64, clen: i64, out: i64) -> i64 {
+  if clen < 16 { return 0 - 1; }
+  let p: i64 = ctx + 131584;
+  let plen: i64 = clen - 16;
+  let prep: i64 = tc49_aead_prep(ctx);
+  let t: i64 = tc49_aead_tag(ctx, cipher, plen, ctx + 138624);
+  if tc49_ct_eq(ctx + 138624, cipher + plen, 16) != 1 { return 0 - 1; }
+  if plen > 0 {
+    if out != cipher { let c: i64 = memcpy(out, cipher, plen); }
+    let e: i64 = tc49_chacha20(ctx, load64(p, 0), ctx + 138048, 1, out, plen);
+  }
+  return plen;
+}
+
+// Bignum: little-endian radix-2^26 limbs, 192-limb arrays in ctx;
+// mulmod/powmod via Montgomery (CIOS), EC/X25519 in Mont form.
+// addmod/submod/mulmod require operands < md; dst may alias a/b.
+unsafe fn tc49_bn_zero(dst: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 192 { store64(dst, i, 0); i = i + 1; }
+  return 1;
+}
+unsafe fn tc49_bn_copy(dst: i64, src: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 192 { store64(dst, i, load64(src, i)); i = i + 1; }
+  return 1;
+}
+unsafe fn tc49_bn_set(dst: i64, v: i64) -> i64 {
+  let z: i64 = tc49_bn_zero(dst);
+  store64(dst, 0, v % 67108864);
+  store64(dst, 1, v / 67108864 % 67108864);
+  store64(dst, 2, v / 4503599627370496);
+  return 1;
+}
+unsafe fn tc49_bn_iszero(a: i64, nl: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < nl {
+    if load64(a, i) != 0 { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_bn_cmp(a: i64, b: i64, nl: i64) -> i64 {
+  let mut i: i64 = nl - 1;
+  while i >= 0 {
+    if load64(a, i) > load64(b, i) { return 1; }
+    if load64(a, i) < load64(b, i) { return 0 - 1; }
+    i = i - 1;
+  }
+  return 0;
+}
+unsafe fn tc49_bn_bit(ctx: i64, a: i64, i: i64) -> i64 {
+  return load64(a, i / 26) / tc49_pow2(ctx, i % 26) % 2;
+}
+unsafe fn tc49_bn_bitlen(a: i64, nl: i64) -> i64 {
+  let mut i: i64 = nl - 1;
+  while i > 0 {
+    if load64(a, i) != 0 {
+      let mut v: i64 = load64(a, i);
+      let mut bits: i64 = i * 26;
+      while v > 0 { bits = bits + 1; v = v / 2; }
+      return bits;
+    }
+    i = i - 1;
+  }
+  let mut v0: i64 = load64(a, 0);
+  let mut bits0: i64 = 0;
+  while v0 > 0 { bits0 = bits0 + 1; v0 = v0 / 2; }
+  return bits0;
+}
+unsafe fn tc49_bn_from_bytes(ctx: i64, dst: i64, buf: i64, len: i64) -> i64 {
+  let z: i64 = tc49_bn_zero(dst);
+  let mut nl: i64 = (len * 8 + 25) / 26 + 1;
+  if nl > 192 { nl = 192; }
+  let mut i: i64 = 0;
+  while i < len {
+    let mut carry: i64 = load8(buf, i);
+    let mut j: i64 = 0;
+    while j < nl {
+      let t: i64 = load64(dst, j) * 256 + carry;
+      store64(dst, j, t % 67108864);
+      carry = t / 67108864;
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_bn_from_bytes_le(ctx: i64, dst: i64, buf: i64, len: i64) -> i64 {
+  let z: i64 = tc49_bn_zero(dst);
+  let mut nl: i64 = (len * 8 + 25) / 26 + 1;
+  if nl > 192 { nl = 192; }
+  let mut i: i64 = len - 1;
+  while i >= 0 {
+    let mut carry: i64 = load8(buf, i);
+    let mut j: i64 = 0;
+    while j < nl {
+      let t: i64 = load64(dst, j) * 256 + carry;
+      store64(dst, j, t % 67108864);
+      carry = t / 67108864;
+      j = j + 1;
+    }
+    i = i - 1;
+  }
+  return 1;
+}
+unsafe fn tc49_bn_to_bytes(ctx: i64, src: i64, buf: i64, len: i64) -> i64 {
+  let tb: i64 = ctx + 145408;
+  let c: i64 = tc49_bn_copy(tb, src);
+  let nl: i64 = (len * 8 + 25) / 26;
+  let mut i: i64 = len - 1;
+  while i >= 0 {
+    store8(buf, i, load64(tb, 0) % 256);
+    let mut j: i64 = 0;
+    while j + 1 < nl {
+      store64(tb, j, load64(tb, j) / 256 + (load64(tb, j + 1) % 256) * 262144);
+      j = j + 1;
+    }
+    store64(tb, nl - 1, load64(tb, nl - 1) / 256);
+    i = i - 1;
+  }
+  return 1;
+}
+unsafe fn tc49_bn_to_bytes_le(ctx: i64, src: i64, buf: i64, len: i64) -> i64 {
+  let t: i64 = tc49_bn_to_bytes(ctx, src, ctx + 138624, len);
+  let mut i: i64 = 0;
+  while i < len {
+    store8(buf, i, load8(ctx + 138624, len - 1 - i));
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_bn_from_hex(ctx: i64, dst: i64, hex: i64, hexlen: i64) -> i64 {
+  let n: i64 = tc49_hex_bytes(ctx, ctx + 138112, hex, hexlen);
+  return tc49_bn_from_bytes(ctx, dst, ctx + 138112, n);
+}
+unsafe fn tc49_bn_addmod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64) -> i64 {
+  let mut carry: i64 = 0;
+  let mut i: i64 = 0;
+  while i < nl {
+    let mut t: i64 = load64(a, i) + load64(b, i) + carry;
+    if t >= 67108864 { t = t - 67108864; carry = 1; } else { carry = 0; }
+    store64(dst, i, t);
+    i = i + 1;
+  }
+  store64(dst, nl, carry);
+  if tc49_bn_cmp(dst, md, nl + 1) >= 0 {
+    let mut borrow: i64 = 0;
+    i = 0;
+    while i < nl {
+      let mut t: i64 = load64(dst, i) - load64(md, i) - borrow;
+      if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
+      store64(dst, i, t);
+      i = i + 1;
+    }
+  }
+  store64(dst, nl, 0);
+  return 1;
+}
+unsafe fn tc49_bn_submod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64) -> i64 {
+  let mut borrow: i64 = 0;
+  let mut i: i64 = 0;
+  while i < nl {
+    let mut t: i64 = load64(a, i) - load64(b, i) - borrow;
+    if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
+    store64(dst, i, t);
+    i = i + 1;
+  }
+  if borrow == 1 {
+    let mut carry: i64 = 0;
+    i = 0;
+    while i < nl {
+      let mut t: i64 = load64(dst, i) + load64(md, i) + carry;
+      if t >= 67108864 { t = t - 67108864; carry = 1; } else { carry = 0; }
+      store64(dst, i, t);
+      i = i + 1;
+    }
+  }
+  store64(dst, nl, 0);
+  return 1;
+}
+// Montgomery multiplication (CIOS, radix 2^26). Setup caches
+// modulus/R^2/mprime in ctx, validated by modulus content.
+unsafe fn tc49_mont_setup(ctx: i64, md: i64, nl: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  if load64(p, 21) == nl {
+    if tc49_bn_cmp(ctx + 231424, md, nl) == 0 { return 1; }
+  }
+  let c: i64 = tc49_bn_copy(ctx + 231424, md);
+  store64(p, 21, nl);
+  let one: i64 = tc49_bn_set(ctx + 234496, 1);
+  let r2: i64 = tc49_bn_set(ctx + 232960, 1);
+  let mut i: i64 = 0;
+  while i < 52 * nl {
+    let d: i64 = tc49_bn_addmod(ctx, ctx + 232960, ctx + 232960, ctx + 232960, ctx + 231424, nl);
+    i = i + 1;
+  }
+  let m0: i64 = load64(ctx + 231424, 0);
+  let mut inv: i64 = 1;
+  let mut bit: i64 = 1;
+  while bit < 26 {
+    if m0 * inv % tc49_pow2(ctx, bit + 1) != 1 { inv = inv + tc49_pow2(ctx, bit); }
+    bit = bit + 1;
+  }
+  store64(p, 22, (67108864 - inv) % 67108864);
+  return 1;
+}
+unsafe fn tc49_mont_mul(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let nl: i64 = load64(p, 21);
+  let mprime: i64 = load64(p, 22);
+  let md: i64 = ctx + 231424;
+  let t: i64 = ctx + 236032;
+  let mut i: i64 = 0;
+  while i < nl + 2 { store64(t, i, 0); i = i + 1; }
+  i = 0;
+  while i < nl {
+    let bi: i64 = load64(b, i);
+    let mut carry: i64 = 0;
+    let mut j: i64 = 0;
+    while j < nl {
+      let v: i64 = load64(t, j) + load64(a, j) * bi + carry;
+      store64(t, j, v % 67108864);
+      carry = v / 67108864;
+      j = j + 1;
+    }
+    let v1: i64 = load64(t, nl) + carry;
+    store64(t, nl, v1 % 67108864);
+    store64(t, nl + 1, v1 / 67108864);
+    let u: i64 = load64(t, 0) * mprime % 67108864;
+    let v0: i64 = load64(t, 0) + u * load64(md, 0);
+    carry = v0 / 67108864;
+    j = 1;
+    while j < nl {
+      let v: i64 = load64(t, j) + u * load64(md, j) + carry;
+      store64(t, j - 1, v % 67108864);
+      carry = v / 67108864;
+      j = j + 1;
+    }
+    let v2: i64 = load64(t, nl) + carry;
+    store64(t, nl - 1, v2 % 67108864);
+    store64(t, nl, load64(t, nl + 1) + v2 / 67108864);
+    i = i + 1;
+  }
+  i = 0;
+  while i < nl { store64(dst, i, load64(t, i)); i = i + 1; }
+  store64(dst, nl, 0);
+  let mut need_sub: i64 = 0;
+  if load64(t, nl) != 0 { need_sub = 1; }
+  if tc49_bn_cmp(dst, md, nl) >= 0 { need_sub = 1; }
+  if need_sub == 1 {
+    let mut borrow: i64 = 0;
+    i = 0;
+    while i < nl {
+      let mut v: i64 = load64(dst, i) - load64(md, i) - borrow;
+      if v < 0 { v = v + 67108864; borrow = 1; } else { borrow = 0; }
+      store64(dst, i, v);
+      i = i + 1;
+    }
+  }
+  return 1;
+}
+unsafe fn tc49_bn_mulmod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64) -> i64 {
+  let su: i64 = tc49_mont_setup(ctx, md, nl);
+  let acc: i64 = ctx + 139264;
+  let cur: i64 = ctx + 140800;
+  let m1: i64 = tc49_mont_mul(ctx, acc, a, ctx + 232960);
+  let m2: i64 = tc49_mont_mul(ctx, cur, b, ctx + 232960);
+  let m3: i64 = tc49_mont_mul(ctx, acc, acc, cur);
+  let m4: i64 = tc49_mont_mul(ctx, dst, acc, ctx + 234496);
+  return 1;
+}
+unsafe fn tc49_bn_powmod(ctx: i64, dst: i64, base: i64, exp: i64, md: i64, nl: i64) -> i64 {
+  let su: i64 = tc49_mont_setup(ctx, md, nl);
+  let acc: i64 = ctx + 142336;
+  let cur: i64 = ctx + 143872;
+  let m0: i64 = tc49_mont_mul(ctx, cur, base, ctx + 232960);
+  let m1: i64 = tc49_mont_mul(ctx, acc, ctx + 234496, ctx + 232960);
+  let bits: i64 = tc49_bn_bitlen(exp, nl);
+  let mut i: i64 = 0;
+  while i < bits {
+    if tc49_bn_bit(ctx, exp, i) == 1 {
+      let m: i64 = tc49_mont_mul(ctx, acc, acc, cur);
+    }
+    if i + 1 < bits {
+      let m: i64 = tc49_mont_mul(ctx, cur, cur, cur);
+    }
+    i = i + 1;
+  }
+  let m2: i64 = tc49_mont_mul(ctx, dst, acc, ctx + 234496);
+  return 1;
+}
+unsafe fn tc49_bn_invmod(ctx: i64, dst: i64, a: i64, md: i64, nl: i64) -> i64 {
+  let exp: i64 = ctx + 146944;
+  let c: i64 = tc49_bn_copy(exp, md);
+  let mut borrow: i64 = 2;
+  let mut i: i64 = 0;
+  while i < nl {
+    let mut t: i64 = load64(exp, i) - borrow;
+    if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
+    store64(exp, i, t);
+    i = i + 1;
+  }
+  return tc49_bn_powmod(ctx, dst, a, exp, md, nl);
+}
+
+unsafe fn tc49_bn_cswap(ctx: i64, swap: i64, a: i64, b: i64, nl: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < nl {
+    let t: i64 = swap * tc49_xor32(ctx, load64(a, i), load64(b, i));
+    store64(a, i, tc49_xor32(ctx, load64(a, i), t));
+    store64(b, i, tc49_xor32(ctx, load64(b, i), t));
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tc49_x25519(ctx: i64, privk: i64, pubk: i64, out: i64) -> i64 {
+  let p: i64 = ctx + 197632;
+  let ph: &str = "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed";
+  let f: i64 = tc49_bn_from_hex(ctx, p, str_ptr(ph), 64);
+  let scal: i64 = ctx + 138112;
+  let c0: i64 = memcpy(scal, privk, 32);
+  store8(scal, 0, load8(scal, 0) - load8(scal, 0) % 8);
+  store8(scal, 31, load8(scal, 31) % 64 + 64);
+  let ubuf: i64 = ctx + 138624;
+  let c1: i64 = memcpy(ubuf, pubk, 32);
+  store8(ubuf, 31, load8(ubuf, 31) % 128);
+  let f1: i64 = tc49_bn_from_bytes_le(ctx, (ctx + 199168), ubuf, 32);
+  let f2: i64 = tc49_bn_submod(ctx, (ctx + 199168), (ctx + 199168), p, p, 10);
+  let f3: i64 = tc49_bn_set((ctx + 200704), 1);
+  let f4: i64 = tc49_bn_zero((ctx + 202240));
+  let f5: i64 = tc49_bn_copy((ctx + 203776), (ctx + 199168));
+  let f6: i64 = tc49_bn_set((ctx + 205312), 1);
+  let f7: i64 = tc49_bn_set((ctx + 222208), 121665);
+  let su: i64 = tc49_mont_setup(ctx, p, 10);
+  let cv1: i64 = tc49_mont_mul(ctx, (ctx + 199168), (ctx + 199168), ctx + 232960);
+  let cv2: i64 = tc49_mont_mul(ctx, (ctx + 200704), (ctx + 200704), ctx + 232960);
+  let cv3: i64 = tc49_mont_mul(ctx, (ctx + 203776), (ctx + 203776), ctx + 232960);
+  let cv4: i64 = tc49_mont_mul(ctx, (ctx + 205312), (ctx + 205312), ctx + 232960);
+  let cv5: i64 = tc49_mont_mul(ctx, (ctx + 222208), (ctx + 222208), ctx + 232960);
+  let mut swap: i64 = 0;
+  let mut t: i64 = 255;
+  while t > 0 {
+    t = t - 1;
+    let kt: i64 = load8(scal, t / 8) / tc49_pow2(ctx, t % 8) % 2;
+    let newswap: i64 = swap + kt - (2 * swap * kt);
+    swap = newswap;
+    let s1: i64 = tc49_bn_cswap(ctx, swap, (ctx + 200704), (ctx + 203776), 10);
+    let s2: i64 = tc49_bn_cswap(ctx, swap, (ctx + 202240), (ctx + 205312), 10);
+    swap = kt;
+    let o1: i64 = tc49_bn_addmod(ctx, (ctx + 206848), (ctx + 200704), (ctx + 202240), p, 10);
+    let o2: i64 = tc49_mont_mul(ctx, (ctx + 208384), (ctx + 206848), (ctx + 206848));
+    let o3: i64 = tc49_bn_submod(ctx, (ctx + 209920), (ctx + 200704), (ctx + 202240), p, 10);
+    let o4: i64 = tc49_mont_mul(ctx, (ctx + 211456), (ctx + 209920), (ctx + 209920));
+    let o5: i64 = tc49_bn_submod(ctx, (ctx + 219136), (ctx + 208384), (ctx + 211456), p, 10);
+    let o6: i64 = tc49_bn_addmod(ctx, (ctx + 212992), (ctx + 203776), (ctx + 205312), p, 10);
+    let o7: i64 = tc49_bn_submod(ctx, (ctx + 214528), (ctx + 203776), (ctx + 205312), p, 10);
+    let o8: i64 = tc49_mont_mul(ctx, (ctx + 216064), (ctx + 214528), (ctx + 206848));
+    let o9: i64 = tc49_mont_mul(ctx, (ctx + 217600), (ctx + 212992), (ctx + 209920));
+    let o10: i64 = tc49_bn_addmod(ctx, (ctx + 220672), (ctx + 216064), (ctx + 217600), p, 10);
+    let o11: i64 = tc49_mont_mul(ctx, (ctx + 203776), (ctx + 220672), (ctx + 220672));
+    let o12: i64 = tc49_bn_submod(ctx, (ctx + 220672), (ctx + 216064), (ctx + 217600), p, 10);
+    let o13: i64 = tc49_mont_mul(ctx, (ctx + 220672), (ctx + 220672), (ctx + 220672));
+    let o14: i64 = tc49_mont_mul(ctx, (ctx + 205312), (ctx + 199168), (ctx + 220672));
+    let o15: i64 = tc49_mont_mul(ctx, (ctx + 200704), (ctx + 208384), (ctx + 211456));
+    let o16: i64 = tc49_mont_mul(ctx, (ctx + 220672), (ctx + 222208), (ctx + 219136));
+    let o17: i64 = tc49_bn_addmod(ctx, (ctx + 220672), (ctx + 208384), (ctx + 220672), p, 10);
+    let o18: i64 = tc49_mont_mul(ctx, (ctx + 202240), (ctx + 219136), (ctx + 220672));
+  }
+  let s3: i64 = tc49_bn_cswap(ctx, swap, (ctx + 200704), (ctx + 203776), 10);
+  let s4: i64 = tc49_bn_cswap(ctx, swap, (ctx + 202240), (ctx + 205312), 10);
+  let cv6: i64 = tc49_mont_mul(ctx, (ctx + 200704), (ctx + 200704), ctx + 234496);
+  let cv7: i64 = tc49_mont_mul(ctx, (ctx + 202240), (ctx + 202240), ctx + 234496);
+  let iv: i64 = tc49_bn_invmod(ctx, (ctx + 220672), (ctx + 202240), p, 10);
+  let mm: i64 = tc49_bn_mulmod(ctx, (ctx + 200704), (ctx + 200704), (ctx + 220672), p, 10);
+  let tb: i64 = tc49_bn_to_bytes_le(ctx, (ctx + 200704), out, 32);
+  let mut acc: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 32 { acc = acc + load8(out, i); i = i + 1; }
+  if acc == 0 { return 0; }
+  return 1;
+}
+unsafe fn tc49_x25519_base(ctx: i64, privk: i64, out: i64) -> i64 {
+  let base: i64 = ctx + 138624;
+  let w: i64 = tc49_wipe(base, 32);
+  store8(base, 0, 9);
+  let r: i64 = tc49_x25519(ctx, privk, base, out);
+  return 1;
+}
+
+// ECDSA Jacobian point ops on fixed ctx points A and B;
+// modulus EC_P, limb count in params slot 15.
+unsafe fn tc49_ec_dbl(ctx: i64) -> i64 {
+  let nl: i64 = load64(ctx + 131584, 15);
+  if tc49_bn_iszero((ctx + 162304), nl) == 1 { return 1; }
+  if tc49_bn_iszero((ctx + 160768), nl) == 1 { let z: i64 = tc49_bn_zero((ctx + 162304)); return 1; }
+  let o1: i64 = tc49_mont_mul(ctx, (ctx + 173056), (ctx + 162304), (ctx + 162304));
+  let o2: i64 = tc49_mont_mul(ctx, (ctx + 174592), (ctx + 160768), (ctx + 160768));
+  let o3: i64 = tc49_mont_mul(ctx, (ctx + 176128), (ctx + 159232), (ctx + 174592));
+  let o4: i64 = tc49_bn_submod(ctx, (ctx + 177664), (ctx + 159232), (ctx + 173056), (ctx + 148480), nl);
+  let o5: i64 = tc49_bn_addmod(ctx, (ctx + 179200), (ctx + 159232), (ctx + 173056), (ctx + 148480), nl);
+  let o6: i64 = tc49_mont_mul(ctx, (ctx + 180736), (ctx + 177664), (ctx + 179200));
+  let o7: i64 = tc49_bn_addmod(ctx, (ctx + 182272), (ctx + 180736), (ctx + 180736), (ctx + 148480), nl);
+  let o8: i64 = tc49_bn_addmod(ctx, (ctx + 180736), (ctx + 182272), (ctx + 180736), (ctx + 148480), nl);
+  let o9: i64 = tc49_bn_addmod(ctx, (ctx + 183808), (ctx + 176128), (ctx + 176128), (ctx + 148480), nl);
+  let o10: i64 = tc49_bn_addmod(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
+  let o11: i64 = tc49_bn_addmod(ctx, (ctx + 185344), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
+  let o12: i64 = tc49_mont_mul(ctx, (ctx + 182272), (ctx + 180736), (ctx + 180736));
+  let o13: i64 = tc49_bn_submod(ctx, (ctx + 159232), (ctx + 182272), (ctx + 185344), (ctx + 148480), nl);
+  let o14: i64 = tc49_bn_addmod(ctx, (ctx + 182272), (ctx + 160768), (ctx + 162304), (ctx + 148480), nl);
+  let o15: i64 = tc49_mont_mul(ctx, (ctx + 182272), (ctx + 182272), (ctx + 182272));
+  let o16: i64 = tc49_bn_submod(ctx, (ctx + 182272), (ctx + 182272), (ctx + 174592), (ctx + 148480), nl);
+  let o17: i64 = tc49_bn_submod(ctx, (ctx + 162304), (ctx + 182272), (ctx + 173056), (ctx + 148480), nl);
+  let o18: i64 = tc49_bn_submod(ctx, (ctx + 182272), (ctx + 183808), (ctx + 159232), (ctx + 148480), nl);
+  let o19: i64 = tc49_mont_mul(ctx, (ctx + 182272), (ctx + 180736), (ctx + 182272));
+  let o20: i64 = tc49_mont_mul(ctx, (ctx + 183808), (ctx + 174592), (ctx + 174592));
+  let o21: i64 = tc49_bn_addmod(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
+  let o22: i64 = tc49_bn_addmod(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
+  let o23: i64 = tc49_bn_addmod(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
+  let o24: i64 = tc49_bn_submod(ctx, (ctx + 160768), (ctx + 182272), (ctx + 183808), (ctx + 148480), nl);
+  return 1;
+}
+unsafe fn tc49_ec_add(ctx: i64) -> i64 {
+  let nl: i64 = load64(ctx + 131584, 15);
+  if tc49_bn_iszero((ctx + 162304), nl) == 1 {
+    let c1: i64 = tc49_bn_copy((ctx + 159232), (ctx + 163840));
+    let c2: i64 = tc49_bn_copy((ctx + 160768), (ctx + 165376));
+    let c3: i64 = tc49_bn_copy((ctx + 162304), (ctx + 166912));
+    return 1;
+  }
+  if tc49_bn_iszero((ctx + 166912), nl) == 1 { return 1; }
+  let o1: i64 = tc49_mont_mul(ctx, (ctx + 173056), (ctx + 166912), (ctx + 166912));
+  let o2: i64 = tc49_mont_mul(ctx, (ctx + 174592), (ctx + 162304), (ctx + 162304));
+  let o3: i64 = tc49_mont_mul(ctx, (ctx + 176128), (ctx + 159232), (ctx + 173056));
+  let o4: i64 = tc49_mont_mul(ctx, (ctx + 177664), (ctx + 163840), (ctx + 174592));
+  let o5: i64 = tc49_mont_mul(ctx, (ctx + 179200), (ctx + 165376), (ctx + 162304));
+  let o6: i64 = tc49_mont_mul(ctx, (ctx + 179200), (ctx + 179200), (ctx + 174592));
+  let o7: i64 = tc49_mont_mul(ctx, (ctx + 180736), (ctx + 160768), (ctx + 166912));
+  let o8: i64 = tc49_mont_mul(ctx, (ctx + 180736), (ctx + 180736), (ctx + 173056));
+  if tc49_bn_cmp((ctx + 176128), (ctx + 177664), nl) == 0 {
+    if tc49_bn_cmp((ctx + 179200), (ctx + 180736), nl) != 0 {
+      let z: i64 = tc49_bn_zero((ctx + 162304));
+      return 1;
+    }
+    return tc49_ec_dbl(ctx);
+  }
+  let o9: i64 = tc49_bn_submod(ctx, (ctx + 182272), (ctx + 177664), (ctx + 176128), (ctx + 148480), nl);
+  let o10: i64 = tc49_bn_addmod(ctx, (ctx + 183808), (ctx + 182272), (ctx + 182272), (ctx + 148480), nl);
+  let o11: i64 = tc49_mont_mul(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808));
+  let o12: i64 = tc49_mont_mul(ctx, (ctx + 185344), (ctx + 182272), (ctx + 183808));
+  let o13: i64 = tc49_bn_submod(ctx, (ctx + 186880), (ctx + 179200), (ctx + 180736), (ctx + 148480), nl);
+  let o14: i64 = tc49_bn_addmod(ctx, (ctx + 186880), (ctx + 186880), (ctx + 186880), (ctx + 148480), nl);
+  let o15: i64 = tc49_mont_mul(ctx, (ctx + 176128), (ctx + 176128), (ctx + 183808));
+  let o16: i64 = tc49_mont_mul(ctx, (ctx + 177664), (ctx + 186880), (ctx + 186880));
+  let o17: i64 = tc49_bn_submod(ctx, (ctx + 177664), (ctx + 177664), (ctx + 185344), (ctx + 148480), nl);
+  let o18: i64 = tc49_bn_submod(ctx, (ctx + 177664), (ctx + 177664), (ctx + 176128), (ctx + 148480), nl);
+  let o19: i64 = tc49_bn_submod(ctx, (ctx + 159232), (ctx + 177664), (ctx + 176128), (ctx + 148480), nl);
+  let o20: i64 = tc49_bn_submod(ctx, (ctx + 177664), (ctx + 176128), (ctx + 159232), (ctx + 148480), nl);
+  let o21: i64 = tc49_mont_mul(ctx, (ctx + 177664), (ctx + 186880), (ctx + 177664));
+  let o22: i64 = tc49_mont_mul(ctx, (ctx + 179200), (ctx + 180736), (ctx + 185344));
+  let o23: i64 = tc49_bn_addmod(ctx, (ctx + 179200), (ctx + 179200), (ctx + 179200), (ctx + 148480), nl);
+  let o24: i64 = tc49_bn_submod(ctx, (ctx + 160768), (ctx + 177664), (ctx + 179200), (ctx + 148480), nl);
+  let o25: i64 = tc49_bn_addmod(ctx, (ctx + 177664), (ctx + 162304), (ctx + 166912), (ctx + 148480), nl);
+  let o26: i64 = tc49_mont_mul(ctx, (ctx + 177664), (ctx + 177664), (ctx + 177664));
+  let o27: i64 = tc49_bn_submod(ctx, (ctx + 177664), (ctx + 177664), (ctx + 174592), (ctx + 148480), nl);
+  let o28: i64 = tc49_bn_submod(ctx, (ctx + 177664), (ctx + 177664), (ctx + 173056), (ctx + 148480), nl);
+  let o29: i64 = tc49_mont_mul(ctx, (ctx + 162304), (ctx + 177664), (ctx + 182272));
+  return 1;
+}
+unsafe fn tc49_ec_scalarmul(ctx: i64, k: i64, bx: i64, by: i64) -> i64 {
+  let nl: i64 = load64(ctx + 131584, 15);
+  let su: i64 = tc49_mont_setup(ctx, (ctx + 148480), nl);
+  let z1: i64 = tc49_bn_zero((ctx + 159232));
+  let z2: i64 = tc49_mont_mul(ctx, (ctx + 160768), ctx + 234496, ctx + 232960);
+  let z3: i64 = tc49_bn_zero((ctx + 162304));
+  let c1: i64 = tc49_mont_mul(ctx, (ctx + 163840), bx, ctx + 232960);
+  let c2: i64 = tc49_mont_mul(ctx, (ctx + 165376), by, ctx + 232960);
+  let c3: i64 = tc49_mont_mul(ctx, (ctx + 166912), ctx + 234496, ctx + 232960);
+  let mut i: i64 = tc49_bn_bitlen(k, nl);
+  while i > 0 {
+    i = i - 1;
+    let d: i64 = tc49_ec_dbl(ctx);
+    if tc49_bn_bit(ctx, k, i) == 1 {
+      let a: i64 = tc49_ec_add(ctx);
+    }
+  }
+  return 1;
+}
+unsafe fn tc49_ecdsa_params(ctx: i64, curve: i64, pubk: i64, sig: i64, siglen: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  store64(p, 11, curve); store64(p, 12, pubk);
+  store64(p, 13, sig); store64(p, 14, siglen);
+  return 1;
+}
+unsafe fn tc49_ecdsa_verify(ctx: i64, msg: i64, mlen: i64, hashalg: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let curve: i64 = load64(p, 11);
+  let pubk: i64 = load64(p, 12);
+  let sig: i64 = load64(p, 13);
+  let siglen: i64 = load64(p, 14);
+  if hashalg != 256 { if hashalg != 384 { if hashalg != 512 { return 0; } } }
+  let mut flen: i64 = 32;
+  let mut nl: i64 = 10;
+  if curve == 384 { flen = 48; nl = 15; }
+  if curve != 256 { if curve != 384 { return 0; } }
+  store64(p, 15, nl);
+  store64(p, 16, flen);
+  if curve == 256 {
+    let h_p: &str = "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff";
+    let f_p: i64 = tc49_bn_from_hex(ctx, (ctx + 148480), str_ptr(h_p), 64);
+    let h_b: &str = "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b";
+    let f_b: i64 = tc49_bn_from_hex(ctx, (ctx + 150016), str_ptr(h_b), 64);
+    let h_gx: &str = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296";
+    let f_gx: i64 = tc49_bn_from_hex(ctx, (ctx + 151552), str_ptr(h_gx), 64);
+    let h_gy: &str = "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5";
+    let f_gy: i64 = tc49_bn_from_hex(ctx, (ctx + 153088), str_ptr(h_gy), 64);
+    let h_n: &str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+    let f_n: i64 = tc49_bn_from_hex(ctx, (ctx + 154624), str_ptr(h_n), 64);
+  }
+  if curve == 384 {
+    let h_p: &str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
+    let f_p: i64 = tc49_bn_from_hex(ctx, (ctx + 148480), str_ptr(h_p), 96);
+    let h_b: &str = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef";
+    let f_b: i64 = tc49_bn_from_hex(ctx, (ctx + 150016), str_ptr(h_b), 96);
+    let h_gx: &str = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7";
+    let f_gx: i64 = tc49_bn_from_hex(ctx, (ctx + 151552), str_ptr(h_gx), 96);
+    let h_gy: &str = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f";
+    let f_gy: i64 = tc49_bn_from_hex(ctx, (ctx + 153088), str_ptr(h_gy), 96);
+    let h_n: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+    let f_n: i64 = tc49_bn_from_hex(ctx, (ctx + 154624), str_ptr(h_n), 96);
+  }
+  if load8(pubk, 0) != 4 { return 0; }
+  let q1: i64 = tc49_bn_from_bytes(ctx, (ctx + 156160), pubk + 1, flen);
+  let q2: i64 = tc49_bn_from_bytes(ctx, (ctx + 157696), pubk + 1 + flen, flen);
+  if tc49_bn_cmp((ctx + 156160), (ctx + 148480), nl) >= 0 { return 0; }
+  if tc49_bn_cmp((ctx + 157696), (ctx + 148480), nl) >= 0 { return 0; }
+  let v1: i64 = tc49_bn_mulmod(ctx, (ctx + 173056), (ctx + 157696), (ctx + 157696), (ctx + 148480), nl);
+  let v2: i64 = tc49_bn_mulmod(ctx, (ctx + 174592), (ctx + 156160), (ctx + 156160), (ctx + 148480), nl);
+  let v3: i64 = tc49_bn_mulmod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 156160), (ctx + 148480), nl);
+  let v4: i64 = tc49_bn_addmod(ctx, (ctx + 176128), (ctx + 156160), (ctx + 156160), (ctx + 148480), nl);
+  let v5: i64 = tc49_bn_addmod(ctx, (ctx + 176128), (ctx + 176128), (ctx + 156160), (ctx + 148480), nl);
+  let v6: i64 = tc49_bn_submod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 176128), (ctx + 148480), nl);
+  let v7: i64 = tc49_bn_addmod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 150016), (ctx + 148480), nl);
+  if tc49_bn_cmp((ctx + 173056), (ctx + 174592), nl) != 0 { return 0; }
+  if siglen < 8 { return 0; }
+  if load8(sig, 0) != 48 { return 0; }
+  if load8(sig, 1) != siglen - 2 { return 0; }
+  if load8(sig, 2) != 2 { return 0; }
+  let rlen: i64 = load8(sig, 3);
+  if rlen < 1 { return 0; }
+  if rlen > flen + 1 { return 0; }
+  if 4 + rlen + 2 > siglen { return 0; }
+  if load8(sig, 4 + rlen) != 2 { return 0; }
+  let slen: i64 = load8(sig, 5 + rlen);
+  if slen < 1 { return 0; }
+  if slen > flen + 1 { return 0; }
+  if 6 + rlen + slen != siglen { return 0; }
+  if load8(sig, 4) >= 128 { return 0; }
+  if load8(sig, 6 + rlen) >= 128 { return 0; }
+  let d1: i64 = tc49_bn_from_bytes(ctx, (ctx + 194560), sig + 4, rlen);
+  let d2: i64 = tc49_bn_from_bytes(ctx, (ctx + 196096), sig + 6 + rlen, slen);
+  if tc49_bn_iszero((ctx + 194560), nl) == 1 { return 0; }
+  if tc49_bn_iszero((ctx + 196096), nl) == 1 { return 0; }
+  if tc49_bn_cmp((ctx + 194560), (ctx + 154624), nl) >= 0 { return 0; }
+  if tc49_bn_cmp((ctx + 196096), (ctx + 154624), nl) >= 0 { return 0; }
+  let hh: i64 = tc49_hash(ctx, hashalg, msg, mlen, ctx + 139136);
+  let mut elen: i64 = tc49_hlen(hashalg);
+  if elen > flen { elen = flen; }
+  let d3: i64 = tc49_bn_from_bytes(ctx, (ctx + 188416), ctx + 139136, elen);
+  if tc49_bn_cmp((ctx + 188416), (ctx + 154624), nl) >= 0 {
+    let d4: i64 = tc49_bn_submod(ctx, (ctx + 188416), (ctx + 188416), (ctx + 154624), (ctx + 148480), nl);
+  }
+  let d5: i64 = tc49_bn_invmod(ctx, (ctx + 189952), (ctx + 196096), (ctx + 154624), nl);
+  let d6: i64 = tc49_bn_mulmod(ctx, (ctx + 191488), (ctx + 188416), (ctx + 189952), (ctx + 154624), nl);
+  let d7: i64 = tc49_bn_mulmod(ctx, (ctx + 193024), (ctx + 194560), (ctx + 189952), (ctx + 154624), nl);
+  let m1: i64 = tc49_ec_scalarmul(ctx, (ctx + 191488), (ctx + 151552), (ctx + 153088));
+  let c1: i64 = tc49_bn_copy((ctx + 168448), (ctx + 159232));
+  let c2: i64 = tc49_bn_copy((ctx + 169984), (ctx + 160768));
+  let c3: i64 = tc49_bn_copy((ctx + 171520), (ctx + 162304));
+  let m2: i64 = tc49_ec_scalarmul(ctx, (ctx + 193024), (ctx + 156160), (ctx + 157696));
+  let c4: i64 = tc49_bn_copy((ctx + 163840), (ctx + 168448));
+  let c5: i64 = tc49_bn_copy((ctx + 165376), (ctx + 169984));
+  let c6: i64 = tc49_bn_copy((ctx + 166912), (ctx + 171520));
+  let m3: i64 = tc49_ec_add(ctx);
+  let cv1: i64 = tc49_mont_mul(ctx, (ctx + 159232), (ctx + 159232), ctx + 234496);
+  let cv2: i64 = tc49_mont_mul(ctx, (ctx + 162304), (ctx + 162304), ctx + 234496);
+  if tc49_bn_iszero((ctx + 162304), nl) == 1 { return 0; }
+  let i1: i64 = tc49_bn_invmod(ctx, (ctx + 173056), (ctx + 162304), (ctx + 148480), nl);
+  let i2: i64 = tc49_bn_mulmod(ctx, (ctx + 173056), (ctx + 173056), (ctx + 173056), (ctx + 148480), nl);
+  let i3: i64 = tc49_bn_mulmod(ctx, (ctx + 174592), (ctx + 159232), (ctx + 173056), (ctx + 148480), nl);
+  if tc49_bn_cmp((ctx + 174592), (ctx + 154624), nl) >= 0 {
+    let i4: i64 = tc49_bn_submod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 154624), (ctx + 148480), nl);
+  }
+  if tc49_bn_cmp((ctx + 174592), (ctx + 194560), nl) == 0 { return 1; }
+  return 0;
+}
+
+unsafe fn tc49_mgf1(ctx: i64, alg: i64, seed: i64, slen: i64, out: i64, olen: i64) -> i64 {
+  let mut done: i64 = 0;
+  let mut counter: i64 = 0;
+  while done < olen {
+    store8(ctx + 138624, 0, counter / 16777216 % 256);
+    store8(ctx + 138624, 1, counter / 65536 % 256);
+    store8(ctx + 138624, 2, counter / 256 % 256);
+    store8(ctx + 138624, 3, counter % 256);
+    let a: i64 = tc49_hash_init(ctx, alg);
+    let b: i64 = tc49_hash_update(ctx, seed, slen);
+    let c: i64 = tc49_hash_update(ctx, ctx + 138624, 4);
+    let d: i64 = tc49_hash_final(ctx, ctx + 139200);
+    let mut take: i64 = olen - done;
+    if take > tc49_hlen(alg) { take = tc49_hlen(alg); }
+    let e: i64 = memcpy(out + done, ctx + 139200, take);
+    done = done + take;
+    counter = counter + 1;
+  }
+  return 1;
+}
+decl unsafe fn tc49_rsa_verify2(ctx: i64, msg: i64, mlen: i64, mode: i64, hashalg: i64) -> i64;
+// NOTE: RSA key+sig needs 7 values; split into two setters
+// (language limit is 6 args). Call both before verify.
+unsafe fn tc49_rsa_params(ctx: i64, n: i64, nlen: i64, e: i64, elen: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  store64(p, 5, n); store64(p, 6, nlen); store64(p, 7, e);
+  store64(p, 8, elen);
+  return 1;
+}
+unsafe fn tc49_rsa_sig_params(ctx: i64, sig: i64, siglen: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  store64(p, 9, sig); store64(p, 10, siglen);
+  return 1;
+}
+unsafe fn tc49_rsa_verify(ctx: i64, msg: i64, mlen: i64, mode: i64, hashalg: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let mut n: i64 = load64(p, 5);
+  let mut nlen: i64 = load64(p, 6);
+  if mode != 0 { if mode != 1 { return 0; } }
+  if hashalg != 256 { if hashalg != 384 { if hashalg != 512 { return 0; } } }
+  let mut trimming: i64 = 1;
+  while trimming == 1 {
+    if nlen == 0 { trimming = 0; }
+    if nlen > 0 {
+      if load8(n, 0) == 0 { n = n + 1; nlen = nlen - 1; } else { trimming = 0; }
+    }
+  }
+  if nlen == 0 { return 0; }
+  store64(p, 17, n);
+  store64(p, 18, nlen);
+  return tc49_rsa_verify2(ctx, msg, mlen, mode, hashalg);
+}
+unsafe fn tc49_rsa_verify2(ctx: i64, msg: i64, mlen: i64, mode: i64, hashalg: i64) -> i64 {
+  let p: i64 = ctx + 131584;
+  let n: i64 = load64(p, 17);
+  let k: i64 = load64(p, 18);
+  let e: i64 = load64(p, 7);
+  let elen: i64 = load64(p, 8);
+  let sig: i64 = load64(p, 9);
+  let siglen: i64 = load64(p, 10);
+  if k < 128 { return 0; }
+  if k > 512 { return 0; }
+  if siglen != k { return 0; }
+  if elen < 1 { return 0; }
+  if elen > k { return 0; }
+  if load8(n, k - 1) % 2 == 0 { return 0; }
+  if load8(e, elen - 1) % 2 == 0 { return 0; }
+  let mut e_small: i64 = 1;
+  let mut ei: i64 = 0;
+  while ei + 1 < elen {
+    if load8(e, ei) != 0 { e_small = 0; }
+    ei = ei + 1;
+  }
+  if e_small == 1 { if load8(e, elen - 1) < 3 { return 0; } }
+  let nl: i64 = (k * 8 + 25) / 26;
+  let f1: i64 = tc49_bn_from_bytes(ctx, (ctx + 225280), n, k);
+  let f2: i64 = tc49_bn_from_bytes(ctx, (ctx + 228352), sig, siglen);
+  if tc49_bn_cmp((ctx + 228352), (ctx + 225280), nl) >= 0 { return 0; }
+  let f3: i64 = tc49_bn_from_bytes(ctx, (ctx + 226816), e, elen);
+  let f4: i64 = tc49_bn_powmod(ctx, (ctx + 229888), (ctx + 228352), (ctx + 226816), (ctx + 225280), nl);
+  let f5: i64 = tc49_bn_to_bytes(ctx, (ctx + 229888), ctx + 239104, k);
+  let hh: i64 = tc49_hash(ctx, hashalg, msg, mlen, ctx + 139136);
+  let hlen: i64 = tc49_hlen(hashalg);
+  if mode == 0 {
+    if k < hlen + 30 { return 0; }
+    let db: i64 = ctx + 243712;
+    store8(db, 0, 0);
+    store8(db, 1, 1);
+    let pslen: i64 = k - hlen - 22;
+    let mut i: i64 = 0;
+    while i < pslen { store8(db, 2 + i, 255); i = i + 1; }
+    store8(db, 2 + pslen, 0);
+    if hashalg == 256 {
+      let ph: &str = "3031300d060960864801650304020105000420";
+      let nb: i64 = tc49_hex_bytes(ctx, db + 3 + pslen, str_ptr(ph), 38);
+    }
+    if hashalg == 384 {
+      let ph: &str = "3041300d060960864801650304020205000430";
+      let nb: i64 = tc49_hex_bytes(ctx, db + 3 + pslen, str_ptr(ph), 38);
+    }
+    if hashalg == 512 {
+      let ph: &str = "3051300d060960864801650304020305000440";
+      let nb: i64 = tc49_hex_bytes(ctx, db + 3 + pslen, str_ptr(ph), 38);
+    }
+    let cp: i64 = memcpy(db + 3 + pslen + 19, ctx + 139136, hlen);
+    return tc49_ct_eq(ctx + 239104, db, k);
+  }
+  let mut modbits: i64 = (k - 1) * 8;
+  let mut fb: i64 = load8(n, 0);
+  while fb > 0 { modbits = modbits + 1; fb = fb / 2; }
+  let embits: i64 = modbits - 1;
+  let emlen: i64 = (embits + 7) / 8;
+  if emlen < hlen + hlen + 2 { return 0; }
+  let off: i64 = k - emlen;
+  let em: i64 = ctx + 239104 + off;
+  let mut zi: i64 = 0;
+  while zi < off {
+    if load8(ctx + 239104, zi) != 0 { return 0; }
+    zi = zi + 1;
+  }
+  if load8(em, emlen - 1) != 188 { return 0; }
+  let dblen: i64 = emlen - hlen - 1;
+  let topbits: i64 = embits - 8 * (emlen - 1);
+  if load8(em, 0) >= tc49_pow2(ctx, topbits) { return 0; }
+  let mg: i64 = tc49_mgf1(ctx, hashalg, em + dblen, hlen, ctx + 248320, dblen);
+  let db: i64 = ctx + 243712;
+  let mut i: i64 = 0;
+  while i < dblen {
+    store8(db, i, tc49_xor8(ctx, load8(em, i), load8(ctx + 248320, i)));
+    i = i + 1;
+  }
+  store8(db, 0, load8(db, 0) % tc49_pow2(ctx, topbits));
+  let pslen: i64 = dblen - hlen - 1;
+  i = 0;
+  while i < pslen {
+    if load8(db, i) != 0 { return 0; }
+    i = i + 1;
+  }
+  if load8(db, pslen) != 1 { return 0; }
+  let mp: i64 = ctx + 138112;
+  let w: i64 = tc49_wipe(mp, 8);
+  let c1: i64 = memcpy(mp + 8, ctx + 139136, hlen);
+  let c2: i64 = memcpy(mp + 8 + hlen, db + pslen + 1, hlen);
+  let h2: i64 = tc49_hash(ctx, hashalg, mp, 8 + hlen + hlen, ctx + 139200);
+  return tc49_ct_eq(ctx + 139200, em + dblen, hlen);
+}

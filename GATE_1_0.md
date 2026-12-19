@@ -52,14 +52,16 @@ what was measured, what was fixed in step32-33, and what still blocks a
   (700 ms timeout, 2 attempts); fake-server thread loopback
   in the net47 cases. Limits: no AAAA, CNAME chasing, TCP
   retry, search domains, caching, DNSSEC.
-- TLS is record/hello wire format only: record build/parse,
-  ClientHello builder, ServerHello/alert parser, `tls_probe`.
-  NO verified TLS session: no X25519, key schedule, AEAD or
-  certificate verification; `tls_supported()` is false and
-  `tls_connect()` fails closed (no socket, no plaintext
-  fallback). A real TLS client remains a 1.0-scope decision
-  for the owner (implement crypto + X.509, or defer in
-  writing); it is not claimed here.
+- TLS (step49): native verified TLS 1.3 client in std +
+  registry HTTPS, one cipher suite
+  (TLS_CHACHA20_POLY1305_SHA256 + X25519), RSA-PSS/ECDSA
+  CertificateVerify, X.509 chain/hostname/validity vs
+  system or explicit CA bundle. Limits: no TLS 1.2,
+  HelloRetryRequest, PSK/resumption, client certificates,
+  revocation, IPv6; crypto is verify-only and not
+  side-channel hardened. Widening (AES-GCM suites, more
+  groups) or deferring in writing is a 1.0-scope decision
+  for the owner.
 - Compiler capacity fix (blocks std): stage0 fn-indexed side
   tables were 512 entries; std fn count passed 512 and writes
   corrupted adjacent tables (`use std` + generics failed
@@ -94,12 +96,14 @@ Owner decisions (cannot be closed by code):
    fetch, trilingual add/fetch/publish/update, 723 tests; step47
    adds plain-HTTP registry (raw TCP, documented endpoints,
    loopback-tested), HMAC-SHA256 signing, yank/unyank,
-   trilingual. Step48 adds HTTPS via external curl (verified
-   TLS, never -k, token off argv), bearer-token auth and
+   trilingual. Step48 adds HTTPS (verified TLS, token off
+   argv), bearer-token auth and
    per-package owners (claim on first publish, non-owner
    publish/yank/owners edits refused, local + HTTP(S)),
-   trilingual; limits: no native TLS (curl required), plain
-   HTTP no DNS beyond localhost/dotted IPv4, no account
+   trilingual; step49 replaces the curl transport with the
+   native TLS 1.3 client (one suite, DNS A, hostname
+   verification); limits: plain HTTP no DNS beyond
+   localhost/dotted IPv4, no account
    system, not crates.io, shared-secret HMAC only; limits in
    LANGUAGE.md §9. Stackless async landed step42: poll/waker
    executor + heap state machines both compilers; limits in
