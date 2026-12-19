@@ -157,6 +157,16 @@ Speed/compile:
   diagnostics (exit 1), fuzz gate (compiler exits 0/1 only).
 - Generics, traits + dyn, closures, async, threads/atomics/mutex/
   channel, core std, LSP, ARM64/Wasm/Windows/macOS subset targets.
+- FFI C interop (step47 slice D): `extern "C"` import (unsafe to
+  call) + exported Pirbaba fn callable from C, SysV thunk ABI
+  (scalar/pointer/bool/f64/f32/narrow/`&str` ptr+len), `--link`
+  object/archive/shared + manifest `link`, `--obj`, C header
+  generation `header|shironam|শিরোনাম`, both compilers,
+  EN/BN/Banglish exit-42 tests in suite (1002 passed). Limits:
+  no bindgen, no struct-by-value/varargs/other ABI, header
+  scans one file, FFI builds need `cc` (own ELF writer cannot
+  link undefined symbols), no FFI in target subsets, trap/panic
+  in an export exits 101 instead of unwinding into C.
 - Releases v0.4.0/v0.5.0 with tarball + SHA256SUMS read-back.
 - Tooling (step47 slice E): per-function DWARF5 debug info
   (`build --debug`, ELF sections + asm directives, readelf/

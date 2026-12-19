@@ -1,0 +1,30 @@
+// step47 FFI: extern "C" imports (unsafe to call) + exported Pirbaba fns.
+// Link with tests/ffi47.c (see tests/run.sh FFI section).
+extern "C" {
+  fn c_add(a: i64, b: i64) -> i64;
+  fn c_strlen(s: *const u8) -> i64;
+  fn c_str_len(s: &str) -> i64;
+  fn c_fadd(x: f64, y: f64) -> f64;
+  fn c_mix(a: i64, x: f64, b: i64) -> f64;
+  fn c_ptr_sum(p: *const i64) -> i64;
+  fn c_bool_not(b: bool) -> bool;
+  fn c_i32_add(a: i32, b: i32) -> i32;
+}
+pub extern "C" fn pir_add(a: i64, b: i64) -> i64 { return a + b; }
+pub extern "C" fn pir_fadd(x: f64, y: f64) -> f64 { return x + y; }
+pub extern "C" fn pir_str_len(s: &str) -> i64 { return s.len(); }
+fn main() -> i64 {
+  unsafe {
+    if c_add(20, 22) != 42 { return 1; }
+    if c_strlen(cast::<*const u8>(str_ptr("pirbaba"))) != 7 { return 2; }
+    if c_str_len("hello") != 5 { return 3; }
+    if c_fadd(1.5, 2.5) != 4.0 { return 4; }
+    if c_mix(10, 0.5, 32) != 42.5 { return 5; }
+    let mut x: i64 = 40;
+    if c_ptr_sum(cast::<*const i64>(&x)) != 41 { return 6; }
+    if c_bool_not(false) != true { return 7; }
+    if c_i32_add(20, 22) != 42 { return 8; }
+    if pir_add(1, 2) != 3 { return 9; }
+  }
+  return 42;
+}

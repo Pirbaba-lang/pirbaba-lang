@@ -686,6 +686,54 @@ shadow slot if panic fires before the shadow declaration executes
 at cleanup time with current frame values; moved/revived state is
 checked at cleanup-generation point, not the panic point.
 
+## 8d. FFI C interop (step47)
+
+- Import: `extern "C" { fn name(p: T, ...) -> T; ... }` or the
+  single form `extern "C" fn name(...) -> T;`. Banglish
+  `bahir "C" { kaj ...; }`, Bangla `বাহির "C" { কাজ ...; }`.
+  Only the `"C"` ABI string is accepted. Imported functions are
+  unsafe to call: a call outside an unsafe context is the unsafe
+  diagnostic (§5). An optional `unsafe`/`onirapod`/`অনিরাপদ`
+  before `fn` is accepted and changes nothing.
+- Export: `[pub] extern "C" fn name(...) -> T { body }`
+  (`prokashyo bahir "C" kaj`, `প্রকাশ্য বাহির "C" কাজ`) defines
+  a Pirbaba function also callable from C under its raw name
+  (`.globl`, no mangling; the `#[no_mangle]` equivalent).
+  `priv` extern is rejected.
+- Names must be ASCII C identifiers `[A-Za-z_][A-Za-z0-9_]*`
+  and not a Pirbaba keyword in any language. Importing a name
+  twice, defining a Pirbaba body for an imported name, or
+  exporting a generic/async function is an FFI diagnostic.
+- Types (params and return): `i64`, `bool`, `f64`, narrow
+  scalars `i8/i16/i32/u8/u16/u32/u64/usize/isize/char/f32`
+  (all spellings), `*const T`, `*mut T`, `&T`/`&mut T` to a
+  scalar or struct, and `&str`. At most 6 params and 6 argument
+  words (`&str` is 2 words). Rejected with the FFI diagnostic:
+  struct/enum/Option/Result/dyn/fn/Future/array/tuple/slice by
+  value, generic parameters, `Self`, varargs (`...`), any ABI
+  other than `"C"`.
+- ABI: SysV AMD64 through a generated thunk per import/export.
+  Integer/pointer/`bool`/narrow args use rdi/rsi/rdx/rcx/r8/r9,
+  `f64`/`f32` use xmm0..xmm5 with independent counters (mixed
+  signatures work), AL=0. Narrow ints and `bool` are extended
+  to 64 bits at the boundary (sign for signed, zero for
+  unsigned/`bool`/`char`). `&str` crosses as ptr+len in two
+  consecutive integer registers, i.e. C
+  `struct pirbaba_str { const char *ptr; int64_t len; }` by
+  value, for both params and return. String literals are
+  NUL-terminated, so `cast::<*const u8>(str_ptr(s))` is a C
+  string. C mapping for headers: `i64`->`int64_t`,
+  `bool`->`_Bool`, `f64`->`double`, `f32`->`float`,
+  `u8`->`unsigned char`, other narrow ints -> `stdint.h` types,
+  `usize`->`size_t`, `isize`->`ptrdiff_t`, `char`->`uint32_t`,
+  `*const T`/`&T`->`T const *`, `*mut T`/`&mut T`->`T *`.
+- Linking (§9): stage0 asm links with `ld`/`cc`; single-binary
+  FFI builds route through `cc` (own ELF writer cannot link
+  undefined symbols). Limits: no bindgen, header generation
+  scans one file only (no module expansion), target-subset
+  backends have no FFI, a trap/panic in an exported function
+  exits the process (101) rather than unwinding into C.
+
 ## 9. Targets and CLI
 
 - x86-64 Linux (primary): single binary `pirbaba input.prr output`
@@ -763,6 +811,21 @@ checked at cleanup-generation point, not the panic point.
     item-kind labels in the command language. Limits: one
     file, signature is source text up to `{`/`;`, no
     cross-references, search, or themes.
+- FFI linking (step47): `build|run|test [file] [output]
+  [--link <obj|archive|shared|cc-flag>]... [--obj] [-- args]`
+  (Banglish `--linko`/`--bostu`, Bangla `--লিংক`/`--বস্তু`;
+  manifest `link = "a.o b.a -lm"` space-separated tokens).
+  When the source uses `extern`, or `--link`/`--obj` is given,
+  or the output ends `.o`, the single binary emits asm to
+  `<output>.pir.s` and invokes `cc` (object/archive/shared
+  inputs in order; `--obj`/`.o` = `cc -c`, no `_start`, link
+  inputs unused), then deletes the temp asm. `.s` output stays
+  asm text (no `_start` with `--obj`). `check` never links.
+  Non-FFI builds keep the own assembler/ELF path (no cc
+  needed); FFI builds need `cc` (`/usr/bin/cc`, `/bin/cc`, or
+  `/usr/local/bin/cc`). `pirbaba header|shironam|শিরোনাম
+  file.prr [output.h]` writes the C header for the file's
+  extern imports/exports (stdout without output).
 - Miri-like UB interpreter (step46): `pirbaba miri file.prr`
   (Bangla `pirbaba মিরি file.prr`; the Banglish spelling is also
   `miri`, the transliteration of মিরি). Interprets a documented
@@ -847,7 +910,7 @@ Compile errors exit 1 and print, in order: `error at line:col`
 Error classes: syntax, type, mut, borrow, unknown name, bounds,
 unsafe, use-of-moved, trait/impl/method, thread Send/Sync,
 nesting-too-deep, literal-out-of-range, macro, attribute/cfg,
-const, visibility/use, derive, preprocessor-output-too-large
+const, visibility/use, derive, FFI (step47), preprocessor-output-too-large
 (step46), lifetime, Send/Sync bound, Pin, drop-check (step46d). The compiler must never
 crash, hang, or trap on any input: exit 0 or 1 only — enforced by
 the fuzz gate (§11). Runtime traps exit 101.
@@ -887,6 +950,9 @@ is a breaking change under `STABILITY.md`.
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
+- FFI (step47, §8d): no bindgen, no struct-by-value (only
+  `&str` ptr+len), no varargs/other ABI, header scan is one
+  file, FFI builds need `cc`, no FFI in target subsets.
 - Panic unwind (step46, §8c): traps are not catchable, no
   per-thread panic death, panic across async suspension
   unsupported. Miri interpreter (§9) is a subset checker, not

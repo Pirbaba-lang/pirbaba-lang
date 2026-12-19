@@ -1,0 +1,2 @@
+extern "C" { fn c_add(a: i64, b: i64) -> i64; }
+fn main() -> i64 { return c_add(20, 22); }

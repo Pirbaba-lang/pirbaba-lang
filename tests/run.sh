@@ -7,6 +7,7 @@ as asm/pirbabac.s -o "$TMP/pirbabac.o"
 ld "$TMP/pirbabac.o" -o "$TMP/pirbabac"
 pass=0; fail=0
 for f in examples/*.prr tests/cases/*.prr; do
+  case "$f" in tests/cases/ffi47_*) continue;; esac
   if "$TMP/pirbabac" "$f" "$TMP/out.s" && as "$TMP/out.s" -o "$TMP/out.o" && ld "$TMP/out.o" -o "$TMP/out"; then
     set +e; timeout 5 "$TMP/out"; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok $f"
@@ -631,5 +632,66 @@ if "$TMP/pirbaba" help | grep -q 'pirbaba lint' && "$TMP/pirbaba" help | grep -q
   pass=$((pass+1)); echo "ok tooling in trilingual help"
 else fail=$((fail+1)); echo "FAIL tooling help"; fi
 rm -rf examples/hello/.pirbaba-cache
+# ---- step47 FFI C interop: extern "C" import/export, both compilers ----
+if command -v cc >/dev/null 2>&1; then
+  cc -c tests/ffi47.c -o "$TMP/ffi47_c.o" 2>/dev/null
+  cc -c -DFFI47_C_MAIN tests/ffi47.c -o "$TMP/ffi47_cmain.o" 2>/dev/null
+  for comp in pirbabac pirbabac1; do
+    for lang in en bn banglish; do
+      if "$TMP/$comp" "tests/cases/ffi47_$lang.prr" "$TMP/ffi.s" && as "$TMP/ffi.s" -o "$TMP/ffi.o" && ld "$TMP/ffi.o" "$TMP/ffi47_c.o" -o "$TMP/ffi_prog" 2>/dev/null; then
+        set +e; timeout 5 "$TMP/ffi_prog"; rc=$?; set -e
+        if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi $comp ffi47_$lang Pirbaba->C exit 42"
+        else fail=$((fail+1)); echo "FAIL ffi $comp ffi47_$lang exit=$rc"; fi
+      else fail=$((fail+1)); echo "FAIL ffi $comp ffi47_$lang compile/link"; fi
+    done
+    if "$TMP/$comp" tests/ffi47_export_en.prr "$TMP/ffi.s" && as "$TMP/ffi.s" -o "$TMP/ffi.o" && ld "$TMP/ffi.o" "$TMP/ffi47_cmain.o" -o "$TMP/ffi_cmain" 2>/dev/null; then
+      set +e; timeout 5 "$TMP/ffi_cmain"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi $comp C main->exported Pirbaba exit 42"
+      else fail=$((fail+1)); echo "FAIL ffi $comp C main exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL ffi $comp C main compile/link"; fi
+  done
+  # single binary: --link object/archive/shared, manifest link, --obj+header
+  for lang in en bn banglish; do
+    if "$TMP/pirbaba" build "tests/cases/ffi47_$lang.prr" "$TMP/ffi_bin" --link "$TMP/ffi47_c.o" 2>/dev/null; then
+      set +e; timeout 5 "$TMP/ffi_bin"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link object ffi47_$lang exit 42"
+      else fail=$((fail+1)); echo "FAIL ffi single-binary ffi47_$lang exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL ffi single-binary ffi47_$lang build"; fi
+  done
+  ar rcs "$TMP/libffi47.a" "$TMP/ffi47_c.o"
+  if "$TMP/pirbaba" build tests/cases/ffi47_en.prr "$TMP/ffi_bin" --link "$TMP/libffi47.a" 2>/dev/null; then
+    set +e; timeout 5 "$TMP/ffi_bin"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link archive exit 42"
+    else fail=$((fail+1)); echo "FAIL ffi archive exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL ffi archive build"; fi
+  cc -shared -fPIC tests/ffi47.c -o "$TMP/libffi47.so" 2>/dev/null
+  if "$TMP/pirbaba" build tests/cases/ffi47_en.prr "$TMP/ffi_bin" --link "$TMP/libffi47.so" --link "-Wl,-rpath,$TMP" 2>/dev/null; then
+    set +e; timeout 5 "$TMP/ffi_bin"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link shared exit 42"
+    else fail=$((fail+1)); echo "FAIL ffi shared exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL ffi shared build"; fi
+  mkdir -p "$TMP/ffiproj"
+  cp tests/cases/ffi47_en.prr "$TMP/ffiproj/main.prr"
+  cp "$TMP/ffi47_c.o" "$TMP/ffiproj/"
+  printf 'name = "ffiproj"\nentry = "main.prr"\nlink = "ffi47_c.o"\n' > "$TMP/ffiproj/pirbaba.toml"
+  if (cd "$TMP/ffiproj" && "$TMP/pirbaba" build >/dev/null 2>&1); then
+    set +e; timeout 5 "$TMP/ffiproj/ffiproj"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi manifest link exit 42"
+    else fail=$((fail+1)); echo "FAIL ffi manifest exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL ffi manifest build"; fi
+  if "$TMP/pirbaba" header tests/cases/ffi47_en.prr "$TMP/ffi47.h" \
+     && "$TMP/pirbaba" shironam tests/cases/ffi47_banglish.prr "$TMP/ffi47_bl.h" \
+     && "$TMP/pirbaba" শিরোনাম tests/cases/ffi47_bn.prr "$TMP/ffi47_bn.h" \
+     && grep -q 'pir_add' "$TMP/ffi47.h" && grep -q 'pir_add' "$TMP/ffi47_bl.h" && grep -q 'pir_add' "$TMP/ffi47_bn.h" \
+     && "$TMP/pirbaba" build tests/ffi47_export_en.prr "$TMP/pir_exp.o" 2>/dev/null \
+     && cc tests/ffi47_main.c "$TMP/pir_exp.o" "$TMP/ffi47_c.o" -I"$TMP" -o "$TMP/ffi_hdr_main" 2>/dev/null; then
+    set +e; timeout 5 "$TMP/ffi_hdr_main"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi header|shironam|শিরোনাম + --obj C main exit 42"
+    else fail=$((fail+1)); echo "FAIL ffi header/obj exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL ffi header/obj build"; fi
+  if "$TMP/pirbaba" check tests/cases/ffi47_en.prr >/dev/null; then
+    pass=$((pass+1)); echo "ok ffi check (no link)"
+  else fail=$((fail+1)); echo "FAIL ffi check"; fi
+else pass=$((pass+1)); echo "ok ffi skipped (no cc)"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

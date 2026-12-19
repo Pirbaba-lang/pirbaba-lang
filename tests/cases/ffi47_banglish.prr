@@ -1,0 +1,30 @@
+// step47 FFI: bahir "C" import (onirapod-e dakte hoy) + prokashyo export.
+// tests/ffi47.c er sathe link korte hoy (tests/run.sh FFI ongsho).
+bahir "C" {
+  kaj c_add(a: songkhya, b: songkhya) -> songkhya;
+  kaj c_strlen(s: *sthir osongkhya8) -> songkhya;
+  kaj c_str_len(s: &lekha) -> songkhya;
+  kaj c_fadd(x: doshomik64, y: doshomik64) -> doshomik64;
+  kaj c_mix(a: songkhya, x: doshomik64, b: songkhya) -> doshomik64;
+  kaj c_ptr_sum(p: *sthir songkhya) -> songkhya;
+  kaj c_bool_not(b: bul) -> bul;
+  kaj c_i32_add(a: songkhya32, b: songkhya32) -> songkhya32;
+}
+prokashyo bahir "C" kaj pir_add(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
+prokashyo bahir "C" kaj pir_fadd(x: doshomik64, y: doshomik64) -> doshomik64 { ferot x + y; }
+prokashyo bahir "C" kaj pir_str_len(s: &lekha) -> songkhya { ferot s.doirgho(); }
+kaj mul() -> songkhya {
+  onirapod {
+    jodi c_add(20, 22) != 42 { ferot 1; }
+    jodi c_strlen(rupantor::<*sthir osongkhya8>(lekha_thikana("pirbaba"))) != 7 { ferot 2; }
+    jodi c_str_len("hello") != 5 { ferot 3; }
+    jodi c_fadd(1.5, 2.5) != 4.0 { ferot 4; }
+    jodi c_mix(10, 0.5, 32) != 42.5 { ferot 5; }
+    dhoro bodlano x: songkhya = 40;
+    jodi c_ptr_sum(rupantor::<*sthir songkhya>(&x)) != 41 { ferot 6; }
+    jodi c_bool_not(mittha) != sotto { ferot 7; }
+    jodi c_i32_add(20, 22) != 42 { ferot 8; }
+    jodi pir_add(1, 2) != 3 { ferot 9; }
+  }
+  ferot 42;
+}

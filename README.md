@@ -648,3 +648,59 @@ macro preprocessor as the builtin (macro/const named
 panic/catch_unwind rejected), LANGUAGE panic section is §8c
 (§8b is macros). 969 tests, stage2==stage3 asm+ELF
 byte-identical. Verdict stays **NOT_READY** for 1.0.
+
+## FFI C interop (step47 slice D)
+`extern "C"` imports and exports, trilingual 1:1:1
+(`extern`/`bahir`/`বাহির`, `fn`/`kaj`/`কাজ`,
+`pub`/`prokashyo`/`প্রকাশ্য`), both compilers:
+```pirbaba
+extern "C" {
+  fn c_add(a: i64, b: i64) -> i64;
+  fn c_strlen(s: *const u8) -> i64;
+}
+pub extern "C" fn pir_add(a: i64, b: i64) -> i64 { return a + b; }
+fn main() -> i64 { unsafe { return c_add(20, 22); } }
+```
+Single-declaration form `extern "C" fn c_add(...) -> i64;` also
+works; a body instead of `;` exports the function under its raw
+C name (`.globl`, no mangling). Imported functions are unsafe to
+call (outside an unsafe context is the usual trilingual unsafe
+diagnostic). ABI is SysV AMD64 via a generated thunk per
+import/export: integer/pointer/`bool`/narrow-int args in
+rdi/rsi/rdx/rcx/r8/r9, `f64`/`f32` in xmm0.. (mixed int/float
+signatures handled, AL=0), narrow ints and `bool` extended at
+the boundary, `&str` crosses as ptr+len in two registers — in C
+`struct pirbaba_str { const char *ptr; int64_t len; }` passed
+and returned by value. Types allowed: `i64`, `bool`, `f64`,
+`i8/i16/i32/u8/u16/u32/u64/usize/isize/char/f32`, `*const T`,
+`*mut T`, `&T`/`&mut T` (scalar/struct), `&str`; at most 6
+params and 6 argument words (`&str` counts 2). Names must be
+ASCII C identifiers and not Pirbaba keywords.
+Linking: stage0 asm output links with `ld`/`cc` directly
+(`as out.s -o out.o && ld out.o c.o -o prog`). The single binary
+cannot link undefined C symbols with its own ELF writer, so FFI
+builds (extern in source, `--link`, `--obj`, or `.o` output)
+emit asm to `<output>.pir.s` and invoke `cc`, then remove the
+temp file; non-FFI builds keep the own-ELF path and need no cc.
+`pirbaba build main.prr prog --link c.o --link libx.a --link
+./liby.so --link -Wl,-rpath,.` (flags `--link`/`--linko`/
+`--লিংক`, repeatable, passed to cc in order; manifest
+`link = "c.o libx.a"` in `pirbaba.toml` also works).
+`pirbaba build lib.prr lib.o` (or `--obj`/`--bostu`/`--বস্তু`)
+emits a relocatable object with no `_start` for linking into a
+C program. `pirbaba header|shironam|শিরোনাম file.prr [out.h]`
+generates a C header (include guard, `struct pirbaba_str`,
+declarations for imports and exports; `u8` maps to
+`unsigned char`, `bool` to `_Bool`).
+Limits: no bindgen (C header -> Pirbaba declarations are written
+by hand), no struct/enum/Option/Result/dyn/fn/array/tuple/slice
+by value (only `&str` ptr+len), no varargs declarations, no
+other ABI than `"C"`, no generics/async exports, header scan is
+one file (no module expansion), FFI builds need `cc` on the
+machine, `check` does not link, target backends (ARM64/Wasm/
+Windows/macOS subset) have no FFI, and a trap/panic inside an
+exported function exits the process (101) instead of unwinding
+into C. Tests: `tests/cases/ffi47_{en,bn,banglish}.prr` +
+`tests/ffi47.c`/`tests/ffi47_main.c`/`tests/ffi47_export_en.prr`
+in `tests/run.sh` (both compilers, Pirbaba->C and C main->
+exported Pirbaba, exit 42; archive/shared/manifest/header/obj).
