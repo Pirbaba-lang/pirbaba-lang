@@ -1,0 +1,373 @@
+use alloc;
+use string;
+// Pirbaba std: Unicode codepoint classification + simple case mapping
+// (EN/BN/Banglish 1:1:1). Bangla text is first-class: Bengali letters
+// are alpha, vowel signs / virama / nukta are marks, Bengali digits
+// ০-৯ are digits, and word = alpha + digit + mark + underscore.
+//
+// Data tables below were generated externally from Python unicodedata
+// (Unicode 15.0.0) and are committed as Pirbaba source; no Python is
+// part of the build. Classes are general categories over the whole
+// codespace (BMP + astral): alpha = L*, digit = Nd, upper = Lu,
+// lower = Ll, mark = M* (Mn/Mc/Me), space = the Unicode White_Space
+// set (Zs + Zl/Zp + U+0009..U+000D + U+0085). Case maps are the
+// Unicode *simple* (1:1) lowercase/uppercase mappings only.
+//
+// Encoding: sorted ranges, binary search. Each range is one fixed
+// width record in a printable-ASCII base-92 string (chars '!'..'~'
+// except '"' and '\\'), 64 records per chunk string. Class record
+// (6 chars): start * 65536 + (len - 1). Case record (7 chars):
+// ((start * 128) + (len - 1)) * 131072 + (delta + 65536), where runs
+// of consecutive codepoints sharing one delta share a record.
+//
+// Honest limits: simple case mapping only -- multi-char folds are
+// left unchanged (ß upper stays ß, not SS; İ lower stays İ, not i̇;
+// ﬀ upper stays ﬀ), no context rules (Σ lower is σ even word-finally,
+// never ς), no titlecase mapping, no normalization, no grapheme
+// clusters, no collation, no locale tailoring (Turkish i), digit is
+// Nd only (² / ⅓ / Bengali currency numerators are not digits),
+// alpha excludes marks (া is a mark, not alpha; use is_word for
+// word characters), is_word is alpha+digit+mark+'_' only (no Pc /
+// join-control), invalid codepoints (negative, surrogate, > U+10FFFF)
+// classify false and case-map to themselves. String case conversion
+// replaces each invalid UTF-8 byte with U+FFFD.
+
+
+// ---- generated tables (Unicode 15.0.0; see header) ----
+// alpha: 659 records, 136104 codepoints
+fn uni_i_alpha_chunk(i: i64) -> &str {
+  if i == 0 { return "!!'M<t!!*1(#!!0>=.!!17L{!!1_2c!!20^$!!42ML!!6s=7!!^hM)!!`yk&!!azc2!!b-2s!!m'i.!!mV63!!mv3Y!!n?v>!!nw+g!!o)XL!!oHUo!!oX&f!!qB_e!!xI(T!#'l;|!#5q@`!#96&2!#9m9&!#C7Kq!#EpNE!#I{tq!#PRoS!#Pk(]!#Y4BB!#ZT7x!#[=x'!#]>p8!#]fT{!#_12s!#_@`t!#d=Q&!#ldks!#nnCw!#rBV3!#rr$:!#sCNW!#uTlF!#vF6s!#vf4:!#xh$s!#{Jlq!#|kbU!#~u:'!$#oBK!$,8^C!$1%}Z!$2^+6!$3?&+!$5HZr!$7+Mf!$7yv/!$8;sh!$:5{X!$:tv>!$;6sf!$;n)."; }
+  if i == 1 { return "!$=8d&!$>I+x!$>a@}!$@+{t!$A,t&!$AsV7!$Bd~`!$C&|;!$D~',!$E_~p!$Ew6t!$F1Kx!$Hy|I!$ICb.!$K&T,!$L^_k!$MO*4!$Mo'l!$Oi/]!$PJ*C!$Pb?J!$QC:2!$R{Dk!$T>:C!$VGp&!$WHh=!$X:2d!$XY0?!$ZS80!$[52t!$[LG{!$].Bc!$_gEO!$_~ZT!$aP}k!$c$C&!$c3pl!$czRu!$d<P=!$dscd!$e-xg!$e=HK!$ee.3!$f.py!$f^>-!$iPUo!$m{yA!$ne[H!$o'Y$!$q)I=!$raSg!$tzY0!$uD>s!$u[Sx!$x??&!$xg$r!$yOdy!$yobT!${qQh!$|jbR!$}K]:!%#/GG!%#F]K!%$o:C"; }
+  if i == 2 { return "!%&IE&!%':mL!%'Yk:!%+6ek!%,_Bc!%-0mm!%.)}]!%0C&'!%1<6#!%3&nE!%50Ew!%5~n>!%69&H!%;eAM!%?pg#!%A$.y!%FOIO!%Fg_R!%Fw/:!%GHYU!%IR2!!%Ib_l!%JZoS!%KT!B!%Kl7J!%L=bN!%N0%1!%Q2j_!%VV?~!%W@#I!%][n!!%ge|0!%m$iZ!%nLFW!%o=o%!%ou$J!%p6~p!%p}a}!%qVtR!%saL*!%u3oh!%xMlw!%x}:!!%y7OP!%|y5{!&<&>U!&<Tia!&=6dF!&=F4-!&=u_Z!&AIqn!&Ay?6!&DlVf!&E>$q!&E||V!&F/L=!&F^wP!&G~mR!&Lsu-!&MEBu!&V.ZQ!&XoFG!&a7i/!&a~Qz"; }
+  if i == 3 { return "!'9ASg!':qw+!'=LzH!'D<,r!'ET:3!'H0<}!'JxmK!'M[WR!'Nl}<!'P?C)!'W]}k!'X'cR!'^k7.!'frSZ!'gKgC!'jFg2!'jv5#!'q]]H!'xD(7!'{'p*!'|Gf)!(#KEW!(*2nD!(,sXo!(87t6!(@/eH!(ES:9!(Jh@'!(ND:d!(OE3A!(U;3Y!([hF$!(]q&v!(a&;o!(bF1i!(f2X}!(it<=!(j>!'!(ju4K!(k>w2!(knFA!)$CX?!);xVh!)<YQt!)?|7K!)@^29!)AFr>!)AVB!!)Afoc!)Av?e!)DapJ!)I6ze!)IuuJ!)J7rq!)JVp<!)KH:f!)Kwep!)Li0F!)N;RT!)NZO}!)X{sc!)Z/;V!)[VvZ!)f1Y."; }
+  if i == 4 { return "!)fX>s!)fpT#!)gidg!)h+b2!)i$q{!)i4A_!)iCoB!)iS?)!)i{$u!)k&bA!)kmDN!)lV'V!)q$J#!,>!2F!,Qjfb!,RCy+!,STAC!,Vo>R!,W@iZ!,WX!9!,]tlV!,_?Ie!,b#4a!,bb/L!,cC*8!,d%%$!,dc|m!,eDwX!,f&rD!,fem0!,n&JB!-8YYp!-<>=2!-=/e[!-=_3[!-EFRe!-EfQ'!-MF+j!-N/l@!-QqO3!-[3z-!-bxDj!.2DGv!4:W(6!HX{v|!H^!Y*!Htu]z!Hw)zp!Hxy=}!H~8+e!I$#[[!I.%$B!I.{54!I7l5=!I=YL[!I=qb_!I>$2F!I@LeY!IAuBD!IB7?j!IB_%e!IG$a-!ILWd'!IV!vS"; }
+  if i == 5 { return "!IViXZ!IVy)?!IX$g-!I[6|<!I`:]&!Ic=Di!IiZ*B!Ik%e>!IkT2K!Im7%B!ImfOo!Is-%a!IsL#-!Iumn$!Ix!-o!IxA+h!I|[}{!I|{{C!I}=xk!I}u.2!I~'Zs!J#13X!J#WvH!J%+;X!J&CHp!J'%C[!J'd>G!J(|K]!J)^FH!J*?AX!J.$$W!J/cu]!J;p2v!TQ*Wm!TSC^N!]>o1l!]^lR|!]jwO}!]lQZV!]mC&!!]mRRl!]nKc_!]o]+J!]p.UN!]p>&3!]pU;7!]pmQI!]|a=8!^?g>Q!^E=AC!^M51Y!^W}:&!^XNfT!^gshp!^jVR|!^mb$R!^uIC[!^v+>G!^vj93!^wK3y!^z^I9!^{g)x!^~#/8!_!c!#"; }
+  if i == 6 { return "!_!z74!_$Dr+!_(HR}!_SPu&!_V4`F!__;}Y!_c(H-!_dp#=!_f#HO!_j')+!_lgq=!_p,Uv!_to3#!`&]wv!`*!]n!`-DBj!`1H#Y!`6lUH!`7mM]!`90C,!`9o=p!`:)R}!`;*K4!`<J@a!`=,;G!`BwVi!`^q:x!`aT%v!`d7n#!`do#p!`hJ{J!`o!vS!`oaq:!`oqAI!`s]i[!`t'NB!`t>d]!`w*7,!`yk!@!a$r?X!a&T2C!a'U*h!a*8rx!a2@3^!a7T8[!a=+;V!a>K11!a>rsu!a?4qV!aE2Y:!aGsDF!aM9wI!aN#Yj!aR^M3!aX%#+!aZek4!a^HU?!ai3_J!as{ge!ayB<}!a~fp)!bB',d!bF*i|!bLo5*"; }
+  if i == 7 { return "!bP,2B!bPrrd!bV9Gx!b[]{6!b`aZy!bc[[J!bltA/!bm6>R!bnFds!btswJ!by1m=!b~^*R!b~u?V!c!_#(!c%q7w!c&yuz!c,0{%!c.:Rc!c.J#F!c1Li+!c3'sk!c6iUp!c<7qP!c<vl6!c=);z!c=O~m!c>pt?!c@;Q]!cGI_j!cH;*3!cHZ'l!cJT/]!cK6*C!cKM?J!cL/:2!cMgDk!cNp%B!c]U.V!ccRsf!ceTd(!ch@7%!cn&g3!cn=|6!c}sH(!d(;k5!d+^PY!d1D#g!d6HY(!d;.4*!dA3bH!dFW7L!dVfs^!de4gQ!dm4>z!dn%gB!dn<|M!do&_S!do=tn!drWr.!drhAo!dzgwz!d{XBi!e#65N!e#Ec2"; }
+  if i == 8 { return "!e%o8:!e&hHQ!e*d@J!e,Ua*!e-VXh!e3%ss!e4^!:!ePwZJ!eQi&6!eV>0Z!eZQ>?!egLlL!eh.g3!ehE|[!emBlg!eoT,p!ep.?7!epETY!et9e:!f2rFT!f5e_2!f5u/!!f7(T+!fDCwc!fK+LS!gP'5A!j*G->!j3oJr!k3NB'!nsg*H!w>Dho!woqZ@!wsu;T!w{|XG!x##9=!x(Fl)!x+AlJ!x-S,L!xj%Br!xz3~i!y#xHk!y)V46!y0&Ft!y0=[w!y2gub!~loiO#!|UTB#+0>/9#+0er$#+1Flh#+1_'y#+KGC6#+Mx^a#+NBCF#+OZP^#+P[M)#-}4:L#.)[LF#.*|Aw#.,?7O#3Y<d:#3aRY$#3gX)?#3gx&c"; }
+  if i == 9 { return "#3h2;h#3hQ91#3hx{~#3j$[F#3j4,0#3js'V#3pI)r#3pxS~#3qb7,#3rC2-#3tldz#3u6Ic#3uetg#3v'r4#3vfpY#46Qt.#48d42#4:uQ<#4=X<B#4?jYL#4BMDR#4D_b]#4GBLc#4ISjm#4L7Ts#4NHrf#62<g0#65G6h#6KsX7#6^E,F#6c!|,#6dz'&#7#&;C#7')y5#7SR3b#89P]0#8:2Vv#8:Y<[#8:qQm#8<4IB#8QgX~#8X'>B#9bMQQ#9bu7P#9e9$|#9eP:!#9ehO&#9ew|p#9fq/Y#9g:r>#9gJB!#9h$TJ#9hK:2#9hZgs#9hk7V#9hze<#9i<b`#9iSwc#9il/g#9i{]J#9j.-.#9j=Yo#9jM*R#9j]W7"; }
+  if i == 10 { return "#9jtm:#9k/%A#9kUh,#9l7br#9l_GY#9m)->#9m8Z+#9n1k!#9p$-P#9pC*w#9prU.#=vAuY#f#F;`#inP?t#j$CF##o>N^_#x}Vqx#zqyr($!E%eY"; }
+  return "";
+}
+// digit: 64 records, 680 codepoints
+fn uni_i_digit_chunk(i: i64) -> &str {
+  if i == 0 { return "!!&%_l!#OBIh!#[MGp!#m|y3!$4OJ|!$?:SO!$J%]#!$TmeS!$`Wn'!$kBvW!$v.!+!%#v*[!%.a3/!%9K;`!%BD$S!%M/-'!%SsTt!%m,Q'!%spyt!'XFa#!']J@d!'wR]S!(&/0S!(4zvh!(6=l?!(FLJ+!(NShO!(Z_fW!(]![/!Hv8RK!IS/^h!IW3>K!Iibol!IlEYx!ItLx?!J:M}#!^fK-h!`%=%'!b%jOO!bk{1G!bwVbG!b}Lbh!c-I+?!cE`'O!cd<Ux!co'_K!d2Dy#!d;m.|!dE7Ax!djX<3!dt#O/!eW_&;!en47?!etx`/!f<<YG!wrTE7!wz[c[!x)gad#4O:=`#6ci_;#7+-XS#7V5{[#8XN$3#<zi6["; }
+  return "";
+}
+// upper: 646 records, 1831 codepoints
+fn uni_i_upper_chunk(i: i64) -> &str {
+  if i == 0 { return "!!'M<t!!20^$!!42M4!!7T3&!!7d`g!!7t0J!!8&^.!!86-o!!8EZR!!8U+6!!8eWw!!8u(Z!!9'U>!!97&!!!9FRc!!9V#F!!9fP*!!9u}k!!:(MN!!:7{2!!:GJs!!:VxV!!:gH:!!:vu{!!;)E_!!;8sB!!;HC&!!;Wpg!!;h@J!!;wn.!!<*=o!!<ARs!!<Q#V!!<aP:!!<p}{!!=#M_!!=2{B!!=BK&!!=Qxg!!=j0k!!=y^N!!>,.2!!>;Zs!!>K+V!!>ZX:!!>k({!!>zU_!!?-&B!!?<S&!!?L#g!!?[PJ!!?k~.!!?{Mo!!@-{R!!@=K6!!@Lxw!!@]HZ!!@lv>!!@|F!!!A.sc!!A>CF!!AMq*!!A^@l!!AuUo"; }
+  if i == 1 { return "!!B(&R!!BG#x!!B_8{!!Bnf`!!C({e!!COaM!!CwF3!!D1[8!!Da)?!!Dx>C!!E2SF!!EB$*!!EQPl!!Eifo!!F#{s!!F3KW!!FJa]!!Fj_!!!Fz.d!!GCqJ!!H%l6!!H=$:!!HT9>!!HlNB!!H{|&!!I.Kg!!I=yJ!!IMI.!!I]vo!!ImFR!!I|t6!!J7,:!!JFX{!!JV)_!!JfVB!!Jv'&!!K(Sg!!K8$J!!KGQ.!!KV~o!!Ko6s!!L)Kw!!L8y]!!LWw!!!LhFc!!LwtF!!M*D*!!M9qk!!MIAN!!MXo2!!Mi>s!!MxlV!!N+<:!!N:i{!!NJ9_!!NYgB!!Nj7&!!Nydg!!O,4J!!O;b.!!OK1o!!OZ_R!!Ok/6!!Oz[w"; }
+  if i == 2 { return "!!P-,Z!!P<Y>!!PL*!!!P[Vc!!Pl'F!!P{T*!!Q.$k!!Q=QN!!Q|L;!!R6b?!!RU_c!!Rf/I!!S/r.!!S?Ao!!SNoR!!S_?6!!m'i*!!m78k!!mV62!!n?v>!!nw+g!!o)XL!!oHUo!!oX&S!!op;g!!qB^w!!u'A.!!u>V4!!un$:!!u}P{!!v/~_!!v?NB!!vN|&!!v_Kg!!vnyJ!!v~I.!!w0vo!!w@FR!!wOt6!!w`Cw!!x1o!!!xI'&!!xXSh!!xxQa!#$:'V!#$IT:!#$Y${!#$iQ_!#$y!B!#%+O&!#%:|g!#%JLJ!#%Yz.!#%jIo!#%ywR!#&,G6!#&;tw!#&KDZ!#&Zr>!#&kB!!#&zoc!#'l:2!#'{gs!#(.7V"; }
+  if i == 3 { return "!#(=e:!#(M4{!#(]b_!#(m2B!#(|`&!#)//g!#)>]J!#)N-.!#)^Yo!#)n*R!#)}W6!#*0'w!#*?TZ!#*O%>!#*_R!!#*o!c!#*~OF!#+0}*!#+@Lk!#+OzN!#+`J2!#+ows!#,!GV!#,1u:!#,AD|!#,XZ!!#,i*c!#,xWF!#-+(*!#-:Tk!#-J%N!#-b:R!#-qh6!#.$7w!#.3eZ!#.C5>!#.Rc!!#.c2c!#.r`F!#/%0*!#/4]k!#/D-N!#/SZ2!#/d*s!#/sWV!#0&(:!#05T{!#0E%_!#0TRB!#0e#&!#0tOg!#1&}J!#16M.!#1Ezo!#1UJR!#1ex6!#1uGw!#2'uZ!#27E>!#2Fs!!#2VBc!#2fpF!#2v@*!#3(mk"; }
+  if i == 4 { return "!#38=N!#3Gk2!#3W:s!#3ghV!#3w8:!#4)e{!#495_!#4HcB!#4X3&!#4h`g!#4x0J!#5*^.!#5:-o!#5IZR!#5Y+6!#5q@`!%u3oh!%xMlw!%x}:!!&XoFG!(bF1i!(f2X}!)$CU>!)$S&!!)$cRc!)$s#F!)%%P*!)%4}k!)%DMN!)%S{2!)%dJs!)%sxV!)&&H:!)&5u{!)&EE_!)&TsB!)&eC&!)&tpg!)''@J!)'6n.!)'F=o!)'UkR!)'f;6!)'uhw!)((8Z!)(7f>!)(G6!!)(Vcc!)(g3F!)(va*!)))0k!))8^N!))H.2!))WZs!))h+V!))wX:!)**({!)*9U_!)*I&B!)*XS&!)*i#g!)*xPJ!)+*~.!)+:Mo"; }
+  if i == 5 { return "!)+I{R!)+YK6!)+ixw!)+yHZ!),+v>!),;F!!),Jsc!),ZCF!),jq*!),z@k!)-,nN!)-<>2!)-Kks!)-[;V!)-ki:!)-{8{!).-f_!).=6B!).Ld&!).]3g!).laJ!).|1.!)/.^o!)/>.R!)/M[6!)/^+w!)/mXZ!)/})>!)0/V!!)0?&c!)0NSF!)0_$*!)0nPk!)1_y:!)1oH{!)1~v_!)21FB!)2@t&!)2PCg!)2`qJ!)2pA.!)3!no!)32>R!)3Al6!)3Q;w!)3aiZ!)3q9>!)4#g!!)436c!)4BdF!)4R4*!)4bak!)4r1N!)5$_2!)54.s!)5C[V!)5S,:!)5cX{!)5s)_!)6%VB!)65'&!)6DSg!)6T$J!)6dQ."; }
+  if i == 6 { return "!)6s~o!)7&NR!)75|6!)7EKw!)7TyZ!)7eI>!)7tw!!)8'Fc!)86tF!)8FD*!)8Uqk!)8fAN!)8uo2!)9(>s!)97lV!)9G<:!)9Vi{!)9g9_!):Wb5!);xVh!)=;LA!)>[Av!)?|7K!)AFr>!)AVB!!)Afoc!)Av?F!)B`!Y!)IFJE!)Jg?z!)L*5Q!)MJ+*!)Nj}^!)f1Y.!)fX>s!)fx<<!)gB!$!)gidg!)h+b2!)i$q{!)i4A_!)iCoB!)iS?)!)j%j1!)k62#!)kmDJ!)q$J!!,>!0I!,F)M>!,F8{$!,F``g!,Fp0J!,G!^.!,G2-r!,GXpV!,Gq(Z!,HYhi!,Hyf.!,I,5o!,I;cR!,IK36!,IZ`w!,Ik0Z!,Iz^>"; }
+  if i == 7 { return "!,J-.!!,J<Zc!,JL+F!,J[X*!,Jl(k!,J{UN!,K.&2!,K=Rs!,KM#V!,K]P:!,Kl}{!,K|M_!,L.{B!,L>K&!,LMxg!,L^HJ!,Lmv.!,L}Eo!,M/sR!,M?C6!,MNpw!,M_@Z!,Mnn>!,M~>!!,N0kc!,N@;F!,NOi*!,N`8k!,NofN!,O!62!,O1cs!,OA3V!,OPa:!,Oa0{!,Op^_!,P#.B!,P2[&!,PB+g!,PQXJ!,Pb).!,PqUo!,Q$&R!,Qjf_!,Qz6B!,RCy*!Hxy=N!Hy+k2!Hy;:s!HyJhV!HyZ8:!Hyje{!Hyz5_!Hz,cB!Hz<3&!HzK`g!Hz[0J!Hzk^.!Hz{-o!H{-ZR!H{=+6!H{LWw!H{](Z!H{lU>!H{|&!"; }
+  if i == 8 { return "!H|.Rc!H|>#F!H|MP*!H|]}k!H~?pg!H~O@J!H~_n.!H~o=o!H~~kR!I!1;6!I!@hw!I!P8Z!I!`f>!I!p6!!I#!cc!I#23F!I#Aa*!I#Q0k!I.{4*!I/-ak!I/=1N!I/L_2!I/].s!I/l[V!I/|,:!I0>)_!I0MVB!I0^'&!I0mSg!I0}$J!I1/Q.!I1>~o!I1NNR!I1^|6!I1nKw!I1}yZ!I20I>!I2?w!!I2OFc!I2_tF!I2oD*!I2~qk!I31AN!I3@o2!I3P>s!I3`lV!I3p<:!I4!i{!I429_!I4AgB!I4Q7&!I4adg!I4q4J!I5#b.!I531o!I5B_R!I6;oB!I6K?&!I6Zlh!I6s$k!I7%QN!I75!2!I7DNs!I7l4Z"; }
+  if i == 9 { return "!I7{b>!I85wB!I8EG&!I8eDJ!I8tr.!I9'Ao!I96oR!I9F?6!I9Ulw!I9f<Z!I9uj>!I:(:!!I:7gc!I:G7J!I:vbR!I;H/V!I;W]:!I;h,{!I;wY_!I<**B!I<9W&!I<I'g!I<XTM!I=#:2!I=YLZ!I>+wc!I>;GF!I@dzN!^gshp!_to1f!`&]wv!`6lUH!`7mM]!`90C,!`9o=p!as{ge!de4g1!xj%BQ#3Y<c[#3^`@d#3c%{l#3gHXZ#3gX)?#3gx&c#3h2;h#3hQ91#3hx{z#3kl6|#3p1ql#3pI)r#3pxS~#3qb7,#3tTNt#3tldz#3u6Ic#3uetg#3v'r4#3xx-7#3}=h?#4$aEG#4)'#O#4-I^W#41m;`#46Qt."; }
+  if i == 10 { return "#4;F|>#4@<'N#4E1/_#4J&7o#4Nx?g#8QgX["; }
+  return "";
+}
+// lower: 658 records, 2233 codepoints
+fn uni_i_lower_chunk(i: i64) -> &str {
+  if i == 0 { return "!!*1(#!!17L{!!4i`n!!6s8A!!7[xF!!7lH*!!7{uk!!8.EN!!8=s2!!8MBs!!8]pV!!8m@:!!8|m{!!9/=_!!9>kB!!9N;&!!9^hg!!9n8J!!9}f.!!:05o!!:?cR!!:O36!!:_`w!!:o0Z!!:~^>!!;1.!!!;@Zc!!;P+F!!;`X*!!;p(k!!<!UN!!<2&3!!<I;6!!<Xhw!!<i8Z!!<xf>!!=+6!!!=:cc!!=J3F!!=Ya+!!=qv.!!>$Eo!!>3sR!!>CC6!!>Rpw!!>c@Z!!>rn>!!?%>!!!?4kc!!?D;F!!?Si*!!?d8k!!?sfN!!@&62!!@5cs!!@E3V!!@Ta:!!@e0{!!@t^_!!A'.B!!A6[&!!AF+g!!AUXJ!!AmnN"; }
+  if i == 1 { return "!!A}>2!!B/ku!!BVPZ!!Bf~>!!B~6B!!C@3h!!Co^o!!D)ss!!DHq<!!DpV!!!E*l&!!E:;g!!EIiJ!!Ea~N!!EqN3!!F+d6!!FBy:!!Fbv_!!FrFB!!G,[G!!GKXm!!H5;w!!HLP{!!Hdg!!!Ht6c!!I&dF!!I64*!!IEak!!IU1N!!Ie_2!!Iu.s!!J'[W!!J>qZ!!JNA>!!J^o!!!Jn>c!!J}lF!!K0<*!!K?ik!!KO9N!!K_g3!!K~dV!!L14:!!LP1_!!L`_B!!Lp/&!!M![g!!M2,J!!MAY.!!MQ)o!!MaVR!!Mq'6!!N#Sw!!N3$Z!!NBQ>!!NR!!!!NbNc!!Nq|F!!O$L*!!O3yk!!OCIN!!ORw2!!OcFs!!OrtV"; }
+  if i == 2 { return "!!P%D:!!P4q{!!PDA_!!PSoB!!Pd?&!!Pslg!!Q&<J!!Q5j.!!QE9u!!R.y{!!RF2#!!R^G&!!S(,k!!S7YN!!SG*2!!SVVs!!Sg(>!!Y](4!!m/PJ!!m>~.!!m^{R!!m}xy!!ohS6!!r,A@!!u/)O!!uUl8!!uuiZ!!v(9>!!v7g!!!vG6c!!vVdF!!vg4*!!vvak!!w)1N!!w8_2!!wH.s!!wW[V!!wh,>!!x9VB!!xPlF!!xi$K!!}6GE!#$Alw!#$Q<Z!#$aj>!#$q:!!#%#gc!#%37F!#%Be*!#%R4k!#%bbN!#%r22!#&$_s!#&4/V!#&C]:!#&S,{!#&cY_!#&s*B!#'%W&!#'t!R!#(&O6!#(5|w!#(ELZ!#(Tz>"; }
+  if i == 3 { return "!#(eJ!!#(twc!#)'GF!#)6u*!#)FDk!#)UrN!#)fB2!#)uos!#*(?V!#*7m:!#*G<{!#*Vj_!#*g:B!#*vh&!#+)7g!#+8eJ!#+H5.!#+Wbo!#+h2R!#+w`6!#,*/w!#,9]Z!#,Pr_!#,aBB!#,pp&!#-#?g!#-2mJ!#-B=.!#-Qjp!#-j!s!#-yOV!#.+}:!#.;L{!#.Jz_!#.ZJB!#.jx&!#.zGg!#/,uJ!#/<E.!#/Kro!#/[BR!#/kp6!#/{?w!#0-mZ!#0==>!#0Lk!!#0]:c!#0lhF!#0|8*!#1.ek!#1>5N!#1Mc2!#1^2s!#1m`V!#1}0:!#2/]{!#2?-_!#2NZB!#2_+&!#2nWg!#2~(J!#30U.!#3@%o!#3ORR"; }
+  if i == 4 { return "!#3`#6!#3oOw!#3~}Z!#41M>!#4@{!!#4PJc!#4`xF!#4pH*!#5!uk!#52EN!#5As2!#5QBs!#5apV!#9m9&!%y7OP!%}#we!&a7i/!(a&;o!(knDf!(tnrZ!(v!:d!)$K=_!)$ZkB!)$k;&!)$zhg!)%-8J!)%<f.!)%L5o!)%[cR!)%l36!)%{`w!)&.0Z!)&=^>!)&M.!!)&]Zc!)&m+F!)&|X*!)'/(k!)'>UN!)'N&2!)'^Rs!)'n#V!)'}P:!)(/}{!)(?M_!)(N{B!)(_K&!)(nxg!)(~HJ!))0v.!))@Eo!))OsR!))`C6!))opw!)*!@Z!)*1n>!)*A>!!)*Pkc!)*a;F!)*pi*!)+#8k!)+2fN!)+B62!)+Qcs"; }
+  if i == 5 { return "!)+b3V!)+qa:!),$0{!),3^_!),C.B!),R[&!),c+g!),rXJ!)-%).!)-4Uo!)-D&R!)-SS6!)-d#w!)-sPZ!).%~>!).5N!!).D{c!).TKF!).dy*!).tHk!)/&vN!)/6F2!)/Ess!)/UCV!)/eq:!)/u@{!)0'n_!)07>B!)0Fl&!)0V;g!)0fiJ!)0v96!)1gaZ!)1w1>!)2)_!!)29.c!)2H[F!)2X,*!)2hXk!)2x)N!)3*V2!)3:&s!)3ISV!)3Y$:!)3iP{!)3x~_!)4+NB!)4:|&!)4JKg!)4YyJ!)4jI.!)4yvo!)5,FR!)5;t6!)5KCw!)5ZqZ!)5kA>!)5zo!!)6->c!)6<lF!)6L<*!)6[ik!)6l9N!)6{g2"; }
+  if i == 6 { return "!)7.6s!)7=dV!)7M4:!)7]a{!)7m1_!)7|_B!)8//&!)8>[g!)8N,J!)8^Y.!)8n)o!)8}VR!)90'6!)9?Sw!)9O$Z!)9_Q>!)9o!*!);9[|!)<YQU!)=zG-!)?=<`!)@^29!)A~'n!)C@zK!)Daoz!)F$eQ!)GDZ)!)HeOZ!)I6z`!)IuuJ!)J7rq!)JVp7!)KH:f!)Kwel!)Li0A!)N;RT!)NZOx!)fpSw!)g2Q?!)gY7&!)i{$k!)jDgR!)jlL:!)k&b?!)ku,n!)lV'V!)q,2B!,B%n-!,F15_!,FP3'!,FhH*!,Fwuk!,G*EN!,GQ+6!,GaWx!,Gxn#!,Hq}k!,I$MN!,I3{2!,ICJs!,IRxV!,IcH:!,Iru{!,J%E_"; }
+  if i == 7 { return "!,J4sB!,JDC&!,JSpg!,Jd@J!,Jsn.!,K&=o!,K5kR!,KE;6!,KThw!,Ke8Z!,Ktf>!,L'6!!,L6cc!,LF3F!,LUa*!,Lf0k!,Lu^N!,M(.2!,M7Zs!,MG+V!,MVX:!,Mg({!,MvU_!,N)&B!,N8S&!,NH#g!,NWPJ!,Ng~.!,NwMo!,O){R!,O9K6!,OHxw!,OXHZ!,Ohv>!,OxF!!,P*sc!,P:CF!,PIq*!,PY@k!,PinN!,Py>2!,Q+kt!,QrN!!,R${c!,RKaJ!,STAC!,Vo>R!,W@iZ!Hy$%o!Hy3RR!HyC#6!HyROw!Hyb}Z!HyrM>!Hz${!!Hz4Jc!HzCxF!HzSH*!Hzcuk!HzsEN!H{%s2!H{5Bs!H{DpV!H{T@:"; }
+  if i == 8 { return "!H{dm{!H{t=_!H|&kB!H|6;&!H|Ehg!H|U8J!H|ef.!H~GX*!H~W(k!H~gUN!H~w&2!I!)Rs!I!9#V!I!HP:!I!W}{!I!hM_!I!w{B!I#*K&!I#9xg!I#IHJ!I#Xv.!I/%yJ!I/5I.!I/Dvo!I/TFR!I/dt6!I/tCw!I0&q]!I0Eo!!I0U>c!I0elF!I0u<*!I1'ik!I179N!I1Fg2!I1V6s!I1fdV!I1v4:!I2(a{!I281_!I2G_B!I2W/&!I2g[g!I2w,J!I3)Y.!I39)o!I3HVR!I3X'6!I3hSw!I3x$Z!I4*Q>!I4:!!!I4INc!I4X|F!I4iL*!I4xyk!I5+IN!I5:w2!I5JFs!I5Yt^!I6CVc!I6S'F!I6k<J!I6zj."; }
+  if i == 9 { return "!I7-9o!I7<gR!I7L76!I7sy{!I8&I_!I8=_c!I8M/H!I8m,k!I8|YN!I9/*2!I9>Vs!I9N'V!I9^T:!I9n${!I9}Q_!I:0!B!I:?O&!I:nz.!I;@G6!I;Otw!I;`DZ!I;or>!I<!B!!I<1oc!I<A?F!I<Pm*!I<xQo!I=+!R!I=b4{!I=qb_!I>$2B!I>3`&!I>C/g!I@lbo!IA.`6!J*?AX!J.B~w!J/cu9!]jwO}!]lQZV!^jVR|!_x3t^!`*!]n!`:)R}!`;*K4!`<J@a!`=,;G!ayB<}!dguQ=!xlf-^#3[N#`#3`q^T#3aRXK#3e7;p#3iYvb#3j$[F#3j4,0#3js&}#3m}T##3rC2+#3vfm3#3{,J;#4!O(C#4&rcK"; }
+  if i == 10 { return "#4+8@S#4/Z{[#43~Xf#48d42#4:uQ##4=X<B#4?jY3#4BMDR#4D_bC#4GBLc#4ISjS#4L7Ts#4NHrd#4O#(*#62<fx#635vr#65G6h#8TYqK"; }
+  return "";
+}
+// mark: 310 records, 2450 codepoints
+fn uni_i_mark_chunk(i: i64) -> &str {
+  if i == 0 { return "!!c]VA!#'5'm!#=x_.!#Aln_!#A|>C!#B6SG!#BMiJ!#HZ~y!#MWoV!#Pc?6!#Y<*i!#Z%jt!#Zde[!#Z{zb!#_8x6!#aq{<!#kk[0!#qXt.!#s,9>!#u5o%!#u]So!#vM|8!#vmy_!#zqY@!$#0G=!$'CTr!$)M-_!$0khX!$1-f/!$2ep]!$40MO!$6iP<!$;f@k!$;unT!$<_P[!$<~N$!$>!F2!$>xV#!$A<Cg!$ASXm!$FPI>!$F`w&!$GIY/!$GiVT!$H;$Z!$Jt'G!$K=j.!$L>b@!$Q;Qo!$QK!Y!$R4ba!$RS`(!$TMh'!$VOWK!$W)jq!$]&ZB!$]6+,!$]|k3!$^>hX!$_03(!$`8pW!$byZc!$g~3Z!$h`.D"; }
+  if i == 1 { return "!$i!+j!$j*i:!$mT6V!$rXlF!$ri<0!$sJ6u!$sj4=!$tcD+!$ul$[!$xG'H!$}Ctw!$}SDa!$~5?H!$~T<n!%!ML[!%#V-/!%$~h&!%&*GY!%+'8+!%+>M4!%+}Gy!%,?EA!%-H%o!%.A5`!%0z8L!%7*Mo!%7Q3[!%8+F!!%8:sj!%:L3h!%?h~_!%@#6i!%AZAE!%JS*2!%Jk?>!%LM28!%S4Z#!%U^0*!%Um]k!%U}-N!%VFp7!%Zbf1!%]L@;!%^&Rm!%_'K9!%bpsR!%kAvr!%n{q^!%o]lH!%o|im!%pFNX!%q7w%!%r`T%!%si4J!%tbD=!&S3Z4!'G']=!'IhGH!'LK2S!'O.z`!'Tb}z!'X/Js!']#Zu!']BX:"; }
+  if i == 2 { return "!'g<9?!'j>~o!'t@GA!'ua<v!(,,v2!(1@{l!(2:.o!(4s1>!(8~Va!(?f!6!(D+]J!(HfON!(JP*e!(M;Z>!(S)s?!(X=xz!(gjdX!(h,b2!(j69_!(jmL*!(k'b0!({}#f!)a{L*!,R,d(!,_7b.!,gFh5!-;e*h!-E'U?!H|u5r!H}>x`!I#q.3!I*h&d!IAmZ!!IB/WF!IBV=.!IDX-R!IEAmZ!ILH5p!IPkq+!ITOSG!IW+V!!IZES^!I^1'2!Ib{Fv!Ig9<h!IkLJ!!Iq2zl!IsD:c!It-zp!Ix)s4!I|T8Z!I|df@!I}.K'!I}e^O!I}|sR!J$Q)2!J%BP[!J9E?M!J:/!S!]mJkB!^NU'5!^Q8oA!_HNV2!_[X5."; }
+  if i == 3 { return "!_i5^B!a=3#y!a=Q~?!a>,3j!aAmt(!aBG)N!aPDG7!b$iW9!bEa'7!bLV|i!bRe58!bWik%!bcDEq!bh)~L!bllXk!bm&np!bn'g%!br3/0!bscQ>!bxwVu!b|4TW!b~eot!c%Y!s!c&b`H!c*}U;!c,oun!c-9ZS!c51KA!c6anN!c6y&R!cD7IY!cG!y~!cK|jO!cL7!X!cL}b`!cM?`(!cN@W6!cO9h'!cOXeP!cPJ/{!cb#P[!ceL{c!clCtI!d$o?}!d%X#.!d(ZhW!d/b0{!d:%Sc!dC]7D!dZJU]!dq?d|!dqvwC!dr8tj!dr`YN!drp*3!d~s?}!e!]#,!e#MJR!e%v}d!e*-.(!e*l(n!e+l}{!e,^HT!e1JiI"; }
+  if i == 4 { return "!eTsRj!eU]5v!e^5)C!e`/1;!ekX4O!elAtV!elQD;!eliYD!emJT*!es)?J!esWjO!esp!V!f4LP~!f5U1O!f5mFR!f9xl]!f:j7*!k3FY_!k3}m8!w~`C:!x'&vT!y#paJ!y$#1e!y)76f!y0ED:!y1F<K#.-Gtx#2IUj[#2MYJ(#2~02F#2~o-3#3#!R)#3#pzT#3&{JE#33hC8#5!Un4#5'R^`#5,Gf>#5-`sR#5/Y{V#50,Hi#6Gowy#6HPro#6J+}@#6Jjx'#6K%0.#6Ss0Z#6bHia#7%VUN#7*k[)#7Us~1#8Mcx]#8WM+}+-VX1M"; }
+  return "";
+}
+// space: 10 records, 25 codepoints
+fn uni_i_space_chunk(i: i64) -> &str {
+  if i == 0 { return "!!!hb2!!$bj.!!-3m:!!/Lr_!':j1N!)OKxP!)Rn^?!)SGpg!)WKPJ!-82u*"; }
+  return "";
+}
+// lower_map: 667 records, 1432 codepoints
+fn uni_i_lower_map_chunk(i: i64) -> &str {
+  if i == 0 { return "!!1:gxw!!O!R!B!!TXwa:!!^zf1O!!_HnSW!!_tvv`!!`C!;h!!`o*^p!!a=3#x!!ai;F#!!b7Ci+!!bcL.3!!c1TP;!!c]]sC!!d+f8K!!dVnZS!!e%v}[!!eQ!Bd!!e}*el!!fK3*t!!fw;L|!!gECp'!!gqL5/!!h?TW7!!hk]z?!!i9f?G!!ienbO!!j`!I`!!k.*lh!!kY31p!!l=ne|!!liw+'!!m8!M/!!md*p7!!n235?!!n^;WG!!o,CzO!!oWL?W!!p<*sd!!ph38l!!q6;Zt!!qbC}|!!r0LC'!!r[Tf/!!s*^+7!!sUfM?!!t$npG!!tOw5O!!t|!WW!!uJ*z`!!uv3?h!!vD;bp!!vpD'x!!w>LJ#!!wjTm+!!x8^23!!xdfT;!!y2nwC!!y^w<K!!z-!_S!!zX+$[!!{'3EE!!{<fWh!!{hnzp"; }
+  if i == 1 { return "!!|6w?x!!}1+*D!!}F^9/!!}rf[7!!~@o#T!!~VD2C!#!%]'C!#!PTwS!##53NQ!##Jfau!##a;rz!##vo$l!#$DwI+!#$ZLZ1!#%)T}=!#%?+1?!#%T^@+!#&No*U!#&eD;[!#'3L^e!#'I!mK!#'u+2S!#(C3T[!#(o;z(!#)'o+h!#)RwP4!#*7U$|!#*c^IH!#*y3X+!#+GKM7!#+sD@;!#,ALcC!#,mU*n!#-&+9O!#-};~`!#/q^N$!#0*3`'!#0U<%0!#0ko63!#19wX<!#1OLj?!#1{U/G!#2I^QO!#2uftW!#3Co9`!#3ow[h!#4>!~p!#4j+Cx!#583g#!#5yo=/!#6Gw`7!#6t#%?!#7B+GG!#7n3jO!#8<</W!#8hDQ`!#96Lth!#9bU9p!#:F3m}!#:[g!#!#;*oD+!#;Uwf-!#;lLwZ!#<%#,;"; }
+  if i == 2 { return "!#<P+NC!#<|3qK!#=J<6S!#=vDX[!#>DL{d!#>pU@l!#?>^ct!#?jg(|!#@8oK'!#@dwn/!#A3#37!#A_+U?!#B-3xG!#BX<=O!#C'D`W!#CRM%`!#C~UGh!#DL^jp!#Dxg/x!#EFoPX!#Erwu+!#FA#:3!#Fm+];!#G;4!C!#Gg<DK!#H5DgS!#HaM,[!#I/UNd!#IZ^ql!#KO$ZM!#KeUR3!#L3^sO!#LI5BZ!#M-o]K!#MXw}G!#MoM4?!#N(#EE!#N=UU`!#Ni^xh!#O7g=p!#Oco`x!#P1x&#!$8*,i[!$8U5.d!$9OEst!$;Y=UR!$=8,p}!$=dT3K!$>^E{R!$?,^n=!$?pm_R!$D&<+g!$N@yCo!$PJq%/!$PvyG7!$QE$j?!$Qq-/G!$R?5QO!$Rk=tW!$S9F9`!$SeN[h!$T3V~p!$T_`Cx!$U-hg#"; }
+  if i == 3 { return "!$UXq,+!$W!-5c!$WchjO!$X1q/O!$XGF@[!$Y,Cpe!$Yp3g2!$^ZZMN!$q=%7'!$qi-Y/!$r75|7!$rc>A?!$s1FdG!$s]O)O!$t+WKW!$tV`n`!$u%i3h!$uPqUp!$u|yxx!$vK%>#!$vw-a+!$wE6&3!$wq>H;!$x?FkC!$xkO0K!${-z!t!${Y%D|!$|(-h'!$|S6-/!$}!>O7!$}MFr?!$}yO7G!$~GWYO!$~s`|W!%!AiA`!%!mqdh!%#;z)p!%#h%Kx!%$6-o#!%$b64+!%%0>V3!%%[Fy;!%&*O>C!%&UWaK!%'$a&S!%'OiH[!%'{qkd!%(Iz0l!%(v%Rt!%)D-u|!%)p6;'!%*>>^/!%*jG#E!%+!z4;!%+N%VC!%+z-yK!%,H6>S!%,t>a[!%-BG&d!%-nOHl!%.R-|x!%.~6B#!%/L>e+!%/xG*3"; }
+  if i == 4 { return "!%0FOL;!%0rWoC!%1@a4K!%1liVS!%2:qy[!%2fz>d!%35%al!%3a.&t!%4/6H|!%4Z>l'!%5)G1/!%5TOS7!%6#Wv?!%6Na;G!%6zi^O!%7Hr#W!%7tzE`!%8C%hh!%8o.-p!%9=6Ox!%9i>s#!%:7G8+!%:cOZ3!%;1W};!%;]aBC!%<+ieK!%<Vr*S!%=%zL[!%=Q%od!%=}.4l!%>K6Vt!%>w>y|!%?EG?'!%?qOb/!%@?X'7!%@kaI?!%A9ilG!%Aer1O!%B3zSW!%B`%v`!%C..;h!%CY6^p!%D(?#x!%DSGF#!%E>:xF!,ojy$*!,xp};&!,z99E>!.kd}J2!.~?,do!4ZMkDk!4eyY;w!5TWLP;!5U&TsC!5UQ^8K!5U}fZS!5VKn}[!5VwwBd!5WF!el!5Wr+*t!5X@3L|!5Xl;p'!5Y:D5/!5YfLW7"; }
+  if i == 5 { return "!5Z4Tz?!5Z`^?G!5[.fbO!5[Yo'W!5](wI`!5]T!lh!5^#+1p!5^N3Sx!5^z;w#!5_HD<+!5_tL_3!5`BU$;!5`n^FC!5a<fiK!5aho.S!5b6wP[!5bc!sd!5c1+8l!5c]3Zt!5d+;}|!5dVDC'!5e%Lf/!5ePU+7!5e|^M?!5fJfpG!5fvo5O!5gDwWW!5gq!z`!5h?+?h!5hk3bp!5i9<'x!5ieDJ#!5j3Lm+!5j_U23!5k-^T;!5kXfwC!5l'o<K!5lRw_S!5m!#$[!5mM+Fd!5my3il!5nG<.t!5nsDP|!5oALt'!5omU9/!5p;^[7!5pgf~?!5q5oCG!5qawfO!5r0#+W!5r[+M`!5s*3ph!5sU<5p!5t$DWx!5tOL{#!5t{U@+!5uI^c3!5uug(;!5vCoJC!5vowmK!5w>#2S!5wj+T[!5x83wd!5zW]sC"; }
+  if i == 6 { return "!5{&g/7!5{QoQ?!5{}wtG!5|L#9O!5|x+[W!5}F3~`!5}r<Ch!5~@Dfp!5~lM+x!6!:UN#!6!f^q+!6#4g63!6#`oX;!6$.w{C!6$Z#@K!6%)+cS!6%T4([!6&#<Jd!6&NDml!6&zM2t!6'HUT|!6't^x'!6(Bg=/!6(no`7!6)<x%?!6)i#GG!6*7+jO!6*c4/W!6+1<Q`!6+]Dth!6,+M9p!6,VU[x!6-%_!#!6-PgD+!6-|og3!6.Jx,;!6.w#NC!6/E+qK!6/q46S!60?<X[!60kD{d!619M@l!61eUct!623_(|!62_gK'!63-on/!63Xx37!64(#U?!66H^mR!6:1%lo!6=w+fw!6A_ocZ!6EG6bw!6ID_H2!6Ipgk:!6J>p0B!6JjxRJ!6Lv#Xc!6TFMR*!6X/4Nk!6[txKN!6`[^P!!6a*frD!6aU_hM"; }
+  if i == 7 { return "!6dDdI8!6e>Ee1!6h-+IF!6hX3kN!6kroF*!6l@wh&!6llp^W!6oZUAN!6p)^dX!6pTVZ9!7YA,xY!7Z;=VC!7ZPpie!7]/a&.!7gz<qJ!7p,r&C!9w{nw]!>a!H=>!>wFs8;!>wrzAW!>x+PAy!>xA%dp!>y%bSW!>yPjv`!>y|s;h!>zJzD_!>zaOV%!>zw%gd!>{/Wxi!>{ZbW'!>|?@.3!>~IF!d!>~u@1`!?!CHSh!?!oPvp!?#=Y;x!?#ib_#!?$7k$+!?$csF3!?%1{i;!?%^'.C!?&,/PK!?&W7sS!?'&@8[!?'QHZd!?'}P}l!?(KYBt!?(wbe|!?)Ek+'!?)qsM/!?*?{p7!?*l'5?!?+:/WG!?+f7zO!?,4@?W!?,`Hb`!?-.Q'h!?-YYIp!?.(blx!?.Sk2#!?/!sT+!?/M{w3!?/z'<;!?0H/_C"; }
+  if i == 8 { return "!?0t8$K!?1B@FS!?1nHi[!?2<Q.d!?2hYPl!?36bst!?3bk8|!?40s['!?4[{~/!?5+'C7!?5V/f?!?6%8+G!?6P@MO!?6|HpW!?7JQ5`!?7vYWh!?8Dbzp!?8pk?x!?:zb~?!?;HkCG!?<XQ<[#2A.64l#2AY>Vt#2B(Fy|#2BSO?'#2C!Wb/#2CMa'7#2CyiI?#2DGqlG#2Dsz1O#2EB%SW#2En-v`#2F<6;h#2Fh>^p#2G6G#x#2GbOF##2H0Wi+#2H[a.3#2I*iP;#2IUqsC#2J$z8K#2JP%ZS#2J|-}[#2KJ6Bd#2P-.'W#2PX6I`#2Q'>lh#2QRG1p#2Q~OSx#2RLWw##2Rxa<+#2SFi_3#2Srr$;#2T@zFC#2Tm%iK#2U;..S#2Ug6P[#2V5>sd#2w'P([#2wRXJd#2w~aml#2xLj2t#2xxrT|#2yFzx'"; }
+  if i == 9 { return "#2ys&=/#2zm7%?#2{;?GG#2{gGjO#2|5P/W#2|aXQ`#2}/ath#2}Zj9p#2~)r[x#2~T{!##3!$&D+#3!O.g3#3!{7,;#3#I?NC#3#uGqK#3$CP6S#3$oXX[#3%=a{d#3%ij@l#3&7rct#3&c{(|#3'2&K'#3'^.n/#3(,737#3(W?U?#3)&GxG#3)QP=O#3)}X`W#3*Kb%`#3*wjGh#3+Erjp#3+q{/x#3.I{3G#3.v&UO#3/D*hR#3/Yb,[#30(jNd#30Srql#31!{6t#31N&X|#32^jR3#33,muc#33nPKG#34<XnO#356jU`#35brxh#360{=p#36]&`x#37+/&##37V7H+#38%?k3#38PH0;#38|PRC#39JXuK#39v]:_#3:/2KW#3:De]`#3:Z:nn#3:pn!o#3;>vEL#3;TKV8#3;j~hQ#3<#Y&!#3<9/,|"; }
+  if i == 10 { return "#3<e7O'#3=3?r/#3=_H77#3>-PY?#3>XX|G#3?'bAO#3?RjdW#3?~s).#3@7C:p#3@Lw;.#3@cP]l#3A1Y!t#3BmH>3#3D5bHK#3DajkS#3KMY0l#m9d!Lk#pIiX;o#ps|wyc#qCuKC^#qFd`Rz#qJK&Z)#qL>V_z#u|EIgB#}s;JSg$X`e[@k%L_wOiL"; }
+  return "";
+}
+// upper_map: 678 records, 1423 codepoints
+fn uni_i_upper_map_chunk(i: i64) -> &str {
+  if i == 0 { return "!!8i4qZ!!LEnC=!!VO|x&!!]*DX{!!^e2~h!!_3;BQ!!__CeY!!`-L*b!!`XTLj!!a']or!!aRf4z!!a~nW%!!bLvz-!!by!?5!!cG*b=!!cs3'E!!dA;IM!!dmClU!!e;L1^!!egTSf!!f5]vn!!faf;v!!g/n^~!!gZw$)!!h*!F1!!hU*i9!!i$3.A!!iO;PI!!i{CsQ!!jIL6*!!juTZb!!kC]}j!!kofBr!!lSCv~!!m!L<)!!mMT_1!!my^$9!!nGfFA!!nsniI!!oAw.Q!!on!PY!!pQ^'f!!p}fIn!!qKnlv!!qww1~!!rF!T)!!rr*w1!!s@3<9!!sl;_A!!t:D$I!!tfLFQ!!u4TiY!!u`^.b!!v.fPj!!vYnsr!!w(w8z!!wT![%!!x#*~-!!xN3C5!!xz;f=!!yHD+E!!ytLMM!!zBTpU!!zn^5^"; }
+  if i == 1 { return "!!{R;ij!!{~D.r!!|LLPz!!|c!_g!!|xTv1!!}]3J1!!~+;m9!!~lwCE!#!g++U!#$/D5n!#$q!k#!#%k3Q-!#&#fdz!#&zwKi!#'_T~M!#(-^CU!#(Xff^!#)=D<j!#*M+5~!#+1fj-!#,+wQ=!#,W!tE!#-;^JQ!#.5o2b!#.awUF!#0*3`%!#0?fq(!#0ko61!#1$DG4!#1OLj=!#1f!{@!#24+@I!#2`3cQ!#3.<(Y!#3YDJb!#4(Lmj!#4SU2r!#5!^Tz!#5Mfx%!#5d<+7!#62DN1!#6^Lq9!#7,U6A!#7W^XI!#8&f{Q!#8Qo@Y!#8}wcb!#9L#(j!#9x+Jr!#:[f~~!#:r<3$!#;@DU-!#<:U==!#<f^`E!#=4g%M!#=`oGU!#>.wj^!#>Z#/f!#?)+Qn!#?T3tv!#@#<9~!#@ND])!#@zM!1!#AHUD9"; }
+  if i == 2 { return "!#At^gA!#BBg,I!#BnoNQ!#C<wqY!#Ci#6b!#D7+Xj!#Dc3{r!#E1<@z!#F+M)-!#FVUK5!#G%^n=!#GPg3E!#G|oUM!#HJwxU!#Hw#=^!#IE+`f!#Iq4%n!#K{+d5!#L_x$Y!#MCDnM!#NS+gb!#O!4,j!#OM<Nr!#OyDqz!#PGM7%!#P^$b=!#PsVs>!#Q,-'D!#QA^yy!#QW4.$!#R&K}n!#Rgx'<!#S6#IC!#SKZ]Y!#TEgBU!#T[AUj!#U*Dv`!#UUR=V!#Ul(Nw!#V:+or!#VO_#t!#Vf97*!#V{hb%!#W4AY/!#Wux./!#XD$lC!#XYUb9!#Y>48D!#[2W#^!#[t4;m!#]BAa-!#]Wooy!#^R(Y(!#^hUi0!#^~+{n!#_6nZz!#_bgQx!#a+#ZW!#ca(`l!#cvZqm!$.#_m_!$8?_z^!$8kh?f!$9ey'v"; }
+  if i == 3 { return "!$:`Kku!$F.psm!$FDf%9!$GA:W6!$K<pzp!$KSg$J!$M]=lw!$Ms#M`!$NVNT,!$Nm$f5!$Og5MO!$O|h_L!$P5=q!!$PaF61!$Q/NX9!$QZV{A!$R)`@I!$RThcQ!$S#q(Y!$SNyJb!$S{$mj!$TI-2r!$Tu5Tz!$UC=x%!$UoF=-!$V'yM8!$V=N_B!$VS$qA!$ViW$&!$W7`FB!$Wy={Q!$X]yQ^!$f,(F2!$mVoSw!$qRWH)!$q~`k1!$rLi09!$rxqRA!$sFyuI!$ss%:Q!$tA-]Y!$tm6!b!$u;>Dj!$ugFgr!$v5O,z!$vaWO%!$w/`r-!$wZi75!$x)qY=!$xTy|E!$y$%AM!${CO3v!${oWU~!$|=`y)!$|ii>1!$}7qa9!$}cz&A!$~2%HI!$~^-kQ!%!,60Y!%!W>Rb!%#&Fuj!%#QO:r!%#}W]z"; }
+  if i == 4 { return "!%$Ka#%!%$wiE-!%%Eqh5!%%qz-=!%&@%OE!%&l-rM!%':67U!%'f>Y^!%(4F|f!%(`OAn!%).Wdv!%)Ya)~!%*(iL)!%*Sqo1!%+8OE=!%+dWhE!%,2a-M!%,^iOU!%-,qr^!%-Wz7f!%.'%Yn!%.<Wkd!%.ha0z!%/6iS%!%/bqv-!%00z;5!%0]%^=!%1+.#E!%1V6EM!%2%>hU!%2PG-^!%2|OOf!%3JWrn!%3va7v!%4DiY~!%4pq})!%5>zB1!%5k%e9!%69.*A!%6e6LI!%73>oQ!%7_G4Y!%8-OVb!%8XWyj!%9'a>r!%9Riaz!%9~r'%!%:LzI-!%:y%l5!%;G.1=!%;s6SE!%<A>vM!%<mG;U!%=;O^^!%=gX#f!%>5aEn!%>aihv!%?/r-~!%?ZzP)!%@*%s1!%@U.89!%A$6ZA!%AO>}I!%A{GBQ"; }
+  if i == 5 { return "!%BIOeY!%BuX*b!%CCaLj!%Coior!%D=r4z!%DizW%!%PTKmJ!,{$zpF!-(OigR!/#3N4!!4V^}[X!4VtRm^!4W-(~k!4WBk`T!4WndTx!4X'9g&!4X<lxb!4XRG#8!54{r`J!55v!b$!59t?Uw!5Tn!b=!5U<+'E!5Uh3IM!5V6;lU!5VbD1^!5W0LSf!5W[Tvn!5X*^;v!5XUf^~!5Y$o$)!5YOwF1!5Y|!i9!5ZJ+.A!5Zv3PI!5[D;sQ!5[pD8Y!5]>LZb!5]jT}j!5^8^Br!5^dfez!5_2o+%!5_^wM-!5`-!p5!5`X+5=!5a'3WE!5aR;zM!5a~D?U!5bLLb^!5bxU'f!5cF^In!5crflv!5d@o1~!5dlwT)!5e;!w1!5eg+<9!5f53_A!5fa<$I!5g/DFQ!5gZLiY!5h)U.b!5hT^Pj!5i#fsr!5iNo8z"; }
+  if i == 6 { return "!5izw[%!5jI!~-!5ju+C5!5kC3f=!5ko<+E!5l=DMM!5liLpU!5m7U5^!5mc^Wf!5n1fzn!5n]o?v!5o+wb~!5oW#()!5p&+J1!5pQ3m9!5p}<2A!5qKDTI!5qwLwQ!5rEU<Y!5rq^_b!5s?g$j!5skoFr!5t9wiz!5tf#/%!5u4+Q-!5u`3t5!5v.<9=!5vYD[E!5w(L~M!5wSUCU!5x!^f^!5xMg+f!5yt#5C!5{<<@9!5{hDcA!5|6M(I!5|bUJQ!5}0^mY!5}[g2b!5~*oTj!5~Uwwr!6!%#<z!6!P+`%!6!|4%-!6#J<G5!6#vDj=!6$DM/E!6$pUQM!6%>^tU!6%jg9^!6&8o[f!6&dw~n!6'3#Cv!6'_+f~!6(-4,)!6(X<N1!6)'Dq9!6)RM6A!6)~UXI!6*L^{Q!6*xg@Y!6+Focb!6+rx(j!6,A#Jr"; }
+  if i == 7 { return "!6,m+mz!6-;43%!6-g<U-!6.5Dx5!6.aM==!6//U`E!6/Z_%M!60)gGU!60Toj^!61#x/f!61O#Qn!61{+tv!62I49~!62u<])!63CE!1!63oMD9!64=UgA!64T<@B!68<a?_!6<%g9g!6?kM6J!6CRr5g!6GP<y!!6G|E>*!6HJMa2!6HvV&:!6K$_,R!6NiD1i!6O7lQD!6P1^<>!6P]f_c!6Q+o$Z!6QVwFq!6^h<#o!6b$g;A!6f8fz6!6i~Lvw!6k1$BI!7ccz6g!7kc#mk!7pBG7E!9~'!f4!>l8Y2B!>w]HI=!>xVWu/!>xm.)6!>y;7eY!>yg@*b!>z5HLj!>{q7i)!>|Ts?5!?!-sBb!?!X{ej!?#('*r!?#S/Lz!?$!7p%!?$M@5-!?$yHW5!?%GPz=!?%sY?E!?&AbbM!?&mk'U!?';sI^!?'g{lf"; }
+  if i == 8 { return "!?(6'1n!?(b/Sv!?)07v~!?)[@<)!?**H_1!?*UQ$9!?+$YFA!?+ObiI!?+{k.Q!?,IsPY!?,u{sb!?-D'8j!?-p/Zr!?.>7}z!?.j@C%!?/8Hf-!?/dQ+5!?02YM=!?0^bpE!?1,k5M!?1WsWU!?2&{z^!?2R'?f!?2~/bn!?3L8'v!?3x@I~!?4FHm)!?4rQ21!?5@YT9!?5lbwA!?6:k<I!?6fs_Q!?74|$Y!?7a'Fb!?8//ij!?8Z8.r!?9)@Pz!?;382A!?;_@TI!?<o'M^!??yD!!!?I!H8{!?JGbC6#2ACiEn#2Aoqhv#2B=z-~#2Bj%P)#2C8-s1#2Cd689#2D2>ZA#2D^F}I#2E,OBQ#2EWWeY#2F&a*b#2FQiLj#2F}qor#2GKz4z#2Gx%W%#2HF-z-#2Hr6?5#2I@>b=#2IlG'E#2J:OIM#2JfWlU"; }
+  if i == 9 { return "#2K4a1^#2K`iSf#2PBa8Y#2PniZb#2Q<q}j#2QhzBr#2R7%ez#2Rc.+%#2S16M-#2S]>p5#2T+G5=#2TVOWE#2U%WzM#2UPa?U#2U|ib^#2VJr'f#2w=&9^#2wi.[f#2x76~n#2xc?Cv#2y1Gf~#2y]P,)#2z+XN1#2{%j6A#2{PrXI#2{|z{Q#2|K&@Y#2|w.cb#2}E7(j#2}q?Jr#2~?Gmz#2~kP3%#3!9XU-#3!eax5#3#3j==#3#_r`E#3$-{%M#3$Y&GU#3%(.j^#3%S7/f#3&!?Qn#3&MGtv#3&yP9~#3'GX])#3'sb!1#3(AjD9#3(mrgA#3);{,I#3)h&NQ#3*6.qY#3*b76b#3+0?Xj#3+[G{r#3,*P@z#3.`PDI#3/.XgQ#3/p7=^#30>?`f#30jH%n#318PGv#31dXj~#32t?d5#34'&]I#34R/!Q"; }
+  if i == 10 { return "#34hb4*#35L?gb#35xH,j#36FPNr#36rXqz#37@b7%#37ljY-#38:r|5#38f{A=#395&dE#39a/)M#3<Nb=~#3<zja)#3=Hs&1#3=t{H9#3>C&kA#3>o/0I#3?=7RQ#3?i?uY#3@y&nn#3AG/3v#3C%{O5#3DK7YM#3Dw?|U#3Kd/An#5^Amg2#5e;t#&#mA4LEN#pS.Gac#p}AgAV#qM$eWO#qOpygl#qSW?nx#qUJpsl#v.DAWg#}ziuLJ$Xh6)9N%Lgt&'4"; }
+  return "";
+}
+
+// ---- internal core (shared by the three public surfaces) ----
+inline fn uni_i_digit92(c: i64) -> i64 {
+  let mut d: i64 = c - 33;
+  if c > 34 { d = d - 1; }
+  if c > 92 { d = d - 1; }
+  return d;
+}
+inline fn uni_i_dec(t: &str, off: i64, width: i64) -> i64 {
+  unsafe {
+    let mut v: i64 = 0;
+    let mut k: i64 = 0;
+    while k < width {
+      v = v * 92 + uni_i_digit92(load8(str_ptr(t), off + k));
+      k = k + 1;
+    }
+    return v;
+  }
+}
+inline fn uni_i_count(table: i64) -> i64 {
+  if table == 0 { return 659; }
+  if table == 1 { return 64; }
+  if table == 2 { return 646; }
+  if table == 3 { return 658; }
+  if table == 4 { return 310; }
+  if table == 5 { return 10; }
+  if table == 6 { return 667; }
+  if table == 7 { return 678; }
+  return 0;
+}
+inline fn uni_i_chunk(table: i64, i: i64) -> &str {
+  if table == 0 { return uni_i_alpha_chunk(i); }
+  if table == 1 { return uni_i_digit_chunk(i); }
+  if table == 2 { return uni_i_upper_chunk(i); }
+  if table == 3 { return uni_i_lower_chunk(i); }
+  if table == 4 { return uni_i_mark_chunk(i); }
+  if table == 5 { return uni_i_space_chunk(i); }
+  if table == 6 { return uni_i_lower_map_chunk(i); }
+  if table == 7 { return uni_i_upper_map_chunk(i); }
+  return "";
+}
+inline fn uni_i_rec(table: i64, idx: i64) -> i64 {
+  let mut width: i64 = 6;
+  if table >= 6 { width = 7; }
+  let chunk: &str = uni_i_chunk(table, idx / 64);
+  return uni_i_dec(chunk, (idx % 64) * width, width);
+}
+fn uni_i_valid(cp: i64) -> bool {
+  if cp < 0 { return false; }
+  if cp > 1114111 { return false; }
+  if cp >= 55296 { if cp <= 57343 { return false; } }
+  return true;
+}
+// table: 0 alpha, 1 digit, 2 upper, 3 lower, 4 mark, 5 space
+fn uni_i_in_class(table: i64, cp: i64) -> bool {
+  if uni_i_valid(cp) == false { return false; }
+  let mut lo: i64 = 0;
+  let mut hi: i64 = uni_i_count(table) - 1;
+  while lo <= hi {
+    let mid: i64 = (lo + hi) / 2;
+    let v: i64 = uni_i_rec(table, mid);
+    let start: i64 = v / 65536;
+    let end: i64 = start + v % 65536;
+    if cp < start { hi = mid - 1; }
+    if cp > end { lo = mid + 1; }
+    if cp >= start { if cp <= end { return true; } }
+  }
+  return false;
+}
+// table: 6 lower map, 7 upper map; unmapped/invalid returns cp itself
+fn uni_i_case(table: i64, cp: i64) -> i64 {
+  if uni_i_valid(cp) == false { return cp; }
+  let mut lo: i64 = 0;
+  let mut hi: i64 = uni_i_count(table) - 1;
+  while lo <= hi {
+    let mid: i64 = (lo + hi) / 2;
+    let v: i64 = uni_i_rec(table, mid);
+    let delta: i64 = v % 131072 - 65536;
+    let tmp: i64 = v / 131072;
+    let start: i64 = tmp / 128;
+    let end: i64 = start + tmp % 128;
+    if cp < start { hi = mid - 1; }
+    if cp > end { lo = mid + 1; }
+    if cp >= start { if cp <= end { return cp + delta; } }
+  }
+  return cp;
+}
+fn uni_i_is_alnum(cp: i64) -> bool {
+  if uni_i_in_class(0, cp) { return true; }
+  return uni_i_in_class(1, cp);
+}
+fn uni_i_is_word(cp: i64) -> bool {
+  if cp == 95 { return true; }
+  if uni_i_in_class(0, cp) { return true; }
+  if uni_i_in_class(1, cp) { return true; }
+  return uni_i_in_class(4, cp);
+}
+fn uni_i_utf8_len(cp: i64) -> i64 {
+  if uni_i_valid(cp) == false { return 0; }
+  if cp < 128 { return 1; }
+  if cp < 2048 { return 2; }
+  if cp < 65536 { return 3; }
+  return 4;
+}
+// Append one byte to a String-shaped owner (data/n/cap words).
+fn uni_i_push_byte(dstptr: i64, b: i64) -> bool {
+  unsafe {
+    let mut data: i64 = load64(dstptr, 0);
+    let n: i64 = load64(dstptr, 1);
+    let mut cap: i64 = load64(dstptr, 2);
+    if n + 1 > cap {
+      let mut ncap: i64 = cap * 2;
+      if ncap < 16 { ncap = 16; }
+      let nd: i64 = std_alloc(ncap);
+      if nd == 0 { return false; }
+      let c: i64 = memcpy(nd, data, n);
+      let fr: i64 = std_free(data);
+      data = nd;
+      cap = ncap;
+      store64(dstptr, 0, data);
+      store64(dstptr, 2, cap);
+    }
+    store8(data, n, b % 256);
+    store64(dstptr, 1, n + 1);
+    return true;
+  }
+}
+fn uni_i_push_cp(dstptr: i64, cp: i64) -> bool {
+  if cp < 128 { return uni_i_push_byte(dstptr, cp); }
+  if cp < 2048 {
+    if uni_i_push_byte(dstptr, 192 + cp / 64) == false { return false; }
+    return uni_i_push_byte(dstptr, 128 + cp % 64);
+  }
+  if cp < 65536 {
+    if uni_i_push_byte(dstptr, 224 + cp / 4096) == false { return false; }
+    if uni_i_push_byte(dstptr, 128 + (cp / 64) % 64) == false { return false; }
+    return uni_i_push_byte(dstptr, 128 + cp % 64);
+  }
+  if uni_i_push_byte(dstptr, 240 + cp / 262144) == false { return false; }
+  if uni_i_push_byte(dstptr, 128 + (cp / 4096) % 64) == false { return false; }
+  if uni_i_push_byte(dstptr, 128 + (cp / 64) % 64) == false { return false; }
+  return uni_i_push_byte(dstptr, 128 + cp % 64);
+}
+// dst is cleared first, then filled; src bytes are UTF-8 decoded with
+// string.prr semantics (invalid byte = one U+FFFD, advance 1).
+fn uni_i_case_bytes(srcdata: i64, srcn: i64, dstptr: i64, upper: i64) -> bool {
+  unsafe { store64(dstptr, 1, 0); }
+  let mut table: i64 = 6;
+  if upper == 1 { table = 7; }
+  let mut i: i64 = 0;
+  while i < srcn {
+    let (cp, adv) = utf8_decode_at(srcdata, srcn, i);
+    if uni_i_push_cp(dstptr, uni_i_case(table, cp)) == false { return false; }
+    i = i + adv;
+  }
+  return true;
+}
+fn uni_i_case_string(srcptr: i64, dstptr: i64, upper: i64) -> bool {
+  unsafe {
+    if srcptr == dstptr { return false; }
+    let data: i64 = load64(srcptr, 0);
+    let n: i64 = load64(srcptr, 1);
+    return uni_i_case_bytes(data, n, dstptr, upper);
+  }
+}
+
+// ---- English public surface ----
+fn unicode_is_alpha(cp: i64) -> bool { return uni_i_in_class(0, cp); }
+fn unicode_is_digit(cp: i64) -> bool { return uni_i_in_class(1, cp); }
+fn unicode_is_alnum(cp: i64) -> bool { return uni_i_is_alnum(cp); }
+fn unicode_is_space(cp: i64) -> bool { return uni_i_in_class(5, cp); }
+fn unicode_is_upper(cp: i64) -> bool { return uni_i_in_class(2, cp); }
+fn unicode_is_lower(cp: i64) -> bool { return uni_i_in_class(3, cp); }
+fn unicode_is_mark(cp: i64) -> bool { return uni_i_in_class(4, cp); }
+fn unicode_is_word(cp: i64) -> bool { return uni_i_is_word(cp); }
+fn unicode_to_lower(cp: i64) -> i64 { return uni_i_case(6, cp); }
+fn unicode_to_upper(cp: i64) -> i64 { return uni_i_case(7, cp); }
+fn unicode_utf8_len(cp: i64) -> i64 { return uni_i_utf8_len(cp); }
+fn unicode_version() -> &str { return "15.0.0"; }
+fn string_lowercase(src: &String, dst: &mut String) -> bool {
+  unsafe { return uni_i_case_string(ref_addr(src), ref_addr(dst), 0); }
+}
+fn string_uppercase(src: &String, dst: &mut String) -> bool {
+  unsafe { return uni_i_case_string(ref_addr(src), ref_addr(dst), 1); }
+}
+fn str_lowercase(t: &str, dst: &mut String) -> bool {
+  unsafe { return uni_i_case_bytes(str_ptr(t), t.len(), ref_addr(dst), 0); }
+}
+fn str_uppercase(t: &str, dst: &mut String) -> bool {
+  unsafe { return uni_i_case_bytes(str_ptr(t), t.len(), ref_addr(dst), 1); }
+}
+
+// ---- Bangla public surface ----
+কাজ ইউনিকোড_বর্ণ_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_in_class(0, cp); }
+কাজ ইউনিকোড_অঙ্ক_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_in_class(1, cp); }
+কাজ ইউনিকোড_বর্ণাঙ্ক_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_is_alnum(cp); }
+কাজ ইউনিকোড_ফাঁক_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_in_class(5, cp); }
+কাজ ইউনিকোড_বড়হাতের_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_in_class(2, cp); }
+কাজ ইউনিকোড_ছোটহাতের_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_in_class(3, cp); }
+কাজ ইউনিকোড_সংযোজক_চিহ্ন_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_in_class(4, cp); }
+কাজ ইউনিকোড_শব্দ_কি(cp: সংখ্যা) -> বুল { ফেরত uni_i_is_word(cp); }
+কাজ ইউনিকোড_ছোটহাতের_করো(cp: সংখ্যা) -> সংখ্যা { ফেরত uni_i_case(6, cp); }
+কাজ ইউনিকোড_বড়হাতের_করো(cp: সংখ্যা) -> সংখ্যা { ফেরত uni_i_case(7, cp); }
+কাজ ইউনিকোড_ইউটিএফ৮_দৈর্ঘ্য(cp: সংখ্যা) -> সংখ্যা { ফেরত uni_i_utf8_len(cp); }
+কাজ ইউনিকোড_সংস্করণ() -> &লেখা { ফেরত "15.0.0"; }
+কাজ নিজলেখা_ছোটহাতের_করো(src: &নিজলেখা, dst: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ { ফেরত uni_i_case_string(ধারের_ঠিকানা(src), ধারের_ঠিকানা(dst), 0); }
+}
+কাজ নিজলেখা_বড়হাতের_করো(src: &নিজলেখা, dst: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ { ফেরত uni_i_case_string(ধারের_ঠিকানা(src), ধারের_ঠিকানা(dst), 1); }
+}
+কাজ লেখা_ছোটহাতের_করো(t: &লেখা, dst: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ { ফেরত uni_i_case_bytes(লেখাঠিকানা(t), t.দৈর্ঘ্য(), ধারের_ঠিকানা(dst), 0); }
+}
+কাজ লেখা_বড়হাতের_করো(t: &লেখা, dst: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ { ফেরত uni_i_case_bytes(লেখাঠিকানা(t), t.দৈর্ঘ্য(), ধারের_ঠিকানা(dst), 1); }
+}
+
+// ---- Banglish public surface ----
+kaj iunikod_borno_ki(cp: songkhya) -> bul { ferot uni_i_in_class(0, cp); }
+kaj iunikod_onko_ki(cp: songkhya) -> bul { ferot uni_i_in_class(1, cp); }
+kaj iunikod_bornanko_ki(cp: songkhya) -> bul { ferot uni_i_is_alnum(cp); }
+kaj iunikod_fank_ki(cp: songkhya) -> bul { ferot uni_i_in_class(5, cp); }
+kaj iunikod_borohater_ki(cp: songkhya) -> bul { ferot uni_i_in_class(2, cp); }
+kaj iunikod_chhotohater_ki(cp: songkhya) -> bul { ferot uni_i_in_class(3, cp); }
+kaj iunikod_shongjojak_chinho_ki(cp: songkhya) -> bul { ferot uni_i_in_class(4, cp); }
+kaj iunikod_shobdo_ki(cp: songkhya) -> bul { ferot uni_i_is_word(cp); }
+kaj iunikod_chhotohater_koro(cp: songkhya) -> songkhya { ferot uni_i_case(6, cp); }
+kaj iunikod_borohater_koro(cp: songkhya) -> songkhya { ferot uni_i_case(7, cp); }
+kaj iunikod_utf8_doirgho(cp: songkhya) -> songkhya { ferot uni_i_utf8_len(cp); }
+kaj iunikod_shongskoron() -> &lekha { ferot "15.0.0"; }
+kaj nijlekha_chhotohater_koro(src: &nijlekha, dst: &bodlano nijlekha) -> bul {
+  onirapod { ferot uni_i_case_string(dhar_thikana(src), dhar_thikana(dst), 0); }
+}
+kaj nijlekha_borohater_koro(src: &nijlekha, dst: &bodlano nijlekha) -> bul {
+  onirapod { ferot uni_i_case_string(dhar_thikana(src), dhar_thikana(dst), 1); }
+}
+kaj lekha_chhotohater_koro(t: &lekha, dst: &bodlano nijlekha) -> bul {
+  onirapod { ferot uni_i_case_bytes(lekha_thikana(t), t.doirgho(), dhar_thikana(dst), 0); }
+}
+kaj lekha_borohater_koro(t: &lekha, dst: &bodlano nijlekha) -> bul {
+  onirapod { ferot uni_i_case_bytes(lekha_thikana(t), t.doirgho(), dhar_thikana(dst), 1); }
+}

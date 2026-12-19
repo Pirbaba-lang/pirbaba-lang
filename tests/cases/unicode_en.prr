@@ -1,0 +1,135 @@
+// R19: Unicode classification + simple case mapping (Unicode 15.0.0).
+// Bangla first-class, Latin/Greek/CJK/astral, invalid codepoints,
+// string case conversion, exhaustive alpha/digit/mark counts.
+use std;
+fn main() -> i64 {
+  // Bangla: letters alpha, vowel signs/virama marks, digits Nd
+  if unicode_is_alpha(2478) == false { return 1; }
+  if unicode_is_alpha(2437) == false { return 1; }
+  if unicode_is_digit(2478) { return 2; }
+  if unicode_is_mark(2478) { return 2; }
+  if unicode_is_upper(2478) { return 2; }
+  if unicode_is_lower(2478) { return 2; }
+  if unicode_is_alnum(2478) == false { return 3; }
+  if unicode_is_word(2478) == false { return 3; }
+  if unicode_is_mark(2494) == false { return 4; }
+  if unicode_is_mark(2497) == false { return 4; }
+  if unicode_is_mark(2509) == false { return 4; }
+  if unicode_is_mark(2434) == false { return 4; }
+  if unicode_is_alpha(2494) { return 5; }
+  if unicode_is_word(2494) == false { return 5; }
+  if unicode_is_alnum(2494) { return 5; }
+  if unicode_is_digit(2534) == false { return 6; }
+  if unicode_is_digit(2543) == false { return 6; }
+  if unicode_is_alpha(2534) { return 7; }
+  if unicode_is_alnum(2534) == false { return 7; }
+  if unicode_is_word(2543) == false { return 7; }
+  if unicode_is_digit(2546) { return 8; }
+  // Latin + simple case mapping, multi-char folds unchanged
+  if unicode_is_upper(65) == false { return 9; }
+  if unicode_is_lower(97) == false { return 9; }
+  if unicode_is_upper(192) == false { return 10; }
+  if unicode_to_lower(192) != 224 { return 10; }
+  if unicode_is_lower(224) == false { return 11; }
+  if unicode_to_upper(224) != 192 { return 11; }
+  if unicode_is_lower(223) == false { return 12; }
+  if unicode_to_upper(223) != 223 { return 12; }
+  if unicode_to_lower(7838) != 223 { return 13; }
+  if unicode_is_upper(304) == false { return 14; }
+  if unicode_to_lower(304) != 304 { return 14; }
+  // Greek, incl. final sigma upper and simple sigma lower
+  if unicode_is_upper(913) == false { return 15; }
+  if unicode_to_lower(913) != 945 { return 15; }
+  if unicode_is_lower(945) == false { return 16; }
+  if unicode_to_upper(945) != 913 { return 16; }
+  if unicode_to_lower(931) != 963 { return 17; }
+  if unicode_is_lower(962) == false { return 18; }
+  if unicode_to_upper(962) != 931 { return 18; }
+  // CJK alpha, caseless; emoji nothing; astral Deseret case pair
+  if unicode_is_alpha(20013) == false { return 19; }
+  if unicode_is_upper(20013) { return 20; }
+  if unicode_is_lower(20013) { return 20; }
+  if unicode_to_lower(20013) != 20013 { return 20; }
+  if unicode_is_alpha(128512) { return 21; }
+  if unicode_is_digit(128512) { return 21; }
+  if unicode_is_mark(128512) { return 21; }
+  if unicode_is_space(128512) { return 21; }
+  if unicode_is_word(128512) { return 21; }
+  if unicode_is_alpha(66560) == false { return 22; }
+  if unicode_is_upper(66560) == false { return 22; }
+  if unicode_to_lower(66560) != 66600 { return 23; }
+  if unicode_is_lower(66600) == false { return 24; }
+  if unicode_to_upper(66600) != 66560 { return 24; }
+  // space: White_Space set; ZWSP and file separator are not space
+  if unicode_is_space(32) == false { return 25; }
+  if unicode_is_space(9) == false { return 25; }
+  if unicode_is_space(10) == false { return 25; }
+  if unicode_is_space(13) == false { return 25; }
+  if unicode_is_space(133) == false { return 26; }
+  if unicode_is_space(160) == false { return 26; }
+  if unicode_is_space(8195) == false { return 26; }
+  if unicode_is_space(8232) == false { return 27; }
+  if unicode_is_space(8239) == false { return 27; }
+  if unicode_is_space(12288) == false { return 27; }
+  if unicode_is_space(8203) { return 28; }
+  if unicode_is_space(28) { return 28; }
+  // underscore word-only; superscript two not Nd; Arabic-Indic digit
+  if unicode_is_word(95) == false { return 29; }
+  if unicode_is_alnum(95) { return 29; }
+  if unicode_is_digit(178) { return 30; }
+  if unicode_is_digit(1633) == false { return 30; }
+  if unicode_is_mark(769) == false { return 31; }
+  // invalid codepoints: false / identity / utf8_len 0
+  if unicode_is_alpha(0 - 1) { return 32; }
+  if unicode_is_alpha(55296) { return 32; }
+  if unicode_is_digit(57343) { return 32; }
+  if unicode_is_space(1114112) { return 32; }
+  if unicode_is_word(9999999) { return 32; }
+  if unicode_to_lower(0 - 1) != 0 - 1 { return 33; }
+  if unicode_to_upper(55296) != 55296 { return 33; }
+  if unicode_to_lower(1114112) != 1114112 { return 33; }
+  if unicode_utf8_len(0 - 1) != 0 { return 34; }
+  if unicode_utf8_len(55296) != 0 { return 34; }
+  if unicode_utf8_len(1114112) != 0 { return 34; }
+  if unicode_utf8_len(65) != 1 { return 35; }
+  if unicode_utf8_len(224) != 2 { return 35; }
+  if unicode_utf8_len(2478) != 3 { return 35; }
+  if unicode_utf8_len(128512) != 4 { return 35; }
+  if unicode_version().len() != 6 { return 36; }
+  // string case conversion: dst cleared first, Bangla/digits intact
+  let mut src: String = string_new();
+  let p1: bool = string_push_str(&mut src, "ÀΣA মা০");
+  let mut dst: String = string_new();
+  let p2: bool = string_push_str(&mut dst, "junkjunk");
+  if string_lowercase(&src, &mut dst) == false { return 37; }
+  if string_eq_str(&dst, "àσa মা০") == false { return 38; }
+  if str_uppercase("àςa", &mut dst) == false { return 39; }
+  if string_eq_str(&dst, "ÀΣA") == false { return 40; }
+  if str_lowercase("", &mut dst) == false { return 41; }
+  if string_len(&dst) != 0 { return 41; }
+  // invalid UTF-8 byte becomes U+FFFD
+  let mut bad: String = string_new();
+  let p3: bool = string_push_byte(&mut bad, 255);
+  let p4: bool = string_push_str(&mut bad, "A");
+  if string_lowercase(&bad, &mut dst) == false { return 43; }
+  if string_len(&dst) != 4 { return 44; }
+  if string_byte_at(&dst, 0) != 239 { return 45; }
+  if string_byte_at(&dst, 1) != 191 { return 45; }
+  if string_byte_at(&dst, 2) != 189 { return 45; }
+  if string_byte_at(&dst, 3) != 97 { return 45; }
+  // exhaustive counts over the whole codespace (table integrity)
+  let mut cp: i64 = 0;
+  let mut na: i64 = 0;
+  let mut nd: i64 = 0;
+  let mut nm: i64 = 0;
+  while cp <= 1114111 {
+    if unicode_is_alpha(cp) { na = na + 1; }
+    if unicode_is_digit(cp) { nd = nd + 1; }
+    if unicode_is_mark(cp) { nm = nm + 1; }
+    cp = cp + 1;
+  }
+  if na != 136104 { return 46; }
+  if nd != 680 { return 47; }
+  if nm != 2450 { return 48; }
+  return 42;
+}

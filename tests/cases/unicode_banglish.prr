@@ -1,0 +1,135 @@
+// R19: iunikod shreni + shohoj case rupantor (Unicode 15.0.0).
+// Bangla first-class, Latin/Greek/CJK/astral, invalid codepoints,
+// string case conversion, exhaustive alpha/digit/mark counts.
+byabohar std;
+kaj mul() -> songkhya {
+  // Bangla: letters alpha, vowel signs/virama marks, digits Nd
+  jodi iunikod_borno_ki(2478) == mittha { ferot 1; }
+  jodi iunikod_borno_ki(2437) == mittha { ferot 1; }
+  jodi iunikod_onko_ki(2478) { ferot 2; }
+  jodi iunikod_shongjojak_chinho_ki(2478) { ferot 2; }
+  jodi iunikod_borohater_ki(2478) { ferot 2; }
+  jodi iunikod_chhotohater_ki(2478) { ferot 2; }
+  jodi iunikod_bornanko_ki(2478) == mittha { ferot 3; }
+  jodi iunikod_shobdo_ki(2478) == mittha { ferot 3; }
+  jodi iunikod_shongjojak_chinho_ki(2494) == mittha { ferot 4; }
+  jodi iunikod_shongjojak_chinho_ki(2497) == mittha { ferot 4; }
+  jodi iunikod_shongjojak_chinho_ki(2509) == mittha { ferot 4; }
+  jodi iunikod_shongjojak_chinho_ki(2434) == mittha { ferot 4; }
+  jodi iunikod_borno_ki(2494) { ferot 5; }
+  jodi iunikod_shobdo_ki(2494) == mittha { ferot 5; }
+  jodi iunikod_bornanko_ki(2494) { ferot 5; }
+  jodi iunikod_onko_ki(2534) == mittha { ferot 6; }
+  jodi iunikod_onko_ki(2543) == mittha { ferot 6; }
+  jodi iunikod_borno_ki(2534) { ferot 7; }
+  jodi iunikod_bornanko_ki(2534) == mittha { ferot 7; }
+  jodi iunikod_shobdo_ki(2543) == mittha { ferot 7; }
+  jodi iunikod_onko_ki(2546) { ferot 8; }
+  // Latin + simple case mapping, multi-char folds unchanged
+  jodi iunikod_borohater_ki(65) == mittha { ferot 9; }
+  jodi iunikod_chhotohater_ki(97) == mittha { ferot 9; }
+  jodi iunikod_borohater_ki(192) == mittha { ferot 10; }
+  jodi iunikod_chhotohater_koro(192) != 224 { ferot 10; }
+  jodi iunikod_chhotohater_ki(224) == mittha { ferot 11; }
+  jodi iunikod_borohater_koro(224) != 192 { ferot 11; }
+  jodi iunikod_chhotohater_ki(223) == mittha { ferot 12; }
+  jodi iunikod_borohater_koro(223) != 223 { ferot 12; }
+  jodi iunikod_chhotohater_koro(7838) != 223 { ferot 13; }
+  jodi iunikod_borohater_ki(304) == mittha { ferot 14; }
+  jodi iunikod_chhotohater_koro(304) != 304 { ferot 14; }
+  // Greek, incl. final sigma upper and simple sigma lower
+  jodi iunikod_borohater_ki(913) == mittha { ferot 15; }
+  jodi iunikod_chhotohater_koro(913) != 945 { ferot 15; }
+  jodi iunikod_chhotohater_ki(945) == mittha { ferot 16; }
+  jodi iunikod_borohater_koro(945) != 913 { ferot 16; }
+  jodi iunikod_chhotohater_koro(931) != 963 { ferot 17; }
+  jodi iunikod_chhotohater_ki(962) == mittha { ferot 18; }
+  jodi iunikod_borohater_koro(962) != 931 { ferot 18; }
+  // CJK alpha, caseless; emoji nothing; astral Deseret case pair
+  jodi iunikod_borno_ki(20013) == mittha { ferot 19; }
+  jodi iunikod_borohater_ki(20013) { ferot 20; }
+  jodi iunikod_chhotohater_ki(20013) { ferot 20; }
+  jodi iunikod_chhotohater_koro(20013) != 20013 { ferot 20; }
+  jodi iunikod_borno_ki(128512) { ferot 21; }
+  jodi iunikod_onko_ki(128512) { ferot 21; }
+  jodi iunikod_shongjojak_chinho_ki(128512) { ferot 21; }
+  jodi iunikod_fank_ki(128512) { ferot 21; }
+  jodi iunikod_shobdo_ki(128512) { ferot 21; }
+  jodi iunikod_borno_ki(66560) == mittha { ferot 22; }
+  jodi iunikod_borohater_ki(66560) == mittha { ferot 22; }
+  jodi iunikod_chhotohater_koro(66560) != 66600 { ferot 23; }
+  jodi iunikod_chhotohater_ki(66600) == mittha { ferot 24; }
+  jodi iunikod_borohater_koro(66600) != 66560 { ferot 24; }
+  // space: White_Space set; ZWSP and file separator are not space
+  jodi iunikod_fank_ki(32) == mittha { ferot 25; }
+  jodi iunikod_fank_ki(9) == mittha { ferot 25; }
+  jodi iunikod_fank_ki(10) == mittha { ferot 25; }
+  jodi iunikod_fank_ki(13) == mittha { ferot 25; }
+  jodi iunikod_fank_ki(133) == mittha { ferot 26; }
+  jodi iunikod_fank_ki(160) == mittha { ferot 26; }
+  jodi iunikod_fank_ki(8195) == mittha { ferot 26; }
+  jodi iunikod_fank_ki(8232) == mittha { ferot 27; }
+  jodi iunikod_fank_ki(8239) == mittha { ferot 27; }
+  jodi iunikod_fank_ki(12288) == mittha { ferot 27; }
+  jodi iunikod_fank_ki(8203) { ferot 28; }
+  jodi iunikod_fank_ki(28) { ferot 28; }
+  // underscore word-only; superscript two not Nd; Arabic-Indic digit
+  jodi iunikod_shobdo_ki(95) == mittha { ferot 29; }
+  jodi iunikod_bornanko_ki(95) { ferot 29; }
+  jodi iunikod_onko_ki(178) { ferot 30; }
+  jodi iunikod_onko_ki(1633) == mittha { ferot 30; }
+  jodi iunikod_shongjojak_chinho_ki(769) == mittha { ferot 31; }
+  // invalid codepoints: mittha / identity / utf8_len 0
+  jodi iunikod_borno_ki(0 - 1) { ferot 32; }
+  jodi iunikod_borno_ki(55296) { ferot 32; }
+  jodi iunikod_onko_ki(57343) { ferot 32; }
+  jodi iunikod_fank_ki(1114112) { ferot 32; }
+  jodi iunikod_shobdo_ki(9999999) { ferot 32; }
+  jodi iunikod_chhotohater_koro(0 - 1) != 0 - 1 { ferot 33; }
+  jodi iunikod_borohater_koro(55296) != 55296 { ferot 33; }
+  jodi iunikod_chhotohater_koro(1114112) != 1114112 { ferot 33; }
+  jodi iunikod_utf8_doirgho(0 - 1) != 0 { ferot 34; }
+  jodi iunikod_utf8_doirgho(55296) != 0 { ferot 34; }
+  jodi iunikod_utf8_doirgho(1114112) != 0 { ferot 34; }
+  jodi iunikod_utf8_doirgho(65) != 1 { ferot 35; }
+  jodi iunikod_utf8_doirgho(224) != 2 { ferot 35; }
+  jodi iunikod_utf8_doirgho(2478) != 3 { ferot 35; }
+  jodi iunikod_utf8_doirgho(128512) != 4 { ferot 35; }
+  jodi iunikod_shongskoron().doirgho() != 6 { ferot 36; }
+  // string case conversion: dst cleared first, Bangla/digits intact
+  dhoro bodlano src: nijlekha = nijlekha_notun();
+  dhoro p1: bul = lekha_jog(&bodlano src, "ÀΣA মা০");
+  dhoro bodlano dst: nijlekha = nijlekha_notun();
+  dhoro p2: bul = lekha_jog(&bodlano dst, "junkjunk");
+  jodi nijlekha_chhotohater_koro(&src, &bodlano dst) == mittha { ferot 37; }
+  jodi lekha_mil(&dst, "àσa মা০") == mittha { ferot 38; }
+  jodi lekha_borohater_koro("àςa", &bodlano dst) == mittha { ferot 39; }
+  jodi lekha_mil(&dst, "ÀΣA") == mittha { ferot 40; }
+  jodi lekha_chhotohater_koro("", &bodlano dst) == mittha { ferot 41; }
+  jodi nijlekha_doirgho(&dst) != 0 { ferot 41; }
+  // invalid UTF-8 byte becomes U+FFFD
+  dhoro bodlano bad: nijlekha = nijlekha_notun();
+  dhoro p3: bul = bait_jog(&bodlano bad, 255);
+  dhoro p4: bul = lekha_jog(&bodlano bad, "A");
+  jodi nijlekha_chhotohater_koro(&bad, &bodlano dst) == mittha { ferot 43; }
+  jodi nijlekha_doirgho(&dst) != 4 { ferot 44; }
+  jodi nijlekha_bait_e(&dst, 0) != 239 { ferot 45; }
+  jodi nijlekha_bait_e(&dst, 1) != 191 { ferot 45; }
+  jodi nijlekha_bait_e(&dst, 2) != 189 { ferot 45; }
+  jodi nijlekha_bait_e(&dst, 3) != 97 { ferot 45; }
+  // exhaustive counts over the whole codespace (table integrity)
+  dhoro bodlano cp: songkhya = 0;
+  dhoro bodlano na: songkhya = 0;
+  dhoro bodlano nd: songkhya = 0;
+  dhoro bodlano nm: songkhya = 0;
+  jotokkhon cp <= 1114111 {
+    jodi iunikod_borno_ki(cp) { na = na + 1; }
+    jodi iunikod_onko_ki(cp) { nd = nd + 1; }
+    jodi iunikod_shongjojak_chinho_ki(cp) { nm = nm + 1; }
+    cp = cp + 1;
+  }
+  jodi na != 136104 { ferot 46; }
+  jodi nd != 680 { ferot 47; }
+  jodi nm != 2450 { ferot 48; }
+  ferot 42;
+}
