@@ -1002,3 +1002,35 @@ per-bench crossings above 1.00 remain, no per-bench claim).
 NOT 1.0: GATE_1_0.md verdict stays NOT_READY (owner ratification
 of LANGUAGE/STABILITY outstanding, target run-verification
 outstanding).
+
+Step48 slice E stdlib/threads speed (2026-12-19, branch
+step48-speed): general signed magic div/mod-by-constant for
+unknown-sign LHS (both compilers; previously idiv unless interval
+analysis proved [0,2^31); Mp=2^63 divisor falls back to idiv),
+chunked memcpy for const len<=16 (head/tail word/dword/qword;
+snapshot semantics for overlapping len<=16, was byte smear; own
+assembler gained movl + word registers), loop-head .p2align 4,
+emit peepholes (adjacent push/pop -> mov/nothing, redundant
+mov %A,%B, slot store/load roundtrip on last line), std field
+caching in vec_push/vec_at/map_put/map_get/string_push_str
+(EN/BN/Banglish 1:1:1), map initial cap 16->64, alloc reused-block
+zeroing unrolled x8, thread control+stack block cache (joined
+blocks reused, cap 8 blocks ~2.1MiB retained, excess munmapped).
+No check weakened: bounds/overflow traps unchanged.
+Measured interleaved median-of-21 (spawn included) vs gcc -O2 on
+a contended VM (sibling step48 slices running, load 1.3-3.1,
+1.5 CPU quota; ratios swing run to run, no per-run claim):
+stdlib stage0 1.03-1.19x, stage1 0.98-1.15x across runs (step47
+sequential: 1.20-1.27x); same-load A/B vs pristine 472e97b6
+binaries: stdlib new/old stage0 0.915-0.916x, stage1
+0.904-0.925x. Threads stage0 0.86-1.04x, stage1 0.88-1.05x
+(4 threads on 1.5 CPU: contention-dominated, median crosses
+1.00 both ways). Official bench.sh one run under load 2.63:
+geomean stage0 0.904x, stage1 0.881x; stdlib 1.095/1.256,
+threads 1.205/0.862 (sequential, later stage1 stdlib measured
+under heavier load). Honest limit: stdlib median is NOT
+reliably <=1.00 yet on this VM; remaining gap is scalar
+inline-call/field codegen vs gcc tight loops + vectorized sum,
+partly offset by ~0.48ms lower process startup. 1062 tests
+(1059 + speed48 EN/BN/Banglish), stage2==stage3 asm+ELF
+byte-identical.
