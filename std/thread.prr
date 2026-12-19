@@ -59,9 +59,43 @@ fn thread_entry(ctl: i64) -> i64 {
     return trap();
   }
 }
+// step48: joined thread blocks (control page + 256KiB stack) are
+// cached for reuse (head in runtime cell 4, next ptr in ctl word 9,
+// alloc lock guards the list, cap 8 blocks ~2.1MiB retained) instead
+// of mmap+munmap per spawn/join, like pthread stack caching.
+fn thread_block_get() -> i64 {
+  let lk: i64 = alloc_lock();
+  let mut ctl: i64 = 0;
+  unsafe {
+    let head: i64 = runtime_cell(4);
+    ctl = load64(head, 0);
+    if ctl != 0 { store64(head, 0, load64(ctl, 9)); }
+  }
+  let un: i64 = alloc_unlock();
+  if ctl != 0 { return ctl; }
+  return mmap_anon(266240);
+}
+fn thread_block_put(ctl: i64) -> i64 {
+  let lk: i64 = alloc_lock();
+  let mut cached: i64 = 0;
+  unsafe {
+    let head: i64 = runtime_cell(4);
+    let mut n: i64 = 0;
+    let mut cur: i64 = load64(head, 0);
+    while cur != 0 { n = n + 1; cur = load64(cur, 9); }
+    if n < 8 {
+      store64(ctl, 9, load64(head, 0));
+      store64(head, 0, ctl);
+      cached = 1;
+    }
+  }
+  let un: i64 = alloc_unlock();
+  if cached == 1 { return 0; }
+  return munmap_ptr(ctl, 266240);
+}
 fn thread_spawn_raw(f: i64, a: i64) -> i64 {
   // one mapping: control page + 256KiB stack above it
-  let ctl: i64 = mmap_anon(266240);
+  let ctl: i64 = thread_block_get();
   if ctl == 0 { return 0; }
   let stack: i64 = ctl + 4096;
   unsafe {
@@ -76,7 +110,7 @@ fn thread_spawn_raw(f: i64, a: i64) -> i64 {
     store64(ctl, 8, 0);
     let tid: i64 = clone_thread(ctl, stack + 262144, fn_addr(thread_entry));
     if tid < 0 {
-      let u1: i64 = munmap_ptr(ctl, 266240);
+      let u1: i64 = thread_block_put(ctl);
       return 0;
     }
     return ctl;
@@ -111,7 +145,9 @@ fn thread_join(t: &mut Thread) -> Option<i64> {
     let r: i64 = load64(ctl, 4);
     let ssize: i64 = load64(ctl, 6);
     t.ctl = 0;
-    let u1: i64 = munmap_ptr(ctl, ssize + 4096);
+    let mut u1: i64 = 0;
+    if ssize == 262144 { u1 = thread_block_put(ctl); }
+    if ssize != 262144 { u1 = munmap_ptr(ctl, ssize + 4096); }
     return Some(r);
   }
 }

@@ -30,9 +30,11 @@ inline fn string_push_byte(s: &mut String, b: i64) -> bool {
 }
 inline fn string_push_str(s: &mut String, t: &str) -> bool {
   let len: i64 = t.len();
-  let need: i64 = s.n + len;
+  let n: i64 = s.n;
+  let need: i64 = n + len;
   if need > s.cap { if string_reserve(s, need) == false { return false; } }
-  unsafe { let c: i64 = memcpy(s.data + s.n, str_ptr(t), len); }
+  let data: i64 = s.data;
+  unsafe { let c: i64 = memcpy(data + n, str_ptr(t), len); }
   s.n = need;
   return true;
 }
@@ -205,9 +207,11 @@ impl Drop for String {
 }
 সরাসরি কাজ লেখা_যোগ(s: &বদলানো নিজলেখা, t: &লেখা) -> বুল {
   ধরো len: সংখ্যা = t.দৈর্ঘ্য();
-  ধরো need: সংখ্যা = s.আকার + len;
+  ধরো n: সংখ্যা = s.আকার;
+  ধরো need: সংখ্যা = n + len;
   যদি need > s.ধারণ { যদি string_reserve_bn(s, need) == মিথ্যা { ফেরত মিথ্যা; } }
-  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(s.তথ্য + s.আকার, লেখাঠিকানা(t), len); }
+  ধরো data: সংখ্যা = s.তথ্য;
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(data + n, লেখাঠিকানা(t), len); }
   s.আকার = need;
   ফেরত সত্য;
 }
@@ -381,9 +385,11 @@ shorashori kaj bait_jog(s: &bodlano nijlekha, b: songkhya) -> bul {
 }
 shorashori kaj lekha_jog(s: &bodlano nijlekha, t: &lekha) -> bul {
   dhoro len: songkhya = t.doirgho();
-  dhoro need: songkhya = s.akar + len;
+  dhoro n: songkhya = s.akar;
+  dhoro need: songkhya = n + len;
   jodi need > s.dharon { jodi string_reserve_bl(s, need) == mittha { ferot mittha; } }
-  onirapod { dhoro c: songkhya = memkopi(s.tottho + s.akar, lekha_thikana(t), len); }
+  dhoro data: songkhya = s.tottho;
+  onirapod { dhoro c: songkhya = memkopi(data + n, lekha_thikana(t), len); }
   s.akar = need;
   ferot sotto;
 }

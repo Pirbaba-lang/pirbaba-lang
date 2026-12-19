@@ -23,10 +23,13 @@ fn vec_grow<T>(v: &mut Vec<T>) -> bool {
   return true;
 }
 inline fn vec_push<T>(v: &mut Vec<T>, x: T) -> i64 {
-  if v.n == v.cap { if vec_grow(v) == false { return 0 - 1; } }
-  unsafe { store64(v.data, v.n, cast::<i64>(x)); }
-  v.n = v.n + 1;
-  return v.n;
+  let mut n: i64 = v.n;
+  if n == v.cap { if vec_grow(v) == false { return 0 - 1; } }
+  let data: i64 = v.data;
+  unsafe { store64(data, n, cast::<i64>(x)); }
+  n = n + 1;
+  v.n = n;
+  return n;
 }
 inline fn vec_get<T>(v: &Vec<T>, i: i64) -> Option<T> {
   if i < 0 { return None; }
@@ -35,8 +38,10 @@ inline fn vec_get<T>(v: &Vec<T>, i: i64) -> Option<T> {
 }
 inline fn vec_at<T>(v: &Vec<T>, i: i64) -> T {
   if i < 0 { unsafe { let e: i64 = trap(); } }
-  if i >= v.n { unsafe { let e: i64 = trap(); } }
-  unsafe { return cast::<T>(load64(v.data, i)); }
+  let n: i64 = v.n;
+  if i >= n { unsafe { let e: i64 = trap(); } }
+  let data: i64 = v.data;
+  unsafe { return cast::<T>(load64(data, i)); }
 }
 inline fn vec_set<T>(v: &mut Vec<T>, i: i64, x: T) -> bool {
   if i < 0 { return false; }
@@ -104,10 +109,13 @@ impl Drop for Vec {
   ফেরত সত্য;
 }
 সরাসরি কাজ ভেক্টর_ঢোকাও<T>(v: &বদলানো ভেক্টর<T>, x: T) -> সংখ্যা {
-  যদি v.পরিমাণ == v.ধারণ { যদি ভেক্টর_বাড়াও(v) == মিথ্যা { ফেরত 0 - 1; } }
-  অনিরাপদ { লেখো৬৪(v.তথ্য, v.পরিমাণ, রূপান্তর::<সংখ্যা>(x)); }
-  v.পরিমাণ = v.পরিমাণ + 1;
-  ফেরত v.পরিমাণ;
+  ধরো বদলানো n: সংখ্যা = v.পরিমাণ;
+  যদি n == v.ধারণ { যদি ভেক্টর_বাড়াও(v) == মিথ্যা { ফেরত 0 - 1; } }
+  ধরো data: সংখ্যা = v.তথ্য;
+  অনিরাপদ { লেখো৬৪(data, n, রূপান্তর::<সংখ্যা>(x)); }
+  n = n + 1;
+  v.পরিমাণ = n;
+  ফেরত n;
 }
 সরাসরি কাজ ভেক্টর_নাও<T>(v: &ভেক্টর<T>, i: সংখ্যা) -> বিকল্প<T> {
   যদি i < 0 { ফেরত নেই; }
@@ -116,8 +124,10 @@ impl Drop for Vec {
 }
 সরাসরি কাজ ভেক্টর_অ্যাট<T>(v: &ভেক্টর<T>, i: সংখ্যা) -> T {
   যদি i < 0 { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
-  যদি i >= v.পরিমাণ { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
-  অনিরাপদ { ফেরত রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, i)); }
+  ধরো n: সংখ্যা = v.পরিমাণ;
+  যদি i >= n { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
+  ধরো data: সংখ্যা = v.তথ্য;
+  অনিরাপদ { ফেরত রূপান্তর::<T>(পড়ো৬৪(data, i)); }
 }
 সরাসরি কাজ ভেক্টর_বসাও<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, x: T) -> বুল {
   যদি i < 0 { ফেরত মিথ্যা; }
@@ -183,10 +193,13 @@ kaj vektor_barao<T>(v: &bodlano vektor<T>) -> bul {
   ferot sotto;
 }
 shorashori kaj vektor_dhokao<T>(v: &bodlano vektor<T>, x: T) -> songkhya {
-  jodi v.poriman == v.dharon { jodi vektor_barao(v) == mittha { ferot 0 - 1; } }
-  onirapod { lekho64(v.tottho, v.poriman, rupantor::<songkhya>(x)); }
-  v.poriman = v.poriman + 1;
-  ferot v.poriman;
+  dhoro bodlano n: songkhya = v.poriman;
+  jodi n == v.dharon { jodi vektor_barao(v) == mittha { ferot 0 - 1; } }
+  dhoro data: songkhya = v.tottho;
+  onirapod { lekho64(data, n, rupantor::<songkhya>(x)); }
+  n = n + 1;
+  v.poriman = n;
+  ferot n;
 }
 shorashori kaj vektor_nao<T>(v: &vektor<T>, i: songkhya) -> bikolpo<T> {
   jodi i < 0 { ferot nei; }
@@ -195,8 +208,10 @@ shorashori kaj vektor_nao<T>(v: &vektor<T>, i: songkhya) -> bikolpo<T> {
 }
 shorashori kaj vektor_at<T>(v: &vektor<T>, i: songkhya) -> T {
   jodi i < 0 { onirapod { dhoro e: songkhya = phand(); } }
-  jodi i >= v.poriman { onirapod { dhoro e: songkhya = phand(); } }
-  onirapod { ferot rupantor::<T>(poro64(v.tottho, i)); }
+  dhoro n: songkhya = v.poriman;
+  jodi i >= n { onirapod { dhoro e: songkhya = phand(); } }
+  dhoro data: songkhya = v.tottho;
+  onirapod { ferot rupantor::<T>(poro64(data, i)); }
 }
 shorashori kaj vektor_boshao<T>(v: &bodlano vektor<T>, i: songkhya, x: T) -> bul {
   jodi i < 0 { ferot mittha; }
