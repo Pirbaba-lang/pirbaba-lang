@@ -5890,14 +5890,14 @@ register_drop: # rdi var idx rsi struct aux; no-op unless droppable
     mov -32(%rbp),%rdi; mov $1,%rsi; mov -16(%rbp),%rdx; mov -40(%rbp),%r8
     call emit_cleanup_push
 9:  pop %rbx; leave; ret
-register_fat_drop: # rdi var idx; step48 Future/Task let local, kind 2
+register_fat_drop: # rdi var idx; step48 Future/Task let local, kind 3 (2=cap-nodrop skip)
     # Scope exit deep-cancels if ownership flag still set; move-out
     # and forget clear it (forget = detach). Panic thunk aux 999999.
     push %rbp; mov %rsp,%rbp; sub $64,%rsp; push %rbx
     mov %rdi,-8(%rbp)
     cmpq $256,defer_count(%rip); jae die
     mov defer_count(%rip),%rcx; mov %rcx,-32(%rbp)
-    lea defer_kinds(%rip),%rax; movq $2,(%rax,%rcx,8)
+    lea defer_kinds(%rip),%rax; movq $3,(%rax,%rcx,8)
     lea defer_vars(%rip),%rax; mov -8(%rbp),%rdx; mov %rdx,(%rax,%rcx,8)
     lea defer_auxs(%rip),%rax; movq $999999,(%rax,%rcx,8)
     lea defer_starts(%rip),%rax; movq $0,(%rax,%rcx,8)

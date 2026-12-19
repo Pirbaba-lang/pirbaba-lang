@@ -7380,7 +7380,7 @@ unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
   return 0;
 }
 // step48 drop-cancel: a Future/Task let local rides the cleanup
-// stack as kind 2; scope exit / return / break / continue / ?
+// stack as kind 3 (kind 2 = cap-nodrop skip); scope exit / return / break / continue / ?
 // deep-cancels it if the runtime ownership flag is still set.
 // Move-out (await/block_on/spawn/select/return/let) and forget
 // clear the flag, so a consumed value is never cancelled and
@@ -7399,7 +7399,7 @@ unsafe fn fat_drop_register(g: i64, idx: i64, slot: i64) -> i64 {
   store64(load64(g, 501), 803000 + idx, fs);
   drop_flag_emit(g, idx, 1);
   let e: i64 = load64(g, 301) + load64(g, 302) * 32;
-  store64(e, 0, 2);
+  store64(e, 0, 3);
   store64(e, 1, idx);
   store64(e, 2, 0);
   store64(e, 3, slot);
@@ -7706,7 +7706,7 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
         }
       }
     }
-    if load64(ent, 0) == 2 {
+    if load64(ent, 0) == 3 {
       let fdfs: i64 = drop_flag_slot(g, load64(ent, 1));
       if fdfs > 0 {
         store64(g, 6, load64(g, 6) + 1);
@@ -14576,7 +14576,7 @@ unsafe fn parse_async47_builtin(g: i64, id: i64) -> i64 {
   return 0;
 }
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
-  if id >= 46 { return parse_cap_builtin(g, id); }
+  if id >= 46 { if id <= 54 { return parse_cap_builtin(g, id); } }
   if id == 42 { return parse_panic_builtin(g); }
   if id == 43 { return parse_catch_builtin(g); }
   if id == 44 { return parse_async47_builtin(g, id); }
