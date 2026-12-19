@@ -1,0 +1,6 @@
+fn main() -> i64 {
+  let p: *mut i64 = miri_alloc(2);
+  unsafe { *p = 7; }
+  let f: i64 = miri_free(p);
+  unsafe { return *p; }
+}

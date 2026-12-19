@@ -1,0 +1,1 @@
+fn main() -> i64 { let x: i64 = 0; return 10 / x; }

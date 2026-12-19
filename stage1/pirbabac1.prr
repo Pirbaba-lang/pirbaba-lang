@@ -64,6 +64,14 @@
 // ELF64 executable, no as/ld. Step14: sound interval analysis elides overflow jo where provably safe
 // (per-var/elem intervals, loop prescan + condition refinement, trip-count
 // accumulator bound); all other arithmetic keeps the trap.
+// Step46 panic unwind: panic/panik/প্যানিক[(v)] + panic!(v) and
+// catch_unwind/panik_dhoro/প্যানিক_ধরো(f) -> Result<i64,i64> (f:
+// fn() -> i64 closure/named fn/fn value). Defer/drop registrations
+// push a runtime cleanup node (only when a panic name appears in the
+// expanded source, g333) so unwinding runs defer+Drop LIFO across
+// frames to the nearest catch handler, else prints the panic value
+// trilingually, cleans up and exits 101. Double panic aborts 101.
+// Arithmetic/bounds traps still abort without unwinding.
 // State g is a heap block: 0 pos, 1 srclen, 2 src, 3 out, 4 outpos,
 // 5 outfd, 6 labelctr, 7 varcount, 8 nextslot, 9 vars, 10 retlabel, 11 strctr.
 decl unsafe fn die(g: i64) -> i64;
@@ -226,6 +234,14 @@ decl unsafe fn tr_synth_gimpl_method(g: i64, start: i64, end: i64) -> i64;
 decl unsafe fn tr_push_receiver(g: i64, vidx: i64, off: i64, ln: i64, recv: i64) -> i64;
 decl unsafe fn tr_infer_slot(g: i64, which: i64, t: i64, aux: i64) -> i64;
 decl unsafe fn tr_check_generic_sig(g: i64, tidx: i64, moff: i64, mln: i64, tmpl: i64) -> i64;
+decl unsafe fn cl_sig_n(g: i64, aux: i64) -> i64;
+decl unsafe fn cl_sig_ret(g: i64, aux: i64) -> i64;
+decl unsafe fn emit_vreg(g: i64, r: i64) -> i64;
+decl unsafe fn emit_drop_thunks(g: i64) -> i64;
+decl unsafe fn iv_snapshot(g: i64) -> i64;
+decl unsafe fn iv_restore(g: i64, d: i64) -> i64;
+decl unsafe fn miri_cmd(lang: i64) -> i64;
+decl unsafe fn emit_defer_thunks(g: i64, downto: i64) -> i64;
 
 unsafe fn die(g: i64) -> i64 {
   die_kind(g, 0);
@@ -3188,6 +3204,97 @@ unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64 {
   }
   return 0;
 }
+// Step46 panic cleanup registration. Parallel arrays in the g501
+// region by cleanup-entry index: 805000 node-ptr slot, 806000 defer
+// thunk id, 808000 defer thunk emitted flag; 807000 drop-thunk aux
+// registry (count g334, emitted g336). g333 = panic name seen in the
+// expanded source (registration emitted only then), g335 thunk ctr.
+unsafe fn cleanup_slot_alloc(g: i64) -> i64 {
+  let slot: i64 = load64(g, 8);
+  store64(g, 8, slot + 1);
+  if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  store64(g, 47, 1);
+  return slot;
+}
+// Spill every register/xmm var to its stack slot and demote it, so a
+// defer thunk running on the panic path (frame %rbp restored, regs
+// belonging to inner frames) reads current values from memory.
+unsafe fn demote_all_regs(g: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(g, 7) {
+    let ve: i64 = load64(g, 9) + i * 40;
+    let r: i64 = load64(ve, 4);
+    if r >= 0 {
+      if r < 6 {
+        es(g, str_ptr(" mov "));
+        emit_vreg(g, r);
+        ec(g, 44);
+        emit_slot(g, load64(ve, 2));
+        ec(g, 10);
+        store64(ve, 4, 0 - 1);
+        store64(g, 47, 1);
+      }
+      if r >= 50 {
+        es(g, str_ptr(" movq "));
+        emit_xmm(g, r - 42);
+        ec(g, 44);
+        emit_slot(g, load64(ve, 2));
+        ec(g, 10);
+        store64(ve, 4, 0 - 1);
+        store64(g, 47, 1);
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+// Emit runtime cleanup-node push for entry `entry`: pool node,
+// node ptr kept in the entry hidden slot.
+// thunk id, arg = frame %rbp, no flag. isdrop=1: drop thunk for aux,
+// arg = lea word0 slot, flag = lea drop-flag slot.
+unsafe fn emit_cleanup_push(g: i64, entry: i64, isdrop: i64, thunk: i64, argslot: i64, flagslot: i64) -> i64 {
+  let nslot: i64 = cleanup_slot_alloc(g);
+  store64(load64(g, 501), 805000 + entry, nslot);
+  es(g, str_ptr(" push %rax\n push %rdx\n"));
+  cl_push_vregs(g);
+  es(g, str_ptr(" lea "));
+  if isdrop == 1 {
+    es(g, str_ptr(".Ldropthunk"));
+    en(g, thunk);
+    let mut found: i64 = 0;
+    let mut i: i64 = 0;
+    while i < load64(g, 334) {
+      if load64(load64(g, 501), 807000 + i) == thunk { found = 1; }
+      i = i + 1;
+    }
+    if found == 0 {
+      if load64(g, 334) >= 512 { die(g); }
+      store64(load64(g, 501), 807000 + load64(g, 334), thunk);
+      store64(g, 334, load64(g, 334) + 1);
+    }
+  }
+  if isdrop == 0 {
+    es(g, str_ptr(".Ldeferthunk"));
+    en(g, thunk);
+  }
+  es(g, str_ptr("(%rip),%rdi\n"));
+  if isdrop == 1 {
+    es(g, str_ptr(" lea "));
+    emit_slot(g, argslot);
+    es(g, str_ptr(",%rsi\n lea "));
+    emit_slot(g, flagslot);
+    es(g, str_ptr(",%rdx\n"));
+  }
+  if isdrop == 0 {
+    es(g, str_ptr(" mov %rbp,%rsi\n xor %edx,%edx\n"));
+  }
+  es(g, str_ptr(" call __pir_cleanup_push\n mov %rax,"));
+  emit_slot(g, nslot);
+  ec(g, 10);
+  cl_pop_vregs(g);
+  es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+  return 0;
+}
 unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
   if drop_is_droppable(g, aux, 0) == 0 { return 0; }
   if load64(g, 302) >= 256 { die(g); }
@@ -3204,6 +3311,9 @@ unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
   store64(e, 1, idx);
   store64(e, 2, aux);
   store64(e, 3, slot);
+  if load64(g, 333) == 1 {
+    emit_cleanup_push(g, load64(g, 302), 1, aux, slot + type_size(g, 6, aux) - 1, fs);
+  }
   store64(g, 302, load64(g, 302) + 1);
   return 0;
 }
@@ -3257,6 +3367,86 @@ unsafe fn drop_emit_value(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) ->
       }
     }
     i = i + 1;
+  }
+  return 0;
+}
+// Set g333 when a panic/catch name appears as a token in the
+// expanded source (strings/comments skipped): cleanup-node
+// registration is emitted only then, so other programs keep their
+// exact codegen.
+unsafe fn panic_scan(g: i64) -> i64 {
+  store64(g, 333, 0);
+  let src: i64 = load64(g, 2);
+  let len: i64 = load64(g, 1);
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(src, i);
+    if c == 34 {
+      i = i + 1;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if i >= len { go = 0; }
+        if go == 1 {
+          let d: i64 = load8(src, i);
+          i = i + 1;
+          if d == 92 { i = i + 1; }
+          if d == 34 { go = 0; }
+        }
+      }
+    }
+    if c == 47 {
+      if i + 1 < len {
+        if load8(src, i + 1) == 47 {
+          let mut go2: i64 = 1;
+          while go2 == 1 {
+            if i >= len { go2 = 0; }
+            if go2 == 1 {
+              if load8(src, i) == 10 { go2 = 0; }
+              i = i + 1;
+            }
+          }
+        }
+      }
+    }
+    if i < len {
+      if is_ident_byte(load8(src, i)) == 1 {
+        let start: i64 = i;
+        let mut go3: i64 = 1;
+        while go3 == 1 {
+          if i >= len { go3 = 0; }
+          if go3 == 1 {
+            if is_ident_byte(load8(src, i)) == 0 { go3 = 0; }
+            if go3 == 1 { i = i + 1; }
+          }
+        }
+        let bid: i64 = builtin_id(g, start, i - start);
+        if bid == 35 { store64(g, 333, 1); return 0; }
+        if bid == 36 { store64(g, 333, 1); return 0; }
+      }
+      if i < len {
+        if is_ident_byte(load8(src, i)) == 0 { i = i + 1; }
+      }
+    }
+  }
+  return 0;
+}
+// Emit queued per-type drop thunks (.Ldropthunk<aux>: %rdi = value
+// ptr) for panic unwinding; called after each generic-instance pass.
+unsafe fn emit_drop_thunks(g: i64) -> i64 {
+  while load64(g, 336) < load64(g, 334) {
+    let aux: i64 = load64(load64(g, 501), 807000 + load64(g, 336));
+    store64(g, 336, load64(g, 336) + 1);
+    let save12: i64 = load64(g, 12);
+    let save365: i64 = load64(g, 365);
+    store64(g, 12, 6);
+    store64(g, 365, 0);
+    es(g, str_ptr(".Ldropthunk"));
+    en(g, aux);
+    es(g, str_ptr(":\n"));
+    drop_emit_value(g, aux, 1, 0, 0);
+    es(g, str_ptr(" ret\n"));
+    store64(g, 12, save12);
+    store64(g, 365, save365);
   }
   return 0;
 }
@@ -3335,6 +3525,24 @@ unsafe fn drop_partial_check(g: i64) -> i64 {
   let v: i64 = cfg_partial_scan(g);
   return 0;
 }
+// Parse+emit a deferred call expression, releasing call borrows it
+// acquires (shared by inline cleanup and panic thunk generation).
+unsafe fn emit_defer_expr(g: i64, srcpos: i64, save68: i64) -> i64 {
+  store64(g, 0, srcpos);
+  store64(g, 67, 1);
+  parse_expr(g, 1);
+  let mut cb: i64 = save68;
+  while cb < load64(g, 68) {
+    let bt: i64 = load64(load64(g, 75), cb * 2);
+    if load64(load64(g, 75), cb * 2 + 1) == 1 { if var_meta(g, bt, 3) > 0 { set_var_meta(g, bt, 3, var_meta(g, bt, 3) - 1); } }
+    if load64(load64(g, 75), cb * 2 + 1) == 0 {
+      set_var_meta(g, bt, 2, var_meta(g, bt, 2) - 1);
+    }
+    cb = cb + 1;
+  }
+  store64(g, 68, save68);
+  return 0;
+}
 unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
   if load64(g, 302) <= downto { return 0; }
   es(g, str_ptr(" push %rax\n push %rdx\n"));
@@ -3352,6 +3560,16 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
   while d > downto {
     d = d - 1;
     let ent: i64 = load64(g, 301) + d * 32;
+    if load64(g, 333) == 1 {
+      // Unregister this node before running its cleanup inline, so a
+      // panic inside the cleanup does not run it twice; entries not
+      // yet reached stay registered for the unwind.
+      cl_push_vregs(g);
+      es(g, str_ptr(" mov "));
+      emit_slot(g, load64(load64(g, 501), 805000 + d));
+      es(g, str_ptr(",%rdi\n call __pir_cleanup_remove\n"));
+      cl_pop_vregs(g);
+    }
     if load64(ent, 0) == 1 {
       let daux: i64 = load64(ent, 2);
       let dfs: i64 = drop_flag_slot(g, load64(ent, 1));
@@ -3400,6 +3618,82 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
   store64(g, 314, save314);
   store64(g, 315, save315);
   es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+  if load64(g, 333) == 1 { emit_defer_thunks(g, downto); }
+  return 0;
+}
+// Generate panic thunks for defer entries in this range not yet
+// generated (vars still in scope here): .Ldeferthunk<id> takes the
+// frame %rbp in %rdi. Interval/nonneg facts from the cleanup point
+// must not fold into the thunk (it can run at any panic point after
+// registration), so kill them for the thunk parse and restore after.
+unsafe fn emit_defer_thunks(g: i64, downto: i64) -> i64 {
+    let mut pending: i64 = 0;
+    let mut d2: i64 = downto;
+    while d2 < load64(g, 302) {
+      if load64(load64(g, 301) + d2 * 32, 0) == 0 {
+        if load64(load64(g, 501), 808000 + d2) == 0 { pending = pending + 1; }
+      }
+      d2 = d2 + 1;
+    }
+    if pending > 0 {
+      store64(g, 6, load64(g, 6) + 1);
+      let doneid: i64 = load64(g, 6);
+      es(g, str_ptr(" jmp "));
+      el(g, str_ptr(".Ldeferdone"), doneid);
+      ec(g, 10);
+      let mut ni: i64 = 0;
+      while ni < load64(g, 7) {
+        store64(load64(g, 501), 809000 + ni, load64(load64(g, 23), ni));
+        store64(load64(g, 23), ni, 0);
+        ni = ni + 1;
+      }
+      let ivd: i64 = iv_snapshot(g);
+      iv_kill_all(g);
+      chk_invalidate(g);
+      store64(g, 317, load64(g, 317) + 1);
+      let mut d3: i64 = downto;
+      while d3 < load64(g, 302) {
+        let ent3: i64 = load64(g, 301) + d3 * 32;
+        if load64(ent3, 0) == 0 {
+          if load64(load64(g, 501), 808000 + d3) == 0 {
+            store64(load64(g, 501), 808000 + d3, 1);
+            es(g, str_ptr(".Ldeferthunk"));
+            en(g, load64(load64(g, 501), 806000 + d3));
+            es(g, str_ptr(":\n push %rbp\n mov %rdi,%rbp\n"));
+            let tpos: i64 = load64(g, 0);
+            let t63: i64 = load64(g, 63);
+            let t66: i64 = load64(g, 66);
+            let t140: i64 = load64(g, 140);
+            let t141: i64 = load64(g, 141);
+            let t314: i64 = load64(g, 314);
+            let t315: i64 = load64(g, 315);
+            let t67: i64 = load64(g, 67);
+            emit_defer_expr(g, load64(ent3, 1), load64(g, 68));
+            store64(g, 0, tpos);
+            store64(g, 63, t63);
+            store64(g, 66, t66);
+            store64(g, 140, t140);
+            store64(g, 141, t141);
+            store64(g, 314, t314);
+            store64(g, 315, t315);
+            store64(g, 67, t67);
+            es(g, str_ptr(" pop %rbp\n ret\n"));
+          }
+        }
+        d3 = d3 + 1;
+      }
+      store64(g, 317, load64(g, 317) - 1);
+      iv_restore(g, ivd);
+      store64(g, 88, ivd);
+      let mut ni2: i64 = 0;
+      while ni2 < load64(g, 7) {
+        store64(load64(g, 23), ni2, load64(load64(g, 501), 809000 + ni2));
+        ni2 = ni2 + 1;
+      }
+      chk_invalidate(g);
+      el(g, str_ptr(".Ldeferdone"), doneid);
+      es(g, str_ptr(":\n"));
+    }
   return 0;
 }
 unsafe fn add_var(g: i64, off: i64, ln: i64) -> i64 {
@@ -7979,9 +8273,78 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("forget"), str_ptr("bhule_jao"), str_ptr("ভুলে_যাও")) == 1 { return 32; }
   if kw_is(g, off, ln, str_ptr("f64_bits"), str_ptr("doshomik64_bit"), str_ptr("দশমিক৬৪_বিট")) == 1 { return 33; }
   if kw_is(g, off, ln, str_ptr("bits_f64"), str_ptr("bit_doshomik64"), str_ptr("বিট_দশমিক৬৪")) == 1 { return 34; }
+  if kw_is(g, off, ln, str_ptr("panic"), str_ptr("panik"), str_ptr("প্যানিক")) == 1 { return 35; }
+  if kw_is(g, off, ln, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")) == 1 { return 36; }
   return 0;
 }
+unsafe fn parse_panic_builtin(g: i64) -> i64 {
+    // panic[(v)] / panic![(v)]: unwind defer+Drop cleanup to the
+    // nearest catch_unwind, else exit 101. Payload i64 (default 0);
+    // the expression is i64-typed and diverging.
+    skip(g);
+    if peek(g) == 33 { store64(g, 0, load64(g, 0) + 1); }
+    expect_c(g, 40);
+    skip(g);
+    let mut has_arg: i64 = 1;
+    if peek(g) == 41 {
+      has_arg = 0;
+      store64(g, 0, load64(g, 0) + 1);
+      es(g, str_ptr(" xor %eax,%eax\n"));
+    }
+    if has_arg == 1 {
+      parse_expr(g, 1);
+      if load64(g, 63) != 1 { die_kind(g, 1); }
+      expect_c(g, 41);
+    }
+    es(g, str_ptr(" mov %rax,%rdi\n call __pir_panic\n jmp .Ltrap101\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    iv_expr_invalid(g);
+    return 0;
+}
+unsafe fn parse_catch_builtin(g: i64) -> i64 {
+    // catch_unwind(f): f is fn() -> i64 (closure, named fn or fn
+    // value, consumed). Result<i64,i64>: Ok(value) / Err(panic v).
+    expect_c(g, 40);
+    emit_xmm_spill(g);
+    cl_push_vregs(g);
+    let bare: i64 = cl_bare_arg_ahead(g);
+    store64(g, 67, 1);
+    parse_expr(g, 1);
+    if load64(g, 63) != 25 { die_kind(g, 1); }
+    if cl_sig_n(g, load64(g, 140)) != 0 { die_kind(g, 1); }
+    if cl_sig_ret(g, load64(g, 140)) != 1 { die_kind(g, 1); }
+    if bare >= 0 { cl_move_arg(g, bare); }
+    expect_c(g, 41);
+    store64(g, 6, load64(g, 6) + 1);
+    let cid: i64 = load64(g, 6);
+    es(g, str_ptr(" mov %rax,%rdi\n mov %rdx,%rsi\n lea "));
+    el(g, str_ptr(".Lcatch"), cid);
+    es(g, str_ptr("(%rip),%rdx\n call __pir_catch\n"));
+    emit_xmm_restore(g);
+    cl_pop_vregs(g);
+    es(g, str_ptr(" jmp "));
+    el(g, str_ptr(".Lcatchdone"), cid);
+    ec(g, 10);
+    el(g, str_ptr(".Lcatch"), cid);
+    es(g, str_ptr(":\n"));
+    emit_xmm_restore(g);
+    cl_pop_vregs(g);
+    el(g, str_ptr(".Lcatchdone"), cid);
+    es(g, str_ptr(":\n"));
+    store64(g, 196, 0);
+    store64(g, 197, 0);
+    store64(g, 198, 0);
+    store64(g, 140, intern_type(g, 10, 1, 0, 1));
+    store64(g, 63, 10);
+    store64(g, 66, 0 - 1);
+    iv_expr_invalid(g);
+    return 0;
+}
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
+  if id == 35 { return parse_panic_builtin(g); }
+  if id == 36 { return parse_catch_builtin(g); }
   if id == 23 {
     expect_c(g, 58);
     expect_c(g, 58);
@@ -14995,6 +15358,15 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     store64(load64(g, 301), load64(g, 302) * 4 + 1, load64(load64(g, 318), 10));
     store64(load64(g, 301), load64(g, 302) * 4 + 2, load64(load64(g, 318), 11));
     store64(load64(g, 301), load64(g, 302) * 4 + 3, 0);
+    if load64(g, 333) == 1 {
+      // Panic path: thunk reads frame slots, so demote reg vars now
+      // and register the cleanup node.
+      demote_all_regs(g);
+      store64(g, 335, load64(g, 335) + 1);
+      store64(load64(g, 501), 806000 + load64(g, 302), load64(g, 335));
+      store64(load64(g, 501), 808000 + load64(g, 302), 0);
+      emit_cleanup_push(g, load64(g, 302), 0, load64(g, 335), 0, 0);
+    }
     store64(g, 302, load64(g, 302) + 1);
     store64(g, 0, load64(load64(g, 318), 11) + 1);
     return 0;
@@ -20100,7 +20472,21 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
     }
     a_emit(g, 232); a_rel32(g, 200); return 0;
   }
-  if a_eq(g, moff, mln, str_ptr("jmp")) == 1 { a_emit(g, 233); a_rel32(g, 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("jmp")) == 1 {
+    if load64(g, 200) == 4 {
+      if load8(load64(g, 150), load64(g, 209)) == 42 {
+        if load8(load64(g, 150), load64(g, 209) + 1) == 37 {
+          store64(g, 260, 0);
+          a_reg(g, load64(g, 209) + 2, load64(g, 210) - 2, 260);
+          store64(g, 200, 2);
+          store64(g, 201, load64(g, 261));
+          a_enc(g, 0, 255, 0 - 1, 4, 200);
+          return 0;
+        }
+      }
+    }
+    a_emit(g, 233); a_rel32(g, 200); return 0;
+  }
   if mln >= 2 {
     if load8(load64(g, 150), moff) == 106 {
       let cc: i64 = a_cc(g, moff + 1, mln - 1);
@@ -20201,6 +20587,7 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
   if a_eq(g, moff, mln, str_ptr("not")) == 1 { fdigit = 2; }
   if a_eq(g, moff, mln, str_ptr("neg")) == 1 { fdigit = 3; }
   if a_eq(g, moff, mln, str_ptr("idiv")) == 1 { fdigit = 7; }
+  if a_eq(g, moff, mln, str_ptr("div")) == 1 { fdigit = 6; }
   if fdigit >= 0 {
     let mut rexw: i64 = 0;
     if load64(g, 202) == 8 { rexw = 1; }
@@ -21003,10 +21390,16 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   if lsp_word_eq(w, wl, str_ptr("type")) == 1 { return str_ptr("**type / prokar / প্রকার** — associated type: `type Item;` in a trait, `type Item = i64;` in an impl, used as `Self::Item`"); }
   if lsp_word_eq(w, wl, str_ptr("prokar")) == 1 { return str_ptr("**type / prokar / প্রকার** — associated type: gun-e `prokar Item;`, bastobayon-e `prokar Item = songkhya;`, bebohar `nije::Item`"); }
   if lsp_word_eq(w, wl, str_ptr("প্রকার")) == 1 { return str_ptr("**type / prokar / প্রকার** — সংযুক্ত প্রকার: গুণে `প্রকার আইটেম;`, বাস্তবায়নে `প্রকার আইটেম = সংখ্যা;`, ব্যবহার `নিজে::আইটেম`"); }
+  if lsp_word_eq(w, wl, str_ptr("panic")) == 1 { return str_ptr("**panic / panik / প্যানিক** — panic!(v): unwind defer+Drop cleanup, exit 101 if uncaught"); }
+  if lsp_word_eq(w, wl, str_ptr("panik")) == 1 { return str_ptr("**panic / panik / প্যানিক** — panik!(v): defer+Drop cleanup chaliye unwind, na dhorle exit 101"); }
+  if lsp_word_eq(w, wl, str_ptr("প্যানিক")) == 1 { return str_ptr("**panic / panik / প্যানিক** — প্যানিক!(v): defer+Drop cleanup চালিয়ে unwind, না ধরলে exit 101"); }
+  if lsp_word_eq(w, wl, str_ptr("catch_unwind")) == 1 { return str_ptr("**catch_unwind / panik_dhoro / প্যানিক_ধরো** — catch_unwind(f) -> Result<i64,i64>: Ok(value) / Err(panic value)"); }
+  if lsp_word_eq(w, wl, str_ptr("panik_dhoro")) == 1 { return str_ptr("**catch_unwind / panik_dhoro / প্যানিক_ধরো** — panik_dhoro(f) -> folafol<songkhya,songkhya>: thik(man) / bhul(panik man)"); }
+  if lsp_word_eq(w, wl, str_ptr("প্যানিক_ধরো")) == 1 { return str_ptr("**catch_unwind / panik_dhoro / প্যানিক_ধরো** — প্যানিক_ধরো(f) -> ফলাফল<সংখ্যা,সংখ্যা>: ঠিক(মান) / ভুল(প্যানিক মান)"); }
   return 0;
 }
 unsafe fn lsp_completion_items() -> i64 {
-  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"f64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"doshomik64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"দশমিক৬৪\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"print_f64\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"doshomik64_chhapao\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"দশমিক৬৪_ছাপাও\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"Drop\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও — scope-exit drop trait\"},{\"label\":\"FeleDao\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"ফেলেদাও\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"forget\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও — suppress Drop\"},{\"label\":\"bhule_jao\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"ভুলে_যাও\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"type\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"prokar\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"প্রকার\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — সংযুক্ত প্রকার\"},{\"label\":\"const\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *const T raw pointer\"},{\"label\":\"sthir\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *sthir T\"},{\"label\":\"স্থির\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *স্থির T\"}]");
+  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"f64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"doshomik64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"দশমিক৬৪\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"print_f64\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"doshomik64_chhapao\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"দশমিক৬৪_ছাপাও\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"Drop\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও — scope-exit drop trait\"},{\"label\":\"FeleDao\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"ফেলেদাও\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"forget\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও — suppress Drop\"},{\"label\":\"bhule_jao\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"ভুলে_যাও\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"type\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"prokar\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"প্রকার\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — সংযুক্ত প্রকার\"},{\"label\":\"const\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *const T raw pointer\"},{\"label\":\"sthir\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *sthir T\"},{\"label\":\"স্থির\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *স্থির T\"},{\"label\":\"panic\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক — panic!(v) unwind\"},{\"label\":\"panik\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"প্যানিক\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"catch_unwind\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"panik_dhoro\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"প্যানিক_ধরো\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"}]");
 }
 unsafe fn lsp_is_ident(c: i64) -> i64 {
   if c >= 128 { return 1; }
@@ -22880,6 +23273,1843 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   if mode == 2 { return reg_publish(flag); }
   return reg_ensure(flag, 2);
 }
+// ---- step46 miri: UB-check interpreter (documented subset) ----
+// `pirbaba miri file.prr` / `pirbaba মিরি file.prr` (Banglish
+// spelling is also `miri`). Interprets fn/let/if/while/arithmetic/
+// calls/arrays/refs/raw-pointer subset with abstract allocations:
+// OOB index, div/mod by zero, signed overflow, use-after-free /
+// double-free / invalid free, dangling/null deref, uninitialized
+// read are UB (exit 101, trilingual diagnostic). Syntax errors,
+// unsupported constructs and step/recursion limits exit 1. Clean
+// run exits 0 and prints main's return value. Not full Miri: no
+// struct/enum/match/closure/async/generic/dyn/f64/std execution;
+// modelled builtins only (print_i64/println_i64/println string,
+// std_alloc/std_free in bytes, miri_alloc/miri_free in cells,
+// panic, cast). Pointers are abstract ((alloc+1)<<32 | offset).
+// State m qwords: 0 src 1 len 2 pos 3 eval 4 steps 5 calldepth
+// 6 retval 7 errcode 8 errpos 9 errkind 10 cells 11 init 12 allocs
+// 13 nalloc 14 celltop 15 vars 16 nvars 17 fns 18 nfns 19 scope
+// 20 lang 21 exprtag 22 panicval 23 argvals 24 argtags 25 params
+// 26 exprdepth 27 typetag 28 arrlen 29 scratch
+decl unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64;
+decl unsafe fn miri_exec_block(m: i64) -> i64;
+decl unsafe fn miri_call_fn(m: i64, fidx: i64, nargs: i64) -> i64;
+decl unsafe fn miri_parse_lvalue(m: i64) -> i64;
+decl unsafe fn miri_exec_stmt(m: i64) -> i64;
+decl unsafe fn miri_skip_stmt(m: i64) -> i64;
+decl unsafe fn miri_skip_block(m: i64) -> i64;
+decl unsafe fn miri_putnum(fd: i64, v: i64) -> i64;
+decl unsafe fn miri_skip_if(m: i64) -> i64;
+unsafe fn miri_write(fd: i64, p: i64, n: i64) -> i64 {
+  return syscall(1, fd, p, n);
+}
+unsafe fn miri_puts(fd: i64, p: i64) -> i64 {
+  return miri_write(fd, p, cli_len(p));
+}
+unsafe fn miri_putnum(fd: i64, v: i64) -> i64 {
+  if v == 0 - 9223372036854775807 - 1 {
+    return miri_puts(fd, str_ptr("-9223372036854775808"));
+  }
+  let mut mag: i64 = v;
+  if v < 0 {
+    let w: i64 = miri_write(fd, str_ptr("-"), 1);
+    mag = 0 - v;
+  }
+  if mag >= 10 {
+    let w2: i64 = miri_putnum(fd, mag / 10);
+  }
+  return miri_write(fd, str_ptr("0123456789") + mag % 10, 1);
+}
+unsafe fn miri_error(m: i64, kind: i64, pos: i64) -> i64 {
+  if load64(m, 7) == 0 {
+    store64(m, 9, kind);
+    store64(m, 8, pos);
+    if kind <= 3 { store64(m, 7, 1); }
+    if kind == 18 { store64(m, 7, 1); }
+    if kind == 19 { store64(m, 7, 1); }
+    if load64(m, 7) == 0 { store64(m, 7, 101); }
+  }
+  return 0;
+}
+unsafe fn miri_err_msg(kind: i64, which: i64) -> i64 {
+  if kind == 1 {
+    if which == 0 { return str_ptr("miri: syntax error"); }
+    if which == 1 { return str_ptr("মিরি: বাক্য গঠনে ভুল"); }
+    return str_ptr("miri: bakko gothone bhul");
+  }
+  if kind == 2 {
+    if which == 0 { return str_ptr("miri: unsupported construct in interpreter subset"); }
+    if which == 1 { return str_ptr("মিরি: interpreter subset-e ei gothon chole na"); }
+    return str_ptr("miri: interpreter subset-e ei gothon chole na");
+  }
+  if kind == 3 {
+    if which == 0 { return str_ptr("miri: unknown name"); }
+    if which == 1 { return str_ptr("মিরি: অজানা নাম"); }
+    return str_ptr("miri: ojana nam");
+  }
+  if kind == 10 {
+    if which == 0 { return str_ptr("miri: undefined behavior: array index out of bounds"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: অ্যারে সূচক সীমার বাইরে"); }
+    return str_ptr("miri: onirdharito achoron: array suchok shimar baire");
+  }
+  if kind == 11 {
+    if which == 0 { return str_ptr("miri: undefined behavior: division by zero"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: শূন্য দিয়ে ভাগ"); }
+    return str_ptr("miri: onirdharito achoron: shunno diye bhag");
+  }
+  if kind == 12 {
+    if which == 0 { return str_ptr("miri: undefined behavior: signed integer overflow"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: চিহ্নিত পূর্ণসংখ্যা উপচে পড়েছে"); }
+    return str_ptr("miri: onirdharito achoron: chinnito purnosongkhya upche poreche");
+  }
+  if kind == 13 {
+    if which == 0 { return str_ptr("miri: undefined behavior: use of freed or dangling allocation"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: মুক্ত বা ঝুলন্ত বরাদ্দের ব্যবহার"); }
+    return str_ptr("miri: onirdharito achoron: mukto ba jhulonto boradder bebohar");
+  }
+  if kind == 14 {
+    if which == 0 { return str_ptr("miri: undefined behavior: double or invalid free"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: দ্বিগুণ বা অবৈধ মুক্তি"); }
+    return str_ptr("miri: onirdharito achoron: digun ba oboidho mukti");
+  }
+  if kind == 15 {
+    if which == 0 { return str_ptr("miri: undefined behavior: null pointer dereference"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: শূন্য পয়েন্টার ডিরেফারেন্স"); }
+    return str_ptr("miri: onirdharito achoron: shunno pointer dereference");
+  }
+  if kind == 16 {
+    if which == 0 { return str_ptr("miri: undefined behavior: read of uninitialized memory"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: অপ্রারম্ভিক মেমরি পড়া"); }
+    return str_ptr("miri: onirdharito achoron: oproarombhik memory pora");
+  }
+  if kind == 17 {
+    if which == 0 { return str_ptr("miri: panic: "); }
+    if which == 1 { return str_ptr("মিরি: প্যানিক: "); }
+    return str_ptr("miri: panik: ");
+  }
+  if kind == 18 {
+    if which == 0 { return str_ptr("miri: step limit exceeded"); }
+    if which == 1 { return str_ptr("মিরি: ধাপের সীমা ছাড়িয়ে গেছে"); }
+    return str_ptr("miri: dhaper shima chhariye geche");
+  }
+  if kind == 19 {
+    if which == 0 { return str_ptr("miri: recursion limit exceeded"); }
+    if which == 1 { return str_ptr("মিরি: পুনরাবৃত্তির সীমা ছাড়িয়ে গেছে"); }
+    return str_ptr("miri: punorabrittir shima chhariye geche");
+  }
+  if kind == 20 {
+    if which == 0 { return str_ptr("miri: undefined behavior: invalid shift amount"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: অবৈধ শিফট পরিমাণ"); }
+    return str_ptr("miri: onirdharito achoron: oboidho shift poriman");
+  }
+  if kind == 21 {
+    if which == 0 { return str_ptr("miri: undefined behavior: pointer out of bounds"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: পয়েন্টার সীমার বাইরে"); }
+    return str_ptr("miri: onirdharito achoron: pointer shimar baire");
+  }
+  if which == 0 { return str_ptr("miri: invalid allocation size"); }
+  if which == 1 { return str_ptr("মিরি: অবৈধ বরাদ্দের আকার"); }
+  return str_ptr("miri: oboidho boradder akar");
+}
+unsafe fn miri_report(m: i64) -> i64 {
+  let src: i64 = load64(m, 0);
+  let pos: i64 = load64(m, 8);
+  let mut line: i64 = 1;
+  let mut col: i64 = 1;
+  let mut i: i64 = 0;
+  while i < pos {
+    if i >= load64(m, 1) { i = pos; }
+    if i < pos {
+      let c: i64 = load8(src, i);
+      if c == 10 { line = line + 1; col = 1; }
+      if c != 10 {
+        if c < 128 { col = col + 1; }
+        if c >= 192 { col = col + 1; }
+      }
+      i = i + 1;
+    }
+  }
+  let w: i64 = miri_puts(2, str_ptr("error at "));
+  let w2: i64 = miri_putnum(2, line);
+  let w3: i64 = miri_puts(2, str_ptr(":"));
+  let w4: i64 = miri_putnum(2, col);
+  let w5: i64 = miri_puts(2, str_ptr("\nEN: "));
+  let w6: i64 = miri_puts(2, miri_err_msg(load64(m, 9), 0));
+  if load64(m, 9) == 17 { let w7: i64 = miri_putnum(2, load64(m, 22)); }
+  let w8: i64 = miri_puts(2, str_ptr("\nBN: "));
+  let w9: i64 = miri_puts(2, miri_err_msg(load64(m, 9), 1));
+  if load64(m, 9) == 17 { let w10: i64 = miri_putnum(2, load64(m, 22)); }
+  let w11: i64 = miri_puts(2, str_ptr("\nBanglish: "));
+  let w12: i64 = miri_puts(2, miri_err_msg(load64(m, 9), 2));
+  if load64(m, 9) == 17 { let w13: i64 = miri_putnum(2, load64(m, 22)); }
+  let w14: i64 = miri_puts(2, str_ptr("\n"));
+  return 0;
+}
+unsafe fn miri_step(m: i64) -> i64 {
+  store64(m, 4, load64(m, 4) + 1);
+  if load64(m, 4) > 10000000 {
+    let e: i64 = miri_error(m, 18, load64(m, 2));
+  }
+  return 0;
+}
+unsafe fn miri_is_ident(c: i64) -> i64 {
+  if c >= 128 { return 1; }
+  if c == 95 { return 1; }
+  if c >= 48 { if c <= 57 { return 1; } }
+  if c >= 65 { if c <= 90 { return 1; } }
+  if c >= 97 { if c <= 122 { return 1; } }
+  return 0;
+}
+unsafe fn miri_skip(m: i64) -> i64 {
+  let src: i64 = load64(m, 0);
+  let len: i64 = load64(m, 1);
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if load64(m, 2) < len {
+      let c: i64 = load8(src, load64(m, 2));
+      if c == 32 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 9 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 10 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 13 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 47 {
+        if load64(m, 2) + 1 < len {
+          if load8(src, load64(m, 2) + 1) == 47 {
+            let mut go2: i64 = 1;
+            while go2 == 1 {
+              if load64(m, 2) >= len { go2 = 0; }
+              if go2 == 1 {
+                if load8(src, load64(m, 2)) == 10 { go2 = 0; }
+                store64(m, 2, load64(m, 2) + 1);
+              }
+            }
+            go = 1;
+          }
+          if load8(src, load64(m, 2) + 1) == 42 {
+            store64(m, 2, load64(m, 2) + 2);
+            let mut go3: i64 = 1;
+            while go3 == 1 {
+              if load64(m, 2) + 1 >= len { go3 = 0; store64(m, 2, len); }
+              if go3 == 1 {
+                if load8(src, load64(m, 2)) == 42 {
+                  if load8(src, load64(m, 2) + 1) == 47 {
+                    store64(m, 2, load64(m, 2) + 2);
+                    go3 = 0;
+                  }
+                }
+                if go3 == 1 { store64(m, 2, load64(m, 2) + 1); }
+              }
+            }
+            go = 1;
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_peek(m: i64) -> i64 {
+  let s: i64 = miri_skip(m);
+  if load64(m, 2) >= load64(m, 1) { return 0; }
+  return load8(load64(m, 0), load64(m, 2));
+}
+unsafe fn miri_peek2(m: i64) -> i64 {
+  let s: i64 = miri_skip(m);
+  if load64(m, 2) + 1 >= load64(m, 1) { return 0; }
+  return load8(load64(m, 0), load64(m, 2) + 1);
+}
+unsafe fn miri_accept(m: i64, c: i64) -> i64 {
+  if miri_peek(m) == c {
+    store64(m, 2, load64(m, 2) + 1);
+    return 1;
+  }
+  return 0;
+}
+unsafe fn miri_expect(m: i64, c: i64) -> i64 {
+  if miri_accept(m, c) == 0 {
+    let e: i64 = miri_error(m, 1, load64(m, 2));
+    return 0;
+  }
+  return 1;
+}
+unsafe fn miri_ident_len(m: i64, pos: i64) -> i64 {
+  let mut n: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if pos + n >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      if miri_is_ident(load8(load64(m, 0), pos + n)) == 0 { go = 0; }
+      if go == 1 { n = n + 1; }
+    }
+  }
+  return n;
+}
+unsafe fn miri_name_eq(m: i64, off: i64, len: i64, p: i64) -> i64 {
+  if cli_len(p) != len { return 0; }
+  let mut i: i64 = 0;
+  while i < len {
+    if load8(load64(m, 0), off + i) != load8(p, i) { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn miri_kw3(m: i64, off: i64, len: i64, en: i64, bl: i64, bn: i64) -> i64 {
+  if miri_name_eq(m, off, len, en) == 1 { return 1; }
+  if miri_name_eq(m, off, len, bl) == 1 { return 1; }
+  if miri_name_eq(m, off, len, bn) == 1 { return 1; }
+  return 0;
+}
+// keyword ids: 1 fn 2 let 3 mut 4 if 5 else 6 while 7 return
+// 8 break 9 continue 10 true 11 false 12 unsafe 13 panic 14 catch
+// 15 main 16 use 17 mod 18 defer 19 cast 20 inline 21 async 22 decl
+// 23 const 24 i64type 25 booltype 26 print_i64 27 println_i64
+// 28 println 29 print 30 std_alloc 31 std_free 32 miri_alloc
+// 33 miri_free 34 structish 35 matchish 36 f64type
+unsafe fn miri_is_kw(m: i64, off: i64, len: i64, id: i64) -> i64 {
+  if id == 1 { return miri_kw3(m, off, len, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")); }
+  if id == 2 { return miri_kw3(m, off, len, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")); }
+  if id == 3 { return miri_kw3(m, off, len, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")); }
+  if id == 4 { return miri_kw3(m, off, len, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")); }
+  if id == 5 { return miri_kw3(m, off, len, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে")); }
+  if id == 6 { return miri_kw3(m, off, len, str_ptr("while"), str_ptr("jotokkhon"), str_ptr("যতক্ষণ")); }
+  if id == 7 { return miri_kw3(m, off, len, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")); }
+  if id == 8 { return miri_kw3(m, off, len, str_ptr("break"), str_ptr("thamo"), str_ptr("থামো")); }
+  if id == 9 { return miri_kw3(m, off, len, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")); }
+  if id == 10 { return miri_kw3(m, off, len, str_ptr("true"), str_ptr("sotto"), str_ptr("সত্য")); }
+  if id == 11 { return miri_kw3(m, off, len, str_ptr("false"), str_ptr("mittha"), str_ptr("মিথ্যা")); }
+  if id == 12 { return miri_kw3(m, off, len, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")); }
+  if id == 13 { return miri_kw3(m, off, len, str_ptr("panic"), str_ptr("panik"), str_ptr("প্যানিক")); }
+  if id == 14 { return miri_kw3(m, off, len, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")); }
+  if id == 15 { return miri_kw3(m, off, len, str_ptr("main"), str_ptr("mul"), str_ptr("মূল")); }
+  if id == 16 { return miri_kw3(m, off, len, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")); }
+  if id == 17 { return miri_kw3(m, off, len, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")); }
+  if id == 18 { return miri_kw3(m, off, len, str_ptr("defer"), str_ptr("sheshe_koro"), str_ptr("শেষে_করো")); }
+  if id == 19 { return miri_kw3(m, off, len, str_ptr("cast"), str_ptr("rupantor"), str_ptr("রূপান্তর")); }
+  if id == 20 { return miri_kw3(m, off, len, str_ptr("inline"), str_ptr("shorashori"), str_ptr("সরাসরি")); }
+  if id == 21 { return miri_kw3(m, off, len, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")); }
+  if id == 22 { return miri_kw3(m, off, len, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা")); }
+  if id == 23 { return miri_kw3(m, off, len, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")); }
+  if id == 24 { return miri_kw3(m, off, len, str_ptr("i64"), str_ptr("songkhya"), str_ptr("সংখ্যা")); }
+  if id == 25 { return miri_kw3(m, off, len, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")); }
+  if id == 26 { return miri_kw3(m, off, len, str_ptr("print_i64"), str_ptr("songkhya_chhapao"), str_ptr("সংখ্যা_ছাপাও")); }
+  if id == 27 { return miri_kw3(m, off, len, str_ptr("println_i64"), str_ptr("songkhya_chhapao_line"), str_ptr("সংখ্যা_ছাপাও_লাইন")); }
+  if id == 28 { return miri_kw3(m, off, len, str_ptr("println"), str_ptr("chhapao_line"), str_ptr("ছাপাও_লাইন")); }
+  if id == 29 { return miri_kw3(m, off, len, str_ptr("print"), str_ptr("chhapao"), str_ptr("ছাপাও")); }
+  if id == 30 { return miri_kw3(m, off, len, str_ptr("std_alloc"), str_ptr("boraddo"), str_ptr("বরাদ্দ")); }
+  if id == 31 { return miri_kw3(m, off, len, str_ptr("std_free"), str_ptr("mukto"), str_ptr("মুক্ত")); }
+  if id == 32 { return miri_name_eq(m, off, len, str_ptr("miri_alloc")); }
+  if id == 33 { return miri_name_eq(m, off, len, str_ptr("miri_free")); }
+  if id == 34 {
+    if miri_kw3(m, off, len, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("enum"), str_ptr("talika"), str_ptr("তালিকা")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
+    return 0;
+  }
+  if id == 35 {
+    if miri_kw3(m, off, len, str_ptr("match"), str_ptr("milao"), str_ptr("মেলাও")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 { return 1; }
+    if miri_name_eq(m, off, len, str_ptr("loop")) == 1 { return 1; }
+    return 0;
+  }
+  if id == 36 { return miri_kw3(m, off, len, str_ptr("f64"), str_ptr("doshomik64"), str_ptr("দশমিক৬৪")); }
+  return 0;
+}
+unsafe fn miri_peek_kw(m: i64, id: i64) -> i64 {
+  let s: i64 = miri_skip(m);
+  let off: i64 = load64(m, 2);
+  let len: i64 = miri_ident_len(m, off);
+  if len == 0 { return 0; }
+  return miri_is_kw(m, off, len, id);
+}
+unsafe fn miri_accept_kw(m: i64, id: i64) -> i64 {
+  if miri_peek_kw(m, id) == 1 {
+    store64(m, 2, load64(m, 2) + miri_ident_len(m, load64(m, 2)));
+    return 1;
+  }
+  return 0;
+}
+// ---- abstract memory ----
+unsafe fn miri_alloc_new(m: i64, size: i64, kind: i64, pos: i64) -> i64 {
+  if size < 1 { let e: i64 = miri_error(m, 22, pos); return 0 - 1; }
+  if load64(m, 13) >= 65536 { let e2: i64 = miri_error(m, 22, pos); return 0 - 1; }
+  if load64(m, 14) + size > 1000000 { let e3: i64 = miri_error(m, 22, pos); return 0 - 1; }
+  let id: i64 = load64(m, 13);
+  let ent: i64 = load64(m, 12) + id * 40;
+  store64(ent, 0, load64(m, 14));
+  store64(ent, 1, size);
+  store64(ent, 2, 1);
+  store64(ent, 3, kind);
+  store64(ent, 4, load64(m, 19));
+  store64(m, 14, load64(m, 14) + size);
+  store64(m, 13, id + 1);
+  return id;
+}
+unsafe fn miri_encode(alloc: i64, off: i64) -> i64 {
+  let mut low: i64 = off % 4294967296;
+  if low < 0 { low = low + 4294967296; }
+  return (alloc + 1) * 65536 * 65536 + low;
+}
+unsafe fn miri_ptr_alloc(p: i64) -> i64 {
+  if p <= 0 { return 0 - 1; }
+  return p / 65536 / 65536 - 1;
+}
+unsafe fn miri_ptr_off(p: i64) -> i64 {
+  let low: i64 = p % 4294967296;
+  if low >= 2147483648 { return low - 4294967296; }
+  return low;
+}
+unsafe fn miri_check_ptr(m: i64, p: i64, oobkind: i64, pos: i64) -> i64 {
+  if p == 0 { let e: i64 = miri_error(m, 15, pos); return 0 - 1; }
+  let alloc: i64 = miri_ptr_alloc(p);
+  if alloc < 0 { let e2: i64 = miri_error(m, 21, pos); return 0 - 1; }
+  if alloc >= load64(m, 13) { let e3: i64 = miri_error(m, 21, pos); return 0 - 1; }
+  let ent: i64 = load64(m, 12) + alloc * 40;
+  if load64(ent, 2) == 0 { let e4: i64 = miri_error(m, 13, pos); return 0 - 1; }
+  let off: i64 = miri_ptr_off(p);
+  if off < 0 { let e5: i64 = miri_error(m, oobkind, pos); return 0 - 1; }
+  if off >= load64(ent, 1) { let e6: i64 = miri_error(m, oobkind, pos); return 0 - 1; }
+  return load64(ent, 0) + off;
+}
+unsafe fn miri_load(m: i64, p: i64, oobkind: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  let cell: i64 = miri_check_ptr(m, p, oobkind, pos);
+  if cell < 0 { return 0; }
+  if load8(load64(m, 11), cell) == 0 {
+    let e: i64 = miri_error(m, 16, pos);
+    return 0;
+  }
+  return load64(load64(m, 10), cell);
+}
+unsafe fn miri_store(m: i64, p: i64, v: i64, oobkind: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  let cell: i64 = miri_check_ptr(m, p, oobkind, pos);
+  if cell < 0 { return 0; }
+  store64(load64(m, 10), cell, v);
+  store8(load64(m, 11), cell, 1);
+  return 0;
+}
+unsafe fn miri_kill_scope(m: i64, scope: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(m, 13) {
+    let ent: i64 = load64(m, 12) + i * 40;
+    if load64(ent, 3) == 0 {
+      if load64(ent, 4) == scope { store64(ent, 2, 0); }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn miri_find_var(m: i64, off: i64, len: i64) -> i64 {
+  let mut i: i64 = load64(m, 16);
+  while i > 0 {
+    i = i - 1;
+    let ent: i64 = load64(m, 15) + i * 48;
+    if load64(ent, 1) == len {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < len {
+        if load8(load64(m, 0), load64(ent, 0) + j) != load8(load64(m, 0), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return i; }
+    }
+  }
+  return 0 - 1;
+}
+unsafe fn miri_add_var(m: i64, off: i64, len: i64, alloc: i64, tag: i64, own: i64) -> i64 {
+  if load64(m, 16) >= 8192 {
+    let e: i64 = miri_error(m, 22, off);
+    return 0 - 1;
+  }
+  let i: i64 = load64(m, 16);
+  let ent: i64 = load64(m, 15) + i * 48;
+  store64(ent, 0, off);
+  store64(ent, 1, len);
+  store64(ent, 2, alloc);
+  store64(ent, 3, tag);
+  store64(ent, 4, load64(m, 19));
+  store64(ent, 5, own);
+  store64(m, 16, i + 1);
+  return i;
+}
+unsafe fn miri_pop_scope_vars(m: i64, scope: i64) -> i64 {
+  let mut go: i64 = 1;
+  while go == 1 {
+    if load64(m, 16) == 0 { go = 0; }
+    if go == 1 {
+      let ent: i64 = load64(m, 15) + (load64(m, 16) - 1) * 48;
+      if load64(ent, 4) != scope { go = 0; }
+      if go == 1 { store64(m, 16, load64(m, 16) - 1); }
+    }
+  }
+  return 0;
+}
+// ---- checked arithmetic ----
+unsafe fn miri_ovf(m: i64, pos: i64) -> i64 {
+  let e: i64 = miri_error(m, 12, pos);
+  return 0;
+}
+unsafe fn miri_add(m: i64, a: i64, b: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if b > 0 { if a > 9223372036854775807 - b { return miri_ovf(m, pos); } }
+  if b < 0 { if a < 0 - 9223372036854775807 - 1 - b { return miri_ovf(m, pos); } }
+  return a + b;
+}
+unsafe fn miri_sub(m: i64, a: i64, b: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if b < 0 { if a > 9223372036854775807 + b { return miri_ovf(m, pos); } }
+  if b > 0 { if a < 0 - 9223372036854775807 - 1 + b { return miri_ovf(m, pos); } }
+  return a - b;
+}
+unsafe fn miri_mul(m: i64, a: i64, b: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if a == 0 { return 0; }
+  if b == 0 { return 0; }
+  if b == 0 - 1 {
+    if a == 0 - 9223372036854775807 - 1 { return miri_ovf(m, pos); }
+    return 0 - a;
+  }
+  if a == 0 - 1 {
+    if b == 0 - 9223372036854775807 - 1 { return miri_ovf(m, pos); }
+    return 0 - b;
+  }
+  if b > 0 {
+    if a > 9223372036854775807 / b { return miri_ovf(m, pos); }
+    if a < (0 - 9223372036854775807 - 1) / b { return miri_ovf(m, pos); }
+  }
+  if b < 0 {
+    if a > (0 - 9223372036854775807 - 1) / b { return miri_ovf(m, pos); }
+    if a < 9223372036854775807 / b { return miri_ovf(m, pos); }
+  }
+  return a * b;
+}
+unsafe fn miri_div(m: i64, a: i64, b: i64, pos: i64, ismod: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if b == 0 {
+    let e: i64 = miri_error(m, 11, pos);
+    return 0;
+  }
+  if a == 0 - 9223372036854775807 - 1 {
+    if b == 0 - 1 { return miri_ovf(m, pos); }
+  }
+  if ismod == 1 { return a % b; }
+  return a / b;
+}
+unsafe fn miri_ptr_add(m: i64, p: i64, n: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if p == 0 {
+    if n == 0 { return 0; }
+    let e: i64 = miri_error(m, 21, pos);
+    return 0;
+  }
+  let alloc: i64 = miri_ptr_alloc(p);
+  if alloc < 0 { let e2: i64 = miri_error(m, 21, pos); return 0; }
+  let off: i64 = miri_add(m, miri_ptr_off(p), n, pos);
+  if off > 2147483647 { return miri_ovf(m, pos); }
+  if off < 0 - 2147483648 { return miri_ovf(m, pos); }
+  return miri_encode(alloc, off);
+}
+// ---- types ----
+unsafe fn miri_parse_type(m: i64) -> i64 {
+  store64(m, 27, 0);
+  store64(m, 28, 0);
+  let c: i64 = miri_peek(m);
+  if c == 38 {
+    store64(m, 2, load64(m, 2) + 1);
+    let a: i64 = miri_accept_kw(m, 3);
+    let t: i64 = miri_parse_type(m);
+    store64(m, 27, 1);
+    return 0;
+  }
+  if c == 42 {
+    store64(m, 2, load64(m, 2) + 1);
+    if miri_accept_kw(m, 3) == 0 {
+      if miri_accept_kw(m, 23) == 0 {
+        let e: i64 = miri_error(m, 1, load64(m, 2));
+      }
+    }
+    let t2: i64 = miri_parse_type(m);
+    store64(m, 27, 1);
+    return 0;
+  }
+  if c == 91 {
+    store64(m, 2, load64(m, 2) + 1);
+    let t3: i64 = miri_parse_type(m);
+    let x: i64 = miri_expect(m, 59);
+    let v: i64 = miri_eval_expr(m, 1);
+    let y: i64 = miri_expect(m, 93);
+    store64(m, 27, 2);
+    store64(m, 28, v);
+    return 0;
+  }
+  let s: i64 = miri_skip(m);
+  let off: i64 = load64(m, 2);
+  let len: i64 = miri_ident_len(m, off);
+  if len == 0 {
+    let e2: i64 = miri_error(m, 1, off);
+    return 0;
+  }
+  store64(m, 2, off + len);
+  if miri_is_kw(m, off, len, 24) == 1 { return 0; }
+  if miri_is_kw(m, off, len, 25) == 1 { return 0; }
+  let e3: i64 = miri_error(m, 2, off);
+  if miri_peek(m) == 60 {
+    let mut depth: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if load64(m, 2) >= load64(m, 1) { go = 0; }
+      if go == 1 {
+        let ch: i64 = load8(load64(m, 0), load64(m, 2));
+        store64(m, 2, load64(m, 2) + 1);
+        if ch == 60 { depth = depth + 1; }
+        if ch == 62 { depth = depth - 1; if depth == 0 { go = 0; } }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_skip_balanced(m: i64, open: i64, close: i64) -> i64 {
+  let x: i64 = miri_expect(m, open);
+  let mut depth: i64 = 1;
+  while depth > 0 {
+    if load64(m, 2) >= load64(m, 1) {
+      let e: i64 = miri_error(m, 1, load64(m, 2));
+      return 0;
+    }
+    let c: i64 = load8(load64(m, 0), load64(m, 2));
+    if c == 34 {
+      store64(m, 2, load64(m, 2) + 1);
+      let mut go: i64 = 1;
+      while go == 1 {
+        if load64(m, 2) >= load64(m, 1) { go = 0; }
+        if go == 1 {
+          let d: i64 = load8(load64(m, 0), load64(m, 2));
+          store64(m, 2, load64(m, 2) + 1);
+          if d == 92 { store64(m, 2, load64(m, 2) + 1); }
+          if d == 34 { go = 0; }
+        }
+      }
+    }
+    if c != 34 {
+      if c == open { depth = depth + 1; }
+      if c == close { depth = depth - 1; }
+      store64(m, 2, load64(m, 2) + 1);
+    }
+  }
+  return 0;
+}
+unsafe fn miri_skip_block(m: i64) -> i64 {
+  return miri_skip_balanced(m, 123, 125);
+}
+unsafe fn miri_skip_if(m: i64) -> i64 {
+  let a: i64 = miri_accept_kw(m, 4);
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if load64(m, 2) >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(load64(m, 0), load64(m, 2));
+      if c == 40 { depth = depth + 1; }
+      if c == 91 { depth = depth + 1; }
+      if c == 41 { depth = depth - 1; }
+      if c == 93 { depth = depth - 1; }
+      if c == 123 { if depth == 0 { go = 0; } }
+      if go == 1 { store64(m, 2, load64(m, 2) + 1); }
+    }
+  }
+  let sk: i64 = miri_skip_block(m);
+  if miri_peek_kw(m, 5) == 1 {
+    let a2: i64 = miri_accept_kw(m, 5);
+    if miri_peek_kw(m, 4) == 1 { return miri_skip_if(m); }
+    return miri_skip_block(m);
+  }
+  return 0;
+}
+// ---- expressions ----
+unsafe fn miri_find_fn(m: i64, off: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(m, 18) {
+    let ent: i64 = load64(m, 17) + i * 64;
+    if load64(ent, 1) == len {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < len {
+        if load8(load64(m, 0), load64(ent, 0) + j) != load8(load64(m, 0), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return i; }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn miri_eval_args(m: i64, base: i64) -> i64 {
+  let x: i64 = miri_expect(m, 40);
+  let mut n: i64 = 0;
+  if miri_peek(m) != 41 {
+    let mut go: i64 = 1;
+    while go == 1 {
+      if n >= 16 {
+        let e: i64 = miri_error(m, 2, load64(m, 2));
+        go = 0;
+      }
+      if go == 1 {
+        let v: i64 = miri_eval_expr(m, 1);
+        store64(load64(m, 23), base + n, v);
+        store64(load64(m, 24), base + n, load64(m, 21));
+        n = n + 1;
+        if miri_accept(m, 44) == 0 { go = 0; }
+      }
+    }
+  }
+  let y: i64 = miri_expect(m, 41);
+  return n;
+}
+unsafe fn miri_builtin_call(m: i64, off: i64, len: i64) -> i64 {
+  let base: i64 = load64(m, 5) * 16;
+  if miri_is_kw(m, off, len, 14) == 1 {
+    let e: i64 = miri_error(m, 2, off);
+    let n: i64 = miri_eval_args(m, base);
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 13) == 1 {
+    let mut v: i64 = 0;
+    if miri_accept(m, 33) == 1 { }
+    let x: i64 = miri_expect(m, 40);
+    if miri_peek(m) != 41 { v = miri_eval_expr(m, 1); }
+    let y: i64 = miri_expect(m, 41);
+    if load64(m, 3) == 1 {
+      store64(m, 22, v);
+      let e2: i64 = miri_error(m, 17, off);
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 26) == 1 {
+    let n2: i64 = miri_eval_args(m, base);
+    if load64(m, 3) == 1 {
+      if n2 != 1 { let e3: i64 = miri_error(m, 1, off); }
+      let w: i64 = miri_putnum(1, load64(load64(m, 23), base));
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 27) == 1 {
+    let n3: i64 = miri_eval_args(m, base);
+    if load64(m, 3) == 1 {
+      if n3 != 1 { let e4: i64 = miri_error(m, 1, off); }
+      let w2: i64 = miri_putnum(1, load64(load64(m, 23), base));
+      let w3: i64 = miri_puts(1, str_ptr("\n"));
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  let mut isln: i64 = 0;
+  if miri_is_kw(m, off, len, 28) == 1 { isln = 1; }
+  if miri_is_kw(m, off, len, 29) == 1 { isln = 2; }
+  if isln != 0 {
+    let x2: i64 = miri_expect(m, 40);
+    if miri_peek(m) == 34 {
+      let spos: i64 = load64(m, 2);
+      let mut i: i64 = spos + 1;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if i >= load64(m, 1) { go = 0; }
+        if go == 1 {
+          let c: i64 = load8(load64(m, 0), i);
+          if c == 34 { go = 0; }
+          if c != 34 {
+            if load64(m, 3) == 1 {
+              if c == 92 {
+                i = i + 1;
+                let d: i64 = load8(load64(m, 0), i);
+                if d == 110 { let w4: i64 = miri_puts(1, str_ptr("\n")); }
+                if d == 116 { let w5: i64 = miri_puts(1, str_ptr("\t")); }
+                if d != 110 { if d != 116 { let w6: i64 = miri_write(1, load64(m, 0) + i, 1); } }
+              }
+              if c != 92 { let w7: i64 = miri_write(1, load64(m, 0) + i, 1); }
+            }
+            i = i + 1;
+          }
+        }
+      }
+      store64(m, 2, i + 1);
+      if isln == 1 { if load64(m, 3) == 1 { let w8: i64 = miri_puts(1, str_ptr("\n")); } }
+    }
+    if miri_peek(m) != 41 {
+      if load64(m, 2) > 0 {
+        let e5: i64 = miri_error(m, 2, off);
+        let v2: i64 = miri_eval_expr(m, 1);
+      }
+    }
+    let y2: i64 = miri_expect(m, 41);
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 30) == 1 {
+    let n4: i64 = miri_eval_args(m, base);
+    store64(m, 21, 1);
+    if load64(m, 3) == 0 { return 0; }
+    let bytes: i64 = load64(load64(m, 23), base);
+    if bytes < 0 { let e6: i64 = miri_error(m, 22, off); return 0; }
+    let mut cells: i64 = (bytes + 7) / 8;
+    if cells < 1 { cells = 1; }
+    let alloc: i64 = miri_alloc_new(m, cells, 1, off);
+    if alloc < 0 { return 0; }
+    return miri_encode(alloc, 0);
+  }
+  if miri_is_kw(m, off, len, 32) == 1 {
+    let n5: i64 = miri_eval_args(m, base);
+    store64(m, 21, 1);
+    if load64(m, 3) == 0 { return 0; }
+    let alloc2: i64 = miri_alloc_new(m, load64(load64(m, 23), base), 1, off);
+    if alloc2 < 0 { return 0; }
+    return miri_encode(alloc2, 0);
+  }
+  if miri_is_kw(m, off, len, 31) == 1 {
+    let n6: i64 = miri_eval_args(m, base);
+    store64(m, 21, 0);
+    if load64(m, 3) == 0 { return 0; }
+    let p: i64 = load64(load64(m, 23), base);
+    let alloc3: i64 = miri_ptr_alloc(p);
+    if alloc3 < 0 { let e7: i64 = miri_error(m, 14, off); return 0; }
+    if alloc3 >= load64(m, 13) { let e8: i64 = miri_error(m, 14, off); return 0; }
+    let ent: i64 = load64(m, 12) + alloc3 * 40;
+    if load64(ent, 3) != 1 { let e9: i64 = miri_error(m, 14, off); return 0; }
+    if load64(ent, 2) == 0 { let e10: i64 = miri_error(m, 14, off); return 0; }
+    if miri_ptr_off(p) != 0 { let e11: i64 = miri_error(m, 14, off); return 0; }
+    store64(ent, 2, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 33) == 1 {
+    let n7: i64 = miri_eval_args(m, base);
+    store64(m, 21, 0);
+    if load64(m, 3) == 0 { return 0; }
+    let p2: i64 = load64(load64(m, 23), base);
+    let alloc4: i64 = miri_ptr_alloc(p2);
+    if alloc4 < 0 { let e12: i64 = miri_error(m, 14, off); return 0; }
+    if alloc4 >= load64(m, 13) { let e13: i64 = miri_error(m, 14, off); return 0; }
+    let ent2: i64 = load64(m, 12) + alloc4 * 40;
+    if load64(ent2, 3) != 1 { let e14: i64 = miri_error(m, 14, off); return 0; }
+    if load64(ent2, 2) == 0 { let e15: i64 = miri_error(m, 14, off); return 0; }
+    if miri_ptr_off(p2) != 0 { let e16: i64 = miri_error(m, 14, off); return 0; }
+    store64(ent2, 2, 0);
+    return 0;
+  }
+  return 0 - 1;
+}
+unsafe fn miri_eval_primary(m: i64) -> i64 {
+  let s: i64 = miri_step(m);
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  store64(m, 21, 0);
+  if c == 40 {
+    store64(m, 2, load64(m, 2) + 1);
+    let v: i64 = miri_eval_expr(m, 1);
+    let x: i64 = miri_expect(m, 41);
+    return v;
+  }
+  if c == 91 {
+    store64(m, 2, load64(m, 2) + 1);
+    let base: i64 = load64(m, 5) * 16;
+    let mut n: i64 = 0;
+    let mut rep: i64 = 0;
+    if miri_peek(m) != 93 {
+      let v2: i64 = miri_eval_expr(m, 1);
+      store64(load64(m, 23), base, v2);
+      n = 1;
+      if miri_accept(m, 59) == 1 {
+        rep = miri_eval_expr(m, 1);
+        n = rep;
+      }
+      if rep == 0 {
+        let mut go: i64 = 1;
+        while go == 1 {
+          if miri_accept(m, 44) == 0 { go = 0; }
+          if go == 1 {
+            if miri_peek(m) == 93 { go = 0; }
+            if go == 1 {
+              if n >= 16 { let e: i64 = miri_error(m, 2, pos); go = 0; }
+              if go == 1 {
+                let v3: i64 = miri_eval_expr(m, 1);
+                store64(load64(m, 23), base + n, v3);
+                n = n + 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    let y: i64 = miri_expect(m, 93);
+    store64(m, 21, 2);
+    if load64(m, 3) == 0 { return 0; }
+    if n < 1 { let e2: i64 = miri_error(m, 22, pos); return 0; }
+    let alloc: i64 = miri_alloc_new(m, n, 0, pos);
+    if alloc < 0 { return 0; }
+    let mut i: i64 = 0;
+    while i < n {
+      let mut val: i64 = load64(load64(m, 23), base);
+      if rep == 0 { val = load64(load64(m, 23), base + i); }
+      let st: i64 = miri_store(m, miri_encode(alloc, i), val, 10, pos);
+      i = i + 1;
+    }
+    return miri_encode(alloc, 0);
+  }
+  if c >= 48 {
+    if c <= 57 {
+      let mut v4: i64 = 0;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        if load64(m, 2) >= load64(m, 1) { go2 = 0; }
+        if go2 == 1 {
+          let d: i64 = load8(load64(m, 0), load64(m, 2));
+          let mut dig: i64 = 0 - 1;
+          if d >= 48 { if d <= 57 { dig = d - 48; } }
+          if dig < 0 { go2 = 0; }
+          if go2 == 1 {
+            if v4 > (9223372036854775807 - dig) / 10 {
+              let e3: i64 = miri_error(m, 12, pos);
+              go2 = 0;
+            }
+            if go2 == 1 {
+              v4 = v4 * 10 + dig;
+              store64(m, 2, load64(m, 2) + 1);
+            }
+          }
+        }
+      }
+      return v4;
+    }
+  }
+  let mut isbndigit: i64 = 0;
+  if c == 224 {
+    if load64(m, 2) + 2 < load64(m, 1) {
+      if load8(load64(m, 0), load64(m, 2) + 1) == 167 {
+        let bb: i64 = load8(load64(m, 0), load64(m, 2) + 2);
+        if bb >= 166 { if bb <= 175 { isbndigit = 1; } }
+      }
+    }
+  }
+  if isbndigit == 1 {
+    let mut v5: i64 = 0;
+    let mut go3: i64 = 1;
+    while go3 == 1 {
+      if load64(m, 2) + 2 >= load64(m, 1) { go3 = 0; }
+      if go3 == 1 {
+        let b0: i64 = load8(load64(m, 0), load64(m, 2));
+        let b1: i64 = load8(load64(m, 0), load64(m, 2) + 1);
+        let b2: i64 = load8(load64(m, 0), load64(m, 2) + 2);
+        if b0 != 224 { go3 = 0; }
+        if b1 != 167 { go3 = 0; }
+        if b2 < 166 { go3 = 0; }
+        if b2 > 175 { go3 = 0; }
+        if go3 == 1 {
+          let dig2: i64 = b2 - 166;
+          if v5 > (9223372036854775807 - dig2) / 10 {
+            let e4: i64 = miri_error(m, 12, pos);
+            go3 = 0;
+          }
+          if go3 == 1 {
+            v5 = v5 * 10 + dig2;
+            store64(m, 2, load64(m, 2) + 3);
+          }
+        }
+      }
+    }
+    if load64(m, 2) == pos {
+      let e5: i64 = miri_error(m, 1, pos);
+    }
+    return v5;
+  }
+  let off: i64 = load64(m, 2);
+  let len: i64 = miri_ident_len(m, off);
+  if len == 0 {
+    let e6: i64 = miri_error(m, 1, pos);
+    if load64(m, 2) < load64(m, 1) { store64(m, 2, load64(m, 2) + 1); }
+    return 0;
+  }
+  store64(m, 2, off + len);
+  if miri_is_kw(m, off, len, 10) == 1 { return 1; }
+  if miri_is_kw(m, off, len, 11) == 1 { return 0; }
+  if miri_is_kw(m, off, len, 19) == 1 {
+    let x2: i64 = miri_expect(m, 58);
+    let x3: i64 = miri_expect(m, 58);
+    let x4: i64 = miri_expect(m, 60);
+    let t: i64 = miri_parse_type(m);
+    let tag: i64 = load64(m, 27);
+    let x5: i64 = miri_expect(m, 62);
+    let x6: i64 = miri_expect(m, 40);
+    let v6: i64 = miri_eval_expr(m, 1);
+    let x7: i64 = miri_expect(m, 41);
+    store64(m, 21, tag);
+    return v6;
+  }
+  if miri_peek(m) == 40 {
+    let bv: i64 = miri_builtin_call(m, off, len);
+    if bv != 0 - 1 { return bv; }
+    if load64(m, 7) != 0 { return 0; }
+    let fidx: i64 = miri_find_fn(m, off, len);
+    if fidx < 0 {
+      let e7: i64 = miri_error(m, 3, off);
+      let n2: i64 = miri_eval_args(m, load64(m, 5) * 16);
+      store64(m, 21, 0);
+      return 0;
+    }
+    let base2: i64 = load64(m, 5) * 16;
+    let nargs: i64 = miri_eval_args(m, base2);
+    if load64(m, 3) == 0 {
+      store64(m, 21, 0);
+      return 0;
+    }
+    return miri_call_fn(m, fidx, nargs);
+  }
+  if miri_peek(m) == 33 {
+    if miri_is_kw(m, off, len, 13) == 1 {
+      let bv2: i64 = miri_builtin_call(m, off, len);
+      return bv2;
+    }
+  }
+  let vidx: i64 = miri_find_var(m, off, len);
+  if vidx < 0 {
+    if load64(m, 3) == 1 {
+      let e8: i64 = miri_error(m, 3, off);
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  let ent: i64 = load64(m, 15) + vidx * 48;
+  store64(m, 21, load64(ent, 3));
+  if load64(ent, 3) == 2 {
+    return miri_encode(load64(ent, 2), 0);
+  }
+  return miri_load(m, miri_encode(load64(ent, 2), 0), 10, off);
+}
+unsafe fn miri_eval_postfix(m: i64) -> i64 {
+  let mut v: i64 = miri_eval_primary(m);
+  let mut tag: i64 = load64(m, 21);
+  let mut go: i64 = 1;
+  while go == 1 {
+    if miri_peek(m) == 91 {
+      let pos: i64 = load64(m, 2);
+      store64(m, 2, load64(m, 2) + 1);
+      let idx: i64 = miri_eval_expr(m, 1);
+      let x: i64 = miri_expect(m, 93);
+      let p: i64 = miri_ptr_add(m, v, idx, pos);
+      let mut oob: i64 = 21;
+      if tag == 2 { oob = 10; }
+      v = miri_load(m, p, oob, pos);
+      tag = 0;
+      store64(m, 21, 0);
+    }
+    if miri_peek(m) != 91 { go = 0; }
+  }
+  store64(m, 21, tag);
+  return v;
+}
+unsafe fn miri_eval_unary(m: i64) -> i64 {
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  if c == 45 {
+    store64(m, 2, load64(m, 2) + 1);
+    let v: i64 = miri_eval_unary(m);
+    store64(m, 21, 0);
+    if load64(m, 3) == 0 { return 0; }
+    if v == 0 - 9223372036854775807 - 1 { return miri_ovf(m, pos); }
+    return 0 - v;
+  }
+  if c == 33 {
+    if miri_peek2(m) != 61 {
+      store64(m, 2, load64(m, 2) + 1);
+      let v2: i64 = miri_eval_unary(m);
+      store64(m, 21, 0);
+      if v2 == 0 { return 1; }
+      return 0;
+    }
+  }
+  if c == 42 {
+    store64(m, 2, load64(m, 2) + 1);
+    let v4: i64 = miri_eval_unary(m);
+    store64(m, 21, 0);
+    return miri_load(m, v4, 21, pos);
+  }
+  if c == 38 {
+    if miri_peek2(m) != 38 {
+      store64(m, 2, load64(m, 2) + 1);
+      let a: i64 = miri_accept_kw(m, 3);
+      let p: i64 = miri_parse_lvalue(m);
+      store64(m, 21, 1);
+      return p;
+    }
+  }
+  return miri_eval_postfix(m);
+}
+unsafe fn miri_binop_prec(m: i64) -> i64 {
+  let c: i64 = miri_peek(m);
+  let c2: i64 = miri_peek2(m);
+  if c == 124 { if c2 == 124 { return 1; } return 0; }
+  if c == 38 { if c2 == 38 { return 2; } return 0; }
+  if c == 61 { if c2 == 61 { return 6; } return 0; }
+  if c == 33 { if c2 == 61 { return 6; } return 0; }
+  if c == 60 { return 7; }
+  if c == 62 { return 7; }
+  if c == 43 { return 9; }
+  if c == 45 { return 9; }
+  if c == 42 { return 10; }
+  if c == 47 { return 10; }
+  if c == 37 { return 10; }
+  return 0;
+}
+unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
+  store64(m, 26, load64(m, 26) + 1);
+  if load64(m, 26) > 512 {
+    let e: i64 = miri_error(m, 1, load64(m, 2));
+    store64(m, 26, load64(m, 26) - 1);
+    return 0;
+  }
+  let mut lhs: i64 = miri_eval_unary(m);
+  let mut ltag: i64 = load64(m, 21);
+  let mut go: i64 = 1;
+  while go == 1 {
+    let prec: i64 = miri_binop_prec(m);
+    if prec < minprec { go = 0; }
+    if prec == 0 { go = 0; }
+    if go == 1 {
+      let pos: i64 = load64(m, 2);
+      let c: i64 = load8(load64(m, 0), pos);
+      let c2: i64 = miri_peek2(m);
+      let mut oplen: i64 = 1;
+      if c2 == 61 { oplen = 2; }
+      if c == 38 { if c2 == 38 { oplen = 2; } }
+      if c == 124 { if c2 == 124 { oplen = 2; } }
+      store64(m, 2, pos + oplen);
+      let saveeval: i64 = load64(m, 3);
+      if c == 38 {
+        if oplen == 2 {
+          if saveeval == 1 {
+            if lhs == 0 { store64(m, 3, 0); }
+          }
+        }
+      }
+      if c == 124 {
+        if oplen == 2 {
+          if saveeval == 1 {
+            if lhs != 0 { store64(m, 3, 0); }
+          }
+        }
+      }
+      let rhs: i64 = miri_eval_expr(m, prec + 1);
+      let rtag: i64 = load64(m, 21);
+      store64(m, 3, saveeval);
+      store64(m, 21, 0);
+      if saveeval == 1 {
+        if c == 38 {
+          if oplen == 2 {
+            if lhs == 0 { lhs = 0; }
+            if lhs != 0 {
+              if rhs == 0 { lhs = 0; }
+              if rhs != 0 { lhs = 1; }
+            }
+          }
+        }
+        if c == 124 {
+          if oplen == 2 {
+            if lhs != 0 { lhs = 1; }
+            if lhs == 0 {
+              if rhs == 0 { lhs = 0; }
+              if rhs != 0 { lhs = 1; }
+            }
+          }
+        }
+        if c == 61 {
+          let mut eq: i64 = 0;
+          if lhs == rhs { eq = 1; }
+          lhs = eq;
+        }
+        if c == 33 {
+          let mut ne: i64 = 0;
+          if lhs != rhs { ne = 1; }
+          lhs = ne;
+        }
+        if c == 60 {
+          if c2 == 61 {
+            if lhs <= rhs { lhs = 1; }
+            if lhs > rhs { lhs = 0; }
+          }
+          if c2 != 61 {
+            if lhs < rhs { lhs = 1; }
+            if lhs >= rhs { lhs = 0; }
+          }
+        }
+        if c == 62 {
+          if c2 == 61 {
+            if lhs >= rhs { lhs = 1; }
+            if lhs < rhs { lhs = 0; }
+          }
+          if c2 != 61 {
+            if lhs > rhs { lhs = 1; }
+            if lhs <= rhs { lhs = 0; }
+          }
+        }
+        if c == 43 {
+          if ltag != 0 { lhs = miri_ptr_add(m, lhs, rhs, pos); store64(m, 21, 1); }
+          if ltag == 0 {
+            if rtag != 0 { lhs = miri_ptr_add(m, rhs, lhs, pos); store64(m, 21, 1); }
+            if rtag == 0 { lhs = miri_add(m, lhs, rhs, pos); }
+          }
+        }
+        if c == 45 {
+          if ltag != 0 {
+            if rtag != 0 {
+              if miri_ptr_alloc(lhs) != miri_ptr_alloc(rhs) {
+                let e8: i64 = miri_error(m, 21, pos);
+              }
+              lhs = miri_ptr_off(lhs) - miri_ptr_off(rhs);
+            }
+            if rtag == 0 {
+              lhs = miri_ptr_add(m, lhs, 0 - rhs, pos);
+              store64(m, 21, 1);
+            }
+          }
+          if ltag == 0 { lhs = miri_sub(m, lhs, rhs, pos); }
+        }
+        if c == 42 { lhs = miri_mul(m, lhs, rhs, pos); }
+        if c == 47 { lhs = miri_div(m, lhs, rhs, pos, 0); }
+        if c == 37 { lhs = miri_div(m, lhs, rhs, pos, 1); }
+      }
+      ltag = load64(m, 21);
+    }
+  }
+  store64(m, 21, ltag);
+  store64(m, 26, load64(m, 26) - 1);
+  return lhs;
+}
+unsafe fn miri_parse_lvalue(m: i64) -> i64 {
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  let mut p: i64 = 0;
+  let mut oob: i64 = 21;
+  if c == 42 {
+    store64(m, 2, load64(m, 2) + 1);
+    p = miri_eval_unary(m);
+  }
+  if c != 42 {
+    let off: i64 = load64(m, 2);
+    let len: i64 = miri_ident_len(m, off);
+    if len == 0 {
+      let e: i64 = miri_error(m, 1, pos);
+      return 0;
+    }
+    store64(m, 2, off + len);
+    let vidx: i64 = miri_find_var(m, off, len);
+    if vidx < 0 {
+      if load64(m, 3) == 1 { let e2: i64 = miri_error(m, 3, off); }
+      return 0;
+    }
+    let ent: i64 = load64(m, 15) + vidx * 48;
+    if load64(ent, 3) == 2 { oob = 10; }
+    p = miri_encode(load64(ent, 2), 0);
+    if load64(ent, 3) == 1 {
+      if miri_peek(m) == 91 {
+        p = miri_load(m, p, 21, off);
+      }
+    }
+  }
+  let mut go: i64 = 1;
+  while go == 1 {
+    if miri_peek(m) == 91 {
+      let ipos: i64 = load64(m, 2);
+      store64(m, 2, load64(m, 2) + 1);
+      let idx: i64 = miri_eval_expr(m, 1);
+      let x: i64 = miri_expect(m, 93);
+      p = miri_ptr_add(m, p, idx, ipos);
+    }
+    if miri_peek(m) != 91 { go = 0; }
+  }
+  store64(m, 29, oob);
+  return p;
+}
+unsafe fn miri_assign_ahead(m: i64) -> i64 {
+  let mut i: i64 = load64(m, 2);
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if i >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(load64(m, 0), i);
+      if c == 34 {
+        i = i + 1;
+        let mut go2: i64 = 1;
+        while go2 == 1 {
+          if i >= load64(m, 1) { go2 = 0; }
+          if go2 == 1 {
+            let d: i64 = load8(load64(m, 0), i);
+            i = i + 1;
+            if d == 92 { i = i + 1; }
+            if d == 34 { go2 = 0; }
+          }
+        }
+      }
+      if c != 34 {
+        if c == 40 { depth = depth + 1; }
+        if c == 91 { depth = depth + 1; }
+        if c == 123 { depth = depth + 1; }
+        if c == 41 { depth = depth - 1; }
+        if c == 93 { depth = depth - 1; }
+        if c == 125 { depth = depth - 1; }
+        if depth == 0 {
+          if c == 59 { return 0; }
+          if c == 61 {
+            let mut prev: i64 = 0;
+            if i > 0 { prev = load8(load64(m, 0), i - 1); }
+            let mut nxt: i64 = 0;
+            if i + 1 < load64(m, 1) { nxt = load8(load64(m, 0), i + 1); }
+            if nxt == 61 { i = i + 1; }
+            if nxt != 61 {
+              if prev == 61 { }
+              if prev == 33 { }
+              if prev == 60 { }
+              if prev == 62 { }
+              if prev != 61 {
+                if prev != 33 {
+                  if prev != 60 {
+                    if prev != 62 { return 1; }
+                  }
+                }
+              }
+            }
+          }
+        }
+        i = i + 1;
+      }
+    }
+  }
+  return 0;
+}
+// ---- statements ----
+// exec return: 0 normal 1 return 2 break 3 continue
+unsafe fn miri_exec_stmt(m: i64) -> i64 {
+  let s: i64 = miri_step(m);
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  if c == 59 {
+    store64(m, 2, load64(m, 2) + 1);
+    return 0;
+  }
+  if c == 123 { return miri_exec_block(m); }
+  if miri_peek_kw(m, 2) == 1 {
+    let a: i64 = miri_accept_kw(m, 2);
+    let a2: i64 = miri_accept_kw(m, 3);
+    let s2: i64 = miri_skip(m);
+    let off: i64 = load64(m, 2);
+    let len: i64 = miri_ident_len(m, off);
+    if len == 0 {
+      let e: i64 = miri_error(m, 1, pos);
+      return 0;
+    }
+    store64(m, 2, off + len);
+    let mut tag: i64 = 0;
+    let mut arrlen: i64 = 0;
+    if miri_accept(m, 58) == 1 {
+      let t: i64 = miri_parse_type(m);
+      tag = load64(m, 27);
+      arrlen = load64(m, 28);
+    }
+    let mut hasinit: i64 = 0;
+    let mut initval: i64 = 0;
+    let mut inittag: i64 = 0;
+    if miri_accept(m, 61) == 1 {
+      hasinit = 1;
+      initval = miri_eval_expr(m, 1);
+      inittag = load64(m, 21);
+    }
+    let x: i64 = miri_expect(m, 59);
+    if load64(m, 3) == 0 { return 0; }
+    if inittag == 2 { tag = 2; }
+    if tag == 2 {
+      if inittag == 2 {
+        let alloc0: i64 = miri_ptr_alloc(initval);
+        let v0: i64 = miri_add_var(m, off, len, alloc0, 2, 0);
+        return 0;
+      }
+      let alloc1: i64 = miri_alloc_new(m, arrlen, 0, pos);
+      if alloc1 < 0 { return 0; }
+      let v1: i64 = miri_add_var(m, off, len, alloc1, 2, 1);
+      return 0;
+    }
+    let alloc2: i64 = miri_alloc_new(m, 1, 0, pos);
+    if alloc2 < 0 { return 0; }
+    let v2: i64 = miri_add_var(m, off, len, alloc2, tag, 1);
+    if hasinit == 1 {
+      let st: i64 = miri_store(m, miri_encode(alloc2, 0), initval, 10, pos);
+    }
+    return 0;
+  }
+  if miri_peek_kw(m, 4) == 1 {
+    let a3: i64 = miri_accept_kw(m, 4);
+    let cond: i64 = miri_eval_expr(m, 1);
+    if cond != 0 {
+      let r: i64 = miri_exec_block(m);
+      if miri_peek_kw(m, 5) == 1 {
+        let a4: i64 = miri_accept_kw(m, 5);
+        if miri_peek_kw(m, 4) == 1 {
+          let sk: i64 = miri_skip_if(m);
+        }
+        if miri_peek(m) == 123 {
+          let sk2: i64 = miri_skip_block(m);
+        }
+      }
+      return r;
+    }
+    let sk3: i64 = miri_skip_block(m);
+    if miri_peek_kw(m, 5) == 1 {
+      let a5: i64 = miri_accept_kw(m, 5);
+      if miri_peek_kw(m, 4) == 1 { return miri_exec_stmt(m); }
+      return miri_exec_block(m);
+    }
+    return 0;
+  }
+  if miri_peek_kw(m, 6) == 1 {
+    let a6: i64 = miri_accept_kw(m, 6);
+    let condpos: i64 = load64(m, 2);
+    let mut go: i64 = 1;
+    let mut result: i64 = 0;
+    while go == 1 {
+      store64(m, 2, condpos);
+      let cond2: i64 = miri_eval_expr(m, 1);
+      if load64(m, 7) != 0 { go = 0; }
+      if go == 1 {
+        if cond2 == 0 {
+          let sk4: i64 = miri_skip_block(m);
+          go = 0;
+        }
+        if cond2 != 0 {
+          let r2: i64 = miri_exec_block(m);
+          if r2 == 2 {
+            let sk5: i64 = miri_skip_block(m);
+            go = 0;
+          }
+          if r2 == 1 { result = 1; go = 0; }
+          if load64(m, 7) != 0 { go = 0; }
+          let st2: i64 = miri_step(m);
+        }
+      }
+    }
+    return result;
+  }
+  if miri_peek_kw(m, 7) == 1 {
+    let a7: i64 = miri_accept_kw(m, 7);
+    if miri_peek(m) != 59 {
+      let v3: i64 = miri_eval_expr(m, 1);
+      store64(m, 6, v3);
+      store64(m, 21, load64(m, 21));
+    }
+    let x2: i64 = miri_expect(m, 59);
+    return 1;
+  }
+  if miri_peek_kw(m, 8) == 1 {
+    let a8: i64 = miri_accept_kw(m, 8);
+    let x3: i64 = miri_expect(m, 59);
+    return 2;
+  }
+  if miri_peek_kw(m, 9) == 1 {
+    let a9: i64 = miri_accept_kw(m, 9);
+    let x4: i64 = miri_expect(m, 59);
+    return 3;
+  }
+  if miri_peek_kw(m, 12) == 1 {
+    let a10: i64 = miri_accept_kw(m, 12);
+    if miri_peek(m) == 123 { return miri_exec_block(m); }
+    return miri_exec_stmt(m);
+  }
+  if miri_peek_kw(m, 18) == 1 {
+    let e2: i64 = miri_error(m, 2, pos);
+    let sk6: i64 = miri_skip_stmt(m);
+    return 0;
+  }
+  if miri_peek_kw(m, 35) == 1 {
+    let e3: i64 = miri_error(m, 2, pos);
+    let sk7: i64 = miri_skip_stmt(m);
+    return 0;
+  }
+  if miri_assign_ahead(m) == 1 {
+    let p: i64 = miri_parse_lvalue(m);
+    let oob: i64 = load64(m, 29);
+    let c2: i64 = miri_peek(m);
+    let c3: i64 = miri_peek2(m);
+    if c3 == 61 {
+      if c2 == 43 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur: i64 = miri_load(m, p, oob, pos);
+        let v4: i64 = miri_eval_expr(m, 1);
+        let nv: i64 = miri_add(m, cur, v4, pos);
+        let st3: i64 = miri_store(m, p, nv, oob, pos);
+        let x5: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 45 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur2: i64 = miri_load(m, p, oob, pos);
+        let v5: i64 = miri_eval_expr(m, 1);
+        let nv2: i64 = miri_sub(m, cur2, v5, pos);
+        let st4: i64 = miri_store(m, p, nv2, oob, pos);
+        let x6: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 42 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur3: i64 = miri_load(m, p, oob, pos);
+        let v6: i64 = miri_eval_expr(m, 1);
+        let nv3: i64 = miri_mul(m, cur3, v6, pos);
+        let st5: i64 = miri_store(m, p, nv3, oob, pos);
+        let x7: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 47 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur4: i64 = miri_load(m, p, oob, pos);
+        let v7: i64 = miri_eval_expr(m, 1);
+        let nv4: i64 = miri_div(m, cur4, v7, pos, 0);
+        let st6: i64 = miri_store(m, p, nv4, oob, pos);
+        let x8: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 37 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur5: i64 = miri_load(m, p, oob, pos);
+        let v8: i64 = miri_eval_expr(m, 1);
+        let nv5: i64 = miri_div(m, cur5, v8, pos, 1);
+        let st7: i64 = miri_store(m, p, nv5, oob, pos);
+        let x9: i64 = miri_expect(m, 59);
+        return 0;
+      }
+    }
+    let x10: i64 = miri_expect(m, 61);
+    let v9: i64 = miri_eval_expr(m, 1);
+    let st8: i64 = miri_store(m, p, v9, oob, pos);
+    let x11: i64 = miri_expect(m, 59);
+    return 0;
+  }
+  let v10: i64 = miri_eval_expr(m, 1);
+  let x12: i64 = miri_expect(m, 59);
+  return 0;
+}
+unsafe fn miri_skip_stmt(m: i64) -> i64 {
+  let mut go: i64 = 1;
+  while go == 1 {
+    if load64(m, 2) >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      let c: i64 = miri_peek(m);
+      if c == 59 {
+        store64(m, 2, load64(m, 2) + 1);
+        go = 0;
+      }
+      if c == 123 {
+        let sk: i64 = miri_skip_block(m);
+        go = 0;
+      }
+      if c != 59 {
+        if c != 123 {
+          if c == 34 {
+            let sk2: i64 = miri_skip_balanced(m, 34, 34);
+          }
+          if c != 34 { store64(m, 2, load64(m, 2) + 1); }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_exec_block(m: i64) -> i64 {
+  let x: i64 = miri_expect(m, 123);
+  store64(m, 19, load64(m, 19) + 1);
+  let scope: i64 = load64(m, 19);
+  let mut result: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if miri_peek(m) == 125 { go = 0; }
+    if load64(m, 2) >= load64(m, 1) {
+      let e: i64 = miri_error(m, 1, load64(m, 2));
+      go = 0;
+    }
+    if go == 1 {
+      result = miri_exec_stmt(m);
+      if result != 0 { go = 0; }
+      if load64(m, 7) != 0 { go = 0; }
+    }
+  }
+  if result != 0 {
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      if miri_peek(m) == 125 { go2 = 0; }
+      if load64(m, 2) >= load64(m, 1) { go2 = 0; }
+      if go2 == 1 {
+        let sk: i64 = miri_skip_stmt(m);
+      }
+    }
+  }
+  let y: i64 = miri_expect(m, 125);
+  let k: i64 = miri_kill_scope(m, scope);
+  let p: i64 = miri_pop_scope_vars(m, scope);
+  store64(m, 19, scope - 1);
+  return result;
+}
+unsafe fn miri_call_fn(m: i64, fidx: i64, nargs: i64) -> i64 {
+  if load64(m, 5) >= 512 {
+    let e: i64 = miri_error(m, 19, load64(m, 2));
+    store64(m, 21, 0);
+    return 0;
+  }
+  let ent: i64 = load64(m, 17) + fidx * 64;
+  if nargs != load64(ent, 2) {
+    let e2: i64 = miri_error(m, 1, load64(ent, 0));
+    store64(m, 21, 0);
+    return 0;
+  }
+  let base: i64 = load64(m, 5) * 16;
+  let savepos: i64 = load64(m, 2);
+  let savescope: i64 = load64(m, 19);
+  let savevars: i64 = load64(m, 16);
+  store64(m, 5, load64(m, 5) + 1);
+  store64(m, 19, savescope + 1);
+  let fscope: i64 = load64(m, 19);
+  let mut i: i64 = 0;
+  while i < nargs {
+    let pent: i64 = load64(m, 25) + (load64(ent, 5) + i) * 32;
+    let tag: i64 = load64(pent, 2);
+    let aval: i64 = load64(load64(m, 23), base + i);
+    if tag == 2 {
+      let v: i64 = miri_add_var(m, load64(pent, 0), load64(pent, 1), miri_ptr_alloc(aval), 2, 0);
+    }
+    if tag != 2 {
+      let alloc: i64 = miri_alloc_new(m, 1, 0, load64(pent, 0));
+      let v2: i64 = miri_add_var(m, load64(pent, 0), load64(pent, 1), alloc, tag, 1);
+      let st: i64 = miri_store(m, miri_encode(alloc, 0), aval, 10, load64(pent, 0));
+    }
+    i = i + 1;
+  }
+  store64(m, 2, load64(ent, 3));
+  store64(m, 6, 0);
+  let r: i64 = miri_exec_block(m);
+  let retval: i64 = load64(m, 6);
+  let k: i64 = miri_kill_scope(m, fscope);
+  store64(m, 16, savevars);
+  store64(m, 19, savescope);
+  store64(m, 5, load64(m, 5) - 1);
+  store64(m, 2, savepos);
+  store64(m, 21, 0);
+  return retval;
+}
+unsafe fn miri_prescan(m: i64) -> i64 {
+  store64(m, 2, 0);
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = miri_peek(m);
+    if c == 0 { go = 0; }
+    if go == 1 {
+      let pos: i64 = load64(m, 2);
+      if miri_peek_kw(m, 16) == 1 {
+        let sk: i64 = miri_skip_stmt(m);
+      }
+      if miri_peek_kw(m, 17) == 1 {
+        let sk2: i64 = miri_skip_stmt(m);
+      }
+      if miri_peek_kw(m, 23) == 1 {
+        let ac: i64 = miri_accept_kw(m, 23);
+        let s3: i64 = miri_skip(m);
+        let coff: i64 = load64(m, 2);
+        let clen: i64 = miri_ident_len(m, coff);
+        store64(m, 2, coff + clen);
+        if miri_accept(m, 58) == 1 {
+          let tc: i64 = miri_parse_type(m);
+        }
+        let xc: i64 = miri_expect(m, 61);
+        let cval: i64 = miri_eval_expr(m, 1);
+        let yc: i64 = miri_expect(m, 59);
+        let calloc: i64 = miri_alloc_new(m, 1, 0, pos);
+        let cv: i64 = miri_add_var(m, coff, clen, calloc, 0, 1);
+        let cst: i64 = miri_store(m, miri_encode(calloc, 0), cval, 10, pos);
+      }
+      if miri_peek_kw(m, 34) == 1 {
+        let e: i64 = miri_error(m, 2, pos);
+        go = 0;
+      }
+      if go == 1 {
+        let a: i64 = miri_accept_kw(m, 12);
+        let a2: i64 = miri_accept_kw(m, 20);
+        if miri_peek_kw(m, 21) == 1 {
+          let e2: i64 = miri_error(m, 2, pos);
+          go = 0;
+        }
+        if go == 1 {
+          if miri_peek_kw(m, 22) == 1 {
+            let sk3: i64 = miri_skip_stmt(m);
+          }
+          if miri_peek_kw(m, 1) == 1 {
+            let a3: i64 = miri_accept_kw(m, 1);
+            if miri_peek(m) == 60 {
+              let e3: i64 = miri_error(m, 2, pos);
+              go = 0;
+            }
+            if go == 1 {
+              let s: i64 = miri_skip(m);
+              let off: i64 = load64(m, 2);
+              let len: i64 = miri_ident_len(m, off);
+              if len == 0 {
+                let e4: i64 = miri_error(m, 1, pos);
+                go = 0;
+              }
+              if go == 1 {
+                store64(m, 2, off + len);
+                let x: i64 = miri_expect(m, 40);
+                let pbase: i64 = load64(m, 29);
+                let mut nparams: i64 = 0;
+                if miri_peek(m) != 41 {
+                  let mut go2: i64 = 1;
+                  while go2 == 1 {
+                    let a4: i64 = miri_accept_kw(m, 3);
+                    let s2: i64 = miri_skip(m);
+                    let poff: i64 = load64(m, 2);
+                    let plen: i64 = miri_ident_len(m, poff);
+                    if plen == 0 {
+                      let e5: i64 = miri_error(m, 1, poff);
+                      go2 = 0;
+                    }
+                    if go2 == 1 {
+                      store64(m, 2, poff + plen);
+                      let x2: i64 = miri_expect(m, 58);
+                      let t: i64 = miri_parse_type(m);
+                      let pent: i64 = load64(m, 25) + (pbase + nparams) * 32;
+                      store64(pent, 0, poff);
+                      store64(pent, 1, plen);
+                      store64(pent, 2, load64(m, 27));
+                      store64(pent, 3, load64(m, 28));
+                      nparams = nparams + 1;
+                      store64(m, 29, load64(m, 29) + 1);
+                      if miri_accept(m, 44) == 0 { go2 = 0; }
+                    }
+                  }
+                }
+                let y: i64 = miri_expect(m, 41);
+                if miri_peek(m) == 45 {
+                  if miri_peek2(m) == 62 {
+                    store64(m, 2, load64(m, 2) + 2);
+                    let t2: i64 = miri_parse_type(m);
+                  }
+                }
+                let mut hadbody: i64 = 0;
+                if miri_peek(m) == 59 {
+                  store64(m, 2, load64(m, 2) + 1);
+                  hadbody = 1;
+                }
+                if miri_peek(m) == 123 {
+                  hadbody = 1;
+                  if load64(m, 18) >= 256 {
+                    let e6: i64 = miri_error(m, 22, pos);
+                    go = 0;
+                  }
+                  if go == 1 {
+                    let fent: i64 = load64(m, 17) + load64(m, 18) * 64;
+                    store64(fent, 0, off);
+                    store64(fent, 1, len);
+                    store64(fent, 2, nparams);
+                    store64(fent, 3, load64(m, 2));
+                    store64(fent, 5, pbase);
+                    let sk4: i64 = miri_skip_block(m);
+                    store64(fent, 4, load64(m, 2));
+                    store64(m, 18, load64(m, 18) + 1);
+                  }
+                }
+                if hadbody == 0 {
+                  if go == 1 {
+                    let e7: i64 = miri_error(m, 1, load64(m, 2));
+                    go = 0;
+                  }
+                }
+              }
+            }
+          }
+          if miri_peek_kw(m, 1) == 0 {
+            if go == 1 {
+              if load64(m, 2) == pos {
+                let e8: i64 = miri_error(m, 2, pos);
+                go = 0;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_cmd(lang: i64) -> i64 {
+  if argc() < 3 {
+    let w: i64 = cli_eprint(cli_msg(lang, str_ptr("error: miri needs a file: pirbaba miri file.prr\n"), str_ptr("bhul: miri te file lagbe: pirbaba miri file.prr\n"), str_ptr("ভুল: মিরিতে ফাইল লাগবে: pirbaba মিরি file.prr\n")));
+    return 1;
+  }
+  let base: i64 = syscall6(9, 0, 33554432, 3, 34, 0 - 1, 0);
+  if base < 0 { return 1; }
+  let m: i64 = base + 18874368;
+  store64(m, 0, base);
+  store64(m, 3, 1);
+  store64(m, 10, base + 2097152);
+  store64(m, 11, base + 10485760);
+  store64(m, 12, base + 11534336);
+  store64(m, 15, base + 13631488);
+  store64(m, 17, base + 14680064);
+  store64(m, 23, base + 16777216);
+  store64(m, 24, base + 16842752);
+  store64(m, 25, base + 15728640);
+  store64(m, 20, lang);
+  let len: i64 = cli_read(arg(2), base, 1000000);
+  if len < 0 {
+    let w2: i64 = cli_eprint(cli_msg(lang, str_ptr("error: cannot read file for miri\n"), str_ptr("bhul: miri file pora jayni\n"), str_ptr("ভুল: মিরির ফাইল পড়া যায়নি\n")));
+    return 1;
+  }
+  store64(m, 1, len);
+  let p: i64 = miri_prescan(m);
+  if load64(m, 7) != 0 {
+    let r: i64 = miri_report(m);
+    return load64(m, 7);
+  }
+  let mut mainidx: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < load64(m, 18) {
+    let ent: i64 = load64(m, 17) + i * 64;
+    if miri_is_kw(m, load64(ent, 0), load64(ent, 1), 15) == 1 {
+      mainidx = i;
+    }
+    i = i + 1;
+  }
+  if mainidx < 0 {
+    let e: i64 = miri_error(m, 3, 0);
+    let r2: i64 = miri_report(m);
+    return 1;
+  }
+  let retval: i64 = miri_call_fn(m, mainidx, 0);
+  if load64(m, 7) != 0 {
+    let r3: i64 = miri_report(m);
+    return load64(m, 7);
+  }
+  if lang == 2 {
+    let w3: i64 = miri_puts(1, str_ptr("মিরি: ঠিক আছে (মূল "));
+    let w4: i64 = miri_putnum(1, retval);
+    let w5: i64 = miri_puts(1, str_ptr(" ফেরত দিয়েছে)\n"));
+    return 0;
+  }
+  if lang == 1 {
+    let w6: i64 = miri_puts(1, str_ptr("miri: thik ache (mul "));
+    let w7: i64 = miri_putnum(1, retval);
+    let w8: i64 = miri_puts(1, str_ptr(" ferot diyeche)\n"));
+    return 0;
+  }
+  let w9: i64 = miri_puts(1, str_ptr("miri: ok (main returned "));
+  let w10: i64 = miri_putnum(1, retval);
+  let w11: i64 = miri_puts(1, str_ptr(")\n"));
+  return 0;
+}
 unsafe fn main() -> i64 {
   if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt [file] | version\n")); return 1; }
   let mut cli_mode: i64 = 0;
@@ -22891,9 +25121,9 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba add <name>[@<req>] | fetch | publish | update [--registry <path>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad [--bhandar <path>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ [--ভাণ্ডার <পাথ>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update [--registry <path>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad [--bhandar <path>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ [--ভাণ্ডার <পাথ>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
   if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\n")); return 0; }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { cli_lang = 1; }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { cli_lang = 2; }
@@ -22901,6 +25131,8 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("fmt")) == 1 { return cli_fmt_cmd(cli_lang); }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { return cli_fmt_cmd(cli_lang); }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { return cli_fmt_cmd(cli_lang); }
+  if cli_eq(arg(1), str_ptr("miri")) == 1 { return miri_cmd(0); }
+  if cli_eq(arg(1), str_ptr("মিরি")) == 1 { return miri_cmd(2); }
   if cli_eq(arg(1), str_ptr("lsp")) == 1 { return lsp_server(); }
   if cli_eq(arg(1), str_ptr("language-server")) == 1 { return lsp_server(); }
   if cli_eq(arg(1), str_ptr("bhasha-server")) == 1 { return lsp_server(); }
@@ -23156,6 +25388,10 @@ unsafe fn main() -> i64 {
   store64(g, 499, 0);
   store64(g, 500, 0);
   store64(g, 501, base + 49000000);
+  store64(g, 333, 0);
+  store64(g, 334, 0);
+  store64(g, 335, 0);
+  store64(g, 336, 0);
   store64(g, 365, 0);
   store64(g, 366, 0);
   store64(g, 367, 0);
@@ -23229,6 +25465,7 @@ unsafe fn main() -> i64 {
   store64(g, 2, load64(g, 400));
   store64(g, 1, load64(g, 401));
   store64(g, 0, 0);
+  panic_scan(g);
   let mut outpath: i64 = str_ptr("a.out");
   store64(g, 170, 1);
   if cli_out != 0 { outpath = cli_out; }
@@ -23249,7 +25486,8 @@ unsafe fn main() -> i64 {
       store64(g, 5, ofd);
     }
   }
-  es(g, str_ptr(".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $231,%rax\n syscall\n.section .bss\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n__cl_ready_head: .quad 0\n__cl_ready_tail: .quad 0\n__cl_ready_len: .quad 0\n__cl_timer_head: .quad 0\n__cl_lock: .quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $231,%rax\n syscall\n"));
+  es(g, str_ptr(".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $231,%rax\n syscall\n.section .bss\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n__cl_ready_head: .quad 0\n__cl_ready_tail: .quad 0\n__cl_ready_len: .quad 0\n__cl_timer_head: .quad 0\n__cl_lock: .quad 0\n__pir_cleanup_head: .quad 0\n__pir_cleanup_lock: .quad 0\n__pir_handler_head: .quad 0\n__pir_handler_lock: .quad 0\n__pir_node_freelist: .quad 0\n__pir_node_cur: .quad 0\n__pir_node_end: .quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $231,%rax\n syscall\n"));
+  es(g, str_ptr("__pir_cl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_cleanup_lock(%rip)\n test %rax,%rax\n je .Lpncl1\n pause\n jmp __pir_cl_acq\n.Lpncl1:\n ret\n__pir_cl_rel:\n xor %eax,%eax\n mov %rax,__pir_cleanup_lock(%rip)\n ret\n__pir_hl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_handler_lock(%rip)\n test %rax,%rax\n je .Lpnhl1\n pause\n jmp __pir_hl_acq\n.Lpnhl1:\n ret\n__pir_hl_rel:\n xor %eax,%eax\n mov %rax,__pir_handler_lock(%rip)\n ret\n__pir_gettid:\n mov $186,%rax\n syscall\n ret\n__pir_node_alloc:\n mov __pir_node_freelist(%rip),%rax\n test %rax,%rax\n je .Lpnna1\n mov (%rax),%rcx\n mov %rcx,__pir_node_freelist(%rip)\n ret\n.Lpnna1:\n mov __pir_node_cur(%rip),%rax\n mov __pir_node_end(%rip),%rcx\n cmp %rcx,%rax\n jae .Lpnna3\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n ret\n.Lpnna3:\n push %rbx\n xor %edi,%edi\n mov $16777216,%rsi\n mov $3,%rdx\n mov $34,%r10\n mov $-1,%r8\n xor %r9,%r9\n mov $9,%rax\n syscall\n cmp $0,%rax\n jl .Lpnna9\n mov %rax,%rbx\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n lea 16777216(%rax),%rcx\n mov %rcx,__pir_node_end(%rip)\n mov %rbx,%rax\n pop %rbx\n ret\n.Lpnna9:\n jmp .Ltrap101\n__pir_node_free:\n mov __pir_node_freelist(%rip),%rax\n mov %rax,(%rdi)\n mov %rdi,__pir_node_freelist(%rip)\n ret\n__pir_cleanup_push:\n push %rbx\n push %r12\n push %r13\n push %r14\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,%r14\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n mov %r12,8(%rcx)\n mov %r13,16(%rcx)\n mov %r14,24(%rcx)\n xor %eax,%eax\n test %r14,%r14\n je .Lpnpush1\n mov $1,%rax\n.Lpnpush1:\n mov %rax,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n__pir_cleanup_marker:\n push %rbx\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n movq $0,8(%rcx)\n movq $0,16(%rcx)\n movq $0,24(%rcx)\n movq $2,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %rbx\n ret\n__pir_cleanup_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%r12\n.Lpnrm1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnrm9\n cmp %rbx,%rax\n je .Lpnrm2\n mov %rax,%r12\n jmp .Lpnrm1\n.Lpnrm2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n mov %rbx,%rdi\n call __pir_node_free\n.Lpnrm9:\n call __pir_cl_rel\n pop %r12\n pop %rbx\n ret\n__pir_handler_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_hl_acq\n lea __pir_handler_head(%rip),%r12\n.Lpnhr1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnhr9\n cmp %rbx,%rax\n je .Lpnhr2\n mov %rax,%r12\n jmp .Lpnhr1\n.Lpnhr2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n.Lpnhr9:\n call __pir_hl_rel\n pop %r12\n pop %rbx\n ret\n__pir_catch:\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $160,%rsp\n lea 64(%rsp),%rbx\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,72(%rbx)\n lea 16(%rbp),%rax\n mov %rax,16(%rbx)\n mov (%rbp),%rax\n mov %rax,24(%rbx)\n mov -8(%rbp),%rax\n mov %rax,32(%rbx)\n mov -16(%rbp),%rax\n mov %rax,40(%rbx)\n mov -24(%rbp),%rax\n mov %rax,48(%rbx)\n mov -32(%rbp),%rax\n mov %rax,56(%rbx)\n mov -40(%rbp),%rax\n mov %rax,64(%rbx)\n movq $0,80(%rbx)\n call __pir_gettid\n mov %rax,8(%rbx)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n mov %rax,(%rbx)\n mov %rbx,__pir_handler_head(%rip)\n call __pir_hl_rel\n call __pir_cleanup_marker\n mov %rax,(%rsp)\n mov %r13,%rdi\n call *%r12\n mov %rax,%r12\n mov (%rsp),%rdi\n call __pir_cleanup_remove\n mov %rbx,%rdi\n call __pir_handler_remove\n mov %r12,%rax\n xor %edx,%edx\n add $160,%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n__pir_panic_write:\n mov $1,%rax\n mov $2,%rdi\n syscall\n ret\n__pir_panic_print:\n push %rbx\n push %r12\n sub $64,%rsp\n mov %rdi,%rbx\n lea .Lpnmsg_en(%rip),%rsi\n mov $11,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bn(%rip),%rsi\n mov $28,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bl(%rip),%rsi\n mov $18,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_nl(%rip),%rsi\n mov $1,%rdx\n call __pir_panic_write\n add $64,%rsp\n pop %r12\n pop %rbx\n ret\n__pir_panic_num:\n push %rbx\n sub $48,%rsp\n mov %rdi,%rax\n lea 48(%rsp),%rbx\n test %rax,%rax\n jns .Lpnn1\n neg %rax\n.Lpnn1:\n mov $10,%rcx\n.Lpnn2:\n xor %edx,%edx\n div %rcx\n add $48,%rdx\n dec %rbx\n mov %dl,(%rbx)\n test %rax,%rax\n jne .Lpnn2\n cmpq $0,%rdi\n jge .Lpnn3\n dec %rbx\n mov $45,%dl\n mov %dl,(%rbx)\n.Lpnn3:\n lea 48(%rsp),%rdx\n sub %rbx,%rdx\n mov %rbx,%rsi\n call __pir_panic_write\n add $48,%rsp\n pop %rbx\n ret\n__pir_panic:\n sub $128,%rsp\n mov %rdi,96(%rsp)\n call __pir_panic_print\n call __pir_gettid\n mov %rax,104(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n.Lpnpf1:\n test %rax,%rax\n je .Lpnpf9\n mov 104(%rsp),%rcx\n cmp %rcx,8(%rax)\n je .Lpnpf2\n mov (%rax),%rax\n jmp .Lpnpf1\n.Lpnpf2:\n cmpq $0,80(%rax)\n jne .Lpnpabort\n movq $1,80(%rax)\n mov %rax,112(%rsp)\n call __pir_hl_rel\n jmp .Lpnpunwind\n.Lpnpf9:\n call __pir_hl_rel\n movq $0,(%rsp)\n mov 104(%rsp),%rax\n mov %rax,8(%rsp)\n movq $1,80(%rsp)\n movq $0,112(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rcx\n mov %rcx,(%rsp)\n mov %rsp,%rcx\n mov %rcx,__pir_handler_head(%rip)\n call __pir_hl_rel\n.Lpnpunwind:\n.Lpnpu1:\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%rcx\n.Lpnpu2:\n mov (%rcx),%rax\n test %rax,%rax\n je .Lpnpudone\n mov 104(%rsp),%rdx\n cmp %rdx,32(%rax)\n jne .Lpnpunext\n mov (%rax),%rdx\n mov %rdx,(%rcx)\n mov %rax,120(%rsp)\n call __pir_cl_rel\n mov 120(%rsp),%rax\n cmpq $2,40(%rax)\n je .Lpnpumarker\n cmpq $1,40(%rax)\n je .Lpnpudrop\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n jmp .Lpnpufree\n.Lpnpudrop:\n mov 120(%rsp),%rax\n mov 24(%rax),%rcx\n cmpq $0,(%rcx)\n je .Lpnpufree\n movq $0,(%rcx)\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n.Lpnpufree:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n jmp .Lpnpu1\n.Lpnpunext:\n mov %rax,%rcx\n jmp .Lpnpu2\n.Lpnpumarker:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n cmpq $0,112(%rsp)\n je .Lpnpu1\n jmp .Lpnpudone2\n.Lpnpudone:\n call __pir_cl_rel\n.Lpnpudone2:\n cmpq $0,112(%rsp)\n je .Lpnpuexit\n mov 112(%rsp),%rdi\n call __pir_handler_remove\n mov 112(%rsp),%rcx\n mov 96(%rsp),%rax\n mov 72(%rcx),%r8\n mov 16(%rcx),%rdx\n mov 24(%rcx),%rbp\n mov 40(%rcx),%r12\n mov 48(%rcx),%r13\n mov 56(%rcx),%r14\n mov 64(%rcx),%r15\n mov 32(%rcx),%rbx\n mov %rdx,%rsp\n mov $1,%rdx\n jmp *%r8\n.Lpnpuexit:\n mov $101,%rdi\n mov $231,%rax\n syscall\n.Lpnpabort:\n call __pir_hl_rel\n mov $101,%rdi\n mov $231,%rax\n syscall\n.section .rodata\n.Lpnmsg_en:\n .byte 69,78,58,32,112,97,110,105,99,58,32\n.Lpnmsg_bn:\n .byte 10,66,78,58,32,224,166,170,224,167,141,224,166,175,224,166,190,224,166,168,224,166,191,224,166,149,58,32\n.Lpnmsg_bl:\n .byte 10,66,97,110,103,108,105,115,104,58,32,112,97,110,105,107,58,32\n.Lpnmsg_nl:\n .byte 10\n.text\n"));
   go = 1;
   while go == 1 {
   while peek(g) != 0 {
@@ -23304,12 +25542,15 @@ unsafe fn main() -> i64 {
   tr_super_check_all(g);
   cl_emit_runtime(g);
   tr_emit_vtables(g);
+  emit_drop_thunks(g);
   emit_generic_instances(g);
   cl_emit_runtime(g);
   tr_emit_vtables(g);
+  emit_drop_thunks(g);
   emit_generic_instances(g);
   cl_emit_runtime(g);
   tr_emit_vtables(g);
+  emit_drop_thunks(g);
   if load64(g, 170) == 1 { a_elf(g, outpath); }
   if load64(g, 170) == 0 { flush_out(g); }
   if cli_mode == 1 { return cli_exec(outpath, run_first); }

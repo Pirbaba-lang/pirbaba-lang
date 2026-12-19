@@ -1,0 +1,8 @@
+fn get() -> *mut i64 {
+  let mut x: i64 = 5;
+  return &mut x;
+}
+fn main() -> i64 {
+  let p: *mut i64 = get();
+  unsafe { return *p; }
+}

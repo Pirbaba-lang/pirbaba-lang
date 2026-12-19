@@ -52,7 +52,7 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr \
          examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr \
          examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr \
-         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/step39_en.prr tests/cases/step39_bn.prr tests/cases/step39_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/step44_en.prr tests/cases/step44_bn.prr tests/cases/step44_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr; do
+         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/step39_en.prr tests/cases/step39_bn.prr tests/cases/step39_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/step44_en.prr tests/cases/step44_bn.prr tests/cases/step44_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -124,7 +124,7 @@ for comp in pirbabac pirbabac1; do
 done
 # ---- step16 single binary: own assembler/ELF, no as/ld ----
 # pirbabac1 compiles .prr straight to ELF executable (output not .s)
-for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr bench/async.prr tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/step39_en.prr tests/cases/step39_bn.prr tests/cases/step39_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr; do
+for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr bench/async.prr tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/step39_en.prr tests/cases/step39_bn.prr tests/cases/step39_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr; do
   if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
     set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"
@@ -336,6 +336,46 @@ set +e; (cd "$TMP/reg/app" && "$TMP/pirbaba" add 'nosuchpkg@^1.0.0' --registry .
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry unknown package add rejected"
 else fail=$((fail+1)); echo "FAIL registry unknown add rc=$rc"; fi
 
+# ---- step46 panic unwind observable order + miri interpreter ----
+for comp in pirbabac pirbaba; do
+  if [ "$comp" = pirbabac ]; then
+    "$TMP/pirbabac" tests/runtime_fail/panic_uncaught.prr "$TMP/pu.s" && as "$TMP/pu.s" -o "$TMP/pu.o" && ld "$TMP/pu.o" -o "$TMP/pu"
+  else
+    "$TMP/pirbaba" tests/runtime_fail/panic_uncaught.prr "$TMP/pu"
+  fi
+  set +e; timeout 5 "$TMP/pu" > "$TMP/pu.out" 2> "$TMP/pu.err"; rc=$?; set -e
+  if [ "$rc" = 101 ] && [ "$(cat "$TMP/pu.out")" = "4
+3
+2
+1" ] && grep -q '^EN: panic: 7' "$TMP/pu.err" && grep -q '^BN: ' "$TMP/pu.err" && grep -q '^Banglish: panik: 7' "$TMP/pu.err"; then
+    pass=$((pass+1)); echo "ok panic uncaught cleanup order $comp"
+  else fail=$((fail+1)); echo "FAIL panic uncaught $comp exit=$rc out=$(cat "$TMP/pu.out")"; cat "$TMP/pu.err"; fi
+done
+for f in tests/miri/ok_en.prr tests/miri/ok_bn.prr tests/miri/ok_banglish.prr tests/miri/ok_heap.prr; do
+  set +e; timeout 5 "$TMP/pirbaba" miri "$f" > "$TMP/miri.out" 2> "$TMP/miri.err"; rc=$?; set -e
+  if [ "$rc" = 0 ] && grep -q 'miri: ok (main returned 42)' "$TMP/miri.out"; then
+    pass=$((pass+1)); echo "ok miri $f"
+  else fail=$((fail+1)); echo "FAIL miri $f exit=$rc"; cat "$TMP/miri.out" "$TMP/miri.err"; fi
+done
+for f in tests/miri/ub_*.prr; do
+  set +e; timeout 5 "$TMP/pirbaba" miri "$f" > "$TMP/miri.out" 2> "$TMP/miri.err"; rc=$?; set -e
+  if [ "$rc" = 101 ] && grep -q '^error at [0-9]*:[0-9]*' "$TMP/miri.err" && grep -q '^EN: miri: ' "$TMP/miri.err" && grep -q '^BN: ' "$TMP/miri.err" && grep -q '^Banglish: miri: ' "$TMP/miri.err"; then
+    pass=$((pass+1)); echo "ok miri ub $f"
+  else fail=$((fail+1)); echo "FAIL miri ub $f exit=$rc"; cat "$TMP/miri.out" "$TMP/miri.err"; fi
+done
+set +e; timeout 5 "$TMP/pirbaba" miri tests/miri/unsupported.prr > "$TMP/miri.out" 2> "$TMP/miri.err"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q '^EN: miri: unsupported' "$TMP/miri.err"; then
+  pass=$((pass+1)); echo "ok miri unsupported exit 1"
+else fail=$((fail+1)); echo "FAIL miri unsupported exit=$rc"; cat "$TMP/miri.err"; fi
+if "$TMP/pirbaba" মিরি tests/miri/ok_bn.prr | grep -q 'মিরি: ঠিক আছে'; then
+  pass=$((pass+1)); echo "ok miri bangla alias"
+else fail=$((fail+1)); echo "FAIL miri bangla alias"; fi
+set +e; "$TMP/pirbaba" miri "$TMP/no_such_file.prr" >/dev/null 2>&1; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok miri missing file exit 1"
+else fail=$((fail+1)); echo "FAIL miri missing file exit=$rc"; fi
+if "$TMP/pirbaba" help | grep -q 'pirbaba miri file.prr'; then
+  pass=$((pass+1)); echo "ok miri in help"
+else fail=$((fail+1)); echo "FAIL miri in help"; fi
 # ---- step27 fuzz gate: adversarial inputs, no signal/hang/trap ----
 if sh tests/fuzz.sh 200 20261218 > "$TMP/fuzz.log" 2>&1; then
   pass=$((pass+1)); echo "ok fuzz gate ($(tail -1 "$TMP/fuzz.log"))"

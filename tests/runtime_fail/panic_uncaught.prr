@@ -1,0 +1,21 @@
+// step46: uncaught panic runs defer + Drop cleanup, then exit 101.
+use std;
+struct Guard { id: i64 }
+impl Drop for Guard {
+  fn drop(&mut self) -> i64 {
+    let z: i64 = println_i64(self.id);
+    return 0;
+  }
+}
+fn note(x: i64) -> i64 { let z: i64 = println_i64(x); return 0; }
+fn inner() -> i64 {
+  let g: Guard = Guard { id: 3 };
+  defer note(4);
+  panic!(7);
+  return 0;
+}
+fn main() -> i64 {
+  let g: Guard = Guard { id: 1 };
+  defer note(2);
+  return inner();
+}
