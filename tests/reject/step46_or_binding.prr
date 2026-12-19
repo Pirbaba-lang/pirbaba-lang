@@ -1,0 +1,2 @@
+enum Pick { Alpha(i64), Beta(i64) }
+fn main() -> i64 { let s: Pick = Pick::Beta(1); match s { Alpha(v) | Beta(w) => { return v; } } }

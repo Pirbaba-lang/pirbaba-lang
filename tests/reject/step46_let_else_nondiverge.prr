@@ -1,0 +1,1 @@
+fn main() -> i64 { let o: Option<i64> = Some(1); let Some(v) = o else { let x: i64 = 1; }; return v; }

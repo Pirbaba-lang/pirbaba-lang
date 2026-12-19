@@ -1,0 +1,4 @@
+trait Wrap { type Out<T>; fn wrap<T>(&self, x: T) -> Self::Out<T>; }
+struct Boxer { v: i64 }
+impl Wrap for Boxer { type Out<T> = Option<T>; fn wrap<T>(&self, x: T) -> Option<T> { return Some(x); } }
+fn main() -> i64 { let b: Boxer = Boxer { v: 1 }; let o: Boxer::Out = b.wrap(42); return 0; }

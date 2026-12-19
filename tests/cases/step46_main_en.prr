@@ -1,0 +1,2 @@
+fn get() -> Result<i64, bool> { return Ok(42); }
+fn main() -> Result<i64, bool> { let v: i64 = get()?; return Ok(v); }

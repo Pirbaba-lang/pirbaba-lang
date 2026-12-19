@@ -1,0 +1,19 @@
+use std;
+fn inc(x: i64) -> i64 { return x + 1;}
+fn even(x: i64) -> bool { return x % 2 == 0;}
+fn add(a: i64, b: i64) -> i64 { return a + b;}
+fn main() -> i64 {
+  let mut r: RangeIter = range_iter(1, 11);
+  let mut mapped: Vec<i64> = iter_map(&mut r, inc);
+  let mut mi: VecIter = vec_iter(&mapped);
+  let mut filtered: Vec<i64> = iter_filter(&mut mi, even);
+  let mut fi: VecIter = vec_iter(&filtered);
+  let s: i64 = iter_fold(&mut fi, 0, add);
+  let mut r2: RangeIter = range_iter(0, 5);
+  let c: i64 = iter_count(&mut r2);
+  let mut r3: RangeIter = range_iter(40, 42);
+  let mut coll: Vec<i64> = iter_collect(&mut r3);
+  let mut ci: VecIter = vec_iter(&coll);
+  let t: i64 = iter_fold(&mut ci, 0, add);
+  return s + c + t - 74;
+}

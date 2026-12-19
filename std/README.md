@@ -80,3 +80,14 @@ bodies fall back to a normal call). Unsafe builtins gained
 Generic std functions cannot carry the inline marker (step25), so
 vec/map hot paths are plain calls now; the stdlib bench regressed
 above 1.00x vs gcc-O2 — see BENCH.md for the honest numbers.
+
+## Iterator chain (step46)
+
+`Iterator` / `পুনরাবৃত্তি` / `punorabritti` trait (`Item`/`উপাদান`/`upadan`,
+`next`/`পরবর্তী`/`poroborti`), lazy `RangeIter` (`range_iter`) and
+`VecIter` (`vec_iter`) over `i64`, and adapters `iter_map`,
+`iter_filter`, `iter_fold`, `iter_count`, `iter_collect` with
+BN/Banglish mirrors (`পুনরাবৃত্তি_রূপান্তর`, `punorabritti_rupantor`, ...).
+Map/filter are eager and return `Vec<i64>`; chain via `vec_iter`.
+`VecIter` snapshots the Vec buffer pointer/length: do not mutate or
+free the Vec while iterating.

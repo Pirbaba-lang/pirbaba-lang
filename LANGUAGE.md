@@ -466,3 +466,43 @@ is a breaking change under `STABILITY.md`.
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
+
+## Step46 slice C
+
+- Pattern guards and or-patterns: `Some(v) if v > 3 => ...`,
+  `Alpha(v) | Beta(v) if v == 7 => ...` (guard keyword `if`/`jodi`/`যদি`).
+  Alternatives must bind the same name with the same payload type;
+  guarded arms do not count toward exhaustiveness.
+- Let-else: `let Some(v) = o else { return 1; };` (also `Ok`, enum
+  variants, or-patterns). The else block must diverge with a top-level
+  `return`/`break`/`continue`; the binding is not in scope there.
+- `?` payload type may differ from the function return payload type
+  (Result error type must still match), including composite payloads
+  and bare conditions: `if o? { ... }`.
+- `main` may return `i64`, `Option<i64>` (`Some(v)` exits `v`, `None`
+  exits 101), or `Result<i64, E>` (`Ok(v)` exits `v`, `Err(e)` exits
+  `e` when `E` is `i64`, otherwise 101). Other main return types and
+  main parameters are rejected.
+- Const generics: `fn sum<const N: i64>(a: &[i64; N]) -> i64`,
+  `struct Buf<const N: i64> { data: [i64; N] }`, turbofish
+  `sum::<3>(&a)`, `Buf<3>`, inference from `&[T; len]` arguments and
+  struct-literal array fields. Lengths are 1..64. Array element types
+  are i64, bool, or a generic parameter (not f64); array fields are used by index
+  (`b.data[i]`), not as whole values.
+- GATs: `type Item<'a>;` / `type Out<T>;` in traits, matching impl
+  bindings (`type Item<'a> = &'a i64;`, `type Out<T> = Option<T>;`),
+  projections `Holder::Item<'a>`, `Boxer::Out<i64>`, trait methods
+  with lifetime parameters and `&'a self` receivers. One GAT parameter
+  (lifetime xor type), no bounds/defaults; impl methods spell the
+  concrete return type rather than `Self::Item<'a>`.
+- HRTB: `for<'a> fn(&'a i64) -> i64` parameter types and
+  `T: for<'a> Trait` bounds (`jonno`/`জন্য`). Lifetimes are erased
+  after declaration checking; at most two lifetimes in scope. Fn
+  types take scalar/reference parameters and returns, max 3 params.
+- Std iterator chain: `Iterator` trait with `RangeIter`/`VecIter`
+  (lazy) and `iter_map`/`iter_filter`/`iter_fold`/`iter_count`/
+  `iter_collect` adapters over `Item = i64`, with BN/Banglish mirrors
+  (`পুনরাবৃত্তি`, `punorabritti`, ...). Map/filter are eager and return
+  `Vec<i64>`; chain through `vec_iter`. `VecIter` snapshots the Vec
+  buffer pointer/length: do not mutate or free the Vec while
+  iterating.
