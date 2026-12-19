@@ -1268,7 +1268,7 @@ is a breaking change under `STABILITY.md`.
 - Const generics: `fn sum<const N: i64>(a: &[i64; N]) -> i64`,
  `struct Buf<const N: i64> { data: [i64; N] }`, turbofish
  `sum::<3>(&a)`, `Buf<3>`, inference from `&[T; len]` arguments and
- struct-literal array fields. Lengths are 1..64. Array element types
+ struct-literal array fields. Lengths are 1..256. Array element types
  are i64, bool, or a generic parameter (not f64); array fields are used by index
  (`b.data[i]`), not as whole values.
 - GATs: `type Item<'a>;` / `type Out<T>;` in traits, matching impl

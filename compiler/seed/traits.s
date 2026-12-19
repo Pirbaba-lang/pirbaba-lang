@@ -485,9 +485,9 @@ tr_object_safe: # rdi tidx; die_trait if generic method/assoc in hierarchy
     mov (%rax,%rcx,8),%rdi; push %rbx; call tr_object_safe; pop %rbx
     inc %rbx; jmp 21b
 9:  pop %rbx; leave; ret
-cg_const_arg: # -> rax value 1..64
+cg_const_arg: # -> rax value 1..256
     call scan_number; test %rdx,%rdx; jz die_type
-    test %rax,%rax; jz die_bounds; cmp $64,%rax; ja die_bounds; ret
+    test %rax,%rax; jz die_bounds; cmp $256,%rax; ja die_bounds; ret
 parse_gen_params: # rdi base_n, pos at '<'; gp_ptrs[0..base) preset by caller
     # -> gp_tmp_* ; gp_n=base+tmp_n, gp_concrete=0
     push %rbp; mov %rsp,%rbp; sub $80,%rsp; push %rbx; push %r12

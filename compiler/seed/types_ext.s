@@ -673,7 +673,7 @@ pt_ref_proj: # rax proj/resolved kind, -8 mut, parsed_aux set
     mov %rcx,%rax; inc %rax; neg %rax
 167: jmp 168f
 164: inc %rcx; jmp 163b
-162: test %rax,%rax; jz die_bounds; cmp $64,%rax; ja die_bounds
+162: test %rax,%rax; jz die_bounds; cmp $256,%rax; ja die_bounds
 168: mov %rax,parsed_arrlen(%rip); mov %rax,-72(%rbp)
     mov $93,%rdi; call expectc
     mov $3,%rdi; mov -56(%rbp),%rsi; mov -64(%rbp),%rdx; mov -72(%rbp),%rcx; xor %r8,%r8; call intern_type

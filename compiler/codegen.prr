@@ -3322,7 +3322,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       let n: i64 = decl_count(g, 0, csid);
       let mut total: i64 = type_size(g, 6, csid);
       let mut base: i64 = load64(g, 8);
-      if is_tmpl == 1 { total = 64; }
+      if is_tmpl == 1 { total = 256; }
       store64(g, 8, base + total);
       if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
       store64(g, 47, 1);
@@ -3360,7 +3360,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
             if accept_c(g, 93) == 0 {
               let mut ago: i64 = 1;
               while ago == 1 {
-                if cnt >= 64 { die_kind(g, 5); }
+                if cnt >= 256 { die_kind(g, 5); }
                 parse_expr(g, 1);
                 if load64(g, 63) != ek4 {
                   if ek4 != 13 { if ek4 != 14 { die_kind(g, 1); } }
@@ -3404,7 +3404,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
                 i5 = i5 - 1;
               }
               cum = cum + cnt;
-              if cum > 64 { die(g); }
+              if cum > 256 { die(g); }
               nf = nf + 1;
             }
             let cm4: i64 = accept_c(g, 44);
@@ -3439,7 +3439,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
           store64(scratch, nf * 6 + 5, ftype);
           emit_store_typed(g, base + cum, et, eaux);
           cum = cum + esize;
-          if cum > 64 { die(g); }
+          if cum > 256 { die(g); }
           nf = nf + 1;
         }
         let cm: i64 = accept_c(g, 44);

@@ -2403,7 +2403,7 @@ do_struct_lit: # name ptr/len on stack, '{' next
 12: cmpq $0,-56(%rbp); je 13f
     mov $6,%rax; mov -48(%rbp),%rdi; call type_size; mov %rax,-64(%rbp)
     mov %rax,%rdi; call alloc_temp; mov %rax,-24(%rbp); jmp 14f
-13: mov -16(%rbp),%rdi; shl $4,%rdi; call alloc_temp; mov %rax,-24(%rbp)
+13: mov $256,%rdi; call alloc_temp; mov -16(%rbp),%rcx; shl $4,%rcx; sub %rcx,%rax; add $256,%rax; mov %rax,-24(%rbp) # reserve 256w: array field up to 256
     # save+init subst for inference
     mov subst_n(%rip),%rax; mov %rax,-72(%rbp); xor %rbx,%rbx
 131: cmp $4,%rbx; jae 132f
@@ -2449,7 +2449,7 @@ do_struct_lit: # name ptr/len on stack, '{' next
     call peekc; cmp $91,%rax; jne sl_field_go
     incq pos(%rip); xor %rbx,%rbx
 sl_arr1: mov $93,%rdi; call acceptc; test %rax,%rax; jnz sl_arr9
-    cmp $64,%rbx; jae die_bounds
+    cmp $256,%rbx; jae die_bounds
     push %rbx; call parse_expr; pop %rbx
     mov -104(%rbp),%rdi; xor %rsi,%rsi; push %rbx; call pool_arg; pop %rbx
     cmp $13,%rax; je sl_arr2; cmp expr_type(%rip),%rax; jne die_type
