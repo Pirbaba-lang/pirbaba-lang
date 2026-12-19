@@ -1,0 +1,2013 @@
+use net;
+use thread;
+// Pirbaba std: WebSocket client (RFC 6455, EN/BN/Banglish 1:1:1)
+//
+//   let mut c: WsClient = ws_client_new();
+//   if ws_connect(&mut c, "wss://stream.example.com:9443/ws/btcusdt@trade") {
+//     let s: bool = ws_send_text(&mut c, "hello");
+//     let op: i64 = ws_recv_message(&mut c);
+//     if op == 1 { let b: i64 = ws_recv_byte(&c, 0); }
+//   }
+//   let done: bool = ws_close(&mut c);
+//
+// ws:// is plain TCP (IPv4, IPv6 literal, DNS A then AAAA);
+// wss:// goes through the verified TlsClient in net.prr
+// (system CA + hostname check, or ws_connect_ca with an
+// explicit CA file). The HTTP Upgrade handshake sends a
+// random Sec-WebSocket-Key and verifies 101 plus
+// Sec-WebSocket-Accept (SHA1+base64 below; no SHA1/base64
+// was exposed by std before). Client frames are masked
+// (text/binary/ping/pong/close, 7/16/64-bit lengths);
+// received frames are reassembled across fragments, ping
+// is answered with pong automatically, close is echoed.
+// ws_reconnect retries with exponential backoff + jitter.
+//
+// Opcodes: 1 text, 2 binary, 8 close, 9 ping, 10 pong.
+// ws_recv_message returns the opcode (1/2 success, 8 peer
+// close, 0 error); ws_recv_len/ws_recv_byte then read the
+// message bytes. On peer close ws_last_close_code gives the
+// peer code (1005 = none sent, 1006 = abnormal drop,
+// 1002 = protocol error we detected). The two-call shape
+// is deliberate: stage1 miscompiles forwarding &mut
+// WsClient from a wrapper that also holds &mut String.
+// Message cap 16 MiB. Default receive timeout 30000 ms
+// (ws_set_timeout_ms; 0 = block forever) -- raise it for
+// idle streams, the handshake itself is capped at 10 s.
+//
+// Honest limits: blocking only, one message at a time, no
+// extensions (permessage-deflate is not negotiated and a
+// server offering one fails the handshake), no subprotocol
+// beyond one optional token, text payloads are delivered
+// as bytes without UTF-8 validation, ws_close does not
+// wait for the peer close echo, no proxy support, URL
+// userinfo/fragment rejected, plain ws DNS is A-then-AAAA
+// over the resolv.conf nameserver (same as net).
+
+// ---- byte/bit helpers (no bitwise operators in Pirbaba) ----
+fn ws_i_byte(s: &String, i: i64) -> i64 {
+  return string_byte_at(s, i);
+}
+fn ws_i_xor8(a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut m: i64 = 1;
+  let mut aa: i64 = a % 256;
+  let mut bb: i64 = b % 256;
+  let mut i: i64 = 0;
+  while i < 8 {
+    r = r + (m * ((aa % 2 + bb % 2) % 2));
+    aa = aa / 2;
+    bb = bb / 2;
+    m = m * 2;
+    i = i + 1;
+  }
+  return r;
+}
+fn ws_i_xor32(a: i64, b: i64) -> i64 {
+  let b0: i64 = ws_i_xor8(a % 256, b % 256);
+  let b1: i64 = ws_i_xor8(a / 256 % 256, b / 256 % 256);
+  let b2: i64 = ws_i_xor8(a / 65536 % 256, b / 65536 % 256);
+  let b3: i64 = ws_i_xor8(a / 16777216 % 256, b / 16777216 % 256);
+  return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+}
+fn ws_i_and8(a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut m: i64 = 1;
+  let mut aa: i64 = a % 256;
+  let mut bb: i64 = b % 256;
+  let mut i: i64 = 0;
+  while i < 8 {
+    r = r + (m * (aa % 2) * (bb % 2));
+    aa = aa / 2;
+    bb = bb / 2;
+    m = m * 2;
+    i = i + 1;
+  }
+  return r;
+}
+fn ws_i_and32(a: i64, b: i64) -> i64 {
+  let b0: i64 = ws_i_and8(a % 256, b % 256);
+  let b1: i64 = ws_i_and8(a / 256 % 256, b / 256 % 256);
+  let b2: i64 = ws_i_and8(a / 65536 % 256, b / 65536 % 256);
+  let b3: i64 = ws_i_and8(a / 16777216 % 256, b / 16777216 % 256);
+  return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+}
+fn ws_i_or32(a: i64, b: i64) -> i64 {
+  return ws_i_xor32(a, b) + ws_i_and32(a, b);
+}
+fn ws_i_not32(a: i64) -> i64 {
+  return 4294967295 - a % 4294967296;
+}
+fn ws_i_pow2(n: i64) -> i64 {
+  let mut r: i64 = 1;
+  let mut i: i64 = 0;
+  while i < n { r = r * 2; i = i + 1; }
+  return r;
+}
+fn ws_i_rotl32(x: i64, n: i64) -> i64 {
+  let p: i64 = ws_i_pow2(n);
+  let q: i64 = ws_i_pow2(32 - n);
+  return (x * p) % 4294967296 + x / q;
+}
+fn ws_i_lower(c: i64) -> i64 {
+  if c >= 65 { if c <= 90 { return c + 32; } }
+  return c;
+}
+fn ws_i_random(out: &mut String, n: i64) -> bool {
+  let buf: i64 = std_alloc(n);
+  if buf == 0 { return false; }
+  let mut off: i64 = 0;
+  let mut ok: bool = true;
+  unsafe {
+    while off < n {
+      let got: i64 = syscall(318, buf + off, n - off, 0);
+      if got < 0 {
+        if got != 0 - 4 { ok = false; off = n; }
+      }
+      if got == 0 { ok = false; off = n; }
+      if got > 0 { off = off + got; }
+    }
+    if ok == true {
+      let mut i: i64 = 0;
+      while i < n {
+        if string_push_byte(out, load8(buf, i)) == false { ok = false; }
+        i = i + 1;
+      }
+    }
+  }
+  let f: i64 = std_free(buf);
+  return ok;
+}
+
+// ---- base64 + SHA1 (handshake accept proof) ----
+fn ws_i_b64_char(v: i64) -> i64 {
+  let alpha: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  unsafe { return load8(str_ptr(alpha), v); }
+}
+fn ws_i_base64(data: &String, out: &mut String) -> bool {
+  let n: i64 = string_len(data);
+  let mut i: i64 = 0;
+  while i < n {
+    let b0: i64 = ws_i_byte(data, i);
+    let mut b1: i64 = 0;
+    let mut b2: i64 = 0;
+    if i + 1 < n { b1 = ws_i_byte(data, i + 1); }
+    if i + 2 < n { b2 = ws_i_byte(data, i + 2); }
+    if string_push_byte(out, ws_i_b64_char(b0 / 4)) == false { return false; }
+    let v1: i64 = (b0 % 4) * 16 + b1 / 16;
+    if string_push_byte(out, ws_i_b64_char(v1)) == false { return false; }
+    if i + 1 < n {
+      let v2: i64 = (b1 % 16) * 4 + b2 / 64;
+      if string_push_byte(out, ws_i_b64_char(v2)) == false { return false; }
+    }
+    if i + 1 >= n {
+      if string_push_byte(out, 61) == false { return false; }
+    }
+    if i + 2 < n {
+      if string_push_byte(out, ws_i_b64_char(b2 % 64)) == false { return false; }
+    }
+    if i + 2 >= n {
+      if string_push_byte(out, 61) == false { return false; }
+    }
+    i = i + 3;
+  }
+  return true;
+}
+// SHA1 of data appended to out as 20 raw bytes.
+fn ws_i_sha1(data: &String, out: &mut String) -> bool {
+  let n: i64 = string_len(data);
+  // padded message: data || 0x80 || zeros || bitlen u64be
+  let mut padded: String = string_new();
+  let mut i: i64 = 0;
+  while i < n {
+    if string_push_byte(&mut padded, ws_i_byte(data, i)) == false { return false; }
+    i = i + 1;
+  }
+  if string_push_byte(&mut padded, 128) == false { return false; }
+  while string_len(&padded) % 64 != 56 {
+    if string_push_byte(&mut padded, 0) == false { return false; }
+  }
+  let bits: i64 = n * 8;
+  let mut sh: i64 = 56;
+  while sh >= 0 {
+    let byte: i64 = bits / ws_i_pow2(sh) % 256;
+    if string_push_byte(&mut padded, byte) == false { return false; }
+    sh = sh - 8;
+  }
+  let mut h0: i64 = 1732584193;
+  let mut h1: i64 = 4023233417;
+  let mut h2: i64 = 2562383102;
+  let mut h3: i64 = 271733878;
+  let mut h4: i64 = 3285377520;
+  let w: i64 = std_alloc(640);
+  if w == 0 { return false; }
+  let blocks: i64 = string_len(&padded) / 64;
+  let mut blk: i64 = 0;
+  while blk < blocks {
+    let base: i64 = blk * 64;
+    let mut t: i64 = 0;
+    while t < 16 {
+      let v: i64 = ws_i_byte(&padded, base + t * 4) * 16777216
+        + ws_i_byte(&padded, base + t * 4 + 1) * 65536
+        + ws_i_byte(&padded, base + t * 4 + 2) * 256
+        + ws_i_byte(&padded, base + t * 4 + 3);
+      unsafe { store64(w, t, v); }
+      t = t + 1;
+    }
+    while t < 80 {
+      let mut x: i64 = 0;
+      unsafe {
+        x = ws_i_xor32(ws_i_xor32(load64(w, t - 3), load64(w, t - 8)),
+                       ws_i_xor32(load64(w, t - 14), load64(w, t - 16)));
+        store64(w, t, ws_i_rotl32(x, 1));
+      }
+      t = t + 1;
+    }
+    let mut a: i64 = h0;
+    let mut b: i64 = h1;
+    let mut c: i64 = h2;
+    let mut d: i64 = h3;
+    let mut e: i64 = h4;
+    t = 0;
+    while t < 80 {
+      let mut f: i64 = 0;
+      let mut k: i64 = 0;
+      if t < 20 {
+        f = ws_i_or32(ws_i_and32(b, c), ws_i_and32(ws_i_not32(b), d));
+        k = 1518500249;
+      }
+      if t >= 20 { if t < 40 { f = ws_i_xor32(ws_i_xor32(b, c), d); k = 1859775393; } }
+      if t >= 40 { if t < 60 {
+        f = ws_i_or32(ws_i_or32(ws_i_and32(b, c), ws_i_and32(b, d)), ws_i_and32(c, d));
+        k = 2400959708;
+      } }
+      if t >= 60 { f = ws_i_xor32(ws_i_xor32(b, c), d); k = 3395469782; }
+      let mut wt: i64 = 0;
+      unsafe { wt = load64(w, t); }
+      let tmp: i64 = (ws_i_rotl32(a, 5) + f + e + k + wt) % 4294967296;
+      e = d;
+      d = c;
+      c = ws_i_rotl32(b, 30);
+      b = a;
+      a = tmp;
+      t = t + 1;
+    }
+    h0 = (h0 + a) % 4294967296;
+    h1 = (h1 + b) % 4294967296;
+    h2 = (h2 + c) % 4294967296;
+    h3 = (h3 + d) % 4294967296;
+    h4 = (h4 + e) % 4294967296;
+    blk = blk + 1;
+  }
+  let fr: i64 = std_free(w);
+  let hs: i64 = std_alloc(64);
+  if hs == 0 { return false; }
+  unsafe {
+    store64(hs, 0, h0); store64(hs, 1, h1); store64(hs, 2, h2);
+    store64(hs, 3, h3); store64(hs, 4, h4);
+  }
+  let mut hi: i64 = 0;
+  let mut ok: bool = true;
+  while hi < 5 {
+    let mut hv: i64 = 0;
+    unsafe { hv = load64(hs, hi); }
+    let mut sh2: i64 = 24;
+    while sh2 >= 0 {
+      if string_push_byte(out, hv / ws_i_pow2(sh2) % 256) == false { ok = false; }
+      sh2 = sh2 - 8;
+    }
+    hi = hi + 1;
+  }
+  let fr2: i64 = std_free(hs);
+  return ok;
+}
+// Sec-WebSocket-Accept for a client key; out is cleared first.
+fn ws_accept_key(key: &str, out: &mut String) -> bool {
+  let cl: i64 = string_clear(out);
+  let mut joined: String = string_new();
+  if string_push_str(&mut joined, key) == false { return false; }
+  if string_push_str(&mut joined, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11") == false { return false; }
+  let mut digest: String = string_new();
+  if ws_i_sha1(&joined, &mut digest) == false { return false; }
+  return ws_i_base64(&digest, out);
+}
+
+// ---- client state ----
+// One String field, first: stage1 miscompiles borrows of
+// String fields past the first through &/&mut params (and
+// nested struct-typed fields), so all strings live in blob:
+// len:bytes segments 0 headers 1 subproto 2 path 3 ca_path
+// 4 frag 5 last-message, then recv tail (buf_len)
+// and send-staging tail (send_len) as raw bytes.
+// pos consumed). state packs mode(2b) frag_opcode(4b)
+// last_close(13b) timeout_ms(rest).
+struct WsClient {
+  priv blob: String,
+  priv tcp: TcpStream, priv tcp6: Tcp6Stream, priv tls: TlsClient,
+  priv pos: i64, priv state: i64, priv buf_len: i64,
+  priv send_len: i64
+}
+fn ws_i_mode(c: &WsClient) -> i64 { return c.state % 4; }
+fn ws_i_set_mode(c: &mut WsClient, v: i64) -> i64 {
+  c.state = c.state - (c.state % 4) + v;
+  return 0;
+}
+fn ws_i_frag_op(c: &WsClient) -> i64 { return (c.state / 4) % 16; }
+fn ws_i_set_frag_op(c: &mut WsClient, v: i64) -> i64 {
+  c.state = c.state - ((c.state / 4) % 16) * 4 + v * 4;
+  return 0;
+}
+fn ws_i_last_close(c: &WsClient) -> i64 {
+  return (c.state / 64) % 8192;
+}
+fn ws_i_set_last_close(c: &mut WsClient, v: i64) -> i64 {
+  c.state = c.state - ((c.state / 64) % 8192) * 64 + v * 64;
+  return 0;
+}
+fn ws_i_timeout(c: &WsClient) -> i64 { return c.state / 524288; }
+fn ws_i_set_timeout(c: &mut WsClient, v: i64) -> i64 {
+  c.state = (c.state % 524288) + v * 524288;
+  return 0;
+}
+fn ws_i_opt_copy(dst: &mut String, src: &String) -> bool {
+  // Byte loop, not string_append_range(dst, src, ..):
+  // forwarding both params trips the drop checker.
+  let mut i: i64 = 0;
+  while i < string_len(src) {
+    if string_push_byte(dst, string_byte_at(src, i)) == false {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+// blob segment idx: 0 headers 1 subproto 2 path 3 ca_path 4 frag 5 msg
+fn ws_i_opt_bounds(c: &WsClient, idx: i64, out: &mut String) -> bool {
+  let cl: i64 = string_clear(out);
+  let mut cursor: i64 = 0;
+  let mut seg: i64 = 0;
+  while seg < 6 {
+    let mut seglen: i64 = 0;
+    let mut digits: i64 = 0;
+    let mut scanning: bool = true;
+    while scanning == true {
+      if cursor >= string_len(&c.blob) { scanning = false; }
+      if scanning == true {
+        let ch: i64 = ws_i_byte(&c.blob, cursor);
+        if ch == 58 {
+          cursor = cursor + 1;
+          digits = digits + 1;
+          scanning = false;
+        }
+        if ch != 58 {
+          if ch < 48 { return false; }
+          if ch > 57 { return false; }
+          seglen = seglen * 10 + (ch - 48);
+          cursor = cursor + 1;
+          digits = digits + 1;
+        }
+      }
+    }
+    if digits < 2 { return false; }
+    if seg == idx {
+      let mut i: i64 = 0;
+      while i < seglen {
+        if string_push_byte(out, string_byte_at(&c.blob, cursor + i)) == false {
+          return false;
+        }
+        i = i + 1;
+      }
+      return true;
+    }
+    cursor = cursor + seglen;
+    seg = seg + 1;
+  }
+  return false;
+}
+fn ws_i_opt_get(c: &WsClient, idx: i64, out: &mut String) -> bool {
+  return ws_i_opt_bounds(c, idx, out);
+}
+fn ws_i_opt_len(c: &WsClient, idx: i64) -> i64 {
+  // Parse lengths only; copying the segment out per call
+  // made ws_recv_byte O(n^2) on large messages.
+  let mut cursor: i64 = 0;
+  let mut seg: i64 = 0;
+  while seg < 6 {
+    let mut seglen: i64 = 0;
+    let mut scanning: bool = true;
+    while scanning == true {
+      if cursor >= string_len(&c.blob) { scanning = false; }
+      if scanning == true {
+        let ch: i64 = ws_i_byte(&c.blob, cursor);
+        if ch == 58 { cursor = cursor + 1; scanning = false; }
+        if ch != 58 {
+          if ch < 48 { return 0 - 1; }
+          if ch > 57 { return 0 - 1; }
+          seglen = seglen * 10 + (ch - 48);
+          cursor = cursor + 1;
+        }
+      }
+    }
+    if seg == idx { return seglen; }
+    cursor = cursor + seglen;
+    seg = seg + 1;
+  }
+  return 0 - 1;
+}
+fn ws_i_opt_set(c: &mut WsClient, idx: i64, val: &String) -> bool {
+  let mut rebuilt: String = string_new();
+  let mut seg: i64 = 0;
+  while seg < 6 {
+    let mut cur: String = string_new();
+    if seg == idx {
+      if ws_i_opt_copy(&mut cur, val) == false {
+        let fr: i64 = string_clear(&mut cur);
+        let fr2: i64 = string_clear(&mut rebuilt);
+        return false;
+      }
+    }
+    if seg != idx {
+      if ws_i_opt_bounds(c, seg, &mut cur) == false {
+        let fr: i64 = string_clear(&mut cur);
+        let fr2: i64 = string_clear(&mut rebuilt);
+        return false;
+      }
+    }
+    // append decimal len, colon, bytes
+    let mut n: i64 = string_len(&cur);
+    let mut rev: String = string_new();
+    if n == 0 {
+      if string_push_byte(&mut rev, 48) == false { return false; }
+    }
+    while n > 0 {
+      if string_push_byte(&mut rev, 48 + (n % 10)) == false {
+        return false;
+      }
+      n = n / 10;
+    }
+    let mut i: i64 = string_len(&rev);
+    while i > 0 {
+      i = i - 1;
+      if string_push_byte(&mut rebuilt, ws_i_byte(&rev, i)) == false {
+        return false;
+      }
+    }
+    let fr3: i64 = string_clear(&mut rev);
+    if string_push_byte(&mut rebuilt, 58) == false { return false; }
+    if ws_i_opt_copy(&mut rebuilt, &cur) == false { return false; }
+    let fr4: i64 = string_clear(&mut cur);
+    seg = seg + 1;
+  }
+  // preserve the raw recv/send tails after the segments
+  let mut tail_i: i64 = 0;
+  let tail_total: i64 = c.buf_len + c.send_len;
+  let tail_start: i64 = string_len(&c.blob) - tail_total;
+  while tail_i < tail_total {
+    if string_push_byte(&mut rebuilt,
+        ws_i_byte(&c.blob, tail_start + tail_i)) == false {
+      return false;
+    }
+    tail_i = tail_i + 1;
+  }
+  let cl: i64 = string_clear(&mut c.blob);
+  let ok: bool = ws_i_opt_copy(&mut c.blob, &rebuilt);
+  let fr5: i64 = string_clear(&mut rebuilt);
+  return ok;
+}
+fn ws_i_opt_set_str(c: &mut WsClient, idx: i64, val: &str) -> bool {
+  let mut tmp: String = string_new();
+  if string_push_str(&mut tmp, val) == false {
+    let fr: i64 = string_clear(&mut tmp);
+    return false;
+  }
+  let ok: bool = ws_i_opt_set(c, idx, &tmp);
+  let fr: i64 = string_clear(&mut tmp);
+  return ok;
+}
+fn ws_i_opt_clear(c: &mut WsClient, idx: i64) -> bool {
+  let mut tmp: String = string_new();
+  let ok: bool = ws_i_opt_set(c, idx, &tmp);
+  let fr: i64 = string_clear(&mut tmp);
+  return ok;
+}
+
+// ---- receive buffer (raw tail of blob) ----
+fn ws_i_buf_start(c: &WsClient) -> i64 {
+  return string_len(&c.blob) - c.send_len - c.buf_len;
+}
+fn ws_i_send_start(c: &WsClient) -> i64 {
+  return string_len(&c.blob) - c.send_len;
+}
+// Drop the send-staging tail, keep everything before it.
+fn ws_i_send_clear(c: &mut WsClient) -> i64 {
+  if c.send_len > 0 {
+    let mut keep: String = string_new();
+    let keep_len: i64 = ws_i_send_start(c);
+    let mut i: i64 = 0;
+    while i < keep_len {
+      let ok: bool = string_push_byte(&mut keep, ws_i_byte(&c.blob, i));
+      i = i + 1;
+    }
+    let cl: i64 = string_clear(&mut c.blob);
+    let ok2: bool = ws_i_opt_copy(&mut c.blob, &keep);
+    let fr: i64 = string_clear(&mut keep);
+  }
+  c.send_len = 0;
+  return 0;
+}
+fn ws_i_buf_clear(c: &mut WsClient) -> i64 {
+  if c.buf_len > 0 {
+    let mut keep: String = string_new();
+    let keep_len: i64 = ws_i_buf_start(c);
+    let mut i: i64 = 0;
+    while i < keep_len {
+      let ok: bool = string_push_byte(&mut keep, ws_i_byte(&c.blob, i));
+      i = i + 1;
+    }
+    let send_start: i64 = ws_i_send_start(c);
+    let mut j: i64 = 0;
+    while j < c.send_len {
+      let ok3: bool = string_push_byte(&mut keep,
+        ws_i_byte(&c.blob, send_start + j));
+      j = j + 1;
+    }
+    let cl: i64 = string_clear(&mut c.blob);
+    let ok2: bool = ws_i_opt_copy(&mut c.blob, &keep);
+    let fr: i64 = string_clear(&mut keep);
+  }
+  c.buf_len = 0;
+  c.pos = 0;
+  return 0;
+}
+fn ws_i_buf_snapshot(c: &WsClient, out: &mut String) -> bool {
+  let cl: i64 = string_clear(out);
+  let start: i64 = ws_i_buf_start(c);
+  let mut i: i64 = 0;
+  while i < c.buf_len {
+    if string_push_byte(out, string_byte_at(&c.blob, start + i)) == false {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+fn ws_client_new() -> WsClient {
+  let mut c: WsClient = WsClient {
+    blob: string_new(),
+    tcp: tcp_stream_new(), tcp6: tcp6_stream_new(),
+    tls: tls_client_new(), pos: 0, state: 30000 * 524288,
+    buf_len: 0, send_len: 0
+  };
+  // headers="" subproto="" path="/" ca_path="" frag="" msg=""
+  let ok: bool = string_push_str(&mut c.blob, "0:0:1:/0:0:0:");
+  return c;
+}
+fn ws_is_connected(c: &WsClient) -> bool {
+  if ws_i_mode(c) == 0 { return false; }
+  return true;
+}
+fn ws_last_close_code(c: &WsClient) -> i64 { return ws_i_last_close(c); }
+
+// ---- transport (mode 1 tcp, 2 tcp6, 3 tls) ----
+fn ws_i_transport_close(c: &mut WsClient) -> i64 {
+  if ws_i_mode(c) == 1 { let r: bool = tcp_close_stream(&mut c.tcp); }
+  if ws_i_mode(c) == 2 { let r: bool = tcp6_close_stream(&mut c.tcp6); }
+  if ws_i_mode(c) == 3 { let r: bool = tls_close(&mut c.tls); }
+  let sm: i64 = ws_i_set_mode(c, 0);
+  let sf: i64 = ws_i_set_frag_op(c, 0);
+  let cl: bool = ws_i_opt_clear(c, 4);
+  return 0;
+}
+fn ws_i_send_raw(c: &mut WsClient, data: &String) -> bool {
+  if ws_i_mode(c) == 0 { return false; }
+  let mut ok: bool = false;
+  if ws_i_mode(c) == 1 {
+    let r: Result<i64, i64> = tcp_send_bytes(&c.tcp, data);
+    match r { Ok(n) => { ok = true; }, Err(e) => { ok = false; } }
+  }
+  if ws_i_mode(c) == 2 {
+    let r: Result<i64, i64> = tcp6_send_bytes(&c.tcp6, data);
+    match r { Ok(n) => { ok = true; }, Err(e) => { ok = false; } }
+  }
+  if ws_i_mode(c) == 3 {
+    let r: Result<i64, i64> = tls_send_bytes(&c.tls, data);
+    match r { Ok(n) => { ok = true; }, Err(e) => { ok = false; } }
+  }
+  if ok == false {
+    if ws_i_last_close(c) == 0 { let sl: i64 = ws_i_set_last_close(c, 1006); }
+    let z: i64 = ws_i_transport_close(c);
+  }
+  return ok;
+}
+// Append one received chunk to the buf tail; false on EOF/error.
+fn ws_i_fill(c: &mut WsClient) -> bool {
+  // via a local chunk: &c.tcp + &mut c.blob in one call
+  // is a borrow conflict (same root)
+  let mut chunk: String = string_new();
+  let mut got: i64 = 0 - 1;
+  if ws_i_mode(c) == 1 {
+    let r: Result<i64, i64> = tcp_recv(&c.tcp, &mut chunk, 4096);
+    match r { Ok(n) => { got = n; }, Err(e) => { got = 0 - 1; } }
+  }
+  if ws_i_mode(c) == 2 {
+    let r: Result<i64, i64> = tcp6_recv(&c.tcp6, &mut chunk, 4096);
+    match r { Ok(n) => { got = n; }, Err(e) => { got = 0 - 1; } }
+  }
+  if ws_i_mode(c) == 3 {
+    let r: Result<i64, i64> = tls_recv(&mut c.tls, &mut chunk, 16384);
+    match r { Ok(n) => { got = n; }, Err(e) => { got = 0 - 1; } }
+  }
+  if got <= 0 { return false; }
+  if c.send_len > 0 {
+    // staged send bytes sit after the recv tail; rotate
+    // them behind the new chunk via a rebuild
+    let mut staged: String = string_new();
+    let send_start: i64 = ws_i_send_start(c);
+    let mut si: i64 = 0;
+    while si < c.send_len {
+      let ok: bool = string_push_byte(&mut staged,
+        ws_i_byte(&c.blob, send_start + si));
+      si = si + 1;
+    }
+    let sc: i64 = ws_i_send_clear(c);
+    let mut ci: i64 = 0;
+    while ci < string_len(&chunk) {
+      if string_push_byte(&mut c.blob, string_byte_at(&chunk, ci)) == false { return false; }
+      c.buf_len = c.buf_len + 1;
+      ci = ci + 1;
+    }
+    let mut sj: i64 = 0;
+    while sj < string_len(&staged) {
+      if string_push_byte(&mut c.blob, string_byte_at(&staged, sj)) == false { return false; }
+      c.send_len = c.send_len + 1;
+      sj = sj + 1;
+    }
+    let fr: i64 = string_clear(&mut staged);
+    return true;
+  }
+  let mut i: i64 = 0;
+  while i < string_len(&chunk) {
+    if string_push_byte(&mut c.blob, string_byte_at(&chunk, i)) == false { return false; }
+    c.buf_len = c.buf_len + 1;
+    i = i + 1;
+  }
+  return true;
+}
+fn ws_i_compact(c: &mut WsClient) -> i64 {
+  if c.pos >= c.buf_len {
+    let bc: i64 = ws_i_buf_clear(c);
+    return 0;
+  }
+  if c.pos > 65536 {
+    let mut keep: String = string_new();
+    let prefix_len: i64 = ws_i_buf_start(c);
+    let mut i: i64 = 0;
+    while i < prefix_len {
+      let ok: bool = string_push_byte(&mut keep, ws_i_byte(&c.blob, i));
+      i = i + 1;
+    }
+    let mut j: i64 = c.pos;
+    while j < c.buf_len {
+      let ok2: bool = string_push_byte(&mut keep,
+        ws_i_byte(&c.blob, prefix_len + j));
+      j = j + 1;
+    }
+    let send_start: i64 = ws_i_send_start(c);
+    let mut k: i64 = 0;
+    while k < c.send_len {
+      let ok4: bool = string_push_byte(&mut keep,
+        ws_i_byte(&c.blob, send_start + k));
+      k = k + 1;
+    }
+    let cl: i64 = string_clear(&mut c.blob);
+    let ok3: bool = ws_i_opt_copy(&mut c.blob, &keep);
+    let fr: i64 = string_clear(&mut keep);
+    c.buf_len = c.buf_len - c.pos;
+    c.pos = 0;
+  }
+  return 0;
+}
+fn ws_i_avail(c: &WsClient) -> i64 {
+  return c.buf_len - c.pos;
+}
+fn ws_i_buf_byte(c: &WsClient, i: i64) -> i64 {
+  return ws_i_byte(&c.blob, ws_i_buf_start(c) + c.pos + i);
+}
+
+// ---- frame encode ----
+fn ws_i_push_len(out: &mut String, len: i64) -> bool {
+  if len < 126 {
+    return string_push_byte(out, 128 + len);
+  }
+  if len <= 65535 {
+    if string_push_byte(out, 128 + 126) == false { return false; }
+    if string_push_byte(out, len / 256) == false { return false; }
+    return string_push_byte(out, len % 256);
+  }
+  if string_push_byte(out, 128 + 127) == false { return false; }
+  let mut sh: i64 = 56;
+  while sh >= 0 {
+    if string_push_byte(out, len / ws_i_pow2(sh) % 256) == false { return false; }
+    sh = sh - 8;
+  }
+  return true;
+}
+// Masked client frame appended to out. mask must be 4 bytes
+// (exposed for tests; send paths use a random mask).
+fn ws_encode_frame(opcode: i64, payload: &String, mask: &String,
+                   out: &mut String) -> bool {
+  if opcode < 0 { return false; }
+  if opcode > 15 { return false; }
+  if string_len(mask) != 4 { return false; }
+  if string_push_byte(out, 128 + opcode) == false { return false; }
+  let len: i64 = string_len(payload);
+  if ws_i_push_len(out, len) == false { return false; }
+  let mut m: i64 = 0;
+  while m < 4 {
+    if string_push_byte(out, ws_i_byte(mask, m)) == false { return false; }
+    m = m + 1;
+  }
+  let mut i: i64 = 0;
+  while i < len {
+    let b: i64 = ws_i_xor8(ws_i_byte(payload, i), ws_i_byte(mask, i % 4));
+    if string_push_byte(out, b) == false { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn ws_i_send_frame(c: &mut WsClient, opcode: i64,
+                   payload: &String) -> bool {
+  if ws_i_mode(c) == 0 { return false; }
+  let mut mask: String = string_new();
+  if ws_i_random(&mut mask, 4) == false { return false; }
+  let mut frame: String = string_new();
+  if ws_encode_frame(opcode, payload, &mask, &mut frame) == false { return false; }
+  return ws_i_send_raw(c, &frame);
+}
+fn ws_send_text(c: &mut WsClient, text: &str) -> bool {
+  let mut payload: String = string_new();
+  if string_push_str(&mut payload, text) == false { return false; }
+  return ws_i_send_frame(c, 1, &payload);
+}
+// Binary/ping/pong payloads go through blob segment 6:
+// stage1 miscompiles forwarding &mut WsClient from a
+// wrapper that also holds a String param.
+// Binary/ping/pong payloads are staged byte by byte, then
+// flushed: stage1 miscompiles any API taking WsClient plus
+// a String param (the client is corrupted on return).
+//   ws_send_begin(&mut c);
+//   let ok: bool = ws_send_push(&mut c, byte);  // per byte
+//   let sent: bool = ws_send_binary(&mut c);    // or ping/pong
+fn ws_send_begin(c: &mut WsClient) -> bool {
+  let sc: i64 = ws_i_send_clear(c);
+  return true;
+}
+fn ws_send_push(c: &mut WsClient, byte: i64) -> bool {
+  if byte < 0 { return false; }
+  if byte > 255 { return false; }
+  if string_push_byte(&mut c.blob, byte) == false { return false; }
+  c.send_len = c.send_len + 1;
+  return true;
+}
+fn ws_i_send_flush(c: &mut WsClient, opcode: i64) -> bool {
+  let mut payload: String = string_new();
+  let send_start: i64 = ws_i_send_start(c);
+  let mut i: i64 = 0;
+  while i < c.send_len {
+    if string_push_byte(&mut payload,
+        string_byte_at(&c.blob, send_start + i)) == false {
+      return false;
+    }
+    i = i + 1;
+  }
+  let sc: i64 = ws_i_send_clear(c);
+  return ws_i_send_frame(c, opcode, &payload);
+}
+fn ws_send_binary(c: &mut WsClient) -> bool {
+  return ws_i_send_flush(c, 2);
+}
+fn ws_send_ping(c: &mut WsClient) -> bool {
+  if c.send_len > 125 { return false; }
+  return ws_i_send_flush(c, 9);
+}
+fn ws_send_pong(c: &mut WsClient) -> bool {
+  if c.send_len > 125 { return false; }
+  return ws_i_send_flush(c, 10);
+}
+
+// ---- frame decode / message receive ----
+fn ws_i_protocol_fail(c: &mut WsClient) -> bool {
+  let mut payload: String = string_new();
+  let p1: bool = string_push_byte(&mut payload, 1002 / 256);
+  let p2: bool = string_push_byte(&mut payload, 1002 % 256);
+  let sent: bool = ws_i_send_frame(c, 8, &payload);
+  let sl: i64 = ws_i_set_last_close(c, 1002);
+  let z: i64 = ws_i_transport_close(c);
+  return false;
+}
+fn ws_i_abnormal(c: &mut WsClient) -> bool {
+  if ws_i_last_close(c) == 0 { let sl: i64 = ws_i_set_last_close(c, 1006); }
+  let z: i64 = ws_i_transport_close(c);
+  return false;
+}
+// Blocking receive of one whole message (fragments joined,
+// ping auto-ponged). Message lands in blob segment 5; the
+// public wrapper copies it out. Returns opcode 1/2 on
+// success, 8 on peer close, 0 on error. Frame reading is
+// split into ws_i_next_frame: stage1 miscompiles fill
+// inside the larger recv body.
+fn ws_i_wait_avail(c: &mut WsClient, need: i64) -> bool {
+  while ws_i_avail(c) < need {
+    if ws_i_fill(c) == false {
+      let f: bool = ws_i_abnormal(c);
+      return false;
+    }
+  }
+  return true;
+}
+fn ws_i_next_frame(c: &mut WsClient) -> i64 {
+  // Returns op + fin * 16 + plen * 32, payload in segment 5;
+  // 0 on error (transport already closed / last_close set).
+  if ws_i_wait_avail(c, 2) == false { return 0 - 1; }
+  let b0: i64 = ws_i_buf_byte(c, 0);
+  let b1: i64 = ws_i_buf_byte(c, 1);
+  let fin: i64 = b0 / 128;
+  let rsv: i64 = b0 / 16 % 8;
+  let op: i64 = b0 % 16;
+  let masked: i64 = b1 / 128;
+  let len7: i64 = b1 % 128;
+  if rsv != 0 { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+  if masked != 0 { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+  let mut op_ok: bool = false;
+  if op == 0 { op_ok = true; }
+  if op == 1 { op_ok = true; }
+  if op == 2 { op_ok = true; }
+  if op == 8 { op_ok = true; }
+  if op == 9 { op_ok = true; }
+  if op == 10 { op_ok = true; }
+  if op_ok == false { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+  if op >= 8 {
+    if fin != 1 { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+    if len7 > 125 { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+  }
+  let mut hdr: i64 = 2;
+  if len7 == 126 { hdr = 4; }
+  if len7 == 127 { hdr = 10; }
+  if ws_i_wait_avail(c, hdr) == false { return 0 - 1; }
+  let mut plen: i64 = len7;
+  if len7 == 126 {
+    plen = ws_i_buf_byte(c, 2) * 256 + ws_i_buf_byte(c, 3);
+  }
+  if len7 == 127 {
+    // 64-bit length: high word must be zero, cap 16 MiB
+    let mut hi: i64 = 0;
+    let mut hi_i: i64 = 0;
+    while hi_i < 4 {
+      hi = hi * 256 + ws_i_buf_byte(c, 2 + hi_i);
+      hi_i = hi_i + 1;
+    }
+    if hi != 0 { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+    plen = 0;
+    let mut lo_i: i64 = 0;
+    while lo_i < 4 {
+      plen = plen * 256 + ws_i_buf_byte(c, 6 + lo_i);
+      lo_i = lo_i + 1;
+    }
+  }
+  if plen > 16777216 { let pf: bool = ws_i_protocol_fail(c); return 0 - 1; }
+  if ws_i_opt_len(c, 4) + plen > 16777216 {
+    let pf: bool = ws_i_protocol_fail(c); return 0 - 1;
+  }
+  if ws_i_wait_avail(c, hdr + plen) == false { return 0 - 1; }
+  let mut payload: String = string_new();
+  let mut copy_ok: bool = true;
+  let payload_start: i64 = ws_i_buf_start(c) + c.pos + hdr;
+  let mut pi: i64 = 0;
+  while pi < plen {
+    if string_push_byte(&mut payload,
+        string_byte_at(&c.blob, payload_start + pi)) == false {
+      copy_ok = false;
+    }
+    pi = pi + 1;
+  }
+  c.pos = c.pos + hdr + plen;
+  let cp: i64 = ws_i_compact(c);
+  if copy_ok == false {
+    let f: bool = ws_i_abnormal(c);
+    return 0 - 1;
+  }
+  let ps: bool = ws_i_opt_set(c, 5, &payload);
+  if ps == false {
+    let f: bool = ws_i_abnormal(c);
+    return 0 - 1;
+  }
+  return op + fin * 16 + plen * 32;
+}
+fn ws_i_recv(c: &mut WsClient) -> i64 {
+  if ws_i_mode(c) == 0 { return 0; }
+  let mut done: bool = false;
+  let mut result: i64 = 0;
+  while done == false {
+    let frame: i64 = ws_i_next_frame(c);
+    if frame < 0 { return 0; }
+    let op: i64 = frame % 16;
+    let fin: i64 = (frame / 16) % 2;
+    let plen: i64 = frame / 32;
+    let mut payload: String = string_new();
+    let pg: bool = ws_i_opt_get(c, 5, &mut payload);
+    if op == 9 {
+      let pong: bool = ws_i_send_frame(c, 10, &payload);
+      if pong == false { return 0; }
+    }
+    if op == 8 {
+      if plen == 1 { let pf: bool = ws_i_protocol_fail(c); return 0; }
+      let mut code: i64 = 1005;
+      if plen >= 2 {
+        code = ws_i_byte(&payload, 0) * 256 + ws_i_byte(&payload, 1);
+      }
+      let sl: i64 = ws_i_set_last_close(c, code);
+      // echo the close frame, then drop the transport
+      let echo: bool = ws_i_send_frame(c, 8, &payload);
+      let z: i64 = ws_i_transport_close(c);
+      return 8;
+    }
+    if op == 1 { if ws_i_frag_op(c) != 0 { let pf: bool = ws_i_protocol_fail(c); return 0; } }
+    if op == 2 { if ws_i_frag_op(c) != 0 { let pf: bool = ws_i_protocol_fail(c); return 0; } }
+    if op == 0 { if ws_i_frag_op(c) == 0 { let pf: bool = ws_i_protocol_fail(c); return 0; } }
+    if op == 1 {
+      if fin == 1 { result = 1; done = true; }
+      if fin == 0 {
+        let fs: bool = ws_i_opt_set(c, 4, &payload);
+        let sf: i64 = ws_i_set_frag_op(c, 1);
+      }
+    }
+    if op == 2 {
+      if fin == 1 { result = 2; done = true; }
+      if fin == 0 {
+        let fs: bool = ws_i_opt_set(c, 4, &payload);
+        let sf: i64 = ws_i_set_frag_op(c, 2);
+      }
+    }
+    if op == 0 {
+      let mut frag_s: String = string_new();
+      let fg: bool = ws_i_opt_get(c, 4, &mut frag_s);
+      let mut i2: i64 = 0;
+      while i2 < plen {
+        let ok: bool = string_push_byte(&mut frag_s, ws_i_byte(&payload, i2));
+        i2 = i2 + 1;
+      }
+      if fin == 0 {
+        let fs: bool = ws_i_opt_set(c, 4, &frag_s);
+      }
+      if fin == 1 {
+        let ms: bool = ws_i_opt_set(c, 5, &frag_s);
+        result = ws_i_frag_op(c);
+        let sf: i64 = ws_i_set_frag_op(c, 0);
+        let cl2: bool = ws_i_opt_clear(c, 4);
+        done = true;
+      }
+      let frf: i64 = string_clear(&mut frag_s);
+    }
+    let frp: i64 = string_clear(&mut payload);
+  }
+  return result;
+}
+fn ws_recv_message(c: &mut WsClient) -> i64 {
+  return ws_i_recv(c);
+}
+// Message bytes after ws_recv_message returns 1/2 (same
+// stage1 reason as the send staging: no String params).
+fn ws_recv_len(c: &WsClient) -> i64 {
+  return ws_i_opt_len(c, 5);
+}
+fn ws_i_seg_data_offset(c: &WsClient, idx: i64) -> i64 {
+  let mut cursor: i64 = 0;
+  let mut seg: i64 = 0;
+  while seg < 6 {
+    let mut seglen: i64 = 0;
+    let mut scanning: bool = true;
+    while scanning == true {
+      if cursor >= string_len(&c.blob) { scanning = false; }
+      if scanning == true {
+        let ch: i64 = ws_i_byte(&c.blob, cursor);
+        if ch == 58 { cursor = cursor + 1; scanning = false; }
+        if ch != 58 {
+          seglen = seglen * 10 + (ch - 48);
+          cursor = cursor + 1;
+        }
+      }
+    }
+    if seg == idx { return cursor; }
+    cursor = cursor + seglen;
+    seg = seg + 1;
+  }
+  return 0 - 1;
+}
+fn ws_recv_byte(c: &WsClient, i: i64) -> i64 {
+  if i < 0 { return 0 - 1; }
+  if i >= ws_i_opt_len(c, 5) { return 0 - 1; }
+  let off: i64 = ws_i_seg_data_offset(c, 5);
+  if off < 0 { return 0 - 1; }
+  return ws_i_byte(&c.blob, off + i);
+}
+// Send a close frame (default 1000) and drop the transport;
+// does not wait for the peer echo. Idempotent.
+fn ws_close_with(c: &mut WsClient, code: i64) -> bool {
+  let mut code_ok: bool = false;
+  if code >= 1000 { if code <= 1014 { code_ok = true; } }
+  if code == 1004 { code_ok = false; }
+  if code == 1005 { code_ok = false; }
+  if code == 1006 { code_ok = false; }
+  if code >= 3000 { if code <= 4999 { code_ok = true; } }
+  if code_ok == false { return false; }
+  if ws_i_mode(c) != 0 {
+    let mut payload: String = string_new();
+    let p1: bool = string_push_byte(&mut payload, code / 256);
+    let p2: bool = string_push_byte(&mut payload, code % 256);
+    let sent: bool = ws_i_send_frame(c, 8, &payload);
+    let z: i64 = ws_i_transport_close(c);
+  }
+  return true;
+}
+fn ws_close(c: &mut WsClient) -> bool {
+  return ws_close_with(c, 1000);
+}
+fn ws_dispose(c: &mut WsClient) -> bool {
+  // Clear, never string_free: field Drops own the buffers
+  // (freeing here double-frees under stage1 Drop).
+  let z: i64 = ws_i_transport_close(c);
+  let f1: i64 = ws_i_buf_clear(c);
+  let f2: bool = ws_i_opt_clear(c, 4);
+  let f3: bool = ws_i_opt_clear(c, 0);
+  let f4: bool = ws_i_opt_clear(c, 1);
+  let f5: bool = ws_i_opt_clear(c, 3);
+  c.pos = 0;
+  return true;
+}
+// No Drop impl: stage1 drops the moved-out local in
+// ws_client_new, clearing the returned client's buffers.
+// Call ws_close/ws_dispose explicitly; field Drops still
+// free the Strings and close transports at scope exit.
+
+// ---- options (persist across reconnect) ----
+fn ws_i_no_crlf(s: &str) -> bool {
+  let mut i: i64 = 0;
+  unsafe {
+    while i < s.len() {
+      let ch: i64 = load8(str_ptr(s), i);
+      if ch < 32 { return false; }
+      if ch == 127 { return false; }
+      i = i + 1;
+    }
+  }
+  return true;
+}
+fn ws_set_timeout_ms(c: &mut WsClient, ms: i64) -> bool {
+  if ms < 0 { return false; }
+  let st: i64 = ws_i_set_timeout(c, ms);
+  if ws_i_mode(c) == 1 { return tcp_set_timeout_ms(&c.tcp, ms); }
+  if ws_i_mode(c) == 2 { return tcp6_set_timeout_ms(&c.tcp6, ms); }
+  if ws_i_mode(c) == 3 { return tls_set_timeout_ms(&mut c.tls, ms); }
+  return true;
+}
+// Path used by ws_connect_host (URL connect carries its own).
+fn ws_set_path(c: &mut WsClient, path: &str) -> bool {
+  if path.len() < 1 { return false; }
+  unsafe { if load8(str_ptr(path), 0) != 47 { return false; } }
+  if ws_i_no_crlf(path) == false { return false; }
+  let mut i: i64 = 0;
+  unsafe {
+    while i < path.len() {
+      let ch: i64 = load8(str_ptr(path), i);
+      if ch == 32 { return false; }
+      if ch == 35 { return false; }
+      i = i + 1;
+    }
+  }
+  return ws_i_opt_set_str(c, 2, path);
+}
+// One extra handshake header line, e.g. "X-Api-Key: abc".
+fn ws_add_header(c: &mut WsClient, line: &str) -> bool {
+  if ws_i_no_crlf(line) == false { return false; }
+  let mut colon: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  unsafe {
+    while i < line.len() {
+      if load8(str_ptr(line), i) == 58 { if colon < 0 { colon = i; } }
+      i = i + 1;
+    }
+  }
+  if colon < 1 { return false; }
+  let mut cur: String = string_new();
+  if ws_i_opt_get(c, 0, &mut cur) == false { return false; }
+  if string_push_str(&mut cur, line) == false { return false; }
+  if string_push_byte(&mut cur, 13) == false { return false; }
+  if string_push_byte(&mut cur, 10) == false { return false; }
+  let ok: bool = ws_i_opt_set(c, 0, &cur);
+  let fr: i64 = string_clear(&mut cur);
+  return ok;
+}
+fn ws_set_subprotocol(c: &mut WsClient, name: &str) -> bool {
+  if name.len() < 1 { return false; }
+  if ws_i_no_crlf(name) == false { return false; }
+  let mut i: i64 = 0;
+  unsafe {
+    while i < name.len() {
+      let ch: i64 = load8(str_ptr(name), i);
+      if ch == 32 { return false; }
+      if ch == 44 { return false; }
+      i = i + 1;
+    }
+  }
+  return ws_i_opt_set_str(c, 1, name);
+}
+
+// ---- URL parsing ----
+// Returns secure * 100000 + port, or -1. Host/path via
+// out-params (a WsUrl struct's String fields would hit the
+// stage1 &mut-param field-borrow bug).
+fn ws_i_str_byte(s: &str, i: i64) -> i64 {
+  unsafe { return load8(str_ptr(s), i); }
+}
+fn ws_i_parse_url(url: &str, host_out: &mut String,
+                  path_out: &mut String) -> i64 {
+  let n: i64 = url.len();
+  if n < 6 { return 0 - 1; }
+  if ws_i_no_crlf(url) == false { return 0 - 1; }
+  let mut i: i64 = 0;
+  while i < n {
+    let ch: i64 = ws_i_str_byte(url, i);
+    if ch == 32 { return 0 - 1; }
+    if ch == 35 { return 0 - 1; }
+    i = i + 1;
+  }
+  let mut secure: i64 = 0;
+  let mut pos: i64 = 0;
+  if ws_i_lower(ws_i_str_byte(url, 0)) == 119 {
+    if ws_i_lower(ws_i_str_byte(url, 1)) == 115 {
+      if ws_i_str_byte(url, 2) == 58 {
+        if ws_i_str_byte(url, 3) == 47 {
+          if ws_i_str_byte(url, 4) == 47 { secure = 0; pos = 5; }
+        }
+      }
+      if ws_i_lower(ws_i_str_byte(url, 2)) == 115 {
+        if ws_i_str_byte(url, 3) == 58 {
+          if ws_i_str_byte(url, 4) == 47 {
+            if ws_i_str_byte(url, 5) == 47 { secure = 1; pos = 6; }
+          }
+        }
+      }
+    }
+  }
+  if pos == 0 { return 0 - 1; }
+  // authority ends at / or ? or end
+  let mut auth_end: i64 = pos;
+  let mut scanning: bool = true;
+  while scanning == true {
+    if auth_end >= n { scanning = false; }
+    if scanning == true {
+      let ch: i64 = ws_i_str_byte(url, auth_end);
+      if ch == 47 { scanning = false; }
+      if ch == 63 { scanning = false; }
+      if scanning == true { auth_end = auth_end + 1; }
+    }
+  }
+  if auth_end <= pos { return 0 - 1; }
+  let mut j: i64 = pos;
+  while j < auth_end {
+    if ws_i_str_byte(url, j) == 64 { return 0 - 1; }
+    j = j + 1;
+  }
+  let cl1: i64 = string_clear(host_out);
+  let cl2: i64 = string_clear(path_out);
+  let mut port: i64 = 80;
+  if secure == 1 { port = 443; }
+  let mut host_end: i64 = auth_end;
+  if ws_i_str_byte(url, pos) == 91 {
+    // [ipv6]:port
+    let mut close: i64 = 0 - 1;
+    j = pos + 1;
+    while j < auth_end {
+      if ws_i_str_byte(url, j) == 93 { close = j; }
+      j = j + 1;
+    }
+    if close < 0 { return 0 - 1; }
+    j = pos + 1;
+    while j < close {
+      if string_push_byte(host_out, ws_i_str_byte(url, j)) == false { return 0 - 1; }
+      j = j + 1;
+    }
+    host_end = close + 1;
+    if host_end < auth_end {
+      if ws_i_str_byte(url, host_end) != 58 { return 0 - 1; }
+      host_end = host_end + 1;
+      port = 0;
+      let mut digits: i64 = 0;
+      while host_end < auth_end {
+        let ch: i64 = ws_i_str_byte(url, host_end);
+        if ch < 48 { return 0 - 1; }
+        if ch > 57 { return 0 - 1; }
+        port = port * 10 + (ch - 48);
+        digits = digits + 1;
+        host_end = host_end + 1;
+      }
+      if digits == 0 { return 0 - 1; }
+    }
+  }
+  if ws_i_str_byte(url, pos) != 91 {
+    let mut colon: i64 = 0 - 1;
+    j = pos;
+    while j < auth_end {
+      if ws_i_str_byte(url, j) == 58 { colon = j; }
+      j = j + 1;
+    }
+    host_end = auth_end;
+    if colon >= 0 {
+      host_end = colon;
+      port = 0;
+      let mut digits: i64 = 0;
+      j = colon + 1;
+      while j < auth_end {
+        let ch: i64 = ws_i_str_byte(url, j);
+        if ch < 48 { return 0 - 1; }
+        if ch > 57 { return 0 - 1; }
+        port = port * 10 + (ch - 48);
+        digits = digits + 1;
+        j = j + 1;
+      }
+      if digits == 0 { return 0 - 1; }
+    }
+    if host_end <= pos { return 0 - 1; }
+    j = pos;
+    while j < host_end {
+      let ch: i64 = ws_i_str_byte(url, j);
+      let mut ok: bool = false;
+      if ch >= 97 { if ch <= 122 { ok = true; } }
+      if ch >= 65 { if ch <= 90 { ok = true; } }
+      if ch >= 48 { if ch <= 57 { ok = true; } }
+      if ch == 45 { ok = true; }
+      if ch == 46 { ok = true; }
+      if ch == 95 { ok = true; }
+      if ok == false { return 0 - 1; }
+      if string_push_byte(host_out, ch) == false { return 0 - 1; }
+      j = j + 1;
+    }
+  }
+  if string_len(host_out) < 1 { return 0 - 1; }
+  if port < 1 { return 0 - 1; }
+  if port > 65535 { return 0 - 1; }
+  if auth_end >= n {
+    if string_push_str(path_out, "/") == false { return 0 - 1; }
+  }
+  if auth_end < n {
+    if ws_i_str_byte(url, auth_end) == 63 {
+      if string_push_str(path_out, "/") == false { return 0 - 1; }
+    }
+    j = auth_end;
+    while j < n {
+      if string_push_byte(path_out, ws_i_str_byte(url, j)) == false { return 0 - 1; }
+      j = j + 1;
+    }
+  }
+  return secure * 100000 + port;
+}
+
+// ---- handshake ----
+fn ws_i_contains_ci(s: &String, start: i64, len: i64,
+                    word: &str) -> bool {
+  if word.len() > len { return false; }
+  let mut i: i64 = 0;
+  while i + word.len() <= len {
+    let mut same: bool = true;
+    let mut k: i64 = 0;
+    while k < word.len() {
+      if ws_i_lower(ws_i_byte(s, start + i + k)) != ws_i_lower(ws_i_str_byte(word, k)) {
+        same = false;
+      }
+      k = k + 1;
+    }
+    if same == true { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+// Find header name in buf[start..end]; append trimmed value.
+fn ws_i_header_value(buf: &String, start: i64, end: i64,
+                     name: &str, out: &mut String) -> bool {
+  let mut pos: i64 = start;
+  while pos < end {
+    let mut eol: i64 = pos;
+    let mut scanning: bool = true;
+    while scanning == true {
+      if eol >= end { scanning = false; }
+      if scanning == true {
+        if ws_i_byte(buf, eol) == 10 { scanning = false; }
+        if ws_i_byte(buf, eol) != 10 { eol = eol + 1; }
+      }
+    }
+    let mut line_end: i64 = eol;
+    if line_end > pos {
+      if ws_i_byte(buf, line_end - 1) == 13 { line_end = line_end - 1; }
+    }
+    let mut colon: i64 = 0 - 1;
+    let mut i: i64 = pos;
+    while i < line_end {
+      if ws_i_byte(buf, i) == 58 { if colon < 0 { colon = i; } }
+      i = i + 1;
+    }
+    if colon > pos {
+      if colon - pos == name.len() {
+        let mut same: bool = true;
+        let mut k: i64 = 0;
+        while k < name.len() {
+          if ws_i_lower(ws_i_byte(buf, pos + k)) != ws_i_lower(ws_i_str_byte(name, k)) {
+            same = false;
+          }
+          k = k + 1;
+        }
+        if same == true {
+          let mut vs: i64 = colon + 1;
+          let mut ve: i64 = line_end;
+          let mut trimming: bool = true;
+          while trimming == true {
+            trimming = false;
+            if vs < ve {
+              let ch: i64 = ws_i_byte(buf, vs);
+              if ch == 32 { vs = vs + 1; trimming = true; }
+              if ch == 9 { vs = vs + 1; trimming = true; }
+            }
+          }
+          trimming = true;
+          while trimming == true {
+            trimming = false;
+            if ve > vs {
+              let ch: i64 = ws_i_byte(buf, ve - 1);
+              if ch == 32 { ve = ve - 1; trimming = true; }
+              if ch == 9 { ve = ve - 1; trimming = true; }
+            }
+          }
+          let mut m: i64 = vs;
+          while m < ve {
+            if string_push_byte(out, ws_i_byte(buf, m)) == false { return false; }
+            m = m + 1;
+          }
+          return true;
+        }
+      }
+    }
+    pos = eol + 1;
+  }
+  return false;
+}
+fn ws_i_push_crlf(s: &mut String) -> bool {
+  if string_push_byte(s, 13) == false { return false; }
+  return string_push_byte(s, 10);
+}
+fn ws_i_push_line(s: &mut String, line: &str) -> bool {
+  if string_push_str(s, line) == false { return false; }
+  return ws_i_push_crlf(s);
+}
+fn ws_i_push_string(s: &mut String, t: &String) -> bool {
+  let mut i: i64 = 0;
+  while i < string_len(t) {
+    if string_push_byte(s, ws_i_byte(t, i)) == false { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn ws_i_push_i64(s: &mut String, v: i64) -> bool {
+  if v == 0 { return string_push_byte(s, 48); }
+  let mut digits: String = string_new();
+  let mut x: i64 = v;
+  while x > 0 {
+    if string_push_byte(&mut digits, 48 + x % 10) == false { return false; }
+    x = x / 10;
+  }
+  let mut i: i64 = string_len(&digits) - 1;
+  while i >= 0 {
+    if string_push_byte(s, ws_i_byte(&digits, i)) == false { return false; }
+    i = i - 1;
+  }
+  return true;
+}
+// Read + verify the 101 response; leftover bytes stay in buf.
+fn ws_i_read_handshake(c: &mut WsClient, expect_accept: &String) -> bool {
+  let mut hbuf: String = string_new();
+  let mut head_end: i64 = 0 - 1;
+  while head_end < 0 {
+    let snap: bool = ws_i_buf_snapshot(c, &mut hbuf);
+    let n: i64 = string_len(&hbuf);
+    let mut i: i64 = c.pos;
+    while i + 3 < n {
+      if head_end < 0 {
+        if ws_i_byte(&hbuf, i) == 13 {
+          if ws_i_byte(&hbuf, i + 1) == 10 {
+            if ws_i_byte(&hbuf, i + 2) == 13 {
+              if ws_i_byte(&hbuf, i + 3) == 10 { head_end = i; }
+            }
+          }
+        }
+      }
+      i = i + 1;
+    }
+    if head_end < 0 {
+      if n - c.pos > 65536 { return false; }
+      if ws_i_fill(c) == false { return false; }
+    }
+  }
+  let start: i64 = c.pos;
+  // status line: HTTP/x.y 101 ...
+  if head_end - start < 12 { return false; }
+  if ws_i_contains_ci(&hbuf, start, 5, "HTTP/") == false { return false; }
+  let mut sp: i64 = start;
+  let mut scanning: bool = true;
+  while scanning == true {
+    if sp >= head_end { scanning = false; }
+    if scanning == true {
+      if ws_i_byte(&hbuf, sp) == 32 { scanning = false; }
+      if ws_i_byte(&hbuf, sp) != 32 { sp = sp + 1; }
+    }
+  }
+  if sp + 3 >= head_end { return false; }
+  let status: i64 = (ws_i_byte(&hbuf, sp + 1) - 48) * 100
+    + (ws_i_byte(&hbuf, sp + 2) - 48) * 10
+    + (ws_i_byte(&hbuf, sp + 3) - 48);
+  if status != 101 { return false; }
+  let mut upgrade: String = string_new();
+  if ws_i_header_value(&hbuf, start, head_end, "Upgrade", &mut upgrade) == false { return false; }
+  if ws_i_contains_ci(&upgrade, 0, string_len(&upgrade), "websocket") == false { return false; }
+  let mut conn: String = string_new();
+  if ws_i_header_value(&hbuf, start, head_end, "Connection", &mut conn) == false { return false; }
+  if ws_i_contains_ci(&conn, 0, string_len(&conn), "upgrade") == false { return false; }
+  let mut accept: String = string_new();
+  if ws_i_header_value(&hbuf, start, head_end, "Sec-WebSocket-Accept", &mut accept) == false { return false; }
+  if string_len(&accept) != string_len(expect_accept) { return false; }
+  let mut i2: i64 = 0;
+  while i2 < string_len(&accept) {
+    if ws_i_byte(&accept, i2) != ws_i_byte(expect_accept, i2) { return false; }
+    i2 = i2 + 1;
+  }
+  let mut ext: String = string_new();
+  if ws_i_header_value(&hbuf, start, head_end, "Sec-WebSocket-Extensions", &mut ext) == true {
+    return false;
+  }
+  let mut proto: String = string_new();
+  if ws_i_header_value(&hbuf, start, head_end, "Sec-WebSocket-Protocol", &mut proto) == true {
+    let mut want_proto: String = string_new();
+    if ws_i_opt_get(c, 1, &mut want_proto) == false { return false; }
+    if string_len(&proto) != string_len(&want_proto) { return false; }
+    let mut i3: i64 = 0;
+    while i3 < string_len(&proto) {
+      if ws_i_byte(&proto, i3) != ws_i_byte(&want_proto, i3) { return false; }
+      i3 = i3 + 1;
+    }
+    let frp: i64 = string_clear(&mut want_proto);
+  }
+  c.pos = head_end + 4;
+  let cp: i64 = ws_i_compact(c);
+  return true;
+}
+
+// ---- connect ----
+fn ws_i_read_file(path: &String, cap: i64) -> (i64, i64) {
+  let (pbuf, plen) = net_string_buf(path);
+  if pbuf == 0 { return (0, 0 - 1); }
+  let buf: i64 = std_alloc(cap);
+  if buf == 0 { let f0: i64 = std_free(pbuf); return (0, 0 - 1); }
+  unsafe {
+    store8(pbuf, plen, 0);
+    let fd: i64 = syscall(2, pbuf, 0, 0);
+    let f1: i64 = std_free(pbuf);
+    if fd < 0 { let f2: i64 = std_free(buf); return (0, 0 - 1); }
+    let mut total: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if total >= cap { go = 0; }
+      if go == 1 {
+        let n: i64 = syscall(0, fd, buf + total, cap - total);
+        if n <= 0 {
+          if n != 0 - 4 { go = 0; }
+        }
+        if n > 0 { total = total + n; }
+      }
+    }
+    let cl: i64 = syscall(3, fd, 0, 0);
+    if total < 1 { let f3: i64 = std_free(buf); return (0, 0 - 1); }
+    if total >= cap { let f4: i64 = std_free(buf); return (0, 0 - 1); }
+    return (buf, total);
+  }
+}
+fn ws_i_handshake_timeout(c: &WsClient) -> i64 {
+  if ws_i_timeout(c) == 0 { return 10000; }
+  if ws_i_timeout(c) > 10000 { return 10000; }
+  return ws_i_timeout(c);
+}
+fn ws_i_apply_timeout(c: &mut WsClient, ms: i64) -> bool {
+  if ws_i_mode(c) == 1 { return tcp_set_timeout_ms(&c.tcp, ms); }
+  if ws_i_mode(c) == 2 { return tcp6_set_timeout_ms(&c.tcp6, ms); }
+  if ws_i_mode(c) == 3 { return tls_set_timeout_ms(&mut c.tls, ms); }
+  return false;
+}
+// Plain TCP connect: IPv6 literal, IPv4/localhost, DNS A,
+// then AAAA. Sets ws_i_mode(c) 1 or 2 on success.
+fn ws_i_connect_plain(c: &mut WsClient, host: &String,
+                      port: i64) -> bool {
+  let (hp, hl) = net_string_buf(host);
+  if hp == 0 { return false; }
+  let mut addr6: Ipv6Addr = ipv6_zero();
+  if net_ipv6_parse_buf(hp, hl, &mut addr6) == true {
+    let f0: i64 = std_free(hp);
+    if tcp6_connect(&mut c.tcp6, &addr6, port) == false { return false; }
+    let sm: i64 = ws_i_set_mode(c, 2);
+    return true;
+  }
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { let f1: i64 = std_free(hp); return false; }
+  let mut addr4: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  let mut have4: bool = false;
+  if net_parse_ipv4(hp, hl, o4) == true {
+    unsafe {
+      addr4.a = load8(o4, 0); addr4.b = load8(o4, 1);
+      addr4.c = load8(o4, 2); addr4.d = load8(o4, 3);
+    }
+    have4 = true;
+  }
+  if have4 == false {
+    if net_is_localhost_buf(hp, hl) == true {
+      addr4.a = 127; addr4.b = 0; addr4.c = 0; addr4.d = 1;
+      have4 = true;
+    }
+  }
+  if have4 == false {
+    let s4: i64 = std_alloc(8);
+    if s4 != 0 {
+      if net_nameserver(s4) == true {
+        if net_resolve(hp, hl, s4, 53, o4) == true {
+          unsafe {
+            addr4.a = load8(o4, 0); addr4.b = load8(o4, 1);
+            addr4.c = load8(o4, 2); addr4.d = load8(o4, 3);
+          }
+          have4 = true;
+        }
+      }
+      let f2: i64 = std_free(s4);
+    }
+  }
+  if have4 == true {
+    if tcp_connect(&mut c.tcp, addr4.a, addr4.b, addr4.c, addr4.d, port) == true {
+      let f3: i64 = std_free(hp);
+      let f4: i64 = std_free(o4);
+      let sm: i64 = ws_i_set_mode(c, 1);
+      return true;
+    }
+  }
+  // AAAA fallback (also covers A connect failure)
+  let mut resolved6: Ipv6Addr = ipv6_zero();
+  let mut ok6: bool = false;
+  if net_resolve_aaaa_buf(hp, hl, &mut resolved6) == true {
+    if tcp6_connect(&mut c.tcp6, &resolved6, port) == true { ok6 = true; }
+  }
+  let f5: i64 = std_free(hp);
+  let f6: i64 = std_free(o4);
+  if ok6 == true { let sm: i64 = ws_i_set_mode(c, 2); }
+  return ok6;
+}
+fn ws_i_connect_tls(c: &mut WsClient, host: &String,
+                    port: i64) -> bool {
+  let ht: i64 = ws_i_handshake_timeout(c);
+  let st: bool = tls_set_timeout_ms(&mut c.tls, ht);
+  let mut ca: i64 = 0;
+  let mut calen: i64 = 0 - 1;
+  let mut ca_path_s: String = string_new();
+  if ws_i_opt_get(c, 3, &mut ca_path_s) == false { return false; }
+  if string_len(&ca_path_s) > 0 {
+    let (b, l) = ws_i_read_file(&ca_path_s, 1048576);
+    ca = b;
+    calen = l;
+  }
+  if string_len(&ca_path_s) == 0 {
+    let (b, l) = net_system_ca();
+    ca = b;
+    calen = l;
+  }
+  if calen < 1 {
+    if ca != 0 { let f0: i64 = std_free(ca); }
+    return false;
+  }
+  let (hp, hl) = net_string_buf(host);
+  if hp == 0 { let f1: i64 = std_free(ca); return false; }
+  let ok: bool = net_tls_connect_host_buf(&mut c.tls, hp, hl, port, ca, calen);
+  let f2: i64 = std_free(hp);
+  let f3: i64 = std_free(ca);
+  if ok == false { return false; }
+  let sm: i64 = ws_i_set_mode(c, 3);
+  return true;
+}
+fn ws_i_connect(c: &mut WsClient, secure: i64, host: &String,
+                port: i64, path: &String) -> bool {
+  if ws_i_mode(c) != 0 {
+    let closed: bool = ws_close(c);
+  }
+  let cl1: i64 = ws_i_buf_clear(c);
+  let cl2: bool = ws_i_opt_clear(c, 4);
+  c.pos = 0;
+  let sf: i64 = ws_i_set_frag_op(c, 0);
+  let sl: i64 = ws_i_set_last_close(c, 0);
+  let mut connected: bool = false;
+  if secure == 1 { connected = ws_i_connect_tls(c, host, port); }
+  if secure == 0 { connected = ws_i_connect_plain(c, host, port); }
+  if connected == false { let sm: i64 = ws_i_set_mode(c, 0); return false; }
+  let ht: i64 = ws_i_handshake_timeout(c);
+  let at: bool = ws_i_apply_timeout(c, ht);
+  // Sec-WebSocket-Key: 16 random bytes, base64
+  let mut raw_key: String = string_new();
+  if ws_i_random(&mut raw_key, 16) == false {
+    let z: i64 = ws_i_transport_close(c);
+    return false;
+  }
+  let mut key: String = string_new();
+  if ws_i_base64(&raw_key, &mut key) == false {
+    let z: i64 = ws_i_transport_close(c);
+    return false;
+  }
+  let mut req: String = string_new();
+  let mut built: bool = true;
+  if string_push_str(&mut req, "GET ") == false { built = false; }
+  if ws_i_push_string(&mut req, path) == false { built = false; }
+  if ws_i_push_line(&mut req, " HTTP/1.1") == false { built = false; }
+  if string_push_str(&mut req, "Host: ") == false { built = false; }
+  let mut is_v6: bool = false;
+  let mut hi: i64 = 0;
+  while hi < string_len(host) {
+    if ws_i_byte(host, hi) == 58 { is_v6 = true; }
+    hi = hi + 1;
+  }
+  if is_v6 == true {
+    if string_push_byte(&mut req, 91) == false { built = false; }
+  }
+  if ws_i_push_string(&mut req, host) == false { built = false; }
+  if is_v6 == true {
+    if string_push_byte(&mut req, 93) == false { built = false; }
+  }
+  let mut default_port: i64 = 80;
+  if secure == 1 { default_port = 443; }
+  if port != default_port {
+    if string_push_byte(&mut req, 58) == false { built = false; }
+    if ws_i_push_i64(&mut req, port) == false { built = false; }
+  }
+  if ws_i_push_crlf(&mut req) == false { built = false; }
+  if ws_i_push_line(&mut req, "Upgrade: websocket") == false { built = false; }
+  if ws_i_push_line(&mut req, "Connection: Upgrade") == false { built = false; }
+  if string_push_str(&mut req, "Sec-WebSocket-Key: ") == false { built = false; }
+  if ws_i_push_string(&mut req, &key) == false { built = false; }
+  if ws_i_push_crlf(&mut req) == false { built = false; }
+  if ws_i_push_line(&mut req, "Sec-WebSocket-Version: 13") == false { built = false; }
+  let mut subproto_s: String = string_new();
+  if ws_i_opt_get(c, 1, &mut subproto_s) == false { built = false; }
+  if string_len(&subproto_s) > 0 {
+    if string_push_str(&mut req, "Sec-WebSocket-Protocol: ") == false { built = false; }
+    if ws_i_push_string(&mut req, &subproto_s) == false { built = false; }
+    if ws_i_push_crlf(&mut req) == false { built = false; }
+  }
+  let frs: i64 = string_clear(&mut subproto_s);
+  let mut headers_s: String = string_new();
+  if ws_i_opt_get(c, 0, &mut headers_s) == false { built = false; }
+  if ws_i_push_string(&mut req, &headers_s) == false { built = false; }
+  let frh: i64 = string_clear(&mut headers_s);
+  if ws_i_push_crlf(&mut req) == false { built = false; }
+  if built == false {
+    let z: i64 = ws_i_transport_close(c);
+    return false;
+  }
+  if ws_i_send_raw(c, &req) == false { return false; }
+  let mut expect: String = string_new();
+  let mut key_str_ok: bool = true;
+  // ws_accept_key takes &str; rebuild via joined digest path:
+  // key is base64 text in a String, so compute directly.
+  let mut joined: String = string_new();
+  if ws_i_push_string(&mut joined, &key) == false { key_str_ok = false; }
+  if string_push_str(&mut joined, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11") == false { key_str_ok = false; }
+  let mut digest: String = string_new();
+  if ws_i_sha1(&joined, &mut digest) == false { key_str_ok = false; }
+  if ws_i_base64(&digest, &mut expect) == false { key_str_ok = false; }
+  if key_str_ok == false {
+    let z: i64 = ws_i_transport_close(c);
+    return false;
+  }
+  if ws_i_read_handshake(c, &expect) == false {
+    let z: i64 = ws_i_transport_close(c);
+    let sl: i64 = ws_i_set_last_close(c, 1006);
+    return false;
+  }
+  let full: bool = ws_i_apply_timeout(c, ws_i_timeout(c));
+  return true;
+}
+fn ws_connect(c: &mut WsClient, url: &str) -> bool {
+  let cl: bool = ws_i_opt_clear(c, 3);
+  let mut host_s: String = string_new();
+  let mut path_s: String = string_new();
+  let parsed: i64 = ws_i_parse_url(url, &mut host_s, &mut path_s);
+  if parsed < 0 { return false; }
+  return ws_i_connect(c, parsed / 100000, &host_s,
+                      parsed % 100000, &path_s);
+}
+// Explicit CA file for wss:// (private CA / local test cert).
+// A ws:// URL with a CA path is rejected: silently ignoring
+// a trust setting would be a downgrade footgun.
+fn ws_connect_ca(c: &mut WsClient, url: &str, ca_path: &str) -> bool {
+  let mut host_s: String = string_new();
+  let mut path_s: String = string_new();
+  let parsed: i64 = ws_i_parse_url(url, &mut host_s, &mut path_s);
+  if parsed < 0 { return false; }
+  if parsed / 100000 == 0 { return false; }
+  if ws_i_opt_set_str(c, 3, ca_path) == false { return false; }
+  return ws_i_connect(c, parsed / 100000, &host_s,
+                      parsed % 100000, &path_s);
+}
+// Host form (path from ws_set_path, default "/").
+fn ws_connect_host(c: &mut WsClient, host: &str, port: i64,
+                   secure: bool) -> bool {
+  if port < 1 { return false; }
+  if port > 65535 { return false; }
+  if host.len() < 1 { return false; }
+  if ws_i_no_crlf(host) == false { return false; }
+  let cl: bool = ws_i_opt_clear(c, 3);
+  let mut host_s: String = string_new();
+  if string_push_str(&mut host_s, host) == false { return false; }
+  let mut path_s: String = string_new();
+  if ws_i_opt_get(c, 2, &mut path_s) == false { return false; }
+  let mut secure_i: i64 = 0;
+  if secure == true { secure_i = 1; }
+  return ws_i_connect(c, secure_i, &host_s, port, &path_s);
+}
+fn ws_connect_host_ca(c: &mut WsClient, host: &str, port: i64,
+                      ca_path: &str) -> bool {
+  if port < 1 { return false; }
+  if port > 65535 { return false; }
+  if host.len() < 1 { return false; }
+  if ws_i_no_crlf(host) == false { return false; }
+  if ws_i_opt_set_str(c, 3, ca_path) == false { return false; }
+  let mut host_s: String = string_new();
+  if string_push_str(&mut host_s, host) == false { return false; }
+  let mut path_s: String = string_new();
+  if ws_i_opt_get(c, 2, &mut path_s) == false { return false; }
+  return ws_i_connect(c, 1, &host_s, port, &path_s);
+}
+// Retry ws_connect up to attempts times; delay starts at
+// initial_ms, doubles each retry, capped at max_ms, plus
+// up to 25% random jitter. Headers/subprotocol/timeout and
+// (for _ca) the CA path persist across attempts.
+fn ws_i_reconnect(c: &mut WsClient, url: &str, attempts: i64,
+                  initial_ms: i64, max_ms: i64) -> bool {
+  if attempts < 1 { return false; }
+  if attempts > 100 { return false; }
+  if initial_ms < 0 { return false; }
+  if max_ms < 0 { return false; }
+  let mut cap: i64 = max_ms;
+  if cap < initial_ms { cap = initial_ms; }
+  let mut delay: i64 = initial_ms;
+  let mut attempt: i64 = 0;
+  while attempt < attempts {
+    let mut host_s: String = string_new();
+    let mut path_s: String = string_new();
+    let parsed: i64 = ws_i_parse_url(url, &mut host_s, &mut path_s);
+    if parsed < 0 { return false; }
+    if ws_i_connect(c, parsed / 100000, &host_s,
+                    parsed % 100000, &path_s) == true {
+      return true;
+    }
+    attempt = attempt + 1;
+    if attempt < attempts {
+      let mut jitter: i64 = 0;
+      let mut rnd: String = string_new();
+      if ws_i_random(&mut rnd, 2) == true {
+        let v: i64 = ws_i_byte(&rnd, 0) * 256 + ws_i_byte(&rnd, 1);
+        if delay > 3 { jitter = v % (delay / 4 + 1); }
+      }
+      let slept: i64 = thread_sleep_ms(delay + jitter);
+      delay = delay * 2;
+      if delay > cap { delay = cap; }
+    }
+  }
+  return false;
+}
+fn ws_reconnect(c: &mut WsClient, url: &str, attempts: i64,
+                initial_ms: i64, max_ms: i64) -> bool {
+  let cl: bool = ws_i_opt_clear(c, 3);
+  return ws_i_reconnect(c, url, attempts, initial_ms, max_ms);
+}
+// CA file for later wss connects/reconnects (ws_connect_ca
+// and ws_connect_host_ca set this too; ws_connect and
+// ws_reconnect clear it back to the system bundle).
+fn ws_set_ca_path(c: &mut WsClient, ca_path: &str) -> bool {
+  if ws_i_no_crlf(ca_path) == false { return false; }
+  let cl: bool = ws_i_opt_clear(c, 3);
+  return ws_i_opt_set_str(c, 3, ca_path);
+}
+// Like ws_reconnect but keeps the CA path set by
+// ws_set_ca_path / ws_connect_ca (a ca_path argument here
+// would exceed the 6-arg-word limit: url costs 2).
+fn ws_reconnect_ca(c: &mut WsClient, url: &str, attempts: i64,
+                   initial_ms: i64, max_ms: i64) -> bool {
+  let mut host_s: String = string_new();
+  let mut path_s: String = string_new();
+  let parsed: i64 = ws_i_parse_url(url, &mut host_s, &mut path_s);
+  if parsed < 0 { return false; }
+  if parsed / 100000 == 0 { return false; }
+  if ws_i_opt_len(c, 3) == 0 { return false; }
+  return ws_i_reconnect(c, url, attempts, initial_ms, max_ms);
+}
+
+// ---- Bangla (1:1 with EN above; roots from net.prr:
+// যোগ/বন্ধ/পাঠাও/নাও/বসাও/মুক্ত, আবার=again) ----
+কাঠামো ওয়েবসকেট_ক্লায়েন্ট { গোপন ভেতর: WsClient }
+কাজ ওয়েবসকেট_ক্লায়েন্ট_নতুন() -> ওয়েবসকেট_ক্লায়েন্ট {
+  ফেরত ওয়েবসকেট_ক্লায়েন্ট { ভেতর: ws_client_new() };
+}
+কাজ ওয়েবসকেট_যোগ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, url: &লেখা) -> বুল {
+  ফেরত ws_connect(&বদলানো c.ভেতর, url);
+}
+কাজ ওয়েবসকেট_যোগ_সিএ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, url: &লেখা, ca_path: &লেখা) -> বুল {
+  ফেরত ws_connect_ca(&বদলানো c.ভেতর, url, ca_path);
+}
+কাজ ওয়েবসকেট_হোস্ট_যোগ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা, secure: বুল) -> বুল {
+  ফেরত ws_connect_host(&বদলানো c.ভেতর, host, port, secure);
+}
+কাজ ওয়েবসকেট_হোস্ট_যোগ_সিএ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
+  ফেরত ws_connect_host_ca(&বদলানো c.ভেতর, host, port, ca_path);
+}
+কাজ ওয়েবসকেট_পথ_বসাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, path: &লেখা) -> বুল {
+  ফেরত ws_set_path(&বদলানো c.ভেতর, path);
+}
+কাজ ওয়েবসকেট_হেডার_যোগ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, line: &লেখা) -> বুল {
+  ফেরত ws_add_header(&বদলানো c.ভেতর, line);
+}
+কাজ ওয়েবসকেট_সাবপ্রোটোকল_বসাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, name: &লেখা) -> বুল {
+  ফেরত ws_set_subprotocol(&বদলানো c.ভেতর, name);
+}
+কাজ ওয়েবসকেট_সময়সীমা_মিলি_বসাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, ms: সংখ্যা) -> বুল {
+  ফেরত ws_set_timeout_ms(&বদলানো c.ভেতর, ms);
+}
+কাজ ওয়েবসকেট_সিএ_পথ_বসাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, ca_path: &লেখা) -> বুল {
+  ফেরত ws_set_ca_path(&বদলানো c.ভেতর, ca_path);
+}
+কাজ ওয়েবসকেট_আবার_যোগ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, url: &লেখা, attempts: সংখ্যা, initial_ms: সংখ্যা, max_ms: সংখ্যা) -> বুল {
+  ফেরত ws_reconnect(&বদলানো c.ভেতর, url, attempts, initial_ms, max_ms);
+}
+কাজ ওয়েবসকেট_আবার_যোগ_সিএ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, url: &লেখা, attempts: সংখ্যা, initial_ms: সংখ্যা, max_ms: সংখ্যা) -> বুল {
+  ফেরত ws_reconnect_ca(&বদলানো c.ভেতর, url, attempts, initial_ms, max_ms);
+}
+কাজ ওয়েবসকেট_লেখা_পাঠাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, text: &লেখা) -> বুল {
+  ফেরত ws_send_text(&বদলানো c.ভেতর, text);
+}
+কাজ ওয়েবসকেট_পাঠানো_শুরু(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_send_begin(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_পাঠানো_বাইট(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, byte: সংখ্যা) -> বুল {
+  ফেরত ws_send_push(&বদলানো c.ভেতর, byte);
+}
+কাজ ওয়েবসকেট_বাইট_পাঠাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_send_binary(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_পিং_পাঠাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_send_ping(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_পং_পাঠাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_send_pong(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_বার্তা_নাও(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> সংখ্যা {
+  ফেরত ws_recv_message(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_বার্তা_দৈর্ঘ্য(c: &ওয়েবসকেট_ক্লায়েন্ট) -> সংখ্যা {
+  ফেরত ws_recv_len(&c.ভেতর);
+}
+কাজ ওয়েবসকেট_বার্তা_বাইট(c: &ওয়েবসকেট_ক্লায়েন্ট, i: সংখ্যা) -> সংখ্যা {
+  ফেরত ws_recv_byte(&c.ভেতর, i);
+}
+কাজ ওয়েবসকেট_বন্ধ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_close(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_কোড_দিয়ে_বন্ধ(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট, code: সংখ্যা) -> বুল {
+  ফেরত ws_close_with(&বদলানো c.ভেতর, code);
+}
+কাজ ওয়েবসকেট_শেষ_বন্ধ_কোড(c: &ওয়েবসকেট_ক্লায়েন্ট) -> সংখ্যা {
+  ফেরত ws_last_close_code(&c.ভেতর);
+}
+কাজ ওয়েবসকেট_যোগ_আছে(c: &ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_is_connected(&c.ভেতর);
+}
+কাজ ওয়েবসকেট_মুক্ত(c: &বদলানো ওয়েবসকেট_ক্লায়েন্ট) -> বুল {
+  ফেরত ws_dispose(&বদলানো c.ভেতর);
+}
+কাজ ওয়েবসকেট_গ্রহণ_চাবি(key: &লেখা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো খালি: সংখ্যা = নিজলেখা_খালি(out);
+  ধরো বদলানো en_out: String = string_new();
+  যদি ws_accept_key(key, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত net_bn_from_en(&en_out, out);
+}
+কাজ ওয়েবসকেট_ফ্রেম_বানাও(opcode: সংখ্যা, payload: &নিজলেখা, mask: &নিজলেখা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_p: String = string_new();
+  ধরো বদলানো en_m: String = string_new();
+  ধরো বদলানো en_out: String = string_new();
+  যদি net_bn_to_en(payload, &বদলানো en_p) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(mask, &বদলানো en_m) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি ws_encode_frame(opcode, &en_p, &en_m, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত net_bn_from_en(&en_out, out);
+}
+// ফেলেদাও নেই (EN note above): ওয়েবসকেট_মুক্ত নিজে ডাকো।
+
+// ---- Banglish (1:1; roots jog/bondho/pathao/nao/boshao/mukto) ----
+kathamo websocket_klayent { gopon bhetor: WsClient }
+kaj websocket_klayent_notun() -> websocket_klayent {
+  ferot websocket_klayent { bhetor: ws_client_new() };
+}
+kaj websocket_jog(c: &bodlano websocket_klayent, url: &lekha) -> bul {
+  ferot ws_connect(&bodlano c.bhetor, url);
+}
+kaj websocket_jog_ca(c: &bodlano websocket_klayent, url: &lekha, ca_path: &lekha) -> bul {
+  ferot ws_connect_ca(&bodlano c.bhetor, url, ca_path);
+}
+kaj websocket_host_jog(c: &bodlano websocket_klayent, host: &lekha, port: songkhya, secure: bul) -> bul {
+  ferot ws_connect_host(&bodlano c.bhetor, host, port, secure);
+}
+kaj websocket_host_jog_ca(c: &bodlano websocket_klayent, host: &lekha, port: songkhya, ca_path: &lekha) -> bul {
+  ferot ws_connect_host_ca(&bodlano c.bhetor, host, port, ca_path);
+}
+kaj websocket_poth_boshao(c: &bodlano websocket_klayent, path: &lekha) -> bul {
+  ferot ws_set_path(&bodlano c.bhetor, path);
+}
+kaj websocket_header_jog(c: &bodlano websocket_klayent, line: &lekha) -> bul {
+  ferot ws_add_header(&bodlano c.bhetor, line);
+}
+kaj websocket_subprotocol_boshao(c: &bodlano websocket_klayent, name: &lekha) -> bul {
+  ferot ws_set_subprotocol(&bodlano c.bhetor, name);
+}
+kaj websocket_shomoy_shima_ms_boshao(c: &bodlano websocket_klayent, ms: songkhya) -> bul {
+  ferot ws_set_timeout_ms(&bodlano c.bhetor, ms);
+}
+kaj websocket_ca_poth_boshao(c: &bodlano websocket_klayent, ca_path: &lekha) -> bul {
+  ferot ws_set_ca_path(&bodlano c.bhetor, ca_path);
+}
+kaj websocket_abar_jog(c: &bodlano websocket_klayent, url: &lekha, attempts: songkhya, initial_ms: songkhya, max_ms: songkhya) -> bul {
+  ferot ws_reconnect(&bodlano c.bhetor, url, attempts, initial_ms, max_ms);
+}
+kaj websocket_abar_jog_ca(c: &bodlano websocket_klayent, url: &lekha, attempts: songkhya, initial_ms: songkhya, max_ms: songkhya) -> bul {
+  ferot ws_reconnect_ca(&bodlano c.bhetor, url, attempts, initial_ms, max_ms);
+}
+kaj websocket_lekha_pathao(c: &bodlano websocket_klayent, text: &lekha) -> bul {
+  ferot ws_send_text(&bodlano c.bhetor, text);
+}
+kaj websocket_pathano_shuru(c: &bodlano websocket_klayent) -> bul {
+  ferot ws_send_begin(&bodlano c.bhetor);
+}
+kaj websocket_pathano_bait(c: &bodlano websocket_klayent, byte: songkhya) -> bul {
+  ferot ws_send_push(&bodlano c.bhetor, byte);
+}
+kaj websocket_bait_pathao(c: &bodlano websocket_klayent) -> bul {
+  ferot ws_send_binary(&bodlano c.bhetor);
+}
+kaj websocket_ping_pathao(c: &bodlano websocket_klayent) -> bul {
+  ferot ws_send_ping(&bodlano c.bhetor);
+}
+kaj websocket_pong_pathao(c: &bodlano websocket_klayent) -> bul {
+  ferot ws_send_pong(&bodlano c.bhetor);
+}
+kaj websocket_barta_nao(c: &bodlano websocket_klayent) -> songkhya {
+  ferot ws_recv_message(&bodlano c.bhetor);
+}
+kaj websocket_barta_doirgho(c: &websocket_klayent) -> songkhya {
+  ferot ws_recv_len(&c.bhetor);
+}
+kaj websocket_barta_bait(c: &websocket_klayent, i: songkhya) -> songkhya {
+  ferot ws_recv_byte(&c.bhetor, i);
+}
+kaj websocket_bondho(c: &bodlano websocket_klayent) -> bul {
+  ferot ws_close(&bodlano c.bhetor);
+}
+kaj websocket_code_diye_bondho(c: &bodlano websocket_klayent, code: songkhya) -> bul {
+  ferot ws_close_with(&bodlano c.bhetor, code);
+}
+kaj websocket_shesh_bondho_code(c: &websocket_klayent) -> songkhya {
+  ferot ws_last_close_code(&c.bhetor);
+}
+kaj websocket_jog_ache(c: &websocket_klayent) -> bul {
+  ferot ws_is_connected(&c.bhetor);
+}
+kaj websocket_mukto(c: &bodlano websocket_klayent) -> bul {
+  ferot ws_dispose(&bodlano c.bhetor);
+}
+kaj websocket_grohon_chabi(key: &lekha, out: &bodlano nijlekha) -> bul {
+  dhoro khali: songkhya = nijlekha_khali(out);
+  dhoro bodlano en_out: String = string_new();
+  jodi ws_accept_key(key, &bodlano en_out) == mittha { ferot mittha; }
+  ferot net_bl_from_en(&en_out, out);
+}
+kaj websocket_frame_banao(opcode: songkhya, payload: &nijlekha, mask: &nijlekha, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_p: String = string_new();
+  dhoro bodlano en_m: String = string_new();
+  dhoro bodlano en_out: String = string_new();
+  jodi net_bl_to_en(payload, &bodlano en_p) == mittha { ferot mittha; }
+  jodi net_bl_to_en(mask, &bodlano en_m) == mittha { ferot mittha; }
+  jodi ws_encode_frame(opcode, &en_p, &en_m, &bodlano en_out) == mittha { ferot mittha; }
+  ferot net_bl_from_en(&en_out, out);
+}
+// FeleDao nai (EN note above): websocket_mukto nije dako.

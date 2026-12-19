@@ -43,6 +43,25 @@ inline fn string_byte(s: &String, i: i64) -> Option<i64> {
   if i >= s.n { return None; }
   unsafe { return Some(load8(s.data, i)); }
 }
+// Byte at i, or -1 out of bounds (hot-path form of string_byte).
+inline fn string_byte_at(s: &String, i: i64) -> i64 {
+  if i < 0 { return 0 - 1; }
+  if i >= s.n { return 0 - 1; }
+  unsafe { return load8(s.data, i); }
+}
+// Append src[start..start+len] to dst (memcpy, bounds-checked).
+fn string_append_range(dst: &mut String, src: &String,
+                       start: i64, len: i64) -> bool {
+  if start < 0 { return false; }
+  if len < 0 { return false; }
+  if start + len > src.n { return false; }
+  if dst.n + len > dst.cap {
+    if string_reserve(dst, dst.n + len) == false { return false; }
+  }
+  unsafe { let c: i64 = memcpy(dst.data + dst.n, src.data + start, len); }
+  dst.n = dst.n + len;
+  return true;
+}
 fn string_eq_str(s: &String, t: &str) -> bool {
   if s.n != t.len() { return false; }
   let mut i: i64 = 0;
@@ -219,6 +238,23 @@ impl Drop for String {
   যদি i < 0 { ফেরত নেই; }
   যদি i >= s.আকার { ফেরত নেই; }
   অনিরাপদ { ফেরত কিছু(পড়ো৮(s.তথ্য, i)); }
+}
+সরাসরি কাজ নিজলেখা_বাইট_এ(s: &নিজলেখা, i: সংখ্যা) -> সংখ্যা {
+  যদি i < 0 { ফেরত 0 - 1; }
+  যদি i >= s.আকার { ফেরত 0 - 1; }
+  অনিরাপদ { ফেরত পড়ো৮(s.তথ্য, i); }
+}
+কাজ নিজলেখা_জোড়া_পরিসর(dst: &বদলানো নিজলেখা, src: &নিজলেখা,
+                       start: সংখ্যা, len: সংখ্যা) -> বুল {
+  যদি start < 0 { ফেরত মিথ্যা; }
+  যদি len < 0 { ফেরত মিথ্যা; }
+  যদি start + len > src.আকার { ফেরত মিথ্যা; }
+  যদি dst.আকার + len > dst.ধারণ {
+    যদি string_reserve_bn(dst, dst.আকার + len) == মিথ্যা { ফেরত মিথ্যা; }
+  }
+  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(dst.তথ্য + dst.আকার, src.তথ্য + start, len); }
+  dst.আকার = dst.আকার + len;
+  ফেরত সত্য;
 }
 কাজ লেখা_মিল(s: &নিজলেখা, t: &লেখা) -> বুল {
   যদি s.আকার != t.দৈর্ঘ্য() { ফেরত মিথ্যা; }
@@ -397,6 +433,23 @@ shorashori kaj nijlekha_bait(s: &nijlekha, i: songkhya) -> bikolpo<songkhya> {
   jodi i < 0 { ferot nei; }
   jodi i >= s.akar { ferot nei; }
   onirapod { ferot kichu(poro8(s.tottho, i)); }
+}
+shorashori kaj nijlekha_bait_e(s: &nijlekha, i: songkhya) -> songkhya {
+  jodi i < 0 { ferot 0 - 1; }
+  jodi i >= s.akar { ferot 0 - 1; }
+  onirapod { ferot poro8(s.tottho, i); }
+}
+kaj nijlekha_jora_porishor(dst: &bodlano nijlekha, src: &nijlekha,
+                       start: songkhya, len: songkhya) -> bul {
+  jodi start < 0 { ferot mittha; }
+  jodi len < 0 { ferot mittha; }
+  jodi start + len > src.akar { ferot mittha; }
+  jodi dst.akar + len > dst.dharon {
+    jodi string_reserve_bl(dst, dst.akar + len) == mittha { ferot mittha; }
+  }
+  onirapod { dhoro c: songkhya = memkopi(dst.tottho + dst.akar, src.tottho + start, len); }
+  dst.akar = dst.akar + len;
+  ferot sotto;
 }
 kaj lekha_mil(s: &nijlekha, t: &lekha) -> bul {
   jodi s.akar != t.doirgho() { ferot mittha; }

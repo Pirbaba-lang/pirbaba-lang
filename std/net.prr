@@ -306,6 +306,10 @@ fn net_buf_string(buf: i64, len: i64, out: &mut String) -> bool {
   return true;
 }
 
+// Receive timeout (SO_RCVTIMEO); ms = 0 blocks forever.
+fn tcp_set_timeout_ms(s: &TcpStream, ms: i64) -> bool {
+  return net_set_timeout(s.fd, ms);
+}
 fn net_udp_sendto(fd: i64, buf: i64, len: i64, addr: i64, connected: i64) -> i64 {
   if fd < 0 { return 0 - 1; }
   if len < 0 { return 0 - 1; }
@@ -1696,6 +1700,12 @@ fn net_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
   ফেরত 0;
 }
 
+কাজ টিসিপি_সময়সীমা_মিলি(s: &টিসিপি_ধারা, ms: সংখ্যা) -> বুল {
+  ধরো tmp: TcpStream = TcpStream { fd: s.fd };
+  ধরো r: বুল = tcp_set_timeout_ms(&tmp, ms);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
 কাজ ইউডিপি_বাঁধো(s: &বদলানো ইউডিপি_সকেট, port: সংখ্যা) -> বুল {
   ধরো বদলানো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
   ধরো r: বুল = udp_bind(&বদলানো tmp, port);
@@ -2016,6 +2026,12 @@ kaj net_bl_fill(tmp: &Ipv4Addr, out: &bodlano ipv4_thikana) -> songkhya {
   ferot 0;
 }
 
+kaj tcp_shomoy_shima_ms(s: &tcp_dhara, ms: songkhya) -> bul {
+  dhoro tmp: TcpStream = TcpStream { fd: s.fd };
+  dhoro r: bul = tcp_set_timeout_ms(&tmp, ms);
+  bhule_jao(tmp);
+  ferot r;
+}
 kaj udp_badho(s: &bodlano udp_soket, port: songkhya) -> bul {
   dhoro bodlano tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
   dhoro r: bul = udp_bind(&bodlano tmp, port);
@@ -2385,13 +2401,14 @@ fn net_v6_side(p: i64, len: i64, outq: i64, allow_v4: i64) -> i64 {
   }
   return count;
 }
-fn ipv6_parse(text: &str, out: &mut Ipv6Addr) -> bool {
+// Buffer form (host extracted from a URL cannot become &str:
+// no String -> &str conversion exists in the language).
+fn net_ipv6_parse_buf(p0: i64, len0: i64, out: &mut Ipv6Addr) -> bool {
   let scratch: i64 = std_alloc(256);
   if scratch == 0 { return false; }
-  let mut p: i64 = 0;
-  let mut len: i64 = text.len();
+  let mut p: i64 = p0;
+  let mut len: i64 = len0;
   unsafe {
-    p = str_ptr(text);
     if len >= 2 {
       if load8(p, 0) == 91 {
         if load8(p, len - 1) != 93 {
@@ -2470,6 +2487,9 @@ fn ipv6_parse(text: &str, out: &mut Ipv6Addr) -> bool {
   }
 }
 
+fn ipv6_parse(text: &str, out: &mut Ipv6Addr) -> bool {
+  unsafe { return net_ipv6_parse_buf(str_ptr(text), text.len(), out); }
+}
 // ---- IPv6 canonical format (RFC 5952: longest zero run >= 2,
 // first wins, lowercase, no leading zeros, no IPv4 tail form) ----
 fn net_hex_len(v: i64) -> i64 {
@@ -2748,6 +2768,25 @@ fn tcp6_recv(s: &Tcp6Stream, out: &mut String, max: i64) -> Result<i64, i64> {
     return Ok(got);
   }
 }
+fn tcp6_send_bytes(s: &Tcp6Stream, data: &String) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  let (buf, len) = net_string_buf(data);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let mut sent: i64 = 0;
+    while sent < len {
+      let mut n: i64 = syscall6(44, s.fd, buf + sent, len - sent, 16384, 0, 0);
+      while n == 0 - 4 { n = syscall6(44, s.fd, buf + sent, len - sent, 16384, 0, 0); }
+      if n <= 0 { let f0: i64 = std_free(buf); return Err(n); }
+      sent = sent + n;
+    }
+    let f1: i64 = std_free(buf);
+    return Ok(sent);
+  }
+}
+fn tcp6_set_timeout_ms(s: &Tcp6Stream, ms: i64) -> bool {
+  return net_set_timeout(s.fd, ms);
+}
 fn tcp6_close_stream(s: &mut Tcp6Stream) -> bool {
   if s.fd < 0 { return false; }
   unsafe { let c: i64 = syscall(3, s.fd, 0, 0); }
@@ -2981,6 +3020,95 @@ fn dns_resolve_aaaa(name: &str, out: &mut Ipv6Addr) -> bool {
   return dns_resolve_aaaa_server(name, &server, 53, out);
 }
 
+// Buffer forms for URL hosts (see net_ipv6_parse_buf).
+fn net_is_localhost_buf(p: i64, len: i64) -> bool {
+  if len != 9 { return false; }
+  unsafe {
+    let lh: i64 = str_ptr("localhost");
+    let mut i: i64 = 0;
+    while i < 9 {
+      if load8(p, i) != load8(lh, i) { return false; }
+      i = i + 1;
+    }
+    return true;
+  }
+}
+fn net_resolve_aaaa_buf(np: i64, nl: i64, out: &mut Ipv6Addr) -> bool {
+  if net_is_localhost_buf(np, nl) == true {
+    let lo: Ipv6Addr = ipv6_loopback();
+    out.g0 = lo.g0; out.g1 = lo.g1; out.g2 = lo.g2; out.g3 = lo.g3;
+    out.g4 = lo.g4; out.g5 = lo.g5; out.g6 = lo.g6; out.g7 = lo.g7;
+    return true;
+  }
+  let s4: i64 = std_alloc(8);
+  if s4 == 0 { return false; }
+  if net_nameserver(s4) == false { let f0: i64 = std_free(s4); return false; }
+  let mut server: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  unsafe {
+    server.a = load8(s4, 0); server.b = load8(s4, 1);
+    server.c = load8(s4, 2); server.d = load8(s4, 3);
+  }
+  let f1: i64 = std_free(s4);
+  let qbuf: i64 = std_alloc(512);
+  let rbuf: i64 = std_alloc(2048);
+  let idbuf: i64 = std_alloc(8);
+  let out16: i64 = std_alloc(32);
+  if qbuf == 0 { let g0: i64 = std_free(rbuf); let g1: i64 = std_free(idbuf); let g2: i64 = std_free(out16); return false; }
+  if rbuf == 0 { let g3: i64 = std_free(qbuf); let g4: i64 = std_free(idbuf); let g5: i64 = std_free(out16); return false; }
+  if idbuf == 0 { let g6: i64 = std_free(qbuf); let g7: i64 = std_free(rbuf); let g8: i64 = std_free(out16); return false; }
+  if out16 == 0 { let g9: i64 = std_free(qbuf); let g10: i64 = std_free(rbuf); let g11: i64 = std_free(idbuf); return false; }
+  let mut id: i64 = 20562;
+  if net_random(idbuf, 2) == true {
+    unsafe { id = load8(idbuf, 0) * 256 + load8(idbuf, 1); }
+  }
+  let qlen: i64 = net_dns_build_query(np, nl, id, qbuf, 512);
+  if qlen < 16 {
+    let h0: i64 = std_free(qbuf); let h1: i64 = std_free(rbuf);
+    let h2: i64 = std_free(idbuf); let h3: i64 = std_free(out16);
+    return false;
+  }
+  unsafe { store8(qbuf, qlen - 4, 0); store8(qbuf, qlen - 3, 28); }
+  let mut sock: UdpSocket = udp_socket_new();
+  if udp_connect(&mut sock, &server, 53) == false {
+    let h4: i64 = std_free(qbuf); let h5: i64 = std_free(rbuf);
+    let h6: i64 = std_free(idbuf); let h7: i64 = std_free(out16);
+    return false;
+  }
+  let t: bool = udp_set_timeout_ms(&sock, 700);
+  let mut attempt: i64 = 0;
+  let mut done: i64 = 0;
+  while attempt < 2 {
+    if done == 0 {
+      let sent: i64 = net_udp_send_conn(sock.fd, qbuf, qlen);
+      if sent == qlen {
+        let mut tries: i64 = 0;
+        while tries < 2 {
+          if done == 0 {
+            let srcbuf: i64 = std_alloc(16);
+            if srcbuf != 0 {
+              let n: i64 = net_udp_recvfrom(sock.fd, rbuf, 2048, srcbuf);
+              let fs: i64 = std_free(srcbuf);
+              if n > 0 {
+                if net_dns_parse_aaaa(rbuf, n, id, out16) == true { done = 1; }
+              }
+              if n < 0 { tries = 2; }
+            }
+            if srcbuf == 0 { tries = 2; }
+          }
+          tries = tries + 1;
+        }
+      }
+    }
+    attempt = attempt + 1;
+  }
+  let cl: bool = udp_close(&mut sock);
+  let mut filled: bool = false;
+  if done == 1 { filled = net_fill6(out16, out); }
+  let h8: i64 = std_free(qbuf); let h9: i64 = std_free(rbuf);
+  let h10: i64 = std_free(idbuf); let h11: i64 = std_free(out16);
+  return filled;
+}
+
 // ---- TLS client: options / session / client cert / OCSP ----
 // state: 1 = connected, 0 = idle/closed, other = last core
 // error code (same convention as TlsClient in net.prr).
@@ -3028,6 +3156,23 @@ fn tls_set_ocsp_policy(client: &mut TlsClient, policy: i64) -> bool {
 }
 fn tls_ocsp_policy(client: &TlsClient) -> i64 {
   return net_opt_get(client, 26);
+}
+// Receive timeout (SO_RCVTIMEO), stored in opt 31 as ms+1 so
+// unset (default 10000 at connect) differs from ms = 0 (block
+// forever). Applies at the next connect and immediately when
+// already connected. Long-lived streams should raise this:
+// the 10s default would kill an idle connection.
+fn tls_set_timeout_ms(client: &mut TlsClient, ms: i64) -> bool {
+  if ms < 0 { return false; }
+  if net_ensure_ctx(client) == false { return false; }
+  let r: i64 = net_opt_set(client, 31, ms + 1);
+  if client.state == 1 { return net_set_timeout(client.fd, ms); }
+  return true;
+}
+fn tls_timeout_ms(client: &TlsClient) -> i64 {
+  let v: i64 = net_opt_get(client, 31);
+  if v <= 0 { return 10000; }
+  return v - 1;
 }
 fn net_adopt_cert(client: &mut TlsClient, cbuf: i64, clen: i64,
                     kbuf: i64, klen: i64) -> bool {
@@ -3283,7 +3428,7 @@ fn net_tls_start(client: &mut TlsClient, fd: i64, hp: i64,
 }
 fn net_tls_connect_fd(client: &mut TlsClient, fd: i64, hp: i64,
                         hl: i64, ca: i64, calen: i64) -> bool {
-  let t: bool = net_set_timeout(fd, 10000);
+  let t: bool = net_set_timeout(fd, tls_timeout_ms(client));
   let ok: bool = net_tls_start(client, fd, hp, hl, ca, calen);
   if ok == false {
     unsafe { let c: i64 = syscall(3, fd, 0, 0); }
@@ -3410,6 +3555,65 @@ fn net_connect_host_ca_buf(client: &mut TlsClient, host: &str,
     return net_tls_connect_fd(client, fd, str_ptr(host),
                                 host.len(), ca, calen);
   }
+}
+// Buffer-host form of net_connect_host_ca_buf (URL hosts):
+// same order -- IPv6 literal, IPv4 literal, localhost, DNS
+// AAAA, then A only if the TCP connect itself fails.
+fn net_tls_connect_host_buf(client: &mut TlsClient, hp: i64,
+                            hl: i64, port: i64, ca: i64,
+                            calen: i64) -> bool {
+  let mut addr6: Ipv6Addr = ipv6_zero();
+  if net_ipv6_parse_buf(hp, hl, &mut addr6) == true {
+    let fd6: i64 = net_tcp6_connect_fd(&addr6, port);
+    if fd6 < 0 { return false; }
+    return net_tls_connect_fd(client, fd6, hp, hl, ca, calen);
+  }
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { return false; }
+  let mut addr4: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  let mut have4: bool = false;
+  if net_parse_ipv4(hp, hl, o4) == true {
+    unsafe {
+      addr4.a = load8(o4, 0); addr4.b = load8(o4, 1);
+      addr4.c = load8(o4, 2); addr4.d = load8(o4, 3);
+    }
+    have4 = true;
+  }
+  if have4 == false {
+    if net_is_localhost_buf(hp, hl) == true {
+      addr4.a = 127; addr4.b = 0; addr4.c = 0; addr4.d = 1;
+      have4 = true;
+    }
+  }
+  if have4 == true {
+    let f0: i64 = std_free(o4);
+    let fd4: i64 = net_tcp4_connect_fd(&addr4, port);
+    if fd4 < 0 { return false; }
+    return net_tls_connect_fd(client, fd4, hp, hl, ca, calen);
+  }
+  let mut fd: i64 = 0 - 1;
+  let mut resolved6: Ipv6Addr = ipv6_zero();
+  if net_resolve_aaaa_buf(hp, hl, &mut resolved6) == true {
+    fd = net_tcp6_connect_fd(&resolved6, port);
+  }
+  if fd < 0 {
+    let s4: i64 = std_alloc(8);
+    if s4 != 0 {
+      if net_nameserver(s4) == true {
+        if net_resolve(hp, hl, s4, 53, o4) == true {
+          unsafe {
+            addr4.a = load8(o4, 0); addr4.b = load8(o4, 1);
+            addr4.c = load8(o4, 2); addr4.d = load8(o4, 3);
+          }
+          fd = net_tcp4_connect_fd(&addr4, port);
+        }
+      }
+      let f1: i64 = std_free(s4);
+    }
+  }
+  let f2: i64 = std_free(o4);
+  if fd < 0 { return false; }
+  return net_tls_connect_fd(client, fd, hp, hl, ca, calen);
 }
 fn tls_connect_host(client: &mut TlsClient, host: &str,
                       port: i64) -> bool {
@@ -3674,6 +3878,20 @@ impl Drop for TlsClient {
   যদি net_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
   ফেরত r;
 }
+কাজ টিসিপি৬_বাইট_পাঠাও(s: &টিসিপি৬_ধারা, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ধরো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp6_send_bytes(&tmp, &en_data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিসিপি৬_সময়সীমা_মিলি(s: &টিসিপি৬_ধারা, ms: সংখ্যা) -> বুল {
+  ধরো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো r: বুল = tcp6_set_timeout_ms(&tmp, ms);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
 কাজ টিসিপি৬_ধারা_বন্ধ(s: &বদলানো টিসিপি৬_ধারা) -> বুল {
   ধরো বদলানো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
   ধরো r: বুল = tcp6_close_stream(&বদলানো tmp);
@@ -3742,6 +3960,20 @@ impl Drop for TlsClient {
 কাজ টিএলএস_ওসিএসপি_নীতি(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
   ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   ধরো r: সংখ্যা = tls_ocsp_policy(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সময়সীমা_মিলি_বসাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, ms: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_set_timeout_ms(&বদলানো tmp, ms);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সময়সীমা(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_timeout_ms(&tmp);
   ভুলে_যাও(tmp);
   ফেরত r;
 }
@@ -4056,6 +4288,20 @@ kaj tcp6_nao(s: &tcp6_dhara, out: &bodlano nijlekha, max: songkhya) -> folafol<s
   jodi net_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
   ferot r;
 }
+kaj tcp6_bait_pathao(s: &tcp6_dhara, data: &nijlekha) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_data: String = string_new();
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  dhoro tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = tcp6_send_bytes(&tmp, &en_data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tcp6_shomoy_shima_ms(s: &tcp6_dhara, ms: songkhya) -> bul {
+  dhoro tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro r: bul = tcp6_set_timeout_ms(&tmp, ms);
+  bhule_jao(tmp);
+  ferot r;
+}
 kaj tcp6_dhara_bondho(s: &bodlano tcp6_dhara) -> bul {
   dhoro bodlano tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
   dhoro r: bul = tcp6_close_stream(&bodlano tmp);
@@ -4124,6 +4370,20 @@ kaj tls_ocsp_niti_boshao(client: &bodlano tls_klayent, policy: songkhya) -> bul 
 kaj tls_ocsp_niti(client: &tls_klayent) -> songkhya {
   dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: songkhya = tls_ocsp_policy(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_shomoy_shima_ms_boshao(client: &bodlano tls_klayent, ms: songkhya) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_set_timeout_ms(&bodlano tmp, ms);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_shomoy_shima(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: songkhya = tls_timeout_ms(&tmp);
   bhule_jao(tmp);
   ferot r;
 }

@@ -1,0 +1,127 @@
+use std;
+// Live WebSocket client for tests/websocket.sh; the shell
+// substitutes the URL/CA/mode placeholders below (mode 0 =
+// full sequence, 1 = reconnect-then-echo). CA empty = plain
+// ws or system-CA wss; non-empty = explicit CA file, and a
+// system-CA connect to the same URL must fail first.
+fn expect_text(c: &mut WsClient, want: &str) -> bool {
+  if ws_recv_message(c) != 1 { return false; }
+  if ws_recv_len(c) != want.len() { return false; }
+  let mut i: i64 = 0;
+  while i < want.len() {
+    let mut w: i64 = 0;
+    unsafe { w = load8(str_ptr(want), i); }
+    if ws_recv_byte(c, i) != w { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn main() -> i64 {
+  let url: &str = "__WS_URL__";
+  let bad_url: &str = "__WS_BAD_URL__";
+  let ca: &str = "__WS_CA__";
+  let mut c: WsClient = ws_client_new();
+  if ws_set_subprotocol(&mut c, "chat") == false { return 1; }
+  if ws_add_header(&mut c, "X-Test: pirbaba") == false { return 2; }
+  if __WS_MODE__ == 1 {
+    let mut ok: bool = false;
+    if ca.len() > 0 {
+      if ws_set_ca_path(&mut c, ca) == false { return 3; }
+      ok = ws_reconnect_ca(&mut c, url, 30, 100, 500);
+    }
+    if ca.len() == 0 {
+      ok = ws_reconnect(&mut c, url, 30, 100, 500);
+    }
+    if ok == false { return 4; }
+    if ws_send_text(&mut c, "hello") == false { return 5; }
+    if expect_text(&mut c, "hello") == false { return 6; }
+    if ws_close(&mut c) == false { return 7; }
+    return 42;
+  }
+  if ca.len() > 0 {
+    // self-signed fixture cert must not verify via system CA
+    if ws_connect(&mut c, url) == true { return 10; }
+    if ws_connect_ca(&mut c, url, ca) == false { return 11; }
+  }
+  if ca.len() == 0 {
+    if ws_connect(&mut c, url) == false { return 12; }
+  }
+  if ws_is_connected(&c) == false { return 13; }
+  if ws_send_text(&mut c, "hello") == false { return 14; }
+  if expect_text(&mut c, "hello") == false { return 15; }
+  // binary echo with NUL/0xFF bytes
+  if ws_send_begin(&mut c) == false { return 16; }
+  let b1: bool = ws_send_push(&mut c, 0);
+  let b2: bool = ws_send_push(&mut c, 1);
+  let b3: bool = ws_send_push(&mut c, 255);
+  let b4: bool = ws_send_push(&mut c, 10);
+  if ws_send_binary(&mut c) == false { return 16; }
+  if ws_recv_message(&mut c) != 2 { return 17; }
+  if ws_recv_len(&c) != 4 { return 19; }
+  if ws_recv_byte(&c, 0) != 0 { return 20; }
+  if ws_recv_byte(&c, 2) != 255 { return 21; }
+  // fragmented server message reassembled
+  if ws_send_text(&mut c, "fragment") == false { return 22; }
+  if expect_text(&mut c, "fragmented") == false { return 23; }
+  // server ping auto-ponged while waiting for the message
+  if ws_send_text(&mut c, "ping-me") == false { return 24; }
+  if expect_text(&mut c, "after-ping") == false { return 25; }
+  if expect_text(&mut c, "pong-seen") == false { return 26; }
+  // client ping
+  if ws_send_begin(&mut c) == false { return 27; }
+  let pp1: bool = ws_send_push(&mut c, 99);
+  let pp2: bool = ws_send_push(&mut c, 112);
+  if ws_send_ping(&mut c) == false { return 28; }
+  if expect_text(&mut c, "pong:cp") == false { return 29; }
+  // Large server text (64-bit length tier). Over wss the
+  // size is 20000: Pirbaba TLS crypto makes 70000-byte
+  // echoes minutes-slow; plain ws covers the full tier.
+  let mut big_n: i64 = 70000;
+  if ca.len() > 0 { big_n = 20000; }
+  if ca.len() > 0 {
+    if ws_send_text(&mut c, "big20") == false { return 30; }
+  }
+  if ca.len() == 0 {
+    if ws_send_text(&mut c, "big") == false { return 30; }
+  }
+  if ws_recv_message(&mut c) != 1 { return 31; }
+  if ws_recv_len(&c) != big_n { return 33; }
+  if ws_recv_byte(&c, 0) != 65 { return 34; }
+  if ws_recv_byte(&c, 25) != 90 { return 35; }
+  if ws_recv_byte(&c, 26) != 65 { return 36; }
+  if ws_recv_byte(&c, big_n - 1) != 65 + (big_n - 1) % 26 { return 37; }
+  // 200-byte client binary (16-bit length tier) echo
+  if ws_send_begin(&mut c) == false { return 38; }
+  let mut i: i64 = 0;
+  while i < 200 {
+    if ws_send_push(&mut c, 98) == false { return 38; }
+    i = i + 1;
+  }
+  if ws_send_binary(&mut c) == false { return 39; }
+  if ws_recv_message(&mut c) != 2 { return 40; }
+  if ws_recv_len(&c) != 200 { return 41; }
+  // Large client binary echo (big_n, see above)
+  if ws_send_begin(&mut c) == false { return 43; }
+  i = 0;
+  while i < big_n {
+    if ws_send_push(&mut c, 65 + i % 26) == false { return 43; }
+    i = i + 1;
+  }
+  if ws_send_binary(&mut c) == false { return 44; }
+  if ws_recv_message(&mut c) != 2 { return 45; }
+  if ws_recv_len(&c) != big_n { return 47; }
+  if ws_recv_byte(&c, big_n - 1) != 65 + (big_n - 1) % 26 { return 48; }
+  // peer close: opcode 8, code 1001, disconnected
+  if ws_send_text(&mut c, "close-me") == false { return 49; }
+  if ws_recv_message(&mut c) != 8 { return 50; }
+  if ws_last_close_code(&c) != 1001 { return 52; }
+  if ws_is_connected(&c) == true { return 53; }
+  if ws_close(&mut c) == false { return 54; }
+  // wrong Sec-WebSocket-Accept must fail the handshake
+  let mut bad: WsClient = ws_client_new();
+  let mut bad_ok: bool = false;
+  if ca.len() > 0 { bad_ok = ws_connect_ca(&mut bad, bad_url, ca); }
+  if ca.len() == 0 { bad_ok = ws_connect(&mut bad, bad_url); }
+  if bad_ok == true { return 55; }
+  return 42;
+}

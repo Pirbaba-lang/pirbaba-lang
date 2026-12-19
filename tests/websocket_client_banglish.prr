@@ -1,0 +1,31 @@
+byabohar std;
+// Live websocket client: tests/websocket.sh URL bosay.
+kaj barta_asha(c: &bodlano websocket_klayent, want: &lekha) -> bul {
+  jodi websocket_barta_nao(c) != 1 { ferot mittha; }
+  jodi websocket_barta_doirgho(c) != want.doirgho() { ferot mittha; }
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < want.doirgho() {
+    dhoro bodlano w: songkhya = 0;
+    onirapod { w = load8(str_ptr(want), i); }
+    jodi websocket_barta_bait(c, i) != w { ferot mittha; }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj mul() -> songkhya {
+  dhoro bodlano c: websocket_klayent = websocket_klayent_notun();
+  jodi websocket_jog(&bodlano c, "__WS_URL__") == mittha { ferot 1; }
+  jodi websocket_jog_ache(&c) == mittha { ferot 2; }
+  jodi websocket_lekha_pathao(&bodlano c, "hello") == mittha { ferot 3; }
+  jodi barta_asha(&bodlano c, "hello") == mittha { ferot 4; }
+  jodi websocket_lekha_pathao(&bodlano c, "fragment") == mittha { ferot 5; }
+  jodi barta_asha(&bodlano c, "fragmented") == mittha { ferot 6; }
+  jodi websocket_lekha_pathao(&bodlano c, "ping-me") == mittha { ferot 7; }
+  jodi barta_asha(&bodlano c, "after-ping") == mittha { ferot 8; }
+  jodi barta_asha(&bodlano c, "pong-seen") == mittha { ferot 9; }
+  jodi websocket_lekha_pathao(&bodlano c, "close-me") == mittha { ferot 10; }
+  jodi websocket_barta_nao(&bodlano c) != 8 { ferot 11; }
+  jodi websocket_shesh_bondho_code(&c) != 1001 { ferot 13; }
+  jodi websocket_bondho(&bodlano c) == mittha { ferot 14; }
+  ferot 42;
+}

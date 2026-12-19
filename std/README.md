@@ -18,6 +18,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | box | Box | box_init/get/set/free |
 | file | — | file_write, file_read, file_exists, file_remove |
 | net | TcpListener, TcpStream, UdpSocket, Ipv4Addr, TlsClient | tcp_listen/port/accept/connect/send/send_bytes/recv/close_stream/close_listener (blocking TCP/IPv4, ); udp_bind/port/connect/send_to/send_to_bytes/recv_from/send/send_bytes/recv/set_timeout_ms/close, dns_parse_ipv4/build_query/build_a_response/parse_a_response/parse_resolv_conf/nameserver/resolve_a/resolve_a_server, tls_supported/record_build/record_parse/build_client_hello/parse_server_hello/parse_alert/probe/connect/connect_ca/connect_host/connect_host_ca/connect6/connect6_ca/send/send_bytes/recv/error/close/dispose + session/client-cert/OCSP/negotiation accessors, ipv6_*/tcp6_*/dns_*_aaaa (Bangla টিসিপি_*/ইউডিপি_*/ডিএনএস_*/টিএলএস_*, Banglish tcp_*/udp_*/dns_*/tls_*) |
+| websocket | WsClient (ওয়েবসকেট_ক্লায়েন্ট/websocket_klayent) | ws_client_new/connect/connect_ca/connect_host/connect_host_ca/set_path/add_header/set_subprotocol/set_timeout_ms/set_ca_path/reconnect/reconnect_ca/send_text/send_begin/send_push/send_binary/send_ping/send_pong/recv_message/recv_len/recv_byte/close/close_with/last_close_code/is_connected/dispose/accept_key/encode_frame (Bangla ওয়েবসকেট_*, Banglish websocket_*) |
 | thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
 | json | Json (জেসন/jeson) | json_new/parse/parse_string/root/error_pos/kind/is_null/is_bool/is_int/is_float/is_string/is_array/is_object/as_int/as_float/as_bool/as_string/key/len/at/get/stringify/clear/free (flat arena DOM, node index -1 invalid, kinds 0-6; depth cap 128, malformed -> false; i64 integral else f64, naive float parse, 15-digit stringify, no builder; জেসন_*/jeson_*) |
 | http | HttpRequest, HttpResponse (এইচটিটিপি_অনুরোধ/উত্তর, http_onurodh/http_uttor) | http_request_new/set_path/set_headers/set_body/set_port/set_post/set_tls/execute/clear/free, http_response_new/clear/free, http_status/body_len/body/header/parse_response, http_get/https_get (HTTP/1.1 GET/POST, custom headers, Content-Length + chunked, HTTPS via verified TlsClient; no redirects/cookies/compression/timeouts; এইচটিটিপি_*/http_*) |
@@ -100,6 +101,37 @@ secrets over it). Internal modules: `crypto.prr` (hashes,
 AEAD, ECDH, RSA/ECDSA verify+sign), `x509.prr` (DER, chain,
 revocation), `tls.prr` (TLS 1.3 + TLS 1.2 client core, also
 spliced into the stage1 registry HTTPS transport).
+
+WebSocket: blocking RFC 6455 client — `ws://` plain TCP
+(IPv4/IPv6 literal, DNS A then AAAA) and `wss://` through
+the verified `TlsClient` (system CA, or `ws_connect_ca`
+with an explicit CA file; a CA path with `ws://` is
+rejected). Handshake verifies 101 + `Sec-WebSocket-Accept`
+(SHA1+base64 in-module), client frames are masked
+(text/binary/ping/pong/close, 7/16/64-bit lengths),
+fragments are reassembled, ping is auto-ponged, close is
+echoed. `ws_recv_message` returns the opcode (1/2/8/0),
+then `ws_recv_len`/`ws_recv_byte` read the message;
+binary/ping/pong payloads are staged with
+`ws_send_begin`/`ws_send_push` and flushed by
+`ws_send_binary`/`ws_send_ping`/`ws_send_pong` (the
+byte-wise shape is deliberate: stage1 miscompiles APIs
+taking a client plus a String param). `ws_reconnect`
+retries with exponential backoff + jitter;
+`ws_reconnect_ca` keeps the CA path set by
+`ws_set_ca_path`/`ws_connect_ca`. Default receive timeout
+30 s (handshake capped at 10 s), message cap 16 MiB.
+Honest limits: blocking only, no extensions
+(permessage-deflate not negotiated; a server offering one
+fails the handshake), one optional subprotocol token,
+text delivered as bytes without UTF-8 validation,
+`ws_close` does not wait for the peer echo, no proxy,
+URL userinfo/fragment rejected, no Drop impl (call
+`ws_close`/`ws_dispose`; field drops still clean up),
+large `wss://` frames are slow (Pirbaba TLS crypto +
+byte loops; ~70 KiB echo takes tens of seconds).
+Tests: `sh tests/websocket.sh` (node fixture, both
+compilers, stage2 == stage3).
 
 Threads: `thread_spawn(worker, arg)` / `suta_chalu` /
 `সুতা_চালু` is a compiler form in both compilers with a basic

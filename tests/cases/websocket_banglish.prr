@@ -1,0 +1,34 @@
+byabohar std;
+// WebSocket client (offline): accept chabi, frame, byartho jog.
+// Live echo/fragment/ping/close/wss: tests/websocket.sh
+kaj mul() -> songkhya {
+  dhoro bodlano accept: nijlekha = nijlekha_notun();
+  jodi websocket_grohon_chabi("dGhlIHNhbXBsZSBub25jZQ==", &bodlano accept) == mittha { ferot 1; }
+  jodi lekha_mil(&accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == mittha { ferot 2; }
+  dhoro bodlano mask: nijlekha = nijlekha_notun();
+  dhoro m1: bul = bait_jog(&bodlano mask, 1);
+  dhoro m2: bul = bait_jog(&bodlano mask, 2);
+  dhoro m3: bul = bait_jog(&bodlano mask, 3);
+  dhoro m4: bul = bait_jog(&bodlano mask, 4);
+  dhoro bodlano hi: nijlekha = nijlekha_notun();
+  dhoro h1: bul = bait_jog(&bodlano hi, 72);
+  dhoro h2: bul = bait_jog(&bodlano hi, 105);
+  dhoro bodlano frame: nijlekha = nijlekha_notun();
+  jodi websocket_frame_banao(1, &hi, &mask, &bodlano frame) == mittha { ferot 3; }
+  jodi nijlekha_doirgho(&frame) != 8 { ferot 4; }
+  dhoro bodlano c: websocket_klayent = websocket_klayent_notun();
+  jodi websocket_jog_ache(&c) == sotto { ferot 5; }
+  jodi websocket_lekha_pathao(&bodlano c, "x") == sotto { ferot 6; }
+  jodi websocket_barta_nao(&bodlano c) != 0 { ferot 7; }
+  jodi websocket_barta_doirgho(&c) < 0 { ferot 8; }
+  jodi websocket_poth_boshao(&bodlano c, "nope") == sotto { ferot 9; }
+  jodi websocket_poth_boshao(&bodlano c, "/ws") == mittha { ferot 10; }
+  jodi websocket_header_jog(&bodlano c, "X-Test: 1") == mittha { ferot 11; }
+  jodi websocket_shomoy_shima_ms_boshao(&bodlano c, 5000) == mittha { ferot 12; }
+  jodi websocket_jog(&bodlano c, "http://127.0.0.1/") == sotto { ferot 13; }
+  jodi websocket_jog(&bodlano c, "ws://127.0.0.1:1/echo") == sotto { ferot 14; }
+  jodi websocket_abar_jog(&bodlano c, "ws://127.0.0.1:1/echo", 2, 1, 2) == sotto { ferot 15; }
+  jodi websocket_bondho(&bodlano c) == mittha { ferot 16; }
+  jodi websocket_shesh_bondho_code(&c) != 0 { ferot 17; }
+  ferot 42;
+}
