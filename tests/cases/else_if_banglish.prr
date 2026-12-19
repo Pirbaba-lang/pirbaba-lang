@@ -1,0 +1,13 @@
+// else-if chain duita compiler-ei.
+kaj bachho(k: songkhya) -> songkhya {
+  jodi k == 1 { ferot 10; } nahole jodi k == 2 { ferot 20; } nahole jodi k == 3 { ferot 30; } nahole { ferot 40; }
+}
+kaj mul() -> songkhya {
+  jodi bachho(1) + bachho(2) + bachho(3) + bachho(9) != 100 { ferot 1; }
+  dhoro bodlano k: songkhya = 1;
+  dhoro r: &songkhya = &k;
+  dhoro bodlano kh: songkhya = 0;
+  jodi k == 2 { k = 5; kh = k; } nahole jodi k == 1 { kh = *r + 41; } nahole { kh = 0; }
+  jodi kh != 42 { ferot 2; }
+  ferot 42;
+}

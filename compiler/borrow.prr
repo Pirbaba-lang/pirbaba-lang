@@ -112,7 +112,436 @@ unsafe fn dj_set_field(g: i64, idx: i64, v: i64) -> i64 {
   if idx >= 0 { store64(load64(g, 501), 801000 + idx, v); }
   return 0;
 }
+// ---- borrow certificate fact extraction (--borrow-cert) ----
+// Opt-in only: g380 enabled, g381 mmap buf, g382 len, g383 truncated,
+// g384 loans, g385 invalidations, g386 joins, g387 cert action (set by
+// borrow-creation callers around nll_release: 1 shared, 2 mut, else 0;
+// reset by the caller), g388 soft byte limit, g389 current event
+// record count, g390..398 join capture (a tuple, b tuple, differs),
+// g399 pending event record count, g415 pending target, g428 pending
+// action, g429 pending target hash. Facts are buffered in memory
+// (1 MiB cap, soft limit leaves room for the truncated/end lines) and
+// written as <output>.borrow-cert only after a successful compile
+// (bc_write from main). Loan dedup table at buf+1MiB (65536 records
+// x 6 qwords: holder idx, target idx, kind, field, holder name hash,
+// target name hash), per-holder loan seq scratch at buf+4MiB, sidecar
+// path scratch after that, current/pending event records (8192 x 8
+// qwords each: holder, target, kind, field, holder hash, target
+// hash, live, loan seq) at buf+4456448 / buf+4980736. An nll_release
+// event is held pending (bc_flush_event): a following dj_conflict on
+// the same target supersedes/drops it (nll_release was only the
+// liveness release attempt before the real place invalidation), any
+// other next event flushes it first with its tagged action. Name
+// hash and end digest: d = 5381; d = (d * 31 + byte) % 2147483647.
+// When the flag is absent every hook below is a single g380 check
+// and no output or checker behaviour changes.
+unsafe fn bc_buf_puts(buf: i64, len0: i64, p: i64) -> i64 {
+  // Append a NUL-terminated string at buf+len0; returns new length.
+  // Padding comment: keep this helper body well over the inline
+  // size limit so it is never inlined into its many callers.
+  let mut len: i64 = len0;
+  let mut i: i64 = 0;
+  while load8(p, i) != 0 {
+    store8(buf, len, load8(p, i));
+    len = len + 1;
+    i = i + 1;
+  }
+  return len;
+}
+unsafe fn bc_buf_putn(buf: i64, len0: i64, n: i64) -> i64 {
+  // Append signed decimal n at buf+len0; returns new length.
+  // Padding comment: keep this helper body well over the inline
+  // size limit so it is never inlined into its many callers.
+  let mut len: i64 = len0;
+  if n < 0 {
+    store8(buf, len, 45);
+    return bc_buf_putn(buf, len + 1, 0 - n);
+  }
+  if n >= 10 { len = bc_buf_putn(buf, len, n / 10); }
+  store8(buf, len, 48 + n % 10);
+  return len + 1;
+}
+unsafe fn bc_puts(g: i64, p: i64) -> i64 {
+  let mut slen: i64 = 0;
+  while load8(p, slen) != 0 { slen = slen + 1; }
+  if load64(g, 382) + slen > load64(g, 388) {
+    store64(g, 383, 1);
+    return 0;
+  }
+  store64(g, 382, bc_buf_puts(load64(g, 381), load64(g, 382), p));
+  return 0;
+}
+unsafe fn bc_putn(g: i64, n: i64) -> i64 {
+  // Decimal via a scratch tail of the mmap (past the path buffer),
+  // then one capped append, so a number never splits at the cap.
+  let tmp: i64 = load64(g, 381) + 4325376;
+  let tlen: i64 = bc_buf_putn(tmp, 0, n);
+  if load64(g, 382) + tlen > load64(g, 388) {
+    store64(g, 383, 1);
+    return 0;
+  }
+  let mut i: i64 = 0;
+  while i < tlen {
+    store8(load64(g, 381), load64(g, 382), load8(tmp, i));
+    store64(g, 382, load64(g, 382) + 1);
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn bc_init(g: i64, enabled: i64) -> i64 {
+  store64(g, 380, 0);
+  store64(g, 381, 0);
+  store64(g, 382, 0);
+  store64(g, 383, 0);
+  store64(g, 384, 0);
+  store64(g, 385, 0);
+  store64(g, 386, 0);
+  store64(g, 387, 0);
+  store64(g, 388, 1048400);
+  store64(g, 389, 0);
+  store64(g, 398, 0);
+  store64(g, 399, 0);
+  store64(g, 415, 0 - 1);
+  store64(g, 428, 0);
+  store64(g, 429, 0);
+  if enabled == 1 {
+    let buf: i64 = syscall6(9, 0, 8388608, 3, 34, 0 - 1, 0);
+    if buf > 0 {
+      store64(g, 381, buf);
+      store64(g, 380, 1);
+      let h1: i64 = bc_puts(g, str_ptr("pirbaba-borrow-cert 1\n"));
+      let h2: i64 = bc_puts(g, str_ptr("compiler stage1\n"));
+    }
+  }
+  return 0;
+}
+unsafe fn bc_name_hash(g: i64, idx: i64) -> i64 {
+  let mut d: i64 = 5381;
+  if idx < 0 { return d; }
+  let off: i64 = load64(load64(g, 9), idx * 5);
+  let ln: i64 = load64(load64(g, 9), idx * 5 + 1);
+  let mut i: i64 = 0;
+  while i < ln {
+    d = (d * 31 + load8(load64(g, 2), off + i)) % 2147483647;
+    i = i + 1;
+  }
+  return d;
+}
+unsafe fn bc_kind(g: i64, holder: i64, tidx: i64) -> i64 {
+  let t: i64 = var_meta(g, holder, 0);
+  if cfg_is_mut_ref(t) == 1 { return 1; }
+  if lang_cat(g, t, var_aux(g, holder)) == 3 { return 1; }
+  if t == 25 {
+    let mut k: i64 = 0;
+    while k < 4 {
+      let tgt: i64 = cfg_target(g, holder, k);
+      if tgt == 0 - 2 - tidx { return 1; }
+      if tgt == 0 - 1002 - tidx { return 1; }
+      k = k + 1;
+    }
+  }
+  return 0;
+}
+unsafe fn bc_is_holder(g: i64, idx: i64, tidx: i64) -> i64 {
+  let t: i64 = var_meta(g, idx, 0);
+  let mut isref: i64 = cfg_is_ref(t);
+  if lang_cat(g, t, var_aux(g, idx)) == 2 { isref = 1; }
+  if lang_cat(g, t, var_aux(g, idx)) == 3 { isref = 1; }
+  if t == 25 { isref = 1; }
+  if isref == 0 { return 0; }
+  return cfg_holder_targets(g, idx, tidx);
+}
+unsafe fn bc_loan_rec(g: i64, rec: i64, ri: i64) -> i64 {
+  let holder: i64 = load64(rec, ri * 8);
+  let tidx: i64 = load64(rec, ri * 8 + 1);
+  let kind: i64 = load64(rec, ri * 8 + 2);
+  let field: i64 = load64(rec, ri * 8 + 3);
+  let hhash: i64 = load64(rec, ri * 8 + 4);
+  let thash: i64 = load64(rec, ri * 8 + 5);
+  let table: i64 = load64(g, 381) + 1048576;
+  let mut i: i64 = 0;
+  while i < load64(g, 384) {
+    let mut same: i64 = 1;
+    if load64(table, i * 6) != holder { same = 0; }
+    if load64(table, i * 6 + 1) != tidx { same = 0; }
+    if load64(table, i * 6 + 2) != kind { same = 0; }
+    if load64(table, i * 6 + 3) != field { same = 0; }
+    if load64(table, i * 6 + 4) != hhash { same = 0; }
+    if load64(table, i * 6 + 5) != thash { same = 0; }
+    if same == 1 { return i; }
+    i = i + 1;
+  }
+  if load64(g, 384) >= 65536 {
+    store64(g, 383, 1);
+    return 0 - 1;
+  }
+  let seq: i64 = load64(g, 384);
+  store64(table, seq * 6, holder);
+  store64(table, seq * 6 + 1, tidx);
+  store64(table, seq * 6 + 2, kind);
+  store64(table, seq * 6 + 3, field);
+  store64(table, seq * 6 + 4, hhash);
+  store64(table, seq * 6 + 5, thash);
+  store64(g, 384, seq + 1);
+  let e1: i64 = bc_puts(g, str_ptr("loan "));
+  let e2: i64 = bc_putn(g, seq);
+  let e3: i64 = bc_puts(g, str_ptr(" holder "));
+  let e4: i64 = bc_putn(g, hhash);
+  let e5: i64 = bc_puts(g, str_ptr(" target "));
+  let e6: i64 = bc_putn(g, thash);
+  let e7: i64 = bc_puts(g, str_ptr(" kind "));
+  let e8: i64 = bc_putn(g, kind);
+  let e9: i64 = bc_puts(g, str_ptr(" field "));
+  let e10: i64 = bc_putn(g, field);
+  let e11: i64 = bc_puts(g, str_ptr("\ncontains "));
+  let e12: i64 = bc_putn(g, hhash);
+  let e13: i64 = bc_puts(g, str_ptr(" "));
+  let e14: i64 = bc_putn(g, seq);
+  let e15: i64 = bc_puts(g, str_ptr("\noutlives "));
+  let e16: i64 = bc_putn(g, hhash);
+  let e17: i64 = bc_puts(g, str_ptr(" "));
+  let e18: i64 = bc_putn(g, thash);
+  let e19: i64 = bc_puts(g, str_ptr("\n"));
+  return seq;
+}
+unsafe fn bc_invalidate_h(g: i64, thash: i64, action: i64, field: i64) -> i64 {
+  let seq: i64 = load64(g, 385);
+  store64(g, 385, seq + 1);
+  let e1: i64 = bc_puts(g, str_ptr("invalidate "));
+  let e2: i64 = bc_putn(g, seq);
+  let e3: i64 = bc_puts(g, str_ptr(" target "));
+  let e4: i64 = bc_putn(g, thash);
+  let e5: i64 = bc_puts(g, str_ptr(" action "));
+  let e6: i64 = bc_putn(g, action);
+  let e7: i64 = bc_puts(g, str_ptr(" field "));
+  let e8: i64 = bc_putn(g, field);
+  let e9: i64 = bc_puts(g, str_ptr("\n"));
+  return seq;
+}
+unsafe fn bc_live(g: i64, loanseq: i64, invseq: i64, live: i64) -> i64 {
+  if loanseq < 0 { return 0; }
+  if invseq < 0 { return 0; }
+  let e1: i64 = bc_puts(g, str_ptr("live "));
+  let e2: i64 = bc_putn(g, loanseq);
+  let e3: i64 = bc_puts(g, str_ptr(" "));
+  let e4: i64 = bc_putn(g, invseq);
+  let e5: i64 = bc_puts(g, str_ptr(" "));
+  let e6: i64 = bc_putn(g, live);
+  let e7: i64 = bc_puts(g, str_ptr("\n"));
+  return 0;
+}
+// Collect one holder fact into the current event records; kind,
+// field and name hashes are captured now, emission may be deferred
+// (pending) past holder/target slot reuse.
+unsafe fn bc_collect(g: i64, holder: i64, tidx: i64, live: i64) -> i64 {
+  if load64(g, 389) >= 8192 {
+    store64(g, 383, 1);
+    return 0;
+  }
+  let rec: i64 = load64(g, 381) + 4456448;
+  let n: i64 = load64(g, 389);
+  store64(rec, n * 8, holder);
+  store64(rec, n * 8 + 1, tidx);
+  store64(rec, n * 8 + 2, bc_kind(g, holder, tidx));
+  store64(rec, n * 8 + 3, dj_field(g, holder) - 1);
+  store64(rec, n * 8 + 4, bc_name_hash(g, holder));
+  store64(rec, n * 8 + 5, bc_name_hash(g, tidx));
+  store64(rec, n * 8 + 6, live);
+  store64(rec, n * 8 + 7, 0 - 1);
+  store64(g, 389, n + 1);
+  return 0;
+}
+unsafe fn bc_emit_event(g: i64, action: i64, field: i64, base: i64, n: i64) -> i64 {
+  let rec: i64 = load64(g, 381) + base;
+  let mut i: i64 = 0;
+  while i < n {
+    let seq: i64 = bc_loan_rec(g, rec, i);
+    store64(rec, i * 8 + 7, seq);
+    i = i + 1;
+  }
+  let inv: i64 = bc_invalidate_h(g, load64(rec, 5), action, field);
+  i = 0;
+  while i < n {
+    let bl: i64 = bc_live(g, load64(rec, i * 8 + 7), inv, load64(rec, i * 8 + 6));
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn bc_flush_pending(g: i64) -> i64 {
+  if load64(g, 399) == 0 { return 0; }
+  let n: i64 = load64(g, 399);
+  store64(g, 399, 0);
+  return bc_emit_event(g, load64(g, 428), 0 - 1, 4980736, n);
+}
+// Close the current event. dj_conflict events (is_dj 1) emit at once
+// and supersede a pending nll_release event on the same target;
+// nll_release events (is_dj 0, action from the g387 caller tag) are
+// held pending. Any other next event flushes the pending one first.
+unsafe fn bc_flush_event(g: i64, action: i64, field: i64, tidx: i64, is_dj: i64) -> i64 {
+  if load64(g, 399) > 0 {
+    let mut drop: i64 = 0;
+    if is_dj == 1 {
+      if tidx == load64(g, 415) {
+        if bc_name_hash(g, tidx) == load64(g, 429) { drop = 1; }
+      }
+    }
+    if drop == 1 { store64(g, 399, 0); }
+    if drop == 0 {
+      let fp: i64 = bc_flush_pending(g);
+    }
+  }
+  if load64(g, 389) == 0 { return 0; }
+  if is_dj == 1 {
+    let n: i64 = load64(g, 389);
+    store64(g, 389, 0);
+    return bc_emit_event(g, action, field, 4456448, n);
+  }
+  let src: i64 = load64(g, 381) + 4456448;
+  let dst: i64 = load64(g, 381) + 4980736;
+  let mut i: i64 = 0;
+  while i < load64(g, 389) * 8 {
+    store64(dst, i, load64(src, i));
+    i = i + 1;
+  }
+  store64(g, 399, load64(g, 389));
+  store64(g, 415, tidx);
+  store64(g, 428, action);
+  store64(g, 429, load64(src, 5));
+  store64(g, 389, 0);
+  return 0;
+}
+unsafe fn bc_join_emit(g: i64, rmoved: i64, rshared: i64, rmut: i64, rmask: i64) -> i64 {
+  if load64(g, 398) == 0 { return 0; }
+  if load64(g, 386) >= 4096 {
+    store64(g, 383, 1);
+    return 0;
+  }
+  let seq: i64 = load64(g, 386);
+  store64(g, 386, seq + 1);
+  let e1: i64 = bc_puts(g, str_ptr("join "));
+  let e2: i64 = bc_putn(g, seq);
+  let e3: i64 = bc_puts(g, str_ptr(" a "));
+  let e4: i64 = bc_putn(g, load64(g, 390));
+  let e5: i64 = bc_puts(g, str_ptr(" "));
+  let e6: i64 = bc_putn(g, load64(g, 391));
+  let e7: i64 = bc_puts(g, str_ptr(" "));
+  let e8: i64 = bc_putn(g, load64(g, 392));
+  let e9: i64 = bc_puts(g, str_ptr(" "));
+  let e10: i64 = bc_putn(g, load64(g, 393));
+  let e11: i64 = bc_puts(g, str_ptr(" b "));
+  let e12: i64 = bc_putn(g, load64(g, 394));
+  let e13a: i64 = bc_puts(g, str_ptr(" "));
+  let e13: i64 = bc_putn(g, load64(g, 395));
+  let e14: i64 = bc_puts(g, str_ptr(" "));
+  let e15: i64 = bc_putn(g, load64(g, 396));
+  let e16: i64 = bc_puts(g, str_ptr(" "));
+  let e17: i64 = bc_putn(g, load64(g, 397));
+  let e18: i64 = bc_puts(g, str_ptr(" r "));
+  let e19: i64 = bc_putn(g, rmoved);
+  let e20: i64 = bc_puts(g, str_ptr(" "));
+  let e21: i64 = bc_putn(g, rshared);
+  let e22: i64 = bc_puts(g, str_ptr(" "));
+  let e23: i64 = bc_putn(g, rmut);
+  let e24: i64 = bc_puts(g, str_ptr(" "));
+  let e25: i64 = bc_putn(g, rmask);
+  let e26: i64 = bc_puts(g, str_ptr("\n"));
+  return 0;
+}
+unsafe fn bc_write_file(pathbuf: i64, outpath: i64, buf: i64, len: i64) -> i64 {
+  let mut n: i64 = 0;
+  while load8(outpath, n) != 0 {
+    store8(pathbuf, n, load8(outpath, n));
+    n = n + 1;
+  }
+  n = bc_buf_puts(pathbuf, n, str_ptr(".borrow-cert"));
+  store8(pathbuf, n, 0);
+  let fd: i64 = syscall(2, pathbuf, 577, 420);
+  if fd < 0 { return 0 - 1; }
+  let mut off: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if off >= len { go = 0; }
+    if go == 1 {
+      let w: i64 = syscall(1, fd, buf + off, len - off);
+      if w <= 0 { go = 0; }
+      if w > 0 { off = off + w; }
+    }
+  }
+  let c: i64 = syscall(3, fd, 0, 0);
+  return 0;
+}
+unsafe fn bc_write(g: i64, outpath: i64) -> i64 {
+  if load64(g, 380) == 0 { return 0; }
+  let fp: i64 = bc_flush_pending(g);
+  let buf: i64 = load64(g, 381);
+  if load64(g, 383) == 1 {
+    // Drop a partial final fact line left by the byte cap.
+    let mut len: i64 = load64(g, 382);
+    let mut go: i64 = 1;
+    while go == 1 {
+      if len <= 0 { go = 0; }
+      if go == 1 {
+        if load8(buf, len - 1) == 10 { go = 0; }
+        if go == 1 { len = len - 1; }
+      }
+    }
+    store64(g, 382, len);
+  }
+  store64(g, 388, 1048576);
+  if load64(g, 383) == 1 {
+    let t1: i64 = bc_puts(g, str_ptr("truncated 1\n"));
+  }
+  let mut d: i64 = 5381;
+  let mut i: i64 = 0;
+  while i < load64(g, 382) {
+    d = (d * 31 + load8(buf, i)) % 2147483647;
+    i = i + 1;
+  }
+  let e1: i64 = bc_puts(g, str_ptr("end loans "));
+  let e2: i64 = bc_putn(g, load64(g, 384));
+  let e3: i64 = bc_puts(g, str_ptr(" invalidations "));
+  let e4: i64 = bc_putn(g, load64(g, 385));
+  let e5: i64 = bc_puts(g, str_ptr(" joins "));
+  let e6: i64 = bc_putn(g, load64(g, 386));
+  let e7: i64 = bc_puts(g, str_ptr(" digest "));
+  let e8: i64 = bc_putn(g, d);
+  let e9: i64 = bc_puts(g, str_ptr("\n"));
+  return bc_write_file(buf + 4259840, outpath, buf, load64(g, 382));
+}
+// Empty certificate for compile paths whose backend does not run
+// the borrow checker hooks (cross targets): header + end only.
+unsafe fn bc_write_empty(outpath: i64) -> i64 {
+  let buf: i64 = syscall6(9, 0, 4096, 3, 34, 0 - 1, 0);
+  if buf <= 0 { return 0 - 1; }
+  let mut len: i64 = bc_buf_puts(buf, 0, str_ptr("pirbaba-borrow-cert 1\n"));
+  len = bc_buf_puts(buf, len, str_ptr("compiler stage1\n"));
+  let mut d: i64 = 5381;
+  let mut i: i64 = 0;
+  while i < len {
+    d = (d * 31 + load8(buf, i)) % 2147483647;
+    i = i + 1;
+  }
+  len = bc_buf_puts(buf, len, str_ptr("end loans 0 invalidations 0 joins 0 digest "));
+  len = bc_buf_putn(buf, len, d);
+  len = bc_buf_puts(buf, len, str_ptr("\n"));
+  return bc_write_file(buf + 2048, outpath, buf, len);
+}
 unsafe fn dj_conflict(g: i64, tidx: i64, field: i64, ismut: i64) -> i64 {
+  if load64(g, 380) == 1 {
+    // Certificate: holders still targeting at a borrow creation
+    // are live (dead ones were released by nll_release first).
+    // Emitted at once, superseding a pending nll_release event
+    // on the same target (even when this event has no holders).
+    store64(g, 389, 0);
+    let mut bi: i64 = 0;
+    while bi < load64(g, 7) {
+      if bc_is_holder(g, bi, tidx) == 1 {
+        let bc1: i64 = bc_collect(g, bi, tidx, 1);
+      }
+      bi = bi + 1;
+    }
+    let bc2: i64 = bc_flush_event(g, 1 + ismut, field, tidx, 1);
+  }
   let mut hshared: i64 = 0;
   let mut hmut: i64 = 0;
   let mut i: i64 = 0;
@@ -457,6 +886,21 @@ unsafe fn cfg_join_state(g: i64, dest: i64, src: i64) -> i64 {
   if cfg_state_count(g, src) < n { n = cfg_state_count(g, src); }
   let mut i: i64 = 0;
   while i < n {
+    if load64(g, 380) == 1 {
+      store64(g, 390, cfg_state_get(g, dest, i, 0));
+      store64(g, 391, cfg_state_get(g, dest, i, 1));
+      store64(g, 392, cfg_state_get(g, dest, i, 2));
+      store64(g, 393, cfg_state_get(g, dest, i, 7));
+      store64(g, 394, cfg_state_get(g, src, i, 0));
+      store64(g, 395, cfg_state_get(g, src, i, 1));
+      store64(g, 396, cfg_state_get(g, src, i, 2));
+      store64(g, 397, cfg_state_get(g, src, i, 7));
+      store64(g, 398, 0);
+      if load64(g, 390) != load64(g, 394) { store64(g, 398, 1); }
+      if load64(g, 391) != load64(g, 395) { store64(g, 398, 1); }
+      if load64(g, 392) != load64(g, 396) { store64(g, 398, 1); }
+      if load64(g, 393) != load64(g, 397) { store64(g, 398, 1); }
+    }
     if cfg_state_get(g, src, i, 0) == 1 { cfg_state_set(g, dest, i, 0, 1); }
     if cfg_state_get(g, src, i, 1) > cfg_state_get(g, dest, i, 1) {
       cfg_state_set(g, dest, i, 1, cfg_state_get(g, src, i, 1));
@@ -488,6 +932,9 @@ unsafe fn cfg_join_state(g: i64, dest: i64, src: i64) -> i64 {
         }
       }
       sk = sk + 1;
+    }
+    if load64(g, 380) == 1 {
+      let bj: i64 = bc_join_emit(g, cfg_state_get(g, dest, i, 0), cfg_state_get(g, dest, i, 1), cfg_state_get(g, dest, i, 2), cfg_state_get(g, dest, i, 7));
     }
     i = i + 1;
   }
@@ -851,6 +1298,7 @@ unsafe fn release_holder(g: i64, idx: i64) -> i64 {
 decl unsafe fn lv_seq(g: i64, i: i64, end: i64, st: i64) -> i64;
 decl unsafe fn lv_walk(g: i64, i: i64, end: i64, pos: i64) -> i64;
 decl unsafe fn lv_solve_from(g: i64, level: i64, start: i64, st: i64) -> i64;
+decl unsafe fn lv_single_end(g: i64, i: i64, end: i64) -> i64;
 decl unsafe fn lv_unwind(g: i64, level: i64, mask: i64) -> i64;
 unsafe fn lv_byte(g: i64, i: i64) -> i64 {
   return load8(load64(g, 2), i);
@@ -1178,10 +1626,54 @@ unsafe fn lv_if_after(g: i64, i: i64, end: i64) -> i64 {
           return else_end + 1;
         }
       }
-      return 0 - 1;
+      // else <single statement>: scan it structurally, no fallback.
+      return lv_single_end(g, k, end);
     }
   }
   return then_end + 1;
+}
+// End (exclusive) of one statement starting at or after i0: a
+// brace block, an if/while/match/unsafe-block construct, or a
+// semicolon-terminated statement. -1 on structural surprise.
+unsafe fn lv_single_end(g: i64, i0: i64, end: i64) -> i64 {
+  let i: i64 = lv_skip(g, i0, end);
+  if i >= end { return 0 - 1; }
+  if lv_byte(g, i) == 123 {
+    let j: i64 = lv_match_brace(g, i, end);
+    if j < 0 { return 0 - 1; }
+    return j + 1;
+  }
+  let ln: i64 = lv_ident_len(g, i, end);
+  let mut kw: i64 = 0;
+  if ln > 0 { kw = lv_kw_id(g, i, ln); }
+  if kw == 3 { return lv_if_after(g, i + ln, end); }
+  if kw == 5 {
+    let brace: i64 = lv_find_brace(g, i + ln, end);
+    if brace < 0 { return 0 - 1; }
+    let j2: i64 = lv_match_brace(g, brace, end);
+    if j2 < 0 { return 0 - 1; }
+    return j2 + 1;
+  }
+  if kw == 6 {
+    let brace2: i64 = lv_find_brace(g, i + ln, end);
+    if brace2 < 0 { return 0 - 1; }
+    let j3: i64 = lv_match_brace(g, brace2, end);
+    if j3 < 0 { return 0 - 1; }
+    return j3 + 1;
+  }
+  if kw == 11 {
+    let j4: i64 = lv_skip(g, i + ln, end);
+    if j4 < end {
+      if lv_byte(g, j4) == 123 {
+        let bend: i64 = lv_match_brace(g, j4, end);
+        if bend < 0 { return 0 - 1; }
+        return bend + 1;
+      }
+    }
+  }
+  let se: i64 = lv_stmt_end(g, i, end);
+  if se >= end { return end; }
+  return se + 1;
 }
 unsafe fn lv_seq(g: i64, i0: i64, end: i64, st0: i64) -> i64 {
   let mut i: i64 = i0;
@@ -1326,11 +1818,18 @@ unsafe fn lv_seq(g: i64, i0: i64, end: i64, st0: i64) -> i64 {
                         after = else_end + 1;
                       }
                     }
+                    if lv_byte(g, k) != 123 {
+                      // else <single statement>: scan it
+                      // structurally instead of textual fallback.
+                      let send: i64 = lv_single_end(g, k, end);
+                      if send < 0 { store64(g, 449, 1); }
+                      if send >= 0 {
+                        sub_e = lv_seq(g, k, send, st);
+                        after = send;
+                      }
+                    }
                   }
                   if k >= end { store64(g, 449, 1); }
-                  if k < end {
-                    if lv_byte(g, k) != 123 { store64(g, 449, 1); }
-                  }
                 }
               }
             }
@@ -1640,6 +2139,16 @@ unsafe fn lv_walk(g: i64, i0: i64, end: i64, pos: i64) -> i64 {
                         else_end = lv_match_brace(g, k, end);
                         if else_end >= 0 { after = else_end + 1; }
                       }
+                      if lv_byte(g, k) != 123 {
+                        // else <single statement>
+                        let send: i64 = lv_single_end(g, k, end);
+                        if send < 0 { store64(g, 449, 1); }
+                        if send >= 0 {
+                          else_start = k;
+                          else_end = send - 1;
+                          after = send;
+                        }
+                      }
                     }
                   }
                 }
@@ -1660,9 +2169,17 @@ unsafe fn lv_walk(g: i64, i0: i64, end: i64, pos: i64) -> i64 {
                         lv_walk(g, elseif_pos, after, pos);
                       }
                       if elseif_pos < 0 {
-                        if pos < else_end {
-                          lv_push(g, 2, else_end, after); lv_push4(g, 0, 0, 0, 0);
-                          lv_walk(g, else_start + 1, else_end, pos);
+                        if lv_byte(g, else_start) == 123 {
+                          if pos < else_end {
+                            lv_push(g, 2, else_end, after); lv_push4(g, 0, 0, 0, 0);
+                            lv_walk(g, else_start + 1, else_end, pos);
+                          }
+                        }
+                        if lv_byte(g, else_start) != 123 {
+                          if pos <= else_end {
+                            lv_push(g, 2, else_end, after); lv_push4(g, 0, 0, 0, 0);
+                            lv_walk(g, else_start, else_end, pos);
+                          }
                         }
                       }
                     }
@@ -1969,6 +2486,13 @@ unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
   // no while_depth blanket guard; CFG loan liveness
   // (lv_loan_live, Polonius-style may-analysis) handles loops.
   if load64(g, 22) > 0 { return 0; }
+  if load64(g, 380) == 1 {
+    // Certificate: collect holder facts in the main loop with the
+    // used flag (pinned holders are live), then hold the event
+    // pending with the g387 caller-tagged action (0 write/move by
+    // default, 1 shared / 2 mut borrow creation where tagged).
+    store64(g, 389, 0);
+  }
   let mut i: i64 = 0;
   while i < load64(g, 7) {
     let t: i64 = var_meta(g, i, 0);
@@ -1991,7 +2515,18 @@ unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
     // loop-borrowed variables are pre-demoted to their
     // shadow slot at declaration (lang_loop_borrow_*), so releasing
     // loop-declared holders here is codegen-safe; the     // demotion gate is gone.
-    if isref == 1 {
+    let mut enter: i64 = isref;
+    if load64(g, 380) == 1 {
+      if bc_is_holder(g, i, tidx) == 1 { enter = 1; }
+    }
+    if enter == 1 {
+      if cfg_is_pinned(g, i) == 1 {
+        if load64(g, 380) == 1 {
+          if bc_is_holder(g, i, tidx) == 1 {
+            let bl: i64 = bc_collect(g, i, tidx, 1);
+          }
+        }
+      }
       if cfg_is_pinned(g, i) == 0 {
       if cfg_holder_targets(g, i, tidx) == 1 {
         let off: i64 = load64(load64(g, 9), i * 5);
@@ -2018,11 +2553,21 @@ unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
           }
           d = d + 1;
         }
-        if used == 0 { release_holder(g, i); }
+        if load64(g, 380) == 1 {
+          if bc_is_holder(g, i, tidx) == 1 {
+            let bl2: i64 = bc_collect(g, i, tidx, used);
+          }
+        }
+        if used == 0 {
+          if isref == 1 { release_holder(g, i); }
+        }
       }
       }
     }
     i = i + 1;
+  }
+  if load64(g, 380) == 1 {
+    let bc3: i64 = bc_flush_event(g, load64(g, 387), 0 - 1, tidx, 0);
   }
   return 0;
 }

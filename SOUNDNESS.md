@@ -250,11 +250,35 @@ an independently encoded spec table. Enumeration counts and
 non-vacuity counts (how many instances are nontrivial) are
 asserted exactly, so a vacuous loop cannot pass.
 
+**Compiler fact extraction + certificate checker.** With
+`--borrow-cert` (Banglish `--dhar-shakkhor`, Bangla
+`--ধার-স্বাক্ষর`) either compiler writes `<output>.borrow-cert`
+after a successful compile: loan facts (holder/target name
+hashes, kind, field) with `contains`/`outlives`, invalidation
+facts (write / borrow-shared / borrow-mut, field) observed at
+`nll_release`/`dj_conflict` with the compiler's live decision
+per loan, and CFG join facts (a/b/result moved/shared/mut/mask)
+at join points, plus counts and a polynomial digest.
+`tools/borrow_cert_check.prr` — a Pirbaba program compiled by
+either compiler, exit 42 = valid — independently re-checks:
+format/seq/counts/digest, contains+outlives presence and
+transitive closure with contains propagation, the S5 error
+rule with the S6 conflict matrix (disjoint fields never
+conflict), and S7 join LUB. `tests/borrow_cert.sh` (in the
+suite and conformance) generates certs from both compilers,
+checks them with both checker builds, and runs negative
+controls (tampered digest/live/join, truncated, unknown line).
+Loans are observed at invalidation points only; a loan never
+invalidated emits no fact, inline-expansion re-parses emit no
+`nll_release` facts, name-hash collisions merge origins, and
+the live decision itself is compiler-asserted — the checker
+validates its consistency with the model rules, it does not
+re-derive liveness from source.
+
 **What this is not:** a proof of the stage0 or stage1 compiler.
-No facts (origins, loans, CFG edges, liveness) are extracted
-from either compiler, the checker never calls them, and there
-is no refinement argument connecting the model to the
-implementations. It therefore does not close the §2/§7
+There is still no refinement argument connecting the model to
+the implementations; fact extraction could in principle omit
+or misstate a fact, which the checker cannot detect. It therefore does not close the §2/§7
 implementation limits: conservative textual fallback, holder
 targets cap at 4 (modelled in S7 as conservative overflow, not
 removed), top-level-field granularity, one tracked lifetime
@@ -287,8 +311,7 @@ there because S3 checks its computation separately.
 | S7 joins + holder cap | join states (moved, shared 0..3, mut 0..3): all 32^3 triples; partial-move masks 8^3; origin sets 16^3; holder subsets of 5 referents, all 32x32 pairs | join is commutative/idempotent/associative least upper bound (moved OR, counts max; mask/origin union); recorded holder set covers actual, exact up to 4, full set at 5, monotone | 61-66 |
 | tables | all 4-bit mask pairs | bit/or tables match arithmetic definitions | 90 |
 
-Closing the remaining gap would require extracting the actual
-origin/loan/CFG facts from both compilers (or a verified
-translation of their checker state) and checking the
-implementations against this model — not done here, and the
+Closing the remaining gap would require a verified
+translation of the checker state (or re-deriving liveness in
+the checker from source/CFG facts) — not done here, and the
 1.0 gate verdict is unchanged (GATE_1_0.md, NOT_READY).

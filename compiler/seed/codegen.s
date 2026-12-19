@@ -509,8 +509,11 @@ idir_ab:
     push %rbx; call check_not_moved; pop %rbx
     lea -672(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
     push %rbx; call mark_dirty_idx; pop %rbx
+    lea -696(%rbp),%rcx; mov (%rcx,%rbx,8),%rcx
+    and $1,%rcx; inc %rcx; mov %rcx,bc_action(%rip)
     lea -672(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
     push %rbx; call nll_release; pop %rbx
+    movq $0,bc_action(%rip)
     lea -672(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
     push %rbx; call varentry; pop %rbx; mov %rax,%r12
     lea -696(%rbp),%rcx; mov (%rcx,%rbx,8),%rdx

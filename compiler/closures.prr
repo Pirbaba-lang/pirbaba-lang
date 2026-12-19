@@ -1157,7 +1157,9 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
     if mode == 4 {
       tgt = cfg_target(g, vidx, 0);
       if tgt < 0 { tgt = vidx; }
+      store64(g, 387, 1);
       cl_nll(g, tgt, bend);
+      store64(g, 387, 0);
       if var_meta(g, tgt, 3) != 0 { die_kind(g, 3); }
       cl_cap_set(g, k, 9, tgt);
     }
@@ -1180,7 +1182,9 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
             if t == 43 { die_kind(g, 2); }
             if t == 44 { die_kind(g, 2); }
             if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+            store64(g, 387, 2);
             cl_nll(g, vidx, bend);
+            store64(g, 387, 0);
             if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
             if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
             mode = 3;
@@ -1205,7 +1209,9 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
         if cl_is_newfat(t) == 1 { die_kind(g, 12); }
         if mu > 0 {
           if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+          store64(g, 387, 2);
           cl_nll(g, vidx, bend);
+          store64(g, 387, 0);
           if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
           if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
           mode = 3;
@@ -1213,7 +1219,9 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
           cl_cap_set(g, k, 7, 1);
         }
         if mu == 0 {
+          store64(g, 387, 1);
           cl_nll(g, vidx, bend);
+          store64(g, 387, 0);
           if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
           mode = 2;
           cl_cap_set(g, k, 9, vidx);

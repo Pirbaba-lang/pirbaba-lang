@@ -2021,11 +2021,15 @@ tr_method_call: # tr_recv_idx/tr_call_fidx/tr_recv_kind globals; pos at '('
     cmpq $3,tr_recv_kind(%rip); je die_trait
     cmpq $2,tr_recv_kind(%rip); jne 11f
     cmpq $0,32(%rax); je die_mut
+    movq $2,bc_action(%rip)
     mov tr_recv_idx(%rip),%rax; call nll_release
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; cmpq $0,48(%rax); jne die_borrow
     cmpq $0,56(%rax); jne die_borrow; movq $1,56(%rax); movq $2,-16(%rbp)
     jmp 12f
-11: mov tr_recv_idx(%rip),%rax; call nll_release
+11: movq $1,bc_action(%rip)
+    mov tr_recv_idx(%rip),%rax; call nll_release
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; cmpq $0,56(%rax); jne die_borrow
     incq 48(%rax); movq $1,-16(%rbp)
 12: movq $1,force_frame(%rip)
@@ -2048,11 +2052,15 @@ tr_method_call: # tr_recv_idx/tr_call_fidx/tr_recv_kind globals; pos at '('
     lea s_push(%rip),%rsi; call emits; jmp 9f
 411: cmpq $2,tr_recv_kind(%rip); jne 42f
     cmpq $0,32(%rax); je die_mut
+    movq $2,bc_action(%rip)
     mov tr_recv_idx(%rip),%rax; call nll_release
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; cmpq $0,48(%rax); jne die_borrow
     cmpq $0,56(%rax); jne die_borrow; movq $1,56(%rax); movq $2,-16(%rbp)
     jmp 43f
-42: mov tr_recv_idx(%rip),%rax; call nll_release
+42: movq $1,bc_action(%rip)
+    mov tr_recv_idx(%rip),%rax; call nll_release
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; cmpq $0,56(%rax); jne die_borrow
     incq 48(%rax); movq $1,-16(%rbp)
 43: movq $1,force_frame(%rip)
@@ -2085,11 +2093,15 @@ tr_method_call: # tr_recv_idx/tr_call_fidx/tr_recv_kind globals; pos at '('
     cmpq $3,tr_recv_kind(%rip); je die_trait
     cmpq $2,tr_recv_kind(%rip); jne 51f
     cmpq $0,32(%rax); je die_mut
+    movq $2,bc_action(%rip)
     mov tr_recv_idx(%rip),%rax; call nll_release
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; cmpq $0,48(%rax); jne die_borrow
     cmpq $0,56(%rax); jne die_borrow; movq $1,56(%rax); movq $2,-16(%rbp)
     jmp 52f
-51: mov tr_recv_idx(%rip),%rax; call nll_release
+51: movq $1,bc_action(%rip)
+    mov tr_recv_idx(%rip),%rax; call nll_release
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; cmpq $0,56(%rax); jne die_borrow
     incq 48(%rax); movq $1,-16(%rbp)
 52: movq $1,force_frame(%rip)

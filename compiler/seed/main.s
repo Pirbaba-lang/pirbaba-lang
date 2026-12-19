@@ -83,7 +83,11 @@
 # fn_<hash>). Scalar/bool/f64/f32/narrow ints, *const/*mut T, &T/&mut T
 # and &str (ptr+len two regs, C struct pirbaba_str) args/returns; f64/f32
 # cross in xmm regs via the thunk. No struct-by-value/varargs/other ABI.
-# Usage: pirbabac input.prr [output.s]   (default output: stdout)
+# Usage: pirbabac [--borrow-cert] input.prr [output.s]
+# (default output: stdout; --borrow-cert also writes the borrow
+# certificate sidecar <output>.borrow-cert, or <input>.borrow-cert
+# when output is stdout; --dhar-shakkhor and --ধার-স্বাক্ষর are the
+# same flag; flag may sit anywhere in argv)
 # Trilingual 1:1:1 keywords EN/Bangla/Banglish. Emits AT&T asm; assemble+link with as/ld.
 # Types (kind,aux): 1 i64 2 bool 3 array 4 &i64 5 &mut i64 6 struct 7 enum
 # 8 &str 9 Option 10 Result 11 &struct 12 &mut struct 13 type-param(aux=idx)
@@ -115,7 +119,9 @@ _start:
     mov (%rsp),%rax
     cmp $2,%rax
     jl die
-    mov 16(%rsp),%rdi; mov %rdi,inpath(%rip)
+    mov %rax,%rdi; lea 8(%rsp),%rsi; call bc_scan_argv
+    call bc_unlink_cert
+    mov inpath(%rip),%rdi
     mov $2,%rax; xor %rsi,%rsi; xor %rdx,%rdx; syscall
     test %rax,%rax; js die
     mov %rax,%r12
@@ -126,8 +132,8 @@ _start:
     call mod_expand_main
     call panic_scan
     movq $1,outfd(%rip)
-    mov (%rsp),%rax; cmp $3,%rax; jl 3f
-    mov 24(%rsp),%rdi; mov $2,%rax; mov $577,%rsi; mov $420,%rdx; syscall
+    cmpq $0,outpath(%rip); je 3f
+    mov outpath(%rip),%rdi; mov $2,%rax; mov $577,%rsi; mov $420,%rdx; syscall
     test %rax,%rax; js die; mov %rax,outfd(%rip)
 3:  lea s_header(%rip),%rsi; call emits
     lea s_panic_runtime(%rip),%rsi; call emits
@@ -137,6 +143,7 @@ _start:
     call tr_emit_vtables
     call emit_drop_thunks
     call flush
+    call bc_write_cert
     mov $60,%rax; xor %rdi,%rdi; syscall
 die:
     lea m_syn_en(%rip),%rax; mov %rax,err_en(%rip)

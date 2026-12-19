@@ -276,7 +276,8 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
  x86-64; `&str` takes 2), recursion, method calls on simple-variable
  receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
  (i64<->bool), `type_words::<T>()`.
-- Statements: `let [mut] x: T = expr;`, assignment, `if/else`,
+- Statements: `let [mut] x: T = expr;`, assignment, `if/else` (including `else if` chains and else + single
+ statement, all spellings, both compilers),
  `while`, `break`/`continue` (all spellings; innermost loop;
  outside a loop is a compile error), `return expr;`, `match`,
  `defer call;`
@@ -315,6 +316,15 @@ Checked in **both** compilers, diagnostics trilingual with
  to an outer holder is a compile error (scope-depth check, field
  and call-return borrows included). Earlier bare holder call
  arguments are pinned: a later `&mut` argument cannot release them.
+- Borrow certificates: `--borrow-cert` (Banglish
+ `--dhar-shakkhor`, Bangla `--ধার-স্বাক্ষর`) anywhere in argv makes
+ either compiler write `<output>.borrow-cert` after a successful
+ compile: extracted loan/contains/outlives/invalidate/live/join
+ facts with counts and a digest. `tools/borrow_cert_check.prr`
+ (compiled by either compiler, exit 42 = valid) independently
+ re-checks the Polonius model rules (error rule, conflict matrix,
+ join LUB, outlives closure) over those facts; see SOUNDNESS.md
+ §8. Flag absent: no sidecar, output unchanged.
 - Move semantics: struct/enum/Option/Result/`&mut` are non-Copy
  (bare-variable let/assign/return, match scrutinee, struct-literal
  field init and constructor payload move );

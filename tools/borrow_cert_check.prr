@@ -1,0 +1,754 @@
+use std;
+// borrow_cert_check: independent checker for pirbaba-borrow-cert 1.
+//
+// Usage: borrow_cert_check <file.borrow-cert>
+// Exit 42 = valid, 1 = invalid (reason on stderr),
+// 2 = usage / IO error. Compiled by both stage0 and stage1;
+// it shares no code with either compiler's borrow checker, it
+// only re-derives the Polonius-style rules from the cert facts:
+//
+//   header/compiler lines, seq uniqueness + contiguity (0- or
+//   1-based per category), end-line counts, digest
+//   (d=5381; d=(d*31+byte)%2147483647 over all bytes before
+//   the end line), every loan has contains(holder,loan) and
+//   outlives(holder,target) facts, outlives transitive closure
+//   with contains propagating along it (A contains L and
+//   A outlives B => B derived-contains L; a loan asserted dead
+//   at an invalidation where a provably-live origin derived-
+//   contains it is a contradiction), the error rule
+//   (no live loan conflicts with its invalidation), and join
+//   results equal to the LUB of both arms. Unknown lines and
+//   truncated certs are invalid.
+//
+// Encodings: loan kind 0=shared 1=mut; invalidate action
+// 0=write 1=borrow-shared 2=borrow-mut; field -1 = whole
+// place, >=0 = that field (disjoint fields never conflict).
+// Conflict matrix: write conflicts any live loan on the
+// target; borrow-shared conflicts a live mut loan;
+// borrow-mut conflicts any live loan; in each case only when
+// the fields overlap (whole, or the same field).
+//
+// Caps (larger cert = invalid "cert too large"): file 4 MiB,
+// 8192 loans/invalidations/joins, 32768 contains/outlives,
+// 65536 live facts, 1024 origins.
+
+const CAP_L: i64 = 8192;
+const CAP_I: i64 = 8192;
+const CAP_J: i64 = 8192;
+const CAP_C: i64 = 32768;
+const CAP_O: i64 = 32768;
+const CAP_V: i64 = 65536;
+const CAP_ORG: i64 = 1024;
+const FILE_CAP: i64 = 4194304;
+
+// word offsets into the state buffer g
+const H_DATA: i64 = 0;
+const H_LEN: i64 = 1;
+const H_NLOAN: i64 = 2;
+const H_NINV: i64 = 3;
+const H_NJOIN: i64 = 4;
+const H_NCONT: i64 = 5;
+const H_NOUTL: i64 = 6;
+const H_NLIVE: i64 = 7;
+const H_NORG: i64 = 8;
+const H_END_LOANS: i64 = 9;
+const H_END_INV: i64 = 10;
+const H_END_JOINS: i64 = 11;
+const H_END_DIGEST: i64 = 12;
+const H_SEEN_END: i64 = 13;
+const H_END_START: i64 = 14;
+const H_LOAN_BASE: i64 = 15;
+const H_INV_BASE: i64 = 16;
+const H_JOIN_BASE: i64 = 17;
+const H_TOK_N: i64 = 18;
+const H_TOK_START: i64 = 19;
+const H_TOK_LEN: i64 = 36;
+const OFF_LOAN: i64 = 128;
+const OFF_INV: i64 = 41088;
+const OFF_JOIN: i64 = 73856;
+const OFF_CONT: i64 = 180352;
+const OFF_OUTL: i64 = 245888;
+const OFF_LIVE: i64 = 311424;
+const OFF_ORG: i64 = 508032;
+const OFF_BYSEQ_L: i64 = 509056;
+const OFF_BYSEQ_I: i64 = 517248;
+const OFF_BYSEQ_J: i64 = 525440;
+const WORDS: i64 = 533632;
+// byte regions after the word tables
+const BY_CLOSURE: i64 = 4269056;
+const BY_DERIVED: i64 = 5317632;
+const BY_LIVEGRID: i64 = 13706368;
+const BY_FLAGS: i64 = 22094976;
+
+fn w(g: i64, idx: i64) -> i64 { unsafe { return load64(g, idx); } }
+fn ws(g: i64, idx: i64, v: i64) -> i64 { unsafe { store64(g, idx, v); } return 0; }
+fn byt(g: i64, off: i64) -> i64 { unsafe { return load8(g, off); } }
+fn byts(g: i64, off: i64, v: i64) -> i64 { unsafe { store8(g, off, v); } return 0; }
+
+fn bad(msg: &str) -> i64 {
+  let a: i64 = eprint("invalid: ");
+  let b: i64 = eprintln(msg);
+  return 1;
+}
+
+// token i equals literal?
+fn tok_eq(g: i64, i: i64, lit: &str) -> i64 {
+  let start: i64 = w(g, H_TOK_START + i);
+  let len: i64 = w(g, H_TOK_LEN + i);
+  if len != lit.len() { return 0; }
+  let data: i64 = w(g, H_DATA);
+  let mut k: i64 = 0;
+  unsafe {
+    while k < len {
+      if load8(data, start + k) != load8(str_ptr(lit), k) { return 0; }
+      k = k + 1;
+    }
+  }
+  return 1;
+}
+
+// token i as signed decimal; returns (value, ok)
+fn tok_num(g: i64, i: i64) -> (i64, i64) {
+  let start: i64 = w(g, H_TOK_START + i);
+  let len: i64 = w(g, H_TOK_LEN + i);
+  let data: i64 = w(g, H_DATA);
+  if len == 0 { return (0, 0); }
+  let mut k: i64 = 0;
+  let mut neg: i64 = 0;
+  unsafe {
+    if load8(data, start) == 45 { neg = 1; k = 1; }
+    if k >= len { return (0, 0); }
+    let mut v: i64 = 0;
+    while k < len {
+      let c: i64 = load8(data, start + k);
+      if c < 48 { return (0, 0); }
+      if c > 57 { return (0, 0); }
+      if v > 922337203685477580 { return (0, 0); }
+      v = v * 10 + (c - 48);
+      k = k + 1;
+    }
+    if neg == 1 { v = 0 - v; }
+    return (v, 1);
+  }
+}
+
+// split line [start,end) of the file into tokens (space/tab/CR
+// separated); returns token count, or -1 if more than 17
+fn tokenize(g: i64, start: i64, end: i64) -> i64 {
+  let data: i64 = w(g, H_DATA);
+  let mut n: i64 = 0;
+  let mut pos: i64 = start;
+  unsafe {
+    while pos < end {
+      let c: i64 = load8(data, pos);
+      if c == 32 { pos = pos + 1; continue; }
+      if c == 9 { pos = pos + 1; continue; }
+      if c == 13 { pos = pos + 1; continue; }
+      let ts: i64 = pos;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if pos >= end { go = 0; }
+        if go == 1 {
+          let d: i64 = load8(data, pos);
+          if d == 32 { go = 0; }
+          if d == 9 { go = 0; }
+          if d == 13 { go = 0; }
+          if go == 1 { pos = pos + 1; }
+        }
+      }
+      if n >= 17 { return 0 - 1; }
+      let a: i64 = ws(g, H_TOK_START + n, ts);
+      let b: i64 = ws(g, H_TOK_LEN + n, pos - ts);
+      n = n + 1;
+    }
+  }
+  let z: i64 = ws(g, H_TOK_N, n);
+  return n;
+}
+
+// numeric token with range check; returns (value, ok)
+fn num_range(g: i64, i: i64, lo: i64, hi: i64) -> (i64, i64) {
+  let (v, ok) = tok_num(g, i);
+  if ok == 0 { return (0, 0); }
+  if v < lo { return (0, 0); }
+  if v > hi { return (0, 0); }
+  return (v, 1);
+}
+
+// parse one line; line_no 0=header 1=compiler; returns 0 ok, 1 invalid
+fn parse_line(g: i64, start: i64, end: i64, line_no: i64) -> i64 {
+  let n: i64 = tokenize(g, start, end);
+  if n < 0 { return bad("too many fields on line"); }
+  if n == 0 { return bad("empty line"); }
+  if w(g, H_SEEN_END) == 1 { return bad("content after end line"); }
+  if line_no == 0 {
+    if n != 2 { return bad("bad header line"); }
+    if tok_eq(g, 0, "pirbaba-borrow-cert") == 0 { return bad("bad header line"); }
+    if tok_eq(g, 1, "1") == 0 { return bad("unsupported cert version"); }
+    return 0;
+  }
+  if line_no == 1 {
+    if n != 2 { return bad("bad compiler line"); }
+    if tok_eq(g, 0, "compiler") == 0 { return bad("bad compiler line"); }
+    if tok_eq(g, 1, "stage0") == 1 { return 0; }
+    if tok_eq(g, 1, "stage1") == 1 { return 0; }
+    return bad("unknown compiler in cert");
+  }
+  if tok_eq(g, 0, "loan") == 1 {
+    if n != 10 { return bad("bad loan line"); }
+    if tok_eq(g, 2, "holder") == 0 { return bad("bad loan line"); }
+    if tok_eq(g, 4, "target") == 0 { return bad("bad loan line"); }
+    if tok_eq(g, 6, "kind") == 0 { return bad("bad loan line"); }
+    if tok_eq(g, 8, "field") == 0 { return bad("bad loan line"); }
+    let (seq, ok1) = num_range(g, 1, 0, CAP_L);
+    let (holder, ok2) = tok_num(g, 3);
+    let (target, ok3) = tok_num(g, 5);
+    let (kind, ok4) = num_range(g, 7, 0, 1);
+    let (field, ok5) = num_range(g, 9, 0 - 1, 1000000);
+    if ok1 + ok2 + ok3 + ok4 + ok5 != 5 { return bad("bad loan numbers"); }
+    let cnt: i64 = w(g, H_NLOAN);
+    if cnt >= CAP_L { return bad("cert too large: loans"); }
+    let base: i64 = OFF_LOAN + cnt * 5;
+    let a: i64 = ws(g, base, seq);
+    let b: i64 = ws(g, base + 1, holder);
+    let c: i64 = ws(g, base + 2, target);
+    let d: i64 = ws(g, base + 3, kind);
+    let e: i64 = ws(g, base + 4, field);
+    let f: i64 = ws(g, H_NLOAN, cnt + 1);
+    return 0;
+  }
+  if tok_eq(g, 0, "contains") == 1 {
+    if n != 3 { return bad("bad contains line"); }
+    let (hash, ok1) = tok_num(g, 1);
+    let (seq, ok2) = num_range(g, 2, 0, CAP_L);
+    if ok1 + ok2 != 2 { return bad("bad contains numbers"); }
+    let cnt: i64 = w(g, H_NCONT);
+    if cnt >= CAP_C { return bad("cert too large: contains"); }
+    let a: i64 = ws(g, OFF_CONT + cnt * 2, hash);
+    let b: i64 = ws(g, OFF_CONT + cnt * 2 + 1, seq);
+    let c: i64 = ws(g, H_NCONT, cnt + 1);
+    return 0;
+  }
+  if tok_eq(g, 0, "outlives") == 1 {
+    if n != 3 { return bad("bad outlives line"); }
+    let (ha, ok1) = tok_num(g, 1);
+    let (hb, ok2) = tok_num(g, 2);
+    if ok1 + ok2 != 2 { return bad("bad outlives numbers"); }
+    let cnt: i64 = w(g, H_NOUTL);
+    if cnt >= CAP_O { return bad("cert too large: outlives"); }
+    let a: i64 = ws(g, OFF_OUTL + cnt * 2, ha);
+    let b: i64 = ws(g, OFF_OUTL + cnt * 2 + 1, hb);
+    let c: i64 = ws(g, H_NOUTL, cnt + 1);
+    return 0;
+  }
+  if tok_eq(g, 0, "invalidate") == 1 {
+    if n != 8 { return bad("bad invalidate line"); }
+    if tok_eq(g, 2, "target") == 0 { return bad("bad invalidate line"); }
+    if tok_eq(g, 4, "action") == 0 { return bad("bad invalidate line"); }
+    if tok_eq(g, 6, "field") == 0 { return bad("bad invalidate line"); }
+    let (seq, ok1) = num_range(g, 1, 0, CAP_I);
+    let (target, ok2) = tok_num(g, 3);
+    let (action, ok3) = num_range(g, 5, 0, 2);
+    let (field, ok4) = num_range(g, 7, 0 - 1, 1000000);
+    if ok1 + ok2 + ok3 + ok4 != 4 { return bad("bad invalidate numbers"); }
+    let cnt: i64 = w(g, H_NINV);
+    if cnt >= CAP_I { return bad("cert too large: invalidations"); }
+    let base: i64 = OFF_INV + cnt * 4;
+    let a: i64 = ws(g, base, seq);
+    let b: i64 = ws(g, base + 1, target);
+    let c: i64 = ws(g, base + 2, action);
+    let d: i64 = ws(g, base + 3, field);
+    let e: i64 = ws(g, H_NINV, cnt + 1);
+    return 0;
+  }
+  if tok_eq(g, 0, "live") == 1 {
+    if n != 4 { return bad("bad live line"); }
+    let (lseq, ok1) = num_range(g, 1, 0, CAP_L);
+    let (iseq, ok2) = num_range(g, 2, 0, CAP_I);
+    let (v, ok3) = num_range(g, 3, 0, 1);
+    if ok1 + ok2 + ok3 != 3 { return bad("bad live numbers"); }
+    let cnt: i64 = w(g, H_NLIVE);
+    if cnt >= CAP_V { return bad("cert too large: live facts"); }
+    let base: i64 = OFF_LIVE + cnt * 3;
+    let a: i64 = ws(g, base, lseq);
+    let b: i64 = ws(g, base + 1, iseq);
+    let c: i64 = ws(g, base + 2, v);
+    let d: i64 = ws(g, H_NLIVE, cnt + 1);
+    return 0;
+  }
+  if tok_eq(g, 0, "join") == 1 {
+    if n != 17 { return bad("bad join line"); }
+    if tok_eq(g, 2, "a") == 0 { return bad("bad join line"); }
+    if tok_eq(g, 7, "b") == 0 { return bad("bad join line"); }
+    if tok_eq(g, 12, "r") == 0 { return bad("bad join line"); }
+    let cnt: i64 = w(g, H_NJOIN);
+    if cnt >= CAP_J { return bad("cert too large: joins"); }
+    let base: i64 = OFF_JOIN + cnt * 13;
+    let (seq, ok0) = num_range(g, 1, 0, CAP_J);
+    if ok0 == 0 { return bad("bad join seq"); }
+    let z: i64 = ws(g, base, seq);
+    let mut t: i64 = 0;
+    while t < 12 {
+      let tok: i64 = 3 + t + t / 4;
+      let (v, ok) = tok_num(g, tok);
+      if ok == 0 { return bad("bad join numbers"); }
+      if t % 4 == 0 {
+        if v < 0 { return bad("bad join moved flag"); }
+        if v > 1 { return bad("bad join moved flag"); }
+      }
+      if v < 0 { return bad("bad join numbers"); }
+      let a: i64 = ws(g, base + 1 + t, v);
+      t = t + 1;
+    }
+    let f: i64 = ws(g, H_NJOIN, cnt + 1);
+    return 0;
+  }
+  if tok_eq(g, 0, "truncated") == 1 {
+    // emitter hit its fact cap: the cert is incomplete
+    if n != 2 { return bad("bad truncated line"); }
+    if tok_eq(g, 1, "1") == 0 { return bad("bad truncated line"); }
+    return bad("cert truncated by emitter");
+  }
+  if tok_eq(g, 0, "end") == 1 {
+    if n != 9 { return bad("bad end line"); }
+    if tok_eq(g, 1, "loans") == 0 { return bad("bad end line"); }
+    if tok_eq(g, 3, "invalidations") == 0 { return bad("bad end line"); }
+    if tok_eq(g, 5, "joins") == 0 { return bad("bad end line"); }
+    if tok_eq(g, 7, "digest") == 0 { return bad("bad end line"); }
+    let (nl, ok1) = num_range(g, 2, 0, CAP_L);
+    let (ni, ok2) = num_range(g, 4, 0, CAP_I);
+    let (nj, ok3) = num_range(g, 6, 0, CAP_J);
+    let (dg, ok4) = num_range(g, 8, 0, 2147483646);
+    if ok1 + ok2 + ok3 + ok4 != 4 { return bad("bad end numbers"); }
+    let a: i64 = ws(g, H_END_LOANS, nl);
+    let b: i64 = ws(g, H_END_INV, ni);
+    let c: i64 = ws(g, H_END_JOINS, nj);
+    let d: i64 = ws(g, H_END_DIGEST, dg);
+    let e: i64 = ws(g, H_END_START, start);
+    let f: i64 = ws(g, H_SEEN_END, 1);
+    return 0;
+  }
+  return bad("unknown line in cert");
+}
+
+// check seq uniqueness/contiguity for one table; stride = words
+// per row, seq at row+0. Fills byseq[idx] = row. Returns base
+// (0 or 1), or -1 when invalid.
+fn seq_base(g: i64, off: i64, stride: i64, cnt: i64, byseq: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < cnt { let a: i64 = ws(g, byseq + i, 0 - 1); i = i + 1; }
+  if cnt == 0 { return 0; }
+  let mut base: i64 = 1;
+  i = 0;
+  while i < cnt {
+    if w(g, off + i * stride) == 0 { base = 0; }
+    i = i + 1;
+  }
+  i = 0;
+  while i < cnt {
+    let idx: i64 = w(g, off + i * stride) - base;
+    if idx < 0 { return 0 - 1; }
+    if idx >= cnt { return 0 - 1; }
+    if w(g, byseq + idx) != 0 - 1 { return 0 - 1; }
+    let a: i64 = ws(g, byseq + idx, i);
+    i = i + 1;
+  }
+  return base;
+}
+
+fn org_index(g: i64, hash: i64) -> i64 {
+  let norg: i64 = w(g, H_NORG);
+  let mut i: i64 = 0;
+  while i < norg {
+    if w(g, OFF_ORG + i) == hash { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+
+// add origin hash if new; returns index or -1 when over cap
+fn org_add(g: i64, hash: i64) -> i64 {
+  let found: i64 = org_index(g, hash);
+  if found >= 0 { return found; }
+  let norg: i64 = w(g, H_NORG);
+  if norg >= CAP_ORG { return 0 - 1; }
+  let a: i64 = ws(g, OFF_ORG + norg, hash);
+  let b: i64 = ws(g, H_NORG, norg + 1);
+  return norg;
+}
+
+fn or_bits(a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut bit: i64 = 1;
+  let mut x: i64 = a;
+  let mut y: i64 = b;
+  let mut k: i64 = 0;
+  while k < 62 {
+    if x % 2 == 1 { r = r + bit; }
+    if x % 2 == 0 {
+      if y % 2 == 1 { r = r + bit; }
+    }
+    x = x / 2;
+    y = y / 2;
+    bit = bit * 2;
+    k = k + 1;
+  }
+  return r;
+}
+
+fn verify(g: i64) -> i64 {
+  let len: i64 = w(g, H_LEN);
+  let data: i64 = w(g, H_DATA);
+  if len == 0 { return bad("truncated cert: empty file"); }
+  // parse all lines
+  let mut pos: i64 = 0;
+  let mut line_no: i64 = 0;
+  while pos < len {
+    let mut eol: i64 = pos;
+    let mut go: i64 = 1;
+    unsafe {
+      while go == 1 {
+        if eol >= len { go = 0; }
+        if go == 1 {
+          if load8(data, eol) == 10 { go = 0; }
+          if go == 1 { eol = eol + 1; }
+        }
+      }
+    }
+    let rc: i64 = parse_line(g, pos, eol, line_no);
+    if rc != 0 { return rc; }
+    line_no = line_no + 1;
+    pos = eol + 1;
+  }
+  if line_no < 3 { return bad("truncated cert: missing end line"); }
+  if w(g, H_SEEN_END) == 0 { return bad("truncated cert: missing end line"); }
+  let nloan: i64 = w(g, H_NLOAN);
+  let ninv: i64 = w(g, H_NINV);
+  let njoin: i64 = w(g, H_NJOIN);
+  if w(g, H_END_LOANS) != nloan { return bad("end line loan count mismatch"); }
+  if w(g, H_END_INV) != ninv { return bad("end line invalidation count mismatch"); }
+  if w(g, H_END_JOINS) != njoin { return bad("end line join count mismatch"); }
+  // digest over all bytes before the end line
+  let mut d: i64 = 5381;
+  let mut i: i64 = 0;
+  let end_start: i64 = w(g, H_END_START);
+  unsafe {
+    while i < end_start {
+      d = (d * 31 + load8(data, i)) % 2147483647;
+      i = i + 1;
+    }
+  }
+  if d != w(g, H_END_DIGEST) { return bad("digest mismatch"); }
+  // seq uniqueness / contiguity
+  let loan_base: i64 = seq_base(g, OFF_LOAN, 5, nloan, OFF_BYSEQ_L);
+  if loan_base < 0 { return bad("loan seq not unique/contiguous"); }
+  let inv_base: i64 = seq_base(g, OFF_INV, 4, ninv, OFF_BYSEQ_I);
+  if inv_base < 0 { return bad("invalidate seq not unique/contiguous"); }
+  let join_base: i64 = seq_base(g, OFF_JOIN, 13, njoin, OFF_BYSEQ_J);
+  if join_base < 0 { return bad("join seq not unique/contiguous"); }
+  let s1: i64 = ws(g, H_LOAN_BASE, loan_base);
+  let s2: i64 = ws(g, H_INV_BASE, inv_base);
+  let s3: i64 = ws(g, H_JOIN_BASE, join_base);
+  if nloan * ninv > 8388608 { return bad("cert too large: loan x invalidate"); }
+  // origins from holders, contains, outlives
+  i = 0;
+  while i < nloan {
+    if org_add(g, w(g, OFF_LOAN + i * 5 + 1)) < 0 { return bad("cert too large: origins"); }
+    i = i + 1;
+  }
+  i = 0;
+  while i < w(g, H_NCONT) {
+    if org_add(g, w(g, OFF_CONT + i * 2)) < 0 { return bad("cert too large: origins"); }
+    i = i + 1;
+  }
+  i = 0;
+  while i < w(g, H_NOUTL) {
+    if org_add(g, w(g, OFF_OUTL + i * 2)) < 0 { return bad("cert too large: origins"); }
+    if org_add(g, w(g, OFF_OUTL + i * 2 + 1)) < 0 { return bad("cert too large: origins"); }
+    i = i + 1;
+  }
+  let norg: i64 = w(g, H_NORG);
+  // zero byte regions in use
+  i = 0;
+  while i < norg * norg { let a: i64 = byts(g, BY_CLOSURE + i, 0); i = i + 1; }
+  i = 0;
+  while i < norg * nloan { let a: i64 = byts(g, BY_DERIVED + i, 0); i = i + 1; }
+  i = 0;
+  while i < nloan * ninv { let a: i64 = byts(g, BY_LIVEGRID + i, 0); i = i + 1; }
+  i = 0;
+  while i < 2 * CAP_L + CAP_ORG { let a: i64 = byts(g, BY_FLAGS + i, 0); i = i + 1; }
+  // base outlives matrix (+ reflexive)
+  i = 0;
+  while i < norg { let a: i64 = byts(g, BY_CLOSURE + i * norg + i, 1); i = i + 1; }
+  i = 0;
+  while i < w(g, H_NOUTL) {
+    let oa: i64 = org_index(g, w(g, OFF_OUTL + i * 2));
+    let ob: i64 = org_index(g, w(g, OFF_OUTL + i * 2 + 1));
+    let a: i64 = byts(g, BY_CLOSURE + oa * norg + ob, 1);
+    i = i + 1;
+  }
+  // every loan: contains(holder, loan) fact
+  // flags[loan_row] at BY_FLAGS, outlives flag at BY_FLAGS+CAP_L
+  i = 0;
+  while i < w(g, H_NCONT) {
+    let lseq: i64 = w(g, OFF_CONT + i * 2 + 1);
+    let lidx: i64 = lseq - loan_base;
+    if lidx < 0 { return bad("contains references unknown loan"); }
+    if lidx >= nloan { return bad("contains references unknown loan"); }
+    let row: i64 = w(g, OFF_BYSEQ_L + lidx);
+    if w(g, OFF_CONT + i * 2) == w(g, OFF_LOAN + row * 5 + 1) {
+      let a: i64 = byts(g, BY_FLAGS + row, 1);
+    }
+    i = i + 1;
+  }
+  i = 0;
+  while i < nloan {
+    if byt(g, BY_FLAGS + i) == 0 { return bad("loan missing contains(holder, loan) fact"); }
+    // outlives(holder, target) base fact
+    let oh: i64 = org_index(g, w(g, OFF_LOAN + i * 5 + 1));
+    let ot: i64 = org_index(g, w(g, OFF_LOAN + i * 5 + 2));
+    if ot < 0 { return bad("loan missing outlives(holder, target) fact"); }
+    if byt(g, BY_CLOSURE + oh * norg + ot) == 0 {
+      return bad("loan missing outlives(holder, target) fact");
+    }
+    i = i + 1;
+  }
+  // outlives transitive closure (Warshall, row union)
+  let mut k: i64 = 0;
+  while k < norg {
+    let mut r: i64 = 0;
+    while r < norg {
+      if byt(g, BY_CLOSURE + r * norg + k) == 1 {
+        let mut c: i64 = 0;
+        while c < norg {
+          if byt(g, BY_CLOSURE + k * norg + c) == 1 {
+            let a: i64 = byts(g, BY_CLOSURE + r * norg + c, 1);
+          }
+          c = c + 1;
+        }
+      }
+      r = r + 1;
+    }
+    k = k + 1;
+  }
+  // derived contains: A contains L, A outlives B => B contains L
+  i = 0;
+  while i < w(g, H_NCONT) {
+    let oa: i64 = org_index(g, w(g, OFF_CONT + i * 2));
+    let lidx: i64 = w(g, OFF_CONT + i * 2 + 1) - loan_base;
+    let mut b: i64 = 0;
+    while b < norg {
+      if byt(g, BY_CLOSURE + oa * norg + b) == 1 {
+        let a: i64 = byts(g, BY_DERIVED + b * nloan + lidx, 1);
+      }
+      b = b + 1;
+    }
+    i = i + 1;
+  }
+  // live grid: byte = value + 1, 0 = absent
+  i = 0;
+  while i < w(g, H_NLIVE) {
+    let lidx: i64 = w(g, OFF_LIVE + i * 3) - loan_base;
+    let iidx: i64 = w(g, OFF_LIVE + i * 3 + 1) - inv_base;
+    let v: i64 = w(g, OFF_LIVE + i * 3 + 2);
+    if lidx < 0 { return bad("live references unknown loan"); }
+    if lidx >= nloan { return bad("live references unknown loan"); }
+    if iidx < 0 { return bad("live references unknown invalidation"); }
+    if iidx >= ninv { return bad("live references unknown invalidation"); }
+    let cell: i64 = BY_LIVEGRID + lidx * ninv + iidx;
+    if byt(g, cell) != 0 {
+      if byt(g, cell) != v + 1 { return bad("contradictory live facts"); }
+    }
+    let a: i64 = byts(g, cell, v + 1);
+    i = i + 1;
+  }
+  // error rule + live completeness
+  let mut li: i64 = 0;
+  while li < nloan {
+    let lrow: i64 = w(g, OFF_BYSEQ_L + li);
+    let ltarget: i64 = w(g, OFF_LOAN + lrow * 5 + 2);
+    let lkind: i64 = w(g, OFF_LOAN + lrow * 5 + 3);
+    let lfield: i64 = w(g, OFF_LOAN + lrow * 5 + 4);
+    let mut ii: i64 = 0;
+    while ii < ninv {
+      let irow: i64 = w(g, OFF_BYSEQ_I + ii);
+      if w(g, OFF_INV + irow * 4 + 1) == ltarget {
+        let cell: i64 = byt(g, BY_LIVEGRID + li * ninv + ii);
+        let action: i64 = w(g, OFF_INV + irow * 4 + 2);
+        let ifield: i64 = w(g, OFF_INV + irow * 4 + 3);
+        let mut overlap: i64 = 0;
+        if lfield == 0 - 1 { overlap = 1; }
+        if ifield == 0 - 1 { overlap = 1; }
+        if lfield == ifield { overlap = 1; }
+        let mut conflict: i64 = 0;
+        if overlap == 1 {
+          if action == 0 { conflict = 1; }
+          if action == 2 { conflict = 1; }
+          if action == 1 {
+            if lkind == 1 { conflict = 1; }
+          }
+        }
+        if conflict == 1 {
+          if cell == 2 { return bad("error rule: live loan conflicts with invalidation"); }
+        }
+      }
+      ii = ii + 1;
+    }
+    li = li + 1;
+  }
+  // closure vs live facts: an origin that is the ONLY contains
+  // origin of a loan live at an invalidation is itself live
+  // there; every loan it derived-contains is then live there
+  // too, so a live=0 fact (or a conflicting invalidation) for
+  // such a loan contradicts the closure.
+  let mut ii2: i64 = 0;
+  while ii2 < ninv {
+    let mut b: i64 = 0;
+    while b < norg { let a: i64 = byts(g, BY_FLAGS + 2 * CAP_L + b, 0); b = b + 1; }
+    let mut lj: i64 = 0;
+    while lj < nloan {
+      if byt(g, BY_LIVEGRID + lj * ninv + ii2) == 2 {
+        // find distinct contains origins of loan lj
+        let mut first_org: i64 = 0 - 1;
+        let mut multi: i64 = 0;
+        let mut ci: i64 = 0;
+        while ci < w(g, H_NCONT) {
+          if w(g, OFF_CONT + ci * 2 + 1) - loan_base == lj {
+            let oa: i64 = org_index(g, w(g, OFF_CONT + ci * 2));
+            if first_org == 0 - 1 { first_org = oa; }
+            if oa != first_org { multi = 1; }
+          }
+          ci = ci + 1;
+        }
+        if multi == 0 {
+          if first_org >= 0 {
+            let a: i64 = byts(g, BY_FLAGS + 2 * CAP_L + first_org, 1);
+          }
+        }
+      }
+      lj = lj + 1;
+    }
+    let irow2: i64 = w(g, OFF_BYSEQ_I + ii2);
+    let mut lk: i64 = 0;
+    while lk < nloan {
+      let mut inferred: i64 = 0;
+      let mut bb: i64 = 0;
+      while bb < norg {
+        if byt(g, BY_FLAGS + 2 * CAP_L + bb) == 1 {
+          if byt(g, BY_DERIVED + bb * nloan + lk) == 1 { inferred = 1; }
+        }
+        bb = bb + 1;
+      }
+      if inferred == 1 {
+        let cell: i64 = byt(g, BY_LIVEGRID + lk * ninv + ii2);
+        if cell == 1 { return bad("live fact contradicts outlives/contains closure"); }
+        let lrow2: i64 = w(g, OFF_BYSEQ_L + lk);
+        if w(g, OFF_LOAN + lrow2 * 5 + 2) == w(g, OFF_INV + irow2 * 4 + 1) {
+          let lkind2: i64 = w(g, OFF_LOAN + lrow2 * 5 + 3);
+          let lfield2: i64 = w(g, OFF_LOAN + lrow2 * 5 + 4);
+          let action2: i64 = w(g, OFF_INV + irow2 * 4 + 2);
+          let ifield2: i64 = w(g, OFF_INV + irow2 * 4 + 3);
+          let mut overlap2: i64 = 0;
+          if lfield2 == 0 - 1 { overlap2 = 1; }
+          if ifield2 == 0 - 1 { overlap2 = 1; }
+          if lfield2 == ifield2 { overlap2 = 1; }
+          let mut conflict2: i64 = 0;
+          if overlap2 == 1 {
+            if action2 == 0 { conflict2 = 1; }
+            if action2 == 2 { conflict2 = 1; }
+            if action2 == 1 {
+              if lkind2 == 1 { conflict2 = 1; }
+            }
+          }
+          if conflict2 == 1 {
+            return bad("error rule: closure-live loan conflicts with invalidation");
+          }
+        }
+      }
+      lk = lk + 1;
+    }
+    ii2 = ii2 + 1;
+  }
+  // join LUB: moved OR, shared max, mut max, mask OR
+  i = 0;
+  while i < njoin {
+    let base: i64 = OFF_JOIN + i * 13;
+    let am: i64 = w(g, base + 1);
+    let bm: i64 = w(g, base + 5);
+    let rm: i64 = w(g, base + 9);
+    let mut want_m: i64 = 0;
+    if am == 1 { want_m = 1; }
+    if bm == 1 { want_m = 1; }
+    if rm != want_m { return bad("join result moved is not LUB"); }
+    let ash: i64 = w(g, base + 2);
+    let bsh: i64 = w(g, base + 6);
+    let mut want_sh: i64 = ash;
+    if bsh > want_sh { want_sh = bsh; }
+    if w(g, base + 10) != want_sh { return bad("join result shared is not LUB"); }
+    let amu: i64 = w(g, base + 3);
+    let bmu: i64 = w(g, base + 7);
+    let mut want_mu: i64 = amu;
+    if bmu > want_mu { want_mu = bmu; }
+    if w(g, base + 11) != want_mu { return bad("join result mut is not LUB"); }
+    if w(g, base + 12) != or_bits(w(g, base + 4), w(g, base + 8)) {
+      return bad("join result mask is not LUB");
+    }
+    i = i + 1;
+  }
+  let a: i64 = print("valid borrow cert: loans ");
+  let b: i64 = print_i64(nloan);
+  let c: i64 = print(" invalidations ");
+  let d2: i64 = print_i64(ninv);
+  let e: i64 = print(" joins ");
+  let f: i64 = println_i64(njoin);
+  return 42;
+}
+
+fn main() -> i64 {
+  unsafe {
+    if argc() != 2 {
+      let a: i64 = eprintln("usage: borrow_cert_check <file.borrow-cert>");
+      return 2;
+    }
+    let fd: i64 = syscall(2, arg(1), 0, 0);
+    if fd < 0 {
+      let a: i64 = eprintln("error: cannot open cert file");
+      return 2;
+    }
+    let data: i64 = std_alloc(FILE_CAP + 4096);
+    if data == 0 {
+      let a: i64 = eprintln("error: out of memory");
+      return 2;
+    }
+    let mut len: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if len > FILE_CAP {
+        let a: i64 = bad("cert too large: file");
+        return 1;
+      }
+      let got: i64 = syscall(0, fd, data + len, FILE_CAP + 4096 - len);
+      if got < 0 {
+        let a: i64 = eprintln("error: cannot read cert file");
+        return 2;
+      }
+      if got == 0 { go = 0; }
+      len = len + got;
+    }
+    let cl: i64 = syscall(3, fd, 0, 0);
+    if len > FILE_CAP {
+      let a: i64 = bad("cert too large: file");
+      return 1;
+    }
+    let g: i64 = std_alloc(23000000);
+    if g == 0 {
+      let a: i64 = eprintln("error: out of memory");
+      return 2;
+    }
+    let mut i: i64 = 0;
+    while i < 128 { let a: i64 = ws(g, i, 0); i = i + 1; }
+    let a: i64 = ws(g, H_DATA, data);
+    let b: i64 = ws(g, H_LEN, len);
+    return verify(g);
+  }
+}

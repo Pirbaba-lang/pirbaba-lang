@@ -118,6 +118,9 @@ unsafe fn main() -> i64 {
   let mut run_first: i64 = argc();
   let mut tool_debug: i64 = 0;
   let mut tool_nocache: i64 = 0;
+  let cert_flag: i64 = bc_flag_present();
+  let mut cert_shift: i64 = 0;
+  let mut cert_in_idx: i64 = 1;
   if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
@@ -185,6 +188,35 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("চালাও")) == 1 { is_cmd = 1; cli_mode = 1; cli_lang = 2; }
   if cli_eq(arg(1), str_ptr("পরীক্ষা")) == 1 { is_cmd = 1; cli_mode = 2; cli_lang = 2; }
   if cli_eq(arg(1), str_ptr("যাচাই")) == 1 { is_cmd = 1; cli_mode = 3; cli_lang = 2; }
+  if bc_is_flag(arg(1)) == 1 {
+    // Flag first: pirbaba --borrow-cert [build|check|...] in [out]
+    cli_lang = tool_flag_lang(arg(1));
+    if argc() >= 3 {
+      let ccode: i64 = bc_cmd_code(arg(2));
+      if ccode > 0 {
+        is_cmd = 1;
+        cli_mode = (ccode - 1) / 3;
+        cli_lang = (ccode - 1) % 3;
+        cert_shift = 1;
+      }
+      if ccode == 0 {
+        let mut cii: i64 = 2;
+        let mut cfound: i64 = 0;
+        while cii < argc() {
+          if cfound == 0 {
+            if bc_is_flag(arg(cii)) == 0 {
+              inpath = arg(cii);
+              cert_in_idx = cii;
+              cfound = 1;
+            }
+          }
+          cii = cii + 1;
+        }
+        if cfound == 0 { cert_in_idx = argc(); }
+      }
+    }
+    if argc() < 3 { cert_in_idx = argc(); }
+  }
   if is_cmd == 1 {
     let cbuf: i64 = cli_buf();
     let name_buf: i64 = cbuf + 100000;
@@ -208,6 +240,7 @@ unsafe fn main() -> i64 {
     if load8(output_buf, 0) == 0 { if load8(name_buf, 0) != 0 { cli_out = name_buf; } }
     if cli_mode == 3 { cli_out = str_ptr("/dev/null"); }
     let mut ai: i64 = 2;
+    if cert_shift == 1 { ai = 3; }
     let mut pos: i64 = 0;
     let mut ago: i64 = 1;
     while ago == 1 {
@@ -261,13 +294,19 @@ unsafe fn main() -> i64 {
     }
   }
   if is_cmd == 0 {
-    let mut dai: i64 = 2;
+    let mut dai: i64 = cert_in_idx + 1;
     while dai < argc() {
       let fk: i64 = tool_flag_kind(arg(dai));
       if fk == 1 { tool_debug = 1; cli_lang = tool_flag_lang(arg(dai)); }
       if fk == 2 { tool_nocache = 1; cli_lang = tool_flag_lang(arg(dai)); }
+      if fk == 3 { cli_lang = tool_flag_lang(arg(dai)); }
       if fk == 0 {
-        if dai == 2 { cli_out = arg(2); }
+        if cert_flag == 1 {
+          if cli_out == 0 { cli_out = arg(dai); }
+        }
+        if cert_flag == 0 {
+          if dai == 2 { cli_out = arg(2); }
+        }
       }
       dai = dai + 1;
     }
@@ -285,6 +324,7 @@ unsafe fn main() -> i64 {
   let mut tai: i64 = 1;
   while tai < argc() {
     if tai == 1 { if is_cmd == 1 { tai = 2; } }
+    if tai == 2 { if cert_shift == 1 { tai = 3; } }
     if tai >= argc() { tai = argc(); }
     let mut a: i64 = str_ptr("");
     if tai < argc() { a = arg(tai); }
@@ -334,7 +374,15 @@ unsafe fn main() -> i64 {
     if bout == 0 { if tgt == 2 { bout = str_ptr("a.exe"); } }
     if bout == 0 { if tgt == 3 { bout = str_ptr("a.out"); } }
     if cli_mode == 3 { bout = str_ptr("/dev/null"); }
-    return backend_compile(bin, bout, tgt, tgt_lang);
+    let brc: i64 = backend_compile(bin, bout, tgt, tgt_lang);
+    if brc == 0 {
+      if cert_flag == 1 {
+        let mut bcout: i64 = bout;
+        if cli_mode == 3 { bcout = bin; }
+        let bw: i64 = bc_write_empty(bcout);
+      }
+    }
+    return brc;
   }
   // whole-program build cache + per-function debug table
   let mut tool_out: i64 = cli_out;
@@ -349,6 +397,7 @@ unsafe fn main() -> i64 {
         if cli_suffix2(inpath, 115) == 1 { tool_cache = 0; }
         if prl_objs_exist() == 1 { tool_cache = 0; }
         if manifest_link != 0 { tool_cache = 0; }
+        if cert_flag == 1 { tool_cache = 0; }
       }
     }
   }
@@ -528,6 +577,7 @@ unsafe fn main() -> i64 {
   store64(g, 374, 0 - 1);
   store64(g, 375, 0);
   cfg_reset(g);
+  let bcinit: i64 = bc_init(g, cert_flag);
   store64(g, 473, 0);
   store64(g, 474, 0);
   store64(g, 475, base + 48060000);
@@ -610,8 +660,10 @@ unsafe fn main() -> i64 {
   store64(g, 170, 1);
   if cli_out != 0 { outpath = cli_out; }
   if is_cmd == 0 {
-    if argc() >= 3 {
-      if tool_flag_kind(arg(2)) == 0 { if load8(arg(2), 0) != 45 { outpath = arg(2); } }
+    if cert_in_idx == 1 {
+      if argc() >= 3 {
+        if tool_flag_kind(arg(2)) == 0 { if load8(arg(2), 0) != 45 { outpath = arg(2); } }
+      }
     }
   }
   // own ET_REL/linker: --obj/.o emits ET_REL with the own
@@ -786,6 +838,14 @@ unsafe fn main() -> i64 {
   if tool_cache == 1 {
     let cs: i64 = tool_cache_store(outpath);
   }
+  }
+  if cert_flag == 1 {
+    // Successful compile: sidecar next to the output. Check mode
+    // has no output file (/dev/null), so its sidecar sits next
+    // to the input instead.
+    let mut bcout2: i64 = outpath;
+    if cli_mode == 3 { bcout2 = inpath; }
+    let bw2: i64 = bc_write(g, bcout2);
   }
   if cli_mode == 1 { return cli_exec(outpath, run_first); }
   if cli_mode == 2 {

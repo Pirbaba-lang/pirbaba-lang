@@ -136,6 +136,40 @@ unsafe fn cli_exec(path: i64, first_arg: i64) -> i64 {
 // builds (extern in source, --link args, --obj, or .o output) emit asm
 // to <output>.pir.s and invoke cc; non-FFI builds keep the single
 // binary ELF path. check mode never links.
+// Borrow certificate flag (trilingual): --borrow-cert (EN),
+// --dhar-shakkhor (Banglish), --ধার-স্বাক্ষর (Bangla). Anywhere in
+// argv; stripped from positional parsing in main/tooling.
+unsafe fn bc_is_flag(a: i64) -> i64 {
+  if cli_eq(a, str_ptr("--borrow-cert")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("--dhar-shakkhor")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("--ধার-স্বাক্ষর")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn bc_flag_present() -> i64 {
+  let mut i: i64 = 1;
+  while i < argc() {
+    if bc_is_flag(arg(i)) == 1 { return 1; }
+    i = i + 1;
+  }
+  return 0;
+}
+// build/run/test/check command word code: 0 = none, else
+// 1 + mode * 3 + lang (mode 0 build, 1 run, 2 test, 3 check).
+unsafe fn bc_cmd_code(a: i64) -> i64 {
+  if cli_eq(a, str_ptr("build")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("banao")) == 1 { return 2; }
+  if cli_eq(a, str_ptr("বানাও")) == 1 { return 3; }
+  if cli_eq(a, str_ptr("run")) == 1 { return 4; }
+  if cli_eq(a, str_ptr("chalao")) == 1 { return 5; }
+  if cli_eq(a, str_ptr("চালাও")) == 1 { return 6; }
+  if cli_eq(a, str_ptr("test")) == 1 { return 7; }
+  if cli_eq(a, str_ptr("porikkha")) == 1 { return 8; }
+  if cli_eq(a, str_ptr("পরীক্ষা")) == 1 { return 9; }
+  if cli_eq(a, str_ptr("check")) == 1 { return 10; }
+  if cli_eq(a, str_ptr("jachai")) == 1 { return 11; }
+  if cli_eq(a, str_ptr("যাচাই")) == 1 { return 12; }
+  return 0;
+}
 unsafe fn cli_is_link_flag(a: i64) -> i64 {
   if cli_eq(a, str_ptr("--link")) == 1 { return 1; }
   if cli_eq(a, str_ptr("--linko")) == 1 { return 1; }

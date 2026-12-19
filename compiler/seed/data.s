@@ -1487,3 +1487,17 @@ lang_recv_kind: .quad 0
 lang_angle_open: .quad 0
 lang_bound_tmp: .quad 0
 lang_inline_param: .fill 256,8,0
+# borrow certificate (--borrow-cert) state; bc_buf caps facts at
+# 1MiB-512, the tail room holds the truncated/end lines.
+bc_flag: .quad 0; bc_len: .quad 0; bc_trunc: .quad 0; bc_join_trunc: .quad 0
+bc_loans: .quad 0; bc_invs: .quad 0; bc_joins: .quad 0; bc_lives: .quad 0
+bc_line_start: .quad 0; bc_line_over: .quad 0; bc_ev_n: .quad 0
+bc_pend_n: .quad 0; bc_pend_target: .quad 0
+bc_action: .quad 0; bc_pend_action: .quad 0
+outpath: .quad 0
+bc_join_a: .skip 32; bc_join_b: .skip 32
+bc_ev: .skip 256*64
+bc_pend_ev: .skip 256*64
+bc_dedup: .skip 16384*64
+bc_pathbuf: .skip 4096
+bc_buf: .skip 1048576

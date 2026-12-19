@@ -2450,7 +2450,13 @@ do_if:
 2:  add $16,%rsp
     mov -16(%rbp),%rdi; add $16384,%rdi; mov -24(%rbp),%rsi; call cfg_snapshot
     mov -16(%rbp),%rdi; mov -24(%rbp),%rsi; call cfg_restore
-    incq if_depth(%rip); call parse_block; decq if_depth(%rip)
+    # else: block (if_depth bumped, as then) or single statement
+    # (else-if / else z = 42;), mirroring stage1: no if_depth bump
+    # for the single-statement form.
+    call peekc; cmp $123,%rax; jne 21f
+    incq if_depth(%rip); call parse_block; decq if_depth(%rip); jmp 22f
+21: call parse_stmt
+22:
     mov -16(%rbp),%rdi; add $49152,%rdi; mov -24(%rbp),%rsi; call cfg_snapshot
     mov -16(%rbp),%rdi; add $16384,%rdi; mov -24(%rbp),%rsi; call cfg_restore
     mov -16(%rbp),%rdi; add $49152,%rdi; mov -24(%rbp),%rsi; call cfg_join_cur_buf

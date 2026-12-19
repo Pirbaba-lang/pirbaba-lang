@@ -730,7 +730,9 @@ cd_sharedref:
     lea var_target(%rip),%rcx; mov -8(%rbp),%rax; mov (%rcx,%rax,8),%rax
     cmp $0,%rax; jge 1f; mov -8(%rbp),%rax
 1:  mov %rax,-56(%rbp)
+    movq $1,bc_action(%rip)
     push %rbx; call nll_release; pop %rbx
+    movq $0,bc_action(%rip)
     mov -56(%rbp),%rax; call varentry
     cmpq $0,56(%rax); jne die_borrow
     lea cap_tgts(%rip),%rcx; mov -56(%rbp),%rax; mov %rax,(%rcx,%rbx,8)
@@ -755,7 +757,9 @@ cd_not_mutref:
     cmpq $36,-16(%rbp); je die_mut
     cmpq $37,-16(%rbp); je die_mut
     mov -8(%rbp),%rax; call varentry; cmpq $0,32(%rax); je die_mut
+    movq $2,bc_action(%rip)
     mov -8(%rbp),%rax; push %rbx; call nll_release; pop %rbx
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; call varentry
     cmpq $0,48(%rax); jne die_borrow; cmpq $0,56(%rax); jne die_borrow
     movq $3,-48(%rbp)
@@ -782,7 +786,9 @@ cd_comp_default:
     mov -16(%rbp),%rax; call cap_is_newfat; test %rax,%rax; jnz die_closure
     cmpq $0,-32(%rbp); je cd_shared
     mov -8(%rbp),%rax; call varentry; cmpq $0,32(%rax); je die_mut
+    movq $2,bc_action(%rip)
     mov -8(%rbp),%rax; push %rbx; call nll_release; pop %rbx
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; call varentry
     cmpq $0,48(%rax); jne die_borrow; cmpq $0,56(%rax); jne die_borrow
     movq $3,-48(%rbp)
@@ -791,7 +797,9 @@ cd_comp_default:
     lea cap_words(%rip),%rcx; movq $1,(%rcx,%rbx,8)
     jmp cd_store_mode
 cd_shared:
+    movq $1,bc_action(%rip)
     mov -8(%rbp),%rax; push %rbx; call nll_release; pop %rbx
+    movq $0,bc_action(%rip)
     mov -8(%rbp),%rax; call varentry
     cmpq $0,56(%rax); jne die_borrow
     movq $2,-48(%rbp)

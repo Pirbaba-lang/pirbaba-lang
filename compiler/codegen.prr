@@ -696,14 +696,18 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
       let vt: i64 = var_meta(g, tidx, 0);
       if m == 1 {
         if var_meta(g, tidx, 1) == 0 { die_kind(g, 2); }
+        store64(g, 387, 2);
         nll_release(g, tidx);
+        store64(g, 387, 0);
         if var_meta(g, tidx, 2) != 0 { die_kind(g, 3); }
         if var_meta(g, tidx, 3) != 0 { die_kind(g, 3); }
         set_var_meta(g, tidx, 3, 1);
         store64(g, 416 + i, tidx);
       }
       if m == 0 {
+        store64(g, 387, 1);
         nll_release(g, tidx);
+        store64(g, 387, 0);
         if var_meta(g, tidx, 3) != 0 { die_kind(g, 3); }
         set_var_meta(g, tidx, 2, var_meta(g, tidx, 2) + 1);
       }

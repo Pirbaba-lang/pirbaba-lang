@@ -1215,3 +1215,27 @@ remains (stdlib this run; no per-bench claim). Compile fib
 single-binary 11.5ms vs gcc 97.5ms this run; stage1 self
 single-binary 2883ms this run (throttling). 1.0 verdict
 NOT_READY unchanged.
+
+Borrow compiler proof + else-if (2026-12-19): else-if chains
+and else + single statement now compile in BOTH compilers
+(seed do_if mirrors stage1 parse_stmt fallback; liveness
+else-single-statement structural scan both compilers, no
+textual fallback). Borrow fact extraction: --borrow-cert /
+--dhar-shakkhor / --ধার-স্বাক্ষর writes <output>.borrow-cert
+(loan/contains/outlives/invalidate/live/join facts + digest)
+from either compiler; tools/borrow_cert_check.prr (compiled
+by either compiler) independently re-checks Polonius model
+rules (error rule, conflict matrix, join LUB, outlives
+closure), negative controls in tests/borrow_cert.sh (48 ok),
+wired into suite + conformance. Flag absent: output
+unchanged. Suite 1204/1204, stage2==stage3 byte-identical
+(in suite). bench.sh median-of-21 vs gcc -O2: stage0 ratios
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.942/0.925/0.921/0.871/0.989/0.955/0.441/0.940, geomean
+0.850x; stage1 1.017/0.867/0.931/0.866/1.004/0.961/0.541/
+0.970, geomean 0.880x. Per-bench crossings remain (stage1
+fib/stdlib this run; no per-bench claim). Compile fib
+single-binary 12.2ms vs gcc 84.3ms; stage1 self
+single-binary 1582ms. Certificate is a checked fact trace,
+not a compiler proof (SOUNDNESS.md §8); 1.0 verdict
+NOT_READY unchanged.

@@ -15,6 +15,8 @@ sh tests/run.sh
 
 echo "== conformance: Polonius finite model checker  =="
 sh tests/polonius.sh
+echo "== conformance: borrow certificate checker =="
+sh tests/borrow_cert.sh
 
 echo "== conformance: deep fuzz ($ITERS iterations, seed $SEED) =="
 sh tests/fuzz.sh "$ITERS" "$SEED"

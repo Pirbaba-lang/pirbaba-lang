@@ -1826,14 +1826,18 @@ unsafe fn tr_push_receiver(g: i64, vidx: i64, off: i64, ln: i64, recv: i64) -> i
     if recv == 3 { die_kind(g, 8); }
     if recv == 2 {
       if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+      store64(g, 387, 2);
       nll_release(g, vidx);
+      store64(g, 387, 0);
       if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
       if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
       set_var_meta(g, vidx, 3, 1);
       rel = 2;
     }
     if recv == 1 {
+      store64(g, 387, 1);
       nll_release(g, vidx);
+      store64(g, 387, 0);
       if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
       set_var_meta(g, vidx, 2, var_meta(g, vidx, 2) + 1);
       rel = 1;
@@ -1849,14 +1853,18 @@ unsafe fn tr_push_receiver(g: i64, vidx: i64, off: i64, ln: i64, recv: i64) -> i
     if recv == 3 { die_kind(g, 8); }
     if recv == 2 {
       if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+      store64(g, 387, 2);
       nll_release(g, vidx);
+      store64(g, 387, 0);
       if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
       if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
       set_var_meta(g, vidx, 3, 1);
       rel = 2;
     }
     if recv == 1 {
+      store64(g, 387, 1);
       nll_release(g, vidx);
+      store64(g, 387, 0);
       if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
       set_var_meta(g, vidx, 2, var_meta(g, vidx, 2) + 1);
       rel = 1;
@@ -1896,14 +1904,18 @@ unsafe fn tr_push_receiver(g: i64, vidx: i64, off: i64, ln: i64, recv: i64) -> i
     if recv != 3 {
       if recv == 2 {
         if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+        store64(g, 387, 2);
         nll_release(g, vidx);
+        store64(g, 387, 0);
         if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
         if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
         set_var_meta(g, vidx, 3, 1);
         rel = 2;
       }
       if recv == 1 {
+        store64(g, 387, 1);
         nll_release(g, vidx);
+        store64(g, 387, 0);
         if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
         set_var_meta(g, vidx, 2, var_meta(g, vidx, 2) + 1);
         rel = 1;

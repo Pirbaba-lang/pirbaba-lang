@@ -2948,7 +2948,9 @@ parse_borrow: # & [mut] ident
     push %rax; call mark_dirty_idx; pop %rax
     mov %rax,%r12; lea 1(%rax),%rcx; mov %rcx,borrow_target(%rip)
     mov %rax,%rdi; call set_expr_targ_single; movq $0,expr_origin(%rip)
+    mov %rbx,%rcx; and $1,%rcx; inc %rcx; mov %rcx,bc_action(%rip)
     push %rbx; mov %r12,%rax; call nll_release; pop %rbx
+    movq $0,bc_action(%rip)
     mov %r12,%rax; call varentry; mov %rax,%r13; pop %rbx
     call peekc; cmp $46,%rax; je borrow_field
     mov %r12,%rdi; call check_whole_not_partial

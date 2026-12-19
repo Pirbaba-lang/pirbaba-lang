@@ -294,6 +294,7 @@ unsafe fn tool_flag_kind(p: i64) -> i64 {
   if cli_eq(p, str_ptr("--no-cache")) == 1 { return 2; }
   if cli_eq(p, str_ptr("--cache-chhara")) == 1 { return 2; }
   if cli_eq(p, str_ptr("--ক্যাশ-ছাড়া")) == 1 { return 2; }
+  if bc_is_flag(p) == 1 { return 3; }
   return 0;
 }
 unsafe fn tool_flag_lang(p: i64) -> i64 {
@@ -301,6 +302,8 @@ unsafe fn tool_flag_lang(p: i64) -> i64 {
   if cli_eq(p, str_ptr("--cache-chhara")) == 1 { return 1; }
   if cli_eq(p, str_ptr("--ডিবাগ")) == 1 { return 2; }
   if cli_eq(p, str_ptr("--ক্যাশ-ছাড়া")) == 1 { return 2; }
+  if cli_eq(p, str_ptr("--dhar-shakkhor")) == 1 { return 1; }
+  if cli_eq(p, str_ptr("--ধার-স্বাক্ষর")) == 1 { return 2; }
   return 0;
 }
 unsafe fn t_is_modifier() -> i64 {
