@@ -4,7 +4,7 @@ Syntax highlighting (EN/Bangla/Banglish keywords), snippets, and an
 LSP client (diagnostics / hover / completion, trilingual) talking to
 `pirbaba lsp` (= `pirbaba bhasha-server` = `pirbaba ভাষা-সার্ভার`).
 
-Install (dev): copy/symlink this folder to `~/.vscode/extensions/pirbaba-0.10.0`,
+Install (dev): copy/symlink this folder to `~/.vscode/extensions/pirbaba-0.10.1`,
 set `pirbaba.serverPath` if the binary is not on PATH, reload VSCode,
 open a `.prr` file.
 

@@ -682,7 +682,7 @@ unsafe fn tool_debug_write(g: i64, fd: i64, buf: i64, rxf: i64, rwoff: i64) -> i
   t_out_le(5, 2); t_out_c(1); t_out_c(8); t_out_le(0, 4);
   t_out_c(1);
   t_out_s(path); t_out_c(0);
-  t_out_s(str_ptr("pirbaba 0.10.0 debug (per-function)")); t_out_c(0);
+  t_out_s(str_ptr("pirbaba 0.10.1 debug (per-function)")); t_out_c(0);
   t_out_le(load64(g, 165), 8);
   t_out_le(load64(g, 162), 8);
   t_out_le(0, 4);
@@ -812,7 +812,7 @@ unsafe fn tool_debug_asm(g: i64) -> i64 {
   es(g, str_ptr(".section .debug_info,\"\",@progbits\n"));
   es(g, str_ptr(".Lpir_dbg_info_start:\n.long .Lpir_dbg_info_end-.Lpir_dbg_info_start-4\n.short 5\n.byte 1,8\n.long 0\n.byte 1\n.asciz \""));
   t_es_escaped(g, path);
-  es(g, str_ptr("\"\n.asciz \"pirbaba 0.10.0 debug (per-function)\"\n.quad _start\n.long 0\n"));
+  es(g, str_ptr("\"\n.asciz \"pirbaba 0.10.1 debug (per-function)\"\n.quad _start\n.long 0\n"));
   i = 0;
   while i < cnt {
     let e: i64 = t_item(i);
@@ -1108,7 +1108,7 @@ unsafe fn tool_cache_key(inpath: i64, outpath: i64, debug: i64) -> i64 {
   store64(st, 13, 0);
   let ctx: i64 = t_scratch() + 200000;
   reg_sha_init(ctx);
-  t_hash_s(ctx, str_ptr("pirbaba 0.10.0 cache v2\n"));
+  t_hash_s(ctx, str_ptr("pirbaba 0.10.1 cache v2\n"));
   if debug == 1 { t_hash_s(ctx, str_ptr("debug=1\n")); }
   if debug == 0 { t_hash_s(ctx, str_ptr("debug=0\n")); }
   let olen: i64 = cli_len(outpath);

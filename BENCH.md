@@ -1357,3 +1357,8 @@ v0.10.0 release tree (WebSocket 255c3d4d merged, version bump):
 full suite 1306/1306, stage2==stage3 asm+ELF byte-identical
 in suite. No new bench run for the bump; numbers above stand,
 per-bench <=1.00 still NOT reliably proven on this VM.
+
+v0.10.1 release tree (P9 large-frame miscompile fix 3c3edb3f,
+version bump): full suite 1312/1312, stage2==stage3 asm+ELF
+byte-identical in suite. No new bench run for the bump; numbers
+above stand, per-bench <=1.00 still NOT reliably proven.

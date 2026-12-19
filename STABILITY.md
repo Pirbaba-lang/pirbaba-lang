@@ -7,7 +7,7 @@ ratification it binds releases.
 
 ## Versioning
 
-Semantic versioning `MAJOR.MINOR.PATCH` (current: 0.10.0).
+Semantic versioning `MAJOR.MINOR.PATCH` (current: 0.10.1).
 
 - **PATCH**: bug fixes only. A fix that makes a previously-crashing
  or miscompiling program compile correctly, or a previously
