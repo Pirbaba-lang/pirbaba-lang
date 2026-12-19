@@ -622,6 +622,37 @@ leaks, mutex owner-checked (non-owner unlock and owner relock
 return false; fields still public/forgable), no scoped threads/
 generic payload (closures:, §8a).
 
+Sharing state with workers (proven patterns,
+`tests/cases/thread_share_{en,bn,banglish}.prr`, both compilers):
+the worker takes exactly one argument, so bundle everything
+shared into one Sync struct and pass `&bundle` — read-only
+config scalars plus `Atomic`/`Mutex`/`Channel` fields in any
+order (e.g. parallel search: `struct Shared { limit: i64,
+counter: Atomic, results: Channel }`, workers
+`atomic_fetch_add(&s.counter, 1)` and `channel_send(&s.results,
+n)`; a `Mutex`+`Atomic` bundle guards a read-modify-write
+total). Direct `&Atomic`/`&Mutex`/`&Channel`/`&i64`/`&String`
+(read-only bytes) workers also accept. Per-worker clone needs
+no sharing at all: pass a scalar index and let each worker
+build its own Vec/String/file handle locally, returning an i64
+summary (or sending results over a shared Channel). `static
+mut` (§8b) is reachable from a worker inside `unsafe`; that is
+sound only with external synchronization — one writer plus
+`thread_join` before the read, or an Atomic/Mutex ordering
+every access — otherwise it is a data race exactly like Rust
+`static mut`, and only i64/bool statics exist. Rejected with
+the Send/Sync diagnostic: `&mut T` (including `&mut Bundle`),
+`&Cell<T>`, structs holding raw pointers or Cells, unsafe
+workers, closures/fn values, and struct/Vec/String by value
+(`&Vec<T>` also rejects). Honest limits: no scoped threads, so
+the `&T` argument is not lifetime-checked against join/detach —
+the caller must join every worker before the shared value is
+freed, moved or mutated, and detach with a live `&T` argument
+is a use-after-free the compiler will not catch; channel
+payload is i64 only (send indices/offsets, keep bulk data in
+the bundle or per-worker); an i64 argument can still carry a
+forged pointer by convention.
+
 ## 8a. Async/await (stackless )
 
 `async fn name(scalar params) -> scalar { body }` (all spellings,
@@ -912,7 +943,39 @@ checked at cleanup-generation point, not the panic point.
  header generation
  scans one file only (no module expansion), target-subset
  backends have no FFI, a trap/panic in an exported function
- exits the process (101) rather than unwinding into C.
+ exits the process (101) rather than unwinding into C. The
+ import thunk and `call_ptr`/`call_ptr2`/`call_ptr3` align
+ the stack to the SysV rule (rsp % 16 == 0 before `call`) in
+ both compilers; internal frames alone do not guarantee it
+ and libc `dlsym` segfaulted on aligned SSE before this.
+- Dynamic loading (`std/dl.prr`, opt-in, NOT in `use std;`):
+ `use dl;` + `pirbaba build app.prr app --link -lc` gives
+ `dl_open`/`dl_open_flags`/`dl_open_self`/`dl_open_string`,
+ `dl_sym`/`dl_sym_string`, `dl_close`, `dl_error_into(&mut
+ String)` (Bangla `লাইব্রেরি_খোলো`/`লাইব্রেরি_চিহ্ন`/
+ `লাইব্রেরি_বন্ধ`/`লাইব্রেরি_ভুল_লেখো`, Banglish `dl_kholo`/
+ `dl_chinno`/`dl_bondho`/`dl_bhul_lekho`) over libc
+ dlopen/dlsym/dlclose/dlerror, plus unsafe `dl_call0..3`
+ (`লাইব্রেরি_ডাক০..৩`/`dl_dak0..3`) passing i64 words in
+ rdi/rsi/rdx and returning rax. This requires a dynamically
+ linked binary: the extern declarations route the build
+ through `cc` (PIE, PT_INTERP, libc at runtime). The default
+ static build has no dynamic loader and cannot dlopen, which
+ is why dl is a separate module — wiring it into `std.prr`
+ would silently make every `use std;` program dynamic and
+ cc-dependent; `use std;` alone stays static (regression-
+ tested, no PT_INTERP). Handles/symbols are i64 words, 0 on
+ failure with the message in `dl_error_into`; paths/names
+ are copied NUL-terminated, so runtime String paths work.
+ Limits: `dl_call*` is integer/pointer words only — no float
+ args/returns (xmm untouched), no struct-by-value, at most 3
+ arguments, narrow returns not extended, wrong signature is
+ UB like a bad C cast, `dl_close` invalidates its symbols
+ and is explicit (no Drop). For wide signatures (e.g.
+ libpcre2-8 compile/match, 8 arguments) declare `extern
+ "C"` functions and link directly (`--link -lpcre2-8`); use
+ dl where runtime-optional loading is the point. Do not
+ redeclare `extern "C" dlopen` etc. alongside `use dl;`.
 
 ## 9. Targets and CLI
 

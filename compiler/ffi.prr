@@ -94,7 +94,6 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     es(g, str_ptr(":\n"));
   }
   es(g, str_ptr(" push %rdi\n push %rsi\n push %rdx\n push %rcx\n push %r8\n push %r9\n"));
-  if dir == 0 { es(g, str_ptr(" sub $8,%rsp\n")); }
   if dir == 1 { es(g, str_ptr(" sub $56,%rsp\n movq %xmm0,8(%rsp)\n movq %xmm1,16(%rsp)\n movq %xmm2,24(%rsp)\n movq %xmm3,32(%rsp)\n movq %xmm4,40(%rsp)\n movq %xmm5,48(%rsp)\n")); }
   let mut word: i64 = 0;
   let mut intidx: i64 = 0;
@@ -108,7 +107,7 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     if isfloat == 1 {
       if dir == 0 {
         es(g, str_ptr(" movq "));
-        en(g, (5 - word) * 8 + 8);
+        en(g, (5 - word) * 8);
         es(g, str_ptr("(%rsp),%xmm"));
         en(g, xmmidx);
         ec(g, 10);
@@ -130,7 +129,7 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
       while k < nwords {
         if dir == 0 {
           es(g, str_ptr(" mov "));
-          en(g, (5 - word) * 8 + 8);
+          en(g, (5 - word) * 8);
           es(g, str_ptr("(%rsp),"));
           emit_reg(g, intidx);
           ec(g, 10);
@@ -153,7 +152,9 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     i = i + 1;
   }
   if dir == 0 {
-    es(g, str_ptr(" xor %eax,%eax\n call "));
+    // SysV: rsp % 16 == 0 before call. Internal frames do not
+    // guarantee it (dlsym segfaulted on aligned SSE), so align.
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n xor %eax,%eax\n call "));
     emit_src(g, off, ln);
     ec(g, 10);
     let rt: i64 = load64(fe, 19);
@@ -161,7 +162,7 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     if rt == 55 { es(g, str_ptr(" movq %xmm0,%rax\n")); }
     if rt == 8 { es(g, str_ptr(" mov %rdx,%r10\n")); }
     if rt != 30 { if rt != 55 { if rt != 8 { ffi_extend_rax(g, rt); } } }
-    es(g, str_ptr(" add $8,%rsp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"));
+    es(g, str_ptr(" mov %rbp,%rsp\n pop %rbp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"));
     if rt == 8 { es(g, str_ptr(" mov %r10,%rdx\n")); }
   }
   if dir == 1 {

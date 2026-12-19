@@ -24,6 +24,7 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
 | json | Json (জেসন/jeson) | json_new/parse/parse_string/root/error_pos/kind/is_null/is_bool/is_int/is_float/is_string/is_array/is_object/as_int/as_float/as_bool/as_string/key/len/at/get/stringify/clear/free (flat arena DOM, node index -1 invalid, kinds 0-6; depth cap 128, malformed -> false; i64 integral else f64, naive float parse, 15-digit stringify, no builder; জেসন_*/jeson_*) |
 | http | HttpRequest, HttpResponse (এইচটিটিপি_অনুরোধ/উত্তর, http_onurodh/http_uttor) | http_request_new/set_path/set_headers/set_body/set_port/set_post/set_tls/execute/clear/free, http_response_new/clear/free, http_status/body_len/body/header/parse_response, http_get/https_get (HTTP/1.1 GET/POST, custom headers, Content-Length + chunked, HTTPS via verified TlsClient; no redirects/cookies/compression/timeouts; এইচটিটিপি_*/http_*) |
+| dl (opt-in, NOT in `use std;`) | — | dl_open/dl_open_flags/dl_open_self/dl_open_string, dl_sym/dl_sym_string, dl_close, dl_error_into, dl_rtld_lazy/now/local/global, unsafe dl_call0..3 (লাইব্রেরি_খোলো/চিহ্ন/বন্ধ/ভুল_লেখো/ডাক০..৩, dl_kholo/chinno/bondho/bhul_lekho/dak0..3); `use dl;` + `--link -lc`, dynamically linked PIE only — default static build cannot dlopen |
 | safety | Pin<P>, PhantomData<T>, PhantomFn<T>, PhantomPinned, Cell<T> | pin_mut/pin_get_mut (Unpin-checked)/pin_as_ref/pin_box_new/pin_box_get, phantom_data/phantom_fn/phantom_pinned, cell_new/get/set (পিন/ছায়াডেটা/ছায়াকাজ/ছায়াপিন/ঘর, pin/chhaya_data/chhaya_pin/ghor) |
 
 Owner fields are `priv`/`gopon`/`গোপন`: safe code cannot
@@ -136,11 +137,15 @@ Tests: `sh tests/websocket.sh` (node fixture, both
 compilers, stage2 == stage3).
 
 Threads: `thread_spawn(worker, arg)` / `suta_chalu` /
-`সুতা_চালু` is a compiler form in both compilers with a basic
-Send/Sync check — worker must be a safe
-`fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64` defined before use;
-`&i64`, `&mut`, `&Vec`/other structs, struct-by-value and unsafe
-workers are trilingual compile errors. Spawn returns a control
+`সুতা_চালু` is a compiler form in both compilers with a derived
+Send/Sync check — worker must be a safe fn defined before use
+taking one scalar (i64/bool/f64) or `&T` with `T: Sync`
+(`&Atomic`/`&Mutex`/`&Channel`/`&i64`/`&String`/Sync bundle
+structs accept; bundle config+Atomic+Channel into one struct
+for parallel search — see `tests/cases/thread_share_*.prr`);
+`&mut`, `&Cell`, `&Vec`, struct-by-value, closure and unsafe
+workers are trilingual compile errors. No scoped threads: join
+before freeing/mutating anything a worker borrows. Spawn returns a control
 handle for `Thread.ctl`; join waits (futex + cleartid) and returns
 `Option<i64>`, detach leaks stack+control. Mutex is futex-based,
 channel is a bounded MPMC i64 ring (send blocks when full, recv
