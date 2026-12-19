@@ -11,7 +11,11 @@ fuzz plus release-surface consistency. Stage2 == stage3
 byte-identical (assembly and ELF) is part of the suite.
 
 "Memory-safe as Rust" is the measured target. This document is
-not a machine-checked proof and does not claim full Polonius.
+not a machine-checked proof of either compiler and does not
+claim full Polonius. Since step48 the abstract origin-subset /
+outlives / loan-liveness rules have a machine-checked finite
+model (§8): exhaustive over small finite graphs, but not
+connected to the compiler implementations.
 
 ## 1. Safety invariants (safe code)
 
@@ -93,10 +97,13 @@ under-count), moved flag, partial-move top-field mask, scope depth.
   borrow of a local rejects; a caller borrow is tied to its source;
   dangling is checked by scope depth at let/assign/field-assign.
 
-Not claimed: origin subset/outlives constraint solving (Polonius),
-holder targets beyond 4, borrow stored via struct-literal/ctor
-into a pre-existing outer owner (dangling check gap), pinning for
-later holder args (`f(&mut x, r)` order).
+Not claimed: full Polonius (origin subset/outlives solving over
+holder-target origin sets landed step46d, §7; its abstract rules
+are finite-model-checked since step48, §8, but neither compiler
+implementation is machine-checked), holder targets beyond 4,
+borrow stored via struct-literal/ctor into a pre-existing outer
+owner (dangling check gap), pinning for later holder args
+(`f(&mut x, r)` order).
 
 ## 3. Move and Drop
 
@@ -180,7 +187,9 @@ language surface and limits live in LANGUAGE.md.
   `&self`+other-refs elision rule, and validation that the actual
   returned origin outlives the declared return lifetime. This is
   Polonius-style subset/outlives solving over those origin sets,
-  not full Polonius and not machine-checked. Loop-borrowed
+  not full Polonius; the abstract rules are finite-model-checked
+  (§8), the compiler implementation is not machine-checked.
+  Loop-borrowed
   variables are pre-demoted to their shadow slot at declaration,
   removing the step44 demotion gate and its stale-sync miscompile
   (`&mut` in a loop now accumulates correctly).
@@ -220,3 +229,67 @@ language surface and limits live in LANGUAGE.md.
   functions in each language section; the natural position broke
   `use std;` under stage1 (unknown name at the spliced site, root
   cause unknown).
+
+## 8. Polonius finite model checker (step48 slice A)
+
+`tests/cases/polonius48_{en,bn,banglish}.prr` is a Pirbaba
+program that exhaustively model-checks the abstract rules of
+§2/§7 over small finite universes. It is compiled by both
+compilers (stage0 glob in `tests/run.sh`, stage1 and
+single-binary lists, plus the explicit `tests/polonius48.sh`
+gate inside `tests/conformance.sh`, including a negative
+control: shortening the S1 oracle path bound 3 -> 2 must fail
+with code 1). Exit 42 = all checks pass; any other exit code
+identifies the failing check (table below). Runtime is about
+one second of CPU per run.
+
+**What this is:** a machine-checked finite model of the rules
+as stated here. Solver = Warshall / fixpoint iteration as the
+compilers conceptually compute; oracle = explicit simple-path
+enumeration (path length <= n-1, which suffices on n nodes) or
+an independently encoded spec table. Enumeration counts and
+non-vacuity counts (how many instances are nontrivial) are
+asserted exactly, so a vacuous loop cannot pass.
+
+**What this is not:** a proof of the stage0 or stage1 compiler.
+No facts (origins, loans, CFG edges, liveness) are extracted
+from either compiler, the checker never calls them, and there
+is no refinement argument connecting the model to the
+implementations. It therefore does not close the §2/§7
+implementation limits: conservative textual fallback, holder
+targets cap at 4 (modelled in S7 as conservative overflow, not
+removed), top-level-field granularity, one tracked lifetime
+per variable, call-site/return variance unchecked, pinning for
+later holder args, reborrow parent suspension, drop check, and
+borrow-across-await are all outside or only abstractly inside
+the model. Instances are finite (<= 4 origins/points, truncated
+borrow counts 0..3 in S7); the checker verifies those instances
+only and makes no inductive claim for larger universes.
+
+Model definitions: edge `a -> b` in S1/S2/S5 means origin `a`
+outlives origin `b` (`'a: 'b`), so a loan contained in `a` may
+be used as `b` and containment propagates `a -> b`. In S3/S4
+edge `q -> s` is a CFG successor edge; a loan is live at `q`
+iff a use point is reachable from `q` (S4: with no kill point —
+reassignment/shadowing — strictly before the use; a use at the
+kill point itself counts). Error (S5) at point `p` iff some
+origin containing some loan is live at `p` while that loan is
+invalidated at `p`; origin liveness is an enumerated input
+there because S3 checks its computation separately.
+
+| Section | Universe (all instances) | Checked | Codes |
+|---|---|---|---|
+| S1 outlives closure | 4 origins, all 2^16 relations; 1,048,576 single-edge additions; 65,520 nontrivial closures | Warshall closure == path oracle; reflexive, edge-containing, transitive, minimal decomposition; SCC equivalence vs oracle; variance acceptance read off closure/SCC masks (covariant `bit(r[a],b)`, invariant `bit(s[a],b)`, contravariant `bit(r[b],a)`); idempotence; addition monotonicity + exact update `f[a] = r[a] ∪ (r[v] if a reaches u)` | 1-9 |
+| S2 contains-loan | 3 origins x 3 loans, all 2^9 outlives x 2^9 initial contains = 262,144; 228,960 propagate | fixpoint propagation == path-union oracle; closed under edges; covers initial; every propagated loan has a predecessor witness | 11-15 |
+| S3 loan liveness | 4 CFG points, all 2^16 CFGs x 2^4 use masks = 1,048,576; 827,392 live != use; 4,194,304 use additions | backward fixpoint == reachable-use oracle; predecessor closure; minimality; dead characterization; adding a use grows live by exactly the points reaching it | 21-26 |
+| S4 liveness + kill | 3 points, 2^9 CFGs x 2^3 use x 2^3 kill = 32,768; kill changes outcome in 10,752 | fixpoint == kill-free-path oracle; killed non-use point is dead; kill only shrinks liveness vs no-kill | 31-34 |
+| S5 error rule | 2 origins, 2 loans, 3 points: 2^4 x 2^4 x 2^6 x 2^6 = 1,048,576; 792,640 with an error | solver contains+error == oracle contains+error | 41-43 |
+| S6 conflict matrix | kind {shared, mut} x place {whole, field0, field1}, ordered pairs x liveness = 144; actions {read, write, move, borrow-shared, borrow-mut} = 180 | rule formulation == spec tables; symmetry; shared+shared never conflicts; disjoint fields never conflict; dead loan never conflicts | 51-54 |
+| S7 joins + holder cap | join states (moved, shared 0..3, mut 0..3): all 32^3 triples; partial-move masks 8^3; origin sets 16^3; holder subsets of 5 referents, all 32x32 pairs | join is commutative/idempotent/associative least upper bound (moved OR, counts max; mask/origin union); recorded holder set covers actual, exact up to 4, full set at 5, monotone | 61-66 |
+| tables | all 4-bit mask pairs | bit/or tables match arithmetic definitions | 90 |
+
+Closing the remaining gap would require extracting the actual
+origin/loan/CFG facts from both compilers (or a verified
+translation of their checker state) and checking the
+implementations against this model — not done here, and the
+1.0 gate verdict is unchanged (GATE_1_0.md, NOT_READY).

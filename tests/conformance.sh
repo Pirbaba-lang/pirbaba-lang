@@ -13,6 +13,9 @@ SEED=${2:-424242}
 echo "== conformance: full suite =="
 sh tests/run.sh
 
+echo "== conformance: Polonius finite model checker (step48) =="
+sh tests/polonius48.sh
+
 echo "== conformance: deep fuzz ($ITERS iterations, seed $SEED) =="
 sh tests/fuzz.sh "$ITERS" "$SEED"
 
@@ -35,6 +38,9 @@ check "release ships LANGUAGE.md" scripts/release.sh "LANGUAGE.md"
 check "release ships STABILITY.md" scripts/release.sh "STABILITY.md"
 check "release ships GATE_1_0.md" scripts/release.sh "GATE_1_0.md"
 check "soundness model present" SOUNDNESS.md "not a machine-checked proof"
+check "finite model checker documented" SOUNDNESS.md "machine-checked finite model"
+check "finite model checker in spec" LANGUAGE.md "polonius48"
+check "finite model checker in gate" GATE_1_0.md "finite model checker"
 check "release ships SOUNDNESS.md" scripts/release.sh "SOUNDNESS.md"
 [ "$fail" = 0 ] || { echo "== conformance FAILED (surface) =="; exit 1; }
 echo "== conformance passed (suite + deep fuzz + surface) =="

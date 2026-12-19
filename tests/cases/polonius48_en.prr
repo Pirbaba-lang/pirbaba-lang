@@ -1,0 +1,963 @@
+// step48 Polonius finite model checker (slice A).
+// Executable exhaustive check of the ABSTRACT origin-subset /
+// outlives / loan-liveness rules (SOUNDNESS.md section 8).
+// This is a machine-checked finite model, NOT a proof of the
+// stage0/stage1 compiler implementations: no facts are extracted
+// from either compiler and this program does not call them.
+// Encoding: a relation on n <= 4 items is row masks; row a is a
+// 4-bit mask of successors. In S1/S2/S5 edge a -> b means origin
+// a outlives origin b ('a: 'b), so a loan in a may be used as b.
+// In S3/S4 edge q -> s is a CFG successor edge.
+// Solver = Warshall / fixpoint iteration. Oracle = explicit
+// simple-path enumeration (length <= n - 1) or a spec table.
+// Exit 42 iff every check passes; any other code identifies the
+// failing section/check (table in SOUNDNESS.md section 8).
+// The language has no bitwise operators in general expressions,
+// so 4-bit bit/or tables are built and verified against plain
+// arithmetic definitions before any section runs. bt[m * 4 + i]
+// reads bit i of mask m; or4(o0, o1, o2, o3, x, y) is x union y.
+
+fn pow2(n: i64) -> i64 {
+  let mut r: i64 = 1;
+  let mut i: i64 = 0;
+  while i < n { r = r * 2; i = i + 1; }
+  return r;
+}
+
+fn bitn(m: i64, i: i64) -> i64 {
+  return (m / pow2(i)) % 2;
+}
+
+fn popn(m: i64, n: i64) -> i64 {
+  let mut c: i64 = 0;
+  let mut i: i64 = 0;
+  while i < n { c = c + bitn(m, i); i = i + 1; }
+  return c;
+}
+
+fn subsetn(a: i64, b: i64, n: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < n {
+    if bitn(a, i) == 1 {
+      if bitn(b, i) == 0 { return 0; }
+    }
+    i = i + 1;
+  }
+  return 1;
+}
+
+// or4: union of two 4-bit masks via tables o0..o3, where table
+// oq holds rows x in [4q, 4q+4) at index (x - 4q) * 16 + y.
+fn or4(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], x: i64, y: i64) -> i64 {
+  if x < 4 { return o0[x * 16 + y]; }
+  if x < 8 { return o1[(x - 4) * 16 + y]; }
+  if x < 12 { return o2[(x - 8) * 16 + y]; }
+  return o3[(x - 12) * 16 + y];
+}
+
+fn subset4(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], x: i64, y: i64) -> i64 {
+  if or4(o0, o1, o2, o3, x, y) == y { return 1; }
+  return 0;
+}
+
+fn and4(bt: &[i64; 64], x: i64, y: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 4 {
+    if bt[x * 4 + i] * bt[y * 4 + i] == 1 { r = r + pow2(i); }
+    i = i + 1;
+  }
+  return r;
+}
+
+// S1: origin outlives closure. All 2^16 relations on 4 origins
+// (self-loops included). Solver Warshall closure vs oracle
+// explicit paths of length <= 3; reflexivity, edge containment,
+// transitivity, minimal decomposition, SCC equivalence,
+// variance predicates (covariant / invariant / contravariant
+// acceptance vs oracle reachability), idempotence, and for
+// every single-edge addition: monotonicity plus the exact
+// update rule f[a] = r[a] union (r[v] when a reaches u).
+fn s1(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut oracle_path_max_s1: i64 = 3;
+  let mut graphs: i64 = 0;
+  let mut additions: i64 = 0;
+  let mut nontriv: i64 = 0;
+  let mut mask: i64 = 0;
+  while mask < 65536 {
+    let mut e: [i64; 4] = [0, 0, 0, 0];
+    let mut mm: i64 = mask;
+    let mut a: i64 = 0;
+    while a < 4 { e[a] = mm % 16; mm = mm / 16; a = a + 1; }
+    let mut r: [i64; 4] = [0, 0, 0, 0];
+    r[0] = or4(o0, o1, o2, o3, e[0], 1);
+    r[1] = or4(o0, o1, o2, o3, e[1], 2);
+    r[2] = or4(o0, o1, o2, o3, e[2], 4);
+    r[3] = or4(o0, o1, o2, o3, e[3], 8);
+    let mut k: i64 = 0;
+    while k < 4 {
+      a = 0;
+      while a < 4 {
+        if bt[r[a] * 4 + k] == 1 { r[a] = or4(o0, o1, o2, o3, r[a], r[k]); }
+        a = a + 1;
+      }
+      k = k + 1;
+    }
+    let mut o: [i64; 4] = [0, 0, 0, 0];
+    a = 0;
+    while a < 4 {
+      let mut reach: i64 = or4(o0, o1, o2, o3, e[a], pow2(a));
+      let mut frontier: i64 = e[a];
+      let mut len: i64 = 1;
+      while len < oracle_path_max_s1 {
+        let mut nxt: i64 = 0;
+        let mut x: i64 = 0;
+        while x < 4 {
+          if bt[frontier * 4 + x] == 1 { nxt = or4(o0, o1, o2, o3, nxt, e[x]); }
+          x = x + 1;
+        }
+        reach = or4(o0, o1, o2, o3, reach, nxt);
+        frontier = nxt;
+        len = len + 1;
+      }
+      o[a] = reach;
+      a = a + 1;
+    }
+    a = 0;
+    while a < 4 {
+      if r[a] != o[a] { return 1; }
+      a = a + 1;
+    }
+    if r[0] + r[1] + r[2] + r[3] != 15 { nontriv = nontriv + 1; }
+    a = 0;
+    while a < 4 {
+      if bt[r[a] * 4 + a] != 1 { return 2; }
+      if subset4(o0, o1, o2, o3, e[a], r[a]) != 1 { return 2; }
+      let mut b: i64 = 0;
+      while b < 4 {
+        if bt[r[a] * 4 + b] == 1 {
+          if subset4(o0, o1, o2, o3, r[b], r[a]) != 1 { return 3; }
+          if a != b {
+            if bt[e[a] * 4 + b] == 0 {
+              let mut found: i64 = 0;
+              let mut c: i64 = 0;
+              while c < 4 {
+                if c != b {
+                  if bt[r[a] * 4 + c] + bt[e[c] * 4 + b] == 2 { found = 1; }
+                }
+                c = c + 1;
+              }
+              if found != 1 { return 4; }
+            }
+          }
+        }
+        b = b + 1;
+      }
+      a = a + 1;
+    }
+    // Variance acceptance is read off these masks: covariant
+    // accept(a, b) = bit(r[a], b), invariant accept(a, b) =
+    // bit(s[a], b), contravariant accept(a, b) = bit(r[b], a).
+    // r == o (code 1) and s == so (code 5) therefore check all
+    // three predicates against oracle reachability.
+    let mut s: [i64; 4] = [0, 0, 0, 0];
+    let mut so: [i64; 4] = [0, 0, 0, 0];
+    a = 0;
+    while a < 4 {
+      let mut b: i64 = 0;
+      while b < 4 {
+        if bt[r[a] * 4 + b] * bt[r[b] * 4 + a] == 1 { s[a] = s[a] + pow2(b); }
+        if bt[o[a] * 4 + b] * bt[o[b] * 4 + a] == 1 { so[a] = so[a] + pow2(b); }
+        b = b + 1;
+      }
+      if s[a] != so[a] { return 5; }
+      a = a + 1;
+    }
+    a = 0;
+    while a < 4 {
+      if bt[s[a] * 4 + a] != 1 { return 6; }
+      let mut b: i64 = 0;
+      while b < 4 {
+        if bt[s[a] * 4 + b] != bt[s[b] * 4 + a] { return 6; }
+        if bt[s[a] * 4 + b] == 1 {
+          if subset4(o0, o1, o2, o3, s[b], s[a]) != 1 { return 6; }
+        }
+        b = b + 1;
+      }
+      a = a + 1;
+    }
+    let mut r2: [i64; 4] = [0, 0, 0, 0];
+    r2[0] = r[0]; r2[1] = r[1]; r2[2] = r[2]; r2[3] = r[3];
+    k = 0;
+    while k < 4 {
+      a = 0;
+      while a < 4 {
+        if bt[r2[a] * 4 + k] == 1 { r2[a] = or4(o0, o1, o2, o3, r2[a], r2[k]); }
+        a = a + 1;
+      }
+      k = k + 1;
+    }
+    a = 0;
+    while a < 4 {
+      if r2[a] != r[a] { return 7; }
+      a = a + 1;
+    }
+    let mut u: i64 = 0;
+    while u < 4 {
+      let mut v: i64 = 0;
+      while v < 4 {
+        let mut e2: [i64; 4] = [0, 0, 0, 0];
+        e2[0] = e[0]; e2[1] = e[1]; e2[2] = e[2]; e2[3] = e[3];
+        if bt[e2[u] * 4 + v] == 0 { e2[u] = e2[u] + pow2(v); }
+        let mut rr: [i64; 4] = [0, 0, 0, 0];
+        rr[0] = or4(o0, o1, o2, o3, e2[0], 1);
+        rr[1] = or4(o0, o1, o2, o3, e2[1], 2);
+        rr[2] = or4(o0, o1, o2, o3, e2[2], 4);
+        rr[3] = or4(o0, o1, o2, o3, e2[3], 8);
+        k = 0;
+        while k < 4 {
+          a = 0;
+          while a < 4 {
+            if bt[rr[a] * 4 + k] == 1 { rr[a] = or4(o0, o1, o2, o3, rr[a], rr[k]); }
+            a = a + 1;
+          }
+          k = k + 1;
+        }
+        a = 0;
+        while a < 4 {
+          if subset4(o0, o1, o2, o3, r[a], rr[a]) != 1 { return 8; }
+          let mut f: i64 = r[a];
+          if bt[r[a] * 4 + u] == 1 { f = or4(o0, o1, o2, o3, f, r[v]); }
+          if rr[a] != f { return 8; }
+          a = a + 1;
+        }
+        additions = additions + 1;
+        v = v + 1;
+      }
+      u = u + 1;
+    }
+    graphs = graphs + 1;
+    mask = mask + 1;
+  }
+  if graphs != 65536 { return 9; }
+  if additions != 1048576 { return 9; }
+  if nontriv != 65520 { return 9; }
+  return 0;
+}
+
+// S2: origin-contains-loan propagation. All outlives relations
+// on 3 origins (2^9) times all initial contains relations
+// (3 origins x 3 loans, 2^9). Solver fixpoint propagation
+// along outlives edges vs oracle union over origins that reach
+// the target by a path of length <= 2.
+fn s2(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut count: i64 = 0;
+  let mut propagated: i64 = 0;
+  let mut em: i64 = 0;
+  while em < 512 {
+    let mut e: [i64; 4] = [0, 0, 0, 0];
+    let mut mm: i64 = em;
+    let mut a: i64 = 0;
+    while a < 3 { e[a] = mm % 8; mm = mm / 8; a = a + 1; }
+    let mut reach: [i64; 4] = [0, 0, 0, 0];
+    a = 0;
+    while a < 3 {
+      let mut rr: i64 = or4(o0, o1, o2, o3, e[a], pow2(a));
+      let mut x: i64 = 0;
+      while x < 3 {
+        if bt[e[a] * 4 + x] == 1 { rr = or4(o0, o1, o2, o3, rr, e[x]); }
+        x = x + 1;
+      }
+      reach[a] = rr;
+      a = a + 1;
+    }
+    let mut cm: i64 = 0;
+    while cm < 512 {
+      let mut c0: [i64; 4] = [0, 0, 0, 0];
+      mm = cm;
+      a = 0;
+      while a < 3 { c0[a] = mm % 8; mm = mm / 8; a = a + 1; }
+      let mut c: [i64; 4] = [0, 0, 0, 0];
+      c[0] = c0[0]; c[1] = c0[1]; c[2] = c0[2];
+      let mut iter: i64 = 0;
+      while iter < 3 {
+        a = 0;
+        while a < 3 {
+          let mut b: i64 = 0;
+          while b < 3 {
+            if bt[e[a] * 4 + b] == 1 { c[b] = or4(o0, o1, o2, o3, c[b], c[a]); }
+            b = b + 1;
+          }
+          a = a + 1;
+        }
+        iter = iter + 1;
+      }
+      a = 0;
+      while a < 3 {
+        let mut b: i64 = 0;
+        while b < 3 {
+          if bt[e[a] * 4 + b] == 1 {
+            if subset4(o0, o1, o2, o3, c[a], c[b]) != 1 { return 11; }
+          }
+          b = b + 1;
+        }
+        a = a + 1;
+      }
+      let mut co: [i64; 4] = [0, 0, 0, 0];
+      let mut b: i64 = 0;
+      while b < 3 {
+        a = 0;
+        while a < 3 {
+          if bt[reach[a] * 4 + b] == 1 { co[b] = or4(o0, o1, o2, o3, co[b], c0[a]); }
+          a = a + 1;
+        }
+        b = b + 1;
+      }
+      b = 0;
+      while b < 3 {
+        if c[b] != co[b] { return 12; }
+        if subset4(o0, o1, o2, o3, c0[b], c[b]) != 1 { return 13; }
+        let mut pred_union: i64 = 0;
+        a = 0;
+        while a < 3 {
+          if a != b {
+            if bt[e[a] * 4 + b] == 1 {
+              pred_union = or4(o0, o1, o2, o3, pred_union, c[a]);
+            }
+          }
+          a = a + 1;
+        }
+        if subset4(o0, o1, o2, o3, c[b], or4(o0, o1, o2, o3, c0[b], pred_union)) != 1 {
+          return 14;
+        }
+        b = b + 1;
+      }
+      if c[0] + c[1] * 8 + c[2] * 64 != c0[0] + c0[1] * 8 + c0[2] * 64 {
+        propagated = propagated + 1;
+      }
+      count = count + 1;
+      cm = cm + 1;
+    }
+    em = em + 1;
+  }
+  if count != 262144 { return 15; }
+  if propagated != 228960 { return 15; }
+  return 0;
+}
+
+// S3: CFG loan liveness. All CFG relations on 4 points (2^16)
+// times all use masks (2^4). Solver backward fixpoint over
+// predecessor rows vs oracle: q is live iff some use point is
+// reachable from q by a path of length <= 3. Also predecessor
+// closure, minimality (live non-use point has a live successor),
+// dead characterization, and exact growth when one use point is
+// added (live set grows by exactly the points reaching it; the
+// augmented use mask is itself enumerated, so solver equality
+// for it is checked in its own iteration).
+fn s3(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut count: i64 = 0;
+  let mut diff: i64 = 0;
+  let mut mono: i64 = 0;
+  let mut gm: i64 = 0;
+  while gm < 65536 {
+    let mut succ: [i64; 4] = [0, 0, 0, 0];
+    let mut mm: i64 = gm;
+    let mut q: i64 = 0;
+    while q < 4 { succ[q] = mm % 16; mm = mm / 16; q = q + 1; }
+    let mut reach: [i64; 4] = [0, 0, 0, 0];
+    let mut pred: [i64; 4] = [0, 0, 0, 0];
+    let mut predreach: [i64; 4] = [0, 0, 0, 0];
+    q = 0;
+    while q < 4 {
+      let mut rr: i64 = or4(o0, o1, o2, o3, succ[q], pow2(q));
+      let mut frontier: i64 = succ[q];
+      let mut len: i64 = 1;
+      while len < 3 {
+        let mut nxt: i64 = 0;
+        let mut x: i64 = 0;
+        while x < 4 {
+          if bt[frontier * 4 + x] == 1 { nxt = or4(o0, o1, o2, o3, nxt, succ[x]); }
+          x = x + 1;
+        }
+        rr = or4(o0, o1, o2, o3, rr, nxt);
+        frontier = nxt;
+        len = len + 1;
+      }
+      reach[q] = rr;
+      let mut s: i64 = 0;
+      while s < 4 {
+        if bt[succ[q] * 4 + s] == 1 { pred[s] = pred[s] + pow2(q); }
+        if bt[rr * 4 + s] == 1 { predreach[s] = predreach[s] + pow2(q); }
+        s = s + 1;
+      }
+      q = q + 1;
+    }
+    let mut use_mask: i64 = 0;
+    while use_mask < 16 {
+      let mut live: i64 = use_mask;
+      let mut changed: i64 = 1;
+      let mut iter: i64 = 0;
+      while iter < 4 {
+        if changed == 1 {
+          let mut nl: i64 = live;
+          let mut s: i64 = 0;
+          while s < 4 {
+            if bt[live * 4 + s] == 1 { nl = or4(o0, o1, o2, o3, nl, pred[s]); }
+            s = s + 1;
+          }
+          if nl == live { changed = 0; }
+          live = nl;
+        }
+        iter = iter + 1;
+      }
+      if changed != 0 { return 21; }
+      let mut lo: i64 = 0;
+      let mut u: i64 = 0;
+      while u < 4 {
+        if bt[use_mask * 4 + u] == 1 { lo = or4(o0, o1, o2, o3, lo, predreach[u]); }
+        u = u + 1;
+      }
+      if live != lo { return 22; }
+      let mut pred_live: i64 = 0;
+      let mut s: i64 = 0;
+      while s < 4 {
+        if bt[live * 4 + s] == 1 { pred_live = or4(o0, o1, o2, o3, pred_live, pred[s]); }
+        s = s + 1;
+      }
+      if subset4(o0, o1, o2, o3, pred_live, live) != 1 { return 23; }
+      if subset4(o0, o1, o2, o3, use_mask, live) != 1 { return 24; }
+      if subset4(o0, o1, o2, o3, live, or4(o0, o1, o2, o3, use_mask, pred_live)) != 1 {
+        return 24;
+      }
+      u = 0;
+      while u < 4 {
+        let mut use2: i64 = or4(o0, o1, o2, o3, use_mask, pow2(u));
+        let mut lo2: i64 = 0;
+        let mut w: i64 = 0;
+        while w < 4 {
+          if bt[use2 * 4 + w] == 1 { lo2 = or4(o0, o1, o2, o3, lo2, predreach[w]); }
+          w = w + 1;
+        }
+        if subset4(o0, o1, o2, o3, live, lo2) != 1 { return 25; }
+        if lo2 != or4(o0, o1, o2, o3, live, predreach[u]) { return 25; }
+        mono = mono + 1;
+        u = u + 1;
+      }
+      if live != use_mask { diff = diff + 1; }
+      count = count + 1;
+      use_mask = use_mask + 1;
+    }
+    gm = gm + 1;
+  }
+  if count != 1048576 { return 26; }
+  if diff != 827392 { return 26; }
+  if mono != 4194304 { return 26; }
+  return 0;
+}
+
+// S4: liveness with kill (reassignment / shadowing). All CFG
+// relations on 3 points (2^9) times all use masks (2^3) times
+// all kill masks (2^3). Semantics: live(q) iff use(q), or q is
+// not killed and some successor is live; a use at the kill
+// point itself still counts (use before kill). Oracle: explicit
+// paths of length <= 2 with no kill point before the use point.
+fn s4(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut count: i64 = 0;
+  let mut diff: i64 = 0;
+  let mut killdiff: i64 = 0;
+  let mut gm: i64 = 0;
+  while gm < 512 {
+    let mut succ: [i64; 4] = [0, 0, 0, 0];
+    let mut mm: i64 = gm;
+    let mut q: i64 = 0;
+    while q < 3 { succ[q] = mm % 8; mm = mm / 8; q = q + 1; }
+    let mut use_mask: i64 = 0;
+    while use_mask < 8 {
+      let mut nokill: i64 = use_mask;
+      let mut niter: i64 = 0;
+      while niter < 4 {
+        let mut nl: i64 = nokill;
+        q = 0;
+        while q < 3 {
+          if and4(bt, succ[q], nokill) != 0 { nl = or4(o0, o1, o2, o3, nl, pow2(q)); }
+          q = q + 1;
+        }
+        nokill = nl;
+        niter = niter + 1;
+      }
+      let mut kill: i64 = 0;
+      while kill < 8 {
+        let mut live: i64 = use_mask;
+        let mut changed: i64 = 1;
+        let mut iter: i64 = 0;
+        while iter < 4 {
+          if changed == 1 {
+            let mut nl: i64 = live;
+            q = 0;
+            while q < 3 {
+              if bt[kill * 4 + q] == 0 {
+                if and4(bt, succ[q], live) != 0 { nl = or4(o0, o1, o2, o3, nl, pow2(q)); }
+              }
+              q = q + 1;
+            }
+            if nl == live { changed = 0; }
+            live = nl;
+          }
+          iter = iter + 1;
+        }
+        let mut lo: i64 = 0;
+        q = 0;
+        while q < 3 {
+          let mut ok: i64 = bt[use_mask * 4 + q];
+          if bt[kill * 4 + q] == 0 {
+            let mut s: i64 = 0;
+            while s < 3 {
+              if bt[succ[q] * 4 + s] + bt[use_mask * 4 + s] == 2 { ok = 1; }
+              if bt[succ[q] * 4 + s] == 1 {
+                if bt[kill * 4 + s] == 0 {
+                  let mut t: i64 = 0;
+                  while t < 3 {
+                    if bt[succ[s] * 4 + t] + bt[use_mask * 4 + t] == 2 { ok = 1; }
+                    t = t + 1;
+                  }
+                }
+              }
+              s = s + 1;
+            }
+          }
+          if ok == 1 { lo = lo + pow2(q); }
+          if bt[kill * 4 + q] == 1 {
+            if bt[use_mask * 4 + q] == 0 {
+              if bt[live * 4 + q] != 0 { return 32; }
+            }
+          }
+          q = q + 1;
+        }
+        if live != lo { return 31; }
+        if subset4(o0, o1, o2, o3, live, nokill) != 1 { return 33; }
+        if live != use_mask { diff = diff + 1; }
+        if live != nokill { killdiff = killdiff + 1; }
+        count = count + 1;
+        kill = kill + 1;
+      }
+      use_mask = use_mask + 1;
+    }
+    gm = gm + 1;
+  }
+  if count != 32768 { return 34; }
+  if diff != 9984 { return 34; }
+  if killdiff != 10752 { return 34; }
+  return 0;
+}
+
+// S5: combined Polonius error rule. 2 origins, 2 loans,
+// 3 points: all outlives relations (2^4) x all initial
+// contains (2^4) x all origin-live-at-point relations (2^6)
+// x all loan-invalidated-at-point relations (2^6). Error at p
+// iff some origin o contains some loan l, o is live at p, and
+// l is invalidated at p. Origin liveness itself is S3's job;
+// here it is an exhaustively enumerated input relation.
+// Solver propagates contains by fixpoint; oracle recomputes
+// contains by path and the error mask from oracle contains.
+fn s5(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut count: i64 = 0;
+  let mut errcnt: i64 = 0;
+  let mut em: i64 = 0;
+  while em < 16 {
+    let mut e: [i64; 4] = [0, 0, 0, 0];
+    let mut mm: i64 = em;
+    let mut a: i64 = 0;
+    while a < 2 { e[a] = mm % 4; mm = mm / 4; a = a + 1; }
+    let mut reach: [i64; 4] = [0, 0, 0, 0];
+    reach[0] = or4(o0, o1, o2, o3, e[0], 1);
+    reach[1] = or4(o0, o1, o2, o3, e[1], 2);
+    let mut cm: i64 = 0;
+    while cm < 16 {
+      let mut c0: [i64; 4] = [0, 0, 0, 0];
+      mm = cm;
+      a = 0;
+      while a < 2 { c0[a] = mm % 4; mm = mm / 4; a = a + 1; }
+      let mut c: [i64; 4] = [0, 0, 0, 0];
+      c[0] = c0[0]; c[1] = c0[1];
+      let mut iter: i64 = 0;
+      while iter < 3 {
+        a = 0;
+        while a < 2 {
+          let mut b: i64 = 0;
+          while b < 2 {
+            if bt[e[a] * 4 + b] == 1 { c[b] = or4(o0, o1, o2, o3, c[b], c[a]); }
+            b = b + 1;
+          }
+          a = a + 1;
+        }
+        iter = iter + 1;
+      }
+      let mut co: [i64; 4] = [0, 0, 0, 0];
+      let mut b: i64 = 0;
+      while b < 2 {
+        a = 0;
+        while a < 2 {
+          if bt[reach[a] * 4 + b] == 1 { co[b] = or4(o0, o1, o2, o3, co[b], c0[a]); }
+          a = a + 1;
+        }
+        b = b + 1;
+      }
+      if c[0] != co[0] { return 41; }
+      if c[1] != co[1] { return 41; }
+      let mut lm: i64 = 0;
+      while lm < 64 {
+        let mut ol: [i64; 4] = [0, 0, 0, 0];
+        ol[0] = lm % 8;
+        ol[1] = (lm / 8) % 8;
+        let mut im: i64 = 0;
+        while im < 64 {
+          let mut inv: [i64; 4] = [0, 0, 0, 0];
+          inv[0] = im % 8;
+          inv[1] = (im / 8) % 8;
+          let mut err: i64 = 0;
+          let mut oo: i64 = 0;
+          while oo < 2 {
+            let mut loan: i64 = 0;
+            while loan < 2 {
+              if bt[c[oo] * 4 + loan] == 1 {
+                err = or4(o0, o1, o2, o3, err, and4(bt, ol[oo], inv[loan]));
+              }
+              loan = loan + 1;
+            }
+            oo = oo + 1;
+          }
+          let mut eo: i64 = 0;
+          oo = 0;
+          while oo < 2 {
+            let mut loan: i64 = 0;
+            while loan < 2 {
+              if bt[co[oo] * 4 + loan] == 1 {
+                eo = or4(o0, o1, o2, o3, eo, and4(bt, ol[oo], inv[loan]));
+              }
+              loan = loan + 1;
+            }
+            oo = oo + 1;
+          }
+          if err != eo { return 42; }
+          if err != 0 { errcnt = errcnt + 1; }
+          count = count + 1;
+          im = im + 1;
+        }
+        lm = lm + 1;
+      }
+      cm = cm + 1;
+    }
+    em = em + 1;
+  }
+  if count != 1048576 { return 43; }
+  if errcnt != 792640 { return 43; }
+  return 0;
+}
+
+// S6: shared-XOR-mutable conflict matrix. Loan kind 0 = shared,
+// 1 = mutable. Place 0 = whole variable, 1 = field 0,
+// 2 = field 1 (disjoint top-level fields do not overlap).
+// Solver is the rule formulation; oracle is a spec table whose
+// bit ((k1*2+k2)*3+p1)*3+p2 is the both-live conflict verdict,
+// and per action (0 read, 1 write, 2 move, 3 borrow-shared,
+// 4 borrow-mutable) bit (kind*3+p1)*3+p2 of the action table
+// is the live-loan conflict verdict for that action on place p2
+// against an existing loan of the given kind on place p1.
+fn overlap(p: i64, q: i64) -> i64 {
+  if p == 0 { return 1; }
+  if q == 0 { return 1; }
+  if p == q { return 1; }
+  return 0;
+}
+
+fn conflict_pair(k1: i64, p1: i64, k2: i64, p2: i64, live1: i64, live2: i64) -> i64 {
+  if live1 * live2 == 0 { return 0; }
+  if overlap(p1, p2) == 0 { return 0; }
+  if k1 + k2 >= 1 { return 1; }
+  return 0;
+}
+
+fn action_conflict(act: i64, kind: i64, p1: i64, p2: i64, live: i64) -> i64 {
+  if live == 0 { return 0; }
+  if overlap(p1, p2) == 0 { return 0; }
+  if act == 0 {
+    if kind == 1 { return 1; }
+    return 0;
+  }
+  if act == 3 {
+    if kind == 1 { return 1; }
+    return 0;
+  }
+  return 1;
+}
+
+fn s6(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut pair_table: i64 = 47202614784;
+  let mut action_table: [i64; 5] = [179712, 180063, 180063, 179712, 180063];
+  let mut pair_checks: i64 = 0;
+  let mut action_checks: i64 = 0;
+  let mut k1: i64 = 0;
+  while k1 < 2 {
+    let mut k2: i64 = 0;
+    while k2 < 2 {
+      let mut p1: i64 = 0;
+      while p1 < 3 {
+        let mut p2: i64 = 0;
+        while p2 < 3 {
+          let mut idx: i64 = ((k1 * 2 + k2) * 3 + p1) * 3 + p2;
+          let mut live1: i64 = 0;
+          while live1 < 2 {
+            let mut live2: i64 = 0;
+            while live2 < 2 {
+              let mut want: i64 = bitn(pair_table, idx) * live1 * live2;
+              if conflict_pair(k1, p1, k2, p2, live1, live2) != want { return 51; }
+              if conflict_pair(k1, p1, k2, p2, live1, live2) != conflict_pair(k2, p2, k1, p1, live2, live1) {
+                return 52;
+              }
+              if k1 + k2 == 0 {
+                if conflict_pair(k1, p1, k2, p2, live1, live2) != 0 { return 52; }
+              }
+              if overlap(p1, p2) == 0 {
+                if conflict_pair(k1, p1, k2, p2, live1, live2) != 0 { return 52; }
+              }
+              pair_checks = pair_checks + 1;
+              live2 = live2 + 1;
+            }
+            live1 = live1 + 1;
+          }
+          p2 = p2 + 1;
+        }
+        p1 = p1 + 1;
+      }
+      k2 = k2 + 1;
+    }
+    k1 = k1 + 1;
+  }
+  let mut act: i64 = 0;
+  while act < 5 {
+    let mut kind: i64 = 0;
+    while kind < 2 {
+      let mut p1: i64 = 0;
+      while p1 < 3 {
+        let mut p2: i64 = 0;
+        while p2 < 3 {
+          let mut idx: i64 = (kind * 3 + p1) * 3 + p2;
+          let mut live: i64 = 0;
+          while live < 2 {
+            let mut want: i64 = bitn(action_table[act], idx) * live;
+            if action_conflict(act, kind, p1, p2, live) != want { return 53; }
+            action_checks = action_checks + 1;
+            live = live + 1;
+          }
+          p2 = p2 + 1;
+        }
+        p1 = p1 + 1;
+      }
+      kind = kind + 1;
+    }
+    act = act + 1;
+  }
+  if pair_checks != 144 { return 54; }
+  if action_checks != 180 { return 54; }
+  return 0;
+}
+
+// S7: CFG join lattice and holder-target cap. Join state is
+// (moved 0/1, shared count 0..3, mutable count 0..3) encoded
+// moved + 2*shared + 8*mutable; join is componentwise max
+// (moved OR, counts max, step37/44). All 32^3 triples: join is
+// commutative, idempotent, associative, an upper bound, and
+// the least upper bound. Same lattice laws for partial-move
+// masks (3 fields, union join) and origin sets (4 origins,
+// union join). Holder cap: recorded target set of a subset of
+// 5 referents is exact up to 4 targets and the full set above
+// that (conservative overflow); recorded always covers actual
+// and is monotone in the actual set.
+fn moved_of(s: i64) -> i64 { return s % 2; }
+fn shared_of(s: i64) -> i64 { return (s / 2) % 4; }
+fn mut_of(s: i64) -> i64 { return s / 8; }
+
+fn max2(a: i64, b: i64) -> i64 {
+  if a >= b { return a; }
+  return b;
+}
+
+fn join_code(a: i64, b: i64) -> i64 {
+  return max2(moved_of(a), moved_of(b)) + 2 * max2(shared_of(a), shared_of(b)) + 8 * max2(mut_of(a), mut_of(b));
+}
+
+fn le_code(a: i64, b: i64) -> i64 {
+  if moved_of(a) > moved_of(b) { return 0; }
+  if shared_of(a) > shared_of(b) { return 0; }
+  if mut_of(a) > mut_of(b) { return 0; }
+  return 1;
+}
+
+fn cap5(m: i64) -> i64 {
+  if popn(m, 5) <= 4 { return m; }
+  return 31;
+}
+
+fn s7(o0: &[i64; 64], o1: &[i64; 64], o2: &[i64; 64], o3: &[i64; 64], bt: &[i64; 64]) -> i64 {
+  let mut triples: i64 = 0;
+  let mut a: i64 = 0;
+  while a < 32 {
+    if join_code(a, a) != a { return 61; }
+    if join_code(a, 0) != a { return 61; }
+    let mut b: i64 = 0;
+    while b < 32 {
+      let mut j: i64 = join_code(a, b);
+      if j != join_code(b, a) { return 61; }
+      if le_code(a, j) != 1 { return 61; }
+      if le_code(b, j) != 1 { return 61; }
+      let mut c: i64 = 0;
+      while c < 32 {
+        if join_code(j, c) != join_code(a, join_code(b, c)) { return 62; }
+        if le_code(a, c) * le_code(b, c) == 1 {
+          if le_code(j, c) != 1 { return 62; }
+        }
+        triples = triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  if triples != 32768 { return 66; }
+  let mut mask_triples: i64 = 0;
+  a = 0;
+  while a < 8 {
+    let mut b: i64 = 0;
+    while b < 8 {
+      let mut j: i64 = or4(o0, o1, o2, o3, a, b);
+      if j != or4(o0, o1, o2, o3, b, a) { return 63; }
+      if subset4(o0, o1, o2, o3, a, j) != 1 { return 63; }
+      if subset4(o0, o1, o2, o3, b, j) != 1 { return 63; }
+      let mut c: i64 = 0;
+      while c < 8 {
+        if or4(o0, o1, o2, o3, j, c) != or4(o0, o1, o2, o3, a, or4(o0, o1, o2, o3, b, c)) {
+          return 63;
+        }
+        if subset4(o0, o1, o2, o3, a, c) * subset4(o0, o1, o2, o3, b, c) == 1 {
+          if subset4(o0, o1, o2, o3, j, c) != 1 { return 63; }
+        }
+        mask_triples = mask_triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  if mask_triples != 512 { return 66; }
+  let mut origin_triples: i64 = 0;
+  a = 0;
+  while a < 16 {
+    if or4(o0, o1, o2, o3, a, a) != a { return 64; }
+    if or4(o0, o1, o2, o3, a, 0) != a { return 64; }
+    let mut b: i64 = 0;
+    while b < 16 {
+      let mut j: i64 = or4(o0, o1, o2, o3, a, b);
+      if subset4(o0, o1, o2, o3, a, j) != 1 { return 64; }
+      if subset4(o0, o1, o2, o3, b, j) != 1 { return 64; }
+      let mut c: i64 = 0;
+      while c < 16 {
+        if subset4(o0, o1, o2, o3, a, c) * subset4(o0, o1, o2, o3, b, c) == 1 {
+          if subset4(o0, o1, o2, o3, j, c) != 1 { return 64; }
+        }
+        origin_triples = origin_triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  if origin_triples != 4096 { return 66; }
+  let mut cap_pairs: i64 = 0;
+  a = 0;
+  while a < 32 {
+    if subsetn(a, cap5(a), 5) != 1 { return 65; }
+    if popn(a, 5) <= 4 {
+      if cap5(a) != a { return 65; }
+    }
+    if popn(a, 5) == 5 {
+      if cap5(a) != 31 { return 65; }
+    }
+    let mut b: i64 = 0;
+    while b < 32 {
+      if subsetn(a, b, 5) == 1 {
+        if subsetn(cap5(a), cap5(b), 5) != 1 { return 65; }
+      }
+      cap_pairs = cap_pairs + 1;
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  if cap_pairs != 1024 { return 66; }
+  return 0;
+}
+
+fn main() -> i64 {
+  let mut bt: [i64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let mut o0: [i64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let mut o1: [i64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let mut o2: [i64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let mut o3: [i64; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let mut x: i64 = 0;
+  while x < 16 {
+    let mut i: i64 = 0;
+    while i < 4 {
+      bt[x * 4 + i] = bitn(x, i);
+      i = i + 1;
+    }
+    let mut y: i64 = 0;
+    while y < 16 {
+      let mut val: i64 = 0;
+      i = 0;
+      while i < 4 {
+        if bitn(x, i) + bitn(y, i) >= 1 { val = val + pow2(i); }
+        i = i + 1;
+      }
+      if x < 4 { o0[x * 16 + y] = val; }
+      if x >= 4 {
+        if x < 8 { o1[(x - 4) * 16 + y] = val; }
+      }
+      if x >= 8 {
+        if x < 12 { o2[(x - 8) * 16 + y] = val; }
+      }
+      if x >= 12 { o3[(x - 12) * 16 + y] = val; }
+      y = y + 1;
+    }
+    x = x + 1;
+  }
+  x = 0;
+  while x < 16 {
+    let mut y: i64 = 0;
+    while y < 16 {
+      let mut i: i64 = 0;
+      while i < 4 {
+        if bt[or4(&o0, &o1, &o2, &o3, x, y) * 4 + i] != max2(bitn(x, i), bitn(y, i)) {
+          return 90;
+        }
+        if bt[x * 4 + i] != bitn(x, i) { return 90; }
+        i = i + 1;
+      }
+      y = y + 1;
+    }
+    x = x + 1;
+  }
+  let mut code: i64 = s1(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  code = s2(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  code = s3(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  code = s4(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  code = s5(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  code = s6(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  code = s7(&o0, &o1, &o2, &o3, &bt);
+  if code != 0 { return code; }
+  return 42;
+}

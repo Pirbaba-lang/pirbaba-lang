@@ -366,8 +366,11 @@ Checked in **both** compilers, diagnostics trilingual with
   reference parameters and an elided reference return ties the
   return to `self`; otherwise an elided return needs exactly one
   reference parameter. Outlives bounds are solved transitively
-  (origin subset/outlives, Polonius-style but not machine-checked
-  and not full Polonius): the actual returned origin must outlive
+  (origin subset/outlives, Polonius-style, not full Polonius;
+  the abstract rules are exhaustively finite-model-checked by
+  `tests/cases/polonius48_{en,bn,banglish}.prr`, SOUNDNESS.md
+  §8, but neither compiler implementation is machine-checked):
+  the actual returned origin must outlive
   the declared return lifetime. Variance is checked on let/assign
   of a bare holder into a lifetime-annotated destination:
   `&T`/`PhantomData<T>` covariant, `&mut T`/`Cell<T>` invariant,
@@ -423,8 +426,12 @@ and disjoint top-level field borrows (`&p.x` + `&mut p.y`) accept
 holder-target origin sets (transitive outlives closure, actual
 returned origin validated) and loop-borrow pre-demotion (the
 step44 demotion gate and its stale-sync miscompile are gone;
-loop-declared holders release normally). It is still not full
-Polonius and not machine-checked: conservative textual fallback
+loop-declared holders release normally). Step48 adds an
+executable exhaustive finite model checker for the abstract
+origin/outlives/loan-liveness rules (`polonius48` trilingual
+cases, wired into `tests/conformance.sh`; SOUNDNESS.md §8) —
+a machine-checked finite model, not a compiler proof. It is
+still not full Polonius: conservative textual fallback
 for structural surprise / later same-name shadows / inline
 expansion / defer re-parse, nested-field granularity is top-level
 only, and holder targets cap at 4 (overflow leaks borrow counts
