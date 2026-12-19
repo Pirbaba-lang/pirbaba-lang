@@ -78,11 +78,83 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   passes f64 bits in GPRs, so f64 works as
   struct field, enum/Option/Result payload, generic argument,
   closure capture/param/return, async param/return and
-  `&f64`/`&mut f64`. Deferred: `[f64; N]` arrays, `Map<f64, V>`
-  keys, match on f64, f32, target-subset float (rejected).
+  `&f64`/`&mut f64`. Deferred: `Map<f64, V>` keys, match on f64,
+  target-subset float (rejected).
   Std: `print_f64`/`println_f64` (fixed 6 decimals, scientific
   outside 0.0001..1e12, NaN/inf; not shortest round-trip) and
   `parse_f64 -> Option<f64>`, trilingual mirrors in `std/io`.
+- Step46b scalar/composite types, both compilers 1:1:1.
+  Integer types `i8 i16 i32 u8 u16 u32 u64 usize isize`
+  (Banglish `songkhya8/16/32`, `osongkhya8/16/32/64`,
+  `akarsongkhya`, `chinhoakarsongkhya`; Bangla `সংখ্যা৮/১৬/৩২`,
+  `অসংখ্যা৮/১৬/৩২/৬৪`, `আকারসংখ্যা`, `চিহ্নআকারসংখ্যা`) are
+  distinct from `i64` and each other: arithmetic/comparison is
+  same-kind only, mixed kinds reject. An integer literal that
+  fits coerces at let/argument/return/field/element position
+  (`let x: i8 = 42;`); an out-of-range literal or a non-literal
+  `i64` expression rejects (use `cast::<i8>(v)`). Arithmetic
+  traps on overflow/underflow (exit 101), including `u64`/
+  `usize` carry and unsigned multiply/divide; `u64`/`usize`
+  compare unsigned. Casts between integer kinds wrap/truncate
+  to the target width (`cast::<i8>(300) == 44`,
+  `cast::<u8>(-1) == 255`); widening sign-extends signed and
+  zero-extends unsigned sources. `usize`/`isize` are 64-bit.
+  `f32`/`doshomik32`/`দশমিক৩২` is IEEE-754 binary32, distinct
+  from `f64`: `+ - * /`, unary `-`, comparisons via SSE single
+  ops, never traps, no `%`, no mixed f32/f64 arithmetic; a
+  float literal in f32 position rounds to binary32.
+  `cast::<f32>`/`cast::<f64>` convert (round-to-nearest);
+  int<->f32 casts follow the f64 rules (saturate, NaN->0).
+  `f32_bits`/`doshomik32_bit`/`দশমিক৩২_বিট` and
+  `bits_f32`/`bit_doshomik32`/`বিট_দশমিক৩২` are bitcasts.
+  `char`/`akkhor`/`অক্ষর` is one Unicode scalar value.
+  Literals `'a'`, `'অ'`, `'\n'`, `'\u{1F600}'` (escapes
+  `\n \t \r \0 \\ \' \" \u{...}`); multi-scalar, surrogate and
+  out-of-range literals reject. Comparisons only, no char
+  arithmetic. `char_code`/`akkhor_code`/`অক্ষর_কোড` gives the
+  codepoint, `char_of`/`akkhor_hote`/`অক্ষর_হতে` traps on an
+  invalid codepoint, `char_from_code`/`akkhor_code_hote`/
+  `অক্ষর_কোড_হতে` returns `Option<char>`; cast to `char`
+  validates the same way. Std String/`&str` UTF-8:
+  `string_char_count`, `string_char_at -> Option<char>`
+  (nth char, O(n) scan), `string_push_char` (UTF-8 encode),
+  `str_char_count`, `str_char_at`, with Bangla/Banglish mirrors
+  (`নিজলেখা_অক্ষর_গণনা`, `নিজলেখা_অক্ষর`, `অক্ষর_যোগ`,
+  `লেখা_অক্ষর_গণনা`, `লেখা_অক্ষর`; `nijlekha_akkhor_gonona`,
+  `nijlekha_akkhor`, `akkhor_jog`, `lekha_akkhor_gonona`,
+  `lekha_akkhor`). Invalid UTF-8 bytes count as one U+FFFD
+  char each, advancing one byte.
+  Tuples `(i64, bool)`, unit `()`, 1-tuple `(i64,)`; literals
+  `(42, true)`, lane access `t.0`/`t.1` (Bangla digits too),
+  destructuring `let (a, b) = t;` / `let mut (a, b) = ...`.
+  Up to 8 elements; tuple values move like structs (not Copy),
+  may be parameters, returns, fields and payloads.
+  Slices `&[T]` / `&mut [T]` (`&bodlano [T]`, `&বদলানো [T]`)
+  are ptr+len fat values: `&arr` / `&mut arr` from an array,
+  `vec_slice(&v)` / `vec_slice_mut(&mut v)` from a `Vec<T>`
+  (Banglish `vec_tukro`/`vec_tukro_bodlano`, Bangla
+  `ভেক্টর_টুকরো`/`ভেক্টর_টুকরো_বদলানো`), `s.len()` /
+  `s.doirgho()` / `s.দৈর্ঘ্য()`, bounds-checked `s[i]`
+  (trap 101 out of bounds), `s[i] = v` through `&mut [T]`
+  only, `&mut [T]` coerces to `&[T]`, slice parameters and
+  returns with the usual borrow/dangling checks (returning a
+  slice of a local rejects). Bare `[T]` without `&` rejects.
+  Arrays may now have scalar element types (`[u8; 3]`,
+  `[char; N]`, `[f32; N]`, `[bool; N]`, `[f64; N]`).
+  SIMD `i64x4`/`songkhya64x4`/`সংখ্যা৬৪x৪` and
+  `f64x2`/`doshomik64x2`/`দশমিক৬৪x২`: constructors
+  `i64x4(a,b,c,d)` / `f64x2(x,y)`, lane access `.0`..`.3`,
+  lane assignment, `+ - *` (`f64x2` also `/`). Codegen is
+  real SSE: `paddq`/`psubq` for i64x4 add/sub, packed
+  `addpd/subpd/mulpd/divpd` for f64x2, `movdqu` load/store;
+  i64x4 multiply is scalar lane `imul` with overflow trap
+  (SSE2 has no 64-bit lane multiply). No SIMD comparisons,
+  shuffle or horizontal ops. Limits: no `&i8`/`&char`/`&f32`
+  references yet (raw pointers to them work), no generic
+  element type inside tuple/slice (`(T, bool)`, `&[T]` in a
+  generic fn), no subslice syntax, tuple/slice/SIMD are
+  non-Copy, closure/fn-value/async scalar sets unchanged,
+  target-subset backends reject the new types.
 - Raw pointers `*mut T` / `*const T` (step41; `*bodlano T` /
   `*sthir T`, `*বদলানো T` / `*স্থির T`; bare `*T` is an error).
   Pointee: i64/bool/f64/struct/enum/Option/Result/type-param/

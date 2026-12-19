@@ -1,0 +1,116 @@
+use string;
+use vec;
+fn tup_ret(x: i64) -> (i64, i64) { return (x, x + 1); }
+fn tup_arg(t: (i64, bool)) -> i64 { if t.1 { return t.0; } return 0; }
+fn slice_sum(s: &[i64]) -> i64 {
+  let mut i: i64 = 0;
+  let mut acc: i64 = 0;
+  while i < s.len() { acc = acc + s[i]; i = i + 1; }
+  return acc;
+}
+fn slice_first(s: &[u8]) -> u8 { return s[0]; }
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  // tuple
+  let t: (i64, bool) = (10, true);
+  total = total + tup_arg(t);
+  let (a, b) = tup_ret(5);
+  total = total + a + b;
+  let u: () = ();
+  let one: (i64,) = (7,);
+  total = total + one.0;
+  let nested: ((i64, i64), i64) = ((1, 2), 3);
+  total = total + nested.0.1 + nested.1;
+  // slice from array
+  let mut arr: [i64; 4] = [1, 2, 3, 4];
+  let s: &[i64] = &arr;
+  total = total + slice_sum(s);
+  let sm: &mut [i64] = &mut arr;
+  sm[0] = 100;
+  total = total + arr[0] - 100;
+  let barr: [u8; 3] = [9, 8, 7];
+  let bs: &[u8] = &barr;
+  total = total + cast::<i64>(slice_first(bs)) - 9;
+  // slice from vec
+  let mut v: Vec<i64> = vec_new::<i64>();
+  let vi: i64 = vec_init(&mut v);
+  let p1: i64 = vec_push(&mut v, 20);
+  let p2: i64 = vec_push(&mut v, 22);
+  let vs: &[i64] = vec_slice(&v);
+  if vs.len() != 2 { return 30; }
+  if slice_sum(vs) != 42 { return 31; }
+  let vsm: &mut [i64] = vec_slice_mut(&mut v);
+  vsm[0] = 21;
+  let vs2: &[i64] = vec_slice(&v);
+  if vs2[0] != 21 { return 32; }
+  // char
+  let c1: char = 'a';
+  let c2: char = '\n';
+  let c3: char = 'অ';
+  let c4: char = '\u{1F600}';
+  if char_code(c1) != 97 { return 1; }
+  if char_code(c2) != 10 { return 2; }
+  if char_code(c3) != 2437 { return 3; }
+  if char_code(c4) != 128512 { return 4; }
+  if c1 < c3 { total = total + 1; }
+  let oc: Option<char> = char_from_code(98);
+  match oc { Some(vv) => { if vv != 'b' { return 5; } } None => { return 6; } }
+  let oc2: Option<char> = char_from_code(55296);
+  match oc2 { Some(vv) => { return 7; } None => { total = total + 1; } }
+  // String chars (UTF-8 decode/encode)
+  let mut st: String = string_new();
+  let sa: bool = string_push_str(&mut st, "aঅ😀");
+  if string_len(&st) != 8 { return 33; }
+  if string_char_count(&st) != 3 { return 34; }
+  let sc1: Option<char> = string_char_at(&st, 1);
+  match sc1 { Some(cc) => { if cc != 'অ' { return 35; } } None => { return 36; } }
+  let sb: bool = string_push_char(&mut st, 'অ');
+  if string_len(&st) != 11 { return 37; }
+  if string_char_count(&st) != 4 { return 38; }
+  if str_char_count("aঅ😀") != 3 { return 39; }
+  let sc2: Option<char> = str_char_at("aঅ😀", 2);
+  match sc2 { Some(cc) => { if char_code(cc) != 128512 { return 40; } } None => { return 41; } }
+  // ints
+  let i8v: i8 = -5;
+  let i16v: i16 = 1000;
+  let i32v: i32 = 70000;
+  let u8v: u8 = 200;
+  let u16v: u16 = 60000;
+  let u32v: u32 = 4000000000;
+  let u64v: u64 = cast::<u64>(0 - 1);
+  let usv: usize = 123;
+  let isv: isize = -123;
+  if cast::<i64>(i8v) != -5 { return 8; }
+  if cast::<i64>(i16v + 1) != 1001 { return 9; }
+  if cast::<i64>(i32v) != 70000 { return 10; }
+  if cast::<i64>(u8v + 55) != 255 { return 11; }
+  if cast::<i64>(u16v) != 60000 { return 12; }
+  if cast::<u64>(u32v) != 4000000000 { return 13; }
+  if u64v < 1 { return 14; }
+  if u64v / 2 != cast::<u64>(9223372036854775807) { return 15; }
+  if cast::<i64>(usv) != 123 { return 16; }
+  if cast::<i64>(isv) != -123 { return 17; }
+  let trunc8: i8 = cast::<i8>(300);
+  if cast::<i64>(trunc8) != 44 { return 18; }
+  let truncu: u8 = cast::<u8>(0 - 1);
+  if cast::<i64>(truncu) != 255 { return 19; }
+  // f32
+  let f: f32 = 1.5;
+  let f2: f32 = f * 2.0 + 0.5;
+  if f2 != 3.5 { return 20; }
+  if cast::<f64>(f) != 1.5 { return 21; }
+  let f3: f32 = cast::<f32>(2.25);
+  if cast::<i64>(f3) != 2 { return 22; }
+  if f32_bits(1.0) != 1065353216 { return 23; }
+  if bits_f32(1065353216) != 1.0 { return 24; }
+  // SIMD
+  let sv: i64x4 = i64x4(1, 2, 3, 4) + i64x4(10, 20, 30, 40);
+  if sv.0 + sv.1 + sv.2 + sv.3 != 110 { return 25; }
+  let sv2: i64x4 = sv * i64x4(1, 1, 1, 1);
+  if sv2.3 != 44 { return 26; }
+  let fv: f64x2 = f64x2(1.0, 2.0) + f64x2(0.5, 0.25);
+  if fv.0 != 1.5 { return 27; }
+  if fv.1 != 2.25 { return 28; }
+  if total != 45 { return total; }
+  return 42;
+}

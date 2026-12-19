@@ -1,0 +1,1 @@
+fn main() -> i64 { let a: u64 = cast::<u64>(0 - 1); let b: u64 = a + 1; return cast::<i64>(b); }

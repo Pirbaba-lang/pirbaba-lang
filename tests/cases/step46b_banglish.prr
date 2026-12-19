@@ -1,0 +1,106 @@
+byabohar string;
+byabohar vec;
+kaj tup_ret(x: songkhya) -> (songkhya, songkhya) { ferot (x, x + 1); }
+kaj tup_arg(t: (songkhya, bul)) -> songkhya { jodi t.1 { ferot t.0; } ferot 0; }
+kaj slice_sum(s: &[songkhya]) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano acc: songkhya = 0;
+  jotokkhon i < s.doirgho() { acc = acc + s[i]; i = i + 1; }
+  ferot acc;
+}
+kaj slice_first(s: &[osongkhya8]) -> osongkhya8 { ferot s[0]; }
+kaj mul() -> songkhya {
+  dhoro bodlano total: songkhya = 0;
+  dhoro t: (songkhya, bul) = (10, sotto);
+  total = total + tup_arg(t);
+  dhoro (a, b) = tup_ret(5);
+  total = total + a + b;
+  dhoro u: () = ();
+  dhoro one: (songkhya,) = (7,);
+  total = total + one.0;
+  dhoro nested: ((songkhya, songkhya), songkhya) = ((1, 2), 3);
+  total = total + nested.0.1 + nested.1;
+  dhoro bodlano arr: [songkhya; 4] = [1, 2, 3, 4];
+  dhoro s: &[songkhya] = &arr;
+  total = total + slice_sum(s);
+  dhoro sm: &bodlano [songkhya] = &bodlano arr;
+  sm[0] = 100;
+  total = total + arr[0] - 100;
+  dhoro barr: [osongkhya8; 3] = [9, 8, 7];
+  dhoro bs: &[osongkhya8] = &barr;
+  total = total + rupantor::<songkhya>(slice_first(bs)) - 9;
+  dhoro bodlano v: vektor<songkhya> = vektor_notun::<songkhya>();
+  dhoro vi: songkhya = vektor_shuru(&bodlano v);
+  dhoro p1: songkhya = vektor_dhokao(&bodlano v, 20);
+  dhoro p2: songkhya = vektor_dhokao(&bodlano v, 22);
+  dhoro vs: &[songkhya] = vec_tukro(&v);
+  jodi vs.doirgho() != 2 { ferot 30; }
+  jodi slice_sum(vs) != 42 { ferot 31; }
+  dhoro vsm: &bodlano [songkhya] = vec_tukro_bodlano(&bodlano v);
+  vsm[0] = 21;
+  dhoro vs2: &[songkhya] = vec_tukro(&v);
+  jodi vs2[0] != 21 { ferot 32; }
+  dhoro c1: akkhor = 'a';
+  dhoro c2: akkhor = '\n';
+  dhoro c3: akkhor = 'অ';
+  dhoro c4: akkhor = '\u{1F600}';
+  jodi akkhor_code(c1) != 97 { ferot 1; }
+  jodi akkhor_code(c2) != 10 { ferot 2; }
+  jodi akkhor_code(c3) != 2437 { ferot 3; }
+  jodi akkhor_code(c4) != 128512 { ferot 4; }
+  jodi c1 < c3 { total = total + 1; }
+  dhoro oc: bikolpo<akkhor> = akkhor_code_hote(98);
+  milao oc { kichu(vv) => { jodi vv != 'b' { ferot 5; } } nei => { ferot 6; } }
+  dhoro oc2: bikolpo<akkhor> = akkhor_code_hote(55296);
+  milao oc2 { kichu(vv) => { ferot 7; } nei => { total = total + 1; } }
+  dhoro bodlano st: nijlekha = nijlekha_notun();
+  dhoro sa: bul = lekha_jog(&bodlano st, "aঅ😀");
+  jodi nijlekha_akkhor_gonona(&st) != 3 { ferot 34; }
+  dhoro sc1: bikolpo<akkhor> = nijlekha_akkhor(&st, 1);
+  milao sc1 { kichu(cc) => { jodi cc != 'অ' { ferot 35; } } nei => { ferot 36; } }
+  dhoro sb: bul = akkhor_jog(&bodlano st, 'অ');
+  jodi nijlekha_akkhor_gonona(&st) != 4 { ferot 38; }
+  jodi lekha_akkhor_gonona("aঅ😀") != 3 { ferot 39; }
+  dhoro sc2: bikolpo<akkhor> = lekha_akkhor("aঅ😀", 2);
+  milao sc2 { kichu(cc) => { jodi akkhor_code(cc) != 128512 { ferot 40; } } nei => { ferot 41; } }
+  dhoro i8v: songkhya8 = -5;
+  dhoro i16v: songkhya16 = 1000;
+  dhoro i32v: songkhya32 = 70000;
+  dhoro u8v: osongkhya8 = 200;
+  dhoro u16v: osongkhya16 = 60000;
+  dhoro u32v: osongkhya32 = 4000000000;
+  dhoro u64v: osongkhya64 = rupantor::<osongkhya64>(0 - 1);
+  dhoro usv: akarsongkhya = 123;
+  dhoro isv: chinhoakarsongkhya = -123;
+  jodi rupantor::<songkhya>(i8v) != -5 { ferot 8; }
+  jodi rupantor::<songkhya>(i16v + 1) != 1001 { ferot 9; }
+  jodi rupantor::<songkhya>(i32v) != 70000 { ferot 10; }
+  jodi rupantor::<songkhya>(u8v + 55) != 255 { ferot 11; }
+  jodi rupantor::<songkhya>(u16v) != 60000 { ferot 12; }
+  jodi rupantor::<osongkhya64>(u32v) != 4000000000 { ferot 13; }
+  jodi u64v < 1 { ferot 14; }
+  jodi u64v / 2 != rupantor::<osongkhya64>(9223372036854775807) { ferot 15; }
+  jodi rupantor::<songkhya>(usv) != 123 { ferot 16; }
+  jodi rupantor::<songkhya>(isv) != -123 { ferot 17; }
+  dhoro trunc8: songkhya8 = rupantor::<songkhya8>(300);
+  jodi rupantor::<songkhya>(trunc8) != 44 { ferot 18; }
+  dhoro truncu: osongkhya8 = rupantor::<osongkhya8>(0 - 1);
+  jodi rupantor::<songkhya>(truncu) != 255 { ferot 19; }
+  dhoro f: doshomik32 = 1.5;
+  dhoro f2: doshomik32 = f * 2.0 + 0.5;
+  jodi f2 != 3.5 { ferot 20; }
+  jodi rupantor::<doshomik64>(f) != 1.5 { ferot 21; }
+  dhoro f3: doshomik32 = rupantor::<doshomik32>(2.25);
+  jodi rupantor::<songkhya>(f3) != 2 { ferot 22; }
+  jodi doshomik32_bit(1.0) != 1065353216 { ferot 23; }
+  jodi bit_doshomik32(1065353216) != 1.0 { ferot 24; }
+  dhoro sv: songkhya64x4 = songkhya64x4(1, 2, 3, 4) + songkhya64x4(10, 20, 30, 40);
+  jodi sv.0 + sv.1 + sv.2 + sv.3 != 110 { ferot 25; }
+  dhoro sv2: songkhya64x4 = sv * songkhya64x4(1, 1, 1, 1);
+  jodi sv2.3 != 44 { ferot 26; }
+  dhoro fv: doshomik64x2 = doshomik64x2(1.0, 2.0) + doshomik64x2(0.5, 0.25);
+  jodi fv.0 != 1.5 { ferot 27; }
+  jodi fv.1 != 2.25 { ferot 28; }
+  jodi total != 45 { ferot total; }
+  ferot 42;
+}

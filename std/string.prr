@@ -55,6 +55,121 @@ fn string_eq_str(s: &String, t: &str) -> bool {
 fn print_string(s: &String) -> i64 { return std_write_all(1, s.data, s.n); }
 fn println_string(s: &String) -> i64 { let a: i64 = print_string(s); let b: i64 = print("\n"); return a + b; }
 fn string_clear(s: &mut String) -> i64 { s.n = 0; return 0; }
+// step46 char: UTF-8 decode/encode. Invalid byte = one U+FFFD, advance 1.
+fn utf8_byte_at(data: i64, i: i64) -> i64 { unsafe { return load8(data, i); } }
+fn utf8_decode_at(data: i64, n: i64, i: i64) -> (i64, i64) {
+  unsafe {
+    let b0: i64 = utf8_byte_at(data, i);
+    if b0 < 128 { return (b0, 1); }
+    if b0 < 194 { return (65533, 1); }
+    if b0 < 224 {
+      if i + 1 >= n { return (65533, 1); }
+      let b1: i64 = utf8_byte_at(data, i + 1);
+      if b1 < 128 { return (65533, 1); }
+      if b1 > 191 { return (65533, 1); }
+      return ((b0 - 192) * 64 + (b1 - 128), 2);
+    }
+    if b0 < 240 {
+      if i + 2 >= n { return (65533, 1); }
+      let b1: i64 = utf8_byte_at(data, i + 1);
+      let b2: i64 = utf8_byte_at(data, i + 2);
+      if b1 < 128 { return (65533, 1); }
+      if b1 > 191 { return (65533, 1); }
+      if b2 < 128 { return (65533, 1); }
+      if b2 > 191 { return (65533, 1); }
+      let cp: i64 = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128);
+      if cp < 2048 { return (65533, 1); }
+      if cp >= 55296 { if cp <= 57343 { return (65533, 1); } }
+      return (cp, 3);
+    }
+    if b0 < 245 {
+      if i + 3 >= n { return (65533, 1); }
+      let b1: i64 = utf8_byte_at(data, i + 1);
+      let b2: i64 = utf8_byte_at(data, i + 2);
+      let b3: i64 = utf8_byte_at(data, i + 3);
+      if b1 < 128 { return (65533, 1); }
+      if b1 > 191 { return (65533, 1); }
+      if b2 < 128 { return (65533, 1); }
+      if b2 > 191 { return (65533, 1); }
+      if b3 < 128 { return (65533, 1); }
+      if b3 > 191 { return (65533, 1); }
+      let cp: i64 = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128);
+      if cp < 65536 { return (65533, 1); }
+      if cp > 1114111 { return (65533, 1); }
+      return (cp, 4);
+    }
+    return (65533, 1);
+  }
+}
+fn string_char_count(s: &String) -> i64 {
+  let mut i: i64 = 0;
+  let mut cnt: i64 = 0;
+  while i < s.n {
+    let (cp, adv) = utf8_decode_at(s.data, s.n, i);
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  return cnt;
+}
+fn string_char_at(s: &String, idx: i64) -> Option<char> {
+  if idx < 0 { return None; }
+  let mut i: i64 = 0;
+  let mut cnt: i64 = 0;
+  while i < s.n {
+    let (cp, adv) = utf8_decode_at(s.data, s.n, i);
+    if cnt == idx { return char_from_code(cp); }
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  return None;
+}
+fn string_push_char(s: &mut String, c: char) -> bool {
+  unsafe {
+  let cp: i64 = char_code(c);
+  if cp < 128 { return string_push_byte(s, cp); }
+  if cp < 2048 {
+    if string_push_byte(s, 192 + cp / 64) == false { return false; }
+    return string_push_byte(s, 128 + cp % 64);
+  }
+  if cp < 65536 {
+    if string_push_byte(s, 224 + cp / 4096) == false { return false; }
+    if string_push_byte(s, 128 + (cp / 64) % 64) == false { return false; }
+    return string_push_byte(s, 128 + cp % 64);
+  }
+  if string_push_byte(s, 240 + cp / 262144) == false { return false; }
+  if string_push_byte(s, 128 + (cp / 4096) % 64) == false { return false; }
+  if string_push_byte(s, 128 + (cp / 64) % 64) == false { return false; }
+  return string_push_byte(s, 128 + cp % 64);
+  }
+}
+fn str_char_count(t: &str) -> i64 {
+  let mut data: i64 = 0;
+  unsafe { data = str_ptr(t); }
+  let n: i64 = t.len();
+  let mut i: i64 = 0;
+  let mut cnt: i64 = 0;
+  while i < n {
+    let (cp, adv) = utf8_decode_at(data, n, i);
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  return cnt;
+}
+fn str_char_at(t: &str, idx: i64) -> Option<char> {
+  if idx < 0 { return None; }
+  let mut data: i64 = 0;
+  unsafe { data = str_ptr(t); }
+  let n: i64 = t.len();
+  let mut i: i64 = 0;
+  let mut cnt: i64 = 0;
+  while i < n {
+    let (cp, adv) = utf8_decode_at(data, n, i);
+    if cnt == idx { return char_from_code(cp); }
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  return None;
+}
 fn string_free(s: &mut String) -> i64 { let a: i64 = std_free(s.data); s.data = 0; s.n = 0; s.cap = 0; return a; }
 
 // step36 Drop: buffer freed at scope exit.
@@ -122,6 +237,122 @@ impl Drop for String {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.তথ্য); আমি.তথ্য = 0; আমি.আকার = 0; আমি.ধারণ = 0; ফেরত a; }
 }
 
+// step46 অক্ষর: UTF-8 ডিকোড/এনকোড। অবৈধ বাইট = একটি U+FFFD, ১ এগোয়।
+কাজ utf8_byte_bn(data: সংখ্যা, i: সংখ্যা) -> সংখ্যা { অনিরাপদ { ফেরত পড়ো৮(data, i); } }
+কাজ utf8_decode_bn(data: সংখ্যা, n: সংখ্যা, i: সংখ্যা) -> (সংখ্যা, সংখ্যা) {
+  অনিরাপদ {
+    ধরো b0: সংখ্যা = utf8_byte_bn(data, i);
+    যদি b0 < 128 { ফেরত (b0, 1); }
+    যদি b0 < 194 { ফেরত (65533, 1); }
+    যদি b0 < 224 {
+      যদি i + 1 >= n { ফেরত (65533, 1); }
+      ধরো b1: সংখ্যা = utf8_byte_bn(data, i + 1);
+      যদি b1 < 128 { ফেরত (65533, 1); }
+      যদি b1 > 191 { ফেরত (65533, 1); }
+      ফেরত ((b0 - 192) * 64 + (b1 - 128), 2);
+    }
+    যদি b0 < 240 {
+      যদি i + 2 >= n { ফেরত (65533, 1); }
+      ধরো b1: সংখ্যা = utf8_byte_bn(data, i + 1);
+      ধরো b2: সংখ্যা = utf8_byte_bn(data, i + 2);
+      যদি b1 < 128 { ফেরত (65533, 1); }
+      যদি b1 > 191 { ফেরত (65533, 1); }
+      যদি b2 < 128 { ফেরত (65533, 1); }
+      যদি b2 > 191 { ফেরত (65533, 1); }
+      ধরো cp: সংখ্যা = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128);
+      যদি cp < 2048 { ফেরত (65533, 1); }
+      যদি cp >= 55296 { যদি cp <= 57343 { ফেরত (65533, 1); } }
+      ফেরত (cp, 3);
+    }
+    যদি b0 < 245 {
+      যদি i + 3 >= n { ফেরত (65533, 1); }
+      ধরো b1: সংখ্যা = utf8_byte_bn(data, i + 1);
+      ধরো b2: সংখ্যা = utf8_byte_bn(data, i + 2);
+      ধরো b3: সংখ্যা = utf8_byte_bn(data, i + 3);
+      যদি b1 < 128 { ফেরত (65533, 1); }
+      যদি b1 > 191 { ফেরত (65533, 1); }
+      যদি b2 < 128 { ফেরত (65533, 1); }
+      যদি b2 > 191 { ফেরত (65533, 1); }
+      যদি b3 < 128 { ফেরত (65533, 1); }
+      যদি b3 > 191 { ফেরত (65533, 1); }
+      ধরো cp: সংখ্যা = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128);
+      যদি cp < 65536 { ফেরত (65533, 1); }
+      যদি cp > 1114111 { ফেরত (65533, 1); }
+      ফেরত (cp, 4);
+    }
+    ফেরত (65533, 1);
+  }
+}
+কাজ নিজলেখা_অক্ষর_গণনা(s: &নিজলেখা) -> সংখ্যা {
+  ধরো বদলানো i: সংখ্যা = 0;
+  ধরো বদলানো cnt: সংখ্যা = 0;
+  যতক্ষণ i < s.আকার {
+    ধরো (cp, adv) = utf8_decode_bn(s.তথ্য, s.আকার, i);
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ফেরত cnt;
+}
+কাজ নিজলেখা_অক্ষর(s: &নিজলেখা, idx: সংখ্যা) -> বিকল্প<অক্ষর> {
+  যদি idx < 0 { ফেরত নেই; }
+  ধরো বদলানো i: সংখ্যা = 0;
+  ধরো বদলানো cnt: সংখ্যা = 0;
+  যতক্ষণ i < s.আকার {
+    ধরো (cp, adv) = utf8_decode_bn(s.তথ্য, s.আকার, i);
+    যদি cnt == idx { ফেরত অক্ষর_কোড_হতে(cp); }
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ফেরত নেই;
+}
+কাজ অক্ষর_যোগ(s: &বদলানো নিজলেখা, c: অক্ষর) -> বুল {
+  অনিরাপদ {
+  ধরো cp: সংখ্যা = অক্ষর_কোড(c);
+  যদি cp < 128 { ফেরত বাইট_যোগ(s, cp); }
+  যদি cp < 2048 {
+    যদি বাইট_যোগ(s, 192 + cp / 64) == মিথ্যা { ফেরত মিথ্যা; }
+    ফেরত বাইট_যোগ(s, 128 + cp % 64);
+  }
+  যদি cp < 65536 {
+    যদি বাইট_যোগ(s, 224 + cp / 4096) == মিথ্যা { ফেরত মিথ্যা; }
+    যদি বাইট_যোগ(s, 128 + (cp / 64) % 64) == মিথ্যা { ফেরত মিথ্যা; }
+    ফেরত বাইট_যোগ(s, 128 + cp % 64);
+  }
+  যদি বাইট_যোগ(s, 240 + cp / 262144) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি বাইট_যোগ(s, 128 + (cp / 4096) % 64) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি বাইট_যোগ(s, 128 + (cp / 64) % 64) == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত বাইট_যোগ(s, 128 + cp % 64);
+  }
+}
+কাজ লেখা_অক্ষর_গণনা(t: &লেখা) -> সংখ্যা {
+  ধরো বদলানো data: সংখ্যা = 0;
+  অনিরাপদ { data = লেখাঠিকানা(t); }
+  ধরো n: সংখ্যা = t.দৈর্ঘ্য();
+  ধরো বদলানো i: সংখ্যা = 0;
+  ধরো বদলানো cnt: সংখ্যা = 0;
+  যতক্ষণ i < n {
+    ধরো (cp, adv) = utf8_decode_bn(data, n, i);
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ফেরত cnt;
+}
+কাজ লেখা_অক্ষর(t: &লেখা, idx: সংখ্যা) -> বিকল্প<অক্ষর> {
+  যদি idx < 0 { ফেরত নেই; }
+  ধরো বদলানো data: সংখ্যা = 0;
+  অনিরাপদ { data = লেখাঠিকানা(t); }
+  ধরো n: সংখ্যা = t.দৈর্ঘ্য();
+  ধরো বদলানো i: সংখ্যা = 0;
+  ধরো বদলানো cnt: সংখ্যা = 0;
+  যতক্ষণ i < n {
+    ধরো (cp, adv) = utf8_decode_bn(data, n, i);
+    যদি cnt == idx { ফেরত অক্ষর_কোড_হতে(cp); }
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ফেরত নেই;
+}
+
 kathamo nijlekha { gopon tottho: songkhya, gopon akar: songkhya, gopon dharon: songkhya }
 kaj nijlekha_notun() -> nijlekha { ferot nijlekha { tottho: 0, akar: 0, dharon: 0 }; }
 kaj nijlekha_shuru(s: &bodlano nijlekha) -> songkhya { s.tottho = 0; s.akar = 0; s.dharon = 0; ferot 0; }
@@ -180,4 +411,120 @@ kaj nijlekha_mukto(s: &bodlano nijlekha) -> songkhya { dhoro a: songkhya = mukto
 // step36 FeleDao: scope sheshe buffer mukto.
 bastobayon FeleDao jonno nijlekha {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.tottho); ami.tottho = 0; ami.akar = 0; ami.dharon = 0; ferot a; }
+}
+
+// step46 akkhor: UTF-8 decode/encode. Oboidho bait = ekta U+FFFD, 1 egoy.
+kaj utf8_byte_bl(data: songkhya, i: songkhya) -> songkhya { onirapod { ferot poro8(data, i); } }
+kaj utf8_decode_bl(data: songkhya, n: songkhya, i: songkhya) -> (songkhya, songkhya) {
+  onirapod {
+    dhoro b0: songkhya = utf8_byte_bl(data, i);
+    jodi b0 < 128 { ferot (b0, 1); }
+    jodi b0 < 194 { ferot (65533, 1); }
+    jodi b0 < 224 {
+      jodi i + 1 >= n { ferot (65533, 1); }
+      dhoro b1: songkhya = utf8_byte_bl(data, i + 1);
+      jodi b1 < 128 { ferot (65533, 1); }
+      jodi b1 > 191 { ferot (65533, 1); }
+      ferot ((b0 - 192) * 64 + (b1 - 128), 2);
+    }
+    jodi b0 < 240 {
+      jodi i + 2 >= n { ferot (65533, 1); }
+      dhoro b1: songkhya = utf8_byte_bl(data, i + 1);
+      dhoro b2: songkhya = utf8_byte_bl(data, i + 2);
+      jodi b1 < 128 { ferot (65533, 1); }
+      jodi b1 > 191 { ferot (65533, 1); }
+      jodi b2 < 128 { ferot (65533, 1); }
+      jodi b2 > 191 { ferot (65533, 1); }
+      dhoro cp: songkhya = (b0 - 224) * 4096 + (b1 - 128) * 64 + (b2 - 128);
+      jodi cp < 2048 { ferot (65533, 1); }
+      jodi cp >= 55296 { jodi cp <= 57343 { ferot (65533, 1); } }
+      ferot (cp, 3);
+    }
+    jodi b0 < 245 {
+      jodi i + 3 >= n { ferot (65533, 1); }
+      dhoro b1: songkhya = utf8_byte_bl(data, i + 1);
+      dhoro b2: songkhya = utf8_byte_bl(data, i + 2);
+      dhoro b3: songkhya = utf8_byte_bl(data, i + 3);
+      jodi b1 < 128 { ferot (65533, 1); }
+      jodi b1 > 191 { ferot (65533, 1); }
+      jodi b2 < 128 { ferot (65533, 1); }
+      jodi b2 > 191 { ferot (65533, 1); }
+      jodi b3 < 128 { ferot (65533, 1); }
+      jodi b3 > 191 { ferot (65533, 1); }
+      dhoro cp: songkhya = (b0 - 240) * 262144 + (b1 - 128) * 4096 + (b2 - 128) * 64 + (b3 - 128);
+      jodi cp < 65536 { ferot (65533, 1); }
+      jodi cp > 1114111 { ferot (65533, 1); }
+      ferot (cp, 4);
+    }
+    ferot (65533, 1);
+  }
+}
+kaj nijlekha_akkhor_gonona(s: &nijlekha) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano cnt: songkhya = 0;
+  jotokkhon i < s.akar {
+    dhoro (cp, adv) = utf8_decode_bl(s.tottho, s.akar, i);
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ferot cnt;
+}
+kaj nijlekha_akkhor(s: &nijlekha, idx: songkhya) -> bikolpo<akkhor> {
+  jodi idx < 0 { ferot nei; }
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano cnt: songkhya = 0;
+  jotokkhon i < s.akar {
+    dhoro (cp, adv) = utf8_decode_bl(s.tottho, s.akar, i);
+    jodi cnt == idx { ferot akkhor_code_hote(cp); }
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ferot nei;
+}
+kaj akkhor_jog(s: &bodlano nijlekha, c: akkhor) -> bul {
+  onirapod {
+  dhoro cp: songkhya = akkhor_code(c);
+  jodi cp < 128 { ferot bait_jog(s, cp); }
+  jodi cp < 2048 {
+    jodi bait_jog(s, 192 + cp / 64) == mittha { ferot mittha; }
+    ferot bait_jog(s, 128 + cp % 64);
+  }
+  jodi cp < 65536 {
+    jodi bait_jog(s, 224 + cp / 4096) == mittha { ferot mittha; }
+    jodi bait_jog(s, 128 + (cp / 64) % 64) == mittha { ferot mittha; }
+    ferot bait_jog(s, 128 + cp % 64);
+  }
+  jodi bait_jog(s, 240 + cp / 262144) == mittha { ferot mittha; }
+  jodi bait_jog(s, 128 + (cp / 4096) % 64) == mittha { ferot mittha; }
+  jodi bait_jog(s, 128 + (cp / 64) % 64) == mittha { ferot mittha; }
+  ferot bait_jog(s, 128 + cp % 64);
+  }
+}
+kaj lekha_akkhor_gonona(t: &lekha) -> songkhya {
+  dhoro bodlano data: songkhya = 0;
+  onirapod { data = lekha_thikana(t); }
+  dhoro n: songkhya = t.doirgho();
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano cnt: songkhya = 0;
+  jotokkhon i < n {
+    dhoro (cp, adv) = utf8_decode_bl(data, n, i);
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ferot cnt;
+}
+kaj lekha_akkhor(t: &lekha, idx: songkhya) -> bikolpo<akkhor> {
+  jodi idx < 0 { ferot nei; }
+  dhoro bodlano data: songkhya = 0;
+  onirapod { data = lekha_thikana(t); }
+  dhoro n: songkhya = t.doirgho();
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano cnt: songkhya = 0;
+  jotokkhon i < n {
+    dhoro (cp, adv) = utf8_decode_bl(data, n, i);
+    jodi cnt == idx { ferot akkhor_code_hote(cp); }
+    i = i + adv;
+    cnt = cnt + 1;
+  }
+  ferot nei;
 }
