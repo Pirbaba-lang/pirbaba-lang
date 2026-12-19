@@ -1,0 +1,677 @@
+use alloc;
+use io;
+use vec;
+use string;
+use env;
+// Pirbaba std: child processes (EN/BN/Banglish 1:1:1). Linux x86-64,
+// fork/execve/wait4 over raw syscalls; no shell is ever involved, so
+// arguments are passed verbatim (no quoting, globbing or pipes).
+// A program name containing '/' is executed directly; otherwise it
+// is searched in PATH from the merged environment (std/env overlay
+// included; default "/usr/local/bin:/usr/bin:/bin" when PATH is
+// unset, empty PATH element = current directory). The child
+// environment is the merged env snapshot, so env_set/env_remove are
+// visible to children spawned here. Exit status is the exit code
+// 0..255, or 128+signal when killed by a signal. Spawn/exec failure
+// is Err(-errno), reported accurately through a close-on-exec error
+// pipe (the child is always reaped on that path, no zombies).
+// Captured stdout is appended to the output String. Dropping an
+// unwaited Child closes its pipes and waits for it; kill first if
+// that is not wanted. Signal dispositions are inherited as-is.
+
+// ---- internal raw core (shared by the three public surfaces) ----
+// Resolve prog to a heap NUL-terminated path, or 0 with -errno in
+// out word 0.
+unsafe fn proc_i_resolve(prog: i64, plen: i64, outptr: i64) -> i64 {
+  if plen <= 0 { store64(outptr, 0, 0 - 22); return 0; }
+  let mut slash: i64 = 0;
+  let mut i: i64 = 0;
+  while i < plen { if load8(prog, i) == 47 { slash = 1; } i = i + 1; }
+  if slash == 1 {
+    let dup: i64 = env_i_dup(prog, plen);
+    if dup == 0 { store64(outptr, 0, 0 - 12); }
+    return dup;
+  }
+  let tmp: i64 = std_alloc(24);
+  if tmp == 0 { store64(outptr, 0, 0 - 12); return 0; }
+  store64(tmp, 0, 0);
+  store64(tmp, 1, 0);
+  store64(tmp, 2, 0);
+  let mut pathptr: i64 = str_ptr("/usr/local/bin:/usr/bin:/bin");
+  let mut pathlen: i64 = 28;
+  if env_i_get(str_ptr("PATH"), 4, tmp) == 1 {
+    pathptr = load64(tmp, 0);
+    pathlen = load64(tmp, 1);
+  }
+  let mut start: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let mut elen: i64 = 0;
+    let mut scanning: i64 = 1;
+    while scanning == 1 {
+      if start + elen >= pathlen { scanning = 0; }
+      if scanning == 1 { if load8(pathptr, start + elen) == 58 { scanning = 0; } }
+      if scanning == 1 { elen = elen + 1; }
+    }
+    let mut cand: i64 = 0;
+    if elen == 0 {
+      cand = std_alloc(plen + 3);
+      if cand != 0 {
+        store8(cand, 0, 46);
+        store8(cand, 1, 47);
+        let c: i64 = memcpy(cand + 2, prog, plen);
+        store8(cand, plen + 2, 0);
+      }
+    }
+    if elen > 0 {
+      cand = std_alloc(elen + 1 + plen + 1);
+      if cand != 0 {
+        let c2: i64 = memcpy(cand, pathptr + start, elen);
+        store8(cand, elen, 47);
+        let c3: i64 = memcpy(cand + elen + 1, prog, plen);
+        store8(cand, elen + 1 + plen, 0);
+      }
+    }
+    if cand == 0 {
+      let f: i64 = std_free(load64(tmp, 0));
+      let f2: i64 = std_free(tmp);
+      store64(outptr, 0, 0 - 12);
+      return 0;
+    }
+    if syscall(21, cand, 1, 0) == 0 {
+      let f3: i64 = std_free(load64(tmp, 0));
+      let f4: i64 = std_free(tmp);
+      return cand;
+    }
+    let f5: i64 = std_free(cand);
+    if start + elen >= pathlen { go = 0; }
+    start = start + elen + 1;
+  }
+  let f6: i64 = std_free(load64(tmp, 0));
+  let f7: i64 = std_free(tmp);
+  store64(outptr, 0, 0 - 2);
+  return 0;
+}
+// Build NULL-terminated argv: argv[0] is prog as given, then the
+// Vec<String> elements (data/n/cap words, 24-byte elements).
+// Returns array or 0 with -errno in out word 0.
+unsafe fn proc_i_argv_free(arr: i64, slots: i64) -> i64 {
+  if arr == 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < slots {
+    let p: i64 = load64(arr, i);
+    if p != 0 { let f: i64 = std_free(p); }
+    i = i + 1;
+  }
+  let f2: i64 = std_free(arr);
+  return 0;
+}
+unsafe fn proc_i_argv(prog: i64, plen: i64, vecptr: i64, outptr: i64) -> i64 {
+  let n: i64 = load64(vecptr, 1);
+  let data: i64 = load64(vecptr, 0);
+  let arr: i64 = std_alloc((n + 2) * 8);
+  if arr == 0 { store64(outptr, 0, 0 - 12); return 0; }
+  let mut i: i64 = 0;
+  while i < n + 2 { store64(arr, i, 0); i = i + 1; }
+  let a0: i64 = env_i_dup(prog, plen);
+  if a0 == 0 { let f: i64 = std_free(arr); store64(outptr, 0, 0 - 12); return 0; }
+  store64(arr, 0, a0);
+  let mut j: i64 = 0;
+  while j < n {
+    let elem: i64 = data + j * 24;
+    let eptr: i64 = load64(elem, 0);
+    let elen: i64 = load64(elem, 1);
+    let mut k: i64 = 0;
+    let mut bad: i64 = 0;
+    while k < elen { if load8(eptr, k) == 0 { bad = 1; } k = k + 1; }
+    if bad == 1 {
+      let f2: i64 = proc_i_argv_free(arr, n + 1);
+      store64(outptr, 0, 0 - 22);
+      return 0;
+    }
+    let dup: i64 = env_i_dup(eptr, elen);
+    if dup == 0 {
+      let f3: i64 = proc_i_argv_free(arr, n + 1);
+      store64(outptr, 0, 0 - 12);
+      return 0;
+    }
+    store64(arr, j + 1, dup);
+    j = j + 1;
+  }
+  store64(arr, n + 1, 0);
+  return arr;
+}
+unsafe fn proc_i_close(fd: i64) -> i64 {
+  if fd >= 0 { let r: i64 = syscall(3, fd, 0, 0); }
+  return 0;
+}
+// Wait for pid; exit code, 128+signal, or -errno.
+unsafe fn proc_i_wait(pid: i64) -> i64 {
+  if pid <= 0 { return 0 - 22; }
+  let tmp: i64 = std_alloc(8);
+  if tmp == 0 { return 0 - 12; }
+  store64(tmp, 0, 0);
+  let mut r: i64 = syscall6(61, pid, tmp, 0, 0, 0, 0);
+  while r == 0 - 4 { r = syscall6(61, pid, tmp, 0, 0, 0, 0); }
+  if r < 0 { let f: i64 = std_free(tmp); return r; }
+  let status: i64 = load64(tmp, 0) & 65535;
+  let f2: i64 = std_free(tmp);
+  let sig: i64 = status & 127;
+  if sig == 0 { return (status >> 8) & 255; }
+  if sig == 127 { return 0 - 22; }
+  return 128 + sig;
+}
+// mode: 0 = inherit stdio, 1 = capture stdout + stdin /dev/null,
+// 2 = capture stdout + stdin pipe. out words: pid, out_fd, in_fd.
+// Returns 0 or -errno (child reaped, all fds closed on error).
+unsafe fn proc_i_spawn(prog: i64, plen: i64, vecptr: i64, mode: i64, outptr: i64) -> i64 {
+  let tmp: i64 = std_alloc(64);
+  if tmp == 0 { return 0 - 12; }
+  let resolved: i64 = proc_i_resolve(prog, plen, tmp);
+  if resolved == 0 { let e: i64 = load64(tmp, 0); let f: i64 = std_free(tmp); return e; }
+  let argv: i64 = proc_i_argv(prog, plen, vecptr, tmp);
+  if argv == 0 { let e2: i64 = load64(tmp, 0); let f2: i64 = std_free(resolved); let f3: i64 = std_free(tmp); return e2; }
+  let nargs: i64 = load64(vecptr, 1);
+  let sr: i64 = env_i_snapshot(tmp + 8);
+  if sr < 0 {
+    let f4: i64 = proc_i_argv_free(argv, nargs + 1);
+    let f5: i64 = std_free(resolved);
+    let f6: i64 = std_free(tmp);
+    return sr;
+  }
+  let envp: i64 = load64(tmp, 1);
+  let envcount: i64 = load64(tmp, 2);
+  let mut err_r: i64 = 0 - 1;
+  let mut err_w: i64 = 0 - 1;
+  let mut out_r: i64 = 0 - 1;
+  let mut out_w: i64 = 0 - 1;
+  let mut in_r: i64 = 0 - 1;
+  let mut in_w: i64 = 0 - 1;
+  let pr: i64 = syscall(293, tmp + 24, 524288, 0);
+  if pr < 0 {
+    let f7: i64 = env_i_snapshot_free(envp, envcount);
+    let f8: i64 = proc_i_argv_free(argv, nargs + 1);
+    let f9: i64 = std_free(resolved);
+    let f10: i64 = std_free(tmp);
+    return pr;
+  }
+  err_r = load8(tmp + 24, 0) + load8(tmp + 24, 1) * 256 + load8(tmp + 24, 2) * 65536 + load8(tmp + 24, 3) * 16777216;
+  err_w = load8(tmp + 28, 0) + load8(tmp + 28, 1) * 256 + load8(tmp + 28, 2) * 65536 + load8(tmp + 28, 3) * 16777216;
+  if mode >= 1 {
+    let pr2: i64 = syscall(293, tmp + 24, 524288, 0);
+    if pr2 < 0 {
+      let c1: i64 = proc_i_close(err_r);
+      let c2: i64 = proc_i_close(err_w);
+      let f11: i64 = env_i_snapshot_free(envp, envcount);
+      let f12: i64 = proc_i_argv_free(argv, nargs + 1);
+      let f13: i64 = std_free(resolved);
+      let f14: i64 = std_free(tmp);
+      return pr2;
+    }
+    out_r = load8(tmp + 24, 0) + load8(tmp + 24, 1) * 256 + load8(tmp + 24, 2) * 65536 + load8(tmp + 24, 3) * 16777216;
+    out_w = load8(tmp + 28, 0) + load8(tmp + 28, 1) * 256 + load8(tmp + 28, 2) * 65536 + load8(tmp + 28, 3) * 16777216;
+  }
+  if mode == 2 {
+    let pr3: i64 = syscall(293, tmp + 24, 524288, 0);
+    if pr3 < 0 {
+      let c3: i64 = proc_i_close(err_r);
+      let c4: i64 = proc_i_close(err_w);
+      let c5: i64 = proc_i_close(out_r);
+      let c6: i64 = proc_i_close(out_w);
+      let f15: i64 = env_i_snapshot_free(envp, envcount);
+      let f16: i64 = proc_i_argv_free(argv, nargs + 1);
+      let f17: i64 = std_free(resolved);
+      let f18: i64 = std_free(tmp);
+      return pr3;
+    }
+    in_r = load8(tmp + 24, 0) + load8(tmp + 24, 1) * 256 + load8(tmp + 24, 2) * 65536 + load8(tmp + 24, 3) * 16777216;
+    in_w = load8(tmp + 28, 0) + load8(tmp + 28, 1) * 256 + load8(tmp + 28, 2) * 65536 + load8(tmp + 28, 3) * 16777216;
+  }
+  let pid: i64 = syscall(57, 0, 0, 0);
+  if pid < 0 {
+    let c7: i64 = proc_i_close(err_r);
+    let c8: i64 = proc_i_close(err_w);
+    let c9: i64 = proc_i_close(out_r);
+    let c10: i64 = proc_i_close(out_w);
+    let c11: i64 = proc_i_close(in_r);
+    let c12: i64 = proc_i_close(in_w);
+    let f19: i64 = env_i_snapshot_free(envp, envcount);
+    let f20: i64 = proc_i_argv_free(argv, nargs + 1);
+    let f21: i64 = std_free(resolved);
+    let f22: i64 = std_free(tmp);
+    return pid;
+  }
+  if pid == 0 {
+    // child: only raw syscalls from here, never return
+    let cc1: i64 = proc_i_close(err_r);
+    if mode >= 1 {
+      if out_w != 1 { let d1: i64 = syscall(33, out_w, 1, 0); }
+      if out_r > 2 { let cc2: i64 = proc_i_close(out_r); }
+      if out_w > 2 { let cc3: i64 = proc_i_close(out_w); }
+    }
+    if mode == 1 {
+      let nfd: i64 = syscall(2, str_ptr("/dev/null"), 0, 0);
+      if nfd >= 0 {
+        if nfd != 0 { let d2: i64 = syscall(33, nfd, 0, 0); }
+        if nfd > 2 { let cc4: i64 = proc_i_close(nfd); }
+      }
+    }
+    if mode == 2 {
+      if in_r != 0 { let d3: i64 = syscall(33, in_r, 0, 0); }
+      if in_r > 2 { let cc5: i64 = proc_i_close(in_r); }
+      if in_w > 2 { let cc6: i64 = proc_i_close(in_w); }
+    }
+    let er: i64 = syscall(59, resolved, argv, envp);
+    store64(tmp, 0, 0 - er);
+    let wr: i64 = syscall(1, err_w, tmp, 8);
+    let ex: i64 = syscall(231, 127, 0, 0);
+    return 127;
+  }
+  // parent
+  let pc1: i64 = proc_i_close(err_w);
+  let pc2: i64 = proc_i_close(out_w);
+  let pc3: i64 = proc_i_close(in_r);
+  store64(tmp, 0, 0);
+  let mut got: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if got >= 8 { go = 0; }
+    if go == 1 {
+      let mut r: i64 = syscall(0, err_r, tmp + got, 8 - got);
+      while r == 0 - 4 { r = syscall(0, err_r, tmp + got, 8 - got); }
+      if r <= 0 { go = 0; }
+      if r > 0 { got = got + r; }
+    }
+  }
+  let pc4: i64 = proc_i_close(err_r);
+  let f23: i64 = env_i_snapshot_free(envp, envcount);
+  let f24: i64 = proc_i_argv_free(argv, nargs + 1);
+  let f25: i64 = std_free(resolved);
+  if got == 8 {
+    let errno: i64 = load64(tmp, 0);
+    let pc5: i64 = proc_i_close(out_r);
+    let pc6: i64 = proc_i_close(in_w);
+    let waited: i64 = proc_i_wait(pid);
+    let f26: i64 = std_free(tmp);
+    if errno > 0 { return 0 - errno; }
+    return 0 - 5;
+  }
+  let f27: i64 = std_free(tmp);
+  store64(outptr, 0, pid);
+  store64(outptr, 1, out_r);
+  store64(outptr, 2, in_w);
+  return 0;
+}
+// Append one read chunk from fd to String owner. Bytes or -errno.
+unsafe fn proc_i_read_chunk(fd: i64, strptr: i64, cap: i64) -> i64 {
+  if fd < 0 { return 0 - 9; }
+  if cap <= 0 { return 0 - 22; }
+  let buf: i64 = std_alloc(cap);
+  if buf == 0 { return 0 - 12; }
+  let mut got: i64 = syscall(0, fd, buf, cap);
+  while got == 0 - 4 { got = syscall(0, fd, buf, cap); }
+  if got < 0 { let f: i64 = std_free(buf); return got; }
+  if got > 0 {
+    if env_i_str_append(strptr, buf, got) == 0 {
+      let f2: i64 = std_free(buf);
+      return 0 - 12;
+    }
+  }
+  let f3: i64 = std_free(buf);
+  return got;
+}
+// Save SIGPIPE disposition and ignore it; returns old handler or -1.
+// Restore with proc_i_sigpipe_restore. Keeps a child that closes
+// stdin early from killing the parent with SIGPIPE mid-write.
+unsafe fn proc_i_sigpipe_ignore_save() -> i64 {
+  let buf: i64 = std_alloc(128);
+  if buf == 0 { return 0 - 1; }
+  let mut i: i64 = 0;
+  while i < 16 { store64(buf, i, 0); i = i + 1; }
+  store64(buf, 0, 1);
+  let r: i64 = syscall6(13, 13, buf, buf + 64, 8, 0, 0);
+  if r != 0 { let f: i64 = std_free(buf); return 0 - 1; }
+  let old: i64 = load64(buf, 8);
+  let f2: i64 = std_free(buf);
+  return old;
+}
+unsafe fn proc_i_sigpipe_restore(old: i64) -> i64 {
+  if old < 0 { return 0; }
+  let buf: i64 = std_alloc(64);
+  if buf == 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < 8 { store64(buf, i, 0); i = i + 1; }
+  store64(buf, 0, old);
+  let r: i64 = syscall6(13, 13, buf, 0, 8, 0, 0);
+  let f: i64 = std_free(buf);
+  return 0;
+}
+unsafe fn proc_i_set_nonblock(fd: i64) -> i64 {
+  let flags: i64 = syscall(72, fd, 3, 0);
+  if flags < 0 { return flags; }
+  return syscall(72, fd, 4, flags | 2048);
+}
+// Run to completion. inputlen < 0: no stdin pipe (mode 1 when
+// capturing, mode 0 when outstrptr == 0). inputlen >= 0: feed
+// inputptr[0..inputlen] to stdin while capturing (poll loop, so a
+// child producing output while consuming input cannot deadlock).
+// Returns exit code / 128+signal, or -errno.
+unsafe fn proc_i_run(prog: i64, plen: i64, vecptr: i64,
+                     inputptr: i64, inputlen: i64, outstrptr: i64) -> i64 {
+  let mut mode: i64 = 0;
+  if outstrptr != 0 { mode = 1; }
+  if inputlen >= 0 { mode = 2; }
+  let tmp: i64 = std_alloc(24);
+  if tmp == 0 { return 0 - 12; }
+  let sr: i64 = proc_i_spawn(prog, plen, vecptr, mode, tmp);
+  if sr < 0 { let f: i64 = std_free(tmp); return sr; }
+  let pid: i64 = load64(tmp, 0);
+  let out_fd: i64 = load64(tmp, 1);
+  let in_fd: i64 = load64(tmp, 2);
+  let f2: i64 = std_free(tmp);
+  if mode == 0 { return proc_i_wait(pid); }
+  if mode == 1 {
+    let mut go: i64 = 1;
+    let mut err: i64 = 0;
+    while go == 1 {
+      let got: i64 = proc_i_read_chunk(out_fd, outstrptr, 8192);
+      if got < 0 { err = got; go = 0; }
+      if got == 0 { go = 0; }
+    }
+    let c: i64 = proc_i_close(out_fd);
+    let status: i64 = proc_i_wait(pid);
+    if err < 0 { return err; }
+    return status;
+  }
+  // mode 2: poll stdin-write + stdout-read
+  let old_sigpipe: i64 = proc_i_sigpipe_ignore_save();
+  let nb1: i64 = proc_i_set_nonblock(out_fd);
+  let nb2: i64 = proc_i_set_nonblock(in_fd);
+  let pfds: i64 = std_alloc(16);
+  let buf: i64 = std_alloc(8192);
+  if pfds == 0 { let c2: i64 = proc_i_close(out_fd); let c3: i64 = proc_i_close(in_fd); let w: i64 = proc_i_wait(pid); let rs: i64 = proc_i_sigpipe_restore(old_sigpipe); return 0 - 12; }
+  if buf == 0 { let f3: i64 = std_free(pfds); let c4: i64 = proc_i_close(out_fd); let c5: i64 = proc_i_close(in_fd); let w2: i64 = proc_i_wait(pid); let rs2: i64 = proc_i_sigpipe_restore(old_sigpipe); return 0 - 12; }
+  let mut written: i64 = 0;
+  let mut in_open: i64 = 1;
+  let mut out_open: i64 = 1;
+  let mut err2: i64 = 0;
+  if inputlen == 0 { let c6: i64 = proc_i_close(in_fd); in_open = 0; }
+  while out_open == 1 {
+    store64(pfds, 0, out_fd + 1 * 4294967296);
+    if in_open == 1 { store64(pfds, 1, in_fd + 4 * 4294967296); }
+    if in_open == 0 { store64(pfds, 1, (0 - 1) & 4294967295); }
+    let mut pr: i64 = syscall(7, pfds, 2, 0 - 1);
+    while pr == 0 - 4 { pr = syscall(7, pfds, 2, 0 - 1); }
+    if pr < 0 { err2 = pr; out_open = 0; }
+    if pr >= 0 {
+      let out_rev: i64 = load8(pfds + 6, 0) + load8(pfds + 7, 0) * 256;
+      let in_rev: i64 = load8(pfds + 14, 0) + load8(pfds + 15, 0) * 256;
+      if in_open == 1 {
+        if (in_rev & 4) != 0 {
+          let mut chunk: i64 = inputlen - written;
+          if chunk > 8192 { chunk = 8192; }
+          let wr: i64 = syscall(1, in_fd, inputptr + written, chunk);
+          if wr > 0 { written = written + wr; }
+          if wr < 0 { if wr != 0 - 11 { if wr != 0 - 4 { let c7: i64 = proc_i_close(in_fd); in_open = 0; } } }
+          if written >= inputlen { if in_open == 1 { let c8: i64 = proc_i_close(in_fd); in_open = 0; } }
+        }
+        if (in_rev & 24) != 0 { if in_open == 1 { let c9: i64 = proc_i_close(in_fd); in_open = 0; } }
+      }
+      if (out_rev & 25) != 0 {
+        let got2: i64 = syscall(0, out_fd, buf, 8192);
+        if got2 > 0 {
+          if env_i_str_append(outstrptr, buf, got2) == 0 { err2 = 0 - 12; out_open = 0; }
+        }
+        if got2 == 0 { out_open = 0; }
+        if got2 < 0 { if got2 != 0 - 11 { if got2 != 0 - 4 { err2 = got2; out_open = 0; } } }
+      }
+    }
+  }
+  if in_open == 1 { let c10: i64 = proc_i_close(in_fd); }
+  let c11: i64 = proc_i_close(out_fd);
+  let f4: i64 = std_free(pfds);
+  let f5: i64 = std_free(buf);
+  let status2: i64 = proc_i_wait(pid);
+  let rs3: i64 = proc_i_sigpipe_restore(old_sigpipe);
+  if err2 < 0 { return err2; }
+  return status2;
+}
+
+// ---- English ----
+struct Child { priv pid: i64, priv out_fd: i64, priv in_fd: i64 }
+fn child_new() -> Child { return Child { pid: 0, out_fd: 0 - 1, in_fd: 0 - 1 }; }
+fn process_run(prog: &str, args: &Vec<String>, out: &mut String) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = proc_i_run(str_ptr(prog), prog.len(), ref_addr(args), 0, 0 - 1, ref_addr(out));
+    if r < 0 { return Err(r); }
+    return Ok(r);
+  }
+}
+fn process_run_input(prog: &str, args: &Vec<String>, input: &String, out: &mut String) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = proc_i_run(str_ptr(prog), prog.len(), ref_addr(args),
+                            string_data_ptr(input), string_len(input), ref_addr(out));
+    if r < 0 { return Err(r); }
+    return Ok(r);
+  }
+}
+fn process_status(prog: &str, args: &Vec<String>) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = proc_i_run(str_ptr(prog), prog.len(), ref_addr(args), 0, 0 - 1, 0);
+    if r < 0 { return Err(r); }
+    return Ok(r);
+  }
+}
+fn process_spawn(prog: &str, args: &Vec<String>, child: &mut Child) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = proc_i_spawn(str_ptr(prog), prog.len(), ref_addr(args), 0, ref_addr(child));
+    if r < 0 { return Err(r); }
+    return Ok(child.pid);
+  }
+}
+fn process_spawn_capture(prog: &str, args: &Vec<String>, child: &mut Child) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = proc_i_spawn(str_ptr(prog), prog.len(), ref_addr(args), 1, ref_addr(child));
+    if r < 0 { return Err(r); }
+    return Ok(child.pid);
+  }
+}
+fn child_pid(child: &Child) -> i64 { return child.pid; }
+// Append up to cap captured bytes; Ok(0) = EOF. Read to EOF before
+// child_wait or a chatty child blocks on a full pipe.
+fn child_read(child: &mut Child, out: &mut String, cap: i64) -> Result<i64, i64> {
+  unsafe {
+    let r: i64 = proc_i_read_chunk(child.out_fd, ref_addr(out), cap);
+    if r < 0 { return Err(r); }
+    return Ok(r);
+  }
+}
+fn child_kill(child: &Child, sig: i64) -> bool {
+  unsafe {
+    if child.pid <= 0 { return false; }
+    if syscall(62, child.pid, sig, 0) == 0 { return true; }
+  }
+  return false;
+}
+fn child_wait(child: &mut Child) -> Result<i64, i64> {
+  unsafe {
+    let c: i64 = proc_i_close(child.out_fd);
+    child.out_fd = 0 - 1;
+    let c2: i64 = proc_i_close(child.in_fd);
+    child.in_fd = 0 - 1;
+    let r: i64 = proc_i_wait(child.pid);
+    child.pid = 0;
+    if r < 0 { return Err(r); }
+    return Ok(r);
+  }
+}
+impl Drop for Child {
+fn drop(&mut self) -> i64 {
+  unsafe {
+    let c: i64 = proc_i_close(self.out_fd);
+    self.out_fd = 0 - 1;
+    let c2: i64 = proc_i_close(self.in_fd);
+    self.in_fd = 0 - 1;
+    if self.pid > 0 { let w: i64 = proc_i_wait(self.pid); self.pid = 0; }
+    return 0;
+  }
+}
+}
+
+// ---- Bangla ----
+কাঠামো সন্তান { গোপন পিড: সংখ্যা, গোপন আউট_ফড: সংখ্যা, গোপন ইন_ফড: সংখ্যা }
+কাজ সন্তান_নতুন() -> সন্তান { ফেরত সন্তান { পিড: 0, আউট_ফড: 0 - 1, ইন_ফড: 0 - 1 }; }
+কাজ প্রক্রিয়া_চালাও(prog: &লেখা, args: &ভেক্টর<নিজলেখা>, out: &বদলানো নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = proc_i_run(লেখাঠিকানা(prog), prog.দৈর্ঘ্য(), ধারের_ঠিকানা(args), 0, 0 - 1, ধারের_ঠিকানা(out));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(r);
+  }
+}
+কাজ প্রক্রিয়া_ইনপুট_চালাও(prog: &লেখা, args: &ভেক্টর<নিজলেখা>, input: &নিজলেখা, out: &বদলানো নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = proc_i_run(লেখাঠিকানা(prog), prog.দৈর্ঘ্য(), ধারের_ঠিকানা(args),
+                            নিজলেখা_তথ্য_ঠিকানা(input), নিজলেখা_দৈর্ঘ্য(input), ধারের_ঠিকানা(out));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(r);
+  }
+}
+কাজ প্রক্রিয়া_অবস্থা(prog: &লেখা, args: &ভেক্টর<নিজলেখা>) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = proc_i_run(লেখাঠিকানা(prog), prog.দৈর্ঘ্য(), ধারের_ঠিকানা(args), 0, 0 - 1, 0);
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(r);
+  }
+}
+কাজ প্রক্রিয়া_শুরু(prog: &লেখা, args: &ভেক্টর<নিজলেখা>, child: &বদলানো সন্তান) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = proc_i_spawn(লেখাঠিকানা(prog), prog.দৈর্ঘ্য(), ধারের_ঠিকানা(args), 0, ধারের_ঠিকানা(child));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(child.পিড);
+  }
+}
+কাজ প্রক্রিয়া_ধরে_শুরু(prog: &লেখা, args: &ভেক্টর<নিজলেখা>, child: &বদলানো সন্তান) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = proc_i_spawn(লেখাঠিকানা(prog), prog.দৈর্ঘ্য(), ধারের_ঠিকানা(args), 1, ধারের_ঠিকানা(child));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(child.পিড);
+  }
+}
+কাজ সন্তান_পিড(child: &সন্তান) -> সংখ্যা { ফেরত child.পিড; }
+কাজ সন্তান_পড়ো(child: &বদলানো সন্তান, out: &বদলানো নিজলেখা, cap: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = proc_i_read_chunk(child.আউট_ফড, ধারের_ঠিকানা(out), cap);
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(r);
+  }
+}
+কাজ সন্তান_মারো(child: &সন্তান, sig: সংখ্যা) -> বুল {
+  অনিরাপদ {
+    যদি child.পিড <= 0 { ফেরত মিথ্যা; }
+    যদি সিস্টেমকল(62, child.পিড, sig, 0) == 0 { ফেরত সত্য; }
+  }
+  ফেরত মিথ্যা;
+}
+কাজ সন্তান_অপেক্ষা(child: &বদলানো সন্তান) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো c: সংখ্যা = proc_i_close(child.আউট_ফড);
+    child.আউট_ফড = 0 - 1;
+    ধরো c2: সংখ্যা = proc_i_close(child.ইন_ফড);
+    child.ইন_ফড = 0 - 1;
+    ধরো r: সংখ্যা = proc_i_wait(child.পিড);
+    child.পিড = 0;
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(r);
+  }
+}
+বাস্তবায়ন ফেলেদাও জন্য সন্তান {
+কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা {
+  অনিরাপদ {
+    ধরো c: সংখ্যা = proc_i_close(আমি.আউট_ফড);
+    আমি.আউট_ফড = 0 - 1;
+    ধরো c2: সংখ্যা = proc_i_close(আমি.ইন_ফড);
+    আমি.ইন_ফড = 0 - 1;
+    যদি আমি.পিড > 0 { ধরো w: সংখ্যা = proc_i_wait(আমি.পিড); আমি.পিড = 0; }
+    ফেরত 0;
+  }
+}
+}
+
+// ---- Banglish ----
+kathamo shontan { gopon pid: songkhya, gopon aut_fd: songkhya, gopon in_fd: songkhya }
+kaj shontan_notun() -> shontan { ferot shontan { pid: 0, aut_fd: 0 - 1, in_fd: 0 - 1 }; }
+kaj prokriya_chalao(prog: &lekha, args: &vektor<nijlekha>, out: &bodlano nijlekha) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = proc_i_run(lekha_thikana(prog), prog.doirgho(), dhar_thikana(args), 0, 0 - 1, dhar_thikana(out));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(r);
+  }
+}
+kaj prokriya_input_chalao(prog: &lekha, args: &vektor<nijlekha>, input: &nijlekha, out: &bodlano nijlekha) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = proc_i_run(lekha_thikana(prog), prog.doirgho(), dhar_thikana(args),
+                            nijlekha_tottho_thikana(input), nijlekha_doirgho(input), dhar_thikana(out));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(r);
+  }
+}
+kaj prokriya_obostha(prog: &lekha, args: &vektor<nijlekha>) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = proc_i_run(lekha_thikana(prog), prog.doirgho(), dhar_thikana(args), 0, 0 - 1, 0);
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(r);
+  }
+}
+kaj prokriya_shuru(prog: &lekha, args: &vektor<nijlekha>, child: &bodlano shontan) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = proc_i_spawn(lekha_thikana(prog), prog.doirgho(), dhar_thikana(args), 0, dhar_thikana(child));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(child.pid);
+  }
+}
+kaj prokriya_dhore_shuru(prog: &lekha, args: &vektor<nijlekha>, child: &bodlano shontan) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = proc_i_spawn(lekha_thikana(prog), prog.doirgho(), dhar_thikana(args), 1, dhar_thikana(child));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(child.pid);
+  }
+}
+kaj shontan_pid(child: &shontan) -> songkhya { ferot child.pid; }
+kaj shontan_poro(child: &bodlano shontan, out: &bodlano nijlekha, cap: songkhya) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = proc_i_read_chunk(child.aut_fd, dhar_thikana(out), cap);
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(r);
+  }
+}
+kaj shontan_maro(child: &shontan, sig: songkhya) -> bul {
+  onirapod {
+    jodi child.pid <= 0 { ferot mittha; }
+    jodi systemcall(62, child.pid, sig, 0) == 0 { ferot sotto; }
+  }
+  ferot mittha;
+}
+kaj shontan_opekkha(child: &bodlano shontan) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro c: songkhya = proc_i_close(child.aut_fd);
+    child.aut_fd = 0 - 1;
+    dhoro c2: songkhya = proc_i_close(child.in_fd);
+    child.in_fd = 0 - 1;
+    dhoro r: songkhya = proc_i_wait(child.pid);
+    child.pid = 0;
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(r);
+  }
+}
+bastobayon FeleDao jonno shontan {
+kaj fele_dao(&bodlano ami) -> songkhya {
+  onirapod {
+    dhoro c: songkhya = proc_i_close(ami.aut_fd);
+    ami.aut_fd = 0 - 1;
+    dhoro c2: songkhya = proc_i_close(ami.in_fd);
+    ami.in_fd = 0 - 1;
+    jodi ami.pid > 0 { dhoro w: songkhya = proc_i_wait(ami.pid); ami.pid = 0; }
+    ferot 0;
+  }
+}
+}
