@@ -3384,7 +3384,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
   emit_call_label(g, fidx);
   store64(g, 17, load64(g, 4));
   store64(g, 49, load64(g, 48));
-  es(g, str_ptr(":\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $4096,%rsp\n"));
+  es(g, str_ptr(":\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $1048576,%rsp\n"));
   if isasync == 1 {
     es(g, str_ptr(" mov %rdi,"));
     emit_slot(g, 1);
@@ -3556,7 +3556,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
         if load64(g, 56) == 1 { o = poke_str(g, o, str_ptr(" push %r15\n")); }
         if k % 2 == 0 { o = poke_str(g, o, str_ptr(" sub $8,%rsp\n")); }
         o = poke_str(g, o, str_ptr("#"));
-        while o < load64(g, 17) + 98 {
+        while o < load64(g, 17) + 101 {
           store8(load64(g, 3), o, 32);
           o = o + 1;
         }
@@ -3603,15 +3603,18 @@ unsafe fn parse_fn(g: i64) -> i64 {
     if fr < 10 { store8(load64(g, 3), load64(g, 18) + 8, 32); }
     if fr >= 10 { store8(load64(g, 3), load64(g, 18) + 8, 48 + fr / 10); }
     store8(load64(g, 3), load64(g, 18) + 9, 48 + fr % 10);
+    // frame bytes patched into the 7-digit prologue template;
+    // fb >= 4096 used to leave sub $4096 and silently corrupt
+    // locals below rsp (P9 ATR miscompute)
     let fb: i64 = load64(g, 19) * 8 + 40;
-    if fb < 4096 {
-      if fb < 1000 { store8(load64(g, 3), load64(g, 17) + 89, 32); }
-      if fb >= 1000 { store8(load64(g, 3), load64(g, 17) + 89, 48 + fb / 1000); }
-      if fb < 100 { store8(load64(g, 3), load64(g, 17) + 90, 32); }
-      if fb >= 100 { store8(load64(g, 3), load64(g, 17) + 90, 48 + fb / 100 % 10); }
-      if fb < 10 { store8(load64(g, 3), load64(g, 17) + 91, 32); }
-      if fb >= 10 { store8(load64(g, 3), load64(g, 17) + 91, 48 + fb / 10 % 10); }
-      store8(load64(g, 3), load64(g, 17) + 92, 48 + fb % 10);
+    if fb >= 1048576 { die(g); }
+    let mut fdiv: i64 = 1000000;
+    let mut fpos: i64 = 89;
+    while fpos < 96 {
+      if fb < fdiv { store8(load64(g, 3), load64(g, 17) + fpos, 32); }
+      if fb >= fdiv { store8(load64(g, 3), load64(g, 17) + fpos, 48 + fb / fdiv % 10); }
+      fdiv = fdiv / 10;
+      fpos = fpos + 1;
     }
   }
   }
