@@ -1,0 +1,10 @@
+struct P { x: i64 }
+fn maker() -> fn() -> i64 {
+  let p: P = P { x: 42 };
+  let f: fn() -> i64 = || -> i64 { return p.x; };
+  return f;
+}
+fn main() -> i64 {
+  let g: fn() -> i64 = maker();
+  return g();
+}

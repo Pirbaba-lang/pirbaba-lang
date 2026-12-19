@@ -1,0 +1,7 @@
+struct P { x: i64 }
+fn main() -> i64 {
+  let mut p: P = P { x: 42 };
+  let sp: &mut P = &mut p;
+  let f: fn() -> i64 = || -> i64 { sp.x = 1; return sp.x; };
+  return f() + sp.x;
+}

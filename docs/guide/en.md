@@ -74,6 +74,10 @@ command's language. Targets: `pirbaba build --target arm64|wasm`
   (exit 101), explicit `unsafe` for raw pointers/syscalls.
 - `defer` (block-scope LIFO), lifetime elision for one reference
   parameter tied to the reference return.
+- Closures capture locals by copy, shared borrow, `&mut` borrow or
+  move (`move |...| -> T { ... }`): struct/enum/tuple/array/String/
+  Vec and `&T`/`&mut T` captures are borrow-checked in both
+  compilers; move closures may escape by return.
 - Modules: `use std;` / `byabohar std;` / `ব্যবহার std;`, `mod name;`.
   Core std: Vec, String, Map, Box, io (print/println), file IO,
   threads/atomics/mutex/channel — every public name trilingual.

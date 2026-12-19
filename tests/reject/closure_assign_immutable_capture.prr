@@ -1,5 +1,5 @@
 fn main() -> i64 {
-  let mut n: i64 = 1;
+  let n: i64 = 1;
   let f: fn() -> i64 = || -> i64 { n = 42; return n; };
   return f();
 }

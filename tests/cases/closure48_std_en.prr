@@ -1,0 +1,35 @@
+// step48: String/Vec composite capture (EN)
+use std;
+fn maker() -> fn() -> i64 {
+  let mut s: String = string_new();
+  let ok: bool = string_push_str(&mut s, "pirbaba");
+  let f: fn() -> i64 = move || -> i64 {
+    let ok2: bool = string_push_str(&mut s, "!");
+    return string_len(&s);
+  };
+  return f;
+}
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  // Vec &mut capture via &mut v call form
+  let mut v: Vec<i64> = vec_new::<i64>();
+  let p0: i64 = vec_push(&mut v, 40);
+  let f: fn() -> i64 = || -> i64 { return vec_push(&mut v, 2); };
+  let n: i64 = f();
+  if n == 2 { if vec_at(&v, 0) + vec_at(&v, 1) == 42 { total = total + 1; } }
+  // String move capture returned from maker, push persists
+  let g: fn() -> i64 = maker();
+  let a: i64 = g();
+  let b: i64 = g();
+  if a == 8 { if b == 9 { total = total + 1; } }
+  // Vec move capture
+  let mut w: Vec<i64> = vec_new::<i64>();
+  let q0: i64 = vec_push(&mut w, 41);
+  let h: fn() -> i64 = move || -> i64 {
+    let q1: i64 = vec_push(&mut w, 1);
+    return vec_at(&w, 0) + vec_at(&w, 1);
+  };
+  if h() == 42 { total = total + 1; }
+  if total == 3 { return 42; }
+  return total;
+}

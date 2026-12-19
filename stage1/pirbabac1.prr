@@ -21,8 +21,9 @@
 // trilingual CLI commands/messages in the single binary.
 // Step29: closures + async. fn(P..)->R / Future<T> / Task<T> are
 // 2-word fat values (rax=code/control, rdx=env/state), non-Copy.
-// Closure literals capture i64/bool locals by-copy into a heap env
-// (brk bump arena, spinlock, never freed); named fns coerce to fn
+// Closure literals capture enclosing locals into a heap env
+// (step48: copy/shared/&mut/move modes, LANGUAGE.md 8a; brk bump
+// arena, spinlock, never freed); named fns coerce to fn
 // values via a queued wrapper. async fn calls are lazy: the stub
 // copies args to a heap env and returns Future<T>; await/block_on
 // Step42: stackless poll/waker executor; async bodies are heap
@@ -260,7 +261,10 @@ decl unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64;
 decl unsafe fn pp_run(g: i64) -> i64;
 decl unsafe fn tr_arena_put(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn tr_arena_puts(g: i64, p: i64) -> i64;
-decl unsafe fn cl_parse_closure(g: i64) -> i64;
+decl unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64;
+decl unsafe fn cl_skip_ws_at(g: i64, pos: i64, end: i64) -> i64;
+decl unsafe fn cl_tgt_idx(v: i64) -> i64;
+decl unsafe fn cl_cap(g: i64, i: i64, f: i64) -> i64;
 decl unsafe fn cl_parse_await(g: i64) -> i64;
 decl unsafe fn cl_parse_fn_value(g: i64, off: i64, ln: i64, fidx: i64) -> i64;
 decl unsafe fn cl_parse_indirect(g: i64, off: i64, ln: i64, vidx: i64) -> i64;
@@ -4149,6 +4153,8 @@ unsafe fn cfg_holder_targets(g: i64, idx: i64, tidx: i64) -> i64 {
   let mut k: i64 = 0;
   while k < 4 {
     if cfg_target(g, idx, k) == tidx { return 1; }
+    if cfg_target(g, idx, k) == 0 - 2 - tidx { return 1; }
+    if cfg_target(g, idx, k) == 0 - 1002 - tidx { return 1; }
     k = k + 1;
   }
   return 0;
@@ -4299,8 +4305,8 @@ unsafe fn cfg_revive_field(g: i64, idx: i64, ord: i64) -> i64 {
 }
 unsafe fn cfg_dangle_check(g: i64, holder: i64, target: i64) -> i64 {
   if holder >= 0 {
-    if target >= 0 {
-      if cfg_depth_of(g, holder) < cfg_depth_of(g, target) { die_kind(g, 3); }
+    if target != 0 - 1 {
+      if cfg_depth_of(g, holder) < cfg_depth_of(g, cl_tgt_idx(target)) { die_kind(g, 3); }
     }
   }
   return 0;
@@ -4310,6 +4316,14 @@ unsafe fn cfg_release_targets(g: i64, idx: i64) -> i64 {
   let mut k: i64 = 0;
   while k < 4 {
     let tgt: i64 = cfg_target(g, idx, k);
+    if t == 25 {
+      if tgt >= 0 {
+        set_var_meta(g, tgt, 2, var_meta(g, tgt, 2) - 1);
+      }
+      if tgt <= 0 - 2 {
+        if var_meta(g, cl_tgt_idx(tgt), 3) > 0 { set_var_meta(g, cl_tgt_idx(tgt), 3, var_meta(g, cl_tgt_idx(tgt), 3) - 1); }
+      }
+    }
     if tgt >= 0 {
       if cfg_is_shared_ref(t) == 1 {
         set_var_meta(g, tgt, 2, var_meta(g, tgt, 2) - 1);
@@ -4352,6 +4366,7 @@ unsafe fn cfg_holder_extras_copy(g: i64, dst: i64, src: i64, etype: i64) -> i64 
       }
     }
     if cfg_is_mut_ref(etype) == 1 { cfg_set_target(g, src, k, 0 - 1); }
+    if etype == 25 { cfg_set_target(g, src, k, 0 - 1); }
     k = k + 1;
   }
   return 0;
@@ -6034,6 +6049,7 @@ unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
     if t == 36 { isref = 1; }
     if s46_cat(g, t, var_aux(g, i)) == 2 { isref = 1; }
     if s46_cat(g, t, var_aux(g, i)) == 3 { isref = 1; }
+    if t == 25 { isref = 1; }
     // Step46: loop-borrowed variables are pre-demoted to their
     // shadow slot at declaration (s46_loop_borrow_*), so releasing
     // loop-declared holders here is codegen-safe; the step44
@@ -6118,6 +6134,22 @@ unsafe fn move_or_copy(g: i64, src: i64, etype: i64, etarget: i64) -> i64 {
       store64(g, 503, 0);
       store64(g, 315, 0);
       return 0;
+    }
+    if etype == 25 {
+      let mut k: i64 = 0;
+      while k < 4 {
+        let mut tg: i64 = etarget;
+        if k > 0 { tg = load64(load64(g, 501), 10351 + k); }
+        if tg >= 0 { set_var_meta(g, tg, 2, var_meta(g, tg, 2) + 1); }
+        if tg <= 0 - 2 {
+          if tg >= 0 - 1001 {
+            if var_meta(g, cl_tgt_idx(tg), 2) != 0 { die_kind(g, 3); }
+            if var_meta(g, cl_tgt_idx(tg), 3) != 0 { die_kind(g, 3); }
+            set_var_meta(g, cl_tgt_idx(tg), 3, 1);
+          }
+        }
+        k = k + 1;
+      }
     }
     if etarget >= 0 {
       if etype == 4 { set_var_meta(g, etarget, 2, var_meta(g, etarget, 2) + 1); }
@@ -7303,7 +7335,9 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
   while d > downto {
     d = d - 1;
     let ent: i64 = load64(g, 301) + d * 32;
+    if load64(ent, 0) == 2 { }
     if load64(g, 333) == 1 {
+      if load64(ent, 0) != 2 {
       // Unregister this node before running its cleanup inline, so a
       // panic inside the cleanup does not run it twice; entries not
       // yet reached stay registered for the unwind.
@@ -7312,6 +7346,7 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
       emit_slot(g, load64(load64(g, 501), 805000 + d));
       es(g, str_ptr(",%rdi\n call __pir_cleanup_remove\n"));
       cl_pop_vregs(g);
+      }
     }
     if load64(ent, 0) == 1 {
       let daux: i64 = load64(ent, 2);
@@ -8084,6 +8119,7 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { return 1; }
   if s46_scalar_kw(g, off, ln) > 0 { return 1; }
   if builtin_id(g, off, ln) > 0 { return 1; }
   return 0;
@@ -11286,37 +11322,467 @@ unsafe fn cl_putnum(g: i64, n: i64) -> i64 {
   cl_putc(g, 48 + n % 10);
   return 0;
 }
-unsafe fn cl_type_put(g: i64, t: i64, aux: i64) -> i64 {
-  if t == 1 { tr_arena_puts(g, str_ptr("i64")); }
-  if t == 2 { tr_arena_puts(g, str_ptr("bool")); }
-  if t == 30 { tr_arena_puts(g, str_ptr("f64")); }
-  if t == 4 { tr_arena_puts(g, str_ptr("&i64")); }
-  if t == 5 { tr_arena_puts(g, str_ptr("&mut i64")); }
-  if t == 28 { tr_arena_puts(g, str_ptr("&bool")); }
-  if t == 29 { tr_arena_puts(g, str_ptr("&mut bool")); }
-  if t == 31 { tr_arena_puts(g, str_ptr("&f64")); }
-  if t == 32 { tr_arena_puts(g, str_ptr("&mut f64")); }
-  if t == 11 {
-    tr_arena_puts(g, str_ptr("&"));
-    let e: i64 = decl_ptr(g, 0, aux);
-    tr_arena_put(g, load64(e, 0), load64(e, 1));
-  }
-  if t == 12 {
-    tr_arena_puts(g, str_ptr("&mut "));
-    let e2: i64 = decl_ptr(g, 0, aux);
-    tr_arena_put(g, load64(e2, 0), load64(e2, 1));
-  }
-  if t == 35 {
-    tr_arena_puts(g, str_ptr("&"));
-    let e3: i64 = decl_ptr(g, 1, aux);
-    tr_arena_put(g, load64(e3, 0), load64(e3, 1));
-  }
-  if t == 36 {
-    tr_arena_puts(g, str_ptr("&mut "));
-    let e4: i64 = decl_ptr(g, 1, aux);
-    tr_arena_put(g, load64(e4, 0), load64(e4, 1));
+// ---- step48 closure capture composite/ref/move ----
+// Capture record stride 10 at g475: 0 off 1 ln 2 vidx 3 type
+// 4 mutuse 5 aux 6 mode 7 words 8 envoff 9 target (signed:
+// >=0 shared, -2-idx mut-new, -1002-idx mut-transfer, -1 none).
+// Modes: 0 copy snapshot, 1 own (move), 2 shared borrow,
+// 3 mut borrow (env holds ptr to source), 4 ref copy/move.
+unsafe fn cl_cap(g: i64, i: i64, f: i64) -> i64 {
+  return load64(load64(g, 475), i * 10 + f);
+}
+unsafe fn cl_cap_set(g: i64, i: i64, f: i64, v: i64) -> i64 {
+  store64(load64(g, 475), i * 10 + f, v);
+  return 0;
+}
+unsafe fn cl_tgt_idx(v: i64) -> i64 {
+  if v >= 0 { return v; }
+  if v <= 0 - 1002 { return 0 - v - 1002; }
+  if v <= 0 - 2 { return 0 - v - 2; }
+  return 0 - 1;
+}
+// Returning a closure that borrows a local (shared/&mut capture)
+// would dangle; only borrows of a ref parameter's pointee may
+// escape. Move/copy captures carry no target and always escape.
+unsafe fn cl_return_check(g: i64) -> i64 {
+  if load64(g, 65) != 25 { return 0; }
+  let mut k: i64 = 0;
+  while k < 4 {
+    let mut tg: i64 = 0 - 1;
+    if load64(g, 304) >= 0 { tg = cfg_target(g, load64(g, 304), k); }
+    if load64(g, 304) < 0 {
+      if k == 0 { tg = load64(g, 66); }
+      if k > 0 { tg = load64(load64(g, 501), 10351 + k); }
+    }
+    if tg != 0 - 1 {
+      let idx: i64 = cl_tgt_idx(tg);
+      let mut ok: i64 = 0;
+      if idx < load64(g, 306) {
+        if cfg_is_ref(var_meta(g, idx, 0)) == 1 { ok = 1; }
+        if s46_cat(g, var_meta(g, idx, 0), var_aux(g, idx)) == 2 { ok = 1; }
+        if s46_cat(g, var_meta(g, idx, 0), var_aux(g, idx)) == 3 { ok = 1; }
+      }
+      if ok == 0 { die_kind(g, 3); }
+    }
+    k = k + 1;
   }
   return 0;
+}
+unsafe fn cl_is_shared_ref(t: i64) -> i64 {
+  if t == 4 { return 1; }
+  if t == 11 { return 1; }
+  if t == 21 { return 1; }
+  if t == 28 { return 1; }
+  if t == 31 { return 1; }
+  if t == 35 { return 1; }
+  return 0;
+}
+unsafe fn cl_is_mut_ref(t: i64) -> i64 {
+  if t == 5 { return 1; }
+  if t == 12 { return 1; }
+  if t == 22 { return 1; }
+  if t == 29 { return 1; }
+  if t == 32 { return 1; }
+  if t == 36 { return 1; }
+  return 0;
+}
+unsafe fn cl_droppable_type(g: i64, t: i64, aux: i64, depth: i64) -> i64 {
+  if depth > 16 { return 0; }
+  if t == 6 {
+    if drop_is_droppable(g, aux, 0) == 1 { return 1; }
+    let e: i64 = decl_ptr(g, 0, aux);
+    let mut i: i64 = 0;
+    while i < load64(e, 2) {
+      let mt: i64 = load64(e, 3 + i * 6 + 2);
+      if mt != 0 {
+        if cl_droppable_type(g, mt, load64(e, 3 + i * 6 + 3), depth + 1) == 1 { return 1; }
+      }
+      i = i + 1;
+    }
+    return 0;
+  }
+  if t == 7 {
+    let e2: i64 = decl_ptr(g, 1, aux);
+    let mut j: i64 = 0;
+    while j < load64(e2, 2) {
+      let mt2: i64 = load64(e2, 3 + j * 6 + 2);
+      if mt2 != 0 {
+        if cl_droppable_type(g, mt2, load64(e2, 3 + j * 6 + 3), depth + 1) == 1 { return 1; }
+      }
+      j = j + 1;
+    }
+    return 0;
+  }
+  if t == 9 { return cl_droppable_type(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), depth + 1); }
+  if t == 10 {
+    if cl_droppable_type(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), depth + 1) == 1 { return 1; }
+    return cl_droppable_type(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), depth + 1);
+  }
+  if t == 3 { return cl_droppable_type(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), depth + 1); }
+  return 0;
+}
+// Render a capture type as generated source. Returns 1 if the type
+// is renderable (hence capturable), 0 otherwise; renders only when
+// put == 1.
+unsafe fn cl_type_put2(g: i64, t: i64, aux: i64, put: i64, depth: i64) -> i64 {
+  if depth > 8 { return 0; }
+  if t == 1 { if put == 1 { tr_arena_puts(g, str_ptr("i64")); } return 1; }
+  if t == 2 { if put == 1 { tr_arena_puts(g, str_ptr("bool")); } return 1; }
+  if t == 30 { if put == 1 { tr_arena_puts(g, str_ptr("f64")); } return 1; }
+  if t == 45 { if put == 1 { tr_arena_puts(g, str_ptr("i8")); } return 1; }
+  if t == 46 { if put == 1 { tr_arena_puts(g, str_ptr("i16")); } return 1; }
+  if t == 47 { if put == 1 { tr_arena_puts(g, str_ptr("i32")); } return 1; }
+  if t == 48 { if put == 1 { tr_arena_puts(g, str_ptr("u8")); } return 1; }
+  if t == 49 { if put == 1 { tr_arena_puts(g, str_ptr("u16")); } return 1; }
+  if t == 50 { if put == 1 { tr_arena_puts(g, str_ptr("u32")); } return 1; }
+  if t == 51 { if put == 1 { tr_arena_puts(g, str_ptr("u64")); } return 1; }
+  if t == 52 { if put == 1 { tr_arena_puts(g, str_ptr("usize")); } return 1; }
+  if t == 53 { if put == 1 { tr_arena_puts(g, str_ptr("isize")); } return 1; }
+  if t == 54 { if put == 1 { tr_arena_puts(g, str_ptr("char")); } return 1; }
+  if t == 55 { if put == 1 { tr_arena_puts(g, str_ptr("f32")); } return 1; }
+  if t == 8 { if put == 1 { tr_arena_puts(g, str_ptr("&str")); } return 1; }
+  if t == 4 { if put == 1 { tr_arena_puts(g, str_ptr("&i64")); } return 1; }
+  if t == 5 { if put == 1 { tr_arena_puts(g, str_ptr("&mut i64")); } return 1; }
+  if t == 28 { if put == 1 { tr_arena_puts(g, str_ptr("&bool")); } return 1; }
+  if t == 29 { if put == 1 { tr_arena_puts(g, str_ptr("&mut bool")); } return 1; }
+  if t == 31 { if put == 1 { tr_arena_puts(g, str_ptr("&f64")); } return 1; }
+  if t == 32 { if put == 1 { tr_arena_puts(g, str_ptr("&mut f64")); } return 1; }
+  if t == 11 {
+    if put == 1 { tr_arena_puts(g, str_ptr("&")); }
+    return cl_type_put2(g, 6, aux, put, depth + 1);
+  }
+  if t == 12 {
+    if put == 1 { tr_arena_puts(g, str_ptr("&mut ")); }
+    return cl_type_put2(g, 6, aux, put, depth + 1);
+  }
+  if t == 35 {
+    if put == 1 { tr_arena_puts(g, str_ptr("&")); }
+    return cl_type_put2(g, 7, aux, put, depth + 1);
+  }
+  if t == 36 {
+    if put == 1 { tr_arena_puts(g, str_ptr("&mut ")); }
+    return cl_type_put2(g, 7, aux, put, depth + 1);
+  }
+  if t == 21 {
+    if aux < 0 { return 0; }
+    if aux >= load64(g, 430) { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("&dyn "));
+      let te: i64 = load64(g, 431) + aux * 2048;
+      tr_arena_put(g, load64(te, 0), load64(te, 1));
+    }
+    return 1;
+  }
+  if t == 22 {
+    if aux < 0 { return 0; }
+    if aux >= load64(g, 430) { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("&mut dyn "));
+      let te2: i64 = load64(g, 431) + aux * 2048;
+      tr_arena_put(g, load64(te2, 0), load64(te2, 1));
+    }
+    return 1;
+  }
+  if t == 43 {
+    if put == 1 { tr_arena_puts(g, str_ptr("*const ")); }
+    return cl_type_put2(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), put, depth + 1);
+  }
+  if t == 44 {
+    if put == 1 { tr_arena_puts(g, str_ptr("*mut ")); }
+    return cl_type_put2(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), put, depth + 1);
+  }
+  if t == 3 {
+    let et: i64 = intern_arg_type(g, aux, 0);
+    let ea: i64 = intern_arg_aux(g, aux, 0);
+    let alen: i64 = intern_arg_type(g, aux, 1);
+    if cl_type_put2(g, et, ea, 0, depth + 1) == 0 { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("["));
+      cl_type_put2(g, et, ea, 1, depth + 1);
+      tr_arena_puts(g, str_ptr("; "));
+      cl_putnum(g, alen);
+      tr_arena_puts(g, str_ptr("]"));
+    }
+    return 1;
+  }
+  if t == 9 {
+    let ot: i64 = intern_arg_type(g, aux, 0);
+    if ot == 0 { return 0; }
+    if cl_type_put2(g, ot, intern_arg_aux(g, aux, 0), 0, depth + 1) == 0 { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("Option<"));
+      cl_type_put2(g, ot, intern_arg_aux(g, aux, 0), 1, depth + 1);
+      tr_arena_puts(g, str_ptr(">"));
+    }
+    return 1;
+  }
+  if t == 10 {
+    let rt: i64 = intern_arg_type(g, aux, 0);
+    let re: i64 = intern_arg_type(g, aux, 1);
+    if rt == 0 { return 0; }
+    if re == 0 { return 0; }
+    if cl_type_put2(g, rt, intern_arg_aux(g, aux, 0), 0, depth + 1) == 0 { return 0; }
+    if cl_type_put2(g, re, intern_arg_aux(g, aux, 1), 0, depth + 1) == 0 { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("Result<"));
+      cl_type_put2(g, rt, intern_arg_aux(g, aux, 0), 1, depth + 1);
+      tr_arena_puts(g, str_ptr(", "));
+      cl_type_put2(g, re, intern_arg_aux(g, aux, 1), 1, depth + 1);
+      tr_arena_puts(g, str_ptr(">"));
+    }
+    return 1;
+  }
+  if t == 25 {
+    let n: i64 = cl_sig_n(g, aux);
+    let mut i: i64 = 0;
+    while i < n {
+      if cl_type_put2(g, cl_sig_p(g, aux, i), cl_sig_paux(g, aux, i), 0, depth + 1) == 0 { return 0; }
+      i = i + 1;
+    }
+    if cl_type_put2(g, cl_sig_ret(g, aux), cl_sig_retaux(g, aux), 0, depth + 1) == 0 { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("fn("));
+      i = 0;
+      while i < n {
+        if i > 0 { tr_arena_puts(g, str_ptr(", ")); }
+        cl_type_put2(g, cl_sig_p(g, aux, i), cl_sig_paux(g, aux, i), 1, depth + 1);
+        i = i + 1;
+      }
+      tr_arena_puts(g, str_ptr(") -> "));
+      cl_type_put2(g, cl_sig_ret(g, aux), cl_sig_retaux(g, aux), 1, depth + 1);
+    }
+    return 1;
+  }
+  if t == 26 {
+    let ft: i64 = intern_arg_type(g, aux, 0);
+    if cl_type_put2(g, ft, 0, 0, depth + 1) == 0 { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("Future<"));
+      cl_type_put2(g, ft, 0, 1, depth + 1);
+      tr_arena_puts(g, str_ptr(">"));
+    }
+    return 1;
+  }
+  if t == 27 {
+    let tt: i64 = intern_arg_type(g, aux, 0);
+    if cl_type_put2(g, tt, 0, 0, depth + 1) == 0 { return 0; }
+    if put == 1 {
+      tr_arena_puts(g, str_ptr("Task<"));
+      cl_type_put2(g, tt, 0, 1, depth + 1);
+      tr_arena_puts(g, str_ptr(">"));
+    }
+    return 1;
+  }
+  if t == 6 {
+    let cat: i64 = s46_cat(g, 6, aux);
+    let e: i64 = decl_ptr(g, 0, aux);
+    if cat == 1 {
+      let cnt: i64 = load64(e, 2);
+      let mut i: i64 = 0;
+      while i < cnt {
+        if cl_type_put2(g, load64(e, 3 + i * 6 + 2), load64(e, 3 + i * 6 + 3), 0, depth + 1) == 0 { return 0; }
+        i = i + 1;
+      }
+      if put == 1 {
+        tr_arena_puts(g, str_ptr("("));
+        i = 0;
+        while i < cnt {
+          if i > 0 { tr_arena_puts(g, str_ptr(", ")); }
+          cl_type_put2(g, load64(e, 3 + i * 6 + 2), load64(e, 3 + i * 6 + 3), 1, depth + 1);
+          i = i + 1;
+        }
+        if cnt == 1 { tr_arena_puts(g, str_ptr(",")); }
+        tr_arena_puts(g, str_ptr(")"));
+      }
+      return 1;
+    }
+    if cat == 2 {
+      if cl_type_put2(g, load64(e, 59), load64(e, 60), 0, depth + 1) == 0 { return 0; }
+      if put == 1 {
+        tr_arena_puts(g, str_ptr("&["));
+        cl_type_put2(g, load64(e, 59), load64(e, 60), 1, depth + 1);
+        tr_arena_puts(g, str_ptr("]"));
+      }
+      return 1;
+    }
+    if cat == 3 {
+      if cl_type_put2(g, load64(e, 59), load64(e, 60), 0, depth + 1) == 0 { return 0; }
+      if put == 1 {
+        tr_arena_puts(g, str_ptr("&mut ["));
+        cl_type_put2(g, load64(e, 59), load64(e, 60), 1, depth + 1);
+        tr_arena_puts(g, str_ptr("]"));
+      }
+      return 1;
+    }
+    if cat == 4 { if put == 1 { tr_arena_puts(g, str_ptr("i64x4")); } return 1; }
+    if cat == 5 { if put == 1 { tr_arena_puts(g, str_ptr("f64x2")); } return 1; }
+    if load64(e, 52) == 1 { return 0; }
+    if load64(e, 52) == 2 {
+      let np: i64 = load64(e, 54);
+      let mut shown: i64 = 0;
+      let mut k: i64 = 0;
+      while k < np {
+        if k < 2 {
+          let at: i64 = s46_decl_arg(g, aux, 0, k);
+          if at != 0 {
+            if cl_type_put2(g, at, s46_decl_arg_aux(g, aux, 0, k), 0, depth + 1) == 0 { return 0; }
+            shown = shown + 1;
+          }
+        }
+        k = k + 1;
+      }
+      if put == 1 {
+        tr_arena_put(g, load64(e, 0), load64(e, 1));
+        if shown > 0 {
+          tr_arena_puts(g, str_ptr("<"));
+          let mut first: i64 = 1;
+          k = 0;
+          while k < np {
+            if k < 2 {
+              let at2: i64 = s46_decl_arg(g, aux, 0, k);
+              if at2 != 0 {
+                if first == 0 { tr_arena_puts(g, str_ptr(", ")); }
+                first = 0;
+                cl_type_put2(g, at2, s46_decl_arg_aux(g, aux, 0, k), 1, depth + 1);
+              }
+            }
+            k = k + 1;
+          }
+          tr_arena_puts(g, str_ptr(">"));
+        }
+      }
+      return 1;
+    }
+    if put == 1 { tr_arena_put(g, load64(e, 0), load64(e, 1)); }
+    return 1;
+  }
+  if t == 7 {
+    let e2: i64 = decl_ptr(g, 1, aux);
+    if load64(e2, 52) == 1 { return 0; }
+    if load64(e2, 52) == 2 {
+      let np2: i64 = load64(e2, 54);
+      let mut shown2: i64 = 0;
+      let mut k2: i64 = 0;
+      while k2 < np2 {
+        if k2 < 2 {
+          let at3: i64 = s46_decl_arg(g, aux, 1, k2);
+          if at3 != 0 {
+            if cl_type_put2(g, at3, s46_decl_arg_aux(g, aux, 1, k2), 0, depth + 1) == 0 { return 0; }
+            shown2 = shown2 + 1;
+          }
+        }
+        k2 = k2 + 1;
+      }
+      if put == 1 {
+        tr_arena_put(g, load64(e2, 0), load64(e2, 1));
+        if shown2 > 0 {
+          tr_arena_puts(g, str_ptr("<"));
+          let mut first2: i64 = 1;
+          k2 = 0;
+          while k2 < np2 {
+            if k2 < 2 {
+              let at4: i64 = s46_decl_arg(g, aux, 1, k2);
+              if at4 != 0 {
+                if first2 == 0 { tr_arena_puts(g, str_ptr(", ")); }
+                first2 = 0;
+                cl_type_put2(g, at4, s46_decl_arg_aux(g, aux, 1, k2), 1, depth + 1);
+              }
+            }
+            k2 = k2 + 1;
+          }
+          tr_arena_puts(g, str_ptr(">"));
+        }
+      }
+      return 1;
+    }
+    if put == 1 { tr_arena_put(g, load64(e2, 0), load64(e2, 1)); }
+    return 1;
+  }
+  return 0;
+}
+// Mutating use after a capture occurrence: name = / += / .field = /
+// [i] = (not ==). pos is just after the identifier.
+unsafe fn cl_mut_use_after(g: i64, pos0: i64, end: i64) -> i64 {
+  let mut p: i64 = cl_skip_ws_at(g, pos0, end);
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if p < end {
+      let c: i64 = load8(load64(g, 2), p);
+      if c == 46 {
+        let q: i64 = cl_skip_ws_at(g, p + 1, end);
+        let ln: i64 = ps_ident_len(g, q, end);
+        if ln > 0 {
+          p = cl_skip_ws_at(g, q + ln, end);
+          go = 1;
+        }
+        if ln == 0 {
+          let mut d: i64 = q;
+          let mut nd: i64 = 0;
+          while d < end {
+            let dc: i64 = load8(load64(g, 2), d);
+            let mut isd: i64 = 0;
+            if dc >= 48 { if dc <= 57 { isd = 1; } }
+            if dc == 224 {
+              if d + 2 < end {
+                if load8(load64(g, 2), d + 1) == 167 {
+                  let dd: i64 = load8(load64(g, 2), d + 2);
+                  if dd >= 166 { if dd <= 175 { isd = 1; d = d + 2; } }
+                }
+              }
+            }
+            if isd == 0 { d = end; }
+            if isd == 1 { nd = nd + 1; d = d + 1; }
+          }
+          if nd > 0 {
+            p = cl_skip_ws_at(g, q + nd, end);
+            if nd > 1 { p = cl_skip_ws_at(g, d, end); }
+            go = 1;
+          }
+        }
+      }
+      if c == 91 {
+        let mut d2: i64 = p;
+        let mut depth: i64 = 0;
+        let mut done: i64 = 0;
+        while done == 0 {
+          if d2 >= end { done = 1; }
+          if d2 < end {
+            let bc: i64 = load8(load64(g, 2), d2);
+            if bc == 34 { d2 = ps_str_end(g, d2, end); }
+            if bc != 34 {
+              if bc == 91 { depth = depth + 1; }
+              if bc == 93 {
+                depth = depth - 1;
+                if depth == 0 { done = 1; }
+              }
+              d2 = d2 + 1;
+            }
+          }
+        }
+        p = cl_skip_ws_at(g, d2, end);
+        go = 1;
+      }
+    }
+  }
+  if p >= end { return 0; }
+  let c2: i64 = load8(load64(g, 2), p);
+  if c2 == 61 {
+    if p + 1 < end {
+      if load8(load64(g, 2), p + 1) == 61 { return 0; }
+      if load8(load64(g, 2), p + 1) == 62 { return 0; }
+    }
+    return 1;
+  }
+  if c2 == 43 { if p + 1 < end { if load8(load64(g, 2), p + 1) == 61 { return 1; } } }
+  if c2 == 45 { if p + 1 < end { if load8(load64(g, 2), p + 1) == 61 { return 1; } } }
+  if c2 == 42 { if p + 1 < end { if load8(load64(g, 2), p + 1) == 61 { return 1; } } }
+  if c2 == 47 { if p + 1 < end { if load8(load64(g, 2), p + 1) == 61 { return 1; } } }
+  if c2 == 37 { if p + 1 < end { if load8(load64(g, 2), p + 1) == 61 { return 1; } } }
+  return 0;
+}
+unsafe fn cl_type_put(g: i64, t: i64, aux: i64) -> i64 {
+  return cl_type_put2(g, t, aux, 1, 0);
 }
 unsafe fn cl_queue_add(g: i64, start: i64) -> i64 {
   if load64(g, 473) >= 8000 { die(g); }
@@ -11333,7 +11799,7 @@ unsafe fn cl_gen_id(g: i64) -> i64 {
   return id;
 }
 // Capture scan scratch (qword indices from g475): captures at
-// i*4 (off, ln, var idx, type), closure params at 4000 + i*3
+// i*10 (step48 record), closure params at 4000 + i*3
 // (off, ln, type), declared-name stack at 5000 + i*3 (off, ln,
 // depth), pending let names at 30000 + i*4 (off, ln, depth, paren).
 unsafe fn cl_declared(g: i64, off: i64, ln: i64) -> i64 {
@@ -11399,20 +11865,30 @@ unsafe fn cl_activate_pending(g: i64, depth: i64, paren: i64) -> i64 {
   store64(g, 477, w);
   return 0;
 }
-unsafe fn cl_capture_add(g: i64, off: i64, ln: i64, vidx: i64, t: i64) -> i64 {
+unsafe fn cl_capture_add(g: i64, off: i64, ln: i64, vidx: i64, t: i64, mutuse: i64) -> i64 {
   let mut i: i64 = 0;
   while i < load64(g, 478) {
-    if load64(load64(g, 475), i * 4 + 1) == ln {
-      if name_eq(g, load64(load64(g, 475), i * 4), ln, off, ln) == 1 { return 0; }
+    if cl_cap(g, i, 1) == ln {
+      if name_eq(g, cl_cap(g, i, 0), ln, off, ln) == 1 {
+        if mutuse > cl_cap(g, i, 4) { cl_cap_set(g, i, 4, mutuse); }
+        return 0;
+      }
     }
     i = i + 1;
   }
-  if load64(g, 478) >= 1000 { die(g); }
-  store64(load64(g, 475), load64(g, 478) * 4, off);
-  store64(load64(g, 475), load64(g, 478) * 4 + 1, ln);
-  store64(load64(g, 475), load64(g, 478) * 4 + 2, vidx);
-  store64(load64(g, 475), load64(g, 478) * 4 + 3, t);
-  store64(g, 478, load64(g, 478) + 1);
+  if load64(g, 478) >= 32 { die_kind(g, 12); }
+  let idx: i64 = load64(g, 478);
+  cl_cap_set(g, idx, 0, off);
+  cl_cap_set(g, idx, 1, ln);
+  cl_cap_set(g, idx, 2, vidx);
+  cl_cap_set(g, idx, 3, t);
+  cl_cap_set(g, idx, 4, mutuse);
+  cl_cap_set(g, idx, 5, var_aux(g, vidx));
+  cl_cap_set(g, idx, 6, 0);
+  cl_cap_set(g, idx, 7, 1);
+  cl_cap_set(g, idx, 8, 0);
+  cl_cap_set(g, idx, 9, 0 - 1);
+  store64(g, 478, idx + 1);
   return 0;
 }
 unsafe fn cl_skip_ws_at(g: i64, mut pos: i64, end: i64) -> i64 {
@@ -11429,9 +11905,9 @@ unsafe fn cl_skip_ws_at(g: i64, mut pos: i64, end: i64) -> i64 {
   }
   return pos;
 }
-// Scan a closure body interior for captures: free identifiers that
-// resolve to enclosing i64/bool locals are captured by copy; free
-// identifiers resolving to any other local type are rejected.
+// Scan a closure body interior for captures (step48: any local
+// type; mode decided in cl_parse_closure). Mutating uses
+// (assign/compound/field/index assign, &mut name) set mutuse.
 // Declared names (params, lets activated at their ';', nested
 // closure params, match bindings) shadow enclosing locals.
 unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
@@ -11477,6 +11953,7 @@ unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
         handled = 1;
       }
       if c == 46 { i = i + 1; prev = 1; handled = 1; }
+      if c == 38 { i = i + 1; prev = 5; handled = 1; }
       if c == 39 { i = i + 1; prev = 4; handled = 1; }
       if c == 58 {
         if i + 1 < end {
@@ -11548,6 +12025,12 @@ unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
         let ln: i64 = ps_ident_len(g, i, end);
         i = i + ln;
         let mut skipit: i64 = 0;
+        let mut prevmut: i64 = 0;
+        if prev == 6 { prevmut = 2; }
+        let mut nextprev: i64 = 3;
+        if prev == 5 {
+          if kw_is(g, off, ln, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { nextprev = 6; }
+        }
         if c >= 48 { if c <= 57 { skipit = 1; } }
         if c == 224 {
           if off + 2 < end {
@@ -11621,15 +12104,12 @@ unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
           let vidx: i64 = find_idx(g, off, ln);
           if vidx >= 0 {
             let vt: i64 = var_meta(g, vidx, 0);
-            if vt != 1 {
-              if vt != 2 {
-                if vt != 30 { die_kind(g, 12); }
-              }
-            }
-            cl_capture_add(g, off, ln, vidx, vt);
+            let mut mu: i64 = prevmut;
+            if mu == 0 { if cl_mut_use_after(g, i, end) == 1 { mu = 1; } }
+            cl_capture_add(g, off, ln, vidx, vt, mu);
           }
         }
-        prev = 3;
+        prev = nextprev;
         handled = 1;
       }
     }
@@ -11646,10 +12126,30 @@ unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
   }
   return 0;
 }
-// Closure literal at '|': |x: i64| -> i64 { body } / || -> i64 { body }.
-// Queues a generated fn with an env first parameter and capture lets,
-// then emits env allocation + capture snapshot stores + fat value.
-unsafe fn cl_parse_closure(g: i64) -> i64 {
+// Closure literal: [move|sorano|সরানো] |x: i64| -> i64 { body }.
+// Step48 captures: Copy scalars/&T by copy snapshot; composite
+// (struct/enum/Option/Result/tuple/array/String/Vec) by shared
+// borrow (read-only body), &mut borrow (mutating body, copy-in +
+// write-back), or owned move (move closure, env words persist
+// across calls); &mut T capture moves the holder; scalar mutating
+// body captures &mut. Borrow targets ride the holder machinery
+// (signed target encoding, <= 4 targets) so mutation/use conflicts,
+// block-exit release, NLL release and dangling return/assign reject.
+// Generated body: capture lets materialize from env via the
+// generated-only __pirbaba_cap2; droppable captures are nodrop
+// (env/original owns) with a defer write-back/guard that rejects
+// moving a droppable capture out of the closure.
+// nll_release at capture-creation point: liveness must be judged
+// from just after the closure literal, not from inside its body
+// (CFG scan would stop at the body closing brace).
+unsafe fn cl_nll(g: i64, tidx: i64, bend: i64) -> i64 {
+  let save: i64 = load64(g, 0);
+  store64(g, 0, bend + 1);
+  nll_release(g, tidx);
+  store64(g, 0, save);
+  return 0;
+}
+unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
   store64(g, 0, load64(g, 0) + 1);
   let mut n: i64 = 0;
   if accept_c(g, 124) == 0 {
@@ -11664,19 +12164,22 @@ unsafe fn cl_parse_closure(g: i64) -> i64 {
       let mut dup: i64 = 0;
       let mut k: i64 = 0;
       while k < n {
-        if load64(load64(g, 475), 4000 + k * 3 + 1) == ln {
-          if name_eq(g, load64(load64(g, 475), 4000 + k * 3), ln, off, ln) == 1 { dup = 1; }
+        if load64(load64(g, 475), 4000 + k * 4 + 1) == ln {
+          if name_eq(g, load64(load64(g, 475), 4000 + k * 4), ln, off, ln) == 1 { dup = 1; }
         }
         k = k + 1;
       }
       if dup == 1 { die_kind(g, 12); }
       expect_c(g, 58);
       let pt: i64 = parse_type(g);
-      if pt != 1 { if pt != 2 { if pt != 30 { die_kind(g, 12); } } }
+      let paux: i64 = load64(g, 122);
+      if cl_sig_kind_ok(g, pt) == 0 { die_kind(g, 12); }
+      if cl_type_put2(g, pt, paux, 0, 0) == 0 { die_kind(g, 12); }
       if n >= 3 { die_kind(g, 12); }
-      store64(load64(g, 475), 4000 + n * 3, off);
-      store64(load64(g, 475), 4000 + n * 3 + 1, ln);
-      store64(load64(g, 475), 4000 + n * 3 + 2, pt);
+      store64(load64(g, 475), 4000 + n * 4, off);
+      store64(load64(g, 475), 4000 + n * 4 + 1, ln);
+      store64(load64(g, 475), 4000 + n * 4 + 2, pt);
+      store64(load64(g, 475), 4000 + n * 4 + 3, paux);
       n = n + 1;
       if accept_c(g, 44) == 1 { go = 1; }
     }
@@ -11685,7 +12188,9 @@ unsafe fn cl_parse_closure(g: i64) -> i64 {
   expect_c(g, 45);
   expect_c(g, 62);
   let rt: i64 = parse_type(g);
-  if rt != 1 { if rt != 2 { if rt != 30 { die_kind(g, 12); } } }
+  let raux: i64 = load64(g, 122);
+  if cl_sig_kind_ok(g, rt) == 0 { die_kind(g, 12); }
+  if cl_type_put2(g, rt, raux, 0, 0) == 0 { die_kind(g, 12); }
   expect_c(g, 123);
   let bstart: i64 = load64(g, 0);
   let mut i: i64 = bstart;
@@ -11728,10 +12233,137 @@ unsafe fn cl_parse_closure(g: i64) -> i64 {
   store64(g, 478, 0);
   let mut k: i64 = 0;
   while k < n {
-    cl_add_declared(g, load64(load64(g, 475), 4000 + k * 3), load64(load64(g, 475), 4000 + k * 3 + 1), 1);
+    cl_add_declared(g, load64(load64(g, 475), 4000 + k * 4), load64(load64(g, 475), 4000 + k * 4 + 1), 1);
     k = k + 1;
   }
   cl_scan_captures(g, bstart, bend);
+  // ---- decide capture modes ----
+  let mut envoff: i64 = 0;
+  k = 0;
+  while k < load64(g, 478) {
+    let vidx: i64 = cl_cap(g, k, 2);
+    let t: i64 = cl_cap(g, k, 3);
+    let aux: i64 = cl_cap(g, k, 5);
+    let mu: i64 = cl_cap(g, k, 4);
+    if load64(load64(g, 300), vidx) == 1 { die_kind(g, 7); }
+    if cfg_mask(g, vidx) != 0 { die_kind(g, 7); }
+    if cl_type_put2(g, t, aux, 0, 0) == 0 { die_kind(g, 12); }
+    let words: i64 = type_size(g, t, aux);
+    if words < 1 { die_kind(g, 12); }
+    if words > 256 { die_kind(g, 12); }
+    cl_cap_set(g, k, 7, words);
+    cl_cap_set(g, k, 8, envoff);
+    let cat: i64 = s46_cat(g, t, aux);
+    let mut mode: i64 = 0 - 1;
+    let mut tgt: i64 = 0 - 1;
+    if cl_is_shared_ref(t) == 1 { mode = 4; }
+    if cat == 2 { mode = 4; }
+    if mode == 4 {
+      tgt = cfg_target(g, vidx, 0);
+      if tgt < 0 { tgt = vidx; }
+      cl_nll(g, tgt, bend);
+      if var_meta(g, tgt, 3) != 0 { die_kind(g, 3); }
+      cl_cap_set(g, k, 9, tgt);
+    }
+    if mode < 0 {
+      if cl_is_mut_ref(t) == 1 { mode = 4; }
+      if cat == 3 { mode = 4; }
+      if mode == 4 {
+        tgt = cfg_target(g, vidx, 0);
+        if tgt < 0 { tgt = vidx; }
+        cl_cap_set(g, k, 9, 0 - 1002 - tgt);
+        cl_cap_set(g, k, 7, words);
+      }
+    }
+    if mode < 0 {
+      if is_copy_type(t) == 1 {
+        if mu > 0 {
+          if mv == 1 { mode = 1; }
+          if mv == 0 {
+            if t == 8 { die_kind(g, 2); }
+            if t == 43 { die_kind(g, 2); }
+            if t == 44 { die_kind(g, 2); }
+            if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+            cl_nll(g, vidx, bend);
+            if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
+            if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
+            mode = 3;
+            cl_cap_set(g, k, 9, 0 - 2 - vidx);
+            cl_cap_set(g, k, 7, 1);
+          }
+        }
+        if mu == 0 { mode = 0; }
+      }
+    }
+    if mode < 0 {
+      let mut composite: i64 = 0;
+      if t == 6 { composite = 1; }
+      if t == 7 { composite = 1; }
+      if t == 9 { composite = 1; }
+      if t == 10 { composite = 1; }
+      if t == 3 { composite = 1; }
+      if cl_is_newfat(t) == 1 { composite = 1; }
+      if composite == 0 { die_kind(g, 12); }
+      if mv == 1 { mode = 1; }
+      if mv == 0 {
+        if cl_is_newfat(t) == 1 { die_kind(g, 12); }
+        if mu > 0 {
+          if var_meta(g, vidx, 1) == 0 { die_kind(g, 2); }
+          cl_nll(g, vidx, bend);
+          if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
+          if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
+          mode = 3;
+          cl_cap_set(g, k, 9, 0 - 2 - vidx);
+          cl_cap_set(g, k, 7, 1);
+        }
+        if mu == 0 {
+          cl_nll(g, vidx, bend);
+          if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
+          mode = 2;
+          cl_cap_set(g, k, 9, vidx);
+        }
+      }
+      if mode == 1 {
+        cl_nll(g, vidx, bend);
+        if var_meta(g, vidx, 2) != 0 { die_kind(g, 3); }
+        if var_meta(g, vidx, 3) != 0 { die_kind(g, 3); }
+      }
+    }
+    cl_cap_set(g, k, 6, mode);
+    envoff = envoff + cl_cap(g, k, 7);
+    k = k + 1;
+  }
+  // same-target shared/mut conflicts among captures themselves
+  k = 0;
+  while k < load64(g, 478) {
+    let mut k2: i64 = k + 1;
+    while k2 < load64(g, 478) {
+      let ta: i64 = cl_cap(g, k, 9);
+      let tb: i64 = cl_cap(g, k2, 9);
+      if ta != 0 - 1 {
+        if tb != 0 - 1 {
+          if cl_tgt_idx(ta) == cl_tgt_idx(tb) {
+            let mut ma: i64 = 0;
+            let mut mb: i64 = 0;
+            if ta <= 0 - 2 { ma = 1; }
+            if tb <= 0 - 2 { mb = 1; }
+            if ma == 1 { die_kind(g, 3); }
+            if mb == 1 { die_kind(g, 3); }
+          }
+        }
+      }
+      k2 = k2 + 1;
+    }
+    k = k + 1;
+  }
+  let mut ntgt: i64 = 0;
+  k = 0;
+  while k < load64(g, 478) {
+    if cl_cap(g, k, 9) != 0 - 1 { ntgt = ntgt + 1; }
+    k = k + 1;
+  }
+  if ntgt > 4 { die_kind(g, 12); }
+  // ---- queue generated fn ----
   let id: i64 = cl_gen_id(g);
   let start: i64 = load64(g, 436);
   tr_arena_puts(g, str_ptr("fn __pirbaba_cl_"));
@@ -11740,36 +12372,160 @@ unsafe fn cl_parse_closure(g: i64) -> i64 {
   k = 0;
   while k < n {
     tr_arena_puts(g, str_ptr(", "));
-    tr_arena_put(g, load64(load64(g, 475), 4000 + k * 3), load64(load64(g, 475), 4000 + k * 3 + 1));
+    tr_arena_put(g, load64(load64(g, 475), 4000 + k * 4), load64(load64(g, 475), 4000 + k * 4 + 1));
     tr_arena_puts(g, str_ptr(": "));
-    cl_type_put(g, load64(load64(g, 475), 4000 + k * 3 + 2), 0);
+    cl_type_put2(g, load64(load64(g, 475), 4000 + k * 4 + 2), load64(load64(g, 475), 4000 + k * 4 + 3), 1, 0);
     k = k + 1;
   }
   tr_arena_puts(g, str_ptr(") -> "));
-  cl_type_put(g, rt, 0);
+  cl_type_put2(g, rt, raux, 1, 0);
   tr_arena_puts(g, str_ptr(" {\n"));
   k = 0;
   while k < load64(g, 478) {
-    tr_arena_puts(g, str_ptr("let "));
-    tr_arena_put(g, load64(load64(g, 475), k * 4), load64(load64(g, 475), k * 4 + 1));
-    tr_arena_puts(g, str_ptr(": "));
-    cl_type_put(g, load64(load64(g, 475), k * 4 + 3), 0);
-    if load64(load64(g, 475), k * 4 + 3) == 30 {
-      tr_arena_puts(g, str_ptr(" = bits_f64(__pirbaba_cap(__pirbaba_env, "));
-      cl_putnum(g, k);
-      tr_arena_puts(g, str_ptr("));\n"));
+    let t: i64 = cl_cap(g, k, 3);
+    let aux: i64 = cl_cap(g, k, 5);
+    let mode: i64 = cl_cap(g, k, 6);
+    let words: i64 = cl_cap(g, k, 7);
+    let eoff: i64 = cl_cap(g, k, 8);
+    let mu: i64 = cl_cap(g, k, 4);
+    let mut local_mut: i64 = 0;
+    if mode == 3 { local_mut = 1; }
+    if mode == 1 { if mu > 0 { local_mut = 1; } }
+    if mode == 1 {
+      if var_meta(g, cl_cap(g, k, 2), 1) == 1 { local_mut = 1; }
     }
-    if load64(load64(g, 475), k * 4 + 3) != 30 {
-      tr_arena_puts(g, str_ptr(" = __pirbaba_cap(__pirbaba_env, "));
-      cl_putnum(g, k);
+    tr_arena_puts(g, str_ptr("let "));
+    if local_mut == 1 { tr_arena_puts(g, str_ptr("mut ")); }
+    tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
+    tr_arena_puts(g, str_ptr(": "));
+    cl_type_put2(g, t, aux, 1, 0);
+    tr_arena_puts(g, str_ptr(" = "));
+    if t == 3 {
+      // array literal reconstruction from env words / source ptr
+      let et: i64 = intern_arg_type(g, aux, 0);
+      let alen: i64 = intern_arg_type(g, aux, 1);
+      let esz: i64 = type_size(g, et, intern_arg_aux(g, aux, 0));
+      tr_arena_puts(g, str_ptr("["));
+      let mut ei: i64 = 0;
+      while ei < alen {
+        if ei > 0 { tr_arena_puts(g, str_ptr(", ")); }
+        if et == 30 { tr_arena_puts(g, str_ptr("bits_f64(")); }
+        if mode == 3 {
+          tr_arena_puts(g, str_ptr("__pirbaba_cap_load2(__pirbaba_env, "));
+          cl_putnum(g, eoff);
+          tr_arena_puts(g, str_ptr(", "));
+          cl_putnum(g, ei * esz);
+          tr_arena_puts(g, str_ptr(")"));
+        }
+        if mode != 3 {
+          tr_arena_puts(g, str_ptr("__pirbaba_cap(__pirbaba_env, "));
+          cl_putnum(g, eoff + ei * esz);
+          tr_arena_puts(g, str_ptr(")"));
+        }
+        if et == 2 { tr_arena_puts(g, str_ptr(" != 0")); }
+        if et == 30 { tr_arena_puts(g, str_ptr(")")); }
+        ei = ei + 1;
+      }
+      tr_arena_puts(g, str_ptr("];\n"));
+    }
+    if t != 3 {
+      if t == 30 {
+        tr_arena_puts(g, str_ptr("bits_f64("));
+      }
+      tr_arena_puts(g, str_ptr("__pirbaba_cap2("));
+      if mode == 3 {
+        tr_arena_puts(g, str_ptr("__pirbaba_cap_ptr(__pirbaba_env, "));
+        cl_putnum(g, eoff);
+        tr_arena_puts(g, str_ptr("), 0, "));
+      }
+      if mode != 3 {
+        tr_arena_puts(g, str_ptr("__pirbaba_env, "));
+        cl_putnum(g, eoff);
+        tr_arena_puts(g, str_ptr(", "));
+      }
+      cl_putnum(g, type_size(g, t, aux));
+      tr_arena_puts(g, str_ptr(", "));
+      cl_putnum(g, t);
+      tr_arena_puts(g, str_ptr(", "));
+      cl_putnum(g, aux);
+      tr_arena_puts(g, str_ptr(")"));
+      if t == 30 { tr_arena_puts(g, str_ptr(")")); }
+      tr_arena_puts(g, str_ptr(";\n"));
+    }
+    let guard: i64 = cl_droppable_type(g, t, aux, 0);
+    if guard == 1 {
+      tr_arena_puts(g, str_ptr("__pirbaba_cap_nodrop("));
+      tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
       tr_arena_puts(g, str_ptr(");\n"));
+    }
+    if mode == 1 {
+      if is_copy_type(t) == 1 {
+        if mu > 0 {
+          tr_arena_puts(g, str_ptr("defer __pirbaba_cap_store_env(__pirbaba_env, "));
+          cl_putnum(g, eoff);
+          tr_arena_puts(g, str_ptr(", "));
+          if t == 30 { tr_arena_puts(g, str_ptr("f64_bits(")); }
+          if t == 2 { tr_arena_puts(g, str_ptr("cast::<i64>(")); }
+          tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
+          if t == 30 { tr_arena_puts(g, str_ptr(")")); }
+          if t == 2 { tr_arena_puts(g, str_ptr(")")); }
+          tr_arena_puts(g, str_ptr(");\n"));
+        }
+      }
+      if is_copy_type(t) == 0 {
+        tr_arena_puts(g, str_ptr("defer __pirbaba_cap_wb(__pirbaba_env + "));
+        cl_putnum(g, eoff * 8);
+        tr_arena_puts(g, str_ptr(", __pirbaba_cap_addr("));
+        tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
+        tr_arena_puts(g, str_ptr(", "));
+        cl_putnum(g, words);
+        tr_arena_puts(g, str_ptr(", "));
+        cl_putnum(g, guard);
+        tr_arena_puts(g, str_ptr("), "));
+        cl_putnum(g, words);
+        tr_arena_puts(g, str_ptr(");\n"));
+      }
+    }
+    if mode == 3 {
+      if is_copy_type(t) == 1 {
+        tr_arena_puts(g, str_ptr("defer __pirbaba_cap_store2(__pirbaba_env, "));
+        cl_putnum(g, eoff);
+        tr_arena_puts(g, str_ptr(", "));
+        if t == 30 { tr_arena_puts(g, str_ptr("f64_bits(")); }
+        if t == 2 { tr_arena_puts(g, str_ptr("cast::<i64>(")); }
+        tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
+        if t == 30 { tr_arena_puts(g, str_ptr(")")); }
+        if t == 2 { tr_arena_puts(g, str_ptr(")")); }
+        tr_arena_puts(g, str_ptr(");\n"));
+      }
+      if is_copy_type(t) == 0 {
+        tr_arena_puts(g, str_ptr("defer __pirbaba_cap_wb(__pirbaba_cap_ptr(__pirbaba_env, "));
+        cl_putnum(g, eoff);
+        tr_arena_puts(g, str_ptr("), __pirbaba_cap_addr("));
+        tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
+        tr_arena_puts(g, str_ptr(", "));
+        cl_putnum(g, type_size(g, t, aux));
+        tr_arena_puts(g, str_ptr(", "));
+        cl_putnum(g, guard);
+        tr_arena_puts(g, str_ptr("), "));
+        cl_putnum(g, type_size(g, t, aux));
+        tr_arena_puts(g, str_ptr(");\n"));
+      }
+    }
+    if mode == 2 {
+      if guard == 1 {
+        tr_arena_puts(g, str_ptr("defer __pirbaba_cap_guard("));
+        tr_arena_put(g, cl_cap(g, k, 0), cl_cap(g, k, 1));
+        tr_arena_puts(g, str_ptr(");\n"));
+      }
     }
     k = k + 1;
   }
   tr_arena_put(g, bstart, bend - bstart);
   tr_arena_puts(g, str_ptr("\n}\n"));
   cl_queue_add(g, start);
-  let mut envsize: i64 = load64(g, 478) * 8;
+  // ---- emit env creation ----
+  let mut envsize: i64 = envoff * 8;
   if envsize < 8 { envsize = 8; }
   cl_push_vregs(g);
   es(g, str_ptr(" mov $"));
@@ -11779,26 +12535,105 @@ unsafe fn cl_parse_closure(g: i64) -> i64 {
   es(g, str_ptr(" mov %rax,%rcx\n"));
   k = 0;
   while k < load64(g, 478) {
-    emit_load_var(g, load64(load64(g, 475), k * 4), load64(load64(g, 475), k * 4 + 1));
-    es(g, str_ptr(" mov %rax,"));
-    en(g, k * 8);
-    es(g, str_ptr("(%rcx)\n"));
+    let t: i64 = cl_cap(g, k, 3);
+    let mode: i64 = cl_cap(g, k, 6);
+    let words: i64 = cl_cap(g, k, 7);
+    let eoff: i64 = cl_cap(g, k, 8);
+    let off: i64 = cl_cap(g, k, 0);
+    let ln: i64 = cl_cap(g, k, 1);
+    if mode == 3 {
+      // env word = pointer to source var (demote reg/xmm scalar)
+      if var_reg(g, off, ln) >= 0 {
+        emit_load_var(g, off, ln);
+        var_demote(g, off, ln);
+        emit_store_var(g, off, ln);
+      }
+      store64(g, 47, 1);
+      es(g, str_ptr(" lea "));
+      emit_slot(g, find_var(g, off, ln) + type_size(g, t, cl_cap(g, k, 5)) - 1);
+      es(g, str_ptr(",%rax\n mov %rax,"));
+      en(g, eoff * 8);
+      es(g, str_ptr("(%rcx)\n"));
+    }
+    if mode != 3 {
+      if words == 1 {
+        emit_load_var(g, off, ln);
+        es(g, str_ptr(" mov %rax,"));
+        en(g, eoff * 8);
+        es(g, str_ptr("(%rcx)\n"));
+      }
+      if words > 1 {
+        let base: i64 = find_var(g, off, ln);
+        let mut w: i64 = 0;
+        while w < words {
+          es(g, str_ptr(" mov "));
+          emit_slot(g, base + words - 1 - w);
+          es(g, str_ptr(",%rax\n mov %rax,"));
+          en(g, (eoff + w) * 8);
+          es(g, str_ptr("(%rcx)\n"));
+          w = w + 1;
+        }
+      }
+    }
     k = k + 1;
   }
   es(g, str_ptr(" lea fn___pirbaba_cl_"));
   en(g, id);
   es(g, str_ptr("(%rip),%rax\n mov %rcx,%rdx\n"));
   store64(g, 0, bend + 1);
+  // ---- checker state: moves + borrow targets ----
+  k = 0;
+  while k < load64(g, 478) {
+    let vidx: i64 = cl_cap(g, k, 2);
+    let mode: i64 = cl_cap(g, k, 6);
+    let t: i64 = cl_cap(g, k, 3);
+    if mode == 1 {
+      if is_copy_type(t) == 0 {
+        store64(load64(g, 300), vidx, 1);
+        drop_flag_emit(g, vidx, 0);
+      }
+    }
+    if mode == 4 {
+      if cl_is_mut_ref(t) == 1 {
+        store64(load64(g, 300), vidx, 1);
+        cfg_clear_targets(g, vidx);
+      }
+      if s46_cat(g, t, cl_cap(g, k, 5)) == 3 {
+        store64(load64(g, 300), vidx, 1);
+        cfg_clear_targets(g, vidx);
+      }
+    }
+    k = k + 1;
+  }
   let mut p0: i64 = 0;
   let mut p1: i64 = 0;
   let mut p2: i64 = 0;
-  if n > 0 { p0 = load64(load64(g, 475), 4002); }
-  if n > 1 { p1 = load64(load64(g, 475), 4005); }
-  if n > 2 { p2 = load64(load64(g, 475), 4008); }
+  let mut p0a: i64 = 0;
+  let mut p1a: i64 = 0;
+  let mut p2a: i64 = 0;
+  if n > 0 { p0 = load64(load64(g, 475), 4002); p0a = load64(load64(g, 475), 4003); }
+  if n > 1 { p1 = load64(load64(g, 475), 4006); p1a = load64(load64(g, 475), 4007); }
+  if n > 2 { p2 = load64(load64(g, 475), 4010); p2a = load64(load64(g, 475), 4011); }
   store64(g, 63, 25);
-  store64(g, 513, 0); store64(g, 196, 0); store64(g, 197, 0); store64(g, 198, 0);
+  store64(g, 513, p0a); store64(g, 196, p1a); store64(g, 197, p2a); store64(g, 198, raux);
   store64(g, 140, cl_sig_aux(g, n, p0, p1, p2, rt));
   store64(g, 66, 0 - 1);
+  cfg_result_extras_clear(g);
+  store64(g, 315, 0);
+  if ntgt > 0 {
+    store64(g, 315, 1);
+    let mut ti: i64 = 0;
+    k = 0;
+    while k < load64(g, 478) {
+      let tg: i64 = cl_cap(g, k, 9);
+      if tg != 0 - 1 {
+        if ti == 0 { store64(g, 66, tg); }
+        if ti > 0 { store64(load64(g, 501), 10351 + ti, tg); }
+        ti = ti + 1;
+      }
+      k = k + 1;
+    }
+  }
   store64(g, 141, 1);
   store64(g, 27, 1);
   chk_invalidate(g);
@@ -12904,6 +13739,330 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")) == 1 { return 43; }
   if kw_is(g, off, ln, str_ptr("cancel_task"), str_ptr("kaj_batil"), str_ptr("কাজ_বাতিল")) == 1 { return 44; }
   if kw_is(g, off, ln, str_ptr("select2"), str_ptr("bachai2"), str_ptr("বাছাই২")) == 1 { return 45; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap2")) == 1 { return 46; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_nodrop")) == 1 { return 47; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_wb")) == 1 { return 48; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_addr")) == 1 { return 49; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_guard")) == 1 { return 50; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_store2")) == 1 { return 51; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_load2")) == 1 { return 52; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_store_env")) == 1 { return 53; }
+  if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_ptr")) == 1 { return 54; }
+  return 0;
+}
+// Step48 generated-only capture builtins (ids 46..50). Only the
+// queued closure fn source may use them (g471 gate, like cap 31).
+unsafe fn cap_lit(g: i64) -> i64 {
+  skip(g);
+  let mut v: i64 = 0;
+  let mut any: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    let c: i64 = peek(g);
+    if c >= 48 {
+      if c <= 57 {
+        v = v * 10 + c - 48;
+        any = 1;
+        store64(g, 0, load64(g, 0) + 1);
+        go = 1;
+      }
+    }
+  }
+  if any == 0 { die_kind(g, 12); }
+  return v;
+}
+unsafe fn cap_bare_idx(g: i64) -> i64 {
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = ident_len(g);
+  if ln == 0 { die_kind(g, 12); }
+  let idx: i64 = find_idx(g, off, ln);
+  if idx < 0 { die_kind(g, 12); }
+  store64(g, 0, off + ln);
+  return idx;
+}
+unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
+  if load64(g, 471) == 0 { die_kind(g, 12); }
+  if id == 46 {
+    // __pirbaba_cap2(base, off, words, kind, aux): typed value
+    // materialized from env/source words with the kind's rax/rdx
+    // convention (struct ptr, enum tag in rdx, fat pair, scalar).
+    expect_c(g, 40);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    let off: i64 = cap_lit(g);
+    expect_c(g, 44);
+    let words: i64 = cap_lit(g);
+    expect_c(g, 44);
+    let kind: i64 = cap_lit(g);
+    expect_c(g, 44);
+    let aux: i64 = cap_lit(g);
+    expect_c(g, 41);
+    es(g, str_ptr(" pop %rax\n"));
+    let mut fat: i64 = 0;
+    if kind == 8 { fat = 1; }
+    if kind == 21 { fat = 1; }
+    if kind == 22 { fat = 1; }
+    if kind == 25 { fat = 1; }
+    if kind == 26 { fat = 1; }
+    if kind == 27 { fat = 1; }
+    let mut tagged: i64 = 0;
+    if kind == 7 { tagged = 1; }
+    if kind == 9 { tagged = 1; }
+    if kind == 10 { tagged = 1; }
+    if fat == 1 {
+      es(g, str_ptr(" mov "));
+      en(g, (off + 1) * 8);
+      es(g, str_ptr("(%rax),%rdx\n mov "));
+      en(g, off * 8);
+      es(g, str_ptr("(%rax),%rax\n"));
+    }
+    if tagged == 1 {
+      // memory word0 = tag, payload words follow
+      es(g, str_ptr(" mov "));
+      en(g, off * 8);
+      es(g, str_ptr("(%rax),%rdx\n"));
+      if words == 2 {
+        es(g, str_ptr(" mov "));
+        en(g, (off + 1) * 8);
+        es(g, str_ptr("(%rax),%rax\n"));
+      }
+      if words > 2 {
+        es(g, str_ptr(" lea "));
+        en(g, (off + 1) * 8);
+        es(g, str_ptr("(%rax),%rax\n"));
+      }
+      if words < 2 { es(g, str_ptr(" xor %eax,%eax\n")); }
+    }
+    if fat == 0 {
+      if tagged == 0 {
+        if kind == 6 {
+          if off > 0 {
+            es(g, str_ptr(" lea "));
+            en(g, off * 8);
+            es(g, str_ptr("(%rax),%rax\n"));
+          }
+        }
+        if kind != 6 {
+          es(g, str_ptr(" mov "));
+          en(g, off * 8);
+          es(g, str_ptr("(%rax),%rax\n"));
+          if kind == 2 { es(g, str_ptr(" cmpq $0,%rax\n setne %al\n movzbq %al,%rax\n")); }
+          if kind >= 45 { if kind <= 55 { s46_emit_trunc(g, kind); } }
+        }
+      }
+    }
+    store64(g, 63, kind);
+    if kind == 30 { store64(g, 63, 1); }
+    store64(g, 140, aux);
+    store64(g, 66, 0 - 1);
+    store64(g, 315, 0);
+    if tagged == 1 { store64(g, 141, words - 1); }
+    if tagged == 0 { store64(g, 141, 1); }
+    chk_invalidate(g);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 47 {
+    // __pirbaba_cap_nodrop(name): env/original owns the value;
+    // neutralize the drop cleanup entry (kind 2 = skip), remove
+    // its panic node, clear the drop flag so a later overwrite
+    // assignment still drops the overwritten value.
+    expect_c(g, 40);
+    let idx: i64 = cap_bare_idx(g);
+    expect_c(g, 41);
+    let mut d: i64 = load64(g, 302);
+    let mut done: i64 = 0;
+    while d > 0 {
+      d = d - 1;
+      let ent: i64 = load64(g, 301) + d * 32;
+      if done == 0 {
+        if load64(ent, 0) == 1 {
+          if load64(ent, 1) == idx {
+            store64(ent, 0, 2);
+            done = 1;
+            if load64(g, 333) == 1 {
+              cl_push_vregs(g);
+              es(g, str_ptr(" mov "));
+              emit_slot(g, load64(load64(g, 501), 805000 + d));
+              es(g, str_ptr(",%rdi\n call __pir_cleanup_remove\n"));
+              cl_pop_vregs(g);
+            }
+          }
+        }
+      }
+    }
+    drop_flag_emit(g, idx, 0);
+    es(g, str_ptr(" xor %eax,%eax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    iv_expr_const(g, 0);
+    return 0;
+  }
+  if id == 48 {
+    // __pirbaba_cap_wb(dst, src, words): copy words src->dst
+    // (defer write-back of an owned/&mut capture).
+    expect_c(g, 40);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    let words: i64 = cap_lit(g);
+    expect_c(g, 41);
+    es(g, str_ptr(" pop %rsi\n pop %rdi\n"));
+    let mut w: i64 = 0;
+    while w < words {
+      es(g, str_ptr(" mov "));
+      en(g, w * 8);
+      es(g, str_ptr("(%rsi),%rcx\n mov %rcx,"));
+      en(g, w * 8);
+      es(g, str_ptr("(%rdi)\n"));
+      w = w + 1;
+    }
+    es(g, str_ptr(" xor %eax,%eax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 49 {
+    // __pirbaba_cap_addr(name, words, guard): address of the
+    // capture local's word0; dies at defer emission if a
+    // droppable capture was moved out (guard 1).
+    expect_c(g, 40);
+    let idx: i64 = cap_bare_idx(g);
+    expect_c(g, 44);
+    let words: i64 = cap_lit(g);
+    expect_c(g, 44);
+    let guard: i64 = cap_lit(g);
+    expect_c(g, 41);
+    if guard == 1 {
+      if load64(load64(g, 300), idx) == 1 { die_kind(g, 12); }
+    }
+    store64(g, 47, 1);
+    es(g, str_ptr(" lea "));
+    emit_slot(g, load64(load64(g, 9), idx * 5 + 2) + words - 1);
+    es(g, str_ptr(",%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 50 {
+    // __pirbaba_cap_guard(name): shared droppable capture must
+    // not be moved out of the closure body.
+    expect_c(g, 40);
+    let idx: i64 = cap_bare_idx(g);
+    expect_c(g, 41);
+    if load64(load64(g, 300), idx) == 1 { die_kind(g, 12); }
+    es(g, str_ptr(" xor %eax,%eax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    iv_expr_const(g, 0);
+    return 0;
+  }
+  if id == 51 {
+    // __pirbaba_cap_store2(env, eoff, val): *load64(env,eoff) = val
+    expect_c(g, 40);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    let eoff: i64 = cap_lit(g);
+    expect_c(g, 44);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    expect_c(g, 41);
+    es(g, str_ptr(" pop %rcx\n mov "));
+    en(g, eoff * 8);
+    es(g, str_ptr("(%rcx),%rcx\n mov %rax,(%rcx)\n xor %eax,%eax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 52 {
+    // __pirbaba_cap_load2(env, eoff, idx): load64(load64(env,eoff),idx)
+    expect_c(g, 40);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    let eoff2: i64 = cap_lit(g);
+    expect_c(g, 44);
+    let idx2: i64 = cap_lit(g);
+    expect_c(g, 41);
+    es(g, str_ptr(" pop %rax\n mov "));
+    en(g, eoff2 * 8);
+    es(g, str_ptr("(%rax),%rax\n mov "));
+    en(g, idx2 * 8);
+    es(g, str_ptr("(%rax),%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 1);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 53 {
+    // __pirbaba_cap_store_env(env, eoff, val): env[eoff] = val
+    expect_c(g, 40);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    let eoff3: i64 = cap_lit(g);
+    expect_c(g, 44);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    expect_c(g, 41);
+    es(g, str_ptr(" pop %rcx\n mov %rax,"));
+    en(g, eoff3 * 8);
+    es(g, str_ptr("(%rcx)\n xor %eax,%eax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 0);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 54 {
+    // __pirbaba_cap_ptr(env, eoff): env[eoff] (source pointer)
+    expect_c(g, 40);
+    parse_expr(g, 1);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    let eoff4: i64 = cap_lit(g);
+    expect_c(g, 41);
+    es(g, str_ptr(" pop %rax\n mov "));
+    en(g, eoff4 * 8);
+    es(g, str_ptr("(%rax),%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    store64(g, 141, 1);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  die_kind(g, 12);
   return 0;
 }
 unsafe fn parse_panic_builtin(g: i64) -> i64 {
@@ -13031,6 +14190,7 @@ unsafe fn parse_async47_builtin(g: i64, id: i64) -> i64 {
   return 0;
 }
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
+  if id >= 46 { return parse_cap_builtin(g, id); }
   if id == 42 { return parse_panic_builtin(g); }
   if id == 43 { return parse_catch_builtin(g); }
   if id == 44 { return parse_async47_builtin(g, id); }
@@ -14255,7 +15415,21 @@ unsafe fn parse_atom(g: i64) -> i64 {
   let c: i64 = peek(g);
   let mut done: i64 = 0;
   if c == 34 { parse_string(g); done = 1; }
-  if c == 124 { cl_parse_closure(g); done = 1; }
+  if c == 124 { cl_parse_closure(g, 0); done = 1; }
+  if done == 0 {
+    // step48: move/sorano/সরানো closure prefix (choluk = continue)
+    let moff: i64 = load64(g, 0);
+    let mln: i64 = ident_len(g);
+    if mln > 0 {
+      if kw_is(g, moff, mln, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 {
+        let save0: i64 = load64(g, 0);
+        store64(g, 0, moff + mln);
+        skip(g);
+        if peek(g) == 124 { cl_parse_closure(g, 1); done = 1; }
+        if done == 0 { store64(g, 0, save0); }
+      }
+    }
+  }
   if c == 39 {
     let cp: i64 = s46_parse_char(g);
     es(g, str_ptr(" mov $"));
@@ -14503,14 +15677,14 @@ unsafe fn parse_atom(g: i64) -> i64 {
     done = 1;
   }
   if c >= 48 { if c <= 57 { parse_number(g); done = 1; } }
-  if c == 224 {
+  if c == 224 { if done == 0 {
     if load64(g, 0) + 2 < load64(g, 1) {
       if load8(load64(g, 2), load64(g, 0) + 1) == 167 {
         let d: i64 = load8(load64(g, 2), load64(g, 0) + 2);
         if d >= 166 { if d <= 175 { parse_number(g); done = 1; } }
       }
     }
-  }
+  } }
   if done == 0 { parse_ident_atom(g); }
   let mut postgo: i64 = 1;
   while postgo == 1 {
@@ -18776,6 +19950,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
   if vt == 32 { store64(g, 66, var_meta(g, vidx, 4)); }
   if s46_cat(g, vt, var_aux(g, vidx)) == 2 { store64(g, 66, var_meta(g, vidx, 4)); }
   if s46_cat(g, vt, var_aux(g, vidx)) == 3 { store64(g, 66, var_meta(g, vidx, 4)); }
+  if vt == 25 { store64(g, 66, var_meta(g, vidx, 4)); }
   return 0;
 }
 unsafe fn parse_ident_atom(g: i64) -> i64 {
@@ -22305,7 +23480,18 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       cfg_holder_extras_copy(g, load64(g, 7) - 1, load64(g, 304), etype);
       if load64(g, 510) == 1 { cfg_result_extras_apply(g, load64(g, 7) - 1, etype); }
     }
-    if cfg_is_ref(etype) == 0 { cfg_result_extras_clear(g); }
+    if etype == 25 {
+      let mut nt: i64 = etarget;
+      if nt <= 0 - 1002 { nt = 0 - 2 - cl_tgt_idx(nt); }
+      set_var_meta(g, load64(g, 7) - 1, 4, nt);
+      cfg_dangle_check(g, load64(g, 7) - 1, etarget);
+      cfg_holder_extras_copy(g, load64(g, 7) - 1, load64(g, 304), etype);
+      if load64(g, 510) == 1 { cfg_result_extras_apply(g, load64(g, 7) - 1, etype); }
+      if load64(g, 304) >= 0 { cfg_set_target(g, load64(g, 304), 0, 0 - 1); }
+    }
+    if cfg_is_ref(etype) == 0 {
+      if etype != 25 { cfg_result_extras_clear(g); }
+    }
     dj_set_field(g, load64(g, 7) - 1, dj_pop(g));
     if load64(g, 304) >= 0 { dj_set_field(g, load64(g, 7) - 1, dj_field(g, load64(g, 304))); }
     if skind == 1 {
@@ -22423,6 +23609,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
         if load64(g, 66) >= load64(g, 306) { die_kind(g, 3); }
       }
     }
+    cl_return_check(g);
     move_or_copy(g, load64(g, 304), load64(g, 63), load64(g, 66));
     if load64(g, 65) == 6 { emit_sret_copy(g, load64(g, 128)); }
     if fret >= 0 {
@@ -23203,7 +24390,20 @@ unsafe fn parse_stmt(g: i64) -> i64 {
               if load64(g, 510) == 1 { cfg_result_extras_apply(g, aidx, var_meta(g, aidx, 0)); }
             }
           }
-          if cfg_is_ref(var_meta(g, aidx, 0)) == 0 { cfg_result_extras_clear(g); }
+          if var_meta(g, aidx, 0) == 25 {
+            if load64(g, 304) != aidx {
+              let mut nt2: i64 = load64(g, 66);
+              if nt2 <= 0 - 1002 { nt2 = 0 - 2 - cl_tgt_idx(nt2); }
+              set_var_meta(g, aidx, 4, nt2);
+              cfg_dangle_check(g, aidx, load64(g, 66));
+              cfg_holder_extras_copy(g, aidx, load64(g, 304), 25);
+              if load64(g, 510) == 1 { cfg_result_extras_apply(g, aidx, 25); }
+              if load64(g, 304) >= 0 { cfg_set_target(g, load64(g, 304), 0, 0 - 1); }
+            }
+          }
+          if cfg_is_ref(var_meta(g, aidx, 0)) == 0 {
+            if var_meta(g, aidx, 0) != 25 { cfg_result_extras_clear(g); }
+          }
           dj_set_field(g, aidx, dj_pop(g));
           if load64(g, 304) >= 0 { if load64(g, 304) != aidx { dj_set_field(g, aidx, dj_field(g, load64(g, 304))); } }
           let tidx: i64 = find_idx(g, off, ln);

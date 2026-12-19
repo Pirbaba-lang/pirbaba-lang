@@ -72,6 +72,10 @@ Lokkho: `pirbaba banao --lokkho arm64|wasm` (subset).
   pointer/syscall-er jonno sposhto `onirapod`.
 - `sheshe_koro` (block-sheshe LIFO), ek reference parameter-er
   lifetime elision.
+- Bondhoni local man dhore copy, shared dhar, `&bodlano` dhar othoba
+  sorano (`sorano |...| -> T { ... }`) diye: kathamo/talika/tuple/
+  array/string/vektor ebong `&T`/`&bodlano T` dhora dui compiler-ei
+  dhar-check kora; sorano bondhoni ferot diye berote pare.
 - Module: `byabohar std;` / `use std;` / `ব্যবহার std;`.
   Core std: vektor, string, map, box, chhapao, file,
   suta/paromanu/tala/channel — prottek nam trilingual.

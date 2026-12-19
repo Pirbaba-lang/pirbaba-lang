@@ -69,6 +69,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | debug_assertions | truti_jachai | ত্রুটি_যাচাই | | test | porikkha | পরীক্ষা |
 | feature | baisishtya | বৈশিষ্ট্য | | | | |
 | panic | panik | প্যানিক | | catch_unwind | panik_dhoro | প্যানিক_ধরো |
+| move | sorano | সরানো | | | | |
 
 ## 2. Types
 
@@ -256,12 +257,15 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
   by-value-`self` methods, and no generic methods or associated
   types in the trait or any supertrait, through dyn). No bare `dyn`, no dyn fields/
   payloads/`Option<dyn>`/generic argument yet.
-- Function values `fn(P..) -> R` (0-3 scalar params, scalar
-  return), closure literals `|x: i64| -> i64 { ... }` capturing
-  enclosing i64/bool locals by copy (snapshot, heap env), named
-  functions as values. `Future<T>` / `Task<T>` (T scalar) from
-  `async fn` (§8a). Fn/Future/Task are non-Copy fat values;
-  no payloads/fields/generic arguments/references to them yet.
+- Function values `fn(P..) -> R` (0-3 scalar-or-reference params,
+  scalar-or-reference return), closure literals
+  `|x: i64| -> i64 { ... }` and move closures
+  `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
+  `সরানো |...| -> T { ... }` capturing enclosing locals by copy,
+  shared borrow, `&mut` borrow or move (§8a), named functions as
+  values. `Future<T>` / `Task<T>` (T scalar) from `async fn` (§8a).
+  Fn/Future/Task are non-Copy fat values; no payloads/fields/generic
+  arguments/references to them yet.
 
 ## 3. Expressions and statements
 
@@ -557,6 +561,44 @@ a Task, or simply never polled again if it is a Future. Use it via
 sync code; it works over ready/yield/sleep futures and spawned
 tasks. If the winner is an already-cancelled task, select yields
 `-1` and still cancels the loser.
+
+Closure capture (step48): a closure literal captures each enclosing
+local its body names (<= 32 captures, <= 4 borrow targets). The mode
+is chosen from body use. Read-only Copy scalars snapshot by copy.
+Read-only composite values (struct/enum/tuple/array/`String`/`Vec`/
+`Option`/`Result`/...) are shared captures: the closure value holds a
+shared borrow of the source, so several shared closures may coexist
+and the source stays readable, but mutating or mutably borrowing the
+source while such a closure is live is a borrow error. A capture the
+body mutates — assignment or compound assignment to the capture or a
+field/index chain, or an `&mut name` use such as
+`vec_push(&mut v, x)` — is an `&mut` capture: the source must be
+`mut`, the closure holds the exclusive borrow, and mutations are
+written back on every exit, visible after the call and across calls.
+Capturing a `&T`/`&dyn`/slice value copies the reference and holds a
+shared borrow of its target; capturing a `&mut T`/`&mut dyn`/
+`&mut [T]` moves the holder into the closure (later use of the holder
+is use-after-move) and mutations through it are visible. A move
+closure, spelled `move |...| -> T { ... }` in English,
+`sorano |...| -> T { ... }` in Banglish and
+`সরানো |...| -> T { ... }` in Bangla (`choluk`/`চলুক` is already
+`continue`), takes ownership of every capture: composite sources are
+moved (borrow-checked, drop suppressed at the source), the value
+lives in the heap env, mutations persist across calls, and the
+closure may escape by return. Fn/Future/Task values capture only in
+move closures. Returning or assigning to an outer scope a closure
+that captures a local by reference is a dangling-borrow error
+(capturing a reference parameter's pointee may return). Moving a
+droppable capture out of the closure body is rejected. Limits:
+mutation through a method call (`v.push(x)` style) is not detected
+as `&mut` capture — use the `&mut name` function form or a move
+closure; passing a by-reference-capturing closure as a call argument
+keeps its borrows registered for the rest of the function
+(conservative, no lifetimes in fn types); the env is arena memory
+(never freed) and a captured droppable value is not dropped when the
+closure dies. Capture of type parameters, `Self`/projection
+references and other unrenderable types is a trilingual closure
+error.
 
 Stackless model (step42): every future is polled as
 `poll(state, waker) -> Ready(value) | Pending`. An async fn body is
@@ -942,8 +984,10 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- Closure capture scalar by-copy only, async has no
-  cancellation/select/user poll API (§8a), package registry
+- Closure capture is the step48 slice (§8a limits: method-call
+  mutation is not detected as `&mut` capture, by-reference capture
+  escape through call arguments is tracked conservatively), async
+  has no cancellation/select/user poll API (§8a), package registry
   HTTP is plain-HTTP/no-TLS/no-auth with HMAC-only signing
   (step47, §9),
   ARM64 not run-verified (no qemu

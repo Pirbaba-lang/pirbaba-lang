@@ -247,14 +247,27 @@ Guide in three languages: `docs/guide/en.md`, `docs/guide/bn.md`,
 hover keywords/types only, diagnostics show the first compiler
 error, one open document tracked, no marketplace package yet.
 
-## Closures + async/await (step29)
+## Closures + async/await (step29, capture step48)
 Closure literals `|x: i64| -> i64 { return x + base; }` capture
-enclosing i64/bool locals **by copy** (snapshot at creation, heap
-env, arena lifetime) in both compilers; fn values have type
+enclosing locals in both compilers (heap env, arena lifetime).
+Capture modes are chosen from body use, Rust-style: read-only Copy
+scalars snapshot by copy; read-only composite values (struct, enum,
+tuple, array, `String`, `Vec`, ...) are shared captures — the closure
+holds a shared borrow, so the source stays readable but cannot be
+mutated or mutably borrowed while the closure is live; a capture the
+body mutates (`p.x = ...`, `n = n + 1`, `vec_push(&mut v, ...)`) is an
+`&mut` capture — exclusive borrow, mutations are written back and
+visible after the call. Capturing a `&T` copies the reference;
+capturing a `&mut T` moves the holder into the closure. A move
+closure — `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
+`সরানো |...| -> T { ... }` (`choluk`/`চলুক` already means
+`continue`, so it is not reused) — takes ownership of composite
+captures: the source is moved, the closure may be returned from its
+maker, and mutations persist across calls. Fn values have type
 `fn(i64) -> i64` / `kaj(songkhya) -> songkhya` /
-`কাজ(সংখ্যা) -> সংখ্যা` (0-3 scalar params, scalar return), named
-functions coerce to fn values, closures pass as arguments and
-return from functions. `async fn` / `ekshathe kaj` /
+`কাজ(সংখ্যা) -> সংখ্যা` (0-3 scalar-or-reference params, scalar-or-
+reference return), named functions coerce to fn values, closures pass
+as arguments and return from functions. `async fn` / `ekshathe kaj` /
 `একসাথে কাজ` calls are lazy: they return `Future<T>` /
 `Bhabishyat<T>` / `ভবিষ্যৎ<T>` without running the body.
 `await` / `opekkha` / `অপেক্ষা` inside async fns, `block_on` /
@@ -264,16 +277,19 @@ returning `Task<T>` / `KajDol<T>` / `কাজদল<T>`, plus `ready_task` /
 `prostut` / `প্রস্তুত`, `sleep_task` / `ghumo` / `ঘুমো`,
 `yield_task` / `chharo` / `ছাড়ো` — all 1:1:1, type/move checked
 (fn/Future/Task are non-Copy fat values; use-after-move, await
-outside async, capture of composite/fn/future/ref, assignment to a
+outside async, borrow conflicts against live captures, returning a
+by-reference-capturing closure, and assignment to an immutable
 capture are trilingual compile errors). See
 `examples/async_{en,bn,banglish}.prr` (exit 42, both compilers +
 single binary), `tests/cases/closure_capture.prr`,
-`tests/cases/async_lazy.prr`, `tests/reject/{await,closure,future,spawn}_*.prr`.
+`tests/cases/async_lazy.prr`,
+`tests/cases/closure48_{en,std_en,bn,banglish}.prr`,
+`tests/reject/{await,closure,future,spawn}_*.prr`.
 Honest limits (step42): executor is stackless poll/waker with
 heap state machines — tasks interleave on the driving thread,
 sleep is a timer, await on a Task suspends; no
-cancellation/select/user poll API; capture is scalar by-copy only (no
-by-ref/mut capture, no composite/fn/future capture); fn/Future/Task
+cancellation/select/user poll API; fn/Future/Task capture needs a
+move closure; fn/Future/Task
 cannot be struct/enum/Option/Result payloads, array elements,
 generic arguments or references; async fns are scalar-only, not
 generic/method/trait/unsafe/inline; env/task memory is arena
