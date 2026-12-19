@@ -3,7 +3,8 @@ use tls_crypto;
 // Pair with std/tls_crypto.prr (tc49_*). Caller tc49_init's a
 // 262144-byte ctx first. The step49 brief assigned crypto
 // ctx[0..200704), but the landed tls_crypto actually uses up
-// to 245248, so this file keeps to ctx[245248..262144) to be
+// to 252928, so this file keeps to ctx[262144..279040), above
+// the crypto ctx, to be
 // safe under either boundary: header 1KB, 40 cert records of
 // 320B (8 chain + 32 CA), then a 3000B PEM decode buffer.
 // If crypto shrinks to the briefed boundary, raising the PEM
@@ -77,10 +78,10 @@ use tls_crypto;
 // 7 host len, 8..9 clock buffer,
 // 10..13 parsed IPv4 bytes, 16..79 seen extension OID packs.
 unsafe fn tx49_hg(ctx: i64, f: i64) -> i64 {
-  return load64(ctx + 245248, f);
+  return load64(ctx + 262144, f);
 }
 unsafe fn tx49_hs(ctx: i64, f: i64, v: i64) -> i64 {
-  store64(ctx + 245248, f, v);
+  store64(ctx + 262144, f, v);
   return v;
 }
 unsafe fn tx49_rec(ctx: i64, i: i64) -> i64 {
@@ -333,7 +334,7 @@ unsafe fn tx49_set_now(ctx: i64, now_unix: i64) -> i64 {
 }
 unsafe fn tx49_now(ctx: i64) -> i64 {
   if tx49_hg(ctx, 0) == 1 { return tx49_hg(ctx, 1); }
-  let tp: i64 = ctx + 245248 + 64;
+  let tp: i64 = ctx + 262144 + 64;
   let r: i64 = syscall(228, 0, tp, 0);
   if r != 0 { return 0 - 1; }
   return load64(tp, 0);

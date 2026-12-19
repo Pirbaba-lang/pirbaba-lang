@@ -12,21 +12,22 @@
 use tls_crypto;
 use tls_x509;
 
-// ctx layout: crypto 0..262144, state qwords 262144, secrets 266240,
+// ctx layout: crypto 0..262144, x509 scratch 262144..279040,
+// state qwords 294912, secrets 299008,
 // record-in 270336 (18496), record-out/plain 288832 (18496),
 // handshake transcript+stream 307328 (262144), plaintext leftover
 // 569472 (16384), leaf-key 585856 (8192), certs concat 594048
 // (262144). Total 1048576.
-unsafe fn tls49_ctx_size() -> i64 { return 1310720; }
-unsafe fn tls49_state(ctx: i64) -> i64 { return ctx + 262144; }
-unsafe fn tls49_sec(ctx: i64) -> i64 { return ctx + 266240; }
-unsafe fn tls49_rin(ctx: i64) -> i64 { return ctx + 270336; }
-unsafe fn tls49_rout(ctx: i64) -> i64 { return ctx + 288832; }
-unsafe fn tls49_hs(ctx: i64) -> i64 { return ctx + 307328; }
-unsafe fn tls49_plain(ctx: i64) -> i64 { return ctx + 569472; }
-unsafe fn tls49_leaf(ctx: i64) -> i64 { return ctx + 585856; }
-unsafe fn tls49_certs(ctx: i64) -> i64 { return ctx + 594048; }
-unsafe fn tls49_cader(ctx: i64) -> i64 { return ctx + 856192; }
+unsafe fn tls49_ctx_size() -> i64 { return 1343488; }
+unsafe fn tls49_state(ctx: i64) -> i64 { return ctx + 294912; }
+unsafe fn tls49_sec(ctx: i64) -> i64 { return ctx + 299008; }
+unsafe fn tls49_rin(ctx: i64) -> i64 { return ctx + 303104; }
+unsafe fn tls49_rout(ctx: i64) -> i64 { return ctx + 321600; }
+unsafe fn tls49_hs(ctx: i64) -> i64 { return ctx + 340096; }
+unsafe fn tls49_plain(ctx: i64) -> i64 { return ctx + 602240; }
+unsafe fn tls49_leaf(ctx: i64) -> i64 { return ctx + 618624; }
+unsafe fn tls49_certs(ctx: i64) -> i64 { return ctx + 626816; }
+unsafe fn tls49_cader(ctx: i64) -> i64 { return ctx + 888960; }
 // state qwords: 0 err, 1 transcript len, 2 hs parse off (in stream
 // region after transcript? no: stream shares hs buffer, parse off
 // counts consumed handshake bytes), 3 plain off, 4 plain len,
@@ -35,7 +36,7 @@ unsafe fn tls49_cader(ctx: i64) -> i64 { return ctx + 856192; }
 // stream at hs+131072, cap 131072), 9 stream parse off,
 // 10 certs len, 11 leaf len, 12 saw cert, 13 saw certverify,
 // 14 saw finished, 15 app keys active
-unsafe fn tls49_stream(ctx: i64) -> i64 { return ctx + 307328 + 131072; }
+unsafe fn tls49_stream(ctx: i64) -> i64 { return ctx + 340096 + 131072; }
 unsafe fn tls49_err(ctx: i64, code: i64) -> i64 {
   store64(tls49_state(ctx), 0, code);
   return 0;
