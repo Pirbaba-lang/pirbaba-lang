@@ -57,9 +57,14 @@ Owner decisions (cannot be closed by code):
    associated types, supertraits, enum + generic impls landed
    both compilers, 660 tests) include: closure capture
    scalar by-copy only, async cancellation/select absent, no
-   network registry/signing. (Package registry landed step43:
-   local-directory registry, deps/lockfile/sha256/vendor fetch,
-   trilingual add/fetch/publish/update, 723 tests; limits in
+   network registry/signing (landed step47, limits below).
+   (Package registry landed step43: local-directory registry,
+   deps/lockfile/sha256/vendor fetch, trilingual
+   add/fetch/publish/update, 723 tests; step47 adds plain-HTTP
+   registry (raw TCP, documented endpoints, loopback-tested),
+   HMAC-SHA256 signing, yank/unyank, trilingual; limits: no
+   TLS/DNS/auth/owners, not crates.io, shared-secret HMAC only;
+   limits in
    LANGUAGE.md §9. Stackless async landed step42: poll/waker
    executor + heap state machines both compilers; limits in
    LANGUAGE.md §8a. Raw pointers landed step41: *mut/*const

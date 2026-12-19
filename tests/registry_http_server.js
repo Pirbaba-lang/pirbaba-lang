@@ -1,0 +1,156 @@
+// Test fixture: minimal Pirbaba HTTP registry server (step47).
+// Usage: node tests/registry_http_server.js <root> <portfile> [prefix]
+// Implements the documented endpoints (see LANGUAGE.md registry):
+//   GET  /index/<name>
+//   GET|PUT /packages/<name>/<ver>/meta
+//   GET  /packages/<name>/<ver>/files
+//   GET|PUT /packages/<name>/<ver>/files/<rel>
+//   PUT  /packages/<name>/<ver>/complete
+//   PUT  /packages/<name>/<ver>/yank
+// Storage: <root>/<name>/<ver>/ package files plus .pirbaba-meta,
+// .pirbaba-complete, .pirbaba-yanked metadata. Loopback only.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const root = process.argv[2];
+const portfile = process.argv[3];
+const prefix = process.argv[4] || '';
+fs.mkdirSync(root, { recursive: true });
+
+function send(res, code, body) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body || '');
+  res.writeHead(code, {
+    'Content-Length': buf.length,
+    'Connection': 'close',
+    'Content-Type': 'application/octet-stream',
+  });
+  res.end(buf);
+}
+function safeName(s) { return /^[a-z0-9][a-z0-9_-]*$/.test(s); }
+function safeVer(s) { return /^[0-9]+(\.[0-9]+)*$/.test(s); }
+function safeRel(s) {
+  return s.length > 0 && !s.startsWith('/') &&
+    s.split('/').every((p) => p !== '' && p !== '.' && p !== '..') &&
+    /^[A-Za-z0-9._/-]+$/.test(s);
+}
+function pkgDir(name, ver) { return path.join(root, name, ver); }
+function readMeta(name, ver) {
+  const dir = pkgDir(name, ver);
+  if (!fs.existsSync(path.join(dir, '.pirbaba-complete'))) return null;
+  const meta = {};
+  const raw = fs.readFileSync(path.join(dir, '.pirbaba-meta'), 'utf8');
+  for (const line of raw.split('\n')) {
+    const eq = line.indexOf('=');
+    if (eq > 0) meta[line.slice(0, eq)] = line.slice(eq + 1).trim();
+  }
+  const yankFile = path.join(dir, '.pirbaba-yanked');
+  if (fs.existsSync(yankFile)) {
+    meta.yanked = fs.readFileSync(yankFile, 'utf8').trim() === '1' ? '1' : '0';
+  }
+  if (!meta.yanked) meta.yanked = '0';
+  if (!meta.signature) meta.signature = '-';
+  if (!meta.checksum) meta.checksum = '-';
+  return meta;
+}
+function listFiles(dir, rel, out) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name.startsWith('.pirbaba-')) continue;
+    const childRel = rel ? rel + '/' + ent.name : ent.name;
+    if (ent.isDirectory()) listFiles(path.join(dir, ent.name), childRel, out);
+    else out.push(childRel);
+  }
+  return out;
+}
+
+const server = http.createServer((req, res) => {
+  let url = decodeURIComponent(req.url.split('?')[0]);
+  if (prefix) {
+    if (!url.startsWith(prefix + '/')) return send(res, 404, 'not found\n');
+    url = url.slice(prefix.length);
+  }
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks);
+    let m = url.match(/^\/index\/([^/]+)$/);
+    if (m && req.method === 'GET') {
+      const name = m[1];
+      if (!safeName(name)) return send(res, 400, 'bad name\n');
+      const nameDir = path.join(root, name);
+      if (!fs.existsSync(nameDir)) return send(res, 404, 'not found\n');
+      const lines = [];
+      for (const ver of fs.readdirSync(nameDir).sort()) {
+        if (!safeVer(ver)) continue;
+        const meta = readMeta(name, ver);
+        if (meta) lines.push(`${ver} ${meta.yanked} ${meta.checksum} ${meta.signature}`);
+      }
+      if (lines.length === 0) return send(res, 404, 'not found\n');
+      return send(res, 200, lines.join('\n') + '\n');
+    }
+    m = url.match(/^\/packages\/([^/]+)\/([^/]+)\/(meta|files|complete|yank)$/);
+    if (m) {
+      const [, name, ver, what] = m;
+      if (!safeName(name) || !safeVer(ver)) return send(res, 400, 'bad package\n');
+      const dir = pkgDir(name, ver);
+      if (what === 'meta' && req.method === 'GET') {
+        const meta = readMeta(name, ver);
+        if (!meta) return send(res, 404, 'not found\n');
+        return send(res, 200,
+          `checksum=${meta.checksum}\nsignature=${meta.signature}\nyanked=${meta.yanked}\n`);
+      }
+      if (what === 'meta' && req.method === 'PUT') {
+        const metaPath = path.join(dir, '.pirbaba-meta');
+        if (fs.existsSync(metaPath)) return send(res, 409, 'already published\n');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(metaPath, body);
+        return send(res, 201, 'created\n');
+      }
+      if (what === 'files' && req.method === 'GET') {
+        if (!readMeta(name, ver)) return send(res, 404, 'not found\n');
+        return send(res, 200, listFiles(dir, '', []).sort().join('\n') + '\n');
+      }
+      if (what === 'complete' && req.method === 'PUT') {
+        if (!fs.existsSync(path.join(dir, '.pirbaba-meta'))) {
+          return send(res, 404, 'not found\n');
+        }
+        fs.writeFileSync(path.join(dir, '.pirbaba-complete'), '1\n');
+        return send(res, 200, 'ok\n');
+      }
+      if (what === 'yank' && req.method === 'PUT') {
+        if (!readMeta(name, ver)) return send(res, 404, 'not found\n');
+        const v = body.toString('utf8').trim() === '1' ? '1\n' : '0\n';
+        fs.writeFileSync(path.join(dir, '.pirbaba-yanked'), v);
+        return send(res, 200, 'ok\n');
+      }
+      return send(res, 405, 'method not allowed\n');
+    }
+    m = url.match(/^\/packages\/([^/]+)\/([^/]+)\/files\/(.+)$/);
+    if (m) {
+      const [, name, ver, rel] = m;
+      if (!safeName(name) || !safeVer(ver) || !safeRel(rel)) {
+        return send(res, 400, 'bad path\n');
+      }
+      const filePath = path.join(pkgDir(name, ver), rel);
+      if (req.method === 'PUT') {
+        if (!fs.existsSync(path.join(pkgDir(name, ver), '.pirbaba-meta'))) {
+          return send(res, 404, 'not found\n');
+        }
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, body);
+        return send(res, 201, 'created\n');
+      }
+      if (req.method === 'GET') {
+        if (!readMeta(name, ver) || !fs.existsSync(filePath)) {
+          return send(res, 404, 'not found\n');
+        }
+        return send(res, 200, fs.readFileSync(filePath));
+      }
+      return send(res, 405, 'method not allowed\n');
+    }
+    return send(res, 404, 'not found\n');
+  });
+});
+server.listen(0, '127.0.0.1', () => {
+  fs.writeFileSync(portfile, String(server.address().port) + '\n');
+});

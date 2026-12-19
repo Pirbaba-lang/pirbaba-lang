@@ -336,6 +336,123 @@ set +e; (cd "$TMP/reg/app" && "$TMP/pirbaba" add 'nosuchpkg@^1.0.0' --registry .
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry unknown package add rejected"
 else fail=$((fail+1)); echo "FAIL registry unknown add rc=$rc"; fi
 
+# ---- step47 registry signing + yank (local) ----
+mkdir -p "$TMP/reg/sigpkg/src" "$TMP/reg/sigapp" "$TMP/reg/sigapp2"
+printf '[package]\nname = "sigpkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/sigpkg/pirbaba.toml"
+printf 'fn sig_value() -> i64 { return 42; }\n' > "$TMP/reg/sigpkg/src/lib.prr"
+if (cd "$TMP/reg/sigpkg" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --registry ../registry >"$TMP/reg/pub.out") \
+   && sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/sigpkg/pirbaba.toml" \
+   && (cd "$TMP/reg/sigpkg" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --registry ../registry >>"$TMP/reg/pub.out") \
+   && grep -q 'signed hmac-sha256' "$TMP/reg/pub.out" \
+   && grep -q '^hmac-sha256:[0-9a-f]*$' "$TMP/reg/registry/sigpkg/1.1.0/.pirbaba-signature"; then
+  pass=$((pass+1)); echo "ok registry signed publish writes hmac-sha256 metadata"
+else fail=$((fail+1)); echo "FAIL registry signed publish"; cat "$TMP/reg/pub.out" 2>/dev/null; fi
+printf '[package]\nname = "sigapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "sigapp"\n' > "$TMP/reg/sigapp/pirbaba.toml"
+printf 'use sigpkg;\nfn main() -> i64 { return sig_value(); }\n' > "$TMP/reg/sigapp/main.prr"
+cp "$TMP/reg/sigapp/main.prr" "$TMP/reg/sigapp2/main.prr"
+printf '[package]\nname = "sigapp2"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "sigapp2"\n' > "$TMP/reg/sigapp2/pirbaba.toml"
+if "$TMP/pirbaba" batil 'sigpkg@1.1.0' --bhandar "$TMP/reg/registry" >/dev/null \
+   && (cd "$TMP/reg/sigapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add 'sigpkg@^1.0.0' --registry ../registry >"$TMP/reg/add.out") \
+   && grep -A1 'name = "sigpkg"' "$TMP/reg/sigapp/pirbaba.lock" | grep -q 'version = "1.0.0"' \
+   && grep -q 'signature = "hmac-sha256:[0-9a-f]*"' "$TMP/reg/sigapp/pirbaba.lock" \
+   && grep -q 'signature verified sigpkg 1.0.0' "$TMP/reg/add.out"; then
+  pass=$((pass+1)); echo "ok registry yanked 1.1.0 excluded, add picks signed 1.0.0"
+else fail=$((fail+1)); echo "FAIL registry yank exclusion"; cat "$TMP/reg/add.out" 2>/dev/null; fi
+if "$TMP/pirbaba" বাতিল_তোলো 'sigpkg@1.1.0' --ভাণ্ডার "$TMP/reg/registry" >/dev/null \
+   && (cd "$TMP/reg/sigapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" update --registry ../registry >/dev/null) \
+   && grep -A1 'name = "sigpkg"' "$TMP/reg/sigapp/pirbaba.lock" | grep -q 'version = "1.1.0"'; then
+  pass=$((pass+1)); echo "ok registry unyank (bangla) + update moves to 1.1.0"
+else fail=$((fail+1)); echo "FAIL registry unyank/update"; fi
+# yank again: existing lock still fetches, wrong key rejects
+"$TMP/pirbaba" yank 'sigpkg@1.1.0' --registry "$TMP/reg/registry" >/dev/null
+rm -rf "$TMP/reg/sigapp/vendor"
+set +e; (cd "$TMP/reg/sigapp" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry wrong signing key fetch rejected"
+else fail=$((fail+1)); echo "FAIL registry wrong key rc=$rc"; fi
+if (cd "$TMP/reg/sigapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" fetch --registry ../registry >/dev/null) \
+   && test -f "$TMP/reg/sigapp/vendor/sigpkg/src/lib.prr"; then
+  pass=$((pass+1)); echo "ok registry yanked version still fetches from existing lock"
+else fail=$((fail+1)); echo "FAIL registry yanked lock fetch"; fi
+"$TMP/pirbaba" unyank 'sigpkg@1.1.0' --registry "$TMP/reg/registry" >/dev/null
+printf 'fn sig_value() -> i64 { return 99; }\n' > "$TMP/reg/registry/sigpkg/1.1.0/src/lib.prr"
+set +e; (cd "$TMP/reg/sigapp2" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add 'sigpkg@^1.0.0' --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+printf 'fn sig_value() -> i64 { return 42; }\n' > "$TMP/reg/registry/sigpkg/1.1.0/src/lib.prr"
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry tampered signed content rejected on add"
+else fail=$((fail+1)); echo "FAIL registry signed tamper rc=$rc"; fi
+rm -rf "$TMP/reg/app2/vendor"
+if (cd "$TMP/reg/app2" && "$TMP/pirbaba" fetch --registry ../registry >"$TMP/reg/unsigned.out") \
+   && grep -q 'note: unsigned package' "$TMP/reg/unsigned.out"; then
+  pass=$((pass+1)); echo "ok registry unsigned legacy package fetches with honest note"
+else fail=$((fail+1)); echo "FAIL registry unsigned note"; cat "$TMP/reg/unsigned.out" 2>/dev/null; fi
+set +e; "$TMP/pirbaba" yank 'sigpkg@9.9.9' --registry "$TMP/reg/registry" >/dev/null 2>&1; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry yank unknown version rejected"
+else fail=$((fail+1)); echo "FAIL registry yank unknown rc=$rc"; fi
+if "$TMP/pirbaba" help | grep -q 'yank|unyank' && "$TMP/pirbaba" sahajjo | grep -q 'batil|batil_tolo' \
+   && "$TMP/pirbaba" সাহায্য | grep -q 'বাতিল|বাতিল_তোলো'; then
+  pass=$((pass+1)); echo "ok registry yank/unyank trilingual help"
+else fail=$((fail+1)); echo "FAIL registry yank help"; fi
+# ---- step47 HTTP registry (loopback fixture, no external network) ----
+if command -v node >/dev/null 2>&1; then
+  mkdir -p "$TMP/reg/httpbar/src" "$TMP/reg/httppkg/src" "$TMP/reg/happ" "$TMP/reg/happ2"
+  printf '[package]\nname = "httpbar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/httpbar/pirbaba.toml"
+  printf 'fn httpbar_value() -> i64 { return 2; }\n' > "$TMP/reg/httpbar/src/lib.prr"
+  printf '[package]\nname = "httppkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n\n[dependencies]\nhttpbar = "^1.0.0"\n' > "$TMP/reg/httppkg/pirbaba.toml"
+  printf 'use httpbar;\nfn httppkg_value() -> i64 { return 40 + httpbar_value(); }\n' > "$TMP/reg/httppkg/src/lib.prr"
+  printf 'use httppkg;\nfn main() -> i64 { return httppkg_value(); }\n' > "$TMP/reg/happ/main.prr"
+  cp "$TMP/reg/happ/main.prr" "$TMP/reg/happ2/main.prr"
+  node tests/registry_http_server.js "$TMP/reg/httpreg" "$TMP/reg/http.port" /reg >"$TMP/reg/http.log" 2>&1 &
+  SRV=$!
+  i=0; while [ ! -f "$TMP/reg/http.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  HURL="http://127.0.0.1:$(cat "$TMP/reg/http.port")/reg"
+  if (cd "$TMP/reg/httpbar" && "$TMP/pirbaba" publish --registry "$HURL" --sign-key testkey123 >/dev/null) \
+     && (cd "$TMP/reg/httppkg" && "$TMP/pirbaba" publish --registry "$HURL" --sign-key testkey123 >/dev/null) \
+     && sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/httppkg/pirbaba.toml" \
+     && (cd "$TMP/reg/httppkg" && "$TMP/pirbaba" prokash --bhandar "$HURL" --shakkhor_chabi testkey123 >/dev/null); then
+    pass=$((pass+1)); echo "ok http registry publish signed httpbar/httppkg (prefix /reg)"
+  else fail=$((fail+1)); echo "FAIL http registry publish"; cat "$TMP/reg/http.log"; fi
+  set +e; (cd "$TMP/reg/httppkg" && "$TMP/pirbaba" publish --registry "$HURL" --sign-key testkey123 >/dev/null 2>&1); rc=$?; set -e
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http registry duplicate publish rejected (immutable)"
+  else fail=$((fail+1)); echo "FAIL http registry duplicate rc=$rc"; fi
+  printf '[package]\nname = "happ"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "happ"\n\n[registry]\npath = "%s"\n' "$HURL" > "$TMP/reg/happ/pirbaba.toml"
+  if (cd "$TMP/reg/happ" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add 'httppkg@^1.0.0' >"$TMP/reg/hadd.out") \
+     && grep -A1 'name = "httppkg"' "$TMP/reg/happ/pirbaba.lock" | grep -q 'version = "1.1.0"' \
+     && grep -q 'name = "httpbar"' "$TMP/reg/happ/pirbaba.lock" \
+     && grep -q 'signature verified httppkg 1.1.0' "$TMP/reg/hadd.out" \
+     && (cd "$TMP/reg/happ" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
+    set +e; "$TMP/reg/happ/happ"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http registry add transitive + manifest url + build exit 42"
+    else fail=$((fail+1)); echo "FAIL http registry build exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http registry add"; cat "$TMP/reg/hadd.out" 2>/dev/null; fi
+  if "$TMP/pirbaba" yank 'httppkg@1.1.0' --registry "$HURL" >/dev/null; then
+    rm -rf "$TMP/reg/happ/vendor" "$TMP/reg/happ/.pirbaba-http-cache"
+    printf '[package]\nname = "happ2"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "happ2"\n' > "$TMP/reg/happ2/pirbaba.toml"
+    if (cd "$TMP/reg/happ" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" ano --bhandar "$HURL" >/dev/null) \
+       && (cd "$TMP/reg/happ2" && PIRBABA_REGISTRY="$HURL" PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add 'httppkg@^1.0.0' >/dev/null) \
+       && grep -A1 'name = "httppkg"' "$TMP/reg/happ2/pirbaba.lock" | grep -q 'version = "1.0.0"'; then
+      pass=$((pass+1)); echo "ok http registry yank: lock fetches 1.1.0, new add (env url) picks 1.0.0"
+    else fail=$((fail+1)); echo "FAIL http registry yank/lock"; fi
+  else fail=$((fail+1)); echo "FAIL http registry yank"; fi
+  if "$TMP/pirbaba" বাতিল_তোলো 'httppkg@1.1.0' --ভাণ্ডার "$HURL" >/dev/null \
+     && (cd "$TMP/reg/happ2" && PIRBABA_REGISTRY="$HURL" PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" update >/dev/null) \
+     && grep -A1 'name = "httppkg"' "$TMP/reg/happ2/pirbaba.lock" | grep -q 'version = "1.1.0"'; then
+    pass=$((pass+1)); echo "ok http registry unyank (bangla) + update to 1.1.0"
+  else fail=$((fail+1)); echo "FAIL http registry unyank/update"; fi
+  printf 'use httpbar;\nfn httppkg_value() -> i64 { return 99; }\n' > "$TMP/reg/httpreg/httppkg/1.1.0/src/lib.prr"
+  rm -rf "$TMP/reg/happ/vendor" "$TMP/reg/happ/.pirbaba-http-cache"
+  set +e; (cd "$TMP/reg/happ" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" fetch >/dev/null 2>&1); rc=$?; set -e
+  printf 'use httpbar;\nfn httppkg_value() -> i64 { return 40 + httpbar_value(); }\n' > "$TMP/reg/httpreg/httppkg/1.1.0/src/lib.prr"
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http registry tampered content rejected on fetch"
+  else fail=$((fail+1)); echo "FAIL http registry tamper rc=$rc"; fi
+  set +e; (cd "$TMP/reg/happ" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch >/dev/null 2>&1); rc=$?; set -e
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http registry wrong signing key rejected"
+  else fail=$((fail+1)); echo "FAIL http registry wrong key rc=$rc"; fi
+  set +e; (cd "$TMP/reg/happ" && "$TMP/pirbaba" fetch --registry https://127.0.0.1:9/reg >/dev/null 2>&1); rc=$?; set -e
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok https registry rejected honestly (no TLS)"
+  else fail=$((fail+1)); echo "FAIL https registry rc=$rc"; fi
+  kill "$SRV" 2>/dev/null || true
+else pass=$((pass+1)); echo "ok http registry skipped (no node)"; fi
+
+
 # ---- step46 panic unwind observable order + miri interpreter ----
 for comp in pirbabac pirbaba; do
   if [ "$comp" = pirbabac ]; then
