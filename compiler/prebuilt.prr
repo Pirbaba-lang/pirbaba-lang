@@ -1672,7 +1672,7 @@ unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath
   // META
   let meta: i64 = prl_env() + 2320000;
   let hex: i64 = prl_env() + 207408;
-  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.8.0\nname="));
+  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.9.0\nname="));
   mp = prl_puts(meta, mp, name);
   mp = prl_puts(meta, mp, str_ptr("\nobj_format=elf64-rel\nruntime=1\nsection.2.sha256="));
   let h1: i64 = reg_sha256_hex(tmp, iface_len, hex);
@@ -1749,7 +1749,7 @@ unsafe fn prl_pack(name: i64, ver: i64, srccheck: i64, destpath: i64, tidx: i64)
   let tn: i64 = prl_target_name(tidx, tname);
   let ofmt: i64 = prl_env() + 226300;
   let of: i64 = prl_target_objfmt(tidx, ofmt);
-  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.8.0\nname="));
+  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.9.0\nname="));
   mp = prl_puts(meta, mp, name);
   mp = prl_puts(meta, mp, str_ptr("\nobj_format="));
   mp = prl_puts(meta, mp, ofmt);
@@ -1963,7 +1963,7 @@ unsafe fn prl_verify_t(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64, t
     if cli_eq(val, srccheck) == 0 { return 4; }
   }
   if prl_meta_field(buf + moff, mlen, str_ptr("compiler"), val) == 0 { return 5; }
-  if cli_eq(val, str_ptr("0.8.0")) == 0 { return 5; }
+  if cli_eq(val, str_ptr("0.9.0")) == 0 { return 5; }
   if prl_meta_field(buf + moff, mlen, str_ptr("obj_format"), val) == 0 { return 1; }
   let ofmt: i64 = prl_env() + 226300;
   let of: i64 = prl_target_objfmt(tidx, ofmt);
@@ -2257,7 +2257,7 @@ unsafe fn prl_verify_pin(idx: i64, ce: i64, buf: i64, alen: i64, artpath: i64) -
   if cli_len(e) > 0 {
     if cli_eq(e + 152, str_ptr("x86_64-linux-elf")) == 0 { return 3; }
     if cli_eq(e + 248, str_ptr("1")) == 0 { return 2; }
-    if cli_eq(e + 216, str_ptr("0.8.0")) == 0 { return 5; }
+    if cli_eq(e + 216, str_ptr("0.9.0")) == 0 { return 5; }
     let whole: i64 = prl_env() + 219000;
     let h: i64 = reg_sha256_hex(buf, alen, whole);
     let want: i64 = prl_env() + 225000;
@@ -2855,7 +2855,7 @@ unsafe fn prl_build_http_temps(name: i64, ver: i64, srccheck: i64) -> i64 {
     if ba == 0 {
       let e: i64 = reg_prl_entry(0, tidx);
       let tn: i64 = prl_target_name(tidx, e + 336);
-      let c1: i64 = reg_cpy(e + 400, str_ptr("0.8.0"));
+      let c1: i64 = reg_cpy(e + 400, str_ptr("0.9.0"));
       let c2: i64 = reg_cpy(e + 464, str_ptr("1"));
       store64(reg_stats(), 27, tidx);
       let asig: i64 = prl_artifact_sig_t(tpath, name, ver, srccheck, e, e + 80);

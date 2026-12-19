@@ -2,7 +2,7 @@
   "name": "pirbaba",
   "displayName": "Pirbaba / পিরবাবা",
   "description": "Pirbaba (.prr) — English = Bangla = Banglish 1:1:1. Syntax, snippets, LSP diagnostics/hover/completion.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "pirbaba-lang",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages"],

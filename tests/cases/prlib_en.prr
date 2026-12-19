@@ -110,7 +110,7 @@ fn main() -> i64 {
   let mv1: i64 = prlib_meta_get(art, packed, "target", mv, 256);
   if t_eq(mv, mv1, "x86_64-linux-elf") == true { total = total + 1; }
   let mv2: i64 = prlib_meta_get(art, packed, "compiler", mv, 256);
-  if t_eq(mv, mv2, "0.8.0") == true { total = total + 1; }
+  if t_eq(mv, mv2, "0.9.0") == true { total = total + 1; }
   let mv3: i64 = prlib_meta_get(art, packed, "name", mv, 256);
   if t_eq(mv, mv3, "foo") == true { total = total + 1; }
   let mv4: i64 = prlib_meta_get(art, packed, "source_checksum", mv, 256);
@@ -128,10 +128,10 @@ fn main() -> i64 {
   if prlib_check(art, packed, 1, "aarch64-linux-elf") == 0 - 11 {
     total = total + 1;
   }
-  if prlib_check_compiler(art, packed, "0.8.0") == 0 {
+  if prlib_check_compiler(art, packed, "0.9.0") == 0 {
     total = total + 1;
   }
-  if prlib_check_compiler(art, packed, "0.9.0") == 0 - 12 {
+  if prlib_check_compiler(art, packed, "0.10.0") == 0 - 12 {
     total = total + 1;
   }
   if prlib_is_known_target("wasm32-unknown-wasm") == true {

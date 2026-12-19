@@ -464,7 +464,7 @@ unsafe fn lsp_server() -> i64 {
     if lsp_word_eq(method, mlen, str_ptr("initialize")) == 1 {
       lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
       lsp_putn(st, id);
-      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.8.0\"}}}"));
+      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.9.0\"}}}"));
       lsp_send(st);
     }
     if lsp_word_eq(method, mlen, str_ptr("textDocument/didOpen")) == 1 {

@@ -1295,3 +1295,14 @@ stdlib/threads, stage1 fib/stdlib this run; no per-bench or
 per-run claim). Compile fib single-binary 9.9ms vs gcc 86.7ms;
 stage1 self single-binary 2080ms. 1.0 verdict NOT_READY
 unchanged.
+
+Release v0.9.0 (2026-12-19): VERSION bumped 0.8.0 -> 0.9.0
+(constant-time crypto hardening). Suite and bench as recorded in
+the entry above (1222/1222, geomean stage0 0.878x / stage1 0.858x
+median-of-21 vs gcc -O2, per-bench crossings remain, no per-bench
+claim). Version sequence continues 0.10, 0.11; this is NOT 1.0:
+GATE_1_0 verdict NOT_READY, spec ratification owed, non-native
+targets not run-verified on real ARM/Windows/macOS hardware,
+borrow certificate is a checked fact trace not a compiler proof,
+and constant-time hardening is source-level structure, not a
+machine-checked side-channel proof.
