@@ -33,7 +33,9 @@
 // trilingual 1:1:1: async/ekshathe, await/opekkha, Future/Bhabishyat,
 // Task/KajDol, block_on/chaliye_dao, spawn_task/dol_chalu,
 // ready_task/prostut, sleep_task/ghumo, yield_task/chharo,
-// cancel_task/kaj_batil, select2/bachai2 (+Bangla, step47).
+// cancel_task/kaj_batil, select2/bachai2 (+Bangla, step47);
+// step48 deep cancel + select3/bachai3 + select4/bachai4 +
+// drop-cancel of Future/Task let locals (forget detaches).
 // Step21: hot-path specialization inside inline-marked expansions
 // (g427 hot depth): inline param intervals propagate from args,
 // interval-proven comparisons fold (bounds-check hoisting, e.g.
@@ -7092,6 +7094,52 @@ unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
   store64(g, 302, load64(g, 302) + 1);
   return 0;
 }
+// step48 drop-cancel: a Future/Task let local rides the cleanup
+// stack as kind 2; scope exit / return / break / continue / ?
+// deep-cancels it if the runtime ownership flag is still set.
+// Move-out (await/block_on/spawn/select/return/let) and forget
+// clear the flag, so a consumed value is never cancelled and
+// forget(task) detaches. Overwrite assignment cancels the old
+// value first (see assignment path). Panic unwind runs the
+// sentinel drop thunk 999999 (value ptr = state slot, [state,code]).
+unsafe fn fat_drop_register(g: i64, idx: i64, slot: i64) -> i64 {
+  store64(g, 468, 1);
+  if load64(g, 302) >= 256 { die(g); }
+  let mut fs: i64 = load64(load64(g, 501), 804000 + idx);
+  if fs == 0 {
+    fs = load64(g, 8);
+    store64(g, 8, fs + 1);
+    if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  }
+  store64(load64(g, 501), 803000 + idx, fs);
+  drop_flag_emit(g, idx, 1);
+  let e: i64 = load64(g, 301) + load64(g, 302) * 32;
+  store64(e, 0, 2);
+  store64(e, 1, idx);
+  store64(e, 2, 0);
+  store64(e, 3, slot);
+  if load64(g, 333) == 1 {
+    emit_cleanup_push(g, load64(g, 302), 1, 999999, slot + 1, fs);
+  }
+  store64(g, 302, load64(g, 302) + 1);
+  return 0;
+}
+// Emit deep-cancel of the fat Future/Task at base `slot`
+// (code at slot, state at slot+1); preserves rax/rdx (caller),
+// var regs and xmm vars.
+unsafe fn fat_drop_emit(g: i64, slot: i64) -> i64 {
+  cl_push_vregs(g);
+  es(g, str_ptr(" mov "));
+  emit_slot(g, slot);
+  es(g, str_ptr(",%rdi\n mov "));
+  emit_slot(g, slot + 1);
+  es(g, str_ptr(",%rsi\n xor %edx,%edx\n"));
+  emit_xmm_spill(g);
+  es(g, str_ptr(" call __cl_deep_cancel\n"));
+  emit_xmm_restore(g);
+  cl_pop_vregs(g);
+  return 0;
+}
 // Emit drop of the struct value at mode 0: word0 stack slot `slot`
 // (field word0 slot = slot - field offset); mode 1: %rdi = base ptr
 // (field at +offset*8). Own Drop method first, then fields in
@@ -7218,7 +7266,10 @@ unsafe fn emit_drop_thunks(g: i64) -> i64 {
     es(g, str_ptr(".Ldropthunk"));
     en(g, aux);
     es(g, str_ptr(":\n"));
-    drop_emit_value(g, aux, 1, 0, 0);
+    if aux == 999999 {
+      es(g, str_ptr(" mov (%rdi),%rsi\n mov 8(%rdi),%rdi\n xor %edx,%edx\n call __cl_deep_cancel\n"));
+    }
+    if aux != 999999 { drop_emit_value(g, aux, 1, 0, 0); }
     es(g, str_ptr(" ret\n"));
     store64(g, 12, save12);
     store64(g, 365, save365);
@@ -7367,6 +7418,27 @@ unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
       if dfs == 0 {
         if load64(load64(g, 300), load64(ent, 1)) == 0 {
           drop_emit_value(g, daux, 0, load64(ent, 3) + type_size(g, 6, daux) - 1, 0);
+        }
+      }
+    }
+    if load64(ent, 0) == 2 {
+      let fdfs: i64 = drop_flag_slot(g, load64(ent, 1));
+      if fdfs > 0 {
+        store64(g, 6, load64(g, 6) + 1);
+        let fdfid: i64 = load64(g, 6);
+        es(g, str_ptr(" cmpq $0,-"));
+        en(g, fdfs * 8 + 40);
+        es(g, str_ptr("(%rbp)\n je "));
+        el(g, str_ptr(".Ldf"), fdfid);
+        ec(g, 10);
+        drop_flag_emit(g, load64(ent, 1), 0);
+        fat_drop_emit(g, load64(ent, 3));
+        el(g, str_ptr(".Ldf"), fdfid);
+        es(g, str_ptr(":\n"));
+      }
+      if fdfs == 0 {
+        if load64(load64(g, 300), load64(ent, 1)) == 0 {
+          fat_drop_emit(g, load64(ent, 3));
         }
       }
     }
@@ -12884,7 +12956,7 @@ unsafe fn cl_parse_await(g: i64) -> i64 {
   en(g, k);
   es(g, str_ptr(":\n mov "));
   emit_slot(g, 1);
-  es(g, str_ptr(",%rcx\n"));
+  es(g, str_ptr(",%rcx\n movq $0,8(%rcx)\n movq $0,16(%rcx)\n"));
   cl_emit_restore_regs(g);
   cl_release_borrows(g, cbsave, bmsave);
   chk_invalidate(g);
@@ -12916,7 +12988,7 @@ unsafe fn cl_emit_async_stub(g: i64, fidx: i64, n: i64, na: i64) -> i64 {
     ec(g, 10);
     i = i + 1;
   }
-  es(g, str_ptr(" mov $8512,%rdi\n call __cl_alloc\n mov %rax,%rcx\n movq $0,(%rcx)\n movq $0,8(%rcx)\n movq $0,16(%rcx)\n movq $0,24(%rcx)\n movq $0,32(%rcx)\n"));
+  es(g, str_ptr(" mov $8512,%rdi\n call __cl_alloc\n mov %rax,%rcx\n movq $0,(%rcx)\n movq $0,8(%rcx)\n movq $0,16(%rcx)\n movq $0,24(%rcx)\n movq $0,32(%rcx)\n movq $851201,40(%rcx)\n movq $0,48(%rcx)\n"));
   i = n;
   while i > 0 {
     i = i - 1;
@@ -13020,7 +13092,16 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   es(g, str_ptr(".Lclbt1:\n cmpq $0,24(%rbx)\n jne .Lclbt9\n call __cl_exec_step\n test %rax,%rax\n jne .Lclbt1\n call __cl_timers_wake\n test %rax,%rax\n jne .Lclbt1\n jmp .Ltrap101\n"));
   es(g, str_ptr(".Lclbt9:\n mov 16(%rbx),%rax\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_block_on:\n call __cl_spawn_task\n mov %rax,%rdi\n jmp __cl_block_task\n"));
-  es(g, str_ptr("__cl_cancel_task:\n test %rdi,%rdi\n je .Lclct0\n push %rbx\n push %r12\n push %r13\n mov %rdi,%rbx\n mov %rsi,%r13\n call __cl_lock_acq\n cmpq $0,24(%rbx)\n jne .Lclct8\n movq $1,72(%rbx)\n movq $-1,16(%rbx)\n movq $2,24(%rbx)\n mov 56(%rbx),%r12\n movq $0,56(%rbx)\n call __cl_lock_rel\n.Lclct1:\n test %r12,%r12\n je .Lclct9\n mov 8(%r12),%rax\n push %rax\n mov (%r12),%rdi\n cmp %r13,%rdi\n je .Lclct2\n call __cl_wake\n.Lclct2:\n pop %r12\n jmp .Lclct1\n.Lclct9:\n mov $1,%rax\n pop %r13\n pop %r12\n pop %rbx\n ret\n.Lclct8:\n call __cl_lock_rel\n xor %eax,%eax\n pop %r13\n pop %r12\n pop %rbx\n ret\n.Lclct0:\n xor %eax,%eax\n ret\n__cl_select_poll:\n push %rbx\n push %r12\n push %r13\n mov %rdi,%rbx\n mov %rsi,%r12\n mov 8(%rbx),%rdi\n mov %r12,%rsi\n mov (%rbx),%rax\n call *%rax\n test %rdx,%rdx\n jne .LclseA\n mov 24(%rbx),%rdi\n mov %r12,%rsi\n mov 16(%rbx),%rax\n call *%rax\n test %rdx,%rdx\n jne .LclseB\n xor %eax,%eax\n xor %edx,%edx\n jmp .Lclse9\n.LclseA:\n mov %rax,%r13\n lea __cl_task_poll(%rip),%rax\n cmp %rax,16(%rbx)\n jne .LclseA2\n mov 24(%rbx),%rdi\n mov %r12,%rsi\n call __cl_cancel_task\n.LclseA2:\n mov %r13,%rax\n mov $1,%rdx\n jmp .Lclse9\n.LclseB:\n mov %rax,%r13\n lea __cl_task_poll(%rip),%rax\n cmp %rax,(%rbx)\n jne .LclseB2\n mov 8(%rbx),%rdi\n mov %r12,%rsi\n call __cl_cancel_task\n.LclseB2:\n mov %r13,%rax\n mov $1,%rdx\n.Lclse9:\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
+  // step48 deep cancel + N-way select poll: deep_cancel(code,
+  // state, exclude-waker) cancels a Task, every select arm, an
+  // async env's awaited child (env magic 851201 at 40, cancelled
+  // flag 48), or disarms a sleep timer; ready/yield are no-ops.
+  // Select state: 0 count, 8 flag (0 open/1 done/2 cancelled),
+  // 16 result, arms at 24+i*16 (code,state). First Ready in poll
+  // order wins; losers are deep-cancelled before Ready returns.
+  es(g, str_ptr("__cl_deep_cancel:\n test %rdi,%rdi\n je .Lcldc9\n test %rsi,%rsi\n je .Lcldc9\n push %rbx\n push %r12\n push %r13\n push %r14\n mov %rdi,%rbx\n mov %rsi,%r12\n mov %rdx,%r13\n lea __cl_task_poll(%rip),%rax\n cmp %rax,%rbx\n jne .Lcldc1\n mov %r12,%rdi\n mov %r13,%rsi\n call __cl_cancel_task\n jmp .Lcldc8\n.Lcldc1:\n lea __cl_select_poll(%rip),%rax\n cmp %rax,%rbx\n jne .Lcldc2\n cmpq $0,8(%r12)\n jne .Lcldc8\n movq $2,8(%r12)\n xor %r14,%r14\n.Lcldc11:\n cmp (%r12),%r14\n jae .Lcldc8\n mov %r14,%rax\n shl $4,%rax\n mov 24(%r12,%rax),%rdi\n mov 32(%r12,%rax),%rsi\n mov %r13,%rdx\n call __cl_deep_cancel\n inc %r14\n jmp .Lcldc11\n.Lcldc2:\n lea __cl_ready_poll(%rip),%rax\n cmp %rax,%rbx\n je .Lcldc8\n lea __cl_yield_poll(%rip),%rax\n cmp %rax,%rbx\n je .Lcldc8\n lea __cl_sleep_poll(%rip),%rax\n cmp %rax,%rbx\n jne .Lcldc3\n cmpq $0,32(%r12)\n je .Lcldc8\n call __cl_lock_acq\n cmpq $0,32(%r12)\n je .Lcldc22\n lea __cl_timer_head(%rip),%rbx\n.Lcldc21:\n mov (%rbx),%rax\n test %rax,%rax\n je .Lcldc22\n cmp %r12,%rax\n je .Lcldc23\n lea 24(%rax),%rbx\n jmp .Lcldc21\n.Lcldc23:\n mov 24(%r12),%rax\n mov %rax,(%rbx)\n.Lcldc22:\n movq $0,32(%r12)\n movq $0,24(%r12)\n call __cl_lock_rel\n jmp .Lcldc8\n.Lcldc3:\n cmpq $851201,40(%r12)\n jne .Lcldc8\n cmpq $0,48(%r12)\n jne .Lcldc8\n movq $1,48(%r12)\n mov 8(%r12),%rdi\n mov 16(%r12),%rsi\n movq $0,8(%r12)\n movq $0,16(%r12)\n mov %r13,%rdx\n call __cl_deep_cancel\n.Lcldc8:\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n.Lcldc9:\n ret\n"));
+  es(g, str_ptr("__cl_cancel_task:\n test %rdi,%rdi\n je .Lclct0\n push %rbx\n push %r12\n push %r13\n mov %rdi,%rbx\n mov %rsi,%r13\n call __cl_lock_acq\n cmpq $0,24(%rbx)\n jne .Lclct8\n movq $1,72(%rbx)\n movq $-1,16(%rbx)\n movq $2,24(%rbx)\n mov 56(%rbx),%r12\n movq $0,56(%rbx)\n call __cl_lock_rel\n mov (%rbx),%rdi\n mov 8(%rbx),%rsi\n mov %r13,%rdx\n call __cl_deep_cancel\n.Lclct1:\n test %r12,%r12\n je .Lclct9\n mov 8(%r12),%rax\n push %rax\n mov (%r12),%rdi\n cmp %r13,%rdi\n je .Lclct2\n call __cl_wake\n.Lclct2:\n pop %r12\n jmp .Lclct1\n.Lclct9:\n mov $1,%rax\n pop %r13\n pop %r12\n pop %rbx\n ret\n.Lclct8:\n call __cl_lock_rel\n xor %eax,%eax\n pop %r13\n pop %r12\n pop %rbx\n ret\n.Lclct0:\n xor %eax,%eax\n ret\n"));
+  es(g, str_ptr("__cl_select_poll:\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n mov %rdi,%rbx\n mov %rsi,%r12\n cmpq $1,8(%rbx)\n je .LclseR\n cmpq $2,8(%rbx)\n je .LclseC\n xor %r14,%r14\n.Lclse1:\n cmp (%rbx),%r14\n jae .LclseP\n mov %r14,%rax\n shl $4,%rax\n mov 32(%rbx,%rax),%rdi\n mov %r12,%rsi\n mov 24(%rbx,%rax),%rax\n call *%rax\n test %rdx,%rdx\n jne .LclseW\n inc %r14\n jmp .Lclse1\n.LclseW:\n mov %rax,16(%rbx)\n movq $1,8(%rbx)\n mov %rax,%r15\n mov %r14,%r13\n xor %r14,%r14\n.Lclse2:\n cmp (%rbx),%r14\n jae .LclseR\n cmp %r13,%r14\n je .Lclse3\n mov %r14,%rax\n shl $4,%rax\n mov 24(%rbx,%rax),%rdi\n mov 32(%rbx,%rax),%rsi\n mov %r12,%rdx\n call __cl_deep_cancel\n.Lclse3:\n inc %r14\n jmp .Lclse2\n.LclseR:\n mov 16(%rbx),%rax\n mov $1,%rdx\n jmp .Lclse9\n.LclseC:\n mov $-1,%rax\n mov $1,%rdx\n jmp .Lclse9\n.LclseP:\n xor %eax,%eax\n xor %edx,%edx\n.Lclse9:\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
   return 0;
 }
 
@@ -13739,6 +13820,8 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")) == 1 { return 43; }
   if kw_is(g, off, ln, str_ptr("cancel_task"), str_ptr("kaj_batil"), str_ptr("কাজ_বাতিল")) == 1 { return 44; }
   if kw_is(g, off, ln, str_ptr("select2"), str_ptr("bachai2"), str_ptr("বাছাই২")) == 1 { return 45; }
+  if kw_is(g, off, ln, str_ptr("select3"), str_ptr("bachai3"), str_ptr("বাছাই৩")) == 1 { return 55; }
+  if kw_is(g, off, ln, str_ptr("select4"), str_ptr("bachai4"), str_ptr("বাছাই৪")) == 1 { return 56; }
   if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap2")) == 1 { return 46; }
   if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_nodrop")) == 1 { return 47; }
   if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_wb")) == 1 { return 48; }
@@ -14133,10 +14216,11 @@ unsafe fn parse_catch_builtin(g: i64) -> i64 {
 unsafe fn parse_async47_builtin(g: i64, id: i64) -> i64 {
   // step47 cancel_task/kaj_batil/কাজ_বাতিল(task) -> i64 (1 newly
   // cancelled, 0 already done/cancelled; task NOT consumed, later
-  // block_on/await yields -1 sentinel) and select2/bachai2/বাছাই২
-  // (a, b) -> Future<T> (a/b Future<T>|Task<T> consumed, first
-  // Ready wins, a polled first; loser Task cancelled, loser
-  // Future never polled again).
+  // block_on/await yields -1 sentinel; step48: deep — the awaited
+  // spawned child / select arms are cancelled too) and
+  // select2/3/4 (bachai2/3/4, বাছাই২/৩/৪) (a, b, ...) -> Future<T>
+  // (arms Future<T>|Task<T> consumed, first Ready in poll order
+  // wins; losers deep-cancelled).
   store64(g, 468, 1);
   store64(g, 27, 1);
   expect_c(g, 40);
@@ -14156,23 +14240,40 @@ unsafe fn parse_async47_builtin(g: i64, id: i64) -> i64 {
     es(g, str_ptr(" call __cl_cancel_task\n"));
     emit_xmm_restore(g);
   }
-  if id == 45 {
-    let src_a: i64 = cl_bare_arg_ahead(g);
-    parse_expr(g, 1);
-    let ta: i64 = load64(g, 63);
-    if ta != 26 { if ta != 27 { die_kind(g, 1); } }
-    let tval: i64 = cl_fut_t(g, load64(g, 140));
-    cl_move_arg(g, src_a);
-    es(g, str_ptr(" push %rax\n push %rdx\n"));
-    expect_c(g, 44);
-    let src_b: i64 = cl_bare_arg_ahead(g);
-    parse_expr(g, 1);
-    let tb: i64 = load64(g, 63);
-    if tb != 26 { if tb != 27 { die_kind(g, 1); } }
-    if cl_fut_t(g, load64(g, 140)) != tval { die_kind(g, 1); }
+  if id >= 45 {
+    let mut narm: i64 = 2;
+    if id == 55 { narm = 3; }
+    if id == 56 { narm = 4; }
+    let mut tval: i64 = 0 - 1;
+    let mut ai: i64 = 0;
+    while ai < narm {
+      if ai > 0 { expect_c(g, 44); }
+      let src_a: i64 = cl_bare_arg_ahead(g);
+      parse_expr(g, 1);
+      let ta: i64 = load64(g, 63);
+      if ta != 26 { if ta != 27 { die_kind(g, 1); } }
+      if ai == 0 { tval = cl_fut_t(g, load64(g, 140)); }
+      if cl_fut_t(g, load64(g, 140)) != tval { die_kind(g, 1); }
+      cl_move_arg(g, src_a);
+      es(g, str_ptr(" push %rax\n push %rdx\n"));
+      ai = ai + 1;
+    }
     expect_c(g, 41);
-    cl_move_arg(g, src_b);
-    es(g, str_ptr(" push %rax\n push %rdx\n mov $32,%rdi\n call __cl_alloc\n pop %rcx\n mov %rcx,24(%rax)\n pop %rcx\n mov %rcx,16(%rax)\n pop %rcx\n mov %rcx,8(%rax)\n pop %rcx\n mov %rcx,(%rax)\n mov %rax,%rdx\n lea __cl_select_poll(%rip),%rax\n"));
+    es(g, str_ptr(" mov $"));
+    en(g, 24 + narm * 16);
+    es(g, str_ptr(",%rdi\n call __cl_alloc\n"));
+    let mut aj: i64 = narm;
+    while aj > 0 {
+      aj = aj - 1;
+      es(g, str_ptr(" pop %rcx\n mov %rcx,"));
+      en(g, 32 + aj * 16);
+      es(g, str_ptr("(%rax)\n pop %rcx\n mov %rcx,"));
+      en(g, 24 + aj * 16);
+      es(g, str_ptr("(%rax)\n"));
+    }
+    es(g, str_ptr(" movq $"));
+    en(g, narm);
+    es(g, str_ptr(",(%rax)\n movq $0,8(%rax)\n movq $0,16(%rax)\n mov %rax,%rdx\n lea __cl_select_poll(%rip),%rax\n"));
     rt = 26;
     raux = cl_fut_aux(g, 26, tval);
   }
@@ -14195,6 +14296,8 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 43 { return parse_catch_builtin(g); }
   if id == 44 { return parse_async47_builtin(g, id); }
   if id == 45 { return parse_async47_builtin(g, id); }
+  if id == 55 { return parse_async47_builtin(g, id); }
+  if id == 56 { return parse_async47_builtin(g, id); }
   if id == 23 {
     expect_c(g, 58);
     expect_c(g, 58);
@@ -23546,6 +23649,8 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     if etype == 6 {
       drop_register(g, load64(g, 7) - 1, eaux, slot);
     }
+    if etype == 26 { fat_drop_register(g, load64(g, 7) - 1, slot); }
+    if etype == 27 { fat_drop_register(g, load64(g, 7) - 1, slot); }
     expect_c(g, 59);
     return 0;
   }
@@ -24364,6 +24469,42 @@ unsafe fn parse_stmt(g: i64) -> i64 {
                     es(g, str_ptr(" pop %rdx\n pop %rax\n"));
                   }
                 }
+              }
+            }
+          }
+          if var_meta(g, aidx, 0) == 26 {
+            if drop_src_peek(g) != aidx {
+              if drop_flag_slot(g, aidx) > 0 {
+                store64(g, 6, load64(g, 6) + 1);
+                let fdfid2: i64 = load64(g, 6);
+                es(g, str_ptr(" cmpq $0,-"));
+                en(g, drop_flag_slot(g, aidx) * 8 + 40);
+                es(g, str_ptr("(%rbp)\n je "));
+                el(g, str_ptr(".Ldf"), fdfid2);
+                ec(g, 10);
+                es(g, str_ptr(" push %rax\n push %rdx\n"));
+                fat_drop_emit(g, slot);
+                es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+                el(g, str_ptr(".Ldf"), fdfid2);
+                es(g, str_ptr(":\n"));
+              }
+            }
+          }
+          if var_meta(g, aidx, 0) == 27 {
+            if drop_src_peek(g) != aidx {
+              if drop_flag_slot(g, aidx) > 0 {
+                store64(g, 6, load64(g, 6) + 1);
+                let fdfid3: i64 = load64(g, 6);
+                es(g, str_ptr(" cmpq $0,-"));
+                en(g, drop_flag_slot(g, aidx) * 8 + 40);
+                es(g, str_ptr("(%rbp)\n je "));
+                el(g, str_ptr(".Ldf"), fdfid3);
+                ec(g, 10);
+                es(g, str_ptr(" push %rax\n push %rdx\n"));
+                fat_drop_emit(g, slot);
+                es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+                el(g, str_ptr(".Ldf"), fdfid3);
+                es(g, str_ptr(":\n"));
               }
             }
           }
@@ -31022,6 +31163,12 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   if lsp_word_eq(w, wl, str_ptr("select2")) == 1 { return str_ptr("**select2 / bachai2 / বাছাই২** — select2(a, b) -> Future<T>: first Ready of two Future/Task wins, loser cancelled"); }
   if lsp_word_eq(w, wl, str_ptr("bachai2")) == 1 { return str_ptr("**select2 / bachai2 / bachai2** — bachai2(a, b) -> Bhabishyat<T>: prothom prostut jete, harata batil"); }
   if lsp_word_eq(w, wl, str_ptr("বাছাই২")) == 1 { return str_ptr("**select2 / bachai2 / বাছাই২** — বাছাই২(a, b) -> ভবিষ্যৎ<T>: প্রথম প্রস্তুত জেতে, হারাটা বাতিল"); }
+  if lsp_word_eq(w, wl, str_ptr("select3")) == 1 { return str_ptr("**select3 / bachai3 / বাছাই৩** — select3(a, b, c) -> Future<T>: first Ready of three Future/Task wins, losers deep-cancelled"); }
+  if lsp_word_eq(w, wl, str_ptr("bachai3")) == 1 { return str_ptr("**select3 / bachai3 / bachai3** — bachai3(a, b, c) -> Bhabishyat<T>: prothom prostut jete, haragulo govir batil"); }
+  if lsp_word_eq(w, wl, str_ptr("বাছাই৩")) == 1 { return str_ptr("**select3 / bachai3 / বাছাই৩** — বাছাই৩(a, b, c) -> ভবিষ্যৎ<T>: প্রথম প্রস্তুত জেতে, হারাগুলো গভীর বাতিল"); }
+  if lsp_word_eq(w, wl, str_ptr("select4")) == 1 { return str_ptr("**select4 / bachai4 / বাছাই৪** — select4(a, b, c, d) -> Future<T>: first Ready of four Future/Task wins, losers deep-cancelled"); }
+  if lsp_word_eq(w, wl, str_ptr("bachai4")) == 1 { return str_ptr("**select4 / bachai4 / bachai4** — bachai4(a, b, c, d) -> Bhabishyat<T>: prothom prostut jete, haragulo govir batil"); }
+  if lsp_word_eq(w, wl, str_ptr("বাছাই৪")) == 1 { return str_ptr("**select4 / bachai4 / বাছাই৪** — বাছাই৪(a, b, c, d) -> ভবিষ্যৎ<T>: প্রথম প্রস্তুত জেতে, হারাগুলো গভীর বাতিল"); }
   if lsp_word_eq(w, wl, str_ptr("type")) == 1 { return str_ptr("**type / prokar / প্রকার** — associated type: `type Item;` in a trait, `type Item = i64;` in an impl, used as `Self::Item`"); }
   if lsp_word_eq(w, wl, str_ptr("prokar")) == 1 { return str_ptr("**type / prokar / প্রকার** — associated type: gun-e `prokar Item;`, bastobayon-e `prokar Item = songkhya;`, bebohar `nije::Item`"); }
   if lsp_word_eq(w, wl, str_ptr("প্রকার")) == 1 { return str_ptr("**type / prokar / প্রকার** — সংযুক্ত প্রকার: গুণে `প্রকার আইটেম;`, বাস্তবায়নে `প্রকার আইটেম = সংখ্যা;`, ব্যবহার `নিজে::আইটেম`"); }
@@ -31034,7 +31181,7 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   return 0;
 }
 unsafe fn lsp_completion_items() -> i64 {
-  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"f64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"doshomik64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"দশমিক৬৪\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"print_f64\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"doshomik64_chhapao\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"দশমিক৬৪_ছাপাও\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"Drop\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও — scope-exit drop trait\"},{\"label\":\"FeleDao\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"ফেলেদাও\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"forget\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও — suppress Drop\"},{\"label\":\"bhule_jao\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"ভুলে_যাও\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"cancel_task\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"kaj_batil\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"কাজ_বাতিল\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"select2\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"bachai2\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"বাছাই২\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"type\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"prokar\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"প্রকার\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — সংযুক্ত প্রকার\"},{\"label\":\"const\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *const T raw pointer\"},{\"label\":\"sthir\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *sthir T\"},{\"label\":\"স্থির\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *স্থির T\"},{\"label\":\"panic\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক — panic!(v) unwind\"},{\"label\":\"panik\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"প্যানিক\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"catch_unwind\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"panik_dhoro\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"প্যানিক_ধরো\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"}]");
+  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"f64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"doshomik64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"দশমিক৬৪\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"print_f64\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"doshomik64_chhapao\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"দশমিক৬৪_ছাপাও\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"Drop\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও — scope-exit drop trait\"},{\"label\":\"FeleDao\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"ফেলেদাও\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"forget\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও — suppress Drop\"},{\"label\":\"bhule_jao\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"ভুলে_যাও\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"cancel_task\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"kaj_batil\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"কাজ_বাতিল\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"select2\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"bachai2\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"বাছাই২\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"select3\",\"kind\":3,\"detail\":\"select3 / bachai3 / বাছাই৩\"},{\"label\":\"bachai3\",\"kind\":3,\"detail\":\"select3 / bachai3 / বাছাই৩\"},{\"label\":\"বাছাই৩\",\"kind\":3,\"detail\":\"select3 / bachai3 / বাছাই৩\"},{\"label\":\"select4\",\"kind\":3,\"detail\":\"select4 / bachai4 / বাছাই৪\"},{\"label\":\"bachai4\",\"kind\":3,\"detail\":\"select4 / bachai4 / বাছাই৪\"},{\"label\":\"বাছাই৪\",\"kind\":3,\"detail\":\"select4 / bachai4 / বাছাই৪\"},{\"label\":\"type\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"prokar\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"প্রকার\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — সংযুক্ত প্রকার\"},{\"label\":\"const\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *const T raw pointer\"},{\"label\":\"sthir\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *sthir T\"},{\"label\":\"স্থির\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *স্থির T\"},{\"label\":\"panic\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক — panic!(v) unwind\"},{\"label\":\"panik\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"প্যানিক\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"catch_unwind\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"panik_dhoro\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"প্যানিক_ধরো\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"}]");
 }
 unsafe fn lsp_is_ident(c: i64) -> i64 {
   if c >= 128 { return 1; }

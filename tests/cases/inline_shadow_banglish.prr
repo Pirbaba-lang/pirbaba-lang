@@ -1,15 +1,16 @@
 // step45: inline general arg-e callee param-er naam thakle caller
 // variable porte hobe, assign-na-howya inline param na.
+// (bachai3 naam step48 theke select3 builtin, tai bachai_tin.)
 kaj bachai(a: songkhya, b: songkhya) -> songkhya { jodi b > 5 { ferot a + b; } ferot a + 1; }
-kaj bachai3(a: songkhya, b: songkhya, c: songkhya) -> songkhya { jodi c > 2 { ferot a + b + c; } ferot a; }
+kaj bachai_tin(a: songkhya, b: songkhya, c: songkhya) -> songkhya { jodi c > 2 { ferot a + b + c; } ferot a; }
 kaj mot(a: songkhya, b: songkhya) -> songkhya {
   dhoro bodlano i: songkhya = 0;
   dhoro bodlano s: songkhya = 0;
   jotokkhon i < 4 {
     s = s + bachai(a + i, i);
     s = s + bachai(i, a + i + 10);
-    s = s + bachai3(i, b + i, i + 1);
-    s = s + bachai3(b + i, i, a - i);
+    s = s + bachai_tin(i, b + i, i + 1);
+    s = s + bachai_tin(b + i, i, a - i);
     i = i + 1;
   }
   ferot s;

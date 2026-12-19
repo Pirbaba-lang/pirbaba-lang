@@ -720,3 +720,30 @@ into C. Tests: `tests/cases/ffi47_{en,bn,banglish}.prr` +
 `tests/ffi47.c`/`tests/ffi47_main.c`/`tests/ffi47_export_en.prr`
 in `tests/run.sh` (both compilers, Pirbaba->C and C main->
 exported Pirbaba, exit 42; archive/shared/manifest/header/obj).
+
+## Async deep cancel + selectN + drop-cancel (step48 slice D)
+Supersedes the step47 shallow limits above: `cancel_task`/
+`kaj_batil`/`কাজ_বাতিল` now propagates deep — to the spawned
+child the cancelled task was awaiting, through nested async
+futures and every arm of an awaited select, recursively (sleep
+timers disarmed, waiters woken, `-1` sentinel unchanged).
+`select3`/`bachai3`/`বাছাই৩` and `select4`/`bachai4`/`বাছাই৪`
+join `select2`: 2/3/4 `Future<T>`/`Task<T>` arms of one `T`,
+first Ready in poll order wins, every loser deep-cancelled.
+Dropping a `Future<T>`/`Task<T>` let local cancels it deeply
+(scope exit / return / break / continue / `?` / overwrite /
+panic unwind, conditional-move flag exact); `forget(task)`
+detaches. Both compilers, trilingual 1:1:1, LSP hover/completion
+included. Note: `select3`/`bachai3`/`বাছাই৩`/`select4`/`bachai4`/
+`বাছাই৪` are now reserved builtin names (the inline-shadow
+Banglish test's user fn `bachai3` renamed `bachai_tin`).
+Honest limits: deep cancel follows only the currently-awaited
+child/select arms (a spawned task held in a local but not
+awaited is reached by dropping that local, not by cancelling
+its parent; a cancelled parent's locals do not drop),
+temporaries/parameters/fields do not drop-cancel, select is
+2/3/4-way only (no variadic, no timeout combinator), no
+user-visible poll/waker API. Tests:
+`tests/cases/async48_{en,bn,banglish}.prr` (exit 42, both
+compilers + single binary) + `tests/reject/{select3_*,select4_arity,cancel_future}.prr`.
+1076 tests, stage2==stage3 asm+ELF byte-identical.

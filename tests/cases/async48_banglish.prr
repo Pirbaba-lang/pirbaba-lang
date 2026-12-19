@@ -1,0 +1,116 @@
+// Step48 async deep cancel + bachai3/bachai4 + drop-cancel Banglish:
+// kaj_batil propagates to the awaited dol_chalu child (through
+// nested futures and bachai arms), losers deep-cancelled, dropping
+// a KajDol local cancels it, bhule_jao detaches, panik unwind too.
+byabohar std;
+ekshathe kaj victim(tag: songkhya) -> songkhya {
+  dhoro s: songkhya = opekkha ghumo(30);
+  onirapod { dhoro o: songkhya = paromanu_lekho(runtime_ghor(2), tag, 99); }
+  ferot tag;
+}
+ekshathe kaj quick(v: songkhya) -> songkhya {
+  dhoro y: songkhya = opekkha chharo();
+  ferot v + y;
+}
+ekshathe kaj parent_spawn(tag: songkhya) -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(victim(tag));
+  dhoro v: songkhya = opekkha t;
+  ferot v;
+}
+ekshathe kaj mid(tag: songkhya) -> songkhya {
+  dhoro v: songkhya = opekkha parent_spawn(tag);
+  ferot v;
+}
+ekshathe kaj parent_sel(tag: songkhya) -> songkhya {
+  dhoro v: songkhya = opekkha bachai2(ghumo(50), mid(tag));
+  ferot v;
+}
+ekshathe kaj parent_sel3() -> songkhya {
+  dhoro v: songkhya = opekkha bachai3(ghumo(50), quick(6), ghumo(60));
+  ferot v;
+}
+kaj drop_task(tag: songkhya) -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(mid(tag));
+  dhoro y: songkhya = chaliye_dao(chharo());
+  ferot y;
+}
+kaj cond_drop(tag: songkhya) -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(victim(tag));
+  jodi mittha { dhoro x: songkhya = chaliye_dao(t); }
+  ferot 0;
+}
+kaj forget_task(tag: songkhya) -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(victim(tag));
+  dhoro z: songkhya = bhule_jao(t);
+  ferot z;
+}
+kaj panic_drop() -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(mid(11));
+  dhoro y: songkhya = chaliye_dao(chharo());
+  panik!(7);
+  ferot y;
+}
+kaj mul() -> songkhya {
+  // deep cancel: cancel outer task awaiting (via nested future) a
+  // spawned victim; victim must never run
+  dhoro tp: KajDol<songkhya> = dol_chalu(mid(0));
+  jodi chaliye_dao(chharo()) != 0 { ferot 1; }
+  jodi kaj_batil(tp) != 1 { ferot 2; }
+  jodi chaliye_dao(tp) != 0 - 1 { ferot 3; }
+  // deep cancel through an awaited select arm
+  dhoro ts: KajDol<songkhya> = dol_chalu(parent_sel(1));
+  jodi chaliye_dao(chharo()) != 0 { ferot 4; }
+  jodi kaj_batil(ts) != 1 { ferot 5; }
+  jodi chaliye_dao(ts) != 0 - 1 { ferot 6; }
+  // select loser future deep-cancelled (mid -> spawned victim)
+  jodi chaliye_dao(bachai2(chharo(), mid(2))) != 0 { ferot 7; }
+  // select loser task deep-cancelled
+  dhoro tm: KajDol<songkhya> = dol_chalu(mid(3));
+  jodi chaliye_dao(bachai2(chharo(), tm)) != 0 { ferot 8; }
+  // bachai3: ready wins over sleep/yield, poll-order tie, spawned
+  jodi chaliye_dao(bachai3(ghumo(60), chharo(), prostut(9))) != 9 { ferot 9; }
+  jodi chaliye_dao(bachai3(prostut(11), prostut(22), prostut(33))) != 11 { ferot 10; }
+  jodi chaliye_dao(bachai3(ghumo(60), chharo(), ghumo(50))) != 0 { ferot 11; }
+  dhoro ta: KajDol<songkhya> = dol_chalu(victim(4));
+  dhoro tb: KajDol<songkhya> = dol_chalu(quick(8));
+  jodi chaliye_dao(bachai3(ta, ghumo(50), tb)) != 8 { ferot 12; }
+  jodi chaliye_dao(parent_sel3()) != 6 { ferot 13; }
+  // bachai4: ready wins, tie order, yield beats sleeps, spawned
+  dhoro tc: KajDol<songkhya> = dol_chalu(victim(5));
+  jodi chaliye_dao(bachai4(ghumo(60), tc, chharo(), prostut(12))) != 12 { ferot 14; }
+  jodi chaliye_dao(bachai4(prostut(1), prostut(2), prostut(3), prostut(4))) != 1 { ferot 15; }
+  jodi chaliye_dao(bachai4(ghumo(60), ghumo(50), chharo(), ghumo(40))) != 0 { ferot 16; }
+  dhoro td: KajDol<songkhya> = dol_chalu(victim(6));
+  dhoro te: KajDol<songkhya> = dol_chalu(quick(7));
+  jodi chaliye_dao(bachai4(td, ghumo(50), ghumo(40), te)) != 7 { ferot 17; }
+  // drop-cancel: KajDol local dropped at scope exit (deep: mid)
+  jodi drop_task(7) != 0 { ferot 18; }
+  // drop-cancel: overwrite assignment cancels the old task
+  dhoro bodlano to: KajDol<songkhya> = dol_chalu(victim(8));
+  to = dol_chalu(quick(3));
+  jodi chaliye_dao(to) != 3 { ferot 19; }
+  // drop-cancel: conditional move leaves ownership, scope cancels
+  jodi cond_drop(9) != 0 { ferot 33; }
+  // bhule_jao detaches: victim(10) still runs to completion
+  jodi forget_task(10) != 0 { ferot 20; }
+  // panik unwind drop-cancels the KajDol local in panic_drop
+  dhoro rp: folafol<songkhya, songkhya> = panik_dhoro(panic_drop);
+  milao rp { thik(v) => { ferot 34; } bhul(e) => { jodi e != 7 { ferot 35; } } }
+  // drive executor past every victim deadline
+  jodi chaliye_dao(ghumo(90)) != 90 { ferot 21; }
+  onirapod {
+    jodi paromanu_poro(runtime_ghor(2), 0) != 0 { ferot 22; }
+    jodi paromanu_poro(runtime_ghor(2), 1) != 0 { ferot 23; }
+    jodi paromanu_poro(runtime_ghor(2), 2) != 0 { ferot 24; }
+    jodi paromanu_poro(runtime_ghor(2), 3) != 0 { ferot 25; }
+    jodi paromanu_poro(runtime_ghor(2), 4) != 0 { ferot 26; }
+    jodi paromanu_poro(runtime_ghor(2), 5) != 0 { ferot 27; }
+    jodi paromanu_poro(runtime_ghor(2), 6) != 0 { ferot 28; }
+    jodi paromanu_poro(runtime_ghor(2), 7) != 0 { ferot 29; }
+    jodi paromanu_poro(runtime_ghor(2), 8) != 0 { ferot 30; }
+    jodi paromanu_poro(runtime_ghor(2), 9) != 0 { ferot 31; }
+    jodi paromanu_poro(runtime_ghor(2), 10) != 99 { ferot 32; }
+    jodi paromanu_poro(runtime_ghor(2), 11) != 0 { ferot 36; }
+  }
+  ferot 42;
+}

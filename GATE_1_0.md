@@ -88,8 +88,8 @@ Owner decisions (cannot be closed by code):
    associated types, supertraits, enum + generic impls landed
    both compilers, 660 tests) include: closure capture
    scalar by-copy only. (Async cancellation/select landed
-   step47: cancel_task + select2 both compilers, shallow
-   cancellation, drop does not cancel. Package registry landed
+   step47: cancel_task + select2 both compilers; step48 deep
+   cancellation + select3/select4 + drop-cancel. Package registry landed
    step43: local-directory registry, deps/lockfile/sha256/vendor
    fetch, trilingual add/fetch/publish/update, 723 tests; step47
    adds plain-HTTP registry (raw TCP, documented endpoints,
@@ -98,11 +98,12 @@ Owner decisions (cannot be closed by code):
    shared-secret HMAC only; limits in
    LANGUAGE.md §9. Stackless async landed step42: poll/waker
    executor + heap state machines both compilers; limits in
-   LANGUAGE.md §8a. Async cancellation/select landed step47:
-   cancel_task/select2 trilingual both compilers, cancelled
-   block_on/await yields -1, select loser cancelled/abandoned;
-   shallow (awaited spawned child detaches), drop does not
-   cancel, 2-way only; limits in LANGUAGE.md §8a. Raw pointers
+   LANGUAGE.md §8a. Async cancellation/select landed step47, deep + N-way
+   step48: cancel_task/select2/select3/select4 trilingual both
+   compilers, cancelled block_on/await yields -1, cancellation
+   propagates to the awaited spawned child / select arms,
+   losers deep-cancelled, dropping a Future/Task let local
+   cancels (forget detaches); limits in LANGUAGE.md §8a. Raw pointers
    landed step41: *mut/*const
    both compilers, unsafe-only deref/arith/cast, 700 tests;
    limits in LANGUAGE.md §2. Float landed step38:
