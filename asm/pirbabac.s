@@ -72,6 +72,12 @@
 # interval-proven comparison folding (bounds hoisting), div/mod-by-
 # const result intervals, x % var power-of-two fast path (and-mask,
 # guarded idiv fallback, traps preserved). Mirrors stage1.
+# Step47 FFI: extern/bahir/বাহির "C" { fn name(...) -> T; } imports
+# (unsafe to call, SysV thunk fn_<hash> -> raw C symbol) and
+# [pub] extern "C" fn name(...) { } exports (.globl raw symbol thunk ->
+# fn_<hash>). Scalar/bool/f64/f32/narrow ints, *const/*mut T, &T/&mut T
+# and &str (ptr+len two regs, C struct pirbaba_str) args/returns; f64/f32
+# cross in xmm regs via the thunk. No struct-by-value/varargs/other ABI.
 # Usage: pirbabac input.prr [output.s]   (default output: stdout)
 # Trilingual 1:1:1 keywords EN/Bangla/Banglish. Emits AT&T asm; assemble+link with as/ld.
 # Types (kind,aux): 1 i64 2 bool 3 array 4 &i64 5 &mut i64 6 struct 7 enum
@@ -156,6 +162,10 @@ die_unsafe:
     lea m_uns_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_uns_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_uns_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_ffi:
+    lea m_ffi_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_ffi_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_ffi_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_bounds:
     lea m_bnd_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_bnd_bn(%rip),%rax; mov %rax,err_bn(%rip)
@@ -2775,7 +2785,7 @@ pp_si_pub_check:
     .endm
     PPSIPUB fn; PPSIPUB struct; PPSIPUB enum; PPSIPUB trait
     PPSIPUB impl; PPSIPUB const; PPSIPUB macro; PPSIPUB macro_rules
-    PPSIPUB inline; PPSIPUB async; PPSIPUB unsafe; PPSIPUB decl
+    PPSIPUB inline; PPSIPUB async; PPSIPUB unsafe; PPSIPUB decl; PPSIPUB extern
     PPSIPUB mod; PPSIPUB use
     jmp pp_si_pub_done
 pp_si_pub_field:
@@ -2956,7 +2966,7 @@ pp_si_fn_check:
     PPKW3 \name; test %rax,%rax; jz 1f; movq $1,-40(%rbp)
 1:
     .endm
-    PPSITEM trait; PPSITEM impl; PPSITEM decl
+    PPSITEM trait; PPSITEM impl; PPSITEM decl; PPSITEM extern
     cmpq $0,-32(%rbp); je pp_si_is_fn
     cmpq $0,pp_pend_derive(%rip); jne pp_si_der_die
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
@@ -8641,6 +8651,9 @@ register_fn: # rax ptr rdx len, param_count/param_types/fn_ret_type globals
     imul $384,%rax; lea fns(%rip),%rsi; add %rax,%rsi
     cmpq $0,184(%rsi); jne die
     cmpq $0,fn_is_decl(%rip); jne die
+    lea fns(%rip),%rcx; mov %rsi,%rax; sub %rcx,%rax; xor %rdx,%rdx
+    mov $384,%rcx; div %rcx; lea ffi_kind_arr(%rip),%rcx
+    cmpq $0,(%rcx,%rax,8); jne die_ffi
     # decl/def sret guard: if either side is sret (struct/enum payload),
     # ret kind/aux, sret size and param count must match exactly, else
     # the callee writes through a garbage %r10 / caller temp stays stale.
@@ -12230,6 +12243,280 @@ fn_value: # rdi name ptr, rsi len -> fn fat value (named fn as value)
     movq $0,hint_kind(%rip)
     call clear_const
     pop %rbx; leave; ret
+
+# ---- step47 FFI C interop (mirror stage1) ----
+ffi_type_ok: # rax kind -> rax 1/0
+    cmp $1,%rax; je 8f; cmp $2,%rax; je 8f; cmp $8,%rax; je 8f
+    cmp $28,%rax; je 8f; cmp $36,%rax; je 8f; cmp $37,%rax; je 8f
+    cmp $4,%rax; je 8f; cmp $5,%rax; je 8f; cmp $11,%rax; je 8f
+    cmp $12,%rax; je 8f; cmp $26,%rax; je 8f; cmp $27,%rax; je 8f
+    cmp $29,%rax; je 8f; cmp $30,%rax; je 8f
+    cmp $38,%rax; jb 9f; cmp $48,%rax; ja 9f
+8:  mov $1,%rax; ret
+9:  xor %eax,%eax; ret
+ffi_name_check: # ffi_name_ptr/len set; die_ffi unless C identifier, non-kw
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx
+    test %rdx,%rdx; jz die_ffi
+    push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
+    test %rax,%rax; jnz die_ffi
+    xor %rcx,%rcx
+1:  cmp ffi_name_len(%rip),%rcx; jae 9f
+    mov ffi_name_ptr(%rip),%rax; movzbq (%rax,%rcx),%rax
+    cmp $95,%rax; je 8f
+    cmp $65,%rax; jb 2f; cmp $90,%rax; jbe 8f
+    cmp $97,%rax; jb 2f; cmp $122,%rax; jbe 8f
+2:  test %rcx,%rcx; jz die_ffi
+    cmp $48,%rax; jb die_ffi; cmp $57,%rax; ja die_ffi
+8:  inc %rcx; jmp 1b
+9:  ret
+ffi_extend_rax: # rax kind; emit narrow/bool extension of %rax
+    cmp $2,%rax; je 41f; cmp $38,%rax; je 38f; cmp $39,%rax; je 39f
+    cmp $40,%rax; je 40f; cmp $41,%rax; je 41f; cmp $42,%rax; je 42f
+    cmp $43,%rax; je 43f; cmp $47,%rax; je 43f; ret
+38: lea s46s_tr38(%rip),%rsi; jmp emits
+39: lea s46s_tr39(%rip),%rsi; jmp emits
+40: lea s46s_tr40(%rip),%rsi; jmp emits
+41: lea s46s_tr41(%rip),%rsi; jmp emits
+42: lea s46s_tr42(%rip),%rsi; jmp emits
+43: lea s46s_tr43(%rip),%rsi; jmp emits
+ffi_extend_reg: # rax kind, rdi argreg idx; emit in-place extension
+    cmp $2,%rax; je 1f; cmp $38,%rax; je 38f; cmp $39,%rax; je 39f
+    cmp $40,%rax; je 40f; cmp $41,%rax; je 1f; cmp $42,%rax; je 2f
+    cmp $43,%rax; je 43f; cmp $47,%rax; je 43f; ret
+1:  lea s_ffi_and1(%rip),%rsi; jmp ffi_ext_reg_go
+2:  lea s_ffi_and65535(%rip),%rsi; jmp ffi_ext_reg_go
+43: lea s_ffi_sh32(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_ffi_shr32(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; jmp emits
+38: lea s_ffi_sh56(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_ffi_sar56(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; jmp emits
+39: lea s_ffi_sh48(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_ffi_sar48(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; jmp emits
+40: lea s_ffi_sh32(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_ffi_sar32(%rip),%rsi; call emits
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; jmp emits
+ffi_ext_reg_go:
+    push %rdi; call emits; pop %rdi
+    lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; jmp emits
+ffi_validate_sig: # rdi entry; die_ffi on bad type/words
+    push %rbp; mov %rsp,%rbp; sub $32,%rsp; push %rbx
+    mov %rdi,-8(%rbp); movq $0,-16(%rbp); xor %rbx,%rbx
+1:  mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae 2f
+    mov 32(%rax,%rbx,8),%rax; push %rbx; call ffi_type_ok; pop %rbx
+    test %rax,%rax; jz die_ffi
+    incq -16(%rbp)
+    mov -8(%rbp),%rax; cmpq $8,32(%rax,%rbx,8); jne 11f; incq -16(%rbp)
+11: cmpq $6,-16(%rbp); ja die_ffi
+    inc %rbx; jmp 1b
+2:  mov -8(%rbp),%rax; mov 16(%rax),%rax; call ffi_type_ok
+    test %rax,%rax; jz die_ffi
+    pop %rbx; leave; ret
+ffi_emit_thunk: # rdi dir 0 import 1 export; ffi_name_* set, fn registered
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp; push %rbx; push %r12
+    mov %rdi,-16(%rbp)
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx; call find_fn
+    cmp $0,%rax; jl die_ffi
+    imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-8(%rbp)
+    mov %rax,%rdi; call ffi_validate_sig
+    cmpq $0,-16(%rbp); jne ffi_th_export
+    lea s_align(%rip),%rsi; call emits
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx
+    call emitfnlabel; lea s_colon(%rip),%rsi; call emits
+    lea s_ffi_pushall(%rip),%rsi; call emits
+    lea s_ffi_sub8(%rip),%rsi; call emits
+    movq $0,-24(%rbp); movq $0,-32(%rbp); movq $0,-40(%rbp); xor %rbx,%rbx
+ffi_th_imp_loop:
+    mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae ffi_th_imp_call
+    mov 32(%rax,%rbx,8),%rax; mov %rax,-48(%rbp)
+    cmp $28,%rax; je ffi_th_imp_float; cmp $48,%rax; je ffi_th_imp_float
+    cmp $8,%rax; je ffi_th_imp_str
+    call ffi_th_imp_int; jmp ffi_th_imp_next
+ffi_th_imp_str:
+    call ffi_th_imp_int; call ffi_th_imp_int; jmp ffi_th_imp_next
+ffi_th_imp_float:
+    lea s_ffi_movq(%rip),%rsi; call emits
+    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; add $8,%rax; call emitnum
+    lea s_ffi_rsp_xmm(%rip),%rsi; call emits
+    mov -40(%rbp),%rax; call emitnum; lea s_nl(%rip),%rsi; call emits
+    incq -24(%rbp); incq -40(%rbp)
+ffi_th_imp_next:
+    inc %rbx; jmp ffi_th_imp_loop
+ffi_th_imp_int: # one int word: saved internal -> SysV int reg
+    lea s_ffi_mov(%rip),%rsi; call emits
+    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; add $8,%rax; call emitnum
+    lea s_ffi_rsp_comma(%rip),%rsi; call emits
+    mov -32(%rbp),%rcx; lea argregs(%rip),%rsi; mov (%rsi,%rcx,8),%rsi
+    call emits; lea s_nl(%rip),%rsi; call emits
+    incq -24(%rbp); incq -32(%rbp); ret
+ffi_th_imp_call:
+    lea s_ffi_xor_call(%rip),%rsi; call emits
+    mov ffi_name_ptr(%rip),%rsi; mov ffi_name_len(%rip),%rdx; call emit
+    lea s_nl(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; mov 16(%rax),%rax
+    cmp $28,%rax; je ffi_th_imp_retf; cmp $48,%rax; je ffi_th_imp_retf
+    cmp $8,%rax; je ffi_th_imp_rets
+    call ffi_extend_rax; jmp ffi_th_imp_epilog
+ffi_th_imp_retf:
+    lea s_ffi_ret_xmm(%rip),%rsi; call emits; jmp ffi_th_imp_epilog
+ffi_th_imp_rets:
+    lea s_ffi_save_rdx(%rip),%rsi; call emits
+ffi_th_imp_epilog:
+    lea s_ffi_add8_popall(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; cmpq $8,16(%rax); jne ffi_th_ret
+    lea s_ffi_rest_rdx(%rip),%rsi; call emits
+    jmp ffi_th_ret
+ffi_th_export:
+    lea s_ffi_globl(%rip),%rsi; call emits
+    mov ffi_name_ptr(%rip),%rsi; mov ffi_name_len(%rip),%rdx; call emit
+    lea s_nl(%rip),%rsi; call emits
+    mov ffi_name_ptr(%rip),%rsi; mov ffi_name_len(%rip),%rdx; call emit
+    lea s_colon(%rip),%rsi; call emits
+    lea s_ffi_pushall(%rip),%rsi; call emits
+    lea s_ffi_sub56(%rip),%rsi; call emits
+    movq $0,-24(%rbp); movq $0,-32(%rbp); movq $0,-40(%rbp); xor %rbx,%rbx
+ffi_th_exp_loop:
+    mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae ffi_th_exp_call
+    mov 32(%rax,%rbx,8),%rax; mov %rax,-48(%rbp)
+    cmp $28,%rax; je ffi_th_exp_float; cmp $48,%rax; je ffi_th_exp_float
+    cmp $8,%rax; je ffi_th_exp_str
+    call ffi_th_exp_int
+    mov -48(%rbp),%rax; mov -24(%rbp),%rdi; dec %rdi; call ffi_extend_reg
+    jmp ffi_th_exp_next
+ffi_th_exp_str:
+    call ffi_th_exp_int; call ffi_th_exp_int; jmp ffi_th_exp_next
+ffi_th_exp_float:
+    lea s_ffi_movq(%rip),%rsi; call emits
+    mov -40(%rbp),%rax; imul $8,%rax; add $8,%rax; call emitnum
+    lea s_ffi_rsp_comma(%rip),%rsi; call emits
+    mov -24(%rbp),%rcx; lea argregs(%rip),%rsi; mov (%rsi,%rcx,8),%rsi
+    call emits; lea s_nl(%rip),%rsi; call emits
+    incq -24(%rbp); incq -40(%rbp)
+ffi_th_exp_next:
+    inc %rbx; jmp ffi_th_exp_loop
+ffi_th_exp_int: # one int word: saved SysV int -> internal word reg
+    lea s_ffi_mov(%rip),%rsi; call emits
+    mov $5,%rax; sub -32(%rbp),%rax; imul $8,%rax; add $56,%rax; call emitnum
+    lea s_ffi_rsp_comma(%rip),%rsi; call emits
+    mov -24(%rbp),%rcx; lea argregs(%rip),%rsi; mov (%rsi,%rcx,8),%rsi
+    call emits; lea s_nl(%rip),%rsi; call emits
+    incq -24(%rbp); incq -32(%rbp); ret
+ffi_th_exp_call:
+    lea s_call(%rip),%rsi; call emits
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx
+    call emitfnlabel; lea s_nl(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; mov 16(%rax),%rax
+    cmp $28,%rax; je ffi_th_exp_retf; cmp $48,%rax; je ffi_th_exp_retf
+    cmp $8,%rax; jne ffi_th_exp_epilog
+    lea s_ffi_save_rdx(%rip),%rsi; call emits; jmp ffi_th_exp_epilog
+ffi_th_exp_retf:
+    lea s_ffi_ret_rax_xmm(%rip),%rsi; call emits
+ffi_th_exp_epilog:
+    lea s_ffi_add56_popall(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; cmpq $8,16(%rax); jne ffi_th_ret
+    lea s_ffi_rest_rdx(%rip),%rsi; call emits
+ffi_th_ret:
+    lea s_ffi_ret(%rip),%rsi; call emits
+    pop %r12; pop %rbx; leave; ret
+parse_extern_decl: # [unsafe] fn name(params) [-> T] ;
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp; push %rbx
+    movq $0,fn_inline_mark(%rip); movq $0,gen_nparams(%rip)
+    movq $0,fn_sret_size(%rip); movq $0,fn_async_pending(%rip)
+    movq $-1,ret_ref_param(%rip); movq $0,lt_decl_count(%rip)
+    mov $33,%rdi; call acceptkw
+    mov $1,%rdi; call acceptkw; test %rax,%rax; jz die_ffi
+    call peekident; test %rdx,%rdx; jz die_ffi
+    mov %rax,ffi_name_ptr(%rip); mov %rdx,ffi_name_len(%rip)
+    add %rdx,pos(%rip); call ffi_name_check
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx; call find_fn
+    cmp $0,%rax; jge die_ffi
+    mov $40,%rdi; call expectc; xor %rbx,%rbx; movq $0,-8(%rbp)
+1:  mov $41,%rdi; call acceptc; test %rax,%rax; jnz 3f
+    cmp $6,%rbx; jae die_ffi
+    call peekc; cmp $46,%rax; je die_ffi
+    mov $9,%rdi; call acceptkw; mov %rax,-16(%rbp)
+    call peekident; test %rdx,%rdx; jz die_ffi
+    lea param_name_ptrs(%rip),%rcx; mov %rax,(%rcx,%rbx,8)
+    lea param_name_lens(%rip),%rcx; mov %rdx,(%rcx,%rbx,8)
+    add %rdx,pos(%rip)
+    mov $58,%rdi; call expectc; push %rbx; call parse_type; pop %rbx
+    mov %rax,-24(%rbp); call ffi_type_ok; test %rax,%rax; jz die_ffi
+    incq -8(%rbp); cmpq $8,-24(%rbp); jne 11f; incq -8(%rbp)
+11: cmpq $6,-8(%rbp); ja die_ffi
+    lea param_types(%rip),%rcx; mov -24(%rbp),%rax; mov %rax,(%rcx,%rbx,8)
+    lea param_auxs(%rip),%rcx; mov parsed_aux(%rip),%rax; mov %rax,(%rcx,%rbx,8)
+    lea param_lt_ids(%rip),%rcx; movq $0,(%rcx,%rbx,8)
+    inc %rbx; mov $44,%rdi; call acceptc; jmp 1b
+3:  mov %rbx,param_count(%rip)
+    movq $1,fn_ret_type(%rip); movq $0,fn_ret_aux(%rip)
+    call peekc; cmp $45,%rax; jne 4f
+    incq pos(%rip); mov $62,%rdi; call expectc; call parse_type
+    mov %rax,fn_ret_type(%rip); mov parsed_aux(%rip),%rax
+    mov %rax,fn_ret_aux(%rip)
+    mov fn_ret_type(%rip),%rax; call ffi_type_ok; test %rax,%rax; jz die_ffi
+4:  mov $59,%rdi; call expectc
+    movq $1,fn_unsafe(%rip); movq $0,inline_elig(%rip)
+    movq $0,inline_body_ptr(%rip); movq $0,inline_body_len(%rip)
+    movq $1,fn_is_decl(%rip)
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx
+    call register_fn
+    movq $0,fn_is_decl(%rip)
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx; call find_fn
+    lea ffi_kind_arr(%rip),%rcx; movq $1,(%rcx,%rax,8)
+    xor %rdi,%rdi; call ffi_emit_thunk
+    pop %rbx; leave; ret
+parse_extern:
+    push %rbp; mov %rsp,%rbp; sub $32,%rsp; push %rbx
+    mov $102,%rdi; call acceptkw; test %rax,%rax; jz die_ffi
+    call peekc; cmp $34,%rax; jne die_ffi
+    mov pos(%rip),%rax
+    cmpb $67,1(%rax); jne die_ffi; cmpb $34,2(%rax); jne die_ffi
+    addq $3,pos(%rip)
+    call peekc; cmp $123,%rax; jne parse_extern_one
+    incq pos(%rip)
+1:  call peekc; cmp $125,%rax; je 2f
+    test %rax,%rax; jz die_ffi
+    call parse_extern_decl; jmp 1b
+2:  incq pos(%rip); pop %rbx; leave; ret
+parse_extern_one: # decl (;) or export definition ({...})
+    mov pos(%rip),%rax; mov %rax,-8(%rbp)
+    # scan for first ; or { at paren depth 0
+    mov %rax,%rbx; xor %rcx,%rcx
+1:  cmp endp(%rip),%rbx; jae die_ffi
+    movzbq (%rbx),%rax
+    cmp $40,%rax; jne 11f; inc %rcx; jmp 19f
+11: cmp $41,%rax; jne 12f; dec %rcx; jmp 19f
+12: test %rcx,%rcx; jnz 19f
+    cmp $59,%rax; je parse_extern_decl_go
+    cmp $123,%rax; je parse_extern_def
+19: inc %rbx; jmp 1b
+parse_extern_decl_go:
+    call parse_extern_decl; pop %rbx; leave; ret
+parse_extern_def:
+    # validate name first: [unsafe] fn name, no generics
+    mov $33,%rdi; call acceptkw
+    mov $1,%rdi; call acceptkw; test %rax,%rax; jz die_ffi
+    call peekident; test %rdx,%rdx; jz die_ffi
+    mov %rax,ffi_name_ptr(%rip); mov %rdx,ffi_name_len(%rip)
+    call ffi_name_check
+    mov -8(%rbp),%rax; mov %rax,pos(%rip)
+    call parse_fn
+    mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx; call find_fn
+    cmp $0,%rax; jl die_ffi
+    lea ffi_kind_arr(%rip),%rcx; cmpq $0,(%rcx,%rax,8); jne die_ffi
+    movq $2,(%rcx,%rax,8)
+    mov $1,%rdi; call ffi_emit_thunk
+    pop %rbx; leave; ret
 parse_program:
     call init_drop_traits
 1:  call peekc; test %rax,%rax; jz 9f
@@ -12237,7 +12524,8 @@ parse_program:
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
     cmp $13,%rax; je 2f; cmp $14,%rax; je 2f
     cmp $40,%rax; je 4f; cmp $41,%rax; je 5f
-    cmp $32,%rax; je 3f; call parse_fn; jmp 1b
+    cmp $32,%rax; je 3f; cmp $102,%rax; je 6f; call parse_fn; jmp 1b
+6:  call parse_extern; jmp 1b
 4:  call parse_trait; jmp 1b
 5:  call parse_impl; jmp 1b
 2:  mov %rax,%rdi; call parse_decl; jmp 1b
@@ -19555,6 +19843,31 @@ m_unk_bl: .asciz "ojana nam"
 m_bnd_en: .asciz "array index out of bounds"
 m_bnd_bn: .asciz "অ্যারের সীমার বাইরে সূচক"
 m_bnd_bl: .asciz "array-er shimar baire suchok"
+m_ffi_en: .asciz "FFI error: extern \"C\" needs a C identifier name and scalar/pointer/&str types (no struct-by-value, varargs, generics or other ABI)"
+m_ffi_bn: .asciz "FFI ভুল: বাহির \"C\"-তে C নাম ও স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান, varargs, জেনেরিক বা অন্য ABI নয়)"
+m_ffi_bl: .asciz "FFI bhul: bahir \"C\"-te C nam o scalar/pointer/&lekha type lagbe (kathamo-man, varargs, generic ba onno ABI noy)"
+s_ffi_pushall: .asciz " push %rdi\n push %rsi\n push %rdx\n push %rcx\n push %r8\n push %r9\n"
+s_ffi_sub8: .asciz " sub $8,%rsp\n"
+s_ffi_add8_popall: .asciz " add $8,%rsp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
+s_ffi_sub56: .asciz " sub $56,%rsp\n movq %xmm0,8(%rsp)\n movq %xmm1,16(%rsp)\n movq %xmm2,24(%rsp)\n movq %xmm3,32(%rsp)\n movq %xmm4,40(%rsp)\n movq %xmm5,48(%rsp)\n"
+s_ffi_add56_popall: .asciz " add $56,%rsp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"
+s_ffi_mov: .asciz " mov "
+s_ffi_movq: .asciz " movq "
+s_ffi_rsp_comma: .asciz "(%rsp),"
+s_ffi_rsp_xmm: .asciz "(%rsp),%xmm"
+s_ffi_xor_call: .asciz " xor %eax,%eax\n call "
+s_ffi_ret_xmm: .asciz " movq %xmm0,%rax\n"
+s_ffi_ret_rax_xmm: .asciz " movq %rax,%xmm0\n"
+s_ffi_save_rdx: .asciz " mov %rdx,%r10\n"
+s_ffi_rest_rdx: .asciz " mov %r10,%rdx\n"
+s_ffi_globl: .asciz ".globl "
+s_ffi_ret: .asciz " ret\n"
+s_ffi_and1: .asciz " and $1,"
+s_ffi_and65535: .asciz " and $65535,"
+s_ffi_shr32: .asciz "\n shr $32,"
+s_ffi_sh56: .asciz " shl $56,"; s_ffi_sar56: .asciz "\n sar $56,"
+s_ffi_sh48: .asciz " shl $48,"; s_ffi_sar48: .asciz "\n sar $48,"
+s_ffi_sh32: .asciz " shl $32,"; s_ffi_sar32: .asciz "\n sar $32,"
 m_uns_en: .asciz "unsafe operation outside unsafe context"
 m_uns_bn: .asciz "অনিরাপদ প্রসঙ্গের বাইরে অনিরাপদ কাজ"
 m_uns_bl: .asciz "onirapod prosonger baire onirapod kaj"
@@ -19693,6 +20006,7 @@ pp_k_\name\()_bn: .asciz "\bn"
     PPKWS async, "async", "ekshathe", "একসাথে"
     PPKWS unsafe, "unsafe", "onirapod", "অনিরাপদ"
     PPKWS decl, "decl", "ghoshona", "ঘোষণা"
+    PPKWS extern, "extern", "bahir", "বাহির"
     PPKWS main, "main", "mul", "মূল"
     PPKWS mod, "mod", "module", "মডিউল"
     PPKWS use, "use", "byabohar", "ব্যবহার"
@@ -20569,6 +20883,9 @@ kw100_2: .byte 224,166,170,224,167,141,224,166,175,224,166,190,224,166,168,224,1
 kw101_0: .byte 99,97,116,99,104,95,117,110,119,105,110,100
 kw101_1: .byte 112,97,110,105,107,95,100,104,111,114,111
 kw101_2: .byte 224,166,170,224,167,141,224,166,175,224,166,190,224,166,168,224,166,191,224,166,149,95,224,166,167,224,166,176,224,167,139
+kw102_0: .byte 101,120,116,101,114,110
+kw102_1: .byte 98,97,104,105,114
+kw102_2: .byte 224,166,172,224,166,190,224,166,185,224,166,191,224,166,176
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -20873,6 +21190,9 @@ kwtab:
  .quad kw101_0,12,101
  .quad kw101_1,11,101
  .quad kw101_2,31,101
+ .quad kw102_0,6,102
+ .quad kw102_1,5,102
+ .quad kw102_2,15,102
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0
@@ -20923,6 +21243,8 @@ exp_n: .quad 0; exp_kind: .skip 2*8; exp_aux: .skip 2*8
 cur_sret_slot: .quad 0; cur_sret_size: .quad 0; fn_sret_size: .quad 0
 size_depth: .quad 0
 fn_is_decl: .quad 0
+ffi_name_ptr: .quad 0; ffi_name_len: .quad 0
+ffi_kind_arr: .skip 8192
 ret_label: .quad 0; ret_prefix: .quad 0; inline_active: .quad 0
 hot_depth: .quad 0 # step21: >0 inside inline-marked expansion
 cp_llo: .quad 0; cp_lhi: .quad 0; cp_lf: .quad 0

@@ -60,6 +60,14 @@
 // tracking. Step39 tables at g512 (trait/impl/method/
 // template/generic-impl extras), g513 generic-impl method count,
 // g514 trait-sig idx, g515 current template idx, g518 synth ctx.
+// Step47 FFI: extern/bahir/বাহির "C" { fn name(...) -> T; } imports
+// (unsafe to call, SysV thunk fn_<name> -> raw C symbol) and
+// [pub] extern "C" fn name(...) { } exports (.globl raw symbol thunk ->
+// fn_<name>). Scalar/bool/f64/f32/narrow ints, *const/*mut T, &T/&mut T
+// and &str (ptr+len two regs, C struct pirbaba_str); f64/f32 cross in
+// xmm regs via the thunk. No struct-by-value/varargs/other ABI. FFI
+// builds link through cc (see CLI --link/--obj/header below); the own
+// assembler/ELF path stays for non-FFI programs.
 // Step16: own assembler+ELF writer: output not ending .s is a static
 // ELF64 executable, no as/ld. Step14: sound interval analysis elides overflow jo where provably safe
 // (per-var/elem intervals, loop prescan + condition refinement, trip-count
@@ -395,6 +403,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 16 { wr2(g, str_ptr("Send/Sync error: type is not Send/Sync for this thread or bound")); }
   if kind == 17 { wr2(g, str_ptr("Pin error: cannot move out of Pin or get_mut a non-Unpin value")); }
   if kind == 18 { wr2(g, str_ptr("drop-check error: borrow stored in a droppable value may outlive its referent")); }
+  if kind == 19 { wr2(g, str_ptr("FFI error: extern \"C\" needs a C identifier name and scalar/pointer/&str types (no struct-by-value, varargs, generics or other ABI)")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -415,6 +424,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 16 { wr2(g, str_ptr("Send/Sync ভুল: এই সুতা বা বাঁধনের জন্য টাইপটি Send/Sync নয়")); }
   if kind == 17 { wr2(g, str_ptr("পিন ভুল: Pin থেকে মান সরানো বা non-Unpin মানের get_mut করা যাবে না")); }
   if kind == 18 { wr2(g, str_ptr("ড্রপ-চেক ভুল: ফেলেদাও মানের ভেতরের ধার তার লক্ষ্যের চেয়ে বেশি বাঁচতে পারে")); }
+  if kind == 19 { wr2(g, str_ptr("FFI ভুল: বাহির \"C\"-তে C নাম ও স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান, varargs, জেনেরিক বা অন্য ABI নয়)")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -435,6 +445,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 16 { wr2(g, str_ptr("Send/Sync bhul: ei suta ba bandhoner jonno type-ti Send/Sync noy")); }
   if kind == 17 { wr2(g, str_ptr("pin bhul: Pin theke man sorano ba non-Unpin maner get_mut kora jabe na")); }
   if kind == 18 { wr2(g, str_ptr("drop-check bhul: feledao maner bhitorer dhar tar lokkher cheye beshi banchte pare")); }
+  if kind == 19 { wr2(g, str_ptr("FFI bhul: bahir \"C\"-te C nam o scalar/pointer/&lekha type lagbe (kathamo-man, varargs, generic ba onno ABI noy)")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
@@ -3665,6 +3676,7 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
       if pp_kw3(buf, n1, n2 - n1, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")) == 1 { ok = 1; }
       if pp_kw3(buf, n1, n2 - n1, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { ok = 1; }
       if pp_kw3(buf, n1, n2 - n1, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা")) == 1 { ok = 1; }
+      if pp_kw3(buf, n1, n2 - n1, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 { ok = 1; }
       if mod_is_kw(buf, n1, n2 - n1) == 1 { ok = 1; }
     }
     if brace > 0 {
@@ -3833,6 +3845,7 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
     if pp_kw3(buf, i, len, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 { is_item = 1; }
     if pp_kw3(buf, i, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { is_item = 1; }
     if pp_kw3(buf, i, len, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা")) == 1 { is_item = 1; }
+    if pp_kw3(buf, i, len, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 { is_item = 1; }
     if is_prefix == 1 {
       if load64(st, 16) != 0 { pp_die(g, 19); }
       pp_out_n(g, buf, i, len);
@@ -8048,6 +8061,7 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("len"), str_ptr("doirgho"), str_ptr("দৈর্ঘ্য")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")) == 1 { return 1; }
@@ -10164,6 +10178,7 @@ unsafe fn emit_reg(g: i64, i: i64) -> i64 {
 }
 unsafe fn emit_fn_label(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("main"), str_ptr("mul"), str_ptr("মূল")) == 1 {
+    if load64(load64(g, 501), 822000) == 1 { es(g, str_ptr("__pir_main")); return 0; }
     es(g, str_ptr("main"));
     return 0;
   }
@@ -26124,6 +26139,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
     fidx = find_fn(g, off, ln);
     if fidx >= 0 {
+      if load64(load64(g, 501), 820000 + fidx) != 0 { die_kind(g, 19); }
       if load64(load64(g, 20) + fidx * 512, 33) == 1 { die(g); }
       if isasync == 1 { die_kind(g, 12); }
       let ofe: i64 = load64(g, 20) + fidx * 512;
@@ -26954,6 +26970,308 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
   if n == 0 { die(g); }
   if npar == 0 { compute_layout(g, which, idx); }
   if npar > 0 { store64(e, 51, 1); }
+  return 0;
+}
+
+// ---- step47 FFI C interop (mirror stage0) ----
+// ffi kind per fn idx at g501+820000+idx: 0 none 1 import 2 export.
+unsafe fn ffi_type_ok(t: i64) -> i64 {
+  if t == 1 { return 1; }
+  if t == 2 { return 1; }
+  if t == 8 { return 1; }
+  if t == 30 { return 1; }
+  if t == 43 { return 1; }
+  if t == 44 { return 1; }
+  if t == 4 { return 1; }
+  if t == 5 { return 1; }
+  if t == 11 { return 1; }
+  if t == 12 { return 1; }
+  if t == 28 { return 1; }
+  if t == 29 { return 1; }
+  if t == 31 { return 1; }
+  if t == 32 { return 1; }
+  if t == 35 { return 1; }
+  if t == 36 { return 1; }
+  if s46_is_scalar(t) == 1 { return 1; }
+  return 0;
+}
+unsafe fn ffi_name_check(g: i64, off: i64, ln: i64) -> i64 {
+  if ln == 0 { die_kind(g, 19); }
+  if is_keyword_name(g, off, ln) == 1 { die_kind(g, 19); }
+  let src: i64 = load64(g, 2);
+  let mut i: i64 = 0;
+  while i < ln {
+    let c: i64 = load8(src, off + i);
+    let mut ok: i64 = 0;
+    if c == 95 { ok = 1; }
+    if c >= 65 { if c <= 90 { ok = 1; } }
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if i > 0 { if c >= 48 { if c <= 57 { ok = 1; } } }
+    if ok == 0 { die_kind(g, 19); }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn ffi_extend_rax(g: i64, t: i64) -> i64 {
+  if t == 2 { es(g, str_ptr(" movzbq %al,%rax\n")); }
+  if t == 45 { es(g, str_ptr(" movsbq %al,%rax\n")); }
+  if t == 46 { es(g, str_ptr(" movswq %ax,%rax\n")); }
+  if t == 47 { es(g, str_ptr(" movslq %eax,%rax\n")); }
+  if t == 48 { es(g, str_ptr(" movzbq %al,%rax\n")); }
+  if t == 49 { es(g, str_ptr(" movzwq %ax,%rax\n")); }
+  if t == 50 { es(g, str_ptr(" mov %eax,%eax\n")); }
+  if t == 54 { es(g, str_ptr(" mov %eax,%eax\n")); }
+  return 0;
+}
+unsafe fn ffi_extend_reg(g: i64, t: i64, r: i64) -> i64 {
+  if t == 2 { es(g, str_ptr(" and $1,")); emit_reg(g, r); ec(g, 10); }
+  if t == 48 { es(g, str_ptr(" and $255,")); emit_reg(g, r); ec(g, 10); }
+  if t == 49 { es(g, str_ptr(" and $65535,")); emit_reg(g, r); ec(g, 10); }
+  if t == 45 { es(g, str_ptr(" shl $56,")); emit_reg(g, r); es(g, str_ptr("\n sar $56,")); emit_reg(g, r); ec(g, 10); }
+  if t == 46 { es(g, str_ptr(" shl $48,")); emit_reg(g, r); es(g, str_ptr("\n sar $48,")); emit_reg(g, r); ec(g, 10); }
+  if t == 47 { es(g, str_ptr(" shl $32,")); emit_reg(g, r); es(g, str_ptr("\n sar $32,")); emit_reg(g, r); ec(g, 10); }
+  if t == 50 { es(g, str_ptr(" shl $32,")); emit_reg(g, r); es(g, str_ptr("\n shr $32,")); emit_reg(g, r); ec(g, 10); }
+  if t == 54 { es(g, str_ptr(" shl $32,")); emit_reg(g, r); es(g, str_ptr("\n shr $32,")); emit_reg(g, r); ec(g, 10); }
+  return 0;
+}
+unsafe fn ffi_validate_sig(g: i64, fe: i64) -> i64 {
+  let mut words: i64 = 0;
+  let mut i: i64 = 0;
+  while i < load64(fe, 4) {
+    let t: i64 = load64(fe, 20 + i);
+    if ffi_type_ok(t) == 0 { die_kind(g, 19); }
+    words = words + 1;
+    if t == 8 { words = words + 1; }
+    if words > 6 { die_kind(g, 19); }
+    i = i + 1;
+  }
+  if ffi_type_ok(load64(fe, 19)) == 0 { die_kind(g, 19); }
+  return 0;
+}
+// dir 0 import: internal regs -> SysV -> call raw symbol.
+// dir 1 export: SysV -> internal regs -> call fn_<name>.
+unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
+  let fidx: i64 = find_fn(g, off, ln);
+  if fidx < 0 { die_kind(g, 19); }
+  let fe: i64 = load64(g, 20) + fidx * 512;
+  ffi_validate_sig(g, fe);
+  if dir == 0 {
+    es(g, str_ptr(".p2align 4\n"));
+    emit_fn_label(g, off, ln);
+    es(g, str_ptr(":\n"));
+  }
+  if dir == 1 {
+    es(g, str_ptr(".globl "));
+    emit_src(g, off, ln);
+    ec(g, 10);
+    emit_src(g, off, ln);
+    es(g, str_ptr(":\n"));
+  }
+  es(g, str_ptr(" push %rdi\n push %rsi\n push %rdx\n push %rcx\n push %r8\n push %r9\n"));
+  if dir == 0 { es(g, str_ptr(" sub $8,%rsp\n")); }
+  if dir == 1 { es(g, str_ptr(" sub $56,%rsp\n movq %xmm0,8(%rsp)\n movq %xmm1,16(%rsp)\n movq %xmm2,24(%rsp)\n movq %xmm3,32(%rsp)\n movq %xmm4,40(%rsp)\n movq %xmm5,48(%rsp)\n")); }
+  let mut word: i64 = 0;
+  let mut intidx: i64 = 0;
+  let mut xmmidx: i64 = 0;
+  let mut i: i64 = 0;
+  while i < load64(fe, 4) {
+    let t: i64 = load64(fe, 20 + i);
+    let mut isfloat: i64 = 0;
+    if t == 30 { isfloat = 1; }
+    if t == 55 { isfloat = 1; }
+    if isfloat == 1 {
+      if dir == 0 {
+        es(g, str_ptr(" movq "));
+        en(g, (5 - word) * 8 + 8);
+        es(g, str_ptr("(%rsp),%xmm"));
+        en(g, xmmidx);
+        ec(g, 10);
+      }
+      if dir == 1 {
+        es(g, str_ptr(" movq "));
+        en(g, xmmidx * 8 + 8);
+        es(g, str_ptr("(%rsp),"));
+        emit_reg(g, word);
+        ec(g, 10);
+      }
+      word = word + 1;
+      xmmidx = xmmidx + 1;
+    }
+    if isfloat == 0 {
+      let mut nwords: i64 = 1;
+      if t == 8 { nwords = 2; }
+      let mut k: i64 = 0;
+      while k < nwords {
+        if dir == 0 {
+          es(g, str_ptr(" mov "));
+          en(g, (5 - word) * 8 + 8);
+          es(g, str_ptr("(%rsp),"));
+          emit_reg(g, intidx);
+          ec(g, 10);
+        }
+        if dir == 1 {
+          es(g, str_ptr(" mov "));
+          en(g, (5 - intidx) * 8 + 56);
+          es(g, str_ptr("(%rsp),"));
+          emit_reg(g, word);
+          ec(g, 10);
+        }
+        word = word + 1;
+        intidx = intidx + 1;
+        k = k + 1;
+      }
+      if dir == 1 {
+        if nwords == 1 { ffi_extend_reg(g, t, word - 1); }
+      }
+    }
+    i = i + 1;
+  }
+  if dir == 0 {
+    es(g, str_ptr(" xor %eax,%eax\n call "));
+    emit_src(g, off, ln);
+    ec(g, 10);
+    let rt: i64 = load64(fe, 19);
+    if rt == 30 { es(g, str_ptr(" movq %xmm0,%rax\n")); }
+    if rt == 55 { es(g, str_ptr(" movq %xmm0,%rax\n")); }
+    if rt == 8 { es(g, str_ptr(" mov %rdx,%r10\n")); }
+    if rt != 30 { if rt != 55 { if rt != 8 { ffi_extend_rax(g, rt); } } }
+    es(g, str_ptr(" add $8,%rsp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"));
+    if rt == 8 { es(g, str_ptr(" mov %r10,%rdx\n")); }
+  }
+  if dir == 1 {
+    es(g, str_ptr(" call "));
+    emit_fn_label(g, off, ln);
+    ec(g, 10);
+    let rt2: i64 = load64(fe, 19);
+    if rt2 == 30 { es(g, str_ptr(" movq %rax,%xmm0\n")); }
+    if rt2 == 55 { es(g, str_ptr(" movq %rax,%xmm0\n")); }
+    if rt2 == 8 { es(g, str_ptr(" mov %rdx,%r10\n")); }
+    es(g, str_ptr(" add $56,%rsp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"));
+    if rt2 == 8 { es(g, str_ptr(" mov %r10,%rdx\n")); }
+  }
+  es(g, str_ptr(" ret\n"));
+  return 0;
+}
+unsafe fn parse_extern_decl(g: i64) -> i64 {
+  let u: i64 = accept_kw(g, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ"));
+  if accept_kw(g, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { die_kind(g, 19); }
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = expect_ident(g);
+  ffi_name_check(g, off, ln);
+  if find_fn(g, off, ln) >= 0 { die_kind(g, 19); }
+  let fidx: i64 = load64(g, 21);
+  if fidx >= 1024 { die(g); }
+  store64(g, 21, fidx + 1);
+  let fe: i64 = load64(g, 20) + fidx * 512;
+  store64(fe, 0, off);
+  store64(fe, 1, ln);
+  store64(fe, 5, 0);
+  store64(fe, 18, 0);
+  store64(fe, 32, 1);
+  store64(fe, 33, 0);
+  store64(fe, 46, 0);
+  store64(fe, 48, 0 - 1);
+  expect_c(g, 40);
+  let mut n: i64 = 0;
+  let mut words: i64 = 0;
+  if accept_c(g, 41) == 0 {
+    let mut go: i64 = 1;
+    while go == 1 {
+      if n >= 6 { die_kind(g, 19); }
+      if peek(g) == 46 { die_kind(g, 19); }
+      let m: i64 = accept_kw(g, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো"));
+      skip(g);
+      let poff: i64 = load64(g, 0);
+      let pln: i64 = expect_ident(g);
+      expect_c(g, 58);
+      let ptype: i64 = parse_type(g);
+      let paux: i64 = load64(g, 122);
+      if ffi_type_ok(ptype) == 0 { die_kind(g, 19); }
+      words = words + 1;
+      if ptype == 8 { words = words + 1; }
+      if words > 6 { die_kind(g, 19); }
+      store64(fe, 6 + n, poff);
+      store64(fe, 12 + n, pln);
+      store64(fe, 20 + n, ptype);
+      store64(fe, 26 + n, m);
+      store64(fe, 35 + n, paux);
+      store64(fe, 49 + n, 0);
+      store64(fe, 55 + n, 0);
+      n = n + 1;
+      if accept_c(g, 44) == 0 { go = 0; }
+    }
+    expect_c(g, 41);
+  }
+  store64(fe, 4, n);
+  let mut rtype: i64 = 1;
+  let mut raux: i64 = 0;
+  if accept_c(g, 45) == 1 {
+    expect_c(g, 62);
+    rtype = parse_type(g);
+    raux = load64(g, 122);
+    if ffi_type_ok(rtype) == 0 { die_kind(g, 19); }
+  }
+  store64(fe, 19, rtype);
+  store64(fe, 34, raux);
+  expect_c(g, 59);
+  store64(load64(g, 501), 820000 + fidx, 1);
+  ffi_emit_thunk(g, 0, off, ln);
+  return 0;
+}
+// extern keyword already consumed by caller.
+unsafe fn parse_extern(g: i64) -> i64 {
+  skip(g);
+  if peek(g) != 34 { die_kind(g, 19); }
+  let pos: i64 = load64(g, 0);
+  if load8(load64(g, 2), pos + 1) != 67 { die_kind(g, 19); }
+  if load8(load64(g, 2), pos + 2) != 34 { die_kind(g, 19); }
+  store64(g, 0, pos + 3);
+  if accept_c(g, 123) == 1 {
+    let mut go: i64 = 1;
+    while go == 1 {
+      if accept_c(g, 125) == 1 { go = 0; }
+      if go == 1 {
+        if peek(g) == 0 { die_kind(g, 19); }
+        parse_extern_decl(g);
+      }
+    }
+    return 0;
+  }
+  // single decl (;) or export definition ({...}): scan ahead
+  let save: i64 = load64(g, 0);
+  let mut scan: i64 = save;
+  let mut depth: i64 = 0;
+  let mut isdef: i64 = 0 - 1;
+  while isdef < 0 {
+    if scan >= load64(g, 1) { die_kind(g, 19); }
+    let c: i64 = load8(load64(g, 2), scan);
+    if c == 40 { depth = depth + 1; }
+    if c == 41 { depth = depth - 1; }
+    if depth == 0 {
+      if c == 59 { isdef = 0; }
+      if c == 123 { isdef = 1; }
+    }
+    scan = scan + 1;
+  }
+  if isdef == 0 {
+    parse_extern_decl(g);
+    return 0;
+  }
+  let u: i64 = accept_kw(g, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ"));
+  if accept_kw(g, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { die_kind(g, 19); }
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = expect_ident(g);
+  ffi_name_check(g, off, ln);
+  if peek(g) == 60 { die_kind(g, 19); }
+  store64(g, 0, save);
+  parse_fn(g);
+  let fidx: i64 = find_fn(g, off, ln);
+  if fidx < 0 { die_kind(g, 19); }
+  if load64(load64(g, 501), 820000 + fidx) != 0 { die_kind(g, 19); }
+  store64(load64(g, 501), 820000 + fidx, 2);
+  ffi_emit_thunk(g, 1, off, ln);
   return 0;
 }
 unsafe fn parse_decl_skip(g: i64) -> i64 {
@@ -28475,6 +28793,524 @@ unsafe fn cli_exec(path: i64, first_arg: i64) -> i64 {
   let st: i64 = load64(status, 0);
   if st % 128 != 0 { return 128 + st % 128; }
   return st / 256 % 256;
+}
+
+// ---- step47 FFI CLI: --link/--obj, manifest link, header generation ----
+// The own assembler/ELF writer cannot link undefined C symbols, so FFI
+// builds (extern in source, --link args, --obj, or .o output) emit asm
+// to <output>.pir.s and invoke cc; non-FFI builds keep the single
+// binary ELF path. check mode never links.
+unsafe fn cli_is_link_flag(a: i64) -> i64 {
+  if cli_eq(a, str_ptr("--link")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("--linko")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("--লিংক")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn cli_is_obj_flag(a: i64) -> i64 {
+  if cli_eq(a, str_ptr("--obj")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("--bostu")) == 1 { return 1; }
+  if cli_eq(a, str_ptr("--বস্তু")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn cli_link_count() -> i64 {
+  let mut n: i64 = 0;
+  let mut i: i64 = 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if i >= argc() { go = 0; }
+    if go == 1 {
+      if cli_eq(arg(i), str_ptr("--")) == 1 { go = 0; }
+      if go == 1 {
+        if cli_is_link_flag(arg(i)) == 1 { n = n + 1; i = i + 1; }
+        i = i + 1;
+      }
+    }
+  }
+  return n;
+}
+unsafe fn cli_obj_flag() -> i64 {
+  let mut i: i64 = 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if i >= argc() { go = 0; }
+    if go == 1 {
+      if cli_eq(arg(i), str_ptr("--")) == 1 { go = 0; }
+      if go == 1 {
+        if cli_is_obj_flag(arg(i)) == 1 { return 1; }
+        i = i + 1;
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn cli_suffix2(p: i64, c: i64) -> i64 {
+  let mut n: i64 = 0;
+  while load8(p, n) != 0 { n = n + 1; }
+  if n < 2 { return 0; }
+  if load8(p, n - 2) != 46 { return 0; }
+  if load8(p, n - 1) != c { return 0; }
+  return 1;
+}
+unsafe fn cli_has_extern(buf: i64, len: i64) -> i64 {
+  // True only for a top-level extern/bahir/বাহির "C" item: strings,
+  // comments and nested idents do not trigger the cc link route
+  // (the compiler's own source names the keyword in strings).
+  let mut i: i64 = 0;
+  let mut depth: i64 = 0;
+  while i < len {
+    let c: i64 = load8(buf, i);
+    if c == 47 {
+      if i + 1 < len {
+        if load8(buf, i + 1) == 47 {
+          let mut gc: i64 = 1;
+          while gc == 1 {
+            if i >= len { gc = 0; }
+            if gc == 1 { if load8(buf, i) == 10 { gc = 0; } }
+            if gc == 1 { i = i + 1; }
+          }
+        }
+      }
+    }
+    if i < len {
+      let c2: i64 = load8(buf, i);
+      if c2 == 34 {
+        i = i + 1;
+        let mut gs: i64 = 1;
+        while gs == 1 {
+          if i >= len { gs = 0; }
+          if gs == 1 {
+            if load8(buf, i) == 92 { i = i + 1; }
+            if i < len { if load8(buf, i) == 34 { gs = 0; } }
+            i = i + 1;
+          }
+        }
+      }
+      if i < len {
+        let c3: i64 = load8(buf, i);
+        if c3 == 123 { depth = depth + 1; }
+        if c3 == 125 { depth = depth - 1; }
+        if is_id(c3) == 1 {
+          let start: i64 = i;
+          let mut go: i64 = 1;
+          while go == 1 {
+            if i >= len { go = 0; }
+            if go == 1 { if is_id(load8(buf, i)) == 0 { go = 0; } }
+            if go == 1 { i = i + 1; }
+          }
+          if depth == 0 {
+            if pp_kw3(buf, start, i - start, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 {
+              let mut j: i64 = i;
+              let mut gw: i64 = 1;
+              while gw == 1 {
+                if j >= len { gw = 0; }
+                if gw == 1 {
+                  let w: i64 = load8(buf, j);
+                  let mut ws: i64 = 0;
+                  if w == 32 { ws = 1; }
+                  if w == 9 { ws = 1; }
+                  if w == 10 { ws = 1; }
+                  if w == 13 { ws = 1; }
+                  if ws == 1 { j = j + 1; }
+                  if ws == 0 { gw = 0; }
+                }
+              }
+              if j + 2 < len {
+                if load8(buf, j) == 34 {
+                  if load8(buf, j + 1) == 67 {
+                    if load8(buf, j + 2) == 34 { return 1; }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if i < len { if is_id(load8(buf, i)) == 0 { i = i + 1; } }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn cli_cc(tmp: i64, out: i64, objmode: i64, manifest_link: i64) -> i64 {
+  let buf: i64 = cli_buf();
+  let argv: i64 = buf + 200000;
+  let mut n: i64 = 0;
+  store64(argv, n, str_ptr("cc")); n = n + 1;
+  if objmode == 1 { store64(argv, n, str_ptr("-c")); n = n + 1; }
+  store64(argv, n, tmp); n = n + 1;
+  if objmode == 0 {
+    let mut i: i64 = 1;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if i >= argc() { go = 0; }
+      if go == 1 {
+        if cli_eq(arg(i), str_ptr("--")) == 1 { go = 0; }
+        if go == 1 {
+          if cli_is_link_flag(arg(i)) == 1 {
+            if i + 1 < argc() { store64(argv, n, arg(i + 1)); n = n + 1; }
+            i = i + 1;
+          }
+          i = i + 1;
+        }
+      }
+    }
+    if manifest_link != 0 {
+      let mut tok: i64 = buf + 202000;
+      let mut tpos: i64 = 0;
+      let mut j: i64 = 0;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        let c: i64 = load8(manifest_link, j);
+        if c == 0 { go2 = 0; }
+        let mut sep: i64 = 0;
+        if c == 32 { sep = 1; }
+        if c == 9 { sep = 1; }
+        if c == 0 { sep = 1; }
+        if sep == 1 {
+          if tpos > 0 {
+            store8(tok, tpos, 0);
+            store64(argv, n, tok);
+            n = n + 1;
+            tok = tok + tpos + 1;
+            tpos = 0;
+          }
+        }
+        if sep == 0 { store8(tok, tpos, c); tpos = tpos + 1; }
+        j = j + 1;
+      }
+    }
+  }
+  store64(argv, n, str_ptr("-o")); n = n + 1;
+  store64(argv, n, out); n = n + 1;
+  store64(argv, n, 0);
+  let envp: i64 = buf + 201000;
+  store64(envp, 0, str_ptr("PATH=/usr/local/bin:/usr/bin:/bin"));
+  store64(envp, 1, 0);
+  let pid: i64 = syscall(57, 0, 0, 0);
+  if pid == 0 {
+    let e1: i64 = syscall(59, str_ptr("/usr/bin/cc"), argv, envp);
+    let e2: i64 = syscall(59, str_ptr("/bin/cc"), argv, envp);
+    let e3: i64 = syscall(59, str_ptr("/usr/local/bin/cc"), argv, envp);
+    let x: i64 = syscall(60, 127, 0, 0);
+    return 127;
+  }
+  if pid < 0 { return 1; }
+  let status: i64 = buf + 203000;
+  store64(status, 0, 0);
+  let w: i64 = syscall(61, pid, status, 0);
+  let st: i64 = load64(status, 0);
+  if st % 128 != 0 { return 128 + st % 128; }
+  return st / 256 % 256;
+}
+unsafe fn ffi_has_main(g: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(g, 21) {
+    let fe: i64 = load64(g, 20) + i * 512;
+    if kw_is(g, load64(fe, 0), load64(fe, 1), str_ptr("main"), str_ptr("mul"), str_ptr("মূল")) == 1 { return 1; }
+    i = i + 1;
+  }
+  return 0;
+}
+// C header generation: textual scan of one file (no module expansion,
+// no bindgen). st: 0 buf 1 len 2 pos 3 fd 4 lang 5 err 6 ident ln.
+unsafe fn hdr_put(st: i64, p: i64) -> i64 {
+  if load64(st, 3) == 0 - 2 {
+    let dst: i64 = load64(st, 7);
+    let mut n: i64 = load64(st, 8);
+    let mut i: i64 = 0;
+    while load8(p, i) != 0 { store8(dst, n, load8(p, i)); n = n + 1; i = i + 1; }
+    store64(st, 8, n);
+    return 0;
+  }
+  let w: i64 = syscall(1, load64(st, 3), p, cli_len(p));
+  return 0;
+}
+unsafe fn hdr_putn(st: i64, off: i64, ln: i64) -> i64 {
+  if load64(st, 3) == 0 - 2 {
+    let dst: i64 = load64(st, 7);
+    let mut n: i64 = load64(st, 8);
+    let mut i: i64 = 0;
+    while i < ln { store8(dst, n, load8(load64(st, 0), off + i)); n = n + 1; i = i + 1; }
+    store64(st, 8, n);
+    return 0;
+  }
+  let w: i64 = syscall(1, load64(st, 3), load64(st, 0) + off, ln);
+  return 0;
+}
+unsafe fn hdr_skip(st: i64) -> i64 {
+  let buf: i64 = load64(st, 0);
+  let len: i64 = load64(st, 1);
+  let mut pos: i64 = load64(st, 2);
+  let mut go: i64 = 1;
+  while go == 1 {
+    if pos >= len { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(buf, pos);
+      let mut ws: i64 = 0;
+      if c == 32 { ws = 1; }
+      if c == 9 { ws = 1; }
+      if c == 10 { ws = 1; }
+      if c == 13 { ws = 1; }
+      if ws == 1 { pos = pos + 1; }
+      if ws == 0 {
+        let mut comment: i64 = 0;
+        if c == 47 { if pos + 1 < len { if load8(buf, pos + 1) == 47 { comment = 1; } } }
+        if comment == 1 {
+          let mut gc: i64 = 1;
+          while gc == 1 {
+            if pos >= len { gc = 0; }
+            if gc == 1 { if load8(buf, pos) == 10 { gc = 0; } }
+            if gc == 1 { pos = pos + 1; }
+          }
+        }
+        if comment == 0 { go = 0; }
+      }
+    }
+  }
+  store64(st, 2, pos);
+  return 0;
+}
+unsafe fn hdr_peek(st: i64) -> i64 {
+  hdr_skip(st);
+  if load64(st, 2) >= load64(st, 1) { return 0; }
+  return load8(load64(st, 0), load64(st, 2));
+}
+unsafe fn hdr_ident(st: i64) -> i64 {
+  hdr_skip(st);
+  let buf: i64 = load64(st, 0);
+  let len: i64 = load64(st, 1);
+  let off: i64 = load64(st, 2);
+  let mut n: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if off + n >= len { go = 0; }
+    if go == 1 { if is_id(load8(buf, off + n)) == 0 { go = 0; } }
+    if go == 1 { n = n + 1; }
+  }
+  store64(st, 2, off + n);
+  store64(st, 6, n);
+  return off;
+}
+unsafe fn hdr_kw(st: i64, off: i64, en: i64, bl: i64, bn: i64) -> i64 {
+  return pp_kw3(load64(st, 0), off, load64(st, 6), en, bl, bn);
+}
+unsafe fn hdr_type(st: i64) -> i64 {
+  let c: i64 = hdr_peek(st);
+  if c == 38 {
+    store64(st, 2, load64(st, 2) + 1);
+    let off: i64 = hdr_ident(st);
+    if hdr_kw(st, off, str_ptr("str"), str_ptr("lekha"), str_ptr("লেখা")) == 1 { hdr_put(st, str_ptr("struct pirbaba_str")); return 0; }
+    if hdr_kw(st, off, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 {
+      let r: i64 = hdr_type(st);
+      if r != 0 { return 1; }
+      hdr_put(st, str_ptr(" *"));
+      return 0;
+    }
+    if load64(st, 6) == 0 { return 1; }
+    store64(st, 2, off);
+    let r2: i64 = hdr_type(st);
+    if r2 != 0 { return 1; }
+    hdr_put(st, str_ptr(" const *"));
+    return 0;
+  }
+  if c == 42 {
+    store64(st, 2, load64(st, 2) + 1);
+    let off2: i64 = hdr_ident(st);
+    if hdr_kw(st, off2, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 {
+      let r3: i64 = hdr_type(st);
+      if r3 != 0 { return 1; }
+      hdr_put(st, str_ptr(" const *"));
+      return 0;
+    }
+    if hdr_kw(st, off2, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 {
+      let r4: i64 = hdr_type(st);
+      if r4 != 0 { return 1; }
+      hdr_put(st, str_ptr(" *"));
+      return 0;
+    }
+    return 1;
+  }
+  let off3: i64 = hdr_ident(st);
+  if hdr_kw(st, off3, str_ptr("i64"), str_ptr("songkhya"), str_ptr("সংখ্যা")) == 1 { hdr_put(st, str_ptr("int64_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")) == 1 { hdr_put(st, str_ptr("_Bool")); return 0; }
+  if hdr_kw(st, off3, str_ptr("f64"), str_ptr("doshomik64"), str_ptr("দশমিক৬৪")) == 1 { hdr_put(st, str_ptr("double")); return 0; }
+  if hdr_kw(st, off3, str_ptr("f32"), str_ptr("doshomik32"), str_ptr("দশমিক৩২")) == 1 { hdr_put(st, str_ptr("float")); return 0; }
+  if hdr_kw(st, off3, str_ptr("i8"), str_ptr("songkhya8"), str_ptr("সংখ্যা৮")) == 1 { hdr_put(st, str_ptr("int8_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("i16"), str_ptr("songkhya16"), str_ptr("সংখ্যা১৬")) == 1 { hdr_put(st, str_ptr("int16_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("i32"), str_ptr("songkhya32"), str_ptr("সংখ্যা৩২")) == 1 { hdr_put(st, str_ptr("int32_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("u8"), str_ptr("osongkhya8"), str_ptr("অসংখ্যা৮")) == 1 { hdr_put(st, str_ptr("unsigned char")); return 0; }
+  if hdr_kw(st, off3, str_ptr("u16"), str_ptr("osongkhya16"), str_ptr("অসংখ্যা১৬")) == 1 { hdr_put(st, str_ptr("uint16_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("u32"), str_ptr("osongkhya32"), str_ptr("অসংখ্যা৩২")) == 1 { hdr_put(st, str_ptr("uint32_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("u64"), str_ptr("osongkhya64"), str_ptr("অসংখ্যা৬৪")) == 1 { hdr_put(st, str_ptr("uint64_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("usize"), str_ptr("omap"), str_ptr("অমাপ")) == 1 { hdr_put(st, str_ptr("size_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("isize"), str_ptr("map"), str_ptr("মাপ")) == 1 { hdr_put(st, str_ptr("ptrdiff_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("char"), str_ptr("akkhor"), str_ptr("অক্ষর")) == 1 { hdr_put(st, str_ptr("uint32_t")); return 0; }
+  return 1;
+}
+unsafe fn hdr_skip_body(st: i64) -> i64 {
+  let buf: i64 = load64(st, 0);
+  let len: i64 = load64(st, 1);
+  let mut pos: i64 = load64(st, 2);
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if pos >= len { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(buf, pos);
+      if c == 34 {
+        pos = pos + 1;
+        let mut gs: i64 = 1;
+        while gs == 1 {
+          if pos >= len { gs = 0; }
+          if gs == 1 {
+            if load8(buf, pos) == 92 { pos = pos + 1; }
+            if pos < len { if load8(buf, pos) == 34 { gs = 0; } }
+            pos = pos + 1;
+          }
+        }
+      }
+      if c == 123 { depth = depth + 1; }
+      if c == 125 { depth = depth - 1; if depth == 0 { pos = pos + 1; go = 0; } }
+      if go == 1 { pos = pos + 1; }
+    }
+  }
+  store64(st, 2, pos);
+  return 0;
+}
+unsafe fn hdr_decl(st: i64) -> i64 {
+  let mut off: i64 = hdr_ident(st);
+  if hdr_kw(st, off, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { off = hdr_ident(st); }
+  if hdr_kw(st, off, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { return 1; }
+  let noff: i64 = hdr_ident(st);
+  let nln: i64 = load64(st, 6);
+  if nln == 0 { return 1; }
+  if hdr_peek(st) != 40 { return 1; }
+  store64(st, 2, load64(st, 2) + 1);
+  let params: i64 = cli_buf() + 300000;
+  let saved_fd: i64 = load64(st, 3);
+  store64(st, 7, params);
+  store64(st, 8, 0);
+  store64(st, 3, 0 - 2);
+  let mut plen: i64 = 0;
+  let mut first: i64 = 1;
+  let mut go: i64 = 1;
+  if hdr_peek(st) == 41 { store64(st, 2, load64(st, 2) + 1); go = 0; }
+  while go == 1 {
+    if first == 0 { hdr_put(st, str_ptr(", ")); }
+    first = 0;
+    let mut poff: i64 = hdr_ident(st);
+    if hdr_kw(st, poff, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { poff = hdr_ident(st); }
+    let pln: i64 = load64(st, 6);
+    if hdr_peek(st) != 58 { store64(st, 3, saved_fd); return 1; }
+    store64(st, 2, load64(st, 2) + 1);
+    if hdr_type(st) != 0 { store64(st, 3, saved_fd); return 1; }
+    hdr_put(st, str_ptr(" "));
+    hdr_putn(st, poff, pln);
+    if hdr_peek(st) == 44 { store64(st, 2, load64(st, 2) + 1); }
+    if hdr_peek(st) == 41 { store64(st, 2, load64(st, 2) + 1); go = 0; }
+  }
+  store8(params, load64(st, 8), 0);
+  store64(st, 3, saved_fd);
+  let mut hasret: i64 = 0;
+  if hdr_peek(st) == 45 {
+    store64(st, 2, load64(st, 2) + 1);
+    if hdr_peek(st) != 62 { return 1; }
+    store64(st, 2, load64(st, 2) + 1);
+    if hdr_type(st) != 0 { return 1; }
+    hasret = 1;
+  }
+  if hasret == 0 { hdr_put(st, str_ptr("int64_t")); }
+  hdr_put(st, str_ptr(" "));
+  hdr_putn(st, noff, nln);
+  hdr_put(st, str_ptr("("));
+  if first == 1 { hdr_put(st, str_ptr("void")); }
+  if first == 0 { hdr_put(st, params); }
+  hdr_put(st, str_ptr(");\n"));
+  if hdr_peek(st) == 59 { store64(st, 2, load64(st, 2) + 1); return 0; }
+  if hdr_peek(st) == 123 { hdr_skip_body(st); return 0; }
+  return 1;
+}
+unsafe fn header_cmd(lang: i64) -> i64 {
+  if argc() < 3 { let e: i64 = cli_eprint(cli_msg(lang, str_ptr("error: header needs input.prr [output.h]\n"), str_ptr("bhul: shironam e input.prr [output.h] lagbe\n"), str_ptr("ভুল: শিরোনাম-এ input.prr [output.h] লাগবে\n"))); return 1; }
+  let buf: i64 = cli_buf();
+  let len: i64 = cli_read(arg(2), buf, 2000000);
+  if len < 0 { let e2: i64 = cli_eprint(cli_msg(lang, str_ptr("error: cannot read file\n"), str_ptr("bhul: file pora jay na\n"), str_ptr("ভুল: ফাইল পড়া যায় না\n"))); return 1; }
+  let mut fd: i64 = 1;
+  if argc() >= 4 { fd = syscall(2, arg(3), 577, 420); }
+  if fd < 0 { return 1; }
+  let st: i64 = buf + 2100000;
+  store64(st, 0, buf);
+  store64(st, 1, len);
+  store64(st, 2, 0);
+  store64(st, 3, fd);
+  store64(st, 4, lang);
+  store64(st, 5, 0);
+  hdr_put(st, str_ptr("#ifndef PIRBABA_FFI_H\n#define PIRBABA_FFI_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nstruct pirbaba_str { const char *ptr; int64_t len; };\n"));
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = hdr_peek(st);
+    if c == 0 { go = 0; }
+    if go == 1 {
+      if c == 123 { depth = depth + 1; store64(st, 2, load64(st, 2) + 1); }
+      if c == 125 { depth = depth - 1; store64(st, 2, load64(st, 2) + 1); }
+      if c == 34 {
+        store64(st, 2, load64(st, 2) + 1);
+        let mut gs: i64 = 1;
+        while gs == 1 {
+          if load64(st, 2) >= len { gs = 0; }
+          if gs == 1 {
+            if load8(buf, load64(st, 2)) == 92 { store64(st, 2, load64(st, 2) + 1); }
+            if load64(st, 2) < len { if load8(buf, load64(st, 2)) == 34 { gs = 0; } }
+            store64(st, 2, load64(st, 2) + 1);
+          }
+        }
+      }
+      if c != 123 { if c != 125 { if c != 34 {
+        if is_id(c) == 1 {
+          let off: i64 = hdr_ident(st);
+          if depth == 0 {
+            if hdr_kw(st, off, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 {
+              if hdr_peek(st) != 34 { store64(st, 5, 1); go = 0; }
+              if load64(st, 5) == 0 {
+                let pos: i64 = load64(st, 2);
+                if load8(buf, pos + 1) != 67 { store64(st, 5, 1); go = 0; }
+                if load8(buf, pos + 2) != 34 { store64(st, 5, 1); go = 0; }
+                store64(st, 2, pos + 3);
+              }
+              let mut wasblock: i64 = 0;
+              if load64(st, 5) == 0 {
+                if hdr_peek(st) == 123 {
+                  wasblock = 1;
+                  store64(st, 2, load64(st, 2) + 1);
+                  let mut gb: i64 = 1;
+                  while gb == 1 {
+                    if hdr_peek(st) == 125 { store64(st, 2, load64(st, 2) + 1); gb = 0; }
+                    if gb == 1 {
+                      if hdr_peek(st) == 0 { store64(st, 5, 1); gb = 0; go = 0; }
+                      if gb == 1 { if hdr_decl(st) != 0 { store64(st, 5, 1); gb = 0; go = 0; } }
+                    }
+                  }
+                }
+                if load64(st, 5) == 0 {
+                  if wasblock == 0 {
+                    if hdr_decl(st) != 0 { store64(st, 5, 1); go = 0; }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if is_id(c) == 0 { store64(st, 2, load64(st, 2) + 1); }
+      } } }
+    }
+  }
+  hdr_put(st, str_ptr("#ifdef __cplusplus\n}\n#endif\n#endif\n"));
+  if fd != 1 { let c3: i64 = syscall(3, fd, 0, 0); }
+  if load64(st, 5) != 0 {
+    let e3: i64 = cli_eprint(cli_msg(lang, str_ptr("error: FFI header: extern \"C\" needs scalar/pointer/&str types (no struct-by-value/varargs/other ABI)\n"), str_ptr("bhul: FFI shironam: bahir \"C\" te scalar/pointer/&lekha type lagbe (kathamo-man/varargs/onno ABI noy)\n"), str_ptr("ভুল: FFI শিরোনাম: বাহির \"C\"-তে স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান/varargs/অন্য ABI নয়)\n")));
+    return 1;
+  }
+  return 0;
 }
 unsafe fn cli_fmt(path: i64, write_back: i64, check_only: i64, lang: i64) -> i64 {
   let buf: i64 = cli_buf();
@@ -32642,9 +33478,9 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update [--registry <path>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad [--bhandar <path>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ [--ভাণ্ডার <পাথ>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [output] [--link <obj|archive|shared|flag>] [--obj] [-- args]\n       pirbaba header file.prr [output.h] (FFI C header)\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update [--registry <path>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [output] [--linko <obj|archive|shared|flag>] [--bostu] [-- args]\n       pirbaba shironam file.prr [output.h] (FFI C shironam)\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad [--bhandar <path>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output/link\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [output] [--লিংক <obj|archive|shared|flag>] [--বস্তু] [-- args]\n       pirbaba শিরোনাম file.prr [output.h] (FFI C শিরোনাম)\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ [--ভাণ্ডার <পাথ>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output/link\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
   if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output\n")); return 0; }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { cli_lang = 1; }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { cli_lang = 2; }
@@ -32652,6 +33488,9 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("fmt")) == 1 { return cli_fmt_cmd(cli_lang); }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { return cli_fmt_cmd(cli_lang); }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { return cli_fmt_cmd(cli_lang); }
+  if cli_eq(arg(1), str_ptr("header")) == 1 { return header_cmd(0); }
+  if cli_eq(arg(1), str_ptr("shironam")) == 1 { return header_cmd(1); }
+  if cli_eq(arg(1), str_ptr("শিরোনাম")) == 1 { return header_cmd(2); }
   if cli_eq(arg(1), str_ptr("miri")) == 1 { return miri_cmd(0); }
   if cli_eq(arg(1), str_ptr("মিরি")) == 1 { return miri_cmd(2); }
   if cli_eq(arg(1), str_ptr("lsp")) == 1 { return lsp_server(); }
@@ -32670,6 +33509,7 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("update")) == 1 { return reg_cmd(0, 3); }
   if cli_eq(arg(1), str_ptr("halnagad")) == 1 { return reg_cmd(1, 3); }
   if cli_eq(arg(1), str_ptr("হালনাগাদ")) == 1 { return reg_cmd(2, 3); }
+  let mut manifest_link: i64 = 0;
   let mut is_cmd: i64 = 0;
   if cli_eq(arg(1), str_ptr("build")) == 1 { is_cmd = 1; cli_mode = 0; cli_lang = 0; }
   if cli_eq(arg(1), str_ptr("run")) == 1 { is_cmd = 1; cli_mode = 1; cli_lang = 0; }
@@ -32688,12 +33528,15 @@ unsafe fn main() -> i64 {
     let name_buf: i64 = cbuf + 100000;
     let entry_buf: i64 = cbuf + 101000;
     let output_buf: i64 = cbuf + 102000;
-    store8(name_buf, 0, 0); store8(entry_buf, 0, 0); store8(output_buf, 0, 0);
+    let link_buf: i64 = cbuf + 103000;
+    store8(name_buf, 0, 0); store8(entry_buf, 0, 0); store8(output_buf, 0, 0); store8(link_buf, 0, 0);
     let mlen: i64 = cli_read(str_ptr("pirbaba.toml"), cbuf, 90000);
     if mlen >= 0 {
       let f1: i64 = cli_toml(cbuf, mlen, str_ptr("name"), name_buf);
       let f2: i64 = cli_toml(cbuf, mlen, str_ptr("entry"), entry_buf);
       let f3: i64 = cli_toml(cbuf, mlen, str_ptr("output"), output_buf);
+      let f4: i64 = cli_toml(cbuf, mlen, str_ptr("link"), link_buf);
+      if load8(link_buf, 0) != 0 { manifest_link = link_buf; }
     }
     inpath = str_ptr("main.prr");
     if load8(entry_buf, 0) != 0 { inpath = entry_buf; }
@@ -32704,14 +33547,23 @@ unsafe fn main() -> i64 {
     if cli_mode == 3 { cli_out = str_ptr("/dev/null"); }
     let mut ai: i64 = 2;
     if argc() >= 3 {
-      if cli_eq(arg(2), str_ptr("--")) == 0 { inpath = arg(2); ai = 3; }
+      if cli_eq(arg(2), str_ptr("--")) == 0 {
+        if load8(arg(2), 0) != 45 { inpath = arg(2); ai = 3; }
+      }
     }
     if ai < argc() {
       if cli_eq(arg(ai), str_ptr("--")) == 1 { run_first = ai + 1; }
       if cli_eq(arg(ai), str_ptr("--")) == 0 {
-        if cli_mode == 0 { cli_out = arg(ai); }
-        if cli_mode != 0 { run_first = ai; }
+        if load8(arg(ai), 0) != 45 {
+          if cli_mode == 0 { cli_out = arg(ai); }
+          if cli_mode != 0 { run_first = ai; }
+        }
       }
+    }
+    let mut ri: i64 = 2;
+    while ri < argc() {
+      if cli_eq(arg(ri), str_ptr("--")) == 1 { if run_first >= argc() { run_first = ri + 1; } ri = argc(); }
+      ri = ri + 1;
     }
   }
 
@@ -32996,23 +33848,51 @@ unsafe fn main() -> i64 {
   store64(g, 170, 1);
   if cli_out != 0 { outpath = cli_out; }
   if is_cmd == 0 {
-    if argc() >= 3 { outpath = arg(2); }
+    if argc() >= 3 { if load8(arg(2), 0) != 45 { outpath = arg(2); } }
   }
-  if outpath != str_ptr("a.out") {
-    let mut olen: i64 = 0;
-    while load8(outpath, olen) != 0 { olen = olen + 1; }
-    if olen >= 2 {
-      if load8(outpath, olen - 2) == 46 {
-        if load8(outpath, olen - 1) == 115 { store64(g, 170, 0); }
-      }
-    }
+  // step47 FFI route: extern source, --link, --obj or .o output links
+  // through cc; .s stays asm; check never links.
+  let mut ffi_obj: i64 = cli_obj_flag();
+  if cli_suffix2(outpath, 111) == 1 { ffi_obj = 1; }
+  let mut ffi_linkn: i64 = cli_link_count();
+  if manifest_link != 0 { ffi_linkn = ffi_linkn + 1; }
+  let ffi_extern: i64 = cli_has_extern(load64(g, 400), load64(g, 401));
+  let mut ffi_cc: i64 = 0;
+  if ffi_obj == 1 { ffi_cc = 1; }
+  if ffi_linkn > 0 { ffi_cc = 1; }
+  if ffi_extern == 1 { ffi_cc = 1; }
+  if cli_mode == 3 { ffi_cc = 0; }
+  if cli_suffix2(outpath, 115) == 1 { ffi_cc = 0; }
+  let mut ffi_no_start: i64 = 0;
+  if ffi_cc == 1 { ffi_no_start = 1; }
+  if ffi_obj == 1 { ffi_no_start = 1; }
+  if cli_mode == 3 { if ffi_extern == 1 { ffi_no_start = 1; } }
+  if ffi_no_start == 1 { store64(load64(g, 501), 822000, 1); }
+  let mut ffi_tmp: i64 = 0;
+  if ffi_cc == 1 {
+    store64(g, 170, 0);
+    ffi_tmp = load64(g, 501) + 6900000;
+    let mut ti: i64 = 0;
+    while load8(outpath, ti) != 0 { store8(ffi_tmp, ti, load8(outpath, ti)); ti = ti + 1; }
+    let suf: i64 = str_ptr(".pir.s");
+    let mut tj: i64 = 0;
+    while load8(suf, tj) != 0 { store8(ffi_tmp, ti, load8(suf, tj)); ti = ti + 1; tj = tj + 1; }
+    store8(ffi_tmp, ti, 0);
+    let tfd: i64 = syscall(2, ffi_tmp, 577, 420);
+    if tfd < 0 { return 1; }
+    store64(g, 5, tfd);
+  }
+  if ffi_cc == 0 {
+    if cli_suffix2(outpath, 115) == 1 { store64(g, 170, 0); }
+    if cli_mode == 3 { if ffi_extern == 1 { store64(g, 170, 0); } }
     if load64(g, 170) == 0 {
       let ofd: i64 = syscall(2, outpath, 577, 420);
       if ofd < 0 { return 1; }
       store64(g, 5, ofd);
     }
   }
-  es(g, str_ptr(".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $231,%rax\n syscall\n.section .bss\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n__cl_ready_head: .quad 0\n__cl_ready_tail: .quad 0\n__cl_ready_len: .quad 0\n__cl_timer_head: .quad 0\n__cl_lock: .quad 0\n__pir_cleanup_head: .quad 0\n__pir_cleanup_lock: .quad 0\n__pir_handler_head: .quad 0\n__pir_handler_lock: .quad 0\n__pir_node_freelist: .quad 0\n__pir_node_cur: .quad 0\n__pir_node_end: .quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $231,%rax\n syscall\n"));
+  if ffi_no_start == 0 { es(g, str_ptr(".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $231,%rax\n syscall\n")); }
+  es(g, str_ptr(".section .bss\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n__cl_ready_head: .quad 0\n__cl_ready_tail: .quad 0\n__cl_ready_len: .quad 0\n__cl_timer_head: .quad 0\n__cl_lock: .quad 0\n__pir_cleanup_head: .quad 0\n__pir_cleanup_lock: .quad 0\n__pir_handler_head: .quad 0\n__pir_handler_lock: .quad 0\n__pir_node_freelist: .quad 0\n__pir_node_cur: .quad 0\n__pir_node_end: .quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $231,%rax\n syscall\n"));
   es(g, str_ptr("__pir_cl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_cleanup_lock(%rip)\n test %rax,%rax\n je .Lpncl1\n pause\n jmp __pir_cl_acq\n.Lpncl1:\n ret\n__pir_cl_rel:\n xor %eax,%eax\n mov %rax,__pir_cleanup_lock(%rip)\n ret\n__pir_hl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_handler_lock(%rip)\n test %rax,%rax\n je .Lpnhl1\n pause\n jmp __pir_hl_acq\n.Lpnhl1:\n ret\n__pir_hl_rel:\n xor %eax,%eax\n mov %rax,__pir_handler_lock(%rip)\n ret\n__pir_gettid:\n mov $186,%rax\n syscall\n ret\n__pir_node_alloc:\n mov __pir_node_freelist(%rip),%rax\n test %rax,%rax\n je .Lpnna1\n mov (%rax),%rcx\n mov %rcx,__pir_node_freelist(%rip)\n ret\n.Lpnna1:\n mov __pir_node_cur(%rip),%rax\n mov __pir_node_end(%rip),%rcx\n cmp %rcx,%rax\n jae .Lpnna3\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n ret\n.Lpnna3:\n push %rbx\n xor %edi,%edi\n mov $16777216,%rsi\n mov $3,%rdx\n mov $34,%r10\n mov $-1,%r8\n xor %r9,%r9\n mov $9,%rax\n syscall\n cmp $0,%rax\n jl .Lpnna9\n mov %rax,%rbx\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n lea 16777216(%rax),%rcx\n mov %rcx,__pir_node_end(%rip)\n mov %rbx,%rax\n pop %rbx\n ret\n.Lpnna9:\n jmp .Ltrap101\n__pir_node_free:\n mov __pir_node_freelist(%rip),%rax\n mov %rax,(%rdi)\n mov %rdi,__pir_node_freelist(%rip)\n ret\n__pir_cleanup_push:\n push %rbx\n push %r12\n push %r13\n push %r14\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,%r14\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n mov %r12,8(%rcx)\n mov %r13,16(%rcx)\n mov %r14,24(%rcx)\n xor %eax,%eax\n test %r14,%r14\n je .Lpnpush1\n mov $1,%rax\n.Lpnpush1:\n mov %rax,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n__pir_cleanup_marker:\n push %rbx\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n movq $0,8(%rcx)\n movq $0,16(%rcx)\n movq $0,24(%rcx)\n movq $2,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %rbx\n ret\n__pir_cleanup_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%r12\n.Lpnrm1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnrm9\n cmp %rbx,%rax\n je .Lpnrm2\n mov %rax,%r12\n jmp .Lpnrm1\n.Lpnrm2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n mov %rbx,%rdi\n call __pir_node_free\n.Lpnrm9:\n call __pir_cl_rel\n pop %r12\n pop %rbx\n ret\n__pir_handler_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_hl_acq\n lea __pir_handler_head(%rip),%r12\n.Lpnhr1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnhr9\n cmp %rbx,%rax\n je .Lpnhr2\n mov %rax,%r12\n jmp .Lpnhr1\n.Lpnhr2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n.Lpnhr9:\n call __pir_hl_rel\n pop %r12\n pop %rbx\n ret\n__pir_catch:\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $160,%rsp\n lea 64(%rsp),%rbx\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,72(%rbx)\n lea 16(%rbp),%rax\n mov %rax,16(%rbx)\n mov (%rbp),%rax\n mov %rax,24(%rbx)\n mov -8(%rbp),%rax\n mov %rax,32(%rbx)\n mov -16(%rbp),%rax\n mov %rax,40(%rbx)\n mov -24(%rbp),%rax\n mov %rax,48(%rbx)\n mov -32(%rbp),%rax\n mov %rax,56(%rbx)\n mov -40(%rbp),%rax\n mov %rax,64(%rbx)\n movq $0,80(%rbx)\n call __pir_gettid\n mov %rax,8(%rbx)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n mov %rax,(%rbx)\n mov %rbx,__pir_handler_head(%rip)\n call __pir_hl_rel\n call __pir_cleanup_marker\n mov %rax,(%rsp)\n mov %r13,%rdi\n call *%r12\n mov %rax,%r12\n mov (%rsp),%rdi\n call __pir_cleanup_remove\n mov %rbx,%rdi\n call __pir_handler_remove\n mov %r12,%rax\n xor %edx,%edx\n add $160,%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n__pir_panic_write:\n mov $1,%rax\n mov $2,%rdi\n syscall\n ret\n__pir_panic_print:\n push %rbx\n push %r12\n sub $64,%rsp\n mov %rdi,%rbx\n lea .Lpnmsg_en(%rip),%rsi\n mov $11,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bn(%rip),%rsi\n mov $28,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bl(%rip),%rsi\n mov $18,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_nl(%rip),%rsi\n mov $1,%rdx\n call __pir_panic_write\n add $64,%rsp\n pop %r12\n pop %rbx\n ret\n__pir_panic_num:\n push %rbx\n sub $48,%rsp\n mov %rdi,%rax\n lea 48(%rsp),%rbx\n test %rax,%rax\n jns .Lpnn1\n neg %rax\n.Lpnn1:\n mov $10,%rcx\n.Lpnn2:\n xor %edx,%edx\n div %rcx\n add $48,%rdx\n dec %rbx\n mov %dl,(%rbx)\n test %rax,%rax\n jne .Lpnn2\n cmpq $0,%rdi\n jge .Lpnn3\n dec %rbx\n mov $45,%dl\n mov %dl,(%rbx)\n.Lpnn3:\n lea 48(%rsp),%rdx\n sub %rbx,%rdx\n mov %rbx,%rsi\n call __pir_panic_write\n add $48,%rsp\n pop %rbx\n ret\n__pir_panic:\n sub $128,%rsp\n mov %rdi,96(%rsp)\n call __pir_panic_print\n call __pir_gettid\n mov %rax,104(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n.Lpnpf1:\n test %rax,%rax\n je .Lpnpf9\n mov 104(%rsp),%rcx\n cmp %rcx,8(%rax)\n je .Lpnpf2\n mov (%rax),%rax\n jmp .Lpnpf1\n.Lpnpf2:\n cmpq $0,80(%rax)\n jne .Lpnpabort\n movq $1,80(%rax)\n mov %rax,112(%rsp)\n call __pir_hl_rel\n jmp .Lpnpunwind\n.Lpnpf9:\n call __pir_hl_rel\n movq $0,(%rsp)\n mov 104(%rsp),%rax\n mov %rax,8(%rsp)\n movq $1,80(%rsp)\n movq $0,112(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rcx\n mov %rcx,(%rsp)\n mov %rsp,%rcx\n mov %rcx,__pir_handler_head(%rip)\n call __pir_hl_rel\n.Lpnpunwind:\n.Lpnpu1:\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%rcx\n.Lpnpu2:\n mov (%rcx),%rax\n test %rax,%rax\n je .Lpnpudone\n mov 104(%rsp),%rdx\n cmp %rdx,32(%rax)\n jne .Lpnpunext\n mov (%rax),%rdx\n mov %rdx,(%rcx)\n mov %rax,120(%rsp)\n call __pir_cl_rel\n mov 120(%rsp),%rax\n cmpq $2,40(%rax)\n je .Lpnpumarker\n cmpq $1,40(%rax)\n je .Lpnpudrop\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n jmp .Lpnpufree\n.Lpnpudrop:\n mov 120(%rsp),%rax\n mov 24(%rax),%rcx\n cmpq $0,(%rcx)\n je .Lpnpufree\n movq $0,(%rcx)\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n.Lpnpufree:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n jmp .Lpnpu1\n.Lpnpunext:\n mov %rax,%rcx\n jmp .Lpnpu2\n.Lpnpumarker:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n cmpq $0,112(%rsp)\n je .Lpnpu1\n jmp .Lpnpudone2\n.Lpnpudone:\n call __pir_cl_rel\n.Lpnpudone2:\n cmpq $0,112(%rsp)\n je .Lpnpuexit\n mov 112(%rsp),%rdi\n call __pir_handler_remove\n mov 112(%rsp),%rcx\n mov 96(%rsp),%rax\n mov 72(%rcx),%r8\n mov 16(%rcx),%rdx\n mov 24(%rcx),%rbp\n mov 40(%rcx),%r12\n mov 48(%rcx),%r13\n mov 56(%rcx),%r14\n mov 64(%rcx),%r15\n mov 32(%rcx),%rbx\n mov %rdx,%rsp\n mov $1,%rdx\n jmp *%r8\n.Lpnpuexit:\n mov $101,%rdi\n mov $231,%rax\n syscall\n.Lpnpabort:\n call __pir_hl_rel\n mov $101,%rdi\n mov $231,%rax\n syscall\n.section .rodata\n.Lpnmsg_en:\n .byte 69,78,58,32,112,97,110,105,99,58,32\n.Lpnmsg_bn:\n .byte 10,66,78,58,32,224,166,170,224,167,141,224,166,175,224,166,190,224,166,168,224,166,191,224,166,149,58,32\n.Lpnmsg_bl:\n .byte 10,66,97,110,103,108,105,115,104,58,32,112,97,110,105,107,58,32\n.Lpnmsg_nl:\n .byte 10\n.text\n"));
   go = 1;
   while go == 1 {
@@ -33037,6 +33917,12 @@ unsafe fn main() -> i64 {
     if handled == 0 {
       if accept_kw(g, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 {
         parse_impl(g);
+        handled = 1;
+      }
+    }
+    if handled == 0 {
+      if accept_kw(g, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 {
+        parse_extern(g);
         handled = 1;
       }
     }
@@ -33077,8 +33963,25 @@ unsafe fn main() -> i64 {
   cl_emit_runtime(g);
   tr_emit_vtables(g);
   emit_drop_thunks(g);
-  if load64(g, 170) == 1 { a_elf(g, outpath); }
-  if load64(g, 170) == 0 { flush_out(g); }
+  if ffi_no_start == 1 {
+    if ffi_has_main(g) == 1 {
+      es(g, str_ptr(".text\n.globl main\nmain:\n mov %rdi,__argc(%rip)\n mov %rsi,__argv(%rip)\n jmp __pir_main\n"));
+    }
+  }
+  if ffi_cc == 1 {
+    flush_out(g);
+    let cfd: i64 = syscall(3, load64(g, 5), 0, 0);
+    let cc_rc: i64 = cli_cc(ffi_tmp, outpath, ffi_obj, manifest_link);
+    let unl: i64 = syscall(87, ffi_tmp, 0, 0);
+    if cc_rc != 0 {
+      let e5: i64 = cli_eprint(cli_msg(cli_lang, str_ptr("error: cc link failed (FFI builds need cc; check --link inputs)\n"), str_ptr("bhul: cc link byartho (FFI build e cc lagbe; --linko input dekho)\n"), str_ptr("ভুল: cc লিংক ব্যর্থ (FFI বিল্ডে cc লাগবে; --লিংক ইনপুট দেখো)\n")));
+      return cc_rc;
+    }
+  }
+  if ffi_cc == 0 {
+    if load64(g, 170) == 1 { a_elf(g, outpath); }
+    if load64(g, 170) == 0 { flush_out(g); }
+  }
   if cli_mode == 1 { return cli_exec(outpath, run_first); }
   if cli_mode == 2 {
     let rc: i64 = cli_exec(outpath, run_first);
