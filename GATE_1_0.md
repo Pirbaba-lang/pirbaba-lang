@@ -94,8 +94,13 @@ Owner decisions (cannot be closed by code):
    fetch, trilingual add/fetch/publish/update, 723 tests; step47
    adds plain-HTTP registry (raw TCP, documented endpoints,
    loopback-tested), HMAC-SHA256 signing, yank/unyank,
-   trilingual; limits: no TLS/DNS/auth/owners, not crates.io,
-   shared-secret HMAC only; limits in
+   trilingual. Step48 adds HTTPS via external curl (verified
+   TLS, never -k, token off argv), bearer-token auth and
+   per-package owners (claim on first publish, non-owner
+   publish/yank/owners edits refused, local + HTTP(S)),
+   trilingual; limits: no native TLS (curl required), plain
+   HTTP no DNS beyond localhost/dotted IPv4, no account
+   system, not crates.io, shared-secret HMAC only; limits in
    LANGUAGE.md §9. Stackless async landed step42: poll/waker
    executor + heap state machines both compilers; limits in
    LANGUAGE.md §8a. Async cancellation/select landed step47, deep + N-way
