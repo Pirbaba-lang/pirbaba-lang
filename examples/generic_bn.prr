@@ -1,4 +1,4 @@
-// Step25 generic collection: ভেক্টর<T> / মানচিত্র<K, V>, scalar + struct payload.
+// generic collection: ভেক্টর<T> / মানচিত্র<K, V>, scalar + struct payload.
 ব্যবহার std;
 কাঠামো বিন্দু { ক: সংখ্যা, খ: সংখ্যা }
 কাজ মূল() -> সংখ্যা {

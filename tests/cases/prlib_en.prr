@@ -1,6 +1,6 @@
 use alloc;
 use prlib;
-// step51: .prlib binary package artifact prototype (EN)
+// .prlib binary package artifact prototype (EN)
 // pack -> verify -> unpack round-trip, checksum/tamper rejection,
 // ABI/target/compiler selection codes, symbol table + mangling,
 // determinism. Exit 42 iff every check passes.

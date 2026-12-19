@@ -1,4 +1,4 @@
-// step40: xmm-resident f64 locals, destination-directed expr, fused compare
+// xmm-resident f64 locals, destination-directed expr, fused compare
 সরাসরি কাজ twice(x: দশমিক৬৪) -> দশমিক৬৪ { ধরো y: দশমিক৬৪ = x * ২.০; ফেরত y; }
 কাজ rec(n: সংখ্যা, acc: দশমিক৬৪) -> দশমিক৬৪ {
   ধরো keep: দশমিক৬৪ = acc + ১.০;

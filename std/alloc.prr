@@ -1,6 +1,6 @@
 // Pirbaba std: allocator (EN/BN/Banglish 1:1:1)
 //
-// step36: real free/reuse. Every block carries a 16-byte header before
+// real free/reuse. Every block carries a 16-byte header before
 // the returned pointer: [rounded size, magic]. std_free validates the
 // magic (double-free / foreign pointer returns -1, no corruption),
 // returns large blocks (>= 256 KiB) at the heap top to the kernel
@@ -183,7 +183,7 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   return out;
 }
 
-// বরাদ্দ: step36 থেকে আসল মুক্ত/পুনর্ব্যবহার। প্রতিটি ব্লকের আগে ১৬ বাইট
+// বরাদ্দ: থেকে আসল মুক্ত/পুনর্ব্যবহার। প্রতিটি ব্লকের আগে ১৬ বাইট
 // header: [rounded আকার, magic]। মুক্ত magic যাচাই করে (দুবার মুক্ত বা
 // বাইরের পয়েন্টার -1 ফেরত, নষ্ট হয় না), ব্লক শীর্ষে থাকলে brk কমায়,
 // নইলে free list-এ রাখে। বরাদ্দ মানানসই free ব্লক পুনর্ব্যবহার করে
@@ -326,7 +326,7 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   ফেরত out;
 }
 
-// boraddo: step36 theke ashol mukto/punorbyabohar. Proti block-er age
+// boraddo: theke ashol mukto/punorbyabohar. Proti block-er age
 // 16 byte header: [rounded akar, magic]. mukto magic jachai kore
 // (dubar mukto ba bairer pointer -1 ferot), block shirshe thakle brk
 // komay, noile free list-e rakhe. boraddo manansoi free block

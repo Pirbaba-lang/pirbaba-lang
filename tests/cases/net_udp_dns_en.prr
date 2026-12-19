@@ -1,0 +1,284 @@
+use std;
+// UDP loopback + DNS (deterministic + fake-server thread)
+// + TLS record/hello wire format, fail-closed session API.
+fn byte_at(s: &String, i: i64) -> i64 {
+  let ob: Option<i64> = string_byte(s, i);
+  match ob {
+    Some(b) => { return b; },
+    None => { return 0 - 1; }
+  }
+}
+fn pushb(s: &mut String, b: i64) -> i64 {
+  if string_push_byte(s, b) == false { return 0; }
+  return 1;
+}
+fn dns_worker(port: i64) -> i64 {
+  let mut srv: UdpSocket = udp_socket_new();
+  if udp_bind(&mut srv, port) == false { return 1; }
+  if udp_set_timeout_ms(&srv, 3000) == false { return 2; }
+  let mut query: String = string_new();
+  let mut src: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  let mut src_port: i64 = 0;
+  let r: Result<i64, i64> = udp_recv_from(&srv, &mut query, 512, &mut src, &mut src_port);
+  match r {
+    Ok(n) => { if n < 12 { return 3; } },
+    Err(e) => { return 4; }
+  }
+  let ans: Ipv4Addr = ipv4_new(127, 0, 0, 99);
+  let mut resp: String = string_new();
+  if dns_build_a_response(&query, &ans, &mut resp) == false { return 5; }
+  let sent: Result<i64, i64> = udp_send_to_bytes(&srv, &resp, &src, src_port);
+  match sent {
+    Ok(n) => { if n != string_len(&resp) { return 6; } },
+    Err(e) => { return 7; }
+  }
+  if udp_close(&mut srv) == false { return 8; }
+  return 42;
+}
+fn main() -> i64 {
+  let loopback: Ipv4Addr = ipv4_new(127, 0, 0, 1);
+  // ---- UDP loopback: bind/port/sendto/recvfrom ----
+  let mut srv: UdpSocket = udp_socket_new();
+  if udp_bind(&mut srv, 0) == false { return 1; }
+  let sport: i64 = udp_port(&srv);
+  if sport <= 0 { return 2; }
+  if udp_set_timeout_ms(&srv, 2000) == false { return 3; }
+  let mut cli: UdpSocket = udp_socket_new();
+  if udp_bind(&mut cli, 0) == false { return 4; }
+  let cport: i64 = udp_port(&cli);
+  if cport <= 0 { return 5; }
+  let sent: Result<i64, i64> = udp_send_to(&cli, "ping", &loopback, sport);
+  match sent {
+    Ok(n) => { if n != 4 { return 6; } },
+    Err(e) => { return 7; }
+  }
+  let mut got: String = string_new();
+  let mut src: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  let mut src_port: i64 = 0;
+  let r0: Result<i64, i64> = udp_recv_from(&srv, &mut got, 64, &mut src, &mut src_port);
+  match r0 {
+    Ok(n) => { if n != 4 { return 8; } },
+    Err(e) => { return 9; }
+  }
+  if string_eq_str(&got, "ping") == false { return 10; }
+  if src.a != 127 { return 11; }
+  if src.d != 1 { return 12; }
+  if src_port != cport { return 13; }
+  // ---- connected UDP: connect/send/recv + binary bytes ----
+  if udp_connect(&mut cli, &loopback, sport) == false { return 14; }
+  let sent2: Result<i64, i64> = udp_send(&cli, "pong");
+  match sent2 {
+    Ok(n) => { if n != 4 { return 15; } },
+    Err(e) => { return 16; }
+  }
+  let mut got2: String = string_new();
+  let r1: Result<i64, i64> = udp_recv_from(&srv, &mut got2, 64, &mut src, &mut src_port);
+  match r1 {
+    Ok(n) => { if n != 4 { return 17; } },
+    Err(e) => { return 18; }
+  }
+  if string_eq_str(&got2, "pong") == false { return 19; }
+  let mut bin: String = string_new();
+  let b1: i64 = pushb(&mut bin, 65);
+  let b2: i64 = pushb(&mut bin, 0);
+  let b3: i64 = pushb(&mut bin, 66);
+  let sent3: Result<i64, i64> = udp_send_to_bytes(&srv, &bin, &src, src_port);
+  match sent3 {
+    Ok(n) => { if n != 3 { return 20; } },
+    Err(e) => { return 21; }
+  }
+  if udp_set_timeout_ms(&cli, 2000) == false { return 22; }
+  let mut got3: String = string_new();
+  let r2: Result<i64, i64> = udp_recv(&cli, &mut got3, 64);
+  match r2 {
+    Ok(n) => { if n != 3 { return 23; } },
+    Err(e) => { return 24; }
+  }
+  if byte_at(&got3, 0) != 65 { return 25; }
+  if byte_at(&got3, 1) != 0 { return 26; }
+  if byte_at(&got3, 2) != 66 { return 27; }
+  // recv timeout is an error, not a hang
+  if udp_set_timeout_ms(&cli, 100) == false { return 28; }
+  let mut got4: String = string_new();
+  let r3: Result<i64, i64> = udp_recv(&cli, &mut got4, 64);
+  match r3 {
+    Ok(n) => { return 29; },
+    Err(e) => { if e >= 0 { return 30; } }
+  }
+  if udp_close(&mut cli) == false { return 31; }
+  if udp_close(&mut cli) == true { return 32; }
+  if udp_close(&mut srv) == false { return 33; }
+  // ---- DNS deterministic: query builder + response parser ----
+  let mut query: String = string_new();
+  if dns_build_query("example.com", 4660, &mut query) == false { return 34; }
+  if string_len(&query) != 29 { return 35; }
+  if byte_at(&query, 0) != 18 { return 36; }
+  if byte_at(&query, 1) != 52 { return 37; }
+  if byte_at(&query, 2) != 1 { return 38; }
+  if byte_at(&query, 5) != 1 { return 39; }
+  if byte_at(&query, 12) != 7 { return 40; }
+  if byte_at(&query, 13) != 101 { return 41; }
+  if byte_at(&query, 24) != 0 { return 43; }
+  if byte_at(&query, 26) != 1 { return 44; }
+  if byte_at(&query, 28) != 1 { return 45; }
+  let ans: Ipv4Addr = ipv4_new(93, 184, 216, 34);
+  let mut resp: String = string_new();
+  if dns_build_a_response(&query, &ans, &mut resp) == false { return 46; }
+  let mut addr: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  if dns_parse_a_response(&resp, 4660, &mut addr) == false { return 47; }
+  if addr.a != 93 { return 48; }
+  if addr.b != 184 { return 49; }
+  if addr.c != 216 { return 50; }
+  if addr.d != 34 { return 51; }
+  if dns_parse_a_response(&resp, 4661, &mut addr) == true { return 52; }
+  let mut bad: String = string_new();
+  if dns_build_query("a..b", 1, &mut bad) == true { return 53; }
+  if dns_build_query("-bad.com", 1, &mut bad) == true { return 54; }
+  if dns_build_query("", 1, &mut bad) == true { return 55; }
+  if dns_parse_ipv4("192.168.0.1", &mut addr) == false { return 56; }
+  if addr.a != 192 { return 57; }
+  if addr.c != 0 { return 58; }
+  if dns_parse_ipv4("256.1.1.1", &mut addr) == true { return 59; }
+  if dns_parse_ipv4("1.2.3", &mut addr) == true { return 60; }
+  if dns_parse_ipv4("01.2.3.4", &mut addr) == true { return 61; }
+  if dns_parse_resolv_conf("# comment\nnameserver fd00::1\nnameserver 10.0.0.3\n", &mut addr) == false { return 62; }
+  if addr.a != 10 { return 63; }
+  if addr.d != 3 { return 64; }
+  // live /etc/resolv.conf: present on most systems, not required
+  let mut ns: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  if dns_nameserver(&mut ns) == true {
+    if ns.a < 0 { return 65; }
+    if ns.a > 255 { return 66; }
+  }
+  // ---- DNS live loopback: fake server thread + resolver ----
+  let mut probe: UdpSocket = udp_socket_new();
+  if udp_bind(&mut probe, 0) == false { return 67; }
+  let dns_port: i64 = udp_port(&probe);
+  if dns_port <= 0 { return 68; }
+  if udp_close(&mut probe) == false { return 69; }
+  let mut t: Thread = thread_empty();
+  t = thread_wrap(thread_spawn(dns_worker, dns_port));
+  let slept: i64 = thread_sleep_ms(50);
+  let mut resolved: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  if dns_resolve_a_server("pirbaba.test", &loopback, dns_port, &mut resolved) == false { return 70; }
+  if resolved.a != 127 { return 71; }
+  if resolved.d != 99 { return 72; }
+  let joined: Option<i64> = thread_join(&mut t);
+  match joined {
+    Some(v) => { if v != 42 { return 73; } },
+    None => { return 74; }
+  }
+  // ---- TLS wire format: record build/parse ----
+  if tls_supported() == false { return 75; }
+  let mut payload: String = string_new();
+  let pp: bool = string_push_str(&mut payload, "hi");
+  let mut rec: String = string_new();
+  if tls_record_build(22, 771, &payload, &mut rec) == false { return 76; }
+  if string_len(&rec) != 7 { return 77; }
+  if byte_at(&rec, 0) != 22 { return 78; }
+  if byte_at(&rec, 4) != 2 { return 79; }
+  let mut ctype: i64 = 0;
+  let mut ver: i64 = 0;
+  let mut plen: i64 = 0;
+  if tls_record_parse(&rec, &mut ctype, &mut ver, &mut plen) == false { return 80; }
+  if ctype != 22 { return 81; }
+  if ver != 771 { return 82; }
+  if plen != 2 { return 83; }
+  let mut badrec: String = string_new();
+  if tls_record_build(99, 771, &payload, &mut badrec) == true { return 84; }
+  // ---- TLS ClientHello builder ----
+  let mut random: String = string_new();
+  let mut session: String = string_new();
+  let mut keyshare: String = string_new();
+  let mut i: i64 = 0;
+  while i < 32 {
+    let p1: i64 = pushb(&mut random, i);
+    let p2: i64 = pushb(&mut session, i + 32);
+    let p3: i64 = pushb(&mut keyshare, i + 64);
+    i = i + 1;
+  }
+  let mut hello: String = string_new();
+  if tls_build_client_hello("example.com", &random, &session, &keyshare, &mut hello) == false { return 85; }
+  if string_len(&hello) != 197 { return 86; }
+  if byte_at(&hello, 0) != 22 { return 87; }
+  if byte_at(&hello, 5) != 1 { return 88; }
+  if tls_record_parse(&hello, &mut ctype, &mut ver, &mut plen) == false { return 89; }
+  if plen != 192 { return 90; }
+  let mut hello2: String = string_new();
+  if tls_build_client_hello("", &random, &session, &keyshare, &mut hello2) == false { return 91; }
+  if string_len(&hello2) != 177 { return 92; }
+  // ---- TLS ServerHello parser (synthetic TLS 1.3) ----
+  let mut sh: String = string_new();
+  let h1: i64 = pushb(&mut sh, 22);
+  let h2: i64 = pushb(&mut sh, 3);
+  let h3: i64 = pushb(&mut sh, 3);
+  let h4: i64 = pushb(&mut sh, 0);
+  let h5: i64 = pushb(&mut sh, 90);
+  let h6: i64 = pushb(&mut sh, 2);
+  let h7: i64 = pushb(&mut sh, 0);
+  let h8: i64 = pushb(&mut sh, 0);
+  let h9: i64 = pushb(&mut sh, 86);
+  let h10: i64 = pushb(&mut sh, 3);
+  let h11: i64 = pushb(&mut sh, 3);
+  let mut j: i64 = 0;
+  while j < 32 {
+    let p4: i64 = pushb(&mut sh, 7);
+    j = j + 1;
+  }
+  let h12: i64 = pushb(&mut sh, 0);
+  let h13: i64 = pushb(&mut sh, 19);
+  let h14: i64 = pushb(&mut sh, 1);
+  let h15: i64 = pushb(&mut sh, 0);
+  let h16: i64 = pushb(&mut sh, 0);
+  let h17: i64 = pushb(&mut sh, 46);
+  let h18: i64 = pushb(&mut sh, 0);
+  let h19: i64 = pushb(&mut sh, 43);
+  let h20: i64 = pushb(&mut sh, 0);
+  let h21: i64 = pushb(&mut sh, 2);
+  let h22: i64 = pushb(&mut sh, 3);
+  let h23: i64 = pushb(&mut sh, 4);
+  let h24: i64 = pushb(&mut sh, 0);
+  let h25: i64 = pushb(&mut sh, 51);
+  let h26: i64 = pushb(&mut sh, 0);
+  let h27: i64 = pushb(&mut sh, 36);
+  let h28: i64 = pushb(&mut sh, 0);
+  let h29: i64 = pushb(&mut sh, 29);
+  let h30: i64 = pushb(&mut sh, 0);
+  let h31: i64 = pushb(&mut sh, 32);
+  let mut k: i64 = 0;
+  while k < 32 {
+    let p5: i64 = pushb(&mut sh, 9);
+    k = k + 1;
+  }
+  let mut version: i64 = 0;
+  let mut cipher: i64 = 0;
+  let mut group: i64 = 0;
+  if tls_parse_server_hello(&sh, &mut version, &mut cipher, &mut group) == false { return 93; }
+  if version != 772 { return 94; }
+  if cipher != 4865 { return 95; }
+  if group != 29 { return 96; }
+  // ---- TLS alert parser ----
+  let mut alert: String = string_new();
+  let a1: i64 = pushb(&mut alert, 21);
+  let a2: i64 = pushb(&mut alert, 3);
+  let a3: i64 = pushb(&mut alert, 3);
+  let a4: i64 = pushb(&mut alert, 0);
+  let a5: i64 = pushb(&mut alert, 2);
+  let a6: i64 = pushb(&mut alert, 2);
+  let a7: i64 = pushb(&mut alert, 40);
+  let mut level: i64 = 0;
+  let mut desc: i64 = 0;
+  if tls_parse_alert(&alert, &mut level, &mut desc) == false { return 97; }
+  if level != 2 { return 98; }
+  if desc != 40 { return 99; }
+  // ---- TLS session API: connect to closed port fails closed ----
+  let mut client: TlsClient = tls_client_new();
+  if tls_connect(&mut client, &loopback, 1, "example.com") == true { return 100; }
+  if tls_close(&mut client) == false { return 105; }
+  let mut probe2: UdpSocket = udp_socket_new();
+  if udp_bind(&mut probe2, 0) == false { return 102; }
+  let closed_port: i64 = udp_port(&probe2);
+  if udp_close(&mut probe2) == false { return 103; }
+  if tls_probe(&loopback, closed_port, "example.com", &mut version, &mut cipher) == true { return 104; }
+  return 42;
+}

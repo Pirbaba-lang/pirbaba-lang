@@ -1,4 +1,4 @@
-// Step42 stackless async Banglish: poll/waker executor, interleave 1,2,3,4.
+// stackless async Banglish: poll/waker executor, interleave 1,2,3,4.
 ekshathe kaj worker(tag: songkhya, base: songkhya) -> songkhya {
   dhoro a: songkhya = opekkha chharo();
   onirapod {

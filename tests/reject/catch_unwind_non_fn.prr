@@ -1,4 +1,4 @@
-// step46: catch_unwind needs a fn() -> i64 value.
+// catch_unwind needs a fn() -> i64 value.
 fn main() -> i64 {
   let r: Result<i64, i64> = catch_unwind(42);
   return 0;

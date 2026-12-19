@@ -23,16 +23,16 @@ writer — no `as`/`ld` needed, and it compiles itself
 
 ```pirbaba
 fn main() -> i64 {
-  return 42;
+ return 42;
 }
 ```
 
 ```sh
-pirbaba main.prr app   # compile to ELF executable
-./app; echo $?         # 42
-pirbaba run main.prr   # compile + run (exit code propagates)
+pirbaba main.prr app # compile to ELF executable
+./app; echo $? # 42
+pirbaba run main.prr # compile + run (exit code propagates)
 pirbaba check main.prr # type/borrow check only
-pirbaba test main.prr  # pass on exit 0 or 42
+pirbaba test main.prr # pass on exit 0 or 42
 pirbaba fmt --write main.prr
 ```
 
@@ -65,35 +65,35 @@ command's language. Targets: `pirbaba build --target arm64|wasm`
 ## Language tour
 
 - Types: `i64`/`songkhya`/`সংখ্যা`, `bool`/`bul`/`বুল`, `&str`,
-  references `&T`/`&mut T`, arrays `[i64; N]` (bounds-checked),
-  struct/enum/match, `Option<T>`/`Result<T,E>` with `?`, generics
-  (monomorphized), traits + `impl` + methods, `&dyn Trait`.
+ references `&T`/`&mut T`, arrays `[i64; N]` (bounds-checked),
+ struct/enum/match, `Option<T>`/`Result<T,E>` with `?`, generics
+ (monomorphized), traits + `impl` + methods, `&dyn Trait`.
 - Safety (both compilers, trilingual diagnostics): type checking,
-  `mut` enforcement, borrow checking (shared XOR mutable, last-use
-  NLL release), move semantics, overflow/div-by-zero/bounds traps
-  (exit 101), explicit `unsafe` for raw pointers/syscalls.
+ `mut` enforcement, borrow checking (shared XOR mutable, last-use
+ NLL release), move semantics, overflow/div-by-zero/bounds traps
+ (exit 101), explicit `unsafe` for raw pointers/syscalls.
 - `defer` (block-scope LIFO), lifetime elision for one reference
-  parameter tied to the reference return.
+ parameter tied to the reference return.
 - Closures capture locals by copy, shared borrow, `&mut` borrow or
-  move (`move |...| -> T { ... }`): struct/enum/tuple/array/String/
-  Vec and `&T`/`&mut T` captures are borrow-checked in both
-  compilers; move closures may escape by return.
+ move (`move |...| -> T { ... }`): struct/enum/tuple/array/String/
+ Vec and `&T`/`&mut T` captures are borrow-checked in both
+ compilers; move closures may escape by return.
 - Modules: `use std;` / `byabohar std;` / `ব্যবহার std;`, `mod name;`.
-  Core std: Vec, String, Map, Box, io (print/println), file IO,
-  threads/atomics/mutex/channel — every public name trilingual.
+ Core std: Vec, String, Map, Box, io (print/println), file IO,
+ threads/atomics/mutex/channel — every public name trilingual.
 
 ```pirbaba
 use std;
 fn main() -> i64 {
-  println("hello / হ্যালো / hyalo");
-  return 42;
+ println("hello / হ্যালো / hyalo");
+ return 42;
 }
 ```
 
 ## Editor / LSP
 
 ```sh
-pirbaba lsp            # = pirbaba bhasha-server = pirbaba ভাষা-সার্ভার
+pirbaba lsp # = pirbaba bhasha-server = pirbaba ভাষা-সার্ভার
 ```
 
 stdio JSON-RPC language server: diagnostics (real compiler check,

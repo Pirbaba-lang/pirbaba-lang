@@ -1,4 +1,4 @@
-// step46 panic unwind: panic!/panic runs defer + Drop cleanup LIFO
+// panic unwind: panic!/panic runs defer + Drop cleanup LIFO
 // across frames; catch_unwind recovers Ok(value) / Err(panic_value).
 // Sequence log in runtime cell 7 (seq = seq*10+id), as drop_en.
 use std;

@@ -1,0 +1,38 @@
+// proof banglish: CFG loan liveness, disjoint field,
+// conditional move drop flag.
+kathamo P { x: songkhya, y: songkhya }
+kathamo Pahara { porichoy: songkhya }
+bastobayon FeleDao jonno Pahara {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod {
+      dhoro c: songkhya = runtime_ghor(7);
+      lekho64(c, 0, poro64(c, 0) * 10 + ami.porichoy);
+    }
+    ferot 0;
+  }
+}
+kaj krom() -> songkhya { onirapod { ferot poro64(runtime_ghor(7), 0); } }
+kaj mul() -> songkhya {
+  dhoro bodlano x: songkhya = 1;
+  dhoro r: &songkhya = &x;
+  dhoro bodlano y: songkhya = 0;
+  jodi x == 1 { x = 42; y = x; } nahole { y = *r; }
+  jodi y != 42 { ferot 1; }
+  dhoro bodlano p: P = P { x: 40, y: 1 };
+  dhoro px: &songkhya = &p.x;
+  dhoro py: &bodlano songkhya = &bodlano p.y;
+  *py = *py + 1;
+  jodi *px + p.y != 42 { ferot 2; }
+  dhoro bodlano n: songkhya = 0;
+  jodi sotto {
+    dhoro g: Pahara = Pahara { porichoy: 1 };
+    jodi n == 1 { dhoro h: Pahara = g; n = h.porichoy; }
+  }
+  jodi krom() != 1 { ferot 3; }
+  jodi sotto {
+    dhoro g: Pahara = Pahara { porichoy: 2 };
+    jodi n == 0 { dhoro h: Pahara = g; n = h.porichoy; }
+  }
+  jodi krom() != 12 { ferot 4; }
+  ferot 42;
+}

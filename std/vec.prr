@@ -81,7 +81,7 @@ fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   return true;
 }
 
-// step36 Drop: buffer freed at scope exit (template impl, all T;
+// Drop: buffer freed at scope exit (template impl, all T;
 // elements themselves are not dropped). Explicit vec_free first is
 // safe: it zeroes data, drop then frees null.
 impl Drop for Vec {
@@ -167,7 +167,7 @@ impl Drop for Vec {
   ফেরত সত্য;
 }
 
-// step36 ফেলেদাও: scope শেষে buffer মুক্ত (template impl, সব T)।
+// ফেলেদাও: scope শেষে buffer মুক্ত (template impl, সব T)।
 বাস্তবায়ন ফেলেদাও জন্য ভেক্টর {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.তথ্য); আমি.তথ্য = 0; আমি.পরিমাণ = 0; আমি.ধারণ = 0; ফেরত a; }
 }
@@ -251,12 +251,12 @@ kaj vektor_tolo_dhar<T>(v: &bodlano vektor<T>, dst: &bodlano T) -> bul {
   ferot sotto;
 }
 
-// step36 FeleDao: scope sheshe buffer mukto (template impl, shob T).
+// FeleDao: scope sheshe buffer mukto (template impl, shob T).
 bastobayon FeleDao jonno vektor {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.tottho); ami.tottho = 0; ami.poriman = 0; ami.dharon = 0; ferot a; }
 }
 
-// step46 Iterator chain (EN): lazy RangeIter/VecIter + eager map/filter
+// Iterator chain (EN): lazy RangeIter/VecIter + eager map/filter
 // adapters returning Vec (chain via vec_iter), fold/count/collect.
 // VecIter snapshots the Vec buffer pointer/length: do not mutate or
 // free the Vec while iterating (borrow is not tracked).
@@ -326,7 +326,7 @@ fn iter_collect<I: Iterator<Item = i64>>(it: &mut I) -> Vec<i64> {
   return out;
 }
 
-// step46 পুনরাবৃত্তি শৃঙ্খল (BN): অলস পরিসর/ভেক্টর পুনরাবৃত্তি + আগ্রহী
+// পুনরাবৃত্তি শৃঙ্খল (BN): অলস পরিসর/ভেক্টর পুনরাবৃত্তি + আগ্রহী
 // রূপান্তর/ছাঁকনি ভেক্টর ফেরত দেয় (ভেক্টর_পুনরাবৃত্তি_শুরু দিয়ে শৃঙ্খল),
 // ভাঁজ/গণনা/সংগ্রহ। ভেক্টর_পুনরাবৃত্তি buffer pointer/length snapshot নেয়:
 // চলাকালে ভেক্টর বদলানো/মুক্ত করা যাবে না (ধার tracked নয়)।
@@ -396,7 +396,7 @@ fn iter_collect<I: Iterator<Item = i64>>(it: &mut I) -> Vec<i64> {
   ফেরত out;
 }
 
-// step46 punorabritti chain (Banglish): lazy porisor/vektor punorabritti
+// punorabritti chain (Banglish): lazy porisor/vektor punorabritti
 // + eager rupantor/chhakni vektor ferot dey (vektor_punorabritti_shuru
 // diye chain), bhaj/gonona/songroho. vektor_punorabritti buffer
 // pointer/length snapshot ney: cholakale vektor bodlano/mukto kora

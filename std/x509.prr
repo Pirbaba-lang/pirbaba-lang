@@ -1,0 +1,4376 @@
+use crypto;
+decl unsafe fn x509_ipv6_parse(ctx: i64, text: i64, text_len: i64, out: i64) -> i64;
+// Pirbaba std: TLS X.509 chain verification (slice).
+// Pair with std/crypto.prr (crypto_*). Caller crypto_init's a
+// 262144-byte ctx first. The brief assigned crypto
+// ctx[0..200704), but the landed crypto actually uses up
+// to 252928, so this file keeps to ctx[262144..279040), above
+// the crypto ctx, to be
+// safe under either boundary: header 1KB, 40 cert records of
+// 320B (8 chain + 32 CA), then a 3000B PEM decode buffer.
+// If crypto shrinks to the briefed boundary, raising the PEM
+// cap is a one-constant change (x509_parse_ca).
+// No allocation, no globals, not reentrant on one ctx.
+//
+// Entry points:
+//   x509_set_host(ctx, host, host_len) -> 1, then
+//   x509_verify_chain(ctx, certs, certs_len, ca, ca_len, host)
+//     -> 1 accept, 0 reject. NOTE: the originally specified
+//     7-argument form cannot exist in Pirbaba (6-arg limit,
+//     verified on both compilers), so host_len moved to the
+//     x509_set_host setter, mirroring x509_set_now. The stored
+//     host is consumed (cleared) by verify_chain. If set_host
+//     was not called, host is read as NUL-terminated (scan
+//     capped at 255 bytes). Same limit split the RSA params
+//     call in crypto: crypto_rsa_params(ctx, n, nlen, e,
+//     elen) + crypto_rsa_sig_params(ctx, sig, siglen).
+//     certs: concatenated DER, leaf first, then intermediates.
+//     ca: PEM bundle (CERTIFICATE blocks; other block types
+//         skipped, text outside blocks ignored) or concatenated
+//         DER. Detected by first byte 0x30 = DER, else PEM.
+//     host: hostname or IPv4 literal bytes, not NUL terminated.
+//   x509_set_now(ctx, now_unix) -> 1. Pins validation time;
+//     negative clears back to clock_gettime(CLOCK_REALTIME).
+//   x509_leaf_key(ctx, leaf, leaf_len, out) -> key type or 0.
+//     out >= 8192B: store64(out,0)=type (1 RSA, 2 EC P-256,
+//     3 EC P-384), store64(out,1)=nlen or point len,
+//     store64(out,2)=elen (RSA) else 0; bytes at out+32 are
+//     modulus||exponent (RSA, leading zero stripped) or the
+//     uncompressed EC point 0x04||X||Y.
+//   x509_der_len(buf, len) -> total TLV length of a leading
+//     DER SEQUENCE fitting len, else -1.
+//
+// Accepted: sha256/384/512WithRSAEncryption, ecdsa-with-
+// SHA256/384/512, RSASSA-PSS (SHA-256/384/512, MGF1 same hash,
+// salt length = hash length, trailer 1; other PSS params
+// rejected). Keys: RSA 2048..8192 bit, EC P-256/P-384.
+// Enforced: strict DER (definite minimal lengths, single-byte
+// tags, exact consumption, no trailing garbage in certs or in
+// a DER CA bundle), validity of leaf, intermediates and trust
+// anchor, SAN hostname (case-insensitive, single-label
+// wildcard, no CN fallback) or IPv4 SAN iPAddress (dNSName
+// equal to the literal also accepted), issuer/subject DER Name
+// byte equality + signature at every link, final cert issued
+// by a bundle cert or byte-identical to one, basicConstraints
+// CA:TRUE required present on intermediates and required true
+// wherever present on an issuer, keyUsage keyCertSign when
+// present on an issuer, leaf EKU serverAuth/anyEKU when EKU
+// present, pathLenConstraint, duplicate-extension rejection,
+// unknown critical extensions rejected (whitelist: SKID, KU,
+// SAN, IAN, BC, CRLDP, certPolicies, AKID, EKU, AIA, SIA, SCT).
+// nameConstraints (2.5.29.30) is rejected whenever present:
+// it must be enforced and this slice does not enforce it.
+//
+// Limits / honest gaps: chain <= 8 certs, CA bundle <= 32
+// certs, PEM-decoded CA total <= 3000 bytes, cert <= 16MB.
+// Times must be UTCTime/GeneralizedTime ending in Z (numeric
+// offsets rejected; pre-1970 times rejected). IPv6 literal hosts unsupported (reject).
+// No revocation (CRL/OCSP), no policy processing (non-critical
+// policies ignored, critical policyConstraints /
+// inhibitAnyPolicy rejected as unknown-critical), no name
+// constraints, no Ed25519/DSA/RSA-PSS keys, EC point
+// on-curve check is left to crypto_ecdsa_* / the TLS layer.
+// Assumes crypto_rsa_params / crypto_ecdsa_params return 1 on
+// success, 0 on failure, like the verify calls.
+
+// ---- ctx scratch accessors ---------------------------------
+// header qwords: 0 now_set, 1 now, 2 tlv tag, 3 tlv content
+// len, 4 tlv header len, 5 algid consumed, 6 host ptr,
+// 7 host len, 8..9 clock buffer,
+// 10..13 parsed IPv4 bytes, 16..79 seen extension OID packs.
+unsafe fn x509_hdr_get(ctx: i64, f: i64) -> i64 {
+  return load64(ctx + 262144, f);
+}
+unsafe fn x509_hdr_set(ctx: i64, f: i64, v: i64) -> i64 {
+  store64(ctx + 262144, f, v);
+  return v;
+}
+unsafe fn x509_rec(ctx: i64, i: i64) -> i64 {
+  return ctx + 246272 + i * 320;
+}
+unsafe fn x509_rg(ctx: i64, i: i64, f: i64) -> i64 {
+  return load64(x509_rec(ctx, i), f);
+}
+unsafe fn x509_rs(ctx: i64, i: i64, f: i64, v: i64) -> i64 {
+  store64(x509_rec(ctx, i), f, v);
+  return v;
+}
+// record fields: 0 cert ptr, 1 cert len, 2 tbs ptr, 3 tbs len,
+// 4 sigalg oid ptr, 5 oid len, 6 params ptr, 7 params len,
+// 8 sig ptr, 9 sig len, 10 serial ptr, 11 serial len,
+// 12 issuer ptr, 13 issuer len, 14 subject ptr, 15 subj len,
+// 16 not_before, 17 not_after, 18 spki ptr, 19 spki len,
+// 20 key type, 21 key1 ptr (n or point), 22 key1 len,
+// 23 key2 ptr (e), 24 key2 len, 25 version (1..3),
+// 26 bc present, 27 bc ca, 28 pathlen (-1 none),
+// 29 ku present, 30 ku certSign, 31 eku present, 32 eku ok,
+// 33 san present, 34 san content ptr, 35 san content len,
+// 36 sig hash (256/384/512), 37 sig mode (0 RSA, 1 PSS,
+// 2 ECDSA), 38 sigalg params present.
+
+unsafe fn x509_b(p: i64, i: i64) -> i64 { return load8(p, i); }
+
+unsafe fn x509_mem_eq(a: i64, b: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < len {
+    if load8(a, i) != load8(b, i) { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn x509_mem_eq_str(p: i64, len: i64, s: &str) -> i64 {
+  if len != s.len() { return 0; }
+  return x509_mem_eq(p, str_ptr(s), len);
+}
+// OID identity by packed bytes: first 5 content bytes and the
+// rest, each packed base-256 starting from 1 (length implicit).
+unsafe fn x509_oid_pack(p: i64, off: i64, len: i64) -> i64 {
+  if len <= 0 { return 0; }
+  let mut h: i64 = 1;
+  let mut i: i64 = 0;
+  while i < len {
+    h = h * 256 + load8(p, off + i);
+    i = i + 1;
+  }
+  return h;
+}
+unsafe fn x509_oid_is(p: i64, len: i64, a: i64, b: i64) -> i64 {
+  if len > 14 { return 0; }
+  let mut first: i64 = len;
+  if first > 5 { first = 5; }
+  if x509_oid_pack(p, 0, first) != a { return 0; }
+  if x509_oid_pack(p, 5, len - 5) != b { return 0; }
+  return 1;
+}
+unsafe fn x509_oid_valid(p: i64, len: i64) -> i64 {
+  if len < 1 { return 0; }
+  if len > 32 { return 0; }
+  if load8(p, len - 1) >= 128 { return 0; }
+  let mut arc_start: i64 = 1;
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(p, i);
+    if arc_start == 1 {
+      if c == 128 { return 0; }
+    }
+    if c >= 128 { arc_start = 0; }
+    if c < 128 { arc_start = 1; }
+    i = i + 1;
+  }
+  return 1;
+}
+
+// ---- DER TLV ------------------------------------------------
+// Parses one TLV at p bounded by end. Returns total length or
+// -1; tag/content-len/header-len land in header qwords 2/3/4.
+// Definite minimal lengths only; indefinite rejected.
+unsafe fn x509_tlv(ctx: i64, p: i64, end: i64) -> i64 {
+  if p < 0 { return 0 - 1; }
+  if end - p < 2 { return 0 - 1; }
+  let tag: i64 = load8(p, 0);
+  if tag % 32 == 31 { return 0 - 1; }
+  let lb: i64 = load8(p, 1);
+  let mut hdr: i64 = 2;
+  let mut clen: i64 = lb;
+  if lb == 128 { return 0 - 1; }
+  if lb > 128 {
+    let n: i64 = lb - 128;
+    if n > 4 { return 0 - 1; }
+    if end - p < 2 + n { return 0 - 1; }
+    if load8(p, 2) == 0 { return 0 - 1; }
+    clen = 0;
+    let mut i: i64 = 0;
+    while i < n {
+      clen = clen * 256 + load8(p, 2 + i);
+      if clen > 16777216 { return 0 - 1; }
+      i = i + 1;
+    }
+    if clen < 128 { return 0 - 1; }
+    hdr = 2 + n;
+  }
+  if clen > end - p - hdr { return 0 - 1; }
+  let s1: i64 = x509_hdr_set(ctx, 2, tag);
+  let s2: i64 = x509_hdr_set(ctx, 3, clen);
+  let s3: i64 = x509_hdr_set(ctx, 4, hdr);
+  return hdr + clen;
+}
+unsafe fn x509_der_len(buf: i64, len: i64) -> i64 {
+  if buf == 0 { return 0 - 1; }
+  if len < 2 { return 0 - 1; }
+  if load8(buf, 0) != 48 { return 0 - 1; }
+  let lb: i64 = load8(buf, 1);
+  let mut hdr: i64 = 2;
+  let mut clen: i64 = lb;
+  if lb == 128 { return 0 - 1; }
+  if lb > 128 {
+    let n: i64 = lb - 128;
+    if n > 4 { return 0 - 1; }
+    if len < 2 + n { return 0 - 1; }
+    if load8(buf, 2) == 0 { return 0 - 1; }
+    clen = 0;
+    let mut i: i64 = 0;
+    while i < n {
+      clen = clen * 256 + load8(buf, 2 + i);
+      if clen > 16777216 { return 0 - 1; }
+      i = i + 1;
+    }
+    if clen < 128 { return 0 - 1; }
+    hdr = 2 + n;
+  }
+  if clen > len - hdr { return 0 - 1; }
+  return hdr + clen;
+}
+// Small non-negative INTEGER content value, -1 if invalid.
+unsafe fn x509_int_val(p: i64, len: i64) -> i64 {
+  if len < 1 { return 0 - 1; }
+  if len > 4 { return 0 - 1; }
+  if load8(p, 0) >= 128 { return 0 - 1; }
+  if len > 1 {
+    if load8(p, 0) == 0 {
+      if load8(p, 1) < 128 { return 0 - 1; }
+    }
+  }
+  let mut v: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    v = v * 256 + load8(p, i);
+    i = i + 1;
+  }
+  return v;
+}
+// Minimal non-negative INTEGER content (serial, RSA n/e).
+unsafe fn x509_int_minimal(p: i64, len: i64) -> i64 {
+  if len < 1 { return 0; }
+  if load8(p, 0) >= 128 { return 0; }
+  if len > 1 {
+    if load8(p, 0) == 0 {
+      if load8(p, 1) < 128 { return 0; }
+    }
+  }
+  return 1;
+}
+
+// ---- time ---------------------------------------------------
+unsafe fn x509_num(p: i64, off: i64, n: i64) -> i64 {
+  let mut v: i64 = 0;
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, off + i);
+    if c < 48 { return 0 - 1; }
+    if c > 57 { return 0 - 1; }
+    v = v * 10 + c - 48;
+    i = i + 1;
+  }
+  return v;
+}
+// UTCTime (tag 23, 13 bytes) / GeneralizedTime (tag 24, 15
+// bytes), Z suffix required. Returns unix seconds or -1.
+unsafe fn x509_time(p: i64, len: i64, tag: i64) -> i64 {
+  let mut year: i64 = 0;
+  let mut off: i64 = 0;
+  if tag == 23 {
+    if len != 13 { return 0 - 1; }
+    if load8(p, 12) != 90 { return 0 - 1; }
+    let yy: i64 = x509_num(p, 0, 2);
+    if yy < 0 { return 0 - 1; }
+    if yy < 50 { year = 2000 + yy; }
+    if yy >= 50 { year = 1900 + yy; }
+    off = 2;
+  }
+  if tag == 24 {
+    if len != 15 { return 0 - 1; }
+    if load8(p, 14) != 90 { return 0 - 1; }
+    year = x509_num(p, 0, 4);
+    if year < 0 { return 0 - 1; }
+    off = 4;
+  }
+  if off == 0 { return 0 - 1; }
+  let mon: i64 = x509_num(p, off, 2);
+  let day: i64 = x509_num(p, off + 2, 2);
+  let hh: i64 = x509_num(p, off + 4, 2);
+  let mm: i64 = x509_num(p, off + 6, 2);
+  let ss: i64 = x509_num(p, off + 8, 2);
+  if mon < 1 { return 0 - 1; }
+  if mon > 12 { return 0 - 1; }
+  if hh < 0 { return 0 - 1; }
+  if hh > 23 { return 0 - 1; }
+  if mm < 0 { return 0 - 1; }
+  if mm > 59 { return 0 - 1; }
+  if ss < 0 { return 0 - 1; }
+  if ss > 59 { return 0 - 1; }
+  let mut dim: i64 = 31;
+  if mon == 4 { dim = 30; }
+  if mon == 6 { dim = 30; }
+  if mon == 9 { dim = 30; }
+  if mon == 11 { dim = 30; }
+  if mon == 2 {
+    dim = 28;
+    if year % 4 == 0 {
+      if year % 100 != 0 { dim = 29; }
+      if year % 400 == 0 { dim = 29; }
+    }
+  }
+  if day < 1 { return 0 - 1; }
+  if day > dim { return 0 - 1; }
+  let mut y: i64 = year;
+  if mon <= 2 { y = y - 1; }
+  let era: i64 = y / 400;
+  let yoe: i64 = y - era * 400;
+  let mut mp: i64 = mon + 9;
+  if mon > 2 { mp = mon - 3; }
+  let doy: i64 = (153 * mp + 2) / 5 + day - 1;
+  let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  let days: i64 = era * 146097 + doe - 719468;
+  return days * 86400 + hh * 3600 + mm * 60 + ss;
+}
+unsafe fn x509_set_now(ctx: i64, now_unix: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if now_unix < 0 {
+    let s0: i64 = x509_hdr_set(ctx, 0, 0);
+    return 1;
+  }
+  let s1: i64 = x509_hdr_set(ctx, 1, now_unix);
+  let s2: i64 = x509_hdr_set(ctx, 0, 1);
+  return 1;
+}
+unsafe fn x509_now(ctx: i64) -> i64 {
+  if x509_hdr_get(ctx, 0) == 1 { return x509_hdr_get(ctx, 1); }
+  let tp: i64 = ctx + 262144 + 64;
+  let r: i64 = syscall(228, 0, tp, 0);
+  if r != 0 { return 0 - 1; }
+  return load64(tp, 0);
+}
+
+// ---- names / DNS --------------------------------------------
+unsafe fn x509_name_valid(ctx: i64, p: i64, len: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  while q < end {
+    let st: i64 = x509_tlv(ctx, q, end);
+    if st < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 49 { return 0; }
+    if x509_hdr_get(ctx, 3) == 0 { return 0; }
+    let mut r: i64 = q + x509_hdr_get(ctx, 4);
+    let rend: i64 = q + st;
+    while r < rend {
+      let at: i64 = x509_tlv(ctx, r, rend);
+      if at < 0 { return 0; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0; }
+      let mut s: i64 = r + x509_hdr_get(ctx, 4);
+      let send: i64 = r + at;
+      let ot: i64 = x509_tlv(ctx, s, send);
+      if ot < 0 { return 0; }
+      if x509_hdr_get(ctx, 2) != 6 { return 0; }
+      if x509_oid_valid(s + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3)) == 0 {
+        return 0;
+      }
+      s = s + ot;
+      let vt: i64 = x509_tlv(ctx, s, send);
+      if vt < 0 { return 0; }
+      s = s + vt;
+      if s != send { return 0; }
+      r = r + at;
+    }
+    if r != rend { return 0; }
+    q = q + st;
+  }
+  if q != end { return 0; }
+  return 1;
+}
+unsafe fn x509_is_alnum(c: i64) -> i64 {
+  if c >= 48 {
+    if c <= 57 { return 1; }
+  }
+  if c >= 65 {
+    if c <= 90 { return 1; }
+  }
+  if c >= 97 {
+    if c <= 122 { return 1; }
+  }
+  return 0;
+}
+// DNS name syntax; wild=1 allows a leading "*." label only.
+unsafe fn x509_dns_valid(p: i64, len: i64, wild: i64) -> i64 {
+  if len < 1 { return 0; }
+  if len > 253 { return 0; }
+  let mut label_len: i64 = 0;
+  let mut label_start: i64 = 0;
+  let mut labels: i64 = 0;
+  let mut i: i64 = 0;
+  while i <= len {
+    let mut c: i64 = 46;
+    if i < len { c = load8(p, i); }
+    if c == 46 {
+      if label_len < 1 { return 0; }
+      if label_len > 63 { return 0; }
+      let first: i64 = load8(p, label_start);
+      let last: i64 = load8(p, i - 1);
+      if first == 42 {
+        if wild == 0 { return 0; }
+        if labels != 0 { return 0; }
+        if label_len != 1 { return 0; }
+        if i == len { return 0; }
+      }
+      if first == 45 { return 0; }
+      if last == 45 { return 0; }
+      labels = labels + 1;
+      label_len = 0;
+      label_start = i + 1;
+    }
+    if c != 46 {
+      if x509_is_alnum(c) == 0 {
+        if c != 45 {
+          if c != 42 { return 0; }
+          if wild == 0 { return 0; }
+        }
+      }
+      label_len = label_len + 1;
+    }
+    i = i + 1;
+  }
+  if labels < 1 { return 0; }
+  return 1;
+}
+unsafe fn x509_lower(c: i64) -> i64 {
+  if c >= 65 {
+    if c <= 90 { return c + 32; }
+  }
+  return c;
+}
+unsafe fn x509_ci_eq(a: i64, aoff: i64, alen: i64, b: i64, boff: i64, blen: i64) -> i64 {
+  if alen != blen { return 0; }
+  let mut i: i64 = 0;
+  while i < alen {
+    if x509_lower(load8(a, aoff + i)) != x509_lower(load8(b, boff + i)) {
+      return 0;
+    }
+    i = i + 1;
+  }
+  return 1;
+}
+// IPv4 literal parse; bytes land in header qwords 10..13.
+unsafe fn x509_ipv4(ctx: i64, p: i64, len: i64) -> i64 {
+  let mut part: i64 = 0;
+  let mut val: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut lead_zero: i64 = 0;
+  let mut i: i64 = 0;
+  while i <= len {
+    let mut c: i64 = 46;
+    if i < len { c = load8(p, i); }
+    if c == 46 {
+      if digits < 1 { return 0; }
+      if digits > 3 { return 0; }
+      if val > 255 { return 0; }
+      if lead_zero == 1 {
+        if digits > 1 { return 0; }
+      }
+      if part > 3 { return 0; }
+      let s: i64 = x509_hdr_set(ctx, 10 + part, val);
+      part = part + 1;
+      val = 0;
+      digits = 0;
+      lead_zero = 0;
+    }
+    if c != 46 {
+      if c < 48 { return 0; }
+      if c > 57 { return 0; }
+      if digits == 0 {
+        if c == 48 { lead_zero = 1; }
+      }
+      val = val * 10 + c - 48;
+      digits = digits + 1;
+      if digits > 3 { return 0; }
+    }
+    i = i + 1;
+  }
+  if part != 4 { return 0; }
+  return 1;
+}
+
+// ---- algorithm identifiers ----------------------------------
+// Hash AlgorithmIdentifier at p; returns 256/384/512 or 0,
+// consumed TLV length in header qword 5.
+unsafe fn x509_hash_algid(ctx: i64, p: i64, end: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, end);
+  if total < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let s5: i64 = x509_hdr_set(ctx, 5, total);
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let qend: i64 = p + total;
+  let ot: i64 = x509_tlv(ctx, q, qend);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  let op: i64 = q + x509_hdr_get(ctx, 4);
+  let olen: i64 = x509_hdr_get(ctx, 3);
+  let mut hash: i64 = 0;
+  if x509_oid_is(op, olen, 1514081354085, 4345561601) == 1 { hash = 256; }
+  if x509_oid_is(op, olen, 1514081354085, 4345561602) == 1 { hash = 384; }
+  if x509_oid_is(op, olen, 1514081354085, 4345561603) == 1 { hash = 512; }
+  if hash == 0 { return 0; }
+  q = q + ot;
+  if q < qend {
+    let pt: i64 = x509_tlv(ctx, q, qend);
+    if pt < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 5 { return 0; }
+    if x509_hdr_get(ctx, 3) != 0 { return 0; }
+    q = q + pt;
+  }
+  if q != qend { return 0; }
+  return hash;
+}
+// MGF AlgorithmIdentifier; returns MGF1 hash or 0, consumed in
+// header qword 5.
+unsafe fn x509_mgf_algid(ctx: i64, p: i64, end: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, end);
+  if total < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let s5: i64 = x509_hdr_set(ctx, 5, total);
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let qend: i64 = p + total;
+  let ot: i64 = x509_tlv(ctx, q, qend);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  if x509_oid_is(q + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                 1282153154295, 4513136904) == 0 { return 0; }
+  q = q + ot;
+  let hash: i64 = x509_hash_algid(ctx, q, qend);
+  if hash == 0 { return 0; }
+  q = q + x509_hdr_get(ctx, 5);
+  if q != qend { return 0; }
+  let s6: i64 = x509_hdr_set(ctx, 5, total);
+  return hash;
+}
+// RSASSA-PSS-params content p..p+len; sets record hash.
+unsafe fn x509_pss_params(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let end: i64 = p + len;
+  let mut q: i64 = p;
+  let mut last_tag: i64 = 159;
+  let mut hash: i64 = 0;
+  let mut mgf_hash: i64 = 0;
+  let mut salt: i64 = 20;
+  let mut trailer: i64 = 1;
+  while q < end {
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    if tag <= last_tag { return 0; }
+    if tag > 163 { return 0; }
+    last_tag = tag;
+    let cp: i64 = q + x509_hdr_get(ctx, 4);
+    let clen: i64 = x509_hdr_get(ctx, 3);
+    if tag == 160 {
+      hash = x509_hash_algid(ctx, cp, cp + clen);
+      if hash == 0 { return 0; }
+      if x509_hdr_get(ctx, 5) != clen { return 0; }
+    }
+    if tag == 161 {
+      mgf_hash = x509_mgf_algid(ctx, cp, cp + clen);
+      if mgf_hash == 0 { return 0; }
+      if x509_hdr_get(ctx, 5) != clen { return 0; }
+    }
+    if tag == 162 {
+      let it: i64 = x509_tlv(ctx, cp, cp + clen);
+      if it != clen { return 0; }
+      if x509_hdr_get(ctx, 2) != 2 { return 0; }
+      salt = x509_int_val(cp + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3));
+      if salt < 0 { return 0; }
+    }
+    if tag == 163 {
+      let it: i64 = x509_tlv(ctx, cp, cp + clen);
+      if it != clen { return 0; }
+      if x509_hdr_get(ctx, 2) != 2 { return 0; }
+      trailer = x509_int_val(cp + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3));
+      if trailer < 0 { return 0; }
+    }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  if hash == 0 { return 0; }
+  if mgf_hash != hash { return 0; }
+  if salt != hash / 8 { return 0; }
+  if trailer != 1 { return 0; }
+  let s: i64 = x509_rs(ctx, rec, 36, hash);
+  return 1;
+}
+// Signature AlgorithmIdentifier TLV at p len bytes; fills
+// record fields 4..7, 36..38. Returns 1 if supported.
+unsafe fn x509_sig_alg(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let ot: i64 = x509_tlv(ctx, q, end);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  let op: i64 = q + x509_hdr_get(ctx, 4);
+  let olen: i64 = x509_hdr_get(ctx, 3);
+  if x509_oid_valid(op, olen) == 0 { return 0; }
+  let s4: i64 = x509_rs(ctx, rec, 4, op);
+  let s5: i64 = x509_rs(ctx, rec, 5, olen);
+  q = q + ot;
+  let s38: i64 = x509_rs(ctx, rec, 38, 0);
+  let mut params_tag: i64 = 0 - 1;
+  let mut params_cp: i64 = 0;
+  let mut params_clen: i64 = 0;
+  if q < end {
+    let pt: i64 = x509_tlv(ctx, q, end);
+    if pt < 0 { return 0; }
+    params_tag = x509_hdr_get(ctx, 2);
+    params_cp = q + x509_hdr_get(ctx, 4);
+    params_clen = x509_hdr_get(ctx, 3);
+    let s6: i64 = x509_rs(ctx, rec, 6, q);
+    let s7: i64 = x509_rs(ctx, rec, 7, pt);
+    let s8: i64 = x509_rs(ctx, rec, 38, 1);
+    q = q + pt;
+  }
+  if q != end { return 0; }
+  let mut mode: i64 = 0 - 1;
+  let mut hash: i64 = 0;
+  if x509_oid_is(op, olen, 1282153154295, 4513136907) == 1 {
+    mode = 0; hash = 256;
+  }
+  if x509_oid_is(op, olen, 1282153154295, 4513136908) == 1 {
+    mode = 0; hash = 384;
+  }
+  if x509_oid_is(op, olen, 1282153154295, 4513136909) == 1 {
+    mode = 0; hash = 512;
+  }
+  if x509_oid_is(op, olen, 1282153154295, 4513136906) == 1 {
+    mode = 1;
+  }
+  if x509_oid_is(op, olen, 1282153172541, 17040130) == 1 {
+    mode = 2; hash = 256;
+  }
+  if x509_oid_is(op, olen, 1282153172541, 17040131) == 1 {
+    mode = 2; hash = 384;
+  }
+  if x509_oid_is(op, olen, 1282153172541, 17040132) == 1 {
+    mode = 2; hash = 512;
+  }
+  if mode < 0 { return 0; }
+  if mode == 1 {
+    if params_tag != 48 { return 0; }
+    if x509_pss_params(ctx, rec, params_cp, params_clen) == 0 {
+      return 0;
+    }
+  }
+  if mode != 1 {
+    if params_tag >= 0 {
+      if params_tag != 5 { return 0; }
+      if params_clen != 0 { return 0; }
+    }
+    let sh: i64 = x509_rs(ctx, rec, 36, hash);
+  }
+  let sm: i64 = x509_rs(ctx, rec, 37, mode);
+  return 1;
+}
+
+// ---- subjectPublicKeyInfo -----------------------------------
+unsafe fn x509_spki(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let at: i64 = x509_tlv(ctx, q, end);
+  if at < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut aq: i64 = q + x509_hdr_get(ctx, 4);
+  let aend: i64 = q + at;
+  let ot: i64 = x509_tlv(ctx, aq, aend);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  let op: i64 = aq + x509_hdr_get(ctx, 4);
+  let olen: i64 = x509_hdr_get(ctx, 3);
+  aq = aq + ot;
+  let mut params_tag: i64 = 0 - 1;
+  let mut params_cp: i64 = 0;
+  let mut params_clen: i64 = 0;
+  if aq < aend {
+    let pt: i64 = x509_tlv(ctx, aq, aend);
+    if pt < 0 { return 0; }
+    params_tag = x509_hdr_get(ctx, 2);
+    params_cp = aq + x509_hdr_get(ctx, 4);
+    params_clen = x509_hdr_get(ctx, 3);
+    aq = aq + pt;
+  }
+  if aq != aend { return 0; }
+  q = q + at;
+  let bt: i64 = x509_tlv(ctx, q, end);
+  if bt < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  if x509_hdr_get(ctx, 3) < 1 { return 0; }
+  let bp: i64 = q + x509_hdr_get(ctx, 4);
+  let blen: i64 = x509_hdr_get(ctx, 3);
+  if load8(bp, 0) != 0 { return 0; }
+  q = q + bt;
+  if q != end { return 0; }
+  if x509_oid_is(op, olen, 1282153154295, 4513136897) == 1 {
+    if params_tag >= 0 {
+      if params_tag != 5 { return 0; }
+      if params_clen != 0 { return 0; }
+    }
+    let kp: i64 = bp + 1;
+    let klen: i64 = blen - 1;
+    let kt: i64 = x509_tlv(ctx, kp, kp + klen);
+    if kt != klen { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    let mut r: i64 = kp + x509_hdr_get(ctx, 4);
+    let rend: i64 = kp + klen;
+    let nt: i64 = x509_tlv(ctx, r, rend);
+    if nt < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 2 { return 0; }
+    let mut np: i64 = r + x509_hdr_get(ctx, 4);
+    let mut nlen: i64 = x509_hdr_get(ctx, 3);
+    if x509_int_minimal(np, nlen) == 0 { return 0; }
+    if nlen > 1 {
+      if load8(np, 0) == 0 { np = np + 1; nlen = nlen - 1; }
+    }
+    if nlen < 256 { return 0; }
+    if nlen > 1024 { return 0; }
+    if load8(np, nlen - 1) % 2 == 0 { return 0; }
+    let mut bits: i64 = (nlen - 1) * 8;
+    let mut top: i64 = load8(np, 0);
+    while top > 0 { bits = bits + 1; top = top / 2; }
+    if bits < 2048 { return 0; }
+    r = r + nt;
+    let et: i64 = x509_tlv(ctx, r, rend);
+    if et < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 2 { return 0; }
+    let mut ep: i64 = r + x509_hdr_get(ctx, 4);
+    let mut elen: i64 = x509_hdr_get(ctx, 3);
+    if x509_int_minimal(ep, elen) == 0 { return 0; }
+    if elen > 1 {
+      if load8(ep, 0) == 0 { ep = ep + 1; elen = elen - 1; }
+    }
+    if elen < 1 { return 0; }
+    if elen > 8 { return 0; }
+    if load8(ep, elen - 1) % 2 == 0 { return 0; }
+    let eval: i64 = x509_int_val(ep, elen);
+    if elen <= 4 {
+      if eval < 3 { return 0; }
+    }
+    r = r + et;
+    if r != rend { return 0; }
+    let s20: i64 = x509_rs(ctx, rec, 20, 1);
+    let s21: i64 = x509_rs(ctx, rec, 21, np);
+    let s22: i64 = x509_rs(ctx, rec, 22, nlen);
+    let s23: i64 = x509_rs(ctx, rec, 23, ep);
+    let s24: i64 = x509_rs(ctx, rec, 24, elen);
+    return 1;
+  }
+  if x509_oid_is(op, olen, 1282153172541, 66049) == 1 {
+    if params_tag != 6 { return 0; }
+    let mut ktype: i64 = 0;
+    let mut want: i64 = 0;
+    if x509_oid_is(params_cp, params_clen, 1282153172541, 16974087) == 1 {
+      ktype = 2; want = 65;
+    }
+    if x509_oid_is(params_cp, params_clen, 1286359744546, 0) == 1 {
+      ktype = 3; want = 97;
+    }
+    if ktype == 0 { return 0; }
+    if blen - 1 != want { return 0; }
+    if load8(bp, 1) != 4 { return 0; }
+    let s20: i64 = x509_rs(ctx, rec, 20, ktype);
+    let s21: i64 = x509_rs(ctx, rec, 21, bp + 1);
+    let s22: i64 = x509_rs(ctx, rec, 22, want);
+    let s23: i64 = x509_rs(ctx, rec, 23, 0);
+    let s24: i64 = x509_rs(ctx, rec, 24, 0);
+    return 1;
+  }
+  return 0;
+}
+
+// ---- extensions ---------------------------------------------
+unsafe fn x509_ext_bc(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let mut ca: i64 = 0;
+  let mut pathlen: i64 = 0 - 1;
+  if q < end {
+    let bt: i64 = x509_tlv(ctx, q, end);
+    if bt < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) == 1 {
+      if x509_hdr_get(ctx, 3) != 1 { return 0; }
+      let v: i64 = load8(q + x509_hdr_get(ctx, 4), 0);
+      if v == 255 { ca = 1; }
+      if v != 0 {
+        if v != 255 { return 0; }
+      }
+      q = q + bt;
+    }
+  }
+  if q < end {
+    let it: i64 = x509_tlv(ctx, q, end);
+    if it < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 2 { return 0; }
+    pathlen = x509_int_val(q + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3));
+    if pathlen < 0 { return 0; }
+    q = q + it;
+  }
+  if q != end { return 0; }
+  if ca == 0 {
+    if pathlen >= 0 { return 0; }
+  }
+  let s26: i64 = x509_rs(ctx, rec, 26, 1);
+  let s27: i64 = x509_rs(ctx, rec, 27, ca);
+  let s28: i64 = x509_rs(ctx, rec, 28, pathlen);
+  return 1;
+}
+unsafe fn x509_ext_ku(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  let cp: i64 = p + x509_hdr_get(ctx, 4);
+  let clen: i64 = x509_hdr_get(ctx, 3);
+  if clen < 2 { return 0; }
+  let unused: i64 = load8(cp, 0);
+  if unused > 7 { return 0; }
+  let last: i64 = load8(cp, clen - 1);
+  if last == 0 { return 0; }
+  let mut mask: i64 = 1;
+  let mut i: i64 = 0;
+  while i < unused { mask = mask * 2; i = i + 1; }
+  if last % mask != 0 { return 0; }
+  let mut cert_sign: i64 = 0;
+  if clen >= 2 {
+    cert_sign = (load8(cp, 1) / 4) % 2;
+  }
+  let s29: i64 = x509_rs(ctx, rec, 29, 1);
+  let s30: i64 = x509_rs(ctx, rec, 30, cert_sign);
+  return 1;
+}
+unsafe fn x509_ext_eku(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  if q >= end { return 0; }
+  let mut ok: i64 = 0;
+  while q < end {
+    let ot: i64 = x509_tlv(ctx, q, end);
+    if ot < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 6 { return 0; }
+    let op: i64 = q + x509_hdr_get(ctx, 4);
+    let olen: i64 = x509_hdr_get(ctx, 3);
+    if x509_oid_valid(op, olen) == 0 { return 0; }
+    if x509_oid_is(op, olen, 1284295951621, 17236737) == 1 { ok = 1; }
+    if x509_oid_is(op, olen, 5722940672, 0) == 1 { ok = 1; }
+    q = q + ot;
+  }
+  if q != end { return 0; }
+  let s31: i64 = x509_rs(ctx, rec, 31, 1);
+  let s32: i64 = x509_rs(ctx, rec, 32, ok);
+  return 1;
+}
+unsafe fn x509_ext_san(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let cp: i64 = p + x509_hdr_get(ctx, 4);
+  let clen: i64 = x509_hdr_get(ctx, 3);
+  if clen == 0 { return 0; }
+  let mut q: i64 = cp;
+  let end: i64 = p + len;
+  while q < end {
+    let gt: i64 = x509_tlv(ctx, q, end);
+    if gt < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let gp: i64 = q + x509_hdr_get(ctx, 4);
+    let glen: i64 = x509_hdr_get(ctx, 3);
+    let mut tag_ok: i64 = 0;
+    if tag >= 128 {
+      if tag <= 136 { tag_ok = 1; }
+    }
+    if tag == 164 { tag_ok = 1; }
+    if tag_ok == 0 { return 0; }
+    if tag == 130 {
+      if x509_dns_valid(gp, glen, 1) == 0 { return 0; }
+    }
+    if tag == 135 {
+      if glen != 4 {
+        if glen != 16 { return 0; }
+      }
+    }
+    q = q + gt;
+  }
+  if q != end { return 0; }
+  let s33: i64 = x509_rs(ctx, rec, 33, 1);
+  let s34: i64 = x509_rs(ctx, rec, 34, cp);
+  let s35: i64 = x509_rs(ctx, rec, 35, clen);
+  return 1;
+}
+// Extensions SEQUENCE content p..p+len.
+unsafe fn x509_exts(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let end: i64 = p + len;
+  let mut q: i64 = p;
+  let mut seen: i64 = 0;
+  if len == 0 { return 0; }
+  while q < end {
+    if seen >= 32 { return 0; }
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    let mut r: i64 = q + x509_hdr_get(ctx, 4);
+    let rend: i64 = q + t;
+    let ot: i64 = x509_tlv(ctx, r, rend);
+    if ot < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 6 { return 0; }
+    let op: i64 = r + x509_hdr_get(ctx, 4);
+    let olen: i64 = x509_hdr_get(ctx, 3);
+    if x509_oid_valid(op, olen) == 0 { return 0; }
+    let mut first: i64 = olen;
+    if first > 5 { first = 5; }
+    let pack_a: i64 = x509_oid_pack(op, 0, first);
+    let mut tail: i64 = olen;
+    if tail > 12 { tail = 12; }
+    let pack_b: i64 = x509_oid_pack(op, 5, tail - 5) * 64 + olen;
+    let mut i: i64 = 0;
+    while i < seen {
+      if x509_hdr_get(ctx, 16 + i * 2) == pack_a {
+        if x509_hdr_get(ctx, 17 + i * 2) == pack_b { return 0; }
+      }
+      i = i + 1;
+    }
+    let sa: i64 = x509_hdr_set(ctx, 16 + seen * 2, pack_a);
+    let sb: i64 = x509_hdr_set(ctx, 17 + seen * 2, pack_b);
+    seen = seen + 1;
+    r = r + ot;
+    let mut critical: i64 = 0;
+    let vt0: i64 = x509_tlv(ctx, r, rend);
+    if vt0 < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) == 1 {
+      if x509_hdr_get(ctx, 3) != 1 { return 0; }
+      if load8(r + x509_hdr_get(ctx, 4), 0) != 255 { return 0; }
+      critical = 1;
+      r = r + vt0;
+    }
+    let vt: i64 = x509_tlv(ctx, r, rend);
+    if vt < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 4 { return 0; }
+    let vp: i64 = r + x509_hdr_get(ctx, 4);
+    let vlen: i64 = x509_hdr_get(ctx, 3);
+    r = r + vt;
+    if r != rend { return 0; }
+    let mut known: i64 = 0;
+    if x509_oid_is(op, olen, 22355230, 0) == 1 { return 0; }
+    if x509_oid_is(op, olen, 22355219, 0) == 1 {
+      known = 1;
+      if x509_ext_bc(ctx, rec, vp, vlen) == 0 { return 0; }
+    }
+    if x509_oid_is(op, olen, 22355215, 0) == 1 {
+      known = 1;
+      if x509_ext_ku(ctx, rec, vp, vlen) == 0 { return 0; }
+    }
+    if x509_oid_is(op, olen, 22355237, 0) == 1 {
+      known = 1;
+      if x509_ext_eku(ctx, rec, vp, vlen) == 0 { return 0; }
+    }
+    if x509_oid_is(op, olen, 22355217, 0) == 1 {
+      known = 1;
+      if x509_ext_san(ctx, rec, vp, vlen) == 0 { return 0; }
+    }
+    if x509_oid_is(op, olen, 22355214, 0) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 22355218, 0) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 22355231, 0) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 22355232, 0) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 22355235, 0) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 1284295951621, 17236225) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 1284295951621, 17236235) == 1 { known = 1; }
+    if x509_oid_is(op, olen, 1284295951361, 2020664804354) == 1 {
+      known = 1;
+    }
+    if known == 1 {
+      if vlen == 0 { return 0; }
+    }
+    if known == 0 {
+      if critical == 1 { return 0; }
+    }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  return 1;
+}
+
+// ---- certificate parse --------------------------------------
+// Parses exactly one DER certificate p..p+len into record rec.
+unsafe fn x509_parse_cert(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 40 {
+    let z: i64 = x509_rs(ctx, rec, i, 0);
+    i = i + 1;
+  }
+  let s28: i64 = x509_rs(ctx, rec, 28, 0 - 1);
+  let s0: i64 = x509_rs(ctx, rec, 0, p);
+  let s1: i64 = x509_rs(ctx, rec, 1, len);
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let tbs_t: i64 = x509_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = q;
+  let tbs_hdr: i64 = x509_hdr_get(ctx, 4);
+  let s2: i64 = x509_rs(ctx, rec, 2, tbs_p);
+  let s3: i64 = x509_rs(ctx, rec, 3, tbs_t);
+  q = q + tbs_t;
+  let alg_t: i64 = x509_tlv(ctx, q, end);
+  if alg_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = q;
+  q = q + alg_t;
+  let sig_t: i64 = x509_tlv(ctx, q, end);
+  if sig_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  if x509_hdr_get(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = q + x509_hdr_get(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let s8: i64 = x509_rs(ctx, rec, 8, sig_cp + 1);
+  let s9: i64 = x509_rs(ctx, rec, 9, x509_hdr_get(ctx, 3) - 1);
+  q = q + sig_t;
+  if q != end { return 0; }
+  if x509_sig_alg(ctx, rec, alg_p, alg_t) == 0 { return 0; }
+  let mut r: i64 = tbs_p + tbs_hdr;
+  let rend: i64 = tbs_p + tbs_t;
+  let mut version: i64 = 1;
+  let peek: i64 = x509_tlv(ctx, r, rend);
+  if peek < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) == 160 {
+    let cp: i64 = r + x509_hdr_get(ctx, 4);
+    let clen: i64 = x509_hdr_get(ctx, 3);
+    let it: i64 = x509_tlv(ctx, cp, cp + clen);
+    if it != clen { return 0; }
+    if x509_hdr_get(ctx, 2) != 2 { return 0; }
+    let v: i64 = x509_int_val(cp + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3));
+    if v < 0 { return 0; }
+    if v > 2 { return 0; }
+    version = v + 1;
+    r = r + peek;
+  }
+  let s25: i64 = x509_rs(ctx, rec, 25, version);
+  let serial_t: i64 = x509_tlv(ctx, r, rend);
+  if serial_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 2 { return 0; }
+  let serial_cp: i64 = r + x509_hdr_get(ctx, 4);
+  let serial_clen: i64 = x509_hdr_get(ctx, 3);
+  if serial_clen > 32 { return 0; }
+  if x509_int_minimal(serial_cp, serial_clen) == 0 { return 0; }
+  let s10: i64 = x509_rs(ctx, rec, 10, serial_cp);
+  let s11: i64 = x509_rs(ctx, rec, 11, serial_clen);
+  r = r + serial_t;
+  let tbs_alg_t: i64 = x509_tlv(ctx, r, rend);
+  if tbs_alg_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  if tbs_alg_t != alg_t { return 0; }
+  if x509_mem_eq(r, alg_p, alg_t) == 0 { return 0; }
+  r = r + tbs_alg_t;
+  let issuer_t: i64 = x509_tlv(ctx, r, rend);
+  if issuer_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  if x509_name_valid(ctx, r, issuer_t) == 0 { return 0; }
+  let s12: i64 = x509_rs(ctx, rec, 12, r);
+  let s13: i64 = x509_rs(ctx, rec, 13, issuer_t);
+  r = r + issuer_t;
+  let val_t: i64 = x509_tlv(ctx, r, rend);
+  if val_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut vr: i64 = r + x509_hdr_get(ctx, 4);
+  let vend: i64 = r + val_t;
+  let nb_t: i64 = x509_tlv(ctx, vr, vend);
+  if nb_t < 0 { return 0; }
+  let nb: i64 = x509_time(vr + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                          x509_hdr_get(ctx, 2));
+  if nb < 0 { return 0; }
+  vr = vr + nb_t;
+  let na_t: i64 = x509_tlv(ctx, vr, vend);
+  if na_t < 0 { return 0; }
+  let na: i64 = x509_time(vr + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                          x509_hdr_get(ctx, 2));
+  if na < 0 { return 0; }
+  vr = vr + na_t;
+  if vr != vend { return 0; }
+  if nb > na { return 0; }
+  let s16: i64 = x509_rs(ctx, rec, 16, nb);
+  let s17: i64 = x509_rs(ctx, rec, 17, na);
+  r = r + val_t;
+  let subj_t: i64 = x509_tlv(ctx, r, rend);
+  if subj_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  if x509_name_valid(ctx, r, subj_t) == 0 { return 0; }
+  let s14: i64 = x509_rs(ctx, rec, 14, r);
+  let s15: i64 = x509_rs(ctx, rec, 15, subj_t);
+  r = r + subj_t;
+  let spki_t: i64 = x509_tlv(ctx, r, rend);
+  if spki_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let s18: i64 = x509_rs(ctx, rec, 18, r);
+  let s19: i64 = x509_rs(ctx, rec, 19, spki_t);
+  if x509_spki(ctx, rec, r, spki_t) == 0 { return 0; }
+  r = r + spki_t;
+  let mut stage: i64 = 0;
+  while r < rend {
+    let t: i64 = x509_tlv(ctx, r, rend);
+    if t < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let cp: i64 = r + x509_hdr_get(ctx, 4);
+    let clen: i64 = x509_hdr_get(ctx, 3);
+    if tag == 129 {
+      if stage > 0 { return 0; }
+      if version < 2 { return 0; }
+      if clen < 1 { return 0; }
+      if load8(cp, 0) > 7 { return 0; }
+      stage = 1;
+    }
+    if tag == 130 {
+      if stage > 1 { return 0; }
+      if version < 2 { return 0; }
+      if clen < 1 { return 0; }
+      if load8(cp, 0) > 7 { return 0; }
+      stage = 2;
+    }
+    if tag == 163 {
+      if stage > 2 { return 0; }
+      if version != 3 { return 0; }
+      let et: i64 = x509_tlv(ctx, cp, cp + clen);
+      if et != clen { return 0; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0; }
+      if x509_exts(ctx, rec, cp + x509_hdr_get(ctx, 4),
+                   x509_hdr_get(ctx, 3)) == 0 { return 0; }
+      stage = 3;
+    }
+    if tag != 129 {
+      if tag != 130 {
+        if tag != 163 { return 0; }
+      }
+    }
+    r = r + t;
+  }
+  if r != rend { return 0; }
+  return 1;
+}
+
+// ---- hostname -----------------------------------------------
+unsafe fn x509_host_match(ctx: i64, host: i64, host_len: i64) -> i64 {
+  if x509_rg(ctx, 0, 33) == 0 { return 0; }
+  let mut hlen: i64 = host_len;
+  if hlen > 1 {
+    if load8(host, hlen - 1) == 46 { hlen = hlen - 1; }
+  }
+  if hlen < 1 { return 0; }
+  let mut has_colon: i64 = 0;
+  let mut i: i64 = 0;
+  while i < hlen {
+    if load8(host, i) == 58 { has_colon = 1; }
+    i = i + 1;
+  }
+  let mut is_ip: i64 = 0;
+  let ip6buf: i64 = ctx + 278528;
+  if has_colon == 1 {
+    if x509_ipv6_parse(ctx, host, hlen, ip6buf) == 0 { return 0; }
+    is_ip = 2;
+  }
+  if has_colon == 0 {
+    is_ip = x509_ipv4(ctx, host, hlen);
+    if is_ip == 0 {
+      if x509_dns_valid(host, hlen, 0) == 0 { return 0; }
+    }
+  }
+  let san_p: i64 = x509_rg(ctx, 0, 34);
+  let san_len: i64 = x509_rg(ctx, 0, 35);
+  let mut q: i64 = san_p;
+  let end: i64 = san_p + san_len;
+  while q < end {
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let gp: i64 = q + x509_hdr_get(ctx, 4);
+    let glen: i64 = x509_hdr_get(ctx, 3);
+    if is_ip == 2 {
+      if tag == 135 {
+        if glen == 16 {
+          if x509_mem_eq(gp, ip6buf, 16) == 1 { return 1; }
+        }
+      }
+    }
+    if is_ip == 1 {
+      if tag == 135 {
+        if glen == 4 {
+          let mut same: i64 = 1;
+          let mut k: i64 = 0;
+          while k < 4 {
+            if load8(gp, k) != x509_hdr_get(ctx, 10 + k) { same = 0; }
+            k = k + 1;
+          }
+          if same == 1 { return 1; }
+        }
+      }
+      if tag == 130 {
+        if x509_ci_eq(gp, 0, glen, host, 0, hlen) == 1 { return 1; }
+      }
+    }
+    if is_ip == 0 {
+      if tag == 130 {
+        if x509_ci_eq(gp, 0, glen, host, 0, hlen) == 1 { return 1; }
+        if glen > 3 {
+          if load8(gp, 0) == 42 {
+            if load8(gp, 1) == 46 {
+              let mut has_dot: i64 = 0;
+              let mut k: i64 = 2;
+              while k < glen {
+                if load8(gp, k) == 46 { has_dot = 1; }
+                k = k + 1;
+              }
+              if has_dot == 1 {
+                let mut dot: i64 = 0 - 1;
+                let mut m: i64 = 0;
+                while m < hlen {
+                  if dot < 0 {
+                    if load8(host, m) == 46 { dot = m; }
+                  }
+                  m = m + 1;
+                }
+                if dot > 0 {
+                  if x509_ci_eq(gp, 2, glen - 2, host, dot + 1,
+                                hlen - dot - 1) == 1 { return 1; }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    q = q + t;
+  }
+  return 0;
+}
+
+// ---- signature / issuer checks ------------------------------
+unsafe fn x509_verify_sig(ctx: i64, cert: i64, issuer: i64) -> i64 {
+  let mode: i64 = x509_rg(ctx, cert, 37);
+  let hash: i64 = x509_rg(ctx, cert, 36);
+  let tbs: i64 = x509_rg(ctx, cert, 2);
+  let tbs_len: i64 = x509_rg(ctx, cert, 3);
+  let sig: i64 = x509_rg(ctx, cert, 8);
+  let sig_len: i64 = x509_rg(ctx, cert, 9);
+  let ktype: i64 = x509_rg(ctx, issuer, 20);
+  if mode == 2 {
+    let mut curve: i64 = 0;
+    if ktype == 2 { curve = 256; }
+    if ktype == 3 { curve = 384; }
+    if curve == 0 { return 0; }
+    let pr: i64 = crypto_ecdsa_params(ctx, curve,
+                                     x509_rg(ctx, issuer, 21),
+                                     sig, sig_len);
+    if pr != 1 { return 0; }
+    let vr: i64 = crypto_ecdsa_verify(ctx, tbs, tbs_len, hash);
+    if vr == 1 { return 1; }
+    return 0;
+  }
+  if ktype != 1 { return 0; }
+  if sig_len != x509_rg(ctx, issuer, 22) { return 0; }
+  let pr: i64 = crypto_rsa_params(ctx, x509_rg(ctx, issuer, 21),
+                                 x509_rg(ctx, issuer, 22),
+                                 x509_rg(ctx, issuer, 23),
+                                 x509_rg(ctx, issuer, 24));
+  if pr != 1 { return 0; }
+  let ps: i64 = crypto_rsa_sig_params(ctx, sig, sig_len);
+  if ps != 1 { return 0; }
+  let vr: i64 = crypto_rsa_verify(ctx, tbs, tbs_len, mode, hash);
+  if vr == 1 { return 1; }
+  return 0;
+}
+unsafe fn x509_issuer_ok(ctx: i64, rec: i64, require_bc: i64) -> i64 {
+  if x509_rg(ctx, rec, 26) == 1 {
+    if x509_rg(ctx, rec, 27) != 1 { return 0; }
+  }
+  if x509_rg(ctx, rec, 26) == 0 {
+    if require_bc == 1 { return 0; }
+  }
+  if x509_rg(ctx, rec, 29) == 1 {
+    if x509_rg(ctx, rec, 30) != 1 { return 0; }
+  }
+  return 1;
+}
+unsafe fn x509_valid_at(ctx: i64, rec: i64, now: i64) -> i64 {
+  if now < x509_rg(ctx, rec, 16) { return 0; }
+  if now > x509_rg(ctx, rec, 17) { return 0; }
+  return 1;
+}
+// Path length over effective path: chain records 0..n-1 plus
+// anchor at position n, or anchor identical to final cert at
+// position n-1.
+unsafe fn x509_pathlen_ok(ctx: i64, n: i64, anchor: i64, identical: i64) -> i64 {
+  let mut last: i64 = n;
+  if identical == 1 { last = n - 1; }
+  let mut pos: i64 = 1;
+  while pos <= last {
+    let mut rec: i64 = pos;
+    if pos >= n { rec = anchor; }
+    if identical == 1 {
+      if pos == n - 1 { rec = anchor; }
+    }
+    let pl: i64 = x509_rg(ctx, rec, 28);
+    if pl >= 0 {
+      let mut count: i64 = 0;
+      let mut k: i64 = 1;
+      while k < pos {
+        let iss_len: i64 = x509_rg(ctx, k, 13);
+        let subj_len: i64 = x509_rg(ctx, k, 15);
+        let mut self_issued: i64 = 0;
+        if iss_len == subj_len {
+          if x509_mem_eq(x509_rg(ctx, k, 12),
+                         x509_rg(ctx, k, 14), iss_len) == 1 {
+            self_issued = 1;
+          }
+        }
+        if self_issued == 0 { count = count + 1; }
+        k = k + 1;
+      }
+      if count > pl { return 0; }
+    }
+    pos = pos + 1;
+  }
+  return 1;
+}
+
+// ---- CA bundle (DER or PEM) ---------------------------------
+unsafe fn x509_find_str(p: i64, from: i64, end: i64, s: &str) -> i64 {
+  let slen: i64 = s.len();
+  let sp: i64 = str_ptr(s);
+  let mut i: i64 = from;
+  while i + slen <= end {
+    if load8(p, i) == load8(sp, 0) {
+      if x509_mem_eq(p + i, sp, slen) == 1 { return i; }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn x509_b64_val(c: i64) -> i64 {
+  if c >= 65 {
+    if c <= 90 { return c - 65; }
+  }
+  if c >= 97 {
+    if c <= 122 { return c - 71; }
+  }
+  if c >= 48 {
+    if c <= 57 { return c + 4; }
+  }
+  if c == 43 { return 62; }
+  if c == 47 { return 63; }
+  return 0 - 1;
+}
+// Parses CA bundle into records 8..; returns count or -1.
+unsafe fn x509_parse_ca(ctx: i64, ca: i64, ca_len: i64) -> i64 {
+  if ca_len < 1 { return 0 - 1; }
+  if load8(ca, 0) == 48 {
+    let mut pos: i64 = 0;
+    let mut count: i64 = 0;
+    while pos < ca_len {
+      if count >= 32 { return 0 - 1; }
+      let t: i64 = x509_tlv(ctx, ca + pos, ca + ca_len);
+      if t < 0 { return 0 - 1; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+      if x509_parse_cert(ctx, 8 + count, ca + pos, t) == 0 {
+        return 0 - 1;
+      }
+      count = count + 1;
+      pos = pos + t;
+    }
+    if pos != ca_len { return 0 - 1; }
+    if count < 1 { return 0 - 1; }
+    return count;
+  }
+  let pem_buf: i64 = ctx + 259072;
+  let mut decoded_total: i64 = 0;
+  let mut count: i64 = 0;
+  let mut pos: i64 = 0;
+  let mut scanning: i64 = 1;
+  while scanning == 1 {
+    let begin: i64 = x509_find_str(ca, pos, ca_len, "-----BEGIN ");
+    if begin < 0 { scanning = 0; }
+    if begin >= 0 {
+      let label_start: i64 = begin + 11;
+      let label_end: i64 = x509_find_str(ca, label_start, ca_len,
+                                         "-----");
+      if label_end < 0 { return 0 - 1; }
+      let is_cert: i64 = x509_mem_eq_str(ca + label_start,
+                                          label_end - label_start,
+                                          "CERTIFICATE");
+      let mut content_start: i64 = label_end + 5;
+      while content_start < ca_len {
+        let c0: i64 = load8(ca, content_start);
+        content_start = content_start + 1;
+        if c0 == 10 { break; }
+      }
+      let endmark: i64 = x509_find_str(ca, content_start, ca_len,
+                                       "-----END ");
+      if endmark < 0 { return 0 - 1; }
+      if is_cert == 1 {
+        if count >= 32 { return 0 - 1; }
+        let cert_start: i64 = decoded_total;
+        let mut acc: i64 = 0;
+        let mut bits: i64 = 0;
+        let mut pads: i64 = 0;
+        let mut snap_total: i64 = decoded_total;
+        let mut snap_acc: i64 = 0;
+        let mut snap_bits: i64 = 0;
+        let mut i: i64 = content_start;
+        while i < endmark {
+          let c: i64 = load8(ca, i);
+          if c == 10 {
+            snap_total = decoded_total;
+            snap_acc = acc;
+            snap_bits = bits;
+          }
+          if c == 58 {
+            if decoded_total == cert_start {
+              decoded_total = snap_total;
+              acc = snap_acc;
+              bits = snap_bits;
+              while i < endmark {
+                if load8(ca, i) == 10 { i = endmark; }
+                if i < endmark { i = i + 1; }
+              }
+              i = i - 1;
+            }
+            if decoded_total != cert_start { return 0 - 1; }
+          }
+          if c == 61 {
+            pads = pads + 1;
+            if pads > 2 { return 0 - 1; }
+          }
+          if c != 10 {
+            if c != 13 {
+              if c != 32 {
+                if c != 9 {
+                  if c != 61 {
+                    if c != 58 {
+                      if pads > 0 { return 0 - 1; }
+                      let v: i64 = x509_b64_val(c);
+                      if v < 0 { return 0 - 1; }
+                      acc = acc * 64 + v;
+                      bits = bits + 6;
+                      if bits >= 8 {
+                        bits = bits - 8;
+                        let mut div: i64 = 1;
+                        let mut k: i64 = 0;
+                        while k < bits { div = div * 2; k = k + 1; }
+                        let byte: i64 = acc / div;
+                        acc = acc % div;
+                        if decoded_total >= 3000 { return 0 - 1; }
+                        store8(pem_buf, decoded_total, byte);
+                        decoded_total = decoded_total + 1;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          i = i + 1;
+        }
+        if bits >= 6 { return 0 - 1; }
+        if acc != 0 { return 0 - 1; }
+        let cert_len: i64 = decoded_total - cert_start;
+        if cert_len < 1 { return 0 - 1; }
+        let t: i64 = x509_tlv(ctx, pem_buf + cert_start,
+                              pem_buf + decoded_total);
+        if t != cert_len { return 0 - 1; }
+        if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+        if x509_parse_cert(ctx, 8 + count, pem_buf + cert_start,
+                           cert_len) == 0 { return 0 - 1; }
+        count = count + 1;
+      }
+      let mut after: i64 = endmark + 9;
+      while after < ca_len {
+        let c1: i64 = load8(ca, after);
+        after = after + 1;
+        if c1 == 10 { break; }
+      }
+      pos = after;
+      if pos >= ca_len { scanning = 0; }
+    }
+  }
+  if count < 1 { return 0 - 1; }
+  return count;
+}
+
+// ---- entry points ------------------------------------
+unsafe fn x509_leaf_key(ctx: i64, leaf: i64, leaf_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if leaf == 0 { return 0; }
+  if out == 0 { return 0; }
+  let t: i64 = x509_tlv(ctx, leaf, leaf + leaf_len);
+  if t != leaf_len { return 0; }
+  if x509_parse_cert(ctx, 39, leaf, leaf_len) == 0 { return 0; }
+  let ktype: i64 = x509_rg(ctx, 39, 20);
+  let k1_len: i64 = x509_rg(ctx, 39, 22);
+  let k2_len: i64 = x509_rg(ctx, 39, 24);
+  if 32 + k1_len + k2_len > 8192 { return 0; }
+  store64(out, 0, ktype);
+  store64(out, 1, k1_len);
+  store64(out, 2, k2_len);
+  memcpy(out + 32, x509_rg(ctx, 39, 21), k1_len);
+  if k2_len > 0 {
+    memcpy(out + 32 + k1_len, x509_rg(ctx, 39, 23), k2_len);
+  }
+  return ktype;
+}
+
+unsafe fn x509_set_host(ctx: i64, host: i64, host_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  let s6: i64 = x509_hdr_set(ctx, 6, host);
+  let s7: i64 = x509_hdr_set(ctx, 7, host_len);
+  return 1;
+}
+unsafe fn x509_verify_chain(ctx: i64, certs: i64, certs_len: i64, ca: i64, ca_len: i64, host: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if certs == 0 { return 0; }
+  if ca == 0 { return 0; }
+  if certs_len < 1 { return 0; }
+  if ca_len < 1 { return 0; }
+  let mut host_p: i64 = host;
+  let mut host_len: i64 = x509_hdr_get(ctx, 7);
+  if host_len > 0 {
+    host_p = x509_hdr_get(ctx, 6);
+    let clr: i64 = x509_hdr_set(ctx, 7, 0);
+  }
+  if host_p == 0 { return 0; }
+  if host_len <= 0 {
+    host_len = 0;
+    while host_len < 255 {
+      if load8(host_p, host_len) == 0 { break; }
+      host_len = host_len + 1;
+    }
+  }
+  if host_len < 1 { return 0; }
+  if host_len > 254 { return 0; }
+  let now: i64 = x509_now(ctx);
+  if now < 0 { return 0; }
+  let mut pos: i64 = 0;
+  let mut n: i64 = 0;
+  while pos < certs_len {
+    if n >= 8 { return 0; }
+    let t: i64 = x509_tlv(ctx, certs + pos, certs + certs_len);
+    if t < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    if x509_parse_cert(ctx, n, certs + pos, t) == 0 { return 0; }
+    n = n + 1;
+    pos = pos + t;
+  }
+  if pos != certs_len { return 0; }
+  if n < 1 { return 0; }
+  let ca_count: i64 = x509_parse_ca(ctx, ca, ca_len);
+  if ca_count < 1 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    if x509_valid_at(ctx, i, now) == 0 { return 0; }
+    i = i + 1;
+  }
+  if x509_rg(ctx, 0, 31) == 1 {
+    if x509_rg(ctx, 0, 32) == 0 { return 0; }
+  }
+  if x509_host_match(ctx, host_p, host_len) == 0 { return 0; }
+  i = 1;
+  while i < n {
+    if x509_issuer_ok(ctx, i, 1) == 0 { return 0; }
+    i = i + 1;
+  }
+  i = 0;
+  while i + 1 < n {
+    if x509_rg(ctx, i, 13) != x509_rg(ctx, i + 1, 15) { return 0; }
+    if x509_mem_eq(x509_rg(ctx, i, 12), x509_rg(ctx, i + 1, 14),
+                   x509_rg(ctx, i, 13)) == 0 { return 0; }
+    if x509_verify_sig(ctx, i, i + 1) == 0 { return 0; }
+    i = i + 1;
+  }
+  let final: i64 = n - 1;
+  let mut k: i64 = 0;
+  while k < ca_count {
+    let anchor: i64 = 8 + k;
+    let mut identical: i64 = 0;
+    if x509_rg(ctx, final, 1) == x509_rg(ctx, anchor, 1) {
+      if x509_mem_eq(x509_rg(ctx, final, 0),
+                     x509_rg(ctx, anchor, 0),
+                     x509_rg(ctx, final, 1)) == 1 {
+        identical = 1;
+      }
+    }
+    if identical == 1 {
+      if x509_pathlen_ok(ctx, n, anchor, 1) == 1 { return 1; }
+    }
+    if identical == 0 {
+      if x509_rg(ctx, final, 13) == x509_rg(ctx, anchor, 15) {
+        if x509_mem_eq(x509_rg(ctx, final, 12),
+                       x509_rg(ctx, anchor, 14),
+                       x509_rg(ctx, final, 13)) == 1 {
+          if x509_issuer_ok(ctx, anchor, 0) == 1 {
+            if x509_valid_at(ctx, anchor, now) == 1 {
+              if x509_pathlen_ok(ctx, n, anchor, 0) == 1 {
+                if x509_verify_sig(ctx, final, anchor) == 1 {
+                  return 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    k = k + 1;
+  }
+  return 0;
+}
+
+// ---- revocation, extensions, client certificates ----
+// Pirbaba std: TLS X.509 revocation / extensions / client-cert
+// helpers (slice). Builds on std/x509.prr (x509_*)
+// and std/crypto.prr (crypto_*); caller crypto_init's the ctx
+// first and may x509_set_now to pin validation time.
+//
+// ctx: same ctx as tls (tls_core_ctx_size = 1343488). This
+// file uses scratch ctx[1282176..1298560), the free tail above
+// tls_core's CA-DER buffer, so x509_ctx_size() = 1298560 is
+// the minimum ctx. No allocation, no globals, not reentrant
+// on one ctx. All cert/record parsing reuses tx49 TLV, time,
+// name, SPKI, signature-algorithm and signature-verify code,
+// but scans certificates itself (x509_cert_fields) instead of
+// x509_parse_cert, so certs carrying nameConstraints or other
+// extensions tx49 rejects can still be inspected here. That
+// also means these helpers do NOT replace x509_verify_chain:
+// chain trust, hostname, BC/KU/EKU/pathlen policy for server
+// chains stays there. Extraction helpers only walk TLVs.
+//
+// Setters (6-argument limit, mirroring x509_set_host):
+//   x509_init(ctx) -> 1. Clears tx50 scratch.
+//   x509_set_issuer(ctx, cert, cert_len) -> 1. Issuer (CA)
+//     cert whose subject/key anchor OCSP + CRL checks.
+//   x509_set_serial(ctx, serial, serial_len) -> 1. Target
+//     serial as DER INTEGER content bytes (minimal, <= 32B).
+//   x509_set_max_age(ctx, seconds) -> 1. Max age for OCSP /
+//     CRL without nextUpdate; 0 (default) means 604800 (7d).
+//
+// Revocation:
+//   x509_ocsp_verify(ctx, resp, resp_len, signer, signer_len,
+//     out) -> 1 good, 2 revoked, 3 unknown, 0 invalid.
+//     Needs set_issuer + set_serial. signer may be 0/0: then
+//     the first embedded BasicOCSPResponse cert is used, else
+//     the issuer cert itself. A non-issuer signer must be
+//     issued by the issuer, valid now, EKU id-kp-OCSPSigning
+//     present, not CA:TRUE, KU digitalSignature if KU present.
+//     Checks: responseStatus successful, id-pkix-ocsp-basic,
+//     responderID byName/byKey matches signer, exactly one
+//     SingleResponse whose CertID matches issuer name/key hash
+//     (SHA-1/256/384/512) and the set serial, signature over
+//     tbsResponseData (RSA/PSS/ECDSA as tx49), thisUpdate not
+//     >300s in future, nextUpdate (if present) not passed
+//     (300s skew), else thisUpdate within max_age.
+//     out >= 8 qwords: 0 status, 1 thisUpdate, 2 nextUpdate
+//     (-1 absent), 3 producedAt, 4 revocationTime (-1),
+//     5 revocationReason (-1), 6 responder kind (1 byName,
+//     2 byKey), 7 SingleResponse count.
+//   x509_crl_verify(ctx, crl, crl_len, out) -> 1 verified and
+//     fresh, 2 signature/issuer verified but stale or not yet
+//     valid (do not use), 0 invalid. Needs set_issuer.
+//     out >= 6 qwords: 0 thisUpdate, 1 nextUpdate (-1),
+//     2 revoked-entry count, 3 version (1 if absent),
+//     4/5 unused here (filled by x509_crl_check).
+//   x509_crl_lookup(ctx, crl, crl_len, serial, serial_len,
+//     out) -> 1 listed, 0 not listed, -1 parse error. Does
+//     NOT verify the CRL signature; call x509_crl_verify or
+//     x509_crl_check first. out[4]=revocationTime,
+//     out[5]=reasonCode (-1 absent).
+//   x509_crl_check(ctx, crl, crl_len, serial, serial_len,
+//     out) -> 1 revoked, 2 not listed on a fresh verified
+//     CRL, 0 invalid/stale. out as crl_verify + lookup.
+//
+// Extensions / names (out qwords point into the cert):
+//   x509_ext_find(ctx, cert, cert_len, oid, oid_len, out)
+//     -> 1 found, 0 absent, -1 malformed/duplicate. oid is
+//     OID content bytes (<= 14). out: 0 value ptr, 1 value
+//     len (OCTET STRING content), 2 critical flag.
+//   x509_aia_url(ctx, cert, cert_len, which, out) -> 1/0.
+//     which 1 = OCSP, 2 = caIssuers; first URI. out: ptr,len.
+//   x509_aia_count(ctx, cert, cert_len, which) -> count or -1.
+//   x509_crldp_url(ctx, cert, cert_len, index, out) -> 1/0.
+//     index-th fullName URI in CRLDistributionPoints.
+//   x509_crldp_count(ctx, cert, cert_len) -> count or -1.
+//   x509_san_match(ctx, leaf, leaf_len, host, host_len) -> 1/0.
+//     DNS (case-insensitive, single-label wildcard), IPv4 and
+//     IPv6 literal (brackets optional, zone ids rejected)
+//     against SAN dNSName / iPAddress. No CN fallback.
+//   x509_ipv6_parse(ctx, text, text_len, out16) -> 1/0.
+//   x509_nc_check_name(ctx, issuer, issuer_len, name,
+//     name_len, kind) -> 1 allowed, 0 denied/invalid. kind
+//     1 DNS text, 2 IPv4 text, 3 IPv6 text. Enforces the
+//     issuer cert's nameConstraints permitted/excluded DNS
+//     and IP subtrees; no NC extension means allowed.
+//   x509_nc_check_leaf(ctx, leaf, leaf_len, issuer,
+//     issuer_len) -> 1/0. Every SAN dNSName/iPAddress of leaf
+//     against issuer NC. Fail-closed: NC present + no SAN, or
+//     SAN types other than DNS/IP, is denied (directoryName /
+//     email / URI constraints are not enforced, see limits).
+//
+// Client certificates:
+//   x509_set_out_cap(ctx, out_cap) -> 1, then
+//   x509_chain_order(ctx, pool, pool_len, leaf, leaf_len, out)
+//     -> bytes written (leaf first, then issuers
+//     found in the unordered concatenated-DER pool by
+//     issuer/subject name + signature) or 0. Pool <= 16 certs,
+//     unparseable pool certs are skipped, greedy first match
+//     (no backtracking over cross-signed alternatives).
+//     x509_chain_count(ctx) / x509_chain_complete(ctx) report
+//     certs written and whether the last is self-signed.
+//   x509_pick_client_cert(ctx, pool, pool_len, names,
+//     names_len) -> index or -1. First pool cert valid now,
+//     EKU clientAuth/anyEKU or no EKU, KU digitalSignature if
+//     present, whose issuer or subject Name is in names
+//     (concatenated DER Name SEQUENCEs, as in a TLS
+//     CertificateRequest certificate_authorities list).
+//   x509_key_parse(ctx, buf, buf_len, out) -> type or 0:
+//     1 RSA, 2 EC P-256, 3 EC P-384. Accepts DER or PEM
+//     PKCS#8 (PRIVATE KEY), SEC1 EC (EC PRIVATE KEY) and
+//     PKCS#1 RSA (RSA PRIVATE KEY). Encrypted keys rejected.
+//     out >= 8192B recommended (min 64 + 3*1024): qwords
+//     0 type, 1 modulus/scalar len, 2 exponent len (RSA),
+//     3 private-exponent len (RSA), 4 curve (256/384 or 0);
+//     bytes at out+64: RSA modulus||exponent||d (leading
+//     zero stripped) or EC scalar left-padded to curve size.
+//     RSA CRT primes are not exported (d-only signing).
+//   x509_cert_der_first(ctx, buf, buf_len, out, out_cap)
+//     -> DER length copied or 0. First cert of a PEM bundle
+//     or first DER cert of a concatenated DER buffer.
+//   x509_cert_der_at(ctx, buf, buf_len, index, out, out_cap)
+//     -> same for the index-th cert (PEM or DER).
+//
+// Limits / honest gaps: no OCSP request building, no nonce
+// binding (a critical nonce/response extension is rejected,
+// non-critical ones ignored), no delta CRLs, no indirect
+// CRLs (certificateIssuer entry extension rejected), no
+// issuing-distribution-point scope enforcement (rejected if
+// present), any critical CRL/OCSP extension is rejected.
+// Name constraints: DNS/IP only, minimum must be 0/absent
+// and maximum absent, other GeneralName subtree types are
+// ignored for the name kind being checked (a permitted set
+// with no subtree of that kind denies the name). Times are
+// tx49 times (Z suffix only). Keys: RSA 2048..8192, EC
+// P-256/P-384 only, no Ed25519/DSA, no encrypted PEM.
+
+// ---- scratch -------------------------------------------------
+unsafe fn x509_base(ctx: i64) -> i64 { return ctx + 1282176; }
+unsafe fn x509_ctx_size() -> i64 { return 1298560; }
+unsafe fn x509_scratch_get(ctx: i64, f: i64) -> i64 {
+  return load64(x509_base(ctx), f);
+}
+unsafe fn x509_scratch_set(ctx: i64, f: i64, v: i64) -> i64 {
+  store64(x509_base(ctx), f, v);
+  return v;
+}
+// scratch qwords: 0 issuer ptr, 1 issuer len, 2 serial ptr,
+// 3 serial len, 4 max_age, 5 chain count, 6 chain complete,
+// 7 tmp ptr, 8 tmp len, 9 tmp2 ptr, 10 tmp2 len,
+// 11 key label kind, 16..31 pool ptrs, 32..47 pool lens,
+// 48..63 used flags / groups, 64..79 ipv6 groups,
+// 80..111 seen-OID packs. Byte buffers: +1024 hash A (128B),
+// +1152 hash B, +1280 ip bytes (32B), +2048 SHA-1 W/state,
+// +4096 PEM decode (8192B).
+unsafe fn x509_init(ctx: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < 16 {
+    let s: i64 = x509_scratch_set(ctx, i, 0);
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn x509_set_issuer(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if cert == 0 { return 0; }
+  if cert_len < 1 { return 0; }
+  let a: i64 = x509_scratch_set(ctx, 0, cert);
+  let b: i64 = x509_scratch_set(ctx, 1, cert_len);
+  return 1;
+}
+unsafe fn x509_set_serial(ctx: i64, serial: i64, serial_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if serial == 0 { return 0; }
+  if serial_len < 1 { return 0; }
+  if serial_len > 32 { return 0; }
+  if x509_int_minimal(serial, serial_len) == 0 { return 0; }
+  let a: i64 = x509_scratch_set(ctx, 2, serial);
+  let b: i64 = x509_scratch_set(ctx, 3, serial_len);
+  return 1;
+}
+unsafe fn x509_set_max_age(ctx: i64, seconds: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if seconds < 0 { return 0; }
+  let a: i64 = x509_scratch_set(ctx, 4, seconds);
+  return 1;
+}
+unsafe fn x509_max_age(ctx: i64) -> i64 {
+  let v: i64 = x509_scratch_get(ctx, 4);
+  if v == 0 { return 604800; }
+  return v;
+}
+
+// ---- SHA-1 (CertID / responderID hashes; tc49 has none) ----
+unsafe fn x509_sha1_block(ctx: i64, block: i64) -> i64 {
+  let w: i64 = x509_base(ctx) + 2048;
+  let mut i: i64 = 0;
+  while i < 16 {
+    let v: i64 = load8(block, i * 4) * 16777216
+      + load8(block, i * 4 + 1) * 65536
+      + load8(block, i * 4 + 2) * 256 + load8(block, i * 4 + 3);
+    store64(w, i, v);
+    i = i + 1;
+  }
+  while i < 80 {
+    let x: i64 = crypto_xor32(ctx, load64(w, i - 3),
+                             load64(w, i - 8));
+    let y: i64 = crypto_xor32(ctx, load64(w, i - 14),
+                             load64(w, i - 16));
+    store64(w, i, crypto_rotl32(ctx, crypto_xor32(ctx, x, y), 1));
+    i = i + 1;
+  }
+  let st: i64 = x509_base(ctx) + 2752;
+  let mut a: i64 = load64(st, 0);
+  let mut b: i64 = load64(st, 1);
+  let mut c: i64 = load64(st, 2);
+  let mut d: i64 = load64(st, 3);
+  let mut e: i64 = load64(st, 4);
+  i = 0;
+  while i < 80 {
+    let mut f: i64 = 0;
+    let mut k: i64 = 0;
+    if i < 20 {
+      f = crypto_xor32(ctx, d,
+                      crypto_and32(ctx, b, crypto_xor32(ctx, c, d)));
+      k = 1518500249;
+    }
+    if i >= 20 {
+      if i < 40 {
+        f = crypto_xor32(ctx, crypto_xor32(ctx, b, c), d);
+        k = 1859775393;
+      }
+    }
+    if i >= 40 {
+      if i < 60 {
+        f = crypto_xor32(ctx,
+                crypto_and32(ctx, b, c),
+                crypto_and32(ctx, d, crypto_xor32(ctx, b, c)));
+        k = 2400959708;
+      }
+    }
+    if i >= 60 {
+      f = crypto_xor32(ctx, crypto_xor32(ctx, b, c), d);
+      k = 3395469782;
+    }
+    let tmp: i64 = (crypto_rotl32(ctx, a, 5) + f + e + k
+                    + load64(w, i)) % 4294967296;
+    e = d;
+    d = c;
+    c = crypto_rotl32(ctx, b, 30);
+    b = a;
+    a = tmp;
+    i = i + 1;
+  }
+  store64(st, 0, (load64(st, 0) + a) % 4294967296);
+  store64(st, 1, (load64(st, 1) + b) % 4294967296);
+  store64(st, 2, (load64(st, 2) + c) % 4294967296);
+  store64(st, 3, (load64(st, 3) + d) % 4294967296);
+  store64(st, 4, (load64(st, 4) + e) % 4294967296);
+  return 1;
+}
+unsafe fn x509_sha1(ctx: i64, buf: i64, len: i64, out: i64) -> i64 {
+  let st: i64 = x509_base(ctx) + 2752;
+  store64(st, 0, 1732584193);
+  store64(st, 1, 4023233417);
+  store64(st, 2, 2562383102);
+  store64(st, 3, 271733878);
+  store64(st, 4, 3285377520);
+  let mut off: i64 = 0;
+  while len - off >= 64 {
+    let r: i64 = x509_sha1_block(ctx, buf + off);
+    off = off + 64;
+  }
+  let tail: i64 = x509_base(ctx) + 2816;
+  let rem: i64 = len - off;
+  let mut i: i64 = 0;
+  while i < 128 {
+    store8(tail, i, 0);
+    i = i + 1;
+  }
+  if rem > 0 {
+    let c: i64 = memcpy(tail, buf + off, rem);
+  }
+  store8(tail, rem, 128);
+  let mut blocks: i64 = 1;
+  if rem >= 56 { blocks = 2; }
+  let bits: i64 = len * 8;
+  i = 0;
+  while i < 8 {
+    store8(tail, blocks * 64 - 8 + i,
+           bits / crypto_pow2(ctx, 56 - i * 8) % 256);
+    i = i + 1;
+  }
+  let r1: i64 = x509_sha1_block(ctx, tail);
+  if blocks == 2 {
+    let r2: i64 = x509_sha1_block(ctx, tail + 64);
+  }
+  i = 0;
+  while i < 5 {
+    let v: i64 = load64(st, i);
+    store8(out, i * 4, v / 16777216 % 256);
+    store8(out, i * 4 + 1, v / 65536 % 256);
+    store8(out, i * 4 + 2, v / 256 % 256);
+    store8(out, i * 4 + 3, v % 256);
+    i = i + 1;
+  }
+  return 20;
+}
+// Hash AlgorithmIdentifier incl. SHA-1; returns 1/256/384/512
+// or 0, consumed length in tx49 header qword 5.
+unsafe fn x509_hash_algid_ext(ctx: i64, p: i64, end: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, end);
+  if total < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let hdr: i64 = x509_hdr_get(ctx, 4);
+  let s5: i64 = x509_hdr_set(ctx, 5, total);
+  let mut q: i64 = p + hdr;
+  let qend: i64 = p + total;
+  let ot: i64 = x509_tlv(ctx, q, qend);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  let op: i64 = q + x509_hdr_get(ctx, 4);
+  let olen: i64 = x509_hdr_get(ctx, 3);
+  let mut alg: i64 = 0;
+  if x509_oid_is(op, olen, 1284430299674, 0) == 1 { alg = 1; }
+  if x509_oid_is(op, olen, 1514081354085, 4345561601) == 1 {
+    alg = 256;
+  }
+  if x509_oid_is(op, olen, 1514081354085, 4345561602) == 1 {
+    alg = 384;
+  }
+  if x509_oid_is(op, olen, 1514081354085, 4345561603) == 1 {
+    alg = 512;
+  }
+  if alg == 0 { return 0; }
+  q = q + ot;
+  if q < qend {
+    let pt: i64 = x509_tlv(ctx, q, qend);
+    if pt < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 5 { return 0; }
+    if x509_hdr_get(ctx, 3) != 0 { return 0; }
+    q = q + pt;
+  }
+  if q != qend { return 0; }
+  let s6: i64 = x509_hdr_set(ctx, 5, total);
+  return alg;
+}
+unsafe fn x509_hash_len(alg: i64) -> i64 {
+  if alg == 1 { return 20; }
+  if alg == 256 { return 32; }
+  if alg == 384 { return 48; }
+  if alg == 512 { return 64; }
+  return 0;
+}
+unsafe fn x509_hash(ctx: i64, alg: i64, buf: i64, len: i64, out: i64) -> i64 {
+  if alg == 1 { return x509_sha1(ctx, buf, len, out); }
+  let r: i64 = crypto_hash(ctx, alg, buf, len, out);
+  return r;
+}
+
+// ---- certificate field scan ----------------------------------
+// Like x509_parse_cert but without extension policy: fills the
+// same tx49 record fields (tbs, sig, serial, issuer, subject,
+// validity, SPKI key, sig alg). Extensions are not validated
+// here; use x509_ext_find. Returns 1/0.
+unsafe fn x509_cert_fields(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 40 {
+    let z: i64 = x509_rs(ctx, rec, i, 0);
+    i = i + 1;
+  }
+  let s28: i64 = x509_rs(ctx, rec, 28, 0 - 1);
+  let s0: i64 = x509_rs(ctx, rec, 0, p);
+  let s1: i64 = x509_rs(ctx, rec, 1, len);
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let tbs_t: i64 = x509_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = q;
+  let tbs_hdr: i64 = x509_hdr_get(ctx, 4);
+  let s2: i64 = x509_rs(ctx, rec, 2, tbs_p);
+  let s3: i64 = x509_rs(ctx, rec, 3, tbs_t);
+  q = q + tbs_t;
+  let alg_t: i64 = x509_tlv(ctx, q, end);
+  if alg_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = q;
+  q = q + alg_t;
+  let sig_t: i64 = x509_tlv(ctx, q, end);
+  if sig_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  if x509_hdr_get(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = q + x509_hdr_get(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let s8: i64 = x509_rs(ctx, rec, 8, sig_cp + 1);
+  let s9: i64 = x509_rs(ctx, rec, 9, x509_hdr_get(ctx, 3) - 1);
+  q = q + sig_t;
+  if q != end { return 0; }
+  if x509_sig_alg(ctx, rec, alg_p, alg_t) == 0 { return 0; }
+  let mut r: i64 = tbs_p + tbs_hdr;
+  let rend: i64 = tbs_p + tbs_t;
+  let peek: i64 = x509_tlv(ctx, r, rend);
+  if peek < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) == 160 {
+    r = r + peek;
+  }
+  let serial_t: i64 = x509_tlv(ctx, r, rend);
+  if serial_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 2 { return 0; }
+  let serial_cp: i64 = r + x509_hdr_get(ctx, 4);
+  let serial_clen: i64 = x509_hdr_get(ctx, 3);
+  if serial_clen > 32 { return 0; }
+  if x509_int_minimal(serial_cp, serial_clen) == 0 { return 0; }
+  let s10: i64 = x509_rs(ctx, rec, 10, serial_cp);
+  let s11: i64 = x509_rs(ctx, rec, 11, serial_clen);
+  r = r + serial_t;
+  let tbs_alg_t: i64 = x509_tlv(ctx, r, rend);
+  if tbs_alg_t != alg_t { return 0; }
+  if x509_mem_eq(r, alg_p, alg_t) == 0 { return 0; }
+  r = r + tbs_alg_t;
+  let issuer_t: i64 = x509_tlv(ctx, r, rend);
+  if issuer_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  if x509_name_valid(ctx, r, issuer_t) == 0 { return 0; }
+  let s12: i64 = x509_rs(ctx, rec, 12, r);
+  let s13: i64 = x509_rs(ctx, rec, 13, issuer_t);
+  r = r + issuer_t;
+  let val_t: i64 = x509_tlv(ctx, r, rend);
+  if val_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut vr: i64 = r + x509_hdr_get(ctx, 4);
+  let vend: i64 = r + val_t;
+  let nb_t: i64 = x509_tlv(ctx, vr, vend);
+  if nb_t < 0 { return 0; }
+  let nb: i64 = x509_time(vr + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                          x509_hdr_get(ctx, 2));
+  if nb < 0 { return 0; }
+  vr = vr + nb_t;
+  let na_t: i64 = x509_tlv(ctx, vr, vend);
+  if na_t < 0 { return 0; }
+  let na: i64 = x509_time(vr + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                          x509_hdr_get(ctx, 2));
+  if na < 0 { return 0; }
+  vr = vr + na_t;
+  if vr != vend { return 0; }
+  if nb > na { return 0; }
+  let s16: i64 = x509_rs(ctx, rec, 16, nb);
+  let s17: i64 = x509_rs(ctx, rec, 17, na);
+  r = r + val_t;
+  let subj_t: i64 = x509_tlv(ctx, r, rend);
+  if subj_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  if x509_name_valid(ctx, r, subj_t) == 0 { return 0; }
+  let s14: i64 = x509_rs(ctx, rec, 14, r);
+  let s15: i64 = x509_rs(ctx, rec, 15, subj_t);
+  r = r + subj_t;
+  let spki_t: i64 = x509_tlv(ctx, r, rend);
+  if spki_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let s18: i64 = x509_rs(ctx, rec, 18, r);
+  let s19: i64 = x509_rs(ctx, rec, 19, spki_t);
+  if x509_spki(ctx, rec, r, spki_t) == 0 { return 0; }
+  r = r + spki_t;
+  let mut stage: i64 = 0;
+  while r < rend {
+    let t: i64 = x509_tlv(ctx, r, rend);
+    if t < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    if tag == 129 {
+      if stage > 0 { return 0; }
+      stage = 1;
+    }
+    if tag == 130 {
+      if stage > 1 { return 0; }
+      stage = 2;
+    }
+    if tag == 163 {
+      if stage > 2 { return 0; }
+      stage = 3;
+    }
+    if tag != 129 {
+      if tag != 130 {
+        if tag != 163 { return 0; }
+      }
+    }
+    r = r + t;
+  }
+  if r != rend { return 0; }
+  return 1;
+}
+// Extensions SEQUENCE content location: 1 has (tmp 7/8 set),
+// 0 none, -1 malformed. Structural walk only.
+unsafe fn x509_exts_loc(ctx: i64, p: i64, len: i64) -> i64 {
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let tbs_t: i64 = x509_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut r: i64 = q + x509_hdr_get(ctx, 4);
+  let rend: i64 = q + tbs_t;
+  let mut has: i64 = 0;
+  let mut first: i64 = 1;
+  while r < rend {
+    let t: i64 = x509_tlv(ctx, r, rend);
+    if t < 0 { return 0 - 1; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let cp: i64 = r + x509_hdr_get(ctx, 4);
+    let clen: i64 = x509_hdr_get(ctx, 3);
+    if tag == 160 {
+      if first == 0 { return 0 - 1; }
+    }
+    if tag == 163 {
+      if has == 1 { return 0 - 1; }
+      let et: i64 = x509_tlv(ctx, cp, cp + clen);
+      if et != clen { return 0 - 1; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+      let a: i64 = x509_scratch_set(ctx, 7, cp + x509_hdr_get(ctx, 4));
+      let b: i64 = x509_scratch_set(ctx, 8, x509_hdr_get(ctx, 3));
+      if x509_scratch_get(ctx, 8) == 0 { return 0 - 1; }
+      has = 1;
+    }
+    first = 0;
+    r = r + t;
+  }
+  if r != rend { return 0 - 1; }
+  return has;
+}
+// Find extension by packed OID. out: value ptr/len, critical.
+unsafe fn x509_ext_find_pack(ctx: i64, cert: i64, cert_len: i64, pa: i64, pb: i64, out: i64) -> i64 {
+  if cert == 0 { return 0 - 1; }
+  if cert_len < 1 { return 0 - 1; }
+  let has: i64 = x509_exts_loc(ctx, cert, cert_len);
+  if has <= 0 { return has; }
+  let mut q: i64 = x509_scratch_get(ctx, 7);
+  let end: i64 = q + x509_scratch_get(ctx, 8);
+  let mut found: i64 = 0;
+  let mut seen: i64 = 0;
+  while q < end {
+    if seen >= 32 { return 0 - 1; }
+    seen = seen + 1;
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+    let mut r: i64 = q + x509_hdr_get(ctx, 4);
+    let rend: i64 = q + t;
+    let ot: i64 = x509_tlv(ctx, r, rend);
+    if ot < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 6 { return 0 - 1; }
+    let op: i64 = r + x509_hdr_get(ctx, 4);
+    let olen: i64 = x509_hdr_get(ctx, 3);
+    if x509_oid_valid(op, olen) == 0 { return 0 - 1; }
+    let is_it: i64 = x509_oid_is(op, olen, pa, pb);
+    r = r + ot;
+    let mut critical: i64 = 0;
+    let vt0: i64 = x509_tlv(ctx, r, rend);
+    if vt0 < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) == 1 {
+      if x509_hdr_get(ctx, 3) != 1 { return 0 - 1; }
+      if load8(r + x509_hdr_get(ctx, 4), 0) != 255 { return 0 - 1; }
+      critical = 1;
+      r = r + vt0;
+    }
+    let vt: i64 = x509_tlv(ctx, r, rend);
+    if vt < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 4 { return 0 - 1; }
+    let vp: i64 = r + x509_hdr_get(ctx, 4);
+    let vlen: i64 = x509_hdr_get(ctx, 3);
+    r = r + vt;
+    if r != rend { return 0 - 1; }
+    if is_it == 1 {
+      if found == 1 { return 0 - 1; }
+      found = 1;
+      if out != 0 {
+        store64(out, 0, vp);
+        store64(out, 1, vlen);
+        store64(out, 2, critical);
+      }
+    }
+    q = q + t;
+  }
+  if q != end { return 0 - 1; }
+  return found;
+}
+unsafe fn x509_ext_find(ctx: i64, cert: i64, cert_len: i64, oid: i64, oid_len: i64, out: i64) -> i64 {
+  if oid == 0 { return 0 - 1; }
+  if oid_len < 1 { return 0 - 1; }
+  if oid_len > 14 { return 0 - 1; }
+  if x509_oid_valid(oid, oid_len) == 0 { return 0 - 1; }
+  let mut first: i64 = oid_len;
+  if first > 5 { first = 5; }
+  let pa: i64 = x509_oid_pack(oid, 0, first);
+  let pb: i64 = x509_oid_pack(oid, 5, oid_len - 5);
+  return x509_ext_find_pack(ctx, cert, cert_len, pa, pb, out);
+}
+// EKU: 1 listed, 0 EKU present but not listed, 2 no EKU,
+// -1 malformed. anyEKU counts only if allow_any == 1.
+unsafe fn x509_eku_has(ctx: i64, cert: i64, cert_len: i64, pa: i64, pb: i64) -> i64 {
+  let out: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, cert, cert_len,
+                                   22355237, 0, out);
+  if r == 0 { return 2; }
+  if r < 0 { return 0 - 1; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + x509_hdr_get(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0 - 1; }
+  let mut found: i64 = 0;
+  while q < end {
+    let ot: i64 = x509_tlv(ctx, q, end);
+    if ot < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 6 { return 0 - 1; }
+    let op: i64 = q + x509_hdr_get(ctx, 4);
+    let olen: i64 = x509_hdr_get(ctx, 3);
+    if x509_oid_valid(op, olen) == 0 { return 0 - 1; }
+    if x509_oid_is(op, olen, pa, pb) == 1 { found = 1; }
+    q = q + ot;
+  }
+  if q != end { return 0 - 1; }
+  return found;
+}
+// basicConstraints CA flag: 1 CA:true, 0 absent/CA:false,
+// -1 malformed.
+unsafe fn x509_bc_ca(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  let out: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, cert, cert_len,
+                                   22355219, 0, out);
+  if r <= 0 { return r; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + x509_hdr_get(ctx, 4);
+  let end: i64 = vp + vlen;
+  let mut ca: i64 = 0;
+  if q < end {
+    let bt: i64 = x509_tlv(ctx, q, end);
+    if bt < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) == 1 {
+      if x509_hdr_get(ctx, 3) != 1 { return 0 - 1; }
+      let v: i64 = load8(q + x509_hdr_get(ctx, 4), 0);
+      if v == 255 { ca = 1; }
+      if v != 0 {
+        if v != 255 { return 0 - 1; }
+      }
+    }
+  }
+  return ca;
+}
+// keyUsage bit (0 digitalSignature, 5 keyCertSign, 6 cRLSign):
+// 1 set, 0 clear or no KU, -1 malformed.
+unsafe fn x509_ku_bit(ctx: i64, cert: i64, cert_len: i64, bit: i64) -> i64 {
+  let out: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, cert, cert_len,
+                                   22355215, 0, out);
+  if r <= 0 { return r; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0 - 1; }
+  let cp: i64 = vp + x509_hdr_get(ctx, 4);
+  let clen: i64 = x509_hdr_get(ctx, 3);
+  if clen < 2 { return 0 - 1; }
+  if load8(cp, 0) > 7 { return 0 - 1; }
+  let byte: i64 = 1 + bit / 8;
+  if byte >= clen { return 0; }
+  let shift: i64 = 7 - bit % 8;
+  return load8(cp, byte) / crypto_pow2(ctx, shift) % 2;
+}
+// SPKI public-key bytes (BIT STRING content after unused-bits
+// byte) of a parsed record: tmp2 9/10. Returns 1/0.
+unsafe fn x509_spki_key(ctx: i64, rec: i64) -> i64 {
+  let p: i64 = x509_rg(ctx, rec, 18);
+  let len: i64 = x509_rg(ctx, rec, 19);
+  let total: i64 = x509_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let at: i64 = x509_tlv(ctx, q, end);
+  if at < 0 { return 0; }
+  q = q + at;
+  let bt: i64 = x509_tlv(ctx, q, end);
+  if bt < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  if x509_hdr_get(ctx, 3) < 1 { return 0; }
+  let cp: i64 = q + x509_hdr_get(ctx, 4);
+  if load8(cp, 0) != 0 { return 0; }
+  let a: i64 = x509_scratch_set(ctx, 9, cp + 1);
+  let b: i64 = x509_scratch_set(ctx, 10, x509_hdr_get(ctx, 3) - 1);
+  return 1;
+}
+// DER INTEGER content equality ignoring one leading zero.
+unsafe fn x509_serial_eq(a: i64, alen: i64, b: i64, blen: i64) -> i64 {
+  let mut ap: i64 = a;
+  let mut bp: i64 = b;
+  let mut al: i64 = alen;
+  let mut bl: i64 = blen;
+  if al > 1 {
+    if load8(ap, 0) == 0 { ap = ap + 1; al = al - 1; }
+  }
+  if bl > 1 {
+    if load8(bp, 0) == 0 { bp = bp + 1; bl = bl - 1; }
+  }
+  if al != bl { return 0; }
+  return x509_mem_eq(ap, bp, al);
+}
+// Load pseudo-record 38 for x509_verify_sig(ctx, 38, signer).
+unsafe fn x509_pseudo(ctx: i64, tbs: i64, tbs_len: i64, sig: i64, sig_len: i64) -> i64 {
+  let a: i64 = x509_rs(ctx, 38, 2, tbs);
+  let b: i64 = x509_rs(ctx, 38, 3, tbs_len);
+  let c: i64 = x509_rs(ctx, 38, 8, sig);
+  let d: i64 = x509_rs(ctx, 38, 9, sig_len);
+  return 1;
+}
+// Validate an Extensions SEQUENCE content (OCSP/CRL): any
+// critical extension is rejected; delta-CRL / issuing-DP /
+// certificateIssuer are rejected even non-critical.
+unsafe fn x509_ext_list_ok(ctx: i64, p: i64, len: i64) -> i64 {
+  let end: i64 = p + len;
+  let mut q: i64 = p;
+  let mut seen: i64 = 0;
+  if len == 0 { return 0; }
+  while q < end {
+    if seen >= 16 { return 0; }
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    let mut r: i64 = q + x509_hdr_get(ctx, 4);
+    let rend: i64 = q + t;
+    let ot: i64 = x509_tlv(ctx, r, rend);
+    if ot < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 6 { return 0; }
+    let op: i64 = r + x509_hdr_get(ctx, 4);
+    let olen: i64 = x509_hdr_get(ctx, 3);
+    if x509_oid_valid(op, olen) == 0 { return 0; }
+    if x509_oid_is(op, olen, 22355227, 0) == 1 { return 0; }
+    if x509_oid_is(op, olen, 22355228, 0) == 1 { return 0; }
+    if x509_oid_is(op, olen, 22355229, 0) == 1 { return 0; }
+    let mut first: i64 = olen;
+    if first > 5 { first = 5; }
+    let pa: i64 = x509_oid_pack(op, 0, first);
+    let pb: i64 = x509_oid_pack(op, 5, olen - 5) * 64 + olen;
+    let mut i: i64 = 0;
+    while i < seen {
+      if x509_scratch_get(ctx, 80 + i * 2) == pa {
+        if x509_scratch_get(ctx, 81 + i * 2) == pb { return 0; }
+      }
+      i = i + 1;
+    }
+    let sa: i64 = x509_scratch_set(ctx, 80 + seen * 2, pa);
+    let sb: i64 = x509_scratch_set(ctx, 81 + seen * 2, pb);
+    seen = seen + 1;
+    r = r + ot;
+    let vt0: i64 = x509_tlv(ctx, r, rend);
+    if vt0 < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) == 1 { return 0; }
+    if x509_hdr_get(ctx, 2) != 4 { return 0; }
+    r = r + vt0;
+    if r != rend { return 0; }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  return 1;
+}
+
+// ---- IPv6 / SAN ----------------------------------------------
+unsafe fn x509_hexval(c: i64) -> i64 {
+  if c >= 48 {
+    if c <= 57 { return c - 48; }
+  }
+  if c >= 65 {
+    if c <= 70 { return c - 55; }
+  }
+  if c >= 97 {
+    if c <= 102 { return c - 87; }
+  }
+  return 0 - 1;
+}
+// Parse colon-separated groups p..p+len into scratch qwords
+// base_q.. ; an IPv4 tail (if allow_v4) expands to 2 groups.
+// Returns group count or -1. Empty input returns 0.
+unsafe fn x509_v6_groups(ctx: i64, p: i64, len: i64, base_q: i64, allow_v4: i64) -> i64 {
+  if len == 0 { return 0; }
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    if count >= 8 { return 0 - 1; }
+    let mut j: i64 = i;
+    let mut has_dot: i64 = 0;
+    while j < len {
+      if load8(p, j) == 58 { break; }
+      if load8(p, j) == 46 { has_dot = 1; }
+      j = j + 1;
+    }
+    let glen: i64 = j - i;
+    if glen < 1 { return 0 - 1; }
+    if has_dot == 1 {
+      if allow_v4 == 0 { return 0 - 1; }
+      if j != len { return 0 - 1; }
+      if x509_ipv4(ctx, p + i, glen) == 0 { return 0 - 1; }
+      if count > 6 { return 0 - 1; }
+      let g1: i64 = x509_hdr_get(ctx, 10) * 256 + x509_hdr_get(ctx, 11);
+      let g2: i64 = x509_hdr_get(ctx, 12) * 256 + x509_hdr_get(ctx, 13);
+      let sa: i64 = x509_scratch_set(ctx, base_q + count, g1);
+      let sb: i64 = x509_scratch_set(ctx, base_q + count + 1, g2);
+      count = count + 2;
+    }
+    if has_dot == 0 {
+      if glen > 4 { return 0 - 1; }
+      let mut v: i64 = 0;
+      let mut k: i64 = 0;
+      while k < glen {
+        let h: i64 = x509_hexval(load8(p, i + k));
+        if h < 0 { return 0 - 1; }
+        v = v * 16 + h;
+        k = k + 1;
+      }
+      let s: i64 = x509_scratch_set(ctx, base_q + count, v);
+      count = count + 1;
+    }
+    i = j + 1;
+    if j == len { i = len; }
+    if j < len {
+      if j + 1 >= len { return 0 - 1; }
+    }
+  }
+  return count;
+}
+unsafe fn x509_ipv6_parse(ctx: i64, text: i64, text_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if text == 0 { return 0; }
+  if out == 0 { return 0; }
+  let mut p: i64 = text;
+  let mut len: i64 = text_len;
+  if len >= 2 {
+    if load8(p, 0) == 91 {
+      if load8(p, len - 1) != 93 { return 0; }
+      p = p + 1;
+      len = len - 2;
+    }
+  }
+  if len < 2 { return 0; }
+  if len > 45 { return 0; }
+  let mut dbl: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(p, i);
+    if c == 37 { return 0; }
+    if c == 58 {
+      if i + 1 < len {
+        if load8(p, i + 1) == 58 {
+          if dbl >= 0 { return 0; }
+          dbl = i;
+          i = i + 1;
+        }
+      }
+    }
+    i = i + 1;
+  }
+  let mut head: i64 = 0;
+  let mut tail: i64 = 0;
+  if dbl < 0 {
+    head = x509_v6_groups(ctx, p, len, 64, 1);
+    if head != 8 { return 0; }
+  }
+  if dbl >= 0 {
+    head = x509_v6_groups(ctx, p, dbl, 64, 0);
+    if head < 0 { return 0; }
+    tail = x509_v6_groups(ctx, p + dbl + 2, len - dbl - 2,
+                          72, 1);
+    if tail < 0 { return 0; }
+    if head + tail > 7 { return 0; }
+    let mut k: i64 = 0;
+    while k < 8 {
+      let s: i64 = x509_scratch_set(ctx, 56 + k, 0);
+      k = k + 1;
+    }
+    k = 0;
+    while k < head {
+      let s: i64 = x509_scratch_set(ctx, 56 + k, x509_scratch_get(ctx, 64 + k));
+      k = k + 1;
+    }
+    k = 0;
+    while k < tail {
+      let s: i64 = x509_scratch_set(ctx, 56 + 8 - tail + k,
+                           x509_scratch_get(ctx, 72 + k));
+      k = k + 1;
+    }
+    k = 0;
+    while k < 8 {
+      let s: i64 = x509_scratch_set(ctx, 64 + k, x509_scratch_get(ctx, 56 + k));
+      k = k + 1;
+    }
+  }
+  i = 0;
+  while i < 8 {
+    let v: i64 = x509_scratch_get(ctx, 64 + i);
+    store8(out, i * 2, v / 256);
+    store8(out, i * 2 + 1, v % 256);
+    i = i + 1;
+  }
+  return 1;
+}
+// SAN content location via ext_find; out scratch 1408.
+unsafe fn x509_san_loc(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  let out: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, cert, cert_len,
+                                   22355217, 0, out);
+  if r != 1 { return r; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  if x509_hdr_get(ctx, 3) == 0 { return 0 - 1; }
+  store64(out, 0, vp + x509_hdr_get(ctx, 4));
+  store64(out, 1, x509_hdr_get(ctx, 3));
+  return 1;
+}
+unsafe fn x509_dns_match(gp: i64, glen: i64, host: i64, hlen: i64) -> i64 {
+  if x509_ci_eq(gp, 0, glen, host, 0, hlen) == 1 { return 1; }
+  if glen > 3 {
+    if load8(gp, 0) == 42 {
+      if load8(gp, 1) == 46 {
+        let mut dot: i64 = 0 - 1;
+        let mut m: i64 = 0;
+        while m < hlen {
+          if dot < 0 {
+            if load8(host, m) == 46 { dot = m; }
+          }
+          m = m + 1;
+        }
+        if dot > 0 {
+          if x509_ci_eq(gp, 2, glen - 2, host, dot + 1,
+                        hlen - dot - 1) == 1 { return 1; }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn x509_san_match(ctx: i64, leaf: i64, leaf_len: i64, host: i64, host_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if host == 0 { return 0; }
+  let mut hlen: i64 = host_len;
+  if hlen > 1 {
+    if load8(host, hlen - 1) == 46 { hlen = hlen - 1; }
+  }
+  if hlen < 1 { return 0; }
+  if hlen > 254 { return 0; }
+  let ip: i64 = x509_base(ctx) + 1280;
+  let mut kind: i64 = 1;
+  let mut i: i64 = 0;
+  let mut has_colon: i64 = 0;
+  while i < hlen {
+    if load8(host, i) == 58 { has_colon = 1; }
+    i = i + 1;
+  }
+  if load8(host, 0) == 91 { has_colon = 1; }
+  if has_colon == 1 {
+    if x509_ipv6_parse(ctx, host, hlen, ip) == 0 { return 0; }
+    kind = 3;
+  }
+  if has_colon == 0 {
+    if x509_ipv4(ctx, host, hlen) == 1 {
+      kind = 2;
+      i = 0;
+      while i < 4 {
+        store8(ip, i, x509_hdr_get(ctx, 10 + i));
+        i = i + 1;
+      }
+    }
+    if kind == 1 {
+      if x509_dns_valid(host, hlen, 0) == 0 { return 0; }
+    }
+  }
+  if x509_san_loc(ctx, leaf, leaf_len) != 1 { return 0; }
+  let out: i64 = x509_base(ctx) + 1408;
+  let mut q: i64 = load64(out, 0);
+  let end: i64 = q + load64(out, 1);
+  while q < end {
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let gp: i64 = q + x509_hdr_get(ctx, 4);
+    let glen: i64 = x509_hdr_get(ctx, 3);
+    if kind == 1 {
+      if tag == 130 {
+        if x509_dns_valid(gp, glen, 1) == 0 { return 0; }
+        if x509_dns_match(gp, glen, host, hlen) == 1 {
+          return 1;
+        }
+      }
+    }
+    if kind == 2 {
+      if tag == 135 {
+        if glen == 4 {
+          if x509_mem_eq(gp, ip, 4) == 1 { return 1; }
+        }
+      }
+    }
+    if kind == 3 {
+      if tag == 135 {
+        if glen == 16 {
+          if x509_mem_eq(gp, ip, 16) == 1 { return 1; }
+        }
+      }
+    }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  return 0;
+}
+
+// ---- AIA / CRLDP ---------------------------------------------
+unsafe fn x509_uri_ok(p: i64, len: i64) -> i64 {
+  if len < 1 { return 0; }
+  if len > 2048 { return 0; }
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(p, i);
+    if c <= 32 { return 0; }
+    if c >= 127 { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+// which 1 OCSP, 2 caIssuers. index-th URI; out ptr/len or
+// count-only when out == 0. Returns 1 found / 0 / -1.
+unsafe fn x509_aia_scan(ctx: i64, cert: i64, cert_len: i64, which: i64, index: i64, out: i64) -> i64 {
+  let eout: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, cert, cert_len,
+                                   1284295951621, 17236225, eout);
+  if r != 1 { return r; }
+  let vp: i64 = load64(eout, 0);
+  let vlen: i64 = load64(eout, 1);
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + x509_hdr_get(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0 - 1; }
+  let mut want_b: i64 = 17248257;
+  if which == 2 { want_b = 17248258; }
+  if which != 1 {
+    if which != 2 { return 0 - 1; }
+  }
+  let mut count: i64 = 0;
+  while q < end {
+    let at: i64 = x509_tlv(ctx, q, end);
+    if at < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+    let mut s: i64 = q + x509_hdr_get(ctx, 4);
+    let send: i64 = q + at;
+    let ot: i64 = x509_tlv(ctx, s, send);
+    if ot < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 6 { return 0 - 1; }
+    let op: i64 = s + x509_hdr_get(ctx, 4);
+    let olen: i64 = x509_hdr_get(ctx, 3);
+    if x509_oid_valid(op, olen) == 0 { return 0 - 1; }
+    let is_it: i64 = x509_oid_is(op, olen, 1284295951621,
+                                 want_b);
+    s = s + ot;
+    let gt: i64 = x509_tlv(ctx, s, send);
+    if gt < 0 { return 0 - 1; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let gp: i64 = s + x509_hdr_get(ctx, 4);
+    let glen: i64 = x509_hdr_get(ctx, 3);
+    s = s + gt;
+    if s != send { return 0 - 1; }
+    if is_it == 1 {
+      if tag == 134 {
+        if x509_uri_ok(gp, glen) == 0 { return 0 - 1; }
+        if count == index {
+          if out != 0 {
+            store64(out, 0, gp);
+            store64(out, 1, glen);
+            return 1;
+          }
+        }
+        count = count + 1;
+      }
+    }
+    q = q + at;
+  }
+  if q != end { return 0 - 1; }
+  if out == 0 { return count; }
+  return 0;
+}
+unsafe fn x509_aia_url(ctx: i64, cert: i64, cert_len: i64, which: i64, out: i64) -> i64 {
+  if out == 0 { return 0; }
+  let r: i64 = x509_aia_scan(ctx, cert, cert_len, which, 0, out);
+  if r == 1 { return 1; }
+  return 0;
+}
+unsafe fn x509_aia_count(ctx: i64, cert: i64, cert_len: i64, which: i64) -> i64 {
+  return x509_aia_scan(ctx, cert, cert_len, which, 0 - 1, 0);
+}
+// CRLDP: index-th fullName URI; out == 0 counts.
+unsafe fn x509_crldp_scan(ctx: i64, cert: i64, cert_len: i64, index: i64, out: i64) -> i64 {
+  let eout: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, cert, cert_len,
+                                   22355231, 0, eout);
+  if r != 1 { return r; }
+  let vp: i64 = load64(eout, 0);
+  let vlen: i64 = load64(eout, 1);
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + x509_hdr_get(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0 - 1; }
+  let mut count: i64 = 0;
+  while q < end {
+    let dt: i64 = x509_tlv(ctx, q, end);
+    if dt < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+    let mut s: i64 = q + x509_hdr_get(ctx, 4);
+    let send: i64 = q + dt;
+    while s < send {
+      let ft: i64 = x509_tlv(ctx, s, send);
+      if ft < 0 { return 0 - 1; }
+      let ftag: i64 = x509_hdr_get(ctx, 2);
+      let fcp: i64 = s + x509_hdr_get(ctx, 4);
+      let fclen: i64 = x509_hdr_get(ctx, 3);
+      if ftag == 160 {
+        let mut u: i64 = fcp;
+        let uend: i64 = fcp + fclen;
+        while u < uend {
+          let gt: i64 = x509_tlv(ctx, u, uend);
+          if gt < 0 { return 0 - 1; }
+          let gtag: i64 = x509_hdr_get(ctx, 2);
+          let gcp: i64 = u + x509_hdr_get(ctx, 4);
+          let gclen: i64 = x509_hdr_get(ctx, 3);
+          if gtag == 160 {
+            let mut v: i64 = gcp;
+            let vend: i64 = gcp + gclen;
+            while v < vend {
+              let nt: i64 = x509_tlv(ctx, v, vend);
+              if nt < 0 { return 0 - 1; }
+              let ntag: i64 = x509_hdr_get(ctx, 2);
+              let np: i64 = v + x509_hdr_get(ctx, 4);
+              let nlen: i64 = x509_hdr_get(ctx, 3);
+              if ntag == 134 {
+                if x509_uri_ok(np, nlen) == 0 { return 0 - 1; }
+                if count == index {
+                  if out != 0 {
+                    store64(out, 0, np);
+                    store64(out, 1, nlen);
+                    return 1;
+                  }
+                }
+                count = count + 1;
+              }
+              v = v + nt;
+            }
+            if v != vend { return 0 - 1; }
+          }
+          u = u + gt;
+        }
+        if u != uend { return 0 - 1; }
+      }
+      if ftag != 160 {
+        if ftag != 129 {
+          if ftag != 162 { return 0 - 1; }
+        }
+      }
+      s = s + ft;
+    }
+    if s != send { return 0 - 1; }
+    q = q + dt;
+  }
+  if q != end { return 0 - 1; }
+  if out == 0 { return count; }
+  return 0;
+}
+unsafe fn x509_crldp_url(ctx: i64, cert: i64, cert_len: i64, index: i64, out: i64) -> i64 {
+  if out == 0 { return 0; }
+  if index < 0 { return 0; }
+  let r: i64 = x509_crldp_scan(ctx, cert, cert_len, index, out);
+  if r == 1 { return 1; }
+  return 0;
+}
+unsafe fn x509_crldp_count(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  return x509_crldp_scan(ctx, cert, cert_len, 0 - 1, 0);
+}
+
+// ---- name constraints ----------------------------------------
+// One GeneralSubtree base vs name. kind 1 DNS text, 2 IPv4
+// bytes (4), 3 IPv6 bytes (16). Returns 1 match, 0 no match
+// (incl. other name types), -1 malformed/unsupported.
+unsafe fn x509_nc_base_match(ctx: i64, gp: i64, glen: i64, tag: i64) -> i64 {
+  // name ptr/len/kind in scratch qwords 13/14/15 (6-arg limit)
+  let name: i64 = x509_scratch_get(ctx, 13);
+  let nlen: i64 = x509_scratch_get(ctx, 14);
+  let kind: i64 = x509_scratch_get(ctx, 15);
+  if kind == 1 {
+    if tag != 130 { return 0; }
+    if glen == 0 { return 1; }
+    if x509_dns_valid(gp, glen, 0) == 0 { return 0 - 1; }
+    if x509_ci_eq(gp, 0, glen, name, 0, nlen) == 1 { return 1; }
+    if nlen > glen + 1 {
+      if load8(name, nlen - glen - 1) == 46 {
+        if x509_ci_eq(gp, 0, glen, name, nlen - glen,
+                      glen) == 1 { return 1; }
+      }
+    }
+    return 0;
+  }
+  if tag != 135 { return 0; }
+  let mut want: i64 = 8;
+  if kind == 3 { want = 32; }
+  if glen != want { return 0; }
+  let half: i64 = want / 2;
+  let mut i: i64 = 0;
+  while i < half {
+    let addr: i64 = load8(gp, i);
+    let mask: i64 = load8(gp, half + i);
+    if crypto_table_and8(ctx, addr, 255 - mask) != 0 { return 0 - 1; }
+    if crypto_table_and8(ctx, load8(name, i), mask)
+        != crypto_table_and8(ctx, addr, mask) { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+// Evaluate NC extension value (vp/vlen) for one name.
+unsafe fn x509_nc_eval(ctx: i64, vp: i64, vlen: i64, name: i64, nlen: i64, kind: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = vp + x509_hdr_get(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0; }
+  let mut stage: i64 = 0;
+  let mut has_permitted: i64 = 0;
+  let mut permitted_match: i64 = 0;
+  while q < end {
+    let st: i64 = x509_tlv(ctx, q, end);
+    if st < 0 { return 0; }
+    let stag: i64 = x509_hdr_get(ctx, 2);
+    let scp: i64 = q + x509_hdr_get(ctx, 4);
+    let sclen: i64 = x509_hdr_get(ctx, 3);
+    let mut excluded: i64 = 0;
+    if stag == 160 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      has_permitted = 1;
+    }
+    if stag == 161 {
+      if stage > 1 { return 0; }
+      stage = 2;
+      excluded = 1;
+    }
+    if stag != 160 {
+      if stag != 161 { return 0; }
+    }
+    if sclen == 0 { return 0; }
+    let mut u: i64 = scp;
+    let uend: i64 = scp + sclen;
+    while u < uend {
+      let gt: i64 = x509_tlv(ctx, u, uend);
+      if gt < 0 { return 0; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0; }
+      let mut v: i64 = u + x509_hdr_get(ctx, 4);
+      let vend: i64 = u + gt;
+      let bt: i64 = x509_tlv(ctx, v, vend);
+      if bt < 0 { return 0; }
+      let btag: i64 = x509_hdr_get(ctx, 2);
+      let bp: i64 = v + x509_hdr_get(ctx, 4);
+      let blen: i64 = x509_hdr_get(ctx, 3);
+      v = v + bt;
+      while v < vend {
+        let mt: i64 = x509_tlv(ctx, v, vend);
+        if mt < 0 { return 0; }
+        let mtag: i64 = x509_hdr_get(ctx, 2);
+        let mcp: i64 = v + x509_hdr_get(ctx, 4);
+        let mclen: i64 = x509_hdr_get(ctx, 3);
+        if mtag == 128 {
+          if x509_int_val(mcp, mclen) != 0 { return 0; }
+        }
+        if mtag != 128 { return 0; }
+        v = v + mt;
+      }
+      if v != vend { return 0; }
+      let sn1: i64 = x509_scratch_set(ctx, 13, name);
+      let sn2: i64 = x509_scratch_set(ctx, 14, nlen);
+      let sn3: i64 = x509_scratch_set(ctx, 15, kind);
+      let m: i64 = x509_nc_base_match(ctx, bp, blen, btag);
+      if m < 0 { return 0; }
+      if m == 1 {
+        if excluded == 1 { return 0; }
+        permitted_match = 1;
+      }
+      u = u + gt;
+    }
+    if u != uend { return 0; }
+    q = q + st;
+  }
+  if q != end { return 0; }
+  if has_permitted == 1 {
+    if permitted_match == 0 { return 0; }
+  }
+  return 1;
+}
+unsafe fn x509_nc_check_name(ctx: i64, issuer: i64, issuer_len: i64, name: i64, name_len: i64, kind: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if name == 0 { return 0; }
+  let ip: i64 = x509_base(ctx) + 1280;
+  let mut np: i64 = name;
+  let mut nlen: i64 = name_len;
+  if kind == 1 {
+    if x509_dns_valid(name, name_len, 0) == 0 { return 0; }
+  }
+  if kind == 2 {
+    if x509_ipv4(ctx, name, name_len) == 0 { return 0; }
+    let mut i: i64 = 0;
+    while i < 4 {
+      store8(ip, i, x509_hdr_get(ctx, 10 + i));
+      i = i + 1;
+    }
+    np = ip;
+    nlen = 4;
+  }
+  if kind == 3 {
+    if x509_ipv6_parse(ctx, name, name_len, ip) == 0 {
+      return 0;
+    }
+    np = ip;
+    nlen = 16;
+  }
+  if kind != 1 {
+    if kind != 2 {
+      if kind != 3 { return 0; }
+    }
+  }
+  let eout: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, issuer, issuer_len,
+                                   22355230, 0, eout);
+  if r == 0 { return 1; }
+  if r < 0 { return 0; }
+  return x509_nc_eval(ctx, load64(eout, 0), load64(eout, 1),
+                      np, nlen, kind);
+}
+unsafe fn x509_nc_check_leaf(ctx: i64, leaf: i64, leaf_len: i64, issuer: i64, issuer_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  let eout: i64 = x509_base(ctx) + 1408;
+  let r: i64 = x509_ext_find_pack(ctx, issuer, issuer_len,
+                                   22355230, 0, eout);
+  if r == 0 {
+    if x509_cert_fields(ctx, 36, leaf, leaf_len) == 0 {
+      return 0;
+    }
+    return 1;
+  }
+  if r < 0 { return 0; }
+  let nc_p: i64 = load64(eout, 0);
+  let nc_len: i64 = load64(eout, 1);
+  if x509_san_loc(ctx, leaf, leaf_len) != 1 { return 0; }
+  let mut q: i64 = load64(eout, 0);
+  let end: i64 = q + load64(eout, 1);
+  let mut checked: i64 = 0;
+  while q < end {
+    let t: i64 = x509_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    let tag: i64 = x509_hdr_get(ctx, 2);
+    let gp: i64 = q + x509_hdr_get(ctx, 4);
+    let glen: i64 = x509_hdr_get(ctx, 3);
+    if tag == 130 {
+      if x509_dns_valid(gp, glen, 1) == 0 { return 0; }
+      let mut np: i64 = gp;
+      let mut nlen: i64 = glen;
+      if glen > 2 {
+        if load8(gp, 0) == 42 {
+          if load8(gp, 1) == 46 {
+            np = gp + 2;
+            nlen = glen - 2;
+          }
+        }
+      }
+      if x509_nc_eval(ctx, nc_p, nc_len, np, nlen, 1) == 0 {
+        return 0;
+      }
+      checked = checked + 1;
+    }
+    if tag == 135 {
+      if glen == 4 {
+        if x509_nc_eval(ctx, nc_p, nc_len, gp, 4, 2) == 0 {
+          return 0;
+        }
+        checked = checked + 1;
+      }
+      if glen == 16 {
+        if x509_nc_eval(ctx, nc_p, nc_len, gp, 16, 3) == 0 {
+          return 0;
+        }
+        checked = checked + 1;
+      }
+      if glen != 4 {
+        if glen != 16 { return 0; }
+      }
+    }
+    if tag != 130 {
+      if tag != 135 { return 0; }
+    }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  if checked == 0 { return 0; }
+  return 1;
+}
+
+// ---- OCSP ----------------------------------------------------
+// Parse one SingleResponse; if its CertID matches issuer
+// (rec 39) + set serial, fill out and return status 1/2/3.
+// Returns 0 = no match, -1 = malformed.
+unsafe fn x509_ocsp_single(ctx: i64, p: i64, len: i64, out: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let cid_t: i64 = x509_tlv(ctx, q, end);
+  if cid_t < 0 { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+  let mut c: i64 = q + x509_hdr_get(ctx, 4);
+  let cend: i64 = q + cid_t;
+  let alg: i64 = x509_hash_algid_ext(ctx, c, cend);
+  if alg == 0 { return 0 - 1; }
+  c = c + x509_hdr_get(ctx, 5);
+  let hlen: i64 = x509_hash_len(alg);
+  let nh_t: i64 = x509_tlv(ctx, c, cend);
+  if nh_t < 0 { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 4 { return 0 - 1; }
+  if x509_hdr_get(ctx, 3) != hlen { return 0 - 1; }
+  let nh_p: i64 = c + x509_hdr_get(ctx, 4);
+  c = c + nh_t;
+  let kh_t: i64 = x509_tlv(ctx, c, cend);
+  if kh_t < 0 { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 4 { return 0 - 1; }
+  if x509_hdr_get(ctx, 3) != hlen { return 0 - 1; }
+  let kh_p: i64 = c + x509_hdr_get(ctx, 4);
+  c = c + kh_t;
+  let ser_t: i64 = x509_tlv(ctx, c, cend);
+  if ser_t < 0 { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 2 { return 0 - 1; }
+  let ser_p: i64 = c + x509_hdr_get(ctx, 4);
+  let ser_len: i64 = x509_hdr_get(ctx, 3);
+  if x509_int_minimal(ser_p, ser_len) == 0 { return 0 - 1; }
+  c = c + ser_t;
+  if c != cend { return 0 - 1; }
+  q = q + cid_t;
+  let st_t: i64 = x509_tlv(ctx, q, end);
+  if st_t < 0 { return 0 - 1; }
+  let st_tag: i64 = x509_hdr_get(ctx, 2);
+  let st_cp: i64 = q + x509_hdr_get(ctx, 4);
+  let st_clen: i64 = x509_hdr_get(ctx, 3);
+  let mut status: i64 = 0;
+  let mut rev_time: i64 = 0 - 1;
+  let mut reason: i64 = 0 - 1;
+  if st_tag == 128 {
+    if st_clen != 0 { return 0 - 1; }
+    status = 1;
+  }
+  if st_tag == 162 {
+    if st_clen != 0 { return 0 - 1; }
+    status = 3;
+  }
+  if st_tag == 161 {
+    status = 2;
+    let mut u: i64 = st_cp;
+    let uend: i64 = st_cp + st_clen;
+    let rt_t: i64 = x509_tlv(ctx, u, uend);
+    if rt_t < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 24 { return 0 - 1; }
+    rev_time = x509_time(u + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                         24);
+    if rev_time < 0 { return 0 - 1; }
+    u = u + rt_t;
+    if u < uend {
+      let rr_t: i64 = x509_tlv(ctx, u, uend);
+      if rr_t < 0 { return 0 - 1; }
+      if x509_hdr_get(ctx, 2) != 160 { return 0 - 1; }
+      let ep: i64 = u + x509_hdr_get(ctx, 4);
+      let elen: i64 = x509_hdr_get(ctx, 3);
+      let et: i64 = x509_tlv(ctx, ep, ep + elen);
+      if et != elen { return 0 - 1; }
+      if x509_hdr_get(ctx, 2) != 10 { return 0 - 1; }
+      reason = x509_int_val(ep + x509_hdr_get(ctx, 4),
+                            x509_hdr_get(ctx, 3));
+      if reason < 0 { return 0 - 1; }
+      if reason > 10 { return 0 - 1; }
+      if reason == 7 { return 0 - 1; }
+      u = u + rr_t;
+    }
+    if u != uend { return 0 - 1; }
+  }
+  if status == 0 { return 0 - 1; }
+  q = q + st_t;
+  let tu_t: i64 = x509_tlv(ctx, q, end);
+  if tu_t < 0 { return 0 - 1; }
+  if x509_hdr_get(ctx, 2) != 24 { return 0 - 1; }
+  let this_update: i64 = x509_time(q + x509_hdr_get(ctx, 4),
+                                   x509_hdr_get(ctx, 3), 24);
+  if this_update < 0 { return 0 - 1; }
+  q = q + tu_t;
+  let mut next_update: i64 = 0 - 1;
+  let mut stage: i64 = 0;
+  while q < end {
+    let ft: i64 = x509_tlv(ctx, q, end);
+    if ft < 0 { return 0 - 1; }
+    let ftag: i64 = x509_hdr_get(ctx, 2);
+    let fcp: i64 = q + x509_hdr_get(ctx, 4);
+    let fclen: i64 = x509_hdr_get(ctx, 3);
+    if ftag == 160 {
+      if stage > 0 { return 0 - 1; }
+      stage = 1;
+      let gt: i64 = x509_tlv(ctx, fcp, fcp + fclen);
+      if gt != fclen { return 0 - 1; }
+      if x509_hdr_get(ctx, 2) != 24 { return 0 - 1; }
+      next_update = x509_time(fcp + x509_hdr_get(ctx, 4),
+                              x509_hdr_get(ctx, 3), 24);
+      if next_update < 0 { return 0 - 1; }
+      if next_update < this_update { return 0 - 1; }
+    }
+    if ftag == 161 {
+      if stage > 1 { return 0 - 1; }
+      stage = 2;
+      let et: i64 = x509_tlv(ctx, fcp, fcp + fclen);
+      if et != fclen { return 0 - 1; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+      if x509_ext_list_ok(ctx, fcp + x509_hdr_get(ctx, 4),
+                          x509_hdr_get(ctx, 3)) == 0 { return 0 - 1; }
+    }
+    if ftag != 160 {
+      if ftag != 161 { return 0 - 1; }
+    }
+    q = q + ft;
+  }
+  if q != end { return 0 - 1; }
+  if x509_serial_eq(ser_p, ser_len, x509_scratch_get(ctx, 2),
+                    x509_scratch_get(ctx, 3)) == 0 { return 0; }
+  let hash_a: i64 = x509_base(ctx) + 1024;
+  let hash_b: i64 = x509_base(ctx) + 1152;
+  let h1: i64 = x509_hash(ctx, alg, x509_rg(ctx, 39, 14),
+                          x509_rg(ctx, 39, 15), hash_a);
+  if x509_mem_eq(hash_a, nh_p, hlen) == 0 { return 0; }
+  if x509_spki_key(ctx, 39) == 0 { return 0 - 1; }
+  let h2: i64 = x509_hash(ctx, alg, x509_scratch_get(ctx, 9),
+                          x509_scratch_get(ctx, 10), hash_b);
+  if x509_mem_eq(hash_b, kh_p, hlen) == 0 { return 0; }
+  store64(out, 0, status);
+  store64(out, 1, this_update);
+  store64(out, 2, next_update);
+  store64(out, 4, rev_time);
+  store64(out, 5, reason);
+  return status;
+}
+unsafe fn x509_ocsp_verify(ctx: i64, resp: i64, resp_len: i64, signer: i64, signer_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if resp == 0 { return 0; }
+  if out == 0 { return 0; }
+  if x509_scratch_get(ctx, 0) == 0 { return 0; }
+  if x509_scratch_get(ctx, 2) == 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < 8 {
+    store64(out, i, 0 - 1);
+    i = i + 1;
+  }
+  store64(out, 0, 0);
+  if x509_cert_fields(ctx, 39, x509_scratch_get(ctx, 0),
+                      x509_scratch_get(ctx, 1)) == 0 { return 0; }
+  let total: i64 = x509_tlv(ctx, resp, resp + resp_len);
+  if total != resp_len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = resp + x509_hdr_get(ctx, 4);
+  let end: i64 = resp + resp_len;
+  let st_t: i64 = x509_tlv(ctx, q, end);
+  if st_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 10 { return 0; }
+  if x509_int_val(q + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3)) != 0 {
+    return 0;
+  }
+  q = q + st_t;
+  let rb_t: i64 = x509_tlv(ctx, q, end);
+  if rb_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 160 { return 0; }
+  let rb_cp: i64 = q + x509_hdr_get(ctx, 4);
+  let rb_clen: i64 = x509_hdr_get(ctx, 3);
+  q = q + rb_t;
+  if q != end { return 0; }
+  let rbs_t: i64 = x509_tlv(ctx, rb_cp, rb_cp + rb_clen);
+  if rbs_t != rb_clen { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut r: i64 = rb_cp + x509_hdr_get(ctx, 4);
+  let rend: i64 = rb_cp + rb_clen;
+  let ot: i64 = x509_tlv(ctx, r, rend);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  if x509_oid_is(r + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3),
+                 1284295951621, 4415553793) == 0 { return 0; }
+  r = r + ot;
+  let oct_t: i64 = x509_tlv(ctx, r, rend);
+  if oct_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 4 { return 0; }
+  let basic_p: i64 = r + x509_hdr_get(ctx, 4);
+  let basic_len: i64 = x509_hdr_get(ctx, 3);
+  r = r + oct_t;
+  if r != rend { return 0; }
+  let bt: i64 = x509_tlv(ctx, basic_p, basic_p + basic_len);
+  if bt != basic_len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut s: i64 = basic_p + x509_hdr_get(ctx, 4);
+  let send: i64 = basic_p + basic_len;
+  let tbs_t: i64 = x509_tlv(ctx, s, send);
+  if tbs_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = s;
+  let tbs_hdr: i64 = x509_hdr_get(ctx, 4);
+  s = s + tbs_t;
+  let alg_t: i64 = x509_tlv(ctx, s, send);
+  if alg_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = s;
+  s = s + alg_t;
+  let sig_t: i64 = x509_tlv(ctx, s, send);
+  if sig_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  if x509_hdr_get(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = s + x509_hdr_get(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let sig_p: i64 = sig_cp + 1;
+  let sig_len: i64 = x509_hdr_get(ctx, 3) - 1;
+  s = s + sig_t;
+  let mut emb_p: i64 = 0;
+  let mut emb_len: i64 = 0;
+  if s < send {
+    let ct: i64 = x509_tlv(ctx, s, send);
+    if ct < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 160 { return 0; }
+    let ccp: i64 = s + x509_hdr_get(ctx, 4);
+    let cclen: i64 = x509_hdr_get(ctx, 3);
+    let cst: i64 = x509_tlv(ctx, ccp, ccp + cclen);
+    if cst != cclen { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    let mut u: i64 = ccp + x509_hdr_get(ctx, 4);
+    let uend: i64 = ccp + cclen;
+    if u >= uend { return 0; }
+    while u < uend {
+      let cert_t: i64 = x509_tlv(ctx, u, uend);
+      if cert_t < 0 { return 0; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0; }
+      if emb_p == 0 {
+        emb_p = u;
+        emb_len = cert_t;
+      }
+      u = u + cert_t;
+    }
+    if u != uend { return 0; }
+    s = s + ct;
+  }
+  if s != send { return 0; }
+  // ResponseData
+  let mut d: i64 = tbs_p + tbs_hdr;
+  let dend: i64 = tbs_p + tbs_t;
+  let peek: i64 = x509_tlv(ctx, d, dend);
+  if peek < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) == 160 {
+    let vp: i64 = d + x509_hdr_get(ctx, 4);
+    let vlen: i64 = x509_hdr_get(ctx, 3);
+    let vt: i64 = x509_tlv(ctx, vp, vp + vlen);
+    if vt != vlen { return 0; }
+    if x509_hdr_get(ctx, 2) != 2 { return 0; }
+    if x509_int_val(vp + x509_hdr_get(ctx, 4),
+                    x509_hdr_get(ctx, 3)) != 0 { return 0; }
+    d = d + peek;
+  }
+  let rid_t: i64 = x509_tlv(ctx, d, dend);
+  if rid_t < 0 { return 0; }
+  let rid_tag: i64 = x509_hdr_get(ctx, 2);
+  let mut rid_cp: i64 = d + x509_hdr_get(ctx, 4);
+  let mut rid_clen: i64 = x509_hdr_get(ctx, 3);
+  let mut rid_kind: i64 = 0;
+  if rid_tag == 161 { rid_kind = 1; }
+  if rid_tag == 130 {
+    rid_kind = 2;
+    if rid_clen != 20 { return 0; }
+  }
+  if rid_tag == 162 {
+    // CHOICE tagging: [2] wraps the OCTET STRING.
+    rid_kind = 2;
+    let kt: i64 = x509_tlv(ctx, rid_cp, rid_cp + rid_clen);
+    if kt != rid_clen { return 0; }
+    if x509_hdr_get(ctx, 2) != 4 { return 0; }
+    if x509_hdr_get(ctx, 3) != 20 { return 0; }
+    rid_cp = rid_cp + x509_hdr_get(ctx, 4);
+    rid_clen = 20;
+  }
+  if rid_kind == 0 { return 0; }
+  d = d + rid_t;
+  let pa_t: i64 = x509_tlv(ctx, d, dend);
+  if pa_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 24 { return 0; }
+  let produced: i64 = x509_time(d + x509_hdr_get(ctx, 4),
+                                x509_hdr_get(ctx, 3), 24);
+  if produced < 0 { return 0; }
+  d = d + pa_t;
+  let resps_t: i64 = x509_tlv(ctx, d, dend);
+  if resps_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut u: i64 = d + x509_hdr_get(ctx, 4);
+  let uend: i64 = d + resps_t;
+  if u >= uend { return 0; }
+  let mut status: i64 = 0;
+  let mut single_count: i64 = 0;
+  while u < uend {
+    let one_t: i64 = x509_tlv(ctx, u, uend);
+    if one_t < 0 { return 0; }
+    let one: i64 = x509_ocsp_single(ctx, u, one_t, out);
+    if one < 0 { return 0; }
+    if one > 0 {
+      if status != 0 { return 0; }
+      status = one;
+    }
+    single_count = single_count + 1;
+    u = u + one_t;
+  }
+  if u != uend { return 0; }
+  if status == 0 { return 0; }
+  d = d + resps_t;
+  if d < dend {
+    let et: i64 = x509_tlv(ctx, d, dend);
+    if et < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 161 { return 0; }
+    let ecp: i64 = d + x509_hdr_get(ctx, 4);
+    let eclen: i64 = x509_hdr_get(ctx, 3);
+    let est: i64 = x509_tlv(ctx, ecp, ecp + eclen);
+    if est != eclen { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    if x509_ext_list_ok(ctx, ecp + x509_hdr_get(ctx, 4),
+                        x509_hdr_get(ctx, 3)) == 0 { return 0; }
+    d = d + et;
+  }
+  if d != dend { return 0; }
+  // signer selection + authorization
+  let mut sign_p: i64 = signer;
+  let mut sign_len: i64 = signer_len;
+  if sign_len <= 0 {
+    sign_p = emb_p;
+    sign_len = emb_len;
+  }
+  if sign_len <= 0 {
+    sign_p = x509_scratch_get(ctx, 0);
+    sign_len = x509_scratch_get(ctx, 1);
+  }
+  if x509_cert_fields(ctx, 37, sign_p, sign_len) == 0 {
+    return 0;
+  }
+  let now: i64 = x509_now(ctx);
+  if now < 0 { return 0; }
+  let mut direct: i64 = 0;
+  if sign_len == x509_scratch_get(ctx, 1) {
+    if x509_mem_eq(sign_p, x509_scratch_get(ctx, 0), sign_len) == 1 {
+      direct = 1;
+    }
+  }
+  if direct == 0 {
+    if x509_rg(ctx, 37, 13) != x509_rg(ctx, 39, 15) {
+      return 0;
+    }
+    if x509_mem_eq(x509_rg(ctx, 37, 12), x509_rg(ctx, 39, 14),
+                   x509_rg(ctx, 37, 13)) == 0 { return 0; }
+    if x509_verify_sig(ctx, 37, 39) == 0 { return 0; }
+    if x509_valid_at(ctx, 37, now) == 0 { return 0; }
+    if x509_eku_has(ctx, sign_p, sign_len, 1284295951621,
+                    17236745) != 1 { return 0; }
+    if x509_bc_ca(ctx, sign_p, sign_len) != 0 { return 0; }
+    let ku: i64 = x509_ku_bit(ctx, sign_p, sign_len, 0);
+    if ku < 0 { return 0; }
+    let eout: i64 = x509_base(ctx) + 1408;
+    let has_ku: i64 = x509_ext_find_pack(ctx, sign_p, sign_len,
+                                         22355215, 0, eout);
+    if has_ku == 1 {
+      if ku != 1 { return 0; }
+    }
+    if has_ku < 0 { return 0; }
+  }
+  // responderID vs signer
+  if rid_kind == 1 {
+    // Name is a CHOICE, so [1] wraps the full Name SEQUENCE.
+    if rid_clen != x509_rg(ctx, 37, 15) { return 0; }
+    if x509_mem_eq(rid_cp, x509_rg(ctx, 37, 14),
+                   rid_clen) == 0 { return 0; }
+  }
+  if rid_kind == 2 {
+    if x509_spki_key(ctx, 37) == 0 { return 0; }
+    let hash_a: i64 = x509_base(ctx) + 1024;
+    let h: i64 = x509_sha1(ctx, x509_scratch_get(ctx, 9),
+                           x509_scratch_get(ctx, 10), hash_a);
+    if x509_mem_eq(hash_a, rid_cp, 20) == 0 { return 0; }
+  }
+  // signature over tbsResponseData
+  if x509_sig_alg(ctx, 38, alg_p, alg_t) == 0 { return 0; }
+  let ps: i64 = x509_pseudo(ctx, tbs_p, tbs_t, sig_p, sig_len);
+  if x509_verify_sig(ctx, 38, 37) == 0 { return 0; }
+  // freshness
+  let this_update: i64 = load64(out, 1);
+  let next_update: i64 = load64(out, 2);
+  if this_update > now + 300 { return 0; }
+  if produced > now + 300 { return 0; }
+  if next_update >= 0 {
+    if now > next_update + 300 { return 0; }
+  }
+  if next_update < 0 {
+    if now - this_update > x509_max_age(ctx) { return 0; }
+  }
+  store64(out, 3, produced);
+  store64(out, 6, rid_kind);
+  store64(out, 7, single_count);
+  return status;
+}
+
+// ---- CRL -----------------------------------------------------
+// Parse CertificateList into scratch qwords 16..29 (see
+// header). Structural validation only; no signature check.
+unsafe fn x509_crl_parse(ctx: i64, crl: i64, crl_len: i64) -> i64 {
+  if crl == 0 { return 0; }
+  if crl_len < 1 { return 0; }
+  let total: i64 = x509_tlv(ctx, crl, crl + crl_len);
+  if total != crl_len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = crl + x509_hdr_get(ctx, 4);
+  let end: i64 = crl + crl_len;
+  let tbs_t: i64 = x509_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = q;
+  let tbs_hdr: i64 = x509_hdr_get(ctx, 4);
+  q = q + tbs_t;
+  let alg_t: i64 = x509_tlv(ctx, q, end);
+  if alg_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = q;
+  q = q + alg_t;
+  let sig_t: i64 = x509_tlv(ctx, q, end);
+  if sig_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 3 { return 0; }
+  if x509_hdr_get(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = q + x509_hdr_get(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let sig_len: i64 = x509_hdr_get(ctx, 3) - 1;
+  q = q + sig_t;
+  if q != end { return 0; }
+  let mut d: i64 = tbs_p + tbs_hdr;
+  let dend: i64 = tbs_p + tbs_t;
+  let mut version: i64 = 1;
+  let peek: i64 = x509_tlv(ctx, d, dend);
+  if peek < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) == 2 {
+    let v: i64 = x509_int_val(d + x509_hdr_get(ctx, 4),
+                              x509_hdr_get(ctx, 3));
+    if v < 0 { return 0; }
+    if v > 2 { return 0; }
+    version = v + 1;
+    d = d + peek;
+  }
+  let talg_t: i64 = x509_tlv(ctx, d, dend);
+  if talg_t != alg_t { return 0; }
+  if x509_mem_eq(d, alg_p, alg_t) == 0 { return 0; }
+  d = d + talg_t;
+  let iss_t: i64 = x509_tlv(ctx, d, dend);
+  if iss_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  if x509_name_valid(ctx, d, iss_t) == 0 { return 0; }
+  let iss_p: i64 = d;
+  d = d + iss_t;
+  let tu_t: i64 = x509_tlv(ctx, d, dend);
+  if tu_t < 0 { return 0; }
+  let this_update: i64 = x509_time(d + x509_hdr_get(ctx, 4),
+                                   x509_hdr_get(ctx, 3),
+                                   x509_hdr_get(ctx, 2));
+  if this_update < 0 { return 0; }
+  d = d + tu_t;
+  let mut next_update: i64 = 0 - 1;
+  let mut rev_p: i64 = 0;
+  let mut rev_len: i64 = 0;
+  let mut count: i64 = 0;
+  let mut stage: i64 = 0;
+  while d < dend {
+    let ft: i64 = x509_tlv(ctx, d, dend);
+    if ft < 0 { return 0; }
+    let ftag: i64 = x509_hdr_get(ctx, 2);
+    let fcp: i64 = d + x509_hdr_get(ctx, 4);
+    let fclen: i64 = x509_hdr_get(ctx, 3);
+    if ftag == 23 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      next_update = x509_time(fcp, fclen, 23);
+      if next_update < 0 { return 0; }
+    }
+    if ftag == 24 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      next_update = x509_time(fcp, fclen, 24);
+      if next_update < 0 { return 0; }
+    }
+    if ftag == 48 {
+      if stage > 1 { return 0; }
+      stage = 2;
+      rev_p = fcp;
+      rev_len = fclen;
+      if fclen == 0 { return 0; }
+      let mut u: i64 = fcp;
+      let uend: i64 = fcp + fclen;
+      while u < uend {
+        let et: i64 = x509_tlv(ctx, u, uend);
+        if et < 0 { return 0; }
+        if x509_hdr_get(ctx, 2) != 48 { return 0; }
+        let mut v: i64 = u + x509_hdr_get(ctx, 4);
+        let vend: i64 = u + et;
+        let ser_t: i64 = x509_tlv(ctx, v, vend);
+        if ser_t < 0 { return 0; }
+        if x509_hdr_get(ctx, 2) != 2 { return 0; }
+        if x509_hdr_get(ctx, 3) > 32 { return 0; }
+        if x509_int_minimal(v + x509_hdr_get(ctx, 4),
+                            x509_hdr_get(ctx, 3)) == 0 { return 0; }
+        v = v + ser_t;
+        let rd_t: i64 = x509_tlv(ctx, v, vend);
+        if rd_t < 0 { return 0; }
+        let rd: i64 = x509_time(v + x509_hdr_get(ctx, 4),
+                                x509_hdr_get(ctx, 3),
+                                x509_hdr_get(ctx, 2));
+        if rd < 0 { return 0; }
+        v = v + rd_t;
+        if v < vend {
+          let xt: i64 = x509_tlv(ctx, v, vend);
+          if xt < 0 { return 0; }
+          if x509_hdr_get(ctx, 2) != 48 { return 0; }
+          if x509_ext_list_ok(ctx, v + x509_hdr_get(ctx, 4),
+                              x509_hdr_get(ctx, 3)) == 0 { return 0; }
+          v = v + xt;
+        }
+        if v != vend { return 0; }
+        count = count + 1;
+        u = u + et;
+      }
+      if u != uend { return 0; }
+    }
+    if ftag == 160 {
+      if stage > 2 { return 0; }
+      stage = 3;
+      let et: i64 = x509_tlv(ctx, fcp, fcp + fclen);
+      if et != fclen { return 0; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0; }
+      if x509_ext_list_ok(ctx, fcp + x509_hdr_get(ctx, 4),
+                          x509_hdr_get(ctx, 3)) == 0 { return 0; }
+    }
+    if ftag != 23 {
+      if ftag != 24 {
+        if ftag != 48 {
+          if ftag != 160 { return 0; }
+        }
+      }
+    }
+    d = d + ft;
+  }
+  if d != dend { return 0; }
+  if next_update >= 0 {
+    if next_update < this_update { return 0; }
+  }
+  let s16: i64 = x509_scratch_set(ctx, 16, tbs_p);
+  let s17: i64 = x509_scratch_set(ctx, 17, tbs_t);
+  let s18: i64 = x509_scratch_set(ctx, 18, alg_p);
+  let s19: i64 = x509_scratch_set(ctx, 19, alg_t);
+  let s20: i64 = x509_scratch_set(ctx, 20, sig_cp + 1);
+  let s21: i64 = x509_scratch_set(ctx, 21, sig_len);
+  let s22: i64 = x509_scratch_set(ctx, 22, iss_p);
+  let s23: i64 = x509_scratch_set(ctx, 23, iss_t);
+  let s24: i64 = x509_scratch_set(ctx, 24, this_update);
+  let s25: i64 = x509_scratch_set(ctx, 25, next_update);
+  let s26: i64 = x509_scratch_set(ctx, 26, count);
+  let s27: i64 = x509_scratch_set(ctx, 27, version);
+  let s28: i64 = x509_scratch_set(ctx, 28, rev_p);
+  let s29: i64 = x509_scratch_set(ctx, 29, rev_len);
+  return 1;
+}
+unsafe fn x509_crl_verify(ctx: i64, crl: i64, crl_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if out == 0 { return 0; }
+  if x509_scratch_get(ctx, 0) == 0 { return 0; }
+  if x509_cert_fields(ctx, 39, x509_scratch_get(ctx, 0),
+                      x509_scratch_get(ctx, 1)) == 0 { return 0; }
+  if x509_crl_parse(ctx, crl, crl_len) == 0 { return 0; }
+  if x509_scratch_get(ctx, 23) != x509_rg(ctx, 39, 15) { return 0; }
+  if x509_mem_eq(x509_scratch_get(ctx, 22), x509_rg(ctx, 39, 14),
+                 x509_scratch_get(ctx, 23)) == 0 { return 0; }
+  if x509_sig_alg(ctx, 38, x509_scratch_get(ctx, 18),
+                  x509_scratch_get(ctx, 19)) == 0 { return 0; }
+  let ps: i64 = x509_pseudo(ctx, x509_scratch_get(ctx, 16),
+                            x509_scratch_get(ctx, 17), x509_scratch_get(ctx, 20),
+                            x509_scratch_get(ctx, 21));
+  if x509_verify_sig(ctx, 38, 39) == 0 { return 0; }
+  store64(out, 0, x509_scratch_get(ctx, 24));
+  store64(out, 1, x509_scratch_get(ctx, 25));
+  store64(out, 2, x509_scratch_get(ctx, 26));
+  store64(out, 3, x509_scratch_get(ctx, 27));
+  let now: i64 = x509_now(ctx);
+  if now < 0 { return 0; }
+  if x509_scratch_get(ctx, 24) > now + 300 { return 2; }
+  if x509_scratch_get(ctx, 25) >= 0 {
+    if now > x509_scratch_get(ctx, 25) + 300 { return 2; }
+  }
+  if x509_scratch_get(ctx, 25) < 0 {
+    if now - x509_scratch_get(ctx, 24) > x509_max_age(ctx) {
+      return 2;
+    }
+  }
+  return 1;
+}
+unsafe fn x509_crl_lookup(ctx: i64, crl: i64, crl_len: i64, serial: i64, serial_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0 - 1; }
+  if serial == 0 { return 0 - 1; }
+  if x509_crl_parse(ctx, crl, crl_len) == 0 { return 0 - 1; }
+  let mut q: i64 = x509_scratch_get(ctx, 28);
+  let end: i64 = q + x509_scratch_get(ctx, 29);
+  while q < end {
+    let et: i64 = x509_tlv(ctx, q, end);
+    if et < 0 { return 0 - 1; }
+    let mut v: i64 = q + x509_hdr_get(ctx, 4);
+    let vend: i64 = q + et;
+    let ser_t: i64 = x509_tlv(ctx, v, vend);
+    let ser_p: i64 = v + x509_hdr_get(ctx, 4);
+    let ser_len: i64 = x509_hdr_get(ctx, 3);
+    v = v + ser_t;
+    let rd_t: i64 = x509_tlv(ctx, v, vend);
+    let rd: i64 = x509_time(v + x509_hdr_get(ctx, 4),
+                            x509_hdr_get(ctx, 3), x509_hdr_get(ctx, 2));
+    v = v + rd_t;
+    if x509_serial_eq(ser_p, ser_len, serial,
+                      serial_len) == 1 {
+      let mut reason: i64 = 0 - 1;
+      if v < vend {
+        let xt: i64 = x509_tlv(ctx, v, vend);
+        let mut u: i64 = v + x509_hdr_get(ctx, 4);
+        let uend: i64 = v + xt;
+        while u < uend {
+          let one_t: i64 = x509_tlv(ctx, u, uend);
+          let mut r: i64 = u + x509_hdr_get(ctx, 4);
+          let rend: i64 = u + one_t;
+          let ot: i64 = x509_tlv(ctx, r, rend);
+          let op: i64 = r + x509_hdr_get(ctx, 4);
+          let olen: i64 = x509_hdr_get(ctx, 3);
+          let is_reason: i64 = x509_oid_is(op, olen,
+                                           22355221, 0);
+          r = r + ot;
+          let vt: i64 = x509_tlv(ctx, r, rend);
+          if is_reason == 1 {
+            let vp: i64 = r + x509_hdr_get(ctx, 4);
+            let vlen: i64 = x509_hdr_get(ctx, 3);
+            let enum_t: i64 = x509_tlv(ctx, vp, vp + vlen);
+            if enum_t != vlen { return 0 - 1; }
+            if x509_hdr_get(ctx, 2) != 10 { return 0 - 1; }
+            reason = x509_int_val(vp + x509_hdr_get(ctx, 4),
+                                  x509_hdr_get(ctx, 3));
+            if reason < 0 { return 0 - 1; }
+            if reason > 10 { return 0 - 1; }
+          }
+          u = u + one_t;
+        }
+      }
+      if out != 0 {
+        store64(out, 4, rd);
+        store64(out, 5, reason);
+      }
+      return 1;
+    }
+    q = q + et;
+  }
+  return 0;
+}
+unsafe fn x509_crl_check(ctx: i64, crl: i64, crl_len: i64, serial: i64, serial_len: i64, out: i64) -> i64 {
+  if out == 0 { return 0; }
+  store64(out, 4, 0 - 1);
+  store64(out, 5, 0 - 1);
+  let v: i64 = x509_crl_verify(ctx, crl, crl_len, out);
+  if v != 1 { return 0; }
+  let r: i64 = x509_crl_lookup(ctx, crl, crl_len, serial,
+                               serial_len, out);
+  if r == 1 { return 1; }
+  if r == 0 { return 2; }
+  return 0;
+}
+
+// ---- PEM -----------------------------------------------------
+// Decode index-th matching PEM block to out. mode 0 =
+// CERTIFICATE, mode 1 = private-key labels (kind in scratch
+// qword 11: 1 PKCS#8, 2 SEC1 EC, 3 PKCS#1 RSA). PEM header
+// lines (encrypted keys) are rejected. Returns DER len or 0.
+unsafe fn x509_pem_block(ctx: i64, buf: i64, buf_len: i64, index: i64, mode: i64, out: i64) -> i64 {
+  // out capacity is in scratch qword 12 (6-arg limit)
+  let cap: i64 = x509_scratch_get(ctx, 12);
+  let mut pos: i64 = 0;
+  let mut count: i64 = 0;
+  while pos < buf_len {
+    let begin: i64 = x509_find_str(buf, pos, buf_len,
+                                   "-----BEGIN ");
+    if begin < 0 { return 0; }
+    let label_start: i64 = begin + 11;
+    let label_end: i64 = x509_find_str(buf, label_start,
+                                       buf_len, "-----");
+    if label_end < 0 { return 0; }
+    let label_len: i64 = label_end - label_start;
+    let mut kind: i64 = 0;
+    if mode == 0 {
+      if x509_mem_eq_str(buf + label_start, label_len,
+                         "CERTIFICATE") == 1 { kind = 4; }
+    }
+    if mode == 1 {
+      if x509_mem_eq_str(buf + label_start, label_len,
+                         "PRIVATE KEY") == 1 { kind = 1; }
+      if x509_mem_eq_str(buf + label_start, label_len,
+                         "EC PRIVATE KEY") == 1 { kind = 2; }
+      if x509_mem_eq_str(buf + label_start, label_len,
+                         "RSA PRIVATE KEY") == 1 { kind = 3; }
+    }
+    let mut content_start: i64 = label_end + 5;
+    while content_start < buf_len {
+      let c0: i64 = load8(buf, content_start);
+      content_start = content_start + 1;
+      if c0 == 10 { break; }
+    }
+    let endmark: i64 = x509_find_str(buf, content_start,
+                                     buf_len, "-----END ");
+    if endmark < 0 { return 0; }
+    if kind != 0 {
+      if count == index {
+        let sk: i64 = x509_scratch_set(ctx, 11, kind);
+        let mut acc: i64 = 0;
+        let mut bits: i64 = 0;
+        let mut pads: i64 = 0;
+        let mut written: i64 = 0;
+        let mut i: i64 = content_start;
+        while i < endmark {
+          let c: i64 = load8(buf, i);
+          if c == 58 { return 0; }
+          if c == 61 {
+            pads = pads + 1;
+            if pads > 2 { return 0; }
+          }
+          if c != 10 {
+            if c != 13 {
+              if c != 32 {
+                if c != 9 {
+                  if c != 61 {
+                    if pads > 0 { return 0; }
+                    let v: i64 = x509_b64_val(c);
+                    if v < 0 { return 0; }
+                    acc = acc * 64 + v;
+                    bits = bits + 6;
+                    if bits >= 8 {
+                      bits = bits - 8;
+                      let mut div: i64 = 1;
+                      let mut k: i64 = 0;
+                      while k < bits {
+                        div = div * 2;
+                        k = k + 1;
+                      }
+                      if written >= cap { return 0; }
+                      store8(out, written, acc / div);
+                      written = written + 1;
+                      acc = acc % div;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          i = i + 1;
+        }
+        if bits >= 6 { return 0; }
+        if acc != 0 { return 0; }
+        if written < 1 { return 0; }
+        return written;
+      }
+      count = count + 1;
+    }
+    let mut after: i64 = endmark + 9;
+    while after < buf_len {
+      let c1: i64 = load8(buf, after);
+      after = after + 1;
+      if c1 == 10 { break; }
+    }
+    pos = after;
+  }
+  return 0;
+}
+unsafe fn x509_cert_der_at(ctx: i64, buf: i64, buf_len: i64, index: i64, out: i64, out_cap: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if buf == 0 { return 0; }
+  if out == 0 { return 0; }
+  if buf_len < 1 { return 0; }
+  if index < 0 { return 0; }
+  if load8(buf, 0) == 48 {
+    let mut pos: i64 = 0;
+    let mut count: i64 = 0;
+    while pos < buf_len {
+      let t: i64 = x509_tlv(ctx, buf + pos, buf + buf_len);
+      if t < 0 { return 0; }
+      if x509_hdr_get(ctx, 2) != 48 { return 0; }
+      if count == index {
+        if t > out_cap { return 0; }
+        let c: i64 = memcpy(out, buf + pos, t);
+        return t;
+      }
+      count = count + 1;
+      pos = pos + t;
+    }
+    return 0;
+  }
+  let sc: i64 = x509_scratch_set(ctx, 12, out_cap);
+  return x509_pem_block(ctx, buf, buf_len, index, 0, out);
+}
+unsafe fn x509_cert_der_first(ctx: i64, buf: i64, buf_len: i64, out: i64, out_cap: i64) -> i64 {
+  return x509_cert_der_at(ctx, buf, buf_len, 0, out, out_cap);
+}
+
+// ---- private keys --------------------------------------------
+// Copy INTEGER content (one leading zero stripped) to
+// out+off; returns bytes written or -1.
+unsafe fn x509_key_copy_int(cp: i64, clen: i64, out: i64, off: i64) -> i64 {
+  if x509_int_minimal(cp, clen) == 0 { return 0 - 1; }
+  let mut p: i64 = cp;
+  let mut len: i64 = clen;
+  if len > 1 {
+    if load8(p, 0) == 0 { p = p + 1; len = len - 1; }
+  }
+  if len < 1 { return 0 - 1; }
+  if load8(p, 0) == 0 {
+    if len == 1 { return 0 - 1; }
+  }
+  let c: i64 = memcpy(out + off, p, len);
+  return len;
+}
+unsafe fn x509_key_rsa(ctx: i64, p: i64, len: i64, out: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let mut field: i64 = 0;
+  let mut nlen: i64 = 0;
+  let mut elen: i64 = 0;
+  let mut dlen: i64 = 0;
+  while q < end {
+    let ft: i64 = x509_tlv(ctx, q, end);
+    if ft < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 2 { return 0; }
+    let cp: i64 = q + x509_hdr_get(ctx, 4);
+    let clen: i64 = x509_hdr_get(ctx, 3);
+    if field == 0 {
+      if x509_int_val(cp, clen) != 0 { return 0; }
+    }
+    if field == 1 {
+      nlen = x509_key_copy_int(cp, clen, out, 64);
+      if nlen < 256 { return 0; }
+      if nlen > 1024 { return 0; }
+      if load8(out, 64 + nlen - 1) % 2 == 0 { return 0; }
+      let mut bits: i64 = (nlen - 1) * 8;
+      let mut top: i64 = load8(out, 64);
+      while top > 0 { bits = bits + 1; top = top / 2; }
+      if bits < 2048 { return 0; }
+    }
+    if field == 2 {
+      elen = x509_key_copy_int(cp, clen, out, 64 + nlen);
+      if elen < 1 { return 0; }
+      if elen > 8 { return 0; }
+      if load8(out, 64 + nlen + elen - 1) % 2 == 0 {
+        return 0;
+      }
+      if elen <= 4 {
+        if x509_int_val(cp, clen) < 3 { return 0; }
+      }
+    }
+    if field == 3 {
+      dlen = x509_key_copy_int(cp, clen, out,
+                               64 + nlen + elen);
+      if dlen < 1 { return 0; }
+      if dlen > nlen { return 0; }
+    }
+    if field >= 4 {
+      if x509_int_minimal(cp, clen) == 0 { return 0; }
+      if clen > 1025 { return 0; }
+    }
+    field = field + 1;
+    q = q + ft;
+  }
+  if q != end { return 0; }
+  if field != 9 { return 0; }
+  store64(out, 0, 1);
+  store64(out, 1, nlen);
+  store64(out, 2, elen);
+  store64(out, 3, dlen);
+  store64(out, 4, 0);
+  return 1;
+}
+unsafe fn x509_key_ec(ctx: i64, p: i64, len: i64, curve_hint: i64, out: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let vt: i64 = x509_tlv(ctx, q, end);
+  if vt < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 2 { return 0; }
+  if x509_int_val(q + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3)) != 1 {
+    return 0;
+  }
+  q = q + vt;
+  let ot: i64 = x509_tlv(ctx, q, end);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 4 { return 0; }
+  let scalar_p: i64 = q + x509_hdr_get(ctx, 4);
+  let scalar_len: i64 = x509_hdr_get(ctx, 3);
+  if scalar_len < 1 { return 0; }
+  if scalar_len > 48 { return 0; }
+  q = q + ot;
+  let mut curve: i64 = curve_hint;
+  let mut stage: i64 = 0;
+  while q < end {
+    let ft: i64 = x509_tlv(ctx, q, end);
+    if ft < 0 { return 0; }
+    let ftag: i64 = x509_hdr_get(ctx, 2);
+    let fcp: i64 = q + x509_hdr_get(ctx, 4);
+    let fclen: i64 = x509_hdr_get(ctx, 3);
+    if ftag == 160 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      let ct: i64 = x509_tlv(ctx, fcp, fcp + fclen);
+      if ct != fclen { return 0; }
+      if x509_hdr_get(ctx, 2) != 6 { return 0; }
+      let op: i64 = fcp + x509_hdr_get(ctx, 4);
+      let olen: i64 = x509_hdr_get(ctx, 3);
+      let mut named: i64 = 0;
+      if x509_oid_is(op, olen, 1282153172541, 16974087) == 1 {
+        named = 256;
+      }
+      if x509_oid_is(op, olen, 1286359744546, 0) == 1 {
+        named = 384;
+      }
+      if named == 0 { return 0; }
+      if curve != 0 {
+        if curve != named { return 0; }
+      }
+      curve = named;
+    }
+    if ftag == 161 {
+      if stage > 1 { return 0; }
+      stage = 2;
+      let bt: i64 = x509_tlv(ctx, fcp, fcp + fclen);
+      if bt != fclen { return 0; }
+      if x509_hdr_get(ctx, 2) != 3 { return 0; }
+    }
+    if ftag != 160 {
+      if ftag != 161 { return 0; }
+    }
+    q = q + ft;
+  }
+  if q != end { return 0; }
+  if curve == 0 {
+    if scalar_len <= 32 { curve = 256; }
+    if scalar_len > 32 { curve = 384; }
+  }
+  let mut want: i64 = 32;
+  if curve == 384 { want = 48; }
+  if curve != 256 {
+    if curve != 384 { return 0; }
+  }
+  if scalar_len > want { return 0; }
+  let mut i: i64 = 0;
+  while i < want {
+    store8(out, 64 + i, 0);
+    i = i + 1;
+  }
+  let c: i64 = memcpy(out + 64 + want - scalar_len, scalar_p,
+                      scalar_len);
+  let mut nonzero: i64 = 0;
+  i = 0;
+  while i < want {
+    if load8(out, 64 + i) != 0 { nonzero = 1; }
+    i = i + 1;
+  }
+  if nonzero == 0 { return 0; }
+  let order: i64 = x509_base(ctx) + 1152;
+  if curve == 256 {
+    let h: i64 = crypto_hex_bytes(ctx, order, str_ptr(
+      "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"), 64);
+  }
+  if curve == 384 {
+    let h: i64 = crypto_hex_bytes(ctx, order, str_ptr(
+      "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"), 96);
+  }
+  let mut less: i64 = 0;
+  i = 0;
+  while i < want {
+    if less == 0 {
+      if load8(out, 64 + i) < load8(order, i) { less = 1; }
+      if load8(out, 64 + i) > load8(order, i) { return 0; }
+    }
+    i = i + 1;
+  }
+  if less == 0 { return 0; }
+  let mut ktype: i64 = 2;
+  if curve == 384 { ktype = 3; }
+  store64(out, 0, ktype);
+  store64(out, 1, want);
+  store64(out, 2, 0);
+  store64(out, 3, 0);
+  store64(out, 4, curve);
+  return ktype;
+}
+unsafe fn x509_key_pkcs8(ctx: i64, p: i64, len: i64, out: i64) -> i64 {
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let vt: i64 = x509_tlv(ctx, q, end);
+  if vt < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 2 { return 0; }
+  if x509_int_val(q + x509_hdr_get(ctx, 4), x509_hdr_get(ctx, 3)) != 0 {
+    return 0;
+  }
+  q = q + vt;
+  let at: i64 = x509_tlv(ctx, q, end);
+  if at < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut a: i64 = q + x509_hdr_get(ctx, 4);
+  let aend: i64 = q + at;
+  let ot: i64 = x509_tlv(ctx, a, aend);
+  if ot < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 6 { return 0; }
+  let op: i64 = a + x509_hdr_get(ctx, 4);
+  let olen: i64 = x509_hdr_get(ctx, 3);
+  let mut kind: i64 = 0;
+  if x509_oid_is(op, olen, 1282153154295, 4513136897) == 1 {
+    kind = 1;
+  }
+  if x509_oid_is(op, olen, 1282153172541, 66049) == 1 {
+    kind = 2;
+  }
+  if kind == 0 { return 0; }
+  a = a + ot;
+  let mut curve: i64 = 0;
+  if a < aend {
+    let pt: i64 = x509_tlv(ctx, a, aend);
+    if pt < 0 { return 0; }
+    let ptag: i64 = x509_hdr_get(ctx, 2);
+    let pcp: i64 = a + x509_hdr_get(ctx, 4);
+    let pclen: i64 = x509_hdr_get(ctx, 3);
+    if kind == 1 {
+      if ptag != 5 { return 0; }
+      if pclen != 0 { return 0; }
+    }
+    if kind == 2 {
+      if ptag != 6 { return 0; }
+      if x509_oid_is(pcp, pclen, 1282153172541,
+                     16974087) == 1 { curve = 256; }
+      if x509_oid_is(pcp, pclen, 1286359744546, 0) == 1 {
+        curve = 384;
+      }
+      if curve == 0 { return 0; }
+    }
+    a = a + pt;
+  }
+  if a != aend { return 0; }
+  if kind == 2 {
+    if curve == 0 { return 0; }
+  }
+  q = q + at;
+  let oct_t: i64 = x509_tlv(ctx, q, end);
+  if oct_t < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 4 { return 0; }
+  let inner_p: i64 = q + x509_hdr_get(ctx, 4);
+  let inner_len: i64 = x509_hdr_get(ctx, 3);
+  q = q + oct_t;
+  let mut stage: i64 = 0;
+  while q < end {
+    let ft: i64 = x509_tlv(ctx, q, end);
+    if ft < 0 { return 0; }
+    let ftag: i64 = x509_hdr_get(ctx, 2);
+    if ftag == 160 {
+      if stage > 0 { return 0; }
+      stage = 1;
+    }
+    if ftag == 161 {
+      if stage > 1 { return 0; }
+      stage = 2;
+    }
+    if ftag != 160 {
+      if ftag != 161 { return 0; }
+    }
+    q = q + ft;
+  }
+  if q != end { return 0; }
+  if kind == 1 { return x509_key_rsa(ctx, inner_p, inner_len,
+                                     out); }
+  return x509_key_ec(ctx, inner_p, inner_len, curve, out);
+}
+unsafe fn x509_key_parse(ctx: i64, buf: i64, buf_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if buf == 0 { return 0; }
+  if out == 0 { return 0; }
+  if buf_len < 1 { return 0; }
+  let mut i: i64 = 0;
+  while i < 5 {
+    store64(out, i, 0);
+    i = i + 1;
+  }
+  let mut p: i64 = buf;
+  let mut len: i64 = buf_len;
+  let mut kind: i64 = 0;
+  if load8(buf, 0) != 48 {
+    let pem: i64 = x509_base(ctx) + 4096;
+    let sc: i64 = x509_scratch_set(ctx, 12, 8192);
+    len = x509_pem_block(ctx, buf, buf_len, 0, 1, pem);
+    if len <= 0 { return 0; }
+    kind = x509_scratch_get(ctx, 11);
+    p = pem;
+  }
+  if kind == 1 { return x509_key_pkcs8(ctx, p, len, out); }
+  if kind == 2 { return x509_key_ec(ctx, p, len, 0, out); }
+  if kind == 3 { return x509_key_rsa(ctx, p, len, out); }
+  // DER: dispatch on the second field's tag.
+  let t: i64 = x509_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if x509_hdr_get(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + x509_hdr_get(ctx, 4);
+  let end: i64 = p + len;
+  let vt: i64 = x509_tlv(ctx, q, end);
+  if vt < 0 { return 0; }
+  if x509_hdr_get(ctx, 2) != 2 { return 0; }
+  q = q + vt;
+  let st: i64 = x509_tlv(ctx, q, end);
+  if st < 0 { return 0; }
+  let stag: i64 = x509_hdr_get(ctx, 2);
+  if stag == 48 { return x509_key_pkcs8(ctx, p, len, out); }
+  if stag == 4 { return x509_key_ec(ctx, p, len, 0, out); }
+  if stag == 2 { return x509_key_rsa(ctx, p, len, out); }
+  return 0;
+}
+
+// ---- client-certificate chain building -----------------------
+unsafe fn x509_chain_count(ctx: i64) -> i64 {
+  return x509_scratch_get(ctx, 5);
+}
+unsafe fn x509_chain_complete(ctx: i64) -> i64 {
+  return x509_scratch_get(ctx, 6);
+}
+unsafe fn x509_chain_order(ctx: i64, pool: i64, pool_len: i64, leaf: i64, leaf_len: i64, out: i64) -> i64 {
+  // out capacity set via x509_set_out_cap (6-arg limit).
+  let cap: i64 = x509_scratch_get(ctx, 12);
+  if ctx == 0 { return 0; }
+  if out == 0 { return 0; }
+  if cap < 1 { return 0; }
+  if x509_cert_fields(ctx, 36, leaf, leaf_len) == 0 {
+    return 0;
+  }
+  let mut pool_count: i64 = 0;
+  let mut pos: i64 = 0;
+  while pos < pool_len {
+    if pool_count >= 16 { return 0; }
+    let t: i64 = x509_tlv(ctx, pool + pos, pool + pool_len);
+    if t < 0 { return 0; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0; }
+    let sp: i64 = x509_scratch_set(ctx, 16 + pool_count, pool + pos);
+    let sl: i64 = x509_scratch_set(ctx, 32 + pool_count, t);
+    let su: i64 = x509_scratch_set(ctx, 48 + pool_count, 0);
+    if x509_cert_fields(ctx, 8 + pool_count, pool + pos,
+                        t) == 0 {
+      let z: i64 = x509_scratch_set(ctx, 32 + pool_count, 0);
+    }
+    pool_count = pool_count + 1;
+    pos = pos + t;
+  }
+  if pos != pool_len { return 0; }
+  if leaf_len > cap { return 0; }
+  let c0: i64 = memcpy(out, leaf, leaf_len);
+  let mut written: i64 = leaf_len;
+  let mut count: i64 = 1;
+  let mut complete: i64 = 0;
+  let mut current: i64 = 36;
+  let mut guard: i64 = 0;
+  while guard < 17 {
+    guard = guard + 1;
+    let mut self_signed: i64 = 0;
+    if x509_rg(ctx, current, 13) == x509_rg(ctx, current, 15) {
+      if x509_mem_eq(x509_rg(ctx, current, 12),
+                     x509_rg(ctx, current, 14),
+                     x509_rg(ctx, current, 13)) == 1 {
+        if x509_verify_sig(ctx, current, current) == 1 {
+          self_signed = 1;
+        }
+      }
+    }
+    if self_signed == 1 {
+      complete = 1;
+      guard = 99;
+    }
+    if self_signed == 0 {
+      let mut found: i64 = 0 - 1;
+      let mut k: i64 = 0;
+      while k < pool_count {
+        if found < 0 {
+          if x509_scratch_get(ctx, 48 + k) == 0 {
+            if x509_scratch_get(ctx, 32 + k) > 0 {
+              let cand: i64 = 8 + k;
+              let mut same: i64 = 0;
+              if x509_scratch_get(ctx, 32 + k)
+                  == x509_rg(ctx, current, 1) {
+                if x509_mem_eq(x509_scratch_get(ctx, 16 + k),
+                               x509_rg(ctx, current, 0),
+                               x509_scratch_get(ctx, 32 + k)) == 1 {
+                  same = 1;
+                }
+              }
+              if same == 0 {
+                if x509_rg(ctx, cand, 15)
+                    == x509_rg(ctx, current, 13) {
+                  if x509_mem_eq(x509_rg(ctx, cand, 14),
+                                 x509_rg(ctx, current, 12),
+                                 x509_rg(ctx, cand, 15))
+                      == 1 {
+                    if x509_verify_sig(ctx, current,
+                                       cand) == 1 {
+                      found = k;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        k = k + 1;
+      }
+      if found < 0 { guard = 99; }
+      if found >= 0 {
+        let flen: i64 = x509_scratch_get(ctx, 32 + found);
+        if written + flen > cap { return 0; }
+        let cc: i64 = memcpy(out + written,
+                             x509_scratch_get(ctx, 16 + found), flen);
+        written = written + flen;
+        count = count + 1;
+        let su: i64 = x509_scratch_set(ctx, 48 + found, 1);
+        current = 8 + found;
+      }
+    }
+  }
+  let sc: i64 = x509_scratch_set(ctx, 5, count);
+  let sd: i64 = x509_scratch_set(ctx, 6, complete);
+  return written;
+}
+unsafe fn x509_set_out_cap(ctx: i64, cap: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if cap < 1 { return 0; }
+  let s: i64 = x509_scratch_set(ctx, 12, cap);
+  return 1;
+}
+unsafe fn x509_pick_client_cert(ctx: i64, pool: i64, pool_len: i64, names: i64, names_len: i64) -> i64 {
+  if ctx == 0 { return 0 - 1; }
+  if pool == 0 { return 0 - 1; }
+  let now: i64 = x509_now(ctx);
+  if now < 0 { return 0 - 1; }
+  let mut pos: i64 = 0;
+  let mut index: i64 = 0;
+  while pos < pool_len {
+    let t: i64 = x509_tlv(ctx, pool + pos, pool + pool_len);
+    if t < 0 { return 0 - 1; }
+    if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+    let cert_p: i64 = pool + pos;
+    let mut ok: i64 = 1;
+    if x509_cert_fields(ctx, 36, cert_p, t) == 0 { ok = 0; }
+    if ok == 1 {
+      if x509_valid_at(ctx, 36, now) == 0 { ok = 0; }
+    }
+    if ok == 1 {
+      let eku: i64 = x509_eku_has(ctx, cert_p, t,
+                                  1284295951621, 17236738);
+      if eku == 0 {
+        let any: i64 = x509_eku_has(ctx, cert_p, t,
+                                    5722940672, 0);
+        if any != 1 { ok = 0; }
+      }
+      if eku < 0 { ok = 0; }
+    }
+    if ok == 1 {
+      let eout: i64 = x509_base(ctx) + 1408;
+      let has_ku: i64 = x509_ext_find_pack(ctx, cert_p, t,
+                                           22355215, 0, eout);
+      if has_ku < 0 { ok = 0; }
+      if has_ku == 1 {
+        if x509_ku_bit(ctx, cert_p, t, 0) != 1 { ok = 0; }
+      }
+    }
+    if ok == 1 {
+      if names_len <= 0 { return index; }
+      let mut npos: i64 = 0;
+      let mut matched: i64 = 0;
+      while npos < names_len {
+        let nt: i64 = x509_tlv(ctx, names + npos,
+                               names + names_len);
+        if nt < 0 { return 0 - 1; }
+        if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
+        if nt == x509_rg(ctx, 36, 13) {
+          if x509_mem_eq(names + npos, x509_rg(ctx, 36, 12),
+                         nt) == 1 { matched = 1; }
+        }
+        if nt == x509_rg(ctx, 36, 15) {
+          if x509_mem_eq(names + npos, x509_rg(ctx, 36, 14),
+                         nt) == 1 { matched = 1; }
+        }
+        npos = npos + nt;
+      }
+      if npos != names_len { return 0 - 1; }
+      if matched == 1 { return index; }
+    }
+    index = index + 1;
+    pos = pos + t;
+  }
+  if pos != pool_len { return 0 - 1; }
+  return 0 - 1;
+}

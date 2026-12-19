@@ -1,4 +1,4 @@
-// step37 CFG join: branch/match move in every arm + revive, loop
+// CFG join: branch/match move in every arm + revive, loop
 // move+revive, partial move (other field + field revive), block
 // borrow release, &mut call-return transfer.
 struct P { x: i64 }

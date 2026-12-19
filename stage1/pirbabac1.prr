@@ -10,40 +10,40 @@
 // .len(), borrow/deref of locals and struct fields, bounds-checked
 // [i64; N] arrays, trilingual keywords + diagnostics EN/Bangla/Banglish 1:1:1,
 // unsafe builtins syscall/syscall6/load8/store8/load64/store64/arg/argc/str_ptr
-// + step23 atomic_*/fn_addr/call_ptr/cpu_pause/fence/runtime_cell/clone_thread;
+// + atomic_*/fn_addr/call_ptr/cpu_pause/fence/runtime_cell/clone_thread;
 // safe thread_spawn(worker,arg) Send/Sync checked (i64|bool|&Atomic|&Mutex|&Channel).
 // gated behind unsafe fn / unsafe block (onirapod/অনিরাপদ).
-// Step25: dyn trait objects &dyn/&mut dyn (dyn/choloman/চলমান,
+// dyn trait objects &dyn/&mut dyn (dyn/choloman/চলমান,
 // fat ptr data+vtable, coercion from &T/&mut T with conformance
 // check, vtable dispatch), generic collections support (&Vec<T> /
 // &Map<K,V> params in generic fns, inference from instantiation),
 // type_words::<T>() + unsafe ref_addr builtins (trilingual), and
 // trilingual CLI commands/messages in the single binary.
-// Step29: closures + async. fn(P..)->R / Future<T> / Task<T> are
+// closures + async. fn(P..)->R / Future<T> / Task<T> are
 // 2-word fat values (rax=code/control, rdx=env/state), non-Copy.
 // Closure literals capture enclosing locals into a heap env
-// (step48: copy/shared/&mut/move modes, LANGUAGE.md 8a; brk bump
+// (copy/shared/&mut/move modes, LANGUAGE.md 8a; brk bump
 // arena, spinlock, never freed); named fns coerce to fn
 // values via a queued wrapper. async fn calls are lazy: the stub
 // copies args to a heap env and returns Future<T>; await/block_on
-// Step42: stackless poll/waker executor; async bodies are heap
+// stackless poll/waker executor; async bodies are heap
 // state machines, spawn_task enqueues an executor task (no thread).
 // Generated closure/wrapper bodies are queued as synthesized source
 // in the arena and parsed after the user items. Keywords/builtins
 // trilingual 1:1:1: async/ekshathe, await/opekkha, Future/Bhabishyat,
 // Task/KajDol, block_on/chaliye_dao, spawn_task/dol_chalu,
 // ready_task/prostut, sleep_task/ghumo, yield_task/chharo,
-// cancel_task/kaj_batil, select2/bachai2 (+Bangla, step47);
-// step48 deep cancel + select3/bachai3 + select4/bachai4 +
+// cancel_task/kaj_batil, select2/bachai2 (+Bangla, );
+// deep cancel + select3/bachai3 + select4/bachai4 +
 // drop-cancel of Future/Task let locals (forget detaches).
-// Step21: hot-path specialization inside inline-marked expansions
+// hot-path specialization inside inline-marked expansions
 // (g427 hot depth): inline param intervals propagate from args,
 // interval-proven comparisons fold (bounds-check hoisting, e.g.
 // vec_at i<0 when the caller loop proves i>=0), div/mod-by-const
 // result intervals, and x % var gets a power-of-two fast path
 // (and-mask when divisor is a positive power of two and x>=0,
 // guarded idiv otherwise; trap semantics preserved).
-// Step36: Drop/FeleDao/ফেলেদাও compiler-known trait: impl Drop for
+// Drop/FeleDao/ফেলেদাও compiler-known trait: impl Drop for
 // struct / instantiation / bare generic template, fn drop(&mut self)
 // -> i64; droppable locals + match bindings drop LIFO interleaved
 // with defer on block exit/return/?/break/continue, fields after
@@ -51,7 +51,7 @@
 // Safe builtin forget/bhule_jao/ভুলে_যাও(x): bare local only, marks
 // x moved (no Drop at scope exit, later use = use-after-move), i64 0.
 // &mut T coerces to &T where &T is expected (stage0 parity).
-// Step39: generic methods (inherent/trait/default, inference +
+// generic methods (inherent/trait/default, inference +
 // turbofish, monomorphized as fn templates), associated types
 // (type/prokar/প্রকার, Self::Item, Square::Item, S::Item,
 // bound equality S: Shape<Item = i64>), supertraits (trait B: A,
@@ -59,12 +59,12 @@
 // (impl<T> Pair<T> / Maybe<T>, synthesized templates), and
 // object-safety rejects for &dyn with generic methods/assoc types.
 // Type kinds 33 projection, 34 Self::Assoc, 35/36 &enum/&mut enum,
-// 37/38 &pending-enum. Step41: 43 *const T, 44 *mut T (aux =
+// 37/38 &pending-enum. 43 *const T, 44 *mut T (aux =
 // interned pointee), unsafe-only deref/arith/cast, Copy, no borrow
-// tracking. Step39 tables at g512 (trait/impl/method/
+// tracking. tables at g512 (trait/impl/method/
 // template/generic-impl extras), g513 generic-impl method count,
 // g514 trait-sig idx, g515 current template idx, g518 synth ctx.
-// Step47 FFI: extern/bahir/বাহির "C" { fn name(...) -> T; } imports
+// FFI: extern/bahir/বাহির "C" { fn name(...) -> T; } imports
 // (unsafe to call, SysV thunk fn_<name> -> raw C symbol) and
 // [pub] extern "C" fn name(...) { } exports (.globl raw symbol thunk ->
 // fn_<name>). Scalar/bool/f64/f32/narrow ints, *const/*mut T, &T/&mut T
@@ -72,11 +72,11 @@
 // xmm regs via the thunk. No struct-by-value/varargs/other ABI. FFI
 // builds link through cc (see CLI --link/--obj/header below); the own
 // assembler/ELF path stays for non-FFI programs.
-// Step16: own assembler+ELF writer: output not ending .s is a static
-// ELF64 executable, no as/ld. Step14: sound interval analysis elides overflow jo where provably safe
+// own assembler+ELF writer: output not ending .s is a static
+// ELF64 executable, no as/ld. sound interval analysis elides overflow jo where provably safe
 // (per-var/elem intervals, loop prescan + condition refinement, trip-count
 // accumulator bound); all other arithmetic keeps the trap.
-// Step46 panic unwind: panic/panik/প্যানিক[(v)] + panic!(v) and
+// panic unwind: panic/panik/প্যানিক[(v)] + panic!(v) and
 // catch_unwind/panik_dhoro/প্যানিক_ধরো(f) -> Result<i64,i64> (f:
 // fn() -> i64 closure/named fn/fn value). Defer/drop registrations
 // push a runtime cleanup node (only when a panic name appears in the
@@ -86,9 +86,9 @@
 // Arithmetic/bounds traps still abort without unwinding.
 // State g is a heap block: 0 pos, 1 srclen, 2 src, 3 out, 4 outpos,
 // 5 outfd, 6 labelctr, 7 varcount, 8 nextslot, 9 vars, 10 retlabel, 11 strctr.
-// Step49: native TLS 1.3 client core shared with std (registry
-// HTTPS transport; std/tls_core.prr spliced via ../std search).
-use tls_core;
+// native TLS 1.3 client core shared with std (registry
+// HTTPS transport; std/tls.prr spliced via ../std search).
+use tls;
 decl unsafe fn die(g: i64) -> i64;
 decl unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64;
 decl unsafe fn drop_flag_slot(g: i64, idx: i64) -> i64;
@@ -173,21 +173,21 @@ decl unsafe fn lk_link_inputs(g: i64, outpath: i64) -> i64;
 decl unsafe fn tool_debug_on() -> i64;
 decl unsafe fn tool_debug_write(g: i64, fd: i64, buf: i64, rxf: i64, rwoff: i64) -> i64;
 decl unsafe fn intern_type(g: i64, kind: i64, a0t: i64, a0aux: i64, a1t: i64) -> i64;
-decl unsafe fn s46_is_int(t: i64) -> i64;
-decl unsafe fn s46_is_scalar(t: i64) -> i64;
-decl unsafe fn s46_cat(g: i64, t: i64, aux: i64) -> i64;
-decl unsafe fn s46_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64;
-decl unsafe fn s46_scratch(g: i64) -> i64;
-decl unsafe fn s46_lit_ok(t: i64, v: i64) -> i64;
-decl unsafe fn s46_emit_range(g: i64, t: i64) -> i64;
-decl unsafe fn s46_emit_trunc(g: i64, t: i64) -> i64;
-decl unsafe fn s46_rhs_ok(g: i64, lt: i64) -> i64;
-decl unsafe fn s46_scalar_kw(g: i64, off: i64, ln: i64) -> i64;
-decl unsafe fn s46_parse_char(g: i64) -> i64;
-decl unsafe fn s46_utf8_decode(buf: i64, pos: i64, len: i64) -> i64;
-decl unsafe fn s46_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64;
-decl unsafe fn s46_slice_index(g: i64, et: i64, ea: i64) -> i64;
-decl unsafe fn s46_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec: i64) -> i64;
+decl unsafe fn lang_is_int(t: i64) -> i64;
+decl unsafe fn lang_is_scalar(t: i64) -> i64;
+decl unsafe fn lang_cat(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64;
+decl unsafe fn lang_scratch(g: i64) -> i64;
+decl unsafe fn lang_lit_ok(t: i64, v: i64) -> i64;
+decl unsafe fn lang_emit_range(g: i64, t: i64) -> i64;
+decl unsafe fn lang_emit_trunc(g: i64, t: i64) -> i64;
+decl unsafe fn lang_rhs_ok(g: i64, lt: i64) -> i64;
+decl unsafe fn lang_scalar_kw(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn lang_parse_char(g: i64) -> i64;
+decl unsafe fn lang_utf8_decode(buf: i64, pos: i64, len: i64) -> i64;
+decl unsafe fn lang_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64;
+decl unsafe fn lang_slice_index(g: i64, et: i64, ea: i64) -> i64;
+decl unsafe fn lang_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec: i64) -> i64;
 decl unsafe fn resolve_type(g: i64, t: i64, aux: i64) -> i64;
 decl unsafe fn instantiate_decl(g: i64, which: i64, tmpl: i64) -> i64;
 decl unsafe fn compute_layout(g: i64, which: i64, idx: i64) -> i64;
@@ -338,21 +338,21 @@ decl unsafe fn tr_infer_slot(g: i64, which: i64, t: i64, aux: i64) -> i64;
 decl unsafe fn tr_check_generic_sig(g: i64, tidx: i64, moff: i64, mln: i64, tmpl: i64) -> i64;
 decl unsafe fn intern_arg_type(g: i64, aux: i64, i: i64) -> i64;
 decl unsafe fn intern_arg_aux(g: i64, aux: i64, i: i64) -> i64;
-decl unsafe fn s46_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64;
-decl unsafe fn s46_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> i64;
-decl unsafe fn s46_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64) -> i64;
-decl unsafe fn s46_bound_kind(g: i64, off: i64, ln: i64) -> i64;
-decl unsafe fn s46_decl_kind(g: i64, which: i64, idx: i64) -> i64;
-decl unsafe fn s46_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64;
-decl unsafe fn s46_lt_outlives(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64;
-decl unsafe fn s46_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64;
-decl unsafe fn s46_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, src: i64) -> i64;
-decl unsafe fn s46_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i64;
-decl unsafe fn s46_dc_end(g: i64) -> i64;
-decl unsafe fn s46_dc_borrow(g: i64, tidx: i64) -> i64;
-decl unsafe fn s46_is_pin(g: i64, t: i64, aux: i64) -> i64;
-decl unsafe fn s46_decl_lt_count(g: i64, which: i64, idx: i64) -> i64;
-decl unsafe fn s46_parse_where(g: i64, tidx: i64) -> i64;
+decl unsafe fn lang_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64;
+decl unsafe fn lang_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> i64;
+decl unsafe fn lang_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64) -> i64;
+decl unsafe fn lang_bound_kind(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn lang_decl_kind(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn lang_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64;
+decl unsafe fn lang_lt_outlives(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64;
+decl unsafe fn lang_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn lang_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, src: i64) -> i64;
+decl unsafe fn lang_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i64;
+decl unsafe fn lang_dc_end(g: i64) -> i64;
+decl unsafe fn lang_dc_borrow(g: i64, tidx: i64) -> i64;
+decl unsafe fn lang_is_pin(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn lang_decl_lt_count(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn lang_parse_where(g: i64, tidx: i64) -> i64;
 decl unsafe fn cl_sig_n(g: i64, aux: i64) -> i64;
 decl unsafe fn cl_sig_ret(g: i64, aux: i64) -> i64;
 decl unsafe fn emit_vreg(g: i64, r: i64) -> i64;
@@ -467,7 +467,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
 }
-// step27 fuzz gate: literal accumulation never traps the compiler.
+// fuzz gate: literal accumulation never traps the compiler.
 // lit_next returns -1 past i64 max; lit_sat saturates (lookahead scans).
 unsafe fn lit_next(v: i64, d: i64) -> i64 {
   if v > 922337203685477580 { return 0 - 1; }
@@ -484,7 +484,7 @@ unsafe fn imm32_ok(v: i64) -> i64 {
   if v < 0 - 2147483648 { return 0; }
   return 1;
 }
-// step27: parse recursion depth (g467), limit 256, clean diagnostic
+// parse recursion depth (g467), limit 256, clean diagnostic
 // instead of stack-overflow segfault on adversarial nesting.
 unsafe fn depth_enter(g: i64) -> i64 {
   store64(g, 467, load64(g, 467) + 1);
@@ -515,7 +515,7 @@ unsafe fn ec(g: i64, c: i64) -> i64 {
   if c == 10 { let q: i64 = es_peep_line(g); }
   return 0;
 }
-// step48 emit peephole: adjacent push/pop -> mov (or nothing),
+// emit peephole: adjacent push/pop -> mov (or nothing),
 // mov %A,%B after mov %B,%A / identical mov -> skip. Only when the
 // previous line is still in the output buffer; locally sound
 // (flags/rsp unchanged), checks untouched.
@@ -708,7 +708,7 @@ unsafe fn peep_parse(out: i64, s: i64, e: i64) -> i64 {
   }
   return kind + regoff * 4 + reglen * 256 + slotoff * 4096 + slotlen * 1048576;
 }
-// step48 speed2 trap-if peephole: JCC .LelseN / jmp .Ltrap101 /
+// speed2 trap-if peephole: JCC .LelseN / jmp .Ltrap101 /
 // mov %rax,DEST / .LelseN:  ->  INVJCC .Ltrap101 / .LelseN:
 // (jmp form -> label only). The mov is unreachable after the trap
 // jump; the trap check itself is preserved exactly.
@@ -843,7 +843,7 @@ unsafe fn peep_trap(g: i64) -> i64 {
   store64(g, 4, np);
   return 1;
 }
-// step48 line peephole (rewrites only the last line, rollback-safe):
+// line peephole (rewrites only the last line, rollback-safe):
 // mov %A,SLOT / mov SLOT,%B -> mov %A,%B (or nothing);
 // mov SLOT,%A / mov %A,SLOT -> nothing.
 unsafe fn es_peep_line(g: i64) -> i64 {
@@ -1131,7 +1131,7 @@ unsafe fn expect_ident(g: i64) -> i64 {
   store64(g, 0, load64(g, 0) + ln);
   return ln;
 }
-// ---- step19 mod/use imports ----
+// ---- mod/use imports ----
 // g400 expbuf g401 explen g402 dedup (st_dev,st_ino) pairs g403 count
 // g404 per-depth module bufs g405 per-depth seg/cand path bufs g406 statbuf
 // g410..413 splice frame: buf, directive off, dir, dirlen.
@@ -1140,7 +1140,7 @@ unsafe fn expect_ident(g: i64) -> i64 {
 // each file once (dedup by dev+inode, so repeats/cycles splice once).
 // Search order: <dir>/<path>.prr, <dir>/std/<name>.prr, std/<name>.prr
 // (cwd), <dir>/../std/<name>.prr, then vendor/<name>/src/lib.prr and
-// vendor/<name>/lib.prr (step43 fetched deps; <dir>, cwd, <dir>/../../); <path> is the :: path as directories,
+// vendor/<name>/lib.prr (fetched deps; <dir>, cwd, <dir>/../../); <path> is the:: path as directories,
 // <name> its last segment, <dir> the importing file's directory.
 unsafe fn mod_die(g: i64, buf: i64, off: i64, kind: i64) -> i64 {
   let mut line: i64 = 1;
@@ -1226,7 +1226,7 @@ unsafe fn mod_skip(buf: i64, len: i64, mut i: i64) -> i64 {
   }
   return i;
 }
-// step35 private fields: splice segment table g490 (start,end,fileid
+// private fields: splice segment table g490 (start,end,fileid
 // triples), g491 count, g492 file being expanded, g493 arena origin
 // (generated closure/trait-default source inherits its defining file).
 // origin_at(pos) = file id owning expanded-source offset pos, so
@@ -1254,7 +1254,7 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
     store64(load64(g, 490), seg * 3 + 2, load64(g, 492));
     store64(g, 491, seg + 1);
   }
-  // step46: rewrite char literals 'x' to char_of(cp) while copying,
+  // rewrite char literals 'x' to char_of(cp) while copying,
   // so every textual scanner downstream stays char-literal-blind
   // (braces/quotes/semicolons inside a literal cannot break scans).
   // Lifetimes ('a, 'static) have no closing quote after one scalar
@@ -1348,7 +1348,7 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
               if d != 92 {
                 if d != 39 {
                   if d != 10 {
-                    cp = s46_utf8_decode(buf, j, end);
+                    cp = lang_utf8_decode(buf, j, end);
                     if cp >= 0 {
                       if cp < 128 { j = j + 1; }
                       if cp >= 128 { if cp < 2048 { j = j + 2; } }
@@ -1467,7 +1467,7 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("../std/"));
     }
-    // step43 vendor deps: vendor/<name>/src/lib.prr (fetched packages)
+    // vendor deps: vendor/<name>/src/lib.prr (fetched packages)
     if which == 4 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("vendor/"));
@@ -1686,7 +1686,7 @@ unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i
                   }
                 }
                 if sep == 0 {
-                  // step46: `use path as alias;` (as after last segment)
+                  // `use path as alias;` (as after last segment)
                   let n1: i64 = i;
                   let mut n2: i64 = i;
                   let mut ngo: i64 = 1;
@@ -1737,7 +1737,7 @@ unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i
               sp = mod_splice(g, seglen, depth);
             }
             if alias_e != 0 {
-              // step46 use rename: try full path as module (namespace
+              // use rename: try full path as module (namespace
               // alias), else parent module + item rename, else bare
               // item rename with no splice.
               let pst: i64 = load64(g, 407);
@@ -1777,7 +1777,7 @@ unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i
   store64(g, 492, oldfile);
   return 0;
 }
-// ---- step46 slice A preprocessor: macros, attributes/derive, cfg,
+// ---- slice A preprocessor: macros, attributes/derive, cfg,
 // pub/priv items, use-rename, const fn/items. Textual desugar over the
 // module-spliced source, segment by segment (origin file ids preserved
 // for priv-field checks); tables persist across segments in splice
@@ -4517,7 +4517,7 @@ unsafe fn set_var_meta(g: i64, idx: i64, kind: i64, v: i64) -> i64 {
   store64(load64(g, 69 + kind), idx, v);
   return 0;
 }
-// ---- step37 CFG borrow/move state: snapshot/join, dangling, partial ----
+// ---- CFG borrow/move state: snapshot/join, dangling, partial ----
 // Checker only, no codegen change. Per var: moved g300, shared meta2,
 // mut meta3, holder targets meta4 + 3 extra (join union, cap 4, overflow
 // targets dropped so their counts leak conservatively), partial field
@@ -4615,7 +4615,7 @@ unsafe fn cfg_holder_targets(g: i64, idx: i64, tidx: i64) -> i64 {
   }
   return 0;
 }
-// ---- step44 disjoint-field borrows ----
+// ---- disjoint-field borrows ----
 // holder_field[idx] in g501 region 801000+idx: 0 = whole-variable
 // borrow, else top-level field ordinal + 1. A field borrow conflicts
 // only with whole borrows and same-field borrows (shared XOR mut per
@@ -4785,10 +4785,10 @@ unsafe fn cfg_release_targets(g: i64, idx: i64) -> i64 {
         set_var_meta(g, tgt, 2, var_meta(g, tgt, 2) - 1);
       }
       if cfg_is_mut_ref(t) == 1 { if var_meta(g, tgt, 3) > 0 { set_var_meta(g, tgt, 3, var_meta(g, tgt, 3) - 1); } }
-      if s46_cat(g, t, var_aux(g, idx)) == 2 {
+      if lang_cat(g, t, var_aux(g, idx)) == 2 {
         set_var_meta(g, tgt, 2, var_meta(g, tgt, 2) - 1);
       }
-      if s46_cat(g, t, var_aux(g, idx)) == 3 {
+      if lang_cat(g, t, var_aux(g, idx)) == 3 {
         if var_meta(g, tgt, 3) > 0 { set_var_meta(g, tgt, 3, var_meta(g, tgt, 3) - 1); }
       }
     }
@@ -5264,7 +5264,7 @@ unsafe fn cfg_transfer_holder(g: i64, idx: i64) -> i64 {
   store64(g, 503, 1);
   return target;
 }
-// ---- step18 NLL/move/defer/lifetime ----
+// ---- NLL/move/defer/lifetime ----
 // g300 moved flags, g301 cleanup stack (stride 4: kind,a,b,c; kind 0 =
 // defer slice a=start b=end, kind 1 = drop a=var idx b=struct aux
 // c=base slot; cap 256, LIFO interleaved), g302 cleanup count,
@@ -5272,7 +5272,7 @@ unsafe fn cfg_transfer_holder(g: i64, idx: i64) -> i64 {
 // g306 param count, g307/308 parsed lifetime name, g309..312 declared
 // lifetimes, g313 lifetime count, g314 expr ref origin, g315 pending
 // call-return borrow, g316 current fn ret-ref param, g317 defer emitting.
-// step32 break/continue: g485 innermost loop id (0 = none), g486 its
+// break/continue: g485 innermost loop id (0 = none), g486 its
 // rotate flag, g487 defer count at its body entry (break/continue emit
 // defers downto g487: scopes exited by the jump run theirs, outer
 // defers do not), g488 continue used in it (emit .Lcont only then).
@@ -6484,7 +6484,7 @@ unsafe fn lv_loan_live(g: i64, off: i64, ln: i64, pos: i64) -> i64 {
   return load64(g, 448);
 }
 unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
-  // Step44: no while_depth blanket guard; CFG loan liveness
+  // no while_depth blanket guard; CFG loan liveness
   // (lv_loan_live, Polonius-style may-analysis) handles loops.
   if load64(g, 22) > 0 { return 0; }
   let mut i: i64 = 0;
@@ -6503,13 +6503,12 @@ unsafe fn nll_release(g: i64, tidx: i64) -> i64 {
     if t == 32 { isref = 1; }
     if t == 35 { isref = 1; }
     if t == 36 { isref = 1; }
-    if s46_cat(g, t, var_aux(g, i)) == 2 { isref = 1; }
-    if s46_cat(g, t, var_aux(g, i)) == 3 { isref = 1; }
+    if lang_cat(g, t, var_aux(g, i)) == 2 { isref = 1; }
+    if lang_cat(g, t, var_aux(g, i)) == 3 { isref = 1; }
     if t == 25 { isref = 1; }
-    // Step46: loop-borrowed variables are pre-demoted to their
-    // shadow slot at declaration (s46_loop_borrow_*), so releasing
-    // loop-declared holders here is codegen-safe; the step44
-    // demotion gate is gone.
+    // loop-borrowed variables are pre-demoted to their
+    // shadow slot at declaration (lang_loop_borrow_*), so releasing
+    // loop-declared holders here is codegen-safe; the     // demotion gate is gone.
     if isref == 1 {
       if cfg_is_pinned(g, i) == 0 {
       if cfg_holder_targets(g, i, tidx) == 1 {
@@ -6638,10 +6637,10 @@ unsafe fn move_or_copy(g: i64, src: i64, etype: i64, etarget: i64) -> i64 {
         if var_meta(g, etarget, 3) != 0 { die_kind(g, 3); }
         set_var_meta(g, etarget, 3, 1);
       }
-      if s46_cat(g, etype, load64(g, 140)) == 2 {
+      if lang_cat(g, etype, load64(g, 140)) == 2 {
         set_var_meta(g, etarget, 2, var_meta(g, etarget, 2) + 1);
       }
-      if s46_cat(g, etype, load64(g, 140)) == 3 {
+      if lang_cat(g, etype, load64(g, 140)) == 3 {
         if var_meta(g, etarget, 2) != 0 { die_kind(g, 3); }
         if var_meta(g, etarget, 3) != 0 { die_kind(g, 3); }
         set_var_meta(g, etarget, 3, 1);
@@ -6678,7 +6677,7 @@ unsafe fn move_or_copy(g: i64, src: i64, etype: i64, etarget: i64) -> i64 {
         if etype != 22 {
           if etype != 29 {
             if etype != 32 {
-              if s46_cat(g, etype, load64(g, 140)) != 3 { die_kind(g, 3); }
+              if lang_cat(g, etype, load64(g, 140)) != 3 { die_kind(g, 3); }
             }
           }
         }
@@ -6692,11 +6691,11 @@ unsafe fn move_or_copy(g: i64, src: i64, etype: i64, etarget: i64) -> i64 {
   if etype == 22 { set_var_meta(g, src, 4, 0 - 1); }
   if etype == 29 { set_var_meta(g, src, 4, 0 - 1); }
   if etype == 32 { set_var_meta(g, src, 4, 0 - 1); }
-  if s46_cat(g, etype, load64(g, 140)) == 2 { set_var_meta(g, src, 4, 0 - 1); }
-  if s46_cat(g, etype, load64(g, 140)) == 3 { set_var_meta(g, src, 4, 0 - 1); }
+  if lang_cat(g, etype, load64(g, 140)) == 2 { set_var_meta(g, src, 4, 0 - 1); }
+  if lang_cat(g, etype, load64(g, 140)) == 3 { set_var_meta(g, src, 4, 0 - 1); }
   return 0;
 }
-// ---- step36 Drop/FeleDao/ফেলেদাও ----
+// ---- Drop/FeleDao/ফেলেদাও ----
 // Compiler-known trait, no declaration: impls register in the impl
 // table with trait idx -2 and methods in the method table (e4 = -2,
 // e5 = recv 2, e6 = fn idx). Exact aux match wins; an instantiation
@@ -6756,7 +6755,7 @@ unsafe fn drop_is_droppable(g: i64, aux: i64, depth: i64) -> i64 {
 unsafe fn cfg_is_droppable(g: i64, aux: i64) -> i64 {
   return drop_is_droppable(g, aux, 0);
 }
-// ---- step46 safety: Polonius origins, lifetimes, Send/Sync, Pin,
+// ---- safety: Polonius origins, lifetimes, Send/Sync, Pin,
 // variance, drop-check. Checker only; no codegen change except the
 // loop-borrow pre-demotion below. State in g501 region offsets:
 // 900000 var_lt_off[1000] 901000 var_lt_len[1000]
@@ -6766,7 +6765,7 @@ unsafe fn cfg_is_droppable(g: i64, aux: i64) -> i64 {
 // 911000 drop-check stack depth, entries 911001 stride 4 (max 64)
 // 913000 loop-borrow name count 913001 overflow, names 913002 stride 2
 // 920000 member_lt_off/len pairs: ((which*128+idx)*8+member)*2
-unsafe fn s46_decl_kind(g: i64, which: i64, idx: i64) -> i64 {
+unsafe fn lang_decl_kind(g: i64, which: i64, idx: i64) -> i64 {
   if which != 0 { return 0; }
   let e: i64 = decl_ptr(g, 0, idx);
   let off: i64 = load64(e, 0);
@@ -6788,19 +6787,19 @@ unsafe fn s46_decl_kind(g: i64, which: i64, idx: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("PhantomFn"), str_ptr("chhaya_kaj"), str_ptr("ছায়াকাজ")) == 1 { return 15; }
   return 0;
 }
-unsafe fn s46_bound_kind(g: i64, off: i64, ln: i64) -> i64 {
+unsafe fn lang_bound_kind(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("Send"), str_ptr("pathano"), str_ptr("পাঠানো")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Sync"), str_ptr("miliye"), str_ptr("মিলিয়ে")) == 1 { return 2; }
   if kw_is(g, off, ln, str_ptr("Unpin"), str_ptr("pin_khola"), str_ptr("পিন_খোলা")) == 1 { return 3; }
   return 0;
 }
-unsafe fn s46_decl_arg(g: i64, idx: i64, which: i64, k: i64) -> i64 {
+unsafe fn lang_decl_arg(g: i64, idx: i64, which: i64, k: i64) -> i64 {
   let e: i64 = decl_ptr(g, which, idx);
   if load64(e, 52) != 2 { return 0; }
   if k == 0 { return load64(e, 59); }
   return load64(e, 61);
 }
-unsafe fn s46_decl_arg_aux(g: i64, idx: i64, which: i64, k: i64) -> i64 {
+unsafe fn lang_decl_arg_aux(g: i64, idx: i64, which: i64, k: i64) -> i64 {
   let e: i64 = decl_ptr(g, which, idx);
   if load64(e, 52) != 2 { return 0; }
   if k == 0 { return load64(e, 60); }
@@ -6808,7 +6807,7 @@ unsafe fn s46_decl_arg_aux(g: i64, idx: i64, which: i64, k: i64) -> i64 {
 }
 // kind: 1 Send, 2 Sync, 3 Unpin. Auto traits derived from fields;
 // compiler-known std owners/markers override their erased fields.
-unsafe fn s46_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 {
+unsafe fn lang_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 {
   if depth > 32 { return 0; }
   if t == 1 { return 1; }
   if t == 2 { return 1; }
@@ -6828,7 +6827,7 @@ unsafe fn s46_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 
     if t == 11 { pt = 6; paux = aux; }
     if t == 35 { pt = 7; paux = aux; }
     if t == 21 { return 0; }
-    return s46_type_auto(g, pt, paux, 2, depth + 1);
+    return lang_type_auto(g, pt, paux, 2, depth + 1);
   }
   if cfg_is_mut_ref(t) == 1 {
     if kind == 3 { return 1; }
@@ -6839,42 +6838,42 @@ unsafe fn s46_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 
     if t == 12 { pt = 6; paux = aux; }
     if t == 36 { pt = 7; paux = aux; }
     if t == 22 { return 0; }
-    return s46_type_auto(g, pt, paux, 1, depth + 1);
+    return lang_type_auto(g, pt, paux, 1, depth + 1);
   }
   if t == 9 {
-    return s46_type_auto(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), kind, depth + 1);
+    return lang_type_auto(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), kind, depth + 1);
   }
   if t == 10 {
-    if s46_type_auto(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), kind, depth + 1) == 0 { return 0; }
-    return s46_type_auto(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), kind, depth + 1);
+    if lang_type_auto(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), kind, depth + 1) == 0 { return 0; }
+    return lang_type_auto(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), kind, depth + 1);
   }
   if t == 6 {
-    let dk: i64 = s46_decl_kind(g, 0, aux);
+    let dk: i64 = lang_decl_kind(g, 0, aux);
     if dk == 3 { if kind == 3 { return 0; } return 1; }
     if dk == 15 { return 1; }
     if dk >= 5 { if dk <= 7 { return 1; } }
     if dk >= 10 { if dk <= 14 { return 1; } }
-    if dk == 1 { return s46_type_auto(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), kind, depth + 1); }
-    if dk == 2 { return s46_type_auto(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), kind, depth + 1); }
+    if dk == 1 { return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1); }
+    if dk == 2 { return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1); }
     if dk == 4 {
       if kind == 2 { return 0; }
-      return s46_type_auto(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), kind, depth + 1);
+      return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1);
     }
     if dk == 8 {
       if kind == 3 { return 1; }
-      return s46_type_auto(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), kind, depth + 1);
+      return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1);
     }
     if dk == 9 {
       if kind == 3 { return 1; }
-      if s46_type_auto(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), kind, depth + 1) == 0 { return 0; }
-      return s46_type_auto(g, s46_decl_arg(g, aux, 0, 1), s46_decl_arg_aux(g, aux, 0, 1), kind, depth + 1);
+      if lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1) == 0 { return 0; }
+      return lang_type_auto(g, lang_decl_arg(g, aux, 0, 1), lang_decl_arg_aux(g, aux, 0, 1), kind, depth + 1);
     }
     let e: i64 = decl_ptr(g, 0, aux);
     let mut i: i64 = 0;
     while i < load64(e, 2) {
       let mt: i64 = load64(e, 3 + i * 6 + 2);
       if mt != 0 {
-        if s46_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
+        if lang_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
       }
       i = i + 1;
     }
@@ -6886,7 +6885,7 @@ unsafe fn s46_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 
     while i < load64(e, 2) {
       let mt: i64 = load64(e, 3 + i * 6 + 2);
       if mt != 0 {
-        if s46_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
+        if lang_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
       }
       i = i + 1;
     }
@@ -6896,7 +6895,7 @@ unsafe fn s46_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 
 }
 // Variance: 0 none, 1 covariant, 2 contravariant, 3 invariant.
 // mode: 0 type param 0, 1 type param 1, 2 lifetime parameter.
-unsafe fn s46_var_combine(a: i64, b: i64) -> i64 {
+unsafe fn lang_var_combine(a: i64, b: i64) -> i64 {
   if a == 0 { return b; }
   if b == 0 { return a; }
   if a == 3 { return 3; }
@@ -6904,27 +6903,27 @@ unsafe fn s46_var_combine(a: i64, b: i64) -> i64 {
   if a == b { return a; }
   return 3;
 }
-unsafe fn s46_var_flip(v: i64) -> i64 {
+unsafe fn lang_var_flip(v: i64) -> i64 {
   if v == 1 { return 2; }
   if v == 2 { return 1; }
   return v;
 }
-unsafe fn s46_var_through(outer: i64, inner: i64) -> i64 {
+unsafe fn lang_var_through(outer: i64, inner: i64) -> i64 {
   if outer == 0 { return 0; }
   if inner == 0 { return 0; }
   if outer == 3 { return 3; }
   if inner == 3 { return 3; }
-  if outer == 2 { return s46_var_flip(inner); }
+  if outer == 2 { return lang_var_flip(inner); }
   return inner;
 }
-unsafe fn s46_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64) -> i64 {
+unsafe fn lang_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64) -> i64 {
   if depth > 32 { return 3; }
   let e: i64 = decl_ptr(g, which, idx);
   if load64(e, 52) == 2 {
-    return s46_decl_variance(g, which, load64(e, 53), mode, depth + 1);
+    return lang_decl_variance(g, which, load64(e, 53), mode, depth + 1);
   }
   if which == 0 {
-    let dk: i64 = s46_decl_kind(g, 0, idx);
+    let dk: i64 = lang_decl_kind(g, 0, idx);
     if mode == 0 {
       if dk == 2 { return 1; }
       if dk == 15 { return 2; }
@@ -6940,13 +6939,13 @@ unsafe fn s46_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64)
   while i < load64(e, 2) {
     let mt: i64 = load64(e, 3 + i * 6 + 2);
     if mt != 0 {
-      v = s46_var_combine(v, s46_type_variance(g, mt, load64(e, 3 + i * 6 + 3), mode, depth + 1));
+      v = lang_var_combine(v, lang_type_variance(g, mt, load64(e, 3 + i * 6 + 3), mode, depth + 1));
     }
     i = i + 1;
   }
   return v;
 }
-unsafe fn s46_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> i64 {
+unsafe fn lang_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> i64 {
   if depth > 32 { return 3; }
   if mode == 0 { if t == 13 { return 1; } }
   if mode == 1 { if t == 14 { return 1; } }
@@ -6957,14 +6956,14 @@ unsafe fn s46_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> 
     if t == 17 { return 3; }
   }
   if cfg_is_shared_ref(t) == 1 {
-    if t == 11 { return s46_decl_variance(g, 0, aux, mode, depth + 1); }
-    if t == 35 { return s46_decl_variance(g, 1, aux, mode, depth + 1); }
+    if t == 11 { return lang_decl_variance(g, 0, aux, mode, depth + 1); }
+    if t == 35 { return lang_decl_variance(g, 1, aux, mode, depth + 1); }
     return 0;
   }
   if cfg_is_mut_ref(t) == 1 {
     let mut inner: i64 = 0;
-    if t == 12 { inner = s46_decl_variance(g, 0, aux, mode, depth + 1); }
-    if t == 36 { inner = s46_decl_variance(g, 1, aux, mode, depth + 1); }
+    if t == 12 { inner = lang_decl_variance(g, 0, aux, mode, depth + 1); }
+    if t == 36 { inner = lang_decl_variance(g, 1, aux, mode, depth + 1); }
     if inner != 0 { return 3; }
     return 0;
   }
@@ -6978,65 +6977,65 @@ unsafe fn s46_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> 
     if mode == 1 { if aux == 1 { return 3; } }
     return 0;
   }
-  if t == 43 { return s46_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1); }
+  if t == 43 { return lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1); }
   if t == 44 {
-    if s46_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1) != 0 { return 3; }
+    if lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1) != 0 { return 3; }
     return 0;
   }
-  if t == 9 { return s46_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1); }
+  if t == 9 { return lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1); }
   if t == 10 {
-    let a: i64 = s46_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1);
-    let b: i64 = s46_type_variance(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), mode, depth + 1);
-    return s46_var_combine(a, b);
+    let a: i64 = lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1);
+    let b: i64 = lang_type_variance(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), mode, depth + 1);
+    return lang_var_combine(a, b);
   }
   if t == 15 {
     let pe: i64 = load64(g, 175) + aux * 64;
     let which: i64 = load64(pe, 5);
     let tmpl: i64 = load64(pe, 6);
-    let a: i64 = s46_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1);
-    let b: i64 = s46_type_variance(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), mode, depth + 1);
-    let va: i64 = s46_var_through(s46_decl_variance(g, which, tmpl, 0, depth + 1), a);
-    let vb: i64 = s46_var_through(s46_decl_variance(g, which, tmpl, 1, depth + 1), b);
-    return s46_var_combine(va, vb);
+    let a: i64 = lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1);
+    let b: i64 = lang_type_variance(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), mode, depth + 1);
+    let va: i64 = lang_var_through(lang_decl_variance(g, which, tmpl, 0, depth + 1), a);
+    let vb: i64 = lang_var_through(lang_decl_variance(g, which, tmpl, 1, depth + 1), b);
+    return lang_var_combine(va, vb);
   }
   if t == 6 {
-    let dk: i64 = s46_decl_kind(g, 0, aux);
+    let dk: i64 = lang_decl_kind(g, 0, aux);
     if dk == 15 {
-      return s46_var_flip(s46_type_variance(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), mode, depth + 1));
+      return lang_var_flip(lang_type_variance(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), mode, depth + 1));
     }
     if dk == 4 {
-      if s46_type_variance(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), mode, depth + 1) != 0 { return 3; }
+      if lang_type_variance(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), mode, depth + 1) != 0 { return 3; }
       return 0;
     }
     let e: i64 = decl_ptr(g, 0, aux);
     if load64(e, 52) == 2 {
       let tmpl: i64 = load64(e, 53);
-      let a: i64 = s46_type_variance(g, s46_decl_arg(g, aux, 0, 0), s46_decl_arg_aux(g, aux, 0, 0), mode, depth + 1);
-      let b: i64 = s46_type_variance(g, s46_decl_arg(g, aux, 0, 1), s46_decl_arg_aux(g, aux, 0, 1), mode, depth + 1);
-      let va: i64 = s46_var_through(s46_decl_variance(g, 0, tmpl, 0, depth + 1), a);
-      let vb: i64 = s46_var_through(s46_decl_variance(g, 0, tmpl, 1, depth + 1), b);
-      return s46_var_combine(va, vb);
+      let a: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), mode, depth + 1);
+      let b: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 0, 1), lang_decl_arg_aux(g, aux, 0, 1), mode, depth + 1);
+      let va: i64 = lang_var_through(lang_decl_variance(g, 0, tmpl, 0, depth + 1), a);
+      let vb: i64 = lang_var_through(lang_decl_variance(g, 0, tmpl, 1, depth + 1), b);
+      return lang_var_combine(va, vb);
     }
-    return s46_decl_variance(g, 0, aux, mode, depth + 1);
+    return lang_decl_variance(g, 0, aux, mode, depth + 1);
   }
   if t == 7 {
     let e: i64 = decl_ptr(g, 1, aux);
     if load64(e, 52) == 2 {
       let tmpl: i64 = load64(e, 53);
-      let a: i64 = s46_type_variance(g, s46_decl_arg(g, aux, 1, 0), s46_decl_arg_aux(g, aux, 1, 0), mode, depth + 1);
-      let b: i64 = s46_type_variance(g, s46_decl_arg(g, aux, 1, 1), s46_decl_arg_aux(g, aux, 1, 1), mode, depth + 1);
-      let va: i64 = s46_var_through(s46_decl_variance(g, 1, tmpl, 0, depth + 1), a);
-      let vb: i64 = s46_var_through(s46_decl_variance(g, 1, tmpl, 1, depth + 1), b);
-      return s46_var_combine(va, vb);
+      let a: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 1, 0), lang_decl_arg_aux(g, aux, 1, 0), mode, depth + 1);
+      let b: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 1, 1), lang_decl_arg_aux(g, aux, 1, 1), mode, depth + 1);
+      let va: i64 = lang_var_through(lang_decl_variance(g, 1, tmpl, 0, depth + 1), a);
+      let vb: i64 = lang_var_through(lang_decl_variance(g, 1, tmpl, 1, depth + 1), b);
+      return lang_var_combine(va, vb);
     }
-    return s46_decl_variance(g, 1, aux, mode, depth + 1);
+    return lang_decl_variance(g, 1, aux, mode, depth + 1);
   }
   return 0;
 }
 // Outlives constraint solving: 'a: 'b edges, transitive closure by
 // bounded DFS. Origin subset form: a loan with origin 'a may be used
 // where 'b is required iff 'a outlives 'b.
-unsafe fn s46_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
+unsafe fn lang_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
   let n: i64 = load64(load64(g, 501), 910000);
   if n >= 32 { die_kind(g, 15); }
   store64(load64(g, 501), 910001 + n * 4, aoff);
@@ -7046,7 +7045,7 @@ unsafe fn s46_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
   store64(load64(g, 501), 910000, n + 1);
   return 0;
 }
-unsafe fn s46_lt_outlives_d(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64, depth: i64) -> i64 {
+unsafe fn lang_lt_outlives_d(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64, depth: i64) -> i64 {
   if aln == 0 { return 0; }
   if bln == 0 { return 0; }
   if name_eq(g, aoff, aln, boff, bln) == 1 { return 1; }
@@ -7057,16 +7056,16 @@ unsafe fn s46_lt_outlives_d(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64, de
     if name_eq(g, load64(load64(g, 501), 910001 + i * 4), load64(load64(g, 501), 910001 + i * 4 + 1), aoff, aln) == 1 {
       let moff: i64 = load64(load64(g, 501), 910001 + i * 4 + 2);
       let mln: i64 = load64(load64(g, 501), 910001 + i * 4 + 3);
-      if s46_lt_outlives_d(g, moff, mln, boff, bln, depth + 1) == 1 { return 1; }
+      if lang_lt_outlives_d(g, moff, mln, boff, bln, depth + 1) == 1 { return 1; }
     }
     i = i + 1;
   }
   return 0;
 }
-unsafe fn s46_lt_outlives(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
-  return s46_lt_outlives_d(g, aoff, aln, boff, bln, 0);
+unsafe fn lang_lt_outlives(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
+  return lang_lt_outlives_d(g, aoff, aln, boff, bln, 0);
 }
-unsafe fn s46_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64 {
+unsafe fn lang_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64 {
   if idx >= 0 {
     if idx < 1000 {
       store64(load64(g, 501), 900000 + idx, off);
@@ -7075,7 +7074,7 @@ unsafe fn s46_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64 {
   }
   return 0;
 }
-unsafe fn s46_decl_lt_count(g: i64, which: i64, idx: i64) -> i64 {
+unsafe fn lang_decl_lt_count(g: i64, which: i64, idx: i64) -> i64 {
   let e: i64 = decl_ptr(g, which, idx);
   let mut ti: i64 = idx;
   if load64(e, 52) == 2 { ti = load64(e, 53); }
@@ -7085,7 +7084,7 @@ unsafe fn s46_decl_lt_count(g: i64, which: i64, idx: i64) -> i64 {
 // annotated destination. Elided lifetimes on either side accept
 // (existing elision rules govern those); explicit lifetimes must
 // satisfy covariance / contravariance / invariance of the type.
-unsafe fn s46_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, src: i64) -> i64 {
+unsafe fn lang_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, src: i64) -> i64 {
   if dln == 0 { return 0; }
   if src < 0 { return 0; }
   let soff: i64 = load64(load64(g, 501), 900000 + src);
@@ -7095,31 +7094,31 @@ unsafe fn s46_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, s
   let mut v: i64 = 3;
   if cfg_is_shared_ref(dt) == 1 { v = 1; }
   if cfg_is_mut_ref(dt) == 1 { v = 3; }
-  if s46_cat(g, dt, daux) == 2 { v = 1; }
-  if s46_cat(g, dt, daux) == 3 { v = 3; }
+  if lang_cat(g, dt, daux) == 2 { v = 1; }
+  if lang_cat(g, dt, daux) == 3 { v = 3; }
   if dt == 11 {
-    v = s46_type_variance(g, 6, daux, 2, 0);
+    v = lang_type_variance(g, 6, daux, 2, 0);
     if v == 0 { v = 1; }
   }
   if dt == 35 {
-    v = s46_type_variance(g, 7, daux, 2, 0);
+    v = lang_type_variance(g, 7, daux, 2, 0);
     if v == 0 { v = 1; }
   }
   if dt == 6 {
-    if s46_cat(g, dt, daux) == 0 {
-      if s46_decl_lt_count(g, 0, daux) > 0 { v = s46_decl_variance(g, 0, daux, 2, 0); }
-      if s46_decl_lt_count(g, 0, daux) == 0 { v = s46_type_variance(g, dt, daux, 2, 0); }
+    if lang_cat(g, dt, daux) == 0 {
+      if lang_decl_lt_count(g, 0, daux) > 0 { v = lang_decl_variance(g, 0, daux, 2, 0); }
+      if lang_decl_lt_count(g, 0, daux) == 0 { v = lang_type_variance(g, dt, daux, 2, 0); }
     }
   }
   if dt == 7 {
-    if s46_decl_lt_count(g, 1, daux) > 0 { v = s46_decl_variance(g, 1, daux, 2, 0); }
-    if s46_decl_lt_count(g, 1, daux) == 0 { v = s46_type_variance(g, dt, daux, 2, 0); }
+    if lang_decl_lt_count(g, 1, daux) > 0 { v = lang_decl_variance(g, 1, daux, 2, 0); }
+    if lang_decl_lt_count(g, 1, daux) == 0 { v = lang_type_variance(g, dt, daux, 2, 0); }
   }
   if v == 1 {
-    if s46_lt_outlives(g, soff, sln, doff, dln) == 1 { return 0; }
+    if lang_lt_outlives(g, soff, sln, doff, dln) == 1 { return 0; }
   }
   if v == 2 {
-    if s46_lt_outlives(g, doff, dln, soff, sln) == 1 { return 0; }
+    if lang_lt_outlives(g, doff, dln, soff, sln) == 1 { return 0; }
   }
   die_kind(g, 15);
   return 0;
@@ -7129,7 +7128,7 @@ unsafe fn s46_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, s
 // not be in a deeper scope than the owner (dangling store), and if
 // the owner is droppable the referent must be declared before the
 // owner, so the owner drops before the referent dies.
-unsafe fn s46_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i64 {
+unsafe fn lang_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i64 {
   let d: i64 = load64(load64(g, 501), 911000);
   if d >= 64 { die(g); }
   let mut droppable: i64 = 0;
@@ -7151,7 +7150,7 @@ unsafe fn s46_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i
   store64(load64(g, 501), 911000, d + 1);
   return 0;
 }
-unsafe fn s46_dc_end(g: i64) -> i64 {
+unsafe fn lang_dc_end(g: i64) -> i64 {
   let d: i64 = load64(load64(g, 501), 911000);
   if d > 0 { store64(load64(g, 501), 911000, d - 1); }
   return 0;
@@ -7159,8 +7158,8 @@ unsafe fn s46_dc_end(g: i64) -> i64 {
 // Names borrowed inside a loop body. Such variables are pre-demoted
 // to their shadow slot at declaration, so the borrow-creation
 // reg->slot sync can never overwrite a newer slot value on a later
-// iteration (the step44 demotion gate + its miscompile).
-unsafe fn s46_loop_borrow_has(g: i64, off: i64, ln: i64) -> i64 {
+// iteration (the demotion gate + its miscompile).
+unsafe fn lang_loop_borrow_has(g: i64, off: i64, ln: i64) -> i64 {
   if load64(load64(g, 501), 913001) == 1 { return 1; }
   let mut i: i64 = 0;
   while i < load64(load64(g, 501), 913000) {
@@ -7169,8 +7168,8 @@ unsafe fn s46_loop_borrow_has(g: i64, off: i64, ln: i64) -> i64 {
   }
   return 0;
 }
-unsafe fn s46_loop_borrow_add(g: i64, off: i64, ln: i64) -> i64 {
-  if s46_loop_borrow_has(g, off, ln) == 1 { return 0; }
+unsafe fn lang_loop_borrow_add(g: i64, off: i64, ln: i64) -> i64 {
+  if lang_loop_borrow_has(g, off, ln) == 1 { return 0; }
   let n: i64 = load64(load64(g, 501), 913000);
   if n >= 128 { store64(load64(g, 501), 913001, 1); return 0; }
   store64(load64(g, 501), 913002 + n * 2, off);
@@ -7178,27 +7177,27 @@ unsafe fn s46_loop_borrow_add(g: i64, off: i64, ln: i64) -> i64 {
   store64(load64(g, 501), 913000, n + 1);
   return 0;
 }
-unsafe fn s46_var_lt_off(g: i64, idx: i64) -> i64 {
+unsafe fn lang_var_lt_off(g: i64, idx: i64) -> i64 {
   if idx < 0 { return 0; }
   if idx >= 1000 { return 0; }
   return load64(load64(g, 501), 900000 + idx);
 }
-unsafe fn s46_var_lt_len(g: i64, idx: i64) -> i64 {
+unsafe fn lang_var_lt_len(g: i64, idx: i64) -> i64 {
   if idx < 0 { return 0; }
   if idx >= 1000 { return 0; }
   return load64(load64(g, 501), 901000 + idx);
 }
-unsafe fn s46_dc_owner(g: i64) -> i64 {
+unsafe fn lang_dc_owner(g: i64) -> i64 {
   let d: i64 = load64(load64(g, 501), 911000);
   if d == 0 { return load64(g, 7); }
   return load64(load64(g, 501), 911001 + (d - 1) * 4);
 }
-unsafe fn s46_dc_odepth(g: i64) -> i64 {
+unsafe fn lang_dc_odepth(g: i64) -> i64 {
   let d: i64 = load64(load64(g, 501), 911000);
   if d == 0 { return load64(g, 502); }
   return load64(load64(g, 501), 911001 + (d - 1) * 4 + 1);
 }
-unsafe fn s46_dc_stores(ot: i64) -> i64 {
+unsafe fn lang_dc_stores(ot: i64) -> i64 {
   // Only owner types that can actually store a borrow participate;
   // scalar owners (i64/bool/f64/inferred) cannot, so a call-arg
   // borrow in their RHS is not a drop-check hazard.
@@ -7224,7 +7223,7 @@ unsafe fn s46_dc_stores(ot: i64) -> i64 {
   if ot == 38 { return 1; }
   return 0;
 }
-unsafe fn s46_dc_borrow(g: i64, tidx: i64) -> i64 {
+unsafe fn lang_dc_borrow(g: i64, tidx: i64) -> i64 {
   if load64(g, 22) > 0 { return 0; }
   let d: i64 = load64(load64(g, 501), 911000);
   if d == 0 { return 0; }
@@ -7235,7 +7234,7 @@ unsafe fn s46_dc_borrow(g: i64, tidx: i64) -> i64 {
     let odepth: i64 = load64(load64(g, 501), 911001 + i * 4 + 1);
     let droppable: i64 = load64(load64(g, 501), 911001 + i * 4 + 2);
     let ot: i64 = load64(load64(g, 501), 911001 + i * 4 + 3);
-    if s46_dc_stores(ot) == 1 {
+    if lang_dc_stores(ot) == 1 {
       if cfg_depth_of(g, tidx) > odepth { die_kind(g, 18); }
       if droppable == 1 {
         if tidx > owner { die_kind(g, 18); }
@@ -7245,20 +7244,20 @@ unsafe fn s46_dc_borrow(g: i64, tidx: i64) -> i64 {
   }
   return 0;
 }
-unsafe fn s46_is_pin(g: i64, t: i64, aux: i64) -> i64 {
+unsafe fn lang_is_pin(g: i64, t: i64, aux: i64) -> i64 {
   if t != 6 { return 0; }
-  if s46_decl_kind(g, 0, aux) == 1 { return 1; }
+  if lang_decl_kind(g, 0, aux) == 1 { return 1; }
   return 0;
 }
 // Effective return-borrow origin param: actual returned origin
 // recorded at return statements (fe61) wins over signature retref.
-unsafe fn s46_retref(g: i64, fe: i64) -> i64 {
+unsafe fn lang_retref(g: i64, fe: i64) -> i64 {
   if load64(fe, 61) >= 0 { return load64(fe, 61); }
   return load64(fe, 48);
 }
 // where clause: where 'a: 'b, T: Send + Sync (trilingual where).
 // tidx >= 0 is a generic template whose bound table receives T bounds.
-unsafe fn s46_parse_where(g: i64, tidx: i64) -> i64 {
+unsafe fn lang_parse_where(g: i64, tidx: i64) -> i64 {
   if accept_kw(g, str_ptr("where"), str_ptr("jekhane"), str_ptr("যেখানে")) == 0 { return 0; }
   let mut go: i64 = 1;
   while go == 1 {
@@ -7275,7 +7274,7 @@ unsafe fn s46_parse_where(g: i64, tidx: i64) -> i64 {
       skip(g);
       let boff: i64 = load64(g, 0);
       let bln: i64 = expect_ident(g);
-      s46_lt_add(g, aoff, aln, boff, bln);
+      lang_lt_add(g, aoff, aln, boff, bln);
     }
     if waslt == 0 {
       if tidx < 0 { die_kind(g, 15); }
@@ -7299,7 +7298,7 @@ unsafe fn s46_parse_where(g: i64, tidx: i64) -> i64 {
         let bln: i64 = expect_ident(g);
         let mut bt: i64 = tr_find_trait(g, boff, bln);
         if drop_is_trait_name(g, boff, bln) == 1 { bt = 0 - 2; }
-        if s46_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - s46_bound_kind(g, boff, bln); }
+        if lang_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - lang_bound_kind(g, boff, bln); }
         if bt == 0 - 1 { die_kind(g, 8); }
         let mut slot: i64 = pidx * 2 + nb;
         if load64(load64(g, 461) + tidx * 32, slot) != 0 - 1 {
@@ -7414,7 +7413,7 @@ unsafe fn cfg_partial_pop_mark(g: i64) -> i64 {
   return 0;
 }
 
-// step44 conditional-move drop flag: droppable locals carry a
+// conditional-move drop flag: droppable locals carry a
 // runtime flag slot (1 = owns value, needs drop). Move-out and
 // forget clear it at the runtime point; let/match registration
 // and overwrite assignment set it; scope-exit drop checks and
@@ -7435,7 +7434,7 @@ unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64 {
   }
   return 0;
 }
-// Step46 panic cleanup registration. Parallel arrays in the g501
+// panic cleanup registration. Parallel arrays in the g501
 // region by cleanup-entry index: 805000 node-ptr slot, 806000 defer
 // thunk id, 808000 defer thunk emitted flag; 807000 drop-thunk aux
 // registry (count g334, emitted g336). g333 = panic name seen in the
@@ -7548,7 +7547,7 @@ unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
   store64(g, 302, load64(g, 302) + 1);
   return 0;
 }
-// step48 drop-cancel: a Future/Task let local rides the cleanup
+// drop-cancel: a Future/Task let local rides the cleanup
 // stack as kind 3 (kind 2 = cap-nodrop skip); scope exit / return / break / continue / ?
 // deep-cancels it if the runtime ownership flag is still set.
 // Move-out (await/block_on/spawn/select/return/let) and forget
@@ -8019,7 +8018,7 @@ unsafe fn add_var(g: i64, off: i64, ln: i64) -> i64 {
   dj_set_field(g, i, 0);
   store64(load64(g, 501), 803000 + i, 0);
   store64(load64(g, 501), 804000 + i, 0);
-  s46_var_lt_set(g, i, 0, 0);
+  lang_var_lt_set(g, i, 0, 0);
   cfg_set_depth(g, i, load64(g, 502));
   cfg_set_target(g, i, 1, 0 - 1);
   cfg_set_target(g, i, 2, 0 - 1);
@@ -8031,9 +8030,9 @@ unsafe fn add_var(g: i64, off: i64, ln: i64) -> i64 {
   store64(load64(g, 38), i, 1);
   if load64(g, 29) != 0 { store64(load64(g, 38), i, 0); }
   if load64(g, 12) >= 6 { store64(g, 47, 1); }
-  if s46_loop_borrow_has(g, off, ln) == 1 { store64(g, 47, 1); }
+  if lang_loop_borrow_has(g, off, ln) == 1 { store64(g, 47, 1); }
   if load64(g, 12) < 6 {
-    if s46_loop_borrow_has(g, off, ln) == 0 {
+    if lang_loop_borrow_has(g, off, ln) == 0 {
       store64(load64(g, 9), i * 5 + 4, load64(g, 12));
       store64(g, 12, load64(g, 12) + 1);
       if load64(g, 12) > load64(g, 16) { store64(g, 16, load64(g, 12)); }
@@ -8044,7 +8043,7 @@ unsafe fn add_var(g: i64, off: i64, ln: i64) -> i64 {
   if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
   return load64(g, 8) - 1;
 }
-// step48 speed2: inline ref param (ptr value) gets a register even
+// speed2: inline ref param (ptr value) gets a register even
 // when its name matches a loop-borrowed caller var (name demotion in
 // add_var). Safe: &&T does not exist, field access/assignment go
 // through the pointer, reborrow loads the pointer; no borrow of the
@@ -8112,7 +8111,7 @@ unsafe fn var_demote(g: i64, off: i64, ln: i64) -> i64 {
   }
   return 0;
 }
-// ---- step15 composites: struct/enum/match/Option/Result (stage0 parity) ----
+// ---- composites: struct/enum/match/Option/Result (stage0 parity) ----
 // Type codes: 1 i64 2 bool 3 array 4 &i64 5 &mut i64 6 struct 7 enum
 // 8 &str 9 Option<i64> 10 Result<i64,i64> 11 &Struct 12 &mut Struct.
 // g140 expr aux (struct/enum id), g122 parsed aux, g123 struct table,
@@ -8181,7 +8180,7 @@ unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64 {
   }
   return 0 - 1;
 }
-// ---- step17 generics + nested composites ----
+// ---- generics + nested composites ----
 // Type codes: 1 i64 2 bool 3 array 4 &i64 5 &mut i64 6 struct 7 enum
 // 8 &str 9 Option<T> 10 Result<T,E> 11 &Struct 12 &mut Struct
 // 13/14 type param 0/1 (template only) 15 pending generic instantiation.
@@ -8564,7 +8563,7 @@ unsafe fn type_compat(g: i64, t: i64, aux: i64, et: i64, eaux: i64) -> i64 {
   if et == 0 { return 1; }
   if t != et {
     if t == 59 { if et == 49 { if aux == eaux { return 1; } } }
-    // step46: projection vs concrete via current substitution
+    // projection vs concrete via current substitution
     let mut proj: i64 = 0;
     if t == 33 { proj = 1; }
     if t == 34 { proj = 1; }
@@ -8665,7 +8664,7 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { return 1; }
-  if s46_scalar_kw(g, off, ln) > 0 { return 1; }
+  if lang_scalar_kw(g, off, ln) > 0 { return 1; }
   if builtin_id(g, off, ln) > 0 { return 1; }
   return 0;
 }
@@ -8684,12 +8683,12 @@ unsafe fn check_expr_typed(g: i64, mut t: i64, mut aux: i64) -> i64 {
   if t == 40 { t = resolve_type(g, t, aux); aux = load64(g, 191); }
   if t == 41 { t = resolve_type(g, t, aux); aux = load64(g, 191); }
   if t == 42 { t = resolve_type(g, t, aux); aux = load64(g, 191); }
-  // step46: integer literal coerces to a narrow/char type only when
+  // integer literal coerces to a narrow/char type only when
   // it fits; float literal coerces to f32 (rounded). Non-literal
   // values never coerce: cast::<T>(x) is required.
   if load64(g, 143) == 1 {
     if load64(g, 63) == 1 {
-      if s46_lit_ok(t, load64(g, 144)) == 1 {
+      if lang_lit_ok(t, load64(g, 144)) == 1 {
         store64(g, 63, t);
         store64(g, 143, 0);
         return 0;
@@ -8699,16 +8698,16 @@ unsafe fn check_expr_typed(g: i64, mut t: i64, mut aux: i64) -> i64 {
   if load64(g, 143) == 2 {
     if t == 55 {
       if load64(g, 63) == 30 {
-        s46_emit_trunc(g, 55);
+        lang_emit_trunc(g, 55);
         store64(g, 63, 55);
         store64(g, 143, 0);
         return 0;
       }
     }
   }
-  // step46: &mut [T] coerces to &[T] (same fat-pointer words).
-  if s46_cat(g, t, aux) == 2 {
-    if s46_cat(g, load64(g, 63), load64(g, 140)) == 3 {
+  // &mut [T] coerces to &[T] (same fat-pointer words).
+  if lang_cat(g, t, aux) == 2 {
+    if lang_cat(g, load64(g, 63), load64(g, 140)) == 3 {
       let te: i64 = decl_ptr(g, 0, aux);
       let ee: i64 = decl_ptr(g, 0, load64(g, 140));
       if load64(te, 59) == load64(ee, 59) {
@@ -9032,7 +9031,7 @@ unsafe fn poke_vreg(g: i64, off: i64, r: i64) -> i64 {
   if r == 3 { return poke_str(g, off, str_ptr("%r14")); }
   return off;
 }
-// ---- step14 interval analysis: elide overflow jo where provably safe ----
+// ---- interval analysis: elide overflow jo where provably safe ----
 // Per-var interval [lo,hi] in arrays g76 lo, g77 hi, g78 flags (1 lo, 2 hi);
 // for array vars this is the element interval. Expr interval g79..81,
 // simple-operand interval g82..84. Snapshots g85..87 (depth g88, varcount
@@ -10771,7 +10770,7 @@ unsafe fn emit_fn_label(g: i64, off: i64, ln: i64) -> i64 {
   return 0;
 }
 
-// ---- step40 xmm-resident f64 ----
+// ---- xmm-resident f64 ----
 // g365 xmmcount, g366 fdest(reg+1), g367 fdest_done, g368 scratch mask,
 // g369 fborrow count, g370 overflow, g371 table, g372 fdest depth,
 // g373 fdest stack, g374 peek idx, g375 peek len. Var reg 50..57=xmm8..15.
@@ -10999,7 +10998,7 @@ unsafe fn fborrow_scan_range(g: i64, a: i64, b: i64) -> i64 {
         let ln: i64 = fbs_ident_len(g, q, b);
         if ln > 0 {
           fborrow_add(g, q, ln);
-          if nloop > 0 { s46_loop_borrow_add(g, q, ln); }
+          if nloop > 0 { lang_loop_borrow_add(g, q, ln); }
         }
         p = p + 1;
       }
@@ -11236,7 +11235,7 @@ unsafe fn check_payload_type(g: i64, t: i64) -> i64 {
   if t == 25 { return 0; }
   if t == 57 { return 0; }
   if t == 3 { return 0; }
-  // step46: references may be stored (field/payload/generic arg)
+  // references may be stored (field/payload/generic arg)
   if cfg_is_ref(t) == 1 { return 0; }
   if t == 16 { return 0; }
   if t == 17 { return 0; }
@@ -11251,7 +11250,7 @@ unsafe fn check_payload_type(g: i64, t: i64) -> i64 {
   die_kind(g, 1);
   return 0;
 }
-// ---- step46 slice B: tuple/slice/char/f32/int widths/SIMD ----
+// ---- slice B: tuple/slice/char/f32/int widths/SIMD ----
 // New scalar kinds: 45 i8 46 i16 47 i32 48 u8 49 u16 50 u32 51 u64
 // 52 usize 53 isize 54 char 55 f32. Canonical one-word form: signed
 // narrow sign-extended, unsigned narrow zero-extended, u64/usize full
@@ -11261,22 +11260,22 @@ unsafe fn check_payload_type(g: i64, t: i64) -> i64 {
 // code cannot forge them; slice elem type/aux in slots 59/60.
 // g142 binop ltype, g143 literal kind (1 int, 2 float), g144 literal
 // value, g145 cond unsigned flag.
-unsafe fn s46_is_int(t: i64) -> i64 {
+unsafe fn lang_is_int(t: i64) -> i64 {
   if t >= 45 { if t <= 53 { return 1; } }
   return 0;
 }
-unsafe fn s46_is_scalar(t: i64) -> i64 {
+unsafe fn lang_is_scalar(t: i64) -> i64 {
   if t >= 45 { if t <= 55 { return 1; } }
   return 0;
 }
-unsafe fn s46_lo(t: i64) -> i64 {
+unsafe fn lang_lo(t: i64) -> i64 {
   if t == 45 { return 0 - 128; }
   if t == 46 { return 0 - 32768; }
   if t == 47 { return 0 - 2147483648; }
   if t == 53 { return 0 - 9223372036854775807 - 1; }
   return 0;
 }
-unsafe fn s46_hi(t: i64) -> i64 {
+unsafe fn lang_hi(t: i64) -> i64 {
   if t == 45 { return 127; }
   if t == 46 { return 32767; }
   if t == 47 { return 2147483647; }
@@ -11286,27 +11285,27 @@ unsafe fn s46_hi(t: i64) -> i64 {
   if t == 54 { return 1114111; }
   return 9223372036854775807;
 }
-unsafe fn s46_lit_ok(t: i64, v: i64) -> i64 {
-  if s46_is_int(t) == 0 {
+unsafe fn lang_lit_ok(t: i64, v: i64) -> i64 {
+  if lang_is_int(t) == 0 {
     if t != 54 { return 0; }
   }
   if t == 51 { if v < 0 { return 0; } return 1; }
   if t == 52 { if v < 0 { return 0; } return 1; }
-  if v < s46_lo(t) { return 0; }
-  if v > s46_hi(t) { return 0; }
+  if v < lang_lo(t) { return 0; }
+  if v > lang_hi(t) { return 0; }
   return 1;
 }
-unsafe fn s46_scratch(g: i64) -> i64 {
+unsafe fn lang_scratch(g: i64) -> i64 {
   return load64(g, 463) + 8192;
 }
-unsafe fn s46_cat(g: i64, t: i64, aux: i64) -> i64 {
+unsafe fn lang_cat(g: i64, t: i64, aux: i64) -> i64 {
   if t != 6 { return 0; }
   let e: i64 = decl_ptr(g, 0, aux);
   if load64(e, 52) != 3 { return 0; }
   return load64(e, 53);
 }
-unsafe fn s46_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
-  let sc: i64 = s46_scratch(g);
+unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
+  let sc: i64 = lang_scratch(g);
   let mut i: i64 = 0;
   while i < load64(g, 124) {
     let e: i64 = decl_ptr(g, 0, i);
@@ -11350,21 +11349,21 @@ unsafe fn s46_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
   compute_layout(g, 0, idx);
   return idx;
 }
-unsafe fn s46_emit_range(g: i64, t: i64) -> i64 {
+unsafe fn lang_emit_range(g: i64, t: i64) -> i64 {
   if t == 51 { return 0; }
   if t == 52 { return 0; }
   if t == 53 { return 0; }
-  if s46_is_int(t) == 0 {
+  if lang_is_int(t) == 0 {
     if t != 54 { return 0; }
   }
   let id: i64 = load64(g, 6);
   store64(g, 6, id + 1);
   es(g, str_ptr(" movabs $"));
-  en(g, s46_hi(t));
+  en(g, lang_hi(t));
   es(g, str_ptr(",%rcx\n cmp %rcx,%rax\n ja .Ltrap"));
   en(g, id);
   es(g, str_ptr("\n cmp $"));
-  en(g, s46_lo(t));
+  en(g, lang_lo(t));
   es(g, str_ptr(",%rax\n jl .Ltrap"));
   en(g, id);
   es(g, str_ptr("\n jmp .Lok"));
@@ -11376,7 +11375,7 @@ unsafe fn s46_emit_range(g: i64, t: i64) -> i64 {
   es(g, str_ptr(":\n"));
   return 0;
 }
-unsafe fn s46_emit_trunc(g: i64, t: i64) -> i64 {
+unsafe fn lang_emit_trunc(g: i64, t: i64) -> i64 {
   if t == 45 { es(g, str_ptr(" movsbq %al,%rax\n")); }
   if t == 46 { es(g, str_ptr(" movswq %ax,%rax\n")); }
   if t == 47 { es(g, str_ptr(" movslq %eax,%rax\n")); }
@@ -11403,11 +11402,11 @@ unsafe fn s46_emit_trunc(g: i64, t: i64) -> i64 {
   }
   return 0;
 }
-unsafe fn s46_rhs_ok(g: i64, lt: i64) -> i64 {
+unsafe fn lang_rhs_ok(g: i64, lt: i64) -> i64 {
   let rt: i64 = load64(g, 63);
   if rt == lt { store64(g, 143, 0); return 1; }
   if load64(g, 143) == 1 {
-    if s46_lit_ok(lt, load64(g, 144)) == 1 {
+    if lang_lit_ok(lt, load64(g, 144)) == 1 {
       store64(g, 143, 0);
       return 1;
     }
@@ -11415,7 +11414,7 @@ unsafe fn s46_rhs_ok(g: i64, lt: i64) -> i64 {
   if load64(g, 143) == 2 {
     if lt == 55 {
       if rt == 30 {
-        s46_emit_trunc(g, 55);
+        lang_emit_trunc(g, 55);
         store64(g, 143, 0);
         return 1;
       }
@@ -11423,7 +11422,7 @@ unsafe fn s46_rhs_ok(g: i64, lt: i64) -> i64 {
   }
   return 0;
 }
-unsafe fn s46_scalar_kw(g: i64, off: i64, ln: i64) -> i64 {
+unsafe fn lang_scalar_kw(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("i8"), str_ptr("songkhya8"), str_ptr("সংখ্যা৮")) == 1 { return 45; }
   if kw_is(g, off, ln, str_ptr("i16"), str_ptr("songkhya16"), str_ptr("সংখ্যা১৬")) == 1 { return 46; }
   if kw_is(g, off, ln, str_ptr("i32"), str_ptr("songkhya32"), str_ptr("সংখ্যা৩২")) == 1 { return 47; }
@@ -11441,18 +11440,18 @@ unsafe fn s46_scalar_kw(g: i64, off: i64, ln: i64) -> i64 {
 }
 // rax = u64 bits -> rax = f64 bits (round-to-nearest, exact for
 // values that fit; the odd-bit fold keeps rounding correct).
-unsafe fn s46_emit_u64_f64(g: i64) -> i64 {
+unsafe fn lang_emit_u64_f64(g: i64) -> i64 {
   es(g, str_ptr(" test %rax,%rax\n jns 9f\n mov %rax,%rcx\n shr $1,%rcx\n and $1,%eax\n or %rcx,%rax\n cvtsi2sd %rax,%xmm0\n addsd %xmm0,%xmm0\n movq %xmm0,%rax\n jmp 8f\n9:cvtsi2sd %rax,%xmm0\n movq %xmm0,%rax\n8:\n"));
   return 0;
 }
 // rax = f64 bits -> rax = u64, saturating (NaN -> 0).
-unsafe fn s46_emit_f64_u64(g: i64) -> i64 {
+unsafe fn lang_emit_f64_u64(g: i64) -> i64 {
   es(g, str_ptr(" movq %rax,%xmm0\n ucomisd %xmm0,%xmm0\n jp 9f\n xor %ecx,%ecx\n movq %rcx,%xmm1\n ucomisd %xmm0,%xmm1\n jae 7f\n movabs $4895412794951729152,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm1,%xmm0\n jae 8f\n movabs $4890909195324358656,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm1,%xmm0\n jae 6f\n cvttsd2si %xmm0,%rax\n jmp 5f\n6:subsd %xmm1,%xmm0\n cvttsd2si %xmm0,%rax\n movabs $-9223372036854775808,%rcx\n or %rcx,%rax\n jmp 5f\n9:xor %eax,%eax\n jmp 5f\n7:xor %eax,%eax\n jmp 5f\n8:mov $-1,%rax\n5:\n"));
   return 0;
 }
 // rax = composite ptr; load field at word offset foff into rax/rdx
 // following the tagged-payload convention.
-unsafe fn s46_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64 {
+unsafe fn lang_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64 {
   if ftype == 6 {
     if foff > 0 {
       es(g, str_ptr(" addq $"));
@@ -11467,7 +11466,7 @@ unsafe fn s46_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64 
   if ftype == 30 { scalar = 1; }
   if ftype == 43 { scalar = 1; }
   if ftype == 44 { scalar = 1; }
-  if s46_is_scalar(ftype) == 1 { scalar = 1; }
+  if lang_is_scalar(ftype) == 1 { scalar = 1; }
   if cfg_is_ref(ftype) == 1 { if fsize == 1 { scalar = 1; } }
   if scalar == 1 {
     es(g, str_ptr(" mov "));
@@ -11493,7 +11492,7 @@ unsafe fn s46_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64 
 }
 // rax = slice fat-ptr; parse [index], bounds-check (trap 101),
 // load element. Index type i64 or usize.
-unsafe fn s46_slice_index(g: i64, et: i64, ea: i64) -> i64 {
+unsafe fn lang_slice_index(g: i64, et: i64, ea: i64) -> i64 {
   es(g, str_ptr(" push %rax\n"));
   expect_c(g, 91);
   parse_expr(g, 1);
@@ -11534,7 +11533,7 @@ unsafe fn s46_slice_index(g: i64, et: i64, ea: i64) -> i64 {
   iv_expr_invalid(g);
   return 0;
 }
-// step46 const generic argument: integer literal 1..64 (EN/BN digits)
+// const generic argument: integer literal 1..64 (EN/BN digits)
 unsafe fn cg_const_arg(g: i64) -> i64 {
   skip(g);
   let mut n: i64 = 0;
@@ -11562,7 +11561,7 @@ unsafe fn cg_const_arg(g: i64) -> i64 {
 }
 unsafe fn parse_decl_type(g: i64, which: i64, idx: i64) -> i64 {
   let e: i64 = decl_ptr(g, which, idx);
-  let nlt: i64 = s46_decl_lt_count(g, which, idx);
+  let nlt: i64 = lang_decl_lt_count(g, which, idx);
   if load64(e, 52) != 1 {
     if peek(g) == 60 {
       if nlt == 0 { die_kind(g, 1); }
@@ -11648,7 +11647,7 @@ unsafe fn parse_decl_type(g: i64, which: i64, idx: i64) -> i64 {
   if which == 0 { return 6; }
   return 7;
 }
-// ---- step29 closures + async ----
+// ---- closures + async ----
 // Type codes: 25 fn(P..)->R, 26 Future<T>, 27 Task<T>; aux is an
 // interned type id. Fn aux: a0t = param count (0..=3), a0aux = packed
 // p0 + p1*4 + p2*16 + ret*64 (scalar codes 1/2). Future/Task aux:
@@ -11667,7 +11666,7 @@ unsafe fn cl_is_newfat(t: i64) -> i64 {
   if t == 27 { return 1; }
   return 0;
 }
-// step46: fn-type sig packs full kinds (incl. &T/&mut T for HRTB)
+// fn-type sig packs full kinds (incl. &T/&mut T for HRTB)
 // base-64 plus per-param/ret auxes in the intern pool fields.
 // auxes arrive in g513 (p0), g196 (p1), g197 (p2), g198 (ret)
 unsafe fn cl_sig_aux(g: i64, n: i64, p0: i64, p1: i64, p2: i64, ret: i64) -> i64 {
@@ -11732,7 +11731,7 @@ unsafe fn cl_pop_vregs(g: i64) -> i64 {
   if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); }
   return 0;
 }
-// Step42 stackless async. Poll ABI: poll(state=%rdi, waker=%rsi)
+// stackless async. Poll ABI: poll(state=%rdi, waker=%rsi)
 // -> %rax value, %rdx 1=Ready / 0=Pending. A waker is a Task*
 // understood by the executor runtime (__cl_wake enqueues it).
 // Async fn state env layout (8512 bytes, arena):
@@ -11867,7 +11866,7 @@ unsafe fn cl_putnum(g: i64, n: i64) -> i64 {
   cl_putc(g, 48 + n % 10);
   return 0;
 }
-// ---- step48 closure capture composite/ref/move ----
+// ---- closure capture composite/ref/move ----
 // Capture record stride 10 at g475: 0 off 1 ln 2 vidx 3 type
 // 4 mutuse 5 aux 6 mode 7 words 8 envoff 9 target (signed:
 // >=0 shared, -2-idx mut-new, -1002-idx mut-transfer, -1 none).
@@ -11904,8 +11903,8 @@ unsafe fn cl_return_check(g: i64) -> i64 {
       let mut ok: i64 = 0;
       if idx < load64(g, 306) {
         if cfg_is_ref(var_meta(g, idx, 0)) == 1 { ok = 1; }
-        if s46_cat(g, var_meta(g, idx, 0), var_aux(g, idx)) == 2 { ok = 1; }
-        if s46_cat(g, var_meta(g, idx, 0), var_aux(g, idx)) == 3 { ok = 1; }
+        if lang_cat(g, var_meta(g, idx, 0), var_aux(g, idx)) == 2 { ok = 1; }
+        if lang_cat(g, var_meta(g, idx, 0), var_aux(g, idx)) == 3 { ok = 1; }
       }
       if ok == 0 { die_kind(g, 3); }
     }
@@ -12119,7 +12118,7 @@ unsafe fn cl_type_put2(g: i64, t: i64, aux: i64, put: i64, depth: i64) -> i64 {
     return 1;
   }
   if t == 6 {
-    let cat: i64 = s46_cat(g, 6, aux);
+    let cat: i64 = lang_cat(g, 6, aux);
     let e: i64 = decl_ptr(g, 0, aux);
     if cat == 1 {
       let cnt: i64 = load64(e, 2);
@@ -12168,9 +12167,9 @@ unsafe fn cl_type_put2(g: i64, t: i64, aux: i64, put: i64, depth: i64) -> i64 {
       let mut k: i64 = 0;
       while k < np {
         if k < 2 {
-          let at: i64 = s46_decl_arg(g, aux, 0, k);
+          let at: i64 = lang_decl_arg(g, aux, 0, k);
           if at != 0 {
-            if cl_type_put2(g, at, s46_decl_arg_aux(g, aux, 0, k), 0, depth + 1) == 0 { return 0; }
+            if cl_type_put2(g, at, lang_decl_arg_aux(g, aux, 0, k), 0, depth + 1) == 0 { return 0; }
             shown = shown + 1;
           }
         }
@@ -12184,11 +12183,11 @@ unsafe fn cl_type_put2(g: i64, t: i64, aux: i64, put: i64, depth: i64) -> i64 {
           k = 0;
           while k < np {
             if k < 2 {
-              let at2: i64 = s46_decl_arg(g, aux, 0, k);
+              let at2: i64 = lang_decl_arg(g, aux, 0, k);
               if at2 != 0 {
                 if first == 0 { tr_arena_puts(g, str_ptr(", ")); }
                 first = 0;
-                cl_type_put2(g, at2, s46_decl_arg_aux(g, aux, 0, k), 1, depth + 1);
+                cl_type_put2(g, at2, lang_decl_arg_aux(g, aux, 0, k), 1, depth + 1);
               }
             }
             k = k + 1;
@@ -12210,9 +12209,9 @@ unsafe fn cl_type_put2(g: i64, t: i64, aux: i64, put: i64, depth: i64) -> i64 {
       let mut k2: i64 = 0;
       while k2 < np2 {
         if k2 < 2 {
-          let at3: i64 = s46_decl_arg(g, aux, 1, k2);
+          let at3: i64 = lang_decl_arg(g, aux, 1, k2);
           if at3 != 0 {
-            if cl_type_put2(g, at3, s46_decl_arg_aux(g, aux, 1, k2), 0, depth + 1) == 0 { return 0; }
+            if cl_type_put2(g, at3, lang_decl_arg_aux(g, aux, 1, k2), 0, depth + 1) == 0 { return 0; }
             shown2 = shown2 + 1;
           }
         }
@@ -12226,11 +12225,11 @@ unsafe fn cl_type_put2(g: i64, t: i64, aux: i64, put: i64, depth: i64) -> i64 {
           k2 = 0;
           while k2 < np2 {
             if k2 < 2 {
-              let at4: i64 = s46_decl_arg(g, aux, 1, k2);
+              let at4: i64 = lang_decl_arg(g, aux, 1, k2);
               if at4 != 0 {
                 if first2 == 0 { tr_arena_puts(g, str_ptr(", ")); }
                 first2 = 0;
-                cl_type_put2(g, at4, s46_decl_arg_aux(g, aux, 1, k2), 1, depth + 1);
+                cl_type_put2(g, at4, lang_decl_arg_aux(g, aux, 1, k2), 1, depth + 1);
               }
             }
             k2 = k2 + 1;
@@ -12344,7 +12343,7 @@ unsafe fn cl_gen_id(g: i64) -> i64 {
   return id;
 }
 // Capture scan scratch (qword indices from g475): captures at
-// i*10 (step48 record), closure params at 4000 + i*3
+// i*10 (record), closure params at 4000 + i*3
 // (off, ln, type), declared-name stack at 5000 + i*3 (off, ln,
 // depth), pending let names at 30000 + i*4 (off, ln, depth, paren).
 unsafe fn cl_declared(g: i64, off: i64, ln: i64) -> i64 {
@@ -12450,7 +12449,7 @@ unsafe fn cl_skip_ws_at(g: i64, mut pos: i64, end: i64) -> i64 {
   }
   return pos;
 }
-// Scan a closure body interior for captures (step48: any local
+// Scan a closure body interior for captures (any local
 // type; mode decided in cl_parse_closure). Mutating uses
 // (assign/compound/field/index assign, &mut name) set mutuse.
 // Declared names (params, lets activated at their ';', nested
@@ -12672,7 +12671,7 @@ unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
   return 0;
 }
 // Closure literal: [move|sorano|সরানো] |x: i64| -> i64 { body }.
-// Step48 captures: Copy scalars/&T by copy snapshot; composite
+// captures: Copy scalars/&T by copy snapshot; composite
 // (struct/enum/Option/Result/tuple/array/String/Vec) by shared
 // borrow (read-only body), &mut borrow (mutating body, copy-in +
 // write-back), or owned move (move closure, env words persist
@@ -12798,7 +12797,7 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
     if words > 256 { die_kind(g, 12); }
     cl_cap_set(g, k, 7, words);
     cl_cap_set(g, k, 8, envoff);
-    let cat: i64 = s46_cat(g, t, aux);
+    let cat: i64 = lang_cat(g, t, aux);
     let mut mode: i64 = 0 - 1;
     let mut tgt: i64 = 0 - 1;
     if cl_is_shared_ref(t) == 1 { mode = 4; }
@@ -13143,7 +13142,7 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
         store64(load64(g, 300), vidx, 1);
         cfg_clear_targets(g, vidx);
       }
-      if s46_cat(g, t, cl_cap(g, k, 5)) == 3 {
+      if lang_cat(g, t, cl_cap(g, k, 5)) == 3 {
         store64(load64(g, 300), vidx, 1);
         cfg_clear_targets(g, vidx);
       }
@@ -13195,7 +13194,7 @@ unsafe fn cl_parse_fn_value(g: i64, off: i64, ln: i64, fidx: i64) -> i64 {
   let mut k: i64 = 0;
   while k < n {
     let pt: i64 = load64(fe, 20 + k);
-    // step46: scalar + reference params (HRTB fn values)
+    // scalar + reference params (HRTB fn values)
     let mut pok: i64 = 0;
     if pt == 1 { pok = 1; }
     if pt == 2 { pok = 1; }
@@ -13503,7 +13502,7 @@ unsafe fn cl_emit_async_stub(g: i64, fidx: i64, n: i64, na: i64) -> i64 {
 // Emitted runtime (only when a closure/async feature was used).
 // __cl_alloc: brk bump arena under the same spinlock cell as
 // std_alloc (__runtime_cells[0]), so the two allocators coexist;
-// memory is never freed. Step42 executor: ready queue + timer list
+// memory is never freed. executor: ready queue + timer list
 // under __cl_lock; Task is an executor task (80 bytes: code, state,
 // result, done, queued, ready_next, running, waiter_head,
 // waiter_next, spare), not a thread. Poll returns Pending only
@@ -13565,7 +13564,7 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   es(g, str_ptr(".Lclbt1:\n cmpq $0,24(%rbx)\n jne .Lclbt9\n call __cl_exec_step\n test %rax,%rax\n jne .Lclbt1\n call __cl_timers_wake\n test %rax,%rax\n jne .Lclbt1\n jmp .Ltrap101\n"));
   es(g, str_ptr(".Lclbt9:\n mov 16(%rbx),%rax\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_block_on:\n call __cl_spawn_task\n mov %rax,%rdi\n jmp __cl_block_task\n"));
-  // step48 deep cancel + N-way select poll: deep_cancel(code,
+  // deep cancel + N-way select poll: deep_cancel(code,
   // state, exclude-waker) cancels a Task, every select arm, an
   // async env's awaited child (env magic 851201 at 40, cancelled
   // flag 48), or disarms a sleep timer; ready/yield are no-ops.
@@ -13578,7 +13577,7 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   return 0;
 }
 
-// step39 projection parsing: pos is just after the base ident.
+// projection parsing: pos is just after the base ident.
 // Returns -1 (pos restored) when no :: follows, else the assoc type
 // (33 abstract projection / concrete), aux in g122.
 unsafe fn tr_ref_of(g: i64, t: i64, aux: i64, m: i64) -> i64 {
@@ -13708,7 +13707,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
   if accept_c(g, 40) == 1 {
     // tuple type (T, U, ...); () unit; (T,) 1-tuple; (T) paren type
     if accept_c(g, 41) == 1 {
-      store64(g, 122, s46_synth(g, 1, 0, 0, 0));
+      store64(g, 122, lang_synth(g, 1, 0, 0, 0));
       return 6;
     }
     let mut tn: i64 = 0;
@@ -13750,7 +13749,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
         return t0;
       }
     }
-    let sc: i64 = s46_scratch(g);
+    let sc: i64 = lang_scratch(g);
     store64(sc, 0, t0); store64(sc, 1, a0);
     store64(sc, 2, t1); store64(sc, 3, a1);
     store64(sc, 4, t2); store64(sc, 5, a2);
@@ -13759,7 +13758,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     store64(sc, 10, t5); store64(sc, 11, a5);
     store64(sc, 12, t6); store64(sc, 13, a6);
     store64(sc, 14, t7); store64(sc, 15, a7);
-    store64(g, 122, s46_synth(g, 1, tn, 0, 0));
+    store64(g, 122, lang_synth(g, 1, tn, 0, 0));
     return 6;
   }
   if accept_c(g, 42) == 1 {
@@ -13787,7 +13786,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     if pt == 34 { pok = 1; }
     if pt == 43 { pok = 1; }
     if pt == 44 { pok = 1; }
-    if s46_is_scalar(pt) == 1 { pok = 1; }
+    if lang_is_scalar(pt) == 1 { pok = 1; }
     if pok == 0 { die_kind(g, 1); }
     store64(g, 196, 0); store64(g, 197, 0); store64(g, 198, 0);
     store64(g, 122, intern_type(g, pk, pt, paux, 0));
@@ -13837,7 +13836,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
         }
       }
       if arrref == 1 {
-      // step46: &[T; N] kind59 / &mut [T; N] kind60
+      // &[T; N] kind59 / &mut [T; N] kind60
       let at: i64 = parse_type(g);
       if at != 3 { die_kind(g, 1); }
       let aaux3: i64 = load64(g, 122);
@@ -13865,10 +13864,10 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
       if et == 33 { die_kind(g, 1); }
       if et == 34 { die_kind(g, 1); }
       expect_c(g, 93);
-      let sc: i64 = s46_scratch(g);
+      let sc: i64 = lang_scratch(g);
       store64(sc, 0, 1); store64(sc, 1, 0);
       store64(sc, 2, 1); store64(sc, 3, 0);
-      store64(g, 122, s46_synth(g, 2 + m, 2, et, ea));
+      store64(g, 122, lang_synth(g, 2 + m, 2, et, ea));
       store64(g, 307, ltoff);
       store64(g, 308, ltln);
       return 6;
@@ -13992,7 +13991,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     return 4;
   }
   if accept_c(g, 91) == 1 {
-    // step46 const generics: [T; N] / [T; 3], T scalar or param.
+    // const generics: [T; N] / [T; 3], T scalar or param.
     // kind3 intern(elemkind, elemaux, len); len<0 = -(const param+1)
     let inner: i64 = parse_type(g);
     let iaux: i64 = load64(g, 122);
@@ -14002,7 +14001,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     if inner == 30 { iok = 1; }
     if inner == 13 { iok = 1; }
     if inner == 14 { iok = 1; }
-    if s46_is_scalar(inner) == 1 { iok = 1; }
+    if lang_is_scalar(inner) == 1 { iok = 1; }
     if iok == 0 { die_kind(g, 1); }
     expect_c(g, 59);
     skip(g);
@@ -14059,7 +14058,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     store64(g, 122, intern_type(g, 3, inner, iaux, n));
     return 3;
   }
-  // step46 HRTB: for<'a> fn(...) -> ... (lifetime erased, checked)
+  // HRTB: for<'a> fn(...) -> ... (lifetime erased, checked)
     let s309: i64 = load64(g, 309);
     let s310: i64 = load64(g, 310);
     let s311: i64 = load64(g, 311);
@@ -14126,23 +14125,23 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     store64(g, 0, off + ln);
     return 30;
   }
-  let skw: i64 = s46_scalar_kw(g, off, ln);
+  let skw: i64 = lang_scalar_kw(g, off, ln);
   if skw > 0 {
     store64(g, 0, off + ln);
     if skw == 60 {
-      let sc: i64 = s46_scratch(g);
+      let sc: i64 = lang_scratch(g);
       store64(sc, 0, 1); store64(sc, 1, 0);
       store64(sc, 2, 1); store64(sc, 3, 0);
       store64(sc, 4, 1); store64(sc, 5, 0);
       store64(sc, 6, 1); store64(sc, 7, 0);
-      store64(g, 122, s46_synth(g, 4, 4, 0, 0));
+      store64(g, 122, lang_synth(g, 4, 4, 0, 0));
       return 6;
     }
     if skw == 61 {
-      let sc2: i64 = s46_scratch(g);
+      let sc2: i64 = lang_scratch(g);
       store64(sc2, 0, 30); store64(sc2, 1, 0);
       store64(sc2, 2, 30); store64(sc2, 3, 0);
-      store64(g, 122, s46_synth(g, 5, 2, 0, 0));
+      store64(g, 122, lang_synth(g, 5, 2, 0, 0));
       return 6;
     }
     return skw;
@@ -14306,7 +14305,7 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if cstr_eq(g, off, ln, str_ptr("__pirbaba_cap_ptr")) == 1 { return 54; }
   return 0;
 }
-// Step48 generated-only capture builtins (ids 46..50). Only the
+// generated-only capture builtins (ids 46..50). Only the
 // queued closure fn source may use them (g471 gate, like cap 31).
 unsafe fn cap_lit(g: i64) -> i64 {
   skip(g);
@@ -14407,7 +14406,7 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
           en(g, off * 8);
           es(g, str_ptr("(%rax),%rax\n"));
           if kind == 2 { es(g, str_ptr(" cmpq $0,%rax\n setne %al\n movzbq %al,%rax\n")); }
-          if kind >= 45 { if kind <= 55 { s46_emit_trunc(g, kind); } }
+          if kind >= 45 { if kind <= 55 { lang_emit_trunc(g, kind); } }
         }
       }
     }
@@ -14686,10 +14685,10 @@ unsafe fn parse_catch_builtin(g: i64) -> i64 {
     iv_expr_invalid(g);
     return 0;
 }
-unsafe fn parse_async47_builtin(g: i64, id: i64) -> i64 {
-  // step47 cancel_task/kaj_batil/কাজ_বাতিল(task) -> i64 (1 newly
+unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
+  // cancel_task/kaj_batil/কাজ_বাতিল(task) -> i64 (1 newly
   // cancelled, 0 already done/cancelled; task NOT consumed, later
-  // block_on/await yields -1 sentinel; step48: deep — the awaited
+  // block_on/await yields -1 sentinel; deep — the awaited
   // spawned child / select arms are cancelled too) and
   // select2/3/4 (bachai2/3/4, বাছাই২/৩/৪) (a, b, ...) -> Future<T>
   // (arms Future<T>|Task<T> consumed, first Ready in poll order
@@ -14767,10 +14766,10 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id >= 46 { if id <= 54 { return parse_cap_builtin(g, id); } }
   if id == 42 { return parse_panic_builtin(g); }
   if id == 43 { return parse_catch_builtin(g); }
-  if id == 44 { return parse_async47_builtin(g, id); }
-  if id == 45 { return parse_async47_builtin(g, id); }
-  if id == 55 { return parse_async47_builtin(g, id); }
-  if id == 56 { return parse_async47_builtin(g, id); }
+  if id == 44 { return parse_async_cancel_builtin(g, id); }
+  if id == 45 { return parse_async_cancel_builtin(g, id); }
+  if id == 55 { return parse_async_cancel_builtin(g, id); }
+  if id == 56 { return parse_async_cancel_builtin(g, id); }
   if id == 23 {
     expect_c(g, 58);
     expect_c(g, 58);
@@ -14797,7 +14796,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     let tt: i64 = parse_type(g);
     let taux: i64 = load64(g, 122);
     expect_c(g, 62);
-    if tt != 1 { if tt != 2 { if tt != 30 { if tt != 43 { if tt != 44 { if s46_is_scalar(tt) == 0 { die_kind(g, 1); } } } } } }
+    if tt != 1 { if tt != 2 { if tt != 30 { if tt != 43 { if tt != 44 { if lang_is_scalar(tt) == 0 { die_kind(g, 1); } } } } } }
     expect_c(g, 40);
     let mut cast_scratch: i64 = 0 - 1;
     if tt == 1 {
@@ -14807,7 +14806,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     if tt == 2 {
       cast_scratch = fdest_begin_scratch(g);
     }
-    if s46_is_scalar(tt) == 1 {
+    if lang_is_scalar(tt) == 1 {
       cast_scratch = fdest_begin_scratch(g);
     }
     parse_expr(g, 1);
@@ -14862,7 +14861,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       if cok == 0 { die_kind(g, 1); }
     }
     if ptr_cast == 0 {
-      if srct != 1 { if srct != 2 { if srct != 30 { if s46_is_scalar(srct) == 0 { die_kind(g, 1); } } } }
+      if srct != 1 { if srct != 2 { if srct != 30 { if lang_is_scalar(srct) == 0 { die_kind(g, 1); } } } }
     }
     if cast_scratch >= 0 {
       if srct == 30 {
@@ -14876,7 +14875,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       store64(g, 367, 0);
     }
     expect_c(g, 41);
-    // step46: f32 source widens to f64 first (except identity cast).
+    // f32 source widens to f64 first (except identity cast).
     if srct == 55 {
       if tt != 55 {
         es(g, str_ptr(" movq %rax,%xmm0\n cvtss2sd %xmm0,%xmm0\n movq %xmm0,%rax\n"));
@@ -14884,8 +14883,8 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       }
     }
     if tt == 30 {
-      if srct == 51 { s46_emit_u64_f64(g); srct = 30; }
-      if srct == 52 { s46_emit_u64_f64(g); srct = 30; }
+      if srct == 51 { lang_emit_u64_f64(g); srct = 30; }
+      if srct == 52 { lang_emit_u64_f64(g); srct = 30; }
     }
     if tt == 2 {
       if srct == 30 {
@@ -14894,9 +14893,9 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       if srct != 30 { es(g, str_ptr(" cmp $0,%rax\n setne %al\n movzbq %al,%rax\n")); }
     }
     if tt == 55 {
-      if srct == 30 { s46_emit_trunc(g, 55); }
-      if srct == 51 { s46_emit_u64_f64(g); s46_emit_trunc(g, 55); }
-      if srct == 52 { s46_emit_u64_f64(g); s46_emit_trunc(g, 55); }
+      if srct == 30 { lang_emit_trunc(g, 55); }
+      if srct == 51 { lang_emit_u64_f64(g); lang_emit_trunc(g, 55); }
+      if srct == 52 { lang_emit_u64_f64(g); lang_emit_trunc(g, 55); }
       if srct != 30 {
         if srct != 51 {
           if srct != 52 {
@@ -14907,24 +14906,24 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
         }
       }
     }
-    if s46_is_int(tt) == 1 {
+    if lang_is_int(tt) == 1 {
       if srct == 30 {
-        if tt == 51 { s46_emit_f64_u64(g); }
-        if tt == 52 { s46_emit_f64_u64(g); }
+        if tt == 51 { lang_emit_f64_u64(g); }
+        if tt == 52 { lang_emit_f64_u64(g); }
         if tt != 51 {
           if tt != 52 {
             es(g, str_ptr(" movq %rax,%xmm0\n ucomisd %xmm0,%xmm0\n jp 9f\n movabs $4890909195324358656,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm1,%xmm0\n jae 8f\n movabs $-4332462841530417152,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm0,%xmm1\n ja 7f\n cvttsd2si %xmm0,%rax\n jmp 6f\n9:xor %eax,%eax\n jmp 6f\n8:movabs $9223372036854775807,%rax\n jmp 6f\n7:movabs $-9223372036854775808,%rax\n6:\n"));
-            s46_emit_trunc(g, tt);
+            lang_emit_trunc(g, tt);
           }
         }
       }
-      if srct != 30 { s46_emit_trunc(g, tt); }
+      if srct != 30 { lang_emit_trunc(g, tt); }
     }
     if tt == 54 {
       if srct == 30 {
         es(g, str_ptr(" movq %rax,%xmm0\n ucomisd %xmm0,%xmm0\n jp 9f\n movabs $4890909195324358656,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm1,%xmm0\n jae 8f\n movabs $-4332462841530417152,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm0,%xmm1\n ja 7f\n cvttsd2si %xmm0,%rax\n jmp 6f\n9:xor %eax,%eax\n jmp 6f\n8:movabs $9223372036854775807,%rax\n jmp 6f\n7:movabs $-9223372036854775808,%rax\n6:\n"));
       }
-      if srct != 54 { s46_emit_trunc(g, 54); }
+      if srct != 54 { lang_emit_trunc(g, 54); }
     }
     if tt == 30 {
       let fd: i64 = load64(g, 372);
@@ -14958,17 +14957,17 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     store64(g, 140, 0);
     if tt == 43 { store64(g, 140, taux); }
     if tt == 44 { store64(g, 140, taux); }
-    // step48 speed2: identity/widening cast keeps the interval
+    // speed2: identity/widening cast keeps the interval
     let mut castkeep: i64 = 0;
     if tt == srct { castkeep = 1; }
     if tt == 1 { if srct == 2 { castkeep = 1; } }
-    if tt == 1 { if s46_is_int(srct) == 1 { castkeep = 1; } }
+    if tt == 1 { if lang_is_int(srct) == 1 { castkeep = 1; } }
     if castkeep == 1 { iv_expr_range(g, castlo, casthi, castf); }
     if castkeep == 0 { iv_expr_invalid(g); }
     return 0;
   }
   if id >= 35 {
-    // step46 char_code/char_of/char_from_code, vec_slice(_mut),
+    // char_code/char_of/char_from_code, vec_slice(_mut),
     // f32_bits/bits_f32. char_of traps on a non-scalar codepoint;
     // char_from_code returns Option<char> (None if invalid).
     expect_c(g, 40);
@@ -14979,13 +14978,13 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     let mut at: i64 = load64(g, 63);
     if id == 40 {
       if at == 30 {
-        if load64(g, 143) == 2 { s46_emit_trunc(g, 55); at = 55; }
+        if load64(g, 143) == 2 { lang_emit_trunc(g, 55); at = 55; }
       }
     }
     if id == 35 {
       if at == 1 {
         if load64(g, 143) == 1 {
-          if s46_lit_ok(54, load64(g, 144)) == 1 { at = 54; }
+          if lang_lit_ok(54, load64(g, 144)) == 1 { at = 54; }
         }
       }
     }
@@ -14998,7 +14997,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     }
     if id == 36 {
       if at != 1 { die_kind(g, 1); }
-      s46_emit_trunc(g, 54);
+      lang_emit_trunc(g, 54);
       store64(g, 63, 54);
     }
     if id == 37 {
@@ -15062,12 +15061,12 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
         es(g, str_ptr(" lea "));
         emit_slot(g, base2 + 1);
         es(g, str_ptr(",%rdx\n mov (%rax),%rcx\n mov %rcx,(%rdx)\n mov 8(%rax),%rcx\n mov %rcx,8(%rdx)\n mov %rdx,%rax\n"));
-        let sc3: i64 = s46_scratch(g);
+        let sc3: i64 = lang_scratch(g);
         store64(sc3, 0, 1); store64(sc3, 1, 0);
         store64(sc3, 2, 1); store64(sc3, 3, 0);
         let mut cat2: i64 = 2;
         if id == 39 { cat2 = 3; }
-        store64(g, 140, s46_synth(g, cat2, 2, et2, ea2));
+        store64(g, 140, lang_synth(g, cat2, 2, et2, ea2));
         store64(g, 63, 6);
         store64(g, 66, atgt);
         store64(g, 141, 0);
@@ -15082,7 +15081,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     return 0;
   }
   if id >= 33 {
-    // step38 safe bitcast f64_bits/bits_f64: identity, type only.
+    // safe bitcast f64_bits/bits_f64: identity, type only.
     expect_c(g, 40);
     let mut bits_scratch: i64 = 0 - 1;
     if id == 33 { bits_scratch = fdest_begin_scratch(g); }
@@ -15122,7 +15121,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     return 0;
   }
   if id == 32 {
-    // step36 forget/bhule_jao/ভুলে_যাও(x): safe, bare local only.
+    // forget/bhule_jao/ভুলে_যাও(x): safe, bare local only.
     // Marks x moved so emit_defers skips its Drop and any later use
     // is a use-after-move error; emits i64 0. Idempotent on an
     // already-moved x (conditional forget then unconditional forget
@@ -15163,7 +15162,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     return 0;
   }
   if id >= 26 {
-    // step42 safe builtins: block_on/spawn_task/ready_task/
+    // safe builtins: block_on/spawn_task/ready_task/
     // sleep_task/yield_task (+ generated-only __pirbaba_cap).
     if id == 31 {
       if load64(g, 471) == 0 { die_kind(g, 12); }
@@ -15403,7 +15402,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     }
     if okd == 1 {
       expect_c(g, 41);
-      // step48 speed2: load8/store8/load64/store64 with base/index/
+      // speed2: load8/store8/load64/store64 with base/index/
       // value in registers: direct addressing, no rax/rcx/rdx shuffles.
       let mut dok: i64 = 0;
       if id >= 2 { if id <= 5 { dok = 1; } }
@@ -15693,7 +15692,7 @@ unsafe fn parse_builtin(g: i64, id: i64) -> i64 {
   if load64(g, 376) == 1 { store64(g, 367, 1); }
   return r;
 }
-// step23 thread_spawn(worker, arg): safe form, Send/Sync checked.
+// thread_spawn(worker, arg): safe form, Send/Sync checked.
 // Worker safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64 defined
 // before use; emits call to std thread_spawn_raw(fn_addr, arg).
 unsafe fn parse_spawn_inner(g: i64) -> i64 {
@@ -15723,10 +15722,10 @@ unsafe fn parse_spawn_inner(g: i64) -> i64 {
   if ptype == 28 { ok = 1; }
   if ptype == 31 { ok = 1; }
   if ptype == 11 {
-    if s46_type_auto(g, 6, paux, 2, 0) == 1 { ok = 1; }
+    if lang_type_auto(g, 6, paux, 2, 0) == 1 { ok = 1; }
   }
   if ptype == 35 {
-    if s46_type_auto(g, 7, paux, 2, 0) == 1 { ok = 1; }
+    if lang_type_auto(g, 7, paux, 2, 0) == 1 { ok = 1; }
   }
   if ok == 0 {
     if cfg_is_ref(ptype) == 1 { die_kind(g, 16); }
@@ -15775,7 +15774,7 @@ unsafe fn parse_spawn(g: i64) -> i64 {
   store64(g, 367, 0);
   return r;
 }
-// step21 hot memcpy const len 0..16; step48: head/tail chunk copy
+// hot memcpy const len 0..16; head/tail chunk copy
 // (all loads before stores: snapshot, memmove-like for len<=16;
 // identical to byte copy for non-overlapping ranges)
 unsafe fn emit_memcpy_const(g: i64, k: i64) -> i64 {
@@ -15838,11 +15837,11 @@ unsafe fn parse_string(g: i64) -> i64 {
   es(g, str_ptr(",%rdx\n"));
   store64(g, 63, 8);
   store64(g, 66, 0 - 1);
-  // step21: &str literal length interval [n,n] (feeds t.len()/memcpy)
+  // &str literal length interval [n,n] (feeds t.len()/memcpy)
   iv_expr_range(g, n, n, 3);
   return 0;
 }
-// step38 f64 literal: digits '.' digits [exp] | digits exp, ASCII or
+// f64 literal: digits '.' digits [exp] | digits exp, ASCII or
 // Bangla digits. Value computed at runtime: cvtsi2sd(mantissa) scaled
 // by 10^exp10 in 1e22/1e16/1e8/1e4/1e2/1e1 chunks (bits in GPR, xmm
 // transient). Mantissa capped at i64 range, extra digits adjust exp10
@@ -15972,7 +15971,7 @@ unsafe fn parse_number(g: i64) -> i64 {
   }
   if exp10 > 400 { exp10 = 400; }
   if exp10 < 0 - 400 { exp10 = 0 - 400; }
-  // step38: compile-time literal bits (same scaling as stage0);
+  // compile-time literal bits (same scaling as stage0);
   // emitted as one movabs, no runtime divsd per use.
   let mut fv: f64 = cast::<f64>(v);
   let mut neg: i64 = 0;
@@ -16002,7 +16001,7 @@ unsafe fn parse_number(g: i64) -> i64 {
 }
 // UTF-8 decode at buf+pos (len bound): returns codepoint and sets
 // g146 = byte length, or -1 on invalid/overlong/surrogate/too large.
-unsafe fn s46_utf8_decode(buf: i64, pos: i64, len: i64) -> i64 {
+unsafe fn lang_utf8_decode(buf: i64, pos: i64, len: i64) -> i64 {
   if pos >= len { return 0 - 1; }
   let b0: i64 = load8(buf, pos);
   if b0 < 128 { return b0; }
@@ -16045,7 +16044,7 @@ unsafe fn s46_utf8_decode(buf: i64, pos: i64, len: i64) -> i64 {
   }
   return 0 - 1;
 }
-unsafe fn s46_utf8_len(cp: i64) -> i64 {
+unsafe fn lang_utf8_len(cp: i64) -> i64 {
   if cp < 128 { return 1; }
   if cp < 2048 { return 2; }
   if cp < 65536 { return 3; }
@@ -16053,7 +16052,7 @@ unsafe fn s46_utf8_len(cp: i64) -> i64 {
 }
 // Parse a char literal at the cursor (peek == '\''): 'a', '\n',
 // '\u{1F600}', or one Unicode scalar directly. Dies on invalid.
-unsafe fn s46_parse_char(g: i64) -> i64 {
+unsafe fn lang_parse_char(g: i64) -> i64 {
   store64(g, 0, load64(g, 0) + 1);
   if load64(g, 0) >= load64(g, 1) { die(g); }
   let c: i64 = load8(load64(g, 2), load64(g, 0));
@@ -16101,9 +16100,9 @@ unsafe fn s46_parse_char(g: i64) -> i64 {
   if c != 92 {
     if c == 39 { die(g); }
     if c == 10 { die(g); }
-    cp = s46_utf8_decode(load64(g, 2), load64(g, 0), load64(g, 1));
+    cp = lang_utf8_decode(load64(g, 2), load64(g, 0), load64(g, 1));
     if cp < 0 { die(g); }
-    store64(g, 0, load64(g, 0) + s46_utf8_len(cp));
+    store64(g, 0, load64(g, 0) + lang_utf8_len(cp));
   }
   if cp >= 55296 { if cp <= 57343 { die(g); } }
   if cp > 1114111 { die(g); }
@@ -16119,7 +16118,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
   if c == 34 { parse_string(g); done = 1; }
   if c == 124 { cl_parse_closure(g, 0); done = 1; }
   if done == 0 {
-    // step48: move/sorano/সরানো closure prefix (choluk = continue)
+    // move/sorano/সরানো closure prefix (choluk = continue)
     let moff: i64 = load64(g, 0);
     let mln: i64 = ident_len(g);
     if mln > 0 {
@@ -16133,7 +16132,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
     }
   }
   if c == 39 {
-    let cp: i64 = s46_parse_char(g);
+    let cp: i64 = lang_parse_char(g);
     es(g, str_ptr(" mov $"));
     en(g, cp);
     es(g, str_ptr(",%rax\n"));
@@ -16199,7 +16198,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
       es(g, str_ptr(",%rax\n"));
       store64(g, 63, 6);
       store64(g, 66, 0 - 1);
-      store64(g, 140, s46_synth(g, 1, 0, 0, 0));
+      store64(g, 140, lang_synth(g, 1, 0, 0, 0));
       iv_expr_invalid(g);
       done = 1;
     }
@@ -16207,7 +16206,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
       let hintt: i64 = load64(g, 464);
       let hinta: i64 = load64(g, 465);
       let mut hintn: i64 = 0 - 1;
-      if s46_cat(g, hintt, hinta) == 1 {
+      if lang_cat(g, hintt, hinta) == 1 {
         hintn = load64(decl_ptr(g, 0, hinta), 2);
       }
       let tbase: i64 = load64(g, 8);
@@ -16303,7 +16302,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
         es(g, str_ptr(" lea "));
         emit_slot(g, tbase + 31);
         es(g, str_ptr(",%rax\n"));
-        let sc: i64 = s46_scratch(g);
+        let sc: i64 = lang_scratch(g);
         store64(sc, 0, t0); store64(sc, 1, a0);
         store64(sc, 2, t1); store64(sc, 3, a1);
         store64(sc, 4, t2); store64(sc, 5, a2);
@@ -16314,7 +16313,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
         store64(sc, 14, t7); store64(sc, 15, a7);
         store64(g, 63, 6);
         store64(g, 66, 0 - 1);
-        store64(g, 140, s46_synth(g, 1, tn, 0, 0));
+        store64(g, 140, lang_synth(g, 1, tn, 0, 0));
         store64(g, 143, 0);
         iv_expr_invalid(g);
         done = 1;
@@ -16359,7 +16358,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
         }
         if nt == 53 { es(g, str_ptr(" jo .Ltrap101\n")); }
         if nt != 1 {
-          if nt != 53 { s46_emit_range(g, nt); }
+          if nt != 53 { lang_emit_range(g, nt); }
         }
         if load64(g, 143) == 1 {
           store64(g, 144, 0 - load64(g, 144));
@@ -16397,7 +16396,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
         if load64(g, 63) != 10 { die_kind(g, 1); }
       }
       if load64(g, 65) != load64(g, 63) { die_kind(g, 1); }
-      // step46: ? payload type may differ from the fn return payload
+      // ? payload type may differ from the fn return payload
       // (Option<bool> in an Option<i64> fn); only the Result error
       // type must match the return error type.
       if load64(g, 63) == 10 {
@@ -16421,7 +16420,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
       es(g, str_ptr("\n.Lok"));
       en(g, qid);
       es(g, str_ptr(":\n"));
-      // step46 composite payload: rax = payload word (size 1) or
+      // composite payload: rax = payload word (size 1) or
       // ptr to payload words. Tagged/fat size-2 payloads load the
       // pair; size>2 tagged loads its tag from the last word;
       // size-1 struct materializes a temp so rax is a struct ptr.
@@ -16457,15 +16456,15 @@ unsafe fn parse_atom(g: i64) -> i64 {
     }
     if postgo == 0 {
       if peek(g) == 91 {
-        let icat: i64 = s46_cat(g, load64(g, 63), load64(g, 140));
+        let icat: i64 = lang_cat(g, load64(g, 63), load64(g, 140));
         if icat == 2 {
           let ide: i64 = decl_ptr(g, 0, load64(g, 140));
-          s46_slice_index(g, load64(ide, 59), load64(ide, 60));
+          lang_slice_index(g, load64(ide, 59), load64(ide, 60));
           postgo = 1;
         }
         if icat == 3 {
           let ide2: i64 = decl_ptr(g, 0, load64(g, 140));
-          s46_slice_index(g, load64(ide2, 59), load64(ide2, 60));
+          lang_slice_index(g, load64(ide2, 59), load64(ide2, 60));
           postgo = 1;
         }
       }
@@ -16476,7 +16475,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
         store64(g, 0, load64(g, 0) + 1);
         let islen: i64 = accept_kw(g, str_ptr("len"), str_ptr("doirgho"), str_ptr("দৈর্ঘ্য"));
         if islen == 1 {
-          let lcat: i64 = s46_cat(g, load64(g, 63), load64(g, 140));
+          let lcat: i64 = lang_cat(g, load64(g, 63), load64(g, 140));
           if load64(g, 63) != 8 {
             if lcat != 2 { if lcat != 3 { die_kind(g, 1); } }
           }
@@ -16499,7 +16498,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
           if digit_at(g, load64(g, 0)) >= 0 { isdig = 1; }
           if isdig == 1 {
             if load64(g, 63) != 6 { die_kind(g, 1); }
-            let dcat: i64 = s46_cat(g, 6, load64(g, 140));
+            let dcat: i64 = lang_cat(g, 6, load64(g, 140));
             if dcat != 1 { if dcat != 4 { if dcat != 5 { die_kind(g, 1); } } }
             let mut fnum: i64 = 0;
             let mut dgo: i64 = 1;
@@ -16518,7 +16517,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
             let fa3: i64 = load64(de3, 6 + fnum * 6);
             let fs3: i64 = load64(de3, 7 + fnum * 6);
             let fo3: i64 = load64(de3, 8 + fnum * 6);
-            s46_emit_field_load(g, ft3, fs3, fo3);
+            lang_emit_field_load(g, ft3, fs3, fo3);
             store64(g, 367, 0);
             store64(g, 63, ft3);
             store64(g, 66, 0 - 1);
@@ -16559,7 +16558,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
               iv_expr_invalid(g);
               return 0;
             }
-            s46_emit_field_load(g, ftype, fsize, foffset);
+            lang_emit_field_load(g, ftype, fsize, foffset);
             store64(g, 367, 0);
             store64(g, 63, ftype);
             store64(g, 66, 0 - 1);
@@ -16833,7 +16832,7 @@ unsafe fn ident_has_prefix(g: i64, p: i64, plen: i64, pre: i64, prelen: i64) -> 
   }
   return 1;
 }
-// step21 hot param aliasing: param i read-only in body (never assigned,
+// hot param aliasing: param i read-only in body (never assigned,
 // no borrow/unsafe anywhere in body, textual scan)
 unsafe fn param_readonly(g: i64, e: i64, pi: i64) -> i64 {
   let poff: i64 = load64(e, 6 + pi);
@@ -16911,7 +16910,7 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
   let mut i: i64 = 0;
   while i < n {
     let pt: i64 = load64(e, 20 + i);
-    // step48 speed2: pt 8 (&str) allowed via kind16/17 below
+    // speed2: pt 8 (&str) allowed via kind16/17 below
     if pt > 12 { return 0; }
     if pt == 3 { return 0; }
     if pt == 6 { return 0; }
@@ -17209,7 +17208,7 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
     if n > 1 { if k1 >= 11 { iv_set_var_range(g, pbase + 1, ilo1, ihi1, if1); } }
     if n > 2 { if k2 >= 11 { iv_set_var_range(g, pbase + 2, ilo2, ihi2, if2); } }
   }
-  // step21 hot: read-only i64 param aliases simple var arg (no mov)
+  // hot: read-only i64 param aliases simple var arg (no mov)
   if load64(g, 427) > 0 {
     i = 0;
     while i < n {
@@ -17217,7 +17216,7 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
       let mut aidx: i64 = aidx0;
       if i == 1 { kind = k1; aidx = aidx1; }
       if i == 2 { kind = k2; aidx = aidx2; }
-      // step48 speed2: ref param passed bare aliases caller ref var
+      // speed2: ref param passed bare aliases caller ref var
       if kind == 15 {
         if i == 0 { aidx = v0; }
         if i == 1 { aidx = v1; }
@@ -18143,7 +18142,7 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
   if load64(te, 4) >= 2 { if a1t == 0 { die_kind(g, 1); } }
   // Pin::get_mut analogue: std pin_get_mut requires Unpin.
   if kw_is(g, load64(te, 0), load64(te, 1), str_ptr("pin_get_mut"), str_ptr("pin_bodlano"), str_ptr("পিন_বদলানো")) == 1 {
-    if s46_type_auto(g, a0t, a0aux, 3, 0) == 0 { die_kind(g, 17); }
+    if lang_type_auto(g, a0t, a0aux, 3, 0) == 0 { die_kind(g, 17); }
   }
   let mut bchk: i64 = 0;
   while bchk < 2 {
@@ -18164,7 +18163,7 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
         if drop_method_fidx(g, caux) < 0 { die_kind(g, 8); }
       }
       if bt <= 0 - 3 {
-        if s46_type_auto(g, a0t, a0aux, 0 - 2 - bt, 0) == 0 { die_kind(g, 16); }
+        if lang_type_auto(g, a0t, a0aux, 0 - 2 - bt, 0) == 0 { die_kind(g, 16); }
       }
       if bt >= 0 {
         if tr_impl_exists(g, bt, ck, caux) == 0 { die_kind(g, 8); }
@@ -18192,7 +18191,7 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
           if drop_method_fidx(g, caux2) < 0 { die_kind(g, 8); }
         }
         if bt2 <= 0 - 3 {
-          if s46_type_auto(g, a1t, a1aux, 0 - 2 - bt2, 0) == 0 { die_kind(g, 16); }
+          if lang_type_auto(g, a1t, a1aux, 0 - 2 - bt2, 0) == 0 { die_kind(g, 16); }
         }
         if bt2 >= 0 {
           if tr_impl_exists(g, bt2, ck2, caux2) == 0 { die_kind(g, 8); }
@@ -18358,7 +18357,7 @@ unsafe fn infer_pending(g: i64, te: i64, i: i64, scratch: i64) -> i64 {
   if load64(pe, 3) == 14 { store64(g, 194, load64(de, 61)); store64(g, 195, load64(de, 62)); }
   return 0;
 }
-// step30: marked generic direct-arg path. Pos at '('; pre-infer type args
+// marked generic direct-arg path. Pos at '('; pre-infer type args
 // from borrow/simple/const arg shapes, instantiate, consume '(' and return
 // instance idx for parse_inline_call (idir direct args). -1 = fall back,
 // pos restored, g192..195 cleared.
@@ -18711,7 +18710,7 @@ unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
       if load64(te, 13 + i) == 23 { infer_pending(g, te, i, scratch); }
       if load64(te, 13 + i) == 24 { infer_pending(g, te, i, scratch); }
       if load64(te, 13 + i) == 59 {
-        // step46: infer T and const N from &[T; len] argument
+        // infer T and const N from &[T; len] argument
         if load64(scratch, i * 3) == 59 {
           let paux2: i64 = load64(te, 19 + i);
           let aaux3: i64 = load64(scratch, i * 3 + 1);
@@ -19080,7 +19079,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     let tidx: i64 = find_idx(g, off, ln);
     check_moved_only(g, tidx);
     let vt: i64 = var_meta(g, tidx, 0);
-    s46_dc_borrow(g, tidx);
+    lang_dc_borrow(g, tidx);
     if vt == 3 {
       // &arr: hint &[T;N] (59/60) => thin ref, else &[T] slice fat ptr
       check_not_moved(g, tidx);
@@ -19138,10 +19137,10 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       es(g, str_ptr(",%rax\n mov %rcx,(%rax)\n movq $"));
       en(g, arrlen);
       es(g, str_ptr(",8(%rax)\n"));
-      let sc: i64 = s46_scratch(g);
+      let sc: i64 = lang_scratch(g);
       store64(sc, 0, 1); store64(sc, 1, 0);
       store64(sc, 2, 1); store64(sc, 3, 0);
-      store64(g, 140, s46_synth(g, 2 + m, 2, elem, eaux46));
+      store64(g, 140, lang_synth(g, 2 + m, 2, elem, eaux46));
       store64(g, 63, 6);
       store64(g, 66, tidx);
       store64(g, 141, 0);
@@ -19320,7 +19319,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     let tidx: i64 = find_idx(g, off, ln);
     check_not_moved(g, tidx);
     let vt: i64 = var_meta(g, tidx, 0);
-    if s46_is_pin(g, vt, var_aux(g, tidx)) == 1 { die_kind(g, 17); }
+    if lang_is_pin(g, vt, var_aux(g, tidx)) == 1 { die_kind(g, 17); }
     if peek(g) == 46 {
       // *s.r where r is a stored reference field
       if vt != 6 { if vt != 11 { if vt != 12 { die_kind(g, 1); } } }
@@ -19445,9 +19444,9 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     store64(g, 503, 0);
     cfg_result_extras_clear(g);
     drop_src_push(g, drop_bare_ahead(g));
-    s46_dc_begin(g, s46_dc_owner(g), s46_dc_odepth(g), ctor_type, 0);
+    lang_dc_begin(g, lang_dc_owner(g), lang_dc_odepth(g), ctor_type, 0);
     parse_expr(g, 1);
-    s46_dc_end(g);
+    lang_dc_end(g);
     cfg_partial_pop_mark(g);
     drop_move_bare(g, drop_src_pop(g));
     if load64(g, 464) == 9 {
@@ -19499,7 +19498,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     iv_expr_invalid(g);
     return 0;
   }
-  let simdkw: i64 = s46_scalar_kw(g, off, ln);
+  let simdkw: i64 = lang_scalar_kw(g, off, ln);
   if simdkw == 60 {
     store64(g, 0, load64(g, 0) + ln);
     expect_c(g, 40);
@@ -19521,12 +19520,12 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     es(g, str_ptr(" lea "));
     emit_slot(g, tbase + 3);
     es(g, str_ptr(",%rax\n"));
-    let sc: i64 = s46_scratch(g);
+    let sc: i64 = lang_scratch(g);
     store64(sc, 0, 1); store64(sc, 1, 0);
     store64(sc, 2, 1); store64(sc, 3, 0);
     store64(sc, 4, 1); store64(sc, 5, 0);
     store64(sc, 6, 1); store64(sc, 7, 0);
-    store64(g, 140, s46_synth(g, 4, 4, 0, 0));
+    store64(g, 140, lang_synth(g, 4, 4, 0, 0));
     store64(g, 63, 6);
     store64(g, 66, 0 - 1);
     store64(g, 141, 0);
@@ -19556,10 +19555,10 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     es(g, str_ptr(" lea "));
     emit_slot(g, tbase2 + 1);
     es(g, str_ptr(",%rax\n"));
-    let sc2: i64 = s46_scratch(g);
+    let sc2: i64 = lang_scratch(g);
     store64(sc2, 0, 30); store64(sc2, 1, 0);
     store64(sc2, 2, 30); store64(sc2, 3, 0);
-    store64(g, 140, s46_synth(g, 5, 2, 0, 0));
+    store64(g, 140, lang_synth(g, 5, 2, 0, 0));
     store64(g, 63, 6);
     store64(g, 66, 0 - 1);
     store64(g, 141, 0);
@@ -19567,7 +19566,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     return 0;
   }
   if find_var(g, off, ln) == 0 {
-    // step46 const param value as i64 literal
+    // const param value as i64 literal
     let mut cval: i64 = 0 - 1;
     if load64(g, 177) >= 1 {
       if load64(g, 180) == 58 {
@@ -19594,7 +19593,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
   if find_var(g, off, ln) > 0 {
     let vidx0: i64 = find_idx(g, off, ln);
     if var_meta(g, vidx0, 0) == 6 {
-      let vcat: i64 = s46_cat(g, 6, var_aux(g, vidx0));
+      let vcat: i64 = lang_cat(g, 6, var_aux(g, vidx0));
       if vcat > 0 {
         store64(g, 0, off + ln);
         if peek(g) == 46 {
@@ -19629,7 +19628,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
             emit_slot(g, find_var(g, off, ln) + total - 1);
             es(g, str_ptr(",%rax\n"));
             store64(g, 47, 1);
-            s46_emit_field_load(g, ft, fs, fo);
+            lang_emit_field_load(g, ft, fs, fo);
             store64(g, 63, ft);
             store64(g, 66, 0 - 1);
             store64(g, 140, fa);
@@ -19661,7 +19660,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
           emit_slot(g, find_var(g, off, ln) + 1);
           es(g, str_ptr(",%rax\n"));
           store64(g, 47, 1);
-          s46_slice_index(g, load64(de2, 59), load64(de2, 60));
+          lang_slice_index(g, load64(de2, 59), load64(de2, 60));
           return 0;
         }
         store64(g, 0, off);
@@ -19886,7 +19885,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       let mut seen: i64 = 0;
       let mut cum: i64 = 0;
       let mut nf: i64 = 0;
-      s46_dc_begin(g, s46_dc_owner(g), s46_dc_odepth(g), 6, csid);
+      lang_dc_begin(g, lang_dc_owner(g), lang_dc_odepth(g), 6, csid);
       while accept_c(g, 125) == 0 {
         skip(g);
         let foff: i64 = load64(g, 0);
@@ -19906,7 +19905,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         let mut handled_arr: i64 = 0;
         if ftype == 3 {
           if peek(g) == 91 {
-            // step46 array field literal [e0, e1, ...]
+            // array field literal [e0, e1, ...]
             store64(g, 0, load64(g, 0) + 1);
             let ek4: i64 = intern_arg_type(g, faux, 0);
             let eaux4: i64 = intern_arg_aux(g, faux, 0);
@@ -20001,7 +20000,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         let cm: i64 = accept_c(g, 44);
         }
       }
-      s46_dc_end(g);
+      lang_dc_end(g);
       let mut mask: i64 = 1;
       let mut mi: i64 = 0;
       while mi < n { mask = mask * 2; mi = mi + 1; }
@@ -20130,9 +20129,9 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         store64(g, 503, 0);
         cfg_result_extras_clear(g);
         drop_src_push(g, drop_bare_ahead(g));
-        s46_dc_begin(g, s46_dc_owner(g), s46_dc_odepth(g), 7, ceid);
+        lang_dc_begin(g, lang_dc_owner(g), lang_dc_odepth(g), 7, ceid);
         parse_expr(g, 1);
-        s46_dc_end(g);
+        lang_dc_end(g);
         cfg_partial_pop_mark(g);
         drop_move_bare(g, drop_src_pop(g));
         let mut et: i64 = load64(g, 63);
@@ -20385,8 +20384,8 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     store64(g, 63, load64(fe, 19));
     store64(g, 314, 0);
     store64(g, 315, 0);
-    store64(g, 66, cfg_arg_end(g, s46_retref(g, fe), load64(fe, 19)));
-    if s46_retref(g, fe) >= 0 { store64(g, 314, 2); store64(g, 315, 1); }
+    store64(g, 66, cfg_arg_end(g, lang_retref(g, fe), load64(fe, 19)));
+    if lang_retref(g, fe) >= 0 { store64(g, 314, 2); store64(g, 315, 1); }
     store64(g, 140, load64(fe, 34));
     if load64(fe, 19) == 6 { store64(g, 141, 0); }
     iv_expr_invalid(g);
@@ -20613,7 +20612,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
                   if ftype != 30 {
                   if ftype != 43 { if fsize != 1 {
                   if ftype != 44 {
-                  if s46_is_scalar(ftype) == 0 {
+                  if lang_is_scalar(ftype) == 0 {
                   store64(g, 426, load64(g, 425));
                   if load64(g, 425) >= 0 {
                     es(g, str_ptr(" mov "));
@@ -20726,8 +20725,8 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
   if vt == 29 { store64(g, 66, var_meta(g, vidx, 4)); }
   if vt == 31 { store64(g, 66, var_meta(g, vidx, 4)); }
   if vt == 32 { store64(g, 66, var_meta(g, vidx, 4)); }
-  if s46_cat(g, vt, var_aux(g, vidx)) == 2 { store64(g, 66, var_meta(g, vidx, 4)); }
-  if s46_cat(g, vt, var_aux(g, vidx)) == 3 { store64(g, 66, var_meta(g, vidx, 4)); }
+  if lang_cat(g, vt, var_aux(g, vidx)) == 2 { store64(g, 66, var_meta(g, vidx, 4)); }
+  if lang_cat(g, vt, var_aux(g, vidx)) == 3 { store64(g, 66, var_meta(g, vidx, 4)); }
   if vt == 25 { store64(g, 66, var_meta(g, vidx, 4)); }
   return 0;
 }
@@ -20796,7 +20795,7 @@ unsafe fn try_simple(g: i64, prec: i64) -> i64 {
                     if load64(g, 63) == 43 { kk = 0; }
                     if load64(g, 63) == 44 { kk = 0; }
                     if load64(g, 63) >= 45 { kk = 0; }
-                    if s46_scalar_kw(g, toff, tln) > 0 { kk = 0; }
+                    if lang_scalar_kw(g, toff, tln) > 0 { kk = 0; }
                     if kk > 0 {
                       skip(g);
                       if peek(g) == 41 {
@@ -20996,7 +20995,7 @@ unsafe fn emit_magic_divmod(g: i64, c: i64, kind: i64) -> i64 {
   let mut k: i64 = 0;
   while pw < d { pw = pw * 2; k = k + 1; }
   if pw == d { return 0; }
-  // step48: general signed magic for any LHS (no interval proof):
+  // general signed magic for any LHS (no interval proof):
   // s=k=ceil(log2 d), Mp=ceil((2^s-d)*2^64/d) as signed bit pattern,
   // q_abs=((|x|-mulhi(Mp,|x|))>>1+mulhi)>>(s-1); sign restored after,
   // INT_MIN abs is 2^63 unsigned. Traps: d>=3 const, none to keep.
@@ -21029,11 +21028,11 @@ unsafe fn emit_magic_divmod(g: i64, c: i64, kind: i64) -> i64 {
   return 1;
 }
 unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -> i64 {
-  if s46_is_int(load64(g, 142)) == 1 {
+  if lang_is_int(load64(g, 142)) == 1 {
     es(g, str_ptr(" mov "));
     emit_operand(g, kind);
     es(g, str_ptr(",%rcx\n"));
-    s46_emit_binop(g, load64(g, 142), 0, c, oplen, prec);
+    lang_emit_binop(g, load64(g, 142), 0, c, oplen, prec);
     if prec == 1 { iv_expr_range(g, 0, 1, 3); }
     if prec != 1 { iv_expr_invalid(g); }
     return 0;
@@ -21042,7 +21041,7 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
     es(g, str_ptr(" mov "));
     emit_operand(g, kind);
     es(g, str_ptr(",%rcx\n"));
-    s46_emit_binop(g, 54, 0, c, oplen, prec);
+    lang_emit_binop(g, 54, 0, c, oplen, prec);
     iv_expr_range(g, 0, 1, 3);
     return 0;
   }
@@ -21057,7 +21056,7 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
       }
     }
   }
-  // step21 hot: div/mod-by-const result interval (nonneg LHS)
+  // hot: div/mod-by-const result interval (nonneg LHS)
   let mut dmf: i64 = 0;
   let mut dmlo: i64 = 0;
   let mut dmhi: i64 = 0;
@@ -21082,7 +21081,7 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
       }
     }
   }
-  // step48 speed2: |LHS| < const divisor (interval-proven):
+  // speed2: |LHS| < const divisor (interval-proven):
   // x % d == x, x / d == 0. No trap possible (d > 0 const).
   if kind == 1 {
     if load64(g, 13) > 0 {
@@ -21124,7 +21123,7 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
     emit_operand(g, kind);
     if load64(g, 427) > 0 {
       if kind != 1 {
-        // step21 hot: x % var, power-of-two divisor fast path.
+        // hot: x % var, power-of-two divisor fast path.
         // rcx=divisor; if rcx is a positive power of two and x>=0,
         // result is x & (rcx-1); otherwise guarded idiv (traps kept:
         // divisor 0 / INT_MIN%-1 reach the idiv path).
@@ -21310,7 +21309,7 @@ unsafe fn parse_expr(g: i64, minp: i64) -> i64 {
   depth_leave(g);
   return r;
 }
-// step38 f64 binop: rax=LHS bits, rcx=RHS bits, result rax.
+// f64 binop: rax=LHS bits, rcx=RHS bits, result rax.
 // Arithmetic never traps (inf/NaN per IEEE); comparisons NaN-unordered.
 unsafe fn emit_f64_binop(g: i64, c: i64, oplen: i64, prec: i64) -> i64 {
   es(g, str_ptr(" movq %rax,%xmm0\n movq %rcx,%xmm1\n"));
@@ -21408,11 +21407,11 @@ unsafe fn emit_fcmp_setcc(g: i64, c: i64, oplen: i64, lhs: i64, rhs: i64) -> i64
   es(g, str_ptr(" movzbq %al,%rax\n"));
   return 0;
 }
-// step46 binop tail: rax = LHS, rcx = RHS (pointers for SIMD).
+// binop tail: rax = LHS, rcx = RHS (pointers for SIMD).
 // Overflow traps (101) for narrow ints and u64/usize; f32 IEEE;
 // i64x4 add/sub are SSE paddq/psubq, mul is scalar lane imul with
 // overflow trap (SSE2 has no 64-bit lane multiply); f64x2 packed SSE.
-unsafe fn s46_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec: i64) -> i64 {
+unsafe fn lang_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec: i64) -> i64 {
   if ltype == 55 {
     es(g, str_ptr(" movq %rax,%xmm0\n movq %rcx,%xmm1\n"));
     if prec != 1 {
@@ -21434,7 +21433,7 @@ unsafe fn s46_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec
     return 0;
   }
   if ltype == 6 {
-    let cat: i64 = s46_cat(g, 6, laux);
+    let cat: i64 = lang_cat(g, 6, laux);
     let mut words: i64 = 2;
     if cat == 4 { words = 4; }
     let tbase: i64 = load64(g, 8);
@@ -21505,14 +21504,14 @@ unsafe fn s46_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec
     if ltype == 51 { es(g, str_ptr("test %rcx,%rcx;je .Ltrap101;xor %edx,%edx;div %rcx\n")); return 0; }
     if ltype == 52 { es(g, str_ptr("test %rcx,%rcx;je .Ltrap101;xor %edx,%edx;div %rcx\n")); return 0; }
     es(g, str_ptr("test %rcx,%rcx;je .Ltrap101;cmp $-1,%rcx;jne 9f;movabs $-9223372036854775808,%rdx;cmp %rdx,%rax;je .Ltrap101;9:cqo;idiv %rcx\n"));
-    s46_emit_range(g, ltype);
+    lang_emit_range(g, ltype);
     return 0;
   }
   if c == 37 {
     if ltype == 51 { es(g, str_ptr("test %rcx,%rcx;je .Ltrap101;xor %edx,%edx;div %rcx;mov %rdx,%rax\n")); return 0; }
     if ltype == 52 { es(g, str_ptr("test %rcx,%rcx;je .Ltrap101;xor %edx,%edx;div %rcx;mov %rdx,%rax\n")); return 0; }
     es(g, str_ptr("test %rcx,%rcx;je .Ltrap101;cmp $-1,%rcx;jne 9f;movabs $-9223372036854775808,%rdx;cmp %rdx,%rax;je .Ltrap101;9:cqo;idiv %rcx;mov %rdx,%rax\n"));
-    s46_emit_range(g, ltype);
+    lang_emit_range(g, ltype);
     return 0;
   }
   if c == 43 { es(g, str_ptr(" add %rcx,%rax\n")); }
@@ -21525,7 +21524,7 @@ unsafe fn s46_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec
   if ltype == 51 { es(g, str_ptr(" jc .Ltrap101\n")); return 0; }
   if ltype == 52 { es(g, str_ptr(" jc .Ltrap101\n")); return 0; }
   if ltype == 53 { es(g, str_ptr(" jo .Ltrap101\n")); return 0; }
-  s46_emit_range(g, ltype);
+  lang_emit_range(g, ltype);
   return 0;
 }
 unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
@@ -21572,7 +21571,7 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
             if ltype != 30 {
               if ltype != 43 {
                 if ltype != 44 {
-                  if s46_is_scalar(ltype) == 0 { die_kind(g, 1); }
+                  if lang_is_scalar(ltype) == 0 { die_kind(g, 1); }
                 }
               }
             }
@@ -21592,10 +21591,10 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
             if ltype != 30 {
               if ltype != 43 {
                 if ltype != 44 {
-                  if s46_is_int(ltype) == 0 {
+                  if lang_is_int(ltype) == 0 {
                     if ltype != 55 {
-                      if s46_cat(g, ltype, laux) != 4 {
-                        if s46_cat(g, ltype, laux) != 5 { die_kind(g, 1); }
+                      if lang_cat(g, ltype, laux) != 4 {
+                        if lang_cat(g, ltype, laux) != 5 { die_kind(g, 1); }
                       }
                     }
                   }
@@ -21609,11 +21608,11 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
           if ltype == 55 {
             if c == 37 { die_kind(g, 1); }
           }
-          if s46_cat(g, ltype, laux) == 4 {
+          if lang_cat(g, ltype, laux) == 4 {
             if c == 47 { die_kind(g, 1); }
             if c == 37 { die_kind(g, 1); }
           }
-          if s46_cat(g, ltype, laux) == 5 {
+          if lang_cat(g, ltype, laux) == 5 {
             if c == 37 { die_kind(g, 1); }
           }
         }
@@ -21625,7 +21624,7 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
         let mut ptrdiff: i64 = 0;
         let spos: i64 = load64(g, 0);
         if ltype == 30 {
-          // step40 destination-directed float binop / compare
+          // destination-directed float binop / compare
           let mut lhsreg: i64 = 0 - 1;
           let mut lhsowned: i64 = 0 - 1;
           if prec != 1 {
@@ -21768,7 +21767,7 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
           if load64(g, 63) == ltype { rhsok = 1; }
           if simple == 1 {
             if load64(g, 63) == 1 {
-              if s46_lit_ok(ltype, load64(g, 13)) == 1 { rhsok = 1; }
+              if lang_lit_ok(ltype, load64(g, 13)) == 1 { rhsok = 1; }
             }
           }
           if ltype == 43 {
@@ -21792,7 +21791,7 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
           store64(g, 56, 1);
           store64(g, 50, load64(g, 50) + 1);
           parse_expr(g, prec + 1);
-          if s46_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
+          if lang_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
           store64(g, 50, load64(g, 50) - 1);
           let mut elide15: i64 = 0;
           if prec == 1 { iv_expr_range(g, 0, 1, 3); }
@@ -21808,13 +21807,13 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
               }
             }
           }
-          if s46_is_scalar(ltype) == 1 {
+          if lang_is_scalar(ltype) == 1 {
             es(g, str_ptr(" mov %rax,%rcx\n mov %r15,%rax\n"));
-            s46_emit_binop(g, ltype, laux, c, oplen, prec);
+            lang_emit_binop(g, ltype, laux, c, oplen, prec);
             iv_expr_invalid(g);
             if prec == 1 { iv_expr_range(g, 0, 1, 3); }
           }
-          if s46_is_scalar(ltype) == 0 {
+          if lang_is_scalar(ltype) == 0 {
           if c == 43 { es(g, str_ptr(" add %r15,%rax\n")); }
           if c == 45 { es(g, str_ptr(" sub %rax,%r15\n mov %r15,%rax\n")); }
           if c == 42 { es(g, str_ptr(" imul %r15,%rax\n")); }
@@ -21873,7 +21872,7 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
         }
         if ltype != 43 {
           if ltype != 44 {
-            if s46_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
+            if lang_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
             if ltype == 6 {
               if raux9 != laux { die_kind(g, 1); }
             }
@@ -21929,17 +21928,17 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
           iv_expr_invalid(g);
           if prec == 1 { iv_expr_range(g, 0, 1, 3); }
         }
-        if s46_is_scalar(ltype) == 1 {
-          s46_emit_binop(g, ltype, laux, c, oplen, prec);
+        if lang_is_scalar(ltype) == 1 {
+          lang_emit_binop(g, ltype, laux, c, oplen, prec);
           iv_expr_invalid(g);
           if prec == 1 { iv_expr_range(g, 0, 1, 3); }
         }
         if ltype == 6 {
-          s46_emit_binop(g, ltype, laux, c, oplen, prec);
+          lang_emit_binop(g, ltype, laux, c, oplen, prec);
           iv_expr_invalid(g);
         }
         if ltype != 30 {
-        if s46_is_scalar(ltype) == 0 {
+        if lang_is_scalar(ltype) == 0 {
         if ltype != 6 {
         if c == 43 { es(g, str_ptr(" add %rcx,%rax\n")); }
         if c == 45 { es(g, str_ptr(" sub %rcx,%rax\n")); }
@@ -22255,7 +22254,7 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
   let rkind: i64 = try_simple(g, 1);
   if rkind == 0 { store64(g, 0, save); return 0; }
   if peek(g) != 123 { store64(g, 0, save); return 0; }
-  // step27: cmpq imm is imm32-only; big const/disp uses generic path
+  // cmpq imm is imm32-only; big const/disp uses generic path
   if lkind == 1 { if imm32_ok(lval) == 0 { store64(g, 0, save); return 0; } }
   if lkind == 4 { if imm32_ok(lval) == 0 { store64(g, 0, save); return 0; } }
   if rkind == 1 { if imm32_ok(load64(g, 13)) == 0 { store64(g, 0, save); return 0; } }
@@ -22269,7 +22268,7 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
   if load64(g, 63) == 43 { store64(g, 0, save); return 0; }
   if load64(g, 63) == 44 { store64(g, 0, save); return 0; }
   if ltype > 2 {
-    if s46_is_int(ltype) == 0 {
+    if lang_is_int(ltype) == 0 {
       if ltype != 54 { die_kind(g, 1); }
     }
   }
@@ -22277,12 +22276,12 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
     let mut cok2: i64 = 0;
     if rkind == 1 {
       if load64(g, 63) == 1 {
-        if s46_lit_ok(ltype, load64(g, 13)) == 1 { cok2 = 1; }
+        if lang_lit_ok(ltype, load64(g, 13)) == 1 { cok2 = 1; }
       }
     }
     if lkind == 1 {
       if ltype == 1 {
-        if s46_lit_ok(load64(g, 63), lval) == 1 { cok2 = 1; }
+        if lang_lit_ok(load64(g, 63), lval) == 1 { cok2 = 1; }
       }
     }
     if cok2 == 0 { die_kind(g, 1); }
@@ -22305,7 +22304,7 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
     if var_reg(g, loff, lln) < 0 { store64(g, 0, save); return 0; }
   } }
   iv_expr_range(g, 0, 1, 3);
-  // step21 hot: interval-proven comparison folds away (bounds
+  // hot: interval-proven comparison folds away (bounds
   // hoisting: caller-loop interval proves e.g. vec_at i>=0).
   if load64(g, 427) > 0 {
     if load64(g, 145) == 0 {
@@ -22576,7 +22575,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
   }
   if ltype > 2 {
     if ltype != 30 {
-      if s46_is_scalar(ltype) == 0 { die_kind(g, 1); }
+      if lang_is_scalar(ltype) == 0 { die_kind(g, 1); }
     }
   }
   store64(g, 145, 0);
@@ -22590,7 +22589,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
       let mut cok3: i64 = 0;
       if rkind == 1 {
         if rtype == 1 {
-          if s46_lit_ok(ltype, rval) == 1 { cok3 = 1; }
+          if lang_lit_ok(ltype, rval) == 1 { cok3 = 1; }
         }
       }
       if cok3 == 0 { die_kind(g, 1); }
@@ -22687,7 +22686,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
     if use15 == 0 { es(g, str_ptr(" push %rax\n")); }
     store64(g, 1, endpos);
     parse_expr(g, 1);
-    if s46_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
+    if lang_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
     store64(g, 1, srclen);
     if peek(g) != 123 { store64(g, 0, save); return 0; }
     }
@@ -22844,7 +22843,7 @@ unsafe fn parse_block_inner(g: i64) -> i64 {
   if load64(g, 62) != savecg { store64(g, 60, 0); }
   return 0;
 }
-// step46: scan a match guard from pos to the top-level `=>`;
+// scan a match guard from pos to the top-level `=>`;
 // returns the position of '='. Strings/comments/nesting skipped.
 unsafe fn match_guard_end(g: i64) -> i64 {
   let mut i: i64 = load64(g, 0);
@@ -22960,7 +22959,7 @@ unsafe fn parse_match(g: i64) -> i64 {
   let mut iswild: i64 = 0;
   expect_c(g, 123);
   while accept_c(g, 125) == 0 {
-    // step46: or-patterns `A | B` + guard `Pat if cond =>`.
+    // or-patterns `A | B` + guard `Pat if cond =>`.
     // Alternatives share one binding (same name, same payload type);
     // a guarded arm does not count toward exhaustiveness and may
     // repeat a tag an unguarded arm also covers.
@@ -23201,7 +23200,7 @@ unsafe fn parse_match(g: i64) -> i64 {
       }
     }
     if guard_start >= 0 {
-      // step46 guard: re-parse the guard range now the binding is
+      // guard: re-parse the guard range now the binding is
       // in scope; false falls through to the next arm.
       let after_arrow: i64 = load64(g, 0);
       store64(g, 0, guard_start);
@@ -23292,8 +23291,8 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
   let vt: i64 = var_meta(g, aidx, 0);
   check_moved_only(g, aidx);
   if vt == 6 {
-    if s46_cat(g, 6, var_aux(g, aidx)) == 2 { die_kind(g, 2); }
-    if s46_cat(g, 6, var_aux(g, aidx)) == 3 { die_kind(g, 2); }
+    if lang_cat(g, 6, var_aux(g, aidx)) == 2 { die_kind(g, 2); }
+    if lang_cat(g, 6, var_aux(g, aidx)) == 3 { die_kind(g, 2); }
     if var_meta(g, aidx, 1) == 0 { die_kind(g, 2); }
   }
   if vt == 11 { die_kind(g, 2); }
@@ -23333,7 +23332,7 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
       if dc >= 48 { if dc <= 57 { isdig = 1; } }
       if digit_at(g, load64(g, 0)) >= 0 { isdig = 1; }
       if isdig == 1 {
-        let ccat: i64 = s46_cat(g, 6, caux);
+        let ccat: i64 = lang_cat(g, 6, caux);
         if ccat != 1 { if ccat != 4 { if ccat != 5 { die_kind(g, 1); } } }
         let mut fnum: i64 = 0;
         let mut dgo: i64 = 1;
@@ -23429,7 +23428,7 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
         store64(g, 0, savepos2);
       }
     }
-    // step48 speed2: scalar field = simple RHS (const/var/field):
+    // speed2: scalar field = simple RHS (const/var/field):
     // direct store, no push/pop. Type must match exactly (g63).
     if ftype == 1 { }
     if ftype == 2 { }
@@ -23523,9 +23522,9 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
   store64(g, 465, faux);
   let mut ffield: i64 = 0 - 1;
   if ftype == 30 { ffield = fdest_begin_scratch(g); }
-  s46_dc_begin(g, aidx, cfg_depth_of(g, aidx), 6, var_aux(g, aidx));
+  lang_dc_begin(g, aidx, cfg_depth_of(g, aidx), 6, var_aux(g, aidx));
   parse_expr(g, 1);
-  s46_dc_end(g);
+  lang_dc_end(g);
   if ffield >= 0 {
     fdest_finish_rax(g);
     es(g, str_ptr(" movq "));
@@ -23621,9 +23620,9 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
         es(g, str_ptr("(%rcx)\n"));
       }
       let mut word46: i64 = 0;
-      if s46_is_scalar(ftype) == 1 { word46 = 1; }
+      if lang_is_scalar(ftype) == 1 { word46 = 1; }
       if fsize == 1 { word46 = 1; }
-      // step48 speed2: 1/2/30/43/44 already stored above; no dup store
+      // speed2: 1/2/30/43/44 already stored above; no dup store
       if ftype == 1 { word46 = 0; }
       if ftype == 2 { word46 = 0; }
       if ftype == 30 { word46 = 0; }
@@ -23639,7 +23638,7 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
           if ftype != 30 {
           if ftype != 43 { if word46 == 0 {
           if ftype != 44 {
-          if s46_is_scalar(ftype) == 0 {
+          if lang_is_scalar(ftype) == 0 {
           let mut psize: i64 = load64(g, 141);
           if psize == 0 { psize = fsize - 1; }
           if psize > fsize - 1 { psize = fsize - 1; }
@@ -23701,7 +23700,7 @@ unsafe fn dead_let_scan(g: i64, off: i64, ln: i64) -> i64 {
   }
   return 1;
 }
-// step46 let-else: `let Pat(v) = expr else { diverge };`
+// let-else: `let Pat(v) = expr else { diverge };`
 // Or-patterns allowed; binding not in scope in the else block,
 // which must contain a top-level return/break/continue.
 unsafe fn else_diverges(g: i64) -> i64 {
@@ -24113,7 +24112,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     if peek(g) == 40 {
       store64(g, 0, load64(g, 0) + 1);
       // names at +128: tuple-literal/slice RHS uses scratch slots 0..3
-      let scr: i64 = s46_scratch(g) + 128;
+      let scr: i64 = lang_scratch(g) + 128;
       let mut nn: i64 = 0;
       if peek(g) != 41 {
         let mut ngo: i64 = 1;
@@ -24152,7 +24151,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       let dt: i64 = load64(g, 63);
       let daux: i64 = load64(g, 140);
       if dt != 6 { die_kind(g, 1); }
-      if s46_cat(g, 6, daux) != 1 { die_kind(g, 1); }
+      if lang_cat(g, 6, daux) != 1 { die_kind(g, 1); }
       let de: i64 = decl_ptr(g, 0, daux);
       if load64(de, 2) != nn { die_kind(g, 1); }
       move_or_copy(g, load64(g, 304), dt, load64(g, 66));
@@ -24205,7 +24204,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       expect_c(g, 59);
       return 0;
     }
-    // step46 let-else detection: constructor pattern or Variant(...)
+    // let-else detection: constructor pattern or Variant(...)
     let poff0: i64 = load64(g, 0);
     let pln0: i64 = ident_len(g);
     let mut ispat: i64 = 0;
@@ -24318,12 +24317,12 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     let deadlet: i64 = load64(g, 482);
     let mut flet: i64 = 0 - 1;
     if anntype == 30 { flet = fdest_begin_scratch(g); }
-    s46_dc_begin(g, load64(g, 7), load64(g, 502), anntype, annaux);
+    lang_dc_begin(g, load64(g, 7), load64(g, 502), anntype, annaux);
     parse_expr(g, 1);
-    s46_dc_end(g);
+    lang_dc_end(g);
     if anntype != 0 {
       if load64(g, 304) >= 0 {
-        s46_check_assign_lt(g, anntype, annaux, annltoff, annltln, load64(g, 304));
+        lang_check_assign_lt(g, anntype, annaux, annltoff, annltln, load64(g, 304));
       }
     }
     store64(g, 482, 0);
@@ -24397,11 +24396,11 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       set_var_meta(g, load64(g, 7) - 1, 4, etarget);
     }
     if etype == 6 {
-      if s46_cat(g, 6, eaux) == 2 {
+      if lang_cat(g, 6, eaux) == 2 {
         set_var_meta(g, load64(g, 7) - 1, 4, etarget);
         cfg_dangle_check(g, load64(g, 7) - 1, etarget);
       }
-      if s46_cat(g, 6, eaux) == 3 {
+      if lang_cat(g, 6, eaux) == 3 {
         set_var_meta(g, load64(g, 7) - 1, 4, etarget);
         cfg_dangle_check(g, load64(g, 7) - 1, etarget);
       }
@@ -24431,9 +24430,9 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       }
     }
     iv_set_var_expr(g, load64(g, 7) - 1);
-    s46_var_lt_set(g, load64(g, 7) - 1, annltoff, annltln);
+    lang_var_lt_set(g, load64(g, 7) - 1, annltoff, annltln);
     let mut deadstore: i64 = 0;
-    // step48 speed2: dead scalar/ref let never reads its register;
+    // speed2: dead scalar/ref let never reads its register;
     // reclaim it (only if it is the last allocated) for later vars.
     if deadlet == 1 {
       let mut deadok: i64 = 0;
@@ -24523,9 +24522,9 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     if load64(g, 65) == 7 { dc_ret = 1; }
     if load64(g, 65) == 9 { dc_ret = 1; }
     if load64(g, 65) == 10 { dc_ret = 1; }
-    if dc_ret == 1 { s46_dc_begin(g, 9999, 0, load64(g, 65), load64(g, 128)); }
+    if dc_ret == 1 { lang_dc_begin(g, 9999, 0, load64(g, 65), load64(g, 128)); }
     parse_expr(g, 1);
-    if dc_ret == 1 { s46_dc_end(g); }
+    if dc_ret == 1 { lang_dc_end(g); }
     if cfg_is_ref(load64(g, 65)) == 1 {
       let mut origin: i64 = load64(g, 304);
       if origin < 0 { origin = load64(g, 66); }
@@ -24536,7 +24535,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
             if load64(load64(g, 501), 914001) > 0 {
               if origin < 6 {
                 if load64(cfe, 55 + origin) > 0 {
-                  if s46_lt_outlives(g, load64(cfe, 49 + origin), load64(cfe, 55 + origin), load64(load64(g, 501), 914000), load64(load64(g, 501), 914001)) == 0 { die_kind(g, 15); }
+                  if lang_lt_outlives(g, load64(cfe, 49 + origin), load64(cfe, 55 + origin), load64(load64(g, 501), 914000), load64(load64(g, 501), 914001)) == 0 { die_kind(g, 15); }
                 }
               }
             }
@@ -24560,10 +24559,10 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     if load64(g, 65) == 31 { if load64(g, 314) == 0 { die_kind(g, 3); } }
     if load64(g, 65) == 32 { if load64(g, 314) == 0 { die_kind(g, 3); } }
     if load64(g, 65) == 6 {
-      if s46_cat(g, 6, load64(g, 128)) == 2 {
+      if lang_cat(g, 6, load64(g, 128)) == 2 {
         if load64(g, 66) >= load64(g, 306) { die_kind(g, 3); }
       }
-      if s46_cat(g, 6, load64(g, 128)) == 3 {
+      if lang_cat(g, 6, load64(g, 128)) == 3 {
         if load64(g, 66) >= load64(g, 306) { die_kind(g, 3); }
       }
     }
@@ -24953,7 +24952,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       if slot == 0 { die_kind(g, 4); }
       let svt: i64 = var_meta(g, find_idx(g, off, ln), 0);
       if svt == 6 {
-        let scat: i64 = s46_cat(g, 6, var_aux(g, find_idx(g, off, ln)));
+        let scat: i64 = lang_cat(g, 6, var_aux(g, find_idx(g, off, ln)));
         if scat == 2 { die_kind(g, 2); }
         if scat == 3 {
           check_moved_only(g, find_idx(g, off, ln));
@@ -25280,11 +25279,11 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           store64(g, 464, var_meta(g, aidx, 0));
           store64(g, 465, var_aux(g, aidx));
           fassign_begin(g, aidx, off, ln);
-          s46_dc_begin(g, aidx, cfg_depth_of(g, aidx), var_meta(g, aidx, 0), var_aux(g, aidx));
+          lang_dc_begin(g, aidx, cfg_depth_of(g, aidx), var_meta(g, aidx, 0), var_aux(g, aidx));
           parse_expr(g, 1);
-          s46_dc_end(g);
+          lang_dc_end(g);
           if load64(g, 304) >= 0 {
-            s46_check_assign_lt(g, var_meta(g, aidx, 0), var_aux(g, aidx), s46_var_lt_off(g, aidx), s46_var_lt_len(g, aidx), load64(g, 304));
+            lang_check_assign_lt(g, var_meta(g, aidx, 0), var_aux(g, aidx), lang_var_lt_off(g, aidx), lang_var_lt_len(g, aidx), load64(g, 304));
           }
           fassign_end(g);
           store64(g, 464, 0);
@@ -25293,8 +25292,8 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           check_expr_typed(g, var_meta(g, aidx, 0), var_aux(g, aidx));
           if cfg_is_ref(var_meta(g, aidx, 0)) == 1 { cfg_dangle_check(g, aidx, load64(g, 66)); }
           if var_meta(g, aidx, 0) == 6 {
-            if s46_cat(g, 6, var_aux(g, aidx)) == 2 { cfg_dangle_check(g, aidx, load64(g, 66)); }
-            if s46_cat(g, 6, var_aux(g, aidx)) == 3 { cfg_dangle_check(g, aidx, load64(g, 66)); }
+            if lang_cat(g, 6, var_aux(g, aidx)) == 2 { cfg_dangle_check(g, aidx, load64(g, 66)); }
+            if lang_cat(g, 6, var_aux(g, aidx)) == 3 { cfg_dangle_check(g, aidx, load64(g, 66)); }
           }
           if load64(g, 304) != aidx {
             release_holder(g, aidx);
@@ -25377,8 +25376,8 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           if var_meta(g, aidx, 0) == 31 { set_var_meta(g, aidx, 4, load64(g, 66)); }
           if var_meta(g, aidx, 0) == 32 { set_var_meta(g, aidx, 4, load64(g, 66)); }
           if var_meta(g, aidx, 0) == 6 {
-            if s46_cat(g, 6, var_aux(g, aidx)) == 2 { set_var_meta(g, aidx, 4, load64(g, 66)); }
-            if s46_cat(g, 6, var_aux(g, aidx)) == 3 { set_var_meta(g, aidx, 4, load64(g, 66)); }
+            if lang_cat(g, 6, var_aux(g, aidx)) == 2 { set_var_meta(g, aidx, 4, load64(g, 66)); }
+            if lang_cat(g, 6, var_aux(g, aidx)) == 3 { set_var_meta(g, aidx, 4, load64(g, 66)); }
           }
           if cfg_is_ref(var_meta(g, aidx, 0)) == 1 {
             if load64(g, 304) != aidx {
@@ -25482,7 +25481,7 @@ unsafe fn find_fn(g: i64, off: i64, ln: i64) -> i64 {
   }
   return 0 - 1;
 }
-// ---- step22 traits/impl/methods ----
+// ---- traits/impl/methods ----
 // g430 trait count g431 traits g432 impl count g433 impls g434 method
 // count g435 methods g436 name arena next (src offset >= 4000000)
 // g437 ctx type kind (0 none) g438 ctx type aux g439 ctx trait idx
@@ -25712,7 +25711,7 @@ unsafe fn tr_resolve_sig(g: i64, k: i64, aux: i64, tk: i64, taux: i64) -> i64 {
     store64(g, 451, raux5);
     return r5;
   }
-  // step46: resolve Self::Assoc nested in Option/Result (Iterator).
+  // resolve Self::Assoc nested in Option/Result (Iterator).
   if k == 9 {
     let at: i64 = tr_resolve_sig(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), tk, taux);
     let aaux: i64 = load64(g, 451);
@@ -25751,7 +25750,7 @@ unsafe fn tr_skip_body(g: i64) -> i64 {
   }
   return 0;
 }
-// ---- step39 helpers ----
+// ---- helpers ----
 unsafe fn tr_traitx(g: i64, tidx: i64) -> i64 { return load64(g, 319) + tidx * 256; }
 unsafe fn tr_implx(g: i64, iidx: i64) -> i64 { return load64(g, 319) + 8192 + iidx * 256; }
 unsafe fn tr_methx(g: i64, midx: i64) -> i64 { return load64(g, 319) + 24576 + midx * 128; }
@@ -25760,7 +25759,7 @@ unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 319) + 90112 + i
 unsafe fn tr_is_type_kw(g: i64, off: i64, ln: i64) -> i64 {
   return kw_is(g, off, ln, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার"));
 }
-// step46 HRTB: accept `for<'a, 'b>` / jonno / জন্য prefix before a
+// HRTB: accept `for<'a, 'b>` / jonno / জন্য prefix before a
 // bound or fn type. Lifetimes are erased after checking they are
 // declared once; the names merge into the g309..313 scope (max 2)
 // so &'a inside is validated. Caller restores scope when needed.
@@ -25868,7 +25867,7 @@ unsafe fn tr_assoc_lookup(g: i64, tidx: i64, tk: i64, taux: i64, noff: i64, nln:
   }
   return 0;
 }
-// step46 GAT: traitx assoc param info at 13+j*4 (kind 0 none,
+// GAT: traitx assoc param info at 13+j*4 (kind 0 none,
 // 1 lifetime, 2 type; pname off/ln). Returns kind, -1 not found.
 unsafe fn tr_assoc_param_info(g: i64, tidx: i64, noff: i64, nln: i64) -> i64 {
   let mut t0: i64 = tidx;
@@ -26083,7 +26082,7 @@ unsafe fn parse_trait(g: i64) -> i64 {
   let off: i64 = load64(g, 0);
   let ln: i64 = expect_ident(g);
   if drop_is_trait_name(g, off, ln) == 1 { die_kind(g, 8); }
-  if s46_bound_kind(g, off, ln) > 0 { die_kind(g, 16); }
+  if lang_bound_kind(g, off, ln) > 0 { die_kind(g, 16); }
   if is_keyword_name(g, off, ln) == 1 { die_kind(g, 8); }
   if tr_find_trait(g, off, ln) >= 0 { die_kind(g, 8); }
   let tidx: i64 = load64(g, 430);
@@ -26141,7 +26140,7 @@ unsafe fn parse_trait(g: i64) -> i64 {
       }
       store64(tx, 5 + load64(tx, 4) * 2, aoff);
       store64(tx, 6 + load64(tx, 4) * 2, aln);
-      // step46 GAT param: type Item<'a>; / type Out<T>;
+      // GAT param: type Item<'a>; / type Out<T>;
       let mut gpk: i64 = 0;
       let mut gpoff: i64 = 0;
       let mut gpln: i64 = 0;
@@ -26191,7 +26190,7 @@ unsafe fn parse_trait(g: i64) -> i64 {
       let mut ggo: i64 = 1;
       while ggo == 1 {
         skip(g);
-        // step46: lifetime param fn get<'a>(...) in trait sig
+        // lifetime param fn get<'a>(...) in trait sig
         if peek(g) == 39 {
           expect_c(g, 39);
           skip(g);
@@ -26222,7 +26221,7 @@ unsafe fn parse_trait(g: i64) -> i64 {
             let bln2: i64 = expect_ident(g);
             let mut bt3: i64 = tr_find_trait(g, boff2, bln2);
             if drop_is_trait_name(g, boff2, bln2) == 1 { bt3 = 0 - 2; }
-            if s46_bound_kind(g, boff2, bln2) > 0 { bt3 = 0 - 2 - s46_bound_kind(g, boff2, bln2); }
+            if lang_bound_kind(g, boff2, bln2) > 0 { bt3 = 0 - 2 - lang_bound_kind(g, boff2, bln2); }
             if bt3 == 0 - 1 { die_kind(g, 8); }
             if nb2 == 0 { store64(me, 24 + gnpar, bt3); }
             if accept_c(g, 60) == 1 {
@@ -26914,7 +26913,7 @@ unsafe fn parse_impl(g: i64) -> i64 {
           let bln: i64 = expect_ident(g);
           let mut bt: i64 = tr_find_trait(g, boff, bln);
           if drop_is_trait_name(g, boff, bln) == 1 { bt = 0 - 2; }
-          if s46_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - s46_bound_kind(g, boff, bln); }
+          if lang_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - lang_bound_kind(g, boff, bln); }
           if bt == 0 - 1 { die_kind(g, 8); }
           if nb == 0 {
             if nimplpar == 0 { store64(g, 343, bt); }
@@ -27054,7 +27053,7 @@ unsafe fn parse_impl(g: i64) -> i64 {
       let aoff2: i64 = load64(g, 0);
       let aln2: i64 = expect_ident(g);
       if tr_assoc_in_trait_or_super(g, tidx, aoff2, aln2) == 0 { die_kind(g, 8); }
-      // step46 GAT param on impl binding, must match trait decl
+      // GAT param on impl binding, must match trait decl
       let wantpk: i64 = tr_assoc_param_info(g, tidx, aoff2, aln2);
       let mut gpk2: i64 = 0;
       let mut gpoff2: i64 = 0;
@@ -27293,8 +27292,8 @@ unsafe fn tr_call_args(g: i64, fidx: i64, first: i64, words0: i64) -> i64 {
   store64(g, 63, load64(fe, 19));
   store64(g, 314, 0);
   store64(g, 315, 0);
-  store64(g, 66, cfg_arg_end(g, s46_retref(g, fe), load64(fe, 19)));
-  if s46_retref(g, fe) >= 0 { store64(g, 314, 2); store64(g, 315, 1); }
+  store64(g, 66, cfg_arg_end(g, lang_retref(g, fe), load64(fe, 19)));
+  if lang_retref(g, fe) >= 0 { store64(g, 314, 2); store64(g, 315, 1); }
   store64(g, 140, load64(fe, 34));
   if load64(fe, 19) == 6 { store64(g, 141, 0); }
   iv_expr_invalid(g);
@@ -27677,8 +27676,8 @@ unsafe fn tr_generic_method_call(g: i64, vidx: i64, off: i64, ln: i64, tmpl: i64
   store64(g, 63, load64(fe, 19));
   store64(g, 314, 0);
   store64(g, 315, 0);
-  store64(g, 66, cfg_arg_end(g, s46_retref(g, fe), load64(fe, 19)));
-  if s46_retref(g, fe) >= 0 { store64(g, 314, 2); store64(g, 315, 1); }
+  store64(g, 66, cfg_arg_end(g, lang_retref(g, fe), load64(fe, 19)));
+  if lang_retref(g, fe) >= 0 { store64(g, 314, 2); store64(g, 315, 1); }
   store64(g, 140, load64(fe, 34));
   if load64(fe, 19) == 6 { store64(g, 141, 0); }
   iv_expr_invalid(g);
@@ -28078,7 +28077,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
                 skip(g);
                 let boff2: i64 = load64(g, 0);
                 let bln2: i64 = expect_ident(g);
-                s46_lt_add(g, ltoff2, ltln2, boff2, bln2);
+                lang_lt_add(g, ltoff2, ltln2, boff2, bln2);
               }
               if accept_c(g, 44) == 0 { ltgo = 0; }
             }
@@ -28146,7 +28145,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
             skip(g);
             let boff3: i64 = load64(g, 0);
             let bln3: i64 = expect_ident(g);
-            s46_lt_add(g, ltoff3, ltln3, boff3, bln3);
+            lang_lt_add(g, ltoff3, ltln3, boff3, bln3);
           }
         }
         if waslt == 0 {
@@ -28177,7 +28176,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
             let bln: i64 = expect_ident(g);
             let mut bt: i64 = tr_find_trait(g, boff, bln);
             if drop_is_trait_name(g, boff, bln) == 1 { bt = 0 - 2; }
-            if s46_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - s46_bound_kind(g, boff, bln); }
+            if lang_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - lang_bound_kind(g, boff, bln); }
             if bt == 0 - 1 { die_kind(g, 8); }
             store64(load64(g, 461) + tidx * 32, npar * 2 + nb, bt);
             if accept_c(g, 60) == 1 {
@@ -28323,7 +28322,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
             ptype = parse_type(g);
           }
           if ptype == 3 { die_kind(g, 1); }
-          if ptype >= 6 { if ptype <= 10 { if ptype != 8 { if s46_cat(g, ptype, load64(g, 122)) == 0 { die_kind(g, 1); } } } }
+          if ptype >= 6 { if ptype <= 10 { if ptype != 8 { if lang_cat(g, ptype, load64(g, 122)) == 0 { die_kind(g, 1); } } } }
           words = words + 1;
           if ptype == 8 { words = words + 1; }
           if ptype == 21 { words = words + 1; }
@@ -28355,8 +28354,8 @@ unsafe fn parse_fn(g: i64) -> i64 {
         if rtype == 5 { die_kind(g, 1); }
         if rtype >= 11 { if rtype != 13 { if rtype != 14 { if rtype != 15 { if rtype != 16 { if rtype != 17 { if rtype != 21 { if rtype != 22 { if rtype != 30 { if rtype != 11 { if rtype != 12 { if rtype != 33 { if rtype != 34 { if rtype != 35 { if rtype != 36 { if rtype != 39 { if rtype != 40 { if rtype != 41 { if rtype != 42 { if rtype != 43 { if rtype != 44 { if cl_is_newfat(rtype) == 0 { die_kind(g, 1); } } } } } } } } } } } } } } } } } } } } } }
       }
-      s46_parse_where(g, tidx);
-      // step46d merge: template lifetime scope must survive to
+      lang_parse_where(g, tidx);
+      // merge: template lifetime scope must survive to
       // instantiation, which re-parses only params/body.
       store64(te, 47, load64(g, 313));
       store64(te, 48, load64(g, 309));
@@ -28537,7 +28536,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if ptype >= 6 {
         if ptype <= 10 {
           if ptype != 8 {
-            if s46_cat(g, ptype, paux) == 0 { die_kind(g, 1); }
+            if lang_cat(g, ptype, paux) == 0 { die_kind(g, 1); }
           }
         }
       }
@@ -28552,7 +28551,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if words > 6 { die_kind(g, 1); }
       let mut slot: i64 = 0;
       if ptype == 6 {
-        if s46_cat(g, 6, paux) > 0 { slot = add_composite_var(g, poff, pln, ptype, paux, m); }
+        if lang_cat(g, 6, paux) > 0 { slot = add_composite_var(g, poff, pln, ptype, paux, m); }
       }
       if ptype == 8 { slot = add_composite_var(g, poff, pln, ptype, paux, m); }
       if ptype == 21 { slot = add_composite_var(g, poff, pln, ptype, paux, m); }
@@ -28565,7 +28564,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
         set_var_aux(g, load64(g, 7) - 1, paux);
       }
       if n < 6 {
-        s46_var_lt_set(g, load64(g, 7) - 1, load64(fe, 49 + n), load64(fe, 55 + n));
+        lang_var_lt_set(g, load64(g, 7) - 1, load64(fe, 49 + n), load64(fe, 55 + n));
         store64(fe, 6 + n, poff);
         store64(fe, 12 + n, pln);
         store64(fe, 20 + n, ptype);
@@ -28603,7 +28602,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
     if rtype == 3 { die_kind(g, 1); }
   }
-  s46_parse_where(g, 0 - 1);
+  lang_parse_where(g, 0 - 1);
   let mut retref: i64 = 0 - 1;
   let mut refcount: i64 = 0;
   let mut onlyref: i64 = 0 - 1;
@@ -28625,8 +28624,8 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if pt == 35 { isref = 1; }
       if pt == 36 { isref = 1; }
       if pt == 6 {
-        if s46_cat(g, 6, load64(fe, 35 + pi)) == 2 { isref = 1; }
-        if s46_cat(g, 6, load64(fe, 35 + pi)) == 3 { isref = 1; }
+        if lang_cat(g, 6, load64(fe, 35 + pi)) == 2 { isref = 1; }
+        if lang_cat(g, 6, load64(fe, 35 + pi)) == 3 { isref = 1; }
       }
       if isref == 1 { refcount = refcount + 1; onlyref = pi; }
       if load64(fe, 55 + pi) > 0 {
@@ -28679,7 +28678,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       while pi < n {
         if pi < 6 {
           if load64(fe, 55 + pi) > 0 {
-            if s46_lt_outlives(g, load64(fe, 49 + pi), load64(fe, 55 + pi), rltoff, rltln) == 1 {
+            if lang_lt_outlives(g, load64(fe, 49 + pi), load64(fe, 55 + pi), rltoff, rltln) == 1 {
               matches = matches + 1;
               if retref < 0 { retref = pi; }
             }
@@ -28705,7 +28704,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
   if isasync == 1 {
     if rtype != 1 { if rtype != 2 { if rtype != 30 { die_kind(g, 12); } } }
   }
-  // step46 main: -> i64, or -> Option<i64> (Some v = exit v,
+  // main: -> i64, or -> Option<i64> (Some v = exit v,
   // None = exit 101), or -> Result<i64, E> (Ok v = exit v,
   // Err e = exit e when E is i64, else 101). No params.
   if load64(g, 437) == 0 {
@@ -28726,10 +28725,10 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
   }
   if rtype == 6 {
-    if s46_cat(g, 6, raux) == 2 {
+    if lang_cat(g, 6, raux) == 2 {
       if refcount == 0 { die_kind(g, 3); }
     }
-    if s46_cat(g, 6, raux) == 3 {
+    if lang_cat(g, 6, raux) == 3 {
       if refcount == 0 { die_kind(g, 3); }
     }
   }
@@ -28779,7 +28778,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if load64(fe, 20 + fpi) == 30 {
         alloc_f64_var(g, fpi, load64(fe, 6 + fpi), load64(fe, 12 + fpi));
       }
-      if s46_loop_borrow_has(g, load64(fe, 6 + fpi), load64(fe, 12 + fpi)) == 1 {
+      if lang_loop_borrow_has(g, load64(fe, 6 + fpi), load64(fe, 12 + fpi)) == 1 {
         var_demote(g, load64(fe, 6 + fpi), load64(fe, 12 + fpi));
       }
     }
@@ -28826,15 +28825,15 @@ unsafe fn parse_fn(g: i64) -> i64 {
   pi = 0;
   while pi < n {
     if cl_is_newfat(load64(fe, 20 + pi)) == 1 { store64(fe, 5, 0); }
-    if s46_is_scalar(load64(fe, 20 + pi)) == 1 { store64(fe, 5, 0); }
+    if lang_is_scalar(load64(fe, 20 + pi)) == 1 { store64(fe, 5, 0); }
     if load64(fe, 20 + pi) == 6 {
-      if s46_cat(g, 6, load64(fe, 35 + pi)) > 0 { store64(fe, 5, 0); }
+      if lang_cat(g, 6, load64(fe, 35 + pi)) > 0 { store64(fe, 5, 0); }
     }
     pi = pi + 1;
   }
-  if s46_is_scalar(rtype) == 1 { store64(fe, 5, 0); }
+  if lang_is_scalar(rtype) == 1 { store64(fe, 5, 0); }
   if rtype == 6 {
-    if s46_cat(g, 6, raux) > 0 { store64(fe, 5, 0); }
+    if lang_cat(g, 6, raux) > 0 { store64(fe, 5, 0); }
   }
   store64(g, 489, 0);
   if rtype == 6 {
@@ -28865,7 +28864,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     let pslot: i64 = load64(load64(g, 9), i * 5 + 2);
     let preg: i64 = load64(load64(g, 9), i * 5 + 4);
     if pt == 6 {
-      if s46_cat(g, 6, load64(fe, 35 + i)) > 0 {
+      if lang_cat(g, 6, load64(fe, 35 + i)) > 0 {
         let psz: i64 = type_size(g, 6, load64(fe, 35 + i));
         es(g, str_ptr(" mov "));
         emit_reg(g, w);
@@ -28974,7 +28973,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     if rtype == 10 { es(g, str_ptr(" mov $1,%rdx\n")); }
     if rtype == 6 { emit_sret_zero(g, raux); }
   }
-  // step46 main Option/Result exit conversion (see validation);
+  // main Option/Result exit conversion (see validation);
   // when present the epilogue template patches below are skipped
   // (full push/pop prolog/epilogue stay balanced).
   let mut mainconv: i64 = 0;
@@ -29130,7 +29129,7 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
           skip(g);
           let boff: i64 = load64(g, 0);
           let bln: i64 = expect_ident(g);
-          s46_lt_add(g, ltoff, ltln, boff, bln);
+          lang_lt_add(g, ltoff, ltln, boff, bln);
         }
       }
       if waslt == 0 {
@@ -29240,7 +29239,7 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
   return 0;
 }
 
-// ---- step47 FFI C interop (mirror stage0) ----
+// ---- FFI C interop (mirror stage0) ----
 // ffi kind per fn idx at g501+820000+idx: 0 none 1 import 2 export.
 unsafe fn ffi_type_ok(t: i64) -> i64 {
   if t == 1 { return 1; }
@@ -29259,7 +29258,7 @@ unsafe fn ffi_type_ok(t: i64) -> i64 {
   if t == 32 { return 1; }
   if t == 35 { return 1; }
   if t == 36 { return 1; }
-  if s46_is_scalar(t) == 1 { return 1; }
+  if lang_is_scalar(t) == 1 { return 1; }
   return 0;
 }
 unsafe fn ffi_name_check(g: i64, off: i64, ln: i64) -> i64 {
@@ -29714,7 +29713,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
   expect_c(g, 59);
   return 0;
 }
-// ---- step16: own assembler + ELF writer (single binary, no as/ld) ----
+// ---- own assembler + ELF writer (single binary, no as/ld) ----
 // Assembles the asm text this compiler just emitted, in memory, two
 // passes (sizes/labels, then encode), and writes a static ELF64
 // executable: RX PT_LOAD (headers+text+rodata), RW PT_LOAD (bss).
@@ -30093,7 +30092,7 @@ unsafe fn a_reg(g: i64, off: i64, ln: i64, ob: i64) -> i64 {
   if rkey == 216172782120890466 { store64(g, ob + 1, 5); store64(g, ob + 2, 1); return 0; }
   if rkey == 216172782120888691 { store64(g, ob + 1, 6); store64(g, ob + 2, 1); return 0; }
   if rkey == 216172782120888676 { store64(g, ob + 1, 7); store64(g, ob + 2, 1); return 0; }
-  // step48: word regs (memcpy chunk stores mov %dx/%cx,mem)
+  // word regs (memcpy chunk stores mov %dx/%cx,mem)
   if rkey == 144115188075886689 { store64(g, ob + 1, 0); store64(g, ob + 2, 2); return 0; }
   if rkey == 144115188075886691 { store64(g, ob + 1, 1); store64(g, ob + 2, 2); return 0; }
   if rkey == 144115188075886692 { store64(g, ob + 1, 2); store64(g, ob + 2, 2); return 0; }
@@ -30435,7 +30434,7 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
       }
     }
   }
-  // step48 speed2: movb imm/reg <-> mem (builtin direct store8)
+  // speed2: movb imm/reg <-> mem (builtin direct store8)
   if mkey == 288230377803640685 {
     if load64(g, 200) == 1 {
       if load64(g, 220) == 2 {
@@ -30997,7 +30996,7 @@ unsafe fn a_elf(g: i64, outpath: i64) -> i64 {
   let cm: i64 = syscall(90, outpath, 493, 0);
   return 0;
 }
-// ---- step52 own ET_REL emitter + linker (no cc) ----
+// ---- own ET_REL emitter + linker (no cc) ----
 // Relocatable mode assembles the compiler's own asm text into an
 // ELF64 ET_REL object: .text/.rodata/.bss, .rela.text/.rela.rodata
 // (R_X86_64_PC32 for call/jmp/jcc/RIP-relative, R_X86_64_64 for
@@ -32079,7 +32078,7 @@ unsafe fn a_rel(g: i64, outpath: i64) -> i64 {
   let cl: i64 = syscall(3, fd, 0, 0);
   return 0;
 }
-// ---- step24 CLI: build/run/test/fmt/check/version + pirbaba.toml ----
+// ---- CLI: build/run/test/fmt/check/version + pirbaba.toml ----
 unsafe fn cli_len(p: i64) -> i64 { let mut n: i64 = 0; while load8(p, n) != 0 { n = n + 1; } return n; }
 unsafe fn cli_eq(p: i64, q: i64) -> i64 {
   let mut i: i64 = 0;
@@ -32211,7 +32210,7 @@ unsafe fn cli_exec(path: i64, first_arg: i64) -> i64 {
   return st / 256 % 256;
 }
 
-// ---- step47 FFI CLI: --link/--obj, manifest link, header generation ----
+// ---- FFI CLI: --link/--obj, manifest link, header generation ----
 // The own assembler/ELF writer cannot link undefined C symbols, so FFI
 // builds (extern in source, --link args, --obj, or .o output) emit asm
 // to <output>.pir.s and invoke cc; non-FFI builds keep the single
@@ -32959,7 +32958,7 @@ unsafe fn cli_fmt_cmd(lang: i64) -> i64 {
   if cli_eq(arg(2), str_ptr("--লেখো")) == 1 { if argc() < 4 { return 1; } return cli_fmt(arg(3), 1, 0, lang); }
   return cli_fmt(arg(2), 0, 0, lang);
 }
-// ---- step28 LSP server: diagnostics/hover/completion trilingual ----
+// ---- LSP server: diagnostics/hover/completion trilingual ----
 // stdio JSON-RPC, Content-Length framing. Diagnostics run the real
 // compiler (self, via /proc/self/exe check) on the document text in a
 // child process and map `error at line:col` + EN/BN/Banglish lines to
@@ -33525,7 +33524,7 @@ unsafe fn lsp_server() -> i64 {
   }
   return 0;
 }
-// ---- step43 package registry: deps + lockfile + local registry ----
+// ---- package registry: deps + lockfile + local registry ----
 // Manifest [dependencies] name = "^1.2.0" (caret default; also ~, =, >=,
 // >, <=, <, *) or name = { version = "1.0.0", path = "../foo" }.
 // Local registry layout: <registry>/<name>/<version>/ (immutable once
@@ -33534,7 +33533,7 @@ unsafe fn lsp_server() -> i64 {
 // pirbaba.lock with sha256 tree checksums, and fetches into vendor/.
 // `use <name>;` then resolves vendor/<name>/src/lib.prr in both
 // compilers. Registry path: --registry flag > manifest [registry]
-// path > PIRBABA_REGISTRY env > .pirbaba-registry. Step47 adds
+// path > PIRBABA_REGISTRY env > .pirbaba-registry. adds
 // plain-HTTP registry, HMAC signing and yank (see block below).
 // Buffer layout (8 MiB brk): manifest 0, lock 262144, tmp 524288,
 // content 786432 (4 MiB), dirent 4980736, paths 5046272 (6x4096),
@@ -33740,7 +33739,7 @@ unsafe fn reg_and32(a: i64, b: i64) -> i64 {
   return r;
 }
 unsafe fn reg_rotr(x: i64, n: i64) -> i64 {
-  // step47: constant divisors for the rotations sha256 actually uses
+  // constant divisors for the rotations sha256 actually uses
   if n == 2 { return x / 4 + (x % 4) * 1073741824; }
   if n == 6 { return x / 64 + (x % 64) * 67108864; }
   if n == 7 { return x / 128 + (x % 128) * 33554432; }
@@ -33895,7 +33894,7 @@ unsafe fn reg_sha_update(ctx: i64, buf: i64, len: i64) -> i64 {
   store64(ctx, 9, load64(ctx, 9) + len);
   let mut i: i64 = 0;
   if buflen == 0 {
-    // step47: whole blocks straight from the input, no byte copy
+    // whole blocks straight from the input, no byte copy
     while len - i >= 64 {
       let r: i64 = reg_sha_block(ctx, buf + i);
       i = i + 64;
@@ -34487,10 +34486,10 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
   }
   return reg_cpy(dst, str_ptr(".pirbaba-registry"));
 }
-// ---- step47 registry network/signing/yank, step48 https/auth/owners ----
+// ---- registry network/signing/yank, https/auth/owners ----
 // Registry may be http://<ipv4|localhost>[:port][/prefix] (plain HTTP,
-// raw TCP, no DNS) or https://<host>[:port][/prefix] (step49: native
-// TLS 1.3 client in std/tls_core.prr, certificate + hostname
+// raw TCP, no DNS) or https://<host>[:port][/prefix] (native
+// TLS 1.3 client in std/tls.prr, certificate + hostname
 // verification always on, DNS A via resolv.conf; token only in the
 // Authorization header inside TLS, never argv/logs;
 // PIRBABA_REGISTRY_CA overrides the system CA bundle for private
@@ -34504,8 +34503,8 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 //   PUT  /packages/<name>/<ver>/complete (publish commit marker;
 //        meta/index/files are 404 until complete)
 //   PUT  /packages/<name>/<ver>/yank body "1\n" or "0\n"
-//   GET|PUT /owners/<name> -> owner usernames, one per line (step48)
-// Auth (step48): bearer token from --token|--gopon_chinho|--টোকেন or
+// GET|PUT /owners/<name> -> owner usernames, one per line
+// Auth: bearer token from --token|--gopon_chinho|--টোকেন or
 // PIRBABA_REGISTRY_TOKEN, identity from --user|--byaboharkari|
 // --ব্যবহারকারী or PIRBABA_REGISTRY_USER; sent as Authorization:
 // Bearer + X-Pirbaba-User on HTTP(S) requests (plain HTTP = cleartext,
@@ -34519,7 +34518,7 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 // No user + no owners recorded = legacy unauthenticated behaviour.
 // Servers must send Content-Length (no chunked encoding). HTTP
 // packages download into .pirbaba-http-cache/<name>/<ver>/ staging,
-// then the step43 resolve/lock/fetch/checksum path runs unchanged.
+// then the resolve/lock/fetch/checksum path runs unchanged.
 // Signing: HMAC-SHA256(key, "pirbaba-package-v1\n<name>\n<ver>\n
 // <checksum-hex>\n"), key from --sign-key|--shakkhor_chabi|
 // --স্বাক্ষর_চাবি or PIRBABA_SIGNING_KEY. Local metadata files
@@ -35027,7 +35026,7 @@ unsafe fn reg_cat_crlf(dst: i64) -> i64 {
   store8(dst, n + 2, 0);
   return n + 2;
 }
-// https transport via native TLS 1.3 (step49, std/tls_core.prr):
+// https transport via native TLS 1.3 (std/tls.prr):
 // certificate + hostname verification always on (system CA bundle
 // or PIRBABA_REGISTRY_CA), DNS A via resolv.conf, no redirects.
 // Token/user only in headers inside TLS. Returns HTTP status, or
@@ -35123,9 +35122,9 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
       return 0 - 1;
     }
   }
-  let fd: i64 = tls49_https_connect(ctx, host, cli_len(host), port, ca, calen);
+  let fd: i64 = tls_core_https_connect(ctx, host, cli_len(host), port, ca, calen);
   if fd < 0 {
-    let te: i64 = tls49_error(ctx);
+    let te: i64 = tls_core_error(ctx);
     if te == 16 { store64(reg_stats(), 11, 60); }
     if te == 17 { store64(reg_stats(), 11, 60); }
     if te == 18 { store64(reg_stats(), 11, 60); }
@@ -35167,14 +35166,14 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
   let h8: i64 = reg_cat(hdr, str_ptr("Connection: close"));
   let h9: i64 = reg_cat_crlf(hdr);
   let h10: i64 = reg_cat_crlf(hdr);
-  if tls49_send(ctx, fd, hdr, cli_len(hdr)) < 0 {
-    let cl0: i64 = tls49_close(ctx, fd);
+  if tls_core_send(ctx, fd, hdr, cli_len(hdr)) < 0 {
+    let cl0: i64 = tls_core_close(ctx, fd);
     let c0: i64 = syscall(3, fd, 0, 0);
     return 0 - 1;
   }
   if bodylen > 0 {
-    if tls49_send(ctx, fd, body, bodylen) < 0 {
-      let cl1: i64 = tls49_close(ctx, fd);
+    if tls_core_send(ctx, fd, body, bodylen) < 0 {
+      let cl1: i64 = tls_core_close(ctx, fd);
       let c1: i64 = syscall(3, fd, 0, 0);
       return 0 - 1;
     }
@@ -35185,12 +35184,12 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
   while go == 1 {
     if total >= 4194303 { go = 0; }
     if go == 1 {
-      let n: i64 = tls49_recv(ctx, fd, resp + total, 4194303 - total);
+      let n: i64 = tls_core_recv(ctx, fd, resp + total, 4194303 - total);
       if n <= 0 { go = 0; }
       if n > 0 { total = total + n; }
     }
   }
-  let cl2: i64 = tls49_close(ctx, fd);
+  let cl2: i64 = tls_core_close(ctx, fd);
   let c2: i64 = syscall(3, fd, 0, 0);
   return reg_parse_response(total);
 }
@@ -35353,7 +35352,7 @@ unsafe fn reg_suffix_pkg(name: i64, ver: i64, tail: i64) -> i64 {
   let c5: i64 = reg_cat(suffix, tail);
   return suffix;
 }
-// ---- step48 owners + auth errors ----
+// ---- owners + auth errors ----
 // Owners list text: usernames separated by newline (file/endpoint) or
 // comma (meta owners=). Buffers: list 61440 (4096), tmp 76288 (4096).
 unsafe fn reg_owners_contains(list: i64, user: i64) -> i64 {
@@ -36649,7 +36648,7 @@ unsafe fn reg_lock_satisfies() -> i64 {
   }
   return 1;
 }
-// ---- step51 binary reusable libraries (prebuilt .prlib, Phase A) ----
+// ---- binary reusable libraries (prebuilt .prlib, Phase A) ----
 // publish --prebuilt builds src/lib.prr to a relocatable ET_REL object
 // (own asm text symbol-renamed per package, assembled by cc), packs
 // META/IFACE/SYMS/OBJ into .prlib (std/prlib.prr format v1, footer
@@ -37211,7 +37210,7 @@ unsafe fn prl_globals(asmbuf: i64, alen: i64, prefix: i64, out: i64) -> i64 {
   return p;
 }
 // Build .prlib for cwd package into destpath. 0 ok, -1 fail.
-// ---- step52 prebuilt item partition ----
+// ---- prebuilt item partition ----
 // src/lib.prr top-level items split three ways:
 //  verbatim IFACE: struct/enum/trait definitions, generic and
 //    inline fn, generic impl, const/type/macro items, use lines.
@@ -38470,7 +38469,7 @@ unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> 
   if load8(buf, ooff + 18) != 62 { return 1; }
   return 0;
 }
-// ---- step52 lockfile pinning + artifact HMAC signature ----
+// ---- lockfile pinning + artifact HMAC signature ----
 // Parallel chosen table at reg_base()+8500000 (64x512), index-aligned
 // with chosen: +0 prebuilt_checksum (sha256:<whole .prlib file>),
 // +80 signature hex, +152 target, +216 compiler, +248 abi.
@@ -39312,7 +39311,7 @@ unsafe fn reg_add(spec: i64, flag: i64) -> i64 {
   return 0;
 }
 // mode: 0 add, 1 fetch, 2 publish, 3 update, 4 yank, 5 unyank,
-// 6 owners (step48)
+// 6 owners
 unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   let b: i64 = reg_base();
   store64(reg_stats(), 3, lang);
@@ -39432,7 +39431,7 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   }
   return reg_ensure(flag, 2);
 }
-// ---- step46 miri: UB-check interpreter (documented subset) ----
+// ---- miri: UB-check interpreter (documented subset) ----
 // `pirbaba miri file.prr` / `pirbaba মিরি file.prr` (Banglish
 // spelling is also `miri`). Interprets fn/let/if/while/arithmetic/
 // calls/arrays/refs/raw-pointer subset with abstract allocations:
@@ -41269,7 +41268,7 @@ unsafe fn miri_cmd(lang: i64) -> i64 {
   let w11: i64 = miri_puts(1, str_ptr(")\n"));
   return 0;
 }
-// ---- step47 tooling: debug info, incremental cache, lint, doc ----
+// ---- tooling: debug info, incremental cache, lint, doc ----
 // Debug level: per-function DWARF5 (.debug_abbrev/.debug_info/
 // .debug_line) for top-level functions of the entry file: name,
 // low_pc/high_pc (ELF) or label (asm), decl_line, one line-program
@@ -42375,7 +42374,7 @@ unsafe fn tool_cache_key(inpath: i64, outpath: i64, debug: i64) -> i64 {
   store64(st, 13, 0);
   let ctx: i64 = t_scratch() + 200000;
   reg_sha_init(ctx);
-  t_hash_s(ctx, str_ptr("pirbaba 0.6.0 step47 cache v1\n"));
+  t_hash_s(ctx, str_ptr("pirbaba 0.6.0 cache v2\n"));
   if debug == 1 { t_hash_s(ctx, str_ptr("debug=1\n")); }
   if debug == 0 { t_hash_s(ctx, str_ptr("debug=0\n")); }
   let olen: i64 = cli_len(outpath);
@@ -43463,7 +43462,7 @@ unsafe fn main() -> i64 {
     let reg_rc: i64 = reg_auto(cli_lang);
     if reg_rc != 0 { return reg_rc; }
   }
-  // step26 --target arm64|wasm|windows|macos (trilingual flag: --lokkho/--লক্ষ্য)
+  // --target arm64|wasm|windows|macos (trilingual flag: --lokkho/--লক্ষ্য)
   let mut tgt: i64 = 0 - 1;
   let mut tgt_lang: i64 = cli_lang;
   let mut tgt_in: i64 = 0;
@@ -43522,7 +43521,7 @@ unsafe fn main() -> i64 {
     if cli_mode == 3 { bout = str_ptr("/dev/null"); }
     return backend_compile(bin, bout, tgt, tgt_lang);
   }
-  // step47: whole-program build cache + per-function debug table
+  // whole-program build cache + per-function debug table
   let mut tool_out: i64 = cli_out;
   if tool_out == 0 { tool_out = str_ptr("a.out"); }
   let mut tool_cache: i64 = 0;
@@ -43762,7 +43761,7 @@ unsafe fn main() -> i64 {
   }
   store64(g, 1, total);
   if cli_suffix2(inpath, 115) == 1 {
-    // step52 assembler mode: pirbaba build [--obj] in.s out.o
+    // assembler mode: pirbaba build [--obj] in.s out.o
     // assembles compiler-generated asm text to ET_REL, no cc/as.
     let mut asm_out: i64 = cli_out;
     if asm_out == 0 { asm_out = str_ptr("a.o"); }
@@ -43800,7 +43799,7 @@ unsafe fn main() -> i64 {
       if tool_flag_kind(arg(2)) == 0 { if load8(arg(2), 0) != 45 { outpath = arg(2); } }
     }
   }
-  // step52 own ET_REL/linker: --obj/.o emits ET_REL with the own
+  // own ET_REL/linker: --obj/.o emits ET_REL with the own
   // assembler; prebuilt objects and --link *.o merge with the own
   // linker (no cc). cc remains only for extern "C" executable
   // links, manifest link strings, and non-.o link inputs
@@ -43985,7 +43984,7 @@ unsafe fn main() -> i64 {
   return 0;
 }
 
-// ---- step26 ARM64 + WebAssembly backends (subset) ----
+// ---- ARM64 + WebAssembly backends (subset) ----
 // Subset: fn/let/mut/return/if/else/while/break/continue, i64/bool,
 // arithmetic/comparison/logic/bitwise/shift, calls/recursion (<=8 args),
 // trilingual keywords + Bangla digits/identifiers. Overflow/div0 trap

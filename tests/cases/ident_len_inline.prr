@@ -1,4 +1,4 @@
-// step45 regression: nested small calls is_ident_byte(lv_byte(..))
+// regression: nested small calls is_ident_byte(lv_byte(..))
 // inside a while loop. The general inline arg i + n mentions the
 // callee param i; it must read the caller i (stage1 returned 3 for
 // "return" before the idir shadow-scan fix).

@@ -1,0 +1,66 @@
+// async cancel/select Bangla: কাজ_বাতিল prevents the side effect
+// and চালিয়ে_দাও/অপেক্ষা on a cancelled task yields -1; বাছাই২ picks
+// the first Ready (ready/yield/spawned) and the loser (sleeping
+// future or spawned task) never runs to completion.
+একসাথে কাজ victim(tag: সংখ্যা) -> সংখ্যা {
+  ধরো s: সংখ্যা = অপেক্ষা ঘুমো(30);
+  অনিরাপদ { ধরো o: সংখ্যা = পরমাণু_লেখো(রানটাইম_ঘর(7), tag, 99); }
+  ফেরত tag;
+}
+একসাথে কাজ quick(v: সংখ্যা) -> সংখ্যা {
+  ধরো y: সংখ্যা = অপেক্ষা ছাড়ো();
+  ফেরত v + y;
+}
+একসাথে কাজ parent_await_cancel() -> সংখ্যা {
+  ধরো t: কাজদল<সংখ্যা> = দল_চালু(victim(1));
+  ধরো c: সংখ্যা = কাজ_বাতিল(t);
+  যদি c != 1 { ফেরত 20; }
+  ধরো v: সংখ্যা = অপেক্ষা t;
+  ফেরত v;
+}
+একসাথে কাজ parent_select() -> সংখ্যা {
+  ধরো v: সংখ্যা = অপেক্ষা বাছাই২(quick(3), ঘুমো(50));
+  ফেরত v;
+}
+কাজ মূল() -> সংখ্যা {
+  // cancel before first poll: never runs, sentinel -1, idempotent
+  ধরো t0: কাজদল<সংখ্যা> = দল_চালু(victim(0));
+  যদি কাজ_বাতিল(t0) != 1 { ফেরত 1; }
+  যদি কাজ_বাতিল(t0) != 0 { ফেরত 2; }
+  যদি চালিয়ে_দাও(t0) != 0 - 1 { ফেরত 3; }
+  // cancel after suspension on sleep timer
+  ধরো t2: কাজদল<সংখ্যা> = দল_চালু(victim(2));
+  যদি চালিয়ে_দাও(ছাড়ো()) != 0 { ফেরত 4; }
+  যদি কাজ_বাতিল(t2) != 1 { ফেরত 5; }
+  যদি চালিয়ে_দাও(t2) != 0 - 1 { ফেরত 6; }
+  // অপেক্ষা on cancelled inside async yields -1
+  যদি চালিয়ে_দাও(parent_await_cancel()) != 0 - 1 { ফেরত 7; }
+  // cancel of a completed task returns 0, value intact
+  ধরো td: কাজদল<সংখ্যা> = দল_চালু(quick(4));
+  যদি চালিয়ে_দাও(ঘুমো(1)) != 1 { ফেরত 8; }
+  যদি কাজ_বাতিল(td) != 0 { ফেরত 9; }
+  যদি চালিয়ে_দাও(td) != 4 { ফেরত 10; }
+  // select: ready beats sleep, first ready wins, yield beats sleep
+  যদি চালিয়ে_দাও(বাছাই২(ঘুমো(60), প্রস্তুত(7))) != 7 { ফেরত 11; }
+  যদি চালিয়ে_দাও(বাছাই২(প্রস্তুত(11), প্রস্তুত(22))) != 11 { ফেরত 12; }
+  যদি চালিয়ে_দাও(বাছাই২(ছাড়ো(), ঘুমো(50))) != 0 { ফেরত 13; }
+  // select inside async: quick future beats sleep
+  যদি চালিয়ে_দাও(parent_select()) != 3 { ফেরত 14; }
+  // select: ready beats spawned sleeping loser (cancelled)
+  ধরো tl: কাজদল<সংখ্যা> = দল_চালু(victim(3));
+  যদি চালিয়ে_দাও(বাছাই২(প্রস্তুত(5), tl)) != 5 { ফেরত 15; }
+  // select: spawned fast beats spawned slow (both awaited as tasks)
+  ধরো ta: কাজদল<সংখ্যা> = দল_চালু(victim(4));
+  ধরো tb: কাজদল<সংখ্যা> = দল_চালু(quick(8));
+  যদি চালিয়ে_দাও(বাছাই২(ta, tb)) != 8 { ফেরত 16; }
+  // drive executor past every victim deadline: no side effect ran
+  যদি চালিয়ে_দাও(ঘুমো(80)) != 80 { ফেরত 17; }
+  অনিরাপদ {
+    যদি পরমাণু_পড়ো(রানটাইম_ঘর(7), 0) != 0 { ফেরত 18; }
+    যদি পরমাণু_পড়ো(রানটাইম_ঘর(7), 1) != 0 { ফেরত 19; }
+    যদি পরমাণু_পড়ো(রানটাইম_ঘর(7), 2) != 0 { ফেরত 21; }
+    যদি পরমাণু_পড়ো(রানটাইম_ঘর(7), 3) != 0 { ফেরত 22; }
+    যদি পরমাণু_পড়ো(রানটাইম_ঘর(7), 4) != 0 { ফেরত 23; }
+  }
+  ফেরত 42;
+}

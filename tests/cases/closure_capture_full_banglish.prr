@@ -1,0 +1,45 @@
+// composite/ref/move closure capture (Banglish)
+byabohar std;
+kathamo Bindu { ka: songkhya, kha: songkhya }
+talika Akar { Fota, Bakso(songkhya) }
+kaj banao() -> kaj() -> songkhya {
+  dhoro bodlano pa: Bindu = Bindu { ka: 20, kha: 20 };
+  dhoro f: kaj() -> songkhya = sorano || -> songkhya { pa.ka = pa.ka + 1; ferot pa.ka + pa.kha; };
+  ferot f;
+}
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  dhoro t: (songkhya, bul) = (40, sotto);
+  dhoro a: [songkhya; 3] = [10, 20, 12];
+  dhoro f1: kaj() -> songkhya = || -> songkhya { ferot t.0 + a[0] + a[1] + a[2]; };
+  jodi f1() == 82 { mot = mot + 1; }
+  dhoro akar: Akar = Akar::Bakso(42);
+  dhoro f2: kaj() -> songkhya = || -> songkhya {
+    milao akar { Bakso(man) => { ferot man; } Fota => { ferot 0; } }
+  };
+  jodi f2() == 42 { mot = mot + 1; }
+  dhoro bodlano q: Bindu = Bindu { ka: 1, kha: 2 };
+  dhoro f3: kaj() -> songkhya = || -> songkhya { q.ka = 40; ferot q.ka + q.kha; };
+  jodi f3() == 42 { jodi q.ka == 40 { mot = mot + 1; } }
+  dhoro g: kaj() -> songkhya = banao();
+  dhoro m1: songkhya = g();
+  dhoro m2: songkhya = g();
+  jodi m1 == 41 { jodi m2 == 42 { mot = mot + 1; } }
+  dhoro bodlano r: Bindu = Bindu { ka: 42, kha: 0 };
+  dhoro rp: &Bindu = &r;
+  dhoro f4: kaj() -> songkhya = || -> songkhya { ferot rp.ka; };
+  jodi f4() == 42 { mot = mot + 1; }
+  dhoro bodlano v: vektor<songkhya> = vektor_notun::<songkhya>();
+  dhoro p0: songkhya = vektor_dhokao(&bodlano v, 41);
+  dhoro f5: kaj() -> songkhya = sorano || -> songkhya {
+    dhoro p1: songkhya = vektor_dhokao(&bodlano v, 1);
+    ferot vektor_at(&v, 0) + vektor_at(&v, 1);
+  };
+  jodi f5() == 42 { mot = mot + 1; }
+  dhoro bodlano le: nijlekha = nijlekha_notun();
+  dhoro o1: bul = lekha_jog(&bodlano le, "pirbaba");
+  dhoro f6: kaj() -> songkhya = || -> songkhya { ferot nijlekha_doirgho(&le); };
+  jodi f6() == 7 { mot = mot + 1; }
+  jodi mot == 7 { ferot 42; }
+  ferot mot;
+}

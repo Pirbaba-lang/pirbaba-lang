@@ -1,4 +1,4 @@
-// step32: break/continue in main language (EN spelling).
+// break/continue in main language (EN spelling).
 fn add(m: &mut i64, v: i64) -> i64 { *m = *m + v; return 0; }
 inline fn sum_to(n: i64) -> i64 {
   let mut s: i64 = 0;

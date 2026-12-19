@@ -1,4 +1,4 @@
-// step32: thamo/choluk (Banglish spelling), nested + defer.
+// thamo/choluk (Banglish spelling), nested + defer.
 kaj jog(m: &bodlano songkhya, v: songkhya) -> songkhya { *m = *m + v; ferot 0; }
 kaj mul() -> songkhya {
   dhoro bodlano s: songkhya = 0;

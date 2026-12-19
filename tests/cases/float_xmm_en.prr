@@ -1,4 +1,4 @@
-// step40: xmm-resident f64 locals, destination-directed expr, fused compare
+// xmm-resident f64 locals, destination-directed expr, fused compare
 inline fn twice(x: f64) -> f64 { let y: f64 = x * 2.0; return y; }
 fn rec(n: i64, acc: f64) -> f64 {
   let keep: f64 = acc + 1.0;

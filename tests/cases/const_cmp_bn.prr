@@ -1,4 +1,4 @@
-// step47 regression: constant comparison folding (stage0 == always true)
+// regression: constant comparison folding (stage0 == always true)
 কাজ মূল() -> সংখ্যা {
   যদি সত্য == মিথ্যা { ফেরত 1; }
   যদি মিথ্যা == সত্য { ফেরত 2; }

@@ -41,7 +41,7 @@ what was measured, what was fixed in step32-33, and what still blocks a
 - UDP (`UdpSocket`/`ইউডিপি_সকেট`/`udp_soket`): bind/port/
   connect/send_to/send_to_bytes/recv_from/send/send_bytes/
   recv/set_timeout_ms/close, priv fd, Drop, trilingual;
-  loopback cases `tests/cases/net47_{en,bn,banglish}.prr`
+  loopback cases `tests/cases/net_{en,bn,banglish}.prr`
   (stage0 glob + stage1 + single-binary lists). Sandbox
   sendto-EPERM fallback: temporary connect+send+disconnect
   on the same fd, original port re-bound.
@@ -248,4 +248,22 @@ Speed/compile:
 - Limits: stage0 source-only, x86_64-linux-elf ABI1 only,
   templates still compile consumer-side, registry is not
   crates.io, HMAC is not public-key signing.
+- 1.0 verdict remains NOT_READY (spec ratification owed).
+
+## Step53 professional naming (2026-12-19)
+
+- Std modules: `net` (TCP/UDP/DNS/TLS client), `tls`,
+  `crypto`, `x509` — numbered slice files folded in, no
+  opt-in module, one `TlsClient` (options/session/
+  client-cert/OCSP on the same type, `tls_close` keeps
+  ctx, `tls_dispose` frees), public `tls_*` 1:1:1.
+- Whole-repo audit: numbered/step test, reject, runtime
+  and design files renamed by feature; design papers in
+  `docs/design/`; README rewritten as current-state
+  documentation; step references removed from public
+  surface and code comments (this ledger and BENCH.md
+  keep the historical record).
+- Behavior fix found by the merge: `dns_resolve_a`/
+  `dns_resolve_aaaa` resolve `localhost` locally.
+- Suite 1194/1194, stage2==stage3 byte-identical.
 - 1.0 verdict remains NOT_READY (spec ratification owed).

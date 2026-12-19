@@ -1,4 +1,4 @@
-// step36 FeleDao: scope sheshe drop, LIFO + defer, move/return/
+// FeleDao: scope sheshe drop, LIFO + defer, move/return/
 // overwrite/loop/? poth, nested field, match binding, Vec auto-free.
 byabohar std;
 kathamo pahara { porichoy: songkhya }

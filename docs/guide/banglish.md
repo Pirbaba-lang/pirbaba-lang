@@ -22,15 +22,15 @@ Erpor `pirbaba` ektai binary, nijer assembler/ELF writer shoho —
 
 ```pirbaba
 kaj mul() -> songkhya {
-  ferot 42;
+ ferot 42;
 }
 ```
 
 ```sh
-pirbaba main.prr app    # ELF executable banao
-./app; echo $?          # 42
-pirbaba chalao main.prr  # compile + chalao
-pirbaba jachai main.prr  # shudhu type/dhar jachai
+pirbaba main.prr app # ELF executable banao
+./app; echo $? # 42
+pirbaba chalao main.prr # compile + chalao
+pirbaba jachai main.prr # shudhu type/dhar jachai
 pirbaba porikkha main.prr # exit 0 ba 42 hole pass
 pirbaba sajao --lekho main.prr
 ```
@@ -63,35 +63,35 @@ Lokkho: `pirbaba banao --lokkho arm64|wasm` (subset).
 ## Bhasha bhromon
 
 - Type: `songkhya`/`i64`/`সংখ্যা`, `bul`/`bool`/`বুল`, `&lekha`,
-  reference `&T`/`&bodlano T`, array `[songkhya; N]` (bounds-checked),
-  kathamo/talika/milao, `bikolpo<T>`/`folafol<T,E>` ar `?`, generic,
-  gun + bastobayon + poddhoti, `&choloman gun`.
+ reference `&T`/`&bodlano T`, array `[songkhya; N]` (bounds-checked),
+ kathamo/talika/milao, `bikolpo<T>`/`folafol<T,E>` ar `?`, generic,
+ gun + bastobayon + poddhoti, `&choloman gun`.
 - Safety (dui compiler-ei, trilingual error): type check, bodlano
-  enforcement, dhar check (shared XOR mutable, last-use NLL release),
-  move semantics, overflow/div0/bounds trap (exit 101), kancha
-  pointer/syscall-er jonno sposhto `onirapod`.
+ enforcement, dhar check (shared XOR mutable, last-use NLL release),
+ move semantics, overflow/div0/bounds trap (exit 101), kancha
+ pointer/syscall-er jonno sposhto `onirapod`.
 - `sheshe_koro` (block-sheshe LIFO), ek reference parameter-er
-  lifetime elision.
+ lifetime elision.
 - Bondhoni local man dhore copy, shared dhar, `&bodlano` dhar othoba
-  sorano (`sorano |...| -> T { ... }`) diye: kathamo/talika/tuple/
-  array/string/vektor ebong `&T`/`&bodlano T` dhora dui compiler-ei
-  dhar-check kora; sorano bondhoni ferot diye berote pare.
+ sorano (`sorano |...| -> T { ... }`) diye: kathamo/talika/tuple/
+ array/string/vektor ebong `&T`/`&bodlano T` dhora dui compiler-ei
+ dhar-check kora; sorano bondhoni ferot diye berote pare.
 - Module: `byabohar std;` / `use std;` / `ব্যবহার std;`.
-  Core std: vektor, string, map, box, chhapao, file,
-  suta/paromanu/tala/channel — prottek nam trilingual.
+ Core std: vektor, string, map, box, chhapao, file,
+ suta/paromanu/tala/channel — prottek nam trilingual.
 
 ```pirbaba
 byabohar std;
 kaj mul() -> songkhya {
-  chhapao_line("hyalo / hello / হ্যালো");
-  ferot 42;
+ chhapao_line("hyalo / hello / হ্যালো");
+ ferot 42;
 }
 ```
 
 ## Editor / LSP
 
 ```sh
-pirbaba bhasha-server  # = pirbaba lsp = pirbaba ভাষা-সার্ভার
+pirbaba bhasha-server # = pirbaba lsp = pirbaba ভাষা-সার্ভার
 ```
 
 stdio JSON-RPC language server: diagnostics (ashol compiler check,

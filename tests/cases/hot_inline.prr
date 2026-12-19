@@ -1,5 +1,5 @@
 use std;
-// step21 hot inline: param intervals, bounds fold, mod pow2 fast path
+// hot inline: param intervals, bounds fold, mod pow2 fast path
 inline fn clamp_pos(x: i64) -> i64 {
   if x < 0 { return 0 - 1; }
   return x;

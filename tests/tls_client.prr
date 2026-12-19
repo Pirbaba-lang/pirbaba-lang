@@ -1,0 +1,164 @@
+use std;
+// interop client: tls_client host port ca [cert key] [session]
+// Exit 0 on verified handshake + HTTP response, else nonzero.
+// Prints suite/version/resumed for the interop harness.
+unsafe fn c50_len(p: i64) -> i64 {
+  let mut n: i64 = 0;
+  while load8(p, n) != 0 { n = n + 1; }
+  return n;
+}
+unsafe fn c50_atoi(p: i64) -> i64 {
+  let mut n: i64 = 0;
+  let mut i: i64 = 0;
+  while load8(p, i) != 0 {
+    n = n * 10 + load8(p, i) - 48;
+    i = i + 1;
+  }
+  return n;
+}
+unsafe fn c50_read(path: i64, cap: i64, out_len: i64) -> i64 {
+  let buf: i64 = std_alloc(cap);
+  if buf == 0 { return 0; }
+  let fd: i64 = syscall(2, path, 0, 0);
+  if fd < 0 { return 0; }
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if total >= cap { go = 0; }
+    if go == 1 {
+      let n: i64 = syscall(0, fd, buf + total, cap - total);
+      if n <= 0 { go = 0; }
+      if n > 0 { total = total + n; }
+    }
+  }
+  let c: i64 = syscall(3, fd, 0, 0);
+  store64(out_len, 0, total);
+  return buf;
+}
+unsafe fn c50_write(path: i64, buf: i64, len: i64) -> i64 {
+  let fd: i64 = syscall(2, path, 577, 384);
+  if fd < 0 { return 0; }
+  let mut sent: i64 = 0;
+  while sent < len {
+    let n: i64 = syscall(1, fd, buf + sent, len - sent);
+    if n <= 0 {
+      let c: i64 = syscall(3, fd, 0, 0);
+      return 0;
+    }
+    sent = sent + n;
+  }
+  let c2: i64 = syscall(3, fd, 0, 0);
+  return 1;
+}
+fn main() -> i64 {
+  unsafe {
+    if argc() < 4 { return 2; }
+    let host: i64 = arg(1);
+    let port: i64 = c50_atoi(arg(2));
+    let lenbuf: i64 = std_alloc(64);
+    let ca: i64 = c50_read(arg(3), 1048576, lenbuf);
+    if ca == 0 { return 3; }
+    let calen: i64 = load64(lenbuf, 0);
+    let ctx: i64 = std_alloc(tls_core_ctx_size());
+    if ctx == 0 { return 3; }
+    let opt: i64 = tls_opt(ctx);
+    let mut zi: i64 = 0;
+    while zi < 64 {
+      store64(opt, zi, 0);
+      zi = zi + 1;
+    }
+    let mut session_path: i64 = 0;
+    if argc() >= 6 {
+      if c50_len(arg(4)) > 0 {
+        let cert: i64 = c50_read(arg(4), 262144, lenbuf);
+        if cert == 0 { return 4; }
+        store64(opt, 5, cert);
+        store64(opt, 6, load64(lenbuf, 0));
+        let key: i64 = c50_read(arg(5), 262144, lenbuf);
+        if key == 0 { return 4; }
+        store64(opt, 7, key);
+        store64(opt, 8, load64(lenbuf, 0));
+      }
+    }
+    if argc() >= 7 {
+      session_path = arg(6);
+      let blob: i64 = c50_read(session_path, 32768, lenbuf);
+      if blob != 0 {
+        let blen: i64 = load64(lenbuf, 0);
+        if blen > 128 {
+          if load64(blob, 0) == 50 {
+            let tlen: i64 = load64(blob, 6);
+            if tlen > 0 {
+              if 128 + tlen <= blen {
+                store64(opt, 20, tlen);
+                store64(opt, 21, load64(blob, 1));
+                store64(opt, 22, load64(blob, 2));
+                store64(opt, 23, load64(blob, 3));
+                store64(opt, 24, 1);
+                store64(opt, 25, load64(blob, 4));
+                store64(opt, 27, load64(blob, 5));
+                let m1: i64 = memcpy(opt + 512, blob + 64, 64);
+                let m2: i64 = memcpy(tls_ticketbuf(ctx), blob + 128, tlen);
+              }
+            }
+          }
+        }
+      }
+    }
+    let fd: i64 = tls_core_https_connect(ctx, host, c50_len(host), port, ca, calen);
+    if fd < 0 {
+      let e: i64 = tls_core_error(ctx);
+      println_i64(e);
+      println_i64(load64(opt, 30));
+      return 10;
+    }
+    let req: &str = "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    if tls_core_send(ctx, fd, str_ptr(req), req.len()) < 0 { return 11; }
+    let rbuf: i64 = std_alloc(65536);
+    let mut total: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      let n: i64 = tls_core_recv(ctx, fd, rbuf + total, 65536 - total);
+      if n < 0 { return 12; }
+      if n == 0 { go = 0; }
+      if n > 0 {
+        total = total + n;
+        if total >= 65536 { go = 0; }
+      }
+    }
+    if total < 1 { return 13; }
+    let st: i64 = tls_core_state(ctx);
+    print("suite=");
+    println_i64(load64(st, 34));
+    print("version=");
+    println_i64(load64(st, 39));
+    print("group=");
+    println_i64(load64(st, 38));
+    if load64(st, 44) == 1 { println("psk-accepted resumed"); }
+    if session_path != 0 {
+      if load64(opt, 24) == 1 {
+        if load64(opt, 20) > 0 {
+          let blob2: i64 = std_alloc(32768);
+          let mut zi2: i64 = 0;
+          while zi2 < 16 {
+            store64(blob2, zi2, 0);
+            zi2 = zi2 + 1;
+          }
+          store64(blob2, 0, 50);
+          store64(blob2, 1, load64(opt, 21));
+          store64(blob2, 2, load64(opt, 22));
+          store64(blob2, 3, load64(opt, 23));
+          store64(blob2, 4, load64(opt, 25));
+          store64(blob2, 5, load64(opt, 27));
+          store64(blob2, 6, load64(opt, 20));
+          let m3: i64 = memcpy(blob2 + 64, opt + 512, 64);
+          let m4: i64 = memcpy(blob2 + 128, tls_ticketbuf(ctx), load64(opt, 20));
+          let w: i64 = c50_write(session_path, blob2, 128 + load64(opt, 20));
+        }
+      }
+    }
+    let cl: i64 = tls_core_close(ctx, fd);
+    let cc: i64 = syscall(3, fd, 0, 0);
+    return 0;
+  }
+}

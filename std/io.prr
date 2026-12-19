@@ -94,7 +94,7 @@ kaj songkhya_chhapao(x: songkhya) -> songkhya {
 }
 kaj songkhya_chhapao_line(x: songkhya) -> songkhya { dhoro a: songkhya = songkhya_chhapao(x); dhoro b: songkhya = chhapao("\n"); ferot a + b; }
 
-// step38 f64 print/parse: fixed 6 decimals for 0.0001 <= |x| < 1e12,
+// f64 print/parse: fixed 6 decimals for 0.0001 <= |x| < 1e12,
 // scientific (6 decimals) outside, NaN/inf/-inf specials. Not
 // shortest round-trip. parse_f64: decimal grammar, None on invalid.
 fn print_f64(x: f64) -> i64 {

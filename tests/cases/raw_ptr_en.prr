@@ -1,4 +1,4 @@
-// step41 raw pointers: *mut T / *const T, unsafe-only deref/arith/cast.
+// raw pointers: *mut T / *const T, unsafe-only deref/arith/cast.
 struct Pair { a: i64, b: i64 }
 struct Node { v: i64, next: *mut Node }
 unsafe fn bump(p: *mut i64) -> i64 { *p = *p + 1; return *p; }

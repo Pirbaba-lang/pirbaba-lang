@@ -1,5 +1,5 @@
 use std;
-// step46: a struct holding a Cell is not Sync.
+// a struct holding a Cell is not Sync.
 struct Holder { c: Cell<i64> }
 fn worker(v: &Holder) -> i64 { return 42; }
 fn main() -> i64 {

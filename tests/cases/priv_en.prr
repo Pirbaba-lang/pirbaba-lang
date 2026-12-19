@@ -1,5 +1,5 @@
 use std;
-// step35: priv field same-file access + sealed std owner via constructor
+// priv field same-file access + sealed std owner via constructor
 struct Vault { priv secret: i64, open: i64 }
 fn vault_new(x: i64) -> Vault { return Vault { secret: x, open: 1 }; }
 inline fn vault_get(v: &Vault) -> i64 { return v.secret; }

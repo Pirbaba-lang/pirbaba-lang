@@ -1,0 +1,64 @@
+// proof: CFG loan liveness (disjoint arms), disjoint-field
+// borrows, conditional-move drop flag (exactly once either path).
+struct P { x: i64, y: i64 }
+struct Guard { id: i64 }
+impl Drop for Guard {
+  fn drop(&mut self) -> i64 {
+    unsafe {
+      let c: i64 = runtime_cell(7);
+      store64(c, 0, load64(c, 0) * 10 + self.id);
+    }
+    return 0;
+  }
+}
+fn seq() -> i64 { unsafe { return load64(runtime_cell(7), 0); } }
+fn main() -> i64 {
+  // conditional borrow: mutation and use on disjoint arms
+  let mut x: i64 = 1;
+  let r: &i64 = &x;
+  let mut y: i64 = 0;
+  if x == 1 { x = 42; y = x; } else { y = *r; }
+  if y != 42 { return 1; }
+  // dead-before-loop borrow, mutation inside loop
+  let mut a: i64 = 1;
+  let ra: &i64 = &a;
+  if *ra != 1 { return 2; }
+  let mut i: i64 = 0;
+  while i < 3 { a = a + 1; i = i + 1; }
+  if a != 4 { return 3; }
+  // disjoint fields: shared + mut, mut + mut, field assign
+  let mut p: P = P { x: 40, y: 1 };
+  let px: &i64 = &p.x;
+  let py: &mut i64 = &mut p.y;
+  *py = *py + 1;
+  if *px + p.y != 42 { return 4; }
+  let mut q: P = P { x: 20, y: 20 };
+  let qx: &mut i64 = &mut q.x;
+  let qy: &mut i64 = &mut q.y;
+  *qx = *qx + 1;
+  *qy = *qy + 1;
+  if q.x + q.y != 42 { return 5; }
+  let mut s: P = P { x: 40, y: 1 };
+  let sx: &i64 = &s.x;
+  s.y = 2;
+  if *sx + s.y != 42 { return 6; }
+  // conditional move: not-taken drops g, taken drops q, once each
+  let mut n: i64 = 0;
+  if true {
+    let g: Guard = Guard { id: 1 };
+    if n == 1 { let h: Guard = g; n = h.id; }
+  }
+  if seq() != 1 { return 7; }
+  if true {
+    let g: Guard = Guard { id: 2 };
+    if n == 0 { let h: Guard = g; n = h.id; }
+  }
+  if seq() != 12 { return 8; }
+  // conditional forget: either path suppresses exactly
+  if true {
+    let g: Guard = Guard { id: 3 };
+    if n == 2 { forget(g); }
+  }
+  if seq() != 12 { return 10; }
+  return 42;
+}

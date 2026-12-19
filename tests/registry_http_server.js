@@ -1,5 +1,4 @@
-// Test fixture: minimal Pirbaba HTTP(S) registry server (step47,
-// auth/owners/TLS step48).
+// Test fixture: minimal Pirbaba HTTP(S) registry server (// auth/owners/TLS ).
 // Usage: node tests/registry_http_server.js <root> <portfile> [prefix]
 // Implements the documented endpoints (see LANGUAGE.md registry):
 //   GET  /index/<name>
@@ -15,14 +14,14 @@
 // Storage: <root>/<name>/<ver>/ package files plus .pirbaba-meta,
 // .pirbaba-complete, .pirbaba-yanked metadata and
 // <root>/<name>/.pirbaba-owners. Loopback only.
-// Auth (step48): if PIRBABA_TEST_TOKENS="alice:tok-a,bob:tok-b" is
+// Auth: if PIRBABA_TEST_TOKENS="alice:tok-a,bob:tok-b" is
 // set, every request needs `Authorization: Bearer <token>` (401
 // otherwise) and the token decides the user. Without it, the user is
 // the X-Pirbaba-User header (may be absent = anonymous legacy mode).
 // Owners enforcement: first publish claims the package for the
 // publisher; publish/files/complete/yank/owners edits by a non-owner
 // get 403. Any authenticated user may read (fetch).
-// TLS (step48): PIRBABA_TEST_TLS_CERT + PIRBABA_TEST_TLS_KEY (PEM
+// TLS: PIRBABA_TEST_TLS_CERT + PIRBABA_TEST_TLS_KEY (PEM
 // paths) switch the fixture to HTTPS. Tokens are never logged.
 const http = require('http');
 const https = require('https');

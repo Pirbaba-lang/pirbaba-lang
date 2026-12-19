@@ -1,4 +1,4 @@
-// Step25 dyn trait objects: &dyn Shape / &mut dyn Shape, vtable dispatch.
+// dyn trait objects: &dyn Shape / &mut dyn Shape, vtable dispatch.
 trait Shape {
   fn area(&self) -> i64;
   fn grow(&mut self) -> i64;

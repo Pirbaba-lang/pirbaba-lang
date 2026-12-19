@@ -1,4 +1,4 @@
-// step45: inline general args mentioning a callee param name must
+// inline general args mentioning a callee param name must
 // read the caller variable, not the not-yet-assigned inline param.
 fn pick(a: i64, b: i64) -> i64 { if b > 5 { return a + b; } return a + 1; }
 fn pick3(a: i64, b: i64, c: i64) -> i64 { if c > 2 { return a + b + c; } return a; }

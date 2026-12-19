@@ -1,0 +1,295 @@
+byabohar std;
+byabohar net;
+// IPv6 + DNS AAAA + TLS options/session/client-cert/OCSP
+// surface (offline; real handshake interop is the integrator's
+// run.sh slice). Exit 42 = all pass.
+kaj byte_at(s: &nijlekha, i: songkhya) -> songkhya {
+  dhoro ob: bikolpo<songkhya> = nijlekha_bait(s, i);
+  milao ob {
+    kichu(b) => { ferot b; },
+    nei => { ferot 0 - 1; }
+  }
+}
+kaj pushb(s: &bodlano nijlekha, b: songkhya) -> songkhya {
+  jodi bait_jog(s, b) == mittha { ferot 0; }
+  ferot 1;
+}
+kaj put_be(s: &bodlano nijlekha, v: songkhya, nbytes: songkhya) -> songkhya {
+  dhoro bodlano div: songkhya = 1;
+  dhoro bodlano i: songkhya = 1;
+  jotokkhon i < nbytes {
+    dhoro d2: songkhya = div * 256;
+    div = d2;
+    i = i + 1;
+  }
+  dhoro bodlano rest: songkhya = v;
+  dhoro bodlano k: songkhya = 0;
+  jotokkhon k < nbytes {
+    dhoro digit: songkhya = rest / div;
+    dhoro p: songkhya = pushb(s, digit % 256);
+    jodi p == 0 { ferot 0; }
+    dhoro sub: songkhya = digit * div;
+    rest = rest - sub;
+    div = div / 256;
+    k = k + 1;
+  }
+  ferot 1;
+}
+kaj str_eq(a: &nijlekha, b: &nijlekha) -> bul {
+  jodi nijlekha_doirgho(a) != nijlekha_doirgho(b) { ferot mittha; }
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < nijlekha_doirgho(a) {
+    jodi byte_at(a, i) != byte_at(b, i) { ferot mittha; }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj dns6_worker(port: songkhya) -> songkhya {
+  dhoro bodlano srv: udp_soket = udp_soket_notun();
+  jodi udp_badho(&bodlano srv, port) == mittha { ferot 1; }
+  jodi udp_shomoy_shima_ms(&srv, 3000) == mittha { ferot 2; }
+  dhoro bodlano query: nijlekha = nijlekha_notun();
+  dhoro bodlano src: ipv4_thikana = ipv4_notun(0, 0, 0, 0);
+  dhoro bodlano src_port: songkhya = 0;
+  dhoro r: folafol<songkhya, songkhya> = udp_nao_thikana_theke(&srv, &bodlano query, 512,
+                                          &bodlano src, &bodlano src_port);
+  milao r {
+    thik(n) => { jodi n < 12 { ferot 3; } },
+    bhul(e) => { ferot 4; }
+  }
+  dhoro bodlano ans: ipv6_thikana = ipv6_shunno();
+  jodi ipv6_poro("2001:db8::99", &bodlano ans) == mittha { ferot 5; }
+  dhoro bodlano resp: nijlekha = nijlekha_notun();
+  jodi dns_aaaa_uttor_banao(&query, &ans, &bodlano resp) == mittha {
+    ferot 6;
+  }
+  dhoro sent: folafol<songkhya, songkhya> = udp_bait_pathao_thikanay(&srv, &resp, &src,
+                                                 src_port);
+  milao sent {
+    thik(n) => { jodi n != nijlekha_doirgho(&resp) { ferot 7; } },
+    bhul(e) => { ferot 8; }
+  }
+  jodi udp_bondho(&bodlano srv) == mittha { ferot 9; }
+  ferot 42;
+}
+kaj mul() -> songkhya {
+  // ---- IPv6 parse / format ----
+  dhoro bodlano a: ipv6_thikana = ipv6_shunno();
+  jodi ipv6_shunno_kina(&a) == mittha { ferot 1; }
+  jodi ipv6_poro("::1", &bodlano a) == mittha { ferot 2; }
+  jodi ipv6_lupbyak_kina(&a) == mittha { ferot 3; }
+  dhoro lo: ipv6_thikana = ipv6_lupbyak();
+  jodi ipv6_mil(&a, &lo) == mittha { ferot 4; }
+  jodi ipv6_poro("2001:0db8:0000:0000:0001:0000:0000:0001",
+                &bodlano a) == mittha { ferot 5; }
+  jodi ipv6_grup(&a, 0) != 8193 { ferot 6; }
+  jodi ipv6_grup(&a, 1) != 3512 { ferot 7; }
+  jodi ipv6_grup(&a, 8) != 0 - 1 { ferot 8; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  jodi ipv6_lekho(&a, &bodlano s) == mittha { ferot 9; }
+  jodi lekha_mil(&s, "2001:db8::1:0:0:1") == mittha { ferot 10; }
+  jodi ipv6_poro("::ffff:127.0.0.1", &bodlano a) == mittha { ferot 11; }
+  jodi ipv6_grup(&a, 5) != 65535 { ferot 12; }
+  jodi ipv6_grup(&a, 6) != 32512 { ferot 13; }
+  jodi ipv6_grup(&a, 7) != 1 { ferot 14; }
+  jodi ipv6_poro("[fe80::1]", &bodlano a) == mittha { ferot 15; }
+  jodi ipv6_grup(&a, 0) != 65152 { ferot 16; }
+  jodi ipv6_poro("::", &bodlano a) == mittha { ferot 17; }
+  jodi ipv6_shunno_kina(&a) == mittha { ferot 18; }
+  dhoro bodlano s2: nijlekha = nijlekha_notun();
+  jodi ipv6_lekho(&a, &bodlano s2) == mittha { ferot 19; }
+  jodi lekha_mil(&s2, "::") == mittha { ferot 20; }
+  jodi ipv6_grup_boshao(&bodlano a, 3, 1) == mittha { ferot 21; }
+  jodi ipv6_grup_boshao(&bodlano a, 3, 65536) == sotto { ferot 22; }
+  jodi ipv6_grup_boshao(&bodlano a, 9, 1) == sotto { ferot 23; }
+  dhoro bodlano s3: nijlekha = nijlekha_notun();
+  jodi ipv6_lekho(&a, &bodlano s3) == mittha { ferot 24; }
+  jodi lekha_mil(&s3, "0:0:0:1::") == mittha { ferot 25; }
+  // rejects: double ::, overlong group, zone, short, bad v4 tail,
+  // single leading/trailing colon, empty, bracket mismatch
+  jodi ipv6_poro("1::2::3", &bodlano a) == sotto { ferot 26; }
+  jodi ipv6_poro("12345::", &bodlano a) == sotto { ferot 27; }
+  jodi ipv6_poro("fe80::1%eth0", &bodlano a) == sotto { ferot 28; }
+  jodi ipv6_poro("1:2:3:4:5:6:7", &bodlano a) == sotto { ferot 29; }
+  jodi ipv6_poro("::ffff:999.1.1.1", &bodlano a) == sotto { ferot 30; }
+  jodi ipv6_poro(":1:2:3:4:5:6:7:8", &bodlano a) == sotto { ferot 31; }
+  jodi ipv6_poro("1:2:3:4:5:6:7:8:", &bodlano a) == sotto { ferot 32; }
+  jodi ipv6_poro("", &bodlano a) == sotto { ferot 33; }
+  jodi ipv6_poro("[::1", &bodlano a) == sotto { ferot 34; }
+  jodi ipv6_poro("1:2:3:4:5:6:7:8:9", &bodlano a) == sotto { ferot 35; }
+  jodi ipv6_poro("gggg::1", &bodlano a) == sotto { ferot 36; }
+  // ---- TCP6 loopback echo ----
+  dhoro bodlano listener: tcp6_shrota = tcp6_shrota_notun();
+  jodi tcp6_shono(&bodlano listener, 0) == mittha { ferot 37; }
+  dhoro port: songkhya = tcp6_port_bl(&listener);
+  jodi port <= 0 { ferot 38; }
+  dhoro bodlano cli: tcp6_dhara = tcp6_dhara_notun();
+  jodi tcp6_jog(&bodlano cli, &lo, port) == mittha { ferot 39; }
+  dhoro bodlano srv: tcp6_dhara = tcp6_dhara_notun();
+  jodi tcp6_grohon(&listener, &bodlano srv) == mittha { ferot 40; }
+  dhoro sent: folafol<songkhya, songkhya> = tcp6_pathao(&cli, "ping6");
+  milao sent {
+    thik(n) => { jodi n != 5 { ferot 41; } },
+    bhul(e) => { ferot 42 + 1; }
+  }
+  dhoro bodlano got: nijlekha = nijlekha_notun();
+  dhoro r0: folafol<songkhya, songkhya> = tcp6_nao(&srv, &bodlano got, 64);
+  milao r0 {
+    thik(n) => { jodi n != 5 { ferot 44; } },
+    bhul(e) => { ferot 45; }
+  }
+  jodi lekha_mil(&got, "ping6") == mittha { ferot 46; }
+  dhoro sent2: folafol<songkhya, songkhya> = tcp6_pathao(&srv, "pong6");
+  milao sent2 {
+    thik(n) => { jodi n != 5 { ferot 47; } },
+    bhul(e) => { ferot 48; }
+  }
+  dhoro bodlano got2: nijlekha = nijlekha_notun();
+  dhoro r1: folafol<songkhya, songkhya> = tcp6_nao(&cli, &bodlano got2, 64);
+  milao r1 {
+    thik(n) => { jodi n != 5 { ferot 49; } },
+    bhul(e) => { ferot 50; }
+  }
+  jodi lekha_mil(&got2, "pong6") == mittha { ferot 51; }
+  jodi tcp6_dhara_bondho(&bodlano cli) == mittha { ferot 52; }
+  jodi tcp6_dhara_bondho(&bodlano srv) == mittha { ferot 53; }
+  jodi tcp6_shrota_bondho(&bodlano listener) == mittha { ferot 54; }
+  // connect to the now-closed port fails
+  dhoro bodlano cli2: tcp6_dhara = tcp6_dhara_notun();
+  jodi tcp6_jog(&bodlano cli2, &lo, port) == sotto { ferot 55; }
+  // ---- DNS AAAA wire format ----
+  dhoro bodlano query: nijlekha = nijlekha_notun();
+  jodi dns_aaaa_proshno_banao("pirbaba.test", 4660,
+                          &bodlano query) == mittha { ferot 56; }
+  dhoro qlen: songkhya = nijlekha_doirgho(&query);
+  jodi byte_at(&query, qlen - 3) != 28 { ferot 57; }
+  jodi byte_at(&query, qlen - 1) != 1 { ferot 58; }
+  dhoro bodlano ans: ipv6_thikana = ipv6_shunno();
+  jodi ipv6_poro("2001:db8::99", &bodlano ans) == mittha { ferot 59; }
+  dhoro bodlano resp: nijlekha = nijlekha_notun();
+  jodi dns_aaaa_uttor_banao(&query, &ans,
+                             &bodlano resp) == mittha { ferot 60; }
+  dhoro bodlano parsed: ipv6_thikana = ipv6_shunno();
+  jodi dns_aaaa_uttor_poro(&resp, 4660,
+                             &bodlano parsed) == mittha { ferot 61; }
+  jodi ipv6_mil(&parsed, &ans) == mittha { ferot 62; }
+  jodi dns_aaaa_uttor_poro(&resp, 4661,
+                             &bodlano parsed) == sotto { ferot 63; }
+  // ---- DNS AAAA live loopback: fake server thread ----
+  dhoro loopback4: ipv4_thikana = ipv4_notun(127, 0, 0, 1);
+  dhoro bodlano probe: udp_soket = udp_soket_notun();
+  jodi udp_badho(&bodlano probe, 0) == mittha { ferot 64; }
+  dhoro dns_port: songkhya = udp_port_bl(&probe);
+  jodi dns_port <= 0 { ferot 65; }
+  jodi udp_bondho(&bodlano probe) == mittha { ferot 66; }
+  dhoro bodlano t: suta = suta_khali();
+  t = suta_moro(suta_chalu(dns6_worker, dns_port));
+  dhoro slept: songkhya = suta_ghum_ms(50);
+  dhoro bodlano resolved: ipv6_thikana = ipv6_shunno();
+  jodi dns_aaaa_shomadhan_server("pirbaba.test", &loopback4, dns_port,
+                             &bodlano resolved) == mittha { ferot 67; }
+  jodi ipv6_mil(&resolved, &ans) == mittha { ferot 68; }
+  dhoro joined: bikolpo<songkhya> = suta_jogdan(&bodlano t);
+  milao joined {
+    kichu(v) => { jodi v != 42 { ferot 69; } },
+    nei => { ferot 70; }
+  }
+  // ---- TLS50 options / client cert / session (offline) ----
+  dhoro bodlano client: tls_klayent = tls_klayent_notun();
+  jodi tls_ocsp_niti(&client) != 0 { ferot 71; }
+  jodi tls_ocsp_niti_boshao(&bodlano client, 1) == mittha { ferot 72; }
+  jodi tls_ocsp_niti(&client) != 1 { ferot 73; }
+  jodi tls_ocsp_niti_boshao(&bodlano client, 3) == sotto { ferot 74; }
+  jodi tls_ocsp_niti_boshao(&bodlano client, 0 - 1) == sotto { ferot 75; }
+  jodi tls_klayent_sartifiket_ache(&client) == sotto { ferot 76; }
+  dhoro bodlano chain: nijlekha = nijlekha_notun();
+  dhoro pc: bul = lekha_jog(&bodlano chain, "dummy-chain");
+  dhoro bodlano key: nijlekha = nijlekha_notun();
+  dhoro pk: bul = lekha_jog(&bodlano key, "dummy-key");
+  jodi tls_klayent_sartifiket_boshao(&bodlano client, &chain,
+                           &key) == mittha { ferot 77; }
+  jodi tls_klayent_sartifiket_ache(&client) == mittha { ferot 78; }
+  dhoro bodlano empty: nijlekha = nijlekha_notun();
+  jodi tls_klayent_sartifiket_boshao(&bodlano client, &chain,
+                           &empty) == sotto { ferot 79; }
+  jodi tls_klayent_sartifiket_muchho(&bodlano client) == mittha { ferot 80; }
+  jodi tls_klayent_sartifiket_ache(&client) == sotto { ferot 81; }
+  jodi tls_klayent_sartifiket_fail_theke(&bodlano client, "/nonexistent/c.pem",
+                                 "/nonexistent/k.pem") == sotto {
+    ferot 82;
+  }
+  // session blob roundtrip: craft a v1 blob, import, export
+  jodi tls_seshon_ache(&client) == sotto { ferot 83; }
+  dhoro bodlano blob: nijlekha = nijlekha_notun();
+  jodi tls_seshon_blob(&client, &bodlano blob) == sotto { ferot 84; }
+  dhoro pm: bul = lekha_jog(&bodlano blob, "P50S");
+  dhoro p1: songkhya = pushb(&bodlano blob, 1);
+  dhoro p2: songkhya = put_be(&bodlano blob, 256, 2);
+  dhoro p3: songkhya = pushb(&bodlano blob, 32);
+  dhoro p4: songkhya = pushb(&bodlano blob, 4);
+  dhoro p5: songkhya = put_be(&bodlano blob, 3600, 4);
+  dhoro p6: songkhya = put_be(&bodlano blob, 12345, 4);
+  dhoro p7: songkhya = put_be(&bodlano blob, 1700000000000, 8);
+  dhoro p8: songkhya = put_be(&bodlano blob, 9, 2);
+  dhoro pt: bul = lekha_jog(&bodlano blob, "ticket123");
+  dhoro bodlano ni: songkhya = 0;
+  jotokkhon ni < 4 {
+    dhoro pn: songkhya = pushb(&bodlano blob, ni + 1);
+    ni = ni + 1;
+  }
+  dhoro bodlano si: songkhya = 0;
+  jotokkhon si < 32 {
+    dhoro ps: songkhya = pushb(&bodlano blob, si + 65);
+    si = si + 1;
+  }
+  jodi tls_seshon_boshao(&bodlano client, &blob) == mittha { ferot 85; }
+  jodi tls_seshon_ache(&client) == mittha { ferot 86; }
+  dhoro bodlano blob2: nijlekha = nijlekha_notun();
+  jodi tls_seshon_blob(&client, &bodlano blob2) == mittha { ferot 87; }
+  jodi str_eq(&blob, &blob2) == mittha { ferot 88; }
+  dhoro bodlano bad: nijlekha = nijlekha_notun();
+  dhoro pb: bul = lekha_jog(&bodlano bad, "P50Sjunk");
+  jodi tls_seshon_boshao(&bodlano client, &bad) == sotto { ferot 89; }
+  jodi tls_seshon_muchho(&bodlano client) == mittha { ferot 90; }
+  jodi tls_seshon_ache(&client) == sotto { ferot 91; }
+  // negotiated getters report nothing before a handshake
+  jodi tls_shongskoron(&client) != 0 { ferot 92; }
+  jodi tls_syut(&client) != 0 { ferot 93; }
+  jodi tls_grup(&client) != 0 { ferot 94; }
+  jodi tls_abar_shuru(&client) == sotto { ferot 95; }
+  jodi tls_shotorkota(&client) != 0 { ferot 96; }
+  // send/recv before connect are errors, never plaintext
+  dhoro s1: folafol<songkhya, songkhya> = tls_pathao(&client, "hello");
+  milao s1 {
+    thik(n) => { ferot 97; },
+    bhul(e) => { }
+  }
+  dhoro bodlano out: nijlekha = nijlekha_notun();
+  dhoro r2: folafol<songkhya, songkhya> = tls_nao(&bodlano client, &bodlano out, 64);
+  milao r2 {
+    thik(n) => { ferot 98; },
+    bhul(e) => { }
+  }
+  // connect paths fail closed (closed port / missing CA)
+  jodi tls_jog_ipv6(&bodlano client, &lo, 1,
+                    "localhost") == sotto { ferot 99; }
+  jodi tls_jog_ipv6_ca(&bodlano client, &lo, 443,
+                       "/nonexistent/ca.pem") == sotto { ferot 100; }
+  jodi tls_jog_host(&bodlano client, "::1", 1) == sotto { ferot 101; }
+  jodi tls_jog_host_ca(&bodlano client, "localhost", 443,
+                           "/nonexistent/ca.pem") == sotto {
+    ferot 102;
+  }
+  jodi tls_jog(&bodlano client, &loopback4, 1,
+                   "localhost") == sotto { ferot 103; }
+  // close keeps options; dispose frees; client reusable after
+  jodi tls_bondho(&bodlano client) == mittha { ferot 104; }
+  jodi tls_ocsp_niti(&client) != 1 { ferot 105; }
+  jodi tls_bondho(&bodlano client) == mittha { ferot 106; }
+  jodi tls_mukto(&bodlano client) == mittha { ferot 107; }
+  jodi tls_ocsp_niti(&client) != 0 { ferot 108; }
+  jodi tls_ocsp_niti_boshao(&bodlano client, 2) == mittha { ferot 109; }
+  jodi tls_ocsp_niti(&client) != 2 { ferot 110; }
+  jodi tls_mukto(&bodlano client) == mittha { ferot 111; }
+  ferot 42;
+}

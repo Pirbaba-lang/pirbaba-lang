@@ -1,4 +1,4 @@
-// step36 allocator reuse (rewrites the gap66 arena-leak
+// allocator reuse (rewrites the gap66 arena-leak
 // characterization test, which asserted the leak): std_free returns
 // the block to a free list, std_alloc reuses it zeroed, double-free
 // is rejected with -1, large top blocks shrink brk and regrow to

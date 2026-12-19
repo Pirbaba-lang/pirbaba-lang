@@ -1,4 +1,4 @@
-// Step42 stackless async: poll/waker executor, state-machine suspension.
+// stackless async: poll/waker executor, state-machine suspension.
 // Two spawned tasks interleave deterministically 1,2,3,4 on one thread;
 // a sleeping task does not block a fast task; locals (i64/bool/f64)
 // survive suspension; nested await in a loop; await Task inside async;

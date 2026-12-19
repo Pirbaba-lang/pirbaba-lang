@@ -1,4 +1,4 @@
-// step40: xmm-resident f64 locals, destination-directed expr, fused compare
+// xmm-resident f64 locals, destination-directed expr, fused compare
 shorashori kaj twice(x: doshomik64) -> doshomik64 { dhoro y: doshomik64 = x * 2.0; ferot y; }
 kaj rec(n: songkhya, acc: doshomik64) -> doshomik64 {
   dhoro keep: doshomik64 = acc + 1.0;

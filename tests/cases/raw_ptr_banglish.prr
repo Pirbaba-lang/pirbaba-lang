@@ -1,4 +1,4 @@
-// step41 raw pointer: *bodlano T / *sthir T, onirapod chara deref/arith/cast na.
+// raw pointer: *bodlano T / *sthir T, onirapod chara deref/arith/cast na.
 kathamo jora { ka: songkhya, kha: songkhya }
 kathamo git { man: songkhya, porer: *bodlano git }
 onirapod kaj barao(p: *bodlano songkhya) -> songkhya { *p = *p + 1; ferot *p; }

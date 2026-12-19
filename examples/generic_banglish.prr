@@ -1,4 +1,4 @@
-// Step25 generic collection: vektor<T> / manchitro<K, V>, scalar + struct payload.
+// generic collection: vektor<T> / manchitro<K, V>, scalar + struct payload.
 byabohar std;
 kathamo Bindu { ko: songkhya, kho: songkhya }
 kaj mul() -> songkhya {

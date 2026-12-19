@@ -1091,7 +1091,7 @@ fib single-binary 10.1ms vs gcc 83.9ms; stage1 self
 single-binary 978ms. 1.0 verdict NOT_READY unchanged.
 
 Step49 native TLS 1.3 (2026-12-19): std + registry HTTPS client
-in Pirbaba (std/tls_crypto.prr + tls_x509.prr + tls_core.prr,
+in Pirbaba (std/crypto.prr + x509.prr + tls_core.prr,
 spliced into std/net and stage1 registry; external curl
 transport removed). One suite TLS_CHACHA20_POLY1305_SHA256 +
 X25519, HKDF key schedule, RSA-PSS/ECDSA CertificateVerify,
@@ -1118,7 +1118,7 @@ x25519/secp256r1/secp384r1/x448, HelloRetryRequest, PSK
 resumption (binder finished-key derivation fixed), client
 certificates, OCSP stapling, IPv6/DNS AAAA; TLS 1.2 six
 ECDHE AEAD suites, EMS required. OpenSSL 3.0.13 interop
-harness tests/tls50_interop.js: 25/25 scenarios pass with
+harness tests/tls_interop.js: 25/25 scenarios pass with
 stage0-built client and 25/25 with stage1-built client
 (HRR + resumption observed, wrong-CA/downgrade rejected).
 Binary reusable libraries: publish --prebuilt stores
@@ -1156,3 +1156,26 @@ per-bench/per-run claim). Compile fib single-binary
 single-binary 2148ms this run (1324ms step50/51,
 throttling + larger stage1 source); pirbaba binary
 1806336 bytes. 1.0 verdict NOT_READY unchanged.
+
+Step53 professional naming (2026-12-19): std numbered
+modules folded into proper modules (net/tls/crypto/x509,
+one TlsClient with options/session/client-cert, public
+tls_* 1:1:1, internal crypto_/x509_/tls_core_/net_
+prefixes), numbered/step test and design files renamed
+by feature (docs/design/), README rewritten as
+current-state documentation, step references removed
+from public surface and code comments (ledgers keep
+history). Behavior change: dns_resolve_a/aaaa now
+resolve localhost to 127.0.0.1/::1 like the TLS core.
+Suite 1194/1194, stage2==stage3 asm+ELF byte-identical
+(in suite). bench.sh median-of-21 vs gcc -O2 (VM
+throttled: gcc fib compile 112.0ms): stage0 ratios
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.874/0.991/0.906/0.826/1.126/1.037/0.492/0.933,
+geomean 0.876x; stage1 1.030/0.929/0.929/0.859/0.960/
+0.872/0.563/0.946, geomean 0.874x. Per-bench crossings
+remain (stdlib/threads/fib this run; no per-bench
+claim). Compile fib single-binary 10.4ms vs gcc
+112.0ms this run; stage1 self single-binary 3806ms
+this run (throttling); pirbaba binary 1806336 bytes.
+1.0 verdict NOT_READY unchanged.

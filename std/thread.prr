@@ -3,12 +3,11 @@ use alloc;
 //
 // thread_spawn(worker, arg) is a compiler form (safe context): worker
 // must be a safe fn defined before use taking a scalar (i64/bool/f64)
-// or &T where T: Sync (step46 derived Send/Sync: &Atomic/&Mutex/
+// or &T where T: Sync (derived Send/Sync: &Atomic/&Mutex/
 // &Channel/&i64/&SyncStruct accept, &Cell and &mut reject), -> i64.
 // It returns a control handle i64; store it in Thread.ctl, then
 // thread_join / thread_detach. Honest limits: i64 args can still carry
-// a forged pointer by convention, owner fields are priv (step35;
-// thread_wrap raw-handle bridge remains), detach
+// a forged pointer by convention, owner fields are priv (// thread_wrap raw-handle bridge remains), detach
 // leaks stack+control, mutex unlock is owner-checked (tid word),
 // channel carries i64 only and is bounded, no scoped threads/closures.
 // Atomics are seq-cst intent on x86-64: lock xadd/cmpxchg and xchg
@@ -59,7 +58,7 @@ fn thread_entry(ctl: i64) -> i64 {
     return trap();
   }
 }
-// step48: joined thread blocks (control page + 256KiB stack) are
+// joined thread blocks (control page + 256KiB stack) are
 // cached for reuse (head in runtime cell 4, next ptr in ctl word 9,
 // alloc lock guards the list, cap 8 blocks ~2.1MiB retained) instead
 // of mmap+munmap per spawn/join, like pthread stack caching.
@@ -337,7 +336,7 @@ inline fn channel_len(c: &Channel) -> i64 {
 }
 fn channel_free(c: &mut Channel) -> i64 { let r: i64 = std_free(c.ptr); c.ptr = 0; return r; }
 
-// step36 Drop: Thread detaches (like Rust JoinHandle drop; explicit
+// Drop: Thread detaches (like Rust JoinHandle drop; explicit
 // thread_join first is safe, ctl is zeroed). Atomic/Mutex free their
 // allocation. Channel closes (wakes waiters) but does not free: other
 // threads may still be waking on the buffer; channel_free frees.
@@ -517,7 +516,7 @@ impl Drop for Channel {
 }
 
 // ---- Banglish ----
-// step36 ফেলেদাও: সুতা ছেড়ে দেয়, পরমাণু/তালা মুক্ত, চ্যানেল বন্ধ করে।
+// ফেলেদাও: সুতা ছেড়ে দেয়, পরমাণু/তালা মুক্ত, চ্যানেল বন্ধ করে।
 বাস্তবায়ন ফেলেদাও জন্য সুতা {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = সুতা_ছেড়ে_দাও(আমি); ফেরত 0; }
 }
@@ -690,7 +689,7 @@ kaj channel_mukto(c: &bodlano channel) -> songkhya {
   ferot r;
 }
 
-// step36 FeleDao: suta chere dey, paromanu/tala mukto, channel bondho.
+// FeleDao: suta chere dey, paromanu/tala mukto, channel bondho.
 bastobayon FeleDao jonno suta {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = suta_chere_dao(ami); ferot 0; }
 }

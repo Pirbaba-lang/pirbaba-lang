@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pirbaba 1.0 conformance gate (step32).
+# Pirbaba 1.0 conformance gate .
 # Evidence, not claims: full suite (positive EN/BN/Banglish, reject +
 # runtime-trap in both compilers, bootstrap stage2==stage3 asm+ELF,
 # CLI/targets/LSP, bounded fuzz), then a deeper deterministic fuzz
@@ -13,8 +13,8 @@ SEED=${2:-424242}
 echo "== conformance: full suite =="
 sh tests/run.sh
 
-echo "== conformance: Polonius finite model checker (step48) =="
-sh tests/polonius48.sh
+echo "== conformance: Polonius finite model checker  =="
+sh tests/polonius.sh
 
 echo "== conformance: deep fuzz ($ITERS iterations, seed $SEED) =="
 sh tests/fuzz.sh "$ITERS" "$SEED"

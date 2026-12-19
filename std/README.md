@@ -11,17 +11,17 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | Module | Types | Functions |
 |---|---|---|
 | alloc | — | std_alloc, std_free, std_extend (bump arena over brk, in-place brk-top grow) |
-| io | — | print, println, print_i64, println_i64, eprint, eprintln, print_f64, println_f64, parse_f64 (step38; দশমিক৬৪_ছাপাও/ছাপাও_লাইন/পড়ো, doshomik64_chhapao/chhapao_line/poro) |
+| io | — | print, println, print_i64, println_i64, eprint, eprintln, print_f64, println_f64, parse_f64 (দশমিক৬৪_ছাপাও/ছাপাও_লাইন/পড়ো, doshomik64_chhapao/chhapao_line/poro) |
 | vec | Vec<T> | vec_init/push/get/at/set/len/pop/clear/free + push_ref/get_ref/set_ref/pop_ref (at = bounds-trap, exit 101 OOB) |
-| string | String | string_init/push_str/push_byte/len/byte/eq_str/clear/free, char_count/char_at/push_char + str_char_count/str_char_at (UTF-8, step46b), print_string, println_string |
+| string | String | string_init/push_str/push_byte/len/byte/eq_str/clear/free, char_count/char_at/push_char + str_char_count/str_char_at (UTF-8, ), print_string, println_string |
 | map | Map<K, V> | map_init/put/get/contains/remove/len/free + put_ref/get_ref |
 | box | Box | box_init/get/set/free |
 | file | — | file_write, file_read, file_exists, file_remove |
-| net | TcpListener, TcpStream, UdpSocket, Ipv4Addr, TlsClient | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33); step47: udp_bind/port/connect/send_to/send_to_bytes/recv_from/send/send_bytes/recv/set_timeout_ms/close, dns_parse_ipv4/build_query/build_a_response/parse_a_response/parse_resolv_conf/nameserver/resolve_a/resolve_a_server, tls_supported/record_build/record_parse/build_client_hello/parse_server_hello/parse_alert/probe/connect/connect_ca/connect_host/connect_host_ca/send/send_bytes/recv/error/close (Bangla টিসিপি_*/ইউডিপি_*/ডিএনএস_*/টিএলএস_*, Banglish tcp_*/udp_*/dns_*/tls_*) |
-| thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, step46d derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
-| safety | Pin<P>, PhantomData<T>, PhantomFn<T>, PhantomPinned, Cell<T> | pin_mut/pin_get_mut (Unpin-checked)/pin_as_ref/pin_box_new/pin_box_get, phantom_data/phantom_fn/phantom_pinned, cell_new/get/set (step46d; পিন/ছায়াডেটা/ছায়াকাজ/ছায়াপিন/ঘর, pin/chhaya_data/chhaya_pin/ghor) |
+| net | TcpListener, TcpStream, UdpSocket, Ipv4Addr, TlsClient | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, ); udp_bind/port/connect/send_to/send_to_bytes/recv_from/send/send_bytes/recv/set_timeout_ms/close, dns_parse_ipv4/build_query/build_a_response/parse_a_response/parse_resolv_conf/nameserver/resolve_a/resolve_a_server, tls_supported/record_build/record_parse/build_client_hello/parse_server_hello/parse_alert/probe/connect/connect_ca/connect_host/connect_host_ca/connect6/connect6_ca/send/send_bytes/recv/error/close/dispose + session/client-cert/OCSP/negotiation accessors, ipv6_*/tcp6_*/dns_*_aaaa (Bangla টিসিপি_*/ইউডিপি_*/ডিএনএস_*/টিএলএস_*, Banglish tcp_*/udp_*/dns_*/tls_*) |
+| thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
+| safety | Pin<P>, PhantomData<T>, PhantomFn<T>, PhantomPinned, Cell<T> | pin_mut/pin_get_mut (Unpin-checked)/pin_as_ref/pin_box_new/pin_box_get, phantom_data/phantom_fn/phantom_pinned, cell_new/get/set (পিন/ছায়াডেটা/ছায়াকাজ/ছায়াপিন/ঘর, pin/chhaya_data/chhaya_pin/ghor) |
 
-Owner fields are `priv`/`gopon`/`গোপন` (step35): safe code cannot
+Owner fields are `priv`/`gopon`/`গোপন`: safe code cannot
 forge Vec/Map/String/Box/Thread/Atomic/Mutex/Channel/Tcp*/UdpSocket/TlsClient by writing
 fields. Construct via `vec_new::<T>()`/`ভেক্টর_নতুন::<T>()`/
 `vektor_notun::<T>()`, `map_new::<K, V>()`/`মানচিত্র_নতুন`/
@@ -35,7 +35,7 @@ fields. Construct via `vec_new::<T>()`/`ভেক্টর_নতুন::<T>()`/
 turbofish. `thread_wrap(ctl)`/`সুতা_মোড়ো`/`suta_moro` wraps the raw
 `thread_spawn` handle — the one remaining forge bridge.
 
-Generic collections (step25): `Vec<T>`/`ভেক্টর<T>`/`vektor<T>` and
+Generic collections: `Vec<T>`/`ভেক্টর<T>`/`vektor<T>` and
 `Map<K, V>`/`মানচিত্র<K, V>`/`manchitro<K, V>`. Scalar payloads
 (i64/bool) use the plain API; struct payloads use the ref API
 (`vec_push_ref`/`vec_get_ref`/`vec_set_ref`/`vec_pop_ref`,
@@ -46,39 +46,44 @@ unsafe `ref_addr`/`dhar_thikana`/`ধারের_ঠিকানা`; `cast::<T
 `examples/generic_{en,bn,banglish}.prr`.
 
 Honest limits: Box holds i64, String holds bytes; Vec/Map are generic
-(step25) but map keys are scalar only (i64/bool), struct values need
+ but map keys are scalar only (i64/bool), struct values need
 the ref API, bool payloads use the scalar API, and
 dyn trait objects cannot be collection elements; Map is open-addressing hash;
-allocator (step36) is a free-list + chunk allocator: header per block, std_free validates magic (double-free returns -1), reuse is zeroed, small blocks bump in a 256 KiB chunk, large blocks direct brk (std_extend grows in place at the top, otherwise alloc+copy+free); std owners implement Drop/FeleDao/ফেলেদাও (Vec/Map/String/Box/Atomic/Mutex free at scope exit, Thread detaches, Channel closes, Tcp*/UdpSocket/TlsClient close), explicit *_free optional, forget/bhule_jao/ভুলে_যাও suppresses drop;
+allocator is a free-list + chunk allocator: header per block, std_free validates magic (double-free returns -1), reuse is zeroed, small blocks bump in a 256 KiB chunk, large blocks direct brk (std_extend grows in place at the top, otherwise alloc+copy+free); std owners implement Drop/FeleDao/ফেলেদাও (Vec/Map/String/Box/Atomic/Mutex free at scope exit, Thread detaches, Channel closes, Tcp*/UdpSocket/TlsClient close), explicit *_free optional, forget/bhule_jao/ভুলে_যাও suppresses drop;
 file paths are &str literals (NUL-terminated), errors are Result<i64,i64>
 with negative errno-ish codes; net is blocking IPv4 only (no async/IPv6).
-Step47 net: UDP datagrams (`udp_bind` 0.0.0.0, `udp_send_to`/
+net: UDP datagrams (`udp_bind` 0.0.0.0, `udp_send_to`/
 `udp_recv_from` with `&Ipv4Addr` + port, connected
 `udp_connect`/`udp_send`/`udp_recv`, `udp_set_timeout_ms`;
 recv appends to String, binary-safe `_bytes` variants; if a
 sandbox EPERMs sendto-with-address, `udp_send_to` on an
 unconnected socket falls back to temporary connect+send+
 disconnect on the same fd and re-binds the original port).
-DNS is A-record only over UDP: `dns_build_query`/
-`dns_parse_a_response` (compression-aware, id/rcode checked,
-CNAME answers skipped), `dns_build_a_response` for fake/test
-servers, `dns_resolve_a` via first IPv4 `nameserver` in
-/etc/resolv.conf or `dns_resolve_a_server` explicit server
-(700 ms timeout, 2 attempts); no AAAA, CNAME chasing, TCP
+DNS over UDP: A and AAAA records — `dns_build_query`/
+`dns_parse_a_response`/`dns_build_aaaa_query`/
+`dns_parse_aaaa_response` (compression-aware, id/rcode checked,
+CNAME answers skipped), `dns_build_a_response`/
+`dns_build_aaaa_response` for fake/test servers,
+`dns_resolve_a`/`dns_resolve_aaaa` via first IPv4 `nameserver`
+in /etc/resolv.conf or the `_server` forms with an explicit
+server (700 ms timeout, 2 attempts); no CNAME chasing, TCP
 retry, search domains, caching or DNSSEC.
-TLS (step49+50): native verified TLS 1.3 + TLS 1.2 client —
+TLS: native verified TLS 1.3 + TLS 1.2 client —
 `tls_supported()` is true; `tls_connect` (system CA),
 `tls_connect_ca` (explicit CA file, IP-SAN verify),
 `tls_connect_host`/`tls_connect_host_ca` (DNS A + hostname
 verify), `tls_send`/`tls_send_bytes`/`tls_recv`/`tls_error`/
 `tls_close`, BN `টিএলএস_যোগ*`/`টিএলএস_পাঠাও`/`টিএলএস_নাও`/
 `টিএলএস_বন্ধ`, Banglish `tls_jog*`/`tls_pathao`/`tls_nao`/
-`tls_bondho` (1:1:1). Step50 adds AES-128/256-GCM,
+`tls_bondho` (1:1:1). The client also supports AES-128/256-GCM,
 groups x25519/secp256r1/secp384r1/x448, HelloRetryRequest,
 PSK session resumption, client certificates, OCSP stapling,
 TLS 1.2 six ECDHE AEAD suites (EMS required), IPv6 + DNS
-AAAA, and the `net50` options client (`tls50_*`, trilingual)
-for session/client-cert/OCSP policy. RSA-PSS/ECDSA
+AAAA, and session/client-cert/OCSP policy on the same
+`TlsClient` (`tls_set_session`, `tls_set_client_cert`,
+`tls_set_ocsp_policy`, `tls_negotiated_*`, `tls_resumed`,
+`tls_alert`, `tls_dispose`; `tls_close` keeps options and any
+captured session ticket for the next connect). RSA-PSS/ECDSA
 CertificateVerify, X.509 chain/hostname/validity vs system
 or explicit CA bundle; no early data, no revocation
 fetching, no CT/policy/Ed25519 certs, private-key ops not
@@ -86,12 +91,12 @@ constant-time, fail-closed. Wire helpers
 remain: `tls_record_build`/`tls_record_parse`,
 `tls_build_client_hello`, `tls_parse_server_hello`,
 `tls_parse_alert`, `tls_probe` (unauthenticated — never send
-secrets over it). Internal slices: `tls_crypto.prr`, `tls_crypto50.prr`,
-`tls_x509.prr`, `tls_x50950.prr`, `tls_core.prr`,
-`tls12_core.prr`, `net50.prr` (core also spliced into the
-stage1 registry HTTPS transport).
+secrets over it). Internal modules: `crypto.prr` (hashes,
+AEAD, ECDH, RSA/ECDSA verify+sign), `x509.prr` (DER, chain,
+revocation), `tls.prr` (TLS 1.3 + TLS 1.2 client core, also
+spliced into the stage1 registry HTTPS transport).
 
-Threads (step23): `thread_spawn(worker, arg)` / `suta_chalu` /
+Threads: `thread_spawn(worker, arg)` / `suta_chalu` /
 `সুতা_চালু` is a compiler form in both compilers with a basic
 Send/Sync check — worker must be a safe
 `fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64` defined before use;
@@ -115,11 +120,11 @@ bodies fall back to a normal call). Unsafe builtins gained
 `memcpy`/`memkopi`/`মেমকপি` (forward byte copy, rep movsb) and
 `trap`/`phand`/`ফাঁদ` (exit 101 trap).
 
-Generic std functions cannot carry the inline marker (step25), so
+Generic std functions cannot carry the inline marker, so
 vec/map hot paths are plain calls now; the stdlib bench regressed
 above 1.00x vs gcc-O2 — see BENCH.md for the honest numbers.
 
-## Iterator chain (step46)
+## Iterator chain
 
 `Iterator` / `পুনরাবৃত্তি` / `punorabritti` trait (`Item`/`উপাদান`/`upadan`,
 `next`/`পরবর্তী`/`poroborti`), lazy `RangeIter` (`range_iter`) and

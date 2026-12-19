@@ -1,4 +1,4 @@
-// step36 ফেলেদাও: scope শেষে drop, LIFO + defer, move/return/
+// ফেলেদাও: scope শেষে drop, LIFO + defer, move/return/
 // overwrite/loop/? পথ, nested field, match binding, Vec auto-free।
 ব্যবহার std;
 কাঠামো পাহারা { পরিচয়: সংখ্যা }

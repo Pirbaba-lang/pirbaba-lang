@@ -1,4 +1,4 @@
-// step36 Drop: scope-exit drop, LIFO + defer interleave, move/return/
+// Drop: scope-exit drop, LIFO + defer interleave, move/return/
 // overwrite/break/continue/? paths, nested fields, match binding,
 // std owner (Vec) auto-free + allocator reuse. Sequence log in
 // runtime cell 7: each drop appends its id digit (seq = seq*10+id).

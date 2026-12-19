@@ -7,7 +7,7 @@ as asm/pirbabac.s -o "$TMP/pirbabac.o"
 ld "$TMP/pirbabac.o" -o "$TMP/pirbabac"
 pass=0; fail=0
 for f in examples/*.prr tests/cases/*.prr; do
-  case "$f" in tests/cases/ffi47_*) continue;; esac
+  case "$f" in tests/cases/ffi_*) continue;; esac
   if "$TMP/pirbabac" "$f" "$TMP/out.s" && as "$TMP/out.s" -o "$TMP/out.o" && ld "$TMP/out.o" -o "$TMP/out"; then
     set +e; timeout 5 "$TMP/out"; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok $f"
@@ -53,14 +53,14 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr \
          examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr \
          examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr \
-         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/net47_en.prr tests/cases/net47_bn.prr tests/cases/net47_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/step39_en.prr tests/cases/step39_bn.prr tests/cases/step39_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/step44_en.prr tests/cases/step44_bn.prr tests/cases/step44_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/step46_en.prr tests/cases/step46_bn.prr tests/cases/step46_banglish.prr tests/cases/step46c_en.prr tests/cases/step46c_bn.prr tests/cases/step46c_banglish.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr tests/cases/step46b_en.prr tests/cases/step46b_bn.prr tests/cases/step46b_banglish.prr tests/cases/step46_main_en.prr tests/cases/step46_main_bn.prr tests/cases/step46_main_banglish.prr tests/cases/step46_iter_en.prr tests/cases/step46_iter_bn.prr tests/cases/step46_iter_banglish.prr tests/cases/step46d_en.prr tests/cases/step46d_bn.prr tests/cases/step46d_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr tests/cases/const_cmp_en.prr tests/cases/const_cmp_bn.prr tests/cases/const_cmp_banglish.prr tests/cases/async47_en.prr tests/cases/async47_bn.prr tests/cases/async47_banglish.prr tests/cases/async48_en.prr tests/cases/async48_bn.prr tests/cases/async48_banglish.prr tests/cases/polonius48_en.prr tests/cases/polonius48_bn.prr tests/cases/polonius48_banglish.prr tests/cases/speed48_en.prr tests/cases/speed48_bn.prr tests/cases/speed48_banglish.prr tests/cases/speed48b_en.prr tests/cases/speed48b_bn.prr tests/cases/speed48b_banglish.prr tests/cases/tls49_en.prr tests/cases/tls49_bn.prr tests/cases/tls49_banglish.prr tests/cases/tls50_crypto_en.prr tests/cases/tls50_x509_en.prr tests/cases/tls50_tls12_en.prr tests/cases/tls50_net_en.prr tests/cases/tls50_net_bn.prr tests/cases/tls50_net_banglish.prr tests/cases/prlib_en.prr; do
+         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/generic_traits_en.prr tests/cases/generic_traits_bn.prr tests/cases/generic_traits_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/borrow_cfg_en.prr tests/cases/borrow_cfg_bn.prr tests/cases/borrow_cfg_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/macros_const_en.prr tests/cases/macros_const_bn.prr tests/cases/macros_const_banglish.prr tests/cases/gat_hrtb_patterns_en.prr tests/cases/gat_hrtb_patterns_bn.prr tests/cases/gat_hrtb_patterns_banglish.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr tests/cases/types_tuple_slice_en.prr tests/cases/types_tuple_slice_bn.prr tests/cases/types_tuple_slice_banglish.prr tests/cases/main_result_en.prr tests/cases/main_result_bn.prr tests/cases/main_result_banglish.prr tests/cases/iterator_en.prr tests/cases/iterator_bn.prr tests/cases/iterator_banglish.prr tests/cases/safety_traits_en.prr tests/cases/safety_traits_bn.prr tests/cases/safety_traits_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr tests/cases/const_cmp_en.prr tests/cases/const_cmp_bn.prr tests/cases/const_cmp_banglish.prr tests/cases/async_cancel_select_en.prr tests/cases/async_cancel_select_bn.prr tests/cases/async_cancel_select_banglish.prr tests/cases/async_deep_cancel_en.prr tests/cases/async_deep_cancel_bn.prr tests/cases/async_deep_cancel_banglish.prr tests/cases/polonius_en.prr tests/cases/polonius_bn.prr tests/cases/polonius_banglish.prr tests/cases/codegen_speed_en.prr tests/cases/codegen_speed_bn.prr tests/cases/codegen_speed_banglish.prr tests/cases/codegen_speed_inline_en.prr tests/cases/codegen_speed_inline_bn.prr tests/cases/codegen_speed_inline_banglish.prr tests/cases/tls_client_en.prr tests/cases/tls_client_bn.prr tests/cases/tls_client_banglish.prr tests/cases/crypto_en.prr tests/cases/x509_en.prr tests/cases/tls12_en.prr tests/cases/tls_options_en.prr tests/cases/tls_options_bn.prr tests/cases/tls_options_banglish.prr tests/cases/prlib_en.prr; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
     else fail=$((fail+1)); echo "FAIL stage1 $f exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL stage1 $f compile"; fi
 done
-# ---- step19 mod/use + std under stage0 too (modtest not in cases glob) ----
+# ---- mod/use + std under stage0 too (modtest not in cases glob) ----
 for f in tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/cases/modtest/main_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr; do
   if "$TMP/pirbabac" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
@@ -72,7 +72,7 @@ if "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/stage2.s" && as "$TMP/stage2.s" -
    && "$TMP/pirbabac2" stage1/pirbabac1.prr "$TMP/stage3.s" && cmp "$TMP/stage2.s" "$TMP/stage3.s"; then
   pass=$((pass+1)); echo "ok bootstrap stage2 == stage3 byte-identical"
 else fail=$((fail+1)); echo "FAIL bootstrap stage2/stage3"; fi
-# ---- step10 codegen guards: cmov, guarded idiv, rotation, frameless ----
+# ---- codegen guards: cmov, guarded idiv, rotation, frameless ----
 "$TMP/pirbabac" bench/primes.prr "$TMP/g.s"
 if grep -q 'cmove' "$TMP/g.s" && grep -q 'idiv %ecx' "$TMP/g.s" && grep -q 'jle .Lloop' "$TMP/g.s"; then
   pass=$((pass+1)); echo "ok guard stage0 primes cmov/guarded-idiv/rotation"
@@ -89,7 +89,7 @@ else pass=$((pass+1)); echo "ok guard stage1 fib frameless"; fi
 set +e; timeout 5 "$TMP/g" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 101 ]; then pass=$((pass+1)); echo "ok guard divmod-by-zero traps (101, no SIGFPE)"
 else fail=$((fail+1)); echo "FAIL guard divmod-by-zero exit=$rc"; fi
-# ---- step12 guard: redundant bounds checks eliminated in sort swap ----
+# ---- guard: redundant bounds checks eliminated in sort swap ----
 "$TMP/pirbabac" bench/sort.prr "$TMP/g.s"
 if [ "$(grep -c 'jae .Ltrap101' "$TMP/g.s")" = 2 ]; then
   pass=$((pass+1)); echo "ok guard stage0 sort redundant-bounds (2 checks left)"
@@ -98,7 +98,7 @@ else fail=$((fail+1)); echo "FAIL guard stage0 sort bounds count=$(grep -c 'jae 
 if [ "$(grep -c 'jae .Ltrap101' "$TMP/g.s")" = 4 ]; then
   pass=$((pass+1)); echo "ok guard stage1 sort redundant-bounds (4 checks left)"
 else fail=$((fail+1)); echo "FAIL guard stage1 sort bounds count=$(grep -c 'jae .Ltrap101' "$TMP/g.s")"; fi
-# ---- step14 guard: provably-safe overflow checks elided in hot loops ----
+# ---- guard: provably-safe overflow checks elided in hot loops ----
 for comp in pirbabac pirbabac1; do
   "$TMP/$comp" bench/matrix.prr "$TMP/g.s"
   if [ "$(grep -c 'jo .Ltrap101' "$TMP/g.s")" = 0 ]; then
@@ -109,23 +109,23 @@ for comp in pirbabac pirbabac1; do
     pass=$((pass+1)); echo "ok guard $comp sort overflow-elided (2 cold jo left)"
   else fail=$((fail+1)); echo "FAIL guard $comp sort jo count=$(grep -c 'jo .Ltrap101' "$TMP/g.s")"; fi
 done
-# ---- step40 guard: f64 locals xmm-resident, destination-directed, fused cmp ----
+# ---- guard: f64 locals xmm-resident, destination-directed, fused cmp ----
 for comp in pirbabac pirbabac1; do
   "$TMP/$comp" bench/float.prr "$TMP/g.s"
   if grep -Eq 'mulsd %xmm[0-9]+,%xmm(8|9|1[0-5])' "$TMP/g.s" && grep -Eq 'addsd %xmm[0-9]+,%xmm(8|9|1[0-5])' "$TMP/g.s" && grep -q 'ucomisd' "$TMP/g.s" && ! grep -q 'seta %al' "$TMP/g.s"; then
     pass=$((pass+1)); echo "ok guard $comp float xmm-resident destination-directed fused-cmp"
   else fail=$((fail+1)); echo "FAIL guard $comp float xmm codegen"; fi
 done
-# ---- step42 guard: stackless async state machine in both compilers ----
+# ---- guard: stackless async state machine in both compilers ----
 for comp in pirbabac pirbabac1; do
   "$TMP/$comp" tests/cases/async_stackless_en.prr "$TMP/g.s"
   if grep -q '\.Laresume_' "$TMP/g.s" && grep -q 'jne \.Laready_' "$TMP/g.s" && grep -q '\.Ladisp_' "$TMP/g.s"; then
     pass=$((pass+1)); echo "ok guard $comp stackless async resume/dispatch"
   else fail=$((fail+1)); echo "FAIL guard $comp stackless async codegen"; fi
 done
-# ---- step16 single binary: own assembler/ELF, no as/ld ----
+# ---- single binary: own assembler/ELF, no as/ld ----
 # pirbabac1 compiles .prr straight to ELF executable (output not .s)
-         for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/closure48_en.prr tests/cases/closure48_std_en.prr tests/cases/closure48_bn.prr tests/cases/closure48_banglish.prr tests/cases/async_lazy.prr bench/async.prr tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/net47_en.prr tests/cases/net47_bn.prr tests/cases/net47_banglish.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/step39_en.prr tests/cases/step39_bn.prr tests/cases/step39_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/step46_en.prr tests/cases/step46_bn.prr tests/cases/step46_banglish.prr tests/cases/step46c_en.prr tests/cases/step46c_bn.prr tests/cases/step46c_banglish.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr tests/cases/step46b_en.prr tests/cases/step46b_bn.prr tests/cases/step46b_banglish.prr tests/cases/step46_main_en.prr tests/cases/step46_main_bn.prr tests/cases/step46_main_banglish.prr tests/cases/step46_iter_en.prr tests/cases/step46_iter_bn.prr tests/cases/step46_iter_banglish.prr tests/cases/step46d_en.prr tests/cases/step46d_bn.prr tests/cases/step46d_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr tests/cases/const_cmp_en.prr tests/cases/const_cmp_bn.prr tests/cases/const_cmp_banglish.prr tests/cases/async47_en.prr tests/cases/async47_bn.prr tests/cases/async47_banglish.prr tests/cases/async48_en.prr tests/cases/async48_bn.prr tests/cases/async48_banglish.prr tests/cases/polonius48_en.prr tests/cases/polonius48_bn.prr tests/cases/polonius48_banglish.prr tests/cases/tls49_en.prr tests/cases/tls49_bn.prr tests/cases/tls49_banglish.prr tests/cases/tls50_crypto_en.prr tests/cases/tls50_x509_en.prr tests/cases/tls50_tls12_en.prr tests/cases/tls50_net_en.prr tests/cases/tls50_net_bn.prr tests/cases/tls50_net_banglish.prr tests/cases/prlib_en.prr; do
+         for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr bench/fib.prr bench/matrix.prr bench/sort.prr bench/primes.prr tests/cases/string_en.prr tests/cases/option_result.prr tests/cases/generics_en.prr tests/cases/generics_bn.prr tests/cases/generics_banglish.prr tests/cases/nll_en.prr tests/cases/defer_en.prr tests/cases/move_en.prr tests/cases/lifetime_en.prr examples/std_en.prr examples/std_bn.prr examples/std_banglish.prr tests/cases/trait_en.prr tests/cases/trait_bn.prr tests/cases/trait_banglish.prr examples/thread_en.prr examples/thread_bn.prr examples/thread_banglish.prr examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/closure_capture_full_en.prr tests/cases/closure_capture_full_std_en.prr tests/cases/closure_capture_full_bn.prr tests/cases/closure_capture_full_banglish.prr tests/cases/async_lazy.prr bench/async.prr tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/generic_traits_en.prr tests/cases/generic_traits_bn.prr tests/cases/generic_traits_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/macros_const_en.prr tests/cases/macros_const_bn.prr tests/cases/macros_const_banglish.prr tests/cases/gat_hrtb_patterns_en.prr tests/cases/gat_hrtb_patterns_bn.prr tests/cases/gat_hrtb_patterns_banglish.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr tests/cases/types_tuple_slice_en.prr tests/cases/types_tuple_slice_bn.prr tests/cases/types_tuple_slice_banglish.prr tests/cases/main_result_en.prr tests/cases/main_result_bn.prr tests/cases/main_result_banglish.prr tests/cases/iterator_en.prr tests/cases/iterator_bn.prr tests/cases/iterator_banglish.prr tests/cases/safety_traits_en.prr tests/cases/safety_traits_bn.prr tests/cases/safety_traits_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr tests/cases/const_cmp_en.prr tests/cases/const_cmp_bn.prr tests/cases/const_cmp_banglish.prr tests/cases/async_cancel_select_en.prr tests/cases/async_cancel_select_bn.prr tests/cases/async_cancel_select_banglish.prr tests/cases/async_deep_cancel_en.prr tests/cases/async_deep_cancel_bn.prr tests/cases/async_deep_cancel_banglish.prr tests/cases/polonius_en.prr tests/cases/polonius_bn.prr tests/cases/polonius_banglish.prr tests/cases/tls_client_en.prr tests/cases/tls_client_bn.prr tests/cases/tls_client_banglish.prr tests/cases/crypto_en.prr tests/cases/x509_en.prr tests/cases/tls12_en.prr tests/cases/tls_options_en.prr tests/cases/tls_options_bn.prr tests/cases/tls_options_banglish.prr tests/cases/prlib_en.prr; do
   if env -i "$TMP/pirbabac1" "$f" "$TMP/elf_out"; then
     set +e; timeout 5 "$TMP/elf_out" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary $f"
@@ -144,7 +144,7 @@ if env -i "$TMP/pirbaba" examples/struct_bn.prr "$TMP/elf_out"; then
   if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok single-binary pirbaba struct_bn"
   else fail=$((fail+1)); echo "FAIL single-binary pirbaba struct_bn exit=$rc"; fi
 else fail=$((fail+1)); echo "FAIL single-binary pirbaba struct_bn compile"; fi
-# ---- step24 CLI: version/build/run/test/check/fmt + manifest ----
+# ---- CLI: version/build/run/test/check/fmt + manifest ----
 if "$TMP/pirbaba" version | grep -q '^pirbaba '; then pass=$((pass+1)); echo "ok cli version"
 else fail=$((fail+1)); echo "FAIL cli version"; fi
 mkdir -p "$TMP/proj"
@@ -173,7 +173,7 @@ if (cd examples/hello && "$TMP/pirbaba" build >/dev/null && ./hello >/dev/null; 
   pass=$((pass+1)); echo "ok cli hello example"; rm -f examples/hello/hello
 else fail=$((fail+1)); echo "FAIL cli hello"; rm -f examples/hello/hello; fi
 
-# ---- step25 CLI trilingual: Banglish + Bangla commands/messages ----
+# ---- CLI trilingual: Banglish + Bangla commands/messages ----
 for spec in "shongskoron sahajjo banao chalao porikkha jachai sajao" "সংস্করণ সাহায্য বানাও চালাও পরীক্ষা যাচাই সাজাও"; do
   set -- $spec
   if "$TMP/pirbaba" "$1" | grep -q '^pirbaba ' && "$TMP/pirbaba" "$2" >/dev/null; then
@@ -202,7 +202,7 @@ if "$TMP/pirbaba" jachai examples/dyn_en.prr | grep -q 'jachai: thik ache' \
   pass=$((pass+1)); echo "ok cli localized messages"
 else fail=$((fail+1)); echo "FAIL cli localized messages"; fi
 
-# ---- step26 ARM64 + Wasm backends (subset, trilingual CLI) ----
+# ---- ARM64 + Wasm backends (subset, trilingual CLI) ----
 for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do
   if "$TMP/pirbaba" --target wasm "$f" "$TMP/t.wasm" && [ "$(od -An -tx1 -N4 "$TMP/t.wasm" | tr -d ' \n')" = "0061736d" ]; then
     if command -v node >/dev/null 2>&1; then
@@ -231,7 +231,7 @@ set +e; "$TMP/pirbaba" --target riscv examples/target_en.prr "$TMP/t.out" 2>/dev
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok target unknown rejected"
 else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
 
-# ---- step31 Windows PE/COFF + macOS Mach-O (subset, header-verified) ----
+# ---- Windows PE/COFF + macOS Mach-O (subset, header-verified) ----
 for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do
   if "$TMP/pirbaba" --target windows "$f" "$TMP/t.exe" \
      && [ "$(od -An -tx1 -N2 "$TMP/t.exe" | tr -d ' \n')" = "4d5a" ] \
@@ -265,7 +265,7 @@ ROOT=$PWD
 if (cd "$TMP/winproj" && "$TMP/pirbaba" --target windows "$ROOT/examples/target_en.prr" && test -f a.exe); then
   pass=$((pass+1)); echo "ok windows default output a.exe"
 else fail=$((fail+1)); echo "FAIL windows default output"; fi
-# ---- step43 package registry: deps/lockfile/local registry trilingual ----
+# ---- package registry: deps/lockfile/local registry trilingual ----
 mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
 printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"
 printf 'fn bar_value() -> i64 { return 2; }\n' > "$TMP/reg/bar/src/lib.prr"
@@ -337,7 +337,7 @@ set +e; (cd "$TMP/reg/app" && "$TMP/pirbaba" add 'nosuchpkg@^1.0.0' --registry .
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry unknown package add rejected"
 else fail=$((fail+1)); echo "FAIL registry unknown add rc=$rc"; fi
 
-# ---- step47 registry signing + yank (local) ----
+# ---- registry signing + yank (local) ----
 mkdir -p "$TMP/reg/sigpkg/src" "$TMP/reg/sigapp" "$TMP/reg/sigapp2"
 printf '[package]\nname = "sigpkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/sigpkg/pirbaba.toml"
 printf 'fn sig_value() -> i64 { return 42; }\n' > "$TMP/reg/sigpkg/src/lib.prr"
@@ -392,7 +392,7 @@ if "$TMP/pirbaba" help | grep -q 'yank|unyank' && "$TMP/pirbaba" sahajjo | grep 
    && "$TMP/pirbaba" সাহায্য | grep -q 'বাতিল|বাতিল_তোলো'; then
   pass=$((pass+1)); echo "ok registry yank/unyank trilingual help"
 else fail=$((fail+1)); echo "FAIL registry yank help"; fi
-# ---- step51 binary reusable libraries (prebuilt .prlib) ----
+# ---- binary reusable libraries (prebuilt .prlib) ----
 mkdir -p "$TMP/reg/mathlib/src" "$TMP/reg/papp"
 printf '[package]\nname = "mathlib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/mathlib/pirbaba.toml"
 printf 'fn add2(a: i64, b: i64) -> i64 { return a + b; }\nfn answer() -> i64 { return add2(40, 2); }\nfn greet(s: &str) -> i64 { return s.len(); }\nfn half(x: f64) -> f64 { return x / 2.0; }\n' > "$TMP/reg/mathlib/src/lib.prr"
@@ -455,7 +455,7 @@ if [ "$rc" = 1 ] && test -f "$TMP/reg/registry/badlib/1.0.0/src/lib.prr" \
    && test ! -f "$TMP/reg/registry/badlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib"; then
   pass=$((pass+1)); echo "ok prebuilt ineligible surface (decl) source-only honest fail"
 else fail=$((fail+1)); echo "FAIL prebuilt ineligible rc=$rc"; fi
-# ---- step52 binary Phase B: own ET_REL linker, generics/struct/enum/
+# ---- binary Phase B: own ET_REL linker, generics/struct/enum/
 # trait prebuilt, lockfile pin + artifact signature, HTTP prebuilt ----
 mkdir -p "$TMP/reg/geolib/src" "$TMP/reg/gapp/src"
 printf '[package]\nname = "geolib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/geolib/pirbaba.toml"
@@ -515,8 +515,8 @@ if (cd "$TMP/reg/geolib" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba"
    && test -f "$GEOLIB" && test -f "$GEOLIB.signature" \
    && "$TMP/pirbaba" inspect "$GEOLIB" | grep -q '^checksum=sha256:[0-9a-f]*$' \
    && "$TMP/pirbaba" inspect "$GEOLIB" | grep -q '^signature=hmac-sha256:[0-9a-f]*$'; then
-  pass=$((pass+1)); echo "ok step52 generics/struct/enum/trait prebuilt publish signed (env -i, no cc) + inspect checksum/signature"
-else fail=$((fail+1)); echo "FAIL step52 geolib publish"; fi
+  pass=$((pass+1)); echo "ok generics/struct/enum/trait prebuilt publish signed (env -i, no cc) + inspect checksum/signature"
+else fail=$((fail+1)); echo "FAIL geolib publish"; fi
 if (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add geolib --registry ../registry >"$TMP/reg/gadd.out") \
    && grep -q 'signature verified' "$TMP/reg/gadd.out" \
    && grep -q '^prebuilt_target = "x86_64-linux-elf"$' "$TMP/reg/gapp/pirbaba.lock" \
@@ -527,18 +527,18 @@ if (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" a
    && grep -q "$(sha256sum "$GEOLIB" | cut -d' ' -f1)" "$TMP/reg/gapp/pirbaba.lock" \
    && (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
   set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
-  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 lockfile pins prebuilt checksum/signature/target/abi/compiler, build exit 42"
-  else fail=$((fail+1)); echo "FAIL step52 gapp exit=$rc"; fi
-else fail=$((fail+1)); echo "FAIL step52 gapp add/lock"; cat "$TMP/reg/gadd.out" 2>/dev/null; fi
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok lockfile pins prebuilt checksum/signature/target/abi/compiler, build exit 42"
+  else fail=$((fail+1)); echo "FAIL gapp exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL gapp add/lock"; cat "$TMP/reg/gadd.out" 2>/dev/null; fi
 printf 'fn broken( {\n' > "$TMP/reg/gapp/vendor/geolib/src/lib.prr"
 if (cd "$TMP/reg/gapp" && rm -f gapp && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
   set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
-  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 mixed prebuilt no-rebuild: broken vendor source builds exit 42 (no cc)"
-  else fail=$((fail+1)); echo "FAIL step52 mixed no-rebuild exit=$rc"; fi
-else fail=$((fail+1)); echo "FAIL step52 mixed no-rebuild build"; fi
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok mixed prebuilt no-rebuild: broken vendor source builds exit 42 (no cc)"
+  else fail=$((fail+1)); echo "FAIL mixed no-rebuild exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL mixed no-rebuild build"; fi
 set +e; (cd "$TMP/reg/gapp" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
-if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok step52 wrong signing key fetch rejected (source+prebuilt signature)"
-else fail=$((fail+1)); echo "FAIL step52 wrong key rc=$rc"; fi
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok wrong signing key fetch rejected (source+prebuilt signature)"
+else fail=$((fail+1)); echo "FAIL wrong key rc=$rc"; fi
 # lock-pin tamper: replace registry+vendor artifact with another valid
 # artifact (mathlib) -> whole-file checksum != lock pin, reason 8
 cp "$TMP/reg/registry/mathlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" "$TMP/reg/geolib-good.prlib"
@@ -549,13 +549,13 @@ cp "$TMP/reg/geolib/src/lib.prr" "$TMP/reg/gapp/vendor/geolib/src/lib.prr"
 if (cd "$TMP/reg/gapp" && rm -f gapp && "$TMP/pirbaba" build >"$TMP/reg/gpin.out" 2>/dev/null) \
    && grep -q 'prebuilt fallback, reason 4' "$TMP/reg/gpin.out"; then
   set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
-  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 swapped artifact rejected by identity/pin, source fallback exit 42"
-  else fail=$((fail+1)); echo "FAIL step52 pin swap exit=$rc"; fi
-else fail=$((fail+1)); echo "FAIL step52 pin swap"; cat "$TMP/reg/gpin.out" 2>/dev/null; fi
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok swapped artifact rejected by identity/pin, source fallback exit 42"
+  else fail=$((fail+1)); echo "FAIL pin swap exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL pin swap"; cat "$TMP/reg/gpin.out" 2>/dev/null; fi
 cp "$TMP/reg/geolib-orig.prlib" "$GEOLIB"
 set +e; (cd "$TMP/reg/gapp" && "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
-if [ "$rc" = 0 ]; then pass=$((pass+1)); echo "ok step52 restored artifact fetches against lock pin"
-else fail=$((fail+1)); echo "FAIL step52 restore fetch rc=$rc"; fi
+if [ "$rc" = 0 ]; then pass=$((pass+1)); echo "ok restored artifact fetches against lock pin"
+else fail=$((fail+1)); echo "FAIL restore fetch rc=$rc"; fi
 # own ET_REL emitter + linker: --obj, --link *.o, duplicate/unresolved/
 # malformed object diagnostics, all without cc
 mkdir -p "$TMP/reg/link"
@@ -564,9 +564,9 @@ printf 'decl unsafe fn helper() -> i64;\nfn main() -> i64 { unsafe { return help
 if env -i "$TMP/pirbaba" build --obj "$TMP/reg/link/helper.prr" "$TMP/reg/link/helper.o" \
    && env -i "$TMP/pirbaba" build "$TMP/reg/link/main.prr" "$TMP/reg/link/app" --link "$TMP/reg/link/helper.o"; then
   set +e; "$TMP/reg/link/app"; rc=$?; set -e
-  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 own ET_REL --obj + --link *.o own linker exit 42 (env -i, no cc)"
-  else fail=$((fail+1)); echo "FAIL step52 own link exit=$rc"; fi
-else fail=$((fail+1)); echo "FAIL step52 own link build"; fi
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok own ET_REL --obj + --link *.o own linker exit 42 (env -i, no cc)"
+  else fail=$((fail+1)); echo "FAIL own link exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL own link build"; fi
 printf 'fn helper() -> i64 { return 1; }\nfn main() -> i64 { return helper(); }\n' > "$TMP/reg/link/dup.prr"
 set +e; env -i "$TMP/pirbaba" build "$TMP/reg/link/dup.prr" "$TMP/reg/link/dup" --link "$TMP/reg/link/helper.o" >"$TMP/reg/link/dup.out" 2>&1; rc=$?; set -e
 printf 'decl unsafe fn nosuchfn() -> i64;\nfn main() -> i64 { unsafe { return nosuchfn(); } }\n' > "$TMP/reg/link/unres.prr"
@@ -577,8 +577,8 @@ if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && [ "$rc3" = 1 ] \
    && grep -q 'linker error' "$TMP/reg/link/dup.out" \
    && grep -q 'linker error' "$TMP/reg/link/unres.out" \
    && grep -q 'linker error' "$TMP/reg/link/bad.out"; then
-  pass=$((pass+1)); echo "ok step52 own linker duplicate/unresolved/malformed ET_REL clean trilingual errors"
-else fail=$((fail+1)); echo "FAIL step52 linker errors rc=$rc/$rc2/$rc3"; cat "$TMP/reg/link/dup.out" "$TMP/reg/link/unres.out" "$TMP/reg/link/bad.out" 2>/dev/null; fi
+  pass=$((pass+1)); echo "ok own linker duplicate/unresolved/malformed ET_REL clean trilingual errors"
+else fail=$((fail+1)); echo "FAIL linker errors rc=$rc/$rc2/$rc3"; cat "$TMP/reg/link/dup.out" "$TMP/reg/link/unres.out" "$TMP/reg/link/bad.out" 2>/dev/null; fi
 # HTTP registry prebuilt: signed publish, add/build, add-to-existing
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/hgeolib/src" "$TMP/reg/hgapp/src" "$TMP/reg/hmath/src" "$TMP/reg/hmapp/src"
@@ -600,18 +600,18 @@ if command -v node >/dev/null 2>&1; then
      && grep -q 'signature verified' "$TMP/reg/hgadd.out" \
      && (cd "$TMP/reg/hgapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
     set +e; "$TMP/reg/hgapp/gapp"; rc=$?; set -e
-    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 http prebuilt signed publish/add/build exit 42, lock pinned"
-    else fail=$((fail+1)); echo "FAIL step52 http prebuilt exit=$rc"; fi
-  else fail=$((fail+1)); echo "FAIL step52 http prebuilt"; cat "$TMP/reg/hgadd.out" "$TMP/reg/hprl.log" 2>/dev/null; fi
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http prebuilt signed publish/add/build exit 42, lock pinned"
+    else fail=$((fail+1)); echo "FAIL http prebuilt exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http prebuilt"; cat "$TMP/reg/hgadd.out" "$TMP/reg/hprl.log" 2>/dev/null; fi
   printf 'fn broken( {\n' > "$TMP/reg/hgapp/vendor/geolib/src/lib.prr"
   if (cd "$TMP/reg/hgapp" && rm -f gapp && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
     set +e; "$TMP/reg/hgapp/gapp"; rc=$?; set -e
-    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 http prebuilt no-rebuild broken vendor source exit 42"
-    else fail=$((fail+1)); echo "FAIL step52 http no-rebuild exit=$rc"; fi
-  else fail=$((fail+1)); echo "FAIL step52 http no-rebuild build"; fi
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http prebuilt no-rebuild broken vendor source exit 42"
+    else fail=$((fail+1)); echo "FAIL http no-rebuild exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http no-rebuild build"; fi
   set +e; (cd "$TMP/reg/hgeolib" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --prebuilt --registry "$PURL" >/dev/null 2>&1); rc=$?; set -e
-  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok step52 http duplicate prebuilt publish rejected"
-  else fail=$((fail+1)); echo "FAIL step52 http duplicate rc=$rc"; fi
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http duplicate prebuilt publish rejected"
+  else fail=$((fail+1)); echo "FAIL http duplicate rc=$rc"; fi
   if (cd "$TMP/reg/hmath" && "$TMP/pirbaba" publish --registry "$PURL" >/dev/null) \
      && (cd "$TMP/reg/hmapp" && "$TMP/pirbaba" add hmath --registry "$PURL" >/dev/null) \
      && ! grep -q '^prebuilt_' "$TMP/reg/hmapp/pirbaba.lock" \
@@ -622,13 +622,13 @@ if command -v node >/dev/null 2>&1; then
     printf 'fn broken( {\n' > "$TMP/reg/hmapp/vendor/hmath/src/lib.prr"
     if (cd "$TMP/reg/hmapp" && rm -f hmapp && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
       set +e; "$TMP/reg/hmapp/hmapp"; rc=$?; set -e
-      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 http add-prebuilt-to-existing + update pins lock, no-rebuild exit 42"
-      else fail=$((fail+1)); echo "FAIL step52 http add-existing exit=$rc"; fi
-    else fail=$((fail+1)); echo "FAIL step52 http add-existing build"; fi
-  else fail=$((fail+1)); echo "FAIL step52 http add-existing"; cat "$TMP/reg/hmadd.out" 2>/dev/null; fi
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http add-prebuilt-to-existing + update pins lock, no-rebuild exit 42"
+      else fail=$((fail+1)); echo "FAIL http add-existing exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL http add-existing build"; fi
+  else fail=$((fail+1)); echo "FAIL http add-existing"; cat "$TMP/reg/hmadd.out" 2>/dev/null; fi
   kill "$SRV" 2>/dev/null || true
-else pass=$((pass+1)); echo "ok step52 http prebuilt skipped (no node)"; fi
-# ---- step47 HTTP registry (loopback fixture, no external network) ----
+else pass=$((pass+1)); echo "ok http prebuilt skipped (no node)"; fi
+# ---- HTTP registry (loopback fixture, no external network) ----
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/httpbar/src" "$TMP/reg/httppkg/src" "$TMP/reg/happ" "$TMP/reg/happ2"
   printf '[package]\nname = "httpbar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/httpbar/pirbaba.toml"
@@ -690,7 +690,7 @@ if command -v node >/dev/null 2>&1; then
 else pass=$((pass+1)); echo "ok http registry skipped (no node)"; fi
 
 
-# ---- step48 registry owners (local) + auth/https ----
+# ---- registry owners (local) + auth/https ----
 mkdir -p "$TMP/reg/ownpkg/src" "$TMP/reg/ownapp"
 printf '[package]\nname = "ownpkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/ownpkg/pirbaba.toml"
 printf 'fn own_value() -> i64 { return 42; }\n' > "$TMP/reg/ownpkg/src/lib.prr"
@@ -776,7 +776,7 @@ bob" ] \
     else fail=$((fail+1)); echo "FAIL http auth app exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL http auth fetch/owners flow"; cat "$TMP/reg/auth5.err"; fi
   kill "$SRV" 2>/dev/null || true
-  # ---- step49 https registry (native TLS 1.3, self-signed fixture CA) ----
+  # ---- https registry (native TLS 1.3, self-signed fixture CA) ----
   if command -v openssl >/dev/null 2>&1; then
     mkdir -p "$TMP/reg/tlspkg/src" "$TMP/reg/tlsapp"
     printf '[package]\nname = "tlspkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/tlspkg/pirbaba.toml"
@@ -814,41 +814,41 @@ bob" ] \
       pass=$((pass+1)); echo "ok https unreadable CA bundle honest error"
     else fail=$((fail+1)); echo "FAIL https CA unreadable rc=$rc"; cat "$TMP/reg/tls3.err"; fi
     kill "$SRV" 2>/dev/null || true
-    # ---- step49 std TLS 1.3 handshake: RSA chain + EC leaf, trilingual ----
-    mkdir -p "$TMP/tls49"
-    openssl req -x509 -newkey rsa:2048 -keyout "$TMP/tls49/root-key.pem" -out "$TMP/tls49/root.pem" \
+    # ---- std TLS 1.3 handshake: RSA chain + EC leaf, trilingual ----
+    mkdir -p "$TMP/tls"
+    openssl req -x509 -newkey rsa:2048 -keyout "$TMP/tls/root-key.pem" -out "$TMP/tls/root.pem" \
       -days 2 -nodes -subj '/CN=Pirbaba Test Root' -addext 'basicConstraints=critical,CA:TRUE' \
       -addext 'keyUsage=critical,keyCertSign,cRLSign' >/dev/null 2>&1
-    openssl req -newkey rsa:2048 -keyout "$TMP/tls49/leaf-key.pem" -out "$TMP/tls49/leaf.csr" \
+    openssl req -newkey rsa:2048 -keyout "$TMP/tls/leaf-key.pem" -out "$TMP/tls/leaf.csr" \
       -nodes -subj '/CN=localhost' >/dev/null 2>&1
-    printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$TMP/tls49/leaf.ext"
-    openssl x509 -req -in "$TMP/tls49/leaf.csr" -CA "$TMP/tls49/root.pem" -CAkey "$TMP/tls49/root-key.pem" \
-      -CAcreateserial -days 2 -extfile "$TMP/tls49/leaf.ext" -out "$TMP/tls49/leaf.pem" >/dev/null 2>&1
-    cat "$TMP/tls49/leaf.pem" "$TMP/tls49/root.pem" > "$TMP/tls49/chain.pem"
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout "$TMP/tls49/ec-key.pem" \
-      -out "$TMP/tls49/ec.csr" -nodes -subj '/CN=localhost' >/dev/null 2>&1
-    openssl x509 -req -in "$TMP/tls49/ec.csr" -CA "$TMP/tls49/root.pem" -CAkey "$TMP/tls49/root-key.pem" \
-      -CAcreateserial -days 2 -extfile "$TMP/tls49/leaf.ext" -out "$TMP/tls49/ec-leaf.pem" >/dev/null 2>&1
-    cat "$TMP/tls49/ec-leaf.pem" "$TMP/tls49/root.pem" > "$TMP/tls49/ec-chain.pem"
-    cat > "$TMP/tls49/server.js" <<'EOF'
+    printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$TMP/tls/leaf.ext"
+    openssl x509 -req -in "$TMP/tls/leaf.csr" -CA "$TMP/tls/root.pem" -CAkey "$TMP/tls/root-key.pem" \
+      -CAcreateserial -days 2 -extfile "$TMP/tls/leaf.ext" -out "$TMP/tls/leaf.pem" >/dev/null 2>&1
+    cat "$TMP/tls/leaf.pem" "$TMP/tls/root.pem" > "$TMP/tls/chain.pem"
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout "$TMP/tls/ec-key.pem" \
+      -out "$TMP/tls/ec.csr" -nodes -subj '/CN=localhost' >/dev/null 2>&1
+    openssl x509 -req -in "$TMP/tls/ec.csr" -CA "$TMP/tls/root.pem" -CAkey "$TMP/tls/root-key.pem" \
+      -CAcreateserial -days 2 -extfile "$TMP/tls/leaf.ext" -out "$TMP/tls/ec-leaf.pem" >/dev/null 2>&1
+    cat "$TMP/tls/ec-leaf.pem" "$TMP/tls/root.pem" > "$TMP/tls/ec-chain.pem"
+    cat > "$TMP/tls/server.js" <<'EOF'
 const https = require('https'), fs = require('fs');
 const s = https.createServer({key: fs.readFileSync(process.argv[2]), cert: fs.readFileSync(process.argv[3])},
   (req, res) => { res.writeHead(200, {'Content-Length': 5}); res.end('hello'); });
 s.listen(0, '127.0.0.1', () => fs.writeFileSync(process.argv[4], String(s.address().port)));
 EOF
     for variant in rsa ec; do
-      if [ "$variant" = rsa ]; then SKEY="$TMP/tls49/leaf-key.pem"; SCERT="$TMP/tls49/chain.pem";
-      else SKEY="$TMP/tls49/ec-key.pem"; SCERT="$TMP/tls49/ec-chain.pem"; fi
-      rm -f "$TMP/tls49/port"
-      node "$TMP/tls49/server.js" "$SKEY" "$SCERT" "$TMP/tls49/port" >"$TMP/tls49/srv.log" 2>&1 &
+      if [ "$variant" = rsa ]; then SKEY="$TMP/tls/leaf-key.pem"; SCERT="$TMP/tls/chain.pem";
+      else SKEY="$TMP/tls/ec-key.pem"; SCERT="$TMP/tls/ec-chain.pem"; fi
+      rm -f "$TMP/tls/port"
+      node "$TMP/tls/server.js" "$SKEY" "$SCERT" "$TMP/tls/port" >"$TMP/tls/srv.log" 2>&1 &
       SRV=$!
-      i=0; while [ ! -f "$TMP/tls49/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-      TPORT=$(cat "$TMP/tls49/port")
-      cat > "$TMP/tls49/prog_en.prr" <<EOF
+      i=0; while [ ! -f "$TMP/tls/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+      TPORT=$(cat "$TMP/tls/port")
+      cat > "$TMP/tls/prog_en.prr" <<EOF
 use std;
 fn main() -> i64 {
   let mut client: TlsClient = tls_client_new();
-  if tls_connect_host_ca(&mut client, "localhost", $TPORT, "$TMP/tls49/root.pem") == false { return 10; }
+  if tls_connect_host_ca(&mut client, "localhost", $TPORT, "$TMP/tls/root.pem") == false { return 10; }
   let s: Result<i64, i64> = tls_send(&client, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
   match s { Ok(n) => { }, Err(e) => { return 20; } }
   let mut out: String = string_new();
@@ -863,31 +863,31 @@ fn main() -> i64 {
   let c: bool = tls_close(&mut client);
   let mut bad: TlsClient = tls_client_new();
   let loopback: Ipv4Addr = ipv4_new(127, 0, 0, 1);
-  if tls_connect_ca(&mut bad, &loopback, $TPORT, "$TMP/tls49/root.pem") == true { return 50; }
+  if tls_connect_ca(&mut bad, &loopback, $TPORT, "$TMP/tls/root.pem") == true { return 50; }
   return 42;
 }
 EOF
-      "$TMP/pirbabac" "$TMP/tls49/prog_en.prr" "$TMP/tls49/prog.s" && as "$TMP/tls49/prog.s" -o "$TMP/tls49/prog.o" && ld "$TMP/tls49/prog.o" -o "$TMP/tls49/prog0"
-      set +e; timeout 20 "$TMP/tls49/prog0"; rc=$?; set -e
-      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok std tls49 $variant chain handshake+echo+wrong-host reject (stage0)"
-      else fail=$((fail+1)); echo "FAIL std tls49 $variant stage0 exit=$rc"; cat "$TMP/tls49/srv.log"; fi
-      "$TMP/pirbaba" "$TMP/tls49/prog_en.prr" "$TMP/tls49/prog1"
-      set +e; timeout 20 "$TMP/tls49/prog1"; rc=$?; set -e
-      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok std tls49 $variant chain handshake+echo+wrong-host reject (stage1)"
-      else fail=$((fail+1)); echo "FAIL std tls49 $variant stage1 exit=$rc"; fi
+      "$TMP/pirbabac" "$TMP/tls/prog_en.prr" "$TMP/tls/prog.s" && as "$TMP/tls/prog.s" -o "$TMP/tls/prog.o" && ld "$TMP/tls/prog.o" -o "$TMP/tls/prog0"
+      set +e; timeout 20 "$TMP/tls/prog0"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok std tls $variant chain handshake+echo+wrong-host reject (stage0)"
+      else fail=$((fail+1)); echo "FAIL std tls $variant stage0 exit=$rc"; cat "$TMP/tls/srv.log"; fi
+      "$TMP/pirbaba" "$TMP/tls/prog_en.prr" "$TMP/tls/prog1"
+      set +e; timeout 20 "$TMP/tls/prog1"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok std tls $variant chain handshake+echo+wrong-host reject (stage1)"
+      else fail=$((fail+1)); echo "FAIL std tls $variant stage1 exit=$rc"; fi
       kill "$SRV" 2>/dev/null || true
     done
     # trilingual handshake (RSA server, BN + Banglish programs, stage1)
-    rm -f "$TMP/tls49/port"
-    node "$TMP/tls49/server.js" "$TMP/tls49/leaf-key.pem" "$TMP/tls49/chain.pem" "$TMP/tls49/port" >"$TMP/tls49/srv.log" 2>&1 &
+    rm -f "$TMP/tls/port"
+    node "$TMP/tls/server.js" "$TMP/tls/leaf-key.pem" "$TMP/tls/chain.pem" "$TMP/tls/port" >"$TMP/tls/srv.log" 2>&1 &
     SRV=$!
-    i=0; while [ ! -f "$TMP/tls49/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-    TPORT=$(cat "$TMP/tls49/port")
-    cat > "$TMP/tls49/prog_bn.prr" <<EOF
+    i=0; while [ ! -f "$TMP/tls/port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    TPORT=$(cat "$TMP/tls/port")
+    cat > "$TMP/tls/prog_bn.prr" <<EOF
 ব্যবহার std;
 কাজ মূল() -> সংখ্যা {
   ধরো বদলানো client: টিএলএস_ক্লায়েন্ট = টিএলএস_ক্লায়েন্ট_নতুন();
-  যদি টিএলএস_যোগ_হোস্ট_সিএ(&বদলানো client, "localhost", $TPORT, "$TMP/tls49/root.pem") == মিথ্যা { ফেরত 10; }
+  যদি টিএলএস_যোগ_হোস্ট_সিএ(&বদলানো client, "localhost", $TPORT, "$TMP/tls/root.pem") == মিথ্যা { ফেরত 10; }
   ধরো s: ফলাফল<সংখ্যা, সংখ্যা> = টিএলএস_পাঠাও(&client, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
   মেলাও s { ঠিক(n) => { }, ভুল(e) => { ফেরত 20; } }
   ধরো বদলানো out: নিজলেখা = নিজলেখা_নতুন();
@@ -902,11 +902,11 @@ EOF
   ফেরত 42;
 }
 EOF
-    cat > "$TMP/tls49/prog_banglish.prr" <<EOF
+    cat > "$TMP/tls/prog_banglish.prr" <<EOF
 byabohar std;
 kaj mul() -> songkhya {
   dhoro bodlano client: tls_klayent = tls_klayent_notun();
-  jodi tls_jog_host_ca(&bodlano client, "localhost", $TPORT, "$TMP/tls49/root.pem") == mittha { ferot 10; }
+  jodi tls_jog_host_ca(&bodlano client, "localhost", $TPORT, "$TMP/tls/root.pem") == mittha { ferot 10; }
   dhoro s: folafol<songkhya, songkhya> = tls_pathao(&client, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
   milao s { thik(n) => { }, bhul(e) => { ferot 20; } }
   dhoro bodlano out: nijlekha = nijlekha_notun();
@@ -922,16 +922,16 @@ kaj mul() -> songkhya {
 }
 EOF
     for lang in bn banglish; do
-      "$TMP/pirbaba" "$TMP/tls49/prog_$lang.prr" "$TMP/tls49/prog_$lang"
-      set +e; timeout 20 "$TMP/tls49/prog_$lang"; rc=$?; set -e
-      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok std tls49 handshake trilingual $lang"
-      else fail=$((fail+1)); echo "FAIL std tls49 $lang exit=$rc"; fi
+      "$TMP/pirbaba" "$TMP/tls/prog_$lang.prr" "$TMP/tls/prog_$lang"
+      set +e; timeout 20 "$TMP/tls/prog_$lang"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok std tls handshake trilingual $lang"
+      else fail=$((fail+1)); echo "FAIL std tls $lang exit=$rc"; fi
     done
     kill "$SRV" 2>/dev/null || true
-  else pass=$((pass+1)); echo "ok https/tls49 skipped (no openssl)"; fi
+  else pass=$((pass+1)); echo "ok https/tls skipped (no openssl)"; fi
 else pass=$((pass+1)); echo "ok auth/https registry skipped (no node)"; fi
 
-# ---- step46 panic unwind observable order + miri interpreter ----
+# ---- panic unwind observable order + miri interpreter ----
 for comp in pirbabac pirbaba; do
   if [ "$comp" = pirbabac ]; then
     "$TMP/pirbabac" tests/runtime_fail/panic_uncaught.prr "$TMP/pu.s" && as "$TMP/pu.s" -o "$TMP/pu.o" && ld "$TMP/pu.o" -o "$TMP/pu"
@@ -971,11 +971,11 @@ else fail=$((fail+1)); echo "FAIL miri missing file exit=$rc"; fi
 if "$TMP/pirbaba" help | grep -q 'pirbaba miri file.prr'; then
   pass=$((pass+1)); echo "ok miri in help"
 else fail=$((fail+1)); echo "FAIL miri in help"; fi
-# ---- step27 fuzz gate: adversarial inputs, no signal/hang/trap ----
+# ---- fuzz gate: adversarial inputs, no signal/hang/trap ----
 if sh tests/fuzz.sh 200 20261218 > "$TMP/fuzz.log" 2>&1; then
   pass=$((pass+1)); echo "ok fuzz gate ($(tail -1 "$TMP/fuzz.log"))"
 else fail=$((fail+1)); echo "FAIL fuzz gate"; cat "$TMP/fuzz.log"; fi
-# ---- step28 LSP: diagnostics/hover/completion trilingual ----
+# ---- LSP: diagnostics/hover/completion trilingual ----
 if command -v node >/dev/null 2>&1; then
   if node tests/lsp_test.js "$TMP/pirbaba" > "$TMP/lsp.log" 2>&1 && grep -q LSP_OK "$TMP/lsp.log"; then
     pass=$((pass+1)); echo "ok lsp diagnostics/hover/completion"
@@ -985,7 +985,7 @@ if "$TMP/pirbaba" bhasha-server </dev/null; then pass=$((pass+1)); echo "ok lsp 
 else fail=$((fail+1)); echo "FAIL lsp banglish alias"; fi
 if "$TMP/pirbaba" ভাষা-সার্ভার </dev/null; then pass=$((pass+1)); echo "ok lsp bangla alias EOF exit"
 else fail=$((fail+1)); echo "FAIL lsp bangla alias"; fi
-# ---- step47 tooling: debug info, incremental cache, lint, doc ----
+# ---- tooling: debug info, incremental cache, lint, doc ----
 mkdir -p "$TMP/tools"
 printf '/// Adds one.\nfn helper(x: i64) -> i64 { return x + 1; }\nfn main() -> i64 { return helper(41); }\n' > "$TMP/tools/app.prr"
 if "$TMP/pirbaba" build --debug --no-cache "$TMP/tools/app.prr" "$TMP/tools/app_dbg" \
@@ -1109,19 +1109,19 @@ if "$TMP/pirbaba" help | grep -q 'pirbaba lint' && "$TMP/pirbaba" help | grep -q
   pass=$((pass+1)); echo "ok tooling in trilingual help"
 else fail=$((fail+1)); echo "FAIL tooling help"; fi
 rm -rf examples/hello/.pirbaba-cache
-# ---- step47 FFI C interop: extern "C" import/export, both compilers ----
+# ---- FFI C interop: extern "C" import/export, both compilers ----
 if command -v cc >/dev/null 2>&1; then
-  cc -c tests/ffi47.c -o "$TMP/ffi47_c.o" 2>/dev/null
-  cc -c -DFFI47_C_MAIN tests/ffi47.c -o "$TMP/ffi47_cmain.o" 2>/dev/null
+  cc -c tests/ffi.c -o "$TMP/ffi_c.o" 2>/dev/null
+  cc -c -DFFI_C_MAIN tests/ffi.c -o "$TMP/ffi_cmain.o" 2>/dev/null
   for comp in pirbabac pirbabac1; do
     for lang in en bn banglish; do
-      if "$TMP/$comp" "tests/cases/ffi47_$lang.prr" "$TMP/ffi.s" && as "$TMP/ffi.s" -o "$TMP/ffi.o" && ld "$TMP/ffi.o" "$TMP/ffi47_c.o" -o "$TMP/ffi_prog" 2>/dev/null; then
+      if "$TMP/$comp" "tests/cases/ffi_$lang.prr" "$TMP/ffi.s" && as "$TMP/ffi.s" -o "$TMP/ffi.o" && ld "$TMP/ffi.o" "$TMP/ffi_c.o" -o "$TMP/ffi_prog" 2>/dev/null; then
         set +e; timeout 5 "$TMP/ffi_prog"; rc=$?; set -e
-        if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi $comp ffi47_$lang Pirbaba->C exit 42"
-        else fail=$((fail+1)); echo "FAIL ffi $comp ffi47_$lang exit=$rc"; fi
-      else fail=$((fail+1)); echo "FAIL ffi $comp ffi47_$lang compile/link"; fi
+        if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi $comp ffi_$lang Pirbaba->C exit 42"
+        else fail=$((fail+1)); echo "FAIL ffi $comp ffi_$lang exit=$rc"; fi
+      else fail=$((fail+1)); echo "FAIL ffi $comp ffi_$lang compile/link"; fi
     done
-    if "$TMP/$comp" tests/ffi47_export_en.prr "$TMP/ffi.s" && as "$TMP/ffi.s" -o "$TMP/ffi.o" && ld "$TMP/ffi.o" "$TMP/ffi47_cmain.o" -o "$TMP/ffi_cmain" 2>/dev/null; then
+    if "$TMP/$comp" tests/ffi_export_en.prr "$TMP/ffi.s" && as "$TMP/ffi.s" -o "$TMP/ffi.o" && ld "$TMP/ffi.o" "$TMP/ffi_cmain.o" -o "$TMP/ffi_cmain" 2>/dev/null; then
       set +e; timeout 5 "$TMP/ffi_cmain"; rc=$?; set -e
       if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi $comp C main->exported Pirbaba exit 42"
       else fail=$((fail+1)); echo "FAIL ffi $comp C main exit=$rc"; fi
@@ -1129,44 +1129,44 @@ if command -v cc >/dev/null 2>&1; then
   done
   # single binary: --link object/archive/shared, manifest link, --obj+header
   for lang in en bn banglish; do
-    if "$TMP/pirbaba" build "tests/cases/ffi47_$lang.prr" "$TMP/ffi_bin" --link "$TMP/ffi47_c.o" 2>/dev/null; then
+    if "$TMP/pirbaba" build "tests/cases/ffi_$lang.prr" "$TMP/ffi_bin" --link "$TMP/ffi_c.o" 2>/dev/null; then
       set +e; timeout 5 "$TMP/ffi_bin"; rc=$?; set -e
-      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link object ffi47_$lang exit 42"
-      else fail=$((fail+1)); echo "FAIL ffi single-binary ffi47_$lang exit=$rc"; fi
-    else fail=$((fail+1)); echo "FAIL ffi single-binary ffi47_$lang build"; fi
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link object ffi_$lang exit 42"
+      else fail=$((fail+1)); echo "FAIL ffi single-binary ffi_$lang exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL ffi single-binary ffi_$lang build"; fi
   done
-  ar rcs "$TMP/libffi47.a" "$TMP/ffi47_c.o"
-  if "$TMP/pirbaba" build tests/cases/ffi47_en.prr "$TMP/ffi_bin" --link "$TMP/libffi47.a" 2>/dev/null; then
+  ar rcs "$TMP/libffi.a" "$TMP/ffi_c.o"
+  if "$TMP/pirbaba" build tests/cases/ffi_en.prr "$TMP/ffi_bin" --link "$TMP/libffi.a" 2>/dev/null; then
     set +e; timeout 5 "$TMP/ffi_bin"; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link archive exit 42"
     else fail=$((fail+1)); echo "FAIL ffi archive exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL ffi archive build"; fi
-  cc -shared -fPIC tests/ffi47.c -o "$TMP/libffi47.so" 2>/dev/null
-  if "$TMP/pirbaba" build tests/cases/ffi47_en.prr "$TMP/ffi_bin" --link "$TMP/libffi47.so" --link "-Wl,-rpath,$TMP" 2>/dev/null; then
+  cc -shared -fPIC tests/ffi.c -o "$TMP/libffi.so" 2>/dev/null
+  if "$TMP/pirbaba" build tests/cases/ffi_en.prr "$TMP/ffi_bin" --link "$TMP/libffi.so" --link "-Wl,-rpath,$TMP" 2>/dev/null; then
     set +e; timeout 5 "$TMP/ffi_bin"; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi single-binary --link shared exit 42"
     else fail=$((fail+1)); echo "FAIL ffi shared exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL ffi shared build"; fi
   mkdir -p "$TMP/ffiproj"
-  cp tests/cases/ffi47_en.prr "$TMP/ffiproj/main.prr"
-  cp "$TMP/ffi47_c.o" "$TMP/ffiproj/"
-  printf 'name = "ffiproj"\nentry = "main.prr"\nlink = "ffi47_c.o"\n' > "$TMP/ffiproj/pirbaba.toml"
+  cp tests/cases/ffi_en.prr "$TMP/ffiproj/main.prr"
+  cp "$TMP/ffi_c.o" "$TMP/ffiproj/"
+  printf 'name = "ffiproj"\nentry = "main.prr"\nlink = "ffi_c.o"\n' > "$TMP/ffiproj/pirbaba.toml"
   if (cd "$TMP/ffiproj" && "$TMP/pirbaba" build >/dev/null 2>&1); then
     set +e; timeout 5 "$TMP/ffiproj/ffiproj"; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi manifest link exit 42"
     else fail=$((fail+1)); echo "FAIL ffi manifest exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL ffi manifest build"; fi
-  if "$TMP/pirbaba" header tests/cases/ffi47_en.prr "$TMP/ffi47.h" \
-     && "$TMP/pirbaba" shironam tests/cases/ffi47_banglish.prr "$TMP/ffi47_bl.h" \
-     && "$TMP/pirbaba" শিরোনাম tests/cases/ffi47_bn.prr "$TMP/ffi47_bn.h" \
-     && grep -q 'pir_add' "$TMP/ffi47.h" && grep -q 'pir_add' "$TMP/ffi47_bl.h" && grep -q 'pir_add' "$TMP/ffi47_bn.h" \
-     && "$TMP/pirbaba" build tests/ffi47_export_en.prr "$TMP/pir_exp.o" 2>/dev/null \
-     && cc tests/ffi47_main.c "$TMP/pir_exp.o" "$TMP/ffi47_c.o" -I"$TMP" -o "$TMP/ffi_hdr_main" 2>/dev/null; then
+  if "$TMP/pirbaba" header tests/cases/ffi_en.prr "$TMP/ffi.h" \
+     && "$TMP/pirbaba" shironam tests/cases/ffi_banglish.prr "$TMP/ffi_bl.h" \
+     && "$TMP/pirbaba" শিরোনাম tests/cases/ffi_bn.prr "$TMP/ffi_bn.h" \
+     && grep -q 'pir_add' "$TMP/ffi.h" && grep -q 'pir_add' "$TMP/ffi_bl.h" && grep -q 'pir_add' "$TMP/ffi_bn.h" \
+     && "$TMP/pirbaba" build tests/ffi_export_en.prr "$TMP/pir_exp.o" 2>/dev/null \
+     && cc tests/ffi_main.c "$TMP/pir_exp.o" "$TMP/ffi_c.o" -I"$TMP" -o "$TMP/ffi_hdr_main" 2>/dev/null; then
     set +e; timeout 5 "$TMP/ffi_hdr_main"; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ffi header|shironam|শিরোনাম + --obj C main exit 42"
     else fail=$((fail+1)); echo "FAIL ffi header/obj exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL ffi header/obj build"; fi
-  if "$TMP/pirbaba" check tests/cases/ffi47_en.prr >/dev/null; then
+  if "$TMP/pirbaba" check tests/cases/ffi_en.prr >/dev/null; then
     pass=$((pass+1)); echo "ok ffi check (no link)"
   else fail=$((fail+1)); echo "FAIL ffi check"; fi
 else pass=$((pass+1)); echo "ok ffi skipped (no cc)"; fi

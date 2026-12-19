@@ -1,4 +1,0 @@
-// step47 FFI export-only unit (no main): C main calls these.
-pub extern "C" fn pir_add(a: i64, b: i64) -> i64 { return a + b; }
-pub extern "C" fn pir_fadd(x: f64, y: f64) -> f64 { return x + y; }
-pub extern "C" fn pir_str_len(s: &str) -> i64 { return s.len(); }

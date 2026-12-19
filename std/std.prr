@@ -7,5 +7,4 @@ use box;
 use file;
 use thread;
 use net;
-use net50;
 use safety;

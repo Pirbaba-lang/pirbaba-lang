@@ -1,4 +1,4 @@
-// Step42 stackless async Bangla: poll/waker executor, interleave 1,2,3,4.
+// stackless async Bangla: poll/waker executor, interleave 1,2,3,4.
 একসাথে কাজ worker(tag: সংখ্যা, base: সংখ্যা) -> সংখ্যা {
   ধরো a: সংখ্যা = অপেক্ষা ছাড়ো();
   অনিরাপদ {

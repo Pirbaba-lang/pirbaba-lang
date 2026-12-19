@@ -1,6 +1,6 @@
 # Pirbaba language specification (freeze draft)
 
-Status: **DRAFT for freeze** (step27, audited step33, 2026-12-18). This
+Status: **DRAFT for freeze** (audited, 2026-12-18). This
 document describes the language as implemented by both compilers
 (stage0 assembly seed and stage1 self-hosted) at v0.6.0 (steps through
 47), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
@@ -19,13 +19,13 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 ## 1. Source text
 
 - Files use extension `.prr`, UTF-8. Identifiers may be ASCII or Bangla
-  (any codepoint >= 128 is an identifier character; `A-Za-z0-9_` ASCII).
+ (any codepoint >= 128 is an identifier character; `A-Za-z0-9_` ASCII).
 - Integer literals are decimal digits, ASCII (`42`), Bangla (`৪২`), or
-  mixed (`4২`). Range: `0 ..= 9223372036854775807` (i64 max). A literal
-  outside the range is a compile error in all three languages
-  (step27). Write i64 min as `0 - 9223372036854775807 - 1`.
+ mixed (`4২`). Range: `0 ..= 9223372036854775807` (i64 max). A literal
+ outside the range is a compile error in all three languages
+ . Write i64 min as `0 - 9223372036854775807 - 1`.
 - String literals `"..."` with escapes `\n \t \0 \\ \"`; type `&str`
-  (fat pointer ptr+len, byte length via `.len()`).
+ (fat pointer ptr+len, byte length via `.len()`).
 - Comments: `//` line and `/* ... */` block.
 - Every keyword has three spellings, freely mixable in one file:
 
@@ -75,224 +75,224 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 ## 2. Types
 
 - `i64`, `bool`, `f64`/`doshomik64`/`দশমিক৬৪` (distinct; no implicit
-  conversion), `&str`. `f64` is IEEE-754 binary64 (step38): literals
-  `digits.digits[exp]` / `digits exp` (ASCII/Bangla/mixed digits,
-  compile-time bits, not correctly rounded beyond ~19 significant
-  digits), `+ - * /` and unary `-` via SSE, never traps
-  (`1.0/0.0 = +inf`, `0.0/0.0 = NaN`), NaN-unordered comparisons,
-  `-0.0 == 0.0`, no `%`, no mixed i64/f64 arithmetic, no f64
-  condition. `cast::<T>` converts i64/bool/f64 all directions
-  (f64->i64 saturates, NaN->0; f64->bool is `!= 0`, NaN true);
-  `f64_bits`/`doshomik64_bit`/`দশমিক৬৪_বিট` and
-  `bits_f64`/`bit_doshomik64`/`বিট_দশমিক৬৪` are identity bitcasts.
-  Locals/params are xmm8-xmm15 resident (up to 8 live; borrowed
-  or method-receiver f64 vars and further live f64 vars use a
-  stack slot), expressions are destination-directed and float
-  compares fuse into NaN-exact branches; the internal ABI still
-  passes f64 bits in GPRs, so f64 works as
-  struct field, enum/Option/Result payload, generic argument,
-  closure capture/param/return, async param/return and
-  `&f64`/`&mut f64`. Deferred: `Map<f64, V>` keys, match on f64,
-  target-subset float (rejected).
-  Std: `print_f64`/`println_f64` (fixed 6 decimals, scientific
-  outside 0.0001..1e12, NaN/inf; not shortest round-trip) and
-  `parse_f64 -> Option<f64>`, trilingual mirrors in `std/io`.
-- Step46b scalar/composite types, both compilers 1:1:1.
-  Integer types `i8 i16 i32 u8 u16 u32 u64 usize isize`
-  (Banglish `songkhya8/16/32`, `osongkhya8/16/32/64`,
-  `akarsongkhya`, `chinhoakarsongkhya`; Bangla `সংখ্যা৮/১৬/৩২`,
-  `অসংখ্যা৮/১৬/৩২/৬৪`, `আকারসংখ্যা`, `চিহ্নআকারসংখ্যা`) are
-  distinct from `i64` and each other: arithmetic/comparison is
-  same-kind only, mixed kinds reject. An integer literal that
-  fits coerces at let/argument/return/field/element position
-  (`let x: i8 = 42;`); an out-of-range literal or a non-literal
-  `i64` expression rejects (use `cast::<i8>(v)`). Arithmetic
-  traps on overflow/underflow (exit 101), including `u64`/
-  `usize` carry and unsigned multiply/divide; `u64`/`usize`
-  compare unsigned. Casts between integer kinds wrap/truncate
-  to the target width (`cast::<i8>(300) == 44`,
-  `cast::<u8>(-1) == 255`); widening sign-extends signed and
-  zero-extends unsigned sources. `usize`/`isize` are 64-bit.
-  `f32`/`doshomik32`/`দশমিক৩২` is IEEE-754 binary32, distinct
-  from `f64`: `+ - * /`, unary `-`, comparisons via SSE single
-  ops, never traps, no `%`, no mixed f32/f64 arithmetic; a
-  float literal in f32 position rounds to binary32.
-  `cast::<f32>`/`cast::<f64>` convert (round-to-nearest);
-  int<->f32 casts follow the f64 rules (saturate, NaN->0).
-  `f32_bits`/`doshomik32_bit`/`দশমিক৩২_বিট` and
-  `bits_f32`/`bit_doshomik32`/`বিট_দশমিক৩২` are bitcasts.
-  `char`/`akkhor`/`অক্ষর` is one Unicode scalar value.
-  Literals `'a'`, `'অ'`, `'\n'`, `'\u{1F600}'` (escapes
-  `\n \t \r \0 \\ \' \" \u{...}`); multi-scalar, surrogate and
-  out-of-range literals reject. Comparisons only, no char
-  arithmetic. `char_code`/`akkhor_code`/`অক্ষর_কোড` gives the
-  codepoint, `char_of`/`akkhor_hote`/`অক্ষর_হতে` traps on an
-  invalid codepoint, `char_from_code`/`akkhor_code_hote`/
-  `অক্ষর_কোড_হতে` returns `Option<char>`; cast to `char`
-  validates the same way. Std String/`&str` UTF-8:
-  `string_char_count`, `string_char_at -> Option<char>`
-  (nth char, O(n) scan), `string_push_char` (UTF-8 encode),
-  `str_char_count`, `str_char_at`, with Bangla/Banglish mirrors
-  (`নিজলেখা_অক্ষর_গণনা`, `নিজলেখা_অক্ষর`, `অক্ষর_যোগ`,
-  `লেখা_অক্ষর_গণনা`, `লেখা_অক্ষর`; `nijlekha_akkhor_gonona`,
-  `nijlekha_akkhor`, `akkhor_jog`, `lekha_akkhor_gonona`,
-  `lekha_akkhor`). Invalid UTF-8 bytes count as one U+FFFD
-  char each, advancing one byte.
-  Tuples `(i64, bool)`, unit `()`, 1-tuple `(i64,)`; literals
-  `(42, true)`, lane access `t.0`/`t.1` (Bangla digits too),
-  destructuring `let (a, b) = t;` / `let mut (a, b) = ...`.
-  Up to 8 elements; tuple values move like structs (not Copy),
-  may be parameters, returns, fields and payloads.
-  Slices `&[T]` / `&mut [T]` (`&bodlano [T]`, `&বদলানো [T]`)
-  are ptr+len fat values: `&arr` / `&mut arr` from an array,
-  `vec_slice(&v)` / `vec_slice_mut(&mut v)` from a `Vec<T>`
-  (Banglish `vec_tukro`/`vec_tukro_bodlano`, Bangla
-  `ভেক্টর_টুকরো`/`ভেক্টর_টুকরো_বদলানো`), `s.len()` /
-  `s.doirgho()` / `s.দৈর্ঘ্য()`, bounds-checked `s[i]`
-  (trap 101 out of bounds), `s[i] = v` through `&mut [T]`
-  only, `&mut [T]` coerces to `&[T]`, slice parameters and
-  returns with the usual borrow/dangling checks (returning a
-  slice of a local rejects). Bare `[T]` without `&` rejects.
-  Arrays may now have scalar element types (`[u8; 3]`,
-  `[char; N]`, `[f32; N]`, `[bool; N]`, `[f64; N]`).
-  SIMD `i64x4`/`songkhya64x4`/`সংখ্যা৬৪x৪` and
-  `f64x2`/`doshomik64x2`/`দশমিক৬৪x২`: constructors
-  `i64x4(a,b,c,d)` / `f64x2(x,y)`, lane access `.0`..`.3`,
-  lane assignment, `+ - *` (`f64x2` also `/`). Codegen is
-  real SSE: `paddq`/`psubq` for i64x4 add/sub, packed
-  `addpd/subpd/mulpd/divpd` for f64x2, `movdqu` load/store;
-  i64x4 multiply is scalar lane `imul` with overflow trap
-  (SSE2 has no 64-bit lane multiply). No SIMD comparisons,
-  shuffle or horizontal ops. Limits: no `&i8`/`&char`/`&f32`
-  references yet (raw pointers to them work), no generic
-  element type inside tuple/slice (`(T, bool)`, `&[T]` in a
-  generic fn), no subslice syntax, tuple/slice/SIMD are
-  non-Copy, closure/fn-value/async scalar sets unchanged,
-  target-subset backends reject the new types.
-- Raw pointers `*mut T` / `*const T` (step41; `*bodlano T` /
-  `*sthir T`, `*বদলানো T` / `*স্থির T`; bare `*T` is an error).
-  Pointee: i64/bool/f64/struct/enum/Option/Result/type-param/
-  projection/raw pointer (nested `*mut *mut i64` works; no
-  array/`&str`/reference/dyn/fn/Future/Task/Self pointee).
-  Raw pointers are Copy, one word, no borrow/move/dangling
-  tracking, and may be stored in struct fields, enum/Option/
-  Result payloads and generic arguments, passed and returned
-  (including `fn f<T>(p: *mut T) -> *mut T`, turbofish or
-  inference), and compared (`== != < <= > >=`, same type,
-  unsigned) in safe code. `*mut T` coerces to `*const T`.
-  Dereference read/write (`*p`, `*p = v`, `p.field`,
-  `p.field = v`), pointer arithmetic (`p + n`, `p - n` scaled
-  by pointee size, overflow traps; `p - q` is the element
-  difference) and every cast involving a raw pointer
-  (`cast::<*mut T>(addr)`, `cast::<i64>(p)`, ptr-to-ptr,
-  `&T`→`*const T`, `&mut T`→`*mut T`/`*const T` with matching
-  pointee) require an unsafe context; write through `*const`
-  is a compile error. Null is `cast::<*mut T>(0)` in unsafe.
-  Limits: deref is `*ident` only (`*(p + 1)` needs a temp),
-  no method call or `&p` borrow on a raw pointer, no
-  `impl Trait for *mut T`, mixed `*const`/`*mut` compare or
-  subtract rejects, bool pointee is a full word, and
-  `cast::<*mut T>(&mut x)` does not release `x`'s borrow flag
-  (plain reads of `x` stay legal; reborrow conflicts).
-  Null/dangling dereference segfaults (no check, Rust parity).
+ conversion), `&str`. `f64` is IEEE-754 binary64: literals
+ `digits.digits[exp]` / `digits exp` (ASCII/Bangla/mixed digits,
+ compile-time bits, not correctly rounded beyond ~19 significant
+ digits), `+ - * /` and unary `-` via SSE, never traps
+ (`1.0/0.0 = +inf`, `0.0/0.0 = NaN`), NaN-unordered comparisons,
+ `-0.0 == 0.0`, no `%`, no mixed i64/f64 arithmetic, no f64
+ condition. `cast::<T>` converts i64/bool/f64 all directions
+ (f64->i64 saturates, NaN->0; f64->bool is `!= 0`, NaN true);
+ `f64_bits`/`doshomik64_bit`/`দশমিক৬৪_বিট` and
+ `bits_f64`/`bit_doshomik64`/`বিট_দশমিক৬৪` are identity bitcasts.
+ Locals/params are xmm8-xmm15 resident (up to 8 live; borrowed
+ or method-receiver f64 vars and further live f64 vars use a
+ stack slot), expressions are destination-directed and float
+ compares fuse into NaN-exact branches; the internal ABI still
+ passes f64 bits in GPRs, so f64 works as
+ struct field, enum/Option/Result payload, generic argument,
+ closure capture/param/return, async param/return and
+ `&f64`/`&mut f64`. Deferred: `Map<f64, V>` keys, match on f64,
+ target-subset float (rejected).
+ Std: `print_f64`/`println_f64` (fixed 6 decimals, scientific
+ outside 0.0001..1e12, NaN/inf; not shortest round-trip) and
+ `parse_f64 -> Option<f64>`, trilingual mirrors in `std/io`.
+- scalar/composite types, both compilers 1:1:1.
+ Integer types `i8 i16 i32 u8 u16 u32 u64 usize isize`
+ (Banglish `songkhya8/16/32`, `osongkhya8/16/32/64`,
+ `akarsongkhya`, `chinhoakarsongkhya`; Bangla `সংখ্যা৮/১৬/৩২`,
+ `অসংখ্যা৮/১৬/৩২/৬৪`, `আকারসংখ্যা`, `চিহ্নআকারসংখ্যা`) are
+ distinct from `i64` and each other: arithmetic/comparison is
+ same-kind only, mixed kinds reject. An integer literal that
+ fits coerces at let/argument/return/field/element position
+ (`let x: i8 = 42;`); an out-of-range literal or a non-literal
+ `i64` expression rejects (use `cast::<i8>(v)`). Arithmetic
+ traps on overflow/underflow (exit 101), including `u64`/
+ `usize` carry and unsigned multiply/divide; `u64`/`usize`
+ compare unsigned. Casts between integer kinds wrap/truncate
+ to the target width (`cast::<i8>(300) == 44`,
+ `cast::<u8>(-1) == 255`); widening sign-extends signed and
+ zero-extends unsigned sources. `usize`/`isize` are 64-bit.
+ `f32`/`doshomik32`/`দশমিক৩২` is IEEE-754 binary32, distinct
+ from `f64`: `+ - * /`, unary `-`, comparisons via SSE single
+ ops, never traps, no `%`, no mixed f32/f64 arithmetic; a
+ float literal in f32 position rounds to binary32.
+ `cast::<f32>`/`cast::<f64>` convert (round-to-nearest);
+ int<->f32 casts follow the f64 rules (saturate, NaN->0).
+ `f32_bits`/`doshomik32_bit`/`দশমিক৩২_বিট` and
+ `bits_f32`/`bit_doshomik32`/`বিট_দশমিক৩২` are bitcasts.
+ `char`/`akkhor`/`অক্ষর` is one Unicode scalar value.
+ Literals `'a'`, `'অ'`, `'\n'`, `'\u{1F600}'` (escapes
+ `\n \t \r \0 \\ \' \" \u{...}`); multi-scalar, surrogate and
+ out-of-range literals reject. Comparisons only, no char
+ arithmetic. `char_code`/`akkhor_code`/`অক্ষর_কোড` gives the
+ codepoint, `char_of`/`akkhor_hote`/`অক্ষর_হতে` traps on an
+ invalid codepoint, `char_from_code`/`akkhor_code_hote`/
+ `অক্ষর_কোড_হতে` returns `Option<char>`; cast to `char`
+ validates the same way. Std String/`&str` UTF-8:
+ `string_char_count`, `string_char_at -> Option<char>`
+ (nth char, O(n) scan), `string_push_char` (UTF-8 encode),
+ `str_char_count`, `str_char_at`, with Bangla/Banglish mirrors
+ (`নিজলেখা_অক্ষর_গণনা`, `নিজলেখা_অক্ষর`, `অক্ষর_যোগ`,
+ `লেখা_অক্ষর_গণনা`, `লেখা_অক্ষর`; `nijlekha_akkhor_gonona`,
+ `nijlekha_akkhor`, `akkhor_jog`, `lekha_akkhor_gonona`,
+ `lekha_akkhor`). Invalid UTF-8 bytes count as one U+FFFD
+ char each, advancing one byte.
+ Tuples `(i64, bool)`, unit `()`, 1-tuple `(i64,)`; literals
+ `(42, true)`, lane access `t.0`/`t.1` (Bangla digits too),
+ destructuring `let (a, b) = t;` / `let mut (a, b) = ...`.
+ Up to 8 elements; tuple values move like structs (not Copy),
+ may be parameters, returns, fields and payloads.
+ Slices `&[T]` / `&mut [T]` (`&bodlano [T]`, `&বদলানো [T]`)
+ are ptr+len fat values: `&arr` / `&mut arr` from an array,
+ `vec_slice(&v)` / `vec_slice_mut(&mut v)` from a `Vec<T>`
+ (Banglish `vec_tukro`/`vec_tukro_bodlano`, Bangla
+ `ভেক্টর_টুকরো`/`ভেক্টর_টুকরো_বদলানো`), `s.len()` /
+ `s.doirgho()` / `s.দৈর্ঘ্য()`, bounds-checked `s[i]`
+ (trap 101 out of bounds), `s[i] = v` through `&mut [T]`
+ only, `&mut [T]` coerces to `&[T]`, slice parameters and
+ returns with the usual borrow/dangling checks (returning a
+ slice of a local rejects). Bare `[T]` without `&` rejects.
+ Arrays may now have scalar element types (`[u8; 3]`,
+ `[char; N]`, `[f32; N]`, `[bool; N]`, `[f64; N]`).
+ SIMD `i64x4`/`songkhya64x4`/`সংখ্যা৬৪x৪` and
+ `f64x2`/`doshomik64x2`/`দশমিক৬৪x২`: constructors
+ `i64x4(a,b,c,d)` / `f64x2(x,y)`, lane access `.0`..`.3`,
+ lane assignment, `+ - *` (`f64x2` also `/`). Codegen is
+ real SSE: `paddq`/`psubq` for i64x4 add/sub, packed
+ `addpd/subpd/mulpd/divpd` for f64x2, `movdqu` load/store;
+ i64x4 multiply is scalar lane `imul` with overflow trap
+ (SSE2 has no 64-bit lane multiply). No SIMD comparisons,
+ shuffle or horizontal ops. Limits: no `&i8`/`&char`/`&f32`
+ references yet (raw pointers to them work), no generic
+ element type inside tuple/slice (`(T, bool)`, `&[T]` in a
+ generic fn), no subslice syntax, tuple/slice/SIMD are
+ non-Copy, closure/fn-value/async scalar sets unchanged,
+ target-subset backends reject the new types.
+- Raw pointers `*mut T` / `*const T` (`*bodlano T` /
+ `*sthir T`, `*বদলানো T` / `*স্থির T`; bare `*T` is an error).
+ Pointee: i64/bool/f64/struct/enum/Option/Result/type-param/
+ projection/raw pointer (nested `*mut *mut i64` works; no
+ array/`&str`/reference/dyn/fn/Future/Task/Self pointee).
+ Raw pointers are Copy, one word, no borrow/move/dangling
+ tracking, and may be stored in struct fields, enum/Option/
+ Result payloads and generic arguments, passed and returned
+ (including `fn f<T>(p: *mut T) -> *mut T`, turbofish or
+ inference), and compared (`== != < <= > >=`, same type,
+ unsigned) in safe code. `*mut T` coerces to `*const T`.
+ Dereference read/write (`*p`, `*p = v`, `p.field`,
+ `p.field = v`), pointer arithmetic (`p + n`, `p - n` scaled
+ by pointee size, overflow traps; `p - q` is the element
+ difference) and every cast involving a raw pointer
+ (`cast::<*mut T>(addr)`, `cast::<i64>(p)`, ptr-to-ptr,
+ `&T`→`*const T`, `&mut T`→`*mut T`/`*const T` with matching
+ pointee) require an unsafe context; write through `*const`
+ is a compile error. Null is `cast::<*mut T>(0)` in unsafe.
+ Limits: deref is `*ident` only (`*(p + 1)` needs a temp),
+ no method call or `&p` borrow on a raw pointer, no
+ `impl Trait for *mut T`, mixed `*const`/`*mut` compare or
+ subtract rejects, bool pointee is a full word, and
+ `cast::<*mut T>(&mut x)` does not release `x`'s borrow flag
+ (plain reads of `x` stay legal; reborrow conflicts).
+ Null/dangling dereference segfaults (no check, Rust parity).
 - References `&T`, `&mut T` (T = i64, bool, struct; `&str`
-  param/return). `&bool`/`&mut bool` (step33) borrow locals and
-  bool struct fields, deref to bool, assign through `&mut bool`
-  only, and follow the same shared-XOR-mut/NLL/move rules. Reference returns with basic lifetime elision:
-  one reference parameter tied to the reference return
-  (`fn get(r: &i64) -> &i64`, explicit `<'a>` also accepted);
-  returning a borrow of a local is a compile error.
+ param/return). `&bool`/`&mut bool` borrow locals and
+ bool struct fields, deref to bool, assign through `&mut bool`
+ only, and follow the same shared-XOR-mut/NLL/move rules. Reference returns with basic lifetime elision:
+ one reference parameter tied to the reference return
+ (`fn get(r: &i64) -> &i64`, explicit `<'a>` also accepted);
+ returning a borrow of a local is a compile error.
 - Arrays `[i64; N]`, `1 <= N <= 64`, bounds-checked: constant
-  out-of-bounds is a compile error, runtime out-of-bounds traps
-  (exit 101). Array literals `[a, b, c]` and repeat `[0; N]`.
+ out-of-bounds is a compile error, runtime out-of-bounds traps
+ (exit 101). Array literals `[a, b, c]` and repeat `[0; N]`.
 - Structs: named fields of i64/bool/composite type, literals
-  `P { x: 42 }` (missing/duplicate/unknown field = compile error),
-  field access/assignment, nested composites (`o.inner.x`).
-  A field marked `priv`/`gopon`/`গোপন` may be accessed (literal,
-  read, write, borrow) only from the file that defines the struct;
-  other files get a trilingual compile error. Inline/generic/
-  closure/trait-default bodies keep their defining file's origin,
-  so std inline accessors work from user code. File granularity,
-  not module-tree privacy; no friend/`pub(crate)` form yet.
-  Struct return by value (any size, sret pointer in `%r10`, unified
-  both compilers; `main` may not return a struct; fallthrough
-  zero-fills; internal ABI, not C ABI); composite parameters are
-  `&Struct`/`&mut Struct` (no struct by-value parameters yet).
+ `P { x: 42 }` (missing/duplicate/unknown field = compile error),
+ field access/assignment, nested composites (`o.inner.x`).
+ A field marked `priv`/`gopon`/`গোপন` may be accessed (literal,
+ read, write, borrow) only from the file that defines the struct;
+ other files get a trilingual compile error. Inline/generic/
+ closure/trait-default bodies keep their defining file's origin,
+ so std inline accessors work from user code. File granularity,
+ not module-tree privacy; no friend/`pub(crate)` form yet.
+ Struct return by value (any size, sret pointer in `%r10`, unified
+ both compilers; `main` may not return a struct; fallthrough
+ zero-fills; internal ABI, not C ABI); composite parameters are
+ `&Struct`/`&mut Struct` (no struct by-value parameters yet).
 - Enums: variants with optional single payload; `match` is exhaustive
-  (duplicate/unknown/wrong variant = compile error), wildcard `_`.
+ (duplicate/unknown/wrong variant = compile error), wildcard `_`.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
-  return-type checking.
+ return-type checking.
 - Generics: `fn id<T>(x: T) -> T`, generic struct/enum
-  (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments
-  and struct literals, turbofish `id::<i64>(42)` in all spellings.
-  Generic parameter in practice i64/bool or composite via reference.
+ (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments
+ and struct literals, turbofish `id::<i64>(42)` in all spellings.
+ Generic parameter in practice i64/bool or composite via reference.
 - Traits: `trait` with required + default methods, `impl Trait for T`
-  and inherent `impl T`, `&self`/`&mut self`/by-value `self`
-  (primitive), associated functions `Type::assoc()`, generic bounds
-  `fn f<T: Shape>(s: &T)` (up to 2 bounds). Conformance is checked:
-  missing/extra/duplicate method, signature mismatch, duplicate impl,
-  unknown trait/method, unsatisfied bound are compile errors.
-  Step39 adds, in both compilers 1:1:1: generic methods
-  (`fn pick<T>(&self, x: T) -> T`, bounds on method params,
-  required + default, inference and turbofish `s.pick::<bool>(true)`,
-  monomorphized); associated types (`type`/`prokar`/`প্রকার`:
-  trait `type Item;`, impl `type Item = i64;`, `Self::Item` in
-  signatures, concrete projection `Square::Item`, generic
-  projection `S::Item`, bound equality `S: Shape<Item = i64>`;
-  missing/extra/mismatched assoc type, unknown projection and
-  binding mismatch are compile errors); supertraits
-  (`trait Shape: Named`, multiple with `+`; subtrait impl requires
-  the supertrait impl, supertrait methods resolve on subtrait
-  receivers and through `T: Shape` bounds and `&dyn` vtables);
-  enum impls (inherent + trait, `&self`/`&mut self` with
-  `match self`, associated functions returning the enum) and
-  generic impls (`impl<T> Maybe<T>`, `impl<T> Named for Maybe<T>`,
-  `impl<T> Pair<T>`). Limits: no by-value `self` for struct/enum,
-  no GATs, impl+method generic params <= 2 combined, <= 4
-  supertraits and <= 4 associated types per trait, supertrait must
-  be declared before the subtrait, receiver must be a bare
-  variable.
+ and inherent `impl T`, `&self`/`&mut self`/by-value `self`
+ (primitive), associated functions `Type::assoc()`, generic bounds
+ `fn f<T: Shape>(s: &T)` (up to 2 bounds). Conformance is checked:
+ missing/extra/duplicate method, signature mismatch, duplicate impl,
+ unknown trait/method, unsatisfied bound are compile errors.
+ adds, in both compilers 1:1:1: generic methods
+ (`fn pick<T>(&self, x: T) -> T`, bounds on method params,
+ required + default, inference and turbofish `s.pick::<bool>(true)`,
+ monomorphized); associated types (`type`/`prokar`/`প্রকার`:
+ trait `type Item;`, impl `type Item = i64;`, `Self::Item` in
+ signatures, concrete projection `Square::Item`, generic
+ projection `S::Item`, bound equality `S: Shape<Item = i64>`;
+ missing/extra/mismatched assoc type, unknown projection and
+ binding mismatch are compile errors); supertraits
+ (`trait Shape: Named`, multiple with `+`; subtrait impl requires
+ the supertrait impl, supertrait methods resolve on subtrait
+ receivers and through `T: Shape` bounds and `&dyn` vtables);
+ enum impls (inherent + trait, `&self`/`&mut self` with
+ `match self`, associated functions returning the enum) and
+ generic impls (`impl<T> Maybe<T>`, `impl<T> Named for Maybe<T>`,
+ `impl<T> Pair<T>`). Limits: no by-value `self` for struct/enum,
+ no GATs, impl+method generic params <= 2 combined, <= 4
+ supertraits and <= 4 associated types per trait, supertrait must
+ be declared before the subtrait, receiver must be a bare
+ variable.
 - `&dyn Trait` / `&mut dyn Trait`: fat pointer (data + vtable),
-  coercion from `&T`/`&mut T` at let/assignment/argument/return with
-  conformance check. Object-safety rules enforced (no associated or
-  by-value-`self` methods, and no generic methods or associated
-  types in the trait or any supertrait, through dyn). No bare `dyn`, no dyn fields/
-  payloads/`Option<dyn>`/generic argument yet.
+ coercion from `&T`/`&mut T` at let/assignment/argument/return with
+ conformance check. Object-safety rules enforced (no associated or
+ by-value-`self` methods, and no generic methods or associated
+ types in the trait or any supertrait, through dyn). No bare `dyn`, no dyn fields/
+ payloads/`Option<dyn>`/generic argument yet.
 - Function values `fn(P..) -> R` (0-3 scalar-or-reference params,
-  scalar-or-reference return), closure literals
-  `|x: i64| -> i64 { ... }` and move closures
-  `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
-  `সরানো |...| -> T { ... }` capturing enclosing locals by copy,
-  shared borrow, `&mut` borrow or move (§8a), named functions as
-  values. `Future<T>` / `Task<T>` (T scalar) from `async fn` (§8a).
-  Fn/Future/Task are non-Copy fat values; no payloads/fields/generic
-  arguments/references to them yet.
+ scalar-or-reference return), closure literals
+ `|x: i64| -> i64 { ... }` and move closures
+ `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
+ `সরানো |...| -> T { ... }` capturing enclosing locals by copy,
+ shared borrow, `&mut` borrow or move (§8a), named functions as
+ values. `Future<T>` / `Task<T>` (T scalar) from `async fn` (§8a).
+ Fn/Future/Task are non-Copy fat values; no payloads/fields/generic
+ arguments/references to them yet.
 
 ## 3. Expressions and statements
 
 - Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, logic
-  `&& || !`, bitwise/shift in the target subset, unary `- ! * & &mut`,
-  compound assignment `+= -= *= /= %=`, calls (<= 6 argument words on
-  x86-64; `&str` takes 2), recursion, method calls on simple-variable
-  receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
-  (i64<->bool), `type_words::<T>()`.
+ `&& || !`, bitwise/shift in the target subset, unary `- ! * & &mut`,
+ compound assignment `+= -= *= /= %=`, calls (<= 6 argument words on
+ x86-64; `&str` takes 2), recursion, method calls on simple-variable
+ receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
+ (i64<->bool), `type_words::<T>()`.
 - Statements: `let [mut] x: T = expr;`, assignment, `if/else`,
-  `while`, `break`/`continue` (all spellings; innermost loop;
-  outside a loop is a compile error), `return expr;`, `match`,
-  `defer call;`
-  (block-scope LIFO, runs on fallthrough, `return`, `?`, `break`
-  and `continue` paths, and on explicit `panic` unwinding, §8c;
-  not on arithmetic/bounds trap), expression statements,
-  `unsafe { }`.
-- Panic (step46, §8c): `panic(value)` / `panic!(value)` (all
-  spellings; payload i64, `panic()` payload 0) is an i64-typed
-  diverging expression. `catch_unwind(f)` (all spellings) takes a
-  `fn() -> i64` value (named fn, closure, fn variable) and returns
-  `Result<i64, i64>`: `Ok(value)` or `Err(panic_value)`.
+ `while`, `break`/`continue` (all spellings; innermost loop;
+ outside a loop is a compile error), `return expr;`, `match`,
+ `defer call;`
+ (block-scope LIFO, runs on fallthrough, `return`, `?`, `break`
+ and `continue` paths, and on explicit `panic` unwinding, §8c;
+ not on arithmetic/bounds trap), expression statements,
+ `unsafe { }`.
+- Panic (§8c): `panic(value)` / `panic!(value)` (all
+ spellings; payload i64, `panic()` payload 0) is an i64-typed
+ diverging expression. `catch_unwind(f)` (all spellings) takes a
+ `fn() -> i64` value (named fn, closure, fn variable) and returns
+ `Result<i64, i64>`: `Ok(value)` or `Err(panic_value)`.
 - Define-before-use for functions/types/traits/impls, except `decl`
-  forward declarations. Shadowing is allowed, newest binding wins.
+ forward declarations. Shadowing is allowed, newest binding wins.
 - `main`/`mul`/`মূল` returns i64; its value is the process exit code
-  (x86-64/ARM64) or the exported `main` result (Wasm).
+ (x86-64/ARM64) or the exported `main` result (Wasm).
 
 ## 4. Safety model (safe code)
 
@@ -300,133 +300,133 @@ Checked in **both** compilers, diagnostics trilingual with
 `error at line:col` + `EN:`/`BN:`/`Banglish:` lines:
 
 - Type checking: let/return/argument/condition/arithmetic/field/
-  variant/payload/generic instantiation.
+ variant/payload/generic instantiation.
 - `mut` enforcement: assignment to immutable binding/field, `&mut`
-  of immutable, `&mut self` method on immutable receiver are errors.
+ of immutable, `&mut self` method on immutable receiver are errors.
 - Borrow checking: shared XOR mutable; call-argument borrows release
-  after the call; last-use (NLL-style) release — mutation after the
-  borrow's last use compiles, live-borrow conflicts reject. Since
-  step37 borrow/move state is CFG-joined in both compilers:
-  `if`/`else` and `match` arms snapshot/restore/join (moved/mut/
-  field-mask OR, shared max, holder targets union up to 4);
-  `while` joins entry/body/`break` states and rejects a loop-carried
-  move that is not revived by body/`continue` end. Block-scoped
-  holders release at block exit. A borrow of a block-local assigned
-  to an outer holder is a compile error (scope-depth check, field
-  and call-return borrows included). Earlier bare holder call
-  arguments are pinned: a later `&mut` argument cannot release them.
+ after the call; last-use (NLL-style) release — mutation after the
+ borrow's last use compiles, live-borrow conflicts reject. Since
+ borrow/move state is CFG-joined in both compilers:
+ `if`/`else` and `match` arms snapshot/restore/join (moved/mut/
+ field-mask OR, shared max, holder targets union up to 4);
+ `while` joins entry/body/`break` states and rejects a loop-carried
+ move that is not revived by body/`continue` end. Block-scoped
+ holders release at block exit. A borrow of a block-local assigned
+ to an outer holder is a compile error (scope-depth check, field
+ and call-return borrows included). Earlier bare holder call
+ arguments are pinned: a later `&mut` argument cannot release them.
 - Move semantics: struct/enum/Option/Result/`&mut` are non-Copy
-  (bare-variable let/assign/return, match scrutinee, struct-literal
-  field init and constructor payload move since step36);
-  use-after-move is an error, reassignment revives. i64/bool/`&T`/
-  `&str` are Copy. Partial moves (step37): moving a non-Copy field
-  out (`let g = w.inner;`, assign/return/struct-literal/ctor/match
-  scrutinee positions) marks that top-level field moved — reusing
-  it or the whole owner is an error, other fields stay usable,
-  field assignment revives it; droppable-field partial move stays
-  rejected. Call arguments: bare (or parenthesised) Future/fn/Task
-  arguments move; a bare `&mut` holder passed to a `&mut`-returning
-  function transfers (holder moved, result borrows the same target),
-  to other functions it is a reborrow and stays usable after.
-- Drop (step36): compiler-known trait `Drop`/`FeleDao`/`ফেলেদাও`,
-  method `drop`/`fele_dao`/`ফেলে_দাও`, signature exactly
-  `fn drop(&mut self) -> i64`, safe only, no trait declaration
-  (redeclaring is an error). `impl Drop for T` for a struct
-  (concrete, generic instantiation, or generic template name with
-  no args = all instantiations share one drop fn; std Vec/Map use
-  the template form). Droppable struct locals (own Drop impl or any
-  transitively droppable field) drop at scope exit — fallthrough,
-  `return`, `?`, `break`, `continue` — LIFO interleaved with
-  `defer` by registration order; own drop first, then fields in
-  declaration order. Overwrite assignment drops the old value
-  (whole variable and droppable field). Moved-from locals do not
-  drop; match payload bindings drop at arm end. Explicit
-  `x.drop()` is a compile error; `forget(x)`/`bhule_jao(x)`/
-  `ভুলে_যাও(x)` suppresses drop (leak on purpose, use-after-forget
-  is use-after-move). Partial move out of a droppable field
-  (`let g = w.inner;`) is rejected. Limits: no drop for
-  temporaries, array/enum/Option/Result locals containing
-  droppable values (match binding still drops), closure captures,
-  Future/Task; conditional move drops exactly once via a runtime
-  drop flag (step44, SOUNDNESS.md §3; parameters/temporaries keep
-  compile-time moved behaviour and can still leak); arithmetic/
-  bounds traps do not unwind drops, explicit `panic` does (§8c);
-  Vec/Map drop frees the buffer, elements
-  are not dropped; Thread drop detaches, Channel drop closes but
-  does not free the buffer.
-- Lifetimes, variance, auto traits, Pin, drop check (step46d):
-  references may be stored in struct fields, enum/Option/Result
-  payloads and generic arguments (`struct Ref<'a> { r: &'a i64 }`,
-  `enum E<'a>`, `struct W<'a, T>`; use `Ref<'a>`, elided `Ref`, or
-  `W<i64>`). Functions take up to two lifetimes with inline bounds
-  (`fn pick<'a: 'b, 'b>(...)`) or a trailing where clause
-  (`where 'a: 'b, T: Send`, যেখানে/jekhane); mixed
-  `fn f<'a, T>` / `fn f<T, 'a>` and `&'a self` / `&'a mut self`
-  receivers work. Elision: a `&self`/`&mut self` receiver plus other
-  reference parameters and an elided reference return ties the
-  return to `self`; otherwise an elided return needs exactly one
-  reference parameter. Outlives bounds are solved transitively
-  (origin subset/outlives, Polonius-style, not full Polonius;
-  the abstract rules are exhaustively finite-model-checked by
-  `tests/cases/polonius48_{en,bn,banglish}.prr`, SOUNDNESS.md
-  §8, but neither compiler implementation is machine-checked):
-  the actual returned origin must outlive
-  the declared return lifetime. Variance is checked on let/assign
-  of a bare holder into a lifetime-annotated destination:
-  `&T`/`PhantomData<T>` covariant, `&mut T`/`Cell<T>` invariant,
-  `PhantomFn<T>` contravariant, composed through generic fields.
-  `Send`/`Sync`/`Unpin` (পাঠানো/মিলিয়ে/পিন_খোলা,
-  pathano/miliye/pin_khola) are compiler-derived auto traits
-  (redeclaring them is an error), usable as generic bounds
-  `T: Send` etc., derived recursively from fields: raw pointers
-  are neither Send nor Sync, `Cell<T>` is Send but never Sync,
-  `&T` is Send/Sync iff `T: Sync`, `&mut T` iff `T: Send`,
-  Atomic/Mutex/Channel are Send+Sync. `std/safety.prr` adds
-  `Pin<P>`/`pin`/`পিন`, `PhantomData`/`chhaya_data`/`ছায়াডেটা`,
-  `PhantomFn`/`chhaya_kaj`/`ছায়াকাজ`,
-  `PhantomPinned`/`chhaya_pin`/`ছায়াপিন` (makes its owner
-  !Unpin) and `Cell<T>`/`ghor`/`ঘর` (one-word T), all 1:1:1.
-  Moving out of a Pin (`*pin_var`) is an error; `pin_get_mut`
-  (পিন_বদলানো/pin_bodlano, explicit turbofish) requires
-  `T: Unpin`; `Pin<Box>` pins the i64 Box (no `Pin<Box<T>>` for
-  arbitrary T yet). Drop check: storing a borrow of a deeper-scope
-  local into an outer owner, or of a later-declared local into a
-  droppable owner, is an error. Generic `fn id<T>(r: &mut T) ->
-  &mut T` returns work. Limits: at most two lifetimes per
-  fn/decl, one tracked lifetime per variable, call-site and
-  return-statement lifetime variance unchecked, drop check does
-  not apply inside inline/generic bodies, mutating a referent
-  while a `Pin<&mut T>` of it is live is not tracked, generic
-  template lifetime scope (names + outlives edges) is saved per
-  template and restored at instantiation. Interaction limits
-  (step46 merge): tuple elements cannot be references
-  (`(i64, &i64)` rejects in both compilers), an `&[T; N]` field
-  does not infer from `&arr` in a struct literal, generic type
-  inference still excludes the step46b scalars/tuple/slice
-  (the auto traits classify them Send/Sync/Unpin, but
-  `fn id<T>(x: T)` will not instantiate at `u8`/tuple/slice),
-  `thread_spawn` workers still take only i64/bool/f64 or `&T`
-  with `T: Sync` (u8/tuple workers reject), and
-  `Pin<&mut (tuple)>` rejects; `&[T]` is covariant and
-  `&mut [T]` invariant in its lifetime, as are `&[T; N]` /
-  `&mut [T; N]`.
+ (bare-variable let/assign/return, match scrutinee, struct-literal
+ field init and constructor payload move );
+ use-after-move is an error, reassignment revives. i64/bool/`&T`/
+ `&str` are Copy. Partial moves: moving a non-Copy field
+ out (`let g = w.inner;`, assign/return/struct-literal/ctor/match
+ scrutinee positions) marks that top-level field moved — reusing
+ it or the whole owner is an error, other fields stay usable,
+ field assignment revives it; droppable-field partial move stays
+ rejected. Call arguments: bare (or parenthesised) Future/fn/Task
+ arguments move; a bare `&mut` holder passed to a `&mut`-returning
+ function transfers (holder moved, result borrows the same target),
+ to other functions it is a reborrow and stays usable after.
+- Drop: compiler-known trait `Drop`/`FeleDao`/`ফেলেদাও`,
+ method `drop`/`fele_dao`/`ফেলে_দাও`, signature exactly
+ `fn drop(&mut self) -> i64`, safe only, no trait declaration
+ (redeclaring is an error). `impl Drop for T` for a struct
+ (concrete, generic instantiation, or generic template name with
+ no args = all instantiations share one drop fn; std Vec/Map use
+ the template form). Droppable struct locals (own Drop impl or any
+ transitively droppable field) drop at scope exit — fallthrough,
+ `return`, `?`, `break`, `continue` — LIFO interleaved with
+ `defer` by registration order; own drop first, then fields in
+ declaration order. Overwrite assignment drops the old value
+ (whole variable and droppable field). Moved-from locals do not
+ drop; match payload bindings drop at arm end. Explicit
+ `x.drop()` is a compile error; `forget(x)`/`bhule_jao(x)`/
+ `ভুলে_যাও(x)` suppresses drop (leak on purpose, use-after-forget
+ is use-after-move). Partial move out of a droppable field
+ (`let g = w.inner;`) is rejected. Limits: no drop for
+ temporaries, array/enum/Option/Result locals containing
+ droppable values (match binding still drops), closure captures,
+ Future/Task; conditional move drops exactly once via a runtime
+ drop flag (SOUNDNESS.md §3; parameters/temporaries keep
+ compile-time moved behaviour and can still leak); arithmetic/
+ bounds traps do not unwind drops, explicit `panic` does (§8c);
+ Vec/Map drop frees the buffer, elements
+ are not dropped; Thread drop detaches, Channel drop closes but
+ does not free the buffer.
+- Lifetimes, variance, auto traits, Pin, drop check:
+ references may be stored in struct fields, enum/Option/Result
+ payloads and generic arguments (`struct Ref<'a> { r: &'a i64 }`,
+ `enum E<'a>`, `struct W<'a, T>`; use `Ref<'a>`, elided `Ref`, or
+ `W<i64>`). Functions take up to two lifetimes with inline bounds
+ (`fn pick<'a: 'b, 'b>(...)`) or a trailing where clause
+ (`where 'a: 'b, T: Send`, যেখানে/jekhane); mixed
+ `fn f<'a, T>` / `fn f<T, 'a>` and `&'a self` / `&'a mut self`
+ receivers work. Elision: a `&self`/`&mut self` receiver plus other
+ reference parameters and an elided reference return ties the
+ return to `self`; otherwise an elided return needs exactly one
+ reference parameter. Outlives bounds are solved transitively
+ (origin subset/outlives, Polonius-style, not full Polonius;
+ the abstract rules are exhaustively finite-model-checked by
+ `tests/cases/polonius48_{en,bn,banglish}.prr`, SOUNDNESS.md
+ §8, but neither compiler implementation is machine-checked):
+ the actual returned origin must outlive
+ the declared return lifetime. Variance is checked on let/assign
+ of a bare holder into a lifetime-annotated destination:
+ `&T`/`PhantomData<T>` covariant, `&mut T`/`Cell<T>` invariant,
+ `PhantomFn<T>` contravariant, composed through generic fields.
+ `Send`/`Sync`/`Unpin` (পাঠানো/মিলিয়ে/পিন_খোলা,
+ pathano/miliye/pin_khola) are compiler-derived auto traits
+ (redeclaring them is an error), usable as generic bounds
+ `T: Send` etc., derived recursively from fields: raw pointers
+ are neither Send nor Sync, `Cell<T>` is Send but never Sync,
+ `&T` is Send/Sync iff `T: Sync`, `&mut T` iff `T: Send`,
+ Atomic/Mutex/Channel are Send+Sync. `std/safety.prr` adds
+ `Pin<P>`/`pin`/`পিন`, `PhantomData`/`chhaya_data`/`ছায়াডেটা`,
+ `PhantomFn`/`chhaya_kaj`/`ছায়াকাজ`,
+ `PhantomPinned`/`chhaya_pin`/`ছায়াপিন` (makes its owner
+ !Unpin) and `Cell<T>`/`ghor`/`ঘর` (one-word T), all 1:1:1.
+ Moving out of a Pin (`*pin_var`) is an error; `pin_get_mut`
+ (পিন_বদলানো/pin_bodlano, explicit turbofish) requires
+ `T: Unpin`; `Pin<Box>` pins the i64 Box (no `Pin<Box<T>>` for
+ arbitrary T yet). Drop check: storing a borrow of a deeper-scope
+ local into an outer owner, or of a later-declared local into a
+ droppable owner, is an error. Generic `fn id<T>(r: &mut T) ->
+ &mut T` returns work. Limits: at most two lifetimes per
+ fn/decl, one tracked lifetime per variable, call-site and
+ return-statement lifetime variance unchecked, drop check does
+ not apply inside inline/generic bodies, mutating a referent
+ while a `Pin<&mut T>` of it is live is not tracked, generic
+ template lifetime scope (names + outlives edges) is saved per
+ template and restored at instantiation. Interaction limits
+ (merge): tuple elements cannot be references
+ (`(i64, &i64)` rejects in both compilers), an `&[T; N]` field
+ does not infer from `&arr` in a struct literal, generic type
+ inference still excludes the scalars/tuple/slice
+ (the auto traits classify them Send/Sync/Unpin, but
+ `fn id<T>(x: T)` will not instantiate at `u8`/tuple/slice),
+ `thread_spawn` workers still take only i64/bool/f64 or `&T`
+ with `T: Sync` (u8/tuple workers reject), and
+ `Pin<&mut (tuple)>` rejects; `&[T]` is covariant and
+ `&mut [T]` invariant in its lifetime, as are `&[T; N]` /
+ `&mut [T; N]`.
 - Bounds: array indexing checked (§2); `vec_at` traps out of bounds.
 - Arithmetic traps, never wraps silently: `+ - *` overflow, negation
-  of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
-  at runtime (constant cases may trap identically). Provably-safe
-  checks may be elided by interval analysis; semantics unchanged.
+ of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
+ at runtime (constant cases may trap identically). Provably-safe
+ checks may be elided by interval analysis; semantics unchanged.
 - No null; absence is `Option`. No garbage collector.
 
 Honest limits of the safety proof today (SOUNDNESS.md): state
-joins are CFG-shaped (step37), loan liveness is a structured CFG
-may-analysis (step44: conditional-borrow and dead-before-loop
+joins are CFG-shaped, loan liveness is a structured CFG
+may-analysis (conditional-borrow and dead-before-loop
 cases accept, use-after-branch and loop back-edge still reject),
 and disjoint top-level field borrows (`&p.x` + `&mut p.y`) accept
-(step44). Step46d adds origin subset/outlives solving over the
+. adds origin subset/outlives solving over the
 holder-target origin sets (transitive outlives closure, actual
 returned origin validated) and loop-borrow pre-demotion (the
-step44 demotion gate and its stale-sync miscompile are gone;
-loop-declared holders release normally). Step48 adds an
+demotion gate and its stale-sync miscompile are gone;
+loop-declared holders release normally). adds an
 executable exhaustive finite model checker for the abstract
 origin/outlives/loan-liveness rules (`polonius48` trilingual
 cases, wired into `tests/conformance.sh`; SOUNDNESS.md §8) —
@@ -441,10 +441,10 @@ Partial-move mask is top-level-field only (parenthesised/call-arg/
 array-element field moves unmarked; through `&Struct` owner only
 the droppable check applies). Dangling/drop check covers
 let/assign/field-assign/struct-literal/ctor/return storing
-(step46d), but not inside inline/generic bodies. Pinning covers
+, but not inside inline/generic bodies. Pinning covers
 earlier holder args only (`f(&mut x, r)` order slips).
 Std owner
-fields are `priv` since step35, so safe code cannot forge
+fields are `priv`, so safe code cannot forge
 Vec/Map/Box/String/Thread/Mutex/Channel/Tcp*/UdpSocket/TlsClient by writing fields;
 remaining forge bridge: `thread_wrap(ctl)` wraps a raw thread
 handle (spawn cannot be wrapped generically in std yet), and
@@ -470,7 +470,7 @@ unsafe-only, and the i64-address builtins above remain.
 imports, deduplicated, cycle-safe, nested imports resolve relative to
 the importing file; search input dir, input/std, cwd/std, input/../std.
 Spliced names are global. Missing module is a trilingual compile
-error. Renaming (step46): `use helper as h;` splices `helper` and
+error. Renaming: `use helper as h;` splices `helper` and
 binds namespace alias `h` (`h::name`); `use helper::item as x;`
 splices `helper` and renames `item` to `x`; `use item as x;` renames
 an already-spliced name. `as` spellings: `hisebe` / `হিসেবে`.
@@ -482,7 +482,7 @@ error. A bare namespace alias (not `alias::name`) is an error.
 ## 7. Core std (`use std;`)
 
 Written in Pirbaba, every public name 1:1:1 (see `std/README.md`):
-alloc (free-list + chunk allocator over brk, step36), io
+alloc (free-list + chunk allocator over brk, ), io
 (`print`/`println`/`print_i64`/…),
 `Vec<T>`, `String` (bytes), `Map<K, V>` (open-addressing hash, scalar
 keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
@@ -491,7 +491,7 @@ construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
 `box_new()`, `atomic_new()`, `mutex_new()`, `channel_new()`,
 `thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()`, `udp_socket_new()`, `ipv4_new(a,b,c,d)`, `tls_client_new()` (all
 1:1:1; generic constructors need turbofish — return-type inference
-from the `let` annotation does not exist yet). Allocator (step36):
+from the `let` annotation does not exist yet). Allocator:
 16-byte header per block, `std_free` validates magic (double-free/
 foreign pointer returns -1), free-list reuse with zeroing (best fit
 within 2x+64, scan bounded at 32), small blocks bump inside a
@@ -502,25 +502,22 @@ Limits: no splitting/coalescing, header costs 16 B/block, chunk
 retains up to 256 KiB, runtime cells 0-3 are allocator-owned.
 Std owners implement Drop (Vec/Map/String/Box/Atomic/Mutex free,
 Thread detaches, Channel closes, Tcp*/UdpSocket/TlsClient close fd), so explicit
-`*_free` is optional. Net (step33+47): blocking IPv4 in std, all names 1:1:1.
+`*_free` is optional. Net: blocking IPv4 in std, all names 1:1:1.
 TCP (`TcpListener`/`TcpStream`, listen/accept/connect/send/
-recv/close). UDP (step47): `UdpSocket` bind/port/connect/
+recv/close). UDP: `UdpSocket` bind/port/connect/
 send_to/send_to_bytes/recv_from/send/send_bytes/recv/
 set_timeout_ms/close with `&Ipv4Addr` + port (sendto EPERM
 sandbox fallback: temporary connect+send+disconnect, re-bind).
-DNS (step47): A-record only over UDP — query builder,
+DNS: A-record only over UDP — query builder,
 compression-aware response parser, fake-server response
 builder, resolver via /etc/resolv.conf first IPv4 nameserver
 or explicit server (700 ms, 2 attempts); no AAAA/CNAME
-chasing/TCP retry/search domains/cache/DNSSEC (step50:
-AAAA + IPv6 in the TLS/net50 path). TLS
-(step47 wire helpers + step49 native client + step50
-complete): verified TLS 1.3 + TLS 1.2 session, trilingual — `tls_connect` (system CA),
+chasing/TCP retry/search domains/cache/DNSSEC (AAAA + IPv6 in the TLS/net path). TLS
+(wire helpers + native client + complete): verified TLS 1.3 + TLS 1.2 session, trilingual — `tls_connect` (system CA),
 `tls_connect_ca` (explicit CA file, dotted-quad IP SAN),
 `tls_connect_host`/`tls_connect_host_ca` (DNS A + hostname
 verification), `tls_send`/`tls_send_bytes`/`tls_recv`
-(appends plaintext)/`tls_error`/`tls_close`, plus step50
-`net50` options client `tls50_*` (session resumption,
+(appends plaintext)/`tls_error`/`tls_close`, plus `net` options client `tls_*` (session resumption,
 client certificate, OCSP policy, negotiated
 version/suite/group, trilingual); BN
 `টিএলএস_যোগ*`/`টিএলএস_পাঠাও`/`টিএলএস_নাও`/`টিএলএস_বন্ধ`,
@@ -543,7 +540,7 @@ wire-format helper — never send secrets through it.
 ## 8. Threads
 
 `thread_spawn(worker, arg)` is a compiler form with a derived
-Send/Sync check (step46d): worker must be a safe fn defined before
+Send/Sync check: worker must be a safe fn defined before
 use whose single parameter is a scalar (i64/bool/f64), `&T` where
 `T: Sync` (so `&Atomic`, `&Mutex`, `&Channel`, `&i64` and
 `&SyncStruct` accept; `&Cell<T>` and structs holding raw pointers
@@ -555,9 +552,9 @@ bounded MPMC i64 Channel (blocks full/empty, close wakes both,
 drains then `None`). Allocator is spinlock-guarded. Limits: detach
 leaks, mutex owner-checked (non-owner unlock and owner relock
 return false; fields still public/forgable), no scoped threads/
-generic payload (closures: step29, §8a).
+generic payload (closures:, §8a).
 
-## 8a. Async/await (step29, stackless step42)
+## 8a. Async/await (stackless )
 
 `async fn name(scalar params) -> scalar { body }` (all spellings,
 <= 6 scalar params): calling it is lazy, returns `Future<T>` with
@@ -571,7 +568,7 @@ task, and may never run if never driven. `ready_task(v)`,
 `sleep_task(ms) -> Future<i64>` (timer, returns ms),
 `yield_task() -> Future<i64>` (0, wakes itself and suspends once).
 
-Cancellation/select (step47, deep + N-way step48):
+Cancellation/select (deep + N-way ):
 `cancel_task(task) -> i64` (`kaj_batil`/`কাজ_বাতিল`) cancels a
 spawned `Task<T>` without consuming it: returns 1 if newly
 cancelled, 0 if already completed or cancelled. A cancelled task
@@ -604,7 +601,7 @@ block_on/spawn/select/return move it); `forget(task)` detaches
 instead — the task keeps running. A conditional move therefore
 cancels exactly on the path that did not consume it.
 
-Closure capture (step48): a closure literal captures each enclosing
+Closure capture: a closure literal captures each enclosing
 local its body names (<= 32 captures, <= 4 borrow targets). The mode
 is chosen from body use. Read-only Copy scalars snapshot by copy.
 Read-only composite values (struct/enum/tuple/array/`String`/`Vec`/
@@ -642,7 +639,7 @@ closure dies. Capture of type parameters, `Self`/projection
 references and other unrenderable types is a trilingual closure
 error.
 
-Stackless model (step42): every future is polled as
+Stackless model: every future is polled as
 `poll(state, waker) -> Ready(value) | Pending`. An async fn body is
 a heap state machine: at each `await` it stores the child future,
 spills its frame/locals to the heap env and returns Pending; the
@@ -665,7 +662,7 @@ instead of hanging; async fns scalar-only, not
 generic/method/trait/unsafe/inline; fn/Future/Task cannot be
 payloads/fields/array elements/generic arguments/references.
 
-## 8b. Macros, attributes, cfg, visibility, const (step46)
+## 8b. Macros, attributes, cfg, visibility, const
 
 Implemented as a checked textual preprocessor in both compilers,
 running after module splice, segment by segment (file-origin ids
@@ -674,65 +671,65 @@ from an imported file are usable after its `use`. All keywords and
 diagnostics are trilingual 1:1:1 (§1 table).
 
 - **Macros**: `macro name { ($a, $b) => { body }; ($a) => { body } }`
-  or `macro_rules! name { ($x:expr) => { body } }` (fragment
-  specifiers accepted and ignored). Invocation `name!(args)` selects
-  an arm by argument count (<= 4 params/args), substitutes `$param`
-  verbatim (no hygiene), and rescans the expansion (nesting depth
-  <= 32). Define before use; unknown macro, wrong arity, duplicate
-  definition, or a definition inside a function is a compile error.
-  Statement macros rely on the invocation site's `;`.
+ or `macro_rules! name { ($x:expr) => { body } }` (fragment
+ specifiers accepted and ignored). Invocation `name!(args)` selects
+ an arm by argument count (<= 4 params/args), substitutes `$param`
+ verbatim (no hygiene), and rescans the expansion (nesting depth
+ <= 32). Define before use; unknown macro, wrong arity, duplicate
+ definition, or a definition inside a function is a compile error.
+ Statement macros rely on the invocation site's `;`.
 - **Attributes**: `#[...]` before a top-level item only (inside a
-  function is an error); stacked attributes merge. Known:
-  `derive(...)`, `cfg(...)`, `inline` (same as the `inline` prefix,
-  fn only), `allow(ident, ...)` (validated, no-op). Unknown
-  attributes are compile errors.
+ function is an error); stacked attributes merge. Known:
+ `derive(...)`, `cfg(...)`, `inline` (same as the `inline` prefix,
+ fn only), `allow(ident, ...)` (validated, no-op). Unknown
+ attributes are compile errors.
 - **Derive**: `#[derive(Clone, PartialEq, Debug)]` on a non-generic
-  struct generates a real inherent impl with all three method
-  spellings (`clone`/`klon`/`ক্লোন`, `eq`/`soman`/`সমান`,
-  `debug`/`dibag`/`ডিবাগ`). Clone is fieldwise copy (nested struct
-  fields via their own `.clone()`, which must also derive Clone);
-  PartialEq is fieldwise `!=` (`&str` bytewise, nested via `.eq()`);
-  Debug prints `Name { field: value, ... }` to stdout and returns
-  `i64` 0 (f64 prints 6 fractional digits). Derivable field types:
-  i64/bool/f64/`&str`/raw pointer/registered struct (enum fields
-  Clone only). Derive on an enum, a generic struct, or with an
-  unknown name is a compile error.
+ struct generates a real inherent impl with all three method
+ spellings (`clone`/`klon`/`ক্লোন`, `eq`/`soman`/`সমান`,
+ `debug`/`dibag`/`ডিবাগ`). Clone is fieldwise copy (nested struct
+ fields via their own `.clone()`, which must also derive Clone);
+ PartialEq is fieldwise `!=` (`&str` bytewise, nested via `.eq()`);
+ Debug prints `Name { field: value, ... }` to stdout and returns
+ `i64` 0 (f64 prints 6 fractional digits). Derivable field types:
+ i64/bool/f64/`&str`/raw pointer/registered struct (enum fields
+ Clone only). Derive on an enum, a generic struct, or with an
+ unknown name is a compile error.
 - **cfg**: `#[cfg(cond)]` includes or excludes the whole following
-  item; `cfg!(cond)` is a bool expression anywhere, including const
-  context. Conditions: `key`, `key = "value"`, `not(...)`,
-  `all(...)`, `any(...)`. Keys: `target_os`
-  (linux/windows/macos), `target_arch` (x86_64/arm64/wasm32),
-  `target_family` (unix/windows), `debug_assertions`, `test`,
-  `feature = "..."` (the last three are always false in this
-  slice). Unknown key/value is a compile error. cfg cannot gate
-  `use`/`mod` (splice happens first). The stage1 target-subset
-  backend (arm64/wasm/windows/macos) does not preprocess yet.
+ item; `cfg!(cond)` is a bool expression anywhere, including const
+ context. Conditions: `key`, `key = "value"`, `not(...)`,
+ `all(...)`, `any(...)`. Keys: `target_os`
+ (linux/windows/macos), `target_arch` (x86_64/arm64/wasm32),
+ `target_family` (unix/windows), `debug_assertions`, `test`,
+ `feature = "..."` (the last three are always false in this
+ slice). Unknown key/value is a compile error. cfg cannot gate
+ `use`/`mod` (splice happens first). The stage1 target-subset
+ backend (arm64/wasm/windows/macos) does not preprocess yet.
 - **Visibility**: `pub` before fn/struct/enum/trait/impl/const/
-  macro/inline/async/unsafe/decl and struct fields is an explicit
-  public marker (default visibility is already public; `pub use` /
-  `pub mod` are rejected, no re-export). `priv` before
-  fn/struct/enum/const/macro (incl. `priv inline/async/unsafe fn`,
-  `priv const fn`, derive structs) makes the item file-private:
-  other files get unknown-name. `priv main`, `pub priv`, and
-  misplaced `pub`/`priv` are compile errors. Field `priv` keeps
-  its step35 meaning.
+ macro/inline/async/unsafe/decl and struct fields is an explicit
+ public marker (default visibility is already public; `pub use` /
+ `pub mod` are rejected, no re-export). `priv` before
+ fn/struct/enum/const/macro (incl. `priv inline/async/unsafe fn`,
+ `priv const fn`, derive structs) makes the item file-private:
+ other files get unknown-name. `priv main`, `pub priv`, and
+ misplaced `pub`/`priv` are compile errors. Field `priv` keeps
+ its meaning.
 - **Const items**: `const NAME: i64|bool = expr;` (type optional)
-  is evaluated at compile time and substituted as a literal after
-  its definition. **Const fn**: `const fn f(params) -> i64|bool`
-  with i64/bool params (<= 6); the body is interpreted at compile
-  time (let/assign/compound-assign/return/if-else/while/break/
-  continue) and also emitted as a plain runtime fn, so the body
-  must be valid runtime code too. Const expressions: literals
-  (ASCII/Bangla/mixed digits), `true`/`false`, earlier consts,
-  const-fn calls (recursion depth <= 128), `cfg!(...)`, unary
-  `-`/`!`/`+`, and `+ - * / % == != < <= > >= && || & | ^ << >>`
-  with short-circuit `&&`/`||`. Non-const names/calls, type
-  mismatch, overflow, division by zero, bad shifts, and duplicate
-  const/const-fn names are compile errors. Const names are
-  reserved after definition: shadowing one with a local is an
-  error, and substitution is not block-scoped.
+ is evaluated at compile time and substituted as a literal after
+ its definition. **Const fn**: `const fn f(params) -> i64|bool`
+ with i64/bool params (<= 6); the body is interpreted at compile
+ time (let/assign/compound-assign/return/if-else/while/break/
+ continue) and also emitted as a plain runtime fn, so the body
+ must be valid runtime code too. Const expressions: literals
+ (ASCII/Bangla/mixed digits), `true`/`false`, earlier consts,
+ const-fn calls (recursion depth <= 128), `cfg!(...)`, unary
+ `-`/`!`/`+`, and `+ - * / % == != < <= > >= && || & | ^ << >>`
+ with short-circuit `&&`/`||`. Non-const names/calls, type
+ mismatch, overflow, division by zero, bad shifts, and duplicate
+ const/const-fn names are compile errors. Const names are
+ reserved after definition: shadowing one with a local is an
+ error, and substitution is not block-scoped.
 
-## 8c. Panic unwind (step46)
+## 8c. Panic unwind
 
 `panic(value)` / `panic!(value)` (all spellings, payload i64,
 `panic()` = payload 0) prints a trilingual message to stderr
@@ -771,290 +768,290 @@ shadow slot if panic fires before the shadow declaration executes
 at cleanup time with current frame values; moved/revived state is
 checked at cleanup-generation point, not the panic point.
 
-## 8d. FFI C interop (step47)
+## 8d. FFI C interop
 
 - Import: `extern "C" { fn name(p: T, ...) -> T; ... }` or the
-  single form `extern "C" fn name(...) -> T;`. Banglish
-  `bahir "C" { kaj ...; }`, Bangla `বাহির "C" { কাজ ...; }`.
-  Only the `"C"` ABI string is accepted. Imported functions are
-  unsafe to call: a call outside an unsafe context is the unsafe
-  diagnostic (§5). An optional `unsafe`/`onirapod`/`অনিরাপদ`
-  before `fn` is accepted and changes nothing.
+ single form `extern "C" fn name(...) -> T;`. Banglish
+ `bahir "C" { kaj ...; }`, Bangla `বাহির "C" { কাজ ...; }`.
+ Only the `"C"` ABI string is accepted. Imported functions are
+ unsafe to call: a call outside an unsafe context is the unsafe
+ diagnostic (§5). An optional `unsafe`/`onirapod`/`অনিরাপদ`
+ before `fn` is accepted and changes nothing.
 - Export: `[pub] extern "C" fn name(...) -> T { body }`
-  (`prokashyo bahir "C" kaj`, `প্রকাশ্য বাহির "C" কাজ`) defines
-  a Pirbaba function also callable from C under its raw name
-  (`.globl`, no mangling; the `#[no_mangle]` equivalent).
-  `priv` extern is rejected.
+ (`prokashyo bahir "C" kaj`, `প্রকাশ্য বাহির "C" কাজ`) defines
+ a Pirbaba function also callable from C under its raw name
+ (`.globl`, no mangling; the `#[no_mangle]` equivalent).
+ `priv` extern is rejected.
 - Names must be ASCII C identifiers `[A-Za-z_][A-Za-z0-9_]*`
-  and not a Pirbaba keyword in any language. Importing a name
-  twice, defining a Pirbaba body for an imported name, or
-  exporting a generic/async function is an FFI diagnostic.
+ and not a Pirbaba keyword in any language. Importing a name
+ twice, defining a Pirbaba body for an imported name, or
+ exporting a generic/async function is an FFI diagnostic.
 - Types (params and return): `i64`, `bool`, `f64`, narrow
-  scalars `i8/i16/i32/u8/u16/u32/u64/usize/isize/char/f32`
-  (all spellings), `*const T`, `*mut T`, `&T`/`&mut T` to a
-  scalar or struct, and `&str`. At most 6 params and 6 argument
-  words (`&str` is 2 words). Rejected with the FFI diagnostic:
-  struct/enum/Option/Result/dyn/fn/Future/array/tuple/slice by
-  value, generic parameters, `Self`, varargs (`...`), any ABI
-  other than `"C"`.
+ scalars `i8/i16/i32/u8/u16/u32/u64/usize/isize/char/f32`
+ (all spellings), `*const T`, `*mut T`, `&T`/`&mut T` to a
+ scalar or struct, and `&str`. At most 6 params and 6 argument
+ words (`&str` is 2 words). Rejected with the FFI diagnostic:
+ struct/enum/Option/Result/dyn/fn/Future/array/tuple/slice by
+ value, generic parameters, `Self`, varargs (`...`), any ABI
+ other than `"C"`.
 - ABI: SysV AMD64 through a generated thunk per import/export.
-  Integer/pointer/`bool`/narrow args use rdi/rsi/rdx/rcx/r8/r9,
-  `f64`/`f32` use xmm0..xmm5 with independent counters (mixed
-  signatures work), AL=0. Narrow ints and `bool` are extended
-  to 64 bits at the boundary (sign for signed, zero for
-  unsigned/`bool`/`char`). `&str` crosses as ptr+len in two
-  consecutive integer registers, i.e. C
-  `struct pirbaba_str { const char *ptr; int64_t len; }` by
-  value, for both params and return. String literals are
-  NUL-terminated, so `cast::<*const u8>(str_ptr(s))` is a C
-  string. C mapping for headers: `i64`->`int64_t`,
-  `bool`->`_Bool`, `f64`->`double`, `f32`->`float`,
-  `u8`->`unsigned char`, other narrow ints -> `stdint.h` types,
-  `usize`->`size_t`, `isize`->`ptrdiff_t`, `char`->`uint32_t`,
-  `*const T`/`&T`->`T const *`, `*mut T`/`&mut T`->`T *`.
+ Integer/pointer/`bool`/narrow args use rdi/rsi/rdx/rcx/r8/r9,
+ `f64`/`f32` use xmm0..xmm5 with independent counters (mixed
+ signatures work), AL=0. Narrow ints and `bool` are extended
+ to 64 bits at the boundary (sign for signed, zero for
+ unsigned/`bool`/`char`). `&str` crosses as ptr+len in two
+ consecutive integer registers, i.e. C
+ `struct pirbaba_str { const char *ptr; int64_t len; }` by
+ value, for both params and return. String literals are
+ NUL-terminated, so `cast::<*const u8>(str_ptr(s))` is a C
+ string. C mapping for headers: `i64`->`int64_t`,
+ `bool`->`_Bool`, `f64`->`double`, `f32`->`float`,
+ `u8`->`unsigned char`, other narrow ints -> `stdint.h` types,
+ `usize`->`size_t`, `isize`->`ptrdiff_t`, `char`->`uint32_t`,
+ `*const T`/`&T`->`T const *`, `*mut T`/`&mut T`->`T *`.
 - Linking (§9): stage0 asm links with `ld`/`cc`; single-binary
-  FFI builds with `extern "C"`, manifest `link`, or non-`.o`
-  `--link` inputs route through `cc`. `--obj`/`.o` output and
-  `--link *.o` (incl. prebuilt objects) use the own ET_REL
-  emitter + linker (step52, no `cc`). Limits: no bindgen,
-  header generation
-  scans one file only (no module expansion), target-subset
-  backends have no FFI, a trap/panic in an exported function
-  exits the process (101) rather than unwinding into C.
+ FFI builds with `extern "C"`, manifest `link`, or non-`.o`
+ `--link` inputs route through `cc`. `--obj`/`.o` output and
+ `--link *.o` (incl. prebuilt objects) use the own ET_REL
+ emitter + linker (no `cc`). Limits: no bindgen,
+ header generation
+ scans one file only (no module expansion), target-subset
+ backends have no FFI, a trap/panic in an exported function
+ exits the process (101) rather than unwinding into C.
 
 ## 9. Targets and CLI
 
 - x86-64 Linux (primary): single binary `pirbaba input.prr output`
-  emits a static ELF directly (own assembler+ELF writer, no as/ld);
-  output ending `.s` emits asm text. Stage0 seed emits asm only.
-- ARM64 + WebAssembly (step26, subset): `pirbaba build --target
-  arm64|wasm` (trilingual `--lokkho`/`--লক্ষ্য`). Subset: fn/let/mut/
-  return/if/else/while/break/continue, i64/bool, arithmetic/
-  comparison/logic/bitwise/shift, calls/recursion <= 8 args,
-  trilingual keywords/digits; overflow/div0 trap. ARM64 emits asm
-  text; Wasm emits a module exporting `main` (i64). No
-  struct/enum/string/std/unsafe/borrow checking in the subset yet.
-- Windows + macOS (step31, same subset, <= 6 args): `--target
-  windows` (alias `win64`/`pe`) emits a PE32+ x86-64 console
-  executable importing kernel32 `ExitProcess`; `--target macos`
-  (alias `darwin`/`mach-o`) emits a Mach-O 64 x86_64 executable
-  (LC_MAIN, dyld/libSystem load commands, exit syscall). Entry
-  calls `main` and exits with its value; trap exits 101.
-  Header/structure-verified only — not run on Windows/macOS.
+ emits a static ELF directly (own assembler+ELF writer, no as/ld);
+ output ending `.s` emits asm text. Stage0 seed emits asm only.
+- ARM64 + WebAssembly (subset): `pirbaba build --target
+ arm64|wasm` (trilingual `--lokkho`/`--লক্ষ্য`). Subset: fn/let/mut/
+ return/if/else/while/break/continue, i64/bool, arithmetic/
+ comparison/logic/bitwise/shift, calls/recursion <= 8 args,
+ trilingual keywords/digits; overflow/div0 trap. ARM64 emits asm
+ text; Wasm emits a module exporting `main` (i64). No
+ struct/enum/string/std/unsafe/borrow checking in the subset yet.
+- Windows + macOS (same subset, <= 6 args): `--target
+ windows` (alias `win64`/`pe`) emits a PE32+ x86-64 console
+ executable importing kernel32 `ExitProcess`; `--target macos`
+ (alias `darwin`/`mach-o`) emits a Mach-O 64 x86_64 executable
+ (LC_MAIN, dyld/libSystem load commands, exit syscall). Entry
+ calls `main` and exits with its value; trap exits 101.
+ Header/structure-verified only — not run on Windows/macOS.
 - CLI (all commands trilingual): `build|run|test|check [file]`,
-  `fmt [--check|--write] file`, `version`, `help`, legacy
-  `pirbaba input.prr [output]`.
-- Tooling (step47, stage1 binary only; stage0 stays the seed):
-  - Debug info: `build --debug|--dibag|--ডিবাগ [file] [output]`
-    (also legacy `pirbaba file [output] --debug`). Level is
-    **per-function DWARF5**: `.debug_abbrev`/`.debug_info`/
-    `.debug_line` ELF sections (plus `.text`/`.rodata`/`.bss`/
-    `.shstrtab` section headers) with one `DW_TAG_subprogram`
-    per top-level entry-file function (name, `low_pc`,
-    `high_pc` size, `decl_line`) and one line-program row per
-    function. `.s` output carries the same sections as asm
-    directives (label-valued `low_pc`, no `high_pc`) plus
-    `# pirbaba debug: fn <name> line <n>` comments. No
-    variables, types, scopes, inline frames, or per-statement
-    rows; generic/`const`/`decl` functions and functions from
-    spliced modules are not in the table; `--debug` with
-    `--target` is an error. Verified with `readelf`/`objdump`
-    in the suite.
-  - Incremental cache: `build` (all spellings) is cached at
-    **whole-program granularity** in `.pirbaba-cache/<sha256>.bin`
-    in the working directory. The key hashes the compiler
-    version, debug flag, output kind (ELF vs `.s`), entry path
-    and bytes, every resolved `mod`/`use` dependency path and
-    bytes recursively (same candidate search as module
-    splicing; dep scan window 1 MiB per file), and
-    `pirbaba.toml`/`pirbaba.lock` when present. A hit copies
-    the stored output byte-identically (executable bit restored
-    for ELF) and prints `cache: hit` (trilingual); a miss
-    prints `cache: miss`, compiles, and stores the output.
-    `--no-cache|--cache-chhara|--ক্যাশ-ছাড়া` opts out. No
-    per-function/per-module reuse, no cache eviction or
-    locking, no caching for `run`/`test`/`check`/legacy mode.
-  - Lint: `lint|poramorsho|পরামর্শ
-    [--deny-warnings|--sotorko-nishedh|--সতর্কতা-নিষেধ]
-    file.prr`. Textual per-function checks, diagnostics in the
-    command language with stable English lint codes:
-    `unused-variable` (let/param never read in its function;
-    `_`-prefixed exempt), `unused-function` (non-`pub`
-    top-level fn never referenced in the file; `main` exempt),
-    `unreachable-code` (statement after `return`/`break`/
-    `continue` in the same block), `needless-mut` (`let mut`
-    read but never assigned, `&mut`-borrowed, or
-    member-accessed), `eq-bool` (`== true`/`!= false` style,
-    all spellings). Exit 0 clean or warnings-only, 1 with
-    `--deny-warnings` and any warning, 1 on usage/read error.
-    Limits: name-based (shadowing can mask or merge uses), one
-    file, no type/flow analysis, no autofix; caps 2048 items,
-    2048 let/param variables, 8192 warnings per file.
-  - Docs: `doc|noti|নথি file.prr [output]
-    [--format|--akriti|--আকৃতি html|markdown]`. Extracts
-    leading `//!` module docs and `///` blocks above top-level
-    `fn`/`struct`/`enum`/`trait` items and trait/impl methods,
-    with their signatures, to Markdown (default/stdout) or
-    HTML (`.html` output or `--format html`); headings and
-    item-kind labels in the command language. Limits: one
-    file, signature is source text up to `{`/`;`, no
-    cross-references, search, or themes.
-- FFI linking (step47): `build|run|test [file] [output]
-  [--link <obj|archive|shared|cc-flag>]... [--obj] [-- args]`
-  (Banglish `--linko`/`--bostu`, Bangla `--লিংক`/`--বস্তু`;
-  manifest `link = "a.o b.a -lm"` space-separated tokens).
-  Step52 own ET_REL emitter + linker: `--obj`/`.o` output is a
-  relocatable ELF object from the own assembler (no `_start`,
-  `fn_*` globals exported; `build --obj in.s out.o` assembles
-  compiler-generated asm text), and `--link *.o` inputs merge
-  with the own linker (duplicate/unresolved/malformed objects
-  are clean trilingual linker errors; reloc types 64/PC32/
-  PLT32/32/32S/PC64). `cc` remains only for `extern "C"`
-  executable links, manifest `link`, and non-`.o` `--link`
-  inputs (archive/shared/cc flags), via `<output>.pir.s`.
-  `.s` output stays asm text (no `_start` with `--obj`).
-  `check` never links. Non-FFI and prebuilt builds need no cc. `pirbaba header|shironam|শিরোনাম
-  file.prr [output.h]` writes the C header for the file's
-  extern imports/exports (stdout without output).
-- Miri-like UB interpreter (step46): `pirbaba miri file.prr`
-  (Bangla `pirbaba মিরি file.prr`; the Banglish spelling is also
-  `miri`, the transliteration of মিরি). Interprets a documented
-  subset — top-level `fn` (all spellings), `let`/assignment/
-  compound assignment, `if`/`else`, `while`, `break`/`continue`,
-  `return`, `unsafe` blocks, i64/bool arithmetic/comparison/logic
-  with short-circuit, calls/recursion, arrays (literal, repeat,
-  index), references and a raw-pointer subset (`&x`, `&mut a[i]`,
-  `*p`, `p + n`, `p - q`, `p[i]`), scalar `const`, `cast::<T>(x)`,
-  `panic` — over abstract allocations (pointer = allocation +
-  offset, never a real address). Modelled builtins, no import
-  needed: `print_i64`/`println_i64` and `println("...")`/`print`
-  string literal (all spellings), `std_alloc(bytes)`/
-  `std_free(p)` (all spellings), `miri_alloc(cells)`/
-  `miri_free(p)`. UB is reported with a trilingual diagnostic
-  (`error at line:col` + `EN:`/`BN:`/`Banglish:`) and exit 101:
-  array index out of bounds, pointer out of bounds, division/
-  modulo by zero, signed overflow (incl. negation and
-  `INT_MIN / -1`), use-after-free, double/invalid free, dangling
-  (scope-dead) allocation use, null dereference, uninitialized
-  read, interpreted `panic`. Clean run exits 0 and prints main's
-  return value in the command language. Syntax errors,
-  unsupported constructs, unknown names, missing main/file, and
-  step (10,000,000) / recursion (512) limits exit 1 with the same
-  trilingual diagnostic shape. `use`/`mod` lines are skipped (no
-  module splicing). Limits: subset interpreter, not full Miri —
-  no struct/enum/match/closure/async/generic/dyn/f64/`defer`/
-  `catch_unwind`/std execution, no bitwise/shift operators (not
-  in the language), heap cells are i64-sized, caps: 1M cells,
-  65536 allocations, 8192 live variables, 256 functions. `pirbaba.toml` manifest
-  (`[package]` name/version/entry/output) supplies defaults.
-  `run` propagates exit code; `test` passes on exit 0 or 42;
-  `check` compiles to /dev/null; `fmt` reindents by brace depth
-  (2 spaces/level, string/comment-aware, idempotent; step33)
-  plus trailing trim, blank collapse, final newline.
-- Packages (step43, network/signing/yank step47,
-  https/auth/owners step48):
-  `[dependencies]` in `pirbaba.toml`, `name = "^1.2.0"` (caret
-  default; `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
-  `name = { path = "../foo" }`. Commands `add|jog|যোগ`,
-  `fetch|ano|আনো`, `publish|prokash|প্রকাশ`,
-  `update|halnagad|হালনাগাদ`, `yank|batil|বাতিল`,
-  `unyank|batil_tolo|বাতিল_তোলো`,
-  `owners|malik|মালিক <name> [--add-owner|--malik_jog|
-  --মালিক_যোগ <user>] [--remove-owner|--malik_bad|
-  --মালিক_বাদ <user>]` with
-  `--registry|--bhandar|--ভাণ্ডার <path|url>` (else
-  `[registry] path`, else `PIRBABA_REGISTRY`, else
-  `.pirbaba-registry`), `--sign-key|--shakkhor_chabi|
-  --স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`),
-  `--token|--gopon_chinho|--টোকেন <token>` (else
-  `PIRBABA_REGISTRY_TOKEN`) and `--user|--byaboharkari|
-  --ব্যবহারকারী <user>` (else `PIRBABA_REGISTRY_USER`).
-  Registry is a local directory `<registry>/<name>/<version>/`,
-  plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
-  (raw TCP in the stage1 CLI), or HTTPS
-  `https://<host>[:port][/prefix]` via the native TLS 1.3
-  client (step49; certificate + hostname verification
-  always on, no redirects followed, DNS A resolution;
-  `PIRBABA_REGISTRY_CA` overrides the system CA bundle for
-  private CAs, still verified; verification failure is an
-  honest error, never a plaintext fallback). Endpoints under the prefix:
-  `GET /index/<name>` version/yanked/checksum/signature lines,
-  `GET|PUT /packages/<name>/<version>/meta` (checksum=/
-  signature=/yanked=/owners= fields),
-  `GET /packages/<name>/<version>/files`,
-  `GET|PUT /packages/<name>/<version>/files/<rel>`,
-  `PUT .../complete` publish commit marker,
-  `PUT .../yank` body `1`/`0`,
-  `GET|PUT /owners/<name>` owner usernames one per line;
-  servers must send `Content-Length`, no chunked encoding;
-  HTTP(S) packages stage into `.pirbaba-http-cache/`).
-  Auth (step48): token + user are sent as
-  `Authorization: Bearer` + `X-Pirbaba-User` on HTTP(S)
-  requests; the token never appears in argv, URLs or
-  output, and a plain-HTTP token warns
-  (cleartext). 401/403 responses surface as authentication /
-  not-authorized errors. Owners (step48): a per-package owner
-  list (local `<registry>/<name>/.pirbaba-owners`, HTTP(S)
-  `/owners/<name>`, meta `owners=`, version-dir
-  `.pirbaba-owners` snapshot); first publish with a user
-  claims an unclaimed package, publish/yank/owners edits by
-  a non-owner are refused client-side and servers must also
-  refuse them (403); the last owner cannot be removed. No
-  user + no owners recorded keeps the legacy unauthenticated
-  behaviour. Local-directory owner enforcement is
-  cooperative only — filesystem access is the real boundary
-  there. Immutable versions,
-  highest-satisfying resolution (transitive, one version per
-  name), `pirbaba.lock` with sha256 tree checksums, fetch into
-  `vendor/<name>/`, checksum-verified. Signing: publish with a
-  key writes HMAC-SHA256 signature metadata over
-  name/version/tree-checksum (`.pirbaba-signature` locally,
-  `signature=` in HTTP meta, recorded in the lock); fetch/add
-  verify when a key is present, tamper or wrong key rejects;
-  unsigned legacy packages still work and are reported as
-  unsigned, signed-without-key as unverified. Yanked versions
-  (`.pirbaba-yanked` locally, meta/index flag over HTTP) are
-  excluded from new resolution but an existing lock still
-  fetches them. `build|run|test|check` auto-fetch;
-  `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
-  compilers. Publish requires library entry `src/lib.prr`.
-  Binary reusable libraries (step51 Phase A, step52 Phase B):
-  `publish --prebuilt` stores
-  `prebuilt/x86_64-linux-elf-abi1.prlib`
-  (META/IFACE/SYMS/OBJ, footer SHA-256) beside the source, so
-  a consumer with exact target/ABI/compiler match links the
-  binary object without recompiling library source; mismatch
-  falls back to source (`--prebuilt=auto|never|always`,
-  trilingual; `inspect` prints metadata + whole-file checksum
-  + signature). Partition: struct/enum/trait definitions and
-  generic/inline/const/macro templates go verbatim into IFACE
-  (monomorphized consumer-side); concrete `fn` bodies and
-  concrete impl methods (inherent/trait/enum/Drop, associated
-  fns) compile into OBJ behind internal-ABI `decl` wrappers,
-  so composite signatures (struct/enum/Option/Result/tuple
-  returns, `&Struct`, `&dyn Trait`) are prebuilt-capable.
-  `extern`/`decl`/`mod` items and private helpers referenced
-  from templates are ineligible (source-only honest error).
-  Own ET_REL emitter + linker: publish and consume need no
-  `cc`. Lockfile pins `prebuilt_target/abi/checksum`
-  (whole-file SHA-256)`/signature/compiler` when a valid
-  artifact resolves; pin mismatch is reason 8 (explicit fetch
-  hard-errors, auto build falls back). Artifact signature is
-  external HMAC-SHA256 metadata (local `.prlib.signature`
-  sidecar, HTTP `prlib.*` meta, lock `prebuilt_signature`;
-  signed/unsigned artifact bytes identical; shared-secret
-  only, trust-on-first-use). HTTP registry carries prebuilt
-  publish/download, add-prebuilt-to-existing-version and
-  sign-later (`prebuilt-meta`/`prebuilt-complete` endpoints).
-  Stage0 always uses source; x86_64-linux-elf ABI1 only.
-  Limits: native TLS is step50 TLS 1.3 + TLS 1.2 (above);
-  plain HTTP has no DNS beyond localhost/dotted IPv4, auth
-  is a single bearer token + declared user (no account
-  system, token issuance/rotation, or per-user read ACLs in
-  the client; servers decide), not crates.io-compatible,
-  HMAC shared-secret signing only (no public-key signatures
-  or key distribution), no multi-version graph, no build
-  scripts/features/workspaces.
+ `fmt [--check|--write] file`, `version`, `help`, legacy
+ `pirbaba input.prr [output]`.
+- Tooling (stage1 binary only; stage0 stays the seed):
+ - Debug info: `build --debug|--dibag|--ডিবাগ [file] [output]`
+ (also legacy `pirbaba file [output] --debug`). Level is
+ **per-function DWARF5**: `.debug_abbrev`/`.debug_info`/
+ `.debug_line` ELF sections (plus `.text`/`.rodata`/`.bss`/
+ `.shstrtab` section headers) with one `DW_TAG_subprogram`
+ per top-level entry-file function (name, `low_pc`,
+ `high_pc` size, `decl_line`) and one line-program row per
+ function. `.s` output carries the same sections as asm
+ directives (label-valued `low_pc`, no `high_pc`) plus
+ `# pirbaba debug: fn <name> line <n>` comments. No
+ variables, types, scopes, inline frames, or per-statement
+ rows; generic/`const`/`decl` functions and functions from
+ spliced modules are not in the table; `--debug` with
+ `--target` is an error. Verified with `readelf`/`objdump`
+ in the suite.
+ - Incremental cache: `build` (all spellings) is cached at
+ **whole-program granularity** in `.pirbaba-cache/<sha256>.bin`
+ in the working directory. The key hashes the compiler
+ version, debug flag, output kind (ELF vs `.s`), entry path
+ and bytes, every resolved `mod`/`use` dependency path and
+ bytes recursively (same candidate search as module
+ splicing; dep scan window 1 MiB per file), and
+ `pirbaba.toml`/`pirbaba.lock` when present. A hit copies
+ the stored output byte-identically (executable bit restored
+ for ELF) and prints `cache: hit` (trilingual); a miss
+ prints `cache: miss`, compiles, and stores the output.
+ `--no-cache|--cache-chhara|--ক্যাশ-ছাড়া` opts out. No
+ per-function/per-module reuse, no cache eviction or
+ locking, no caching for `run`/`test`/`check`/legacy mode.
+ - Lint: `lint|poramorsho|পরামর্শ
+ [--deny-warnings|--sotorko-nishedh|--সতর্কতা-নিষেধ]
+ file.prr`. Textual per-function checks, diagnostics in the
+ command language with stable English lint codes:
+ `unused-variable` (let/param never read in its function;
+ `_`-prefixed exempt), `unused-function` (non-`pub`
+ top-level fn never referenced in the file; `main` exempt),
+ `unreachable-code` (statement after `return`/`break`/
+ `continue` in the same block), `needless-mut` (`let mut`
+ read but never assigned, `&mut`-borrowed, or
+ member-accessed), `eq-bool` (`== true`/`!= false` style,
+ all spellings). Exit 0 clean or warnings-only, 1 with
+ `--deny-warnings` and any warning, 1 on usage/read error.
+ Limits: name-based (shadowing can mask or merge uses), one
+ file, no type/flow analysis, no autofix; caps 2048 items,
+ 2048 let/param variables, 8192 warnings per file.
+ - Docs: `doc|noti|নথি file.prr [output]
+ [--format|--akriti|--আকৃতি html|markdown]`. Extracts
+ leading `//!` module docs and `///` blocks above top-level
+ `fn`/`struct`/`enum`/`trait` items and trait/impl methods,
+ with their signatures, to Markdown (default/stdout) or
+ HTML (`.html` output or `--format html`); headings and
+ item-kind labels in the command language. Limits: one
+ file, signature is source text up to `{`/`;`, no
+ cross-references, search, or themes.
+- FFI linking: `build|run|test [file] [output]
+ [--link <obj|archive|shared|cc-flag>]... [--obj] [-- args]`
+ (Banglish `--linko`/`--bostu`, Bangla `--লিংক`/`--বস্তু`;
+ manifest `link = "a.o b.a -lm"` space-separated tokens).
+ own ET_REL emitter + linker: `--obj`/`.o` output is a
+ relocatable ELF object from the own assembler (no `_start`,
+ `fn_*` globals exported; `build --obj in.s out.o` assembles
+ compiler-generated asm text), and `--link *.o` inputs merge
+ with the own linker (duplicate/unresolved/malformed objects
+ are clean trilingual linker errors; reloc types 64/PC32/
+ PLT32/32/32S/PC64). `cc` remains only for `extern "C"`
+ executable links, manifest `link`, and non-`.o` `--link`
+ inputs (archive/shared/cc flags), via `<output>.pir.s`.
+ `.s` output stays asm text (no `_start` with `--obj`).
+ `check` never links. Non-FFI and prebuilt builds need no cc. `pirbaba header|shironam|শিরোনাম
+ file.prr [output.h]` writes the C header for the file's
+ extern imports/exports (stdout without output).
+- Miri-like UB interpreter: `pirbaba miri file.prr`
+ (Bangla `pirbaba মিরি file.prr`; the Banglish spelling is also
+ `miri`, the transliteration of মিরি). Interprets a documented
+ subset — top-level `fn` (all spellings), `let`/assignment/
+ compound assignment, `if`/`else`, `while`, `break`/`continue`,
+ `return`, `unsafe` blocks, i64/bool arithmetic/comparison/logic
+ with short-circuit, calls/recursion, arrays (literal, repeat,
+ index), references and a raw-pointer subset (`&x`, `&mut a[i]`,
+ `*p`, `p + n`, `p - q`, `p[i]`), scalar `const`, `cast::<T>(x)`,
+ `panic` — over abstract allocations (pointer = allocation +
+ offset, never a real address). Modelled builtins, no import
+ needed: `print_i64`/`println_i64` and `println("...")`/`print`
+ string literal (all spellings), `std_alloc(bytes)`/
+ `std_free(p)` (all spellings), `miri_alloc(cells)`/
+ `miri_free(p)`. UB is reported with a trilingual diagnostic
+ (`error at line:col` + `EN:`/`BN:`/`Banglish:`) and exit 101:
+ array index out of bounds, pointer out of bounds, division/
+ modulo by zero, signed overflow (incl. negation and
+ `INT_MIN / -1`), use-after-free, double/invalid free, dangling
+ (scope-dead) allocation use, null dereference, uninitialized
+ read, interpreted `panic`. Clean run exits 0 and prints main's
+ return value in the command language. Syntax errors,
+ unsupported constructs, unknown names, missing main/file, and
+ step (10,000,000) / recursion (512) limits exit 1 with the same
+ trilingual diagnostic shape. `use`/`mod` lines are skipped (no
+ module splicing). Limits: subset interpreter, not full Miri —
+ no struct/enum/match/closure/async/generic/dyn/f64/`defer`/
+ `catch_unwind`/std execution, no bitwise/shift operators (not
+ in the language), heap cells are i64-sized, caps: 1M cells,
+ 65536 allocations, 8192 live variables, 256 functions. `pirbaba.toml` manifest
+ (`[package]` name/version/entry/output) supplies defaults.
+ `run` propagates exit code; `test` passes on exit 0 or 42;
+ `check` compiles to /dev/null; `fmt` reindents by brace depth
+ (2 spaces/level, string/comment-aware, idempotent; )
+ plus trailing trim, blank collapse, final newline.
+- Packages (network/signing/yank,
+ https/auth/owners ):
+ `[dependencies]` in `pirbaba.toml`, `name = "^1.2.0"` (caret
+ default; `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
+ `name = { path = "../foo" }`. Commands `add|jog|যোগ`,
+ `fetch|ano|আনো`, `publish|prokash|প্রকাশ`,
+ `update|halnagad|হালনাগাদ`, `yank|batil|বাতিল`,
+ `unyank|batil_tolo|বাতিল_তোলো`,
+ `owners|malik|মালিক <name> [--add-owner|--malik_jog|
+ --মালিক_যোগ <user>] [--remove-owner|--malik_bad|
+ --মালিক_বাদ <user>]` with
+ `--registry|--bhandar|--ভাণ্ডার <path|url>` (else
+ `[registry] path`, else `PIRBABA_REGISTRY`, else
+ `.pirbaba-registry`), `--sign-key|--shakkhor_chabi|
+ --স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`),
+ `--token|--gopon_chinho|--টোকেন <token>` (else
+ `PIRBABA_REGISTRY_TOKEN`) and `--user|--byaboharkari|
+ --ব্যবহারকারী <user>` (else `PIRBABA_REGISTRY_USER`).
+ Registry is a local directory `<registry>/<name>/<version>/`,
+ plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
+ (raw TCP in the stage1 CLI), or HTTPS
+ `https://<host>[:port][/prefix]` via the native TLS 1.3
+ client (certificate + hostname verification
+ always on, no redirects followed, DNS A resolution;
+ `PIRBABA_REGISTRY_CA` overrides the system CA bundle for
+ private CAs, still verified; verification failure is an
+ honest error, never a plaintext fallback). Endpoints under the prefix:
+ `GET /index/<name>` version/yanked/checksum/signature lines,
+ `GET|PUT /packages/<name>/<version>/meta` (checksum=/
+ signature=/yanked=/owners= fields),
+ `GET /packages/<name>/<version>/files`,
+ `GET|PUT /packages/<name>/<version>/files/<rel>`,
+ `PUT .../complete` publish commit marker,
+ `PUT .../yank` body `1`/`0`,
+ `GET|PUT /owners/<name>` owner usernames one per line;
+ servers must send `Content-Length`, no chunked encoding;
+ HTTP(S) packages stage into `.pirbaba-http-cache/`).
+ Auth: token + user are sent as
+ `Authorization: Bearer` + `X-Pirbaba-User` on HTTP(S)
+ requests; the token never appears in argv, URLs or
+ output, and a plain-HTTP token warns
+ (cleartext). 401/403 responses surface as authentication /
+ not-authorized errors. Owners: a per-package owner
+ list (local `<registry>/<name>/.pirbaba-owners`, HTTP(S)
+ `/owners/<name>`, meta `owners=`, version-dir
+ `.pirbaba-owners` snapshot); first publish with a user
+ claims an unclaimed package, publish/yank/owners edits by
+ a non-owner are refused client-side and servers must also
+ refuse them (403); the last owner cannot be removed. No
+ user + no owners recorded keeps the legacy unauthenticated
+ behaviour. Local-directory owner enforcement is
+ cooperative only — filesystem access is the real boundary
+ there. Immutable versions,
+ highest-satisfying resolution (transitive, one version per
+ name), `pirbaba.lock` with sha256 tree checksums, fetch into
+ `vendor/<name>/`, checksum-verified. Signing: publish with a
+ key writes HMAC-SHA256 signature metadata over
+ name/version/tree-checksum (`.pirbaba-signature` locally,
+ `signature=` in HTTP meta, recorded in the lock); fetch/add
+ verify when a key is present, tamper or wrong key rejects;
+ unsigned legacy packages still work and are reported as
+ unsigned, signed-without-key as unverified. Yanked versions
+ (`.pirbaba-yanked` locally, meta/index flag over HTTP) are
+ excluded from new resolution but an existing lock still
+ fetches them. `build|run|test|check` auto-fetch;
+ `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
+ compilers. Publish requires library entry `src/lib.prr`.
+ Binary reusable libraries (Phase A, Phase B):
+ `publish --prebuilt` stores
+ `prebuilt/x86_64-linux-elf-abi1.prlib`
+ (META/IFACE/SYMS/OBJ, footer SHA-256) beside the source, so
+ a consumer with exact target/ABI/compiler match links the
+ binary object without recompiling library source; mismatch
+ falls back to source (`--prebuilt=auto|never|always`,
+ trilingual; `inspect` prints metadata + whole-file checksum
+ + signature). Partition: struct/enum/trait definitions and
+ generic/inline/const/macro templates go verbatim into IFACE
+ (monomorphized consumer-side); concrete `fn` bodies and
+ concrete impl methods (inherent/trait/enum/Drop, associated
+ fns) compile into OBJ behind internal-ABI `decl` wrappers,
+ so composite signatures (struct/enum/Option/Result/tuple
+ returns, `&Struct`, `&dyn Trait`) are prebuilt-capable.
+ `extern`/`decl`/`mod` items and private helpers referenced
+ from templates are ineligible (source-only honest error).
+ Own ET_REL emitter + linker: publish and consume need no
+ `cc`. Lockfile pins `prebuilt_target/abi/checksum`
+ (whole-file SHA-256)`/signature/compiler` when a valid
+ artifact resolves; pin mismatch is reason 8 (explicit fetch
+ hard-errors, auto build falls back). Artifact signature is
+ external HMAC-SHA256 metadata (local `.prlib.signature`
+ sidecar, HTTP `prlib.*` meta, lock `prebuilt_signature`;
+ signed/unsigned artifact bytes identical; shared-secret
+ only, trust-on-first-use). HTTP registry carries prebuilt
+ publish/download, add-prebuilt-to-existing-version and
+ sign-later (`prebuilt-meta`/`prebuilt-complete` endpoints).
+ Stage0 always uses source; x86_64-linux-elf ABI1 only.
+ Limits: native TLS is TLS 1.3 + TLS 1.2 (above);
+ plain HTTP has no DNS beyond localhost/dotted IPv4, auth
+ is a single bearer token + declared user (no account
+ system, token issuance/rotation, or per-user read ACLs in
+ the client; servers decide), not crates.io-compatible,
+ HMAC shared-secret signing only (no public-key signatures
+ or key distribution), no multi-version graph, no build
+ scripts/features/workspaces.
 
 ## 10. Diagnostics
 
@@ -1063,8 +1060,8 @@ Compile errors exit 1 and print, in order: `error at line:col`
 Error classes: syntax, type, mut, borrow, unknown name, bounds,
 unsafe, use-of-moved, trait/impl/method, thread Send/Sync,
 nesting-too-deep, literal-out-of-range, macro, attribute/cfg,
-const, visibility/use, derive, FFI (step47), preprocessor-output-too-large
-(step46), lifetime, Send/Sync bound, Pin, drop-check (step46d). The compiler must never
+const, visibility/use, derive, FFI, preprocessor-output-too-large
+, lifetime, Send/Sync bound, Pin, drop-check . The compiler must never
 crash, hang, or trap on any input: exit 0 or 1 only — enforced by
 the fuzz gate (§11). Runtime traps exit 101.
 
@@ -1074,18 +1071,18 @@ Exceeding a limit is a clean compile error, never a crash:
 
 - Parse nesting depth <= 256 (expressions, blocks, types combined).
 - Integer literal <= i64 max (§1).
-- Array length <= 64; functions <= 1024 (both compilers, step43) — stage0 seed caps
-  may be lower; the single binary is the reference compiler.
+- Array length <= 64; functions <= 1024 (both compilers, ) — stage0 seed caps
+ may be lower; the single binary is the reference compiler.
 - Expanded source (after module splice) <= 4 MiB; module depth <= 16.
-  Main input file <= 3 MiB; each spliced module file <= 1 MiB.
-- Preprocessor (step46): output <= 4 MiB; macros <= 256 (arms
-  <= 1024, params/args <= 4, expansion depth <= 32); consts <= 512;
-  const fns <= 256 (params <= 6, call depth <= 128); renames
-  <= 512; registered structs <= 512; derive fields <= 64.
+ Main input file <= 3 MiB; each spliced module file <= 1 MiB.
+- Preprocessor: output <= 4 MiB; macros <= 256 (arms
+ <= 1024, params/args <= 4, expansion depth <= 32); consts <= 512;
+ const fns <= 256 (params <= 6, call depth <= 128); renames
+ <= 512; registered structs <= 512; derive fields <= 64.
 - Argument words <= 6 (x86-64), <= 8 (ARM64/Wasm subset).
 
 Conformance: `sh tests/conformance.sh` (full suite + deep fuzz +
-release-surface consistency; step32) and `sh tests/run.sh` (positive exit-42 cases in all three
+release-surface consistency; ) and `sh tests/run.sh` (positive exit-42 cases in all three
 languages, reject cases with trilingual diagnostics in both
 compilers, runtime-trap cases, bootstrap stage2 == stage3
 byte-identical for asm and ELF, CLI/target checks) plus
@@ -1095,64 +1092,64 @@ is a breaking change under `STABILITY.md`.
 
 ## 12. Known freeze gaps (must close or explicitly defer before 1.0)
 
-- Closure capture is the step48 slice (§8a limits: method-call
-  mutation is not detected as `&mut` capture, by-reference capture
-  escape through call arguments is tracked conservatively), async
-  cancellation/select is step48 deep-cancel + select2/3/4 with no
-  user poll API (§8a), package registry HTTPS is native
-  TLS 1.3 one-suite (step49, §9) with bearer-token
-  auth/owners and HMAC-only signing,
-  ARM64 not run-verified (no qemu
-  on the dev VM), Windows/macOS header-verified only (not run),
-  target subset lacks most of the language.
+- Closure capture is the slice (§8a limits: method-call
+ mutation is not detected as `&mut` capture, by-reference capture
+ escape through call arguments is tracked conservatively), async
+ cancellation/select is deep-cancel + select2/3/4 with no
+ user poll API (§8a), package registry HTTPS is native
+ TLS 1.3 one-suite (§9) with bearer-token
+ auth/owners and HMAC-only signing,
+ ARM64 not run-verified (no qemu
+ on the dev VM), Windows/macOS header-verified only (not run),
+ target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
-- FFI (step47, §8d): no bindgen, no struct-by-value (only
-  `&str` ptr+len), no varargs/other ABI, header scan is one
-  file, extern-C/archive/shared FFI links need `cc` (own
-  ET_REL/linker covers `--obj` + `--link *.o` + prebuilt),
-  no FFI in target subsets.
-- Panic unwind (step46, §8c): traps are not catchable, no
-  per-thread panic death, panic across async suspension
-  unsupported. Miri interpreter (§9) is a subset checker, not
-  full Miri: no struct/enum/match/closure/async/generic/std
-  execution.
+- FFI (§8d): no bindgen, no struct-by-value (only
+ `&str` ptr+len), no varargs/other ABI, header scan is one
+ file, extern-C/archive/shared FFI links need `cc` (own
+ ET_REL/linker covers `--obj` + `--link *.o` + prebuilt),
+ no FFI in target subsets.
+- Panic unwind (§8c): traps are not catchable, no
+ per-thread panic death, panic across async suspension
+ unsupported. Miri interpreter (§9) is a subset checker, not
+ full Miri: no struct/enum/match/closure/async/generic/std
+ execution.
 
-## Step46 slice C
+## slice C
 
 - Pattern guards and or-patterns: `Some(v) if v > 3 => ...`,
-  `Alpha(v) | Beta(v) if v == 7 => ...` (guard keyword `if`/`jodi`/`যদি`).
-  Alternatives must bind the same name with the same payload type;
-  guarded arms do not count toward exhaustiveness.
+ `Alpha(v) | Beta(v) if v == 7 => ...` (guard keyword `if`/`jodi`/`যদি`).
+ Alternatives must bind the same name with the same payload type;
+ guarded arms do not count toward exhaustiveness.
 - Let-else: `let Some(v) = o else { return 1; };` (also `Ok`, enum
-  variants, or-patterns). The else block must diverge with a top-level
-  `return`/`break`/`continue`; the binding is not in scope there.
+ variants, or-patterns). The else block must diverge with a top-level
+ `return`/`break`/`continue`; the binding is not in scope there.
 - `?` payload type may differ from the function return payload type
-  (Result error type must still match), including composite payloads
-  and bare conditions: `if o? { ... }`.
+ (Result error type must still match), including composite payloads
+ and bare conditions: `if o? { ... }`.
 - `main` may return `i64`, `Option<i64>` (`Some(v)` exits `v`, `None`
-  exits 101), or `Result<i64, E>` (`Ok(v)` exits `v`, `Err(e)` exits
-  `e` when `E` is `i64`, otherwise 101). Other main return types and
-  main parameters are rejected.
+ exits 101), or `Result<i64, E>` (`Ok(v)` exits `v`, `Err(e)` exits
+ `e` when `E` is `i64`, otherwise 101). Other main return types and
+ main parameters are rejected.
 - Const generics: `fn sum<const N: i64>(a: &[i64; N]) -> i64`,
-  `struct Buf<const N: i64> { data: [i64; N] }`, turbofish
-  `sum::<3>(&a)`, `Buf<3>`, inference from `&[T; len]` arguments and
-  struct-literal array fields. Lengths are 1..64. Array element types
-  are i64, bool, or a generic parameter (not f64); array fields are used by index
-  (`b.data[i]`), not as whole values.
+ `struct Buf<const N: i64> { data: [i64; N] }`, turbofish
+ `sum::<3>(&a)`, `Buf<3>`, inference from `&[T; len]` arguments and
+ struct-literal array fields. Lengths are 1..64. Array element types
+ are i64, bool, or a generic parameter (not f64); array fields are used by index
+ (`b.data[i]`), not as whole values.
 - GATs: `type Item<'a>;` / `type Out<T>;` in traits, matching impl
-  bindings (`type Item<'a> = &'a i64;`, `type Out<T> = Option<T>;`),
-  projections `Holder::Item<'a>`, `Boxer::Out<i64>`, trait methods
-  with lifetime parameters and `&'a self` receivers. One GAT parameter
-  (lifetime xor type), no bounds/defaults; impl methods spell the
-  concrete return type rather than `Self::Item<'a>`.
+ bindings (`type Item<'a> = &'a i64;`, `type Out<T> = Option<T>;`),
+ projections `Holder::Item<'a>`, `Boxer::Out<i64>`, trait methods
+ with lifetime parameters and `&'a self` receivers. One GAT parameter
+ (lifetime xor type), no bounds/defaults; impl methods spell the
+ concrete return type rather than `Self::Item<'a>`.
 - HRTB: `for<'a> fn(&'a i64) -> i64` parameter types and
-  `T: for<'a> Trait` bounds (`jonno`/`জন্য`). Lifetimes are erased
-  after declaration checking; at most two lifetimes in scope. Fn
-  types take scalar/reference parameters and returns, max 3 params.
+ `T: for<'a> Trait` bounds (`jonno`/`জন্য`). Lifetimes are erased
+ after declaration checking; at most two lifetimes in scope. Fn
+ types take scalar/reference parameters and returns, max 3 params.
 - Std iterator chain: `Iterator` trait with `RangeIter`/`VecIter`
-  (lazy) and `iter_map`/`iter_filter`/`iter_fold`/`iter_count`/
-  `iter_collect` adapters over `Item = i64`, with BN/Banglish mirrors
-  (`পুনরাবৃত্তি`, `punorabritti`, ...). Map/filter are eager and return
-  `Vec<i64>`; chain through `vec_iter`. `VecIter` snapshots the Vec
-  buffer pointer/length: do not mutate or free the Vec while
-  iterating.
+ (lazy) and `iter_map`/`iter_filter`/`iter_fold`/`iter_count`/
+ `iter_collect` adapters over `Item = i64`, with BN/Banglish mirrors
+ (`পুনরাবৃত্তি`, `punorabritti`, ...). Map/filter are eager and return
+ `Vec<i64>`; chain through `vec_iter`. `VecIter` snapshots the Vec
+ buffer pointer/length: do not mutate or free the Vec while
+ iterating.

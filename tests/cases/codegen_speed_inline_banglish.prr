@@ -1,0 +1,37 @@
+byabohar std;
+// speed round2 (Banglish): inline ref-param, direct field
+// store, generic general arg, &str literal inline, dead-let
+kathamo Ghor { ka: songkhya, kha: songkhya }
+inline kaj barao(gh: &bodlano Ghor, x: songkhya) -> songkhya {
+  gh.ka = x;
+  gh.kha = 1234567890123;
+  ferot gh.ka + gh.kha;
+}
+kaj mul() -> songkhya {
+  dhoro bodlano gh: Ghor = Ghor { ka: 0, kha: 0 };
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano jog: songkhya = 0;
+  jotokkhon i < 100 { jog = barao(&bodlano gh, i); i = i + 1; }
+  jodi gh.ka != 99 { ferot 1; }
+  jodi jog != 99 + 1234567890123 { ferot 2; }
+  dhoro bodlano le: nijlekha = nijlekha_notun();
+  dhoro a1: songkhya = nijlekha_shuru(&bodlano le);
+  dhoro bodlano j: songkhya = 0;
+  jotokkhon j < 100 { dhoro ok: bul = lekha_jog(&bodlano le, "ab(c)"); j = j + 1; }
+  jodi nijlekha_doirgho(&le) != 500 { ferot 3; }
+  dhoro bodlano v: vektor<songkhya> = vektor_notun::<songkhya>();
+  dhoro a2: songkhya = vektor_shuru(&bodlano v);
+  i = 0;
+  jotokkhon i < 2000 { dhoro p: songkhya = vektor_dhokao(&bodlano v, i % 97 + 1); i = i + 1; }
+  dhoro bodlano mot: songkhya = 0;
+  i = 0;
+  jotokkhon i < 2000 { mot = mot + vektor_at(&v, i); i = i + 1; }
+  jodi mot <= 0 { ferot 4; }
+  dhoro bodlano ma: manchitro<songkhya, songkhya> = manchitro_notun::<songkhya, songkhya>();
+  dhoro a3: songkhya = manchitro_shuru(&bodlano ma);
+  i = 0;
+  jotokkhon i < 2000 { dhoro ok2: bul = manchitro_rakho(&bodlano ma, i, i * 3); i = i + 1; }
+  dhoro r: bikolpo<songkhya> = manchitro_nao(&ma, 1999);
+  milao r { kichu(x) => { jodi x != 5997 { ferot 5; } } nei => { ferot 6; } }
+  ferot 42;
+}

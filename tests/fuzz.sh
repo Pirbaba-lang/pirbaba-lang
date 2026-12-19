@@ -1,10 +1,10 @@
 #!/bin/sh
-# Pirbaba compiler fuzz gate (step27).
+# Pirbaba compiler fuzz gate .
 # Feeds adversarial inputs to stage0, stage1 and the ARM64/Wasm subset
 # backends. Oracle: every run must exit 0 (compiled) or 1 (clean
 # diagnostic) within the timeout -- never a signal (segfault/abort),
 # never a hang, never a runtime trap (101) inside the compiler itself.
-# Timeout is wall-clock: 10s (step33) because shared-CPU throttling
+# Timeout is wall-clock: 10s because shared-CPU throttling
 # made a 0.3s-CPU compile take >2s wall; a real hang still trips it.
 # If a compiler accepts an input, its emitted asm must assemble.
 # Deterministic: same seed -> same cases. Usage:

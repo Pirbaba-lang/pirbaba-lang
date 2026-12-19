@@ -1,5 +1,5 @@
 use alloc;
-// Pirbaba std: .prlib binary package artifact (step51 prototype, EN)
+// Pirbaba std: .prlib binary package artifact (prototype, EN)
 //
 // Implements the container format from docs/BINARY_PACKAGES.md sec.2
 // as a standalone library: pack / verify / unpack helpers plus the

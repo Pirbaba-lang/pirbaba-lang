@@ -1,0 +1,954 @@
+// Polonius সসীম মডেল পরীক্ষক (slice A)।
+// বিমূর্ত origin-subset / outlives / loan-liveness নিয়মের
+// সম্পূর্ণ গণনাভিত্তিক পরীক্ষা (SOUNDNESS.md বিভাগ 8)।
+// এটি machine-checked সসীম মডেল, stage0/stage1 কম্পাইলারের
+// প্রমাণ নয়: কোনো কম্পাইলার থেকে তথ্য নেওয়া হয় না এবং
+// এই প্রোগ্রাম কোনো কম্পাইলারকে ডাকে না।
+// সব পরীক্ষা পাস হলে exit 42; অন্য কোড ব্যর্থ বিভাগ জানায়
+// (SOUNDNESS.md বিভাগ 8-এর তালিকা)।
+// bt[m * 4 + i] মানে mask m-এর i নম্বর bit; or4 হলো union।
+
+কাজ pow2(n: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো r: সংখ্যা = 1;
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < n { r = r * 2; i = i + 1; }
+  ফেরত r;
+}
+
+কাজ bitn(m: সংখ্যা, i: সংখ্যা) -> সংখ্যা {
+  ফেরত (m / pow2(i)) % 2;
+}
+
+কাজ popn(m: সংখ্যা, n: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো c: সংখ্যা = 0;
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < n { c = c + bitn(m, i); i = i + 1; }
+  ফেরত c;
+}
+
+কাজ subsetn(a: সংখ্যা, b: সংখ্যা, n: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < n {
+    যদি bitn(a, i) == 1 {
+      যদি bitn(b, i) == 0 { ফেরত 0; }
+    }
+    i = i + 1;
+  }
+  ফেরত 1;
+}
+
+// or4: union of two 4-bit masks via tables o0..o3, where table
+// oq holds rows x in [4q, 4q+4) at index (x - 4q) * 16 + y.
+কাজ or4(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], x: সংখ্যা, y: সংখ্যা) -> সংখ্যা {
+  যদি x < 4 { ফেরত o0[x * 16 + y]; }
+  যদি x < 8 { ফেরত o1[(x - 4) * 16 + y]; }
+  যদি x < 12 { ফেরত o2[(x - 8) * 16 + y]; }
+  ফেরত o3[(x - 12) * 16 + y];
+}
+
+কাজ subset4(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], x: সংখ্যা, y: সংখ্যা) -> সংখ্যা {
+  যদি or4(o0, o1, o2, o3, x, y) == y { ফেরত 1; }
+  ফেরত 0;
+}
+
+কাজ and4(bt: &[সংখ্যা; 64], x: সংখ্যা, y: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো r: সংখ্যা = 0;
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < 4 {
+    যদি bt[x * 4 + i] * bt[y * 4 + i] == 1 { r = r + pow2(i); }
+    i = i + 1;
+  }
+  ফেরত r;
+}
+
+// S1: origin outlives closure. All 2^16 relations on 4 origins
+// (self-loops included). Solver Warshall closure vs oracle
+// explicit paths of length <= 3; reflexivity, edge containment,
+// transitivity, minimal decomposition, SCC equivalence,
+// variance predicates (covariant / invariant / contravariant
+// acceptance vs oracle reachability), idempotence, and for
+// every single-edge addition: monotonicity plus the exact
+// update rule f[a] = r[a] union (r[v] when a reaches u).
+কাজ s1(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো oracle_path_max_s1: সংখ্যা = 3;
+  ধরো বদলানো graphs: সংখ্যা = 0;
+  ধরো বদলানো additions: সংখ্যা = 0;
+  ধরো বদলানো nontriv: সংখ্যা = 0;
+  ধরো বদলানো mask: সংখ্যা = 0;
+  যতক্ষণ mask < 65536 {
+    ধরো বদলানো e: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো mm: সংখ্যা = mask;
+    ধরো বদলানো a: সংখ্যা = 0;
+    যতক্ষণ a < 4 { e[a] = mm % 16; mm = mm / 16; a = a + 1; }
+    ধরো বদলানো r: [সংখ্যা; 4] = [0, 0, 0, 0];
+    r[0] = or4(o0, o1, o2, o3, e[0], 1);
+    r[1] = or4(o0, o1, o2, o3, e[1], 2);
+    r[2] = or4(o0, o1, o2, o3, e[2], 4);
+    r[3] = or4(o0, o1, o2, o3, e[3], 8);
+    ধরো বদলানো k: সংখ্যা = 0;
+    যতক্ষণ k < 4 {
+      a = 0;
+      যতক্ষণ a < 4 {
+        যদি bt[r[a] * 4 + k] == 1 { r[a] = or4(o0, o1, o2, o3, r[a], r[k]); }
+        a = a + 1;
+      }
+      k = k + 1;
+    }
+    ধরো বদলানো o: [সংখ্যা; 4] = [0, 0, 0, 0];
+    a = 0;
+    যতক্ষণ a < 4 {
+      ধরো বদলানো reach: সংখ্যা = or4(o0, o1, o2, o3, e[a], pow2(a));
+      ধরো বদলানো frontier: সংখ্যা = e[a];
+      ধরো বদলানো len: সংখ্যা = 1;
+      যতক্ষণ len < oracle_path_max_s1 {
+        ধরো বদলানো nxt: সংখ্যা = 0;
+        ধরো বদলানো x: সংখ্যা = 0;
+        যতক্ষণ x < 4 {
+          যদি bt[frontier * 4 + x] == 1 { nxt = or4(o0, o1, o2, o3, nxt, e[x]); }
+          x = x + 1;
+        }
+        reach = or4(o0, o1, o2, o3, reach, nxt);
+        frontier = nxt;
+        len = len + 1;
+      }
+      o[a] = reach;
+      a = a + 1;
+    }
+    a = 0;
+    যতক্ষণ a < 4 {
+      যদি r[a] != o[a] { ফেরত 1; }
+      a = a + 1;
+    }
+    যদি r[0] + r[1] + r[2] + r[3] != 15 { nontriv = nontriv + 1; }
+    a = 0;
+    যতক্ষণ a < 4 {
+      যদি bt[r[a] * 4 + a] != 1 { ফেরত 2; }
+      যদি subset4(o0, o1, o2, o3, e[a], r[a]) != 1 { ফেরত 2; }
+      ধরো বদলানো b: সংখ্যা = 0;
+      যতক্ষণ b < 4 {
+        যদি bt[r[a] * 4 + b] == 1 {
+          যদি subset4(o0, o1, o2, o3, r[b], r[a]) != 1 { ফেরত 3; }
+          যদি a != b {
+            যদি bt[e[a] * 4 + b] == 0 {
+              ধরো বদলানো found: সংখ্যা = 0;
+              ধরো বদলানো c: সংখ্যা = 0;
+              যতক্ষণ c < 4 {
+                যদি c != b {
+                  যদি bt[r[a] * 4 + c] + bt[e[c] * 4 + b] == 2 { found = 1; }
+                }
+                c = c + 1;
+              }
+              যদি found != 1 { ফেরত 4; }
+            }
+          }
+        }
+        b = b + 1;
+      }
+      a = a + 1;
+    }
+    // Variance acceptance is read off these masks: covariant
+    // accept(a, b) = bit(r[a], b), invariant accept(a, b) =
+    // bit(s[a], b), contravariant accept(a, b) = bit(r[b], a).
+    // r == o (code 1) and s == so (code 5) therefore check all
+    // three predicates against oracle reachability.
+    ধরো বদলানো s: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো so: [সংখ্যা; 4] = [0, 0, 0, 0];
+    a = 0;
+    যতক্ষণ a < 4 {
+      ধরো বদলানো b: সংখ্যা = 0;
+      যতক্ষণ b < 4 {
+        যদি bt[r[a] * 4 + b] * bt[r[b] * 4 + a] == 1 { s[a] = s[a] + pow2(b); }
+        যদি bt[o[a] * 4 + b] * bt[o[b] * 4 + a] == 1 { so[a] = so[a] + pow2(b); }
+        b = b + 1;
+      }
+      যদি s[a] != so[a] { ফেরত 5; }
+      a = a + 1;
+    }
+    a = 0;
+    যতক্ষণ a < 4 {
+      যদি bt[s[a] * 4 + a] != 1 { ফেরত 6; }
+      ধরো বদলানো b: সংখ্যা = 0;
+      যতক্ষণ b < 4 {
+        যদি bt[s[a] * 4 + b] != bt[s[b] * 4 + a] { ফেরত 6; }
+        যদি bt[s[a] * 4 + b] == 1 {
+          যদি subset4(o0, o1, o2, o3, s[b], s[a]) != 1 { ফেরত 6; }
+        }
+        b = b + 1;
+      }
+      a = a + 1;
+    }
+    ধরো বদলানো r2: [সংখ্যা; 4] = [0, 0, 0, 0];
+    r2[0] = r[0]; r2[1] = r[1]; r2[2] = r[2]; r2[3] = r[3];
+    k = 0;
+    যতক্ষণ k < 4 {
+      a = 0;
+      যতক্ষণ a < 4 {
+        যদি bt[r2[a] * 4 + k] == 1 { r2[a] = or4(o0, o1, o2, o3, r2[a], r2[k]); }
+        a = a + 1;
+      }
+      k = k + 1;
+    }
+    a = 0;
+    যতক্ষণ a < 4 {
+      যদি r2[a] != r[a] { ফেরত 7; }
+      a = a + 1;
+    }
+    ধরো বদলানো u: সংখ্যা = 0;
+    যতক্ষণ u < 4 {
+      ধরো বদলানো v: সংখ্যা = 0;
+      যতক্ষণ v < 4 {
+        ধরো বদলানো e2: [সংখ্যা; 4] = [0, 0, 0, 0];
+        e2[0] = e[0]; e2[1] = e[1]; e2[2] = e[2]; e2[3] = e[3];
+        যদি bt[e2[u] * 4 + v] == 0 { e2[u] = e2[u] + pow2(v); }
+        ধরো বদলানো rr: [সংখ্যা; 4] = [0, 0, 0, 0];
+        rr[0] = or4(o0, o1, o2, o3, e2[0], 1);
+        rr[1] = or4(o0, o1, o2, o3, e2[1], 2);
+        rr[2] = or4(o0, o1, o2, o3, e2[2], 4);
+        rr[3] = or4(o0, o1, o2, o3, e2[3], 8);
+        k = 0;
+        যতক্ষণ k < 4 {
+          a = 0;
+          যতক্ষণ a < 4 {
+            যদি bt[rr[a] * 4 + k] == 1 { rr[a] = or4(o0, o1, o2, o3, rr[a], rr[k]); }
+            a = a + 1;
+          }
+          k = k + 1;
+        }
+        a = 0;
+        যতক্ষণ a < 4 {
+          যদি subset4(o0, o1, o2, o3, r[a], rr[a]) != 1 { ফেরত 8; }
+          ধরো বদলানো f: সংখ্যা = r[a];
+          যদি bt[r[a] * 4 + u] == 1 { f = or4(o0, o1, o2, o3, f, r[v]); }
+          যদি rr[a] != f { ফেরত 8; }
+          a = a + 1;
+        }
+        additions = additions + 1;
+        v = v + 1;
+      }
+      u = u + 1;
+    }
+    graphs = graphs + 1;
+    mask = mask + 1;
+  }
+  যদি graphs != 65536 { ফেরত 9; }
+  যদি additions != 1048576 { ফেরত 9; }
+  যদি nontriv != 65520 { ফেরত 9; }
+  ফেরত 0;
+}
+
+// S2: origin-contains-loan propagation. All outlives relations
+// on 3 origins (2^9) times all initial contains relations
+// (3 origins x 3 loans, 2^9). Solver fixpoint propagation
+// along outlives edges vs oracle union over origins that reach
+// the target by a path of length <= 2.
+কাজ s2(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো count: সংখ্যা = 0;
+  ধরো বদলানো propagated: সংখ্যা = 0;
+  ধরো বদলানো em: সংখ্যা = 0;
+  যতক্ষণ em < 512 {
+    ধরো বদলানো e: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো mm: সংখ্যা = em;
+    ধরো বদলানো a: সংখ্যা = 0;
+    যতক্ষণ a < 3 { e[a] = mm % 8; mm = mm / 8; a = a + 1; }
+    ধরো বদলানো reach: [সংখ্যা; 4] = [0, 0, 0, 0];
+    a = 0;
+    যতক্ষণ a < 3 {
+      ধরো বদলানো rr: সংখ্যা = or4(o0, o1, o2, o3, e[a], pow2(a));
+      ধরো বদলানো x: সংখ্যা = 0;
+      যতক্ষণ x < 3 {
+        যদি bt[e[a] * 4 + x] == 1 { rr = or4(o0, o1, o2, o3, rr, e[x]); }
+        x = x + 1;
+      }
+      reach[a] = rr;
+      a = a + 1;
+    }
+    ধরো বদলানো cm: সংখ্যা = 0;
+    যতক্ষণ cm < 512 {
+      ধরো বদলানো c0: [সংখ্যা; 4] = [0, 0, 0, 0];
+      mm = cm;
+      a = 0;
+      যতক্ষণ a < 3 { c0[a] = mm % 8; mm = mm / 8; a = a + 1; }
+      ধরো বদলানো c: [সংখ্যা; 4] = [0, 0, 0, 0];
+      c[0] = c0[0]; c[1] = c0[1]; c[2] = c0[2];
+      ধরো বদলানো iter: সংখ্যা = 0;
+      যতক্ষণ iter < 3 {
+        a = 0;
+        যতক্ষণ a < 3 {
+          ধরো বদলানো b: সংখ্যা = 0;
+          যতক্ষণ b < 3 {
+            যদি bt[e[a] * 4 + b] == 1 { c[b] = or4(o0, o1, o2, o3, c[b], c[a]); }
+            b = b + 1;
+          }
+          a = a + 1;
+        }
+        iter = iter + 1;
+      }
+      a = 0;
+      যতক্ষণ a < 3 {
+        ধরো বদলানো b: সংখ্যা = 0;
+        যতক্ষণ b < 3 {
+          যদি bt[e[a] * 4 + b] == 1 {
+            যদি subset4(o0, o1, o2, o3, c[a], c[b]) != 1 { ফেরত 11; }
+          }
+          b = b + 1;
+        }
+        a = a + 1;
+      }
+      ধরো বদলানো co: [সংখ্যা; 4] = [0, 0, 0, 0];
+      ধরো বদলানো b: সংখ্যা = 0;
+      যতক্ষণ b < 3 {
+        a = 0;
+        যতক্ষণ a < 3 {
+          যদি bt[reach[a] * 4 + b] == 1 { co[b] = or4(o0, o1, o2, o3, co[b], c0[a]); }
+          a = a + 1;
+        }
+        b = b + 1;
+      }
+      b = 0;
+      যতক্ষণ b < 3 {
+        যদি c[b] != co[b] { ফেরত 12; }
+        যদি subset4(o0, o1, o2, o3, c0[b], c[b]) != 1 { ফেরত 13; }
+        ধরো বদলানো pred_union: সংখ্যা = 0;
+        a = 0;
+        যতক্ষণ a < 3 {
+          যদি a != b {
+            যদি bt[e[a] * 4 + b] == 1 {
+              pred_union = or4(o0, o1, o2, o3, pred_union, c[a]);
+            }
+          }
+          a = a + 1;
+        }
+        যদি subset4(o0, o1, o2, o3, c[b], or4(o0, o1, o2, o3, c0[b], pred_union)) != 1 {
+          ফেরত 14;
+        }
+        b = b + 1;
+      }
+      যদি c[0] + c[1] * 8 + c[2] * 64 != c0[0] + c0[1] * 8 + c0[2] * 64 {
+        propagated = propagated + 1;
+      }
+      count = count + 1;
+      cm = cm + 1;
+    }
+    em = em + 1;
+  }
+  যদি count != 262144 { ফেরত 15; }
+  যদি propagated != 228960 { ফেরত 15; }
+  ফেরত 0;
+}
+
+// S3: CFG loan liveness. All CFG relations on 4 points (2^16)
+// times all use masks (2^4). Solver backward fixpoint over
+// predecessor rows vs oracle: q is live iff some use point is
+// reachable from q by a path of length <= 3. Also predecessor
+// closure, minimality (live non-use point has a live successor),
+// dead characterization, and exact growth when one use point is
+// added (live set grows by exactly the points reaching it; the
+// augmented use mask is itself enumerated, so solver equality
+// for it is checked in its own iteration).
+কাজ s3(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো count: সংখ্যা = 0;
+  ধরো বদলানো diff: সংখ্যা = 0;
+  ধরো বদলানো mono: সংখ্যা = 0;
+  ধরো বদলানো gm: সংখ্যা = 0;
+  যতক্ষণ gm < 65536 {
+    ধরো বদলানো succ: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো mm: সংখ্যা = gm;
+    ধরো বদলানো q: সংখ্যা = 0;
+    যতক্ষণ q < 4 { succ[q] = mm % 16; mm = mm / 16; q = q + 1; }
+    ধরো বদলানো reach: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো pred: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো predreach: [সংখ্যা; 4] = [0, 0, 0, 0];
+    q = 0;
+    যতক্ষণ q < 4 {
+      ধরো বদলানো rr: সংখ্যা = or4(o0, o1, o2, o3, succ[q], pow2(q));
+      ধরো বদলানো frontier: সংখ্যা = succ[q];
+      ধরো বদলানো len: সংখ্যা = 1;
+      যতক্ষণ len < 3 {
+        ধরো বদলানো nxt: সংখ্যা = 0;
+        ধরো বদলানো x: সংখ্যা = 0;
+        যতক্ষণ x < 4 {
+          যদি bt[frontier * 4 + x] == 1 { nxt = or4(o0, o1, o2, o3, nxt, succ[x]); }
+          x = x + 1;
+        }
+        rr = or4(o0, o1, o2, o3, rr, nxt);
+        frontier = nxt;
+        len = len + 1;
+      }
+      reach[q] = rr;
+      ধরো বদলানো s: সংখ্যা = 0;
+      যতক্ষণ s < 4 {
+        যদি bt[succ[q] * 4 + s] == 1 { pred[s] = pred[s] + pow2(q); }
+        যদি bt[rr * 4 + s] == 1 { predreach[s] = predreach[s] + pow2(q); }
+        s = s + 1;
+      }
+      q = q + 1;
+    }
+    ধরো বদলানো use_mask: সংখ্যা = 0;
+    যতক্ষণ use_mask < 16 {
+      ধরো বদলানো live: সংখ্যা = use_mask;
+      ধরো বদলানো changed: সংখ্যা = 1;
+      ধরো বদলানো iter: সংখ্যা = 0;
+      যতক্ষণ iter < 4 {
+        যদি changed == 1 {
+          ধরো বদলানো nl: সংখ্যা = live;
+          ধরো বদলানো s: সংখ্যা = 0;
+          যতক্ষণ s < 4 {
+            যদি bt[live * 4 + s] == 1 { nl = or4(o0, o1, o2, o3, nl, pred[s]); }
+            s = s + 1;
+          }
+          যদি nl == live { changed = 0; }
+          live = nl;
+        }
+        iter = iter + 1;
+      }
+      যদি changed != 0 { ফেরত 21; }
+      ধরো বদলানো lo: সংখ্যা = 0;
+      ধরো বদলানো u: সংখ্যা = 0;
+      যতক্ষণ u < 4 {
+        যদি bt[use_mask * 4 + u] == 1 { lo = or4(o0, o1, o2, o3, lo, predreach[u]); }
+        u = u + 1;
+      }
+      যদি live != lo { ফেরত 22; }
+      ধরো বদলানো pred_live: সংখ্যা = 0;
+      ধরো বদলানো s: সংখ্যা = 0;
+      যতক্ষণ s < 4 {
+        যদি bt[live * 4 + s] == 1 { pred_live = or4(o0, o1, o2, o3, pred_live, pred[s]); }
+        s = s + 1;
+      }
+      যদি subset4(o0, o1, o2, o3, pred_live, live) != 1 { ফেরত 23; }
+      যদি subset4(o0, o1, o2, o3, use_mask, live) != 1 { ফেরত 24; }
+      যদি subset4(o0, o1, o2, o3, live, or4(o0, o1, o2, o3, use_mask, pred_live)) != 1 {
+        ফেরত 24;
+      }
+      u = 0;
+      যতক্ষণ u < 4 {
+        ধরো বদলানো use2: সংখ্যা = or4(o0, o1, o2, o3, use_mask, pow2(u));
+        ধরো বদলানো lo2: সংখ্যা = 0;
+        ধরো বদলানো w: সংখ্যা = 0;
+        যতক্ষণ w < 4 {
+          যদি bt[use2 * 4 + w] == 1 { lo2 = or4(o0, o1, o2, o3, lo2, predreach[w]); }
+          w = w + 1;
+        }
+        যদি subset4(o0, o1, o2, o3, live, lo2) != 1 { ফেরত 25; }
+        যদি lo2 != or4(o0, o1, o2, o3, live, predreach[u]) { ফেরত 25; }
+        mono = mono + 1;
+        u = u + 1;
+      }
+      যদি live != use_mask { diff = diff + 1; }
+      count = count + 1;
+      use_mask = use_mask + 1;
+    }
+    gm = gm + 1;
+  }
+  যদি count != 1048576 { ফেরত 26; }
+  যদি diff != 827392 { ফেরত 26; }
+  যদি mono != 4194304 { ফেরত 26; }
+  ফেরত 0;
+}
+
+// S4: liveness with kill (reassignment / shadowing). All CFG
+// relations on 3 points (2^9) times all use masks (2^3) times
+// all kill masks (2^3). Semantics: live(q) iff use(q), or q is
+// not killed and some successor is live; a use at the kill
+// point itself still counts (use before kill). Oracle: explicit
+// paths of length <= 2 with no kill point before the use point.
+কাজ s4(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো count: সংখ্যা = 0;
+  ধরো বদলানো diff: সংখ্যা = 0;
+  ধরো বদলানো killdiff: সংখ্যা = 0;
+  ধরো বদলানো gm: সংখ্যা = 0;
+  যতক্ষণ gm < 512 {
+    ধরো বদলানো succ: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো mm: সংখ্যা = gm;
+    ধরো বদলানো q: সংখ্যা = 0;
+    যতক্ষণ q < 3 { succ[q] = mm % 8; mm = mm / 8; q = q + 1; }
+    ধরো বদলানো use_mask: সংখ্যা = 0;
+    যতক্ষণ use_mask < 8 {
+      ধরো বদলানো nokill: সংখ্যা = use_mask;
+      ধরো বদলানো niter: সংখ্যা = 0;
+      যতক্ষণ niter < 4 {
+        ধরো বদলানো nl: সংখ্যা = nokill;
+        q = 0;
+        যতক্ষণ q < 3 {
+          যদি and4(bt, succ[q], nokill) != 0 { nl = or4(o0, o1, o2, o3, nl, pow2(q)); }
+          q = q + 1;
+        }
+        nokill = nl;
+        niter = niter + 1;
+      }
+      ধরো বদলানো kill: সংখ্যা = 0;
+      যতক্ষণ kill < 8 {
+        ধরো বদলানো live: সংখ্যা = use_mask;
+        ধরো বদলানো changed: সংখ্যা = 1;
+        ধরো বদলানো iter: সংখ্যা = 0;
+        যতক্ষণ iter < 4 {
+          যদি changed == 1 {
+            ধরো বদলানো nl: সংখ্যা = live;
+            q = 0;
+            যতক্ষণ q < 3 {
+              যদি bt[kill * 4 + q] == 0 {
+                যদি and4(bt, succ[q], live) != 0 { nl = or4(o0, o1, o2, o3, nl, pow2(q)); }
+              }
+              q = q + 1;
+            }
+            যদি nl == live { changed = 0; }
+            live = nl;
+          }
+          iter = iter + 1;
+        }
+        ধরো বদলানো lo: সংখ্যা = 0;
+        q = 0;
+        যতক্ষণ q < 3 {
+          ধরো বদলানো ok: সংখ্যা = bt[use_mask * 4 + q];
+          যদি bt[kill * 4 + q] == 0 {
+            ধরো বদলানো s: সংখ্যা = 0;
+            যতক্ষণ s < 3 {
+              যদি bt[succ[q] * 4 + s] + bt[use_mask * 4 + s] == 2 { ok = 1; }
+              যদি bt[succ[q] * 4 + s] == 1 {
+                যদি bt[kill * 4 + s] == 0 {
+                  ধরো বদলানো t: সংখ্যা = 0;
+                  যতক্ষণ t < 3 {
+                    যদি bt[succ[s] * 4 + t] + bt[use_mask * 4 + t] == 2 { ok = 1; }
+                    t = t + 1;
+                  }
+                }
+              }
+              s = s + 1;
+            }
+          }
+          যদি ok == 1 { lo = lo + pow2(q); }
+          যদি bt[kill * 4 + q] == 1 {
+            যদি bt[use_mask * 4 + q] == 0 {
+              যদি bt[live * 4 + q] != 0 { ফেরত 32; }
+            }
+          }
+          q = q + 1;
+        }
+        যদি live != lo { ফেরত 31; }
+        যদি subset4(o0, o1, o2, o3, live, nokill) != 1 { ফেরত 33; }
+        যদি live != use_mask { diff = diff + 1; }
+        যদি live != nokill { killdiff = killdiff + 1; }
+        count = count + 1;
+        kill = kill + 1;
+      }
+      use_mask = use_mask + 1;
+    }
+    gm = gm + 1;
+  }
+  যদি count != 32768 { ফেরত 34; }
+  যদি diff != 9984 { ফেরত 34; }
+  যদি killdiff != 10752 { ফেরত 34; }
+  ফেরত 0;
+}
+
+// S5: combined Polonius error rule. 2 origins, 2 loans,
+// 3 points: all outlives relations (2^4) x all initial
+// contains (2^4) x all origin-live-at-point relations (2^6)
+// x all loan-invalidated-at-point relations (2^6). Error at p
+// iff some origin o contains some loan l, o is live at p, and
+// l is invalidated at p. Origin liveness itself is S3's job;
+// here it is an exhaustively enumerated input relation.
+// Solver propagates contains by fixpoint; oracle recomputes
+// contains by path and the error mask from oracle contains.
+কাজ s5(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো count: সংখ্যা = 0;
+  ধরো বদলানো errcnt: সংখ্যা = 0;
+  ধরো বদলানো em: সংখ্যা = 0;
+  যতক্ষণ em < 16 {
+    ধরো বদলানো e: [সংখ্যা; 4] = [0, 0, 0, 0];
+    ধরো বদলানো mm: সংখ্যা = em;
+    ধরো বদলানো a: সংখ্যা = 0;
+    যতক্ষণ a < 2 { e[a] = mm % 4; mm = mm / 4; a = a + 1; }
+    ধরো বদলানো reach: [সংখ্যা; 4] = [0, 0, 0, 0];
+    reach[0] = or4(o0, o1, o2, o3, e[0], 1);
+    reach[1] = or4(o0, o1, o2, o3, e[1], 2);
+    ধরো বদলানো cm: সংখ্যা = 0;
+    যতক্ষণ cm < 16 {
+      ধরো বদলানো c0: [সংখ্যা; 4] = [0, 0, 0, 0];
+      mm = cm;
+      a = 0;
+      যতক্ষণ a < 2 { c0[a] = mm % 4; mm = mm / 4; a = a + 1; }
+      ধরো বদলানো c: [সংখ্যা; 4] = [0, 0, 0, 0];
+      c[0] = c0[0]; c[1] = c0[1];
+      ধরো বদলানো iter: সংখ্যা = 0;
+      যতক্ষণ iter < 3 {
+        a = 0;
+        যতক্ষণ a < 2 {
+          ধরো বদলানো b: সংখ্যা = 0;
+          যতক্ষণ b < 2 {
+            যদি bt[e[a] * 4 + b] == 1 { c[b] = or4(o0, o1, o2, o3, c[b], c[a]); }
+            b = b + 1;
+          }
+          a = a + 1;
+        }
+        iter = iter + 1;
+      }
+      ধরো বদলানো co: [সংখ্যা; 4] = [0, 0, 0, 0];
+      ধরো বদলানো b: সংখ্যা = 0;
+      যতক্ষণ b < 2 {
+        a = 0;
+        যতক্ষণ a < 2 {
+          যদি bt[reach[a] * 4 + b] == 1 { co[b] = or4(o0, o1, o2, o3, co[b], c0[a]); }
+          a = a + 1;
+        }
+        b = b + 1;
+      }
+      যদি c[0] != co[0] { ফেরত 41; }
+      যদি c[1] != co[1] { ফেরত 41; }
+      ধরো বদলানো lm: সংখ্যা = 0;
+      যতক্ষণ lm < 64 {
+        ধরো বদলানো ol: [সংখ্যা; 4] = [0, 0, 0, 0];
+        ol[0] = lm % 8;
+        ol[1] = (lm / 8) % 8;
+        ধরো বদলানো im: সংখ্যা = 0;
+        যতক্ষণ im < 64 {
+          ধরো বদলানো inv: [সংখ্যা; 4] = [0, 0, 0, 0];
+          inv[0] = im % 8;
+          inv[1] = (im / 8) % 8;
+          ধরো বদলানো err: সংখ্যা = 0;
+          ধরো বদলানো oo: সংখ্যা = 0;
+          যতক্ষণ oo < 2 {
+            ধরো বদলানো loan: সংখ্যা = 0;
+            যতক্ষণ loan < 2 {
+              যদি bt[c[oo] * 4 + loan] == 1 {
+                err = or4(o0, o1, o2, o3, err, and4(bt, ol[oo], inv[loan]));
+              }
+              loan = loan + 1;
+            }
+            oo = oo + 1;
+          }
+          ধরো বদলানো eo: সংখ্যা = 0;
+          oo = 0;
+          যতক্ষণ oo < 2 {
+            ধরো বদলানো loan: সংখ্যা = 0;
+            যতক্ষণ loan < 2 {
+              যদি bt[co[oo] * 4 + loan] == 1 {
+                eo = or4(o0, o1, o2, o3, eo, and4(bt, ol[oo], inv[loan]));
+              }
+              loan = loan + 1;
+            }
+            oo = oo + 1;
+          }
+          যদি err != eo { ফেরত 42; }
+          যদি err != 0 { errcnt = errcnt + 1; }
+          count = count + 1;
+          im = im + 1;
+        }
+        lm = lm + 1;
+      }
+      cm = cm + 1;
+    }
+    em = em + 1;
+  }
+  যদি count != 1048576 { ফেরত 43; }
+  যদি errcnt != 792640 { ফেরত 43; }
+  ফেরত 0;
+}
+
+// S6: shared-XOR-mutable conflict matrix. Loan kind 0 = shared,
+// 1 = mutable. Place 0 = whole variable, 1 = field 0,
+// 2 = field 1 (disjoint top-level fields do not overlap).
+// Solver is the rule formulation; oracle is a spec table whose
+// bit ((k1*2+k2)*3+p1)*3+p2 is the both-live conflict verdict,
+// and per action (0 read, 1 write, 2 move, 3 borrow-shared,
+// 4 borrow-mutable) bit (kind*3+p1)*3+p2 of the action table
+// is the live-loan conflict verdict for that action on place p2
+// against an existing loan of the given kind on place p1.
+কাজ overlap(p: সংখ্যা, q: সংখ্যা) -> সংখ্যা {
+  যদি p == 0 { ফেরত 1; }
+  যদি q == 0 { ফেরত 1; }
+  যদি p == q { ফেরত 1; }
+  ফেরত 0;
+}
+
+কাজ conflict_pair(k1: সংখ্যা, p1: সংখ্যা, k2: সংখ্যা, p2: সংখ্যা, live1: সংখ্যা, live2: সংখ্যা) -> সংখ্যা {
+  যদি live1 * live2 == 0 { ফেরত 0; }
+  যদি overlap(p1, p2) == 0 { ফেরত 0; }
+  যদি k1 + k2 >= 1 { ফেরত 1; }
+  ফেরত 0;
+}
+
+কাজ action_conflict(act: সংখ্যা, kind: সংখ্যা, p1: সংখ্যা, p2: সংখ্যা, live: সংখ্যা) -> সংখ্যা {
+  যদি live == 0 { ফেরত 0; }
+  যদি overlap(p1, p2) == 0 { ফেরত 0; }
+  যদি act == 0 {
+    যদি kind == 1 { ফেরত 1; }
+    ফেরত 0;
+  }
+  যদি act == 3 {
+    যদি kind == 1 { ফেরত 1; }
+    ফেরত 0;
+  }
+  ফেরত 1;
+}
+
+কাজ s6(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো pair_table: সংখ্যা = 47202614784;
+  ধরো বদলানো action_table: [সংখ্যা; 5] = [179712, 180063, 180063, 179712, 180063];
+  ধরো বদলানো pair_checks: সংখ্যা = 0;
+  ধরো বদলানো action_checks: সংখ্যা = 0;
+  ধরো বদলানো k1: সংখ্যা = 0;
+  যতক্ষণ k1 < 2 {
+    ধরো বদলানো k2: সংখ্যা = 0;
+    যতক্ষণ k2 < 2 {
+      ধরো বদলানো p1: সংখ্যা = 0;
+      যতক্ষণ p1 < 3 {
+        ধরো বদলানো p2: সংখ্যা = 0;
+        যতক্ষণ p2 < 3 {
+          ধরো বদলানো idx: সংখ্যা = ((k1 * 2 + k2) * 3 + p1) * 3 + p2;
+          ধরো বদলানো live1: সংখ্যা = 0;
+          যতক্ষণ live1 < 2 {
+            ধরো বদলানো live2: সংখ্যা = 0;
+            যতক্ষণ live2 < 2 {
+              ধরো বদলানো want: সংখ্যা = bitn(pair_table, idx) * live1 * live2;
+              যদি conflict_pair(k1, p1, k2, p2, live1, live2) != want { ফেরত 51; }
+              যদি conflict_pair(k1, p1, k2, p2, live1, live2) != conflict_pair(k2, p2, k1, p1, live2, live1) {
+                ফেরত 52;
+              }
+              যদি k1 + k2 == 0 {
+                যদি conflict_pair(k1, p1, k2, p2, live1, live2) != 0 { ফেরত 52; }
+              }
+              যদি overlap(p1, p2) == 0 {
+                যদি conflict_pair(k1, p1, k2, p2, live1, live2) != 0 { ফেরত 52; }
+              }
+              pair_checks = pair_checks + 1;
+              live2 = live2 + 1;
+            }
+            live1 = live1 + 1;
+          }
+          p2 = p2 + 1;
+        }
+        p1 = p1 + 1;
+      }
+      k2 = k2 + 1;
+    }
+    k1 = k1 + 1;
+  }
+  ধরো বদলানো act: সংখ্যা = 0;
+  যতক্ষণ act < 5 {
+    ধরো বদলানো kind: সংখ্যা = 0;
+    যতক্ষণ kind < 2 {
+      ধরো বদলানো p1: সংখ্যা = 0;
+      যতক্ষণ p1 < 3 {
+        ধরো বদলানো p2: সংখ্যা = 0;
+        যতক্ষণ p2 < 3 {
+          ধরো বদলানো idx: সংখ্যা = (kind * 3 + p1) * 3 + p2;
+          ধরো বদলানো live: সংখ্যা = 0;
+          যতক্ষণ live < 2 {
+            ধরো বদলানো want: সংখ্যা = bitn(action_table[act], idx) * live;
+            যদি action_conflict(act, kind, p1, p2, live) != want { ফেরত 53; }
+            action_checks = action_checks + 1;
+            live = live + 1;
+          }
+          p2 = p2 + 1;
+        }
+        p1 = p1 + 1;
+      }
+      kind = kind + 1;
+    }
+    act = act + 1;
+  }
+  যদি pair_checks != 144 { ফেরত 54; }
+  যদি action_checks != 180 { ফেরত 54; }
+  ফেরত 0;
+}
+
+// S7: CFG join lattice and holder-target cap. Join state is
+// (moved 0/1, shared count 0..3, mutable count 0..3) encoded
+// moved + 2*shared + 8*mutable; join is componentwise max
+// (moved OR, counts max, /44). All 32^3 triples: join is
+// commutative, idempotent, associative, an upper bound, and
+// the least upper bound. Same lattice laws for partial-move
+// masks (3 fields, union join) and origin sets (4 origins,
+// union join). Holder cap: recorded target set of a subset of
+// 5 referents is exact up to 4 targets and the full set above
+// that (conservative overflow); recorded always covers actual
+// and is monotone in the actual set.
+কাজ moved_of(s: সংখ্যা) -> সংখ্যা { ফেরত s % 2; }
+কাজ shared_of(s: সংখ্যা) -> সংখ্যা { ফেরত (s / 2) % 4; }
+কাজ mut_of(s: সংখ্যা) -> সংখ্যা { ফেরত s / 8; }
+
+কাজ max2(a: সংখ্যা, b: সংখ্যা) -> সংখ্যা {
+  যদি a >= b { ফেরত a; }
+  ফেরত b;
+}
+
+কাজ join_code(a: সংখ্যা, b: সংখ্যা) -> সংখ্যা {
+  ফেরত max2(moved_of(a), moved_of(b)) + 2 * max2(shared_of(a), shared_of(b)) + 8 * max2(mut_of(a), mut_of(b));
+}
+
+কাজ le_code(a: সংখ্যা, b: সংখ্যা) -> সংখ্যা {
+  যদি moved_of(a) > moved_of(b) { ফেরত 0; }
+  যদি shared_of(a) > shared_of(b) { ফেরত 0; }
+  যদি mut_of(a) > mut_of(b) { ফেরত 0; }
+  ফেরত 1;
+}
+
+কাজ cap5(m: সংখ্যা) -> সংখ্যা {
+  যদি popn(m, 5) <= 4 { ফেরত m; }
+  ফেরত 31;
+}
+
+কাজ s7(o0: &[সংখ্যা; 64], o1: &[সংখ্যা; 64], o2: &[সংখ্যা; 64], o3: &[সংখ্যা; 64], bt: &[সংখ্যা; 64]) -> সংখ্যা {
+  ধরো বদলানো triples: সংখ্যা = 0;
+  ধরো বদলানো a: সংখ্যা = 0;
+  যতক্ষণ a < 32 {
+    যদি join_code(a, a) != a { ফেরত 61; }
+    যদি join_code(a, 0) != a { ফেরত 61; }
+    ধরো বদলানো b: সংখ্যা = 0;
+    যতক্ষণ b < 32 {
+      ধরো বদলানো j: সংখ্যা = join_code(a, b);
+      যদি j != join_code(b, a) { ফেরত 61; }
+      যদি le_code(a, j) != 1 { ফেরত 61; }
+      যদি le_code(b, j) != 1 { ফেরত 61; }
+      ধরো বদলানো c: সংখ্যা = 0;
+      যতক্ষণ c < 32 {
+        যদি join_code(j, c) != join_code(a, join_code(b, c)) { ফেরত 62; }
+        যদি le_code(a, c) * le_code(b, c) == 1 {
+          যদি le_code(j, c) != 1 { ফেরত 62; }
+        }
+        triples = triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  যদি triples != 32768 { ফেরত 66; }
+  ধরো বদলানো mask_triples: সংখ্যা = 0;
+  a = 0;
+  যতক্ষণ a < 8 {
+    ধরো বদলানো b: সংখ্যা = 0;
+    যতক্ষণ b < 8 {
+      ধরো বদলানো j: সংখ্যা = or4(o0, o1, o2, o3, a, b);
+      যদি j != or4(o0, o1, o2, o3, b, a) { ফেরত 63; }
+      যদি subset4(o0, o1, o2, o3, a, j) != 1 { ফেরত 63; }
+      যদি subset4(o0, o1, o2, o3, b, j) != 1 { ফেরত 63; }
+      ধরো বদলানো c: সংখ্যা = 0;
+      যতক্ষণ c < 8 {
+        যদি or4(o0, o1, o2, o3, j, c) != or4(o0, o1, o2, o3, a, or4(o0, o1, o2, o3, b, c)) {
+          ফেরত 63;
+        }
+        যদি subset4(o0, o1, o2, o3, a, c) * subset4(o0, o1, o2, o3, b, c) == 1 {
+          যদি subset4(o0, o1, o2, o3, j, c) != 1 { ফেরত 63; }
+        }
+        mask_triples = mask_triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  যদি mask_triples != 512 { ফেরত 66; }
+  ধরো বদলানো origin_triples: সংখ্যা = 0;
+  a = 0;
+  যতক্ষণ a < 16 {
+    যদি or4(o0, o1, o2, o3, a, a) != a { ফেরত 64; }
+    যদি or4(o0, o1, o2, o3, a, 0) != a { ফেরত 64; }
+    ধরো বদলানো b: সংখ্যা = 0;
+    যতক্ষণ b < 16 {
+      ধরো বদলানো j: সংখ্যা = or4(o0, o1, o2, o3, a, b);
+      যদি subset4(o0, o1, o2, o3, a, j) != 1 { ফেরত 64; }
+      যদি subset4(o0, o1, o2, o3, b, j) != 1 { ফেরত 64; }
+      ধরো বদলানো c: সংখ্যা = 0;
+      যতক্ষণ c < 16 {
+        যদি subset4(o0, o1, o2, o3, a, c) * subset4(o0, o1, o2, o3, b, c) == 1 {
+          যদি subset4(o0, o1, o2, o3, j, c) != 1 { ফেরত 64; }
+        }
+        origin_triples = origin_triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  যদি origin_triples != 4096 { ফেরত 66; }
+  ধরো বদলানো cap_pairs: সংখ্যা = 0;
+  a = 0;
+  যতক্ষণ a < 32 {
+    যদি subsetn(a, cap5(a), 5) != 1 { ফেরত 65; }
+    যদি popn(a, 5) <= 4 {
+      যদি cap5(a) != a { ফেরত 65; }
+    }
+    যদি popn(a, 5) == 5 {
+      যদি cap5(a) != 31 { ফেরত 65; }
+    }
+    ধরো বদলানো b: সংখ্যা = 0;
+    যতক্ষণ b < 32 {
+      যদি subsetn(a, b, 5) == 1 {
+        যদি subsetn(cap5(a), cap5(b), 5) != 1 { ফেরত 65; }
+      }
+      cap_pairs = cap_pairs + 1;
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  যদি cap_pairs != 1024 { ফেরত 66; }
+  ফেরত 0;
+}
+
+কাজ মূল() -> সংখ্যা {
+  ধরো বদলানো bt: [সংখ্যা; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  ধরো বদলানো o0: [সংখ্যা; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  ধরো বদলানো o1: [সংখ্যা; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  ধরো বদলানো o2: [সংখ্যা; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  ধরো বদলানো o3: [সংখ্যা; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  ধরো বদলানো x: সংখ্যা = 0;
+  যতক্ষণ x < 16 {
+    ধরো বদলানো i: সংখ্যা = 0;
+    যতক্ষণ i < 4 {
+      bt[x * 4 + i] = bitn(x, i);
+      i = i + 1;
+    }
+    ধরো বদলানো y: সংখ্যা = 0;
+    যতক্ষণ y < 16 {
+      ধরো বদলানো val: সংখ্যা = 0;
+      i = 0;
+      যতক্ষণ i < 4 {
+        যদি bitn(x, i) + bitn(y, i) >= 1 { val = val + pow2(i); }
+        i = i + 1;
+      }
+      যদি x < 4 { o0[x * 16 + y] = val; }
+      যদি x >= 4 {
+        যদি x < 8 { o1[(x - 4) * 16 + y] = val; }
+      }
+      যদি x >= 8 {
+        যদি x < 12 { o2[(x - 8) * 16 + y] = val; }
+      }
+      যদি x >= 12 { o3[(x - 12) * 16 + y] = val; }
+      y = y + 1;
+    }
+    x = x + 1;
+  }
+  x = 0;
+  যতক্ষণ x < 16 {
+    ধরো বদলানো y: সংখ্যা = 0;
+    যতক্ষণ y < 16 {
+      ধরো বদলানো i: সংখ্যা = 0;
+      যতক্ষণ i < 4 {
+        যদি bt[or4(&o0, &o1, &o2, &o3, x, y) * 4 + i] != max2(bitn(x, i), bitn(y, i)) {
+          ফেরত 90;
+        }
+        যদি bt[x * 4 + i] != bitn(x, i) { ফেরত 90; }
+        i = i + 1;
+      }
+      y = y + 1;
+    }
+    x = x + 1;
+  }
+  ধরো বদলানো code: সংখ্যা = s1(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  code = s2(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  code = s3(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  code = s4(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  code = s5(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  code = s6(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  code = s7(&o0, &o1, &o2, &o3, &bt);
+  যদি code != 0 { ফেরত code; }
+  ফেরত 42;
+}

@@ -1,4 +1,4 @@
-// step46: uncaught panic runs defer + Drop cleanup, then exit 101.
+// uncaught panic runs defer + Drop cleanup, then exit 101.
 use std;
 struct Guard { id: i64 }
 impl Drop for Guard {

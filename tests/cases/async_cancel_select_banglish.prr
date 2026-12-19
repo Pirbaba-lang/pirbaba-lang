@@ -1,0 +1,66 @@
+// async cancel/select Banglish: kaj_batil prevents the side effect
+// and chaliye_dao/opekkha on a cancelled task yields -1; bachai2 picks
+// the first Ready (ready/yield/spawned) and the loser (sleeping
+// future or spawned task) never runs to completion.
+ekshathe kaj victim(tag: songkhya) -> songkhya {
+  dhoro s: songkhya = opekkha ghumo(30);
+  onirapod { dhoro o: songkhya = paromanu_lekho(runtime_ghor(7), tag, 99); }
+  ferot tag;
+}
+ekshathe kaj quick(v: songkhya) -> songkhya {
+  dhoro y: songkhya = opekkha chharo();
+  ferot v + y;
+}
+ekshathe kaj parent_await_cancel() -> songkhya {
+  dhoro t: KajDol<songkhya> = dol_chalu(victim(1));
+  dhoro c: songkhya = kaj_batil(t);
+  jodi c != 1 { ferot 20; }
+  dhoro v: songkhya = opekkha t;
+  ferot v;
+}
+ekshathe kaj parent_select() -> songkhya {
+  dhoro v: songkhya = opekkha bachai2(quick(3), ghumo(50));
+  ferot v;
+}
+kaj mul() -> songkhya {
+  // cancel before first poll: never runs, sentinel -1, idempotent
+  dhoro t0: KajDol<songkhya> = dol_chalu(victim(0));
+  jodi kaj_batil(t0) != 1 { ferot 1; }
+  jodi kaj_batil(t0) != 0 { ferot 2; }
+  jodi chaliye_dao(t0) != 0 - 1 { ferot 3; }
+  // cancel after suspension on sleep timer
+  dhoro t2: KajDol<songkhya> = dol_chalu(victim(2));
+  jodi chaliye_dao(chharo()) != 0 { ferot 4; }
+  jodi kaj_batil(t2) != 1 { ferot 5; }
+  jodi chaliye_dao(t2) != 0 - 1 { ferot 6; }
+  // opekkha on cancelled inside async yields -1
+  jodi chaliye_dao(parent_await_cancel()) != 0 - 1 { ferot 7; }
+  // cancel of a completed task returns 0, value intact
+  dhoro td: KajDol<songkhya> = dol_chalu(quick(4));
+  jodi chaliye_dao(ghumo(1)) != 1 { ferot 8; }
+  jodi kaj_batil(td) != 0 { ferot 9; }
+  jodi chaliye_dao(td) != 4 { ferot 10; }
+  // select: ready beats sleep, first ready wins, yield beats sleep
+  jodi chaliye_dao(bachai2(ghumo(60), prostut(7))) != 7 { ferot 11; }
+  jodi chaliye_dao(bachai2(prostut(11), prostut(22))) != 11 { ferot 12; }
+  jodi chaliye_dao(bachai2(chharo(), ghumo(50))) != 0 { ferot 13; }
+  // select inside async: quick future beats sleep
+  jodi chaliye_dao(parent_select()) != 3 { ferot 14; }
+  // select: ready beats spawned sleeping loser (cancelled)
+  dhoro tl: KajDol<songkhya> = dol_chalu(victim(3));
+  jodi chaliye_dao(bachai2(prostut(5), tl)) != 5 { ferot 15; }
+  // select: spawned fast beats spawned slow (both awaited as tasks)
+  dhoro ta: KajDol<songkhya> = dol_chalu(victim(4));
+  dhoro tb: KajDol<songkhya> = dol_chalu(quick(8));
+  jodi chaliye_dao(bachai2(ta, tb)) != 8 { ferot 16; }
+  // drive executor past every victim deadline: no side effect ran
+  jodi chaliye_dao(ghumo(80)) != 80 { ferot 17; }
+  onirapod {
+    jodi paromanu_poro(runtime_ghor(7), 0) != 0 { ferot 18; }
+    jodi paromanu_poro(runtime_ghor(7), 1) != 0 { ferot 19; }
+    jodi paromanu_poro(runtime_ghor(7), 2) != 0 { ferot 21; }
+    jodi paromanu_poro(runtime_ghor(7), 3) != 0 { ferot 22; }
+    jodi paromanu_poro(runtime_ghor(7), 4) != 0 { ferot 23; }
+  }
+  ferot 42;
+}

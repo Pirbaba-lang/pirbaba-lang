@@ -1,4 +1,4 @@
-// step46 miri thik: kaj/dhoro/jodi/jotokkhon/gonit/dak.
+// miri thik: kaj/dhoro/jodi/jotokkhon/gonit/dak.
 kaj jog(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
 kaj mul() -> songkhya {
   dhoro bodlano mot: songkhya = 0;

@@ -1,13 +1,13 @@
 use alloc;
 use string;
-use tls_core;
+use tls;
 // Pirbaba std: TCP/UDP/DNS/TLS-wire IPv4 net (EN/BN/Banglish 1:1:1)
 // Blocking sockets only. Init pattern:
 //   let mut l: TcpListener = tcp_listener_new();
 //   tcp_listen(&mut l, 0); let port: i64 = tcp_port(&l);
-// step47 adds UDP, DNS A resolver and TLS record/hello layer.
-// Honest limits: IPv4 only, no async, fd fields priv (step35),
-// recv appends to String. Step49: native verified TLS 1.3 client
+// adds UDP, DNS A resolver and TLS record/hello layer.
+// Honest limits: IPv4 only, no async, fd fields priv,
+// recv appends to String. native verified TLS 1.3 client
 // (tls_connect/tls_send/tls_recv, ChaCha20-Poly1305 + x25519,
 // certificate chain + hostname verification, system CA bundle or
 // explicit CA file; see tls_core.prr for suite limits).
@@ -143,7 +143,7 @@ fn tcp_close_listener(l: &mut TcpListener) -> bool {
   return true;
 }
 
-// step36 Drop: fd closed at scope exit (explicit close first is
+// Drop: fd closed at scope exit (explicit close first is
 // safe, fd is -1 afterwards).
 impl Drop for TcpListener {
   fn drop(&mut self) -> i64 { let r: bool = tcp_close_listener(self); return 0; }
@@ -155,51 +155,49 @@ impl Drop for TcpStream {
 
 
 
-// ---- step47: UDP + DNS + TLS record/hello layer (EN) ----
+// ---- UDP + DNS + TLS record/hello layer (EN) ----
 // UDP: blocking IPv4 datagrams. DNS: A-record query builder/parser +
 // resolver over UDP (explicit server, or first IPv4 nameserver in
 // /etc/resolv.conf); no AAAA/CNAME chasing (CNAME answers are
 // skipped, a following A in the same reply is used), no TCP retry,
 // no search domains, no caching, no DNSSEC. TLS record layer +
 // ClientHello builder + ServerHello/alert parser + probe remain
-// wire-format helpers; step49 adds the verified TLS 1.3 session
+// wire-format helpers; adds the verified TLS 1.3 session
 // API below (tls_connect/send/recv/close). Never send secrets via
 // probe (it is unauthenticated).
 struct UdpSocket { priv fd: i64, priv connected: i64 }
 struct Ipv4Addr { a: i64, b: i64, c: i64, d: i64 }
-struct TlsClient { priv fd: i64, priv state: i64, priv ctx: i64 }
 fn ipv4_new(a: i64, b: i64, c: i64, d: i64) -> Ipv4Addr {
   return Ipv4Addr { a: a, b: b, c: c, d: d };
 }
 fn udp_socket_new() -> UdpSocket { return UdpSocket { fd: 0 - 1, connected: 0 }; }
-fn tls_client_new() -> TlsClient { return TlsClient { fd: 0 - 1, state: 0, ctx: 0 }; }
 fn tls_supported() -> bool { return true; }
 
-fn net47_octet(x: i64) -> bool {
+fn net_octet(x: i64) -> bool {
   if x < 0 { return false; }
   if x > 255 { return false; }
   return true;
 }
-fn net47_port_ok(p: i64) -> bool {
+fn net_port_ok(p: i64) -> bool {
   if p < 0 { return false; }
   if p > 65535 { return false; }
   return true;
 }
-fn net47_u16(buf: i64, i: i64) -> i64 {
+fn net_u16(buf: i64, i: i64) -> i64 {
   unsafe { return load8(buf, i) * 256 + load8(buf, i + 1); }
 }
-fn net47_put8(buf: i64, i: i64, v: i64) -> i64 {
+fn net_put8(buf: i64, i: i64, v: i64) -> i64 {
   unsafe { store8(buf, i, v % 256); }
   return i + 1;
 }
-fn net47_put16(buf: i64, i: i64, v: i64) -> i64 {
+fn net_put16(buf: i64, i: i64, v: i64) -> i64 {
   unsafe {
     store8(buf, i, (v / 256) % 256);
     store8(buf, i + 1, v % 256);
   }
   return i + 2;
 }
-fn net47_put32(buf: i64, i: i64, v: i64) -> i64 {
+fn net_put32(buf: i64, i: i64, v: i64) -> i64 {
   unsafe {
     store8(buf, i, (v / 16777216) % 256);
     store8(buf, i + 1, (v / 65536) % 256);
@@ -208,7 +206,7 @@ fn net47_put32(buf: i64, i: i64, v: i64) -> i64 {
   }
   return i + 4;
 }
-fn net47_random(buf: i64, len: i64) -> bool {
+fn net_random(buf: i64, len: i64) -> bool {
   let mut off: i64 = 0;
   unsafe {
     while off < len {
@@ -222,7 +220,7 @@ fn net47_random(buf: i64, len: i64) -> bool {
   }
   return true;
 }
-fn net47_fd_port(fd: i64) -> i64 {
+fn net_fd_port(fd: i64) -> i64 {
   if fd < 0 { return 0 - 1; }
   let addr: i64 = std_alloc(16);
   let lenp: i64 = std_alloc(8);
@@ -241,7 +239,7 @@ fn net47_fd_port(fd: i64) -> i64 {
     return port;
   }
 }
-fn net47_set_timeout(fd: i64, ms: i64) -> bool {
+fn net_set_timeout(fd: i64, ms: i64) -> bool {
   if fd < 0 { return false; }
   if ms < 0 { return false; }
   let tv: i64 = std_alloc(16);
@@ -255,7 +253,7 @@ fn net47_set_timeout(fd: i64, ms: i64) -> bool {
     return true;
   }
 }
-fn net47_string_buf(s: &String) -> (i64, i64) {
+fn net_string_buf(s: &String) -> (i64, i64) {
   let len: i64 = string_len(s);
   let mut cap: i64 = len;
   if cap < 1 { cap = 1; }
@@ -272,7 +270,7 @@ fn net47_string_buf(s: &String) -> (i64, i64) {
   }
   return (buf, len);
 }
-fn net47_buf_string(buf: i64, len: i64, out: &mut String) -> bool {
+fn net_buf_string(buf: i64, len: i64, out: &mut String) -> bool {
   let mut i: i64 = 0;
   unsafe {
     while i < len {
@@ -283,7 +281,7 @@ fn net47_buf_string(buf: i64, len: i64, out: &mut String) -> bool {
   return true;
 }
 
-fn net47_udp_sendto(fd: i64, buf: i64, len: i64, addr: i64, connected: i64) -> i64 {
+fn net_udp_sendto(fd: i64, buf: i64, len: i64, addr: i64, connected: i64) -> i64 {
   if fd < 0 { return 0 - 1; }
   if len < 0 { return 0 - 1; }
   if addr == 0 { return 0 - 1; }
@@ -298,7 +296,7 @@ fn net47_udp_sendto(fd: i64, buf: i64, len: i64, addr: i64, connected: i64) -> i
         // connect+send. Fall back via a temporary connect on the
         // same fd (source port preserved), then disconnect
         // (AF_UNSPEC) to restore the unconnected state.
-        let orig_port: i64 = net47_fd_port(fd);
+        let orig_port: i64 = net_fd_port(fd);
         if syscall(42, fd, addr, 16) == 0 {
           let mut m: i64 = syscall6(44, fd, p, len, 16384, 0, 0);
           while m == 0 - 4 { m = syscall6(44, fd, p, len, 16384, 0, 0); }
@@ -323,15 +321,15 @@ fn net47_udp_sendto(fd: i64, buf: i64, len: i64, addr: i64, connected: i64) -> i
     return n;
   }
 }
-fn net47_addr_ok(addr: &Ipv4Addr, port: i64) -> bool {
-  if net47_octet(addr.a) == false { return false; }
-  if net47_octet(addr.b) == false { return false; }
-  if net47_octet(addr.c) == false { return false; }
-  if net47_octet(addr.d) == false { return false; }
-  if net47_port_ok(port) == false { return false; }
+fn net_ipv4_addr_ok(addr: &Ipv4Addr, port: i64) -> bool {
+  if net_octet(addr.a) == false { return false; }
+  if net_octet(addr.b) == false { return false; }
+  if net_octet(addr.c) == false { return false; }
+  if net_octet(addr.d) == false { return false; }
+  if net_port_ok(port) == false { return false; }
   return true;
 }
-fn net47_o4_buf(addr: &Ipv4Addr) -> i64 {
+fn net_o4_buf(addr: &Ipv4Addr) -> i64 {
   let o4: i64 = std_alloc(8);
   if o4 == 0 { return 0; }
   unsafe {
@@ -342,7 +340,7 @@ fn net47_o4_buf(addr: &Ipv4Addr) -> i64 {
   }
   return o4;
 }
-fn net47_udp_send_conn(fd: i64, buf: i64, len: i64) -> i64 {
+fn net_udp_send_conn(fd: i64, buf: i64, len: i64) -> i64 {
   if fd < 0 { return 0 - 1; }
   if len < 0 { return 0 - 1; }
   let mut p: i64 = buf;
@@ -362,7 +360,7 @@ fn net47_udp_send_conn(fd: i64, buf: i64, len: i64) -> i64 {
     return n;
   }
 }
-fn net47_udp_recvfrom(fd: i64, buf: i64, cap: i64, src: i64) -> i64 {
+fn net_udp_recvfrom(fd: i64, buf: i64, cap: i64, src: i64) -> i64 {
   if fd < 0 { return 0 - 1; }
   if cap <= 0 { return 0 - 1; }
   let lenp: i64 = std_alloc(8);
@@ -381,7 +379,7 @@ fn net47_udp_recvfrom(fd: i64, buf: i64, cap: i64, src: i64) -> i64 {
 
 fn udp_bind(s: &mut UdpSocket, port: i64) -> bool {
   if s.fd >= 0 { return false; }
-  if net47_port_ok(port) == false { return false; }
+  if net_port_ok(port) == false { return false; }
   unsafe {
     let fd: i64 = syscall(41, 2, 2, 0);
     if fd < 0 { return false; }
@@ -403,10 +401,10 @@ fn udp_bind(s: &mut UdpSocket, port: i64) -> bool {
     return true;
   }
 }
-fn udp_port(s: &UdpSocket) -> i64 { return net47_fd_port(s.fd); }
+fn udp_port(s: &UdpSocket) -> i64 { return net_fd_port(s.fd); }
 
 fn udp_connect(s: &mut UdpSocket, addr: &Ipv4Addr, port: i64) -> bool {
-  if net47_addr_ok(addr, port) == false { return false; }
+  if net_ipv4_addr_ok(addr, port) == false { return false; }
   if port == 0 { return false; }
   unsafe {
     if s.fd < 0 {
@@ -426,15 +424,15 @@ fn udp_connect(s: &mut UdpSocket, addr: &Ipv4Addr, port: i64) -> bool {
   }
 }
 fn udp_set_timeout_ms(s: &UdpSocket, ms: i64) -> bool {
-  return net47_set_timeout(s.fd, ms);
+  return net_set_timeout(s.fd, ms);
 }
 
 fn udp_send_to(s: &UdpSocket, data: &str, addr: &Ipv4Addr, port: i64) -> Result<i64, i64> {
-  if net47_addr_ok(addr, port) == false { return Err(0 - 1); }
+  if net_ipv4_addr_ok(addr, port) == false { return Err(0 - 1); }
   let sa: i64 = tcp_sockaddr(port, addr.a, addr.b, addr.c, addr.d);
   if sa == 0 { return Err(0 - 1); }
   unsafe {
-    let n: i64 = net47_udp_sendto(s.fd, str_ptr(data), data.len(), sa, s.connected);
+    let n: i64 = net_udp_sendto(s.fd, str_ptr(data), data.len(), sa, s.connected);
     let f: i64 = std_free(sa);
     if n < 0 { return Err(n); }
     return Ok(n);
@@ -442,12 +440,12 @@ fn udp_send_to(s: &UdpSocket, data: &str, addr: &Ipv4Addr, port: i64) -> Result<
 }
 
 fn udp_send_to_bytes(s: &UdpSocket, data: &String, addr: &Ipv4Addr, port: i64) -> Result<i64, i64> {
-  if net47_addr_ok(addr, port) == false { return Err(0 - 1); }
-  let (buf, len) = net47_string_buf(data);
+  if net_ipv4_addr_ok(addr, port) == false { return Err(0 - 1); }
+  let (buf, len) = net_string_buf(data);
   if buf == 0 { return Err(0 - 1); }
   let sa: i64 = tcp_sockaddr(port, addr.a, addr.b, addr.c, addr.d);
   if sa == 0 { let f0: i64 = std_free(buf); return Err(0 - 1); }
-  let n: i64 = net47_udp_sendto(s.fd, buf, len, sa, s.connected);
+  let n: i64 = net_udp_sendto(s.fd, buf, len, sa, s.connected);
   let f1: i64 = std_free(buf);
   let f2: i64 = std_free(sa);
   if n < 0 { return Err(n); }
@@ -462,7 +460,7 @@ fn udp_recv_from(s: &UdpSocket, out: &mut String, max: i64, src: &mut Ipv4Addr, 
   let sbuf: i64 = std_alloc(16);
   if buf == 0 { let f0: i64 = std_free(sbuf); return Err(0 - 1); }
   if sbuf == 0 { let f1: i64 = std_free(buf); return Err(0 - 1); }
-  let n: i64 = net47_udp_recvfrom(s.fd, buf, cap, sbuf);
+  let n: i64 = net_udp_recvfrom(s.fd, buf, cap, sbuf);
   if n < 0 {
     let f2: i64 = std_free(buf);
     let f3: i64 = std_free(sbuf);
@@ -475,7 +473,7 @@ fn udp_recv_from(s: &UdpSocket, out: &mut String, max: i64, src: &mut Ipv4Addr, 
     src.d = load8(sbuf, 7);
     *src_port = load8(sbuf, 2) * 256 + load8(sbuf, 3);
   }
-  let ok: bool = net47_buf_string(buf, n, out);
+  let ok: bool = net_buf_string(buf, n, out);
   let f4: i64 = std_free(buf);
   let f5: i64 = std_free(sbuf);
   if ok == false { return Err(0 - 1); }
@@ -483,15 +481,15 @@ fn udp_recv_from(s: &UdpSocket, out: &mut String, max: i64, src: &mut Ipv4Addr, 
 }
 fn udp_send(s: &UdpSocket, data: &str) -> Result<i64, i64> {
   unsafe {
-    let n: i64 = net47_udp_send_conn(s.fd, str_ptr(data), data.len());
+    let n: i64 = net_udp_send_conn(s.fd, str_ptr(data), data.len());
     if n < 0 { return Err(n); }
     return Ok(n);
   }
 }
 fn udp_send_bytes(s: &UdpSocket, data: &String) -> Result<i64, i64> {
-  let (buf, len) = net47_string_buf(data);
+  let (buf, len) = net_string_buf(data);
   if buf == 0 { return Err(0 - 1); }
-  let n: i64 = net47_udp_send_conn(s.fd, buf, len);
+  let n: i64 = net_udp_send_conn(s.fd, buf, len);
   let f: i64 = std_free(buf);
   if n < 0 { return Err(n); }
   return Ok(n);
@@ -514,7 +512,7 @@ impl Drop for UdpSocket {
 }
 
 // ---- DNS core (raw buffers) ----
-fn net47_name_char(ch: i64) -> bool {
+fn net_name_char(ch: i64) -> bool {
   if ch >= 97 { if ch <= 122 { return true; } }
   if ch >= 65 { if ch <= 90 { return true; } }
   if ch >= 48 { if ch <= 57 { return true; } }
@@ -522,7 +520,7 @@ fn net47_name_char(ch: i64) -> bool {
   if ch == 95 { return true; }
   return false;
 }
-fn net47_dns_build_query(np: i64, nl0: i64, id: i64, out: i64, cap: i64) -> i64 {
+fn net_dns_build_query(np: i64, nl0: i64, id: i64, out: i64, cap: i64) -> i64 {
   if id < 0 { return 0 - 1; }
   if id > 65535 { return 0 - 1; }
   let mut nl: i64 = nl0;
@@ -533,12 +531,12 @@ fn net47_dns_build_query(np: i64, nl0: i64, id: i64, out: i64, cap: i64) -> i64 
     if nl > 253 { return 0 - 1; }
     if cap < nl + 19 { return 0 - 1; }
     let mut pos: i64 = 0;
-    pos = net47_put16(out, pos, id);
-    pos = net47_put16(out, pos, 256);
-    pos = net47_put16(out, pos, 1);
-    pos = net47_put16(out, pos, 0);
-    pos = net47_put16(out, pos, 0);
-    pos = net47_put16(out, pos, 0);
+    pos = net_put16(out, pos, id);
+    pos = net_put16(out, pos, 256);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 0);
+    pos = net_put16(out, pos, 0);
+    pos = net_put16(out, pos, 0);
     let mut i: i64 = 0;
     while i < nl {
       let mut j: i64 = i;
@@ -559,21 +557,21 @@ fn net47_dns_build_query(np: i64, nl0: i64, id: i64, out: i64, cap: i64) -> i64 
       if load8(np, i + lab - 1) == 45 { return 0 - 1; }
       let mut m: i64 = 0;
       while m < lab {
-        if net47_name_char(load8(np, i + m)) == false { return 0 - 1; }
+        if net_name_char(load8(np, i + m)) == false { return 0 - 1; }
         m = m + 1;
       }
-      pos = net47_put8(out, pos, lab);
+      pos = net_put8(out, pos, lab);
       let cp: i64 = memcpy(out + pos, np + i, lab);
       pos = pos + lab;
       i = i + lab + 1;
     }
-    pos = net47_put8(out, pos, 0);
-    pos = net47_put16(out, pos, 1);
-    pos = net47_put16(out, pos, 1);
+    pos = net_put8(out, pos, 0);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 1);
     return pos;
   }
 }
-fn net47_dns_skip_name(buf: i64, len: i64, start: i64) -> i64 {
+fn net_dns_skip_name(buf: i64, len: i64, start: i64) -> i64 {
   let mut pos: i64 = start;
   let mut ret: i64 = 0 - 1;
   let mut jumps: i64 = 0;
@@ -604,20 +602,20 @@ fn net47_dns_skip_name(buf: i64, len: i64, start: i64) -> i64 {
     return 0 - 1;
   }
 }
-fn net47_dns_parse_a(buf: i64, len: i64, expect_id: i64, out4: i64) -> bool {
+fn net_dns_parse_a(buf: i64, len: i64, expect_id: i64, out4: i64) -> bool {
   if len < 12 { return false; }
-  if net47_u16(buf, 0) != expect_id { return false; }
-  let flags: i64 = net47_u16(buf, 2);
+  if net_u16(buf, 0) != expect_id { return false; }
+  let flags: i64 = net_u16(buf, 2);
   if flags < 32768 { return false; }
   if flags % 16 != 0 { return false; }
-  let qd: i64 = net47_u16(buf, 4);
-  let an: i64 = net47_u16(buf, 6);
+  let qd: i64 = net_u16(buf, 4);
+  let an: i64 = net_u16(buf, 6);
   if qd < 1 { return false; }
   if an < 1 { return false; }
   let mut pos: i64 = 12;
   let mut qi: i64 = 0;
   while qi < qd {
-    pos = net47_dns_skip_name(buf, len, pos);
+    pos = net_dns_skip_name(buf, len, pos);
     if pos < 0 { return false; }
     if pos + 4 > len { return false; }
     pos = pos + 4;
@@ -625,12 +623,12 @@ fn net47_dns_parse_a(buf: i64, len: i64, expect_id: i64, out4: i64) -> bool {
   }
   let mut ai: i64 = 0;
   while ai < an {
-    pos = net47_dns_skip_name(buf, len, pos);
+    pos = net_dns_skip_name(buf, len, pos);
     if pos < 0 { return false; }
     if pos + 10 > len { return false; }
-    let rtype: i64 = net47_u16(buf, pos);
-    let rclass: i64 = net47_u16(buf, pos + 2);
-    let rdlen: i64 = net47_u16(buf, pos + 8);
+    let rtype: i64 = net_u16(buf, pos);
+    let rclass: i64 = net_u16(buf, pos + 2);
+    let rdlen: i64 = net_u16(buf, pos + 8);
     let rdata: i64 = pos + 10;
     if rdata + rdlen > len { return false; }
     if rtype == 1 {
@@ -651,10 +649,10 @@ fn net47_dns_parse_a(buf: i64, len: i64, expect_id: i64, out4: i64) -> bool {
   }
   return false;
 }
-fn net47_dns_build_response(q: i64, qlen: i64, o4: i64, out: i64, cap: i64) -> i64 {
+fn net_dns_build_response(q: i64, qlen: i64, o4: i64, out: i64, cap: i64) -> i64 {
   if qlen < 12 { return 0 - 1; }
-  if net47_u16(q, 4) < 1 { return 0 - 1; }
-  let qpos: i64 = net47_dns_skip_name(q, qlen, 12);
+  if net_u16(q, 4) < 1 { return 0 - 1; }
+  let qpos: i64 = net_dns_skip_name(q, qlen, 12);
   if qpos < 0 { return 0 - 1; }
   let qend: i64 = qpos + 4;
   if qend > qlen { return 0 - 1; }
@@ -662,25 +660,25 @@ fn net47_dns_build_response(q: i64, qlen: i64, o4: i64, out: i64, cap: i64) -> i
   unsafe {
     let cp: i64 = memcpy(out, q, qend);
     let mut pos: i64 = 2;
-    pos = net47_put16(out, pos, 33152);
-    pos = net47_put16(out, pos, 1);
-    pos = net47_put16(out, pos, 1);
-    pos = net47_put16(out, pos, 0);
-    pos = net47_put16(out, pos, 0);
+    pos = net_put16(out, pos, 33152);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 0);
+    pos = net_put16(out, pos, 0);
     pos = qend;
-    pos = net47_put16(out, pos, 49164);
-    pos = net47_put16(out, pos, 1);
-    pos = net47_put16(out, pos, 1);
-    pos = net47_put32(out, pos, 60);
-    pos = net47_put16(out, pos, 4);
-    pos = net47_put8(out, pos, load8(o4, 0));
-    pos = net47_put8(out, pos, load8(o4, 1));
-    pos = net47_put8(out, pos, load8(o4, 2));
-    pos = net47_put8(out, pos, load8(o4, 3));
+    pos = net_put16(out, pos, 49164);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 1);
+    pos = net_put32(out, pos, 60);
+    pos = net_put16(out, pos, 4);
+    pos = net_put8(out, pos, load8(o4, 0));
+    pos = net_put8(out, pos, load8(o4, 1));
+    pos = net_put8(out, pos, load8(o4, 2));
+    pos = net_put8(out, pos, load8(o4, 3));
     return pos;
   }
 }
-fn net47_parse_ipv4(p: i64, len: i64, out4: i64) -> bool {
+fn net_parse_ipv4(p: i64, len: i64, out4: i64) -> bool {
   if len < 7 { return false; }
   if len > 15 { return false; }
   let mut pos: i64 = 0;
@@ -721,7 +719,7 @@ fn net47_parse_ipv4(p: i64, len: i64, out4: i64) -> bool {
     return true;
   }
 }
-fn net47_skip_spaces(p: i64, len: i64, start: i64) -> i64 {
+fn net_skip_spaces(p: i64, len: i64, start: i64) -> i64 {
   let mut j: i64 = start;
   let mut scanning: i64 = 1;
   unsafe {
@@ -737,11 +735,11 @@ fn net47_skip_spaces(p: i64, len: i64, start: i64) -> i64 {
   }
   return j;
 }
-fn net47_parse_resolv(p: i64, len: i64, out4: i64) -> bool {
+fn net_parse_resolv(p: i64, len: i64, out4: i64) -> bool {
   let mut i: i64 = 0;
   unsafe {
     while i < len {
-      let j: i64 = net47_skip_spaces(p, len, i);
+      let j: i64 = net_skip_spaces(p, len, i);
       let mut is_ns: i64 = 0;
       if j + 10 < len {
         if load8(p, j) == 110 { if load8(p, j + 1) == 97 { if load8(p, j + 2) == 109 {
@@ -754,7 +752,7 @@ fn net47_parse_resolv(p: i64, len: i64, out4: i64) -> bool {
         } } } } } } } } } }
       }
       if is_ns == 1 {
-        let k: i64 = net47_skip_spaces(p, len, j + 10);
+        let k: i64 = net_skip_spaces(p, len, j + 10);
         let mut e: i64 = k;
         let mut scanning: i64 = 1;
         while scanning == 1 {
@@ -770,7 +768,7 @@ fn net47_parse_resolv(p: i64, len: i64, out4: i64) -> bool {
           }
         }
         if e > k {
-          if net47_parse_ipv4(p + k, e - k, out4) == true { return true; }
+          if net_parse_ipv4(p + k, e - k, out4) == true { return true; }
         }
       }
       let mut eol: i64 = 1;
@@ -785,7 +783,7 @@ fn net47_parse_resolv(p: i64, len: i64, out4: i64) -> bool {
     return false;
   }
 }
-fn net47_nameserver(out4: i64) -> bool {
+fn net_nameserver(out4: i64) -> bool {
   let buf: i64 = std_alloc(16384);
   if buf == 0 { return false; }
   unsafe {
@@ -810,12 +808,12 @@ fn net47_nameserver(out4: i64) -> bool {
       }
     }
     let c: i64 = syscall(3, fd, 0, 0);
-    let ok: bool = net47_parse_resolv(buf, total, out4);
+    let ok: bool = net_parse_resolv(buf, total, out4);
     let f2: i64 = std_free(buf);
     return ok;
   }
 }
-fn net47_resolve(np: i64, nl: i64, server4: i64, sport: i64, out4: i64) -> bool {
+fn net_resolve(np: i64, nl: i64, server4: i64, sport: i64, out4: i64) -> bool {
   if sport <= 0 { return false; }
   if sport > 65535 { return false; }
   let qbuf: i64 = std_alloc(512);
@@ -825,10 +823,10 @@ fn net47_resolve(np: i64, nl: i64, server4: i64, sport: i64, out4: i64) -> bool 
   if rbuf == 0 { let f2: i64 = std_free(qbuf); let f3: i64 = std_free(idbuf); return false; }
   if idbuf == 0 { let f4: i64 = std_free(qbuf); let f5: i64 = std_free(rbuf); return false; }
   let mut id: i64 = 20562;
-  if net47_random(idbuf, 2) == true {
+  if net_random(idbuf, 2) == true {
     unsafe { id = load8(idbuf, 0) * 256 + load8(idbuf, 1); }
   }
-  let qlen: i64 = net47_dns_build_query(np, nl, id, qbuf, 512);
+  let qlen: i64 = net_dns_build_query(np, nl, id, qbuf, 512);
   if qlen < 0 {
     let f6: i64 = std_free(qbuf);
     let f7: i64 = std_free(rbuf);
@@ -854,17 +852,17 @@ fn net47_resolve(np: i64, nl: i64, server4: i64, sport: i64, out4: i64) -> bool 
   let mut done: i64 = 0;
   while attempt < 2 {
     if done == 0 {
-      let sent: i64 = net47_udp_send_conn(s.fd, qbuf, qlen);
+      let sent: i64 = net_udp_send_conn(s.fd, qbuf, qlen);
       if sent == qlen {
         let mut tries: i64 = 0;
         while tries < 2 {
           if done == 0 {
             let srcbuf: i64 = std_alloc(16);
             if srcbuf != 0 {
-              let n: i64 = net47_udp_recvfrom(s.fd, rbuf, 2048, srcbuf);
+              let n: i64 = net_udp_recvfrom(s.fd, rbuf, 2048, srcbuf);
               let fs: i64 = std_free(srcbuf);
               if n > 0 {
-                if net47_dns_parse_a(rbuf, n, id, out4) == true { done = 1; }
+                if net_dns_parse_a(rbuf, n, id, out4) == true { done = 1; }
               }
               if n < 0 { tries = 2; }
             }
@@ -887,7 +885,7 @@ fn dns_parse_ipv4(text: &str, out: &mut Ipv4Addr) -> bool {
   let o4: i64 = std_alloc(8);
   if o4 == 0 { return false; }
   unsafe {
-    let ok: bool = net47_parse_ipv4(str_ptr(text), text.len(), o4);
+    let ok: bool = net_parse_ipv4(str_ptr(text), text.len(), o4);
     if ok == true {
       out.a = load8(o4, 0);
       out.b = load8(o4, 1);
@@ -902,40 +900,40 @@ fn dns_build_query(name: &str, id: i64, out: &mut String) -> bool {
   let buf: i64 = std_alloc(512);
   if buf == 0 { return false; }
   unsafe {
-    let n: i64 = net47_dns_build_query(str_ptr(name), name.len(), id, buf, 512);
+    let n: i64 = net_dns_build_query(str_ptr(name), name.len(), id, buf, 512);
     if n < 0 { let f0: i64 = std_free(buf); return false; }
-    let ok: bool = net47_buf_string(buf, n, out);
+    let ok: bool = net_buf_string(buf, n, out);
     let f1: i64 = std_free(buf);
     return ok;
   }
 }
 
 fn dns_build_a_response(query: &String, addr: &Ipv4Addr, out: &mut String) -> bool {
-  if net47_addr_ok(addr, 53) == false { return false; }
-  let (qbuf, qlen) = net47_string_buf(query);
+  if net_ipv4_addr_ok(addr, 53) == false { return false; }
+  let (qbuf, qlen) = net_string_buf(query);
   if qbuf == 0 { return false; }
   let buf: i64 = std_alloc(2048);
-  let o4: i64 = net47_o4_buf(addr);
+  let o4: i64 = net_o4_buf(addr);
   if buf == 0 { let f0: i64 = std_free(qbuf); let f1: i64 = std_free(o4); return false; }
   if o4 == 0 { let f2: i64 = std_free(qbuf); let f3: i64 = std_free(buf); return false; }
-  let n: i64 = net47_dns_build_response(qbuf, qlen, o4, buf, 2048);
+  let n: i64 = net_dns_build_response(qbuf, qlen, o4, buf, 2048);
   let f4: i64 = std_free(o4);
   if n < 0 {
     let f5: i64 = std_free(qbuf);
     let f6: i64 = std_free(buf);
     return false;
   }
-  let ok: bool = net47_buf_string(buf, n, out);
+  let ok: bool = net_buf_string(buf, n, out);
   let f7: i64 = std_free(qbuf);
   let f8: i64 = std_free(buf);
   return ok;
 }
 fn dns_parse_a_response(data: &String, expect_id: i64, out: &mut Ipv4Addr) -> bool {
-  let (buf, len) = net47_string_buf(data);
+  let (buf, len) = net_string_buf(data);
   if buf == 0 { return false; }
   let o4: i64 = std_alloc(8);
   if o4 == 0 { let f0: i64 = std_free(buf); return false; }
-  let ok: bool = net47_dns_parse_a(buf, len, expect_id, o4);
+  let ok: bool = net_dns_parse_a(buf, len, expect_id, o4);
   if ok == true {
     unsafe {
       out.a = load8(o4, 0);
@@ -952,7 +950,7 @@ fn dns_parse_resolv_conf(data: &str, out: &mut Ipv4Addr) -> bool {
   let o4: i64 = std_alloc(8);
   if o4 == 0 { return false; }
   unsafe {
-    let ok: bool = net47_parse_resolv(str_ptr(data), data.len(), o4);
+    let ok: bool = net_parse_resolv(str_ptr(data), data.len(), o4);
     if ok == true {
       out.a = load8(o4, 0);
       out.b = load8(o4, 1);
@@ -966,7 +964,7 @@ fn dns_parse_resolv_conf(data: &str, out: &mut Ipv4Addr) -> bool {
 fn dns_nameserver(out: &mut Ipv4Addr) -> bool {
   let o4: i64 = std_alloc(8);
   if o4 == 0 { return false; }
-  let ok: bool = net47_nameserver(o4);
+  let ok: bool = net_nameserver(o4);
   if ok == true {
     unsafe {
       out.a = load8(o4, 0);
@@ -980,13 +978,13 @@ fn dns_nameserver(out: &mut Ipv4Addr) -> bool {
 }
 
 fn dns_resolve_a_server(name: &str, server: &Ipv4Addr, port: i64, out: &mut Ipv4Addr) -> bool {
-  if net47_addr_ok(server, port) == false { return false; }
+  if net_ipv4_addr_ok(server, port) == false { return false; }
   let o4: i64 = std_alloc(8);
-  let s4: i64 = net47_o4_buf(server);
+  let s4: i64 = net_o4_buf(server);
   if o4 == 0 { let f0: i64 = std_free(s4); return false; }
   if s4 == 0 { let f1: i64 = std_free(o4); return false; }
   unsafe {
-    let ok: bool = net47_resolve(str_ptr(name), name.len(), s4, port, o4);
+    let ok: bool = net_resolve(str_ptr(name), name.len(), s4, port, o4);
     if ok == true {
       out.a = load8(o4, 0);
       out.b = load8(o4, 1);
@@ -998,10 +996,27 @@ fn dns_resolve_a_server(name: &str, server: &Ipv4Addr, port: i64, out: &mut Ipv4
     return ok;
   }
 }
+fn net_is_localhost(name: &str) -> bool {
+  if name.len() != 9 { return false; }
+  unsafe {
+    let p: i64 = str_ptr(name);
+    let lh: i64 = str_ptr("localhost");
+    let mut i: i64 = 0;
+    while i < 9 {
+      if load8(p, i) != load8(lh, i) { return false; }
+      i = i + 1;
+    }
+    return true;
+  }
+}
 fn dns_resolve_a(name: &str, out: &mut Ipv4Addr) -> bool {
+  if net_is_localhost(name) == true {
+    out.a = 127; out.b = 0; out.c = 0; out.d = 1;
+    return true;
+  }
   let o4: i64 = std_alloc(8);
   if o4 == 0 { return false; }
-  if net47_nameserver(o4) == false { let f0: i64 = std_free(o4); return false; }
+  if net_nameserver(o4) == false { let f0: i64 = std_free(o4); return false; }
   unsafe {
     let s4: i64 = std_alloc(8);
     if s4 == 0 { let f2: i64 = std_free(o4); return false; }
@@ -1009,7 +1024,7 @@ fn dns_resolve_a(name: &str, out: &mut Ipv4Addr) -> bool {
     store8(s4, 1, load8(o4, 1));
     store8(s4, 2, load8(o4, 2));
     store8(s4, 3, load8(o4, 3));
-    let ok: bool = net47_resolve(str_ptr(name), name.len(), s4, 53, o4);
+    let ok: bool = net_resolve(str_ptr(name), name.len(), s4, 53, o4);
     let f3: i64 = std_free(s4);
     if ok == true {
       out.a = load8(o4, 0);
@@ -1023,7 +1038,7 @@ fn dns_resolve_a(name: &str, out: &mut Ipv4Addr) -> bool {
 }
 
 // ---- TLS core: record layer + hello wire format only ----
-fn net47_tls_record_build(ctype: i64, ver: i64, pp: i64, pl: i64, out: i64, cap: i64) -> i64 {
+fn net_tls_record_build(ctype: i64, ver: i64, pp: i64, pl: i64, out: i64, cap: i64) -> i64 {
   if ctype < 20 { return 0 - 1; }
   if ctype > 23 { return 0 - 1; }
   if ver < 768 { return 0 - 1; }
@@ -1032,25 +1047,25 @@ fn net47_tls_record_build(ctype: i64, ver: i64, pp: i64, pl: i64, out: i64, cap:
   if pl > 16384 { return 0 - 1; }
   if cap < pl + 5 { return 0 - 1; }
   let mut pos: i64 = 0;
-  pos = net47_put8(out, pos, ctype);
-  pos = net47_put16(out, pos, ver);
-  pos = net47_put16(out, pos, pl);
+  pos = net_put8(out, pos, ctype);
+  pos = net_put16(out, pos, ver);
+  pos = net_put16(out, pos, pl);
   if pl > 0 {
     unsafe { let cp: i64 = memcpy(out + pos, pp, pl); }
     pos = pos + pl;
   }
   return pos;
 }
-fn net47_tls_record_parse(buf: i64, len: i64, out3: i64) -> bool {
+fn net_tls_record_parse(buf: i64, len: i64, out3: i64) -> bool {
   if len < 5 { return false; }
   unsafe {
     let ctype: i64 = load8(buf, 0);
     if ctype < 20 { return false; }
     if ctype > 23 { return false; }
-    let ver: i64 = net47_u16(buf, 1);
+    let ver: i64 = net_u16(buf, 1);
     if ver < 768 { return false; }
     if ver > 772 { return false; }
-    let pl: i64 = net47_u16(buf, 3);
+    let pl: i64 = net_u16(buf, 3);
     if pl > 18432 { return false; }
     if len < 5 + pl { return false; }
     store64(out3, 0, ctype);
@@ -1059,7 +1074,7 @@ fn net47_tls_record_parse(buf: i64, len: i64, out3: i64) -> bool {
     return true;
   }
 }
-fn net47_tls_client_hello(np: i64, nl: i64, keys: i64, out: i64, cap: i64) -> i64 {
+fn net_tls_client_hello(np: i64, nl: i64, keys: i64, out: i64, cap: i64) -> i64 {
   if nl < 0 { return 0 - 1; }
   if nl > 253 { return 0 - 1; }
   unsafe {
@@ -1073,7 +1088,7 @@ fn net47_tls_client_hello(np: i64, nl: i64, keys: i64, out: i64, cap: i64) -> i6
           if i + 1 < nl { if load8(np, i + 1) == 46 { return 0 - 1; } }
         }
         if ch != 46 {
-          if net47_name_char(ch) == false { return 0 - 1; }
+          if net_name_char(ch) == false { return 0 - 1; }
           if ch == 95 { return 0 - 1; }
         }
         i = i + 1;
@@ -1085,74 +1100,74 @@ fn net47_tls_client_hello(np: i64, nl: i64, keys: i64, out: i64, cap: i64) -> i6
     let total: i64 = 5 + 4 + body_len;
     if cap < total { return 0 - 1; }
     let mut pos: i64 = 0;
-    pos = net47_put8(out, pos, 22);
-    pos = net47_put16(out, pos, 771);
-    pos = net47_put16(out, pos, 4 + body_len);
-    pos = net47_put8(out, pos, 1);
-    pos = net47_put8(out, pos, body_len / 65536);
-    pos = net47_put16(out, pos, body_len % 65536);
-    pos = net47_put16(out, pos, 771);
+    pos = net_put8(out, pos, 22);
+    pos = net_put16(out, pos, 771);
+    pos = net_put16(out, pos, 4 + body_len);
+    pos = net_put8(out, pos, 1);
+    pos = net_put8(out, pos, body_len / 65536);
+    pos = net_put16(out, pos, body_len % 65536);
+    pos = net_put16(out, pos, 771);
     let c1: i64 = memcpy(out + pos, keys, 32);
     pos = pos + 32;
-    pos = net47_put8(out, pos, 32);
+    pos = net_put8(out, pos, 32);
     let c2: i64 = memcpy(out + pos, keys + 32, 32);
     pos = pos + 32;
-    pos = net47_put16(out, pos, 10);
-    pos = net47_put16(out, pos, 4865);
-    pos = net47_put16(out, pos, 4866);
-    pos = net47_put16(out, pos, 4867);
-    pos = net47_put16(out, pos, 49199);
-    pos = net47_put16(out, pos, 49195);
-    pos = net47_put8(out, pos, 1);
-    pos = net47_put8(out, pos, 0);
-    pos = net47_put16(out, pos, ext_total);
+    pos = net_put16(out, pos, 10);
+    pos = net_put16(out, pos, 4865);
+    pos = net_put16(out, pos, 4866);
+    pos = net_put16(out, pos, 4867);
+    pos = net_put16(out, pos, 49199);
+    pos = net_put16(out, pos, 49195);
+    pos = net_put8(out, pos, 1);
+    pos = net_put8(out, pos, 0);
+    pos = net_put16(out, pos, ext_total);
     if nl > 0 {
-      pos = net47_put16(out, pos, 0);
-      pos = net47_put16(out, pos, 5 + nl);
-      pos = net47_put16(out, pos, 3 + nl);
-      pos = net47_put8(out, pos, 0);
-      pos = net47_put16(out, pos, nl);
+      pos = net_put16(out, pos, 0);
+      pos = net_put16(out, pos, 5 + nl);
+      pos = net_put16(out, pos, 3 + nl);
+      pos = net_put8(out, pos, 0);
+      pos = net_put16(out, pos, nl);
       let c3: i64 = memcpy(out + pos, np, nl);
       pos = pos + nl;
     }
-    pos = net47_put16(out, pos, 43);
-    pos = net47_put16(out, pos, 5);
-    pos = net47_put8(out, pos, 4);
-    pos = net47_put16(out, pos, 772);
-    pos = net47_put16(out, pos, 771);
-    pos = net47_put16(out, pos, 10);
-    pos = net47_put16(out, pos, 6);
-    pos = net47_put16(out, pos, 4);
-    pos = net47_put16(out, pos, 29);
-    pos = net47_put16(out, pos, 23);
-    pos = net47_put16(out, pos, 13);
-    pos = net47_put16(out, pos, 14);
-    pos = net47_put16(out, pos, 12);
-    pos = net47_put16(out, pos, 1027);
-    pos = net47_put16(out, pos, 2052);
-    pos = net47_put16(out, pos, 1025);
-    pos = net47_put16(out, pos, 1283);
-    pos = net47_put16(out, pos, 2053);
-    pos = net47_put16(out, pos, 1281);
-    pos = net47_put16(out, pos, 11);
-    pos = net47_put16(out, pos, 2);
-    pos = net47_put8(out, pos, 1);
-    pos = net47_put8(out, pos, 0);
-    pos = net47_put16(out, pos, 51);
-    pos = net47_put16(out, pos, 38);
-    pos = net47_put16(out, pos, 36);
-    pos = net47_put16(out, pos, 29);
-    pos = net47_put16(out, pos, 32);
+    pos = net_put16(out, pos, 43);
+    pos = net_put16(out, pos, 5);
+    pos = net_put8(out, pos, 4);
+    pos = net_put16(out, pos, 772);
+    pos = net_put16(out, pos, 771);
+    pos = net_put16(out, pos, 10);
+    pos = net_put16(out, pos, 6);
+    pos = net_put16(out, pos, 4);
+    pos = net_put16(out, pos, 29);
+    pos = net_put16(out, pos, 23);
+    pos = net_put16(out, pos, 13);
+    pos = net_put16(out, pos, 14);
+    pos = net_put16(out, pos, 12);
+    pos = net_put16(out, pos, 1027);
+    pos = net_put16(out, pos, 2052);
+    pos = net_put16(out, pos, 1025);
+    pos = net_put16(out, pos, 1283);
+    pos = net_put16(out, pos, 2053);
+    pos = net_put16(out, pos, 1281);
+    pos = net_put16(out, pos, 11);
+    pos = net_put16(out, pos, 2);
+    pos = net_put8(out, pos, 1);
+    pos = net_put8(out, pos, 0);
+    pos = net_put16(out, pos, 51);
+    pos = net_put16(out, pos, 38);
+    pos = net_put16(out, pos, 36);
+    pos = net_put16(out, pos, 29);
+    pos = net_put16(out, pos, 32);
     let c4: i64 = memcpy(out + pos, keys + 64, 32);
     pos = pos + 32;
     if pos != total { return 0 - 1; }
     return pos;
   }
 }
-fn net47_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
+fn net_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
   let hdr: i64 = std_alloc(24);
   if hdr == 0 { return false; }
-  if net47_tls_record_parse(buf, len, hdr) == false {
+  if net_tls_record_parse(buf, len, hdr) == false {
     let f0: i64 = std_free(hdr);
     return false;
   }
@@ -1168,7 +1183,7 @@ fn net47_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
     let end: i64 = 9 + hslen;
     let mut pos: i64 = 9;
     if pos + 2 > end { return false; }
-    let legacy: i64 = net47_u16(buf, pos);
+    let legacy: i64 = net_u16(buf, pos);
     pos = pos + 2;
     if pos + 32 > end { return false; }
     if load8(buf, pos) == 207 {
@@ -1183,7 +1198,7 @@ fn net47_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
     let sidlen: i64 = load8(buf, pos);
     pos = pos + 1 + sidlen;
     if pos + 3 > end { return false; }
-    let cipher: i64 = net47_u16(buf, pos);
+    let cipher: i64 = net_u16(buf, pos);
     pos = pos + 2;
     if load8(buf, pos) != 0 { return false; }
     pos = pos + 1;
@@ -1191,24 +1206,24 @@ fn net47_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
     let mut group: i64 = 0;
     if pos < end {
       if pos + 2 > end { return false; }
-      let extlen: i64 = net47_u16(buf, pos);
+      let extlen: i64 = net_u16(buf, pos);
       pos = pos + 2;
       if pos + extlen > end { return false; }
       let eend: i64 = pos + extlen;
       while pos < eend {
         if pos + 4 > eend { return false; }
-        let etype: i64 = net47_u16(buf, pos);
-        let elen: i64 = net47_u16(buf, pos + 2);
+        let etype: i64 = net_u16(buf, pos);
+        let elen: i64 = net_u16(buf, pos + 2);
         pos = pos + 4;
         if pos + elen > eend { return false; }
         if etype == 43 {
           if elen != 2 { return false; }
-          version = net47_u16(buf, pos);
+          version = net_u16(buf, pos);
         }
         if etype == 51 {
           if elen < 4 { return false; }
-          group = net47_u16(buf, pos);
-          let klen: i64 = net47_u16(buf, pos + 2);
+          group = net_u16(buf, pos);
+          let klen: i64 = net_u16(buf, pos + 2);
           if klen + 4 != elen { return false; }
         }
         pos = pos + elen;
@@ -1223,10 +1238,10 @@ fn net47_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
     return true;
   }
 }
-fn net47_tls_parse_alert(buf: i64, len: i64, out2: i64) -> bool {
+fn net_tls_parse_alert(buf: i64, len: i64, out2: i64) -> bool {
   let hdr: i64 = std_alloc(24);
   if hdr == 0 { return false; }
-  if net47_tls_record_parse(buf, len, hdr) == false {
+  if net_tls_record_parse(buf, len, hdr) == false {
     let f0: i64 = std_free(hdr);
     return false;
   }
@@ -1244,20 +1259,20 @@ fn net47_tls_parse_alert(buf: i64, len: i64, out2: i64) -> bool {
     return true;
   }
 }
-fn net47_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool {
+fn net_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool {
   let hello: i64 = std_alloc(1024);
   let rbuf: i64 = std_alloc(16384);
   let keys: i64 = std_alloc(96);
   if hello == 0 { let f0: i64 = std_free(rbuf); let f1: i64 = std_free(keys); return false; }
   if rbuf == 0 { let f2: i64 = std_free(hello); let f3: i64 = std_free(keys); return false; }
   if keys == 0 { let f4: i64 = std_free(hello); let f5: i64 = std_free(rbuf); return false; }
-  if net47_random(keys, 96) == false {
+  if net_random(keys, 96) == false {
     let f6: i64 = std_free(hello);
     let f7: i64 = std_free(rbuf);
     let f8: i64 = std_free(keys);
     return false;
   }
-  let hlen: i64 = net47_tls_client_hello(np, nl, keys, hello, 1024);
+  let hlen: i64 = net_tls_client_hello(np, nl, keys, hello, 1024);
   if hlen < 0 {
     let f9: i64 = std_free(hello);
     let f10: i64 = std_free(rbuf);
@@ -1281,7 +1296,7 @@ fn net47_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool
     let f14: i64 = std_free(keys);
     return false;
   }
-  let t: bool = net47_set_timeout(stream.fd, 3000);
+  let t: bool = net_set_timeout(stream.fd, 3000);
   let mut sent: i64 = 0;
   let mut total: i64 = 0;
   let mut ok: i64 = 1;
@@ -1296,7 +1311,7 @@ fn net47_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool
     }
     while ok == 1 {
       if total >= 5 {
-        let pl: i64 = net47_u16(rbuf, 3);
+        let pl: i64 = net_u16(rbuf, 3);
         if pl > 18432 { ok = 0; }
         if total >= 5 + pl { ok = 2; }
       }
@@ -1314,7 +1329,7 @@ fn net47_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool
     }
   }
   let mut result: bool = false;
-  if ok == 2 { result = net47_tls_parse_server_hello(rbuf, total, out3); }
+  if ok == 2 { result = net_tls_parse_server_hello(rbuf, total, out3); }
   let cl: bool = tcp_close_stream(&mut stream);
   let f15: i64 = std_free(hello);
   let f16: i64 = std_free(rbuf);
@@ -1322,27 +1337,27 @@ fn net47_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool
   return result;
 }
 fn tls_record_build(ctype: i64, ver: i64, payload: &String, out: &mut String) -> bool {
-  let (pbuf, plen) = net47_string_buf(payload);
+  let (pbuf, plen) = net_string_buf(payload);
   if pbuf == 0 { return false; }
   let buf: i64 = std_alloc(16416);
   if buf == 0 { let f0: i64 = std_free(pbuf); return false; }
-  let n: i64 = net47_tls_record_build(ctype, ver, pbuf, plen, buf, 16416);
+  let n: i64 = net_tls_record_build(ctype, ver, pbuf, plen, buf, 16416);
   if n < 0 {
     let f1: i64 = std_free(pbuf);
     let f2: i64 = std_free(buf);
     return false;
   }
-  let ok: bool = net47_buf_string(buf, n, out);
+  let ok: bool = net_buf_string(buf, n, out);
   let f3: i64 = std_free(pbuf);
   let f4: i64 = std_free(buf);
   return ok;
 }
 fn tls_record_parse(data: &String, ctype: &mut i64, ver: &mut i64, payload_len: &mut i64) -> bool {
-  let (buf, len) = net47_string_buf(data);
+  let (buf, len) = net_string_buf(data);
   if buf == 0 { return false; }
   let o3: i64 = std_alloc(24);
   if o3 == 0 { let f0: i64 = std_free(buf); return false; }
-  let ok: bool = net47_tls_record_parse(buf, len, o3);
+  let ok: bool = net_tls_record_parse(buf, len, o3);
   if ok == true {
     unsafe {
       *ctype = load64(o3, 0);
@@ -1359,11 +1374,11 @@ fn tls_build_client_hello(server_name: &str, random: &String, session_id: &Strin
   if string_len(random) != 32 { return false; }
   if string_len(session_id) != 32 { return false; }
   if string_len(key_share) != 32 { return false; }
-  let (rbuf, rlen) = net47_string_buf(random);
+  let (rbuf, rlen) = net_string_buf(random);
   if rbuf == 0 { return false; }
-  let (sbuf, slen) = net47_string_buf(session_id);
+  let (sbuf, slen) = net_string_buf(session_id);
   if sbuf == 0 { let f0: i64 = std_free(rbuf); return false; }
-  let (kbuf, klen) = net47_string_buf(key_share);
+  let (kbuf, klen) = net_string_buf(key_share);
   if kbuf == 0 { let f1: i64 = std_free(rbuf); let f2: i64 = std_free(sbuf); return false; }
   let keys: i64 = std_alloc(96);
   let buf: i64 = std_alloc(1024);
@@ -1385,7 +1400,7 @@ fn tls_build_client_hello(server_name: &str, random: &String, session_id: &Strin
     let m1: i64 = memcpy(keys, rbuf, 32);
     let m2: i64 = memcpy(keys + 32, sbuf, 32);
     let m3: i64 = memcpy(keys + 64, kbuf, 32);
-    let n: i64 = net47_tls_client_hello(str_ptr(server_name), server_name.len(), keys, buf, 1024);
+    let n: i64 = net_tls_client_hello(str_ptr(server_name), server_name.len(), keys, buf, 1024);
     if n < 0 {
       let f11: i64 = std_free(rbuf);
       let f12: i64 = std_free(sbuf);
@@ -1394,7 +1409,7 @@ fn tls_build_client_hello(server_name: &str, random: &String, session_id: &Strin
       let f15: i64 = std_free(buf);
       return false;
     }
-    let ok: bool = net47_buf_string(buf, n, out);
+    let ok: bool = net_buf_string(buf, n, out);
     let f16: i64 = std_free(rbuf);
     let f17: i64 = std_free(sbuf);
     let f18: i64 = std_free(kbuf);
@@ -1404,11 +1419,11 @@ fn tls_build_client_hello(server_name: &str, random: &String, session_id: &Strin
   }
 }
 fn tls_parse_server_hello(data: &String, version: &mut i64, cipher: &mut i64, key_share_group: &mut i64) -> bool {
-  let (buf, len) = net47_string_buf(data);
+  let (buf, len) = net_string_buf(data);
   if buf == 0 { return false; }
   let o3: i64 = std_alloc(24);
   if o3 == 0 { let f0: i64 = std_free(buf); return false; }
-  let ok: bool = net47_tls_parse_server_hello(buf, len, o3);
+  let ok: bool = net_tls_parse_server_hello(buf, len, o3);
   if ok == true {
     unsafe {
       *version = load64(o3, 0);
@@ -1421,11 +1436,11 @@ fn tls_parse_server_hello(data: &String, version: &mut i64, cipher: &mut i64, ke
   return ok;
 }
 fn tls_parse_alert(data: &String, level: &mut i64, description: &mut i64) -> bool {
-  let (buf, len) = net47_string_buf(data);
+  let (buf, len) = net_string_buf(data);
   if buf == 0 { return false; }
   let o2: i64 = std_alloc(16);
   if o2 == 0 { let f0: i64 = std_free(buf); return false; }
-  let ok: bool = net47_tls_parse_alert(buf, len, o2);
+  let ok: bool = net_tls_parse_alert(buf, len, o2);
   if ok == true {
     unsafe {
       *level = load64(o2, 0);
@@ -1438,13 +1453,13 @@ fn tls_parse_alert(data: &String, level: &mut i64, description: &mut i64) -> boo
 }
 
 fn tls_probe(addr: &Ipv4Addr, port: i64, server_name: &str, version: &mut i64, cipher: &mut i64) -> bool {
-  if net47_addr_ok(addr, port) == false { return false; }
+  if net_ipv4_addr_ok(addr, port) == false { return false; }
   let o3: i64 = std_alloc(24);
-  let s4: i64 = net47_o4_buf(addr);
+  let s4: i64 = net_o4_buf(addr);
   if o3 == 0 { let f0: i64 = std_free(s4); return false; }
   if s4 == 0 { let f1: i64 = std_free(o3); return false; }
   unsafe {
-    let ok: bool = net47_tls_probe(s4, port, str_ptr(server_name), server_name.len(), o3);
+    let ok: bool = net_tls_probe(s4, port, str_ptr(server_name), server_name.len(), o3);
     if ok == true {
       *version = load64(o3, 0);
       *cipher = load64(o3, 1);
@@ -1454,14 +1469,14 @@ fn tls_probe(addr: &Ipv4Addr, port: i64, server_name: &str, version: &mut i64, c
     return ok;
   }
 }
-// ---- step49: verified TLS 1.3 session API (EN) ----
+// ---- verified TLS 1.3 session API (EN) ----
 // tls_connect uses the system CA bundle; tls_connect_ca takes an
 // explicit PEM/DER bundle path (private CA). Host variants resolve
 // DNS A (resolv.conf) and verify the hostname; addr variants verify
 // server_name against the certificate (IP SAN if it is an IPv4
 // literal). Suite limits in tls_core.prr. Failure closes the socket
 // and leaves client reusable; tls_error gives the core error code.
-fn net49_read_file(path: &str, cap: i64) -> (i64, i64) {
+fn net_read_file(path: &str, cap: i64) -> (i64, i64) {
   let buf: i64 = std_alloc(cap);
   if buf == 0 { return (0, 0 - 1); }
   unsafe {
@@ -1486,31 +1501,16 @@ fn net49_read_file(path: &str, cap: i64) -> (i64, i64) {
     return (buf, total);
   }
 }
-fn net49_system_ca() -> (i64, i64) {
-  let (b1, l1) = net49_read_file("/etc/ssl/certs/ca-certificates.crt", 1048576);
+fn net_system_ca() -> (i64, i64) {
+  let (b1, l1) = net_read_file("/etc/ssl/certs/ca-certificates.crt", 1048576);
   if l1 > 0 { return (b1, l1); }
-  let (b2, l2) = net49_read_file("/etc/pki/tls/certs/ca-bundle.crt", 1048576);
+  let (b2, l2) = net_read_file("/etc/pki/tls/certs/ca-bundle.crt", 1048576);
   if l2 > 0 { return (b2, l2); }
-  let (b3, l3) = net49_read_file("/etc/ssl/cert.pem", 1048576);
+  let (b3, l3) = net_read_file("/etc/ssl/cert.pem", 1048576);
   if l3 > 0 { return (b3, l3); }
   return (0, 0 - 1);
 }
-fn net49_tls_start(client: &mut TlsClient, fd: i64, host: &str, ca: i64, calen: i64) -> bool {
-  unsafe {
-    let ctx: i64 = std_alloc(tls49_ctx_size());
-    if ctx == 0 { return false; }
-    if tls49_connect(ctx, fd, str_ptr(host), host.len(), ca, calen) == 0 {
-      client.state = tls49_error(ctx);
-      let f: i64 = std_free(ctx);
-      return false;
-    }
-    client.fd = fd;
-    client.ctx = ctx;
-    client.state = 1;
-    return true;
-  }
-}
-fn net49_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
+fn net_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
   // write "a.b.c.d" at buf, return len (verify name for addr API)
   let mut pos: i64 = 0;
   let mut part: i64 = 0;
@@ -1537,181 +1537,6 @@ fn net49_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
   }
   return pos;
 }
-// Explicit-CA addr connect: certificate is verified against the
-// dotted-quad IP SAN. For hostname verification use
-// tls_connect_host_ca (6-arg-word limit shapes this API).
-fn tls_connect_ca(client: &mut TlsClient, addr: &Ipv4Addr, port: i64, ca_path: &str) -> bool {
-  if client.state == 1 { return false; }
-  if net47_addr_ok(addr, port) == false { return false; }
-  let (ca, calen) = net49_read_file(ca_path, 1048576);
-  if calen < 1 { return false; }
-  let mut stream: TcpStream = tcp_stream_new();
-  if tcp_connect(&mut stream, addr.a, addr.b, addr.c, addr.d, port) == false {
-    let f0: i64 = std_free(ca);
-    return false;
-  }
-  let t: bool = net47_set_timeout(stream.fd, 10000);
-  let namebuf: i64 = std_alloc(16);
-  if namebuf == 0 {
-    let f9: i64 = std_free(ca);
-    let c9: bool = tcp_close_stream(&mut stream);
-    return false;
-  }
-  let nlen: i64 = net49_dotted(addr, namebuf);
-  let mut ok: bool = false;
-  unsafe {
-    let ctx: i64 = std_alloc(tls49_ctx_size());
-    if ctx != 0 {
-      if tls49_connect(ctx, stream.fd, namebuf, nlen, ca, calen) == 1 {
-        client.fd = stream.fd;
-        client.ctx = ctx;
-        client.state = 1;
-        ok = true;
-      }
-      if ok == false {
-        client.state = tls49_error(ctx);
-        let fx: i64 = std_free(ctx);
-      }
-    }
-  }
-  let f1: i64 = std_free(ca);
-  let f2: i64 = std_free(namebuf);
-  if ok == false {
-    let c: bool = tcp_close_stream(&mut stream);
-    return false;
-  }
-  forget(stream);
-  return true;
-}
-fn tls_connect(client: &mut TlsClient, addr: &Ipv4Addr, port: i64, server_name: &str) -> bool {
-  if client.state == 1 { return false; }
-  if net47_addr_ok(addr, port) == false { return false; }
-  let (ca, calen) = net49_system_ca();
-  if calen < 1 { return false; }
-  let mut stream: TcpStream = tcp_stream_new();
-  if tcp_connect(&mut stream, addr.a, addr.b, addr.c, addr.d, port) == false {
-    let f0: i64 = std_free(ca);
-    return false;
-  }
-  let t: bool = net47_set_timeout(stream.fd, 10000);
-  let ok: bool = net49_tls_start(client, stream.fd, server_name, ca, calen);
-  let f1: i64 = std_free(ca);
-  if ok == false {
-    let c: bool = tcp_close_stream(&mut stream);
-    return false;
-  }
-  forget(stream);
-  return true;
-}
-fn tls_connect_host_ca(client: &mut TlsClient, host: &str, port: i64, ca_path: &str) -> bool {
-  if client.state == 1 { return false; }
-  if net47_port_ok(port) == false { return false; }
-  let (ca, calen) = net49_read_file(ca_path, 1048576);
-  if calen < 1 { return false; }
-  unsafe {
-    let ctx: i64 = std_alloc(tls49_ctx_size());
-    if ctx == 0 { let f0: i64 = std_free(ca); return false; }
-    let fd: i64 = tls49_https_connect(ctx, str_ptr(host), host.len(), port, ca, calen);
-    let f1: i64 = std_free(ca);
-    if fd < 0 {
-      client.state = tls49_error(ctx);
-      let f2: i64 = std_free(ctx);
-      return false;
-    }
-    client.fd = fd;
-    client.ctx = ctx;
-    client.state = 1;
-    return true;
-  }
-}
-fn tls_connect_host(client: &mut TlsClient, host: &str, port: i64) -> bool {
-  if client.state == 1 { return false; }
-  if net47_port_ok(port) == false { return false; }
-  let (ca, calen) = net49_system_ca();
-  if calen < 1 { return false; }
-  unsafe {
-    let ctx: i64 = std_alloc(tls49_ctx_size());
-    if ctx == 0 { let f0: i64 = std_free(ca); return false; }
-    let fd: i64 = tls49_https_connect(ctx, str_ptr(host), host.len(), port, ca, calen);
-    let f1: i64 = std_free(ca);
-    if fd < 0 {
-      client.state = tls49_error(ctx);
-      let f2: i64 = std_free(ctx);
-      return false;
-    }
-    client.fd = fd;
-    client.ctx = ctx;
-    client.state = 1;
-    return true;
-  }
-}
-fn tls_send(client: &TlsClient, data: &str) -> Result<i64, i64> {
-  if client.state != 1 { return Err(0 - 1); }
-  unsafe {
-    let n: i64 = tls49_send(client.ctx, client.fd, str_ptr(data), data.len());
-    if n < 0 { return Err(n); }
-    return Ok(n);
-  }
-}
-fn tls_send_bytes(client: &TlsClient, data: &String) -> Result<i64, i64> {
-  if client.state != 1 { return Err(0 - 1); }
-  let (buf, len) = net47_string_buf(data);
-  if buf == 0 { return Err(0 - 1); }
-  unsafe {
-    let n: i64 = tls49_send(client.ctx, client.fd, buf, len);
-    let f: i64 = std_free(buf);
-    if n < 0 { return Err(n); }
-    return Ok(n);
-  }
-}
-fn tls_recv(client: &mut TlsClient, out: &mut String, max: i64) -> Result<i64, i64> {
-  if client.state != 1 { return Err(0 - 1); }
-  if max <= 0 { return Err(0 - 1); }
-  let mut cap: i64 = max;
-  if cap > 16384 { cap = 16384; }
-  let buf: i64 = std_alloc(16384);
-  if buf == 0 { return Err(0 - 1); }
-  unsafe {
-    let n: i64 = tls49_recv(client.ctx, client.fd, buf, cap);
-    if n < 0 { let f0: i64 = std_free(buf); return Err(n); }
-    let mut i: i64 = 0;
-    while i < n {
-      if string_push_byte(out, load8(buf, i)) == false {
-        let f1: i64 = std_free(buf);
-        return Err(0 - 1);
-      }
-      i = i + 1;
-    }
-    let f2: i64 = std_free(buf);
-    return Ok(n);
-  }
-}
-fn tls_error(client: &TlsClient) -> i64 {
-  if client.ctx != 0 {
-    unsafe { return tls49_error(client.ctx); }
-  }
-  if client.state != 1 { return client.state; }
-  return 0;
-}
-fn tls_close(client: &mut TlsClient) -> bool {
-  if client.ctx != 0 {
-    unsafe {
-      let r: i64 = tls49_close(client.ctx, client.fd);
-      let f: i64 = std_free(client.ctx);
-    }
-    client.ctx = 0;
-  }
-  if client.fd >= 0 {
-    unsafe { let c: i64 = syscall(3, client.fd, 0, 0); }
-    client.fd = 0 - 1;
-  }
-  client.state = 0;
-  return true;
-}
-impl Drop for TlsClient {
-  fn drop(&mut self) -> i64 { let r: bool = tls_close(self); return 0; }
-}
-
 // ---- Bangla ----
 কাঠামো টিসিপি_শ্রোতা { গোপন fd: সংখ্যা }
 কাঠামো টিসিপি_ধারা { গোপন fd: সংখ্যা }
@@ -1787,7 +1612,7 @@ impl Drop for TlsClient {
   ফেরত r;
 }
 
-// step36 ফেলেদাও: scope শেষে fd বন্ধ।
+// ফেলেদাও: scope শেষে fd বন্ধ।
 বাস্তবায়ন ফেলেদাও জন্য টিসিপি_শ্রোতা {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিসিপি_শ্রোতা_বন্ধ(আমি); ফেরত 0; }
 }
@@ -1795,17 +1620,15 @@ impl Drop for TlsClient {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিসিপি_ধারা_বন্ধ(আমি); ফেরত 0; }
 }
 
-// ---- step47: ইউডিপি + ডিএনএস + টিএলএস রেকর্ড/হ্যালো (বাংলা) ----
-// step49: যাচাই-করা TLS 1.3 সেশন (টিএলএস_যোগ/পাঠাও/নাও/বন্ধ)।
+// ---- ইউডিপি + ডিএনএস + টিএলএস রেকর্ড/হ্যালো (বাংলা) ----
+// যাচাই-করা TLS 1.3 সেশন (টিএলএস_যোগ/পাঠাও/নাও/বন্ধ)।
 কাঠামো ইউডিপি_সকেট { গোপন fd: সংখ্যা, গোপন connected: সংখ্যা }
 কাঠামো আইপি৪_ঠিকানা { a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা }
-কাঠামো টিএলএস_ক্লায়েন্ট { গোপন fd: সংখ্যা, গোপন state: সংখ্যা, গোপন ctx: সংখ্যা }
 কাজ আইপি৪_নতুন(a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা) -> আইপি৪_ঠিকানা { ফেরত আইপি৪_ঠিকানা { a: a, b: b, c: c, d: d }; }
 কাজ ইউডিপি_সকেট_নতুন() -> ইউডিপি_সকেট { ফেরত ইউডিপি_সকেট { fd: 0 - 1, connected: 0 }; }
-কাজ টিএলএস_ক্লায়েন্ট_নতুন() -> টিএলএস_ক্লায়েন্ট { ফেরত টিএলএস_ক্লায়েন্ট { fd: 0 - 1, state: 0, ctx: 0 }; }
 কাজ টিএলএস_সমর্থিত() -> বুল { ফেরত সত্য; }
 
-কাজ net47_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
+কাজ net_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
   ধরো বদলানো i: সংখ্যা = 0;
   যতক্ষণ i < নিজলেখা_দৈর্ঘ্য(s) {
     ধরো ob: বিকল্প<সংখ্যা> = নিজলেখা_বাইট(s, i);
@@ -1817,7 +1640,7 @@ impl Drop for TlsClient {
   }
   ফেরত সত্য;
 }
-কাজ net47_bn_from_en(s: &String, out: &বদলানো নিজলেখা) -> বুল {
+কাজ net_bn_from_en(s: &String, out: &বদলানো নিজলেখা) -> বুল {
   ধরো বদলানো i: সংখ্যা = 0;
   যতক্ষণ i < string_len(s) {
     ধরো ob: বিকল্প<সংখ্যা> = string_byte(s, i);
@@ -1829,10 +1652,10 @@ impl Drop for TlsClient {
   }
   ফেরত সত্য;
 }
-কাজ net47_bn_addr(addr: &আইপি৪_ঠিকানা) -> Ipv4Addr {
+কাজ net_bn_addr(addr: &আইপি৪_ঠিকানা) -> Ipv4Addr {
   ফেরত ipv4_new(addr.a, addr.b, addr.c, addr.d);
 }
-কাজ net47_bn_fill(tmp: &Ipv4Addr, out: &বদলানো আইপি৪_ঠিকানা) -> সংখ্যা {
+কাজ net_bn_fill(tmp: &Ipv4Addr, out: &বদলানো আইপি৪_ঠিকানা) -> সংখ্যা {
   out.a = tmp.a;
   out.b = tmp.b;
   out.c = tmp.c;
@@ -1856,7 +1679,7 @@ impl Drop for TlsClient {
 }
 কাজ ইউডিপি_যোগ(s: &বদলানো ইউডিপি_সকেট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা) -> বুল {
   ধরো বদলানো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
   ধরো r: বুল = udp_connect(&বদলানো tmp, &en_addr, port);
   s.fd = tmp.fd;
   s.connected = tmp.connected;
@@ -1871,16 +1694,16 @@ impl Drop for TlsClient {
 }
 কাজ ইউডিপি_পাঠাও_ঠিকানায়(s: &ইউডিপি_সকেট, data: &লেখা, addr: &আইপি৪_ঠিকানা, port: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
   ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
   ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send_to(&tmp, data, &en_addr, port);
   ভুলে_যাও(tmp);
   ফেরত r;
 }
 কাজ ইউডিপি_বাইট_পাঠাও_ঠিকানায়(s: &ইউডিপি_সকেট, data: &নিজলেখা, addr: &আইপি৪_ঠিকানা, port: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
   ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
   ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
   ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send_to_bytes(&tmp, &en_data, &en_addr, port);
   ভুলে_যাও(tmp);
   ফেরত r;
@@ -1892,9 +1715,9 @@ impl Drop for TlsClient {
   ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
   ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_recv_from(&tmp, &বদলানো en_out, max, &বদলানো en_src, &বদলানো en_port);
   ভুলে_যাও(tmp);
-  ধরো fill: সংখ্যা = net47_bn_fill(&en_src, src);
+  ধরো fill: সংখ্যা = net_bn_fill(&en_src, src);
   *src_port = en_port;
-  যদি net47_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  যদি net_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
   ফেরত r;
 }
 কাজ ইউডিপি_পাঠাও(s: &ইউডিপি_সকেট, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
@@ -1905,7 +1728,7 @@ impl Drop for TlsClient {
 }
 কাজ ইউডিপি_বাইট_পাঠাও(s: &ইউডিপি_সকেট, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
   ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
   ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
   ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send_bytes(&tmp, &en_data);
   ভুলে_যাও(tmp);
@@ -1932,69 +1755,69 @@ impl Drop for TlsClient {
 কাজ ডিএনএস_আইপি৪_পড়ো(text: &লেখা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
   ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   ধরো r: বুল = dns_parse_ipv4(text, &বদলানো tmp);
-  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill(&tmp, out); }
   ফেরত r;
 }
 কাজ ডিএনএস_প্রশ্ন_বানাও(name: &লেখা, id: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
   ধরো বদলানো en_out: String = string_new();
   যদি dns_build_query(name, id, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
-  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ধরো r: বুল = net_bn_from_en(&en_out, out);
   ফেরত r;
 }
 কাজ ডিএনএস_উত্তর_বানাও(query: &নিজলেখা, addr: &আইপি৪_ঠিকানা, out: &বদলানো নিজলেখা) -> বুল {
   ধরো বদলানো en_q: String = string_new();
-  যদি net47_bn_to_en(query, &বদলানো en_q) == মিথ্যা { ফেরত মিথ্যা; }
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  যদি net_bn_to_en(query, &বদলানো en_q) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
   ধরো বদলানো en_out: String = string_new();
   যদি dns_build_a_response(&en_q, &en_addr, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
-  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ধরো r: বুল = net_bn_from_en(&en_out, out);
   ফেরত r;
 }
 কাজ ডিএনএস_উত্তর_পড়ো(data: &নিজলেখা, expect_id: সংখ্যা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
   ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
   ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   ধরো r: বুল = dns_parse_a_response(&en_data, expect_id, &বদলানো tmp);
-  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill(&tmp, out); }
   ফেরত r;
 }
 কাজ ডিএনএস_রিসলভ_পড়ো(data: &লেখা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
   ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   ধরো r: বুল = dns_parse_resolv_conf(data, &বদলানো tmp);
-  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill(&tmp, out); }
   ফেরত r;
 }
 কাজ ডিএনএস_নামসার্ভার(out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
   ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   ধরো r: বুল = dns_nameserver(&বদলানো tmp);
-  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill(&tmp, out); }
   ফেরত r;
 }
 কাজ ডিএনএস_সমাধান_সার্ভার(name: &লেখা, server: &আইপি৪_ঠিকানা, port: সংখ্যা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
-  ধরো en_server: Ipv4Addr = net47_bn_addr(server);
+  ধরো en_server: Ipv4Addr = net_bn_addr(server);
   ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   ধরো r: বুল = dns_resolve_a_server(name, &en_server, port, &বদলানো tmp);
-  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill(&tmp, out); }
   ফেরত r;
 }
 কাজ ডিএনএস_সমাধান(name: &লেখা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
   ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   ধরো r: বুল = dns_resolve_a(name, &বদলানো tmp);
-  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill(&tmp, out); }
   ফেরত r;
 }
 
 কাজ টিএলএস_রেকর্ড_বানাও(ctype: সংখ্যা, ver: সংখ্যা, payload: &নিজলেখা, out: &বদলানো নিজলেখা) -> বুল {
   ধরো বদলানো en_p: String = string_new();
-  যদি net47_bn_to_en(payload, &বদলানো en_p) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(payload, &বদলানো en_p) == মিথ্যা { ফেরত মিথ্যা; }
   ধরো বদলানো en_out: String = string_new();
   যদি tls_record_build(ctype, ver, &en_p, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
-  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ধরো r: বুল = net_bn_from_en(&en_out, out);
   ফেরত r;
 }
 কাজ টিএলএস_রেকর্ড_পড়ো(data: &নিজলেখা, ctype: &বদলানো সংখ্যা, ver: &বদলানো সংখ্যা, payload_len: &বদলানো সংখ্যা) -> বুল {
   ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
   ধরো r: বুল = tls_record_parse(&en_data, ctype, ver, payload_len);
   ফেরত r;
 }
@@ -2002,113 +1825,31 @@ impl Drop for TlsClient {
   ধরো বদলানো en_r: String = string_new();
   ধরো বদলানো en_s: String = string_new();
   ধরো বদলানো en_k: String = string_new();
-  যদি net47_bn_to_en(random, &বদলানো en_r) == মিথ্যা { ফেরত মিথ্যা; }
-  যদি net47_bn_to_en(session_id, &বদলানো en_s) == মিথ্যা { ফেরত মিথ্যা; }
-  যদি net47_bn_to_en(key_share, &বদলানো en_k) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(random, &বদলানো en_r) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(session_id, &বদলানো en_s) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(key_share, &বদলানো en_k) == মিথ্যা { ফেরত মিথ্যা; }
   ধরো বদলানো en_out: String = string_new();
   যদি tls_build_client_hello(server_name, &en_r, &en_s, &en_k, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
-  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ধরো r: বুল = net_bn_from_en(&en_out, out);
   ফেরত r;
 }
 কাজ টিএলএস_সার্ভার_হ্যালো_পড়ো(data: &নিজলেখা, version: &বদলানো সংখ্যা, cipher: &বদলানো সংখ্যা, key_share_group: &বদলানো সংখ্যা) -> বুল {
   ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
   ধরো r: বুল = tls_parse_server_hello(&en_data, version, cipher, key_share_group);
   ফেরত r;
 }
 কাজ টিএলএস_সতর্কতা_পড়ো(data: &নিজলেখা, level: &বদলানো সংখ্যা, description: &বদলানো সংখ্যা) -> বুল {
   ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
   ধরো r: বুল = tls_parse_alert(&en_data, level, description);
   ফেরত r;
 }
 কাজ টিএলএস_পরীক্ষা(addr: &আইপি৪_ঠিকানা, port: সংখ্যা, server_name: &লেখা, version: &বদলানো সংখ্যা, cipher: &বদলানো সংখ্যা) -> বুল {
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
   ধরো r: বুল = tls_probe(&en_addr, port, server_name, version, cipher);
   ফেরত r;
 }
-কাজ টিএলএস_যোগ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, server_name: &লেখা) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
-  ধরো r: বুল = tls_connect(&বদলানো tmp, &en_addr, port, server_name);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_বন্ধ(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: বুল = tls_close(&বদলানো tmp);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_যোগ_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
-  ধরো r: বুল = tls_connect_ca(&বদলানো tmp, &en_addr, port, ca_path);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_যোগ_হোস্ট(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: বুল = tls_connect_host(&বদলানো tmp, host, port);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_যোগ_হোস্ট_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: বুল = tls_connect_host_ca(&বদলানো tmp, host, port, ca_path);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
-  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send(&tmp, data);
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_বাইট_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
-  ধরো বদলানো en_data: String = string_new();
-  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
-  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send_bytes(&tmp, &en_data);
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-কাজ টিএলএস_নাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
-  ধরো বদলানো en_out: String = string_new();
-  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_recv(&বদলানো tmp, &বদলানো en_out, max);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
-  ভুলে_যাও(tmp);
-  যদি net47_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
-  ফেরত r;
-}
-কাজ টিএলএস_ভুল(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
-  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  ধরো r: সংখ্যা = tls_error(&tmp);
-  ভুলে_যাও(tmp);
-  ফেরত r;
-}
-বাস্তবায়ন ফেলেদাও জন্য টিএলএস_ক্লায়েন্ট {
-  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিএলএস_বন্ধ(আমি); ফেরত 0; }
-}
-
 // ---- Banglish ----
 kathamo tcp_shrota { gopon fd: songkhya }
 kathamo tcp_dhara { gopon fd: songkhya }
@@ -2184,24 +1925,22 @@ kaj tcp_shrota_bondho(l: &bodlano tcp_shrota) -> bul {
   ferot r;
 }
 
-// step36 FeleDao: scope sheshe fd bondho.
+// FeleDao: scope sheshe fd bondho.
 bastobayon FeleDao jonno tcp_shrota {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp_shrota_bondho(ami); ferot 0; }
 }
 bastobayon FeleDao jonno tcp_dhara {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp_dhara_bondho(ami); ferot 0; }
 }
-// ---- step47: UDP + DNS + TLS record/hello (Banglish) ----
-// step49: jachai-kora TLS 1.3 session (tls_jog/pathao/nao/bondho).
+// ---- UDP + DNS + TLS record/hello (Banglish) ----
+// jachai-kora TLS 1.3 session (tls_jog/pathao/nao/bondho).
 kathamo udp_soket { gopon fd: songkhya, gopon connected: songkhya }
 kathamo ipv4_thikana { a: songkhya, b: songkhya, c: songkhya, d: songkhya }
-kathamo tls_klayent { gopon fd: songkhya, gopon state: songkhya, gopon ctx: songkhya }
 kaj ipv4_notun(a: songkhya, b: songkhya, c: songkhya, d: songkhya) -> ipv4_thikana { ferot ipv4_thikana { a: a, b: b, c: c, d: d }; }
 kaj udp_soket_notun() -> udp_soket { ferot udp_soket { fd: 0 - 1, connected: 0 }; }
-kaj tls_klayent_notun() -> tls_klayent { ferot tls_klayent { fd: 0 - 1, state: 0, ctx: 0 }; }
 kaj tls_shomorthito() -> bul { ferot sotto; }
 
-kaj net47_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
+kaj net_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
   dhoro bodlano i: songkhya = 0;
   jotokkhon i < nijlekha_doirgho(s) {
     dhoro ob: bikolpo<songkhya> = nijlekha_bait(s, i);
@@ -2213,7 +1952,7 @@ kaj net47_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
   }
   ferot sotto;
 }
-kaj net47_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
+kaj net_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
   dhoro bodlano i: songkhya = 0;
   jotokkhon i < string_len(s) {
     dhoro ob: bikolpo<songkhya> = string_byte(s, i);
@@ -2225,10 +1964,10 @@ kaj net47_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
   }
   ferot sotto;
 }
-kaj net47_bl_addr(addr: &ipv4_thikana) -> Ipv4Addr {
+kaj net_bl_addr(addr: &ipv4_thikana) -> Ipv4Addr {
   ferot ipv4_new(addr.a, addr.b, addr.c, addr.d);
 }
-kaj net47_bl_fill(tmp: &Ipv4Addr, out: &bodlano ipv4_thikana) -> songkhya {
+kaj net_bl_fill(tmp: &Ipv4Addr, out: &bodlano ipv4_thikana) -> songkhya {
   out.a = tmp.a;
   out.b = tmp.b;
   out.c = tmp.c;
@@ -2252,7 +1991,7 @@ kaj udp_port_bl(s: &udp_soket) -> songkhya {
 }
 kaj udp_jog(s: &bodlano udp_soket, addr: &ipv4_thikana, port: songkhya) -> bul {
   dhoro bodlano tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
   dhoro r: bul = udp_connect(&bodlano tmp, &en_addr, port);
   s.fd = tmp.fd;
   s.connected = tmp.connected;
@@ -2267,16 +2006,16 @@ kaj udp_shomoy_shima_ms(s: &udp_soket, ms: songkhya) -> bul {
 }
 kaj udp_pathao_thikanay(s: &udp_soket, data: &lekha, addr: &ipv4_thikana, port: songkhya) -> folafol<songkhya, songkhya> {
   dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
   dhoro r: folafol<songkhya, songkhya> = udp_send_to(&tmp, data, &en_addr, port);
   bhule_jao(tmp);
   ferot r;
 }
 kaj udp_bait_pathao_thikanay(s: &udp_soket, data: &nijlekha, addr: &ipv4_thikana, port: songkhya) -> folafol<songkhya, songkhya> {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
   dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
   dhoro r: folafol<songkhya, songkhya> = udp_send_to_bytes(&tmp, &en_data, &en_addr, port);
   bhule_jao(tmp);
   ferot r;
@@ -2288,9 +2027,9 @@ kaj udp_nao_thikana_theke(s: &udp_soket, out: &bodlano nijlekha, max: songkhya, 
   dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
   dhoro r: folafol<songkhya, songkhya> = udp_recv_from(&tmp, &bodlano en_out, max, &bodlano en_src, &bodlano en_port);
   bhule_jao(tmp);
-  dhoro fill: songkhya = net47_bl_fill(&en_src, src);
+  dhoro fill: songkhya = net_bl_fill(&en_src, src);
   *src_port = en_port;
-  jodi net47_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
+  jodi net_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
   ferot r;
 }
 kaj udp_pathao(s: &udp_soket, data: &lekha) -> folafol<songkhya, songkhya> {
@@ -2301,7 +2040,7 @@ kaj udp_pathao(s: &udp_soket, data: &lekha) -> folafol<songkhya, songkhya> {
 }
 kaj udp_bait_pathao(s: &udp_soket, data: &nijlekha) -> folafol<songkhya, songkhya> {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
   dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
   dhoro r: folafol<songkhya, songkhya> = udp_send_bytes(&tmp, &en_data);
   bhule_jao(tmp);
@@ -2328,69 +2067,69 @@ bastobayon FeleDao jonno udp_soket {
 kaj dns_ipv4_poro(text: &lekha, out: &bodlano ipv4_thikana) -> bul {
   dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   dhoro r: bul = dns_parse_ipv4(text, &bodlano tmp);
-  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill(&tmp, out); }
   ferot r;
 }
 kaj dns_proshno_banao(name: &lekha, id: songkhya, out: &bodlano nijlekha) -> bul {
   dhoro bodlano en_out: String = string_new();
   jodi dns_build_query(name, id, &bodlano en_out) == mittha { ferot mittha; }
-  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  dhoro r: bul = net_bl_from_en(&en_out, out);
   ferot r;
 }
 kaj dns_uttor_banao(query: &nijlekha, addr: &ipv4_thikana, out: &bodlano nijlekha) -> bul {
   dhoro bodlano en_q: String = string_new();
-  jodi net47_bl_to_en(query, &bodlano en_q) == mittha { ferot mittha; }
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  jodi net_bl_to_en(query, &bodlano en_q) == mittha { ferot mittha; }
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
   dhoro bodlano en_out: String = string_new();
   jodi dns_build_a_response(&en_q, &en_addr, &bodlano en_out) == mittha { ferot mittha; }
-  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  dhoro r: bul = net_bl_from_en(&en_out, out);
   ferot r;
 }
 kaj dns_uttor_poro(data: &nijlekha, expect_id: songkhya, out: &bodlano ipv4_thikana) -> bul {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
   dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   dhoro r: bul = dns_parse_a_response(&en_data, expect_id, &bodlano tmp);
-  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill(&tmp, out); }
   ferot r;
 }
 kaj dns_resolv_poro(data: &lekha, out: &bodlano ipv4_thikana) -> bul {
   dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   dhoro r: bul = dns_parse_resolv_conf(data, &bodlano tmp);
-  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill(&tmp, out); }
   ferot r;
 }
 kaj dns_nameserver_bl(out: &bodlano ipv4_thikana) -> bul {
   dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   dhoro r: bul = dns_nameserver(&bodlano tmp);
-  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill(&tmp, out); }
   ferot r;
 }
 kaj dns_shomadhan_server(name: &lekha, server: &ipv4_thikana, port: songkhya, out: &bodlano ipv4_thikana) -> bul {
-  dhoro en_server: Ipv4Addr = net47_bl_addr(server);
+  dhoro en_server: Ipv4Addr = net_bl_addr(server);
   dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   dhoro r: bul = dns_resolve_a_server(name, &en_server, port, &bodlano tmp);
-  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill(&tmp, out); }
   ferot r;
 }
 kaj dns_shomadhan(name: &lekha, out: &bodlano ipv4_thikana) -> bul {
   dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
   dhoro r: bul = dns_resolve_a(name, &bodlano tmp);
-  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill(&tmp, out); }
   ferot r;
 }
 
 kaj tls_record_banao(ctype: songkhya, ver: songkhya, payload: &nijlekha, out: &bodlano nijlekha) -> bul {
   dhoro bodlano en_p: String = string_new();
-  jodi net47_bl_to_en(payload, &bodlano en_p) == mittha { ferot mittha; }
+  jodi net_bl_to_en(payload, &bodlano en_p) == mittha { ferot mittha; }
   dhoro bodlano en_out: String = string_new();
   jodi tls_record_build(ctype, ver, &en_p, &bodlano en_out) == mittha { ferot mittha; }
-  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  dhoro r: bul = net_bl_from_en(&en_out, out);
   ferot r;
 }
 kaj tls_record_poro(data: &nijlekha, ctype: &bodlano songkhya, ver: &bodlano songkhya, payload_len: &bodlano songkhya) -> bul {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
   dhoro r: bul = tls_record_parse(&en_data, ctype, ver, payload_len);
   ferot r;
 }
@@ -2398,109 +2137,2149 @@ kaj tls_client_hello_banao(server_name: &lekha, random: &nijlekha, session_id: &
   dhoro bodlano en_r: String = string_new();
   dhoro bodlano en_s: String = string_new();
   dhoro bodlano en_k: String = string_new();
-  jodi net47_bl_to_en(random, &bodlano en_r) == mittha { ferot mittha; }
-  jodi net47_bl_to_en(session_id, &bodlano en_s) == mittha { ferot mittha; }
-  jodi net47_bl_to_en(key_share, &bodlano en_k) == mittha { ferot mittha; }
+  jodi net_bl_to_en(random, &bodlano en_r) == mittha { ferot mittha; }
+  jodi net_bl_to_en(session_id, &bodlano en_s) == mittha { ferot mittha; }
+  jodi net_bl_to_en(key_share, &bodlano en_k) == mittha { ferot mittha; }
   dhoro bodlano en_out: String = string_new();
   jodi tls_build_client_hello(server_name, &en_r, &en_s, &en_k, &bodlano en_out) == mittha { ferot mittha; }
-  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  dhoro r: bul = net_bl_from_en(&en_out, out);
   ferot r;
 }
 kaj tls_server_hello_poro(data: &nijlekha, version: &bodlano songkhya, cipher: &bodlano songkhya, key_share_group: &bodlano songkhya) -> bul {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
   dhoro r: bul = tls_parse_server_hello(&en_data, version, cipher, key_share_group);
   ferot r;
 }
 kaj tls_shotorkota_poro(data: &nijlekha, level: &bodlano songkhya, description: &bodlano songkhya) -> bul {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
   dhoro r: bul = tls_parse_alert(&en_data, level, description);
   ferot r;
 }
 kaj tls_porikkha(addr: &ipv4_thikana, port: songkhya, server_name: &lekha, version: &bodlano songkhya, cipher: &bodlano songkhya) -> bul {
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
   dhoro r: bul = tls_probe(&en_addr, port, server_name, version, cipher);
   ferot r;
 }
-kaj tls_jog(client: &bodlano tls_klayent, addr: &ipv4_thikana, port: songkhya, server_name: &lekha) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
-  dhoro r: bul = tls_connect(&bodlano tmp, &en_addr, port, server_name);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
+// ---- IPv6, DNS AAAA, TLS options/session/client-cert ----
+// Pirbaba IPv6 + TLS options/session/client-cert/OCSP
+// surface (EN/BN/Banglish 1:1:1). NEW file, not yet spliced into
+// std.prr: programs opt in with `use net;` after `use std;`
+// (integrator: add `use net;` to std.prr after `use net;`, or
+// fold this file into net.prr and rename TlsClient -> TlsClient
+// fields; see integration notes at the end of the EN section).
+//
+// Why a new client type: TlsClient/TcpStream fd/state/ctx are
+// `priv` to net.prr (file-scoped), so this file cannot
+// touch them. TlsClient owns its ctx for its whole lifetime:
+// options are written into the ctx opt qwords BEFORE
+// tls_core_connect (the core never zeroes opt), and the session
+// ticket captured in opt/ticketbuf survives tls_close so a
+// later connect on the same client can resume. tls_dispose
+// (or Drop) frees ctx + client cert/key copies.
+//
+// Core layout used (std/tls.prr, uncommitted):
+//   opt qwords 5..8   client cert ptr/len, key ptr/len
+//   opt qwords 20..28 ticket len, hash alg, age_add, issued_ms,
+//                     valid flag, hash len, (26 OCSP policy),
+//                     lifetime, nonce len; nonce at opt+640,
+//                     resumption PSK secret at opt+512
+//   opt qword 26      OCSP policy 0 soft / 1 require / 2 ignore
+//   opt qword 30      last alert level*256+description (0 none)
+//   state qwords 34 suite, 38 group, 39 version, 44 resumed
+// IPv6 literal grammar mirrors x509_ipv6_parse (std/x509):
+// optional [brackets], one ::, embedded IPv4 tail, no zone id.
+//
+// Honest limits: blocking sockets only; no Happy Eyeballs race
+// (AAAA tried, then A only if the TCP connect itself fails -- a
+// failed TLS handshake never falls back); DNS AAAA resolver talks
+// to an IPv4 nameserver (resolv.conf first IPv4 entry); no scope
+// id / link-local zone support; ALPN/groups/suites are core-fixed
+// (no generic options word exists in the core yet, so setters
+// here are the specific ones the core actually reads).
+
+struct Ipv6Addr { g0: i64, g1: i64, g2: i64, g3: i64,
+                  g4: i64, g5: i64, g6: i64, g7: i64 }
+struct Tcp6Listener { priv fd: i64 }
+struct Tcp6Stream { priv fd: i64 }
+struct TlsClient { priv fd: i64, priv state: i64, priv ctx: i64,
+                     priv certbuf: i64, priv keybuf: i64 }
+
+fn ipv6_zero() -> Ipv6Addr {
+  return Ipv6Addr { g0: 0, g1: 0, g2: 0, g3: 0,
+                    g4: 0, g5: 0, g6: 0, g7: 0 };
+}
+fn ipv6_loopback() -> Ipv6Addr {
+  return Ipv6Addr { g0: 0, g1: 0, g2: 0, g3: 0,
+                    g4: 0, g5: 0, g6: 0, g7: 1 };
+}
+fn ipv6_group(addr: &Ipv6Addr, idx: i64) -> i64 {
+  if idx == 0 { return addr.g0; }
+  if idx == 1 { return addr.g1; }
+  if idx == 2 { return addr.g2; }
+  if idx == 3 { return addr.g3; }
+  if idx == 4 { return addr.g4; }
+  if idx == 5 { return addr.g5; }
+  if idx == 6 { return addr.g6; }
+  if idx == 7 { return addr.g7; }
+  return 0 - 1;
+}
+fn ipv6_set_group(addr: &mut Ipv6Addr, idx: i64, v: i64) -> bool {
+  if v < 0 { return false; }
+  if v > 65535 { return false; }
+  if idx == 0 { addr.g0 = v; return true; }
+  if idx == 1 { addr.g1 = v; return true; }
+  if idx == 2 { addr.g2 = v; return true; }
+  if idx == 3 { addr.g3 = v; return true; }
+  if idx == 4 { addr.g4 = v; return true; }
+  if idx == 5 { addr.g5 = v; return true; }
+  if idx == 6 { addr.g6 = v; return true; }
+  if idx == 7 { addr.g7 = v; return true; }
+  return false;
+}
+fn ipv6_is_zero(addr: &Ipv6Addr) -> bool {
+  let mut i: i64 = 0;
+  while i < 8 {
+    if ipv6_group(addr, i) != 0 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn ipv6_is_loopback(addr: &Ipv6Addr) -> bool {
+  let mut i: i64 = 0;
+  while i < 7 {
+    if ipv6_group(addr, i) != 0 { return false; }
+    i = i + 1;
+  }
+  if addr.g7 != 1 { return false; }
+  return true;
+}
+fn ipv6_equal(a: &Ipv6Addr, b: &Ipv6Addr) -> bool {
+  let mut i: i64 = 0;
+  while i < 8 {
+    if ipv6_group(a, i) != ipv6_group(b, i) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn net_ipv6_addr_ok(addr: &Ipv6Addr, port: i64) -> bool {
+  if net_port_ok(port) == false { return false; }
+  let mut i: i64 = 0;
+  while i < 8 {
+    let g: i64 = ipv6_group(addr, i);
+    if g < 0 { return false; }
+    if g > 65535 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+// ---- IPv6 literal parse (mirrors x509_ipv6_parse grammar) ----
+fn net_hexval(c: i64) -> i64 {
+  if c >= 48 { if c <= 57 { return c - 48; } }
+  if c >= 65 { if c <= 70 { return c - 55; } }
+  if c >= 97 { if c <= 102 { return c - 87; } }
+  return 0 - 1;
+}
+// Parse colon-separated groups p..p+len into qwords at outq.
+// IPv4 tail (allow_v4=1) expands to 2 groups. Empty -> 0.
+fn net_v6_side(p: i64, len: i64, outq: i64, allow_v4: i64) -> i64 {
+  if len == 0 { return 0; }
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  unsafe {
+    while i < len {
+      if count >= 8 { return 0 - 1; }
+      let mut j: i64 = i;
+      let mut has_dot: i64 = 0;
+      let mut scanning: i64 = 1;
+      while scanning == 1 {
+        if j >= len { scanning = 0; }
+        if scanning == 1 {
+          if load8(p, j) == 58 { scanning = 0; }
+          if scanning == 1 {
+            if load8(p, j) == 46 { has_dot = 1; }
+            j = j + 1;
+          }
+        }
+      }
+      let glen: i64 = j - i;
+      if glen < 1 { return 0 - 1; }
+      if has_dot == 1 {
+        if allow_v4 == 0 { return 0 - 1; }
+        if j != len { return 0 - 1; }
+        let o4: i64 = std_alloc(8);
+        if o4 == 0 { return 0 - 1; }
+        let ok4: bool = net_parse_ipv4(p + i, glen, o4);
+        if ok4 == false { let f0: i64 = std_free(o4); return 0 - 1; }
+        if count > 6 { let f1: i64 = std_free(o4); return 0 - 1; }
+        let g1: i64 = load8(o4, 0) * 256 + load8(o4, 1);
+        let g2: i64 = load8(o4, 2) * 256 + load8(o4, 3);
+        let f2: i64 = std_free(o4);
+        store64(outq, count, g1);
+        store64(outq, count + 1, g2);
+        count = count + 2;
+      }
+      if has_dot == 0 {
+        if glen > 4 { return 0 - 1; }
+        let mut v: i64 = 0;
+        let mut k: i64 = 0;
+        while k < glen {
+          let h: i64 = net_hexval(load8(p, i + k));
+          if h < 0 { return 0 - 1; }
+          let v2: i64 = v * 16;
+          v = v2 + h;
+          k = k + 1;
+        }
+        store64(outq, count, v);
+        count = count + 1;
+      }
+      i = j + 1;
+      if j == len { i = len; }
+      if j < len {
+        if j + 1 >= len { return 0 - 1; }
+      }
+    }
+  }
+  return count;
+}
+fn ipv6_parse(text: &str, out: &mut Ipv6Addr) -> bool {
+  let scratch: i64 = std_alloc(256);
+  if scratch == 0 { return false; }
+  let mut p: i64 = 0;
+  let mut len: i64 = text.len();
+  unsafe {
+    p = str_ptr(text);
+    if len >= 2 {
+      if load8(p, 0) == 91 {
+        if load8(p, len - 1) != 93 {
+          let f0: i64 = std_free(scratch);
+          return false;
+        }
+        p = p + 1;
+        len = len - 2;
+      }
+    }
+    if len < 2 { let f1: i64 = std_free(scratch); return false; }
+    if len > 45 { let f2: i64 = std_free(scratch); return false; }
+    let mut dbl: i64 = 0 - 1;
+    let mut i: i64 = 0;
+    while i < len {
+      let c: i64 = load8(p, i);
+      if c == 37 { let f3: i64 = std_free(scratch); return false; }
+      if c == 58 {
+        if i + 1 < len {
+          if load8(p, i + 1) == 58 {
+            if dbl >= 0 { let f4: i64 = std_free(scratch); return false; }
+            dbl = i;
+            i = i + 1;
+          }
+        }
+      }
+      i = i + 1;
+    }
+    // head qwords at scratch, tail at scratch+128, result +64
+    let mut zi: i64 = 0;
+    while zi < 24 {
+      store64(scratch, zi, 0);
+      zi = zi + 1;
+    }
+    let mut head: i64 = 0;
+    let mut tail: i64 = 0;
+    if dbl < 0 {
+      head = net_v6_side(p, len, scratch, 1);
+      if head != 8 { let f5: i64 = std_free(scratch); return false; }
+      let mut k: i64 = 0;
+      while k < 8 {
+        store64(scratch + 64, k, load64(scratch, k));
+        k = k + 1;
+      }
+    }
+    if dbl >= 0 {
+      head = net_v6_side(p, dbl, scratch, 0);
+      if head < 0 { let f6: i64 = std_free(scratch); return false; }
+      let tail_off: i64 = dbl + 2;
+      tail = net_v6_side(p + tail_off, len - tail_off,
+                           scratch + 128, 1);
+      if tail < 0 { let f7: i64 = std_free(scratch); return false; }
+      let sum: i64 = head + tail;
+      if sum > 7 { let f8: i64 = std_free(scratch); return false; }
+      let mut k: i64 = 0;
+      while k < head {
+        store64(scratch + 64, k, load64(scratch, k));
+        k = k + 1;
+      }
+      k = 0;
+      while k < tail {
+        let dst: i64 = 8 - tail + k;
+        store64(scratch + 64, dst, load64(scratch + 128, k));
+        k = k + 1;
+      }
+    }
+    let mut m: i64 = 0;
+    while m < 8 {
+      let set_ok: bool = ipv6_set_group(out, m,
+                                        load64(scratch + 64, m));
+      if set_ok == false { let f9: i64 = std_free(scratch); return false; }
+      m = m + 1;
+    }
+    let f10: i64 = std_free(scratch);
+    return true;
+  }
+}
+
+// ---- IPv6 canonical format (RFC 5952: longest zero run >= 2,
+// first wins, lowercase, no leading zeros, no IPv4 tail form) ----
+fn net_hex_len(v: i64) -> i64 {
+  if v < 16 { return 1; }
+  if v < 256 { return 2; }
+  if v < 4096 { return 3; }
+  return 4;
+}
+fn net_put_hex(buf: i64, pos: i64, v: i64) -> i64 {
+  let n: i64 = net_hex_len(v);
+  let mut div: i64 = 1;
+  let mut i: i64 = 1;
+  while i < n {
+    let d2: i64 = div * 16;
+    div = d2;
+    i = i + 1;
+  }
+  let mut p: i64 = pos;
+  let mut rest: i64 = v;
+  let mut k: i64 = 0;
+  unsafe {
+    while k < n {
+      let digit: i64 = rest / div;
+      let mut ch: i64 = 48 + digit;
+      if digit >= 10 { ch = 87 + digit; }
+      store8(buf, p, ch);
+      p = p + 1;
+      let sub: i64 = digit * div;
+      rest = rest - sub;
+      div = div / 16;
+      k = k + 1;
+    }
+  }
+  return p;
+}
+fn net_ipv6_format_buf(addr: &Ipv6Addr, buf: i64, cap: i64) -> i64 {
+  if cap < 40 { return 0 - 1; }
+  let mut best_start: i64 = 0 - 1;
+  let mut best_len: i64 = 0;
+  let mut run_start: i64 = 0 - 1;
+  let mut run_len: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 8 {
+    if ipv6_group(addr, i) == 0 {
+      if run_start < 0 { run_start = i; run_len = 0; }
+      run_len = run_len + 1;
+      if run_len > best_len {
+        best_len = run_len;
+        best_start = run_start;
+      }
+    }
+    if ipv6_group(addr, i) != 0 {
+      run_start = 0 - 1;
+      run_len = 0;
+    }
+    i = i + 1;
+  }
+  if best_len < 2 { best_start = 0 - 1; }
+  let mut pos: i64 = 0;
+  let mut idx: i64 = 0;
+  unsafe {
+    while idx < 8 {
+      if idx == best_start {
+        store8(buf, pos, 58);
+        store8(buf, pos + 1, 58);
+        pos = pos + 2;
+        idx = idx + best_len;
+        if idx >= 8 { return pos; }
+        pos = net_put_hex(buf, pos, ipv6_group(addr, idx));
+        idx = idx + 1;
+      }
+      if idx < 8 {
+        if idx != best_start {
+          if pos > 0 {
+            if load8(buf, pos - 1) != 58 {
+              store8(buf, pos, 58);
+              pos = pos + 1;
+            }
+          }
+          pos = net_put_hex(buf, pos, ipv6_group(addr, idx));
+          idx = idx + 1;
+        }
+      }
+    }
+  }
+  return pos;
+}
+fn ipv6_format(addr: &Ipv6Addr, out: &mut String) -> bool {
+  let buf: i64 = std_alloc(64);
+  if buf == 0 { return false; }
+  let n: i64 = net_ipv6_format_buf(addr, buf, 64);
+  if n < 0 { let f0: i64 = std_free(buf); return false; }
+  let ok: bool = net_buf_string(buf, n, out);
+  let f1: i64 = std_free(buf);
+  return ok;
+}
+
+// ---- TCP over IPv6 (sockaddr_in6, AF_INET6=10, 28 bytes) ----
+fn tcp6_listener_new() -> Tcp6Listener {
+  return Tcp6Listener { fd: 0 - 1 };
+}
+fn tcp6_stream_new() -> Tcp6Stream { return Tcp6Stream { fd: 0 - 1 }; }
+fn net_sockaddr6(addr: &Ipv6Addr, port: i64, buf: i64) -> bool {
+  if buf == 0 { return false; }
+  if net_ipv6_addr_ok(addr, port) == false { return false; }
+  unsafe {
+    let mut i: i64 = 0;
+    while i < 28 {
+      store8(buf, i, 0);
+      i = i + 1;
+    }
+    store8(buf, 0, 10);
+    store8(buf, 1, 0);
+    store8(buf, 2, port / 256);
+    store8(buf, 3, port % 256);
+    let mut g: i64 = 0;
+    while g < 8 {
+      let v: i64 = ipv6_group(addr, g);
+      let off: i64 = 8 + g * 2;
+      store8(buf, off, v / 256);
+      store8(buf, off + 1, v % 256);
+      g = g + 1;
+    }
+  }
+  return true;
+}
+fn net_tcp6_connect_fd(addr: &Ipv6Addr, port: i64) -> i64 {
+  if net_ipv6_addr_ok(addr, port) == false { return 0 - 1; }
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return 0 - 1; }
+  if net_sockaddr6(addr, port, buf) == false {
+    let f0: i64 = std_free(buf);
+    return 0 - 1;
+  }
+  unsafe {
+    let fd: i64 = syscall(41, 10, 1, 0);
+    if fd < 0 { let f1: i64 = std_free(buf); return 0 - 1; }
+    if syscall(42, fd, buf, 28) != 0 {
+      let c0: i64 = syscall(3, fd, 0, 0);
+      let f2: i64 = std_free(buf);
+      return 0 - 1;
+    }
+    let f3: i64 = std_free(buf);
+    return fd;
+  }
+}
+fn net_tcp4_connect_fd(addr: &Ipv4Addr, port: i64) -> i64 {
+  if net_ipv4_addr_ok(addr, port) == false { return 0 - 1; }
+  let buf: i64 = tcp_sockaddr(port, addr.a, addr.b, addr.c, addr.d);
+  if buf == 0 { return 0 - 1; }
+  unsafe {
+    let fd: i64 = tcp_socket();
+    if fd < 0 { let f0: i64 = std_free(buf); return 0 - 1; }
+    if syscall(42, fd, buf, 16) != 0 {
+      let c0: i64 = syscall(3, fd, 0, 0);
+      let f1: i64 = std_free(buf);
+      return 0 - 1;
+    }
+    let f2: i64 = std_free(buf);
+    return fd;
+  }
+}
+fn tcp6_listen(l: &mut Tcp6Listener, port: i64) -> bool {
+  if l.fd >= 0 { return false; }
+  if net_port_ok(port) == false { return false; }
+  let any: Ipv6Addr = ipv6_zero();
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return false; }
+  if net_sockaddr6(&any, port, buf) == false {
+    let f0: i64 = std_free(buf);
+    return false;
+  }
+  unsafe {
+    let fd: i64 = syscall(41, 10, 1, 0);
+    if fd < 0 { let f1: i64 = std_free(buf); return false; }
+    let one: i64 = std_alloc(8);
+    if one != 0 {
+      store64(one, 0, 1);
+      let so1: i64 = syscall6(54, fd, 1, 2, one, 4, 0);
+      // IPV6_V6ONLY (level 41, opt 26): v6-only, no v4-mapped
+      let so2: i64 = syscall6(54, fd, 41, 26, one, 4, 0);
+      let f2: i64 = std_free(one);
+    }
+    if syscall(49, fd, buf, 28) != 0 {
+      let c0: i64 = syscall(3, fd, 0, 0);
+      let f3: i64 = std_free(buf);
+      return false;
+    }
+    if syscall(50, fd, 128, 0) != 0 {
+      let c1: i64 = syscall(3, fd, 0, 0);
+      let f4: i64 = std_free(buf);
+      return false;
+    }
+    let f5: i64 = std_free(buf);
+    l.fd = fd;
+    return true;
+  }
+}
+fn tcp6_port(l: &Tcp6Listener) -> i64 {
+  if l.fd < 0 { return 0 - 1; }
+  let buf: i64 = std_alloc(32);
+  let lenp: i64 = std_alloc(8);
+  if buf == 0 { let f0: i64 = std_free(lenp); return 0 - 1; }
+  if lenp == 0 { let f1: i64 = std_free(buf); return 0 - 1; }
+  unsafe {
+    store64(lenp, 0, 28);
+    if syscall(51, l.fd, buf, lenp) != 0 {
+      let f2: i64 = std_free(buf);
+      let f3: i64 = std_free(lenp);
+      return 0 - 1;
+    }
+    let port: i64 = load8(buf, 2) * 256 + load8(buf, 3);
+    let f4: i64 = std_free(buf);
+    let f5: i64 = std_free(lenp);
+    return port;
+  }
+}
+fn tcp6_accept(l: &Tcp6Listener, s: &mut Tcp6Stream) -> bool {
+  if l.fd < 0 { return false; }
+  if s.fd >= 0 { return false; }
+  unsafe {
+    let mut fd: i64 = syscall(43, l.fd, 0, 0);
+    while fd == 0 - 4 { fd = syscall(43, l.fd, 0, 0); }
+    if fd < 0 { return false; }
+    s.fd = fd;
+    return true;
+  }
+}
+fn tcp6_connect(s: &mut Tcp6Stream, addr: &Ipv6Addr, port: i64) -> bool {
+  if s.fd >= 0 { return false; }
+  let fd: i64 = net_tcp6_connect_fd(addr, port);
+  if fd < 0 { return false; }
+  s.fd = fd;
+  return true;
+}
+fn tcp6_send(s: &Tcp6Stream, data: &str) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  unsafe {
+    let mut sent: i64 = 0;
+    while sent < data.len() {
+      let base: i64 = str_ptr(data);
+      let mut n: i64 = syscall6(44, s.fd, base + sent,
+                                data.len() - sent, 16384, 0, 0);
+      while n == 0 - 4 {
+        n = syscall6(44, s.fd, base + sent,
+                     data.len() - sent, 16384, 0, 0);
+      }
+      if n <= 0 { return Err(n); }
+      sent = sent + n;
+    }
+    return Ok(sent);
+  }
+}
+fn tcp6_recv(s: &Tcp6Stream, out: &mut String, max: i64) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  if max <= 0 { return Err(0 - 1); }
+  let buf: i64 = std_alloc(4096);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let mut capped: i64 = max;
+    if capped > 4096 { capped = 4096; }
+    let mut got: i64 = syscall6(45, s.fd, buf, capped, 0, 0, 0);
+    while got == 0 - 4 {
+      got = syscall6(45, s.fd, buf, capped, 0, 0, 0);
+    }
+    if got < 0 { let f0: i64 = std_free(buf); return Err(got); }
+    let mut i: i64 = 0;
+    while i < got {
+      if string_push_byte(out, load8(buf, i)) == false {
+        let f1: i64 = std_free(buf);
+        return Err(0 - 1);
+      }
+      i = i + 1;
+    }
+    let f2: i64 = std_free(buf);
+    return Ok(got);
+  }
+}
+fn tcp6_close_stream(s: &mut Tcp6Stream) -> bool {
+  if s.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, s.fd, 0, 0); }
+  s.fd = 0 - 1;
+  return true;
+}
+fn tcp6_close_listener(l: &mut Tcp6Listener) -> bool {
+  if l.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, l.fd, 0, 0); }
+  l.fd = 0 - 1;
+  return true;
+}
+impl Drop for Tcp6Listener {
+  fn drop(&mut self) -> i64 {
+    let r: bool = tcp6_close_listener(self);
+    return 0;
+  }
+}
+impl Drop for Tcp6Stream {
+  fn drop(&mut self) -> i64 {
+    let r: bool = tcp6_close_stream(self);
+    return 0;
+  }
+}
+
+// ---- DNS AAAA (qtype 28); wire helpers shared with net47 ----
+// net_dns_build_query hardcodes qtype A; the qtype field is
+// the 2 bytes before the trailing qclass, patched to 28 here.
+fn dns_build_aaaa_query(name: &str, id: i64, out: &mut String) -> bool {
+  let buf: i64 = std_alloc(512);
+  if buf == 0 { return false; }
+  unsafe {
+    let n: i64 = net_dns_build_query(str_ptr(name), name.len(),
+                                       id, buf, 512);
+    if n < 16 { let f0: i64 = std_free(buf); return false; }
+    store8(buf, n - 4, 0);
+    store8(buf, n - 3, 28);
+    let ok: bool = net_buf_string(buf, n, out);
+    let f1: i64 = std_free(buf);
+    return ok;
+  }
+}
+fn net_dns_parse_aaaa(buf: i64, len: i64, expect_id: i64,
+                        out16: i64) -> bool {
+  if len < 12 { return false; }
+  if net_u16(buf, 0) != expect_id { return false; }
+  let flags: i64 = net_u16(buf, 2);
+  if flags < 32768 { return false; }
+  if flags % 16 != 0 { return false; }
+  let qd: i64 = net_u16(buf, 4);
+  let an: i64 = net_u16(buf, 6);
+  if qd < 1 { return false; }
+  if an < 1 { return false; }
+  let mut pos: i64 = 12;
+  let mut qi: i64 = 0;
+  while qi < qd {
+    pos = net_dns_skip_name(buf, len, pos);
+    if pos < 0 { return false; }
+    if pos + 4 > len { return false; }
+    pos = pos + 4;
+    qi = qi + 1;
+  }
+  let mut ai: i64 = 0;
+  while ai < an {
+    pos = net_dns_skip_name(buf, len, pos);
+    if pos < 0 { return false; }
+    if pos + 10 > len { return false; }
+    let rtype: i64 = net_u16(buf, pos);
+    let rclass: i64 = net_u16(buf, pos + 2);
+    let rdlen: i64 = net_u16(buf, pos + 8);
+    let rdata: i64 = pos + 10;
+    if rdata + rdlen > len { return false; }
+    if rtype == 28 {
+      if rclass == 1 {
+        if rdlen == 16 {
+          unsafe {
+            let cp: i64 = memcpy(out16, buf + rdata, 16);
+          }
+          return true;
+        }
+      }
+    }
+    pos = rdata + rdlen;
+    ai = ai + 1;
+  }
+  return false;
+}
+fn net_fill6(out16: i64, out: &mut Ipv6Addr) -> bool {
+  unsafe {
+    let mut g: i64 = 0;
+    while g < 8 {
+      let hi: i64 = load8(out16, g * 2);
+      let lo: i64 = load8(out16, g * 2 + 1);
+      let v: i64 = hi * 256 + lo;
+      let ok: bool = ipv6_set_group(out, g, v);
+      if ok == false { return false; }
+      g = g + 1;
+    }
+  }
+  return true;
+}
+fn dns_parse_aaaa_response(data: &String, expect_id: i64,
+                           out: &mut Ipv6Addr) -> bool {
+  let (buf, len) = net_string_buf(data);
+  if buf == 0 { return false; }
+  let out16: i64 = std_alloc(32);
+  if out16 == 0 { let f0: i64 = std_free(buf); return false; }
+  let ok: bool = net_dns_parse_aaaa(buf, len, expect_id, out16);
+  let mut filled: bool = false;
+  if ok == true { filled = net_fill6(out16, out); }
+  let f1: i64 = std_free(buf);
+  let f2: i64 = std_free(out16);
+  return filled;
+}
+fn net_dns_build_aaaa_response(q: i64, qlen: i64, addr: &Ipv6Addr,
+                                 out: i64, cap: i64) -> i64 {
+  if qlen < 12 { return 0 - 1; }
+  if net_u16(q, 4) < 1 { return 0 - 1; }
+  let qpos: i64 = net_dns_skip_name(q, qlen, 12);
+  if qpos < 0 { return 0 - 1; }
+  let qend: i64 = qpos + 4;
+  if qend > qlen { return 0 - 1; }
+  if cap < qend + 28 { return 0 - 1; }
+  unsafe {
+    let cp: i64 = memcpy(out, q, qend);
+    let mut pos: i64 = 2;
+    pos = net_put16(out, pos, 33152);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 1);
+    pos = net_put16(out, pos, 0);
+    pos = net_put16(out, pos, 0);
+    pos = qend;
+    pos = net_put16(out, pos, 49164);
+    pos = net_put16(out, pos, 28);
+    pos = net_put16(out, pos, 1);
+    pos = net_put32(out, pos, 60);
+    pos = net_put16(out, pos, 16);
+    let mut g: i64 = 0;
+    while g < 8 {
+      pos = net_put16(out, pos, ipv6_group(addr, g));
+      g = g + 1;
+    }
+    return pos;
+  }
+}
+fn dns_build_aaaa_response(query: &String, addr: &Ipv6Addr,
+                           out: &mut String) -> bool {
+  if net_ipv6_addr_ok(addr, 53) == false { return false; }
+  let (qbuf, qlen) = net_string_buf(query);
+  if qbuf == 0 { return false; }
+  let buf: i64 = std_alloc(2048);
+  if buf == 0 { let f0: i64 = std_free(qbuf); return false; }
+  let n: i64 = net_dns_build_aaaa_response(qbuf, qlen, addr,
+                                             buf, 2048);
+  if n < 0 {
+    let f1: i64 = std_free(qbuf);
+    let f2: i64 = std_free(buf);
+    return false;
+  }
+  let ok: bool = net_buf_string(buf, n, out);
+  let f3: i64 = std_free(qbuf);
+  let f4: i64 = std_free(buf);
+  return ok;
+}
+// AAAA resolve via an explicit IPv4 nameserver (UDP, 2 attempts,
+// CNAME answers skipped like the A resolver; no TCP retry).
+fn dns_resolve_aaaa_server(name: &str, server: &Ipv4Addr, port: i64,
+                           out: &mut Ipv6Addr) -> bool {
+  if net_ipv4_addr_ok(server, port) == false { return false; }
+  let idbuf: i64 = std_alloc(8);
+  if idbuf == 0 { return false; }
+  let mut id: i64 = 20562;
+  if net_random(idbuf, 2) == true {
+    unsafe { id = load8(idbuf, 0) * 256 + load8(idbuf, 1); }
+  }
+  let f0: i64 = std_free(idbuf);
+  let mut query: String = string_new();
+  if dns_build_aaaa_query(name, id, &mut query) == false {
+    return false;
+  }
+  let mut s: UdpSocket = udp_socket_new();
+  if udp_connect(&mut s, server, port) == false { return false; }
+  let t: bool = udp_set_timeout_ms(&s, 700);
+  let mut attempt: i64 = 0;
+  let mut done: i64 = 0;
+  while attempt < 2 {
+    if done == 0 {
+      let sent: Result<i64, i64> = udp_send_bytes(&s, &query);
+      let mut sent_ok: i64 = 0;
+      match sent {
+        Ok(n) => { if n == string_len(&query) { sent_ok = 1; } },
+        Err(e) => { }
+      }
+      if sent_ok == 1 {
+        let mut tries: i64 = 0;
+        while tries < 2 {
+          if done == 0 {
+            let mut resp: String = string_new();
+            let r: Result<i64, i64> = udp_recv(&s, &mut resp, 2048);
+            let mut got: i64 = 0 - 1;
+            match r {
+              Ok(n) => { got = n; },
+              Err(e) => { got = 0 - 1; }
+            }
+            if got > 0 {
+              if dns_parse_aaaa_response(&resp, id, out) == true {
+                done = 1;
+              }
+            }
+            if got < 0 { tries = 2; }
+          }
+          tries = tries + 1;
+        }
+      }
+    }
+    attempt = attempt + 1;
+  }
+  let cl: bool = udp_close(&mut s);
+  if done == 1 { return true; }
+  return false;
+}
+fn dns_resolve_aaaa(name: &str, out: &mut Ipv6Addr) -> bool {
+  if net_is_localhost(name) == true {
+    let lo: Ipv6Addr = ipv6_loopback();
+    out.g0 = lo.g0; out.g1 = lo.g1; out.g2 = lo.g2; out.g3 = lo.g3;
+    out.g4 = lo.g4; out.g5 = lo.g5; out.g6 = lo.g6; out.g7 = lo.g7;
+    return true;
+  }
+  let mut server: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  if dns_nameserver(&mut server) == false { return false; }
+  return dns_resolve_aaaa_server(name, &server, 53, out);
+}
+
+// ---- TLS client: options / session / client cert / OCSP ----
+// state: 1 = connected, 0 = idle/closed, other = last core
+// error code (same convention as TlsClient in net.prr).
+fn tls_client_new() -> TlsClient {
+  return TlsClient { fd: 0 - 1, state: 0, ctx: 0,
+                       certbuf: 0, keybuf: 0 };
+}
+fn net_ensure_ctx(client: &mut TlsClient) -> bool {
+  if client.ctx != 0 { return true; }
+  unsafe {
+    let ctx: i64 = std_alloc(tls_core_ctx_size());
+    if ctx == 0 { return false; }
+    // core never zeroes opt: fresh/reused alloc may hold stale
+    // ticket/cert pointers, so clear opt qwords 0..127 (covers
+    // cert/key, ticket meta, PSK at +512, nonce at +640, alert)
+    let opt: i64 = tls_core_opt(ctx);
+    let mut i: i64 = 0;
+    while i < 128 {
+      store64(opt, i, 0);
+      i = i + 1;
+    }
+    client.ctx = ctx;
+    return true;
+  }
+}
+fn net_opt_get(client: &TlsClient, idx: i64) -> i64 {
+  if client.ctx == 0 { return 0; }
+  unsafe { return load64(tls_core_opt(client.ctx), idx); }
+}
+fn net_opt_set(client: &TlsClient, idx: i64, v: i64) -> i64 {
+  if client.ctx == 0 { return 0; }
+  unsafe { store64(tls_core_opt(client.ctx), idx, v); }
+  return 1;
+}
+// OCSP policy: 0 soft (default), 1 require staple, 2 ignore.
+// Setters reject while connected: they apply to the next
+// handshake, and silently accepting would imply otherwise.
+fn tls_set_ocsp_policy(client: &mut TlsClient, policy: i64) -> bool {
+  if policy < 0 { return false; }
+  if policy > 2 { return false; }
+  if client.state == 1 { return false; }
+  if net_ensure_ctx(client) == false { return false; }
+  let r: i64 = net_opt_set(client, 26, policy);
+  return true;
+}
+fn tls_ocsp_policy(client: &TlsClient) -> i64 {
+  return net_opt_get(client, 26);
+}
+fn net_adopt_cert(client: &mut TlsClient, cbuf: i64, clen: i64,
+                    kbuf: i64, klen: i64) -> bool {
+  // takes ownership of cbuf/kbuf on success and on failure
+  if net_ensure_ctx(client) == false {
+    let f0: i64 = std_free(cbuf);
+    let f1: i64 = std_free(kbuf);
+    return false;
+  }
+  if client.certbuf != 0 { let f2: i64 = std_free(client.certbuf); }
+  if client.keybuf != 0 { let f3: i64 = std_free(client.keybuf); }
+  client.certbuf = cbuf;
+  client.keybuf = kbuf;
+  let a: i64 = net_opt_set(client, 5, cbuf);
+  let b: i64 = net_opt_set(client, 6, clen);
+  let c: i64 = net_opt_set(client, 7, kbuf);
+  let d: i64 = net_opt_set(client, 8, klen);
+  return true;
+}
+decl fn tls_clear_client_cert(client: &mut TlsClient) -> bool;
+// Client certificate chain + key (PEM or DER, copied; the core
+// parses them only if the server sends CertificateRequest).
+// Both empty clears. Chain cap = core ccert buffer (131072).
+fn tls_set_client_cert(client: &mut TlsClient, chain: &String,
+                         key: &String) -> bool {
+  if client.state == 1 { return false; }
+  let clen: i64 = string_len(chain);
+  let klen: i64 = string_len(key);
+  if clen == 0 {
+    if klen == 0 { return tls_clear_client_cert(client); }
+    return false;
+  }
+  if klen == 0 { return false; }
+  if clen > 131072 { return false; }
+  if klen > 65536 { return false; }
+  let (cbuf, cn) = net_string_buf(chain);
+  if cbuf == 0 { return false; }
+  let (kbuf, kn) = net_string_buf(key);
+  if kbuf == 0 { let f0: i64 = std_free(cbuf); return false; }
+  return net_adopt_cert(client, cbuf, cn, kbuf, kn);
+}
+fn tls_set_client_cert_files(client: &mut TlsClient,
+                               cert_path: &str,
+                               key_path: &str) -> bool {
+  if client.state == 1 { return false; }
+  let (cbuf, clen) = net_read_file(cert_path, 262144);
+  if clen < 1 { return false; }
+  if clen > 131072 { let f0: i64 = std_free(cbuf); return false; }
+  let (kbuf, klen) = net_read_file(key_path, 131072);
+  if klen < 1 { let f1: i64 = std_free(cbuf); return false; }
+  if klen > 65536 {
+    let f2: i64 = std_free(cbuf);
+    let f3: i64 = std_free(kbuf);
+    return false;
+  }
+  return net_adopt_cert(client, cbuf, clen, kbuf, klen);
+}
+fn tls_has_client_cert(client: &TlsClient) -> bool {
+  if net_opt_get(client, 5) == 0 { return false; }
+  if net_opt_get(client, 6) < 1 { return false; }
+  return true;
+}
+fn tls_clear_client_cert(client: &mut TlsClient) -> bool {
+  if client.state == 1 { return false; }
+  if client.certbuf != 0 {
+    let f0: i64 = std_free(client.certbuf);
+    client.certbuf = 0;
+  }
+  if client.keybuf != 0 {
+    let f1: i64 = std_free(client.keybuf);
+    client.keybuf = 0;
+  }
+  let a: i64 = net_opt_set(client, 5, 0);
+  let b: i64 = net_opt_set(client, 6, 0);
+  let c: i64 = net_opt_set(client, 7, 0);
+  let d: i64 = net_opt_set(client, 8, 0);
+  return true;
+}
+// Session blob v1 (opaque, bearer secret -- store it like a
+// password, std never writes it to disk):
+//   "P50S" ver=1 | hash_alg u16be | hash_len u8 | nonce_len u8
+//   lifetime u32be | age_add u32be | issued_ms u64be
+//   ticket_len u16be | ticket | nonce | resumption PSK secret
+fn net_put_be(buf: i64, pos: i64, v: i64, nbytes: i64) -> i64 {
+  let mut div: i64 = 1;
+  let mut i: i64 = 1;
+  while i < nbytes {
+    let d2: i64 = div * 256;
+    div = d2;
+    i = i + 1;
+  }
+  let mut p: i64 = pos;
+  let mut rest: i64 = v;
+  let mut k: i64 = 0;
+  unsafe {
+    while k < nbytes {
+      let digit: i64 = rest / div;
+      store8(buf, p, digit % 256);
+      p = p + 1;
+      let sub: i64 = digit * div;
+      rest = rest - sub;
+      div = div / 256;
+      k = k + 1;
+    }
+  }
+  return p;
+}
+fn net_get_be(buf: i64, pos: i64, nbytes: i64) -> i64 {
+  let mut v: i64 = 0;
+  let mut k: i64 = 0;
+  unsafe {
+    while k < nbytes {
+      let v2: i64 = v * 256;
+      v = v2 + load8(buf, pos + k);
+      k = k + 1;
+    }
+  }
+  return v;
+}
+fn tls_has_session(client: &TlsClient) -> bool {
+  if net_opt_get(client, 24) != 1 { return false; }
+  if net_opt_get(client, 20) < 1 { return false; }
+  return true;
+}
+fn tls_session_blob(client: &TlsClient, out: &mut String) -> bool {
+  if tls_has_session(client) == false { return false; }
+  let ticket_len: i64 = net_opt_get(client, 20);
+  let hash_len: i64 = net_opt_get(client, 25);
+  let nonce_len: i64 = net_opt_get(client, 28);
+  if ticket_len > 16384 { return false; }
+  if hash_len < 32 { return false; }
+  if hash_len > 64 { return false; }
+  if nonce_len < 0 { return false; }
+  if nonce_len > 64 { return false; }
+  let total: i64 = 27 + ticket_len + nonce_len + hash_len;
+  let buf: i64 = std_alloc(total);
+  if buf == 0 { return false; }
+  unsafe {
+    let opt: i64 = tls_core_opt(client.ctx);
+    store8(buf, 0, 80);
+    store8(buf, 1, 53);
+    store8(buf, 2, 48);
+    store8(buf, 3, 83);
+    store8(buf, 4, 1);
+    let mut pos: i64 = 5;
+    pos = net_put_be(buf, pos, net_opt_get(client, 21), 2);
+    pos = net_put_be(buf, pos, hash_len, 1);
+    pos = net_put_be(buf, pos, nonce_len, 1);
+    pos = net_put_be(buf, pos, net_opt_get(client, 27), 4);
+    pos = net_put_be(buf, pos, net_opt_get(client, 22), 4);
+    pos = net_put_be(buf, pos, net_opt_get(client, 23), 8);
+    pos = net_put_be(buf, pos, ticket_len, 2);
+    let m1: i64 = memcpy(buf + pos, tls_core_ticketbuf(client.ctx),
+                         ticket_len);
+    pos = pos + ticket_len;
+    let m2: i64 = memcpy(buf + pos, opt + 640, nonce_len);
+    pos = pos + nonce_len;
+    let m3: i64 = memcpy(buf + pos, opt + 512, hash_len);
+    pos = pos + hash_len;
+    let ok: bool = net_buf_string(buf, pos, out);
+    let f0: i64 = std_free(buf);
+    return ok;
+  }
+}
+fn tls_set_session(client: &mut TlsClient, blob: &String) -> bool {
+  if client.state == 1 { return false; }
+  let (buf, len) = net_string_buf(blob);
+  if buf == 0 { return false; }
+  unsafe {
+    if len < 27 { let f0: i64 = std_free(buf); return false; }
+    if load8(buf, 0) != 80 { let f1: i64 = std_free(buf); return false; }
+    if load8(buf, 1) != 53 { let f2: i64 = std_free(buf); return false; }
+    if load8(buf, 2) != 48 { let f3: i64 = std_free(buf); return false; }
+    if load8(buf, 3) != 83 { let f4: i64 = std_free(buf); return false; }
+    if load8(buf, 4) != 1 { let f5: i64 = std_free(buf); return false; }
+    let hash_alg: i64 = net_get_be(buf, 5, 2);
+    let hash_len: i64 = net_get_be(buf, 7, 1);
+    let nonce_len: i64 = net_get_be(buf, 8, 1);
+    let lifetime: i64 = net_get_be(buf, 9, 4);
+    let age_add: i64 = net_get_be(buf, 13, 4);
+    let issued_ms: i64 = net_get_be(buf, 17, 8);
+    let ticket_len: i64 = net_get_be(buf, 25, 2);
+    let mut alg_ok: i64 = 0;
+    if hash_alg == 256 { if hash_len == 32 { alg_ok = 1; } }
+    if hash_alg == 384 { if hash_len == 48 { alg_ok = 1; } }
+    if hash_alg == 512 { if hash_len == 64 { alg_ok = 1; } }
+    if alg_ok == 0 { let f6: i64 = std_free(buf); return false; }
+    if ticket_len < 1 { let f7: i64 = std_free(buf); return false; }
+    if ticket_len > 16384 { let f8: i64 = std_free(buf); return false; }
+    if nonce_len > 64 { let f9: i64 = std_free(buf); return false; }
+    if lifetime < 1 { let f10: i64 = std_free(buf); return false; }
+    if lifetime > 604800 { let f11: i64 = std_free(buf); return false; }
+    let expect: i64 = 27 + ticket_len + nonce_len + hash_len;
+    if len != expect { let f12: i64 = std_free(buf); return false; }
+    if net_ensure_ctx(client) == false {
+      let f13: i64 = std_free(buf);
+      return false;
+    }
+    let opt: i64 = tls_core_opt(client.ctx);
+    let m1: i64 = memcpy(tls_core_ticketbuf(client.ctx), buf + 27,
+                         ticket_len);
+    let m2: i64 = memcpy(opt + 640, buf + 27 + ticket_len,
+                         nonce_len);
+    let m3: i64 = memcpy(opt + 512,
+                         buf + 27 + ticket_len + nonce_len,
+                         hash_len);
+    let f14: i64 = std_free(buf);
+    let a: i64 = net_opt_set(client, 20, ticket_len);
+    let b: i64 = net_opt_set(client, 21, hash_alg);
+    let c: i64 = net_opt_set(client, 22, age_add);
+    let d: i64 = net_opt_set(client, 23, issued_ms);
+    let e: i64 = net_opt_set(client, 25, hash_len);
+    let g: i64 = net_opt_set(client, 27, lifetime);
+    let h: i64 = net_opt_set(client, 28, nonce_len);
+    let i2: i64 = net_opt_set(client, 24, 1);
+    return true;
+  }
+}
+fn tls_clear_session(client: &mut TlsClient) -> bool {
+  if client.state == 1 { return false; }
+  if client.ctx == 0 { return true; }
+  unsafe {
+    let opt: i64 = tls_core_opt(client.ctx);
+    let ticket_len: i64 = net_opt_get(client, 20);
+    let mut i: i64 = 0;
+    while i < ticket_len {
+      store8(tls_core_ticketbuf(client.ctx), i, 0);
+      i = i + 1;
+    }
+    i = 0;
+    while i < 64 {
+      store8(opt + 512, i, 0);
+      i = i + 1;
+    }
+  }
+  let a: i64 = net_opt_set(client, 20, 0);
+  let b: i64 = net_opt_set(client, 24, 0);
+  return true;
+}
+fn net_tls_start(client: &mut TlsClient, fd: i64, hp: i64,
+                   hl: i64, ca: i64, calen: i64) -> bool {
+  if net_ensure_ctx(client) == false { return false; }
+  let z: i64 = net_opt_set(client, 30, 0);
+  unsafe {
+    if tls_core_connect(client.ctx, fd, hp, hl, ca, calen) == 0 {
+      client.state = tls_core_error(client.ctx);
+      return false;
+    }
+    client.fd = fd;
+    client.state = 1;
+    return true;
+  }
+}
+fn net_tls_connect_fd(client: &mut TlsClient, fd: i64, hp: i64,
+                        hl: i64, ca: i64, calen: i64) -> bool {
+  let t: bool = net_set_timeout(fd, 10000);
+  let ok: bool = net_tls_start(client, fd, hp, hl, ca, calen);
+  if ok == false {
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return false;
+  }
+  return true;
+}
+fn tls_connect6(client: &mut TlsClient, addr: &Ipv6Addr,
+                  port: i64, server_name: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net_ipv6_addr_ok(addr, port) == false { return false; }
+  let (ca, calen) = net_system_ca();
+  if calen < 1 { return false; }
+  let fd: i64 = net_tcp6_connect_fd(addr, port);
+  if fd < 0 { let f0: i64 = std_free(ca); return false; }
+  unsafe {
+    let ok: bool = net_tls_connect_fd(client, fd,
+                                        str_ptr(server_name),
+                                        server_name.len(), ca, calen);
+    let f1: i64 = std_free(ca);
+    return ok;
+  }
+}
+// Explicit-CA IPv6 connect: certificate verified against the
+// formatted IPv6 IP SAN (same shape as tls_connect_ca for IPv4).
+fn tls_connect6_ca(client: &mut TlsClient, addr: &Ipv6Addr,
+                     port: i64, ca_path: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net_ipv6_addr_ok(addr, port) == false { return false; }
+  let (ca, calen) = net_read_file(ca_path, 1048576);
+  if calen < 1 { return false; }
+  let fd: i64 = net_tcp6_connect_fd(addr, port);
+  if fd < 0 { let f0: i64 = std_free(ca); return false; }
+  let namebuf: i64 = std_alloc(64);
+  if namebuf == 0 {
+    let f1: i64 = std_free(ca);
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return false;
+  }
+  let nlen: i64 = net_ipv6_format_buf(addr, namebuf, 64);
+  let ok: bool = net_tls_connect_fd(client, fd, namebuf, nlen,
+                                      ca, calen);
+  let f2: i64 = std_free(ca);
+  let f3: i64 = std_free(namebuf);
+  return ok;
+}
+// Explicit-CA IPv4 connect: certificate verified against the
+// dotted-quad IP SAN. For hostname verification use
+// tls_connect_host_ca (6-arg-word limit shapes this API).
+fn tls_connect_ca(client: &mut TlsClient, addr: &Ipv4Addr,
+                  port: i64, ca_path: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net_ipv4_addr_ok(addr, port) == false { return false; }
+  let (ca, calen) = net_read_file(ca_path, 1048576);
+  if calen < 1 { return false; }
+  let fd: i64 = net_tcp4_connect_fd(addr, port);
+  if fd < 0 { let f0: i64 = std_free(ca); return false; }
+  let namebuf: i64 = std_alloc(16);
+  if namebuf == 0 {
+    let f1: i64 = std_free(ca);
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return false;
+  }
+  let nlen: i64 = net_dotted(addr, namebuf);
+  let ok: bool = net_tls_connect_fd(client, fd, namebuf, nlen,
+                                    ca, calen);
+  let f2: i64 = std_free(ca);
+  let f3: i64 = std_free(namebuf);
+  return ok;
+}
+fn tls_connect(client: &mut TlsClient, addr: &Ipv4Addr,
+                 port: i64, server_name: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net_ipv4_addr_ok(addr, port) == false { return false; }
+  let (ca, calen) = net_system_ca();
+  if calen < 1 { return false; }
+  let fd: i64 = net_tcp4_connect_fd(addr, port);
+  if fd < 0 { let f0: i64 = std_free(ca); return false; }
+  unsafe {
+    let ok: bool = net_tls_connect_fd(client, fd,
+                                        str_ptr(server_name),
+                                        server_name.len(), ca, calen);
+    let f1: i64 = std_free(ca);
+    return ok;
+  }
+}
+fn net_connect_host_ca_buf(client: &mut TlsClient, host: &str,
+                             port: i64, ca: i64,
+                             calen: i64) -> bool {
+  // IPv6 literal first, then IPv4 literal, then DNS AAAA, then
+  // A only when the TCP connect itself fails (never after a
+  // started handshake: no downgrade path).
+  let mut addr6: Ipv6Addr = ipv6_zero();
+  if ipv6_parse(host, &mut addr6) == true {
+    let fd6: i64 = net_tcp6_connect_fd(&addr6, port);
+    if fd6 < 0 { return false; }
+    unsafe {
+      return net_tls_connect_fd(client, fd6, str_ptr(host),
+                                  host.len(), ca, calen);
+    }
+  }
+  let mut addr4: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  if dns_parse_ipv4(host, &mut addr4) == true {
+    let fd4: i64 = net_tcp4_connect_fd(&addr4, port);
+    if fd4 < 0 { return false; }
+    unsafe {
+      return net_tls_connect_fd(client, fd4, str_ptr(host),
+                                  host.len(), ca, calen);
+    }
+  }
+  let mut fd: i64 = 0 - 1;
+  let mut resolved6: Ipv6Addr = ipv6_zero();
+  if dns_resolve_aaaa(host, &mut resolved6) == true {
+    fd = net_tcp6_connect_fd(&resolved6, port);
+  }
+  if fd < 0 {
+    let mut resolved4: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+    if dns_resolve_a(host, &mut resolved4) == true {
+      fd = net_tcp4_connect_fd(&resolved4, port);
+    }
+  }
+  if fd < 0 { return false; }
+  unsafe {
+    return net_tls_connect_fd(client, fd, str_ptr(host),
+                                host.len(), ca, calen);
+  }
+}
+fn tls_connect_host(client: &mut TlsClient, host: &str,
+                      port: i64) -> bool {
+  if client.state == 1 { return false; }
+  if net_port_ok(port) == false { return false; }
+  let (ca, calen) = net_system_ca();
+  if calen < 1 { return false; }
+  let ok: bool = net_connect_host_ca_buf(client, host, port,
+                                           ca, calen);
+  let f0: i64 = std_free(ca);
+  return ok;
+}
+fn tls_connect_host_ca(client: &mut TlsClient, host: &str,
+                         port: i64, ca_path: &str) -> bool {
+  if client.state == 1 { return false; }
+  if net_port_ok(port) == false { return false; }
+  let (ca, calen) = net_read_file(ca_path, 1048576);
+  if calen < 1 { return false; }
+  let ok: bool = net_connect_host_ca_buf(client, host, port,
+                                           ca, calen);
+  let f0: i64 = std_free(ca);
+  return ok;
+}
+fn tls_send(client: &TlsClient, data: &str) -> Result<i64, i64> {
+  if client.state != 1 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = tls_core_send(client.ctx, client.fd, str_ptr(data),
+                            data.len());
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+fn tls_send_bytes(client: &TlsClient,
+                    data: &String) -> Result<i64, i64> {
+  if client.state != 1 { return Err(0 - 1); }
+  let (buf, len) = net_string_buf(data);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = tls_core_send(client.ctx, client.fd, buf, len);
+    let f0: i64 = std_free(buf);
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+fn tls_recv(client: &mut TlsClient, out: &mut String,
+              max: i64) -> Result<i64, i64> {
+  if client.state != 1 { return Err(0 - 1); }
+  if max <= 0 { return Err(0 - 1); }
+  let mut cap: i64 = max;
+  if cap > 16384 { cap = 16384; }
+  let buf: i64 = std_alloc(16384);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = tls_core_recv(client.ctx, client.fd, buf, cap);
+    if n < 0 { let f0: i64 = std_free(buf); return Err(n); }
+    let mut i: i64 = 0;
+    while i < n {
+      if string_push_byte(out, load8(buf, i)) == false {
+        let f1: i64 = std_free(buf);
+        return Err(0 - 1);
+      }
+      i = i + 1;
+    }
+    let f2: i64 = std_free(buf);
+    return Ok(n);
+  }
+}
+fn tls_error(client: &TlsClient) -> i64 {
+  if client.ctx != 0 {
+    unsafe { return tls_core_error(client.ctx); }
+  }
+  if client.state != 1 { return client.state; }
+  return 0;
+}
+// Negotiated getters: 0/false unless currently connected (the
+// core pre-seeds state34/39 with defaults before any handshake,
+// so reporting them pre-connect would invent a negotiation).
+fn net_state_get(client: &TlsClient, idx: i64) -> i64 {
+  if client.state != 1 { return 0; }
+  if client.ctx == 0 { return 0; }
+  unsafe { return load64(tls_core_state(client.ctx), idx); }
+}
+fn tls_negotiated_version(client: &TlsClient) -> i64 {
+  return net_state_get(client, 39);
+}
+fn tls_negotiated_suite(client: &TlsClient) -> i64 {
+  return net_state_get(client, 34);
+}
+fn tls_negotiated_group(client: &TlsClient) -> i64 {
+  return net_state_get(client, 38);
+}
+fn tls_resumed(client: &TlsClient) -> bool {
+  if net_state_get(client, 44) == 1 { return true; }
+  return false;
+}
+// Last received alert as level*256+description, 0 = none.
+// Readable after a failed connect (opt survives in the ctx).
+fn tls_alert(client: &TlsClient) -> i64 {
+  return net_opt_get(client, 30);
+}
+// Close the connection but keep ctx: options, client cert and
+// any captured session ticket survive for the next connect.
+fn tls_close(client: &mut TlsClient) -> bool {
+  if client.ctx != 0 {
+    if client.state == 1 {
+      unsafe { let r: i64 = tls_core_close(client.ctx, client.fd); }
+    }
+  }
+  if client.fd >= 0 {
+    unsafe { let c: i64 = syscall(3, client.fd, 0, 0); }
+    client.fd = 0 - 1;
+  }
+  client.state = 0;
+  return true;
+}
+// Free everything (ctx incl. session secret, cert/key copies).
+fn tls_dispose(client: &mut TlsClient) -> bool {
+  let closed: bool = tls_close(client);
+  if client.ctx != 0 {
+    let f0: i64 = std_free(client.ctx);
+    client.ctx = 0;
+  }
+  if client.certbuf != 0 {
+    let f1: i64 = std_free(client.certbuf);
+    client.certbuf = 0;
+  }
+  if client.keybuf != 0 {
+    let f2: i64 = std_free(client.keybuf);
+    client.keybuf = 0;
+  }
+  client.fd = 0 - 1;
+  client.state = 0;
+  return true;
+}
+impl Drop for TlsClient {
+  fn drop(&mut self) -> i64 {
+    let r: bool = tls_dispose(self);
+    return 0;
+  }
+}
+// Integration points for the integrator:
+// 1. std.prr: add `use net;` after `use net;` (module splice
+//    dedupes the shared `use net;` inside this file), and add
+//    tests/cases/tls_net_*.prr to the stage1 list in run.sh.
+// 2. Registry/stage1 HTTPS: unchanged (tls_core_https_connect);
+//    IPv6 registry hosts need a core-side resolve/connect path
+//    or a net-based caller -- not wired here.
+// 3. If folded into net.prr later, TlsClient can merge into
+//    TlsClient (same fd/state/ctx + certbuf/keybuf) and the
+//    tls_ prefix can drop to tls_ per docs/TLS.md
+//    10.4 provisional names (tls_set_session etc.).
+
+// ---- Bangla (1:1 with EN above; roots from net.prr: যোগ/বন্ধ/
+// পাঠাও/নাও/পড়ো/বানাও/সমাধান/সতর্কতা, বসাও=set ঘর_বসাও,
+// আছে=has ফাইল_আছে, মুছো=clear ফাইল_মুছো, মুক্ত=free) ----
+কাঠামো আইপি৬_ঠিকানা { g0: সংখ্যা, g1: সংখ্যা, g2: সংখ্যা, g3: সংখ্যা,
+                       g4: সংখ্যা, g5: সংখ্যা, g6: সংখ্যা, g7: সংখ্যা }
+কাঠামো টিসিপি৬_শ্রোতা { গোপন fd: সংখ্যা }
+কাঠামো টিসিপি৬_ধারা { গোপন fd: সংখ্যা }
+কাঠামো টিএলএস_ক্লায়েন্ট { গোপন fd: সংখ্যা, গোপন state: সংখ্যা,
+                             গোপন ctx: সংখ্যা, গোপন certbuf: সংখ্যা,
+                             গোপন keybuf: সংখ্যা }
+কাজ net_bn_addr6(addr: &আইপি৬_ঠিকানা) -> Ipv6Addr {
+  ফেরত Ipv6Addr { g0: addr.g0, g1: addr.g1, g2: addr.g2, g3: addr.g3,
+                   g4: addr.g4, g5: addr.g5, g6: addr.g6, g7: addr.g7 };
+}
+কাজ net_bn_fill6(tmp: &Ipv6Addr, out: &বদলানো আইপি৬_ঠিকানা) -> সংখ্যা {
+  out.g0 = tmp.g0; out.g1 = tmp.g1; out.g2 = tmp.g2; out.g3 = tmp.g3;
+  out.g4 = tmp.g4; out.g5 = tmp.g5; out.g6 = tmp.g6; out.g7 = tmp.g7;
+  ফেরত 0;
+}
+কাজ আইপি৬_শূন্য() -> আইপি৬_ঠিকানা {
+  ধরো tmp: Ipv6Addr = ipv6_zero();
+  ধরো বদলানো out: আইপি৬_ঠিকানা = আইপি৬_ঠিকানা { g0: 0, g1: 0, g2: 0, g3: 0, g4: 0, g5: 0, g6: 0, g7: 0 };
+  ধরো fill: সংখ্যা = net_bn_fill6(&tmp, &বদলানো out);
+  ফেরত out;
+}
+কাজ আইপি৬_লুপব্যাক() -> আইপি৬_ঠিকানা {
+  ধরো tmp: Ipv6Addr = ipv6_loopback();
+  ধরো বদলানো out: আইপি৬_ঠিকানা = আইপি৬_শূন্য();
+  ধরো fill: সংখ্যা = net_bn_fill6(&tmp, &বদলানো out);
+  ফেরত out;
+}
+কাজ আইপি৬_গ্রুপ(addr: &আইপি৬_ঠিকানা, idx: সংখ্যা) -> সংখ্যা {
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ফেরত ipv6_group(&en_addr, idx);
+}
+কাজ আইপি৬_গ্রুপ_বসাও(addr: &বদলানো আইপি৬_ঠিকানা, idx: সংখ্যা, v: সংখ্যা) -> বুল {
+  ধরো বদলানো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ধরো r: বুল = ipv6_set_group(&বদলানো en_addr, idx, v);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill6(&en_addr, addr); }
+  ফেরত r;
+}
+কাজ আইপি৬_শূন্য_কিনা(addr: &আইপি৬_ঠিকানা) -> বুল {
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ফেরত ipv6_is_zero(&en_addr);
+}
+কাজ আইপি৬_লুপব্যাক_কিনা(addr: &আইপি৬_ঠিকানা) -> বুল {
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ফেরত ipv6_is_loopback(&en_addr);
+}
+কাজ আইপি৬_মিল(a: &আইপি৬_ঠিকানা, b: &আইপি৬_ঠিকানা) -> বুল {
+  ধরো en_a: Ipv6Addr = net_bn_addr6(a);
+  ধরো en_b: Ipv6Addr = net_bn_addr6(b);
+  ফেরত ipv6_equal(&en_a, &en_b);
+}
+কাজ আইপি৬_পড়ো(text: &লেখা, out: &বদলানো আইপি৬_ঠিকানা) -> বুল {
+  ধরো বদলানো tmp: Ipv6Addr = ipv6_zero();
+  ধরো r: বুল = ipv6_parse(text, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill6(&tmp, out); }
+  ফেরত r;
+}
+কাজ আইপি৬_লেখো(addr: &আইপি৬_ঠিকানা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ধরো বদলানো en_out: String = string_new();
+  যদি ipv6_format(&en_addr, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত net_bn_from_en(&en_out, out);
+}
+কাজ টিসিপি৬_শ্রোতা_নতুন() -> টিসিপি৬_শ্রোতা { ফেরত টিসিপি৬_শ্রোতা { fd: 0 - 1 }; }
+কাজ টিসিপি৬_ধারা_নতুন() -> টিসিপি৬_ধারা { ফেরত টিসিপি৬_ধারা { fd: 0 - 1 }; }
+কাজ টিসিপি৬_শোনো(l: &বদলানো টিসিপি৬_শ্রোতা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  ধরো r: বুল = tcp6_listen(&বদলানো tmp, port);
+  l.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিসিপি৬_পোর্ট(l: &টিসিপি৬_শ্রোতা) -> সংখ্যা {
+  ধরো tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  ধরো r: সংখ্যা = tcp6_port(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিসিপি৬_গ্রহণ(l: &টিসিপি৬_শ্রোতা, s: &বদলানো টিসিপি৬_ধারা) -> বুল {
+  ধরো tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  ধরো বদলানো ts: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো r: বুল = tcp6_accept(&tmp, &বদলানো ts);
+  s.fd = ts.fd;
+  ভুলে_যাও(tmp);
+  ভুলে_যাও(ts);
+  ফেরত r;
+}
+কাজ টিসিপি৬_যোগ(s: &বদলানো টিসিপি৬_ধারা, addr: &আইপি৬_ঠিকানা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ধরো r: বুল = tcp6_connect(&বদলানো tmp, &en_addr, port);
+  s.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিসিপি৬_পাঠাও(s: &টিসিপি৬_ধারা, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp6_send(&tmp, data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিসিপি৬_নাও(s: &টিসিপি৬_ধারা, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_out: String = string_new();
+  ধরো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp6_recv(&tmp, &বদলানো en_out, max);
+  ভুলে_যাও(tmp);
+  যদি net_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ফেরত r;
+}
+কাজ টিসিপি৬_ধারা_বন্ধ(s: &বদলানো টিসিপি৬_ধারা) -> বুল {
+  ধরো বদলানো tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  ধরো r: বুল = tcp6_close_stream(&বদলানো tmp);
+  s.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিসিপি৬_শ্রোতা_বন্ধ(l: &বদলানো টিসিপি৬_শ্রোতা) -> বুল {
+  ধরো বদলানো tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  ধরো r: বুল = tcp6_close_listener(&বদলানো tmp);
+  l.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য টিসিপি৬_শ্রোতা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিসিপি৬_শ্রোতা_বন্ধ(আমি); ফেরত 0; }
+}
+বাস্তবায়ন ফেলেদাও জন্য টিসিপি৬_ধারা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিসিপি৬_ধারা_বন্ধ(আমি); ফেরত 0; }
+}
+কাজ ডিএনএস_এএএএ_প্রশ্ন_বানাও(name: &লেখা, id: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_out: String = string_new();
+  যদি dns_build_aaaa_query(name, id, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত net_bn_from_en(&en_out, out);
+}
+কাজ ডিএনএস_এএএএ_উত্তর_পড়ো(data: &নিজলেখা, expect_id: সংখ্যা, out: &বদলানো আইপি৬_ঠিকানা) -> বুল {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: Ipv6Addr = ipv6_zero();
+  ধরো r: বুল = dns_parse_aaaa_response(&en_data, expect_id, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill6(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_এএএএ_উত্তর_বানাও(query: &নিজলেখা, addr: &আইপি৬_ঠিকানা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_q: String = string_new();
+  যদি net_bn_to_en(query, &বদলানো en_q) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ধরো বদলানো en_out: String = string_new();
+  যদি dns_build_aaaa_response(&en_q, &en_addr, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত net_bn_from_en(&en_out, out);
+}
+কাজ ডিএনএস_এএএএ_সমাধান_সার্ভার(name: &লেখা, server: &আইপি৪_ঠিকানা, port: সংখ্যা, out: &বদলানো আইপি৬_ঠিকানা) -> বুল {
+  ধরো en_server: Ipv4Addr = net_bn_addr(server);
+  ধরো বদলানো tmp: Ipv6Addr = ipv6_zero();
+  ধরো r: বুল = dns_resolve_aaaa_server(name, &en_server, port, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill6(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_এএএএ_সমাধান(name: &লেখা, out: &বদলানো আইপি৬_ঠিকানা) -> বুল {
+  ধরো বদলানো tmp: Ipv6Addr = ipv6_zero();
+  ধরো r: বুল = dns_resolve_aaaa(name, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net_bn_fill6(&tmp, out); }
+  ফেরত r;
+}
+কাজ টিএলএস_ক্লায়েন্ট_নতুন() -> টিএলএস_ক্লায়েন্ট {
+  ফেরত টিএলএস_ক্লায়েন্ট { fd: 0 - 1, state: 0, ctx: 0, certbuf: 0, keybuf: 0 };
+}
+কাজ টিএলএস_ওসিএসপি_নীতি_বসাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, policy: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_set_ocsp_policy(&বদলানো tmp, policy);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_ওসিএসপি_নীতি(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_ocsp_policy(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_ক্লায়েন্ট_সার্টিফিকেট_বসাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, chain: &নিজলেখা, key: &নিজলেখা) -> বুল {
+  ধরো বদলানো en_chain: String = string_new();
+  যদি net_bn_to_en(chain, &বদলানো en_chain) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো en_key: String = string_new();
+  যদি net_bn_to_en(key, &বদলানো en_key) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_set_client_cert(&বদলানো tmp, &en_chain, &en_key);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_ক্লায়েন্ট_সার্টিফিকেট_ফাইল_থেকে(client: &বদলানো টিএলএস_ক্লায়েন্ট, cert_path: &লেখা, key_path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_set_client_cert_files(&বদলানো tmp, cert_path, key_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_ক্লায়েন্ট_সার্টিফিকেট_আছে(client: &টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_has_client_cert(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_ক্লায়েন্ট_সার্টিফিকেট_মুছো(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_clear_client_cert(&বদলানো tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সেশন_আছে(client: &টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_has_session(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সেশন_ব্লব(client: &টিএলএস_ক্লায়েন্ট, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_out: String = string_new();
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_session_blob(&tmp, &বদলানো en_out);
+  ভুলে_যাও(tmp);
+  যদি r == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত net_bn_from_en(&en_out, out);
+}
+কাজ টিএলএস_সেশন_বসাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, blob: &নিজলেখা) -> বুল {
+  ধরো বদলানো en_blob: String = string_new();
+  যদি net_bn_to_en(blob, &বদলানো en_blob) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_set_session(&বদলানো tmp, &en_blob);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সেশন_মুছো(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_clear_session(&বদলানো tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_আইপি৬(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৬_ঠিকানা, port: সংখ্যা, server_name: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ধরো r: বুল = tls_connect6(&বদলানো tmp, &en_addr, port, server_name);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_আইপি৬_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৬_ঠিকানা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো en_addr: Ipv6Addr = net_bn_addr6(addr);
+  ধরো r: বুল = tls_connect6_ca(&বদলানো tmp, &en_addr, port, ca_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, server_name: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
+  ধরো r: বুল = tls_connect(&বদলানো tmp, &en_addr, port, server_name);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো en_addr: Ipv4Addr = net_bn_addr(addr);
+  ধরো r: বুল = tls_connect_ca(&বদলানো tmp, &en_addr, port, ca_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_হোস্ট(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_connect_host(&বদলানো tmp, host, port);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ_হোস্ট_সিএ(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা, ca_path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_connect_host_ca(&বদলানো tmp, host, port, ca_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send(&tmp, data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_বাইট_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send_bytes(&tmp, &en_data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_নাও(client: &বদলানো টিএলএস_ক্লায়েন্ট, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_out: String = string_new();
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_recv(&বদলানো tmp, &বদলানো en_out, max);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  যদি net_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ফেরত r;
+}
+কাজ টিএলএস_ভুল(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_error(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সংস্করণ(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_negotiated_version(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_স্যুট(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_negotiated_suite(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_গ্রুপ(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_negotiated_group(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_আবার_শুরু(client: &টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_resumed(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_সতর্কতা(client: &টিএলএস_ক্লায়েন্ট) -> সংখ্যা {
+  ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: সংখ্যা = tls_alert(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_বন্ধ(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_close(&বদলানো tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_মুক্ত(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_dispose(&বদলানো tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য টিএলএস_ক্লায়েন্ট {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিএলএস_মুক্ত(আমি); ফেরত 0; }
+}
+
+// ---- Banglish (1:1; roots from net.prr: jog/bondho/pathao/
+// nao/poro/banao/shomadhan/shotorkota, boshao=set ghor_boshao,
+// ache=has fail_ache, muchho=clear fail_muchho, mukto=free) ----
+kathamo ipv6_thikana { g0: songkhya, g1: songkhya, g2: songkhya,
+                       g3: songkhya, g4: songkhya, g5: songkhya,
+                       g6: songkhya, g7: songkhya }
+kathamo tcp6_shrota { gopon fd: songkhya }
+kathamo tcp6_dhara { gopon fd: songkhya }
+kathamo tls_klayent { gopon fd: songkhya, gopon state: songkhya,
+                        gopon ctx: songkhya, gopon certbuf: songkhya,
+                        gopon keybuf: songkhya }
+kaj net_bl_addr6(addr: &ipv6_thikana) -> Ipv6Addr {
+  ferot Ipv6Addr { g0: addr.g0, g1: addr.g1, g2: addr.g2, g3: addr.g3,
+                   g4: addr.g4, g5: addr.g5, g6: addr.g6, g7: addr.g7 };
+}
+kaj net_bl_fill6(tmp: &Ipv6Addr, out: &bodlano ipv6_thikana) -> songkhya {
+  out.g0 = tmp.g0; out.g1 = tmp.g1; out.g2 = tmp.g2; out.g3 = tmp.g3;
+  out.g4 = tmp.g4; out.g5 = tmp.g5; out.g6 = tmp.g6; out.g7 = tmp.g7;
+  ferot 0;
+}
+kaj ipv6_shunno() -> ipv6_thikana {
+  dhoro tmp: Ipv6Addr = ipv6_zero();
+  dhoro bodlano out: ipv6_thikana = ipv6_thikana { g0: 0, g1: 0, g2: 0, g3: 0, g4: 0, g5: 0, g6: 0, g7: 0 };
+  dhoro fill: songkhya = net_bl_fill6(&tmp, &bodlano out);
+  ferot out;
+}
+kaj ipv6_lupbyak() -> ipv6_thikana {
+  dhoro tmp: Ipv6Addr = ipv6_loopback();
+  dhoro bodlano out: ipv6_thikana = ipv6_shunno();
+  dhoro fill: songkhya = net_bl_fill6(&tmp, &bodlano out);
+  ferot out;
+}
+kaj ipv6_grup(addr: &ipv6_thikana, idx: songkhya) -> songkhya {
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  ferot ipv6_group(&en_addr, idx);
+}
+kaj ipv6_grup_boshao(addr: &bodlano ipv6_thikana, idx: songkhya, v: songkhya) -> bul {
+  dhoro bodlano en_addr: Ipv6Addr = net_bl_addr6(addr);
+  dhoro r: bul = ipv6_set_group(&bodlano en_addr, idx, v);
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill6(&en_addr, addr); }
+  ferot r;
+}
+kaj ipv6_shunno_kina(addr: &ipv6_thikana) -> bul {
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  ferot ipv6_is_zero(&en_addr);
+}
+kaj ipv6_lupbyak_kina(addr: &ipv6_thikana) -> bul {
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  ferot ipv6_is_loopback(&en_addr);
+}
+kaj ipv6_mil(a: &ipv6_thikana, b: &ipv6_thikana) -> bul {
+  dhoro en_a: Ipv6Addr = net_bl_addr6(a);
+  dhoro en_b: Ipv6Addr = net_bl_addr6(b);
+  ferot ipv6_equal(&en_a, &en_b);
+}
+kaj ipv6_poro(text: &lekha, out: &bodlano ipv6_thikana) -> bul {
+  dhoro bodlano tmp: Ipv6Addr = ipv6_zero();
+  dhoro r: bul = ipv6_parse(text, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill6(&tmp, out); }
+  ferot r;
+}
+kaj ipv6_lekho(addr: &ipv6_thikana, out: &bodlano nijlekha) -> bul {
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  dhoro bodlano en_out: String = string_new();
+  jodi ipv6_format(&en_addr, &bodlano en_out) == mittha { ferot mittha; }
+  ferot net_bl_from_en(&en_out, out);
+}
+kaj tcp6_shrota_notun() -> tcp6_shrota { ferot tcp6_shrota { fd: 0 - 1 }; }
+kaj tcp6_dhara_notun() -> tcp6_dhara { ferot tcp6_dhara { fd: 0 - 1 }; }
+kaj tcp6_shono(l: &bodlano tcp6_shrota, port: songkhya) -> bul {
+  dhoro bodlano tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  dhoro r: bul = tcp6_listen(&bodlano tmp, port);
+  l.fd = tmp.fd;
   bhule_jao(tmp);
   ferot r;
 }
-kaj tls_bondho(client: &bodlano tls_klayent) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  dhoro r: bul = tls_close(&bodlano tmp);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
+kaj tcp6_port_bl(l: &tcp6_shrota) -> songkhya {
+  dhoro tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  dhoro r: songkhya = tcp6_port(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tcp6_grohon(l: &tcp6_shrota, s: &bodlano tcp6_dhara) -> bul {
+  dhoro tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  dhoro bodlano ts: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro r: bul = tcp6_accept(&tmp, &bodlano ts);
+  s.fd = ts.fd;
+  bhule_jao(tmp);
+  bhule_jao(ts);
+  ferot r;
+}
+kaj tcp6_jog(s: &bodlano tcp6_dhara, addr: &ipv6_thikana, port: songkhya) -> bul {
+  dhoro bodlano tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  dhoro r: bul = tcp6_connect(&bodlano tmp, &en_addr, port);
+  s.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tcp6_pathao(s: &tcp6_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
+  dhoro tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = tcp6_send(&tmp, data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tcp6_nao(s: &tcp6_dhara, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_out: String = string_new();
+  dhoro tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = tcp6_recv(&tmp, &bodlano en_out, max);
+  bhule_jao(tmp);
+  jodi net_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
+  ferot r;
+}
+kaj tcp6_dhara_bondho(s: &bodlano tcp6_dhara) -> bul {
+  dhoro bodlano tmp: Tcp6Stream = Tcp6Stream { fd: s.fd };
+  dhoro r: bul = tcp6_close_stream(&bodlano tmp);
+  s.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tcp6_shrota_bondho(l: &bodlano tcp6_shrota) -> bul {
+  dhoro bodlano tmp: Tcp6Listener = Tcp6Listener { fd: l.fd };
+  dhoro r: bul = tcp6_close_listener(&bodlano tmp);
+  l.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+bastobayon FeleDao jonno tcp6_shrota {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp6_shrota_bondho(ami); ferot 0; }
+}
+bastobayon FeleDao jonno tcp6_dhara {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp6_dhara_bondho(ami); ferot 0; }
+}
+kaj dns_aaaa_proshno_banao(name: &lekha, id: songkhya, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_out: String = string_new();
+  jodi dns_build_aaaa_query(name, id, &bodlano en_out) == mittha { ferot mittha; }
+  ferot net_bl_from_en(&en_out, out);
+}
+kaj dns_aaaa_uttor_poro(data: &nijlekha, expect_id: songkhya, out: &bodlano ipv6_thikana) -> bul {
+  dhoro bodlano en_data: String = string_new();
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  dhoro bodlano tmp: Ipv6Addr = ipv6_zero();
+  dhoro r: bul = dns_parse_aaaa_response(&en_data, expect_id, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill6(&tmp, out); }
+  ferot r;
+}
+kaj dns_aaaa_uttor_banao(query: &nijlekha, addr: &ipv6_thikana, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_q: String = string_new();
+  jodi net_bl_to_en(query, &bodlano en_q) == mittha { ferot mittha; }
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  dhoro bodlano en_out: String = string_new();
+  jodi dns_build_aaaa_response(&en_q, &en_addr, &bodlano en_out) == mittha { ferot mittha; }
+  ferot net_bl_from_en(&en_out, out);
+}
+kaj dns_aaaa_shomadhan_server(name: &lekha, server: &ipv4_thikana, port: songkhya, out: &bodlano ipv6_thikana) -> bul {
+  dhoro en_server: Ipv4Addr = net_bl_addr(server);
+  dhoro bodlano tmp: Ipv6Addr = ipv6_zero();
+  dhoro r: bul = dns_resolve_aaaa_server(name, &en_server, port, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill6(&tmp, out); }
+  ferot r;
+}
+kaj dns_aaaa_shomadhan(name: &lekha, out: &bodlano ipv6_thikana) -> bul {
+  dhoro bodlano tmp: Ipv6Addr = ipv6_zero();
+  dhoro r: bul = dns_resolve_aaaa(name, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net_bl_fill6(&tmp, out); }
+  ferot r;
+}
+kaj tls_klayent_notun() -> tls_klayent {
+  ferot tls_klayent { fd: 0 - 1, state: 0, ctx: 0, certbuf: 0, keybuf: 0 };
+}
+kaj tls_ocsp_niti_boshao(client: &bodlano tls_klayent, policy: songkhya) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_set_ocsp_policy(&bodlano tmp, policy);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_ocsp_niti(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: songkhya = tls_ocsp_policy(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_klayent_sartifiket_boshao(client: &bodlano tls_klayent, chain: &nijlekha, key: &nijlekha) -> bul {
+  dhoro bodlano en_chain: String = string_new();
+  jodi net_bl_to_en(chain, &bodlano en_chain) == mittha { ferot mittha; }
+  dhoro bodlano en_key: String = string_new();
+  jodi net_bl_to_en(key, &bodlano en_key) == mittha { ferot mittha; }
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_set_client_cert(&bodlano tmp, &en_chain, &en_key);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_klayent_sartifiket_fail_theke(client: &bodlano tls_klayent, cert_path: &lekha, key_path: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_set_client_cert_files(&bodlano tmp, cert_path, key_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_klayent_sartifiket_ache(client: &tls_klayent) -> bul {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_has_client_cert(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_klayent_sartifiket_muchho(client: &bodlano tls_klayent) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_clear_client_cert(&bodlano tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_seshon_ache(client: &tls_klayent) -> bul {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_has_session(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_seshon_blob(client: &tls_klayent, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_out: String = string_new();
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_session_blob(&tmp, &bodlano en_out);
+  bhule_jao(tmp);
+  jodi r == mittha { ferot mittha; }
+  ferot net_bl_from_en(&en_out, out);
+}
+kaj tls_seshon_boshao(client: &bodlano tls_klayent, blob: &nijlekha) -> bul {
+  dhoro bodlano en_blob: String = string_new();
+  jodi net_bl_to_en(blob, &bodlano en_blob) == mittha { ferot mittha; }
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_set_session(&bodlano tmp, &en_blob);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_seshon_muchho(client: &bodlano tls_klayent) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_clear_session(&bodlano tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog_ipv6(client: &bodlano tls_klayent, addr: &ipv6_thikana, port: songkhya, server_name: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  dhoro r: bul = tls_connect6(&bodlano tmp, &en_addr, port, server_name);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog_ipv6_ca(client: &bodlano tls_klayent, addr: &ipv6_thikana, port: songkhya, ca_path: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro en_addr: Ipv6Addr = net_bl_addr6(addr);
+  dhoro r: bul = tls_connect6_ca(&bodlano tmp, &en_addr, port, ca_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog(client: &bodlano tls_klayent, addr: &ipv4_thikana, port: songkhya, server_name: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
+  dhoro r: bul = tls_connect(&bodlano tmp, &en_addr, port, server_name);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_jog_ca(client: &bodlano tls_klayent, addr: &ipv4_thikana, port: songkhya, ca_path: &lekha) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
-  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro en_addr: Ipv4Addr = net_bl_addr(addr);
   dhoro r: bul = tls_connect_ca(&bodlano tmp, &en_addr, port, ca_path);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_jog_host(client: &bodlano tls_klayent, host: &lekha, port: songkhya) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: bul = tls_connect_host(&bodlano tmp, host, port);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_jog_host_ca(client: &bodlano tls_klayent, host: &lekha, port: songkhya, ca_path: &lekha) -> bul {
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: bul = tls_connect_host_ca(&bodlano tmp, host, port, ca_path);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_pathao(client: &tls_klayent, data: &lekha) -> folafol<songkhya, songkhya> {
-  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: folafol<songkhya, songkhya> = tls_send(&tmp, data);
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_byte_pathao(client: &tls_klayent, data: &nijlekha) -> folafol<songkhya, songkhya> {
   dhoro bodlano en_data: String = string_new();
-  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
-  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  jodi net_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: folafol<songkhya, songkhya> = tls_send_bytes(&tmp, &en_data);
   bhule_jao(tmp);
   ferot r;
 }
 kaj tls_nao(client: &bodlano tls_klayent, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
   dhoro bodlano en_out: String = string_new();
-  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: folafol<songkhya, songkhya> = tls_recv(&bodlano tmp, &bodlano en_out, max);
-  client.fd = tmp.fd;
-  client.state = tmp.state;
-  client.ctx = tmp.ctx;
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
   bhule_jao(tmp);
-  jodi net47_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
+  jodi net_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
   ferot r;
 }
 kaj tls_bhul(client: &tls_klayent) -> songkhya {
-  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx };
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: songkhya = tls_error(&tmp);
   bhule_jao(tmp);
   ferot r;
 }
+kaj tls_shongskoron(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: songkhya = tls_negotiated_version(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_syut(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: songkhya = tls_negotiated_suite(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_grup(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: songkhya = tls_negotiated_group(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_abar_shuru(client: &tls_klayent) -> bul {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_resumed(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_shotorkota(client: &tls_klayent) -> songkhya {
+  dhoro tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: songkhya = tls_alert(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_bondho(client: &bodlano tls_klayent) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_close(&bodlano tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_mukto(client: &bodlano tls_klayent) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_dispose(&bodlano tmp);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
 bastobayon FeleDao jonno tls_klayent {
-  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tls_bondho(ami); ferot 0; }
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tls_mukto(ami); ferot 0; }
 }

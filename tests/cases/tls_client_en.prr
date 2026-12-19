@@ -1,0 +1,29 @@
+use std;
+// verified TLS 1.3 session API surface (offline checks;
+// real handshake against a TLS server runs in tests/run.sh).
+fn main() -> i64 {
+  if tls_supported() == false { return 1; }
+  let mut client: TlsClient = tls_client_new();
+  let loopback: Ipv4Addr = ipv4_new(127, 0, 0, 1);
+  // send/recv before connect are errors, not plaintext fallback
+  let s1: Result<i64, i64> = tls_send(&client, "hello");
+  match s1 {
+    Ok(n) => { return 2; },
+    Err(e) => { }
+  }
+  let mut out: String = string_new();
+  let r1: Result<i64, i64> = tls_recv(&mut client, &mut out, 64);
+  match r1 {
+    Ok(n) => { return 3; },
+    Err(e) => { }
+  }
+  // connect to a closed port fails closed
+  if tls_connect(&mut client, &loopback, 1, "example.com") == true { return 4; }
+  // missing CA file fails before any socket use
+  if tls_connect_ca(&mut client, &loopback, 443, "/nonexistent/ca.pem") == true { return 5; }
+  if tls_connect_host_ca(&mut client, "example.com", 443, "/nonexistent/ca.pem") == true { return 6; }
+  if tls_close(&mut client) == false { return 7; }
+  // close is idempotent, client reusable after failure
+  if tls_close(&mut client) == false { return 8; }
+  return 42;
+}
