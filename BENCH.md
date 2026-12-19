@@ -1239,3 +1239,22 @@ single-binary 12.2ms vs gcc 84.3ms; stage1 self
 single-binary 1582ms. Certificate is a checked fact trace,
 not a compiler proof (SOUNDNESS.md §8); 1.0 verdict
 NOT_READY unchanged.
+
+Prebuilt multi-target + Ed25519 signing (2026-12-19): five-target
+.prlib publish (x86_64-linux-elf/aarch64-linux/wasm32/
+x86_64-windows/x86_64-macos), target-lib library mode,
+extract/keygen, Ed25519 public-key signing/verify (legacy HMAC
+accepted), per-target lock pins, local+HTTP add-to-existing and
+sign-later per target. Suite 1221/1221, stage2==stage3
+byte-identical (in suite). bench.sh median-of-21 vs gcc -O2,
+spawn included: stage0 ratios fib/matrix/sort/primes/stdlib/
+threads/async/float 0.929/0.858/1.003/0.905/1.029/0.908/
+0.452/0.940, geomean 0.856x; stage1 1.015/0.905/0.959/0.849/
+0.974/0.907/0.555/0.938, geomean 0.875x. Per-bench crossings
+remain (stage0 sort/stdlib, stage1 fib this run; no per-bench
+or per-run claim). Compile fib single-binary 10.2ms vs gcc
+108.5ms; stage1 self single-binary 2017ms (compiler grew:
+ed25519 + target library mode + multi-target registry).
+Non-native artifacts not run-verified on real ARM/Windows/
+macOS hardware; Ed25519 not constant-time; 1.0 verdict
+NOT_READY unchanged.

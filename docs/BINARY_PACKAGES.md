@@ -1,8 +1,12 @@
 # Binary packages (`.prlib`) — design
 
-Status: **implemented** (Phase A + Phase B:
-own ET_REL/linker, generics/struct/enum/trait partition,
-lockfile pin + external HMAC signature, HTTP prebuilt).
+Status: **implemented** (own ET_REL/linker,
+generics/struct/enum/trait partition, multi-target artifacts
+for x86_64-linux-elf/aarch64-linux/wasm32/x86_64-windows/
+x86_64-macos, per-target lockfile pins, external Ed25519
+(preferred) or legacy HMAC signatures, HTTP prebuilt
+publish/download/add-to-existing/sign-later per target,
+`inspect`/`extract`/`keygen`).
 This document is the original design; where it differs
 from LANGUAGE.md §9 / README, those describe the shipped
 behaviour (notably: signature is external metadata, not a
@@ -396,7 +400,8 @@ the source tree checksum that existing locks pin:
  `GET|PUT /packages/<name>/<version>/files/<rel>` — `reg_safe_rel`
  already accepts this shape — plus `meta` gaining optional lines
  `prlib.<target>.abi=<n>`, `prlib.<target>.checksum=sha256:<hex>`,
- `prlib.<target>.signature=hmac-sha256:<hex>|"-"`,
+ `prlib.<target>.signature=ed25519:<pubhex>:<sighex>|
+ hmac-sha256:<hex>|"-"`,
  `prlib.<target>.yanked=0|1`, and `GET /index/<name>` lines
  gaining trailing `prlib:<target>:abi<n>:<checksum>` fields.
  Old clients ignore unknown meta/index fields (they parse by key
@@ -437,7 +442,9 @@ signature = "hmac-sha256:<source signature>"
 prebuilt_target = "x86_64-linux-elf"
 prebuilt_abi = "1"
 prebuilt_checksum = "sha256:<whole-.prlib checksum>"
-prebuilt_signature = "hmac-sha256:<prlib signature>"
+prebuilt_signature = "ed25519:<pubhex>:<sighex>"
+prebuilt_wasm32_checksum = "sha256:<whole-.prlib checksum>"
+prebuilt_wasm32_signature = "ed25519:<pubhex>:<sighex>"
 prebuilt_compiler = "0.7.0"
 dependencies = ["bar 1.0.0"]
 ```
@@ -730,16 +737,27 @@ build exit-42 cases, tamper rejection, trilingual commands) and
 
 ---
 
-## 11. Summary of limits (to be copied into LANGUAGE.md when built)
+## 11. Summary of limits (shipped behaviour: LANGUAGE.md §9)
 
 Prebuilt packages are an optimisation over source packages, never
-a replacement: source always publishes and vendors; selection is
-exact target + ABI or it falls back; v1 target is
-`x86_64-linux-elf` only; generic/inline/const/macro items still
-compile from source in the consumer; async/closure/dyn exports
-are not prebuilt in v1; Phase A consumption needs `cc`, Phase B
-(own relocatable linker) removes that; signing is HMAC
-shared-secret with the same limits as source signing; a prebuilt
-body is not re-checked by the consumer's compiler — checksum,
-signature, source-binding, and reproducibility are the mitigations,
-and `--prebuilt=never` is always available.
+a replacement: source always publishes and vendors; native
+selection is exact target + ABI or it falls back. Targets:
+x86_64-linux-elf (native ET_REL, consumer-linked),
+aarch64-linux (asm text), wasm32 (module exporting every fn),
+x86_64-windows (PE32+ DLL), x86_64-macos (Mach-O dylib);
+non-native artifacts carry subset-backend library code and
+subset-ineligible libraries publish native only with per-target
+skip notes. Generic/inline/const/macro templates still compile
+consumer-side. Signing is Ed25519 full form
+(`ed25519:<pubhex>:<sighex>`, seed via `--sign-seed`/
+`PIRBABA_ED25519_SEED`, trusted pubkey via `--verify-pubkey`/
+`PIRBABA_ED25519_PUBKEY`) with legacy HMAC accepted; the
+Ed25519 implementation is not constant-time and there is no
+key distribution/revocation. Non-native artifacts are not
+run-verified on real ARM/Windows/macOS hardware; DLL/dylib are
+unsigned with no code signature, relocations or unwind info;
+overflow traps exit 101 in the host process (wasm traps; wasm
+overflow wraps). Stage0 is source-only. A prebuilt body is not
+re-checked by the consumer's compiler — checksum, signature,
+source-binding and reproducibility are the mitigations, and
+`--prebuilt=never` is always available.

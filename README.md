@@ -118,11 +118,16 @@ One binary, trilingual CLI (`build`/`banao`/`বানাও`, …):
 `pirbaba.toml` manifest with dependencies (semver requirements or
 path dependencies), a lockfile with SHA-256 pins, vendoring, and
 local or HTTP(S) registries: `add`, `fetch`, `publish`, `update`,
-`yank`, `owners`. Libraries can publish a **prebuilt binary
-artifact** (`.prlib`): consumers link the compiled object directly
-without recompiling the library source, verified against ABI,
-target, checksum and signature pins, with source fallback on any
-mismatch. Design: `docs/BINARY_PACKAGES.md`.
+`yank`, `owners`, `inspect`, `extract`, `keygen`. Libraries can
+publish **prebuilt binary artifacts** (`.prlib`) for
+x86_64-linux-elf (linked directly by consumers, no library-source
+recompilation), aarch64-linux (asm), wasm32, x86_64-windows (DLL)
+and x86_64-macos (dylib); subset-ineligible targets are skipped
+with a note. Artifacts and packages are signed with Ed25519
+(`--sign-seed`/`PIRBABA_ED25519_SEED`, verified against
+`--verify-pubkey`/`PIRBABA_ED25519_PUBKEY`; legacy HMAC still
+accepted), pinned in the lockfile per target, with source
+fallback on mismatch. Design: `docs/BINARY_PACKAGES.md`.
 
 ## Repository layout
 

@@ -973,6 +973,12 @@ checked at cleanup-generation point, not the panic point.
  `[registry] path`, else `PIRBABA_REGISTRY`, else
  `.pirbaba-registry`), `--sign-key|--shakkhor_chabi|
  --স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`),
+ `--sign-seed|--shakkhor_bij|--স্বাক্ষর_বীজ <hex>` (else
+ `PIRBABA_ED25519_SEED`), `--verify-pubkey|--jachai_chabi|
+ --যাচাই_চাবি <hex>` (else `PIRBABA_ED25519_PUBKEY`),
+ `keygen|chabi_banao|চাবি_বানাও` prints a fresh Ed25519
+ seed (secret) + pubkey, `inspect|dekho|দেখো <file.prlib>`
+ and `extract|ber_koro|বের_করো <file.prlib> [out]`,
  `--token|--gopon_chinho|--টোকেন <token>` (else
  `PIRBABA_REGISTRY_TOKEN`) and `--user|--byaboharkari|
  --ব্যবহারকারী <user>` (else `PIRBABA_REGISTRY_USER`).
@@ -1013,27 +1019,49 @@ checked at cleanup-generation point, not the panic point.
  there. Immutable versions,
  highest-satisfying resolution (transitive, one version per
  name), `pirbaba.lock` with sha256 tree checksums, fetch into
- `vendor/<name>/`, checksum-verified. Signing: publish with a
- key writes HMAC-SHA256 signature metadata over
- name/version/tree-checksum (`.pirbaba-signature` locally,
- `signature=` in HTTP meta, recorded in the lock); fetch/add
- verify when a key is present, tamper or wrong key rejects;
- unsigned legacy packages still work and are reported as
- unsigned, signed-without-key as unverified. Yanked versions
+ `vendor/<name>/`, checksum-verified. Signing: publish with an
+ Ed25519 seed (preferred) or HMAC key writes signature
+ metadata over name/version/tree-checksum
+ (`.pirbaba-signature` locally, `signature=` in HTTP meta,
+ recorded in the lock), in full form
+ `ed25519:<pubkey-hex>:<sig-hex>` or legacy
+ `hmac-sha256:<hex>` (bare HMAC hex is normalized on read).
+ Fetch/add/build verify Ed25519 cryptographically; a
+ configured trusted pubkey must match the embedded pubkey,
+ so a wrong pubkey rejects. HMAC verifies when a key is
+ present; tamper or wrong key rejects. Unsigned legacy
+ packages still work and are reported as unsigned,
+ HMAC-signed-without-key as unverified. The Ed25519
+ implementation is not constant-time. Yanked versions
  (`.pirbaba-yanked` locally, meta/index flag over HTTP) are
  excluded from new resolution but an existing lock still
  fetches them. `build|run|test|check` auto-fetch;
  `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
  compilers. Publish requires library entry `src/lib.prr`.
- Binary reusable libraries (Phase A, Phase B):
- `publish --prebuilt` stores
- `prebuilt/x86_64-linux-elf-abi1.prlib`
- (META/IFACE/SYMS/OBJ, footer SHA-256) beside the source, so
- a consumer with exact target/ABI/compiler match links the
- binary object without recompiling library source; mismatch
- falls back to source (`--prebuilt=auto|never|always`,
- trilingual; `inspect` prints metadata + whole-file checksum
- + signature). Partition: struct/enum/trait definitions and
+ Binary reusable libraries:
+ `publish --prebuilt` stores one `.prlib` per eligible
+ target beside the source (META/IFACE/SYMS/OBJ, footer
+ SHA-256): `prebuilt/x86_64-linux-elf-abi1.prlib` (native
+ ET_REL, linked by the consumer with no library-source
+ recompilation on exact target/ABI/compiler match),
+ `prebuilt/aarch64-linux-abi1.prlib` (ARM64 asm text),
+ `prebuilt/wasm32-abi1.prlib` (wasm module exporting every
+ fn), `prebuilt/x86_64-windows-abi1.prlib` (PE32+ DLL) and
+ `prebuilt/x86_64-macos-abi1.prlib` (Mach-O dylib).
+ Non-native artifacts carry subset-backend library code
+ (`build --target-lib|--lokkho-lib|--লক্ষ্য-লিব
+ arm64|wasm|windows|macos` builds one directly); a library
+ whose surface is subset-ineligible (e.g. `&str`/`f64`)
+ publishes the native artifact only, with a per-target
+ skip note, never a partial artifact. Mismatch falls back
+ to source (`--prebuilt=auto|never|always`, trilingual;
+ `never` also copies no non-native artifacts; native
+ fallback still copies valid non-native artifacts to
+ `vendor/<name>/prebuilt/`). `inspect` prints metadata +
+ whole-file checksum + signature; `extract` writes the OBJ
+ section (`.o`/`.s`/`.wasm`/`.dll`/`.dylib`) for direct
+ reuse with the target toolchain. Partition:
+ struct/enum/trait definitions and
  generic/inline/const/macro templates go verbatim into IFACE
  (monomorphized consumer-side); concrete `fn` bodies and
  concrete impl methods (inherent/trait/enum/Drop, associated
@@ -1043,24 +1071,33 @@ checked at cleanup-generation point, not the panic point.
  `extern`/`decl`/`mod` items and private helpers referenced
  from templates are ineligible (source-only honest error).
  Own ET_REL emitter + linker: publish and consume need no
- `cc`. Lockfile pins `prebuilt_target/abi/checksum`
- (whole-file SHA-256)`/signature/compiler` when a valid
- artifact resolves; pin mismatch is reason 8 (explicit fetch
- hard-errors, auto build falls back). Artifact signature is
- external HMAC-SHA256 metadata (local `.prlib.signature`
- sidecar, HTTP `prlib.*` meta, lock `prebuilt_signature`;
- signed/unsigned artifact bytes identical; shared-secret
- only, trust-on-first-use). HTTP registry carries prebuilt
- publish/download, add-prebuilt-to-existing-version and
- sign-later (`prebuilt-meta`/`prebuilt-complete` endpoints).
- Stage0 always uses source; x86_64-linux-elf ABI1 only.
+ `cc`. Lockfile pins native `prebuilt_target/abi/checksum`
+ (whole-file SHA-256)`/signature/compiler` plus per-target
+ `prebuilt_<target>_target/abi/checksum/signature/compiler`
+ when valid artifacts resolve; pin mismatch is reason 8
+ (explicit fetch hard-errors, auto build falls back).
+ Artifact signatures are external metadata (local
+ `.prlib.signature` sidecar, HTTP `prlib.<target>.*` meta,
+ lock pins; signed/unsigned artifact bytes identical),
+ Ed25519 full form preferred, legacy HMAC accepted.
+ Add-prebuilt-to-existing-version and sign-later work per
+ target, locally and over HTTP (`prebuilt-meta`/
+ `prebuilt-complete` endpoints): absent targets are added,
+ unsigned targets can be signed later, signed targets and
+ checksums are immutable. Stage0 always uses source.
+ Non-native artifacts are not run-verified on real
+ ARM/Windows/macOS hardware (parsers/linkers/disassembly,
+ Node wasm execution, x86 code execution on Linux); the
+ DLL/dylib are unsigned, with no code signature, no
+ relocations and no unwind info; overflow traps exit 101
+ in the host process (wasm traps; wasm overflow wraps).
  Limits: native TLS is TLS 1.3 + TLS 1.2 (above);
  plain HTTP has no DNS beyond localhost/dotted IPv4, auth
  is a single bearer token + declared user (no account
  system, token issuance/rotation, or per-user read ACLs in
  the client; servers decide), not crates.io-compatible,
- HMAC shared-secret signing only (no public-key signatures
- or key distribution), no multi-version graph, no build
+ Ed25519 public-key signing (not constant-time, no key
+ distribution/revocation), no multi-version graph, no build
  scripts/features/workspaces.
 
 ## 10. Diagnostics
@@ -1108,7 +1145,7 @@ is a breaking change under `STABILITY.md`.
  cancellation/select is deep-cancel + select2/3/4 with no
  user poll API (§8a), package registry HTTPS is native
  TLS 1.3 one-suite (§9) with bearer-token
- auth/owners and HMAC-only signing,
+ auth/owners and Ed25519/HMAC signing,
  ARM64 not run-verified (no qemu
  on the dev VM), Windows/macOS header-verified only (not run),
  target subset lacks most of the language.

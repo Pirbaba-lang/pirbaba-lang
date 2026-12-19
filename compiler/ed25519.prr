@@ -1,0 +1,650 @@
+// Pirbaba compiler module: ed25519 (spliced by compiler/main.prr
+// between registry and prebuilt; std/crypto.prr is already spliced
+// via use tls, so crypto_init / crypto_sha512 / crypto_hash_init /
+// crypto_hash_update / crypto_hash_final are available).
+//
+// Ed25519 sign + verify, RFC 8032 (pure Ed25519, not ph/ctx).
+//
+// API (all buffers are raw pointers, lengths in bytes):
+//   ed25519_pubkey(ctx, seed32, out32)          -> 0
+//   ed25519_sign(ctx, seed32, msg, mlen, out64) -> 0
+//   ed25519_verify(ctx, pub32, msg, mlen, sig64)-> 1 valid, 0 invalid
+// seed is the 32-byte RFC 8032 secret seed (not an expanded key).
+// mlen may be 0. msg/pub/sig/seed/out must not alias ctx, and out
+// must not alias seed/msg. NOT reentrant: one ctx per thread, and
+// a call overwrites the whole ctx scratch (see below).
+//
+// ctx: caller-provided scratch of >= 278528 bytes:
+//   ctx + 0      .. ctx + 262143  crypto sub-ctx; crypto_init is
+//                                 run on it at every public call,
+//                                 so the caller need not init it
+//                                 (and must not expect crypto state
+//                                 in ctx to survive an ed25519 call)
+//   ctx + 262144 .. ctx + 278527  ed25519 scratch (16384 bytes:
+//                                 fe slots, points, byte buffers)
+// No globals, no allocation, no fixed addresses: ctx offsets only.
+//
+// Method: field mod p = 2^255 - 19, radix 2^26, 10 limbs, always
+// canonical (0 <= x < p, limbs < 2^26) after every op. Products
+// are schoolbook into a 20-limb buffer (each partial sum < 2^55,
+// far below the i64 overflow trap), folded with 2^260 = 608 and
+// 2^255 = 19 (mod p). Extended twisted-Edwards coordinates
+// (X, Y, Z, T), a = -1, unified addition (Hisil et al.), so the
+// same formula doubles. d = -121665/121666 and I = sqrt(-1) are
+// derived at setup by exponentiation, not hardcoded limbs; the
+// base point is decoded from its canonical encoding 0x58 0x66.. .
+// Scalars are reduced mod L = 2^252 + 2774231777737235353585193
+// 7790883648493 by a bit-serial double-and-subtract; S = r + k*a
+// mod L by double-and-add over the clamped a. Hashing streams
+// through crypto_hash_* so msg is never copied and mlen is
+// unbounded by ctx (SHA-512 input limit of std/crypto applies).
+//
+// Verify is the cofactorless equation [S]B = R + [k]A with
+// k = SHA-512(R_enc || A_enc || msg) mod L over the encodings as
+// transmitted. Stricter than RFC 8032 / ZIP 215 in two ways:
+// non-canonical y (>= p) in A or R is rejected, x = 0 with the
+// sign bit set is rejected, S >= L is rejected, and small-order
+// A or R ([8]P = identity, incl. identity itself) is rejected.
+// Honest signatures are unaffected. Point equality is projective
+// (X1*Z2 == X2*Z1 and Y1*Z2 == Y2*Z1), no re-encoding.
+//
+// Honest limits: NOT constant-time. Scalar multiplication always
+// does add+double per bit and selects the result arithmetically
+// (no secret-dependent branch or table lookup there, and the
+// S = r + k*a loop selects arithmetically too), but field
+// add/sub/mul finish with data-dependent conditional subtractions
+// and limb compares exit early, exponentiation branches on the
+// (public) exponent bits, decode branches on public data, and
+// SHA-512 is whatever std/crypto does. Treat timing as leaking
+// some secret-dependent information; do not expose signing to a
+// fine-grained timing adversary. Secret scratch (expanded a,
+// prefix, r, k) is wiped before sign/pubkey return, best effort
+// only (copies may remain in crypto ctx hash state / registers).
+// No key generation (caller supplies the seed from a CSPRNG),
+// no Ed25519ph/ctx, no batch verify.
+
+// ---- ctx layout helpers ----
+// fe slot i (128 bytes, 10 limbs used): 0 p, 1 d, 2 2d, 3 I,
+// 4 L, 5..13 + 16..18 point-add/decode temps, 14/15 pow internals,
+// 19..22 encode/compare temps, 23..26 scalar temps.
+// point idx (512 bytes, X/Y/Z/T fe at +0/128/256/384):
+// 0 scalarmult acc, 1 scalarmult add tmp, 2 A / mul out,
+// 3 R point, 4 LHS / small-order tmp, 5 base / RHS.
+// byte buffers from edb+8192: hash 8192, hash2 8256, a 8320,
+// prefix 8352, r 8384, k 8416, pub 8448, R 8480, exp 8512,
+// tmp 8544 (64), prod 8608 (20 limbs), limb tmp 8864.
+unsafe fn ed_base(ctx: i64) -> i64 { return ctx + 262144; }
+unsafe fn ed_fe(ctx: i64, i: i64) -> i64 { return ctx + 262144 + i * 128; }
+unsafe fn ed_pt(ctx: i64, i: i64) -> i64 { return ctx + 262144 + 4096 + i * 512; }
+unsafe fn ed_buf(ctx: i64, off: i64) -> i64 { return ctx + 262144 + off; }
+
+unsafe fn ed_pow2(i: i64) -> i64 {
+  let mut r: i64 = 1;
+  let mut j: i64 = 0;
+  while j < i { r = r * 2; j = j + 1; }
+  return r;
+}
+unsafe fn ed_bit(buf: i64, i: i64) -> i64 {
+  return load8(buf, i / 8) / ed_pow2(i % 8) % 2;
+}
+unsafe fn ed_copy(dst: i64, src: i64, n: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < n { store8(dst, i, load8(src, i)); i = i + 1; }
+  return 1;
+}
+unsafe fn ed_wipe(buf: i64, n: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < n { store8(buf, i, 0); i = i + 1; }
+  return 1;
+}
+unsafe fn ed_hexval(c: i64) -> i64 {
+  if c >= 97 { return c - 87; }
+  if c >= 65 { return c - 55; }
+  return c - 48;
+}
+
+// ---- 10-limb radix-2^26 helpers (field and scalar share these) ----
+unsafe fn ed_limbs_zero(a: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 10 { store64(a, i, 0); i = i + 1; }
+  return 1;
+}
+unsafe fn ed_limbs_copy(dst: i64, src: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 10 { store64(dst, i, load64(src, i)); i = i + 1; }
+  return 1;
+}
+unsafe fn ed_limbs_cmp(a: i64, b: i64) -> i64 {
+  let mut i: i64 = 9;
+  while i >= 0 {
+    if load64(a, i) > load64(b, i) { return 1; }
+    if load64(a, i) < load64(b, i) { return 0 - 1; }
+    i = i - 1;
+  }
+  return 0;
+}
+// dst = a - b, requires a >= b (limb-normalized inputs).
+unsafe fn ed_limbs_sub(dst: i64, a: i64, b: i64) -> i64 {
+  let mut borrow: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 {
+    let mut t: i64 = load64(a, i) - load64(b, i) - borrow;
+    if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
+    store64(dst, i, t);
+    i = i + 1;
+  }
+  return 1;
+}
+// dst = a + b with carry propagation; final carry discarded
+// (callers keep the sum < 2^260).
+unsafe fn ed_limbs_add_raw(dst: i64, a: i64, b: i64) -> i64 {
+  let mut carry: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 {
+    let t: i64 = load64(a, i) + load64(b, i) + carry;
+    store64(dst, i, t % 67108864);
+    carry = t / 67108864;
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn ed_fe_iszero(a: i64) -> i64 {
+  let mut acc: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 { acc = acc + load64(a, i); i = i + 1; }
+  if acc == 0 { return 1; }
+  return 0;
+}
+unsafe fn ed_fe_set(dst: i64, v: i64) -> i64 {
+  let z: i64 = ed_limbs_zero(dst);
+  store64(dst, 0, v);
+  return 1;
+}
+// 32 little-endian bytes -> limbs (value < 2^256; canonicality
+// against p or L is the caller's check).
+unsafe fn ed_fe_from_bytes(dst: i64, buf: i64) -> i64 {
+  let z: i64 = ed_limbs_zero(dst);
+  let mut i: i64 = 31;
+  while i >= 0 {
+    let mut carry: i64 = load8(buf, i);
+    let mut j: i64 = 0;
+    while j < 10 {
+      let t: i64 = load64(dst, j) * 256 + carry;
+      store64(dst, j, t % 67108864);
+      carry = t / 67108864;
+      j = j + 1;
+    }
+    i = i - 1;
+  }
+  return 1;
+}
+unsafe fn ed_fe_to_bytes(ctx: i64, buf: i64, src: i64) -> i64 {
+  let tb: i64 = ed_buf(ctx, 8864);
+  let c: i64 = ed_limbs_copy(tb, src);
+  let mut i: i64 = 0;
+  while i < 32 {
+    store8(buf, i, load64(tb, 0) % 256);
+    let mut j: i64 = 0;
+    while j < 9 {
+      store64(tb, j, load64(tb, j) / 256
+        + (load64(tb, j + 1) % 256) * 262144);
+      j = j + 1;
+    }
+    store64(tb, 9, load64(tb, 9) / 256);
+    i = i + 1;
+  }
+  return 1;
+}
+
+// ---- field arithmetic mod p (slot 0), canonical in/out ----
+unsafe fn ed_fe_add(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
+  let r: i64 = ed_limbs_add_raw(dst, a, b);
+  if ed_limbs_cmp(dst, ed_fe(ctx, 0)) >= 0 {
+    let s: i64 = ed_limbs_sub(dst, dst, ed_fe(ctx, 0));
+  }
+  return 1;
+}
+unsafe fn ed_fe_sub(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
+  let mut borrow: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 10 {
+    let mut t: i64 = load64(a, i) - load64(b, i) - borrow;
+    if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
+    store64(dst, i, t);
+    i = i + 1;
+  }
+  if borrow == 1 {
+    let r: i64 = ed_limbs_add_raw(dst, dst, ed_fe(ctx, 0));
+  }
+  return 1;
+}
+unsafe fn ed_fe_neg(ctx: i64, dst: i64, a: i64) -> i64 {
+  let s: i64 = ed_limbs_sub(dst, ed_fe(ctx, 0), a);
+  if ed_fe_iszero(a) == 1 { let z: i64 = ed_limbs_zero(dst); }
+  return 1;
+}
+// dst = a * b mod p. dst may alias a or b (product is fully
+// formed in the ctx prod buffer before dst is written).
+unsafe fn ed_fe_mul(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
+  let prod: i64 = ed_buf(ctx, 8608);
+  let mut i: i64 = 0;
+  while i < 20 { store64(prod, i, 0); i = i + 1; }
+  i = 0;
+  while i < 10 {
+    let ai: i64 = load64(a, i);
+    let mut j: i64 = 0;
+    while j < 10 {
+      store64(prod, i + j, load64(prod, i + j) + ai * load64(b, j));
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  // normalize limbs 0..18, carry into 19 (each sum < 2^55)
+  i = 0;
+  while i < 19 {
+    let c: i64 = load64(prod, i) / 67108864;
+    store64(prod, i, load64(prod, i) % 67108864);
+    store64(prod, i + 1, load64(prod, i + 1) + c);
+    i = i + 1;
+  }
+  // fold limbs 19..10 down: 2^260 = 608 (mod p)
+  i = 19;
+  while i >= 10 {
+    store64(prod, i - 10, load64(prod, i - 10) + load64(prod, i) * 608);
+    i = i - 1;
+  }
+  // carry-propagate 0..9, folding any carry out of limb 9
+  // (value strictly decreases each round; at most 2 rounds)
+  let mut carry_out: i64 = 1;
+  while carry_out != 0 {
+    let mut carry: i64 = 0;
+    i = 0;
+    while i < 10 {
+      let t: i64 = load64(prod, i) + carry;
+      store64(prod, i, t % 67108864);
+      carry = t / 67108864;
+      i = i + 1;
+    }
+    carry_out = carry;
+    if carry_out != 0 {
+      store64(prod, 0, load64(prod, 0) + carry_out * 608);
+    }
+  }
+  // value < 2^260 now; fold bits >= 255: 2^255 = 19 (mod p),
+  // leaving value < 2^255 + 608 < p + 627
+  let excess: i64 = load64(prod, 9) / 2097152;
+  store64(prod, 9, load64(prod, 9) % 2097152);
+  store64(prod, 0, load64(prod, 0) + excess * 19);
+  let mut carry2: i64 = 0;
+  i = 0;
+  while i < 10 {
+    let t: i64 = load64(prod, i) + carry2;
+    store64(prod, i, t % 67108864);
+    carry2 = t / 67108864;
+    i = i + 1;
+  }
+  let cp: i64 = ed_limbs_copy(dst, prod);
+  if ed_limbs_cmp(dst, ed_fe(ctx, 0)) >= 0 {
+    let s: i64 = ed_limbs_sub(dst, dst, ed_fe(ctx, 0));
+  }
+  return 1;
+}
+// dst = base^exp, exp 32 little-endian bytes, bits 254..0.
+// dst/base must not be fe slots 14/15 (pow internals).
+// Branches on exponent bits: only public exponents are used.
+unsafe fn ed_fe_pow(ctx: i64, dst: i64, base: i64, exp: i64) -> i64 {
+  let bc: i64 = ed_limbs_copy(ed_fe(ctx, 14), base);
+  let one: i64 = ed_fe_set(ed_fe(ctx, 15), 1);
+  let mut i: i64 = 254;
+  while i >= 0 {
+    let sq: i64 = ed_fe_mul(ctx, ed_fe(ctx, 15), ed_fe(ctx, 15), ed_fe(ctx, 15));
+    if ed_bit(exp, i) == 1 {
+      let mu: i64 = ed_fe_mul(ctx, ed_fe(ctx, 15), ed_fe(ctx, 15), ed_fe(ctx, 14));
+    }
+    i = i - 1;
+  }
+  let cp: i64 = ed_limbs_copy(dst, ed_fe(ctx, 15));
+  return 1;
+}
+// dst = a^(p-2); a = 0 yields 0 (callers reject that case by
+// construction: decode checks the sqrt equation afterwards).
+unsafe fn ed_fe_inv(ctx: i64, dst: i64, a: i64) -> i64 {
+  let exp: i64 = ed_buf(ctx, 8512);
+  store8(exp, 0, 235);
+  let mut i: i64 = 1;
+  while i < 31 { store8(exp, i, 255); i = i + 1; }
+  store8(exp, 31, 127);
+  return ed_fe_pow(ctx, dst, a, exp);
+}
+
+// Build p, L, d, 2d, I into fe slots 0..4. Run after crypto_init
+// at every public call (ctx may be fresh or reused).
+unsafe fn ed_setup(ctx: i64) -> i64 {
+  let tmp: i64 = ed_buf(ctx, 8544);
+  // p = 2^255 - 19, little-endian bytes ed ff..ff 7f
+  store8(tmp, 0, 237);
+  let mut i: i64 = 1;
+  while i < 31 { store8(tmp, i, 255); i = i + 1; }
+  store8(tmp, 31, 127);
+  let fp: i64 = ed_fe_from_bytes(ed_fe(ctx, 0), tmp);
+  // L from its big-endian hex, reversed into little-endian
+  let lh: &str = "1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed";
+  let lp: i64 = str_ptr(lh);
+  i = 0;
+  while i < 32 {
+    let hi: i64 = ed_hexval(load8(lp, i * 2));
+    let lo: i64 = ed_hexval(load8(lp, i * 2 + 1));
+    store8(tmp + 32, 31 - i, hi * 16 + lo);
+    i = i + 1;
+  }
+  let fl: i64 = ed_fe_from_bytes(ed_fe(ctx, 4), tmp + 32);
+  // d = -121665 / 121666 mod p, 2d in slot 2
+  let s1: i64 = ed_fe_set(ed_fe(ctx, 13), 121666);
+  let iv: i64 = ed_fe_inv(ctx, ed_fe(ctx, 13), ed_fe(ctx, 13));
+  let s2: i64 = ed_fe_set(ed_fe(ctx, 16), 121665);
+  let mu: i64 = ed_fe_mul(ctx, ed_fe(ctx, 1), ed_fe(ctx, 16), ed_fe(ctx, 13));
+  let ng: i64 = ed_fe_neg(ctx, ed_fe(ctx, 1), ed_fe(ctx, 1));
+  let d2: i64 = ed_fe_add(ctx, ed_fe(ctx, 2), ed_fe(ctx, 1), ed_fe(ctx, 1));
+  // I = 2^((p-1)/4) = sqrt(-1); exponent 2^253 - 5, bytes fb ff..ff 1f
+  let exp: i64 = ed_buf(ctx, 8512);
+  store8(exp, 0, 251);
+  i = 1;
+  while i < 31 { store8(exp, i, 255); i = i + 1; }
+  store8(exp, 31, 31);
+  let s3: i64 = ed_fe_set(ed_fe(ctx, 13), 2);
+  let pw: i64 = ed_fe_pow(ctx, ed_fe(ctx, 3), ed_fe(ctx, 13), exp);
+  return 1;
+}
+
+// ---- points (extended coordinates) ----
+unsafe fn ed_pt_identity(pt: i64) -> i64 {
+  let a: i64 = ed_fe_set(pt, 0);
+  let b: i64 = ed_fe_set(pt + 128, 1);
+  let c: i64 = ed_fe_set(pt + 256, 1);
+  let d: i64 = ed_fe_set(pt + 384, 0);
+  return 1;
+}
+unsafe fn ed_pt_copy(dst: i64, src: i64) -> i64 {
+  let a: i64 = ed_limbs_copy(dst, src);
+  let b: i64 = ed_limbs_copy(dst + 128, src + 128);
+  let c: i64 = ed_limbs_copy(dst + 256, src + 256);
+  let d: i64 = ed_limbs_copy(dst + 384, src + 384);
+  return 1;
+}
+// out = P + Q (unified, also doubles). out may alias P or Q:
+// all inputs are consumed into temps before out is written.
+unsafe fn ed_pt_add(ctx: i64, out: i64, p: i64, q: i64) -> i64 {
+  let a1: i64 = ed_fe_sub(ctx, ed_fe(ctx, 13), p + 128, p);
+  let a2: i64 = ed_fe_sub(ctx, ed_fe(ctx, 16), q + 128, q);
+  let a3: i64 = ed_fe_mul(ctx, ed_fe(ctx, 5), ed_fe(ctx, 13), ed_fe(ctx, 16));
+  let b1: i64 = ed_fe_add(ctx, ed_fe(ctx, 13), p + 128, p);
+  let b2: i64 = ed_fe_add(ctx, ed_fe(ctx, 16), q + 128, q);
+  let b3: i64 = ed_fe_mul(ctx, ed_fe(ctx, 6), ed_fe(ctx, 13), ed_fe(ctx, 16));
+  let c1: i64 = ed_fe_mul(ctx, ed_fe(ctx, 13), p + 384, q + 384);
+  let c2: i64 = ed_fe_mul(ctx, ed_fe(ctx, 7), ed_fe(ctx, 13), ed_fe(ctx, 2));
+  let d1: i64 = ed_fe_mul(ctx, ed_fe(ctx, 13), p + 256, q + 256);
+  let d2: i64 = ed_fe_add(ctx, ed_fe(ctx, 8), ed_fe(ctx, 13), ed_fe(ctx, 13));
+  let e1: i64 = ed_fe_sub(ctx, ed_fe(ctx, 9), ed_fe(ctx, 6), ed_fe(ctx, 5));
+  let f1: i64 = ed_fe_sub(ctx, ed_fe(ctx, 10), ed_fe(ctx, 8), ed_fe(ctx, 7));
+  let g1: i64 = ed_fe_add(ctx, ed_fe(ctx, 11), ed_fe(ctx, 8), ed_fe(ctx, 7));
+  let h1: i64 = ed_fe_add(ctx, ed_fe(ctx, 12), ed_fe(ctx, 6), ed_fe(ctx, 5));
+  let x1: i64 = ed_fe_mul(ctx, out, ed_fe(ctx, 9), ed_fe(ctx, 10));
+  let y1: i64 = ed_fe_mul(ctx, out + 128, ed_fe(ctx, 11), ed_fe(ctx, 12));
+  let t1: i64 = ed_fe_mul(ctx, out + 384, ed_fe(ctx, 9), ed_fe(ctx, 12));
+  let z1: i64 = ed_fe_mul(ctx, out + 256, ed_fe(ctx, 10), ed_fe(ctx, 11));
+  return 1;
+}
+// acc = src if bit == 1 else acc, arithmetically (no branch).
+unsafe fn ed_pt_select(ctx: i64, acc: i64, src: i64, bit: i64) -> i64 {
+  let mut idx: i64 = 0;
+  while idx < 40 {
+    let off: i64 = (idx / 10) * 128;
+    let limb: i64 = idx % 10;
+    let v: i64 = bit * load64(src + off, limb)
+      + (1 - bit) * load64(acc + off, limb);
+    store64(acc + off, limb, v);
+    idx = idx + 1;
+  }
+  return 1;
+}
+// out = [scalar]in, scalar 32 little-endian bytes < 2^255.
+// Double-and-add from bit 254, always adding, arithmetic select.
+// out/in must not be point slots 0/1.
+unsafe fn ed_scalarmult(ctx: i64, out: i64, scalar: i64, inp: i64) -> i64 {
+  let id: i64 = ed_pt_identity(ed_pt(ctx, 0));
+  let mut i: i64 = 254;
+  while i >= 0 {
+    let db: i64 = ed_pt_add(ctx, ed_pt(ctx, 0), ed_pt(ctx, 0), ed_pt(ctx, 0));
+    let ad: i64 = ed_pt_add(ctx, ed_pt(ctx, 1), ed_pt(ctx, 0), inp);
+    let se: i64 = ed_pt_select(ctx, ed_pt(ctx, 0), ed_pt(ctx, 1), ed_bit(scalar, i));
+    i = i - 1;
+  }
+  let cp: i64 = ed_pt_copy(out, ed_pt(ctx, 0));
+  return 1;
+}
+unsafe fn ed_pt_encode(ctx: i64, out: i64, pt: i64) -> i64 {
+  let iv: i64 = ed_fe_inv(ctx, ed_fe(ctx, 19), pt + 256);
+  let mx: i64 = ed_fe_mul(ctx, ed_fe(ctx, 20), pt, ed_fe(ctx, 19));
+  let my: i64 = ed_fe_mul(ctx, ed_fe(ctx, 21), pt + 128, ed_fe(ctx, 19));
+  let tb: i64 = ed_fe_to_bytes(ctx, out, ed_fe(ctx, 21));
+  store8(out, 31, load8(out, 31) + (load64(ed_fe(ctx, 20), 0) % 2) * 128);
+  return 1;
+}
+// Decode canonical encoding; 1 ok, 0 invalid (y >= p, no square
+// root, or x = 0 with sign bit set).
+unsafe fn ed_pt_decode(ctx: i64, out: i64, buf: i64) -> i64 {
+  let sign: i64 = load8(buf, 31) / 128;
+  let tmp: i64 = ed_buf(ctx, 8544);
+  let cp: i64 = ed_copy(tmp, buf, 32);
+  store8(tmp, 31, load8(tmp, 31) % 128);
+  let fy: i64 = ed_fe_from_bytes(ed_fe(ctx, 5), tmp);
+  if ed_limbs_cmp(ed_fe(ctx, 5), ed_fe(ctx, 0)) >= 0 { return 0; }
+  let one: i64 = ed_fe_set(ed_fe(ctx, 13), 1);
+  let yy: i64 = ed_fe_mul(ctx, ed_fe(ctx, 6), ed_fe(ctx, 5), ed_fe(ctx, 5));
+  let uu: i64 = ed_fe_sub(ctx, ed_fe(ctx, 7), ed_fe(ctx, 6), ed_fe(ctx, 13));
+  let v1: i64 = ed_fe_mul(ctx, ed_fe(ctx, 8), ed_fe(ctx, 1), ed_fe(ctx, 6));
+  let v2: i64 = ed_fe_add(ctx, ed_fe(ctx, 8), ed_fe(ctx, 8), ed_fe(ctx, 13));
+  // x = u*v^3 * (u*v^7)^((p-5)/8), exponent 2^252 - 3
+  let w2: i64 = ed_fe_mul(ctx, ed_fe(ctx, 9), ed_fe(ctx, 8), ed_fe(ctx, 8));
+  let w3: i64 = ed_fe_mul(ctx, ed_fe(ctx, 10), ed_fe(ctx, 9), ed_fe(ctx, 8));
+  let w6: i64 = ed_fe_mul(ctx, ed_fe(ctx, 11), ed_fe(ctx, 10), ed_fe(ctx, 10));
+  let w7: i64 = ed_fe_mul(ctx, ed_fe(ctx, 11), ed_fe(ctx, 11), ed_fe(ctx, 8));
+  let tt: i64 = ed_fe_mul(ctx, ed_fe(ctx, 12), ed_fe(ctx, 7), ed_fe(ctx, 11));
+  let exp: i64 = ed_buf(ctx, 8512);
+  store8(exp, 0, 253);
+  let mut i: i64 = 1;
+  while i < 31 { store8(exp, i, 255); i = i + 1; }
+  store8(exp, 31, 15);
+  let pw: i64 = ed_fe_pow(ctx, ed_fe(ctx, 13), ed_fe(ctx, 12), exp);
+  let x1: i64 = ed_fe_mul(ctx, ed_fe(ctx, 16), ed_fe(ctx, 13), ed_fe(ctx, 7));
+  let x2: i64 = ed_fe_mul(ctx, ed_fe(ctx, 16), ed_fe(ctx, 16), ed_fe(ctx, 10));
+  // check v*x^2 == u, else v*x^2 == -u and x *= I, else invalid
+  let c1: i64 = ed_fe_mul(ctx, ed_fe(ctx, 17), ed_fe(ctx, 16), ed_fe(ctx, 16));
+  let c2: i64 = ed_fe_mul(ctx, ed_fe(ctx, 18), ed_fe(ctx, 8), ed_fe(ctx, 17));
+  if ed_limbs_cmp(ed_fe(ctx, 18), ed_fe(ctx, 7)) != 0 {
+    let ng: i64 = ed_fe_neg(ctx, ed_fe(ctx, 13), ed_fe(ctx, 7));
+    if ed_limbs_cmp(ed_fe(ctx, 18), ed_fe(ctx, 13)) != 0 { return 0; }
+    let mi: i64 = ed_fe_mul(ctx, ed_fe(ctx, 16), ed_fe(ctx, 16), ed_fe(ctx, 3));
+  }
+  if ed_fe_iszero(ed_fe(ctx, 16)) == 1 {
+    if sign == 1 { return 0; }
+  }
+  if load64(ed_fe(ctx, 16), 0) % 2 != sign {
+    let ng2: i64 = ed_fe_neg(ctx, ed_fe(ctx, 16), ed_fe(ctx, 16));
+  }
+  let cx: i64 = ed_limbs_copy(out, ed_fe(ctx, 16));
+  let cy: i64 = ed_limbs_copy(out + 128, ed_fe(ctx, 5));
+  let cz: i64 = ed_fe_set(out + 256, 1);
+  let ct: i64 = ed_fe_mul(ctx, out + 384, ed_fe(ctx, 16), ed_fe(ctx, 5));
+  return 1;
+}
+// 1 if [8]pt is the identity (small order, incl. identity).
+// pt must not be point slot 4 (scratch).
+unsafe fn ed_pt_small_order(ctx: i64, pt: i64) -> i64 {
+  let cp: i64 = ed_pt_copy(ed_pt(ctx, 4), pt);
+  let d1: i64 = ed_pt_add(ctx, ed_pt(ctx, 4), ed_pt(ctx, 4), ed_pt(ctx, 4));
+  let d2: i64 = ed_pt_add(ctx, ed_pt(ctx, 4), ed_pt(ctx, 4), ed_pt(ctx, 4));
+  let d3: i64 = ed_pt_add(ctx, ed_pt(ctx, 4), ed_pt(ctx, 4), ed_pt(ctx, 4));
+  if ed_fe_iszero(ed_pt(ctx, 4)) == 0 { return 0; }
+  if ed_limbs_cmp(ed_pt(ctx, 4) + 128, ed_pt(ctx, 4) + 256) != 0 { return 0; }
+  return 1;
+}
+unsafe fn ed_base_pt(ctx: i64) -> i64 {
+  let tmp: i64 = ed_buf(ctx, 8544);
+  store8(tmp, 0, 88);
+  let mut i: i64 = 1;
+  while i < 32 { store8(tmp, i, 102); i = i + 1; }
+  return ed_pt_decode(ctx, ed_pt(ctx, 5), tmp);
+}
+
+// ---- scalars mod L (slot 4) ----
+// out32 = hash64 mod L, bit-serial from bit 511.
+unsafe fn ed_sc_reduce(ctx: i64, out: i64, hash: i64) -> i64 {
+  let acc: i64 = ed_fe(ctx, 23);
+  let z: i64 = ed_limbs_zero(acc);
+  let mut i: i64 = 511;
+  while i >= 0 {
+    let mut carry: i64 = ed_bit(hash, i);
+    let mut j: i64 = 0;
+    while j < 10 {
+      let t: i64 = load64(acc, j) * 2 + carry;
+      store64(acc, j, t % 67108864);
+      carry = t / 67108864;
+      j = j + 1;
+    }
+    if ed_limbs_cmp(acc, ed_fe(ctx, 4)) >= 0 {
+      let s: i64 = ed_limbs_sub(acc, acc, ed_fe(ctx, 4));
+    }
+    i = i - 1;
+  }
+  return ed_fe_to_bytes(ctx, out, acc);
+}
+// out32 = (r + k*a) mod L; r/k already reduced, a clamped bytes.
+unsafe fn ed_sc_muladd(ctx: i64, out: i64, r: i64, k: i64, a: i64) -> i64 {
+  let acc: i64 = ed_fe(ctx, 23);
+  let cur: i64 = ed_fe(ctx, 24);
+  let cand: i64 = ed_fe(ctx, 25);
+  let z: i64 = ed_limbs_zero(acc);
+  let fk: i64 = ed_fe_from_bytes(cur, k);
+  let mut i: i64 = 0;
+  while i < 255 {
+    let ad: i64 = ed_limbs_add_raw(cand, acc, cur);
+    if ed_limbs_cmp(cand, ed_fe(ctx, 4)) >= 0 {
+      let s: i64 = ed_limbs_sub(cand, cand, ed_fe(ctx, 4));
+    }
+    let bit: i64 = ed_bit(a, i);
+    let mut j: i64 = 0;
+    while j < 10 {
+      store64(acc, j, bit * load64(cand, j) + (1 - bit) * load64(acc, j));
+      j = j + 1;
+    }
+    let mut carry: i64 = 0;
+    j = 0;
+    while j < 10 {
+      let t: i64 = load64(cur, j) * 2 + carry;
+      store64(cur, j, t % 67108864);
+      carry = t / 67108864;
+      j = j + 1;
+    }
+    if ed_limbs_cmp(cur, ed_fe(ctx, 4)) >= 0 {
+      let s2: i64 = ed_limbs_sub(cur, cur, ed_fe(ctx, 4));
+    }
+    i = i + 1;
+  }
+  let fr: i64 = ed_fe_from_bytes(ed_fe(ctx, 26), r);
+  let ad2: i64 = ed_limbs_add_raw(cand, acc, ed_fe(ctx, 26));
+  if ed_limbs_cmp(cand, ed_fe(ctx, 4)) >= 0 {
+    let s3: i64 = ed_limbs_sub(cand, cand, ed_fe(ctx, 4));
+  }
+  return ed_fe_to_bytes(ctx, out, cand);
+}
+
+// SHA-512(seed) -> clamped a (buf 8320) + prefix (buf 8352).
+unsafe fn ed_expand(ctx: i64, seed: i64) -> i64 {
+  let hash: i64 = ed_buf(ctx, 8192);
+  let h: i64 = crypto_sha512(ctx, seed, 32, hash);
+  let abuf: i64 = ed_buf(ctx, 8320);
+  let c1: i64 = ed_copy(abuf, hash, 32);
+  let c2: i64 = ed_copy(ed_buf(ctx, 8352), hash + 32, 32);
+  store8(abuf, 0, load8(abuf, 0) - load8(abuf, 0) % 8);
+  store8(abuf, 31, load8(abuf, 31) % 64 + 64);
+  let w: i64 = ed_wipe(hash, 64);
+  return 1;
+}
+unsafe fn ed_wipe_secrets(ctx: i64) -> i64 {
+  let a: i64 = ed_wipe(ed_buf(ctx, 8192), 64);
+  let b: i64 = ed_wipe(ed_buf(ctx, 8256), 64);
+  let c: i64 = ed_wipe(ed_buf(ctx, 8320), 64);
+  let d: i64 = ed_wipe(ed_buf(ctx, 8384), 64);
+  return 1;
+}
+
+// ---- public API ----
+unsafe fn ed25519_pubkey(ctx: i64, seed: i64, out: i64) -> i64 {
+  let ci: i64 = crypto_init(ctx);
+  let su: i64 = ed_setup(ctx);
+  let ex: i64 = ed_expand(ctx, seed);
+  let bp: i64 = ed_base_pt(ctx);
+  let sm: i64 = ed_scalarmult(ctx, ed_pt(ctx, 2), ed_buf(ctx, 8320), ed_pt(ctx, 5));
+  let en: i64 = ed_pt_encode(ctx, out, ed_pt(ctx, 2));
+  let w: i64 = ed_wipe_secrets(ctx);
+  return 0;
+}
+unsafe fn ed25519_sign(ctx: i64, seed: i64, msg: i64, mlen: i64, out: i64) -> i64 {
+  let ci: i64 = crypto_init(ctx);
+  let su: i64 = ed_setup(ctx);
+  let ex: i64 = ed_expand(ctx, seed);
+  let bp: i64 = ed_base_pt(ctx);
+  // A = [a]B
+  let sm1: i64 = ed_scalarmult(ctx, ed_pt(ctx, 2), ed_buf(ctx, 8320), ed_pt(ctx, 5));
+  let en1: i64 = ed_pt_encode(ctx, ed_buf(ctx, 8448), ed_pt(ctx, 2));
+  // r = SHA-512(prefix || msg) mod L, R = [r]B
+  let hi1: i64 = crypto_hash_init(ctx, 512);
+  let hu1: i64 = crypto_hash_update(ctx, ed_buf(ctx, 8352), 32);
+  let hu2: i64 = crypto_hash_update(ctx, msg, mlen);
+  let hf1: i64 = crypto_hash_final(ctx, ed_buf(ctx, 8192));
+  let rd1: i64 = ed_sc_reduce(ctx, ed_buf(ctx, 8384), ed_buf(ctx, 8192));
+  let sm2: i64 = ed_scalarmult(ctx, ed_pt(ctx, 2), ed_buf(ctx, 8384), ed_pt(ctx, 5));
+  let en2: i64 = ed_pt_encode(ctx, out, ed_pt(ctx, 2));
+  let cp: i64 = ed_copy(ed_buf(ctx, 8480), out, 32);
+  // k = SHA-512(R || A || msg) mod L, S = r + k*a mod L
+  let hi2: i64 = crypto_hash_init(ctx, 512);
+  let hu3: i64 = crypto_hash_update(ctx, ed_buf(ctx, 8480), 32);
+  let hu4: i64 = crypto_hash_update(ctx, ed_buf(ctx, 8448), 32);
+  let hu5: i64 = crypto_hash_update(ctx, msg, mlen);
+  let hf2: i64 = crypto_hash_final(ctx, ed_buf(ctx, 8192));
+  let rd2: i64 = ed_sc_reduce(ctx, ed_buf(ctx, 8416), ed_buf(ctx, 8192));
+  let ma: i64 = ed_sc_muladd(ctx, out + 32, ed_buf(ctx, 8384),
+    ed_buf(ctx, 8416), ed_buf(ctx, 8320));
+  let w: i64 = ed_wipe_secrets(ctx);
+  return 0;
+}
+unsafe fn ed25519_verify(ctx: i64, pubk: i64, msg: i64, mlen: i64, sig: i64) -> i64 {
+  let ci: i64 = crypto_init(ctx);
+  let su: i64 = ed_setup(ctx);
+  if ed_pt_decode(ctx, ed_pt(ctx, 2), pubk) == 0 { return 0; }
+  if ed_pt_small_order(ctx, ed_pt(ctx, 2)) == 1 { return 0; }
+  if ed_pt_decode(ctx, ed_pt(ctx, 3), sig) == 0 { return 0; }
+  if ed_pt_small_order(ctx, ed_pt(ctx, 3)) == 1 { return 0; }
+  let fs: i64 = ed_fe_from_bytes(ed_fe(ctx, 23), sig + 32);
+  if ed_limbs_cmp(ed_fe(ctx, 23), ed_fe(ctx, 4)) >= 0 { return 0; }
+  // k = SHA-512(R_enc || A_enc || msg) mod L, encodings as sent
+  let hi: i64 = crypto_hash_init(ctx, 512);
+  let hu1: i64 = crypto_hash_update(ctx, sig, 32);
+  let hu2: i64 = crypto_hash_update(ctx, pubk, 32);
+  let hu3: i64 = crypto_hash_update(ctx, msg, mlen);
+  let hf: i64 = crypto_hash_final(ctx, ed_buf(ctx, 8192));
+  let rd: i64 = ed_sc_reduce(ctx, ed_buf(ctx, 8416), ed_buf(ctx, 8192));
+  // LHS = [S]B (slot 4), RHS = R + [k]A (slot 5)
+  let bp: i64 = ed_base_pt(ctx);
+  let sm1: i64 = ed_scalarmult(ctx, ed_pt(ctx, 4), sig + 32, ed_pt(ctx, 5));
+  let sm2: i64 = ed_scalarmult(ctx, ed_pt(ctx, 5), ed_buf(ctx, 8416), ed_pt(ctx, 2));
+  let ad: i64 = ed_pt_add(ctx, ed_pt(ctx, 5), ed_pt(ctx, 3), ed_pt(ctx, 5));
+  let m1: i64 = ed_fe_mul(ctx, ed_fe(ctx, 19), ed_pt(ctx, 4), ed_pt(ctx, 5) + 256);
+  let m2: i64 = ed_fe_mul(ctx, ed_fe(ctx, 20), ed_pt(ctx, 5), ed_pt(ctx, 4) + 256);
+  if ed_limbs_cmp(ed_fe(ctx, 19), ed_fe(ctx, 20)) != 0 { return 0; }
+  let m3: i64 = ed_fe_mul(ctx, ed_fe(ctx, 19), ed_pt(ctx, 4) + 128, ed_pt(ctx, 5) + 256);
+  let m4: i64 = ed_fe_mul(ctx, ed_fe(ctx, 20), ed_pt(ctx, 5) + 128, ed_pt(ctx, 4) + 256);
+  if ed_limbs_cmp(ed_fe(ctx, 19), ed_fe(ctx, 20)) != 0 { return 0; }
+  return 1;
+}

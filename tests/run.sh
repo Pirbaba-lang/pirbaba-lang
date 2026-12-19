@@ -343,7 +343,7 @@ printf 'fn sig_value() -> i64 { return 42; }\n' > "$TMP/reg/sigpkg/src/lib.prr"
 if (cd "$TMP/reg/sigpkg" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --registry ../registry >"$TMP/reg/pub.out") \
    && sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/sigpkg/pirbaba.toml" \
    && (cd "$TMP/reg/sigpkg" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --registry ../registry >>"$TMP/reg/pub.out") \
-   && grep -q 'signed hmac-sha256' "$TMP/reg/pub.out" \
+   && grep -q '(signed)' "$TMP/reg/pub.out" \
    && grep -q '^hmac-sha256:[0-9a-f]*$' "$TMP/reg/registry/sigpkg/1.1.0/.pirbaba-signature"; then
   pass=$((pass+1)); echo "ok registry signed publish writes hmac-sha256 metadata"
 else fail=$((fail+1)); echo "FAIL registry signed publish"; cat "$TMP/reg/pub.out" 2>/dev/null; fi
@@ -578,6 +578,173 @@ if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && [ "$rc3" = 1 ] \
    && grep -q 'linker error' "$TMP/reg/link/bad.out"; then
   pass=$((pass+1)); echo "ok own linker duplicate/unresolved/malformed ET_REL clean trilingual errors"
 else fail=$((fail+1)); echo "FAIL linker errors rc=$rc/$rc2/$rc3"; cat "$TMP/reg/link/dup.out" "$TMP/reg/link/unres.out" "$TMP/reg/link/bad.out" 2>/dev/null; fi
+
+# ---- multi-target prebuilt + Ed25519 public-key signing ----
+EDSEED=9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60
+EDPUB=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+if "$TMP/pirbaba" keygen >"$TMP/reg/keygen.out" \
+   && grep -Eq 'seed \(secret, PIRBABA_ED25519_SEED\)=[0-9a-f]{64}$' "$TMP/reg/keygen.out" \
+   && grep -Eq 'pubkey \(PIRBABA_ED25519_PUBKEY\)=[0-9a-f]{64}$' "$TMP/reg/keygen.out" \
+   && "$TMP/pirbaba" chabi_banao | grep -Eq 'bij \(gopon, PIRBABA_ED25519_SEED\)=[0-9a-f]{64}$' \
+   && "$TMP/pirbaba" চাবি_বানাও | grep -Eq 'PIRBABA_ED25519_PUBKEY\)=[0-9a-f]{64}$'; then
+  pass=$((pass+1)); echo "ok ed25519 keygen trilingual seed/pubkey hex"
+else fail=$((fail+1)); echo "FAIL ed25519 keygen"; cat "$TMP/reg/keygen.out" 2>/dev/null; fi
+mkdir -p "$TMP/reg/scalarlib/src" "$TMP/reg/sapp/src" "$TMP/reg/sapp2/src"
+printf '[package]\nname = "scalarlib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/scalarlib/pirbaba.toml"
+printf 'fn add(a: i64, b: i64) -> i64 { return a + b; }\nfn answer() -> i64 { return 42; }\nfn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nfn loop_sum(n: i64) -> i64 { let mut s: i64 = 0; let mut i: i64 = 1; while i <= n { s = s + i; i = i + 1; } return s; }\n' > "$TMP/reg/scalarlib/src/lib.prr"
+printf '[package]\nname = "sapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "sapp"\n' > "$TMP/reg/sapp/pirbaba.toml"
+printf 'use scalarlib;\nfn main() -> i64 { return add(20, 22); }\n' > "$TMP/reg/sapp/src/main.prr"
+cp "$TMP/reg/sapp/pirbaba.toml" "$TMP/reg/sapp2/pirbaba.toml"
+cp "$TMP/reg/sapp/src/main.prr" "$TMP/reg/sapp2/src/main.prr"
+SCALAR_PRE="$TMP/reg/registry/scalarlib/1.0.0/prebuilt"
+if (cd "$TMP/reg/scalarlib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry --sign-seed "$EDSEED" >"$TMP/reg/scalar-pub.out") \
+   && grep -q '^published prebuilt scalarlib 1.0.0 (aarch64-linux, abi 1)$' "$TMP/reg/scalar-pub.out" \
+   && grep -q '^published prebuilt scalarlib 1.0.0 (wasm32, abi 1)$' "$TMP/reg/scalar-pub.out" \
+   && grep -q '^published prebuilt scalarlib 1.0.0 (x86_64-windows, abi 1)$' "$TMP/reg/scalar-pub.out" \
+   && grep -q '^published prebuilt scalarlib 1.0.0 (x86_64-macos, abi 1)$' "$TMP/reg/scalar-pub.out" \
+   && test -f "$SCALAR_PRE/x86_64-linux-elf-abi1.prlib" \
+   && test -f "$SCALAR_PRE/aarch64-linux-abi1.prlib" \
+   && test -f "$SCALAR_PRE/wasm32-abi1.prlib" \
+   && test -f "$SCALAR_PRE/x86_64-windows-abi1.prlib" \
+   && test -f "$SCALAR_PRE/x86_64-macos-abi1.prlib" \
+   && grep -Eq '^ed25519:[0-9a-f]{64}:[0-9a-f]{128}$' "$SCALAR_PRE/wasm32-abi1.prlib.signature" \
+   && grep -Eq '^ed25519:[0-9a-f]{64}:[0-9a-f]{128}$' "$TMP/reg/registry/scalarlib/1.0.0/.pirbaba-signature" \
+   && "$TMP/pirbaba" inspect "$SCALAR_PRE/aarch64-linux-abi1.prlib" | grep -q '^obj_format=arm64-asm$' \
+   && "$TMP/pirbaba" inspect "$SCALAR_PRE/wasm32-abi1.prlib" | grep -q '^target=wasm32$' \
+   && "$TMP/pirbaba" inspect "$SCALAR_PRE/x86_64-windows-abi1.prlib" | grep -q '^obj_format=pe32plus-dll$' \
+   && "$TMP/pirbaba" inspect "$SCALAR_PRE/x86_64-macos-abi1.prlib" | grep -q '^obj_format=macho-dylib$' \
+   && "$TMP/pirbaba" inspect "$SCALAR_PRE/x86_64-macos-abi1.prlib" | grep -Eq '^signature=ed25519:[0-9a-f]{64}:[0-9a-f]{128}$'; then
+  pass=$((pass+1)); echo "ok multi-target publish five artifacts + ed25519 sidecars + inspect"
+else fail=$((fail+1)); echo "FAIL multi-target publish"; cat "$TMP/reg/scalar-pub.out" 2>/dev/null; fi
+if "$TMP/pirbaba" extract "$SCALAR_PRE/wasm32-abi1.prlib" "$TMP/reg/scalar.wasm" >/dev/null \
+   && "$TMP/pirbaba" ber_koro "$SCALAR_PRE/aarch64-linux-abi1.prlib" "$TMP/reg/scalar.s" >/dev/null \
+   && "$TMP/pirbaba" বের_করো "$SCALAR_PRE/x86_64-windows-abi1.prlib" "$TMP/reg/scalar.dll" >/dev/null \
+   && "$TMP/pirbaba" extract "$SCALAR_PRE/x86_64-macos-abi1.prlib" "$TMP/reg/scalar.dylib" >/dev/null \
+   && "$TMP/pirbaba" extract "$SCALAR_PRE/x86_64-linux-elf-abi1.prlib" "$TMP/reg/scalar.o" >/dev/null \
+   && grep -q '^\.globl "add"$' "$TMP/reg/scalar.s" \
+   && grep -q '^"answer":$' "$TMP/reg/scalar.s" \
+   && [ "$(od -An -tx1 -N2 "$TMP/reg/scalar.dll" | tr -d ' \n')" = "4d5a" ] \
+   && [ "$(od -An -tx1 -N4 "$TMP/reg/scalar.dylib" | tr -d ' \n')" = "cffaedfe" ] \
+   && [ "$(od -An -tx1 -N4 "$TMP/reg/scalar.o" | tr -d ' \n')" = "7f454c46" ] \
+   && [ "$(od -An -tx1 -N4 "$TMP/reg/scalar.wasm" | tr -d ' \n')" = "0061736d" ]; then
+  if command -v node >/dev/null 2>&1; then
+    if node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{}).then(r=>{const e=r.instance.exports;if(e.add(20n,22n)!==42n||e.answer()!==42n||e.fib(15n)!==610n||e.loop_sum(9n)!==45n)process.exit(1);}).catch(()=>process.exit(1));" "$TMP/reg/scalar.wasm"; then
+      pass=$((pass+1)); echo "ok extract five targets trilingual, wasm exports run in node (add/answer/fib/loop_sum)"
+    else fail=$((fail+1)); echo "FAIL extract wasm node run"; fi
+  else
+    pass=$((pass+1)); echo "ok extract five targets trilingual magic/asm (node absent, wasm run skipped)"
+  fi
+else fail=$((fail+1)); echo "FAIL extract multi-target"; fi
+if "$TMP/pirbaba" build --target-lib arm64 "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/direct.s" \
+   && "$TMP/pirbaba" build --target-lib wasm "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/direct.wasm" \
+   && "$TMP/pirbaba" banao --lokkho-lib windows "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/direct.dll" \
+   && "$TMP/pirbaba" বানাও --লক্ষ্য-লিব macos "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/direct.dylib" \
+   && grep -q '^\.globl "fib"$' "$TMP/reg/direct.s" \
+   && [ "$(od -An -tx1 -N2 "$TMP/reg/direct.dll" | tr -d ' \n')" = "4d5a" ] \
+   && [ "$(od -An -tx1 -N4 "$TMP/reg/direct.dylib" | tr -d ' \n')" = "cffaedfe" ]; then
+  pass=$((pass+1)); echo "ok build --target-lib arm64/wasm/windows/macos trilingual flags"
+else fail=$((fail+1)); echo "FAIL target-lib direct"; fi
+WASM_SHA=$(sha256sum "$SCALAR_PRE/wasm32-abi1.prlib" | cut -d' ' -f1)
+if (cd "$TMP/reg/sapp" && "$TMP/pirbaba" add scalarlib --registry ../registry --verify-pubkey "$EDPUB" >"$TMP/reg/sadd.out") \
+   && grep -q 'signature verified scalarlib 1.0.0' "$TMP/reg/sadd.out" \
+   && grep -q '^prebuilt scalarlib 1.0.0 (wasm32, abi 1)$' "$TMP/reg/sadd.out" \
+   && grep -q "^prebuilt_wasm32_checksum = \"sha256:$WASM_SHA\"$" "$TMP/reg/sapp/pirbaba.lock" \
+   && grep -Eq '^prebuilt_aarch64-linux_signature = "ed25519:[0-9a-f]{64}:[0-9a-f]{128}"$' "$TMP/reg/sapp/pirbaba.lock" \
+   && grep -Eq '^prebuilt_x86_64-windows_signature = "ed25519:' "$TMP/reg/sapp/pirbaba.lock" \
+   && grep -Eq '^prebuilt_x86_64-macos_signature = "ed25519:' "$TMP/reg/sapp/pirbaba.lock" \
+   && test -f "$TMP/reg/sapp/vendor/scalarlib/prebuilt/wasm32-abi1.prlib" \
+   && test -f "$TMP/reg/sapp/vendor/scalarlib/prebuilt/x86_64-windows-abi1.prlib.signature" \
+   && (cd "$TMP/reg/sapp" && "$TMP/pirbaba" build --verify-pubkey "$EDPUB" >/dev/null); then
+  set +e; "$TMP/reg/sapp/sapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok ed25519 add/build lock multi pins + vendor artifacts exit 42"
+  else fail=$((fail+1)); echo "FAIL scalar app exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL scalar add/build"; cat "$TMP/reg/sadd.out" 2>/dev/null; fi
+set +e; (cd "$TMP/reg/sapp2" && "$TMP/pirbaba" add scalarlib --registry ../registry --verify-pubkey 0000000000000000000000000000000000000000000000000000000000000000 >/dev/null 2>&1); rc=$?; set -e
+set +e; (cd "$TMP/reg/sapp" && "$TMP/pirbaba" build --verify-pubkey 0000000000000000000000000000000000000000000000000000000000000000 >/dev/null 2>&1); rc2=$?; set -e
+if [ "$rc" = 1 ] && [ "$rc2" = 1 ]; then pass=$((pass+1)); echo "ok ed25519 wrong trusted pubkey rejected on add and build"
+else fail=$((fail+1)); echo "FAIL ed25519 wrong pubkey rc=$rc/$rc2"; fi
+cp "$SCALAR_PRE/wasm32-abi1.prlib.signature" "$TMP/reg/wasm-sig.bak"
+printf 'ed25519:%s:%s\n' "$EDPUB" "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000" > "$SCALAR_PRE/wasm32-abi1.prlib.signature"
+set +e; (cd "$TMP/reg/sapp2" && "$TMP/pirbaba" add scalarlib --registry ../registry --verify-pubkey "$EDPUB" >/dev/null 2>&1); rc=$?; set -e
+cp "$TMP/reg/wasm-sig.bak" "$SCALAR_PRE/wasm32-abi1.prlib.signature"
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok ed25519 tampered artifact sidecar rejected on add"
+else fail=$((fail+1)); echo "FAIL ed25519 tampered sidecar rc=$rc"; fi
+# native missing: source fallback still copies multi-target artifacts;
+# --prebuilt=never copies none of them
+cp "$SCALAR_PRE/x86_64-linux-elf-abi1.prlib" "$TMP/reg/scalar-native.bak"
+rm -f "$SCALAR_PRE/x86_64-linux-elf-abi1.prlib"
+rm -rf "$TMP/reg/sapp/vendor"
+if (cd "$TMP/reg/sapp" && "$TMP/pirbaba" fetch --registry ../registry --verify-pubkey "$EDPUB" >"$TMP/reg/sfallback.out") \
+   && grep -q 'prebuilt fallback, reason 7' "$TMP/reg/sfallback.out" \
+   && grep -q '^prebuilt scalarlib 1.0.0 (wasm32, abi 1)$' "$TMP/reg/sfallback.out" \
+   && test -f "$TMP/reg/sapp/vendor/scalarlib/prebuilt/wasm32-abi1.prlib" \
+   && (cd "$TMP/reg/sapp" && rm -f sapp && "$TMP/pirbaba" build --verify-pubkey "$EDPUB" >/dev/null); then
+  set +e; "$TMP/reg/sapp/sapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok native missing fallback to source, multi artifacts still copied exit 42"
+  else fail=$((fail+1)); echo "FAIL native fallback exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL native fallback multi copy"; cat "$TMP/reg/sfallback.out" 2>/dev/null; fi
+rm -rf "$TMP/reg/sapp/vendor/scalarlib/prebuilt"
+if (cd "$TMP/reg/sapp" && rm -f sapp && "$TMP/pirbaba" build --prebuilt=never --verify-pubkey "$EDPUB" >"$TMP/reg/snever.out") \
+   && ! grep -q '(wasm32, abi 1)' "$TMP/reg/snever.out" \
+   && test ! -f "$TMP/reg/sapp/vendor/scalarlib/prebuilt/wasm32-abi1.prlib"; then
+  set +e; "$TMP/reg/sapp/sapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok prebuilt=never copies no multi artifacts, source exit 42"
+  else fail=$((fail+1)); echo "FAIL prebuilt=never scalar exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL prebuilt=never multi"; cat "$TMP/reg/snever.out" 2>/dev/null; fi
+cp "$TMP/reg/scalar-native.bak" "$SCALAR_PRE/x86_64-linux-elf-abi1.prlib"
+# lock sort keeps multi pins attached to the right package
+mkdir -p "$TMP/reg/aardvarklib/src" "$TMP/reg/sortapp/src"
+printf '[package]\nname = "aardvarklib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/aardvarklib/pirbaba.toml"
+printf 'fn aardvark_value() -> i64 { return 7; }\n' > "$TMP/reg/aardvarklib/src/lib.prr"
+printf '[package]\nname = "sortapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "sortapp"\n\n[dependencies]\nscalarlib = "^1.0.0"\naardvarklib = "^1.0.0"\n' > "$TMP/reg/sortapp/pirbaba.toml"
+printf 'use scalarlib;\nuse aardvarklib;\nfn main() -> i64 { return add(aardvark_value(), 35); }\n' > "$TMP/reg/sortapp/src/main.prr"
+AARD_SHA=$(cd "$TMP/reg/aardvarklib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry --sign-seed "$EDSEED" >/dev/null && sha256sum ../registry/aardvarklib/1.0.0/prebuilt/wasm32-abi1.prlib | cut -d' ' -f1)
+if (cd "$TMP/reg/sortapp" && "$TMP/pirbaba" update --registry ../registry --verify-pubkey "$EDPUB" >/dev/null) \
+   && grep -A30 'name = "aardvarklib"' "$TMP/reg/sortapp/pirbaba.lock" | grep -q "^prebuilt_wasm32_checksum = \"sha256:$AARD_SHA\"$" \
+   && grep -A30 'name = "scalarlib"' "$TMP/reg/sortapp/pirbaba.lock" | grep -q "^prebuilt_wasm32_checksum = \"sha256:$WASM_SHA\"$" \
+   && (cd "$TMP/reg/sortapp" && "$TMP/pirbaba" build --verify-pubkey "$EDPUB" >/dev/null); then
+  set +e; "$TMP/reg/sortapp/sortapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok lock sort keeps multi pins attached per package exit 42"
+  else fail=$((fail+1)); echo "FAIL sortapp exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL lock sort multi pins"; fi
+# local add-prebuilt-to-existing (unsigned) then sign-later (ed25519)
+mkdir -p "$TMP/reg/latelib/src" "$TMP/reg/lateapp/src"
+printf '[package]\nname = "latelib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/latelib/pirbaba.toml"
+cp "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/latelib/src/lib.prr"
+printf '[package]\nname = "lateapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "lateapp"\n' > "$TMP/reg/lateapp/pirbaba.toml"
+printf 'use latelib;\nfn main() -> i64 { return answer(); }\n' > "$TMP/reg/lateapp/src/main.prr"
+if (cd "$TMP/reg/latelib" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/lateapp" && "$TMP/pirbaba" add latelib --registry ../registry >/dev/null) \
+   && ! grep -q '^prebuilt_' "$TMP/reg/lateapp/pirbaba.lock" \
+   && (cd "$TMP/reg/latelib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/late-add.out") \
+   && grep -q '^published prebuilt latelib 1.0.0 (wasm32, abi 1)$' "$TMP/reg/late-add.out" \
+   && test ! -f "$TMP/reg/registry/latelib/1.0.0/prebuilt/wasm32-abi1.prlib.signature" \
+   && (cd "$TMP/reg/lateapp" && "$TMP/pirbaba" update --registry ../registry >/dev/null) \
+   && grep -q '^prebuilt_wasm32_checksum' "$TMP/reg/lateapp/pirbaba.lock" \
+   && ! grep -q '^prebuilt_wasm32_signature' "$TMP/reg/lateapp/pirbaba.lock" \
+   && (cd "$TMP/reg/latelib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry --sign-seed "$EDSEED" >"$TMP/reg/late-sign.out") \
+   && grep -q '^signed prebuilt latelib 1.0.0 (wasm32, abi 1)$' "$TMP/reg/late-sign.out" \
+   && grep -q '^signed prebuilt latelib 1.0.0 (x86_64-macos, abi 1)$' "$TMP/reg/late-sign.out" \
+   && (cd "$TMP/reg/lateapp" && "$TMP/pirbaba" update --registry ../registry --verify-pubkey "$EDPUB" >/dev/null) \
+   && grep -Eq '^prebuilt_wasm32_signature = "ed25519:' "$TMP/reg/lateapp/pirbaba.lock" \
+   && test -f "$TMP/reg/lateapp/vendor/latelib/prebuilt/wasm32-abi1.prlib.signature"; then
+  pass=$((pass+1)); echo "ok local add-prebuilt-to-existing unsigned, then ed25519 sign-later all targets"
+else fail=$((fail+1)); echo "FAIL local late/sign-later"; cat "$TMP/reg/late-add.out" "$TMP/reg/late-sign.out" 2>/dev/null; fi
+set +e; (cd "$TMP/reg/latelib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry --sign-seed "$EDSEED" >/dev/null 2>&1); rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok local duplicate signed multi publish immutable rejected"
+else fail=$((fail+1)); echo "FAIL local duplicate multi rc=$rc"; fi
+# subset-ineligible surface: native artifact only, honest skip notes
+mkdir -p "$TMP/reg/skiplib/src"
+printf '[package]\nname = "skiplib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/skiplib/pirbaba.toml"
+printf 'fn greet(s: &str) -> i64 { return s.len(); }\nfn half(x: f64) -> f64 { return x / 2.0; }\n' > "$TMP/reg/skiplib/src/lib.prr"
+if (cd "$TMP/reg/skiplib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/skip.out") \
+   && grep -q 'note: prebuilt skipped skiplib 1.0.0 (wasm32, subset-ineligible)' "$TMP/reg/skip.out" \
+   && grep -q 'note: prebuilt skipped skiplib 1.0.0 (aarch64-linux, subset-ineligible)' "$TMP/reg/skip.out" \
+   && test -f "$TMP/reg/registry/skiplib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
+   && test ! -f "$TMP/reg/registry/skiplib/1.0.0/prebuilt/wasm32-abi1.prlib" \
+   && test ! -f "$TMP/reg/registry/skiplib/1.0.0/prebuilt/aarch64-linux-abi1.prlib"; then
+  pass=$((pass+1)); echo "ok subset-ineligible publish native only with honest skip notes"
+else fail=$((fail+1)); echo "FAIL subset skip"; cat "$TMP/reg/skip.out" 2>/dev/null; fi
 # HTTP registry prebuilt: signed publish, add/build, add-to-existing
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/hgeolib/src" "$TMP/reg/hgapp/src" "$TMP/reg/hmath/src" "$TMP/reg/hmapp/src"
@@ -627,6 +794,68 @@ if command -v node >/dev/null 2>&1; then
   else fail=$((fail+1)); echo "FAIL http add-existing"; cat "$TMP/reg/hmadd.out" 2>/dev/null; fi
   kill "$SRV" 2>/dev/null || true
 else pass=$((pass+1)); echo "ok http prebuilt skipped (no node)"; fi
+
+# HTTP multi-target prebuilt + Ed25519: fresh, duplicate,
+# add-to-existing unsigned, then sign-later
+if command -v node >/dev/null 2>&1; then
+  mkdir -p "$TMP/reg/hscalar/src" "$TMP/reg/hsapp/src" "$TMP/reg/hlate/src" "$TMP/reg/hlateapp/src"
+  printf '[package]\nname = "hscalar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/hscalar/pirbaba.toml"
+  cp "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/hscalar/src/lib.prr"
+  printf '[package]\nname = "hsapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "hsapp"\n' > "$TMP/reg/hsapp/pirbaba.toml"
+  printf 'use hscalar;\nfn main() -> i64 { return add(20, 22); }\n' > "$TMP/reg/hsapp/src/main.prr"
+  printf '[package]\nname = "hlate"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/hlate/pirbaba.toml"
+  cp "$TMP/reg/scalarlib/src/lib.prr" "$TMP/reg/hlate/src/lib.prr"
+  printf '[package]\nname = "hlateapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "hlateapp"\n' > "$TMP/reg/hlateapp/pirbaba.toml"
+  printf 'use hlate;\nfn main() -> i64 { return answer(); }\n' > "$TMP/reg/hlateapp/src/main.prr"
+  node tests/registry_http_server.js "$TMP/reg/hmultireg" "$TMP/reg/hmulti.port" /reg >"$TMP/reg/hmulti.log" 2>&1 &
+  SRV=$!
+  i=0; while [ ! -f "$TMP/reg/hmulti.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  MURL="http://127.0.0.1:$(cat "$TMP/reg/hmulti.port")/reg"
+  if (cd "$TMP/reg/hscalar" && "$TMP/pirbaba" publish --prebuilt --registry "$MURL" --sign-seed "$EDSEED" >"$TMP/reg/hscalar-pub.out") \
+     && grep -q '^published prebuilt hscalar 1.0.0 (wasm32, abi 1)$' "$TMP/reg/hscalar-pub.out" \
+     && test ! -f "$TMP/reg/hscalar/.pirbaba-prebuilt-wasm32.prlib" \
+     && (cd "$TMP/reg/hsapp" && "$TMP/pirbaba" add hscalar --registry "$MURL" --verify-pubkey "$EDPUB" >"$TMP/reg/hsadd.out") \
+     && grep -q 'signature verified hscalar 1.0.0' "$TMP/reg/hsadd.out" \
+     && grep -Eq '^prebuilt_wasm32_signature = "ed25519:[0-9a-f]{64}:[0-9a-f]{128}"$' "$TMP/reg/hsapp/pirbaba.lock" \
+     && grep -Eq '^prebuilt_aarch64-linux_checksum = "sha256:[0-9a-f]{64}"$' "$TMP/reg/hsapp/pirbaba.lock" \
+     && grep -Eq '^prebuilt_x86_64-windows_checksum = "sha256:' "$TMP/reg/hsapp/pirbaba.lock" \
+     && grep -Eq '^prebuilt_x86_64-macos_checksum = "sha256:' "$TMP/reg/hsapp/pirbaba.lock" \
+     && test -f "$TMP/reg/hsapp/vendor/hscalar/prebuilt/wasm32-abi1.prlib" \
+     && test -f "$TMP/reg/hsapp/vendor/hscalar/prebuilt/x86_64-macos-abi1.prlib.signature" \
+     && (cd "$TMP/reg/hsapp" && "$TMP/pirbaba" build --verify-pubkey "$EDPUB" >/dev/null); then
+    set +e; "$TMP/reg/hsapp/hsapp"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http multi-target ed25519 publish/add/build lock pins exit 42"
+    else fail=$((fail+1)); echo "FAIL http multi exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http multi"; cat "$TMP/reg/hscalar-pub.out" "$TMP/reg/hsadd.out" "$TMP/reg/hmulti.log" 2>/dev/null; fi
+  printf 'fn broken( {\n' > "$TMP/reg/hsapp/vendor/hscalar/src/lib.prr"
+  if (cd "$TMP/reg/hsapp" && rm -f hsapp && "$TMP/pirbaba" build --verify-pubkey "$EDPUB" >/dev/null); then
+    set +e; "$TMP/reg/hsapp/hsapp"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http multi no-rebuild broken vendor source exit 42"
+    else fail=$((fail+1)); echo "FAIL http multi no-rebuild exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http multi no-rebuild build"; fi
+  set +e; (cd "$TMP/reg/hscalar" && "$TMP/pirbaba" publish --prebuilt --registry "$MURL" --sign-seed "$EDSEED" >/dev/null 2>&1); rc=$?; set -e
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http duplicate multi ed25519 publish rejected"
+  else fail=$((fail+1)); echo "FAIL http duplicate multi rc=$rc"; fi
+  if (cd "$TMP/reg/hlate" && "$TMP/pirbaba" publish --registry "$MURL" >/dev/null) \
+     && (cd "$TMP/reg/hlateapp" && "$TMP/pirbaba" add hlate --registry "$MURL" >/dev/null) \
+     && ! grep -q '^prebuilt_' "$TMP/reg/hlateapp/pirbaba.lock" \
+     && (cd "$TMP/reg/hlate" && "$TMP/pirbaba" publish --prebuilt --registry "$MURL" >"$TMP/reg/hlate-add.out") \
+     && grep -q '^published prebuilt hlate 1.0.0 (wasm32, abi 1)$' "$TMP/reg/hlate-add.out" \
+     && (cd "$TMP/reg/hlateapp" && "$TMP/pirbaba" update --registry "$MURL" >/dev/null) \
+     && grep -q '^prebuilt_wasm32_checksum' "$TMP/reg/hlateapp/pirbaba.lock" \
+     && ! grep -q '^prebuilt_wasm32_signature' "$TMP/reg/hlateapp/pirbaba.lock" \
+     && (cd "$TMP/reg/hlate" && "$TMP/pirbaba" publish --prebuilt --registry "$MURL" --sign-seed "$EDSEED" >/dev/null) \
+     && (cd "$TMP/reg/hlateapp" && "$TMP/pirbaba" update --registry "$MURL" --verify-pubkey "$EDPUB" >/dev/null) \
+     && grep -Eq '^prebuilt_wasm32_signature = "ed25519:' "$TMP/reg/hlateapp/pirbaba.lock" \
+     && grep -Eq '^prebuilt_x86_64-macos_signature = "ed25519:' "$TMP/reg/hlateapp/pirbaba.lock" \
+     && test -f "$TMP/reg/hlateapp/vendor/hlate/prebuilt/wasm32-abi1.prlib.signature" \
+     && (cd "$TMP/reg/hlateapp" && "$TMP/pirbaba" build --verify-pubkey "$EDPUB" >/dev/null); then
+    set +e; "$TMP/reg/hlateapp/hlateapp"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http add-multi-to-existing unsigned then ed25519 sign-later exit 42"
+    else fail=$((fail+1)); echo "FAIL http late exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http late/sign-later"; cat "$TMP/reg/hlate-add.out" "$TMP/reg/hmulti.log" 2>/dev/null; fi
+  kill "$SRV" 2>/dev/null || true
+else pass=$((pass+1)); echo "ok http multi prebuilt skipped (no node)"; fi
 # ---- HTTP registry (loopback fixture, no external network) ----
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/httpbar/src" "$TMP/reg/httppkg/src" "$TMP/reg/happ" "$TMP/reg/happ2"

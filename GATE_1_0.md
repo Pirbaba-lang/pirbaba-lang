@@ -267,3 +267,36 @@ Speed/compile:
   `dns_resolve_aaaa` resolve `localhost` locally.
 - Suite 1194/1194, stage2==stage3 byte-identical.
 - 1.0 verdict remains NOT_READY (spec ratification owed).
+
+## Prebuilt multi-target + Ed25519 signing (2026-12-19)
+
+- `publish --prebuilt` stores one `.prlib` per eligible target:
+  x86_64-linux-elf (native ET_REL, consumer-linked, no library
+  source recompilation), aarch64-linux (ARM64 asm text),
+  wasm32 (module exporting every fn), x86_64-windows (PE32+
+  DLL), x86_64-macos (Mach-O dylib). Non-native artifacts are
+  subset-backend library code (`build --target-lib` trilingual);
+  subset-ineligible libraries publish native only with per-target
+  skip notes. `extract` writes the OBJ section; `inspect` is
+  target-aware.
+- Ed25519 public-key signing for packages and artifacts:
+  `keygen` trilingual, seed via `--sign-seed`/
+  `PIRBABA_ED25519_SEED`, trusted pubkey via `--verify-pubkey`/
+  `PIRBABA_ED25519_PUBKEY`, full form
+  `ed25519:<pubhex>:<sighex>` in sidecar/HTTP meta/lock;
+  legacy HMAC accepted, bare HMAC normalized. Wrong trusted
+  pubkey and tampered sidecar reject.
+- Per-target lock pins (`prebuilt_<target>_target/abi/checksum/
+  signature/compiler`), probe/copy on native fallback,
+  `--prebuilt=never` copies none, local+HTTP
+  add-prebuilt-to-existing and sign-later per target with
+  per-target immutability in the HTTP fixture.
+- Suite 1221/1221, stage2==stage3 byte-identical. Bench
+  geomean stage0 0.856x / stage1 0.875x vs gcc -O2
+  (median-of-21; per-bench crossings disclosed in BENCH.md).
+- Limits: non-native not run-verified on real ARM/Windows/
+  macOS hardware; DLL/dylib unsigned, no code signature/
+  relocations/unwind; Ed25519 not constant-time; templates
+  still compile consumer-side; stage0 source-only; registry
+  is not crates.io.
+- 1.0 verdict remains NOT_READY (spec ratification owed).

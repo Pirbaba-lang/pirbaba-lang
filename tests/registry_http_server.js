@@ -124,6 +124,57 @@ function listFiles(dir, rel, out, hidePrebuilt) {
   return out;
 }
 
+const PRL_TARGETS = [
+  'x86_64-linux-elf', 'aarch64-linux', 'wasm32',
+  'x86_64-windows', 'x86_64-macos',
+];
+function prlTargetForRel(rel) {
+  for (const t of PRL_TARGETS) {
+    if (rel === `prebuilt/${t}-abi1.prlib`) return t;
+  }
+  return null;
+}
+function validPrlSig(sig) {
+  return sig === '-' ||
+    /^hmac-sha256:[0-9a-f]{64}$/.test(sig) ||
+    /^ed25519:[0-9a-f]{64}:[0-9a-f]{128}$/.test(sig);
+}
+function parseMetaBody(body) {
+  const out = {};
+  for (const line of body.toString('utf8').split('\n')) {
+    const eq = line.indexOf('=');
+    if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1).trim();
+  }
+  return out;
+}
+// Validate prlib.<target>.* entries in a meta object. Returns an
+// error string or null. Unknown prlib targets/fields are rejected.
+function validatePrlMeta(meta) {
+  for (const k of Object.keys(meta)) {
+    if (!k.startsWith('prlib.')) continue;
+    const m = k.match(/^prlib\.(.+)\.(abi|checksum|signature|compiler)$/);
+    if (!m || !PRL_TARGETS.includes(m[1])) return 'bad prlib key';
+  }
+  for (const t of PRL_TARGETS) {
+    const ck = meta[`prlib.${t}.checksum`];
+    const sig = meta[`prlib.${t}.signature`];
+    const abi = meta[`prlib.${t}.abi`];
+    const compiler = meta[`prlib.${t}.compiler`];
+    if (ck === undefined) {
+      if (sig !== undefined && sig !== '-') return 'prlib signature without checksum';
+      if (abi !== undefined || compiler !== undefined) {
+        return 'prlib meta without checksum';
+      }
+      continue;
+    }
+    if (!/^sha256:[0-9a-f]{64}$/.test(ck)) return 'bad prlib checksum';
+    if (sig !== undefined && !validPrlSig(sig)) return 'bad prlib signature';
+    if (abi !== undefined && abi !== '1') return 'bad prlib abi';
+    if (compiler !== undefined && compiler === '') return 'bad prlib compiler';
+  }
+  return null;
+}
+
 function handler(req, res) {
   let url = decodeURIComponent(req.url.split('?')[0]);
   if (prefix) {
@@ -198,6 +249,9 @@ function handler(req, res) {
       if (what === 'meta' && req.method === 'PUT') {
         const metaPath = path.join(dir, '.pirbaba-meta');
         if (fs.existsSync(metaPath)) return send(res, 409, 'already published\n');
+        const freshMeta = parseMetaBody(body);
+        const freshErr = validatePrlMeta(freshMeta);
+        if (freshErr) return send(res, 400, freshErr + '\n');
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(metaPath, body);
         if (readOwners(name).length === 0 && user !== '') {
@@ -208,30 +262,46 @@ function handler(req, res) {
       if (what === 'files' && req.method === 'GET') {
         const meta = readMeta(name, ver);
         if (!meta) return send(res, 404, 'not found\n');
-        const exposed = Object.keys(meta).some((k) => k.startsWith('prlib.'));
-        return send(res, 200, listFiles(dir, '', [], !exposed).sort().join('\n') + '\n');
+        const files = listFiles(dir, '', [], false).filter((rel) => {
+          const t = prlTargetForRel(rel);
+          if (t) return Boolean(meta[`prlib.${t}.checksum`]);
+          if (rel.startsWith('prebuilt/')) return false;
+          return true;
+        });
+        return send(res, 200, files.sort().join('\n') + '\n');
       }
       if (what === 'prebuilt-meta' && req.method === 'PUT') {
         if (!readMeta(name, ver)) return send(res, 404, 'not found\n');
-        const incoming = {};
-        for (const line of body.toString('utf8').split('\n')) {
-          const eq = line.indexOf('=');
-          if (eq > 0) incoming[line.slice(0, eq)] = line.slice(eq + 1).trim();
-        }
-        const ck = incoming['prlib.x86_64-linux-elf.checksum'] || '';
-        const sig = incoming['prlib.x86_64-linux-elf.signature'] || '';
-        if (!/^sha256:[0-9a-f]{64}$/.test(ck)) return send(res, 400, 'bad prlib checksum\n');
-        if (!(sig === '-' || /^hmac-sha256:[0-9a-f]{64}$/.test(sig))) {
-          return send(res, 400, 'bad prlib signature\n');
-        }
+        const incoming = parseMetaBody(body);
+        const err = validatePrlMeta(incoming);
+        if (err) return send(res, 400, err + '\n');
         const cur = readMeta(name, ver);
-        const curCk = cur['prlib.x86_64-linux-elf.checksum'];
-        if (curCk) {
-          const curSig = cur['prlib.x86_64-linux-elf.signature'] || '-';
-          if (curCk !== ck || curSig !== '-' || sig === '-') {
+        let changed = false;
+        for (const t of PRL_TARGETS) {
+          const ck = incoming[`prlib.${t}.checksum`];
+          const sig = incoming[`prlib.${t}.signature`] || '-';
+          const curCk = cur[`prlib.${t}.checksum`];
+          if (ck === undefined) {
+            // omitting an existing target would drop it: reject
+            if (curCk) return send(res, 409, 'prebuilt already published\n');
+            continue;
+          }
+          if (!curCk) { changed = true; continue; }
+          if (curCk !== ck) {
             return send(res, 409, 'prebuilt already published\n');
           }
+          const curSig = cur[`prlib.${t}.signature`] || '-';
+          if (curSig !== '-') {
+            if (sig !== curSig) {
+              return send(res, 409, 'prebuilt already published\n');
+            }
+          } else if (sig !== '-') {
+            changed = true;
+          }
         }
+        if (!changed) return send(res, 409, 'prebuilt already published\n');
+        // store the combined meta; readMeta overlays it on the
+        // initial meta, so targets added later merge correctly.
         fs.writeFileSync(path.join(dir, '.pirbaba-prebuilt-meta'), body);
         return send(res, 201, 'created\n');
       }
@@ -269,12 +339,15 @@ function handler(req, res) {
         if (!fs.existsSync(path.join(pkgDir(name, ver), '.pirbaba-meta'))) {
           return send(res, 404, 'not found\n');
         }
-        if (rel === 'prebuilt/x86_64-linux-elf-abi1.prlib' &&
-            fs.existsSync(filePath)) {
+        const putTarget = prlTargetForRel(rel);
+        if (putTarget && fs.existsSync(filePath)) {
           const meta = readMeta(name, ver);
-          if (meta && meta['prlib.x86_64-linux-elf.checksum']) {
+          if (meta && meta[`prlib.${putTarget}.checksum`]) {
             return send(res, 409, 'prebuilt already published\n');
           }
+        }
+        if (rel.startsWith('prebuilt/') && !putTarget) {
+          return send(res, 400, 'bad prebuilt path\n');
         }
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
         fs.writeFileSync(filePath, body);
@@ -285,9 +358,11 @@ function handler(req, res) {
         if (!meta || !fs.existsSync(filePath)) {
           return send(res, 404, 'not found\n');
         }
-        if (rel.startsWith('prebuilt/') &&
-            !meta['prlib.x86_64-linux-elf.checksum']) {
-          return send(res, 404, 'not found\n');
+        if (rel.startsWith('prebuilt/')) {
+          const getTarget = prlTargetForRel(rel);
+          if (!getTarget || !meta[`prlib.${getTarget}.checksum`]) {
+            return send(res, 404, 'not found\n');
+          }
         }
         return send(res, 200, fs.readFileSync(filePath));
       }

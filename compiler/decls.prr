@@ -124,6 +124,7 @@ decl unsafe fn tr_recv_type(g: i64, recv: i64, tk: i64, taux: i64) -> i64;
 decl unsafe fn tr_dyn_call(g: i64, vidx: i64, off: i64, ln: i64, moff: i64, mln: i64) -> i64;
 decl unsafe fn tr_emit_vtables(g: i64) -> i64;
 decl unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64;
+decl unsafe fn backend_compile_lib(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64;
 decl unsafe fn pp_init(g: i64, outbuf: i64) -> i64;
 decl unsafe fn pp_die(g: i64, kind: i64) -> i64;
 decl unsafe fn pp_out_c(g: i64, c: i64) -> i64;
@@ -1041,3 +1042,11 @@ unsafe fn expect_ident(g: i64) -> i64 {
   store64(g, 0, load64(g, 0) + ln);
   return ln;
 }
+decl unsafe fn ed25519_pubkey(ctx: i64, seed: i64, out: i64) -> i64;
+decl unsafe fn ed25519_sign(ctx: i64, seed: i64, msg: i64, mlen: i64, out: i64) -> i64;
+decl unsafe fn ed25519_verify(ctx: i64, pubk: i64, msg: i64, mlen: i64, sig: i64) -> i64;
+decl unsafe fn prl_probe_multi(idx: i64, ce: i64, srccheck: i64) -> i64;
+decl unsafe fn prl_copy_multi(ce: i64, dst: i64) -> i64;
+decl unsafe fn prl_target_name(idx: i64, out: i64) -> i64;
+decl unsafe fn prl_target_relpath(idx: i64, out: i64) -> i64;
+decl unsafe fn prl_pin_entry(idx: i64, tidx: i64) -> i64;

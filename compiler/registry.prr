@@ -12,7 +12,7 @@
 // plain-HTTP registry, HMAC signing and yank (see block below).
 // Buffer layout (8 MiB brk): manifest 0, lock 262144, tmp 524288,
 // content 786432 (4 MiB), dirent 4980736, paths 5046272 (6x4096),
-// chosen 5070848 (64x512), reqs 5103616 (256x256), filelist 5169152
+// chosen 8600000 (64x1024, sig at +440), reqs 5103616 (256x256), filelist 5169152
 // (1024x256), xor_tab 5431296, and_tab 5496832, sha 5562368,
 // misc 5566464, stats 5570560 (qwords), env 5574656.
 unsafe fn reg_base() -> i64 {
@@ -1272,6 +1272,133 @@ unsafe fn reg_sig_for(name: i64, ver: i64, checksumhex: i64, key: i64, out: i64)
   let c7: i64 = reg_cat(msg, str_ptr("\n"));
   return reg_hmac_hex(key, msg, out);
 }
+
+// ---- Ed25519 public-key signing ----
+// Seed (32B hex) from --sign-seed|--shakkhor_bij|--স্বাক্ষর_বীজ or
+// PIRBABA_ED25519_SEED; trusted pubkey (32B hex) from
+// --verify-pubkey|--jachai_chabi|--যাচাই_চাবি or
+// PIRBABA_ED25519_PUBKEY. Signature string form (sidecar/meta/lock):
+// "ed25519:<pubkey-hex>:<sig-hex>" or legacy "hmac-sha256:<hex>".
+// Ed25519 takes precedence over HMAC when a seed is present.
+unsafe fn reg_ed_seed(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 22);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_ED25519_SEED="), dst);
+}
+unsafe fn reg_ed_pubkey_cfg(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 23);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_ED25519_PUBKEY="), dst);
+}
+unsafe fn reg_hex_decode(hex: i64, out: i64, nbytes: i64) -> i64 {
+  if cli_len(hex) != nbytes * 2 { return 0; }
+  let mut i: i64 = 0;
+  while i < nbytes {
+    let hi: i64 = reg_hexval(load8(hex, i * 2));
+    let lo: i64 = reg_hexval(load8(hex, i * 2 + 1));
+    if hi < 0 { return 0; }
+    if lo < 0 { return 0; }
+    store8(out, i, hi * 16 + lo);
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn reg_hex_encode(buf: i64, nbytes: i64, out: i64) -> i64 {
+  let digits: i64 = str_ptr("0123456789abcdef");
+  let mut i: i64 = 0;
+  while i < nbytes {
+    let b: i64 = load8(buf, i);
+    store8(out, i * 2, load8(digits, b / 16));
+    store8(out, i * 2 + 1, load8(digits, b % 16));
+    i = i + 1;
+  }
+  store8(out, nbytes * 2, 0);
+  return nbytes * 2;
+}
+unsafe fn reg_ed_ctx() -> i64 { return reg_base() + 9000000; }
+// Sign msg with seed hex; out = "ed25519:<pubhex>:<sighex>".
+// Returns 1 ok, 0 no/invalid seed.
+unsafe fn reg_ed_sign_msg(msg: i64, out: i64) -> i64 {
+  let seedhex: i64 = reg_base() + 5574656 + 62000;
+  if reg_ed_seed(seedhex) == 0 { return 0; }
+  let seed: i64 = reg_base() + 5574656 + 62300;
+  if reg_hex_decode(seedhex, seed, 32) == 0 { return 0; }
+  let pubb: i64 = reg_base() + 5574656 + 62400;
+  let sigb: i64 = reg_base() + 5574656 + 62500;
+  let p1: i64 = ed25519_pubkey(reg_ed_ctx(), seed, pubb);
+  let s1: i64 = ed25519_sign(reg_ed_ctx(), seed, msg, cli_len(msg), sigb);
+  let pubhex: i64 = reg_base() + 5574656 + 62600;
+  let sighex: i64 = reg_base() + 5574656 + 62700;
+  let e1: i64 = reg_hex_encode(pubb, 32, pubhex);
+  let e2: i64 = reg_hex_encode(sigb, 64, sighex);
+  let c1: i64 = reg_cpy(out, str_ptr("ed25519:"));
+  let c2: i64 = reg_cat(out, pubhex);
+  let c3: i64 = reg_cat(out, str_ptr(":"));
+  let c4: i64 = reg_cat(out, sighex);
+  return 1;
+}
+// Check full-form signature over msg. Returns 2 verified,
+// 1 signed-but-unverified (no key/pubkey configured), 0 invalid.
+// A configured trusted pubkey must match the embedded pubkey.
+unsafe fn reg_sig_check_msg(msg: i64, sig: i64) -> i64 {
+  if reg_starts(sig, str_ptr("ed25519:")) == 1 {
+    if cli_len(sig) != 201 { return 0; }
+    if load8(sig, 72) != 58 { return 0; }
+    let trust: i64 = reg_base() + 5574656 + 62000;
+    if reg_ed_pubkey_cfg(trust) > 0 {
+      let emb: i64 = reg_base() + 5574656 + 62600;
+      let cp: i64 = reg_cpyn(emb, sig + 8, 64);
+      if cli_eq(trust, emb) == 0 { return 0; }
+    }
+    let pubb: i64 = reg_base() + 5574656 + 62400;
+    let sigb: i64 = reg_base() + 5574656 + 62500;
+    let pubhex: i64 = reg_base() + 5574656 + 62600;
+    let sighex: i64 = reg_base() + 5574656 + 62700;
+    let cp2: i64 = reg_cpyn(pubhex, sig + 8, 64);
+    let cp3: i64 = reg_cpyn(sighex, sig + 73, 128);
+    if reg_hex_decode(pubhex, pubb, 32) == 0 { return 0; }
+    if reg_hex_decode(sighex, sigb, 64) == 0 { return 0; }
+    let v: i64 = ed25519_verify(reg_ed_ctx(), pubb, msg, cli_len(msg), sigb);
+    if v == 1 { return 2; }
+    return 0;
+  }
+  if reg_starts(sig, str_ptr("hmac-sha256:")) == 1 {
+    let key: i64 = reg_base() + 5574656 + 48000;
+    if reg_sign_key(key) == 0 { return 1; }
+    let expected: i64 = reg_base() + 5574656 + 56600;
+    let h: i64 = reg_hmac_hex(key, msg, expected);
+    if cli_eq(expected, sig + 12) == 1 { return 2; }
+    return 0;
+  }
+  return 0;
+}
+// Make full-form signature over msg: Ed25519 seed first, else
+// HMAC key, else empty. Returns kind 2 ed / 1 hmac / 0 none.
+unsafe fn reg_sig_make_msg(msg: i64, out: i64) -> i64 {
+  store8(out, 0, 0);
+  if reg_ed_sign_msg(msg, out) == 1 { return 2; }
+  let key: i64 = reg_base() + 5574656 + 48000;
+  if reg_sign_key(key) == 0 { return 0; }
+  let hex: i64 = reg_base() + 5574656 + 56700;
+  let h: i64 = reg_hmac_hex(key, msg, hex);
+  let c1: i64 = reg_cpy(out, str_ptr("hmac-sha256:"));
+  let c2: i64 = reg_cat(out, hex);
+  return 1;
+}
+unsafe fn reg_pkg_msg(name: i64, ver: i64, checksumhex: i64, out: i64) -> i64 {
+  let c1: i64 = reg_cpy(out, str_ptr("pirbaba-package-v1\n"));
+  let c2: i64 = reg_cat(out, name);
+  let c3: i64 = reg_cat(out, str_ptr("\n"));
+  let c4: i64 = reg_cat(out, ver);
+  let c5: i64 = reg_cat(out, str_ptr("\n"));
+  let c6: i64 = reg_cat(out, checksumhex);
+  let c7: i64 = reg_cat(out, str_ptr("\n"));
+  return cli_len(out);
+}
 unsafe fn reg_read_sig(src: i64, dst: i64) -> i64 {
   let base: i64 = reg_base();
   store8(dst, 0, 0);
@@ -1294,10 +1421,16 @@ unsafe fn reg_read_sig(src: i64, dst: i64) -> i64 {
   }
   store8(buf, n, 0);
   if reg_starts(buf, str_ptr("hmac-sha256:")) == 1 {
-    let c2: i64 = reg_cpy(dst, buf + 12);
+    let c2: i64 = reg_cpy(dst, buf);
+  }
+  if reg_starts(buf, str_ptr("ed25519:")) == 1 {
+    let c3: i64 = reg_cpy(dst, buf);
   }
   if reg_starts(buf, str_ptr("hmac-sha256:")) == 0 {
-    let c3: i64 = reg_cpy(dst, buf);
+    if reg_starts(buf, str_ptr("ed25519:")) == 0 {
+      let c4: i64 = reg_cpy(dst, str_ptr("hmac-sha256:"));
+      let c5: i64 = reg_cat(dst, buf);
+    }
   }
   if cli_len(dst) > 0 { return 1; }
   return 0;
@@ -1340,9 +1473,10 @@ unsafe fn reg_verify_sig(name: i64, ver: i64, checksumhex: i64, src: i64, locksi
     }
     return 0;
   }
-  let key: i64 = base + 5574656 + 48000;
-  let klen: i64 = reg_sign_key(key);
-  if klen == 0 {
+  let msgbuf: i64 = base + 5574656 + 55800;
+  let ml: i64 = reg_pkg_msg(name, ver, checksumhex, msgbuf);
+  let chk: i64 = reg_sig_check_msg(msgbuf, sig);
+  if chk == 1 {
     if report == 1 {
       let m1: i64 = reg_msg(str_ptr("note: signed package "), str_ptr("note: shakkhor-kora package "), str_ptr("নোট: স্বাক্ষর-করা প্যাকেজ "));
       let m2: i64 = reg_print(name);
@@ -1350,9 +1484,7 @@ unsafe fn reg_verify_sig(name: i64, ver: i64, checksumhex: i64, src: i64, locksi
     }
     return 0;
   }
-  let expected: i64 = base + 5574656 + 56600;
-  let s: i64 = reg_sig_for(name, ver, checksumhex, key, expected);
-  if cli_eq(expected, sig) == 0 {
+  if chk == 0 {
     let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: signature verification failed for "), str_ptr("bhul: shakkhor jachai byartho: "), str_ptr("ভুল: স্বাক্ষর যাচাই ব্যর্থ: ")));
     let e2: i64 = reg_eprint(name);
     let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (tampered or wrong key)\n"), str_ptr(" (bodlano ba bhul chabi)\n"), str_ptr(" (বদলানো বা ভুল চাবি)\n")));
@@ -2251,6 +2383,162 @@ unsafe fn reg_staging_path(dst: i64, name: i64, ver: i64) -> i64 {
   let c4: i64 = reg_cat(dst, ver);
   return cli_len(dst);
 }
+
+// ---- multi-target prebuilt HTTP metadata ----
+// Tables at reg_base()+8900000: table 0 = new/download meta,
+// table 1 = old meta during publish. 5 entries x 512 bytes each:
+// +0 checksum "sha256:<hex>", +80 full-form signature (or "-"/""),
+// +336 target, +400 compiler, +464 abi. This arena gap sits
+// between the multi-target lock pins (ends 8831072) and the
+// Ed25519 context (9000000); signatures never use 100-byte scratch.
+unsafe fn reg_prl_entry(table: i64, tidx: i64) -> i64 {
+  return reg_base() + 8900000 + table * 2560 + tidx * 512;
+}
+unsafe fn reg_prl_clear(table: i64) -> i64 {
+  let e: i64 = reg_prl_entry(table, 0);
+  let mut i: i64 = 0;
+  while i < 2560 { store8(e, i, 0); i = i + 1; }
+  return 0;
+}
+unsafe fn reg_checksum_valid(p: i64) -> i64 {
+  if reg_starts(p, str_ptr("sha256:")) == 0 { return 0; }
+  if cli_len(p) != 71 { return 0; }
+  let mut i: i64 = 7;
+  while i < 71 {
+    if reg_hexval(load8(p, i)) < 0 { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn reg_sig_valid(p: i64) -> i64 {
+  if reg_starts(p, str_ptr("hmac-sha256:")) == 1 {
+    if cli_len(p) != 76 { return 0; }
+    let mut i: i64 = 12;
+    while i < 76 {
+      if reg_hexval(load8(p, i)) < 0 { return 0; }
+      i = i + 1;
+    }
+    return 1;
+  }
+  if reg_starts(p, str_ptr("ed25519:")) == 1 {
+    if cli_len(p) != 201 { return 0; }
+    if load8(p, 72) != 58 { return 0; }
+    let mut i: i64 = 8;
+    while i < 201 {
+      if i != 72 {
+        if reg_hexval(load8(p, i)) < 0 { return 0; }
+      }
+      i = i + 1;
+    }
+    return 1;
+  }
+  return 0;
+}
+unsafe fn reg_prl_key(tidx: i64, field: i64, out: i64) -> i64 {
+  let tname: i64 = reg_base() + 8908200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  let c1: i64 = reg_cpy(out, str_ptr("prlib."));
+  let c2: i64 = reg_cat(out, tname);
+  let c3: i64 = reg_cat(out, str_ptr("."));
+  let c4: i64 = reg_cat(out, field);
+  return cli_len(out);
+}
+// Read prlib.<target>.* meta into a table. Returns 0 ok, -1
+// malformed (signature/abi/compiler without checksum, bad
+// checksum/signature form, wrong abi).
+unsafe fn reg_prl_read_meta(meta: i64, table: i64) -> i64 {
+  let cl: i64 = reg_prl_clear(table);
+  let key: i64 = reg_base() + 8908000;
+  let mut tidx: i64 = 0;
+  while tidx < 5 {
+    let e: i64 = reg_prl_entry(table, tidx);
+    let tn: i64 = prl_target_name(tidx, e + 336);
+    let k1: i64 = reg_prl_key(tidx, str_ptr("checksum"), key);
+    let f1: i64 = reg_meta_field(meta, key, e);
+    let k2: i64 = reg_prl_key(tidx, str_ptr("signature"), key);
+    let f2: i64 = reg_meta_field(meta, key, e + 80);
+    let k3: i64 = reg_prl_key(tidx, str_ptr("compiler"), key);
+    let f3: i64 = reg_meta_field(meta, key, e + 400);
+    let k4: i64 = reg_prl_key(tidx, str_ptr("abi"), key);
+    let f4: i64 = reg_meta_field(meta, key, e + 464);
+    if cli_len(e) == 0 {
+      if cli_len(e + 80) > 0 {
+        if cli_eq(e + 80, str_ptr("-")) == 0 { return 0 - 1; }
+      }
+      if cli_len(e + 400) > 0 { return 0 - 1; }
+      if cli_len(e + 464) > 0 { return 0 - 1; }
+      store8(e + 80, 0, 0);
+    }
+    if cli_len(e) > 0 {
+      if reg_checksum_valid(e) == 0 { return 0 - 1; }
+      if cli_len(e + 80) > 0 {
+        if cli_eq(e + 80, str_ptr("-")) == 0 {
+          if reg_sig_valid(e + 80) == 0 { return 0 - 1; }
+        }
+      }
+      if cli_len(e + 464) > 0 {
+        if cli_eq(e + 464, str_ptr("1")) == 0 { return 0 - 1; }
+      }
+    }
+    tidx = tidx + 1;
+  }
+  return 0;
+}
+// Append one target's prlib.* lines to a meta buffer (NUL-ended).
+unsafe fn reg_prl_append_meta(dst: i64, tidx: i64, e: i64) -> i64 {
+  let key: i64 = reg_base() + 8908000;
+  let k1: i64 = reg_prl_key(tidx, str_ptr("abi"), key);
+  let a1: i64 = reg_cat(dst, key);
+  let a2: i64 = reg_cat(dst, str_ptr("=1\n"));
+  let k2: i64 = reg_prl_key(tidx, str_ptr("checksum"), key);
+  let a3: i64 = reg_cat(dst, key);
+  let a4: i64 = reg_cat(dst, str_ptr("="));
+  let a5: i64 = reg_cat(dst, e);
+  let a6: i64 = reg_cat(dst, str_ptr("\n"));
+  let k3: i64 = reg_prl_key(tidx, str_ptr("signature"), key);
+  let a7: i64 = reg_cat(dst, key);
+  let a8: i64 = reg_cat(dst, str_ptr("="));
+  if cli_len(e + 80) > 0 {
+    let a9: i64 = reg_cat(dst, e + 80);
+  }
+  if cli_len(e + 80) == 0 {
+    let a10: i64 = reg_cat(dst, str_ptr("-"));
+  }
+  let a11: i64 = reg_cat(dst, str_ptr("\n"));
+  let k4: i64 = reg_prl_key(tidx, str_ptr("compiler"), key);
+  let a12: i64 = reg_cat(dst, key);
+  let a13: i64 = reg_cat(dst, str_ptr("=0.7.0\n"));
+  return cli_len(dst);
+}
+unsafe fn reg_prl_temp_path(tidx: i64, out: i64) -> i64 {
+  let tname: i64 = reg_base() + 8908200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  let c1: i64 = reg_cpy(out, str_ptr(".pirbaba-prebuilt-"));
+  let c2: i64 = reg_cat(out, tname);
+  let c3: i64 = reg_cat(out, str_ptr(".prlib"));
+  return cli_len(out);
+}
+unsafe fn reg_prl_cleanup_temps() -> i64 {
+  let pth: i64 = reg_base() + 8908600;
+  let mut tidx: i64 = 0;
+  while tidx < 5 {
+    let tp: i64 = reg_prl_temp_path(tidx, pth);
+    let un: i64 = syscall(87, pth, 0, 0);
+    tidx = tidx + 1;
+  }
+  let un2: i64 = syscall(87, str_ptr(".pirbaba-prebuilt.prlib"), 0, 0);
+  return 0;
+}
+unsafe fn reg_prl_is_rel(rel: i64) -> i64 {
+  let want: i64 = reg_base() + 8908400;
+  let mut tidx: i64 = 0;
+  while tidx < 5 {
+    let rp: i64 = prl_target_relpath(tidx, want);
+    if cli_eq(rel, want) == 1 { return 1; }
+    tidx = tidx + 1;
+  }
+  return 0;
+}
 // download name@ver into staging dst; 0 ok, -1 fail (incl. checksum
 // mismatch against registry meta)
 unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 {
@@ -2261,18 +2549,22 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let meta: i64 = base + 262144;
   if load64(reg_stats(), 5) >= 200000 { return 0 - 1; }
   let mc: i64 = reg_cpyn(meta, reg_http_body(), load64(reg_stats(), 5));
-  let metacheck: i64 = base + 5574656 + 51300;
-  let metasig: i64 = base + 5574656 + 51400;
-  let metayank: i64 = base + 5574656 + 51500;
+  // package meta scratch in the arena gap: an Ed25519 signature
+  // is 201 chars and must never share 100-byte env scratch.
+  let metacheck: i64 = base + 8906600;
+  let metasig: i64 = base + 8906000;
+  let metayank: i64 = base + 8906800;
   let metaowners: i64 = base + 5574656 + 61440;
   let f1: i64 = reg_meta_field(meta, str_ptr("checksum"), metacheck);
   let f2: i64 = reg_meta_field(meta, str_ptr("signature"), metasig);
   let f3: i64 = reg_meta_field(meta, str_ptr("yanked"), metayank);
   let f4: i64 = reg_meta_field(meta, str_ptr("owners"), metaowners);
-  let metaprl: i64 = base + 5574656 + 51800;
-  let metaprlsig: i64 = base + 5574656 + 51900;
-  let f5: i64 = reg_meta_field(meta, str_ptr("prlib.x86_64-linux-elf.checksum"), metaprl);
-  let f6: i64 = reg_meta_field(meta, str_ptr("prlib.x86_64-linux-elf.signature"), metaprlsig);
+  if cli_len(metasig) > 0 {
+    if cli_eq(metasig, str_ptr("-")) == 0 {
+      if reg_sig_valid(metasig) == 0 { return 0 - 1; }
+    }
+  }
+  if reg_prl_read_meta(meta, 0) != 0 { return 0 - 1; }
   let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/files"));
   let st2: i64 = reg_http_req(str_ptr("GET"), regpath, suffix2, 0, 0);
   if st2 != 200 { return 0 - 1; }
@@ -2282,7 +2574,7 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let lc: i64 = reg_cpyn(list, reg_http_body(), listlen);
   let rm: i64 = reg_remove_tree(dst, 0);
   let mk: i64 = reg_mkdir_p(dst);
-  let rel: i64 = base + 5574656 + 52700;
+  let rel: i64 = base + 8908800;
   let mut i: i64 = 0;
   let mut count: i64 = 0;
   while i < listlen {
@@ -2305,7 +2597,7 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
       if rn > 8 {
         if reg_starts(rel + rn - 8, str_ptr("/LICENSE")) == 1 { want = 1; }
       }
-      if cli_eq(rel, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib")) == 1 { want = 1; }
+      if reg_prl_is_rel(rel) == 1 { want = 1; }
       if want == 0 { return 0 - 1; }
       let suffix3: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
       let sc: i64 = reg_cat(suffix3, rel);
@@ -2344,30 +2636,44 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let mut yv: i64 = str_ptr("0\n");
   if cli_eq(metayank, str_ptr("1")) == 1 { yv = str_ptr("1\n"); }
   let yw: i64 = reg_write_file(yankpath, yv, 2);
-  if cli_len(metaprl) > 0 {
+  // every target: meta checksum requires the artifact file and
+  // must match it; an artifact file without meta is rejected;
+  // meta signature becomes the sidecar (full form).
+  let mut ptidx: i64 = 0;
+  while ptidx < 5 {
+    let pe: i64 = reg_prl_entry(0, ptidx);
+    let prel: i64 = base + 5574656 + 53600;
+    let prp: i64 = prl_target_relpath(ptidx, prel);
     let artpath2: i64 = base + 5574656 + 51600;
-    let aj3: i64 = reg_join(artpath2, dst, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib"));
-    let abuf: i64 = base + 786432;
-    let alen2: i64 = cli_read(artpath2, abuf, 4194304);
-    if alen2 < 0 { return 0 - 1; }
-    if alen2 >= 4194304 { return 0 - 1; }
-    let whole3: i64 = base + 5566464 + 512;
-    let wh3: i64 = reg_sha256_hex(abuf, alen2, whole3);
-    let want3: i64 = base + 5566464 + 640;
-    let ww1: i64 = reg_cpy(want3, str_ptr("sha256:"));
-    let ww2: i64 = reg_cat(want3, whole3);
-    if cli_eq(want3, metaprl) == 0 { return 0 - 1; }
-    if cli_len(metaprlsig) > 0 {
-      if cli_eq(metaprlsig, str_ptr("-")) == 0 {
-        let spath2: i64 = base + 5574656 + 52000;
-        let sc3: i64 = reg_cpy(spath2, artpath2);
-        let sc4: i64 = reg_cat(spath2, str_ptr(".signature"));
-        let sline2: i64 = base + 5566464 + 640;
-        let sl4: i64 = reg_cpy(sline2, metaprlsig);
-        let sl5: i64 = reg_cat(sline2, str_ptr("\n"));
-        let sw2: i64 = reg_write_file(spath2, sline2, cli_len(sline2));
+    let aj3: i64 = reg_join(artpath2, dst, prel);
+    if cli_len(pe) == 0 {
+      if reg_exists(artpath2) == 1 { return 0 - 1; }
+    }
+    if cli_len(pe) > 0 {
+      let abuf: i64 = base + 786432;
+      let alen2: i64 = cli_read(artpath2, abuf, 4194304);
+      if alen2 < 0 { return 0 - 1; }
+      if alen2 >= 4194304 { return 0 - 1; }
+      let whole3: i64 = base + 5566464 + 512;
+      let wh3: i64 = reg_sha256_hex(abuf, alen2, whole3);
+      let want3: i64 = base + 5566464 + 640;
+      let ww1: i64 = reg_cpy(want3, str_ptr("sha256:"));
+      let ww2: i64 = reg_cat(want3, whole3);
+      if cli_eq(want3, pe) == 0 { return 0 - 1; }
+      if cli_len(pe + 80) > 0 {
+        if cli_eq(pe + 80, str_ptr("-")) == 0 {
+          let spath2: i64 = base + 5574656 + 52000;
+          let sc3: i64 = reg_cpy(spath2, artpath2);
+          let sc4: i64 = reg_cat(spath2, str_ptr(".signature"));
+          let sline2: i64 = base + 5566464 + 640;
+          let sl4: i64 = reg_cpy(sline2, pe + 80);
+          let sl5: i64 = reg_cat(sline2, str_ptr("\n"));
+          let sw2: i64 = reg_write_file(spath2, sline2, cli_len(sline2));
+          if sw2 < 0 { return 0 - 1; }
+        }
       }
     }
+    ptidx = ptidx + 1;
   }
   if reg_owners_count(metaowners) > 0 {
     let ownpath: i64 = base + 5574656 + 51600;
@@ -2388,8 +2694,7 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
 // publish cwd package over HTTP(S); 0 ok, 2 already published,
 // 3 auth refused (401/403), -1 fail
 unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, sighex: i64) -> i64 {
-  let prlchecksum: i64 = load64(reg_stats(), 20);
-  let prlsig: i64 = load64(reg_stats(), 21);
+  // new artifacts: table 0 (reg_prl_entry) + .pirbaba-prebuilt-<target>.prlib
   let base: i64 = reg_base();
   store64(reg_stats(), 0, 0);
   let r: i64 = reg_collect(str_ptr("."), str_ptr(""), 0);
@@ -2406,50 +2711,91 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
   let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
   let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
   if st == 200 {
-    // add prebuilt (or its signature) to an existing version
+    // add prebuilt artifacts (or sign-later signatures) to an
+    // existing version, per target: absent -> add, present with
+    // same checksum and no signature -> sign-later, present with
+    // a different checksum -> immutable conflict, already signed
+    // -> no change for that target.
     if load64(reg_stats(), 16) == 0 { return 2; }
     let oldmeta: i64 = base + 262144;
     if load64(reg_stats(), 5) >= 200000 { return 0 - 1; }
     let omc: i64 = reg_cpyn(oldmeta, reg_http_body(), load64(reg_stats(), 5));
-    let oldprl: i64 = base + 5574656 + 51300;
-    let oldsig: i64 = base + 5574656 + 51400;
-    let of1: i64 = reg_meta_field(oldmeta, str_ptr("prlib.x86_64-linux-elf.checksum"), oldprl);
-    let of2: i64 = reg_meta_field(oldmeta, str_ptr("prlib.x86_64-linux-elf.signature"), oldsig);
-    if cli_len(oldprl) > 0 {
-      // sign-later only: same artifact, signature was absent
-      if cli_eq(oldprl, prlchecksum) == 0 { return 2; }
-      if cli_len(prlsig) == 0 { return 2; }
-      if cli_len(oldsig) > 0 {
-        if cli_eq(oldsig, str_ptr("-")) == 0 { return 2; }
+    if reg_prl_read_meta(oldmeta, 1) != 0 { return 0 - 1; }
+    let mut changed: i64 = 0;
+    let mut tidx: i64 = 0;
+    while tidx < 5 {
+      let ne: i64 = reg_prl_entry(0, tidx);
+      let oe: i64 = reg_prl_entry(1, tidx);
+      if cli_len(oe) > 0 {
+        if cli_len(ne) == 0 { return 2; }
+        if cli_eq(oe, ne) == 0 { return 2; }
+        let mut oldsigned: i64 = 0;
+        if cli_len(oe + 80) > 0 {
+          if cli_eq(oe + 80, str_ptr("-")) == 0 { oldsigned = 1; }
+        }
+        if oldsigned == 0 {
+          if cli_len(ne + 80) > 0 { changed = changed + 1; }
+        }
       }
+      if cli_len(oe) == 0 {
+        if cli_len(ne) > 0 { changed = changed + 1; }
+      }
+      tidx = tidx + 1;
     }
+    if changed == 0 { return 2; }
+    // combined prebuilt-meta: every target that will exist after
+    // this publish (old signed entries keep their signature).
     let pmeta: i64 = base + 262144;
-    let pm1: i64 = reg_cpy(pmeta, str_ptr("prlib.x86_64-linux-elf.abi=1\nprlib.x86_64-linux-elf.checksum="));
-    let pm2: i64 = reg_cat(pmeta, prlchecksum);
-    let pm3: i64 = reg_cat(pmeta, str_ptr("\nprlib.x86_64-linux-elf.signature="));
-    if cli_len(prlsig) > 0 {
-      let pm4: i64 = reg_cat(pmeta, str_ptr("hmac-sha256:"));
-      let pm5: i64 = reg_cat(pmeta, prlsig);
+    store8(pmeta, 0, 0);
+    tidx = 0;
+    while tidx < 5 {
+      let ne2: i64 = reg_prl_entry(0, tidx);
+      let oe2: i64 = reg_prl_entry(1, tidx);
+      if cli_len(ne2) > 0 {
+        let mut useold: i64 = 0;
+        if cli_len(oe2) > 0 {
+          if cli_len(oe2 + 80) > 0 {
+            if cli_eq(oe2 + 80, str_ptr("-")) == 0 { useold = 1; }
+          }
+        }
+        if useold == 1 {
+          let am1: i64 = reg_prl_append_meta(pmeta, tidx, oe2);
+        }
+        if useold == 0 {
+          let am2: i64 = reg_prl_append_meta(pmeta, tidx, ne2);
+        }
+      }
+      tidx = tidx + 1;
     }
-    if cli_len(prlsig) == 0 {
-      let pm6: i64 = reg_cat(pmeta, str_ptr("-"));
-    }
-    let pm7: i64 = reg_cat(pmeta, str_ptr("\nprlib.x86_64-linux-elf.compiler=0.7.0\n"));
     let suffix6: i64 = reg_suffix_pkg(name, ver, str_ptr("/prebuilt-meta"));
     let st6: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix6, pmeta, cli_len(pmeta));
     if st6 == 409 { return 2; }
     if st6 == 401 { return 3; }
     if st6 == 403 { return 3; }
     if st6 != 200 { if st6 != 201 { return 0 - 1; } }
-    if cli_len(oldprl) == 0 {
-      let pbuf2: i64 = base + 786432;
-      let plen3: i64 = cli_read(str_ptr(".pirbaba-prebuilt.prlib"), pbuf2, 4194304);
-      if plen3 < 0 { return 0 - 1; }
-      let suffix7: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/prebuilt/x86_64-linux-elf-abi1.prlib"));
-      let st7: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix7, pbuf2, plen3);
-      if st7 == 401 { return 3; }
-      if st7 == 403 { return 3; }
-      if st7 != 200 { if st7 != 201 { return 0 - 1; } }
+    tidx = 0;
+    while tidx < 5 {
+      let ne3: i64 = reg_prl_entry(0, tidx);
+      let oe3: i64 = reg_prl_entry(1, tidx);
+      if cli_len(oe3) == 0 {
+        if cli_len(ne3) > 0 {
+          let tpath: i64 = base + 5574656 + 53400;
+          let tp: i64 = reg_prl_temp_path(tidx, tpath);
+          let pbuf2: i64 = base + 786432;
+          let plen3: i64 = cli_read(tpath, pbuf2, 4194304);
+          if plen3 < 0 { return 0 - 1; }
+          if plen3 >= 4194304 { return 0 - 1; }
+          let rel2: i64 = base + 5574656 + 53600;
+          let rp2: i64 = prl_target_relpath(tidx, rel2);
+          let suffix7: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
+          let sc7: i64 = reg_cat(suffix7, rel2);
+          let st7: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix7, pbuf2, plen3);
+          if st7 == 401 { return 3; }
+          if st7 == 403 { return 3; }
+          if st7 != 200 { if st7 != 201 { return 0 - 1; } }
+        }
+      }
+      tidx = tidx + 1;
     }
     let suffix8: i64 = reg_suffix_pkg(name, ver, str_ptr("/prebuilt-complete"));
     let st8: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix8, str_ptr("1\n"), 2);
@@ -2466,7 +2812,6 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
   let m2: i64 = reg_cat(meta, checksumhex);
   let m3: i64 = reg_cat(meta, str_ptr("\nsignature="));
   if cli_len(sighex) > 0 {
-    let m4: i64 = reg_cat(meta, str_ptr("hmac-sha256:"));
     let m5: i64 = reg_cat(meta, sighex);
   }
   if cli_len(sighex) == 0 {
@@ -2490,17 +2835,14 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
   }
   let m11: i64 = reg_cat(meta, str_ptr("\n"));
   if load64(reg_stats(), 16) == 1 {
-    let q1: i64 = reg_cat(meta, str_ptr("prlib.x86_64-linux-elf.abi=1\nprlib.x86_64-linux-elf.checksum="));
-    let q2: i64 = reg_cat(meta, prlchecksum);
-    let q3: i64 = reg_cat(meta, str_ptr("\nprlib.x86_64-linux-elf.signature="));
-    if cli_len(prlsig) > 0 {
-      let q4: i64 = reg_cat(meta, str_ptr("hmac-sha256:"));
-      let q5: i64 = reg_cat(meta, prlsig);
+    let mut ftidx: i64 = 0;
+    while ftidx < 5 {
+      let fe: i64 = reg_prl_entry(0, ftidx);
+      if cli_len(fe) > 0 {
+        let am3: i64 = reg_prl_append_meta(meta, ftidx, fe);
+      }
+      ftidx = ftidx + 1;
     }
-    if cli_len(prlsig) == 0 {
-      let q6: i64 = reg_cat(meta, str_ptr("-"));
-    }
-    let q7: i64 = reg_cat(meta, str_ptr("\nprlib.x86_64-linux-elf.compiler=0.7.0\n"));
   }
   let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
   let st2: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix2, meta, cli_len(meta));
@@ -2528,14 +2870,27 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
     i = i + 1;
   }
   if load64(reg_stats(), 16) == 1 {
-    let pbuf: i64 = base + 786432;
-    let plen2: i64 = cli_read(str_ptr(".pirbaba-prebuilt.prlib"), pbuf, 4194304);
-    if plen2 < 0 { return 0 - 1; }
-    let suffix5: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/prebuilt/x86_64-linux-elf-abi1.prlib"));
-    let st5: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix5, pbuf, plen2);
-    if st5 == 401 { return 3; }
-    if st5 == 403 { return 3; }
-    if st5 != 200 { if st5 != 201 { return 0 - 1; } }
+    let mut utidx: i64 = 0;
+    while utidx < 5 {
+      let ue: i64 = reg_prl_entry(0, utidx);
+      if cli_len(ue) > 0 {
+        let tpath2: i64 = base + 5574656 + 53400;
+        let tp2: i64 = reg_prl_temp_path(utidx, tpath2);
+        let pbuf: i64 = base + 786432;
+        let plen2: i64 = cli_read(tpath2, pbuf, 4194304);
+        if plen2 < 0 { return 0 - 1; }
+        if plen2 >= 4194304 { return 0 - 1; }
+        let rel3: i64 = base + 5574656 + 53600;
+        let rp3: i64 = prl_target_relpath(utidx, rel3);
+        let suffix5: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
+        let sc5: i64 = reg_cat(suffix5, rel3);
+        let st5: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix5, pbuf, plen2);
+        if st5 == 401 { return 3; }
+        if st5 == 403 { return 3; }
+        if st5 != 200 { if st5 != 201 { return 0 - 1; } }
+      }
+      utidx = utidx + 1;
+    }
   }
   let suffix4: i64 = reg_suffix_pkg(name, ver, str_ptr("/complete"));
   let st4: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix4, str_ptr("1\n"), 2);
@@ -2752,7 +3107,7 @@ unsafe fn reg_chosen_find(name: i64) -> i64 {
   let cnt: i64 = load64(reg_stats(), 2);
   let mut i: i64 = 0;
   while i < cnt {
-    let e: i64 = base + 5070848 + i * 512;
+    let e: i64 = base + 8600000 + i * 1024;
     if cli_eq(e, name) == 1 { return i; }
     i = i + 1;
   }
@@ -2779,7 +3134,7 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
       let mut need: i64 = 0;
       if ci < 0 { need = 1; }
       if ci >= 0 {
-        let ce: i64 = base + 5070848 + ci * 512;
+        let ce: i64 = base + 8600000 + ci * 1024;
         if reg_starts(e + 64, str_ptr("path:")) == 0 {
           if reg_satisfies(e + 64, ce + 64) == 0 { need = 1; }
         }
@@ -2837,7 +3192,7 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
           if idx >= 64 { return reg_err(str_ptr("error: too many dependencies\n"), str_ptr("bhul: onek beshi dependency\n"), str_ptr("ভুল: অনেক বেশি ডিপেন্ডেন্সি\n")); }
           store64(reg_stats(), 2, idx + 1);
         }
-        let ce2: i64 = base + 5070848 + idx * 512;
+        let ce2: i64 = base + 8600000 + idx * 1024;
         let same: i64 = cli_eq(ce2 + 64, ver);
         let c1: i64 = reg_cpy(ce2, name);
         let c2: i64 = reg_cpy(ce2 + 64, ver);
@@ -2864,7 +3219,7 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
   let cnt: i64 = load64(reg_stats(), 2);
   let mut k: i64 = 0;
   while k < cnt {
-    let ce3: i64 = base + 5070848 + k * 512;
+    let ce3: i64 = base + 8600000 + k * 1024;
     let hex: i64 = base + 5566464 + 512;
     let tc: i64 = reg_tree_checksum(ce3 + 176, hex);
     if tc < 0 {
@@ -2905,15 +3260,15 @@ unsafe fn reg_sort_chosen() -> i64 {
   while i < cnt {
     let mut j: i64 = 0;
     while j + 1 < cnt - i {
-      let a: i64 = base + 5070848 + j * 512;
-      let b: i64 = base + 5070848 + (j + 1) * 512;
+      let a: i64 = base + 8600000 + j * 1024;
+      let b: i64 = base + 8600000 + (j + 1) * 1024;
       if reg_strcmp(a, b) > 0 {
         let mut k: i64 = 0;
-        while k < 512 { store8(tmp, k, load8(a, k)); k = k + 1; }
+        while k < 1024 { store8(tmp, k, load8(a, k)); k = k + 1; }
         k = 0;
-        while k < 512 { store8(a, k, load8(b, k)); k = k + 1; }
+        while k < 1024 { store8(a, k, load8(b, k)); k = k + 1; }
         k = 0;
-        while k < 512 { store8(b, k, load8(tmp, k)); k = k + 1; }
+        while k < 1024 { store8(b, k, load8(tmp, k)); k = k + 1; }
         let pa: i64 = prl_lock_entry(j);
         let pb: i64 = prl_lock_entry(j + 1);
         k = 0;
@@ -2922,6 +3277,18 @@ unsafe fn reg_sort_chosen() -> i64 {
         while k < 512 { store8(pa, k, load8(pb, k)); k = k + 1; }
         k = 0;
         while k < 512 { store8(pb, k, load8(tmp, k)); k = k + 1; }
+        let mut stidx: i64 = 1;
+        while stidx < 5 {
+          let qa: i64 = prl_pin_entry(j, stidx);
+          let qb: i64 = prl_pin_entry(j + 1, stidx);
+          k = 0;
+          while k < 512 { store8(tmp, k, load8(qa, k)); k = k + 1; }
+          k = 0;
+          while k < 512 { store8(qa, k, load8(qb, k)); k = k + 1; }
+          k = 0;
+          while k < 512 { store8(qb, k, load8(tmp, k)); k = k + 1; }
+          stidx = stidx + 1;
+        }
       }
       j = j + 1;
     }
@@ -2938,7 +3305,7 @@ unsafe fn reg_write_lock() -> i64 {
   let cnt: i64 = load64(reg_stats(), 2);
   let mut i: i64 = 0;
   while i < cnt {
-    let ce: i64 = base + 5070848 + i * 512;
+    let ce: i64 = base + 8600000 + i * 1024;
     let a: i64 = reg_lock_cat(str_ptr("\n[[package]]\nname = \""));
     let a2: i64 = reg_lock_cat(ce);
     let a3: i64 = reg_lock_cat(str_ptr("\"\nversion = \""));
@@ -2954,7 +3321,7 @@ unsafe fn reg_write_lock() -> i64 {
     let a9: i64 = reg_lock_cat(str_ptr("\"\nchecksum = \""));
     let a10: i64 = reg_lock_cat(ce + 96);
     if cli_len(ce + 440) > 0 {
-      let a13: i64 = reg_lock_cat(str_ptr("\"\nsignature = \"hmac-sha256:"));
+      let a13: i64 = reg_lock_cat(str_ptr("\"\nsignature = \""));
       let a14: i64 = reg_lock_cat(ce + 440);
     }
     let ple: i64 = prl_lock_entry(i);
@@ -2965,12 +3332,43 @@ unsafe fn reg_write_lock() -> i64 {
       let p4: i64 = reg_lock_cat(ple + 248);
       let p5: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_checksum = \""));
       let p6: i64 = reg_lock_cat(ple);
-      if cli_len(ple + 80) > 0 {
-        let p7: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_signature = \"hmac-sha256:"));
-        let p8: i64 = reg_lock_cat(ple + 80);
+      if cli_len(ple + 256) > 0 {
+        let p7: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_signature = \""));
+        let p8: i64 = reg_lock_cat(ple + 256);
       }
       let p9: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_compiler = \""));
       let p10: i64 = reg_lock_cat(ple + 216);
+    }
+    let mut wtidx: i64 = 1;
+    while wtidx < 5 {
+      let we: i64 = prl_pin_entry(i, wtidx);
+      if cli_len(we) > 0 {
+        let wtname: i64 = base + 5574656 + 53200;
+        let wtn: i64 = prl_target_name(wtidx, wtname);
+        let w1: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_"));
+        let w2: i64 = reg_lock_cat(wtname);
+        let w3: i64 = reg_lock_cat(str_ptr("_target = \""));
+        let w4: i64 = reg_lock_cat(we + 336);
+        let w5: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_"));
+        let w6: i64 = reg_lock_cat(wtname);
+        let w7: i64 = reg_lock_cat(str_ptr("_abi = \""));
+        let w8: i64 = reg_lock_cat(we + 464);
+        let w9: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_"));
+        let w10: i64 = reg_lock_cat(wtname);
+        let w11: i64 = reg_lock_cat(str_ptr("_checksum = \""));
+        let w12: i64 = reg_lock_cat(we);
+        if cli_len(we + 80) > 0 {
+          let w13: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_"));
+          let w14: i64 = reg_lock_cat(wtname);
+          let w15: i64 = reg_lock_cat(str_ptr("_signature = \""));
+          let w16: i64 = reg_lock_cat(we + 80);
+        }
+        let w17: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_"));
+        let w18: i64 = reg_lock_cat(wtname);
+        let w19: i64 = reg_lock_cat(str_ptr("_compiler = \""));
+        let w20: i64 = reg_lock_cat(we + 400);
+      }
+      wtidx = wtidx + 1;
     }
     let a11: i64 = reg_lock_cat(str_ptr("\"\ndependencies = ["));
     let rcnt: i64 = load64(reg_stats(), 1);
@@ -2981,7 +3379,7 @@ unsafe fn reg_write_lock() -> i64 {
       if cli_eq(e + 192, ce) == 1 {
         let di: i64 = reg_chosen_find(e);
         if di >= 0 {
-          let de: i64 = base + 5070848 + di * 512;
+          let de: i64 = base + 8600000 + di * 1024;
           if first == 0 { let cm: i64 = reg_lock_cat(str_ptr(", ")); }
           first = 0;
           let q: i64 = reg_lock_cat(str_ptr("\""));
@@ -3022,7 +3420,7 @@ unsafe fn reg_parse_lock(regpath: i64) -> i64 {
       cur = load64(reg_stats(), 2);
       if cur >= 64 { return 0 - 1; }
       store64(reg_stats(), 2, cur + 1);
-      let ce: i64 = base + 5070848 + cur * 512;
+      let ce: i64 = base + 8600000 + cur * 1024;
       store8(ce, 0, 0);
       store8(ce + 64, 0, 0);
       store8(ce + 96, 0, 0);
@@ -3032,9 +3430,16 @@ unsafe fn reg_parse_lock(regpath: i64) -> i64 {
       let ple0: i64 = prl_lock_entry(cur);
       let mut zi: i64 = 0;
       while zi < 512 { store8(ple0, zi, 0); zi = zi + 1; }
+      let mut ztidx: i64 = 1;
+      while ztidx < 5 {
+        let ze: i64 = prl_pin_entry(cur, ztidx);
+        zi = 0;
+        while zi < 512 { store8(ze, zi, 0); zi = zi + 1; }
+        ztidx = ztidx + 1;
+      }
     }
     if cur >= 0 {
-      let ce2: i64 = base + 5070848 + cur * 512;
+      let ce2: i64 = base + 8600000 + cur * 1024;
       let key: i64 = base + 5566464 + 640;
       let val: i64 = base + 5566464 + 1024;
       let mut eq: i64 = 0 - 1;
@@ -3058,8 +3463,14 @@ unsafe fn reg_parse_lock(regpath: i64) -> i64 {
         if cli_eq(key, str_ptr("signature")) == 1 {
           let raw3: i64 = base + 5566464 + 2048;
           let u6: i64 = reg_unquote(val, raw3);
-          if reg_starts(raw3, str_ptr("hmac-sha256:")) == 1 { let u7: i64 = reg_cpy(ce2 + 440, raw3 + 12); }
-          if reg_starts(raw3, str_ptr("hmac-sha256:")) == 0 { let u8: i64 = reg_cpy(ce2 + 440, raw3); }
+          if reg_starts(raw3, str_ptr("hmac-sha256:")) == 1 { let u7: i64 = reg_cpy(ce2 + 440, raw3); }
+          if reg_starts(raw3, str_ptr("ed25519:")) == 1 { let u8: i64 = reg_cpy(ce2 + 440, raw3); }
+          if reg_starts(raw3, str_ptr("hmac-sha256:")) == 0 {
+            if reg_starts(raw3, str_ptr("ed25519:")) == 0 {
+              let u9: i64 = reg_cpy(ce2 + 440, str_ptr("hmac-sha256:"));
+              let u10: i64 = reg_cat(ce2 + 440, raw3);
+            }
+          }
         }
         let ple2: i64 = prl_lock_entry(cur);
         if cli_eq(key, str_ptr("prebuilt_checksum")) == 1 { let u9: i64 = reg_unquote(val, ple2); }
@@ -3069,8 +3480,53 @@ unsafe fn reg_parse_lock(regpath: i64) -> i64 {
         if cli_eq(key, str_ptr("prebuilt_signature")) == 1 {
           let raw4: i64 = base + 5566464 + 2048;
           let u13: i64 = reg_unquote(val, raw4);
-          if reg_starts(raw4, str_ptr("hmac-sha256:")) == 1 { let u14: i64 = reg_cpy(ple2 + 80, raw4 + 12); }
-          if reg_starts(raw4, str_ptr("hmac-sha256:")) == 0 { let u15: i64 = reg_cpy(ple2 + 80, raw4); }
+          if reg_starts(raw4, str_ptr("hmac-sha256:")) == 1 { let u14: i64 = reg_cpy(ple2 + 256, raw4); }
+          if reg_starts(raw4, str_ptr("ed25519:")) == 1 { let u15: i64 = reg_cpy(ple2 + 256, raw4); }
+          if reg_starts(raw4, str_ptr("hmac-sha256:")) == 0 {
+            if reg_starts(raw4, str_ptr("ed25519:")) == 0 {
+              let u16: i64 = reg_cpy(ple2 + 256, str_ptr("hmac-sha256:"));
+              let u17: i64 = reg_cat(ple2 + 256, raw4);
+            }
+          }
+        }
+        let mut ptidx2: i64 = 1;
+        while ptidx2 < 5 {
+          let ptname: i64 = base + 5574656 + 53200;
+          let ptn: i64 = prl_target_name(ptidx2, ptname);
+          let pkey: i64 = base + 5574656 + 53000;
+          let pe2: i64 = prl_pin_entry(cur, ptidx2);
+          let pk1: i64 = reg_cpy(pkey, str_ptr("prebuilt_"));
+          let pk2: i64 = reg_cat(pkey, ptname);
+          let pk3: i64 = reg_cat(pkey, str_ptr("_checksum"));
+          if cli_eq(key, pkey) == 1 { let pu1: i64 = reg_unquote(val, pe2); }
+          let pk4: i64 = reg_cpy(pkey, str_ptr("prebuilt_"));
+          let pk5: i64 = reg_cat(pkey, ptname);
+          let pk6: i64 = reg_cat(pkey, str_ptr("_target"));
+          if cli_eq(key, pkey) == 1 { let pu2: i64 = reg_unquote(val, pe2 + 336); }
+          let pk7: i64 = reg_cpy(pkey, str_ptr("prebuilt_"));
+          let pk8: i64 = reg_cat(pkey, ptname);
+          let pk9: i64 = reg_cat(pkey, str_ptr("_abi"));
+          if cli_eq(key, pkey) == 1 { let pu3: i64 = reg_unquote(val, pe2 + 464); }
+          let pk10: i64 = reg_cpy(pkey, str_ptr("prebuilt_"));
+          let pk11: i64 = reg_cat(pkey, ptname);
+          let pk12: i64 = reg_cat(pkey, str_ptr("_compiler"));
+          if cli_eq(key, pkey) == 1 { let pu4: i64 = reg_unquote(val, pe2 + 400); }
+          let pk13: i64 = reg_cpy(pkey, str_ptr("prebuilt_"));
+          let pk14: i64 = reg_cat(pkey, ptname);
+          let pk15: i64 = reg_cat(pkey, str_ptr("_signature"));
+          if cli_eq(key, pkey) == 1 {
+            let raw5: i64 = base + 5566464 + 2048;
+            let pu5: i64 = reg_unquote(val, raw5);
+            if reg_starts(raw5, str_ptr("hmac-sha256:")) == 1 { let pu6: i64 = reg_cpy(pe2 + 80, raw5); }
+            if reg_starts(raw5, str_ptr("ed25519:")) == 1 { let pu7: i64 = reg_cpy(pe2 + 80, raw5); }
+            if reg_starts(raw5, str_ptr("hmac-sha256:")) == 0 {
+              if reg_starts(raw5, str_ptr("ed25519:")) == 0 {
+                let pu8: i64 = reg_cpy(pe2 + 80, str_ptr("hmac-sha256:"));
+                let pu9: i64 = reg_cat(pe2 + 80, raw5);
+              }
+            }
+          }
+          ptidx2 = ptidx2 + 1;
         }
         if cli_eq(key, str_ptr("source")) == 1 {
           let raw: i64 = base + 5566464 + 2048;
@@ -3087,7 +3543,7 @@ unsafe fn reg_parse_lock(regpath: i64) -> i64 {
   let cnt: i64 = load64(reg_stats(), 2);
   let mut m: i64 = 0;
   while m < cnt {
-    let ce3: i64 = base + 5070848 + m * 512;
+    let ce3: i64 = base + 8600000 + m * 1024;
     if cli_len(ce3) == 0 { return 0 - 1; }
     if prl_lock_valid(m) == 0 { return 0 - 1; }
     if load64(ce3, 54) == 0 {
@@ -3112,7 +3568,7 @@ unsafe fn reg_lock_satisfies() -> i64 {
     let e: i64 = base + 5103616 + i * 256;
     let ci: i64 = reg_chosen_find(e);
     if ci < 0 { return 0; }
-    let ce: i64 = base + 5070848 + ci * 512;
+    let ce: i64 = base + 8600000 + ci * 1024;
     if reg_starts(e + 64, str_ptr("path:")) == 1 {
       if load64(ce, 54) != 1 { return 0; }
     }

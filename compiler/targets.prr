@@ -4,6 +4,11 @@
 // arithmetic/comparison/logic/bitwise/shift, calls/recursion (<=8 args),
 // trilingual keywords + Bangla digits/identifiers. Overflow/div0 trap
 // (ARM exit 101, Wasm trap). No struct/enum/string/std/unsafe yet.
+// backend_compile_lib: same subset, no main required; every top-level
+// fn exported by source name (ARM64 .globl alias, Wasm export, PE32+
+// DLL export directory + DllMain, Mach-O dylib export trie). State
+// slot 6 = lib flag; slots 40.. = sorted fn indices, 120.. = PE name
+// string offsets, 30 = Mach-O code offset (for trie addresses).
 unsafe fn be_die(b: i64) -> i64 {
   let e: i64 = cli_eprint(str_ptr("error: target backend subset: unsupported syntax or name\nBN: লক্ষ্য ব্যাকএন্ড উপসেট: অসমর্থিত সিনট্যাক্স বা নাম\nBanglish: lokkho backend subset: osomorthito syntax ba nam\n"));
   let x: i64 = syscall(60, 1, 0, 0);
@@ -269,7 +274,46 @@ unsafe fn be_prescan(b: i64) -> i64 {
       if load64(b, 7) > 64 { be_die(b); }
     }
   }
-  if be_main_idx(b) < 0 { be_die(b); }
+  if load64(b, 6) == 0 { if be_main_idx(b) < 0 { be_die(b); } }
+  if load64(b, 6) == 1 {
+    if load64(b, 7) == 0 { be_die(b); }
+    let mut li: i64 = 0;
+    while li < load64(b, 7) {
+      let le: i64 = load64(b, 8) + li * 32;
+      if load64(b, 5) >= 2 { if load64(le, 2) > 6 { be_die(b); } }
+      if load64(b, 5) == 0 {
+        if load64(le, 1) > 3 {
+          let mut isfn: i64 = 1;
+          if load8(load64(b, 0), load64(le, 0)) != 102 { isfn = 0; }
+          if load8(load64(b, 0), load64(le, 0) + 1) != 110 { isfn = 0; }
+          if load8(load64(b, 0), load64(le, 0) + 2) != 95 { isfn = 0; }
+          let mut lj: i64 = 3;
+          while lj < load64(le, 1) {
+            let lc: i64 = load8(load64(b, 0), load64(le, 0) + lj);
+            if lc < 48 { isfn = 0; }
+            if lc > 57 { isfn = 0; }
+            lj = lj + 1;
+          }
+          if isfn == 1 { be_die(b); }
+        }
+      }
+      let mut lk: i64 = li + 1;
+      while lk < load64(b, 7) {
+        let le2: i64 = load64(b, 8) + lk * 32;
+        if load64(le2, 1) == load64(le, 1) {
+          let mut same: i64 = 1;
+          let mut lm: i64 = 0;
+          while lm < load64(le, 1) {
+            if load8(load64(b, 0), load64(le, 0) + lm) != load8(load64(b, 0), load64(le2, 0) + lm) { same = 0; }
+            lm = lm + 1;
+          }
+          if same == 1 { be_die(b); }
+        }
+        lk = lk + 1;
+      }
+      li = li + 1;
+    }
+  }
   return 0;
 }
 unsafe fn be_find_var(b: i64, off: i64, ln: i64) -> i64 {
@@ -960,6 +1004,20 @@ unsafe fn be_section(b: i64, id: i64, payload_len: i64) -> i64 {
   be_leb_u(b, payload_len);
   return 0;
 }
+unsafe fn be_leb_len(mut n: i64) -> i64 {
+  let mut len: i64 = 1;
+  while n >= 128 { n = n / 128; len = len + 1; }
+  return len;
+}
+unsafe fn be_write_name(b: i64, fidx: i64) -> i64 {
+  let e: i64 = load64(b, 8) + fidx * 32;
+  let mut i: i64 = 0;
+  while i < load64(e, 1) {
+    be_c(b, load8(load64(b, 0), load64(e, 0) + i));
+    i = i + 1;
+  }
+  return 0;
+}
 unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
   let mbuf: i64 = load64(b, 24);
   store64(b, 3, mbuf);
@@ -990,12 +1048,35 @@ unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
   be_leb_u(b, nf);
   i = 0;
   while i < nf { be_leb_u(b, i); i = i + 1; }
-  be_section(b, 7, 8);
-  be_leb_u(b, 1);
-  be_leb_u(b, 4);
-  be_s(b, str_ptr("main"));
-  be_c(b, 0);
-  be_leb_u(b, be_main_idx(b));
+  if load64(b, 6) == 0 {
+    be_section(b, 7, 8);
+    be_leb_u(b, 1);
+    be_leb_u(b, 4);
+    be_s(b, str_ptr("main"));
+    be_c(b, 0);
+    be_leb_u(b, be_main_idx(b));
+  }
+  if load64(b, 6) == 1 {
+    let mut eplen: i64 = be_leb_len(nf);
+    i = 0;
+    while i < nf {
+      let nln: i64 = load64(load64(b, 8) + i * 32, 1);
+      let ln1: i64 = be_leb_len(nln);
+      let ln2: i64 = be_leb_len(i);
+      eplen = eplen + ln1 + nln + 1 + ln2;
+      i = i + 1;
+    }
+    be_section(b, 7, eplen);
+    be_leb_u(b, nf);
+    i = 0;
+    while i < nf {
+      be_leb_u(b, load64(load64(b, 8) + i * 32, 1));
+      be_write_name(b, i);
+      be_c(b, 0);
+      be_leb_u(b, i);
+      i = i + 1;
+    }
+  }
   let mut code_len: i64 = 1;
   i = 0;
   while i < nf {
@@ -1006,7 +1087,8 @@ unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
     if locals < 0 { locals = 0; }
     let mut decl_len: i64 = 1;
     if locals > 0 { decl_len = 3; }
-    code_len = code_len + decl_len + body_len + 1;
+    let szlen: i64 = be_leb_len(body_len + decl_len);
+    code_len = code_len + szlen + decl_len + body_len;
     i = i + 1;
   }
   be_section(b, 10, code_len);
@@ -1063,6 +1145,329 @@ unsafe fn be_resolve(b: i64, import_target: i64) -> i64 {
     i = i + 1;
   }
   return 0;
+}
+unsafe fn be_uleb5(b: i64, mut n: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 5 {
+    let mut byt: i64 = n % 128;
+    n = n / 128;
+    if i < 4 { byt = byt + 128; }
+    be_c(b, byt);
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn be_name_cmp(b: i64, x: i64, y: i64) -> i64 {
+  let ex: i64 = load64(b, 8) + x * 32;
+  let ey: i64 = load64(b, 8) + y * 32;
+  let mut n: i64 = load64(ex, 1);
+  if load64(ey, 1) < n { n = load64(ey, 1); }
+  let mut i: i64 = 0;
+  while i < n {
+    let cx: i64 = load8(load64(b, 0), load64(ex, 0) + i);
+    let cy: i64 = load8(load64(b, 0), load64(ey, 0) + i);
+    if cx < cy { return 0 - 1; }
+    if cx > cy { return 1; }
+    i = i + 1;
+  }
+  if load64(ex, 1) < load64(ey, 1) { return 0 - 1; }
+  if load64(ex, 1) > load64(ey, 1) { return 1; }
+  return 0;
+}
+unsafe fn be_sort_fns(b: i64) -> i64 {
+  let nf: i64 = load64(b, 7);
+  let mut i: i64 = 0;
+  while i < nf { store64(b, 40 + i, i); i = i + 1; }
+  i = 0;
+  while i < nf {
+    let mut j: i64 = 0;
+    while j + 1 < nf {
+      if be_name_cmp(b, load64(b, 40 + j), load64(b, 41 + j)) > 0 {
+        let tmp: i64 = load64(b, 40 + j);
+        store64(b, 40 + j, load64(b, 41 + j));
+        store64(b, 41 + j, tmp);
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn be_basename(b: i64, path: i64) -> i64 {
+  let n: i64 = cli_len(path);
+  let mut start: i64 = 0;
+  let mut i: i64 = 0;
+  while i < n {
+    if load8(path, i) == 47 { start = i + 1; }
+    if load8(path, i) == 92 { start = i + 1; }
+    i = i + 1;
+  }
+  return path + start;
+}
+unsafe fn be_fn_off(b: i64, fidx: i64) -> i64 {
+  return load64(load64(b, 26) + (2000 + fidx) * 8, 0) - 1;
+}
+unsafe fn be_pe_lib(b: i64, outpath: i64) -> i64 {
+  let code: i64 = load64(b, 3);
+  let codelen: i64 = load64(b, 4);
+  let nf: i64 = load64(b, 7);
+  let imp: i64 = (codelen + 15) / 16 * 16;
+  let ilt: i64 = imp + 40;
+  let iat: i64 = imp + 56;
+  let hint: i64 = imp + 72;
+  let dll: i64 = imp + 88;
+  let exp: i64 = imp + 104;
+  let eat: i64 = exp + 40;
+  let npt: i64 = eat + nf * 4;
+  let ord: i64 = npt + nf * 4;
+  let mut names: i64 = ord + nf * 2;
+  if names % 4 != 0 { names = names + 2; }
+  let mut cur: i64 = names;
+  let mut i: i64 = 0;
+  while i < nf {
+    store64(b, 120 + i, cur);
+    cur = cur + load64(load64(b, 8) + i * 32, 1) + 1;
+    i = i + 1;
+  }
+  let dllname: i64 = cur;
+  let mut base: i64 = be_basename(b, outpath);
+  let mut blen: i64 = cli_len(base);
+  if blen == 0 { base = str_ptr("pirbaba.dll"); blen = 11; }
+  cur = cur + blen + 1;
+  let textlen: i64 = cur;
+  be_resolve(b, iat);
+  be_sort_fns(b);
+  store64(b, 3, load64(b, 24));
+  store64(b, 4, 0);
+  be_c(b, 77); be_c(b, 90);
+  be_pad_to(b, 60);
+  be_x32(b, 128);
+  be_pad_to(b, 128);
+  be_c(b, 80); be_c(b, 69); be_c(b, 0); be_c(b, 0);
+  be_o16(b, 34404); be_o16(b, 1);
+  be_x32(b, 0); be_x32(b, 0); be_x32(b, 0);
+  be_o16(b, 240); be_o16(b, 8226);
+  be_o16(b, 523); be_c(b, 0); be_c(b, 0);
+  be_x32(b, textlen); be_x32(b, 0); be_x32(b, 0);
+  be_x32(b, 4096); be_x32(b, 4096);
+  be_x64(b, 5368709120);
+  be_x32(b, 4096); be_x32(b, 512);
+  be_o16(b, 6); be_o16(b, 0); be_o16(b, 0); be_o16(b, 0); be_o16(b, 6); be_o16(b, 0);
+  be_x32(b, 0);
+  be_x32(b, 4096 + (textlen + 4095) / 4096 * 4096);
+  be_x32(b, 512); be_x32(b, 0);
+  be_o16(b, 3); be_o16(b, 33120);
+  be_x64(b, 1048576); be_x64(b, 4096); be_x64(b, 1048576); be_x64(b, 4096);
+  be_x32(b, 0); be_x32(b, 16);
+  be_x32(b, 4096 + exp); be_x32(b, textlen - exp);
+  be_x32(b, 4096 + imp); be_x32(b, 40);
+  let mut d: i64 = 0;
+  while d < 14 { be_x32(b, 0); be_x32(b, 0); d = d + 1; }
+  be_s(b, str_ptr(".text"));
+  be_pad_to(b, 128 + 24 + 240 + 8);
+  be_x32(b, textlen); be_x32(b, 4096);
+  be_x32(b, (textlen + 511) / 512 * 512); be_x32(b, 512);
+  be_x32(b, 0); be_x32(b, 0); be_o16(b, 0); be_o16(b, 0);
+  be_x32(b, 1610612768);
+  be_pad_to(b, 512);
+  be_copy_code(b, code, codelen);
+  be_pad_to(b, 512 + imp);
+  be_x32(b, 4096 + ilt); be_x32(b, 0); be_x32(b, 0); be_x32(b, 4096 + dll); be_x32(b, 4096 + iat);
+  be_x32(b, 0); be_x32(b, 0); be_x32(b, 0); be_x32(b, 0); be_x32(b, 0);
+  be_x64(b, 4096 + hint); be_x64(b, 0);
+  be_x64(b, 4096 + hint); be_x64(b, 0);
+  be_o16(b, 0); be_s(b, str_ptr("ExitProcess")); be_c(b, 0);
+  be_pad_to(b, 512 + dll);
+  be_s(b, str_ptr("kernel32.dll")); be_c(b, 0);
+  be_pad_to(b, 512 + exp);
+  be_x32(b, 0); be_x32(b, 0); be_o16(b, 0); be_o16(b, 0);
+  be_x32(b, 4096 + dllname); be_x32(b, 1);
+  be_x32(b, nf); be_x32(b, nf);
+  be_x32(b, 4096 + eat); be_x32(b, 4096 + npt); be_x32(b, 4096 + ord);
+  i = 0;
+  while i < nf {
+    be_x32(b, 4096 + load64(load64(b, 26) + (4000 + i) * 8, 0) - 1);
+    i = i + 1;
+  }
+  i = 0;
+  while i < nf {
+    be_x32(b, 4096 + load64(b, 120 + load64(b, 40 + i)));
+    i = i + 1;
+  }
+  i = 0;
+  while i < nf { be_o16(b, load64(b, 40 + i)); i = i + 1; }
+  be_pad_to(b, 512 + names);
+  i = 0;
+  while i < nf { be_write_name(b, i); be_c(b, 0); i = i + 1; }
+  be_pad_to(b, 512 + dllname);
+  be_s(b, base); be_c(b, 0);
+  be_pad_to(b, 512 + (textlen + 511) / 512 * 512);
+  return be_write_file(b, outpath, load64(b, 24), load64(b, 4));
+}
+unsafe fn be_exp_len(b: i64, fidx: i64) -> i64 {
+  return load64(load64(b, 8) + fidx * 32, 1) + 1;
+}
+unsafe fn be_exp_char(b: i64, fidx: i64, depth: i64) -> i64 {
+  if depth == 0 { return 95; }
+  let e: i64 = load64(b, 8) + fidx * 32;
+  return load8(load64(b, 0), load64(e, 0) + depth - 1);
+}
+unsafe fn be_exp_addr(b: i64, fidx: i64) -> i64 {
+  return load64(b, 30) + be_fn_off(b, fidx);
+}
+unsafe fn be_trie_size(b: i64, lo: i64, hi: i64, depth: i64) -> i64 {
+  if depth > 1024 { be_die(b); }
+  let mut size: i64 = 2;
+  let mut start: i64 = lo;
+  if be_exp_len(b, load64(b, 40 + lo)) == depth {
+    let taddr: i64 = be_exp_addr(b, load64(b, 40 + lo));
+    let tlen: i64 = be_leb_len(taddr);
+    size = size + 1 + tlen;
+    start = lo + 1;
+  }
+  let mut i: i64 = start;
+  while i < hi {
+    let c: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let mut j: i64 = i + 1;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if j >= hi { go = 0; }
+      if go == 1 { if be_exp_char(b, load64(b, 40 + j), depth) != c { go = 0; } }
+      if go == 1 { j = j + 1; }
+    }
+    size = size + 7 + be_trie_size(b, i, j, depth + 1);
+    i = j;
+  }
+  return size;
+}
+unsafe fn be_trie_emit(b: i64, lo: i64, hi: i64, depth: i64, node_off: i64) -> i64 {
+  if depth > 1024 { be_die(b); }
+  let mut start: i64 = lo;
+  let mut term: i64 = 0;
+  if be_exp_len(b, load64(b, 40 + lo)) == depth { term = 1; start = lo + 1; }
+  let mut hdr: i64 = 2;
+  let mut taddr: i64 = 0;
+  let mut tlen: i64 = 0;
+  if term == 1 {
+    taddr = be_exp_addr(b, load64(b, 40 + lo));
+    tlen = be_leb_len(taddr);
+    hdr = hdr + 1 + tlen;
+  }
+  let mut groups: i64 = 0;
+  let mut i: i64 = start;
+  while i < hi {
+    let c: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let mut j: i64 = i + 1;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if j >= hi { go = 0; }
+      if go == 1 { if be_exp_char(b, load64(b, 40 + j), depth) != c { go = 0; } }
+      if go == 1 { j = j + 1; }
+    }
+    groups = groups + 1;
+    i = j;
+  }
+  if term == 0 { be_c(b, 0); }
+  if term == 1 {
+    be_c(b, 1 + tlen);
+    be_leb_u(b, 0);
+    be_leb_u(b, taddr);
+  }
+  be_c(b, groups);
+  let mut child_off: i64 = node_off + hdr + groups * 7;
+  i = start;
+  while i < hi {
+    let c2: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let mut j2: i64 = i + 1;
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      if j2 >= hi { go2 = 0; }
+      if go2 == 1 { if be_exp_char(b, load64(b, 40 + j2), depth) != c2 { go2 = 0; } }
+      if go2 == 1 { j2 = j2 + 1; }
+    }
+    be_c(b, c2);
+    be_c(b, 0);
+    be_uleb5(b, child_off);
+    child_off = child_off + be_trie_size(b, i, j2, depth + 1);
+    i = j2;
+  }
+  child_off = node_off + hdr + groups * 7;
+  i = start;
+  while i < hi {
+    let c3: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let mut j3: i64 = i + 1;
+    let mut go3: i64 = 1;
+    while go3 == 1 {
+      if j3 >= hi { go3 = 0; }
+      if go3 == 1 { if be_exp_char(b, load64(b, 40 + j3), depth) != c3 { go3 = 0; } }
+      if go3 == 1 { j3 = j3 + 1; }
+    }
+    be_trie_emit(b, i, j3, depth + 1, child_off);
+    child_off = child_off + be_trie_size(b, i, j3, depth + 1);
+    i = j3;
+  }
+  return 0;
+}
+unsafe fn be_macho_lib(b: i64, outpath: i64) -> i64 {
+  let code: i64 = load64(b, 3);
+  let codelen: i64 = load64(b, 4);
+  be_resolve(b, 0 - 1);
+  be_sort_fns(b);
+  let mut bn: i64 = be_basename(b, outpath);
+  let mut blen: i64 = cli_len(bn);
+  if blen == 0 { bn = str_ptr("pirbaba.dylib"); blen = 13; }
+  let id_cmd: i64 = 24 + (blen + 8 + 7) / 8 * 8;
+  let sizeofcmds: i64 = 152 + 72 + id_cmd + 56 + 24 + 24 + 16;
+  let codeoff: i64 = (32 + sizeofcmds + 15) / 16 * 16;
+  store64(b, 30, codeoff);
+  let trie_size: i64 = be_trie_size(b, 0, load64(b, 7), 0);
+  let linkoff: i64 = (codeoff + codelen + 4095) / 4096 * 4096;
+  store64(b, 3, load64(b, 24));
+  store64(b, 4, 0);
+  be_x32(b, 4277009103); be_x32(b, 16777223); be_x32(b, 3); be_x32(b, 6);
+  be_x32(b, 7); be_x32(b, sizeofcmds); be_x32(b, 133); be_x32(b, 0);
+  be_x32(b, 25); be_x32(b, 152);
+  be_s(b, str_ptr("__TEXT")); be_pad_to(b, 32 + 8 + 16);
+  be_x64(b, 4294967296);
+  be_x64(b, linkoff);
+  be_x64(b, 0); be_x64(b, linkoff);
+  be_x32(b, 5); be_x32(b, 5); be_x32(b, 1); be_x32(b, 0);
+  be_s(b, str_ptr("__text")); be_pad_to(b, 32 + 72 + 16);
+  be_s(b, str_ptr("__TEXT")); be_pad_to(b, 32 + 72 + 32);
+  be_x64(b, 4294967296 + codeoff);
+  be_x64(b, codelen);
+  be_x32(b, codeoff); be_x32(b, 4);
+  be_x32(b, 0); be_x32(b, 0); be_x32(b, 2147484672);
+  be_x32(b, 0); be_x32(b, 0); be_x32(b, 0);
+  let seg2: i64 = load64(b, 4);
+  be_x32(b, 25); be_x32(b, 72);
+  be_s(b, str_ptr("__LINKEDIT")); be_pad_to(b, seg2 + 8 + 16);
+  be_x64(b, 4294967296 + linkoff);
+  be_x64(b, (trie_size + 4095) / 4096 * 4096);
+  be_x64(b, linkoff); be_x64(b, trie_size);
+  be_x32(b, 1); be_x32(b, 1); be_x32(b, 0); be_x32(b, 0);
+  let id_start: i64 = load64(b, 4);
+  be_x32(b, 13); be_x32(b, id_cmd); be_x32(b, 24); be_x32(b, 2);
+  be_x32(b, 65536); be_x32(b, 65536);
+  be_s(b, str_ptr("@rpath/")); be_s(b, bn); be_c(b, 0);
+  be_pad_to(b, id_start + id_cmd);
+  let load_start: i64 = load64(b, 4);
+  be_x32(b, 12); be_x32(b, 56); be_x32(b, 24); be_x32(b, 2);
+  be_x32(b, 65536); be_x32(b, 65536);
+  be_s(b, str_ptr("/usr/lib/libSystem.B.dylib")); be_c(b, 0);
+  be_pad_to(b, load_start + 56);
+  be_x32(b, 27); be_x32(b, 24);
+  let mut u: i64 = 0;
+  while u < 16 { be_c(b, 80 + u); u = u + 1; }
+  be_x32(b, 50); be_x32(b, 24); be_x32(b, 1); be_x32(b, 720896); be_x32(b, 720896); be_x32(b, 0);
+  be_x32(b, 2147483699); be_x32(b, 16); be_x32(b, linkoff); be_x32(b, trie_size);
+  be_pad_to(b, codeoff);
+  be_copy_code(b, code, codelen);
+  be_pad_to(b, linkoff);
+  let trie_start: i64 = load64(b, 4);
+  be_trie_emit(b, 0, load64(b, 7), 0, 0);
+  if load64(b, 4) - trie_start != trie_size { be_die(b); }
+  return be_write_file(b, outpath, load64(b, 24), load64(b, 4));
 }
 unsafe fn be_pe(b: i64, outpath: i64) -> i64 {
   let code: i64 = load64(b, 3);
@@ -1148,7 +1553,7 @@ unsafe fn be_macho(b: i64, outpath: i64) -> i64 {
   be_copy_code(b, code, codelen);
   return be_write_file(b, outpath, load64(b, 24), load64(b, 4));
 }
-unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64 {
+unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64) -> i64 {
   let base: i64 = syscall6(9, 0, 33554432, 3, 34, 0 - 1, 0);
   if base < 0 { return 1; }
   let b: i64 = base;
@@ -1156,6 +1561,7 @@ unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> 
   store64(b, 3, base + 1100000);
   store64(b, 4, 0);
   store64(b, 5, target);
+  store64(b, 6, lib);
   store64(b, 8, base + 5200000);
   store64(b, 10, base + 5300000);
   store64(b, 11, 0);
@@ -1177,37 +1583,86 @@ unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> 
   be_prescan(b);
   store64(b, 2, 0);
   if target == 0 {
-    be_s(b, str_ptr(".text\n.globl _start\n_start:\n bl fn_"));
-    be_n(b, be_main_idx(b));
-    be_s(b, str_ptr("\n mov x8, #93\n svc #0\n.globl main\nmain:\n b fn_"));
-    be_n(b, be_main_idx(b));
-    be_s(b, str_ptr("\n.Lbetrap:\n mov x0, #101\n mov x8, #93\n svc #0\n"));
+    if lib == 0 {
+      be_s(b, str_ptr(".text\n.globl _start\n_start:\n bl fn_"));
+      be_n(b, be_main_idx(b));
+      be_s(b, str_ptr("\n mov x8, #93\n svc #0\n.globl main\nmain:\n b fn_"));
+      be_n(b, be_main_idx(b));
+      be_s(b, str_ptr("\n.Lbetrap:\n mov x0, #101\n mov x8, #93\n svc #0\n"));
+    }
+    if lib == 1 {
+      be_s(b, str_ptr(".text\n"));
+      let mut ai: i64 = 0;
+      while ai < load64(b, 7) {
+        be_s(b, str_ptr(".globl \""));
+        be_write_name(b, ai);
+        be_s(b, str_ptr("\"\n\""));
+        be_write_name(b, ai);
+        be_s(b, str_ptr("\":\n b fn_"));
+        be_n(b, ai);
+        be_s(b, str_ptr("\n"));
+        ai = ai + 1;
+      }
+      be_s(b, str_ptr(".Lbetrap:\n mov x0, #101\n mov x8, #93\n svc #0\n"));
+    }
   }
   if target >= 2 {
     store64(b, 3, base + 5600000);
     store64(b, 4, 0);
     if target == 2 {
-      be_c(b, 72); be_c(b, 131); be_c(b, 236); be_c(b, 40);
-      be_c(b, 232); be_xfix(b, 2000 + be_main_idx(b));
-      be_c(b, 137); be_c(b, 193);
-      be_c(b, 255); be_c(b, 21); be_xfix(b, 9998);
-      be_c(b, 204);
-      be_xlabel(b, 9999);
-      be_c(b, 72); be_c(b, 131); be_c(b, 228); be_c(b, 240);
-      be_c(b, 72); be_c(b, 131); be_c(b, 236); be_c(b, 32);
-      be_c(b, 185); be_x32(b, 101);
-      be_c(b, 255); be_c(b, 21); be_xfix(b, 9998);
-      be_c(b, 204);
+      if lib == 0 {
+        be_c(b, 72); be_c(b, 131); be_c(b, 236); be_c(b, 40);
+        be_c(b, 232); be_xfix(b, 2000 + be_main_idx(b));
+        be_c(b, 137); be_c(b, 193);
+        be_c(b, 255); be_c(b, 21); be_xfix(b, 9998);
+        be_c(b, 204);
+        be_xlabel(b, 9999);
+        be_c(b, 72); be_c(b, 131); be_c(b, 228); be_c(b, 240);
+        be_c(b, 72); be_c(b, 131); be_c(b, 236); be_c(b, 32);
+        be_c(b, 185); be_x32(b, 101);
+        be_c(b, 255); be_c(b, 21); be_xfix(b, 9998);
+        be_c(b, 204);
+      }
+      if lib == 1 {
+        be_c(b, 184); be_x32(b, 1); be_c(b, 195);
+        be_xlabel(b, 9999);
+        be_c(b, 72); be_c(b, 131); be_c(b, 228); be_c(b, 240);
+        be_c(b, 72); be_c(b, 131); be_c(b, 236); be_c(b, 32);
+        be_c(b, 185); be_x32(b, 101);
+        be_c(b, 255); be_c(b, 21); be_xfix(b, 9998);
+        be_c(b, 204);
+        let mut wi: i64 = 0;
+        while wi < load64(b, 7) {
+          let arity: i64 = load64(load64(b, 8) + wi * 32, 2);
+          be_xlabel(b, 4000 + wi);
+          if arity >= 1 { be_c(b, 72); be_c(b, 137); be_c(b, 207); }
+          if arity >= 2 { be_c(b, 72); be_c(b, 137); be_c(b, 214); }
+          if arity >= 3 { be_c(b, 76); be_c(b, 137); be_c(b, 194); }
+          if arity >= 4 { be_c(b, 76); be_c(b, 137); be_c(b, 201); }
+          if arity >= 5 { be_c(b, 76); be_c(b, 139); be_c(b, 68); be_c(b, 36); be_c(b, 40); }
+          if arity >= 6 { be_c(b, 76); be_c(b, 139); be_c(b, 76); be_c(b, 36); be_c(b, 48); }
+          be_c(b, 233); be_xfix(b, 2000 + wi);
+          wi = wi + 1;
+        }
+      }
     }
     if target == 3 {
-      be_c(b, 232); be_xfix(b, 2000 + be_main_idx(b));
-      be_c(b, 72); be_c(b, 137); be_c(b, 199);
-      be_c(b, 72); be_c(b, 199); be_c(b, 192); be_x32(b, 33554433);
-      be_c(b, 15); be_c(b, 5);
-      be_xlabel(b, 9999);
-      be_c(b, 72); be_c(b, 199); be_c(b, 199); be_x32(b, 101);
-      be_c(b, 72); be_c(b, 199); be_c(b, 192); be_x32(b, 33554433);
-      be_c(b, 15); be_c(b, 5);
+      if lib == 0 {
+        be_c(b, 232); be_xfix(b, 2000 + be_main_idx(b));
+        be_c(b, 72); be_c(b, 137); be_c(b, 199);
+        be_c(b, 72); be_c(b, 199); be_c(b, 192); be_x32(b, 33554433);
+        be_c(b, 15); be_c(b, 5);
+        be_xlabel(b, 9999);
+        be_c(b, 72); be_c(b, 199); be_c(b, 199); be_x32(b, 101);
+        be_c(b, 72); be_c(b, 199); be_c(b, 192); be_x32(b, 33554433);
+        be_c(b, 15); be_c(b, 5);
+      }
+      if lib == 1 {
+        be_xlabel(b, 9999);
+        be_c(b, 72); be_c(b, 199); be_c(b, 199); be_x32(b, 101);
+        be_c(b, 72); be_c(b, 199); be_c(b, 192); be_x32(b, 33554433);
+        be_c(b, 15); be_c(b, 5);
+      }
     }
   }
   let mut i: i64 = 0;
@@ -1218,7 +1673,21 @@ unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> 
   if target == 0 {
     return be_write_file(b, outpath, base + 1100000, load64(b, 4));
   }
-  if target == 2 { return be_pe(b, outpath); }
-  if target == 3 { return be_macho(b, outpath); }
+  if target == 2 {
+    if lib == 1 { return be_pe_lib(b, outpath); }
+    return be_pe(b, outpath);
+  }
+  if target == 3 {
+    if lib == 1 { return be_macho_lib(b, outpath); }
+    return be_macho(b, outpath);
+  }
   return be_wasm_module(b, outpath);
+}
+unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64 {
+  return be_compile(inpath, outpath, target, lang, 0);
+}
+unsafe fn backend_compile_lib(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64 {
+  if target < 0 { return 1; }
+  if target > 3 { return 1; }
+  return be_compile(inpath, outpath, target, lang, 1);
 }

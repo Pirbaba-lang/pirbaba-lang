@@ -15,6 +15,55 @@
 // Stats slots: 16 publish-prebuilt flag, 17 policy 0 auto 1 never
 // 2 always. Scratch: env+131072 table, env+200000 paths/globals.
 unsafe fn prl_env() -> i64 { return reg_base() + 5574656; }
+// Multi-target prebuilt: idx 0 x86_64-linux-elf (native, linked),
+// 1 aarch64-linux (arm64 asm), 2 wasm32 (wasm module),
+// 3 x86_64-windows (PE32+ DLL), 4 x86_64-macos (Mach-O dylib).
+// Non-native artifacts carry subset-backend library code exporting
+// every fn; reuse via extract/inspect or the target toolchain.
+unsafe fn prl_target_name(idx: i64, out: i64) -> i64 {
+  if idx == 0 { return reg_cpy(out, str_ptr("x86_64-linux-elf")); }
+  if idx == 1 { return reg_cpy(out, str_ptr("aarch64-linux")); }
+  if idx == 2 { return reg_cpy(out, str_ptr("wasm32")); }
+  if idx == 3 { return reg_cpy(out, str_ptr("x86_64-windows")); }
+  return reg_cpy(out, str_ptr("x86_64-macos"));
+}
+unsafe fn prl_target_objfmt(idx: i64, out: i64) -> i64 {
+  if idx == 0 { return reg_cpy(out, str_ptr("elf64-rel")); }
+  if idx == 1 { return reg_cpy(out, str_ptr("arm64-asm")); }
+  if idx == 2 { return reg_cpy(out, str_ptr("wasm-module")); }
+  if idx == 3 { return reg_cpy(out, str_ptr("pe32plus-dll")); }
+  return reg_cpy(out, str_ptr("macho-dylib"));
+}
+unsafe fn prl_target_relpath(idx: i64, out: i64) -> i64 {
+  let c1: i64 = reg_cpy(out, str_ptr("prebuilt/"));
+  let nm: i64 = prl_env() + 226000;
+  let c2: i64 = prl_target_name(idx, nm);
+  let c3: i64 = reg_cat(out, nm);
+  let c4: i64 = reg_cat(out, str_ptr("-abi1.prlib"));
+  return cli_len(out);
+}
+unsafe fn prl_target_backend(idx: i64) -> i64 {
+  if idx == 1 { return 0; }
+  if idx == 2 { return 1; }
+  if idx == 3 { return 2; }
+  return 3;
+}
+unsafe fn prl_target_cli(idx: i64, out: i64) -> i64 {
+  if idx == 1 { return reg_cpy(out, str_ptr("arm64")); }
+  if idx == 2 { return reg_cpy(out, str_ptr("wasm")); }
+  if idx == 3 { return reg_cpy(out, str_ptr("windows")); }
+  return reg_cpy(out, str_ptr("macos"));
+}
+unsafe fn prl_target_index(name: i64) -> i64 {
+  let nm: i64 = prl_env() + 226100;
+  let mut i: i64 = 0;
+  while i < 5 {
+    let c: i64 = prl_target_name(i, nm);
+    if cli_eq(name, nm) == 1 { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
 unsafe fn prl_put32(buf: i64, pos: i64, v: i64) -> i64 {
   let mut i: i64 = 0;
   let mut x: i64 = v;
@@ -1570,7 +1619,7 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
   store8(out, p, 0);
   return p;
 }
-unsafe fn prl_build_artifact(name: i64, ver: i64, srccheck: i64, destpath: i64) -> i64 {
+unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath: i64) -> i64 {
   let base: i64 = reg_base();
   let hash8: i64 = prl_env() + 207120;
   let hc: i64 = reg_cpyn(hash8, srccheck, 8);
@@ -1685,6 +1734,128 @@ unsafe fn prl_build_artifact(name: i64, ver: i64, srccheck: i64, destpath: i64) 
   if wf < 0 { return 0 - 1; }
   return 0;
 }
+// Pack META/IFACE/SYMS/OBJ into .prlib at destpath. iface at tmp,
+// syms at prl_env()+2060000, obj at content (olen bytes).
+unsafe fn prl_pack(name: i64, ver: i64, srccheck: i64, destpath: i64, tidx: i64) -> i64 {
+  let iface_len: i64 = load64(reg_stats(), 24);
+  let syms_len: i64 = load64(reg_stats(), 25);
+  let olen: i64 = load64(reg_stats(), 26);
+  let base: i64 = reg_base();
+  let tmp: i64 = base + 524288;
+  let content: i64 = base + 786432;
+  let meta: i64 = prl_env() + 2320000;
+  let hex: i64 = prl_env() + 207408;
+  let tname: i64 = prl_env() + 226200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  let ofmt: i64 = prl_env() + 226300;
+  let of: i64 = prl_target_objfmt(tidx, ofmt);
+  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.7.0\nname="));
+  mp = prl_puts(meta, mp, name);
+  mp = prl_puts(meta, mp, str_ptr("\nobj_format="));
+  mp = prl_puts(meta, mp, ofmt);
+  mp = prl_puts(meta, mp, str_ptr("\nruntime=1\nsection.2.sha256="));
+  let h1: i64 = reg_sha256_hex(tmp, iface_len, hex);
+  mp = prl_putn(meta, mp, hex, 64);
+  mp = prl_puts(meta, mp, str_ptr("\nsection.3.sha256="));
+  let h2: i64 = reg_sha256_hex(prl_env() + 2060000, syms_len, hex);
+  mp = prl_putn(meta, mp, hex, 64);
+  mp = prl_puts(meta, mp, str_ptr("\nsection.4.sha256="));
+  let h3: i64 = reg_sha256_hex(content, olen, hex);
+  mp = prl_putn(meta, mp, hex, 64);
+  mp = prl_puts(meta, mp, str_ptr("\nsource_checksum="));
+  mp = prl_putn(meta, mp, srccheck, 64);
+  mp = prl_puts(meta, mp, str_ptr("\ntarget="));
+  mp = prl_puts(meta, mp, tname);
+  mp = prl_puts(meta, mp, str_ptr("\nversion="));
+  mp = prl_puts(meta, mp, ver);
+  mp = prl_puts(meta, mp, str_ptr("\n"));
+  let meta_len: i64 = mp;
+  let art: i64 = content + 2097152;
+  let total: i64 = 64 + 128 + meta_len + iface_len + syms_len + olen + 40;
+  if total > 2097152 { return 0 - 1; }
+  let mut zi: i64 = 0;
+  while zi < 192 { store8(art, zi, 0); zi = zi + 1; }
+  let m1: i64 = prl_puts(art, 0, str_ptr("PRLIB"));
+  store8(art, 5, 0); store8(art, 6, 1); store8(art, 7, 0);
+  let q1: i64 = prl_put32(art, 8, 64);
+  let q2: i64 = prl_put32(art, 12, 1);
+  let q3: i64 = prl_put32(art, 16, 4);
+  let q4: i64 = prl_put32(art, 20, 0);
+  let q5: i64 = prl_put64(art, 24, total);
+  let mut off: i64 = 192;
+  let e1: i64 = prl_put32(art, 64, 1);
+  let e2: i64 = prl_put64(art, 72, off);
+  let e3: i64 = prl_put64(art, 80, meta_len);
+  off = prl_putn(art, off, meta, meta_len);
+  let f1: i64 = prl_put32(art, 96, 2);
+  let f2: i64 = prl_put64(art, 104, off);
+  let f3: i64 = prl_put64(art, 112, iface_len);
+  off = prl_putn(art, off, tmp, iface_len);
+  let g1: i64 = prl_put32(art, 128, 3);
+  let g2: i64 = prl_put64(art, 136, off);
+  let g3: i64 = prl_put64(art, 144, syms_len);
+  off = prl_putn(art, off, prl_env() + 2060000, syms_len);
+  let k1: i64 = prl_put32(art, 160, 4);
+  let k2: i64 = prl_put64(art, 168, off);
+  let k3: i64 = prl_put64(art, 176, olen);
+  off = prl_putn(art, off, content, olen);
+  let fm: i64 = prl_puts(art, off, str_ptr("PRLEND"));
+  store8(art, off + 6, 0); store8(art, off + 7, 0);
+  let fh: i64 = reg_sha256_hex(art, off, hex);
+  let mut bi: i64 = 0;
+  while bi < 32 {
+    store8(art, off + 8 + bi, reg_hexval(load8(hex, bi * 2)) * 16 + reg_hexval(load8(hex, bi * 2 + 1)));
+    bi = bi + 1;
+  }
+  let wf: i64 = reg_write_file(destpath, art, total);
+  if wf < 0 { return 0 - 1; }
+  return 0;
+}
+// Build one target artifact. tidx 0 = native ET_REL path.
+// Non-native: subset backend library code via self subprocess
+// (backend die() exits, so it must not run in-process).
+// Returns 0 ok, -2 ineligible surface, -1 other failure.
+unsafe fn prl_build_artifact_t(name: i64, ver: i64, srccheck: i64, destpath: i64, tidx: i64) -> i64 {
+  if tidx == 0 { return prl_build_artifact_native(name, ver, srccheck, destpath); }
+  let base: i64 = reg_base();
+  let hash8: i64 = prl_env() + 207120;
+  let hc: i64 = reg_cpyn(hash8, srccheck, 8);
+  let prefix: i64 = prl_env() + 207152;
+  let pl: i64 = prl_prefix(prefix, name, hash8);
+  let srcbuf: i64 = base + 262144;
+  let slen: i64 = cli_read(str_ptr("src/lib.prr"), srcbuf, 262144);
+  if slen < 0 { return 0 - 1; }
+  if slen >= 262144 { return 0 - 1; }
+  let count: i64 = prl_extract2(srcbuf, slen, prefix);
+  if count < 0 { return 0 - 2; }
+  let tmp: i64 = base + 524288;
+  let iface_len: i64 = prl_build_iface2(count, tmp);
+  if iface_len < 0 { return 0 - 1; }
+  let syms_len: i64 = prl_build_syms2(count, prl_env() + 2060000);
+  let cliname: i64 = prl_env() + 226400;
+  let cn: i64 = prl_target_cli(tidx, cliname);
+  let argv: i64 = prl_env() + 200000;
+  store64(argv, 0, str_ptr("/proc/self/exe"));
+  store64(argv, 1, str_ptr("build"));
+  store64(argv, 2, str_ptr("--target-lib"));
+  store64(argv, 3, cliname);
+  store64(argv, 4, str_ptr("src/lib.prr"));
+  store64(argv, 5, str_ptr(".pirbaba-lib.obj"));
+  store64(argv, 6, 0);
+  if prl_spawn(argv) != 0 { return 0 - 2; }
+  let content: i64 = base + 786432;
+  let olen: i64 = cli_read(str_ptr(".pirbaba-lib.obj"), content, 2097152);
+  let un: i64 = syscall(87, str_ptr(".pirbaba-lib.obj"), 0, 0);
+  if olen < 16 { return 0 - 1; }
+  if olen >= 2097152 { return 0 - 1; }
+  store64(reg_stats(), 24, iface_len);
+  store64(reg_stats(), 25, syms_len);
+  store64(reg_stats(), 26, olen);
+  return prl_pack(name, ver, srccheck, destpath, tidx);
+}
+unsafe fn prl_build_artifact(name: i64, ver: i64, srccheck: i64, destpath: i64) -> i64 {
+  return prl_build_artifact_t(name, ver, srccheck, destpath, 0);
+}
 unsafe fn prl_section(buf: i64, len: i64, kind: i64) -> i64 {
   if len < 136 { return 0 - 1; }
   let count: i64 = prl_get32(buf, 16);
@@ -1723,7 +1894,7 @@ unsafe fn prl_meta_field(meta: i64, mlen: i64, key: i64, out: i64) -> i64 {
 }
 // Verify artifact in buf. Returns 0 ok, else reason code:
 // 1 format/checksum, 2 abi, 3 target, 4 identity/source, 5 compiler.
-unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> i64 {
+unsafe fn prl_verify_t(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64, tidx: i64) -> i64 {
   if len < 232 { return 1; }
   if len > 4194304 { return 1; }
   if reg_starts(buf, str_ptr("PRLIB")) == 0 { return 1; }
@@ -1778,7 +1949,9 @@ unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> 
   let mlen: i64 = prl_get64(buf, 64 + mi * 32 + 16);
   let val: i64 = prl_env() + 207664;
   if prl_meta_field(buf + moff, mlen, str_ptr("target"), val) == 0 { return 3; }
-  if cli_eq(val, str_ptr("x86_64-linux-elf")) == 0 { return 3; }
+  let tname: i64 = prl_env() + 226200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  if cli_eq(val, tname) == 0 { return 3; }
   if prl_meta_field(buf + moff, mlen, str_ptr("abi"), val) == 0 { return 2; }
   if cli_eq(val, str_ptr("1")) == 0 { return 2; }
   if name != 0 {
@@ -1792,7 +1965,9 @@ unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> 
   if prl_meta_field(buf + moff, mlen, str_ptr("compiler"), val) == 0 { return 5; }
   if cli_eq(val, str_ptr("0.7.0")) == 0 { return 5; }
   if prl_meta_field(buf + moff, mlen, str_ptr("obj_format"), val) == 0 { return 1; }
-  if cli_eq(val, str_ptr("elf64-rel")) == 0 { return 1; }
+  let ofmt: i64 = prl_env() + 226300;
+  let of: i64 = prl_target_objfmt(tidx, ofmt);
+  if cli_eq(val, ofmt) == 0 { return 1; }
   if prl_meta_field(buf + moff, mlen, str_ptr("runtime"), val) == 0 { return 1; }
   if cli_eq(val, str_ptr("1")) == 0 { return 1; }
   let mut skind: i64 = 2;
@@ -1811,14 +1986,60 @@ unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> 
     if cli_eq(val, shex) == 0 { return 1; }
     skind = skind + 1;
   }
-  // OBJ must be ELF64 ET_REL x86-64
+  // OBJ magic per target
   let ooff: i64 = prl_get64(buf, 64 + oi * 32 + 8);
-  if load8(buf, ooff) != 127 { return 1; }
-  if load8(buf, ooff + 1) != 69 { return 1; }
-  if load8(buf, ooff + 4) != 2 { return 1; }
-  if load8(buf, ooff + 16) != 1 { return 1; }
-  if load8(buf, ooff + 18) != 62 { return 1; }
+  let olen2: i64 = prl_get64(buf, 64 + oi * 32 + 16);
+  if olen2 < 16 { return 1; }
+  if tidx == 0 {
+    if load8(buf, ooff) != 127 { return 1; }
+    if load8(buf, ooff + 1) != 69 { return 1; }
+    if load8(buf, ooff + 4) != 2 { return 1; }
+    if load8(buf, ooff + 16) != 1 { return 1; }
+    if load8(buf, ooff + 18) != 62 { return 1; }
+  }
+  if tidx == 1 {
+    if reg_starts(buf + ooff, str_ptr(".text")) == 0 { return 1; }
+  }
+  if tidx == 2 {
+    if load8(buf, ooff) != 0 { return 1; }
+    if load8(buf, ooff + 1) != 97 { return 1; }
+    if load8(buf, ooff + 2) != 115 { return 1; }
+    if load8(buf, ooff + 3) != 109 { return 1; }
+  }
+  if tidx == 3 {
+    if load8(buf, ooff) != 77 { return 1; }
+    if load8(buf, ooff + 1) != 90 { return 1; }
+  }
+  if tidx == 4 {
+    // Mach-O 64 magic 0xfeedfacf little-endian bytes cf fa ed fe
+    if load8(buf, ooff) != 207 { return 1; }
+    if load8(buf, ooff + 1) != 250 { return 1; }
+    if load8(buf, ooff + 2) != 237 { return 1; }
+    if load8(buf, ooff + 3) != 254 { return 1; }
+  }
   return 0;
+}
+unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> i64 {
+  return prl_verify_t(buf, len, name, ver, srccheck, 0);
+}
+// Verify artifact of any known target; tidx_out gets target index.
+unsafe fn prl_verify_any(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64, tidx_out: i64) -> i64 {
+  store64(tidx_out, 0, 0 - 1);
+  if len < 232 { return 1; }
+  let mi: i64 = prl_section(buf, len, 1);
+  if mi < 0 { return 1; }
+  let moff: i64 = prl_get64(buf, 64 + mi * 32 + 8);
+  let mlen: i64 = prl_get64(buf, 64 + mi * 32 + 16);
+  if moff < 192 { return 1; }
+  if mlen < 0 { return 1; }
+  if moff > len { return 1; }
+  if mlen > len - moff { return 1; }
+  let val: i64 = prl_env() + 207664;
+  if prl_meta_field(buf + moff, mlen, str_ptr("target"), val) == 0 { return 3; }
+  let tidx: i64 = prl_target_index(val);
+  if tidx < 0 { return 3; }
+  store64(tidx_out, 0, tidx);
+  return prl_verify_t(buf, len, name, ver, srccheck, tidx);
 }
 // ---- lockfile pinning + artifact HMAC signature ----
 // Parallel chosen table at reg_base()+8500000 (64x512), index-aligned
@@ -1833,18 +2054,27 @@ unsafe fn prl_verify(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64) -> 
 unsafe fn prl_lock_entry(idx: i64) -> i64 {
   return reg_base() + 8500000 + idx * 512;
 }
-unsafe fn prl_sig_for(name: i64, ver: i64, wholehex: i64, srccheck: i64, key: i64, out: i64) -> i64 {
-  let msg: i64 = prl_env() + 222000;
-  let c1: i64 = reg_cpy(msg, str_ptr("pirbaba-prlib-v1\n"));
-  let c2: i64 = reg_cat(msg, name);
-  let c3: i64 = reg_cat(msg, str_ptr("\n"));
-  let c4: i64 = reg_cat(msg, ver);
-  let c5: i64 = reg_cat(msg, str_ptr("\nx86_64-linux-elf\n1\n"));
-  let c6: i64 = reg_cat(msg, wholehex);
-  let c7: i64 = reg_cat(msg, str_ptr("\n"));
-  let c8: i64 = reg_cat(msg, srccheck);
-  let c9: i64 = reg_cat(msg, str_ptr("\n"));
-  return reg_hmac_hex(key, msg, out);
+unsafe fn prl_msg(name: i64, ver: i64, tidx: i64, wholehex: i64, srccheck: i64, out: i64) -> i64 {
+  let tname: i64 = prl_env() + 226200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  let c1: i64 = reg_cpy(out, str_ptr("pirbaba-prlib-v1\n"));
+  let c2: i64 = reg_cat(out, name);
+  let c3: i64 = reg_cat(out, str_ptr("\n"));
+  let c4: i64 = reg_cat(out, ver);
+  let c5: i64 = reg_cat(out, str_ptr("\n"));
+  let c6: i64 = reg_cat(out, tname);
+  let c7: i64 = reg_cat(out, str_ptr("\n1\n"));
+  let c8: i64 = reg_cat(out, wholehex);
+  let c9: i64 = reg_cat(out, str_ptr("\n"));
+  let c10: i64 = reg_cat(out, srccheck);
+  let c11: i64 = reg_cat(out, str_ptr("\n"));
+  return cli_len(out);
+}
+// Multi-target lock pins for tidx 1..4: reg_base()+8700000,
+// (idx*4+tidx-1)*512: +0 checksum, +80 signature (full form),
+// +336 target, +400 compiler, +464 abi.
+unsafe fn prl_pin_entry(idx: i64, tidx: i64) -> i64 {
+  return reg_base() + 8700000 + (idx * 4 + tidx - 1) * 512;
 }
 unsafe fn prl_read_sidecar(artpath: i64, dst: i64) -> i64 {
   store8(dst, 0, 0);
@@ -1852,7 +2082,7 @@ unsafe fn prl_read_sidecar(artpath: i64, dst: i64) -> i64 {
   let c1: i64 = reg_cpy(path, artpath);
   let c2: i64 = reg_cat(path, str_ptr(".signature"));
   let buf: i64 = prl_env() + 218500;
-  let len: i64 = cli_read(path, buf, 256);
+  let len: i64 = cli_read(path, buf, 512);
   if len <= 0 { return 0; }
   let mut n: i64 = len;
   let mut go: i64 = 1;
@@ -1868,18 +2098,21 @@ unsafe fn prl_read_sidecar(artpath: i64, dst: i64) -> i64 {
   }
   store8(buf, n, 0);
   if reg_starts(buf, str_ptr("hmac-sha256:")) == 1 {
-    let c3: i64 = reg_cpy(dst, buf + 12);
+    let c3: i64 = reg_cpy(dst, buf);
+  }
+  if reg_starts(buf, str_ptr("ed25519:")) == 1 {
+    let c4: i64 = reg_cpy(dst, buf);
   }
   if reg_starts(buf, str_ptr("hmac-sha256:")) == 0 {
-    let c4: i64 = reg_cpy(dst, buf);
+    if reg_starts(buf, str_ptr("ed25519:")) == 0 {
+      let c5: i64 = reg_cpy(dst, str_ptr("hmac-sha256:"));
+      let c6: i64 = reg_cat(dst, buf);
+    }
   }
   if cli_len(dst) > 0 { return 1; }
   return 0;
 }
-unsafe fn prl_write_sidecar(artpath: i64, name: i64, ver: i64, srccheck: i64) -> i64 {
-  let key: i64 = prl_env() + 221000;
-  let klen: i64 = reg_sign_key(key);
-  if klen == 0 { return 0; }
+unsafe fn prl_write_sidecar_t(artpath: i64, name: i64, ver: i64, srccheck: i64, tidx: i64) -> i64 {
   let buf: i64 = reg_base() + 786432;
   let len: i64 = cli_read(artpath, buf, 4194304);
   if len < 0 { return 0 - 1; }
@@ -1887,18 +2120,25 @@ unsafe fn prl_write_sidecar(artpath: i64, name: i64, ver: i64, srccheck: i64) ->
   let whole: i64 = prl_env() + 219000;
   let h: i64 = reg_sha256_hex(buf, len, whole);
   let sig: i64 = prl_env() + 220000;
-  let s: i64 = prl_sig_for(name, ver, whole, srccheck, key, sig);
+  let msg: i64 = prl_env() + 222000;
+  let ml: i64 = prl_msg(name, ver, tidx, whole, srccheck, msg);
+  let s: i64 = reg_sig_make_msg(msg, sig);
+  if s == 0 { return 0; }
   let path: i64 = prl_env() + 217000;
   let c1: i64 = reg_cpy(path, artpath);
   let c2: i64 = reg_cat(path, str_ptr(".signature"));
   let line: i64 = prl_env() + 218500;
-  let l1: i64 = reg_cpy(line, str_ptr("hmac-sha256:"));
-  let l2: i64 = reg_cat(line, sig);
+  let l1: i64 = reg_cpy(line, sig);
+  let l2: i64 = cli_len(line);
   let l3: i64 = reg_cat(line, str_ptr("\n"));
   return reg_write_file(path, line, cli_len(line));
 }
-// wholeout = "sha256:<hex>", sigout = hex or "" (no key)
-unsafe fn prl_artifact_sig(artpath: i64, name: i64, ver: i64, srccheck: i64, wholeout: i64, sigout: i64) -> i64 {
+unsafe fn prl_write_sidecar(artpath: i64, name: i64, ver: i64, srccheck: i64) -> i64 {
+  return prl_write_sidecar_t(artpath, name, ver, srccheck, 0);
+}
+// wholeout = "sha256:<hex>", sigout = full-form signature or ""
+unsafe fn prl_artifact_sig_t(artpath: i64, name: i64, ver: i64, srccheck: i64, wholeout: i64, sigout: i64) -> i64 {
+  let tidx: i64 = load64(reg_stats(), 27);
   let buf: i64 = reg_base() + 786432;
   let len: i64 = cli_read(artpath, buf, 4194304);
   if len < 0 { return 0 - 1; }
@@ -1908,12 +2148,14 @@ unsafe fn prl_artifact_sig(artpath: i64, name: i64, ver: i64, srccheck: i64, who
   let w1: i64 = reg_cpy(wholeout, str_ptr("sha256:"));
   let w2: i64 = reg_cat(wholeout, whole);
   store8(sigout, 0, 0);
-  let key: i64 = prl_env() + 221000;
-  let klen: i64 = reg_sign_key(key);
-  if klen > 0 {
-    let s: i64 = prl_sig_for(name, ver, whole, srccheck, key, sigout);
-  }
+  let msg: i64 = prl_env() + 222000;
+  let ml: i64 = prl_msg(name, ver, tidx, whole, srccheck, msg);
+  let s: i64 = reg_sig_make_msg(msg, sigout);
   return 0;
+}
+unsafe fn prl_artifact_sig(artpath: i64, name: i64, ver: i64, srccheck: i64, wholeout: i64, sigout: i64) -> i64 {
+  store64(reg_stats(), 27, 0);
+  return prl_artifact_sig_t(artpath, name, ver, srccheck, wholeout, sigout);
 }
 // Resolve-time probe: pin a valid artifact into the parallel table.
 // Absent/corrupt artifact = source-only lock (selection reports the
@@ -1922,76 +2164,85 @@ unsafe fn prl_probe(idx: i64, ce: i64, srccheck: i64) -> i64 {
   let e: i64 = prl_lock_entry(idx);
   let mut zi: i64 = 0;
   while zi < 512 { store8(e, zi, 0); zi = zi + 1; }
-  if load64(ce, 54) == 1 { return 0; }
+  if load64(ce, 54) == 1 {
+    let pm0: i64 = prl_probe_multi(idx, ce, srccheck);
+    return 0;
+  }
   let artpath: i64 = prl_env() + 223000;
   let aj: i64 = reg_join(artpath, ce + 176, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib"));
-  if reg_exists(artpath) == 0 { return 0; }
-  let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(artpath, buf, 4194304);
-  if len < 0 { return 0; }
-  if len >= 4194304 { return 0; }
-  if prl_verify(buf, len, ce, ce + 64, srccheck) != 0 { return 0; }
-  let whole: i64 = prl_env() + 219000;
-  let h: i64 = reg_sha256_hex(buf, len, whole);
-  let w1: i64 = reg_cpy(e, str_ptr("sha256:"));
-  let w2: i64 = reg_cat(e, whole);
-  let mi: i64 = prl_section(buf, len, 1);
-  let moff: i64 = prl_get64(buf, 64 + mi * 32 + 8);
-  let mlen: i64 = prl_get64(buf, 64 + mi * 32 + 16);
-  let f1: i64 = prl_meta_field(buf + moff, mlen, str_ptr("target"), e + 152);
-  let f2: i64 = prl_meta_field(buf + moff, mlen, str_ptr("compiler"), e + 216);
-  let f3: i64 = prl_meta_field(buf + moff, mlen, str_ptr("abi"), e + 248);
-  let has: i64 = prl_read_sidecar(artpath, e + 80);
-  if has == 1 {
-    let key: i64 = prl_env() + 221000;
-    let klen: i64 = reg_sign_key(key);
-    if klen > 0 {
-      let expected: i64 = prl_env() + 220000;
-      let s: i64 = prl_sig_for(ce, ce + 64, whole, srccheck, key, expected);
-      if cli_eq(expected, e + 80) == 0 {
-        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: prebuilt signature verification failed for "), str_ptr("bhul: age-toiri shakkhor jachai byartho: "), str_ptr("ভুল: আগে-তৈরি স্বাক্ষর যাচাই ব্যর্থ: ")));
-        let e2: i64 = reg_eprint(ce);
-        let e3: i64 = reg_eprint(str_ptr("\n"));
-        return 1;
+  let mut native_ok: i64 = 0;
+  if reg_exists(artpath) == 1 {
+    let buf: i64 = reg_base() + 786432;
+    let len: i64 = cli_read(artpath, buf, 4194304);
+    if len > 0 {
+      if len < 4194304 {
+        if prl_verify(buf, len, ce, ce + 64, srccheck) == 0 { native_ok = 1; }
+      }
+    }
+    if native_ok == 1 {
+      let whole: i64 = prl_env() + 219000;
+      let h: i64 = reg_sha256_hex(buf, len, whole);
+      let w1: i64 = reg_cpy(e, str_ptr("sha256:"));
+      let w2: i64 = reg_cat(e, whole);
+      let mi: i64 = prl_section(buf, len, 1);
+      let moff: i64 = prl_get64(buf, 64 + mi * 32 + 8);
+      let mlen: i64 = prl_get64(buf, 64 + mi * 32 + 16);
+      let f1: i64 = prl_meta_field(buf + moff, mlen, str_ptr("target"), e + 152);
+      let f2: i64 = prl_meta_field(buf + moff, mlen, str_ptr("compiler"), e + 216);
+      let f3: i64 = prl_meta_field(buf + moff, mlen, str_ptr("abi"), e + 248);
+      let has: i64 = prl_read_sidecar(artpath, e + 256);
+      if has == 1 {
+        let msg: i64 = prl_env() + 222000;
+        let ml: i64 = prl_msg(ce, ce + 64, 0, whole, srccheck, msg);
+        if reg_sig_check_msg(msg, e + 256) == 0 {
+          let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: prebuilt signature verification failed for "), str_ptr("bhul: age-toiri shakkhor jachai byartho: "), str_ptr("ভুল: আগে-তৈরি স্বাক্ষর যাচাই ব্যর্থ: ")));
+          let e2: i64 = reg_eprint(ce);
+          let e3: i64 = reg_eprint(str_ptr("\n"));
+          return 1;
+        }
       }
     }
   }
-  return 0;
+  return prl_probe_multi(idx, ce, srccheck);
 }
 unsafe fn prl_lock_valid(idx: i64) -> i64 {
   let e: i64 = prl_lock_entry(idx);
   if cli_len(e) == 0 {
-    if cli_len(e + 80) > 0 { return 0; }
+    if cli_len(e + 256) > 0 { return 0; }
     if cli_len(e + 152) > 0 { return 0; }
     if cli_len(e + 216) > 0 { return 0; }
     if cli_len(e + 248) > 0 { return 0; }
-    return 1;
   }
-  if reg_starts(e, str_ptr("sha256:")) == 0 { return 0; }
-  if cli_len(e) != 71 { return 0; }
-  let mut i: i64 = 7;
-  while i < 71 {
-    if reg_hexval(load8(e, i)) < 0 { return 0; }
-    i = i + 1;
+  if cli_len(e) > 0 {
+    if reg_checksum_valid(e) == 0 { return 0; }
+    if cli_eq(e + 152, str_ptr("x86_64-linux-elf")) == 0 { return 0; }
+    if cli_len(e + 216) == 0 { return 0; }
+    if cli_eq(e + 248, str_ptr("1")) == 0 { return 0; }
+    if cli_len(e + 256) > 0 {
+      if reg_sig_valid(e + 256) == 0 { return 0; }
+    }
   }
-  if cli_len(e + 152) == 0 { return 0; }
-  i = 0;
-  while load8(e + 152, i) != 0 {
-    if load8(e + 152, i) == 47 { return 0; }
-    if load8(e + 152, i) == 92 { return 0; }
-    i = i + 1;
-  }
-  if cli_len(e + 216) == 0 { return 0; }
-  if cli_len(e + 248) == 0 { return 0; }
-  i = 0;
-  while load8(e + 248, i) != 0 {
-    let c: i64 = load8(e + 248, i);
-    if c < 48 { return 0; }
-    if c > 57 { return 0; }
-    i = i + 1;
-  }
-  if cli_len(e + 80) > 0 {
-    if cli_len(e + 80) != 64 { return 0; }
+  let mut tidx: i64 = 1;
+  while tidx < 5 {
+    let pe: i64 = prl_pin_entry(idx, tidx);
+    if cli_len(pe) == 0 {
+      if cli_len(pe + 80) > 0 { return 0; }
+      if cli_len(pe + 336) > 0 { return 0; }
+      if cli_len(pe + 400) > 0 { return 0; }
+      if cli_len(pe + 464) > 0 { return 0; }
+    }
+    if cli_len(pe) > 0 {
+      if reg_checksum_valid(pe) == 0 { return 0; }
+      let tname: i64 = prl_env() + 226200;
+      let tn: i64 = prl_target_name(tidx, tname);
+      if cli_eq(pe + 336, tname) == 0 { return 0; }
+      if cli_len(pe + 400) == 0 { return 0; }
+      if cli_eq(pe + 464, str_ptr("1")) == 0 { return 0; }
+      if cli_len(pe + 80) > 0 {
+        if reg_sig_valid(pe + 80) == 0 { return 0; }
+      }
+    }
+    tidx = tidx + 1;
   }
   return 1;
 }
@@ -2013,36 +2264,32 @@ unsafe fn prl_verify_pin(idx: i64, ce: i64, buf: i64, alen: i64, artpath: i64) -
     let w1: i64 = reg_cpy(want, str_ptr("sha256:"));
     let w2: i64 = reg_cat(want, whole);
     if cli_eq(want, e) == 0 { return 8; }
-    if cli_len(e + 80) > 0 {
+    if cli_len(e + 256) > 0 {
       if has == 1 {
-        if cli_eq(sidecar, e + 80) == 0 { return 9; }
+        if cli_eq(sidecar, e + 256) == 0 { return 9; }
       }
     }
   }
   let mut sig: i64 = sidecar;
-  if cli_len(e + 80) > 0 { sig = e + 80; }
+  if cli_len(e + 256) > 0 { sig = e + 256; }
   if cli_len(sig) == 0 { return 0; }
-  let key: i64 = prl_env() + 221000;
-  let klen: i64 = reg_sign_key(key);
-  if klen == 0 {
-    store64(reg_stats(), 18, 1);
-    return 0;
-  }
   let whole2: i64 = prl_env() + 219000;
   let h2: i64 = reg_sha256_hex(buf, alen, whole2);
   let mut srccheck: i64 = ce + 96;
   if reg_starts(srccheck, str_ptr("sha256:")) == 1 { srccheck = srccheck + 7; }
-  let expected: i64 = prl_env() + 220000;
-  let s: i64 = prl_sig_for(ce, ce + 64, whole2, srccheck, key, expected);
-  if cli_eq(expected, sig) == 0 { return 9; }
-  store64(reg_stats(), 18, 2);
+  let msg: i64 = prl_env() + 222000;
+  let ml: i64 = prl_msg(ce, ce + 64, 0, whole2, srccheck, msg);
+  let chk: i64 = reg_sig_check_msg(msg, sig);
+  if chk == 0 { return 9; }
+  store64(reg_stats(), 18, chk);
   return 0;
 }
-unsafe fn prl_inspect(path: i64) -> i64 {
+unsafe fn prl_inspect(pth: i64) -> i64 {
   let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(path, buf, 4194304);
+  let len: i64 = cli_read(pth, buf, 4194304);
   if len < 0 { return reg_err(str_ptr("error: cannot read .prlib file\n"), str_ptr("bhul: .prlib file pora jay na\n"), str_ptr("ভুল: .prlib ফাইল পড়া যায় না\n")); }
-  let v: i64 = prl_verify(buf, len, 0, 0, 0);
+  let tidxbuf: i64 = prl_env() + 226500;
+  let v: i64 = prl_verify_any(buf, len, 0, 0, 0, tidxbuf);
   if v != 0 {
     let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: .prlib verify failed, reason "), str_ptr("bhul: .prlib jachai byartho, karon "), str_ptr("ভুল: .prlib যাচাই ব্যর্থ, কারণ ")));
     let num: i64 = prl_env() + 207920;
@@ -2068,16 +2315,196 @@ unsafe fn prl_inspect(path: i64) -> i64 {
   let m5: i64 = reg_print(whole);
   let m6: i64 = reg_print(str_ptr("\n"));
   let sidecar: i64 = prl_env() + 224000;
-  let has: i64 = prl_read_sidecar(path, sidecar);
+  let has: i64 = prl_read_sidecar(pth, sidecar);
   let m7: i64 = reg_msg(str_ptr("signature="), str_ptr("shakkhor="), str_ptr("স্বাক্ষর="));
   if has == 1 {
-    let m8: i64 = reg_print(str_ptr("hmac-sha256:"));
     let m9: i64 = reg_print(sidecar);
   }
   if has == 0 {
     let m10: i64 = reg_print(str_ptr("-"));
   }
   let m11: i64 = reg_print(str_ptr("\n"));
+  return 0;
+}
+
+// Probe non-native artifacts at resolve: pin checksum/signature
+// per target; signature failure is a hard error (return 1).
+unsafe fn prl_probe_multi(idx: i64, ce: i64, srccheck: i64) -> i64 {
+  let mut tidx: i64 = 1;
+  while tidx < 5 {
+    let e: i64 = prl_pin_entry(idx, tidx);
+    let mut zi: i64 = 0;
+    while zi < 512 { store8(e, zi, 0); zi = zi + 1; }
+    if load64(ce, 54) == 0 {
+      let rel: i64 = prl_env() + 226600;
+      let rp: i64 = prl_target_relpath(tidx, rel);
+      let artpath: i64 = prl_env() + 223000;
+      let aj: i64 = reg_join(artpath, ce + 176, rel);
+      if reg_exists(artpath) == 1 {
+        let buf: i64 = reg_base() + 786432;
+        let len: i64 = cli_read(artpath, buf, 4194304);
+        if len > 0 {
+          if len < 4194304 {
+            if prl_verify_t(buf, len, ce, ce + 64, srccheck, tidx) == 0 {
+              let whole: i64 = prl_env() + 219000;
+              let h: i64 = reg_sha256_hex(buf, len, whole);
+              let w1: i64 = reg_cpy(e, str_ptr("sha256:"));
+              let w2: i64 = reg_cat(e, whole);
+              let mi: i64 = prl_section(buf, len, 1);
+              let moff: i64 = prl_get64(buf, 64 + mi * 32 + 8);
+              let mlen: i64 = prl_get64(buf, 64 + mi * 32 + 16);
+              let f1: i64 = prl_meta_field(buf + moff, mlen, str_ptr("target"), e + 336);
+              let f2: i64 = prl_meta_field(buf + moff, mlen, str_ptr("compiler"), e + 400);
+              let f3: i64 = prl_meta_field(buf + moff, mlen, str_ptr("abi"), e + 464);
+              let has: i64 = prl_read_sidecar(artpath, e + 80);
+              if has == 1 {
+                let msg: i64 = prl_env() + 222000;
+                let ml: i64 = prl_msg(ce, ce + 64, tidx, whole, srccheck, msg);
+                if reg_sig_check_msg(msg, e + 80) == 0 {
+                  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: prebuilt signature verification failed for "), str_ptr("bhul: age-toiri shakkhor jachai byartho: "), str_ptr("ভুল: আগে-তৈরি স্বাক্ষর যাচাই ব্যর্থ: ")));
+                  let e2: i64 = reg_eprint(ce);
+                  let e3: i64 = reg_eprint(str_ptr("\n"));
+                  return 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    tidx = tidx + 1;
+  }
+  return 0;
+}
+// Copy non-native artifacts into vendor/<pkg>/prebuilt/, verifying
+// lock pin + signature when present. Hard error on mismatch.
+unsafe fn prl_copy_multi(ce: i64, dst: i64) -> i64 {
+  let idx: i64 = (ce - (reg_base() + 8600000)) / 1024;
+  let mut srccheck: i64 = ce + 96;
+  if reg_starts(srccheck, str_ptr("sha256:")) == 1 { srccheck = srccheck + 7; }
+  let mut tidx: i64 = 1;
+  while tidx < 5 {
+    let rel: i64 = prl_env() + 226600;
+    let rp: i64 = prl_target_relpath(tidx, rel);
+    let artpath: i64 = prl_env() + 223000;
+    let aj: i64 = reg_join(artpath, ce + 176, rel);
+    if reg_exists(artpath) == 0 {
+      let vj: i64 = reg_join(artpath, dst, rel);
+    }
+    if reg_exists(artpath) == 1 {
+      let buf: i64 = reg_base() + 786432;
+      let len: i64 = cli_read(artpath, buf, 4194304);
+      if len > 0 {
+        if len < 4194304 {
+          if prl_verify_t(buf, len, ce, ce + 64, srccheck, tidx) == 0 {
+            let whole: i64 = prl_env() + 219000;
+            let h: i64 = reg_sha256_hex(buf, len, whole);
+            let e: i64 = prl_pin_entry(idx, tidx);
+            if cli_len(e) > 0 {
+              let want: i64 = prl_env() + 225000;
+              let w1: i64 = reg_cpy(want, str_ptr("sha256:"));
+              let w2: i64 = reg_cat(want, whole);
+              if cli_eq(want, e) == 0 {
+                if load64(reg_stats(), 19) != 0 { return 1; }
+              }
+            }
+            let sidecar: i64 = prl_env() + 224000;
+            let has: i64 = prl_read_sidecar(artpath, sidecar);
+            if cli_len(e + 80) > 0 {
+              if has == 1 {
+                if cli_eq(sidecar, e + 80) == 0 { return 1; }
+              }
+            }
+            let mut sig: i64 = sidecar;
+            if cli_len(e + 80) > 0 { sig = e + 80; }
+            if cli_len(sig) > 0 {
+              let msg: i64 = prl_env() + 222000;
+              let ml: i64 = prl_msg(ce, ce + 64, tidx, whole, srccheck, msg);
+              if reg_sig_check_msg(msg, sig) == 0 { return 1; }
+            }
+            let outpath: i64 = prl_env() + 227000;
+            let oj: i64 = reg_join(outpath, dst, rel);
+            let ow: i64 = reg_write_file(outpath, buf, len);
+            if ow < 0 { return 1; }
+            if has == 1 {
+              let spath: i64 = prl_env() + 227500;
+              let sc1: i64 = reg_cpy(spath, outpath);
+              let sc2: i64 = reg_cat(spath, str_ptr(".signature"));
+              let sline: i64 = prl_env() + 218500;
+              let sl1: i64 = reg_cpy(sline, sidecar);
+              let sl2: i64 = reg_cat(sline, str_ptr("\n"));
+              let sw: i64 = reg_write_file(spath, sline, cli_len(sline));
+              if sw < 0 { return 1; }
+            }
+            let tname: i64 = prl_env() + 226200;
+            let tn: i64 = prl_target_name(tidx, tname);
+            let m1: i64 = reg_msg(str_ptr("prebuilt "), str_ptr("age-toiri "), str_ptr("আগে-তৈরি "));
+            let m2: i64 = reg_print(ce);
+            let m3: i64 = reg_print(str_ptr(" "));
+            let m4: i64 = reg_print(ce + 64);
+            let m5: i64 = reg_print(str_ptr(" ("));
+            let m6: i64 = reg_print(tname);
+            let m7: i64 = reg_print(str_ptr(", abi 1)\n"));
+          }
+        }
+      }
+    }
+    tidx = tidx + 1;
+  }
+  return 0;
+}
+// extract <file.prlib> [out]: write OBJ section (native .o, arm64
+// asm, wasm module, windows DLL, macos dylib) for direct reuse.
+unsafe fn prl_extract_prlib(pth: i64, outpath: i64) -> i64 {
+  let buf: i64 = reg_base() + 786432;
+  let len: i64 = cli_read(pth, buf, 4194304);
+  if len < 0 { return reg_err(str_ptr("error: cannot read .prlib file\n"), str_ptr("bhul: .prlib file pora jay na\n"), str_ptr("ভুল: .prlib ফাইল পড়া যায় না\n")); }
+  let tidxbuf: i64 = prl_env() + 226500;
+  let v: i64 = prl_verify_any(buf, len, 0, 0, 0, tidxbuf);
+  if v != 0 { return reg_err(str_ptr("error: .prlib verify failed\n"), str_ptr("bhul: .prlib jachai byartho\n"), str_ptr("ভুল: .prlib যাচাই ব্যর্থ\n")); }
+  let tidx: i64 = load64(tidxbuf, 0);
+  let mut outp: i64 = outpath;
+  if outp == 0 {
+    if tidx == 0 { outp = str_ptr("lib.o"); }
+    if tidx == 1 { outp = str_ptr("lib.s"); }
+    if tidx == 2 { outp = str_ptr("lib.wasm"); }
+    if tidx == 3 { outp = str_ptr("lib.dll"); }
+    if tidx == 4 { outp = str_ptr("lib.dylib"); }
+  }
+  let oi: i64 = prl_section(buf, len, 4);
+  let ooff: i64 = prl_get64(buf, 64 + oi * 32 + 8);
+  let olen: i64 = prl_get64(buf, 64 + oi * 32 + 16);
+  let ow: i64 = reg_write_file(outp, buf + ooff, olen);
+  if ow < 0 { return reg_err(str_ptr("error: cannot write output\n"), str_ptr("bhul: output lekha jay na\n"), str_ptr("ভুল: আউটপুট লেখা যায় না\n")); }
+  let tname: i64 = prl_env() + 226200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  let m1: i64 = reg_msg(str_ptr("extracted "), str_ptr("ber holo "), str_ptr("বের হলো "));
+  let m2: i64 = reg_print(outp);
+  let m3: i64 = reg_print(str_ptr(" ("));
+  let m4: i64 = reg_print(tname);
+  let m5: i64 = reg_print(str_ptr(")\n"));
+  return 0;
+}
+// keygen: print a fresh Ed25519 seed + pubkey (hex). Seed is secret.
+unsafe fn prl_keygen_cmd() -> i64 {
+  let seed: i64 = prl_env() + 228000;
+  let fd: i64 = syscall(2, str_ptr("/dev/urandom"), 0, 0);
+  if fd < 0 { return reg_err(str_ptr("error: no randomness source\n"), str_ptr("bhul: randomness nai\n"), str_ptr("ভুল: র‍্যান্ডমনেস নেই\n")); }
+  let got: i64 = syscall(0, fd, seed, 32);
+  let cl: i64 = syscall(3, fd, 0, 0);
+  if got != 32 { return reg_err(str_ptr("error: no randomness source\n"), str_ptr("bhul: randomness nai\n"), str_ptr("ভুল: র‍্যান্ডমনেস নেই\n")); }
+  let pubb: i64 = prl_env() + 228100;
+  let p1: i64 = ed25519_pubkey(reg_ed_ctx(), seed, pubb);
+  let seedhex: i64 = prl_env() + 228200;
+  let pubhex: i64 = prl_env() + 228300;
+  let e1: i64 = reg_hex_encode(seed, 32, seedhex);
+  let e2: i64 = reg_hex_encode(pubb, 32, pubhex);
+  let m1: i64 = reg_msg(str_ptr("seed (secret, PIRBABA_ED25519_SEED)="), str_ptr("bij (gopon, PIRBABA_ED25519_SEED)="), str_ptr("বীজ (গোপন, PIRBABA_ED25519_SEED)="));
+  let m2: i64 = reg_print(seedhex);
+  let m3: i64 = reg_print(str_ptr("\n"));
+  let m4: i64 = reg_msg(str_ptr("pubkey (PIRBABA_ED25519_PUBKEY)="), str_ptr("pubkey (PIRBABA_ED25519_PUBKEY)="), str_ptr("পাবকি (PIRBABA_ED25519_PUBKEY)="));
+  let m5: i64 = reg_print(pubhex);
+  let m6: i64 = reg_print(str_ptr("\n"));
   return 0;
 }
 unsafe fn prl_select(ce: i64) -> i64 {
@@ -2112,7 +2539,7 @@ unsafe fn prl_select(ce: i64) -> i64 {
     if reg_starts(srccheck, str_ptr("sha256:")) == 1 { srccheck = srccheck + 7; }
     reason = prl_verify(buf, alen, ce, ce + 64, srccheck);
     if reason == 0 {
-      let idx: i64 = (ce - (base + 5070848)) / 512;
+      let idx: i64 = (ce - (base + 8600000)) / 1024;
       reason = prl_verify_pin(idx, ce, buf, alen, artpath);
     }
   }
@@ -2146,7 +2573,8 @@ unsafe fn prl_select(ce: i64) -> i64 {
     let nn: i64 = reg_itoa(reason, num);
     let m6: i64 = reg_print(num);
     let m7: i64 = reg_print(str_ptr(")\n"));
-    return 0;
+    if reason == 6 { return 0; }
+    return prl_copy_multi(ce, dst);
   }
   // extract IFACE + OBJ, write marker, append obj list
   let ii: i64 = prl_section(buf, alen, 2);
@@ -2168,8 +2596,8 @@ unsafe fn prl_select(ce: i64) -> i64 {
     let sc1: i64 = reg_cpy(spath, apath);
     let sc2: i64 = reg_cat(spath, str_ptr(".signature"));
     let sline: i64 = prl_env() + 218500;
-    let sl1: i64 = reg_cpy(sline, str_ptr("hmac-sha256:"));
-    let sl2: i64 = reg_cat(sline, sidecar2);
+    let sl1: i64 = reg_cpy(sline, sidecar2);
+    let sl2: i64 = cli_len(sline);
     let sl3: i64 = reg_cat(sline, str_ptr("\n"));
     let sw: i64 = reg_write_file(spath, sline, cli_len(sline));
   }
@@ -2196,7 +2624,7 @@ unsafe fn prl_select(ce: i64) -> i64 {
     let m8: i64 = reg_msg(str_ptr(", signature verified"), str_ptr(", shakkhor jachai holo"), str_ptr(", স্বাক্ষর যাচাই হলো"));
   }
   let m9: i64 = reg_print(str_ptr(")\n"));
-  return 0;
+  return prl_copy_multi(ce, dst);
 }
 unsafe fn reg_fetch_all() -> i64 {
   let base: i64 = reg_base();
@@ -2204,7 +2632,7 @@ unsafe fn reg_fetch_all() -> i64 {
   let cnt: i64 = load64(reg_stats(), 2);
   let mut i: i64 = 0;
   while i < cnt {
-    let ce: i64 = base + 5070848 + i * 512;
+    let ce: i64 = base + 8600000 + i * 1024;
     if load64(ce, 54) == 0 {
       let regpath2: i64 = load64(reg_stats(), 7);
       if regpath2 != 0 {
@@ -2316,15 +2744,126 @@ unsafe fn reg_auto(lang: i64) -> i64 {
   let b: i64 = reg_base();
   store64(reg_stats(), 3, lang);
   store64(reg_stats(), 17, 0);
+  store64(reg_stats(), 22, 0);
+  store64(reg_stats(), 23, 0);
   let mut i: i64 = 1;
   while i < argc() {
     if cli_eq(arg(i), str_ptr("--")) == 1 { i = argc(); }
     if i < argc() {
-      if prl_policy_arg(arg(i)) >= 0 { store64(reg_stats(), 17, prl_policy_arg(arg(i))); }
+      let a: i64 = arg(i);
+      if prl_policy_arg(a) >= 0 { store64(reg_stats(), 17, prl_policy_arg(a)); }
+      let mut isseed: i64 = 0;
+      if cli_eq(a, str_ptr("--sign-seed")) == 1 { isseed = 1; }
+      if cli_eq(a, str_ptr("--shakkhor_bij")) == 1 { isseed = 1; }
+      if cli_eq(a, str_ptr("--স্বাক্ষর_বীজ")) == 1 { isseed = 1; }
+      if isseed == 1 {
+        if i + 1 >= argc() { return reg_err(str_ptr("error: --sign-seed needs a hex seed\n"), str_ptr("bhul: --shakkhor_bij-te bij lagbe\n"), str_ptr("ভুল: --স্বাক্ষর_বীজ-তে বীজ লাগবে\n")); }
+        store64(reg_stats(), 22, arg(i + 1));
+        i = i + 1;
+      }
+      let mut ispub: i64 = 0;
+      if cli_eq(a, str_ptr("--verify-pubkey")) == 1 { ispub = 1; }
+      if cli_eq(a, str_ptr("--jachai_chabi")) == 1 { ispub = 1; }
+      if cli_eq(a, str_ptr("--যাচাই_চাবি")) == 1 { ispub = 1; }
+      if ispub == 1 {
+        if i + 1 >= argc() { return reg_err(str_ptr("error: --verify-pubkey needs a hex pubkey\n"), str_ptr("bhul: --jachai_chabi-te chabi lagbe\n"), str_ptr("ভুল: --যাচাই_চাবি-তে চাবি লাগবে\n")); }
+        store64(reg_stats(), 23, arg(i + 1));
+        i = i + 1;
+      }
       i = i + 1;
     }
   }
   return reg_ensure(0, 0);
+}
+// Per-target publish line: kind 0 published, 1 signed, 2 skipped.
+unsafe fn prl_print_target(kind: i64, name: i64, ver: i64, tidx: i64) -> i64 {
+  let tname: i64 = prl_env() + 226200;
+  let tn: i64 = prl_target_name(tidx, tname);
+  if kind == 0 {
+    let m1: i64 = reg_msg(str_ptr("published prebuilt "), str_ptr("age-toiri prokash holo "), str_ptr("আগে-তৈরি প্রকাশ হলো "));
+  }
+  if kind == 1 {
+    let m1: i64 = reg_msg(str_ptr("signed prebuilt "), str_ptr("age-toiri shakkhor holo "), str_ptr("আগে-তৈরি স্বাক্ষর হলো "));
+  }
+  if kind == 2 {
+    let m1: i64 = reg_msg(str_ptr("note: prebuilt skipped "), str_ptr("note: age-toiri bad "), str_ptr("নোট: আগে-তৈরি বাদ "));
+  }
+  let m2: i64 = reg_print(name);
+  let m3: i64 = reg_print(str_ptr(" "));
+  let m4: i64 = reg_print(ver);
+  let m5: i64 = reg_print(str_ptr(" ("));
+  let m6: i64 = reg_print(tname);
+  if kind == 2 {
+    let m7: i64 = reg_msg(str_ptr(", subset-ineligible)\n"), str_ptr(", subset-e chole na)\n"), str_ptr(", সাবসেটে চলে না)\n"));
+  }
+  if kind != 2 {
+    let m8: i64 = reg_print(str_ptr(", abi 1)\n"));
+  }
+  return 0;
+}
+// Publish/sign one target into a local registry dest tree.
+// Returns 1 changed (added or signed), 0 no change (already
+// signed, unsigned with no key, or subset-ineligible skip),
+// -2 native ineligible, -1 hard failure (incl. corrupt existing).
+unsafe fn prl_publish_local_target(dest: i64, name: i64, ver: i64, srccheck: i64, tidx: i64, signing: i64) -> i64 {
+  let rel: i64 = prl_env() + 226600;
+  let rp: i64 = prl_target_relpath(tidx, rel);
+  let ppath: i64 = prl_env() + 223000;
+  let pj: i64 = reg_join(ppath, dest, rel);
+  if reg_exists(ppath) == 1 {
+    let buf: i64 = reg_base() + 786432;
+    let len: i64 = cli_read(ppath, buf, 4194304);
+    if len <= 0 { return 0 - 1; }
+    if len >= 4194304 { return 0 - 1; }
+    if prl_verify_t(buf, len, name, ver, srccheck, tidx) != 0 { return 0 - 1; }
+    let sidecar: i64 = prl_env() + 224000;
+    if prl_read_sidecar(ppath, sidecar) == 1 { return 0; }
+    if signing == 0 { return 0; }
+    let ws: i64 = prl_write_sidecar_t(ppath, name, ver, srccheck, tidx);
+    if ws < 0 { return 0 - 1; }
+    let pr: i64 = prl_print_target(1, name, ver, tidx);
+    return 1;
+  }
+  let ba: i64 = prl_build_artifact_t(name, ver, srccheck, ppath, tidx);
+  if ba == 0 - 2 {
+    if tidx == 0 { return 0 - 2; }
+    let pr2: i64 = prl_print_target(2, name, ver, tidx);
+    return 0;
+  }
+  if ba != 0 { return 0 - 1; }
+  let ws2: i64 = prl_write_sidecar_t(ppath, name, ver, srccheck, tidx);
+  if ws2 < 0 { return 0 - 1; }
+  let pr3: i64 = prl_print_target(0, name, ver, tidx);
+  return 1;
+}
+// Build every eligible target to temp files for HTTP publish and
+// fill table 0 checksum/signature. Native is required; non-native
+// subset-ineligible targets are skipped with a note and left
+// absent from the table. Returns 0 ok, -1 failure.
+unsafe fn prl_build_http_temps(name: i64, ver: i64, srccheck: i64) -> i64 {
+  let cl: i64 = reg_prl_clear(0);
+  let mut tidx: i64 = 0;
+  while tidx < 5 {
+    let tpath: i64 = prl_env() + 227000;
+    let tp: i64 = reg_prl_temp_path(tidx, tpath);
+    let ba: i64 = prl_build_artifact_t(name, ver, srccheck, tpath, tidx);
+    if ba == 0 - 2 {
+      if tidx == 0 { return 0 - 1; }
+      let pr: i64 = prl_print_target(2, name, ver, tidx);
+    }
+    if ba == 0 - 1 { return 0 - 1; }
+    if ba == 0 {
+      let e: i64 = reg_prl_entry(0, tidx);
+      let tn: i64 = prl_target_name(tidx, e + 336);
+      let c1: i64 = reg_cpy(e + 400, str_ptr("0.7.0"));
+      let c2: i64 = reg_cpy(e + 464, str_ptr("1"));
+      store64(reg_stats(), 27, tidx);
+      let asig: i64 = prl_artifact_sig_t(tpath, name, ver, srccheck, e, e + 80);
+      if asig != 0 { return 0 - 1; }
+    }
+    tidx = tidx + 1;
+  }
+  return 0;
 }
 unsafe fn reg_publish(flag: i64) -> i64 {
   let base: i64 = reg_base();
@@ -2353,35 +2892,32 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   if tc0 < 0 {
     return reg_err(str_ptr("error: checksum failed\n"), str_ptr("bhul: checksum hoy ni\n"), str_ptr("ভুল: চেকসাম হয়নি\n"));
   }
-  let sighex: i64 = base + 5574656 + 56600;
+  let sighex: i64 = base + 8907000; // arena gap: Ed25519 sig is 201 chars, env+56600 collides with HTTP ip scratch
   store8(sighex, 0, 0);
-  let key2: i64 = base + 5574656 + 48000;
-  let klen2: i64 = reg_sign_key(key2);
-  if klen2 > 0 {
-    let sg: i64 = reg_sig_for(out, out + 64, hex0, key2, sighex);
-  }
+  let msg2: i64 = base + 5574656 + 55800;
+  let ml2: i64 = reg_pkg_msg(out, out + 64, hex0, msg2);
+  let klen2: i64 = reg_sig_make_msg(msg2, sighex);
   if reg_is_remote(regpath) == 1 {
-    let prlchecksum: i64 = base + 5574656 + 58000;
-    let prlsig: i64 = base + 5574656 + 58100;
-    store8(prlchecksum, 0, 0);
-    store8(prlsig, 0, 0);
+    let cl0: i64 = reg_prl_clear(0);
     if load64(reg_stats(), 16) == 1 {
-      let ba: i64 = prl_build_artifact(out, out + 64, hex0, str_ptr(".pirbaba-prebuilt.prlib"));
-      if ba != 0 { return reg_err(str_ptr("error: prebuilt build failed (ineligible surface: extern/decl/mod or private template reference)\n"), str_ptr("bhul: age-toiri banano byartho (extern/decl/mod ba gopon template reference chole na)\n"), str_ptr("ভুল: আগে-তৈরি বানানো ব্যর্থ (extern/decl/mod বা গোপন টেমপ্লেট রেফারেন্স চলে না)\n")); }
-      let asig: i64 = prl_artifact_sig(str_ptr(".pirbaba-prebuilt.prlib"), out, out + 64, hex0, prlchecksum, prlsig);
-      if asig != 0 { return reg_err(str_ptr("error: prebuilt build failed\n"), str_ptr("bhul: age-toiri banano byartho\n"), str_ptr("ভুল: আগে-তৈরি বানানো ব্যর্থ\n")); }
+      let bt: i64 = prl_build_http_temps(out, out + 64, hex0);
+      if bt != 0 {
+        let cu0: i64 = reg_prl_cleanup_temps();
+        return reg_err(str_ptr("error: prebuilt build failed (ineligible surface: extern/decl/mod or private template reference)\n"), str_ptr("bhul: age-toiri banano byartho (extern/decl/mod ba gopon template reference chole na)\n"), str_ptr("ভুল: আগে-তৈরি বানানো ব্যর্থ (extern/decl/mod বা গোপন টেমপ্লেট রেফারেন্স চলে না)\n"));
+      }
     }
-    store64(reg_stats(), 20, prlchecksum);
-    store64(reg_stats(), 21, prlsig);
     let hrc: i64 = reg_http_publish(regpath, out, out + 64, hex0, sighex);
-    let unl9: i64 = syscall(87, str_ptr(".pirbaba-prebuilt.prlib"), 0, 0);
+    let cu1: i64 = reg_prl_cleanup_temps();
     if hrc == 3 { return reg_auth_error(); }
     if hrc == 4 {
-      let pm1: i64 = reg_msg(str_ptr("published prebuilt "), str_ptr("age-toiri prokash holo "), str_ptr("আগে-তৈরি প্রকাশ হলো "));
-      let pm2: i64 = reg_print(out);
-      let pm3: i64 = reg_print(str_ptr(" "));
-      let pm4: i64 = reg_print(out + 64);
-      let pm5: i64 = reg_print(str_ptr(" (x86_64-linux-elf, abi 1)\n"));
+      let mut htidx: i64 = 0;
+      while htidx < 5 {
+        let he: i64 = reg_prl_entry(0, htidx);
+        if cli_len(he) > 0 {
+          let hp: i64 = prl_print_target(0, out, out + 64, htidx);
+        }
+        htidx = htidx + 1;
+      }
       return 0;
     }
     if hrc == 2 {
@@ -2408,10 +2944,20 @@ unsafe fn reg_publish(flag: i64) -> i64 {
     let m5: i64 = reg_msg(str_ptr(" to "), str_ptr(" ekhane: "), str_ptr(" এখানে: "));
     let m6: i64 = reg_print(regpath);
     if klen2 > 0 {
-      let m7: i64 = reg_msg(str_ptr(" (signed hmac-sha256)\n"), str_ptr(" (shakkhor hmac-sha256)\n"), str_ptr(" (স্বাক্ষর hmac-sha256)\n"));
+      let m7: i64 = reg_msg(str_ptr(" (signed)\n"), str_ptr(" (shakkhor-kora)\n"), str_ptr(" (স্বাক্ষর-করা)\n"));
     }
     if klen2 == 0 {
       let m8: i64 = reg_msg(str_ptr(" (unsigned: no signing key)\n"), str_ptr(" (shakkhor-chhara: chabi nai)\n"), str_ptr(" (স্বাক্ষর-ছাড়া: চাবি নেই)\n"));
+    }
+    if load64(reg_stats(), 16) == 1 {
+      let mut htidx2: i64 = 0;
+      while htidx2 < 5 {
+        let he2: i64 = reg_prl_entry(0, htidx2);
+        if cli_len(he2) > 0 {
+          let hp2: i64 = prl_print_target(0, out, out + 64, htidx2);
+        }
+        htidx2 = htidx2 + 1;
+      }
     }
     return 0;
   }
@@ -2421,42 +2967,21 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let cat2: i64 = reg_cat(dest, out + 64);
   if reg_exists(dest) == 1 {
     if load64(reg_stats(), 16) == 1 {
-      let ppath: i64 = base + 5574656 + 36864;
-      let pj: i64 = reg_join(ppath, dest, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib"));
-      if reg_exists(ppath) == 1 {
-        // sign-later: artifact present, sidecar absent, key present
-        let sidecar3: i64 = prl_env() + 224000;
-        if prl_read_sidecar(ppath, sidecar3) == 0 {
-          if klen2 > 0 {
-            let vbuf: i64 = base + 786432;
-            let vlen: i64 = cli_read(ppath, vbuf, 4194304);
-            if vlen > 0 {
-              if prl_verify(vbuf, vlen, out, out + 64, hex0) == 0 {
-                let ws: i64 = prl_write_sidecar(ppath, out, out + 64, hex0);
-                if ws >= 0 {
-                  let pm1: i64 = reg_msg(str_ptr("signed prebuilt "), str_ptr("age-toiri shakkhor holo "), str_ptr("আগে-তৈরি স্বাক্ষর হলো "));
-                  let pm2: i64 = reg_print(out);
-                  let pm3: i64 = reg_print(str_ptr(" "));
-                  let pm4: i64 = reg_print(out + 64);
-                  let pm5: i64 = reg_print(str_ptr(" (x86_64-linux-elf, abi 1)\n"));
-                  return 0;
-                }
-              }
-            }
-          }
-        }
+      let mut signing: i64 = 0;
+      if klen2 > 0 { signing = 1; }
+      let mut changed: i64 = 0;
+      let mut hardfail: i64 = 0;
+      let mut ltidx: i64 = 0;
+      while ltidx < 5 {
+        let lr: i64 = prl_publish_local_target(dest, out, out + 64, hex0, ltidx, signing);
+        if lr == 1 { changed = changed + 1; }
+        if lr == 0 - 1 { hardfail = 1; }
+        ltidx = ltidx + 1;
       }
-      if reg_exists(ppath) == 0 {
-        let ba2: i64 = prl_build_artifact(out, out + 64, hex0, ppath);
-        if ba2 != 0 { return reg_err(str_ptr("error: prebuilt build failed (ineligible surface: extern/decl/mod or private template reference)\n"), str_ptr("bhul: age-toiri banano byartho (extern/decl/mod ba gopon template reference chole na)\n"), str_ptr("ভুল: আগে-তৈরি বানানো ব্যর্থ (extern/decl/mod বা গোপন টেমপ্লেট রেফারেন্স চলে না)\n")); }
-        let ws2: i64 = prl_write_sidecar(ppath, out, out + 64, hex0);
-        let pm1: i64 = reg_msg(str_ptr("published prebuilt "), str_ptr("age-toiri prokash holo "), str_ptr("আগে-তৈরি প্রকাশ হলো "));
-        let pm2: i64 = reg_print(out);
-        let pm3: i64 = reg_print(str_ptr(" "));
-        let pm4: i64 = reg_print(out + 64);
-        let pm5: i64 = reg_print(str_ptr(" (x86_64-linux-elf, abi 1)\n"));
-        return 0;
+      if hardfail == 1 {
+        return reg_err(str_ptr("error: prebuilt publish failed (corrupt existing artifact or write failure)\n"), str_ptr("bhul: age-toiri prokash byartho (noshto artifact ba lekha jay ni)\n"), str_ptr("ভুল: আগে-তৈরি প্রকাশ ব্যর্থ (নষ্ট আর্টিফ্যাক্ট বা লেখা যায়নি)\n"));
       }
+      if changed > 0 { return 0; }
     }
     let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: "), str_ptr("bhul: "), str_ptr("ভুল: ")));
     let e2: i64 = reg_eprint(out);
@@ -2487,8 +3012,8 @@ unsafe fn reg_publish(flag: i64) -> i64 {
     let sigpath2: i64 = base + 5574656 + 36864;
     let sj3: i64 = reg_join(sigpath2, dest, str_ptr(".pirbaba-signature"));
     let sigline: i64 = base + 5566464 + 640;
-    let sl1: i64 = reg_cpy(sigline, str_ptr("hmac-sha256:"));
-    let sl2: i64 = reg_cat(sigline, sighex);
+    let sl1: i64 = reg_cpy(sigline, sighex);
+    let sl2: i64 = cli_len(sigline);
     let sl3: i64 = reg_cat(sigline, str_ptr("\n"));
     let sw3: i64 = reg_write_file(sigpath2, sigline, cli_len(sigline));
   }
@@ -2511,11 +3036,21 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let claim10: i64 = reg_owners_claim(regpath, out);
   if claim10 != 0 { return claim10; }
   if load64(reg_stats(), 16) == 1 {
-    let ppath2: i64 = base + 5574656 + 36864;
-    let pj2: i64 = reg_join(ppath2, dest, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib"));
-    let ba3: i64 = prl_build_artifact(out, out + 64, hex0, ppath2);
-    if ba3 != 0 { return reg_err(str_ptr("error: source published but prebuilt build failed (ineligible surface)\n"), str_ptr("bhul: source prokash holo kintu age-toiri banano byartho\n"), str_ptr("ভুল: সোর্স প্রকাশ হলো কিন্তু আগে-তৈরি বানানো ব্যর্থ\n")); }
-    let ws3: i64 = prl_write_sidecar(ppath2, out, out + 64, hex0);
+    let mut signing2: i64 = 0;
+    if klen2 > 0 { signing2 = 1; }
+    let mut ftidx: i64 = 0;
+    while ftidx < 5 {
+      let fr: i64 = prl_publish_local_target(dest, out, out + 64, hex0, ftidx, signing2);
+      if fr < 0 {
+        return reg_err(str_ptr("error: source published but prebuilt build failed (ineligible surface)\n"), str_ptr("bhul: source prokash holo kintu age-toiri banano byartho\n"), str_ptr("ভুল: সোর্স প্রকাশ হলো কিন্তু আগে-তৈরি বানানো ব্যর্থ\n"));
+      }
+      if ftidx == 0 {
+        if fr != 1 {
+          return reg_err(str_ptr("error: source published but prebuilt build failed (ineligible surface)\n"), str_ptr("bhul: source prokash holo kintu age-toiri banano byartho\n"), str_ptr("ভুল: সোর্স প্রকাশ হলো কিন্তু আগে-তৈরি বানানো ব্যর্থ\n"));
+        }
+      }
+      ftidx = ftidx + 1;
+    }
   }
   let m1: i64 = reg_msg(str_ptr("published "), str_ptr("prokash holo "), str_ptr("প্রকাশ হলো "));
   let m2: i64 = reg_print(out);
@@ -2524,7 +3059,7 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let m5: i64 = reg_msg(str_ptr(" to "), str_ptr(" ekhane: "), str_ptr(" এখানে: "));
   let m6: i64 = reg_print(regpath);
   if klen2 > 0 {
-    let m7: i64 = reg_msg(str_ptr(" (signed hmac-sha256)\n"), str_ptr(" (shakkhor hmac-sha256)\n"), str_ptr(" (স্বাক্ষর hmac-sha256)\n"));
+    let m7: i64 = reg_msg(str_ptr(" (signed)\n"), str_ptr(" (shakkhor-kora)\n"), str_ptr(" (স্বাক্ষর-করা)\n"));
   }
   if klen2 == 0 {
     let m8: i64 = reg_msg(str_ptr(" (unsigned: no signing key)\n"), str_ptr(" (shakkhor-chhara: chabi nai)\n"), str_ptr(" (স্বাক্ষর-ছাড়া: চাবি নেই)\n"));
@@ -2674,7 +3209,10 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   store64(reg_stats(), 15, 0);
   store64(reg_stats(), 16, 0);
   store64(reg_stats(), 17, 0);
+  store64(reg_stats(), 22, 0);
+  store64(reg_stats(), 23, 0);
   let mut flag: i64 = 0;
+  let mut spec2: i64 = 0;
   let mut spec: i64 = 0;
   let mut i: i64 = 2;
   while i < argc() {
@@ -2733,6 +3271,26 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
       i = i + 2;
       isflag = 2;
     }
+    let mut isseed: i64 = 0;
+    if cli_eq(a, str_ptr("--sign-seed")) == 1 { isseed = 1; }
+    if cli_eq(a, str_ptr("--shakkhor_bij")) == 1 { isseed = 1; }
+    if cli_eq(a, str_ptr("--স্বাক্ষর_বীজ")) == 1 { isseed = 1; }
+    if isseed == 1 {
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --sign-seed needs a hex seed\n"), str_ptr("bhul: --shakkhor_bij-te bij lagbe\n"), str_ptr("ভুল: --স্বাক্ষর_বীজ-তে বীজ লাগবে\n")); }
+      store64(reg_stats(), 22, arg(i + 1));
+      i = i + 2;
+      isflag = 2;
+    }
+    let mut ispub: i64 = 0;
+    if cli_eq(a, str_ptr("--verify-pubkey")) == 1 { ispub = 1; }
+    if cli_eq(a, str_ptr("--jachai_chabi")) == 1 { ispub = 1; }
+    if cli_eq(a, str_ptr("--যাচাই_চাবি")) == 1 { ispub = 1; }
+    if ispub == 1 {
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --verify-pubkey needs a hex pubkey\n"), str_ptr("bhul: --jachai_chabi-te chabi lagbe\n"), str_ptr("ভুল: --যাচাই_চাবি-তে চাবি লাগবে\n")); }
+      store64(reg_stats(), 23, arg(i + 1));
+      i = i + 2;
+      isflag = 2;
+    }
     if prl_is_prebuilt_flag(a) == 1 {
       store64(reg_stats(), 16, 1);
       i = i + 1;
@@ -2755,6 +3313,7 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
         }
       }
       if spec == 0 { spec = a; }
+      if spec != a { if spec2 == 0 { spec2 = a; } }
       i = i + 1;
     }
   }
@@ -2768,6 +3327,11 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
     if spec == 0 { return reg_err(str_ptr("usage: pirbaba inspect <file.prlib>\n"), str_ptr("byabohar: pirbaba dekho <file.prlib>\n"), str_ptr("ব্যবহার: pirbaba দেখো <file.prlib>\n")); }
     return prl_inspect(spec);
   }
+  if mode == 8 {
+    if spec == 0 { return reg_err(str_ptr("usage: pirbaba extract <file.prlib> [out]\n"), str_ptr("byabohar: pirbaba ber_koro <file.prlib> [out]\n"), str_ptr("ব্যবহার: pirbaba বের_করো <file.prlib> [out]\n")); }
+    return prl_extract_prlib(spec, spec2);
+  }
+  if mode == 9 { return prl_keygen_cmd(); }
   if mode == 4 {
     if spec == 0 { return reg_err(str_ptr("usage: pirbaba yank <name>@<version> [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba batil <naam>@<version> [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba বাতিল <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|url>]\n")); }
     return reg_yank(spec, flag, 1);
