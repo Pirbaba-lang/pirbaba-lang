@@ -256,11 +256,20 @@ bastobayon FeleDao jonno vektor {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.tottho); ami.tottho = 0; ami.poriman = 0; ami.dharon = 0; ferot a; }
 }
 
-// Iterator chain (EN): lazy RangeIter/VecIter + eager map/filter
-// adapters returning Vec (chain via vec_iter), fold/count/collect.
-// VecIter snapshots the Vec buffer pointer/length: do not mutate or
-// free the Vec while iterating (borrow is not tracked).
+// Iterator chain (EN): generic Item, lazy MapIter/FilterIter adapters
+// with method chaining (map/filter/fold/count/collect on RangeIter,
+// VecIter, VecIterOf<T>, MapIter, FilterIter), eager free iter_map/
+// iter_filter returning Vec, lazy free iter_lazy_map/iter_lazy_filter,
+// iter_fold/iter_count/iter_collect generic over Item. Adapter methods
+// snapshot-copy the receiver (original iterator unchanged). Lazy
+// map/filter and fold carry one-word scalar Item/accumulator/result
+// values (i64/bool/char/sized ints; f64/f32 and composite Items are
+// not supported there). VecIter/VecIterOf snapshot the Vec buffer
+// pointer/length: do not mutate or free the Vec while iterating
+// (borrow is not tracked); Vec<f64> bits are not preserved by push.
 trait Iterator { type Item; fn next(&mut self) -> Option<Self::Item>; }
+fn iter_from_word<U>(w: i64) -> U { unsafe { let mut p: (U, i64) = (cast::<U>(0), 0); store64(ref_addr(&p), 0, w); return p.0; } }
+fn iter_push_word(addr: i64, w: i64) -> i64 { unsafe { let mut data: i64 = load64(addr, 0); let n: i64 = load64(addr, 1); let mut cap: i64 = load64(addr, 2); if n == cap { let mut ncap: i64 = cap * 2; if ncap < 8 { ncap = 8; } let nd: i64 = std_alloc(ncap * 8); if nd == 0 { return 0 - 1; } let c: i64 = memcpy(nd, data, n * 8); let fr: i64 = std_free(data); data = nd; cap = ncap; store64(addr, 0, data); store64(addr, 2, cap); } store64(data, n, w); store64(addr, 1, n + 1); return n + 1; } }
 struct RangeIter { cur: i64, end: i64 }
 fn range_iter(start: i64, end: i64) -> RangeIter { return RangeIter { cur: start, end: end }; }
 impl Iterator for RangeIter {
@@ -280,59 +289,142 @@ impl Iterator for VecIter {
     unsafe { return Some(load64(self.data, i)); }
   }
 }
-fn iter_map<I: Iterator<Item = i64>>(it: &mut I, f: fn(i64) -> i64) -> Vec<i64> {
-  let mut out: Vec<i64> = vec_new::<i64>();
-  let mut done: bool = false;
-  while !done {
-    let o: Option<i64> = it.next();
-    match o { Some(v) => { let p: i64 = vec_push(&mut out, f(v)); } None => { done = true; } }
+struct VecIterOf<T> { data: i64, n: i64, idx: i64 }
+fn vec_iter_of<T>(v: &Vec<T>) -> VecIterOf<T> { return VecIterOf { data: v.data, n: v.n, idx: 0 }; }
+impl<T> Iterator for VecIterOf<T> {
+  type Item = T;
+  fn next(&mut self) -> Option<T> {
+    if self.idx >= self.n { return None; }
+    let i: i64 = self.idx; self.idx = self.idx + 1;
+    unsafe { return Some(iter_from_word::<T>(load64(self.data, i))); }
   }
+}
+struct MapIter<I, U> { it: I, fa: i64, fb: i64 }
+impl<I: Iterator, U> Iterator for MapIter<I, U> {
+  type Item = U;
+  fn next(&mut self) -> Option<U> {
+    let mut inner: I = self.it;
+    let o: Option<I::Item> = inner.next();
+    self.it = inner;
+    match o { Some(v) => { let w: i64 = cast::<i64>(v); unsafe { return Some(iter_from_word::<U>(call_ptr2(self.fa, self.fb, w))); } } None => { return None; } }
+  }
+}
+struct FilterIter<I, T> { it: I, fa: i64, fb: i64 }
+impl<I: Iterator, T> Iterator for FilterIter<I, T> {
+  type Item = T;
+  fn next(&mut self) -> Option<T> {
+    let mut inner: I = self.it;
+    let mut out: Option<T> = None;
+    let mut done: bool = false;
+    while !done {
+      let o: Option<I::Item> = inner.next();
+      match o { Some(v) => { let w: i64 = cast::<i64>(v); let tv: T = iter_from_word::<T>(w); unsafe { if call_ptr2(self.fa, self.fb, w) != 0 { out = Some(tv); done = true; } } } None => { done = true; } }
+    }
+    self.it = inner;
+    return out;
+  }
+}
+fn iter_map_of<I: Iterator, U>(it: I, f: fn(I::Item) -> U) -> MapIter<I, U> { unsafe { return MapIter { it: it, fa: fn_code(f), fb: fn_env(f) }; } }
+fn iter_filter_of<I, T>(it: I, f: fn(T) -> bool) -> FilterIter<I, T> { unsafe { return FilterIter { it: it, fa: fn_code(f), fb: fn_env(f) }; } }
+fn iter_map_copy<I, U>(m: &MapIter<I, U>) -> MapIter<I, U> { return MapIter { it: m.it, fa: m.fa, fb: m.fb }; }
+fn iter_filter_copy<I, T>(m: &FilterIter<I, T>) -> FilterIter<I, T> { return FilterIter { it: m.it, fa: m.fa, fb: m.fb }; }
+fn iter_vecof_copy<T>(m: &VecIterOf<T>) -> VecIterOf<T> { return VecIterOf { data: m.data, n: m.n, idx: m.idx }; }
+fn iter_map<I: Iterator, U>(it: &mut I, f: fn(I::Item) -> U) -> Vec<U> {
+  let mut out: Vec<U> = vec_new::<U>();
+  let mut done: bool = false;
+  unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f);
+  while !done {
+    let o: Option<I::Item> = it.next();
+    match o { Some(v) => { let w: i64 = cast::<i64>(v); let rw: i64 = call_ptr2(fa, fb, w); let p: i64 = iter_push_word(ref_addr(&out), rw); } None => { done = true; } }
+  } }
   return out;
 }
-fn iter_filter<I: Iterator<Item = i64>>(it: &mut I, f: fn(i64) -> bool) -> Vec<i64> {
-  let mut out: Vec<i64> = vec_new::<i64>();
+fn iter_filter<I: Iterator>(it: &mut I, f: fn(I::Item) -> bool) -> Vec<I::Item> {
+  let mut out = vec_new::<I::Item>();
   let mut done: bool = false;
+  unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f);
   while !done {
-    let o: Option<i64> = it.next();
-    match o { Some(v) => { if f(v) { let p: i64 = vec_push(&mut out, v); } } None => { done = true; } }
-  }
+    let o: Option<I::Item> = it.next();
+    match o { Some(v) => { let w: i64 = cast::<i64>(v); if call_ptr2(fa, fb, w) != 0 { let p: i64 = iter_push_word(ref_addr(&out), w); } } None => { done = true; } }
+  } }
   return out;
 }
-fn iter_fold<I: Iterator<Item = i64>>(it: &mut I, init: i64, f: fn(i64, i64) -> i64) -> i64 {
-  let mut acc: i64 = init;
+fn iter_fold<I: Iterator, A>(it: &mut I, init: A, f: fn(A, I::Item) -> A) -> A {
+  let mut acc: A = init;
   let mut done: bool = false;
+  unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f);
   while !done {
-    let o: Option<i64> = it.next();
-    match o { Some(v) => { acc = f(acc, v); } None => { done = true; } }
-  }
+    let o: Option<I::Item> = it.next();
+    match o { Some(v) => { let w: i64 = cast::<i64>(v); let aw: i64 = cast::<i64>(acc); acc = iter_from_word::<A>(call_ptr3(fa, fb, aw, w)); } None => { done = true; } }
+  } }
   return acc;
 }
-fn iter_count<I: Iterator<Item = i64>>(it: &mut I) -> i64 {
-  let mut n: i64 = 0;
+fn iter_count<I: Iterator>(it: &mut I) -> i64 {
+  let mut n2: i64 = 0;
   let mut done: bool = false;
   while !done {
-    let o: Option<i64> = it.next();
-    match o { Some(v) => { n = n + 1; } None => { done = true; } }
+    let o: Option<I::Item> = it.next();
+    match o { Some(v) => { n2 = n2 + 1; } None => { done = true; } }
   }
-  return n;
+  return n2;
 }
-fn iter_collect<I: Iterator<Item = i64>>(it: &mut I) -> Vec<i64> {
-  let mut out: Vec<i64> = vec_new::<i64>();
+fn iter_collect<I: Iterator>(it: &mut I) -> Vec<I::Item> {
+  let mut out = vec_new::<I::Item>();
   let mut done: bool = false;
-  while !done {
-    let o: Option<i64> = it.next();
-    match o { Some(v) => { let p: i64 = vec_push(&mut out, v); } None => { done = true; } }
-  }
+  unsafe { while !done {
+    let o: Option<I::Item> = it.next();
+    match o { Some(v) => { let w: i64 = cast::<i64>(v); let p: i64 = iter_push_word(ref_addr(&out), w); } None => { done = true; } }
+  } }
   return out;
 }
+impl RangeIter {
+  fn map<U>(&mut self, f: fn(i64) -> U) -> MapIter<RangeIter, U> { unsafe { return MapIter { it: RangeIter { cur: self.cur, end: self.end }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn filter(&mut self, f: fn(i64) -> bool) -> FilterIter<RangeIter, i64> { unsafe { return FilterIter { it: RangeIter { cur: self.cur, end: self.end }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn fold<A>(&mut self, init: A, f: fn(A, i64) -> A) -> A { return iter_fold::<RangeIter, A>(self, init, f); }
+  fn count(&mut self) -> i64 { return iter_count::<RangeIter>(self); }
+  fn collect(&mut self) -> Vec<i64> { let mut out: Vec<i64> = vec_new::<i64>(); let mut done: bool = false; while !done { let o: Option<i64> = self.next(); match o { Some(v) => { let p: i64 = vec_push(&mut out, v); } None => { done = true; } } } return out; }
+}
+impl VecIter {
+  fn map<U>(&mut self, f: fn(i64) -> U) -> MapIter<VecIter, U> { unsafe { return MapIter { it: VecIter { data: self.data, n: self.n, idx: self.idx }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn filter(&mut self, f: fn(i64) -> bool) -> FilterIter<VecIter, i64> { unsafe { return FilterIter { it: VecIter { data: self.data, n: self.n, idx: self.idx }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn fold<A>(&mut self, init: A, f: fn(A, i64) -> A) -> A { return iter_fold::<VecIter, A>(self, init, f); }
+  fn count(&mut self) -> i64 { return iter_count::<VecIter>(self); }
+  fn collect(&mut self) -> Vec<i64> { let mut out: Vec<i64> = vec_new::<i64>(); let mut done: bool = false; while !done { let o: Option<i64> = self.next(); match o { Some(v) => { let p: i64 = vec_push(&mut out, v); } None => { done = true; } } } return out; }
+}
+impl<T> VecIterOf<T> {
+  fn map<U>(&mut self, f: fn(T) -> U) -> MapIter<VecIterOf<T>, U> { unsafe { return MapIter { it: VecIterOf { data: self.data, n: self.n, idx: self.idx }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn filter(&mut self, f: fn(T) -> bool) -> FilterIter<VecIterOf<T>, T> { unsafe { return FilterIter { it: VecIterOf { data: self.data, n: self.n, idx: self.idx }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn fold<A>(&mut self, init: A, f: fn(A, T) -> A) -> A { return iter_fold::<VecIterOf<T>, A>(self, init, f); }
+  fn count(&mut self) -> i64 { return iter_count::<VecIterOf<T>>(self); }
+  fn collect(&mut self) -> Vec<T> { return iter_collect::<VecIterOf<T>>(self); }
+}
+impl<I: Iterator, U> MapIter<I, U> {
+  fn map(&mut self, f: fn(U) -> U) -> MapIter<MapIter<I, U>, U> { unsafe { return MapIter { it: MapIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn filter(&mut self, f: fn(U) -> bool) -> FilterIter<MapIter<I, U>, U> { unsafe { return FilterIter { it: MapIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn fold(&mut self, init: i64, f: fn(i64, U) -> i64) -> i64 { let mut acc: i64 = init; let mut done: bool = false; unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f); while !done { let o: Option<U> = self.next(); match o { Some(v) => { let w: i64 = cast::<i64>(v); acc = call_ptr3(fa, fb, acc, w); } None => { done = true; } } } } return acc; }
+  fn count(&mut self) -> i64 { return iter_count::<MapIter<I, U>>(self); }
+  fn collect(&mut self) -> Vec<U> { return iter_collect::<MapIter<I, U>>(self); }
+}
+impl<I: Iterator, T> FilterIter<I, T> {
+  fn map(&mut self, f: fn(T) -> T) -> MapIter<FilterIter<I, T>, T> { unsafe { return MapIter { it: FilterIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn filter(&mut self, f: fn(T) -> bool) -> FilterIter<FilterIter<I, T>, T> { unsafe { return FilterIter { it: FilterIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
+  fn fold(&mut self, init: i64, f: fn(i64, T) -> i64) -> i64 { let mut acc: i64 = init; let mut done: bool = false; unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f); while !done { let o: Option<T> = self.next(); match o { Some(v) => { let w: i64 = cast::<i64>(v); acc = call_ptr3(fa, fb, acc, w); } None => { done = true; } } } } return acc; }
+  fn count(&mut self) -> i64 { return iter_count::<FilterIter<I, T>>(self); }
+  fn collect(&mut self) -> Vec<T> { return iter_collect::<FilterIter<I, T>>(self); }
+}
 
-// পুনরাবৃত্তি শৃঙ্খল (BN): অলস পরিসর/ভেক্টর পুনরাবৃত্তি + আগ্রহী
-// রূপান্তর/ছাঁকনি ভেক্টর ফেরত দেয় (ভেক্টর_পুনরাবৃত্তি_শুরু দিয়ে শৃঙ্খল),
-// ভাঁজ/গণনা/সংগ্রহ। ভেক্টর_পুনরাবৃত্তি buffer pointer/length snapshot নেয়:
-// চলাকালে ভেক্টর বদলানো/মুক্ত করা যাবে না (ধার tracked নয়)।
+// পুনরাবৃত্তি শৃঙ্খল (BN): সাধারণ উপাদান, অলস রূপান্তর/ছাঁকনি
+// পুনরাবৃত্তি ও পদ্ধতি-শৃঙ্খল (রূপান্তর/ছাঁকনি/ভাঁজ/গণনা/সংগ্রহ),
+// আগ্রহী মুক্ত রূপান্তর/ছাঁকনি ভেক্টর ফেরত দেয়, অলস মুক্ত রূপান্তর/ছাঁকনি।
+// পদ্ধতি গ্রহীতা snapshot-copy করে (মূল অপরিবর্তিত)। অলস রূপান্তর/ছাঁকনি
+// ও ভাঁজে এক-শব্দ scalar উপাদান/accumulator/ফল (সংখ্যা/বুল/char/sized
+// int; f64/f32 ও composite নয়)। ভেক্টর পুনরাবৃত্তি buffer snapshot নেয়:
+// চলাকালে ভেক্টর বদলানো/মুক্ত করা যাবে না; ভেক্টর<f64> bits থাকে না।
 গুণ পুনরাবৃত্তি { প্রকার উপাদান; কাজ পরবর্তী(&বদলানো আমি) -> বিকল্প<নিজে::উপাদান>; }
+কাজ পুনরাবৃত্তি_শব্দ_থেকে<U>(w: সংখ্যা) -> U { অনিরাপদ { ধরো বদলানো p: (U, সংখ্যা) = (রূপান্তর::<U>(০), ০); লেখো৬৪(ধারের_ঠিকানা(&p), ০, w); ফেরত p.0; } }
+কাজ পুনরাবৃত্তি_শব্দ_ঢোকাও(addr: সংখ্যা, w: সংখ্যা) -> সংখ্যা { অনিরাপদ { ধরো বদলানো data: সংখ্যা = পড়ো৬৪(addr, ০); ধরো n: সংখ্যা = পড়ো৬৪(addr, ১); ধরো বদলানো cap: সংখ্যা = পড়ো৬৪(addr, 2); যদি n == cap { ধরো বদলানো ncap: সংখ্যা = cap * 2; যদি ncap < 8 { ncap = 8; } ধরো nd: সংখ্যা = বরাদ্দ(ncap * 8); যদি nd == ০ { ফেরত ০ - ১; } ধরো c: সংখ্যা = মেমকপি(nd, data, n * 8); ধরো fr: সংখ্যা = মুক্ত(data); data = nd; cap = ncap; লেখো৬৪(addr, ০, data); লেখো৬৪(addr, 2, cap); } লেখো৬৪(data, n, w); লেখো৬৪(addr, ১, n + ১); ফেরত n + ১; } }
 কাঠামো পরিসর_পুনরাবৃত্তি { বর্তমান: সংখ্যা, শেষ: সংখ্যা }
-কাজ পরিসর_শুরু(শুরু: সংখ্যা, শেষ: সংখ্যা) -> পরিসর_পুনরাবৃত্তি { ফেরত পরিসর_পুনরাবৃত্তি { বর্তমান: শুরু, শেষ: শেষ }; }
+কাজ পরিসর_শুরু(start: সংখ্যা, end: সংখ্যা) -> পরিসর_পুনরাবৃত্তি { ফেরত পরিসর_পুনরাবৃত্তি { বর্তমান: start, শেষ: end }; }
 বাস্তবায়ন পুনরাবৃত্তি জন্য পরিসর_পুনরাবৃত্তি {
   প্রকার উপাদান = সংখ্যা;
   কাজ পরবর্তী(&বদলানো আমি) -> বিকল্প<সংখ্যা> {
@@ -350,60 +442,143 @@ fn iter_collect<I: Iterator<Item = i64>>(it: &mut I) -> Vec<i64> {
     অনিরাপদ { ফেরত কিছু(পড়ো৬৪(আমি.তথ্য, i)); }
   }
 }
-কাজ পুনরাবৃত্তি_রূপান্তর<I: পুনরাবৃত্তি<উপাদান = সংখ্যা>>(it: &বদলানো I, f: কাজ(সংখ্যা) -> সংখ্যা) -> ভেক্টর<সংখ্যা> {
-  ধরো বদলানো out: ভেক্টর<সংখ্যা> = ভেক্টর_নতুন::<সংখ্যা>();
-  ধরো বদলানো done: বুল = মিথ্যা;
-  যতক্ষণ !done {
-    ধরো o: বিকল্প<সংখ্যা> = it.পরবর্তী();
-    মেলাও o { কিছু(v) => { ধরো p: সংখ্যা = ভেক্টর_ঢোকাও(&বদলানো out, f(v)); } নেই => { done = সত্য; } }
+কাঠামো ভেক্টর_পুনরাবৃত্তি_প্রকার<T> { তথ্য: সংখ্যা, পরিমাণ: সংখ্যা, সূচক: সংখ্যা }
+কাজ ভেক্টর_পুনরাবৃত্তি_প্রকার_শুরু<T>(v: &ভেক্টর<T>) -> ভেক্টর_পুনরাবৃত্তি_প্রকার<T> { ফেরত ভেক্টর_পুনরাবৃত্তি_প্রকার { তথ্য: v.তথ্য, পরিমাণ: v.পরিমাণ, সূচক: ০ }; }
+বাস্তবায়ন<T> পুনরাবৃত্তি জন্য ভেক্টর_পুনরাবৃত্তি_প্রকার<T> {
+  প্রকার উপাদান = T;
+  কাজ পরবর্তী(&বদলানো আমি) -> বিকল্প<T> {
+    যদি আমি.সূচক >= আমি.পরিমাণ { ফেরত নেই; }
+    ধরো i: সংখ্যা = আমি.সূচক; আমি.সূচক = আমি.সূচক + ১;
+    অনিরাপদ { ফেরত কিছু(পুনরাবৃত্তি_শব্দ_থেকে::<T>(পড়ো৬৪(আমি.তথ্য, i))); }
   }
+}
+কাঠামো রূপান্তর_পুনরাবৃত্তি<I, U> { it: I, fa: সংখ্যা, fb: সংখ্যা }
+বাস্তবায়ন<I: পুনরাবৃত্তি, U> পুনরাবৃত্তি জন্য রূপান্তর_পুনরাবৃত্তি<I, U> {
+  প্রকার উপাদান = U;
+  কাজ পরবর্তী(&বদলানো আমি) -> বিকল্প<U> {
+    ধরো বদলানো inner: I = আমি.it;
+    ধরো o: বিকল্প<I::উপাদান> = inner.পরবর্তী();
+    আমি.it = inner;
+    মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); অনিরাপদ { ফেরত কিছু(পুনরাবৃত্তি_শব্দ_থেকে::<U>(ঠিকানা_ডাকো২(আমি.fa, আমি.fb, w))); } } নেই => { ফেরত নেই; } }
+  }
+}
+কাঠামো ছাঁকনি_পুনরাবৃত্তি<I, T> { it: I, fa: সংখ্যা, fb: সংখ্যা }
+বাস্তবায়ন<I: পুনরাবৃত্তি, T> পুনরাবৃত্তি জন্য ছাঁকনি_পুনরাবৃত্তি<I, T> {
+  প্রকার উপাদান = T;
+  কাজ পরবর্তী(&বদলানো আমি) -> বিকল্প<T> {
+    ধরো বদলানো inner: I = আমি.it;
+    ধরো বদলানো out: বিকল্প<T> = নেই;
+    ধরো বদলানো done: বুল = মিথ্যা;
+    যতক্ষণ !done {
+      ধরো o: বিকল্প<I::উপাদান> = inner.পরবর্তী();
+      মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); ধরো tv: T = পুনরাবৃত্তি_শব্দ_থেকে::<T>(w); অনিরাপদ { যদি ঠিকানা_ডাকো২(আমি.fa, আমি.fb, w) != ০ { out = কিছু(tv); done = সত্য; } } } নেই => { done = সত্য; } }
+    }
+    আমি.it = inner;
+    ফেরত out;
+  }
+}
+কাজ পুনরাবৃত্তি_রূপান্তর_তৈরি<I: পুনরাবৃত্তি, U>(it: I, f: কাজ(I::উপাদান) -> U) -> রূপান্তর_পুনরাবৃত্তি<I, U> { অনিরাপদ { ফেরত রূপান্তর_পুনরাবৃত্তি { it: it, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+কাজ পুনরাবৃত্তি_ছাঁকনি_তৈরি<I, T>(it: I, f: কাজ(T) -> বুল) -> ছাঁকনি_পুনরাবৃত্তি<I, T> { অনিরাপদ { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: it, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+কাজ পুনরাবৃত্তি_রূপান্তর_নকল<I, U>(m: &রূপান্তর_পুনরাবৃত্তি<I, U>) -> রূপান্তর_পুনরাবৃত্তি<I, U> { ফেরত রূপান্তর_পুনরাবৃত্তি { it: m.it, fa: m.fa, fb: m.fb }; }
+কাজ পুনরাবৃত্তি_ছাঁকনি_নকল<I, T>(m: &ছাঁকনি_পুনরাবৃত্তি<I, T>) -> ছাঁকনি_পুনরাবৃত্তি<I, T> { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: m.it, fa: m.fa, fb: m.fb }; }
+কাজ পুনরাবৃত্তি_ভেক্টর_নকল<T>(m: &ভেক্টর_পুনরাবৃত্তি_প্রকার<T>) -> ভেক্টর_পুনরাবৃত্তি_প্রকার<T> { ফেরত ভেক্টর_পুনরাবৃত্তি_প্রকার { তথ্য: m.তথ্য, পরিমাণ: m.পরিমাণ, সূচক: m.সূচক }; }
+কাজ পুনরাবৃত্তি_রূপান্তর<I: পুনরাবৃত্তি, U>(it: &বদলানো I, f: কাজ(I::উপাদান) -> U) -> ভেক্টর<U> {
+  ধরো বদলানো out: ভেক্টর<U> = ভেক্টর_নতুন::<U>();
+  ধরো বদলানো done: বুল = মিথ্যা;
+  অনিরাপদ { ধরো fa: সংখ্যা = কাজ_কোড(f); ধরো fb: সংখ্যা = কাজ_পরিবেশ(f);
+  যতক্ষণ !done {
+    ধরো o: বিকল্প<I::উপাদান> = it.পরবর্তী();
+    মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); ধরো rw: সংখ্যা = ঠিকানা_ডাকো২(fa, fb, w); ধরো p: সংখ্যা = পুনরাবৃত্তি_শব্দ_ঢোকাও(ধারের_ঠিকানা(&out), rw); } নেই => { done = সত্য; } }
+  } }
   ফেরত out;
 }
-কাজ পুনরাবৃত্তি_ছাঁকনি<I: পুনরাবৃত্তি<উপাদান = সংখ্যা>>(it: &বদলানো I, f: কাজ(সংখ্যা) -> বুল) -> ভেক্টর<সংখ্যা> {
-  ধরো বদলানো out: ভেক্টর<সংখ্যা> = ভেক্টর_নতুন::<সংখ্যা>();
+কাজ পুনরাবৃত্তি_ছাঁকনি<I: পুনরাবৃত্তি>(it: &বদলানো I, f: কাজ(I::উপাদান) -> বুল) -> ভেক্টর<I::উপাদান> {
+  ধরো বদলানো out = ভেক্টর_নতুন::<I::উপাদান>();
   ধরো বদলানো done: বুল = মিথ্যা;
+  অনিরাপদ { ধরো fa: সংখ্যা = কাজ_কোড(f); ধরো fb: সংখ্যা = কাজ_পরিবেশ(f);
   যতক্ষণ !done {
-    ধরো o: বিকল্প<সংখ্যা> = it.পরবর্তী();
-    মেলাও o { কিছু(v) => { যদি f(v) { ধরো p: সংখ্যা = ভেক্টর_ঢোকাও(&বদলানো out, v); } } নেই => { done = সত্য; } }
-  }
+    ধরো o: বিকল্প<I::উপাদান> = it.পরবর্তী();
+    মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); যদি ঠিকানা_ডাকো২(fa, fb, w) != ০ { ধরো p: সংখ্যা = পুনরাবৃত্তি_শব্দ_ঢোকাও(ধারের_ঠিকানা(&out), w); } } নেই => { done = সত্য; } }
+  } }
   ফেরত out;
 }
-কাজ পুনরাবৃত্তি_ভাঁজ<I: পুনরাবৃত্তি<উপাদান = সংখ্যা>>(it: &বদলানো I, init: সংখ্যা, f: কাজ(সংখ্যা, সংখ্যা) -> সংখ্যা) -> সংখ্যা {
-  ধরো বদলানো acc: সংখ্যা = init;
+কাজ পুনরাবৃত্তি_ভাঁজ<I: পুনরাবৃত্তি, A>(it: &বদলানো I, init: A, f: কাজ(A, I::উপাদান) -> A) -> A {
+  ধরো বদলানো acc: A = init;
   ধরো বদলানো done: বুল = মিথ্যা;
+  অনিরাপদ { ধরো fa: সংখ্যা = কাজ_কোড(f); ধরো fb: সংখ্যা = কাজ_পরিবেশ(f);
   যতক্ষণ !done {
-    ধরো o: বিকল্প<সংখ্যা> = it.পরবর্তী();
-    মেলাও o { কিছু(v) => { acc = f(acc, v); } নেই => { done = সত্য; } }
-  }
+    ধরো o: বিকল্প<I::উপাদান> = it.পরবর্তী();
+    মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); ধরো aw: সংখ্যা = রূপান্তর::<সংখ্যা>(acc); acc = পুনরাবৃত্তি_শব্দ_থেকে::<A>(ঠিকানা_ডাকো৩(fa, fb, aw, w)); } নেই => { done = সত্য; } }
+  } }
   ফেরত acc;
 }
-কাজ পুনরাবৃত্তি_গণনা<I: পুনরাবৃত্তি<উপাদান = সংখ্যা>>(it: &বদলানো I) -> সংখ্যা {
-  ধরো বদলানো n: সংখ্যা = ০;
+কাজ পুনরাবৃত্তি_গণনা<I: পুনরাবৃত্তি>(it: &বদলানো I) -> সংখ্যা {
+  ধরো বদলানো n2: সংখ্যা = ০;
   ধরো বদলানো done: বুল = মিথ্যা;
   যতক্ষণ !done {
-    ধরো o: বিকল্প<সংখ্যা> = it.পরবর্তী();
-    মেলাও o { কিছু(v) => { n = n + ১; } নেই => { done = সত্য; } }
+    ধরো o: বিকল্প<I::উপাদান> = it.পরবর্তী();
+    মেলাও o { কিছু(v) => { n2 = n2 + ১; } নেই => { done = সত্য; } }
   }
-  ফেরত n;
+  ফেরত n2;
 }
-কাজ পুনরাবৃত্তি_সংগ্রহ<I: পুনরাবৃত্তি<উপাদান = সংখ্যা>>(it: &বদলানো I) -> ভেক্টর<সংখ্যা> {
-  ধরো বদলানো out: ভেক্টর<সংখ্যা> = ভেক্টর_নতুন::<সংখ্যা>();
+কাজ পুনরাবৃত্তি_সংগ্রহ<I: পুনরাবৃত্তি>(it: &বদলানো I) -> ভেক্টর<I::উপাদান> {
+  ধরো বদলানো out = ভেক্টর_নতুন::<I::উপাদান>();
   ধরো বদলানো done: বুল = মিথ্যা;
-  যতক্ষণ !done {
-    ধরো o: বিকল্প<সংখ্যা> = it.পরবর্তী();
-    মেলাও o { কিছু(v) => { ধরো p: সংখ্যা = ভেক্টর_ঢোকাও(&বদলানো out, v); } নেই => { done = সত্য; } }
-  }
+  অনিরাপদ { যতক্ষণ !done {
+    ধরো o: বিকল্প<I::উপাদান> = it.পরবর্তী();
+    মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); ধরো p: সংখ্যা = পুনরাবৃত্তি_শব্দ_ঢোকাও(ধারের_ঠিকানা(&out), w); } নেই => { done = সত্য; } }
+  } }
   ফেরত out;
 }
+বাস্তবায়ন পরিসর_পুনরাবৃত্তি {
+  কাজ রূপান্তর<U>(&বদলানো আমি, f: কাজ(সংখ্যা) -> U) -> রূপান্তর_পুনরাবৃত্তি<পরিসর_পুনরাবৃত্তি, U> { অনিরাপদ { ফেরত রূপান্তর_পুনরাবৃত্তি { it: পরিসর_পুনরাবৃত্তি { বর্তমান: আমি.বর্তমান, শেষ: আমি.শেষ }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ছাঁকনি(&বদলানো আমি, f: কাজ(সংখ্যা) -> বুল) -> ছাঁকনি_পুনরাবৃত্তি<পরিসর_পুনরাবৃত্তি, সংখ্যা> { অনিরাপদ { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: পরিসর_পুনরাবৃত্তি { বর্তমান: আমি.বর্তমান, শেষ: আমি.শেষ }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ভাঁজ<A>(&বদলানো আমি, init: A, f: কাজ(A, সংখ্যা) -> A) -> A { ফেরত পুনরাবৃত্তি_ভাঁজ::<পরিসর_পুনরাবৃত্তি, A>(আমি, init, f); }
+  কাজ গণনা(&বদলানো আমি) -> সংখ্যা { ফেরত পুনরাবৃত্তি_গণনা::<পরিসর_পুনরাবৃত্তি>(আমি); }
+  কাজ সংগ্রহ(&বদলানো আমি) -> ভেক্টর<সংখ্যা> { ধরো বদলানো out: ভেক্টর<সংখ্যা> = ভেক্টর_নতুন::<সংখ্যা>(); ধরো বদলানো done: বুল = মিথ্যা; যতক্ষণ !done { ধরো o: বিকল্প<সংখ্যা> = আমি.পরবর্তী(); মেলাও o { কিছু(v) => { ধরো p: সংখ্যা = ভেক্টর_ঢোকাও(&বদলানো out, v); } নেই => { done = সত্য; } } } ফেরত out; }
+}
+বাস্তবায়ন ভেক্টর_পুনরাবৃত্তি {
+  কাজ রূপান্তর<U>(&বদলানো আমি, f: কাজ(সংখ্যা) -> U) -> রূপান্তর_পুনরাবৃত্তি<ভেক্টর_পুনরাবৃত্তি, U> { অনিরাপদ { ফেরত রূপান্তর_পুনরাবৃত্তি { it: ভেক্টর_পুনরাবৃত্তি { তথ্য: আমি.তথ্য, পরিমাণ: আমি.পরিমাণ, সূচক: আমি.সূচক }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ছাঁকনি(&বদলানো আমি, f: কাজ(সংখ্যা) -> বুল) -> ছাঁকনি_পুনরাবৃত্তি<ভেক্টর_পুনরাবৃত্তি, সংখ্যা> { অনিরাপদ { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: ভেক্টর_পুনরাবৃত্তি { তথ্য: আমি.তথ্য, পরিমাণ: আমি.পরিমাণ, সূচক: আমি.সূচক }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ভাঁজ<A>(&বদলানো আমি, init: A, f: কাজ(A, সংখ্যা) -> A) -> A { ফেরত পুনরাবৃত্তি_ভাঁজ::<ভেক্টর_পুনরাবৃত্তি, A>(আমি, init, f); }
+  কাজ গণনা(&বদলানো আমি) -> সংখ্যা { ফেরত পুনরাবৃত্তি_গণনা::<ভেক্টর_পুনরাবৃত্তি>(আমি); }
+  কাজ সংগ্রহ(&বদলানো আমি) -> ভেক্টর<সংখ্যা> { ধরো বদলানো out: ভেক্টর<সংখ্যা> = ভেক্টর_নতুন::<সংখ্যা>(); ধরো বদলানো done: বুল = মিথ্যা; যতক্ষণ !done { ধরো o: বিকল্প<সংখ্যা> = আমি.পরবর্তী(); মেলাও o { কিছু(v) => { ধরো p: সংখ্যা = ভেক্টর_ঢোকাও(&বদলানো out, v); } নেই => { done = সত্য; } } } ফেরত out; }
+}
+বাস্তবায়ন<T> ভেক্টর_পুনরাবৃত্তি_প্রকার<T> {
+  কাজ রূপান্তর<U>(&বদলানো আমি, f: কাজ(T) -> U) -> রূপান্তর_পুনরাবৃত্তি<ভেক্টর_পুনরাবৃত্তি_প্রকার<T>, U> { অনিরাপদ { ফেরত রূপান্তর_পুনরাবৃত্তি { it: ভেক্টর_পুনরাবৃত্তি_প্রকার { তথ্য: আমি.তথ্য, পরিমাণ: আমি.পরিমাণ, সূচক: আমি.সূচক }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ছাঁকনি(&বদলানো আমি, f: কাজ(T) -> বুল) -> ছাঁকনি_পুনরাবৃত্তি<ভেক্টর_পুনরাবৃত্তি_প্রকার<T>, T> { অনিরাপদ { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: ভেক্টর_পুনরাবৃত্তি_প্রকার { তথ্য: আমি.তথ্য, পরিমাণ: আমি.পরিমাণ, সূচক: আমি.সূচক }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ভাঁজ<A>(&বদলানো আমি, init: A, f: কাজ(A, T) -> A) -> A { ফেরত পুনরাবৃত্তি_ভাঁজ::<ভেক্টর_পুনরাবৃত্তি_প্রকার<T>, A>(আমি, init, f); }
+  কাজ গণনা(&বদলানো আমি) -> সংখ্যা { ফেরত পুনরাবৃত্তি_গণনা::<ভেক্টর_পুনরাবৃত্তি_প্রকার<T>>(আমি); }
+  কাজ সংগ্রহ(&বদলানো আমি) -> ভেক্টর<T> { ফেরত পুনরাবৃত্তি_সংগ্রহ::<ভেক্টর_পুনরাবৃত্তি_প্রকার<T>>(আমি); }
+}
+বাস্তবায়ন<I: পুনরাবৃত্তি, U> রূপান্তর_পুনরাবৃত্তি<I, U> {
+  কাজ রূপান্তর(&বদলানো আমি, f: কাজ(U) -> U) -> রূপান্তর_পুনরাবৃত্তি<রূপান্তর_পুনরাবৃত্তি<I, U>, U> { অনিরাপদ { ফেরত রূপান্তর_পুনরাবৃত্তি { it: রূপান্তর_পুনরাবৃত্তি { it: আমি.it, fa: আমি.fa, fb: আমি.fb }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ছাঁকনি(&বদলানো আমি, f: কাজ(U) -> বুল) -> ছাঁকনি_পুনরাবৃত্তি<রূপান্তর_পুনরাবৃত্তি<I, U>, U> { অনিরাপদ { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: রূপান্তর_পুনরাবৃত্তি { it: আমি.it, fa: আমি.fa, fb: আমি.fb }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ভাঁজ(&বদলানো আমি, init: সংখ্যা, f: কাজ(সংখ্যা, U) -> সংখ্যা) -> সংখ্যা { ধরো বদলানো acc: সংখ্যা = init; ধরো বদলানো done: বুল = মিথ্যা; অনিরাপদ { ধরো fa: সংখ্যা = কাজ_কোড(f); ধরো fb: সংখ্যা = কাজ_পরিবেশ(f); যতক্ষণ !done { ধরো o: বিকল্প<U> = আমি.পরবর্তী(); মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); acc = ঠিকানা_ডাকো৩(fa, fb, acc, w); } নেই => { done = সত্য; } } } } ফেরত acc; }
+  কাজ গণনা(&বদলানো আমি) -> সংখ্যা { ফেরত পুনরাবৃত্তি_গণনা::<রূপান্তর_পুনরাবৃত্তি<I, U>>(আমি); }
+  কাজ সংগ্রহ(&বদলানো আমি) -> ভেক্টর<U> { ফেরত পুনরাবৃত্তি_সংগ্রহ::<রূপান্তর_পুনরাবৃত্তি<I, U>>(আমি); }
+}
+বাস্তবায়ন<I: পুনরাবৃত্তি, T> ছাঁকনি_পুনরাবৃত্তি<I, T> {
+  কাজ রূপান্তর(&বদলানো আমি, f: কাজ(T) -> T) -> রূপান্তর_পুনরাবৃত্তি<ছাঁকনি_পুনরাবৃত্তি<I, T>, T> { অনিরাপদ { ফেরত রূপান্তর_পুনরাবৃত্তি { it: ছাঁকনি_পুনরাবৃত্তি { it: আমি.it, fa: আমি.fa, fb: আমি.fb }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ছাঁকনি(&বদলানো আমি, f: কাজ(T) -> বুল) -> ছাঁকনি_পুনরাবৃত্তি<ছাঁকনি_পুনরাবৃত্তি<I, T>, T> { অনিরাপদ { ফেরত ছাঁকনি_পুনরাবৃত্তি { it: ছাঁকনি_পুনরাবৃত্তি { it: আমি.it, fa: আমি.fa, fb: আমি.fb }, fa: কাজ_কোড(f), fb: কাজ_পরিবেশ(f) }; } }
+  কাজ ভাঁজ(&বদলানো আমি, init: সংখ্যা, f: কাজ(সংখ্যা, T) -> সংখ্যা) -> সংখ্যা { ধরো বদলানো acc: সংখ্যা = init; ধরো বদলানো done: বুল = মিথ্যা; অনিরাপদ { ধরো fa: সংখ্যা = কাজ_কোড(f); ধরো fb: সংখ্যা = কাজ_পরিবেশ(f); যতক্ষণ !done { ধরো o: বিকল্প<T> = আমি.পরবর্তী(); মেলাও o { কিছু(v) => { ধরো w: সংখ্যা = রূপান্তর::<সংখ্যা>(v); acc = ঠিকানা_ডাকো৩(fa, fb, acc, w); } নেই => { done = সত্য; } } } } ফেরত acc; }
+  কাজ গণনা(&বদলানো আমি) -> সংখ্যা { ফেরত পুনরাবৃত্তি_গণনা::<ছাঁকনি_পুনরাবৃত্তি<I, T>>(আমি); }
+  কাজ সংগ্রহ(&বদলানো আমি) -> ভেক্টর<T> { ফেরত পুনরাবৃত্তি_সংগ্রহ::<ছাঁকনি_পুনরাবৃত্তি<I, T>>(আমি); }
+}
 
-// punorabritti chain (Banglish): lazy porisor/vektor punorabritti
-// + eager rupantor/chhakni vektor ferot dey (vektor_punorabritti_shuru
-// diye chain), bhaj/gonona/songroho. vektor_punorabritti buffer
-// pointer/length snapshot ney: cholakale vektor bodlano/mukto kora
-// jabe na (dhar tracked noy).
+// punorabritti chain (Banglish): generic upadan, lazy rupantor/
+// chhakni punorabritti o poddhoti-chain (rupantor/chhakni/bhaj/
+// gonona/songroho), eager mukto rupantor/chhakni vektor ferot dey,
+// lazy mukto rupantor/chhakni. Poddhoti grohita snapshot-copy kore
+// (mul oporibortito). Lazy rupantor/chhakni o bhaje ek-shobdo scalar
+// upadan/accumulator/fol (songkhya/bul/char/sized int; f64/f32 o
+// composite noy). Vektor punorabritti buffer snapshot ney: cholakale
+// vektor bodlano/mukto kora jabe na; vektor<f64> bits thake na.
 gun punorabritti { prokar upadan; kaj poroborti(&bodlano ami) -> bikolpo<nije::upadan>; }
+kaj punorabritti_shobdo_theke<U>(w: songkhya) -> U { onirapod { dhoro bodlano p: (U, songkhya) = (rupantor::<U>(0), 0); lekho64(dhar_thikana(&p), 0, w); ferot p.0; } }
+kaj punorabritti_shobdo_dhokao(addr: songkhya, w: songkhya) -> songkhya { onirapod { dhoro bodlano data: songkhya = poro64(addr, 0); dhoro n: songkhya = poro64(addr, 1); dhoro bodlano cap: songkhya = poro64(addr, 2); jodi n == cap { dhoro bodlano ncap: songkhya = cap * 2; jodi ncap < 8 { ncap = 8; } dhoro nd: songkhya = boraddo(ncap * 8); jodi nd == 0 { ferot 0 - 1; } dhoro c: songkhya = memkopi(nd, data, n * 8); dhoro fr: songkhya = mukto(data); data = nd; cap = ncap; lekho64(addr, 0, data); lekho64(addr, 2, cap); } lekho64(data, n, w); lekho64(addr, 1, n + 1); ferot n + 1; } }
 kathamo porisor_punorabritti { bortoman: songkhya, shesh: songkhya }
-kaj porisor_shuru(shuru: songkhya, shesh: songkhya) -> porisor_punorabritti { ferot porisor_punorabritti { bortoman: shuru, shesh: shesh }; }
+kaj porisor_shuru(start: songkhya, end: songkhya) -> porisor_punorabritti { ferot porisor_punorabritti { bortoman: start, shesh: end }; }
 bastobayon punorabritti jonno porisor_punorabritti {
   prokar upadan = songkhya;
   kaj poroborti(&bodlano ami) -> bikolpo<songkhya> {
@@ -421,48 +596,126 @@ bastobayon punorabritti jonno vektor_punorabritti {
     onirapod { ferot kichu(poro64(ami.tottho, i)); }
   }
 }
-kaj punorabritti_rupantor<I: punorabritti<upadan = songkhya>>(it: &bodlano I, f: kaj(songkhya) -> songkhya) -> vektor<songkhya> {
-  dhoro bodlano out: vektor<songkhya> = vektor_notun::<songkhya>();
-  dhoro bodlano done: bul = mittha;
-  jotokkhon !done {
-    dhoro o: bikolpo<songkhya> = it.poroborti();
-    milao o { kichu(v) => { dhoro p: songkhya = vektor_dhokao(&bodlano out, f(v)); } nei => { done = sotto; } }
+kathamo vektor_punorabritti_prokar<T> { tottho: songkhya, poriman: songkhya, suchok: songkhya }
+kaj vektor_punorabritti_prokar_shuru<T>(v: &vektor<T>) -> vektor_punorabritti_prokar<T> { ferot vektor_punorabritti_prokar { tottho: v.tottho, poriman: v.poriman, suchok: 0 }; }
+bastobayon<T> punorabritti jonno vektor_punorabritti_prokar<T> {
+  prokar upadan = T;
+  kaj poroborti(&bodlano ami) -> bikolpo<T> {
+    jodi ami.suchok >= ami.poriman { ferot nei; }
+    dhoro i: songkhya = ami.suchok; ami.suchok = ami.suchok + 1;
+    onirapod { ferot kichu(punorabritti_shobdo_theke::<T>(poro64(ami.tottho, i))); }
   }
+}
+kathamo rupantor_punorabritti<I, U> { it: I, fa: songkhya, fb: songkhya }
+bastobayon<I: punorabritti, U> punorabritti jonno rupantor_punorabritti<I, U> {
+  prokar upadan = U;
+  kaj poroborti(&bodlano ami) -> bikolpo<U> {
+    dhoro bodlano inner: I = ami.it;
+    dhoro o: bikolpo<I::upadan> = inner.poroborti();
+    ami.it = inner;
+    milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); onirapod { ferot kichu(punorabritti_shobdo_theke::<U>(thikana_dako2(ami.fa, ami.fb, w))); } } nei => { ferot nei; } }
+  }
+}
+kathamo chhakni_punorabritti<I, T> { it: I, fa: songkhya, fb: songkhya }
+bastobayon<I: punorabritti, T> punorabritti jonno chhakni_punorabritti<I, T> {
+  prokar upadan = T;
+  kaj poroborti(&bodlano ami) -> bikolpo<T> {
+    dhoro bodlano inner: I = ami.it;
+    dhoro bodlano out: bikolpo<T> = nei;
+    dhoro bodlano done: bul = mittha;
+    jotokkhon !done {
+      dhoro o: bikolpo<I::upadan> = inner.poroborti();
+      milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); dhoro tv: T = punorabritti_shobdo_theke::<T>(w); onirapod { jodi thikana_dako2(ami.fa, ami.fb, w) != 0 { out = kichu(tv); done = sotto; } } } nei => { done = sotto; } }
+    }
+    ami.it = inner;
+    ferot out;
+  }
+}
+kaj punorabritti_rupantor_toiri<I: punorabritti, U>(it: I, f: kaj(I::upadan) -> U) -> rupantor_punorabritti<I, U> { onirapod { ferot rupantor_punorabritti { it: it, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+kaj punorabritti_chhakni_toiri<I, T>(it: I, f: kaj(T) -> bul) -> chhakni_punorabritti<I, T> { onirapod { ferot chhakni_punorabritti { it: it, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+kaj punorabritti_rupantor_nokol<I, U>(m: &rupantor_punorabritti<I, U>) -> rupantor_punorabritti<I, U> { ferot rupantor_punorabritti { it: m.it, fa: m.fa, fb: m.fb }; }
+kaj punorabritti_chhakni_nokol<I, T>(m: &chhakni_punorabritti<I, T>) -> chhakni_punorabritti<I, T> { ferot chhakni_punorabritti { it: m.it, fa: m.fa, fb: m.fb }; }
+kaj punorabritti_vektor_nokol<T>(m: &vektor_punorabritti_prokar<T>) -> vektor_punorabritti_prokar<T> { ferot vektor_punorabritti_prokar { tottho: m.tottho, poriman: m.poriman, suchok: m.suchok }; }
+kaj punorabritti_rupantor<I: punorabritti, U>(it: &bodlano I, f: kaj(I::upadan) -> U) -> vektor<U> {
+  dhoro bodlano out: vektor<U> = vektor_notun::<U>();
+  dhoro bodlano done: bul = mittha;
+  onirapod { dhoro fa: songkhya = kaj_code(f); dhoro fb: songkhya = kaj_poribesh(f);
+  jotokkhon !done {
+    dhoro o: bikolpo<I::upadan> = it.poroborti();
+    milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); dhoro rw: songkhya = thikana_dako2(fa, fb, w); dhoro p: songkhya = punorabritti_shobdo_dhokao(dhar_thikana(&out), rw); } nei => { done = sotto; } }
+  } }
   ferot out;
 }
-kaj punorabritti_chhakni<I: punorabritti<upadan = songkhya>>(it: &bodlano I, f: kaj(songkhya) -> bul) -> vektor<songkhya> {
-  dhoro bodlano out: vektor<songkhya> = vektor_notun::<songkhya>();
+kaj punorabritti_chhakni<I: punorabritti>(it: &bodlano I, f: kaj(I::upadan) -> bul) -> vektor<I::upadan> {
+  dhoro bodlano out = vektor_notun::<I::upadan>();
   dhoro bodlano done: bul = mittha;
+  onirapod { dhoro fa: songkhya = kaj_code(f); dhoro fb: songkhya = kaj_poribesh(f);
   jotokkhon !done {
-    dhoro o: bikolpo<songkhya> = it.poroborti();
-    milao o { kichu(v) => { jodi f(v) { dhoro p: songkhya = vektor_dhokao(&bodlano out, v); } } nei => { done = sotto; } }
-  }
+    dhoro o: bikolpo<I::upadan> = it.poroborti();
+    milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); jodi thikana_dako2(fa, fb, w) != 0 { dhoro p: songkhya = punorabritti_shobdo_dhokao(dhar_thikana(&out), w); } } nei => { done = sotto; } }
+  } }
   ferot out;
 }
-kaj punorabritti_bhaj<I: punorabritti<upadan = songkhya>>(it: &bodlano I, init: songkhya, f: kaj(songkhya, songkhya) -> songkhya) -> songkhya {
-  dhoro bodlano acc: songkhya = init;
+kaj punorabritti_bhaj<I: punorabritti, A>(it: &bodlano I, init: A, f: kaj(A, I::upadan) -> A) -> A {
+  dhoro bodlano acc: A = init;
   dhoro bodlano done: bul = mittha;
+  onirapod { dhoro fa: songkhya = kaj_code(f); dhoro fb: songkhya = kaj_poribesh(f);
   jotokkhon !done {
-    dhoro o: bikolpo<songkhya> = it.poroborti();
-    milao o { kichu(v) => { acc = f(acc, v); } nei => { done = sotto; } }
-  }
+    dhoro o: bikolpo<I::upadan> = it.poroborti();
+    milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); dhoro aw: songkhya = rupantor::<songkhya>(acc); acc = punorabritti_shobdo_theke::<A>(thikana_dako3(fa, fb, aw, w)); } nei => { done = sotto; } }
+  } }
   ferot acc;
 }
-kaj punorabritti_gonona<I: punorabritti<upadan = songkhya>>(it: &bodlano I) -> songkhya {
-  dhoro bodlano n: songkhya = 0;
+kaj punorabritti_gonona<I: punorabritti>(it: &bodlano I) -> songkhya {
+  dhoro bodlano n2: songkhya = 0;
   dhoro bodlano done: bul = mittha;
   jotokkhon !done {
-    dhoro o: bikolpo<songkhya> = it.poroborti();
-    milao o { kichu(v) => { n = n + 1; } nei => { done = sotto; } }
+    dhoro o: bikolpo<I::upadan> = it.poroborti();
+    milao o { kichu(v) => { n2 = n2 + 1; } nei => { done = sotto; } }
   }
-  ferot n;
+  ferot n2;
 }
-kaj punorabritti_songroho<I: punorabritti<upadan = songkhya>>(it: &bodlano I) -> vektor<songkhya> {
-  dhoro bodlano out: vektor<songkhya> = vektor_notun::<songkhya>();
+kaj punorabritti_songroho<I: punorabritti>(it: &bodlano I) -> vektor<I::upadan> {
+  dhoro bodlano out = vektor_notun::<I::upadan>();
   dhoro bodlano done: bul = mittha;
-  jotokkhon !done {
-    dhoro o: bikolpo<songkhya> = it.poroborti();
-    milao o { kichu(v) => { dhoro p: songkhya = vektor_dhokao(&bodlano out, v); } nei => { done = sotto; } }
-  }
+  onirapod { jotokkhon !done {
+    dhoro o: bikolpo<I::upadan> = it.poroborti();
+    milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); dhoro p: songkhya = punorabritti_shobdo_dhokao(dhar_thikana(&out), w); } nei => { done = sotto; } }
+  } }
   ferot out;
+}
+bastobayon porisor_punorabritti {
+  kaj rupantor<U>(&bodlano ami, f: kaj(songkhya) -> U) -> rupantor_punorabritti<porisor_punorabritti, U> { onirapod { ferot rupantor_punorabritti { it: porisor_punorabritti { bortoman: ami.bortoman, shesh: ami.shesh }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj chhakni(&bodlano ami, f: kaj(songkhya) -> bul) -> chhakni_punorabritti<porisor_punorabritti, songkhya> { onirapod { ferot chhakni_punorabritti { it: porisor_punorabritti { bortoman: ami.bortoman, shesh: ami.shesh }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj bhaj<A>(&bodlano ami, init: A, f: kaj(A, songkhya) -> A) -> A { ferot punorabritti_bhaj::<porisor_punorabritti, A>(ami, init, f); }
+  kaj gonona(&bodlano ami) -> songkhya { ferot punorabritti_gonona::<porisor_punorabritti>(ami); }
+  kaj songroho(&bodlano ami) -> vektor<songkhya> { dhoro bodlano out: vektor<songkhya> = vektor_notun::<songkhya>(); dhoro bodlano done: bul = mittha; jotokkhon !done { dhoro o: bikolpo<songkhya> = ami.poroborti(); milao o { kichu(v) => { dhoro p: songkhya = vektor_dhokao(&bodlano out, v); } nei => { done = sotto; } } } ferot out; }
+}
+bastobayon vektor_punorabritti {
+  kaj rupantor<U>(&bodlano ami, f: kaj(songkhya) -> U) -> rupantor_punorabritti<vektor_punorabritti, U> { onirapod { ferot rupantor_punorabritti { it: vektor_punorabritti { tottho: ami.tottho, poriman: ami.poriman, suchok: ami.suchok }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj chhakni(&bodlano ami, f: kaj(songkhya) -> bul) -> chhakni_punorabritti<vektor_punorabritti, songkhya> { onirapod { ferot chhakni_punorabritti { it: vektor_punorabritti { tottho: ami.tottho, poriman: ami.poriman, suchok: ami.suchok }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj bhaj<A>(&bodlano ami, init: A, f: kaj(A, songkhya) -> A) -> A { ferot punorabritti_bhaj::<vektor_punorabritti, A>(ami, init, f); }
+  kaj gonona(&bodlano ami) -> songkhya { ferot punorabritti_gonona::<vektor_punorabritti>(ami); }
+  kaj songroho(&bodlano ami) -> vektor<songkhya> { dhoro bodlano out: vektor<songkhya> = vektor_notun::<songkhya>(); dhoro bodlano done: bul = mittha; jotokkhon !done { dhoro o: bikolpo<songkhya> = ami.poroborti(); milao o { kichu(v) => { dhoro p: songkhya = vektor_dhokao(&bodlano out, v); } nei => { done = sotto; } } } ferot out; }
+}
+bastobayon<T> vektor_punorabritti_prokar<T> {
+  kaj rupantor<U>(&bodlano ami, f: kaj(T) -> U) -> rupantor_punorabritti<vektor_punorabritti_prokar<T>, U> { onirapod { ferot rupantor_punorabritti { it: vektor_punorabritti_prokar { tottho: ami.tottho, poriman: ami.poriman, suchok: ami.suchok }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj chhakni(&bodlano ami, f: kaj(T) -> bul) -> chhakni_punorabritti<vektor_punorabritti_prokar<T>, T> { onirapod { ferot chhakni_punorabritti { it: vektor_punorabritti_prokar { tottho: ami.tottho, poriman: ami.poriman, suchok: ami.suchok }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj bhaj<A>(&bodlano ami, init: A, f: kaj(A, T) -> A) -> A { ferot punorabritti_bhaj::<vektor_punorabritti_prokar<T>, A>(ami, init, f); }
+  kaj gonona(&bodlano ami) -> songkhya { ferot punorabritti_gonona::<vektor_punorabritti_prokar<T>>(ami); }
+  kaj songroho(&bodlano ami) -> vektor<T> { ferot punorabritti_songroho::<vektor_punorabritti_prokar<T>>(ami); }
+}
+bastobayon<I: punorabritti, U> rupantor_punorabritti<I, U> {
+  kaj rupantor(&bodlano ami, f: kaj(U) -> U) -> rupantor_punorabritti<rupantor_punorabritti<I, U>, U> { onirapod { ferot rupantor_punorabritti { it: rupantor_punorabritti { it: ami.it, fa: ami.fa, fb: ami.fb }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj chhakni(&bodlano ami, f: kaj(U) -> bul) -> chhakni_punorabritti<rupantor_punorabritti<I, U>, U> { onirapod { ferot chhakni_punorabritti { it: rupantor_punorabritti { it: ami.it, fa: ami.fa, fb: ami.fb }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj bhaj(&bodlano ami, init: songkhya, f: kaj(songkhya, U) -> songkhya) -> songkhya { dhoro bodlano acc: songkhya = init; dhoro bodlano done: bul = mittha; onirapod { dhoro fa: songkhya = kaj_code(f); dhoro fb: songkhya = kaj_poribesh(f); jotokkhon !done { dhoro o: bikolpo<U> = ami.poroborti(); milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); acc = thikana_dako3(fa, fb, acc, w); } nei => { done = sotto; } } } } ferot acc; }
+  kaj gonona(&bodlano ami) -> songkhya { ferot punorabritti_gonona::<rupantor_punorabritti<I, U>>(ami); }
+  kaj songroho(&bodlano ami) -> vektor<U> { ferot punorabritti_songroho::<rupantor_punorabritti<I, U>>(ami); }
+}
+bastobayon<I: punorabritti, T> chhakni_punorabritti<I, T> {
+  kaj rupantor(&bodlano ami, f: kaj(T) -> T) -> rupantor_punorabritti<chhakni_punorabritti<I, T>, T> { onirapod { ferot rupantor_punorabritti { it: chhakni_punorabritti { it: ami.it, fa: ami.fa, fb: ami.fb }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj chhakni(&bodlano ami, f: kaj(T) -> bul) -> chhakni_punorabritti<chhakni_punorabritti<I, T>, T> { onirapod { ferot chhakni_punorabritti { it: chhakni_punorabritti { it: ami.it, fa: ami.fa, fb: ami.fb }, fa: kaj_code(f), fb: kaj_poribesh(f) }; } }
+  kaj bhaj(&bodlano ami, init: songkhya, f: kaj(songkhya, T) -> songkhya) -> songkhya { dhoro bodlano acc: songkhya = init; dhoro bodlano done: bul = mittha; onirapod { dhoro fa: songkhya = kaj_code(f); dhoro fb: songkhya = kaj_poribesh(f); jotokkhon !done { dhoro o: bikolpo<T> = ami.poroborti(); milao o { kichu(v) => { dhoro w: songkhya = rupantor::<songkhya>(v); acc = thikana_dako3(fa, fb, acc, w); } nei => { done = sotto; } } } } ferot acc; }
+  kaj gonona(&bodlano ami) -> songkhya { ferot punorabritti_gonona::<chhakni_punorabritti<I, T>>(ami); }
+  kaj songroho(&bodlano ami) -> vektor<T> { ferot punorabritti_songroho::<chhakni_punorabritti<I, T>>(ami); }
 }

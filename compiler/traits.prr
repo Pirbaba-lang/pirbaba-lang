@@ -2124,6 +2124,7 @@ unsafe fn tr_generic_method_call(g: i64, vidx: i64, off: i64, ln: i64, tmpl: i64
     }
     if pt == 23 { infer_pending(g, te, i, scratch); }
     if pt == 24 { infer_pending(g, te, i, scratch); }
+    if pt == 25 { if at == 25 { infer_fn_sig(g, paux, aaux); } }
     if pt == 37 {
       if at == 35 {
         let de: i64 = decl_ptr(g, 1, aaux);

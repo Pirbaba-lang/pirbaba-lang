@@ -1782,6 +1782,23 @@ unsafe fn infer_pending(g: i64, te: i64, i: i64, scratch: i64) -> i64 {
   if load64(pe, 3) == 14 { store64(g, 194, load64(de, 61)); store64(g, 195, load64(de, 62)); }
   return 0;
 }
+// Bind generic slots from a fn-typed argument: pattern sig
+// placeholders (13/14) take the actual sig param/ret kinds.
+unsafe fn infer_fn_sig(g: i64, paux: i64, aaux: i64) -> i64 {
+  let pn: i64 = cl_sig_n(g, paux);
+  if pn != cl_sig_n(g, aaux) { return 0; }
+  let mut i: i64 = 0;
+  while i < pn {
+    let pk: i64 = cl_sig_p(g, paux, i);
+    if pk == 13 { store64(g, 192, cl_sig_p(g, aaux, i)); store64(g, 193, cl_sig_paux(g, aaux, i)); }
+    if pk == 14 { store64(g, 194, cl_sig_p(g, aaux, i)); store64(g, 195, cl_sig_paux(g, aaux, i)); }
+    i = i + 1;
+  }
+  let rk: i64 = cl_sig_ret(g, paux);
+  if rk == 13 { store64(g, 192, cl_sig_ret(g, aaux)); store64(g, 193, cl_sig_retaux(g, aaux)); }
+  if rk == 14 { store64(g, 194, cl_sig_ret(g, aaux)); store64(g, 195, cl_sig_retaux(g, aaux)); }
+  return 0;
+}
 // marked generic direct-arg path. Pos at '('; pre-infer type args
 // from borrow/simple/const arg shapes, instantiate, consume '(' and return
 // instance idx for parse_inline_call (idir direct args). -1 = fall back,
@@ -2134,6 +2151,9 @@ unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
       }
       if load64(te, 13 + i) == 23 { infer_pending(g, te, i, scratch); }
       if load64(te, 13 + i) == 24 { infer_pending(g, te, i, scratch); }
+      if load64(te, 13 + i) == 25 {
+        if load64(scratch, i * 3) == 25 { infer_fn_sig(g, load64(te, 19 + i), load64(scratch, i * 3 + 1)); }
+      }
       if load64(te, 13 + i) == 59 {
         // infer T and const N from &[T; len] argument
         if load64(scratch, i * 3) == 59 {
@@ -3956,10 +3976,24 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         go = 0;
         if peek(g) == 46 {
           if ct == 6 {
+            let dotpos9: i64 = load64(g, 0);
             store64(g, 0, load64(g, 0) + 1);
             skip(g);
             let foff: i64 = load64(g, 0);
             let fln: i64 = expect_ident(g);
+            // method call on a field receiver: leave ".name(...)"
+            // for the postfix loop's temporary-receiver handling.
+            let mut ismeth9: i64 = 0;
+            if peek(g) == 40 { ismeth9 = 1; }
+            if peek(g) == 58 { ismeth9 = 1; }
+            if ismeth9 == 1 {
+              if tr_find_method(g, 6, caux, foff, fln, 0) != 0 - 1 {
+                store64(g, 0, dotpos9);
+                go = 0;
+                ismeth9 = 2;
+              }
+            }
+            if ismeth9 != 2 {
             let fidx: i64 = find_member(g, 0, caux, foff, fln);
             if fidx < 0 { die_kind(g, 4); }
             if load64(g, 511) == 0 {
@@ -4085,6 +4119,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
                   }
                 }
               }
+            }
             }
           }
         }

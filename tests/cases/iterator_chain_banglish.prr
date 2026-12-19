@@ -1,0 +1,26 @@
+byabohar std;
+kaj add(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
+kaj mul() -> songkhya {
+  dhoro bodlano calls: songkhya = 0;
+  dhoro bodlano r: porisor_punorabritti = porisor_shuru(1, 11);
+  dhoro bodlano m: rupantor_punorabritti<porisor_punorabritti, songkhya> = r.rupantor(|x: songkhya| -> songkhya { calls = calls + 1; ferot x * 2; });
+  dhoro lazy: songkhya = calls;
+  dhoro s: songkhya = m.chhakni(|x: songkhya| -> bul { ferot x % 4 == 0; }).bhaj(0, add);
+  dhoro orig: songkhya = r.gonona();
+  dhoro bodlano coll: vektor<songkhya> = porisor_shuru(40, 42).songroho();
+  dhoro bodlano ci: vektor_punorabritti = vektor_punorabritti_shuru(&coll);
+  dhoro t: songkhya = ci.bhaj(0, add);
+  dhoro bodlano bv: vektor<bul> = vektor_notun::<bul>();
+  dhoro p1: songkhya = vektor_dhokao(&bodlano bv, sotto);
+  dhoro p2: songkhya = vektor_dhokao(&bodlano bv, mittha);
+  dhoro p3: songkhya = vektor_dhokao(&bodlano bv, sotto);
+  dhoro bodlano bi: vektor_punorabritti_prokar<bul> = vektor_punorabritti_prokar_shuru(&bv);
+  dhoro bcnt: songkhya = bi.gonona();
+  dhoro bodlano bi2: vektor_punorabritti_prokar<bul> = vektor_punorabritti_prokar_shuru(&bv);
+  dhoro bodlano bc: vektor<bul> = bi2.songroho();
+  dhoro bodlano bi3: vektor_punorabritti_prokar<bul> = vektor_punorabritti_prokar_shuru(&bc);
+  dhoro bcnt2: songkhya = bi3.gonona();
+  dhoro bodlano r2: porisor_punorabritti = porisor_shuru(1, 6);
+  dhoro c: songkhya = r2.rupantor(|x: songkhya| -> bul { ferot x % 2 == 0; }).gonona();
+  ferot s + calls + lazy + orig + t + bcnt + bcnt2 + c - 130;
+}

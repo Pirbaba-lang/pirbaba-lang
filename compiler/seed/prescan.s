@@ -1847,6 +1847,54 @@ pf_ident:
     cmpq $37,expr_type(%rip); je pf_field_go
     mov expr_aux(%rip),%rdi; call has_drop_impl; test %rax,%rax; jnz die_drop
 pf_field_go:
+    # temporary receiver: struct expr .method(args) materializes
+    # a hidden mutable temp var named "." and calls on it.
+    cmpq $6,expr_type(%rip); jne pf_field_go2
+    movq $0,pf_tmp_turbo(%rip)
+    call peekc; cmp $40,%rax; je pf_temp_meth
+    cmp $58,%rax; jne pf_field_go2
+    mov pos(%rip),%rax; cmpb $58,1(%rax); jne pf_field_go2
+    cmpb $60,2(%rax); jne pf_field_go2
+    movq $1,pf_tmp_turbo(%rip)
+pf_temp_meth:
+    mov expr_aux(%rip),%rax; mov %rax,pf_tmp_aux(%rip)
+    mov $6,%rdi; mov pf_tmp_aux(%rip),%rsi
+    mov 8(%rsp),%rdx; mov (%rsp),%rcx; xor %r8,%r8
+    call tr_find_method
+    cmp $-2,%rax; je die_trait
+    cmp $0,%rax; jl pf_field_go2
+    mov %rax,pf_tmp_midx(%rip)
+    mov 8(%rsp),%rdi; mov (%rsp),%rsi; call is_drop_method_name
+    test %rax,%rax; jz pf_temp_go
+    mov pf_tmp_aux(%rip),%rdi; call has_drop_impl; test %rax,%rax; jnz die_drop
+pf_temp_go:
+    movq $6,new_type(%rip); movq $1,new_mut(%rip)
+    mov pf_tmp_aux(%rip),%rax; mov %rax,new_arrlen(%rip)
+    mov $6,%rax; mov pf_tmp_aux(%rip),%rdi; call type_size
+    mov %rax,new_size(%rip); mov %rax,pf_tmp_size(%rip)
+    lea s_temp_recv_name(%rip),%rax; mov $15,%rdx; call addvar
+    mov %rax,pf_tmp_slot(%rip)
+    lea dropflag_cand(%rip),%rcx; mov lastvar(%rip),%rax
+    movq $0,(%rcx,%rax,8)
+    mov pf_tmp_slot(%rip),%rdi; add pf_tmp_size(%rip),%rdi; dec %rdi
+    mov $6,%rsi; mov pf_tmp_aux(%rip),%rdx
+    call emit_store_typed_word0
+    lea tr_methods(%rip),%rcx; mov pf_tmp_midx(%rip),%rax; shl $7,%rax; add %rax,%rcx
+    mov 48(%rcx),%rax; mov %rax,tr_call_fidx(%rip)
+    mov 40(%rcx),%rax; mov %rax,tr_recv_kind(%rip)
+    mov 56(%rcx),%rax; mov %rax,tmpl_impl_n(%rip)
+    mov 64(%rcx),%rax; mov %rax,tmpl_meth_n(%rip)
+    mov lastvar(%rip),%rax; mov %rax,tr_recv_idx(%rip)
+    add $16,%rsp
+    lea fns(%rip),%rax; mov tr_call_fidx(%rip),%rcx; imul $384,%rcx
+    add %rcx,%rax; cmpq $0,280(%rax); je pf_temp_concrete
+    call fdest_push_clear; call tr_template_method_call; call fdest_pop_restore
+    jmp postfix_loop
+pf_temp_concrete:
+    cmpq $0,pf_tmp_turbo(%rip); jne die_trait
+    call fdest_push_clear; call tr_method_call; call fdest_pop_restore
+    jmp postfix_loop
+pf_field_go2:
     cmpq $36,expr_type(%rip); je pf_ptr
     cmpq $37,expr_type(%rip); jne pf_decl
 pf_ptr:
@@ -2082,6 +2130,10 @@ pa_no_langb:
     cmp $103,%rax; je do_async_cancel_builtin
     cmp $106,%rax; je do_async_cancel_builtin
     cmp $107,%rax; je do_async_cancel_builtin
+    cmp $108,%rax; je do_builtin
+    cmp $111,%rax; je do_builtin
+    cmp $109,%rax; je do_builtin
+    cmp $110,%rax; je do_builtin
     cmp $66,%rax; jb pa_kw2; cmp $70,%rax; jbe do_async_builtin
 pa_kw2:
     cmp $62,%rax; je die_type; cmp $64,%rax; je die_type
@@ -2384,6 +2436,8 @@ do_struct_lit: # name ptr/len on stack, '{' next
     test -32(%rbp),%rax; jnz die_type; or %rax,-32(%rbp)
     mov $58,%rdi; call expectc
     cmpq $0,-56(%rbp); je 21f
+    mov -96(%rbp),%rdi; mov -104(%rbp),%rsi; call subst_type
+    mov %rax,-96(%rbp); mov %rdx,-104(%rbp)
     mov -96(%rbp),%rax; mov %rax,hint_kind(%rip)
     mov -104(%rbp),%rax; mov %rax,hint_aux(%rip); jmp 22f
 21: movq $0,hint_kind(%rip)

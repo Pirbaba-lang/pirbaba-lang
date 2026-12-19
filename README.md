@@ -61,7 +61,12 @@ external assembler or linker: stage2 and stage3 are byte-identical
 
 - Functions, `let`/`mut`, `if`/`else`, `while`, `for`, `loop`,
   `break`/`continue`, `defer`, pattern matching with guards and
-  or-patterns, `let`-`else`, macros, `const` items and `const fn`.
+  or-patterns, `let`-`else`, hygienic macros (macro-introduced
+  locals gensym-renamed, arguments caller-scoped), `const` items
+  and `const fn`. Std iterators are generic over `Item` with lazy
+  `map`/`filter` adapters and method chaining
+  (`iter.map(f).filter(p).fold(init, g)` / `.count()` /
+  `.collect()`), trilingual like everything else.
 - Types: `i8`–`i64`, `u8`–`u64`, `usize`/`isize`, `f32`/`f64`,
   `bool`, `char` (Unicode), `&str`, `String`, tuples, arrays,
   slices `&[T]`, structs (with `priv` fields), enums,

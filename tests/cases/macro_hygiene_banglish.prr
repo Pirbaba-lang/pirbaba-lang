@@ -1,0 +1,23 @@
+makro add_tmp { ($e) => { dhoro tmp: songkhya = 10; $e = tmp + $e } }
+makro inner { ($e) => { dhoro tmp: songkhya = 3; $e = tmp + $e } }
+makro outer { ($e) => { dhoro tmp: songkhya = 10; inner!($e); $e = tmp + $e } }
+makro match_tmp { ($e) => { dhoro o: bikolpo<songkhya> = kichu(7); milao o { kichu(tmp) => { $e = tmp + $e; } nei => { $e = 0; } } } }
+makro tuple_tmp { ($e) => { dhoro (tmp, other) = (4, 5); $e = tmp + other + $e } }
+makro closure_tmp { ($e) => { dhoro f = |tmp: songkhya| -> songkhya { ferot tmp + 1; }; $e = f($e) } }
+makro shadow_tmp { ($e) => { dhoro tmp: songkhya = 1; jodi sotto { dhoro tmp: songkhya = 20; $e = tmp + $e; } $e = tmp + $e } }
+kaj mul() -> songkhya {
+  dhoro tmp: songkhya = 32;
+  dhoro bodlano a: songkhya = tmp;
+  add_tmp!(a);
+  dhoro bodlano b: songkhya = 0;
+  outer!(b);
+  dhoro bodlano c: songkhya = 0;
+  match_tmp!(c)
+  dhoro bodlano d: songkhya = 0;
+  tuple_tmp!(d);
+  dhoro bodlano e: songkhya = 41;
+  closure_tmp!(e);
+  dhoro bodlano f: songkhya = 0;
+  shadow_tmp!(f);
+  ferot a + b + c + d + e + f + tmp - 124;
+}

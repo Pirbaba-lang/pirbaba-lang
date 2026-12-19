@@ -1179,6 +1179,602 @@ pp_macro_die:
 pp_macro_ret:
     pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx
     leave; ret
+# ---- macro hygiene: gensym-rename macro-introduced locals ----
+# Mirror of compiler/preprocess.prr pp_hygiene. Table pp_region+3604480
+# (384 x 7q: nameoff namelen gensym decl pstop active send), out +32768.
+pp_hyg_kw: # rdi buf rsi off rdx len -> rax 1/0
+    push %rbx; push %r12; push %r13
+    mov %rdi,%rbx; mov %rsi,%r12; mov %rdx,%r13
+    call pp_is_any_kw; test %rax,%rax; jnz pp_hyg_kw_yes
+    .macro PPAKH name
+    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 \name
+    test %rax,%rax; jnz pp_hyg_kw_yes
+    .endm
+    PPAKH mut; PPAKH match; PPAKH if; PPAKH else; PPAKH while
+    PPAKH return; PPAKH true; PPAKH false; PPAKH some; PPAKH none
+    PPAKH ok; PPAKH err; PPAKH self_kw; PPAKH self_t; PPAKH move
+    PPAKH unsafe; PPAKH for; PPAKH in
+    xor %eax,%eax; jmp pp_hyg_kw_ret
+pp_hyg_kw_yes:
+    mov $1,%rax
+pp_hyg_kw_ret:
+    pop %r13; pop %r12; pop %rbx; ret
+pp_hyg_prev: # rdi buf rsi i -> rax prev nonspace idx or -1
+    lea -1(%rsi),%rax
+1:  cmp $0,%rax; jl 9f
+    movzbq (%rdi,%rax),%rcx
+    cmp $32,%rcx; je 2f; cmp $9,%rcx; je 2f
+    cmp $10,%rcx; je 2f; cmp $13,%rcx; je 2f
+    ret
+2:  dec %rax; jmp 1b
+9:  mov $-1,%rax; ret
+pp_hyg_skip_str: # rdi buf rsi end rdx i -> rax past string
+    lea 1(%rdx),%rax
+1:  cmp %rsi,%rax; jae 9f
+    movzbq (%rdi,%rax),%rcx; inc %rax
+    cmp $92,%rcx; jne 2f; inc %rax; jmp 1b
+2:  cmp $34,%rcx; jne 1b
+9:  ret
+pp_hyg_add: # rdi off rsi len; globals decl/pstop/active/send/body/cnt
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    push %rbx; push %r12; push %r13
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
+    xor %rbx,%rbx
+pp_hyg_add_loop:
+    cmp pp_hyg_cnt(%rip),%rbx; jae pp_hyg_add_new
+    lea pp_region+3604480(%rip),%rax
+    mov %rbx,%rcx; imul $56,%rcx; add %rcx,%rax; mov %rax,-24(%rbp)
+    mov 24(%rax),%rcx; cmp pp_hyg_decl(%rip),%rcx; jne pp_hyg_add_next
+    mov 8(%rax),%rcx; cmp -16(%rbp),%rcx; jne pp_hyg_add_next
+    xor %r12,%r12; movq $1,-32(%rbp)
+1:  cmp -16(%rbp),%r12; jae 2f
+    mov -24(%rbp),%rax; mov (%rax),%rcx; add %r12,%rcx
+    mov pp_hyg_body(%rip),%rdi; movzbq (%rdi,%rcx),%rcx
+    mov -8(%rbp),%rdx; add %r12,%rdx
+    mov pp_hyg_body(%rip),%rdi; movzbq (%rdi,%rdx),%rdx
+    cmp %rdx,%rcx; je 3f; movq $0,-32(%rbp)
+3:  inc %r12; jmp 1b
+2:  cmpq $1,-32(%rbp); je pp_hyg_add_ret
+pp_hyg_add_next:
+    inc %rbx; jmp pp_hyg_add_loop
+pp_hyg_add_new:
+    cmpq $384,pp_hyg_cnt(%rip); jae pp_hyg_die20
+    lea pp_region+3604480(%rip),%rax
+    mov pp_hyg_cnt(%rip),%rcx; imul $56,%rcx; add %rcx,%rax
+    mov -8(%rbp),%rcx; mov %rcx,(%rax)
+    mov -16(%rbp),%rcx; mov %rcx,8(%rax)
+    incq pp_hyg_n(%rip); mov pp_hyg_n(%rip),%rcx; mov %rcx,16(%rax)
+    mov pp_hyg_decl(%rip),%rcx; mov %rcx,24(%rax)
+    mov pp_hyg_pstop(%rip),%rcx; mov %rcx,32(%rax)
+    mov pp_hyg_active(%rip),%rcx; mov %rcx,40(%rax)
+    mov pp_hyg_send(%rip),%rcx; mov %rcx,48(%rax)
+    incq pp_hyg_cnt(%rip)
+pp_hyg_add_ret:
+    pop %r13; pop %r12; pop %rbx; leave; ret
+pp_hyg_die20:
+    mov $20,%rdi; call pp_die
+pp_hyg_pattern: # rdi buf rsi start rdx stop; globals decl/active/send
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp
+    push %rbx; push %r12; push %r13; push %r14
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp); mov %rdx,-24(%rbp)
+    mov %rdx,pp_hyg_pstop(%rip)
+    mov %rsi,%rbx
+pp_hyg_pat_loop:
+    cmp -24(%rbp),%rbx; jae pp_hyg_pat_ret
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $34,%rcx; jne 1f
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; mov %rbx,%rdx
+    call pp_hyg_skip_str; mov %rax,%rbx; jmp pp_hyg_pat_loop
+1:  cmp $36,%rcx; jne 2f
+    mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; lea 1(%rbx),%rdx
+    call pp_ident_end; mov %rax,%rbx; jmp pp_hyg_pat_loop
+2:  mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; mov %rbx,%rdx
+    call pp_ident_end; mov %rax,%r12
+    cmp %rbx,%r12; je pp_hyg_pat_adv
+    movq $1,-32(%rbp)
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $48,%rcx; jb 20f; cmp $57,%rcx; ja 20f; movq $0,-32(%rbp)
+20: cmp $224,%rcx; jne 21f
+    lea 2(%rbx),%rax; cmp -24(%rbp),%rax; jae 21f
+    mov -8(%rbp),%rdi; lea 1(%rbx),%rax; cmpb $167,(%rdi,%rax); jne 21f
+    mov -8(%rbp),%rdi; lea 2(%rbx),%rax; movzbq (%rdi,%rax),%rcx
+    cmp $166,%rcx; jb 21f; cmp $175,%rcx; ja 21f; movq $0,-32(%rbp)
+21: mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
+    call pp_hyg_kw; test %rax,%rax; jz 3f; movq $0,-32(%rbp)
+3:  mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $65,%rcx; jb 4f; cmp $90,%rcx; ja 4f; movq $0,-32(%rbp)
+4:  mov -8(%rbp),%rdi; mov %rbx,%rsi; call pp_hyg_prev; mov %rax,%r13
+    cmp -16(%rbp),%r13; jl 5f
+    mov -8(%rbp),%rdi; movzbq (%rdi,%r13),%rcx
+    cmp $46,%rcx; je 41f; cmp $58,%rcx; je 41f; cmp $36,%rcx; jne 5f
+41: movq $0,-32(%rbp)
+5:  mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; mov %r12,%rdx
+    call pp_skip_ws; mov %rax,%r14
+    cmp -24(%rbp),%r14; jae 6f
+    mov -8(%rbp),%rdi; movzbq (%rdi,%r14),%rcx
+    cmp $40,%rcx; je 51f; cmp $33,%rcx; je 51f
+    cmp $58,%rcx; jne 6f
+    lea 1(%r14),%rax; cmp -24(%rbp),%rax; jae 6f
+51: movq $0,-32(%rbp)
+6:  cmpq $1,-32(%rbp); jne 7f
+    mov %rbx,%rdi; mov %r12,%rsi; sub %rbx,%rsi; call pp_hyg_add
+7:  mov %r12,%rbx; jmp pp_hyg_pat_loop
+pp_hyg_pat_adv:
+    inc %rbx; jmp pp_hyg_pat_loop
+pp_hyg_pat_ret:
+    pop %r14; pop %r13; pop %r12; pop %rbx; leave; ret
+pp_hyg_scope_end: # rdi buf rsi blen rdx start rcx brace -> rax end
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    push %rbx; push %r12
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp); mov %rcx,-24(%rbp)
+    mov %rcx,-32(%rbp); mov %rdx,%rbx
+1:  cmp -16(%rbp),%rbx; jae 9f
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $34,%rcx; jne 2f
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx
+    call pp_hyg_skip_str; mov %rax,%rbx; jmp 1b
+2:  cmp $123,%rcx; jne 3f; incq -32(%rbp)
+3:  cmp $125,%rcx; jne 4f
+    decq -32(%rbp); mov -32(%rbp),%rax; cmp -24(%rbp),%rax; jl 8f
+4:  inc %rbx; jmp 1b
+8:  mov %rbx,%rax; jmp 10f
+9:  mov -16(%rbp),%rax
+10: pop %r12; pop %rbx; leave; ret
+pp_hyg_let_active: # rdi buf rsi blen rdx start -> rax active
+    push %rbp; mov %rsp,%rbp; sub $64,%rsp
+    push %rbx
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
+    movq $0,-24(%rbp); movq $0,-32(%rbp); movq $0,-40(%rbp)
+    mov %rdx,%rbx
+1:  cmp -16(%rbp),%rbx; jae 9f
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $34,%rcx; jne 2f
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx
+    call pp_hyg_skip_str; mov %rax,%rbx; jmp 1b
+2:  cmp $123,%rcx; jne 21f; incq -24(%rbp)
+21: cmp $125,%rcx; jne 22f
+    cmpq $0,-24(%rbp); je 8f; decq -24(%rbp)
+22: cmp $40,%rcx; jne 23f; incq -32(%rbp)
+23: cmp $41,%rcx; jne 24f; decq -32(%rbp)
+24: cmp $91,%rcx; jne 25f; incq -40(%rbp)
+25: cmp $93,%rcx; jne 26f; decq -40(%rbp)
+26: cmp $59,%rcx; jne 27f
+    cmpq $0,-24(%rbp); jne 27f
+    cmpq $0,-32(%rbp); jne 27f
+    cmpq $0,-40(%rbp); jne 27f
+    lea 1(%rbx),%rax; jmp 10f
+27: inc %rbx; jmp 1b
+8:  mov %rbx,%rax; jmp 10f
+9:  mov -16(%rbp),%rax
+10: pop %rbx; leave; ret
+pp_hyg_collect: # rdi buf rsi blen
+    push %rbp; mov %rsp,%rbp; sub $320,%rsp
+    push %rbx; push %r12; push %r13; push %r14; push %r15
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
+    movq $0,pp_hyg_cnt(%rip)
+    movq $0,-24(%rbp)
+    xor %rbx,%rbx
+pp_hyg_col_loop:
+    cmp -16(%rbp),%rbx; jae pp_hyg_col_ret
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $34,%rcx; jne pp_hyg_col_nostr
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx
+    call pp_hyg_skip_str; mov %rax,%rbx; jmp pp_hyg_col_loop
+pp_hyg_col_nostr:
+    cmp $47,%rcx; jne pp_hyg_col_nocom
+    lea 1(%rbx),%rax; cmp -16(%rbp),%rax; jae pp_hyg_col_nocom
+    mov -8(%rbp),%rdi; cmpb $47,(%rdi,%rax); jne pp_hyg_col_nocom
+1:  cmp -16(%rbp),%rbx; jae pp_hyg_col_loop
+    mov -8(%rbp),%rdi; cmpb $10,(%rdi,%rbx); je pp_hyg_col_loop
+    inc %rbx; jmp 1b
+pp_hyg_col_nocom:
+    cmp $123,%rcx; jne 1f; incq -24(%rbp); inc %rbx; jmp pp_hyg_col_loop
+1:  cmp $125,%rcx; jne pp_hyg_col_ident
+    decq -24(%rbp); inc %rbx; jmp pp_hyg_col_loop
+pp_hyg_col_ident:
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx
+    call pp_ident_end; mov %rax,%r12
+    cmp %rbx,%r12; je pp_hyg_col_pipe
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
+    PPKW3 let; test %rax,%rax; jz pp_hyg_col_match
+    # let: pattern start ps=-32
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r12,%rdx
+    call pp_skip_ws; mov %rax,-32(%rbp)
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -32(%rbp),%rdx
+    call pp_ident_end; mov %rax,-40(%rbp)
+    mov -8(%rbp),%rdi; mov -32(%rbp),%rsi
+    mov -40(%rbp),%rdx; sub -32(%rbp),%rdx
+    PPKW3 mut; test %rax,%rax; jz 2f
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -40(%rbp),%rdx
+    call pp_skip_ws; mov %rax,-32(%rbp)
+2:  mov -32(%rbp),%rax; mov %rax,-48(%rbp)
+    movq $0,-56(%rbp); movq $0,-64(%rbp); movq $0,-72(%rbp)
+pp_hyg_let_stop:
+    mov -48(%rbp),%rax; cmp -16(%rbp),%rax; jae pp_hyg_let_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $34,%rcx; jne 3f
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -48(%rbp),%rdx
+    call pp_hyg_skip_str; mov %rax,-48(%rbp); jmp pp_hyg_let_stop
+3:  cmpq $0,-56(%rbp); jne pp_hyg_let_depth
+    cmpq $0,-64(%rbp); jne pp_hyg_let_depth
+    cmpq $0,-72(%rbp); jne pp_hyg_let_depth
+    cmp $61,%rcx; jne 31f
+    mov -48(%rbp),%rax; lea 1(%rax),%rax; cmp -16(%rbp),%rax; jae pp_hyg_let_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rdx
+    cmp $61,%rdx; je pp_hyg_let_depth
+    cmp $62,%rdx; je pp_hyg_let_depth
+    jmp pp_hyg_let_done
+31: cmp $58,%rcx; jne 32f
+    mov -48(%rbp),%rax; lea 1(%rax),%rax; cmp -16(%rbp),%rax; jae pp_hyg_let_done
+    mov -8(%rbp),%rdi; cmpb $58,(%rdi,%rax); je pp_hyg_let_depth
+    jmp pp_hyg_let_done
+32: cmp $59,%rcx; je pp_hyg_let_done
+pp_hyg_let_depth:
+    cmp $123,%rcx; jne 33f; incq -56(%rbp)
+33: cmp $125,%rcx; jne 34f; decq -56(%rbp)
+34: cmp $40,%rcx; jne 35f; incq -64(%rbp)
+35: cmp $41,%rcx; jne 36f; decq -64(%rbp)
+36: cmp $91,%rcx; jne 37f; incq -72(%rbp)
+37: cmp $93,%rcx; jne 38f; decq -72(%rbp)
+38: incq -48(%rbp); jmp pp_hyg_let_stop
+pp_hyg_let_done:
+    mov -32(%rbp),%rax; mov %rax,pp_hyg_decl(%rip)
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -32(%rbp),%rdx
+    call pp_hyg_let_active; mov %rax,pp_hyg_active(%rip)
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx; mov -24(%rbp),%rcx
+    call pp_hyg_scope_end; mov %rax,pp_hyg_send(%rip)
+    mov -8(%rbp),%rdi; mov -32(%rbp),%rsi; mov -48(%rbp),%rdx
+    call pp_hyg_pattern
+    mov %r12,%rbx; jmp pp_hyg_col_loop
+pp_hyg_col_match:
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
+    PPKW3 match; test %rax,%rax; jz pp_hyg_col_adv
+    mov %r12,-80(%rbp); movq $0,-88(%rbp); movq $0,-96(%rbp)
+    movq $-1,-104(%rbp)
+pp_hyg_mbrace:
+    mov -80(%rbp),%rax; cmp -16(%rbp),%rax; jae pp_hyg_mbrace_done
+    cmpq $0,-104(%rbp); jge pp_hyg_mbrace_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $34,%rcx; jne 1f
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -80(%rbp),%rdx
+    call pp_hyg_skip_str; mov %rax,-80(%rbp); jmp pp_hyg_mbrace
+1:  cmp $40,%rcx; jne 11f; incq -88(%rbp)
+11: cmp $41,%rcx; jne 12f; decq -88(%rbp)
+12: cmp $91,%rcx; jne 13f; incq -96(%rbp)
+13: cmp $93,%rcx; jne 14f; decq -96(%rbp)
+14: cmp $123,%rcx; jne 15f
+    cmpq $0,-88(%rbp); jne 15f
+    cmpq $0,-96(%rbp); jne 15f
+    mov -80(%rbp),%rax; mov %rax,-104(%rbp)
+15: incq -80(%rbp); jmp pp_hyg_mbrace
+pp_hyg_mbrace_done:
+    cmpq $0,-104(%rbp); jl pp_hyg_col_adv
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -104(%rbp),%rdx
+    mov $123,%rcx; mov $15,%r8; call pp_balanced; mov %rax,-112(%rbp)
+    mov -8(%rbp),%rdi; mov -112(%rbp),%rsi; mov -104(%rbp),%rdx; inc %rdx
+    call pp_skip_ws; mov %rax,-120(%rbp)
+pp_hyg_arm_loop:
+    mov -112(%rbp),%rax; dec %rax; cmp %rax,-120(%rbp); jae pp_hyg_col_adv
+    mov -120(%rbp),%rax; mov %rax,-128(%rbp)
+    movq $1,-136(%rbp); movq $0,-144(%rbp); movq $0,-152(%rbp)
+    movq $0,-160(%rbp)
+pp_hyg_arrow:
+    mov -128(%rbp),%rax; cmp -112(%rbp),%rax; jae pp_hyg_arrow_done
+    cmpq $1,-160(%rbp); je pp_hyg_arrow_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $34,%rcx; jne 1f
+    mov -8(%rbp),%rdi; mov -112(%rbp),%rsi; mov -128(%rbp),%rdx
+    call pp_hyg_skip_str; mov %rax,-128(%rbp); jmp pp_hyg_arrow
+1:  cmp $61,%rcx; jne pp_hyg_arrow_depth
+    cmpq $1,-136(%rbp); jne pp_hyg_arrow_depth
+    cmpq $0,-144(%rbp); jne pp_hyg_arrow_depth
+    cmpq $0,-152(%rbp); jne pp_hyg_arrow_depth
+    mov -128(%rbp),%rax; lea 1(%rax),%rax; cmp -112(%rbp),%rax; jae pp_hyg_arrow_depth
+    mov -8(%rbp),%rdi; cmpb $62,(%rdi,%rax); jne pp_hyg_arrow_depth
+    movq $1,-160(%rbp); jmp pp_hyg_arrow
+pp_hyg_arrow_depth:
+    cmp $123,%rcx; jne 11f; incq -136(%rbp)
+11: cmp $125,%rcx; jne 12f; decq -136(%rbp)
+12: cmp $40,%rcx; jne 13f; incq -144(%rbp)
+13: cmp $41,%rcx; jne 14f; decq -144(%rbp)
+14: cmp $91,%rcx; jne 15f; incq -152(%rbp)
+15: cmp $93,%rcx; jne 16f; decq -152(%rbp)
+16: incq -128(%rbp); jmp pp_hyg_arrow
+pp_hyg_arrow_done:
+    cmpq $0,-160(%rbp); je pp_hyg_col_adv
+    mov -128(%rbp),%rax; mov %rax,-168(%rbp)
+    mov -120(%rbp),%rax; mov %rax,-176(%rbp)
+    movq $1,-184(%rbp); movq $0,-192(%rbp)
+pp_hyg_guard:
+    mov -176(%rbp),%rax; cmp -128(%rbp),%rax; jae pp_hyg_guard_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $34,%rcx; jne 1f
+    mov -8(%rbp),%rdi; mov -128(%rbp),%rsi; mov -176(%rbp),%rdx
+    call pp_hyg_skip_str; mov %rax,-176(%rbp); jmp pp_hyg_guard
+1:  mov -8(%rbp),%rdi; mov -128(%rbp),%rsi; mov -176(%rbp),%rdx
+    call pp_ident_end; mov %rax,-200(%rbp)
+    cmp -176(%rbp),%rax; je pp_hyg_guard_char
+    cmpq $1,-184(%rbp); jne 2f
+    cmpq $0,-192(%rbp); jne 2f
+    mov -8(%rbp),%rdi; mov -176(%rbp),%rsi
+    mov -200(%rbp),%rdx; sub -176(%rbp),%rdx
+    PPKW3 if; test %rax,%rax; jz 2f
+    mov -128(%rbp),%rax; cmp %rax,-168(%rbp); jne 2f
+    mov -176(%rbp),%rax; mov %rax,-168(%rbp)
+2:  mov -200(%rbp),%rax; mov %rax,-176(%rbp); jmp pp_hyg_guard
+pp_hyg_guard_char:
+    cmp $123,%rcx; jne 11f; incq -184(%rbp)
+11: cmp $125,%rcx; jne 12f; decq -184(%rbp)
+12: cmp $40,%rcx; jne 13f; incq -192(%rbp)
+13: cmp $41,%rcx; jne 14f; decq -192(%rbp)
+14: incq -176(%rbp); jmp pp_hyg_guard
+pp_hyg_guard_done:
+    mov -8(%rbp),%rdi; mov -112(%rbp),%rsi; mov -128(%rbp),%rdx; add $2,%rdx
+    call pp_skip_ws; mov %rax,-208(%rbp)
+    cmp -112(%rbp),%rax; jae pp_hyg_arm_pat
+    mov -8(%rbp),%rdi; cmpb $123,(%rdi,%rax); jne pp_hyg_arm_expr
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -208(%rbp),%rdx
+    mov $123,%rcx; mov $15,%r8; call pp_balanced; mov %rax,-208(%rbp)
+    jmp pp_hyg_arm_pat
+pp_hyg_arm_expr:
+    movq $1,-216(%rbp); movq $0,-224(%rbp)
+1:  mov -208(%rbp),%rax; cmp -112(%rbp),%rax; jae pp_hyg_arm_pat
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $44,%rcx; jne 2f
+    cmpq $1,-216(%rbp); jne 2f
+    cmpq $0,-224(%rbp); je pp_hyg_arm_pat
+2:  cmp $123,%rcx; jne 21f; incq -216(%rbp)
+21: cmp $125,%rcx; jne 22f; decq -216(%rbp)
+22: cmp $40,%rcx; jne 23f; incq -224(%rbp)
+23: cmp $41,%rcx; jne 24f; decq -224(%rbp)
+24: incq -208(%rbp); jmp 1b
+pp_hyg_arm_pat:
+    mov -120(%rbp),%rax; mov %rax,pp_hyg_decl(%rip)
+    mov %rax,pp_hyg_active(%rip)
+    mov -208(%rbp),%rax; mov %rax,pp_hyg_send(%rip)
+    mov -8(%rbp),%rdi; mov -120(%rbp),%rsi; mov -168(%rbp),%rdx
+    call pp_hyg_pattern
+    mov -8(%rbp),%rdi; mov -112(%rbp),%rsi; mov -208(%rbp),%rdx
+    call pp_skip_ws; mov %rax,-120(%rbp)
+    mov -120(%rbp),%rax; cmp -112(%rbp),%rax; jae pp_hyg_arm_loop
+    mov -8(%rbp),%rdi; cmpb $44,(%rdi,%rax); jne pp_hyg_arm_loop
+    mov -8(%rbp),%rdi; mov -112(%rbp),%rsi; mov -120(%rbp),%rdx; inc %rdx
+    call pp_skip_ws; mov %rax,-120(%rbp); jmp pp_hyg_arm_loop
+pp_hyg_col_adv:
+    mov %r12,%rbx; jmp pp_hyg_col_loop
+pp_hyg_col_pipe:
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $124,%rcx; jne pp_hyg_col_adv1
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call pp_hyg_prev; mov %rax,-232(%rbp)
+    movq $0,-240(%rbp)
+    cmpq $0,-232(%rbp); jge 1f; movq $1,-240(%rbp)
+1:  cmpq $0,-232(%rbp); jl 2f
+    mov -8(%rbp),%rdi; mov -232(%rbp),%rax; movzbq (%rdi,%rax),%rcx
+    cmp $40,%rcx; je 11f; cmp $44,%rcx; je 11f; cmp $61,%rcx; je 11f
+    cmp $59,%rcx; je 11f; cmp $58,%rcx; je 11f; cmp $33,%rcx; je 11f
+    cmp $91,%rcx; je 11f; cmp $123,%rcx; je 11f; cmp $62,%rcx; jne 2f
+11: movq $1,-240(%rbp)
+2:  lea 1(%rbx),%rax; cmp -16(%rbp),%rax; jae 3f
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $124,%rcx; je 21f; cmp $61,%rcx; jne 3f
+21: movq $0,-240(%rbp)
+3:  cmpq $1,-240(%rbp); jne pp_hyg_col_adv1
+    lea 1(%rbx),%rax; mov %rax,-248(%rbp); movq $-1,-256(%rbp)
+pp_hyg_cl_close:
+    mov -248(%rbp),%rax; cmp -16(%rbp),%rax; jae pp_hyg_cl_close_done
+    cmpq $0,-256(%rbp); jge pp_hyg_cl_close_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $124,%rcx; jne 1f; mov %rax,-256(%rbp)
+1:  cmp $123,%rcx; je pp_hyg_cl_close_done
+    cmp $59,%rcx; je pp_hyg_cl_close_done
+    cmpq $0,-256(%rbp); jge pp_hyg_cl_close
+    incq -248(%rbp); jmp pp_hyg_cl_close
+pp_hyg_cl_close_done:
+    cmp %rbx,-256(%rbp); jle pp_hyg_col_adv1
+    lea 1(%rbx),%rax; cmp -256(%rbp),%rax; je pp_hyg_col_adv1
+    mov -256(%rbp),%rax; inc %rax; mov %rax,-248(%rbp)
+    movq $-1,-264(%rbp)
+pp_hyg_cl_brace:
+    mov -248(%rbp),%rax; cmp -16(%rbp),%rax; jae pp_hyg_cl_brace_done
+    cmpq $0,-264(%rbp); jge pp_hyg_cl_brace_done
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $123,%rcx; jne 1f; mov %rax,-264(%rbp)
+1:  cmp $59,%rcx; je pp_hyg_cl_brace_done
+    cmpq $0,-264(%rbp); jge pp_hyg_cl_brace
+    incq -248(%rbp); jmp pp_hyg_cl_brace
+pp_hyg_cl_brace_done:
+    cmpq $0,-264(%rbp); jl pp_hyg_col_adv1
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -264(%rbp),%rdx
+    mov $123,%rcx; mov $15,%r8; call pp_balanced; mov %rax,-272(%rbp)
+    lea 1(%rbx),%rax; mov %rax,pp_hyg_decl(%rip)
+    mov -256(%rbp),%rax; mov %rax,pp_hyg_pstop(%rip)
+    mov -264(%rbp),%rax; mov %rax,pp_hyg_active(%rip)
+    mov -272(%rbp),%rax; mov %rax,pp_hyg_send(%rip)
+    movq $0,-280(%rbp)
+    lea 1(%rbx),%rax; mov %rax,-288(%rbp)
+pp_hyg_cl_param:
+    mov -288(%rbp),%rax; cmp -256(%rbp),%rax; jae pp_hyg_col_adv1
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $44,%rcx; jne 1f; movq $0,-280(%rbp); incq -288(%rbp); jmp pp_hyg_cl_param
+1:  cmp $58,%rcx; jne 2f; movq $1,-280(%rbp); incq -288(%rbp); jmp pp_hyg_cl_param
+2:  mov -8(%rbp),%rdi; mov -256(%rbp),%rsi; mov -288(%rbp),%rdx
+    call pp_ident_end; mov %rax,-296(%rbp)
+    cmp -288(%rbp),%rax; je pp_hyg_cl_param_adv
+    cmpq $0,-280(%rbp); jne pp_hyg_cl_param_next
+    mov -8(%rbp),%rdi; mov -288(%rbp),%rsi
+    mov -296(%rbp),%rdx; sub -288(%rbp),%rdx
+    call pp_hyg_kw; test %rax,%rax; jnz pp_hyg_cl_param_next
+    mov -8(%rbp),%rdi; mov -288(%rbp),%rax; movzbq (%rdi,%rax),%rcx
+    cmp $65,%rcx; jb 3f; cmp $90,%rcx; jbe pp_hyg_cl_param_next
+3:  mov -288(%rbp),%rdi; mov -296(%rbp),%rsi; sub -288(%rbp),%rsi
+    call pp_hyg_add
+pp_hyg_cl_param_next:
+    mov -296(%rbp),%rax; mov %rax,-288(%rbp); jmp pp_hyg_cl_param
+pp_hyg_cl_param_adv:
+    incq -288(%rbp); jmp pp_hyg_cl_param
+pp_hyg_col_adv1:
+    inc %rbx; jmp pp_hyg_col_loop
+pp_hyg_col_ret:
+    pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; leave; ret
+pp_hygiene: # rdi buf rsi blen rdx out rcx cap -> rax olen
+    push %rbp; mov %rsp,%rbp; sub $192,%rsp
+    push %rbx; push %r12; push %r13; push %r14; push %r15
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp); mov %rdx,-24(%rbp); mov %rcx,-32(%rbp)
+    cmpq $98304,-16(%rbp); ja pp_hyg_die20
+    mov %rdi,pp_hyg_body(%rip)
+    call pp_hyg_collect
+    movq $0,-40(%rbp)
+    xor %rbx,%rbx
+pp_hyg_emit_loop:
+    cmp -16(%rbp),%rbx; jae pp_hyg_emit_ret
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    cmp $34,%rcx; jne pp_hyg_emit_dollar
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx
+    call pp_hyg_skip_str; mov %rax,-48(%rbp)
+    mov %rbx,%r12
+1:  cmp -48(%rbp),%r12; jae 2f
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -8(%rbp),%rdi; movzbq (%rdi,%r12),%rcx
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; mov %cl,(%rax)
+    incq -40(%rbp); inc %r12; jmp 1b
+2:  mov -48(%rbp),%rbx; jmp pp_hyg_emit_loop
+pp_hyg_emit_dollar:
+    cmp $36,%rcx; jne pp_hyg_emit_ident
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; lea 1(%rbx),%rdx
+    call pp_ident_end; mov %rax,-48(%rbp)
+    lea 1(%rbx),%rax; cmp -48(%rbp),%rax; jne 1f
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; movb $36,(%rax)
+    incq -40(%rbp); inc %rbx; jmp pp_hyg_emit_loop
+1:  mov %rbx,%r12
+2:  cmp -48(%rbp),%r12; jae 3f
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -8(%rbp),%rdi; movzbq (%rdi,%r12),%rcx
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; mov %cl,(%rax)
+    incq -40(%rbp); inc %r12; jmp 2b
+3:  mov -48(%rbp),%rbx; jmp pp_hyg_emit_loop
+pp_hyg_emit_ident:
+    cmp $48,%rcx; jb 2f; cmp $57,%rcx; jbe pp_hyg_emit_copy1
+2:  cmp $224,%rcx; jne 1f
+    lea 2(%rbx),%rax; cmp -16(%rbp),%rax; jae 1f
+    mov -8(%rbp),%rdi; lea 1(%rbx),%rax; cmpb $167,(%rdi,%rax); jne 1f
+    mov -8(%rbp),%rdi; lea 2(%rbx),%rax; movzbq (%rdi,%rax),%rcx
+    cmp $166,%rcx; jb 1f; cmp $175,%rcx; jbe pp_hyg_emit_copy1
+1:  mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rbx,%rdx
+    call pp_ident_end; mov %rax,%r12
+    cmp %rbx,%r12; je pp_hyg_emit_copy1
+    movq $-1,-56(%rbp); movq $0,-64(%rbp)
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call pp_hyg_prev; mov %rax,-72(%rbp)
+    cmpq $0,-72(%rbp); jl pp_hyg_emit_next
+    mov -8(%rbp),%rdi; mov -72(%rbp),%rax; movzbq (%rdi,%rax),%rcx
+    cmp $46,%rcx; je pp_hyg_emit_skip
+    cmp $58,%rcx; jne pp_hyg_emit_next
+    cmpq $1,-72(%rbp); jl pp_hyg_emit_next
+    mov -8(%rbp),%rdi; mov -72(%rbp),%rax; dec %rax; cmpb $58,(%rdi,%rax)
+    jne pp_hyg_emit_next
+pp_hyg_emit_skip:
+    movq $1,-64(%rbp)
+pp_hyg_emit_next:
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r12,%rdx
+    call pp_skip_ws; mov %rax,-80(%rbp)
+    cmp -16(%rbp),%rax; jae pp_hyg_emit_find
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
+    cmp $33,%rcx; jne 1f
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -80(%rbp),%rdx; inc %rdx
+    call pp_skip_ws
+    cmp -16(%rbp),%rax; jae 1f
+    mov -8(%rbp),%rdi; cmpb $40,(%rdi,%rax); jne 1f
+    movq $1,-64(%rbp)
+1:  mov -80(%rbp),%rax; cmp -16(%rbp),%rax; jae pp_hyg_emit_find
+    mov -8(%rbp),%rdi; cmpb $58,(%rdi,%rax); jne pp_hyg_emit_find
+    lea 1(%rax),%rax; cmp -16(%rbp),%rax; jae pp_hyg_emit_find
+    mov -8(%rbp),%rdi; cmpb $58,(%rdi,%rax); jne 2f
+    movq $1,-64(%rbp); jmp pp_hyg_emit_find
+2:  cmpq $0,-72(%rbp); jl pp_hyg_emit_find
+    mov -8(%rbp),%rdi; mov -72(%rbp),%rax; movzbq (%rdi,%rax),%rcx
+    cmp $123,%rcx; je 21f; cmp $44,%rcx; jne pp_hyg_emit_find
+21: movq $1,-64(%rbp)
+pp_hyg_emit_find:
+    cmpq $1,-64(%rbp); je pp_hyg_emit_name
+    xor %r13,%r13
+pp_hyg_find_loop:
+    cmp pp_hyg_cnt(%rip),%r13; jae pp_hyg_emit_name
+    lea pp_region+3604480(%rip),%rax
+    mov %r13,%rcx; imul $56,%rcx; add %rcx,%rax; mov %rax,-88(%rbp)
+    mov 8(%rax),%rcx; mov %r12,%rdx; sub %rbx,%rdx; cmp %rdx,%rcx
+    jne pp_hyg_find_next
+    xor %r14,%r14; movq $1,-96(%rbp)
+1:  mov %r12,%rax; sub %rbx,%rax; cmp %rax,%r14; jae 2f
+    mov -88(%rbp),%rax; mov (%rax),%rcx; add %r14,%rcx
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rcx),%rcx
+    mov %rbx,%rdx; add %r14,%rdx
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rdx),%rdx
+    cmp %rdx,%rcx; je 3f; movq $0,-96(%rbp)
+3:  inc %r14; jmp 1b
+2:  cmpq $1,-96(%rbp); jne pp_hyg_find_next
+    movq $0,-104(%rbp)
+    mov -88(%rbp),%rax; cmp 24(%rax),%rbx; jl 4f
+    cmp 32(%rax),%rbx; jae 4f; movq $1,-104(%rbp)
+4:  mov -88(%rbp),%rax; cmp 40(%rax),%rbx; jl 5f
+    cmp 48(%rax),%rbx; jae 5f; movq $1,-104(%rbp)
+5:  cmpq $1,-104(%rbp); jne pp_hyg_find_next
+    cmpq $0,-56(%rbp); jge 6f; mov %r13,-56(%rbp); jmp pp_hyg_find_next
+6:  lea pp_region+3604480(%rip),%rax
+    mov -56(%rbp),%rcx; imul $56,%rcx; add %rcx,%rax; mov %rax,-112(%rbp)
+    mov -88(%rbp),%rax; mov 24(%rax),%rcx
+    mov -112(%rbp),%rax; cmp 24(%rax),%rcx; jle 7f
+    mov %r13,-56(%rbp); jmp pp_hyg_find_next
+7:  mov -88(%rbp),%rax; mov 24(%rax),%rcx
+    mov -112(%rbp),%rax; cmp 24(%rax),%rcx; jne pp_hyg_find_next
+    mov -88(%rbp),%rax; mov 48(%rax),%rcx
+    mov -112(%rbp),%rax; cmp 48(%rax),%rcx; jae pp_hyg_find_next
+    mov %r13,-56(%rbp)
+pp_hyg_find_next:
+    inc %r13; jmp pp_hyg_find_loop
+pp_hyg_emit_name:
+    cmpq $0,-56(%rbp); jl pp_hyg_emit_plain
+    lea pp_s_hyg_pre(%rip),%r14; xor %r15,%r15
+1:  movzbq (%r14,%r15),%rcx; test %rcx,%rcx; jz 2f
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; mov %cl,(%rax)
+    incq -40(%rbp); inc %r15; jmp 1b
+2:  lea pp_region+3604480(%rip),%rax
+    mov -56(%rbp),%rcx; imul $56,%rcx; add %rcx,%rax
+    mov 16(%rax),%rax; mov %rax,-120(%rbp)
+    movq $0,-128(%rbp); mov %rax,%rcx
+3:  cmp $10,%rcx; jl 4f; mov %rcx,%rax; xor %edx,%edx; mov $10,%r8; div %r8
+    mov %rax,%rcx; incq -128(%rbp); jmp 3b
+4:  movq $1,-136(%rbp); xor %rcx,%rcx
+5:  cmp -128(%rbp),%rcx; jae 6f
+    mov -136(%rbp),%rax; imul $10,%rax; mov %rax,-136(%rbp); inc %rcx; jmp 5b
+6:  cmpq $1,-136(%rbp); jl 7f
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -120(%rbp),%rax; xor %edx,%edx; divq -136(%rbp)
+    xor %edx,%edx; mov $10,%r8; div %r8
+    add $48,%rdx
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; mov %dl,(%rax)
+    incq -40(%rbp)
+    mov -136(%rbp),%rax; xor %edx,%edx; mov $10,%r8; div %r8
+    mov %rax,-136(%rbp); jmp 6b
+7:  mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; movb $95,(%rax)
+    incq -40(%rbp)
+pp_hyg_emit_plain:
+    mov %rbx,%r14
+1:  cmp %r12,%r14; jae 2f
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -8(%rbp),%rdi; movzbq (%rdi,%r14),%rcx
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; mov %cl,(%rax)
+    incq -40(%rbp); inc %r14; jmp 1b
+2:  mov %r12,%rbx; jmp pp_hyg_emit_loop
+pp_hyg_emit_copy1:
+    mov -40(%rbp),%rax; cmp -32(%rbp),%rax; jae pp_hyg_die20
+    mov -8(%rbp),%rdi; movzbq (%rdi,%rbx),%rcx
+    mov -24(%rbp),%rax; add -40(%rbp),%rax; mov %cl,(%rax)
+    incq -40(%rbp); inc %rbx; jmp pp_hyg_emit_loop
+pp_hyg_emit_ret:
+    mov -40(%rbp),%rax
+    pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; leave; ret
 pp_macro_invoke: # rdi buf rsi ns rdx ne rcx end -> rax close; emits expansion
     push %rbp; mov %rsp,%rbp; sub $96,%rsp
     push %rbx; push %r12; push %r13; push %r14; push %r15
@@ -1249,6 +1845,10 @@ pp_invoke_args_done:
     mov pp_macro_depth(%rip),%rax; imul $65536,%rax; add %rax,%rbx
     mov %rbx,-64(%rbp); movq $0,-72(%rbp)
     mov -56(%rbp),%r13
+    mov (%r13),%rdi; mov 8(%r13),%rsi
+    lea pp_region+3637248(%rip),%rdx; mov $98304,%rcx
+    call pp_hygiene
+    lea pp_region+3637248(%rip),%rcx; mov %rcx,(%r13); mov %rax,8(%r13)
     xor %r12,%r12
 pp_invoke_body_loop:
     cmp 8(%r13),%r12; jae pp_invoke_body_done

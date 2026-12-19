@@ -366,3 +366,47 @@ Speed/compile:
   counts, categories/keywords, features, workspaces,
   account system/token issuance, or read ACLs.
 - 1.0 verdict remains NOT_READY (spec ratification owed).
+
+## Macro hygiene + iterator generic chaining (2026-12-19)
+
+- Macro hygiene, both compilers: macro-introduced `let`/`mut`
+  bindings (incl. tuple/struct/variant patterns, let-else),
+  match-arm pattern bindings (incl. guards/or-patterns) and
+  closure params are gensym-renamed (`__hyg<n>_<name>`) with
+  scope-aware use renaming inside the expansion; macro
+  parameters/arguments stay caller-scoped, nested macros get
+  fresh gensyms, `$param`/strings/comments/field names/path
+  segments are not renamed. Capture regression wired
+  trilingual: macro defines `tmp`, caller `tmp` unchanged.
+  No labels exist in the language, so label hygiene is
+  vacuous. Limits: item/fn names and generic params in a
+  macro body are not renamed; capitalized bare pattern names
+  are treated as unit variants (Bangla bare names as
+  bindings); caps 384 bindings / 96 KiB body per expansion.
+  Not full Rust hygiene (no syntax-context resolution).
+- Iterator generic chaining, std trilingual: generic
+  `Item` (`VecIterOf<T>`, `MapIter<I,U>` Item=U,
+  `FilterIter<I,T>` Item=T), lazy `map`/`filter` adapters
+  (nothing runs until a terminal), method chaining
+  `iter.map(...).filter(...).fold/count/collect` on
+  RangeIter/VecIter/VecIterOf/MapIter/FilterIter, free
+  `iter_map/filter/fold/count/collect` generic over Item.
+  Map/filter snapshot-copy the receiver (original iterator
+  unchanged); terminals advance the receiver. Language
+  support both compilers: generic/projection fn types
+  `fn(T) -> U`, `fn(I::Item) -> U`, struct temporary-
+  receiver method calls (copy, no write-back), unsafe
+  `call_ptr2`/`call_ptr3`/`fn_code`/`fn_env` builtins.
+- Limits: lazy map/filter/fold word paths take one-word
+  scalar Item/result/accumulator (struct/enum/fn/ref Items
+  unsupported there; f64/f32 Vec bits not preserved, so
+  excluded from Vec-backed/collect paths). After an
+  adapter, `map` is same-type only and `fold` accumulator
+  is i64 (2-generic-param limit); type-changing map /
+  generic fold after an adapter go through the free
+  functions. No free lazy helpers; enum/scalar/ref/dyn
+  temporary receivers unsupported. Not full Rust Iterator
+  parity (no Iterator trait-default adapters, no
+  size_hint/ExactSizeIterator, no by-ref iteration).
+- Suite 1257/1257, stage2==stage3 byte-identical.
+- 1.0 verdict remains NOT_READY (spec ratification owed).

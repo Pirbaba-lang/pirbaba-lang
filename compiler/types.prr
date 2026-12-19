@@ -337,6 +337,19 @@ unsafe fn resolve_type(g: i64, t: i64, aux: i64) -> i64 {
     store64(g, 191, intern_type(g, 10, at, aaux, bt));
     return 10;
   }
+  if t == 25 {
+    // fn(P..) -> R: substitute generic placeholders inside the sig
+    let fnn: i64 = cl_sig_n(g, aux);
+    let mut fp0: i64 = 0; let mut fp1: i64 = 0; let mut fp2: i64 = 0;
+    let mut fa0: i64 = 0; let mut fa1: i64 = 0; let mut fa2: i64 = 0;
+    if fnn >= 1 { fp0 = resolve_type(g, cl_sig_p(g, aux, 0), cl_sig_paux(g, aux, 0)); fa0 = load64(g, 191); }
+    if fnn >= 2 { fp1 = resolve_type(g, cl_sig_p(g, aux, 1), cl_sig_paux(g, aux, 1)); fa1 = load64(g, 191); }
+    if fnn >= 3 { fp2 = resolve_type(g, cl_sig_p(g, aux, 2), cl_sig_paux(g, aux, 2)); fa2 = load64(g, 191); }
+    let frt: i64 = resolve_type(g, cl_sig_ret(g, aux), cl_sig_retaux(g, aux));
+    store64(g, 513, fa0); store64(g, 196, fa1); store64(g, 197, fa2); store64(g, 198, load64(g, 191));
+    store64(g, 191, cl_sig_aux(g, fnn, fp0, fp1, fp2, frt));
+    return 25;
+  }
   if t == 15 {
     let e: i64 = load64(g, 175) + aux * 64;
     let which: i64 = load64(e, 5);

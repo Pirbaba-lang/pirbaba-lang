@@ -1338,6 +1338,580 @@ unsafe fn pp_macro_def(g: i64, buf: i64, i0: i64, end: i64, is_rules: i64) -> i6
   if load64(mtab, midx * 8 + 4) == 0 { pp_die(g, 15); }
   return i;
 }
+// ---- macro hygiene: gensym-rename macro-introduced locals ----
+// Bindings (let patterns, match-arm patterns, closure params) in the
+// macro body are renamed __hyg<n>_<name> before $param substitution,
+// so argument text stays caller-scoped and body locals neither capture
+// nor collide with caller names. Scope-aware: a let binding activates
+// after its terminating ';' (RHS reads the caller name), match
+// bindings cover guard+arm, closure params cover the body block.
+// Table at st+3604480 (384 x 7q), transformed body at +32768 (96KiB).
+unsafe fn pp_hyg_kw(buf: i64, off: i64, len: i64) -> i64 {
+  if pp_is_any_kw(buf, off, len) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("match"), str_ptr("milao"), str_ptr("মেলাও")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("while"), str_ptr("jotokkhon"), str_ptr("যতক্ষণ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("true"), str_ptr("sotto"), str_ptr("সত্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("false"), str_ptr("mittha"), str_ptr("মিথ্যা")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("self"), str_ptr("ami"), str_ptr("আমি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("Self"), str_ptr("nije"), str_ptr("নিজে")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("in"), str_ptr("moddhe"), str_ptr("মধ্যে")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn pp_hyg_prev(buf: i64, i: i64) -> i64 {
+  let mut j: i64 = i - 1;
+  while j >= 0 {
+    let c: i64 = load8(buf, j);
+    if c != 32 { if c != 9 { if c != 10 { if c != 13 { return j; } } } }
+    j = j - 1;
+  }
+  return 0 - 1;
+}
+unsafe fn pp_hyg_skip_str(buf: i64, end: i64, mut i: i64) -> i64 {
+  i = i + 1;
+  while i < end {
+    let c: i64 = load8(buf, i);
+    i = i + 1;
+    if c == 92 { i = i + 1; }
+    if c == 34 { return i; }
+  }
+  return end;
+}
+unsafe fn pp_hyg_add(g: i64, tab: i64, n: i64, off: i64, len: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  let decl: i64 = load64(st, 46);
+  let pstop: i64 = load64(st, 47);
+  let active: i64 = load64(st, 48);
+  let send: i64 = load64(st, 49);
+  let mut k: i64 = 0;
+  while k < n {
+    if load64(tab, k * 7 + 3) == decl {
+      if load64(tab, k * 7 + 1) == len {
+        let mut eq: i64 = 1;
+        let mut t: i64 = 0;
+        while t < len {
+          if load8(load64(st, 45), load64(tab, k * 7) + t) != load8(load64(st, 45), off + t) { eq = 0; }
+          t = t + 1;
+        }
+        if eq == 1 { return n; }
+      }
+    }
+    k = k + 1;
+  }
+  if n >= 384 { pp_die(g, 20); }
+  store64(tab, n * 7, off);
+  store64(tab, n * 7 + 1, len);
+  store64(st, 44, load64(st, 44) + 1);
+  store64(tab, n * 7 + 2, load64(st, 44));
+  store64(tab, n * 7 + 3, decl);
+  store64(tab, n * 7 + 4, pstop);
+  store64(tab, n * 7 + 5, active);
+  store64(tab, n * 7 + 6, send);
+  return n + 1;
+}
+unsafe fn pp_hyg_pattern(g: i64, buf: i64, start: i64, stop: i64, tab: i64, mut n: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  store64(st, 47, stop);
+  let mut i: i64 = start;
+  while i < stop {
+    let c: i64 = load8(buf, i);
+    if c == 34 { i = pp_hyg_skip_str(buf, stop, i); }
+    if c != 34 {
+      if c == 36 { i = pp_ident_end(buf, stop, i + 1); }
+      if c != 36 {
+        let e: i64 = pp_ident_end(buf, stop, i);
+        if e > i {
+          let mut bind: i64 = 1;
+          if c >= 48 { if c <= 57 { bind = 0; } }
+          if c == 224 { if i + 2 < stop { if load8(buf, i + 1) == 167 { if load8(buf, i + 2) >= 166 { if load8(buf, i + 2) <= 175 { bind = 0; } } } } }
+          if pp_hyg_kw(buf, i, e - i) == 1 { bind = 0; }
+          if c >= 65 { if c <= 90 { bind = 0; } }
+          let pv: i64 = pp_hyg_prev(buf, i);
+          if pv >= start {
+            if load8(buf, pv) == 46 { bind = 0; }
+            if load8(buf, pv) == 58 { bind = 0; }
+            if load8(buf, pv) == 36 { bind = 0; }
+          }
+          let nx: i64 = pp_skip_ws(buf, stop, e);
+          if nx < stop {
+            if load8(buf, nx) == 40 { bind = 0; }
+            if load8(buf, nx) == 33 { bind = 0; }
+            if load8(buf, nx) == 58 {
+              if nx + 1 < stop {
+                if load8(buf, nx + 1) == 58 { bind = 0; }
+                if load8(buf, nx + 1) != 58 { bind = 0; }
+              }
+            }
+          }
+          if bind == 1 { n = pp_hyg_add(g, tab, n, i, e - i); }
+          i = e;
+        }
+        if e == i { i = i + 1; }
+      }
+    }
+  }
+  return n;
+}
+unsafe fn pp_hyg_scope_end(buf: i64, blen: i64, start: i64, brace: i64) -> i64 {
+  let mut depth: i64 = brace;
+  let mut i: i64 = start;
+  while i < blen {
+    let c: i64 = load8(buf, i);
+    if c == 34 { i = pp_hyg_skip_str(buf, blen, i); }
+    if c != 34 {
+      if c == 123 { depth = depth + 1; }
+      if c == 125 {
+        depth = depth - 1;
+        if depth < brace { return i; }
+      }
+      i = i + 1;
+    }
+  }
+  return blen;
+}
+unsafe fn pp_hyg_let_active(buf: i64, blen: i64, start: i64) -> i64 {
+  let mut bd: i64 = 0;
+  let mut pd: i64 = 0;
+  let mut kd: i64 = 0;
+  let mut i: i64 = start;
+  while i < blen {
+    let c: i64 = load8(buf, i);
+    if c == 34 { i = pp_hyg_skip_str(buf, blen, i); }
+    if c != 34 {
+      if c == 123 { bd = bd + 1; }
+      if c == 125 { if bd == 0 { return i; } bd = bd - 1; }
+      if c == 40 { pd = pd + 1; }
+      if c == 41 { pd = pd - 1; }
+      if c == 91 { kd = kd + 1; }
+      if c == 93 { kd = kd - 1; }
+      if c == 59 { if bd == 0 { if pd == 0 { if kd == 0 { return i + 1; } } } }
+      i = i + 1;
+    }
+  }
+  return blen;
+}
+unsafe fn pp_hyg_collect(g: i64, buf: i64, blen: i64, tab: i64) -> i64 {
+  let mut n: i64 = 0;
+  let mut brace: i64 = 0;
+  let mut i: i64 = 0;
+  while i < blen {
+    let c: i64 = load8(buf, i);
+    let mut adv: i64 = 0;
+    if c == 34 { i = pp_hyg_skip_str(buf, blen, i); adv = 1; }
+    if adv == 0 {
+      if c == 47 {
+        if i + 1 < blen {
+          if load8(buf, i + 1) == 47 {
+            while i < blen { if load8(buf, i) == 10 { i = blen; } if i < blen { i = i + 1; } }
+            adv = 1;
+          }
+        }
+      }
+    }
+    if adv == 0 {
+      if c == 123 { brace = brace + 1; i = i + 1; adv = 1; }
+      if c == 125 { brace = brace - 1; i = i + 1; adv = 1; }
+    }
+    if adv == 0 {
+      let e: i64 = pp_ident_end(buf, blen, i);
+      if e > i {
+        if pp_kw3(buf, i, e - i, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")) == 1 {
+          let mut ps: i64 = pp_skip_ws(buf, blen, e);
+          let me: i64 = pp_ident_end(buf, blen, ps);
+          if pp_kw3(buf, ps, me - ps, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { ps = pp_skip_ws(buf, blen, me); }
+          let mut stop: i64 = ps;
+          let mut bd: i64 = 0;
+          let mut pd: i64 = 0;
+          let mut kd: i64 = 0;
+          let mut go: i64 = 1;
+          while go == 1 {
+            if stop >= blen { go = 0; }
+            if go == 1 {
+              let d: i64 = load8(buf, stop);
+              if d == 34 { stop = pp_hyg_skip_str(buf, blen, stop); }
+              if d != 34 {
+                if bd == 0 { if pd == 0 { if kd == 0 {
+                  if d == 61 {
+                    let mut eq2: i64 = 0;
+                    if stop + 1 < blen { if load8(buf, stop + 1) == 61 { eq2 = 1; } if load8(buf, stop + 1) == 62 { eq2 = 1; } }
+                    if eq2 == 0 { go = 0; }
+                  }
+                  if d == 58 {
+                    let mut cc: i64 = 0;
+                    if stop + 1 < blen { if load8(buf, stop + 1) == 58 { cc = 1; } }
+                    if cc == 0 { go = 0; }
+                  }
+                  if d == 59 { go = 0; }
+                } } }
+                if go == 1 {
+                  if d == 123 { bd = bd + 1; }
+                  if d == 125 { bd = bd - 1; }
+                  if d == 40 { pd = pd + 1; }
+                  if d == 41 { pd = pd - 1; }
+                  if d == 91 { kd = kd + 1; }
+                  if d == 93 { kd = kd - 1; }
+                  stop = stop + 1;
+                }
+              }
+            }
+          }
+          let st: i64 = load64(g, 407);
+          store64(st, 46, ps);
+          store64(st, 48, pp_hyg_let_active(buf, blen, ps));
+          store64(st, 49, pp_hyg_scope_end(buf, blen, i, brace));
+          n = pp_hyg_pattern(g, buf, ps, stop, tab, n);
+        }
+        if pp_kw3(buf, i, e - i, str_ptr("match"), str_ptr("milao"), str_ptr("মেলাও")) == 1 {
+          let mut j: i64 = e;
+          let mut pd: i64 = 0;
+          let mut kd: i64 = 0;
+          let mut mbrace: i64 = 0 - 1;
+          while j < blen {
+            if mbrace >= 0 { j = blen; }
+            if j < blen {
+              let d: i64 = load8(buf, j);
+              if d == 34 { j = pp_hyg_skip_str(buf, blen, j); }
+              if d != 34 {
+                if d == 40 { pd = pd + 1; }
+                if d == 41 { pd = pd - 1; }
+                if d == 91 { kd = kd + 1; }
+                if d == 93 { kd = kd - 1; }
+                if d == 123 { if pd == 0 { if kd == 0 { mbrace = j; } } }
+                j = j + 1;
+              }
+            }
+          }
+          if mbrace >= 0 {
+            let mend: i64 = pp_balanced(g, buf, blen, mbrace, 123, 15);
+            let mut arm: i64 = pp_skip_ws(buf, mend, mbrace + 1);
+            while arm < mend - 1 {
+              let mut arrow: i64 = arm;
+              let mut bd: i64 = 1;
+              let mut pd2: i64 = 0;
+              let mut kd2: i64 = 0;
+              let mut found: i64 = 0;
+              while arrow < mend {
+                if found == 1 { arrow = mend; }
+                if arrow < mend {
+                  let d: i64 = load8(buf, arrow);
+                  if d == 34 { arrow = pp_hyg_skip_str(buf, mend, arrow); }
+                  if d != 34 {
+                    if d == 61 {
+                      if bd == 1 { if pd2 == 0 { if kd2 == 0 {
+                        if arrow + 1 < mend { if load8(buf, arrow + 1) == 62 { found = 1; } }
+                      } } }
+                    }
+                    if found == 0 {
+                      if d == 123 { bd = bd + 1; }
+                      if d == 125 { bd = bd - 1; }
+                      if d == 40 { pd2 = pd2 + 1; }
+                      if d == 41 { pd2 = pd2 - 1; }
+                      if d == 91 { kd2 = kd2 + 1; }
+                      if d == 93 { kd2 = kd2 - 1; }
+                      arrow = arrow + 1;
+                    }
+                  }
+                }
+              }
+              if found == 0 { arm = mend; }
+              if found == 1 {
+                let mut pstop: i64 = arrow;
+                let mut q: i64 = arm;
+                let mut bd3: i64 = 1;
+                let mut pd3: i64 = 0;
+                while q < arrow {
+                  let d: i64 = load8(buf, q);
+                  if d == 34 { q = pp_hyg_skip_str(buf, arrow, q); }
+                  if d != 34 {
+                    let qe: i64 = pp_ident_end(buf, arrow, q);
+                    if qe > q {
+                      if bd3 == 1 { if pd3 == 0 {
+                        if pp_kw3(buf, q, qe - q, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")) == 1 { if pstop == arrow { pstop = q; } }
+                      } }
+                      q = qe;
+                    }
+                    if qe == q {
+                      if d == 123 { bd3 = bd3 + 1; }
+                      if d == 125 { bd3 = bd3 - 1; }
+                      if d == 40 { pd3 = pd3 + 1; }
+                      if d == 41 { pd3 = pd3 - 1; }
+                      q = q + 1;
+                    }
+                  }
+                }
+                let mut aend: i64 = pp_skip_ws(buf, mend, arrow + 2);
+                if aend < mend {
+                  if load8(buf, aend) == 123 { aend = pp_balanced(g, buf, blen, aend, 123, 15); }
+                  if load8(buf, pp_skip_ws(buf, mend, arrow + 2)) != 123 {
+                    let mut bd4: i64 = 1;
+                    let mut pd4: i64 = 0;
+                    while aend < mend {
+                      let d: i64 = load8(buf, aend);
+                      if d == 44 { if bd4 == 1 { if pd4 == 0 { aend = mend; } } }
+                      if aend < mend {
+                        if d == 123 { bd4 = bd4 + 1; }
+                        if d == 125 { bd4 = bd4 - 1; }
+                        if d == 40 { pd4 = pd4 + 1; }
+                        if d == 41 { pd4 = pd4 - 1; }
+                        aend = aend + 1;
+                      }
+                    }
+                  }
+                }
+                let st: i64 = load64(g, 407);
+                store64(st, 46, arm);
+                store64(st, 48, arm);
+                store64(st, 49, aend);
+                n = pp_hyg_pattern(g, buf, arm, pstop, tab, n);
+                arm = pp_skip_ws(buf, mend, aend);
+                if arm < mend { if load8(buf, arm) == 44 { arm = pp_skip_ws(buf, mend, arm + 1); } }
+              }
+            }
+          }
+        }
+        i = e;
+        adv = 1;
+      }
+    }
+    if adv == 0 {
+      if c == 124 {
+        let pv: i64 = pp_hyg_prev(buf, i);
+        let mut ok: i64 = 0;
+        if pv < 0 { ok = 1; }
+        if pv >= 0 {
+          let pc: i64 = load8(buf, pv);
+          if pc == 40 { ok = 1; }
+          if pc == 44 { ok = 1; }
+          if pc == 61 { ok = 1; }
+          if pc == 59 { ok = 1; }
+          if pc == 58 { ok = 1; }
+          if pc == 33 { ok = 1; }
+          if pc == 91 { ok = 1; }
+          if pc == 123 { ok = 1; }
+          if pc == 62 { ok = 1; }
+        }
+        if i + 1 < blen { if load8(buf, i + 1) == 124 { ok = 0; } if load8(buf, i + 1) == 61 { ok = 0; } }
+        if ok == 1 {
+          let mut j: i64 = i + 1;
+          let mut close: i64 = 0 - 1;
+          while j < blen {
+            if close >= 0 { j = blen; }
+            if j < blen {
+              let d: i64 = load8(buf, j);
+              if d == 124 { close = j; }
+              if d == 123 { j = blen; }
+              if d == 59 { j = blen; }
+              if j < blen { if close < 0 { j = j + 1; } }
+            }
+          }
+          if close > i {
+            let mut body_brace: i64 = 0 - 1;
+            let mut q: i64 = close + 1;
+            while q < blen {
+              if body_brace >= 0 { q = blen; }
+              if q < blen {
+                if load8(buf, q) == 123 { body_brace = q; }
+                if load8(buf, q) == 59 { q = blen; }
+                if q < blen { if body_brace < 0 { q = q + 1; } }
+              }
+            }
+            if body_brace >= 0 {
+              let bend: i64 = pp_balanced(g, buf, blen, body_brace, 123, 15);
+              let st: i64 = load64(g, 407);
+              store64(st, 46, i + 1);
+              store64(st, 47, close);
+              store64(st, 48, body_brace);
+              store64(st, 49, bend);
+              let mut seg_colon: i64 = 0;
+              let mut p: i64 = i + 1;
+              while p < close {
+                let d: i64 = load8(buf, p);
+                if d == 44 { seg_colon = 0; p = p + 1; }
+                if d == 58 { seg_colon = 1; p = p + 1; }
+                if d != 44 { if d != 58 {
+                  let pe: i64 = pp_ident_end(buf, close, p);
+                  if pe > p {
+                    if seg_colon == 0 {
+                      if pp_hyg_kw(buf, p, pe - p) == 0 {
+                        if d < 65 { n = pp_hyg_add(g, tab, n, p, pe - p); }
+                        if d > 90 { n = pp_hyg_add(g, tab, n, p, pe - p); }
+                      }
+                    }
+                    p = pe;
+                  }
+                  if pe == p { p = p + 1; }
+                } }
+              }
+            }
+          }
+        }
+        i = i + 1;
+        adv = 1;
+      }
+    }
+    if adv == 0 { i = i + 1; }
+  }
+  return n;
+}
+unsafe fn pp_hygiene(g: i64, buf: i64, blen: i64, out: i64, cap: i64) -> i64 {
+  let st: i64 = load64(g, 407);
+  if blen > 98304 { pp_die(g, 20); }
+  store64(st, 45, buf);
+  let tab: i64 = st + 3604480;
+  let n: i64 = pp_hyg_collect(g, buf, blen, tab);
+  let mut olen: i64 = 0;
+  let mut i: i64 = 0;
+  while i < blen {
+    let c: i64 = load8(buf, i);
+    let mut adv: i64 = 0;
+    if c == 34 {
+      let e: i64 = pp_hyg_skip_str(buf, blen, i);
+      let mut t: i64 = i;
+      while t < e {
+        if olen >= cap { pp_die(g, 20); }
+        store8(out, olen, load8(buf, t));
+        olen = olen + 1;
+        t = t + 1;
+      }
+      i = e;
+      adv = 1;
+    }
+    if adv == 0 {
+      if c == 36 {
+        let e: i64 = pp_ident_end(buf, blen, i + 1);
+        let mut t: i64 = i;
+        while t < e {
+          if olen >= cap { pp_die(g, 20); }
+          store8(out, olen, load8(buf, t));
+          olen = olen + 1;
+          t = t + 1;
+        }
+        if e == i + 1 {
+          if olen >= cap { pp_die(g, 20); }
+          store8(out, olen, c);
+          olen = olen + 1;
+          i = i + 1;
+        }
+        if e > i + 1 { i = e; }
+        adv = 1;
+      }
+    }
+    if adv == 0 {
+      let mut e: i64 = pp_ident_end(buf, blen, i);
+      if e > i { if c >= 48 { if c <= 57 { e = i; } } }
+      if e > i { if c == 224 { if i + 2 < blen { if load8(buf, i + 1) == 167 { if load8(buf, i + 2) >= 166 { if load8(buf, i + 2) <= 175 { e = i; } } } } } }
+      if e > i {
+        let mut best: i64 = 0 - 1;
+        let mut skip: i64 = 0;
+        let pv: i64 = pp_hyg_prev(buf, i);
+        if pv >= 0 {
+          if load8(buf, pv) == 46 { skip = 1; }
+          if load8(buf, pv) == 58 {
+            if pv >= 1 { if load8(buf, pv - 1) == 58 { skip = 1; } }
+          }
+        }
+        let nx: i64 = pp_skip_ws(buf, blen, e);
+        if nx < blen {
+          if load8(buf, nx) == 33 {
+            let nn: i64 = pp_skip_ws(buf, blen, nx + 1);
+            if nn < blen { if load8(buf, nn) == 40 { skip = 1; } }
+          }
+          if load8(buf, nx) == 58 {
+            if nx + 1 < blen {
+              if load8(buf, nx + 1) == 58 { skip = 1; }
+              if load8(buf, nx + 1) != 58 {
+                if pv >= 0 {
+                  if load8(buf, pv) == 123 { skip = 1; }
+                  if load8(buf, pv) == 44 { skip = 1; }
+                }
+              }
+            }
+          }
+        }
+        if skip == 0 {
+          let mut k: i64 = 0;
+          while k < n {
+            if load64(tab, k * 7 + 1) == e - i {
+              let mut eq: i64 = 1;
+              let mut t: i64 = 0;
+              while t < e - i {
+                if load8(buf, load64(tab, k * 7) + t) != load8(buf, i + t) { eq = 0; }
+                t = t + 1;
+              }
+              if eq == 1 {
+                let mut inscope: i64 = 0;
+                if i >= load64(tab, k * 7 + 3) { if i < load64(tab, k * 7 + 4) { inscope = 1; } }
+                if i >= load64(tab, k * 7 + 5) { if i < load64(tab, k * 7 + 6) { inscope = 1; } }
+                if inscope == 1 {
+                  if best < 0 { best = k; }
+                  if best >= 0 {
+                    if load64(tab, k * 7 + 3) > load64(tab, best * 7 + 3) { best = k; }
+                    if load64(tab, k * 7 + 3) == load64(tab, best * 7 + 3) {
+                      if load64(tab, k * 7 + 6) < load64(tab, best * 7 + 6) { best = k; }
+                    }
+                  }
+                }
+              }
+            }
+            k = k + 1;
+          }
+        }
+        if best >= 0 {
+          let pre: i64 = str_ptr("__hyg");
+          let mut t: i64 = 0;
+          while load8(pre, t) != 0 {
+            if olen >= cap { pp_die(g, 20); }
+            store8(out, olen, load8(pre, t));
+            olen = olen + 1;
+            t = t + 1;
+          }
+          let mut num: i64 = load64(tab, best * 7 + 2);
+          let mut digits: i64 = 0;
+          let mut m: i64 = num;
+          while m >= 10 { m = m / 10; digits = digits + 1; }
+          let mut div: i64 = 1;
+          let mut dd: i64 = 0;
+          while dd < digits { div = div * 10; dd = dd + 1; }
+          while div >= 1 {
+            if olen >= cap { pp_die(g, 20); }
+            store8(out, olen, 48 + num / div % 10);
+            olen = olen + 1;
+            div = div / 10;
+          }
+          if olen >= cap { pp_die(g, 20); }
+          store8(out, olen, 95);
+          olen = olen + 1;
+        }
+        let mut t: i64 = i;
+        while t < e {
+          if olen >= cap { pp_die(g, 20); }
+          store8(out, olen, load8(buf, t));
+          olen = olen + 1;
+          t = t + 1;
+        }
+        i = e;
+        adv = 1;
+      }
+    }
+    if adv == 0 {
+      if olen >= cap { pp_die(g, 20); }
+      store8(out, olen, c);
+      olen = olen + 1;
+      i = i + 1;
+    }
+  }
+  return olen;
+}
 unsafe fn pp_macro_invoke(g: i64, buf: i64, ns: i64, ne: i64, end: i64) -> i64 {
   let st: i64 = load64(g, 407);
   let midx: i64 = pp_find_macro(g, buf, ns, ne - ns);
@@ -1411,8 +1985,11 @@ unsafe fn pp_macro_invoke(g: i64, buf: i64, ns: i64, ne: i64, end: i64) -> i64 {
   let depth: i64 = load64(st, 9);
   let tmp: i64 = st + 1310720 + depth * 65536;
   let mut tlen: i64 = 0;
-  let body: i64 = load64(atab, arm * 12 + 1);
-  let blen: i64 = load64(atab, arm * 12 + 2);
+  let mut body: i64 = load64(atab, arm * 12 + 1);
+  let mut blen: i64 = load64(atab, arm * 12 + 2);
+  let hyg_out: i64 = st + 3604480 + 32768;
+  blen = pp_hygiene(g, body, blen, hyg_out, 98304);
+  body = hyg_out;
   let mut b: i64 = 0;
   while b < blen {
     let c: i64 = load8(body, b);

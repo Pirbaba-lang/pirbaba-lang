@@ -1,0 +1,23 @@
+macro add_tmp { ($e) => { let tmp: i64 = 10; $e = tmp + $e } }
+macro inner { ($e) => { let tmp: i64 = 3; $e = tmp + $e } }
+macro outer { ($e) => { let tmp: i64 = 10; inner!($e); $e = tmp + $e } }
+macro match_tmp { ($e) => { let o: Option<i64> = Some(7); match o { Some(tmp) => { $e = tmp + $e; } None => { $e = 0; } } } }
+macro tuple_tmp { ($e) => { let (tmp, other) = (4, 5); $e = tmp + other + $e } }
+macro closure_tmp { ($e) => { let f = |tmp: i64| -> i64 { return tmp + 1; }; $e = f($e) } }
+macro shadow_tmp { ($e) => { let tmp: i64 = 1; if true { let tmp: i64 = 20; $e = tmp + $e; } $e = tmp + $e } }
+fn main() -> i64 {
+  let tmp: i64 = 32;
+  let mut a: i64 = tmp;
+  add_tmp!(a);
+  let mut b: i64 = 0;
+  outer!(b);
+  let mut c: i64 = 0;
+  match_tmp!(c)
+  let mut d: i64 = 0;
+  tuple_tmp!(d);
+  let mut e: i64 = 41;
+  closure_tmp!(e);
+  let mut f: i64 = 0;
+  shadow_tmp!(f);
+  return a + b + c + d + e + f + tmp - 124;
+}

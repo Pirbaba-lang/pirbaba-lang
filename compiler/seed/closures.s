@@ -49,7 +49,9 @@ sig_ret: # rdi aux -> rax kind
 sig_retaux: # rdi aux -> rax aux
     call sig_pool; mov 48(%rax),%rax; ret
 sig_kind_ok: # rax kind -> rax 1/0 (scalar or reference)
-    cmp $1,%rax; je 1f; cmp $2,%rax; je 1f; cmp $28,%rax; je 1f
+    cmp $13,%rax; je 1f; cmp $14,%rax; je 1f; cmp $33,%rax; je 1f; cmp $34,%rax; je 1f; cmp $35,%rax; je 1f
+    cmp $45,%rax; jb 2f; cmp $55,%rax; jbe 1f
+2:  cmp $1,%rax; je 1f; cmp $2,%rax; je 1f; cmp $28,%rax; je 1f
     cmp $4,%rax; je 1f; cmp $5,%rax; je 1f
     cmp $26,%rax; je 1f; cmp $27,%rax; je 1f
     cmp $29,%rax; je 1f; cmp $30,%rax; je 1f

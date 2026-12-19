@@ -451,6 +451,13 @@ idir_as_gpr:
     lea -1024(%rbp),%rcx; mov (%rcx,%rbx,8),%rax; sub $4992,%rax; call emit_xmm_reg
     lea s_nl(%rip),%rsi; call emits; jmp idir_an
 idir_as_plain:
+    mov -8(%rbp),%rcx; cmpq $23,32(%rcx,%rbx,8); jne idir_as_plain1
+    lea -672(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
+    push %rbx; call emit_load2; pop %rbx
+    lea -1024(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
+    mov $23,%rcx; mov -8(%rbp),%rdx; mov 88(%rdx,%rbx,8),%rdi
+    push %rbx; call emit_store_typed; pop %rbx; jmp idir_an
+idir_as_plain1:
     lea s_mov(%rip),%rsi; call emits
     lea -672(%rbp),%rcx; mov (%rcx,%rbx,8),%rax; call emit_var_operand
     lea -1024(%rbp),%rcx; cmpq $6,(%rcx,%rbx,8); ja idir_as2
@@ -683,6 +690,15 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     cmpq $0,gen_explicit(%rip); je 974f
     mov 280(%rax),%rax; mov %rax,subst_n(%rip)
     sub exp_offset(%rip),%rax; cmp exp_n(%rip),%rax; jne die_type
+    xor %rbx,%rbx
+exp_subst_loop: cmp exp_n(%rip),%rbx; jae exp_subst_done
+    lea exp_kind(%rip),%rcx; mov (%rcx,%rbx,8),%rdi
+    lea exp_aux(%rip),%rcx; mov (%rcx,%rbx,8),%rsi
+    push %rbx; call subst_type; pop %rbx
+    lea exp_kind(%rip),%rcx; mov %rax,(%rcx,%rbx,8)
+    lea exp_aux(%rip),%rcx; mov %rdx,(%rcx,%rbx,8)
+    inc %rbx; jmp exp_subst_loop
+exp_subst_done:
     xor %rbx,%rbx
 978: cmp $4,%rbx; jae 979f
     lea subst_kind(%rip),%rcx; movq $0,(%rcx,%rbx,8)
@@ -1168,7 +1184,7 @@ do_catch: # kw101 catch_unwind/panik_dhoro/প্যানিক_ধরো(f); n
     call emit_preserve29
     call parse_expr
     cmpq $23,expr_type(%rip); jne die_type
-    mov expr_aux(%rip),%rax; and $3,%rax; jnz die_type
+    mov expr_aux(%rip),%rdi; call sig_n; test %rax,%rax; jnz die_type
     mov expr_aux(%rip),%rdi; call sig_ret; cmp $1,%rax; jne die_type
     mov $41,%rdi; call expectc
     mov -8(%rbp),%rdi; call move_or_copy
@@ -1214,7 +1230,10 @@ do_builtin25: # rax kwid 59 type_words / 60 ref_addr / 61 cast; name on stack
     movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     leave; add $16,%rsp; ret
-61: cmpq $1,-16(%rbp); je 62f; cmpq $2,-16(%rbp); je 62f; cmpq $28,-16(%rbp); je 62f
+61: cmpq $13,-16(%rbp); jne 611f
+    mov -16(%rbp),%rdi; mov -24(%rbp),%rsi; call subst_type
+    mov %rax,-16(%rbp); mov %rdx,-24(%rbp)
+611: cmpq $1,-16(%rbp); je 62f; cmpq $2,-16(%rbp); je 62f; cmpq $28,-16(%rbp); je 62f
     cmpq $36,-16(%rbp); je 62f; cmpq $37,-16(%rbp); je 62f
     cmpq $38,-16(%rbp); jb die_type; cmpq $48,-16(%rbp); ja die_type
 62: movq $0,hint_kind(%rip)
@@ -1222,6 +1241,13 @@ do_builtin25: # rax kwid 59 type_words / 60 ref_addr / 61 cast; name on stack
     mov expr_type(%rip),%rax; mov %rax,-40(%rbp)
     mov expr_aux(%rip),%rax; mov %rax,-56(%rbp)
     mov $41,%rdi; call expectc
+    cmpq $33,-40(%rbp); je cast_proj
+    cmpq $34,-40(%rbp); je cast_proj
+    cmpq $35,-40(%rbp); jne cast_noproj
+cast_proj: # projection source: resolve to concrete kind
+    mov -40(%rbp),%rdi; mov -56(%rbp),%rsi; call subst_type
+    mov %rax,-40(%rbp); mov %rdx,-56(%rbp)
+cast_noproj:
     cmpq $36,-16(%rbp); je cast_ptr
     cmpq $37,-16(%rbp); je cast_ptr
     cmpq $36,-40(%rbp); je cast_ptr
@@ -1402,6 +1428,7 @@ parse_turbofish_types: # pos at '::<' -> exp_*, gen_explicit=1, pos after '>'
     cmp $8,%rax; je 2f; cmp $28,%rax; je 2f
     cmp $6,%rax; je 2f; cmp $7,%rax; je 2f; cmp $33,%rax; je 2f
     cmp $36,%rax; je 2f; cmp $37,%rax; je 2f
+    cmp $13,%rax; je 2f; cmp $14,%rax; je 2f
     push %rax; call is_ref_type; test %rax,%rax; pop %rax; jz die_type
 2:  mov exp_n(%rip),%rcx
     lea exp_kind(%rip),%rdx; mov %rax,(%rdx,%rcx,8)
@@ -1693,11 +1720,15 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     mov $40,%rdi; call expectc
     cmpq $24,-8(%rbp); jne 20f; cmpq $5,regcount(%rip); jbe 20f
     lea s_push_r11(%rip),%rsi; call emits
-20: cmpq $51,-8(%rbp); je bi_fnaddr
+20: cmpq $109,-8(%rbp); je bi_fnword
+    cmpq $110,-8(%rbp); je bi_fnword
+    cmpq $51,-8(%rbp); je bi_fnaddr
     cmpq $53,-8(%rbp); je bi_pause
     cmpq $54,-8(%rbp); je bi_fence
     cmpq $45,-8(%rbp); je bi_preserve
     cmpq $52,-8(%rbp); je bi_preserve
+    cmpq $108,-8(%rbp); je bi_preserve
+    cmpq $111,-8(%rbp); je bi_preserve
     cmpq $56,-8(%rbp); jne 201f
 bi_preserve:
     cmpq $4,regcount(%rip); jbe 202f
@@ -1716,7 +1747,8 @@ bi_preserve:
 13: cmpq $55,-8(%rbp); jne 14f; movq $1,-16(%rbp); jmp 2f
 14: cmpq $47,-8(%rbp); je 11f; cmpq $48,-8(%rbp); je 11f
     cmpq $50,-8(%rbp); je 11f; cmpq $56,-8(%rbp); je 11f
-    cmpq $46,-8(%rbp); je bi_direct; cmpq $52,-8(%rbp); je 2f
+    cmpq $111,-8(%rbp); jne 141f; movq $4,-16(%rbp); jmp 2f
+141: cmpq $46,-8(%rbp); je bi_direct; cmpq $52,-8(%rbp); je 2f; cmpq $108,-8(%rbp); je 11f
 15: cmpq $38,-8(%rbp); je 11f
     cmpq $26,-8(%rbp); je 11f; cmpq $28,-8(%rbp); jne bi_direct
 11: movq $3,-16(%rbp)
@@ -1981,7 +2013,15 @@ bi_tail_idx:
     lea s_bi_call_ptr_pops(%rip),%rsi; call emits
     call emit_xmm_spill; lea s_call_rcx(%rip),%rsi; call emits; call emit_xmm_restore
     jmp bi_restore
-79: cmpq $55,-8(%rbp); jne 80f
+79: cmpq $108,-8(%rbp); jne 792f
+    lea s_bi_call_ptr2_pops(%rip),%rsi; call emits
+    call emit_xmm_spill; lea s_call_rcx(%rip),%rsi; call emits; call emit_xmm_restore
+    jmp bi_restore
+792: cmpq $111,-8(%rbp); jne 791f
+    lea s_bi_call_ptr3_pops(%rip),%rsi; call emits
+    call emit_xmm_spill; lea s_call_rcx(%rip),%rsi; call emits; call emit_xmm_restore
+    jmp bi_restore
+791: cmpq $55,-8(%rbp); jne 80f
     lea s_pop_rcx(%rip),%rsi; call emits; lea s_mov_rcx_rax(%rip),%rsi; call emits
     lea s_bi_runtime_cell(%rip),%rsi; call emits; jmp 9f
 80: cmpq $56,-8(%rbp); jne 81f; lea s_bi_clone(%rip),%rsi; call emits; jmp bi_restore
@@ -1999,6 +2039,11 @@ bi_restore:
     lea s_pop_r11(%rip),%rsi; call emits
 82: cmpq $4,regcount(%rip); jbe 9f
     lea s_pop_r10(%rip),%rsi; call emits; jmp 9f
+bi_fnword: # fn_code(f) / fn_env(f): fat fn value words
+    call parse_expr; cmpq $23,expr_type(%rip); jne die_type
+    mov $41,%rdi; call expectc
+    cmpq $110,-8(%rbp); jne 9f
+    lea s_mov_rdx_rax(%rip),%rsi; call emits; jmp 9f
 bi_pause:
     mov $41,%rdi; call expectc
     lea s_bi_pause(%rip),%rsi; call emits; jmp 9f
@@ -2338,6 +2383,17 @@ pp_k_\name\()_bn: .asciz "\bn"
     PPKWS feature, "feature", "baisishtya", "বৈশিষ্ট্য"
     PPKWS panic, "panic", "panik", "প্যানিক"
     PPKWS catch_unwind, "catch_unwind", "panik_dhoro", "প্যানিক_ধরো"
+    PPKWS match, "match", "milao", "মেলাও"
+    PPKWS some, "Some", "kichu", "কিছু"
+    PPKWS none, "None", "nei", "নেই"
+    PPKWS ok, "Ok", "thik", "ঠিক"
+    PPKWS err, "Err", "bhul", "ভুল"
+    PPKWS self_kw, "self", "ami", "আমি"
+    PPKWS self_t, "Self", "nije", "নিজে"
+    PPKWS move, "move", "sorano", "সরানো"
+    PPKWS for, "for", "jonno", "জন্য"
+    PPKWS in, "in", "moddhe", "মধ্যে"
+pp_s_hyg_pre: .asciz "__hyg"
 pp_k_linux: .asciz "linux"
 pp_k_windows: .asciz "windows"
 pp_k_macos: .asciz "macos"

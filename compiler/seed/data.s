@@ -21,6 +21,9 @@ s_bi_atomic_add: .asciz " pop %rdx\n pop %rcx\n pop %rax\n lock xadd %rdx,(%rax,
 s_bi_atomic_cas: .asciz " pop %r8\n pop %rax\n pop %rcx\n pop %rsi\n lock cmpxchg %r8,(%rsi,%rcx,8)\n"
 s_bi_call_ptr: .asciz " pop %rdi\n pop %rcx\n call *%rcx\n"
 s_bi_call_ptr_pops: .asciz " pop %rdi\n pop %rcx\n"
+s_temp_recv_name: .asciz "__pir_temp_recv"
+s_bi_call_ptr2_pops: .asciz " pop %rsi\n pop %rdi\n pop %rcx\n"
+s_bi_call_ptr3_pops: .asciz " pop %rdx\n pop %rsi\n pop %rdi\n pop %rcx\n"
 s_call_rcx: .asciz " call *%rcx\n"
 s_bi_runtime_cell: .asciz " lea __runtime_cells(%rip),%rcx\n lea (%rcx,%rax,8),%rax\n"
 s_bi_clone: .asciz " pop %r9\n pop %rsi\n pop %r8\n mov $2952960,%rdi\n lea 56(%r8),%r10\n xor %rdx,%rdx\n mov $56,%rax\n syscall\n test %rax,%rax\n jne 1f\n mov %r8,%rdi\n call *%r9\n mov $60,%rax\n xor %rdi,%rdi\n syscall\n1:\n"
@@ -379,6 +382,7 @@ s_rbp_rax: .asciz "(%rbp),%rax\n"
 s_movstore: .asciz " mov %rax,-"
 s_movload: .asciz " mov -"
 s_push: .asciz " push %rax\n"
+s_push_rcx: .asciz " push %rcx\n"
 s_push_rdx: .asciz " push %rdx\n"
 s_pop_rdx: .asciz " pop %rdx\n"
 s_pop_rax: .asciz " pop %rax\n"; s_pop_pre: .asciz " pop "
@@ -927,6 +931,18 @@ kw106_2: .byte 224,166,172,224,166,190,224,166,155,224,166,190,224,166,135,224,1
 kw107_0: .byte 115,101,108,101,99,116,52
 kw107_1: .byte 98,97,99,104,97,105,52
 kw107_2: .byte 224,166,172,224,166,190,224,166,155,224,166,190,224,166,135,224,167,170
+kw108_0: .byte 99,97,108,108,95,112,116,114,50
+kw108_1: .byte 116,104,105,107,97,110,97,95,100,97,107,111,50
+kw108_2: .byte 224,166,160,224,166,191,224,166,149,224,166,190,224,166,168,224,166,190,95,224,166,161,224,166,190,224,166,149,224,167,139,224,167,168
+kw109_0: .byte 102,110,95,99,111,100,101
+kw109_1: .byte 107,97,106,95,99,111,100,101
+kw109_2: .byte 224,166,149,224,166,190,224,166,156,95,224,166,149,224,167,139,224,166,161
+kw110_0: .byte 102,110,95,101,110,118
+kw110_1: .byte 107,97,106,95,112,111,114,105,98,101,115,104
+kw110_2: .byte 224,166,149,224,166,190,224,166,156,95,224,166,170,224,166,176,224,166,191,224,166,172,224,167,135,224,166,182
+kw111_0: .byte 99,97,108,108,95,112,116,114,51
+kw111_1: .byte 116,104,105,107,97,110,97,95,100,97,107,111,51
+kw111_2: .byte 224,166,160,224,166,191,224,166,149,224,166,190,224,166,168,224,166,190,95,224,166,161,224,166,190,224,166,149,224,167,139,224,167,169
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1249,6 +1265,18 @@ kwtab:
  .quad kw107_0,7,107
  .quad kw107_1,7,107
  .quad kw107_2,18,107
+ .quad kw108_0,9,108
+ .quad kw108_1,13,108
+ .quad kw108_2,34,108
+ .quad kw109_0,7,109
+ .quad kw109_1,8,109
+ .quad kw109_2,19,109
+ .quad kw110_0,6,110
+ .quad kw110_1,12,110
+ .quad kw110_2,28,110
+ .quad kw111_0,9,111
+ .quad kw111_1,13,111
+ .quad kw111_2,34,111
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0
@@ -1289,6 +1317,7 @@ poolcount: .quad 0; typepool: .skip 512*64
 intern_x1: .quad 0; intern_x2: .quad 0; for_lt_depth: .quad 0
 sig_in_n: .quad 0; sig_in_kinds: .skip 3*8; sig_in_auxes: .skip 3*8
 sig_in_ret: .quad 0; sig_in_retaux: .quad 0
+pf_tmp_aux: .quad 0; pf_tmp_midx: .quad 0; pf_tmp_slot: .quad 0; pf_tmp_size: .quad 0; pf_tmp_turbo: .quad 0
 subst_n: .quad 0; subst_kind: .skip 4*8; subst_aux: .skip 4*8
 idir_sv_kind: .skip 4*8; idir_sv_aux: .skip 4*8; bi_cast_close: .quad 0; expr_unused: .quad 0
 gp_n: .quad 0; gp_ptrs: .skip 4*8; gp_lens: .skip 4*8; gp_concrete: .quad 0
@@ -1450,10 +1479,12 @@ genbuf: .skip 2097152
 seg_count: .quad 0; seg_tab: .skip 8192*24
 # slice A preprocessor state
 ppbuf: .skip 4000000
-pp_region: .skip 3604480
+pp_region: .skip 3735552
 pp_outlen: .quad 0; pp_macro_n: .quad 0; pp_arm_n: .quad 0
 pp_const_n: .quad 0; pp_cfn_n: .quad 0; pp_rename_n: .quad 0
 pp_struct_n: .quad 0; pp_arena_len: .quad 0; pp_macro_depth: .quad 0
+pp_hyg_n: .quad 0; pp_hyg_cnt: .quad 0; pp_hyg_body: .quad 0
+pp_hyg_decl: .quad 0; pp_hyg_pstop: .quad 0; pp_hyg_active: .quad 0; pp_hyg_send: .quad 0
 pp_fileid: .quad 0; pp_buf: .quad 0; pp_i: .quad 0; pp_brace: .quad 0
 pp_prev: .quad 0; pp_angle: .quad 0; pp_pend_derive: .quad 0; pp_pend_cfg: .quad 0
 pp_pend_inline: .quad 0; pp_pend_pub: .quad 0; pp_pend_priv: .quad 0

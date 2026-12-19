@@ -467,7 +467,11 @@ calling an unsafe function or builtin from safe context is a compile
 error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
 `store8`, `load64`, `store64`, `arg`, `argc`, `str_ptr`, `memcpy`,
 `trap`, `atomic_load/store/add/cas/swap`, `fn_addr`, `call_ptr`,
-`cpu_pause`, `fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
+`call_ptr2`/`thikana_dako2`/`ঠিকানা_ডাকো২` (fat-fn code+env+arg),
+`call_ptr3`/`thikana_dako3`/`ঠিকানা_ডাকো৩` (code+env+2 args),
+`fn_code`/`kaj_code`/`কাজ_কোড` and `fn_env`/`kaj_poribesh`/
+`কাজ_পরিবেশ` (the two words of a fat fn value), `cpu_pause`,
+`fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
 Unsafe code can violate every guarantee in §4; the compiler itself
 is `unsafe fn` internally. Raw pointers (`*mut T`/`*const T`,
 §2) are the typed address surface; deref/arithmetic/cast are
@@ -685,10 +689,27 @@ diagnostics are trilingual 1:1:1 (§1 table).
  or `macro_rules! name { ($x:expr) => { body } }` (fragment
  specifiers accepted and ignored). Invocation `name!(args)` selects
  an arm by argument count (<= 4 params/args), substitutes `$param`
- verbatim (no hygiene), and rescans the expansion (nesting depth
- <= 32). Define before use; unknown macro, wrong arity, duplicate
- definition, or a definition inside a function is a compile error.
- Statement macros rely on the invocation site's `;`.
+ verbatim, and rescans the expansion (nesting depth <= 32).
+ Hygiene: before substitution, macro-introduced locals are
+ gensym-renamed (`__hyg<n>_<name>`, both compilers) — `let`/`mut`
+ bindings including tuple/struct/variant patterns and let-else,
+ match-arm pattern bindings (guard and arm included), and closure
+ parameters. Renaming is scope-aware: a `let` binding activates
+ after its terminating `;` (its RHS still reads the caller name),
+ shadowing and sibling scopes get distinct gensyms, and nested
+ macro expansions rename independently. Argument text is never
+ renamed, so `$param` stays caller-scoped: a macro defining `tmp`
+ cannot capture or clobber a caller `tmp`, and an argument naming
+ `tmp` reads the caller's. Field names, path segments, macro
+ invocation names, strings and comments are not renamed. Limits:
+ item/fn names, fn parameters and generic parameters introduced by
+ a macro are not renamed (no labels exist in the language);
+ capitalized/Bangla bare pattern names are treated as unit
+ variants; caps are 384 bindings and a 96KiB body per expansion
+ (preprocessor-too-large error past that). Define before use;
+ unknown macro, wrong arity, duplicate definition, or a definition
+ inside a function is a compile error. Statement macros rely on
+ the invocation site's `;`.
 - **Attributes**: `#[...]` before a top-level item only (inside a
  function is an error); stacked attributes merge. Known:
  `derive(...)`, `cfg(...)`, `inline` (same as the `inline` prefix,
@@ -1226,10 +1247,31 @@ is a breaking change under `STABILITY.md`.
  `T: for<'a> Trait` bounds (`jonno`/`জন্য`). Lifetimes are erased
  after declaration checking; at most two lifetimes in scope. Fn
  types take scalar/reference parameters and returns, max 3 params.
-- Std iterator chain: `Iterator` trait with `RangeIter`/`VecIter`
- (lazy) and `iter_map`/`iter_filter`/`iter_fold`/`iter_count`/
- `iter_collect` adapters over `Item = i64`, with BN/Banglish mirrors
- (`পুনরাবৃত্তি`, `punorabritti`, ...). Map/filter are eager and return
- `Vec<i64>`; chain through `vec_iter`. `VecIter` snapshots the Vec
- buffer pointer/length: do not mutate or free the Vec while
- iterating.
+- Std iterator chain: `Iterator` trait with associated `Item`
+ (generic, not only i64) and lazy adapters `MapIter<I, U>` /
+ `FilterIter<I, T>` plus `RangeIter`, `VecIter` (i64) and generic
+ `VecIterOf<T>`/`vec_iter_of`, with BN/Banglish mirrors
+ (`পুনরাবৃত্তি`, `punorabritti`, ...). Method chaining works on
+ variables and temporaries: `iter.map(f).filter(p).fold(init, g)`,
+ `.count()`, `.collect()` (mirrors `রূপান্তর/ছাঁকনি/ভাঁজ/গণনা/সংগ্রহ`,
+ `rupantor/chhakni/bhaj/gonona/songroho`). Map/filter are lazy:
+ the closure is not called until `next`/a terminal runs, and they
+ snapshot-copy the receiver, so the original iterator is unchanged;
+ terminals (`fold`/`count`/`collect`) advance the receiver. Free
+ `iter_map`/`iter_filter` stay eager (return `Vec`), and
+ `iter_fold`/`iter_count`/`iter_collect` are generic over `Item`.
+ Limits: lazy map/filter/fold and `collect` carry one-word scalar
+ items/results/accumulators (i64/bool/char/sized ints; struct,
+ enum, fn, reference and f64/f32 items are not supported there,
+ and `Vec<f64>` bits are not preserved); after a map/filter
+ adapter, a further `map` is same-type only and `fold` takes an
+ i64 accumulator (two-generic-parameter limit — use the free
+ functions for type-changing steps); `VecIter`/`VecIterOf`
+ snapshot the Vec buffer pointer/length: do not mutate or free
+ the Vec while iterating. Generic fn types `fn(T) -> U` and
+ projection fn types `fn(I::Item) -> U` are supported in
+ signatures with inference/turbofish; struct temporary receivers
+ (`make().method()`) materialize a hidden copy — `&mut self`
+ mutations hit the copy and are not written back to a field/place
+ expression, and enum/scalar/reference temporary receivers are
+ unsupported.

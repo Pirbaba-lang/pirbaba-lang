@@ -1,0 +1,26 @@
+use std;
+fn add(a: i64, b: i64) -> i64 { return a + b; }
+fn main() -> i64 {
+  let mut calls: i64 = 0;
+  let mut r: RangeIter = range_iter(1, 11);
+  let mut m: MapIter<RangeIter, i64> = r.map(|x: i64| -> i64 { calls = calls + 1; return x * 2; });
+  let lazy: i64 = calls;
+  let s: i64 = m.filter(|x: i64| -> bool { return x % 4 == 0; }).fold(0, add);
+  let orig: i64 = r.count();
+  let mut coll: Vec<i64> = range_iter(40, 42).collect();
+  let mut ci: VecIter = vec_iter(&coll);
+  let t: i64 = ci.fold(0, add);
+  let mut bv: Vec<bool> = vec_new::<bool>();
+  let p1: i64 = vec_push(&mut bv, true);
+  let p2: i64 = vec_push(&mut bv, false);
+  let p3: i64 = vec_push(&mut bv, true);
+  let mut bi: VecIterOf<bool> = vec_iter_of(&bv);
+  let bcnt: i64 = bi.count();
+  let mut bi2: VecIterOf<bool> = vec_iter_of(&bv);
+  let mut bc: Vec<bool> = bi2.collect();
+  let mut bi3: VecIterOf<bool> = vec_iter_of(&bc);
+  let bcnt2: i64 = bi3.count();
+  let mut r2: RangeIter = range_iter(1, 6);
+  let c: i64 = r2.map(|x: i64| -> bool { return x % 2 == 0; }).count();
+  return s + calls + lazy + orig + t + bcnt + bcnt2 + c - 130;
+}

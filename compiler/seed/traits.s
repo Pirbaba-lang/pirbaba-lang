@@ -1555,7 +1555,7 @@ tpm_params_done:
     call peekc; cmp $45,%rax; jne tpm_ret_done
     incq pos(%rip); mov $62,%rdi; call expectc
     call parse_type
-    cmp $3,%rax; je die_type; cmp $6,%rax; je die_type
+    cmp $3,%rax; je die_type
     mov %rax,fn_ret_type(%rip)
     mov parsed_aux(%rip),%rax; mov %rax,fn_ret_aux(%rip)
     cmpq $18,fn_ret_type(%rip); jne tpm_ret_size
