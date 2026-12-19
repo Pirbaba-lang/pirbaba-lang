@@ -475,6 +475,10 @@ s_cmove: .asciz " cmove "; s_cmovne: .asciz " cmovne "; s_cmovl: .asciz " cmovl 
 s_cmovle: .asciz " cmovle "; s_cmovg: .asciz " cmovg "; s_cmovge: .asciz " cmovge "
 s_testjne: .asciz " test %rax,%rax\n jne "
 s_test_rax: .asciz " test %rax,%rax\n"
+s_logic_and: .asciz " and $1,%rax\n test %rax,%rax\n je "
+s_logic_or: .asciz " and $1,%rax\n test %rax,%rax\n jne "
+s_and1_nl: .asciz " and $1,%rax\n"
+s_Llogic: .asciz ".Llogic"
 s_jle: .asciz " jle "; s_jg: .asciz " jg "; s_jge: .asciz " jge "
 s_neg: .asciz " neg %rax\n jo .Ltrap101\n"
 s_neg_nojo: .asciz " neg %rax\n"
@@ -1341,7 +1345,7 @@ cur_sret_slot: .quad 0; cur_sret_size: .quad 0; fn_sret_size: .quad 0
 size_depth: .quad 0
 fn_is_decl: .quad 0
 ffi_name_ptr: .quad 0; ffi_name_len: .quad 0
-ffi_kind_arr: .skip 16384
+ffi_kind_arr: .skip 16384*8 # per-fn kind, indexed *8 (was 16384 bytes = 2048 entries)
 ret_label: .quad 0; ret_prefix: .quad 0; inline_active: .quad 0
 hot_depth: .quad 0 # >0 inside inline-marked expansion
 cp_llo: .quad 0; cp_lhi: .quad 0; cp_lf: .quad 0
@@ -1350,7 +1354,7 @@ cp_trunc_out: .quad 0; cp_trunc_flush: .quad 0
 ret_jmp_start: .quad 0; ret_jmp_end: .quad 0; ret_jmp_flush: .quad 0
 inline_body_ptr: .quad 0; inline_body_len: .quad 0; inline_elig: .quad 0
 param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
-fns: .skip 8192*384
+fns: .skip 16384*384
 vars: .skip 256*64
 loop_idx: .quad 0; loop_bound: .quad 0; loop_dirty: .quad 0
 parse_depth: .quad 0
@@ -1422,7 +1426,7 @@ tr_arena_next: .quad 0
 vt_count: .quad 0; vt_table: .skip 64*32
 dyn_mptr: .quad 0; dyn_mlen: .quad 0
 gen_bound_tmp: .skip 4*8
-gen_bounds: .skip 2048*32
+gen_bounds: .skip 16384*32 # per-fn generic bounds
 # state
 subst_self_kind: .quad 0; subst_self_aux: .quad 0; exp_offset: .quad 0
 cur_trait_idx: .quad 0; assoc_out_kind: .quad 0; assoc_out_aux: .quad 0
@@ -1448,14 +1452,14 @@ gen_cmask: .quad 0; cg_turbo_cmask: .quad 0
 gp_tmp_bounds: .skip 4*8
 gp_tmp_assoc_np: .skip 4*8; gp_tmp_assoc_nl: .skip 4*8
 gp_tmp_assoc_ek: .skip 4*8; gp_tmp_assoc_ea: .skip 4*8
-# fn-indexed side tables 512->1024->2048 (std fn count passed 512;
-# writes past 512 corrupted adjacent tables, breaking use-std generics)
-fn_bound_assoc_np: .skip 2048*4*8; fn_bound_assoc_nl: .skip 2048*4*8
-fn_bound_assoc_ek: .skip 2048*4*8; fn_bound_assoc_ea: .skip 2048*4*8
+# fn-indexed side tables sized to the 16384 fn cap (512->1024->2048
+#->16384; writes past the table corrupted adjacent tables)
+fn_bound_assoc_np: .skip 16384*4*8; fn_bound_assoc_nl: .skip 16384*4*8
+fn_bound_assoc_ek: .skip 16384*4*8; fn_bound_assoc_ea: .skip 16384*4*8
 tr_meth_assoc_np: .skip 64*8*4*8; tr_meth_assoc_nl: .skip 64*8*4*8
 tr_meth_assoc_ek: .skip 64*8*4*8; tr_meth_assoc_ea: .skip 64*8*4*8
-fn_srcbase: .skip 2048*8; fn_endp: .skip 2048*8; fn_origin: .skip 2048*8
-fn_ctx_kind: .skip 2048*8; fn_ctx_aux: .skip 2048*8; fn_ctx_trait: .skip 2048*8
+fn_srcbase: .skip 16384*8; fn_endp: .skip 16384*8; fn_origin: .skip 16384*8
+fn_ctx_kind: .skip 16384*8; fn_ctx_aux: .skip 16384*8; fn_ctx_trait: .skip 16384*8
 bound_src_bounds: .quad 0; bound_src_anp: .quad 0; bound_src_anl: .quad 0
 bound_src_aek: .quad 0; bound_src_aea: .quad 0
 dyn_found_entry: .quad 0; dyn_found_trait: .quad 0; dyn_flat_idx: .quad 0
@@ -1474,7 +1478,7 @@ cur_async: .quad 0; fn_async_pending: .quad 0; last_bare_idx: .quad 0
 async_await_count: .quad 0; async_fn_id: .quad 0; async_depth: .quad 0
 async_save_tab: .skip 16*24
 cur_fn_name_ptr: .quad 0; cur_fn_name_len: .quad 0
-fn_async_arr: .skip 2048*8
+fn_async_arr: .skip 16384*8
 genlen: .quad 0; genpos: .quad 0; genctr: .quad 0
 cl_nparams: .quad 0; cl_ret: .quad 0; cl_ret_aux: .quad 0; cl_move: .quad 0
 cl_param_ptrs: .skip 3*8; cl_param_lens: .skip 3*8; cl_param_types: .skip 3*8

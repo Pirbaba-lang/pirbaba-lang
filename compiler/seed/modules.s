@@ -59,7 +59,10 @@ mod_copy: # rdi buf rsi start rdx end -> append to expbuf (char lits
     push %rbp; mov %rsp,%rbp; sub $80,%rsp; push %rbx; push %r12
     mov %rdi,-8(%rbp); mov %rsi,-16(%rbp); mov %rdx,-24(%rbp)
     mov %rdx,%rcx; sub %rsi,%rcx
-    mov explen(%rip),%rax; lea (%rax,%rcx,2),%rax; add $64,%rax
+    # reserve 1x segment length; char-literal rewrite growth is
+    # caught per-write in mc_putc (old 2x reserve rejected ~2MiB
+    # single files and under-reserved dense char literals)
+    mov explen(%rip),%rax; lea (%rax,%rcx),%rax; add $64,%rax
     cmp $4000000,%rax; ja mod_die_large
     test %rcx,%rcx; jz 99f
     cmpq $8192,seg_count(%rip); jae mod_die_large
@@ -125,9 +128,12 @@ mod_copy: # rdi buf rsi start rdx end -> append to expbuf (char lits
 8:  call mc_putc; incq -40(%rbp); jmp 1b
 9:  mov -32(%rbp),%rax; mov explen(%rip),%rcx; mov %rcx,8(%rax)
 99: pop %r12; pop %rbx; leave; ret
-mc_putc: # rcx byte -> expbuf[explen++]
+mc_putc: # rcx byte -> expbuf[explen++], bounded
+    cmpq $3999900,explen(%rip); jae mc_putc_big
     lea expbuf(%rip),%rax; add explen(%rip),%rax
     mov %cl,(%rax); incq explen(%rip); ret
+mc_putc_big:
+    lea expbuf(%rip),%rdi; mov explen(%rip),%rsi; jmp mod_die_large
 mod_putn: # rdi dst rsi n rdx src rcx len -> rax n+len or -1 (cap 4000)
     cmp $0,%rsi; jl 9f
     lea (%rsi,%rcx),%rax; cmp $4000,%rax; ja 9f

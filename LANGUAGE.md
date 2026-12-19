@@ -270,9 +270,15 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 ## 3. Expressions and statements
 
 - Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, unary
- `!` (bool), bitwise `& | ^` and shifts `<< >>` (both compilers,
+ `!` (bool), short-circuit logic `&&` `||` (bool operands only,
+ non-bool operand is a located trilingual compile error; RHS
+ evaluates only when the LHS does not decide; symbols are the
+ same in all three languages, no keyword spellings; usable in
+ `if`/`while`/`let`/assignment/`return`/match guard/arguments),
+ bitwise `& | ^` and shifts `<< >>` (both compilers,
  const expressions, Miri subset and target subset; Rust-like
- precedence comparison < `|` < `^` < `&` < shift < add < mul;
+ precedence `||` < `&&` < comparison < `|` < `^` < `&` < shift
+ < add < mul;
  integer result type is the LHS type, RHS same type or a literal
  fitting it; shift amount negative or >= width traps exit 101,
  left-shift overflow bits are discarded, signed `>>` arithmetic,
@@ -1232,9 +1238,13 @@ Exceeding a limit is a clean compile error, never a crash:
 
 - Parse nesting depth <= 256 (expressions, blocks, types combined).
 - Integer literal <= i64 max (§1).
-- Array length <= 64; functions <= 1024 (both compilers, ) — stage0 seed caps
- may be lower; the single binary is the reference compiler.
-- Expanded source (after module splice) <= 4 MiB; module depth <= 16.
+- Array length <= 64; functions <= 16384 in both compilers
+ (counting generic instances, extern fns and synthesized
+ closure/async fns; exceeding it is a located trilingual
+ "program too large" error naming the limit).
+- Expanded source (after module splice, including char-literal
+ rewrite growth) <= 4 MiB; module depth <= 16; spliced segments
+ <= 8192; distinct module files <= 256.
  Main input file <= 3 MiB; each spliced module file <= 1 MiB.
 - Preprocessor: output <= 4 MiB; macros <= 256 (arms
  <= 1024, params/args <= 4, expansion depth <= 32); consts <= 512;

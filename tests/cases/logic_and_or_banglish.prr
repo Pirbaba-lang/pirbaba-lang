@@ -1,0 +1,83 @@
+// R21: runtime short-circuit && / || dui compiler-ei.
+// Precedence || < && < tulona; shudhu bul operand.
+// Side-effect counter diye proman: baam dik siddhanto nile
+// daan dik chole na. Logic-er bhitor sthir-baame tulonao.
+sthayi bodlano hits: songkhya = 0;
+onirapod kaj bump(v: bul) -> bul { hits = hits + 1; ferot v; }
+kaj both(a: bul, b: bul) -> bul { ferot a && b; }
+kaj either(a: bul, b: bul) -> bul { ferot a || b; }
+talika E { A(songkhya), B }
+kaj mul() -> songkhya {
+  dhoro b: bul = sotto;
+  dhoro d: bul = mittha;
+  jodi b && !d { } nahole { ferot 1; }
+  dhoro c: songkhya = 10;
+  jodi c >= 3 && c <= 20 { } nahole { ferot 2; }
+  jodi 3 <= c && 20 >= c { } nahole { ferot 3; }
+  dhoro e: bul = b && !d;
+  jodi !e { ferot 4; }
+  dhoro bodlano f: bul = mittha;
+  f = d || b;
+  jodi !f { ferot 5; }
+  jodi both(b, d) { ferot 6; }
+  jodi either(d, b) { } nahole { ferot 7; }
+  jodi d && b || b { } nahole { ferot 8; }
+  jodi b || d && d { } nahole { ferot 9; }
+  jodi 1 + 2 == 3 && 4 > 2 || d { } nahole { ferot 10; }
+  jodi (d || b) && !d { } nahole { ferot 11; }
+  jodi (c < 20) && b { } nahole { ferot 12; }
+  jodi b && b && !d && (d || b) { } nahole { ferot 13; }
+  jodi d || d || b { } nahole { ferot 14; }
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 5 && b { i = i + 1; }
+  jodi i != 5 { ferot 15; }
+  dhoro bodlano j: songkhya = 0;
+  jotokkhon j < 3 || j == 3 { j = j + 1; jodi j > 10 { ferot 16; } }
+  jodi j != 4 { ferot 17; }
+  dhoro m: E = E::A(7);
+  dhoro bodlano got: songkhya = 0;
+  milao m {
+    A(x) jodi x > 5 && b => { got = x; }
+    A(x) => { got = 1; }
+    B => { got = 2; }
+  }
+  jodi got != 7 { ferot 18; }
+  dhoro m2: E = E::A(3);
+  milao m2 {
+    A(x) jodi x > 5 || d => { got = 9; }
+    A(x) jodi 0 < x && x < 5 => { got = x; }
+    _ => { got = 2; }
+  }
+  jodi got != 3 { ferot 19; }
+  onirapod {
+    hits = 0;
+    dhoro r1: bul = d && bump(sotto);
+    jodi hits != 0 { ferot 20; }
+    jodi r1 { ferot 21; }
+    dhoro r2: bul = b || bump(mittha);
+    jodi hits != 0 { ferot 22; }
+    jodi !r2 { ferot 23; }
+    dhoro r3: bul = b && bump(sotto);
+    jodi hits != 1 { ferot 24; }
+    jodi !r3 { ferot 25; }
+    dhoro r4: bul = d || bump(sotto);
+    jodi hits != 2 { ferot 26; }
+    jodi !r4 { ferot 27; }
+    jodi d && bump(sotto) { ferot 28; }
+    jodi hits != 2 { ferot 29; }
+    jodi b || bump(sotto) { } nahole { ferot 30; }
+    jodi hits != 2 { ferot 31; }
+  }
+  dhoro bodlano x: songkhya = 1;
+  jodi b && !d { x = 5; }
+  jodi x != 5 { ferot 32; }
+  dhoro bodlano y: songkhya = 1;
+  jodi d || b { y = 6; }
+  jodi y != 6 { ferot 33; }
+  dhoro bodlano z: songkhya = 1;
+  jodi c > 3 && c < 20 { z = 7; }
+  jodi z != 7 { ferot 34; }
+  jodi both(c >= 3, 20 >= c) { } nahole { ferot 35; }
+  jodi (b & !d) && (d | b) { } nahole { ferot 36; }
+  ferot 42;
+}

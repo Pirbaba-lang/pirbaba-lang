@@ -585,6 +585,15 @@ peek_cmp_op: # -> rax 1 if a comparison operator follows
 1:  cmpb $61,1(%rax); jne 9f
 8:  mov $1,%rax; ret
 9:  xor %eax,%eax; ret
+peek_logic_op: # -> rax 1 if && or || follows (cond fusion must bail:
+    # the comparison result has to materialize in %rax for the
+    # short-circuit test in parse_and/parse_or)
+    call skip; mov pos(%rip),%rax; cmp endp(%rip),%rax; jae 9f
+    movzbq (%rax),%rcx
+    cmp $38,%rcx; je 1f; cmp $124,%rcx; jne 9f
+1:  cmpb %cl,1(%rax); jne 9f
+    mov $1,%rax; ret
+9:  xor %eax,%eax; ret
 emit_cmov_src: # cmov_kind 1 const in rcx (mov preserves flags) / 2 var slot
     cmpq $1,cmov_kind(%rip); jne 1f
     lea s_movimm_rcx(%rip),%rsi; call emits
@@ -816,7 +825,51 @@ emit_mod_fast: # hot x%var: rcx=divisor rax=x, pow2 fast path
     lea s_colon_nl(%rip),%rsi; jmp emits
 parse_expr:
     incq parse_depth(%rip); cmpq $256,parse_depth(%rip); ja die_depth
-    call parse_cmp; decq parse_depth(%rip); ret
+    call parse_or; decq parse_depth(%rip); ret
+parse_or:
+    push %rbp; mov %rsp,%rbp; sub $32,%rsp
+    call parse_and
+parse_or_loop:
+    call skip; mov pos(%rip),%rax; cmp endp(%rip),%rax; jae parse_or_done
+    cmpb $124,(%rax); jne parse_or_done; cmpb $124,1(%rax); jne parse_or_done
+    cmpq $2,expr_type(%rip); jne die_logic
+    addq $2,pos(%rip)
+    incq labelctr(%rip); mov labelctr(%rip),%rax; mov %rax,-8(%rbp)
+    lea s_logic_or(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; lea s_Llogic(%rip),%rsi; call emitlabel
+    lea s_nl(%rip),%rsi; call emits
+    call parse_and
+    cmpq $2,expr_type(%rip); jne die_logic
+    lea s_and1_nl(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; lea s_Llogic(%rip),%rsi; call emitlabel
+    lea s_colon_nl(%rip),%rsi; call emits
+    movq $2,expr_type(%rip); movq $0,expr_aux(%rip); call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    jmp parse_or_loop
+parse_or_done:
+    leave; ret
+parse_and:
+    push %rbp; mov %rsp,%rbp; sub $32,%rsp
+    call parse_cmp
+parse_and_loop:
+    call skip; mov pos(%rip),%rax; cmp endp(%rip),%rax; jae parse_and_done
+    cmpb $38,(%rax); jne parse_and_done; cmpb $38,1(%rax); jne parse_and_done
+    cmpq $2,expr_type(%rip); jne die_logic
+    addq $2,pos(%rip)
+    incq labelctr(%rip); mov labelctr(%rip),%rax; mov %rax,-8(%rbp)
+    lea s_logic_and(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; lea s_Llogic(%rip),%rsi; call emitlabel
+    lea s_nl(%rip),%rsi; call emits
+    call parse_cmp
+    cmpq $2,expr_type(%rip); jne die_logic
+    lea s_and1_nl(%rip),%rsi; call emits
+    mov -8(%rbp),%rax; lea s_Llogic(%rip),%rsi; call emitlabel
+    lea s_colon_nl(%rip),%rsi; call emits
+    movq $2,expr_type(%rip); movq $0,expr_aux(%rip); call clear_const
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    jmp parse_and_loop
+parse_and_done:
+    leave; ret
 parse_cmp:
     push %rbp; mov %rsp,%rbp; sub $176,%rsp
     mov $2,%rdi; call peek_lhs_var; mov %rax,-80(%rbp); movq $1,-88(%rbp)
@@ -890,6 +943,7 @@ pc_no_lang:
 4040: lea s_fcmp(%rip),%rsi; call emits
 4042: cmpq $0,-8(%rbp); je 4043f; cmpq $0,cmov_active(%rip); jne 4043f
     call peek_cmp_op; test %rax,%rax; jnz 4043f
+    call peek_logic_op; test %rax,%rax; jnz 4043f
     movq $0,-8(%rbp); movq $1,cond_done(%rip)
     mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_fcond_jump; jmp 4044f
 4043: mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_fsetcc
@@ -944,6 +998,7 @@ pc_ptr_rhs:
     movq $0,-32(%rbp); call clear_const
     cmpq $0,-8(%rbp); je pc_ptr_setcc
     call peek_cmp_op; test %rax,%rax; jnz pc_ptr_setcc
+    call peek_logic_op; test %rax,%rax; jnz pc_ptr_setcc
     movq $0,-8(%rbp); movq $1,cond_done(%rip)
     mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_ucond_jump
     jmp pc_ptr_done
@@ -984,6 +1039,7 @@ pc_ptr_done:
     cmpq $0,cmov_active(%rip); jne 510f
     cmpq $0,-80(%rbp); je 510f
     push %rax; call peek_cmp_op; test %rax,%rax; pop %rax; jnz 510f
+    push %rax; call peek_logic_op; test %rax,%rax; pop %rax; jnz 510f
     push %rax
     mov -104(%rbp),%rax; mov %rax,cp_llo(%rip)
     mov -112(%rbp),%rax; mov %rax,cp_lhi(%rip)
@@ -1042,6 +1098,7 @@ pc_ptr_done:
     # fused branch on constant?
     cmpq $0,-8(%rbp); je 731f
     call peek_cmp_op; test %rax,%rax; jnz 731f
+    call peek_logic_op; test %rax,%rax; jnz 731f
     movq $0,-8(%rbp); movq $1,cond_done(%rip); call clear_const; movq $2,expr_type(%rip); movq $2,-96(%rbp)
     cmpq $0,cmov_active(%rip); je 734f
     cmpq $0,-40(%rbp); je 1b
@@ -1061,6 +1118,7 @@ pc_ptr_done:
     cmpq $0,-80(%rbp); jne 713f
     cmpq $0,-32(%rbp); je 712f
 713: push %rax; call peek_cmp_op; test %rax,%rax; pop %rax; jnz 712f
+    push %rax; call peek_logic_op; test %rax,%rax; pop %rax; jnz 712f
     mov -104(%rbp),%rax; mov %rax,cp_llo(%rip)
     mov -112(%rbp),%rax; mov %rax,cp_lhi(%rip)
     mov -120(%rbp),%rax; mov %rax,cp_lf(%rip)
@@ -1090,6 +1148,7 @@ pc_ptr_done:
     movq $0,-32(%rbp); call clear_const
     cmpq $0,-8(%rbp); je 81f
     call peek_cmp_op; test %rax,%rax; jnz 81f
+    call peek_logic_op; test %rax,%rax; jnz 81f
     movq $0,-8(%rbp); movq $1,cond_done(%rip)
     mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_cond_jump; jmp 1b
 81: mov -48(%rbp),%rdi; mov -56(%rbp),%rsi; call emit_setcc; jmp 1b
@@ -2279,7 +2338,11 @@ parse_atom:
     cmp $39,%rax; je do_char_lit
     cmp $40,%rax; jne 1f
     call lang_tuple_ahead; test %rax,%rax; jnz do_tuple_lit
-    incq pos(%rip); call parse_expr; mov $41,%rdi; call expectc; ret
+    push cond_armed(%rip); push cmov_active(%rip)
+    movq $0,cond_armed(%rip); movq $0,cmov_active(%rip)
+    incq pos(%rip); call parse_expr
+    pop cmov_active(%rip); pop cond_armed(%rip)
+    mov $41,%rdi; call expectc; ret
 1:  cmp $48,%rax; jb 2f; cmp $57,%rax; ja 2f; jmp parse_number
 2:  cmp $224,%rax; jne 3f
     mov pos(%rip),%rax; cmpb $167,1(%rax); jne 3f; jmp parse_number_bn

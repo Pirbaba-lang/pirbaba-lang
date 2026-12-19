@@ -244,7 +244,7 @@ unsafe fn lang_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64
 unsafe fn lang_slice_index(g: i64, et: i64, ea: i64) -> i64 {
   es(g, str_ptr(" push %rax\n"));
   expect_c(g, 91);
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   if load64(g, 63) != 1 {
     if load64(g, 63) != 52 { die_kind(g, 1); }
   }

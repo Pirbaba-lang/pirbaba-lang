@@ -2235,7 +2235,7 @@ register_fn: # rax ptr rdx len, param_count/param_types/fn_ret_type globals
     mov 320(%rsi),%rax; cmp fn_sret_size(%rip),%rax; jne die_type
     mov 24(%rsi),%rax; cmp param_count(%rip),%rax; jne die_type
 206: movq $1,184(%rsi); mov $-1,%rbx; jmp 21f
-20: mov fncount(%rip),%rbx; cmp $8192,%rbx; jae die
+20: mov fncount(%rip),%rbx; cmp $16384,%rbx; jae die_limit
     lea fns(%rip),%rsi; mov %rbx,%rax; imul $384,%rax; add %rax,%rsi
     movq $1,184(%rsi); cmpq $0,fn_is_decl(%rip); je 21f; movq $0,184(%rsi)
 21:

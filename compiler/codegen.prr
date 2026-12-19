@@ -833,7 +833,7 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       cfg_pin_arg(g, load64(g, 481));
       if load64(g, 427) > 0 {
         iv_set_var_range(g, load64(g, 7) - n + i, load64(g, 79), load64(g, 80), load64(g, 81));
@@ -952,7 +952,7 @@ unsafe fn parse_inline_call(g: i64, idx: i64) -> i64 {
     }
     if direct == 0 {
       store64(g, 0, argsave);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       let plo: i64 = load64(g, 79);
       let phi: i64 = load64(g, 80);
       let pf: i64 = load64(g, 81);
@@ -1015,7 +1015,7 @@ unsafe fn parse_inline_call(g: i64, idx: i64) -> i64 {
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       cfg_pin_arg(g, load64(g, 481));
       if i == 0 { a0lo = load64(g, 79); a0hi = load64(g, 80); a0f = load64(g, 81); }
       if i == 1 { a1lo = load64(g, 79); a1hi = load64(g, 80); a1f = load64(g, 81); }
@@ -1668,7 +1668,7 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
     i = i + 1;
   }
   let fidx: i64 = load64(g, 21);
-  if fidx >= 1792 { die(g); }
+  if fidx >= 16384 { die_kind(g, 22); }
   store64(g, 21, fidx + 1);
   let fe: i64 = load64(g, 20) + fidx * 512;
   let mut q: i64 = 0;
@@ -2075,7 +2075,7 @@ unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       store64(g, 464, 0);
       cl_move_arg(g, load64(scratch, 100 + n));
       cfg_pin_arg(g, load64(scratch, 100 + n));
@@ -2890,7 +2890,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     cfg_result_extras_clear(g);
     drop_src_push(g, drop_bare_ahead(g));
     lang_dc_begin(g, lang_dc_owner(g), lang_dc_odepth(g), ctor_type, 0);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     lang_dc_end(g);
     cfg_partial_pop_mark(g);
     drop_move_bare(g, drop_src_pop(g));
@@ -2954,7 +2954,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     let mut li: i64 = 0;
     while li < 4 {
       if li > 0 { expect_c(g, 44); }
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       check_expr_typed(g, 1, 0);
       es(g, str_ptr(" mov %rax,"));
       emit_slot(g, tbase + 3 - li);
@@ -2987,7 +2987,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     let mut li2: i64 = 0;
     while li2 < 2 {
       if li2 > 0 { expect_c(g, 44); }
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 30 { die_kind(g, 1); }
       if load64(g, 367) == 1 { fdest_to_rax(g); }
       es(g, str_ptr(" mov %rax,"));
@@ -3361,7 +3361,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
               let mut ago: i64 = 1;
               while ago == 1 {
                 if cnt >= 256 { die_kind(g, 5); }
-                parse_expr(g, 1);
+                parse_expr(g, 0 - 2);
                 if load64(g, 63) != ek4 {
                   if ek4 != 13 { if ek4 != 14 { die_kind(g, 1); } }
                 }
@@ -3419,7 +3419,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         store64(g, 503, 0);
         cfg_result_extras_clear(g);
         drop_src_push(g, drop_bare_ahead(g));
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         cfg_partial_pop_mark(g);
         drop_move_bare(g, drop_src_pop(g));
         store64(g, 464, 0);
@@ -3575,7 +3575,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         cfg_result_extras_clear(g);
         drop_src_push(g, drop_bare_ahead(g));
         lang_dc_begin(g, lang_dc_owner(g), lang_dc_odepth(g), 7, ceid);
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         lang_dc_end(g);
         cfg_partial_pop_mark(g);
         drop_move_bare(g, drop_src_pop(g));
@@ -3689,7 +3689,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
             store64(g, 315, 0);
             store64(g, 503, 0);
             cfg_result_extras_clear(g);
-            parse_expr(g, 1);
+            parse_expr(g, 0 - 2);
             store64(g, 464, 0);
             check_expr_typed(g, load64(fe, 20), load64(fe, 35));
             cl_move_arg(g, load64(g, 481));
@@ -3714,7 +3714,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
           store64(g, 315, 0);
           store64(g, 503, 0);
           cfg_result_extras_clear(g);
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           store64(g, 464, 0);
           check_expr_typed(g, load64(fe, 20 + n), load64(fe, 35 + n));
           cl_move_arg(g, load64(g, 481));
@@ -3846,7 +3846,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       let n2: i64 = intern_arg_type(g, aux2, 1);
       if n2 < 1 { die_kind(g, 1); }
       check_const_index(g, n2);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 1 { die_kind(g, 1); }
       expect_c(g, 93);
       emit_bounds(g, n2);
@@ -3867,7 +3867,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       let n3: i64 = intern_arg_type(g, aux3, 1);
       if n3 < 1 { die_kind(g, 1); }
       check_const_index(g, n3);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 1 { die_kind(g, 1); }
       expect_c(g, 93);
       emit_bounds(g, n3);
@@ -3896,7 +3896,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       return 0;
     }
     check_const_index(g, n);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 {
       if load64(g, 63) != 52 { die_kind(g, 1); }
     }
@@ -4010,7 +4010,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
               let alen6: i64 = intern_arg_type(g, faux, 1);
               if alen6 < 1 { die_kind(g, 1); }
               es(g, str_ptr(" push %rax\n"));
-              parse_expr(g, 1);
+              parse_expr(g, 0 - 2);
               if load64(g, 63) != 1 { die_kind(g, 1); }
               expect_c(g, 93);
               emit_bounds(g, alen6);
@@ -4223,9 +4223,9 @@ unsafe fn op_prec_at(g: i64, pos: i64) -> i64 {
     return 7;
   }
   if c == 37 { return 7; }
-  if c == 124 { if c2 != 124 { return 2; } }
+  if c == 124 { if c2 == 124 { return 0 - 2; } return 2; }
   if c == 94 { return 3; }
-  if c == 38 { if c2 != 38 { return 4; } }
+  if c == 38 { if c2 == 38 { return 0 - 1; } return 4; }
   if c == 60 { if c2 == 60 { return 5; } return 1; }
   if c == 62 { if c2 == 62 { return 5; } return 1; }
   if c == 61 { if c2 == 61 { return 1; } }
@@ -5145,23 +5145,52 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
       let c: i64 = load8(load64(g, 2), load64(g, 0));
       let mut c2: i64 = 0;
       if load64(g, 0) + 1 < load64(g, 1) { c2 = load8(load64(g, 2), load64(g, 0) + 1); }
-      let mut prec: i64 = 0;
+      // precedence: || -2 < && -1 < comparison 1 < | 2 < ^ 3
+      // < & 4 < shift 5 < add 6 < mul 7 (Rust order). -3 = no op.
+      let mut prec: i64 = 0 - 3;
       let mut oplen: i64 = 1;
       if c == 43 { prec = 6; }
       if c == 45 { prec = 6; }
       if c == 42 { prec = 7; }
       if c == 47 { prec = 7; }
       if c == 37 { prec = 7; }
-      if c == 124 { if c2 != 124 { prec = 2; } }
+      if c == 124 { prec = 2; if c2 == 124 { prec = 0 - 2; oplen = 2; } }
       if c == 94 { prec = 3; }
-      if c == 38 { if c2 != 38 { prec = 4; } }
+      if c == 38 { prec = 4; if c2 == 38 { prec = 0 - 1; oplen = 2; } }
       if c == 60 { prec = 1; if c2 == 61 { oplen = 2; } if c2 == 60 { prec = 5; oplen = 2; } }
       if c == 62 { prec = 1; if c2 == 61 { oplen = 2; } if c2 == 62 { prec = 5; oplen = 2; } }
       if c == 61 { if c2 == 61 { prec = 1; oplen = 2; } }
       if c == 33 { if c2 == 61 { prec = 1; oplen = 2; } }
-      if prec == 0 { go = 0; }
+      if prec == 0 - 3 { go = 0; }
       if prec < minp { go = 0; }
       if go == 1 {
+        if prec < 0 {
+          // short-circuit && / ||: bool operands only, RHS is
+          // evaluated only when the LHS does not decide. The
+          // normalized LHS stays in rax on the deciding path.
+          if ltype != 2 { die_kind(g, 21); }
+          store64(g, 0, load64(g, 0) + 2);
+          store64(g, 6, load64(g, 6) + 1);
+          let lid: i64 = load64(g, 6);
+          es(g, str_ptr(" and $1,%rax\n test %rax,%rax\n"));
+          if c == 38 { es(g, str_ptr(" je .Llogic")); }
+          if c == 124 { es(g, str_ptr(" jne .Llogic")); }
+          en(g, lid);
+          ec(g, 10);
+          parse_expr(g, prec + 1);
+          if load64(g, 63) != 2 { die_kind(g, 21); }
+          es(g, str_ptr(" and $1,%rax\n.Llogic"));
+          en(g, lid);
+          es(g, str_ptr(":\n"));
+          ltype = 2;
+          laux = 0;
+          store64(g, 63, 2);
+          store64(g, 140, 0);
+          store64(g, 66, 0 - 1);
+          store64(g, 143, 0);
+          iv_expr_range(g, 0, 1, 3);
+          continue;
+        }
         if prec == 1 {
           if ltype > 2 {
             if ltype != 30 {
@@ -5682,6 +5711,7 @@ unsafe fn scan_cmov(g: i64) -> i64 {
     if c == 34 { store64(g, 0, save); return 0; }
     if c == 40 { store64(g, 0, save); return 0; }
     if c == 38 { store64(g, 0, save); return 0; }
+    if c == 124 { store64(g, 0, save); return 0; }
     if c == 47 {
       if i + 1 < load64(g, 1) {
         if load8(load64(g, 2), i + 1) == 47 {
@@ -5831,6 +5861,7 @@ unsafe fn scan_rotate(g: i64) -> i64 {
     if c == 34 { return 0; }
     if c == 40 { return 0; }
     if c == 38 { return 0; }
+    if c == 124 { return 0; }
     if c == 63 { return 0; }
     if c == 47 {
       if i + 1 < load64(g, 1) {
@@ -6117,6 +6148,11 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
         if c == 41 { depth = depth - 1; }
         if c == 93 { depth = depth - 1; }
         if depth == 0 {
+          // && / || conditions go through the generic parse_expr
+          // path (short-circuit); the fused-cmp path must not
+          // consume the first comparison and then bail mid-emit.
+          if c == 38 { if c2 == 38 { return 0; } }
+          if c == 124 { if c2 == 124 { return 0; } }
           if c == 60 {
             if p >= 2 {
               if load8(load64(g, 2), p - 1) == 58 {
@@ -6198,7 +6234,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
     store64(g, 366, dr0 + 1);
     store64(g, 367, 0);
   }
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   let ltype: i64 = load64(g, 63);
   if ltype == 30 {
     if lhsreg < 0 {
@@ -6303,7 +6339,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
         store64(g, 366, rhsreg2 + 1);
         store64(g, 367, 0);
         store64(g, 1, endpos);
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         if load64(g, 63) != ltype { die_kind(g, 1); }
         fdest_finish_rax(g);
         store64(g, 366, 0);
@@ -6335,7 +6371,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
     }
     if use15 == 0 { es(g, str_ptr(" push %rax\n")); }
     store64(g, 1, endpos);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if lang_rhs_ok(g, ltype) == 0 { die_kind(g, 1); }
     store64(g, 1, srclen);
     if peek(g) != 123 { store64(g, 0, save); return 0; }
@@ -6565,7 +6601,7 @@ unsafe fn parse_match(g: i64) -> i64 {
   store64(g, 315, 0);
   store64(g, 503, 0);
   cfg_result_extras_clear(g);
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   if load64(g, 304) >= 0 { move_or_copy(g, load64(g, 304), load64(g, 63), load64(g, 66)); }
   cfg_partial_pop_mark(g);
   cfg_match_begin(g);
@@ -6854,7 +6890,7 @@ unsafe fn parse_match(g: i64) -> i64 {
       // in scope; false falls through to the next arm.
       let after_arrow: i64 = load64(g, 0);
       store64(g, 0, guard_start);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 2 { die_kind(g, 1); }
       store64(g, 0, after_arrow);
       es(g, str_ptr(" test %rax,%rax\n je .Larm"));
@@ -7173,7 +7209,7 @@ unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {
   let mut ffield: i64 = 0 - 1;
   if ftype == 30 { ffield = fdest_begin_scratch(g); }
   lang_dc_begin(g, aidx, cfg_depth_of(g, aidx), 6, var_aux(g, aidx));
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   lang_dc_end(g);
   if ffield >= 0 {
     fdest_finish_rax(g);
@@ -7483,7 +7519,7 @@ unsafe fn parse_let_else(g: i64, m: i64) -> i64 {
   store64(g, 503, 0);
   cfg_result_extras_clear(g);
   let bare: i64 = bare_var_ahead(g);
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   if bare >= 0 { move_or_copy(g, bare, load64(g, 63), load64(g, 66)); }
   cfg_partial_pop_mark(g);
   let vt: i64 = load64(g, 63);
@@ -7794,7 +7830,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       cfg_result_extras_clear(g);
       store64(g, 464, dann);
       store64(g, 465, dannaux);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       store64(g, 464, 0);
       cfg_partial_pop_mark(g);
       if dann != 0 { check_expr_typed(g, dann, dannaux); }
@@ -7925,7 +7961,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
         drop_src_push(g, drop_bare_ahead(g));
         store64(g, 464, intern_arg_type(g, annaux, 0));
         store64(g, 465, intern_arg_aux(g, annaux, 0));
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         store64(g, 464, 0);
         drop_move_bare(g, drop_src_pop(g));
         check_expr_typed(g, intern_arg_type(g, annaux, 0), intern_arg_aux(g, annaux, 0));
@@ -7968,7 +8004,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     let mut flet: i64 = 0 - 1;
     if anntype == 30 { flet = fdest_begin_scratch(g); }
     lang_dc_begin(g, load64(g, 7), load64(g, 502), anntype, annaux);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     lang_dc_end(g);
     if anntype != 0 {
       if load64(g, 304) >= 0 {
@@ -8173,7 +8209,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     if load64(g, 65) == 9 { dc_ret = 1; }
     if load64(g, 65) == 10 { dc_ret = 1; }
     if dc_ret == 1 { lang_dc_begin(g, 9999, 0, load64(g, 65), load64(g, 128)); }
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if dc_ret == 1 { lang_dc_end(g); }
     if cfg_is_ref(load64(g, 65)) == 1 {
       let mut origin: i64 = load64(g, 304);
@@ -8250,7 +8286,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       store64(g, 39, 1);
       if parse_cond_jump(g, id, 0) == 0 {
         if parse_cond_expr(g, id, 0) == 0 {
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           if load64(g, 63) != 2 { die_kind(g, 1); }
           es(g, str_ptr(" test %rax,%rax\n"));
           emit_cmov(g, 33, 2);
@@ -8285,7 +8321,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     let savecg: i64 = load64(g, 62);
     if parse_cond_jump(g, id, 0) == 0 {
       if parse_cond_expr(g, id, 0) == 0 {
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         if load64(g, 63) != 2 { die_kind(g, 1); }
         es(g, str_ptr(" test %rax,%rax\n je .Lelse"));
         en(g, id);
@@ -8396,7 +8432,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     }
     if parse_cond_jump(g, id, 1) == 0 {
       if parse_cond_expr(g, id, 1) == 0 {
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         if load64(g, 63) != 2 { die_kind(g, 1); }
         es(g, str_ptr(" test %rax,%rax\n je .Lend"));
         en(g, id);
@@ -8451,7 +8487,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       store64(g, 0, condsave);
       if parse_cond_jump(g, id, 2) == 0 {
         if parse_cond_expr(g, id, 2) == 0 {
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           es(g, str_ptr(" test %rax,%rax\n jne .Lloop"));
           en(g, id);
           ec(g, 10);
@@ -8499,7 +8535,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     if dvt == 44 {
       if intern_arg_type(g, var_aux(g, find_idx(g, off, ln)), 0) == 30 { fderef = fdest_begin_scratch(g); }
     }
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if fderef >= 0 {
       fdest_finish_rax(g);
       es(g, str_ptr(" movq "));
@@ -8611,7 +8647,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           let seaux: i64 = load64(sde, 60);
           let sesz: i64 = type_size(g, sety, seaux);
           store64(g, 0, load64(g, 0) + 1);
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           if load64(g, 63) != 1 {
             if load64(g, 63) != 52 { die_kind(g, 1); }
           }
@@ -8624,7 +8660,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           expect_c(g, 61);
           store64(g, 464, sety);
           store64(g, 465, seaux);
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           store64(g, 464, 0);
           check_expr_typed(g, sety, seaux);
           if sesz == 1 {
@@ -8717,7 +8753,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           let pconst: i64 = load64(g, 33);
           store64(g, 0, load64(g, 34));
           expect_c(g, 61);
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           if load64(g, 63) != 1 { die_kind(g, 1); }
           store64(g, 30, pk);
           store64(g, 31, poff);
@@ -8735,7 +8771,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       }
       if usedpat == 0 {
       check_const_index(g, n);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 1 {
         if load64(g, 63) != 52 { die_kind(g, 1); }
       }
@@ -8745,7 +8781,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       expect_c(g, 61);
       store64(g, 464, aelem46);
       store64(g, 465, aeaux2);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       store64(g, 464, 0);
       check_expr_typed(g, aelem46, aeaux2);
       es(g, str_ptr(" pop %rcx\n mov %rax,-"));
@@ -8933,7 +8969,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
           store64(g, 465, var_aux(g, aidx));
           fassign_begin(g, aidx, off, ln);
           lang_dc_begin(g, aidx, cfg_depth_of(g, aidx), var_meta(g, aidx, 0), var_aux(g, aidx));
-          parse_expr(g, 1);
+          parse_expr(g, 0 - 2);
           lang_dc_end(g);
           if load64(g, 304) >= 0 {
             lang_check_assign_lt(g, var_meta(g, aidx, 0), var_aux(g, aidx), lang_var_lt_off(g, aidx), lang_var_lt_len(g, aidx), load64(g, 304));
@@ -9096,7 +9132,7 @@ unsafe fn parse_stmt(g: i64) -> i64 {
   if assigned == 0 {
     store64(g, 0, save);
     store64(g, 482, 1);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     store64(g, 482, 0);
     expect_c(g, 59);
   }

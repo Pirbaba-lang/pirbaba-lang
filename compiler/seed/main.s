@@ -233,6 +233,14 @@ die_dropcheck:
     lea m_dc_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_dc_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_dc_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_logic:
+    lea m_logic_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_logic_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_logic_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_limit:
+    lea m_limit_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_limit_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_limit_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 wr2: # rsi cstr -> stderr
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b

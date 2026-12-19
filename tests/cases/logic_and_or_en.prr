@@ -1,0 +1,83 @@
+// R21: runtime short-circuit && / || in both compilers.
+// Precedence || < && < comparison; bool operands only.
+// Side-effect counter proves the RHS is skipped when the
+// LHS decides. Literal-left comparisons inside logic too.
+static mut hits: i64 = 0;
+unsafe fn bump(v: bool) -> bool { hits = hits + 1; return v; }
+fn both(a: bool, b: bool) -> bool { return a && b; }
+fn either(a: bool, b: bool) -> bool { return a || b; }
+enum E { A(i64), B }
+fn main() -> i64 {
+  let b: bool = true;
+  let d: bool = false;
+  if b && !d { } else { return 1; }
+  let c: i64 = 10;
+  if c >= 3 && c <= 20 { } else { return 2; }
+  if 3 <= c && 20 >= c { } else { return 3; }
+  let e: bool = b && !d;
+  if !e { return 4; }
+  let mut f: bool = false;
+  f = d || b;
+  if !f { return 5; }
+  if both(b, d) { return 6; }
+  if either(d, b) { } else { return 7; }
+  if d && b || b { } else { return 8; }
+  if b || d && d { } else { return 9; }
+  if 1 + 2 == 3 && 4 > 2 || d { } else { return 10; }
+  if (d || b) && !d { } else { return 11; }
+  if (c < 20) && b { } else { return 12; }
+  if b && b && !d && (d || b) { } else { return 13; }
+  if d || d || b { } else { return 14; }
+  let mut i: i64 = 0;
+  while i < 5 && b { i = i + 1; }
+  if i != 5 { return 15; }
+  let mut j: i64 = 0;
+  while j < 3 || j == 3 { j = j + 1; if j > 10 { return 16; } }
+  if j != 4 { return 17; }
+  let m: E = E::A(7);
+  let mut got: i64 = 0;
+  match m {
+    A(x) if x > 5 && b => { got = x; }
+    A(x) => { got = 1; }
+    B => { got = 2; }
+  }
+  if got != 7 { return 18; }
+  let m2: E = E::A(3);
+  match m2 {
+    A(x) if x > 5 || d => { got = 9; }
+    A(x) if 0 < x && x < 5 => { got = x; }
+    _ => { got = 2; }
+  }
+  if got != 3 { return 19; }
+  unsafe {
+    hits = 0;
+    let r1: bool = d && bump(true);
+    if hits != 0 { return 20; }
+    if r1 { return 21; }
+    let r2: bool = b || bump(false);
+    if hits != 0 { return 22; }
+    if !r2 { return 23; }
+    let r3: bool = b && bump(true);
+    if hits != 1 { return 24; }
+    if !r3 { return 25; }
+    let r4: bool = d || bump(true);
+    if hits != 2 { return 26; }
+    if !r4 { return 27; }
+    if d && bump(true) { return 28; }
+    if hits != 2 { return 29; }
+    if b || bump(true) { } else { return 30; }
+    if hits != 2 { return 31; }
+  }
+  let mut x: i64 = 1;
+  if b && !d { x = 5; }
+  if x != 5 { return 32; }
+  let mut y: i64 = 1;
+  if d || b { y = 6; }
+  if y != 6 { return 33; }
+  let mut z: i64 = 1;
+  if c > 3 && c < 20 { z = 7; }
+  if z != 7 { return 34; }
+  if both(c >= 3, 20 >= c) { } else { return 35; }
+  if (b & !d) && (d | b) { } else { return 36; }
+  return 42;
+}

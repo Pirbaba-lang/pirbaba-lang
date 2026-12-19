@@ -403,7 +403,7 @@ unsafe fn ps_const(g: i64, mut pos: i64, end: i64) -> i64 {
 // Entry fields are passed in g130..139 (6-param limit), in stride order.
 unsafe fn ps_entry(g: i64) -> i64 {
   let e: i64 = load64(g, 89);
-  if e >= 60000 { die(g); }
+  if e >= 60000 { die_kind(g, 22); } // per-fn prescan entries; table g90..g92 fits 60250
   let b: i64 = load64(g, 90) + e * 80;
   store64(b, 0, load64(g, 130));
   store64(b, 1, load64(g, 131));
