@@ -9,6 +9,9 @@ use string;
 // and escaped punctuation. . does not match newline; ^/$ are line
 // anchors. No capture groups. Pattern length <= 8192 bytes.
 // find returns the leftmost-longest span (byte offsets).
+// \d \w \s \b and (?i) are ASCII-only byte classes/fold: the VM
+// steps bytes with 256-bit class bitmaps, so Unicode codepoint
+// classes (std/unicode.prr) are not wired in here yet.
 
 // regex_i_engine.prr -- Thompson NFA regex engine (Pike VM), byte-oriented.
 // API: regex_i_compile(pat, patlen) -> prog addr (std_alloc) ba 0 parse bhul-e;

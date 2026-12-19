@@ -2,6 +2,7 @@ use alloc;
 use io;
 use vec;
 use string;
+use unicode;
 use map;
 use box;
 use file;

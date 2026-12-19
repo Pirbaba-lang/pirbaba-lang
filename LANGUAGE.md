@@ -137,6 +137,39 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
  `nijlekha_akkhor`, `akkhor_jog`, `lekha_akkhor_gonona`,
  `lekha_akkhor`). Invalid UTF-8 bytes count as one U+FFFD
  char each, advancing one byte.
+ Std `unicode` (in `use std;`): codepoint classification
+ `unicode_is_alpha` (L*), `unicode_is_digit` (Nd),
+ `unicode_is_alnum`, `unicode_is_space` (White_Space),
+ `unicode_is_upper` (Lu), `unicode_is_lower` (Ll),
+ `unicode_is_mark` (M*), `unicode_is_word`
+ (alpha+digit+mark+`_`), simple 1:1 case mapping
+ `unicode_to_lower`/`unicode_to_upper`, `unicode_utf8_len`,
+ `unicode_version()` (`"15.0.0"`), and string conversion
+ `string_lowercase`/`string_uppercase(src, dst)` /
+ `str_lowercase`/`str_uppercase(t, dst)` (dst cleared first),
+ with Bangla/Banglish mirrors (`ইউনিকোড_বর্ণ_কি`/`অঙ্ক_কি`/
+ `বর্ণাঙ্ক_কি`/`ফাঁক_কি`/`বড়হাতের_কি`/`ছোটহাতের_কি`/
+ `সংযোজক_চিহ্ন_কি`/`শব্দ_কি`/`ছোটহাতের_করো`/`বড়হাতের_করো`/
+ `ইউটিএফ৮_দৈর্ঘ্য`/`সংস্করণ`, `নিজলেখা_ছোটহাতের_করো`/
+ `বড়হাতের_করো`, `লেখা_ছোটহাতের_করো`/`বড়হাতের_করো`;
+ `iunikod_borno_ki`/`onko_ki`/`bornanko_ki`/`fank_ki`/
+ `borohater_ki`/`chhotohater_ki`/`shongjojak_chinho_ki`/
+ `shobdo_ki`/`chhotohater_koro`/`borohater_koro`/
+ `utf8_doirgho`/`shongskoron`, `nijlekha_chhotohater_koro`/
+ `borohater_koro`, `lekha_chhotohater_koro`/`borohater_koro`).
+ Tables cover the whole codespace (BMP + astral), generated
+ from Python unicodedata (Unicode 15.0.0) and committed as
+ packed Pirbaba source; Bangla letters are alpha, vowel
+ signs/virama are marks, ০-৯ are digits. Limits: simple case
+ mapping only (multi-char folds like ß->SS and İ->i̇ stay
+ unchanged, Σ lower is σ never final ς), no titlecase,
+ normalization, grapheme clusters, collation or locale
+ tailoring; digit is Nd only, alpha excludes marks, is_word
+ has no Pc/join-control; invalid codepoints classify false
+ and case-map to themselves; string conversion replaces each
+ invalid UTF-8 byte with U+FFFD. The regex engine stays
+ byte-oriented with ASCII-only `\d\w\s\b` and `(?i)` fold;
+ it does not use these tables yet.
  Tuples `(i64, bool)`, unit `()`, 1-tuple `(i64,)`; literals
  `(42, true)`, lane access `t.0`/`t.1` (Bangla digits too),
  destructuring `let (a, b) = t;` / `let mut (a, b) = ...`.
