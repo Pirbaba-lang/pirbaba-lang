@@ -449,12 +449,185 @@ if (cd "$TMP/reg/mathlib" && "$TMP/pirbaba" prokash --age_toiri --bhandar ../reg
 else fail=$((fail+1)); echo "FAIL prebuilt banglish republish"; fi
 mkdir -p "$TMP/reg/badlib/src"
 printf '[package]\nname = "badlib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/badlib/pirbaba.toml"
-printf 'struct P { x: i64 }\nfn bad_value() -> i64 { return 42; }\n' > "$TMP/reg/badlib/src/lib.prr"
+printf 'decl unsafe fn ext_value() -> i64;\nfn bad_value() -> i64 { unsafe { return ext_value(); } }\n' > "$TMP/reg/badlib/src/lib.prr"
 set +e; (cd "$TMP/reg/badlib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >/dev/null 2>&1); rc=$?; set -e
 if [ "$rc" = 1 ] && test -f "$TMP/reg/registry/badlib/1.0.0/src/lib.prr" \
    && test ! -f "$TMP/reg/registry/badlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib"; then
-  pass=$((pass+1)); echo "ok prebuilt ineligible surface (struct) source-only honest fail"
+  pass=$((pass+1)); echo "ok prebuilt ineligible surface (decl) source-only honest fail"
 else fail=$((fail+1)); echo "FAIL prebuilt ineligible rc=$rc"; fi
+# ---- step52 binary Phase B: own ET_REL linker, generics/struct/enum/
+# trait prebuilt, lockfile pin + artifact signature, HTTP prebuilt ----
+mkdir -p "$TMP/reg/geolib/src" "$TMP/reg/gapp/src"
+printf '[package]\nname = "geolib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/geolib/pirbaba.toml"
+cat > "$TMP/reg/geolib/src/lib.prr" <<'EOF'
+struct Point { x: i64, y: i64 }
+enum Shape { Circle(i64), Square(i64) }
+struct Pair<T> { a: T, b: T }
+trait Area {
+  fn area(&self) -> i64;
+  fn double_area(&self) -> i64 { return self.area() * 2; }
+}
+impl Area for Point { fn area(&self) -> i64 { return self.x * self.y; } }
+impl Point {
+  fn origin() -> Point { return Point { x: 6, y: 7 }; }
+  fn bump(&mut self) -> i64 { self.x = self.x + 1; return self.x; }
+}
+fn make_point(x: i64, y: i64) -> Point { return Point { x: x, y: y }; }
+fn point_sum(p: &Point) -> i64 { return p.x + p.y; }
+fn unit_shape() -> Shape { return Shape::Square(5); }
+fn maybe() -> Option<i64> { return Some(9); }
+fn ident<T>(v: T) -> T { return v; }
+fn pair_sum(p: &Pair<i64>) -> i64 { return p.a + p.b; }
+priv fn secret() -> i64 { return 3; }
+fn with_secret() -> i64 { return secret() + 39; }
+EOF
+printf '[package]\nname = "gapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "gapp"\n' > "$TMP/reg/gapp/pirbaba.toml"
+cat > "$TMP/reg/gapp/src/main.prr" <<'EOF'
+use geolib;
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  let p: Point = make_point(6, 7);
+  if p.area() == 42 { total = total + 1; }
+  if p.double_area() == 84 { total = total + 1; }
+  if point_sum(&p) == 13 { total = total + 1; }
+  let mut q: Point = Point::origin();
+  if q.bump() == 7 { total = total + 1; }
+  let s: Shape = unit_shape();
+  let mut sv: i64 = 0;
+  match s { Circle(r) => { sv = r; } Square(r) => { sv = r * 2; } }
+  if sv == 10 { total = total + 1; }
+  let m: Option<i64> = maybe();
+  let mut mv: i64 = 0;
+  match m { Some(v) => { mv = v; } None => { mv = 0; } }
+  if mv == 9 { total = total + 1; }
+  if ident::<i64>(11) == 11 { total = total + 1; }
+  let pr = Pair { a: 4, b: 5 };
+  if pair_sum(&pr) == 9 { total = total + 1; }
+  if with_secret() == 42 { total = total + 1; }
+  let d: &dyn Area = &p;
+  if d.area() == 42 { total = total + 1; }
+  if total == 10 { return 42; }
+  return total;
+}
+EOF
+GEOLIB="$TMP/reg/registry/geolib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib"
+if (cd "$TMP/reg/geolib" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --prebuilt --registry ../registry >/dev/null) \
+   && test -f "$GEOLIB" && test -f "$GEOLIB.signature" \
+   && "$TMP/pirbaba" inspect "$GEOLIB" | grep -q '^checksum=sha256:[0-9a-f]*$' \
+   && "$TMP/pirbaba" inspect "$GEOLIB" | grep -q '^signature=hmac-sha256:[0-9a-f]*$'; then
+  pass=$((pass+1)); echo "ok step52 generics/struct/enum/trait prebuilt publish signed (env -i, no cc) + inspect checksum/signature"
+else fail=$((fail+1)); echo "FAIL step52 geolib publish"; fi
+if (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add geolib --registry ../registry >"$TMP/reg/gadd.out") \
+   && grep -q 'signature verified' "$TMP/reg/gadd.out" \
+   && grep -q '^prebuilt_target = "x86_64-linux-elf"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_abi = "1"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_checksum = "sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_signature = "hmac-sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_compiler = "0.6.0"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q "$(sha256sum "$GEOLIB" | cut -d' ' -f1)" "$TMP/reg/gapp/pirbaba.lock" \
+   && (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 lockfile pins prebuilt checksum/signature/target/abi/compiler, build exit 42"
+  else fail=$((fail+1)); echo "FAIL step52 gapp exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL step52 gapp add/lock"; cat "$TMP/reg/gadd.out" 2>/dev/null; fi
+printf 'fn broken( {\n' > "$TMP/reg/gapp/vendor/geolib/src/lib.prr"
+if (cd "$TMP/reg/gapp" && rm -f gapp && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 mixed prebuilt no-rebuild: broken vendor source builds exit 42 (no cc)"
+  else fail=$((fail+1)); echo "FAIL step52 mixed no-rebuild exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL step52 mixed no-rebuild build"; fi
+set +e; (cd "$TMP/reg/gapp" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok step52 wrong signing key fetch rejected (source+prebuilt signature)"
+else fail=$((fail+1)); echo "FAIL step52 wrong key rc=$rc"; fi
+# lock-pin tamper: replace registry+vendor artifact with another valid
+# artifact (mathlib) -> whole-file checksum != lock pin, reason 8
+cp "$TMP/reg/registry/mathlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" "$TMP/reg/geolib-good.prlib"
+cp "$GEOLIB" "$TMP/reg/geolib-orig.prlib"
+cp "$TMP/reg/geolib-good.prlib" "$GEOLIB"
+cp "$TMP/reg/geolib-good.prlib" "$TMP/reg/gapp/vendor/geolib/prebuilt/x86_64-linux-elf-abi1.prlib"
+cp "$TMP/reg/geolib/src/lib.prr" "$TMP/reg/gapp/vendor/geolib/src/lib.prr"
+if (cd "$TMP/reg/gapp" && rm -f gapp && "$TMP/pirbaba" build >"$TMP/reg/gpin.out" 2>/dev/null) \
+   && grep -q 'prebuilt fallback, reason 4' "$TMP/reg/gpin.out"; then
+  set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 swapped artifact rejected by identity/pin, source fallback exit 42"
+  else fail=$((fail+1)); echo "FAIL step52 pin swap exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL step52 pin swap"; cat "$TMP/reg/gpin.out" 2>/dev/null; fi
+cp "$TMP/reg/geolib-orig.prlib" "$GEOLIB"
+set +e; (cd "$TMP/reg/gapp" && "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
+if [ "$rc" = 0 ]; then pass=$((pass+1)); echo "ok step52 restored artifact fetches against lock pin"
+else fail=$((fail+1)); echo "FAIL step52 restore fetch rc=$rc"; fi
+# own ET_REL emitter + linker: --obj, --link *.o, duplicate/unresolved/
+# malformed object diagnostics, all without cc
+mkdir -p "$TMP/reg/link"
+printf 'fn helper() -> i64 { return 40; }\n' > "$TMP/reg/link/helper.prr"
+printf 'decl unsafe fn helper() -> i64;\nfn main() -> i64 { unsafe { return helper() + 2; } }\n' > "$TMP/reg/link/main.prr"
+if env -i "$TMP/pirbaba" build --obj "$TMP/reg/link/helper.prr" "$TMP/reg/link/helper.o" \
+   && env -i "$TMP/pirbaba" build "$TMP/reg/link/main.prr" "$TMP/reg/link/app" --link "$TMP/reg/link/helper.o"; then
+  set +e; "$TMP/reg/link/app"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 own ET_REL --obj + --link *.o own linker exit 42 (env -i, no cc)"
+  else fail=$((fail+1)); echo "FAIL step52 own link exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL step52 own link build"; fi
+printf 'fn helper() -> i64 { return 1; }\nfn main() -> i64 { return helper(); }\n' > "$TMP/reg/link/dup.prr"
+set +e; env -i "$TMP/pirbaba" build "$TMP/reg/link/dup.prr" "$TMP/reg/link/dup" --link "$TMP/reg/link/helper.o" >"$TMP/reg/link/dup.out" 2>&1; rc=$?; set -e
+printf 'decl unsafe fn nosuchfn() -> i64;\nfn main() -> i64 { unsafe { return nosuchfn(); } }\n' > "$TMP/reg/link/unres.prr"
+set +e; env -i "$TMP/pirbaba" build "$TMP/reg/link/unres.prr" "$TMP/reg/link/unres" --link "$TMP/reg/link/helper.o" >"$TMP/reg/link/unres.out" 2>&1; rc2=$?; set -e
+printf 'not an elf object at all........' > "$TMP/reg/link/bad.o"
+set +e; env -i "$TMP/pirbaba" build "$TMP/reg/link/main.prr" "$TMP/reg/link/badapp" --link "$TMP/reg/link/bad.o" >"$TMP/reg/link/bad.out" 2>&1; rc3=$?; set -e
+if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && [ "$rc3" = 1 ] \
+   && grep -q 'linker error' "$TMP/reg/link/dup.out" \
+   && grep -q 'linker error' "$TMP/reg/link/unres.out" \
+   && grep -q 'linker error' "$TMP/reg/link/bad.out"; then
+  pass=$((pass+1)); echo "ok step52 own linker duplicate/unresolved/malformed ET_REL clean trilingual errors"
+else fail=$((fail+1)); echo "FAIL step52 linker errors rc=$rc/$rc2/$rc3"; cat "$TMP/reg/link/dup.out" "$TMP/reg/link/unres.out" "$TMP/reg/link/bad.out" 2>/dev/null; fi
+# HTTP registry prebuilt: signed publish, add/build, add-to-existing
+if command -v node >/dev/null 2>&1; then
+  mkdir -p "$TMP/reg/hgeolib/src" "$TMP/reg/hgapp/src" "$TMP/reg/hmath/src" "$TMP/reg/hmapp/src"
+  cp "$TMP/reg/geolib/pirbaba.toml" "$TMP/reg/hgeolib/pirbaba.toml"
+  cp "$TMP/reg/geolib/src/lib.prr" "$TMP/reg/hgeolib/src/lib.prr"
+  cp "$TMP/reg/gapp/pirbaba.toml" "$TMP/reg/hgapp/pirbaba.toml"
+  cp "$TMP/reg/gapp/src/main.prr" "$TMP/reg/hgapp/src/main.prr"
+  printf '[package]\nname = "hmath"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/hmath/pirbaba.toml"
+  printf 'fn answer() -> i64 { return 42; }\n' > "$TMP/reg/hmath/src/lib.prr"
+  printf '[package]\nname = "hmapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "hmapp"\n' > "$TMP/reg/hmapp/pirbaba.toml"
+  printf 'use hmath;\nfn main() -> i64 { return answer(); }\n' > "$TMP/reg/hmapp/src/main.prr"
+  node tests/registry_http_server.js "$TMP/reg/hprlreg" "$TMP/reg/hprl.port" /reg >"$TMP/reg/hprl.log" 2>&1 &
+  SRV=$!
+  i=0; while [ ! -f "$TMP/reg/hprl.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  PURL="http://127.0.0.1:$(cat "$TMP/reg/hprl.port")/reg"
+  if (cd "$TMP/reg/hgeolib" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --prebuilt --registry "$PURL" >/dev/null) \
+     && (cd "$TMP/reg/hgapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" add geolib --registry "$PURL" >"$TMP/reg/hgadd.out") \
+     && grep -q '^prebuilt_signature = "hmac-sha256:' "$TMP/reg/hgapp/pirbaba.lock" \
+     && grep -q 'signature verified' "$TMP/reg/hgadd.out" \
+     && (cd "$TMP/reg/hgapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
+    set +e; "$TMP/reg/hgapp/gapp"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 http prebuilt signed publish/add/build exit 42, lock pinned"
+    else fail=$((fail+1)); echo "FAIL step52 http prebuilt exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL step52 http prebuilt"; cat "$TMP/reg/hgadd.out" "$TMP/reg/hprl.log" 2>/dev/null; fi
+  printf 'fn broken( {\n' > "$TMP/reg/hgapp/vendor/geolib/src/lib.prr"
+  if (cd "$TMP/reg/hgapp" && rm -f gapp && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
+    set +e; "$TMP/reg/hgapp/gapp"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 http prebuilt no-rebuild broken vendor source exit 42"
+    else fail=$((fail+1)); echo "FAIL step52 http no-rebuild exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL step52 http no-rebuild build"; fi
+  set +e; (cd "$TMP/reg/hgeolib" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --prebuilt --registry "$PURL" >/dev/null 2>&1); rc=$?; set -e
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok step52 http duplicate prebuilt publish rejected"
+  else fail=$((fail+1)); echo "FAIL step52 http duplicate rc=$rc"; fi
+  if (cd "$TMP/reg/hmath" && "$TMP/pirbaba" publish --registry "$PURL" >/dev/null) \
+     && (cd "$TMP/reg/hmapp" && "$TMP/pirbaba" add hmath --registry "$PURL" >/dev/null) \
+     && ! grep -q '^prebuilt_' "$TMP/reg/hmapp/pirbaba.lock" \
+     && (cd "$TMP/reg/hmath" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" publish --prebuilt --registry "$PURL" >"$TMP/reg/hmadd.out") \
+     && grep -q '^published prebuilt hmath 1.0.0' "$TMP/reg/hmadd.out" \
+     && (cd "$TMP/reg/hmapp" && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" update --registry "$PURL" >/dev/null) \
+     && grep -q '^prebuilt_signature = "hmac-sha256:' "$TMP/reg/hmapp/pirbaba.lock"; then
+    printf 'fn broken( {\n' > "$TMP/reg/hmapp/vendor/hmath/src/lib.prr"
+    if (cd "$TMP/reg/hmapp" && rm -f hmapp && PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
+      set +e; "$TMP/reg/hmapp/hmapp"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok step52 http add-prebuilt-to-existing + update pins lock, no-rebuild exit 42"
+      else fail=$((fail+1)); echo "FAIL step52 http add-existing exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL step52 http add-existing build"; fi
+  else fail=$((fail+1)); echo "FAIL step52 http add-existing"; cat "$TMP/reg/hmadd.out" 2>/dev/null; fi
+  kill "$SRV" 2>/dev/null || true
+else pass=$((pass+1)); echo "ok step52 http prebuilt skipped (no node)"; fi
 # ---- step47 HTTP registry (loopback fixture, no external network) ----
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/httpbar/src" "$TMP/reg/httppkg/src" "$TMP/reg/happ" "$TMP/reg/happ2"

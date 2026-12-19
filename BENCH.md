@@ -1136,3 +1136,23 @@ Per-bench crossings remain (stage1 fib 1.013, threads
 Compile fib single-binary 10.2ms vs gcc 84.1ms; stage1
 self single-binary 1324ms (TLS+prebuilt source spliced);
 pirbaba binary 1712128 bytes. 1.0 verdict NOT_READY.
+
+Step52 binary Phase B (2026-12-19): own ET_REL emitter +
+linker (no cc for --obj/--link *.o/prebuilt), generics/
+struct/enum/trait prebuilt partition, lockfile prebuilt
+pin + external HMAC artifact signature, HTTP registry
+prebuilt publish/download/add-to-existing tested. Suite
+1194/1194, stage2==stage3 asm+ELF byte-identical, fuzz
+gate in suite. bench.sh median-of-21 vs gcc -O2 (VM
+throttled this run: gcc fib compile 117.5ms vs ~84ms in
+step50/51 run, so absolute compile times inflated):
+stage0 ratios fib/matrix/sort/primes/stdlib/threads/
+async/float 1.122/0.917/0.933/0.932/0.978/0.997/0.544/
+0.939, geomean 0.904x; stage1 0.946/0.861/0.948/0.866/
+0.898/0.989/0.589/0.949, geomean 0.871x. Per-bench
+crossing remains (stage0 fib 1.122 this run; no
+per-bench/per-run claim). Compile fib single-binary
+10.6ms vs gcc 117.5ms this run; stage1 self
+single-binary 2148ms this run (1324ms step50/51,
+throttling + larger stage1 source); pirbaba binary
+1806336 bytes. 1.0 verdict NOT_READY unchanged.

@@ -570,20 +570,31 @@ from new resolution; existing locks still fetch them.
 `build|run|test|check` auto-fetch when dependencies exist;
 `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
 compilers (stage0 asm + stage1). Library entry must be
-`src/lib.prr` to publish. Binary reusable libraries (step51):
+`src/lib.prr` to publish. Binary reusable libraries (step51 Phase A, step52 Phase B):
 `publish --prebuilt` (`prokash --age_toiri` /
 `প্রকাশ --আগে_তৈরি`) also stores
 `prebuilt/x86_64-linux-elf-abi1.prlib` (META/IFACE/SYMS/OBJ,
-footer SHA-256) beside the source; fetch/build verifies
-checksum + ABI 1 + target + name/version/source-checksum +
-compiler and, on exact match, splices the interface and links
-the prebuilt object without recompiling library source
+footer SHA-256) beside the source, so consumers whose
+target/ABI/compiler match exactly link the binary object
+without recompiling library source. Struct/enum/trait
+definitions and generic/inline/const/macro templates travel
+verbatim in IFACE (monomorphized consumer-side); concrete
+`fn` and concrete impl-method bodies are the binary part,
+behind internal-ABI `decl` wrappers (composite signatures
+included). Fetch/build verifies checksum + ABI 1 + target +
+name/version/source-checksum + compiler
 (`--prebuilt=auto|never|always`, trilingual; mismatch falls
 back to source with a reason note, `always` errors).
-`inspect|dekho|দেখো <file.prlib>` prints metadata. Eligible
-v1 surface: top-level non-generic `fn` with scalar/`&str`/ref
-signatures only; generics/struct/trait/`use` packages are
-source-only. Needs `cc`; stage0 always uses source.
+`pirbaba.lock` pins `prebuilt_target/abi/checksum`
+(whole-file SHA-256)`/signature/compiler`; the artifact
+HMAC-SHA256 signature is external metadata (sidecar file,
+HTTP `prlib.*` meta, lock field; shared-secret only).
+HTTP registry prebuilt publish/download and
+add-to-existing-version are tested end to end. Own ET_REL
+emitter + linker (`--obj`, `--link *.o`): publish and
+consume need no `cc`. `inspect|dekho|দেখো <file.prlib>`
+prints metadata + checksum + signature. Stage0 always uses
+source; x86_64-linux-elf ABI1 only.
 Honest limits: native TLS (step50) is TLS 1.3
 (AES-128/256-GCM + ChaCha20-Poly1305, groups
 x25519/secp256r1/secp384r1/x448, HelloRetryRequest, PSK
@@ -735,11 +746,13 @@ and returned by value. Types allowed: `i64`, `bool`, `f64`,
 params and 6 argument words (`&str` counts 2). Names must be
 ASCII C identifiers and not Pirbaba keywords.
 Linking: stage0 asm output links with `ld`/`cc` directly
-(`as out.s -o out.o && ld out.o c.o -o prog`). The single binary
-cannot link undefined C symbols with its own ELF writer, so FFI
-builds (extern in source, `--link`, `--obj`, or `.o` output)
-emit asm to `<output>.pir.s` and invoke `cc`, then remove the
-temp file; non-FFI builds keep the own-ELF path and need no cc.
+(`as out.s -o out.o && ld out.o c.o -o prog`). The single
+binary has its own ET_REL emitter + linker (step52):
+`--obj`/`.o` output and `--link *.o` need no `cc`. Only
+`extern "C"` executable links, manifest `link`, and
+non-`.o` `--link` inputs (archive/shared/cc flags) emit asm
+to `<output>.pir.s` and invoke `cc`; non-FFI builds keep
+the own-ELF path and need no cc.
 `pirbaba build main.prr prog --link c.o --link libx.a --link
 ./liby.so --link -Wl,-rpath,.` (flags `--link`/`--linko`/
 `--লিংক`, repeatable, passed to cc in order; manifest
@@ -754,7 +767,8 @@ Limits: no bindgen (C header -> Pirbaba declarations are written
 by hand), no struct/enum/Option/Result/dyn/fn/array/tuple/slice
 by value (only `&str` ptr+len), no varargs declarations, no
 other ABI than `"C"`, no generics/async exports, header scan is
-one file (no module expansion), FFI builds need `cc` on the
+one file (no module expansion), extern-C/archive/shared
+FFI links need `cc` on the
 machine, `check` does not link, target backends (ARM64/Wasm/
 Windows/macOS subset) have no FFI, and a trap/panic inside an
 exported function exits the process (101) instead of unwinding

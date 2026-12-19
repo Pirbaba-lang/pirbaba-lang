@@ -813,8 +813,11 @@ checked at cleanup-generation point, not the panic point.
   `usize`->`size_t`, `isize`->`ptrdiff_t`, `char`->`uint32_t`,
   `*const T`/`&T`->`T const *`, `*mut T`/`&mut T`->`T *`.
 - Linking (§9): stage0 asm links with `ld`/`cc`; single-binary
-  FFI builds route through `cc` (own ELF writer cannot link
-  undefined symbols). Limits: no bindgen, header generation
+  FFI builds with `extern "C"`, manifest `link`, or non-`.o`
+  `--link` inputs route through `cc`. `--obj`/`.o` output and
+  `--link *.o` (incl. prebuilt objects) use the own ET_REL
+  emitter + linker (step52, no `cc`). Limits: no bindgen,
+  header generation
   scans one file only (no module expansion), target-subset
   backends have no FFI, a trap/panic in an exported function
   exits the process (101) rather than unwinding into C.
@@ -900,15 +903,17 @@ checked at cleanup-generation point, not the panic point.
   [--link <obj|archive|shared|cc-flag>]... [--obj] [-- args]`
   (Banglish `--linko`/`--bostu`, Bangla `--লিংক`/`--বস্তু`;
   manifest `link = "a.o b.a -lm"` space-separated tokens).
-  When the source uses `extern`, or `--link`/`--obj` is given,
-  or the output ends `.o`, the single binary emits asm to
-  `<output>.pir.s` and invokes `cc` (object/archive/shared
-  inputs in order; `--obj`/`.o` = `cc -c`, no `_start`, link
-  inputs unused), then deletes the temp asm. `.s` output stays
-  asm text (no `_start` with `--obj`). `check` never links.
-  Non-FFI builds keep the own assembler/ELF path (no cc
-  needed); FFI builds need `cc` (`/usr/bin/cc`, `/bin/cc`, or
-  `/usr/local/bin/cc`). `pirbaba header|shironam|শিরোনাম
+  Step52 own ET_REL emitter + linker: `--obj`/`.o` output is a
+  relocatable ELF object from the own assembler (no `_start`,
+  `fn_*` globals exported; `build --obj in.s out.o` assembles
+  compiler-generated asm text), and `--link *.o` inputs merge
+  with the own linker (duplicate/unresolved/malformed objects
+  are clean trilingual linker errors; reloc types 64/PC32/
+  PLT32/32/32S/PC64). `cc` remains only for `extern "C"`
+  executable links, manifest `link`, and non-`.o` `--link`
+  inputs (archive/shared/cc flags), via `<output>.pir.s`.
+  `.s` output stays asm text (no `_start` with `--obj`).
+  `check` never links. Non-FFI and prebuilt builds need no cc. `pirbaba header|shironam|শিরোনাম
   file.prr [output.h]` writes the C header for the file's
   extern imports/exports (stdout without output).
 - Miri-like UB interpreter (step46): `pirbaba miri file.prr`
@@ -1013,15 +1018,35 @@ checked at cleanup-generation point, not the panic point.
   fetches them. `build|run|test|check` auto-fetch;
   `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
   compilers. Publish requires library entry `src/lib.prr`.
-  Binary reusable libraries (step51): `publish --prebuilt`
-  stores `prebuilt/x86_64-linux-elf-abi1.prlib`
-  (META/IFACE/SYMS/OBJ, footer SHA-256); fetch/build
-  verifies checksum/ABI/target/name/version/source-checksum/
-  compiler, exact match links the prebuilt object without
-  recompiling library source, mismatch falls back to source
-  (`--prebuilt=auto|never|always`, trilingual; `inspect`
-  prints metadata). Eligible: top-level non-generic scalar/
-  `&str`/ref `fn` surface only; needs `cc`; stage0 source.
+  Binary reusable libraries (step51 Phase A, step52 Phase B):
+  `publish --prebuilt` stores
+  `prebuilt/x86_64-linux-elf-abi1.prlib`
+  (META/IFACE/SYMS/OBJ, footer SHA-256) beside the source, so
+  a consumer with exact target/ABI/compiler match links the
+  binary object without recompiling library source; mismatch
+  falls back to source (`--prebuilt=auto|never|always`,
+  trilingual; `inspect` prints metadata + whole-file checksum
+  + signature). Partition: struct/enum/trait definitions and
+  generic/inline/const/macro templates go verbatim into IFACE
+  (monomorphized consumer-side); concrete `fn` bodies and
+  concrete impl methods (inherent/trait/enum/Drop, associated
+  fns) compile into OBJ behind internal-ABI `decl` wrappers,
+  so composite signatures (struct/enum/Option/Result/tuple
+  returns, `&Struct`, `&dyn Trait`) are prebuilt-capable.
+  `extern`/`decl`/`mod` items and private helpers referenced
+  from templates are ineligible (source-only honest error).
+  Own ET_REL emitter + linker: publish and consume need no
+  `cc`. Lockfile pins `prebuilt_target/abi/checksum`
+  (whole-file SHA-256)`/signature/compiler` when a valid
+  artifact resolves; pin mismatch is reason 8 (explicit fetch
+  hard-errors, auto build falls back). Artifact signature is
+  external HMAC-SHA256 metadata (local `.prlib.signature`
+  sidecar, HTTP `prlib.*` meta, lock `prebuilt_signature`;
+  signed/unsigned artifact bytes identical; shared-secret
+  only, trust-on-first-use). HTTP registry carries prebuilt
+  publish/download, add-prebuilt-to-existing-version and
+  sign-later (`prebuilt-meta`/`prebuilt-complete` endpoints).
+  Stage0 always uses source; x86_64-linux-elf ABI1 only.
   Limits: native TLS is step50 TLS 1.3 + TLS 1.2 (above);
   plain HTTP has no DNS beyond localhost/dotted IPv4, auth
   is a single bearer token + declared user (no account
@@ -1083,7 +1108,9 @@ is a breaking change under `STABILITY.md`.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
 - FFI (step47, §8d): no bindgen, no struct-by-value (only
   `&str` ptr+len), no varargs/other ABI, header scan is one
-  file, FFI builds need `cc`, no FFI in target subsets.
+  file, extern-C/archive/shared FFI links need `cc` (own
+  ET_REL/linker covers `--obj` + `--link *.o` + prebuilt),
+  no FFI in target subsets.
 - Panic unwind (step46, §8c): traps are not catchable, no
   per-thread panic death, panic across async suspension
   unsupported. Miri interpreter (§9) is a subset checker, not

@@ -221,7 +221,31 @@ Speed/compile:
 - Binary reusable libraries Phase A: .prlib publish/
   download, checksum/ABI/target/source/compiler verify,
   source fallback, no library-source rebuild on match.
-  Limits: eligible scalar/&str/ref fn surface only, needs
-  cc, stage0 source-only, x86_64-linux-elf ABI1 only, no
-  lockfile prebuilt fields or artifact signature yet.
+  Limits then: eligible scalar/&str/ref fn surface only,
+  needs cc, stage0 source-only, x86_64-linux-elf ABI1 only,
+  no lockfile prebuilt fields or artifact signature yet.
+- 1.0 verdict remains NOT_READY (spec ratification owed).
+
+## Step52 binary Phase B (2026-12-19)
+
+- Own ET_REL emitter + linker: `--obj`/`.o` and `--link *.o`
+  (incl. prebuilt OBJ) need no `cc`; duplicate/unresolved/
+  malformed objects are clean trilingual linker errors.
+  `cc` remains for extern-C executable links, manifest
+  `link`, archive/shared/cc-flag inputs.
+- Generics/struct/enum/trait prebuilt: definitions and
+  generic/inline/const/macro templates verbatim in IFACE
+  (consumer-side monomorphization); concrete fn + concrete
+  impl-method bodies in OBJ behind internal-ABI decl
+  wrappers. Extern/decl/mod and private-template-reference
+  packages are source-only (honest publish error).
+- Lockfile pins prebuilt target/abi/whole-file checksum/
+  signature/compiler; artifact HMAC-SHA256 signature is
+  external metadata (sidecar / HTTP prlib.* meta / lock),
+  shared-secret only, trust-on-first-use.
+- HTTP registry prebuilt publish/download/add-to-existing/
+  sign-later tested end to end (loopback fixture).
+- Limits: stage0 source-only, x86_64-linux-elf ABI1 only,
+  templates still compile consumer-side, registry is not
+  crates.io, HMAC is not public-key signing.
 - 1.0 verdict remains NOT_READY (spec ratification owed).

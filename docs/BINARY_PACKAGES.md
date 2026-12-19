@@ -1,6 +1,12 @@
 # Binary packages (`.prlib`) — design (step51)
 
-Status: **design only.** Nothing in this document is implemented yet.
+Status: **implemented** (step51 Phase A + step52 Phase B:
+own ET_REL/linker, generics/struct/enum/trait partition,
+lockfile pin + external HMAC signature, HTTP prebuilt).
+This document is the original design; where it differs
+from LANGUAGE.md §9 / README, those describe the shipped
+behaviour (notably: signature is external metadata, not a
+SIG section; templates travel in IFACE, no GENERIC_SRC).
 Every "today" claim below was read from `stage1/pirbabac1.prr`
 (compiler version 0.6.0, `VERSION`) and `LANGUAGE.md` §9. Function
 names are the real ones, so an implementer can go straight to the code.

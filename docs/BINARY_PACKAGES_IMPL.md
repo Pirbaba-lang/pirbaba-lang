@@ -1,7 +1,8 @@
 # Binary packages (`.prlib`) — prototype + integration plan
 
-Status: **container prototype implemented, compiler/registry/linker
-integration NOT implemented.** Companion to `docs/BINARY_PACKAGES.md`
+Status: **implemented** (step51 Phase A + step52 Phase B).
+The prototype plan below is historical; shipped behaviour
+is in LANGUAGE.md §9 / README / GATE_1_0.md. Companion to `docs/BINARY_PACKAGES.md`
 (the design); this file records what now exists, the exact format
 clarifications the prototype pins down, and the step-by-step plan to
 wire it into stage1. Nothing here claims separate compilation: today

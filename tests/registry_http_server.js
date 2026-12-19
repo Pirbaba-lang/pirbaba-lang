@@ -7,6 +7,9 @@
 //   GET  /packages/<name>/<ver>/files
 //   GET|PUT /packages/<name>/<ver>/files/<rel>
 //   PUT  /packages/<name>/<ver>/complete
+//   PUT  /packages/<name>/<ver>/prebuilt-meta (add prebuilt to an
+//        existing version, or sign-later signature update)
+//   PUT  /packages/<name>/<ver>/prebuilt-complete
 //   PUT  /packages/<name>/<ver>/yank
 //   GET|PUT /owners/<name>   (owner usernames, one per line)
 // Storage: <root>/<name>/<ver>/ package files plus .pirbaba-meta,
@@ -101,13 +104,22 @@ function readMeta(name, ver) {
   if (!meta.checksum) meta.checksum = '-';
   const owners = readOwners(name);
   meta.owners = owners.length > 0 ? owners.join(',') : (meta.owners || '-');
+  const pmetaPath = path.join(dir, '.pirbaba-prebuilt-meta');
+  const pcomplete = fs.existsSync(path.join(dir, '.pirbaba-prebuilt-complete'));
+  if (pcomplete && fs.existsSync(pmetaPath)) {
+    for (const line of fs.readFileSync(pmetaPath, 'utf8').split('\n')) {
+      const eq = line.indexOf('=');
+      if (eq > 0) meta[line.slice(0, eq)] = line.slice(eq + 1).trim();
+    }
+  }
   return meta;
 }
-function listFiles(dir, rel, out) {
+function listFiles(dir, rel, out, hidePrebuilt) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name.startsWith('.pirbaba-')) continue;
+    if (hidePrebuilt && rel === 'prebuilt') continue;
     const childRel = rel ? rel + '/' + ent.name : ent.name;
-    if (ent.isDirectory()) listFiles(path.join(dir, ent.name), childRel, out);
+    if (ent.isDirectory()) listFiles(path.join(dir, ent.name), childRel, out, hidePrebuilt);
     else out.push(childRel);
   }
   return out;
@@ -167,7 +179,7 @@ function handler(req, res) {
       }
       return send(res, 405, 'method not allowed\n');
     }
-    m = url.match(/^\/packages\/([^/]+)\/([^/]+)\/(meta|files|complete|yank)$/);
+    m = url.match(/^\/packages\/([^/]+)\/([^/]+)\/(meta|files|complete|yank|prebuilt-meta|prebuilt-complete)$/);
     if (m) {
       const [, name, ver, what] = m;
       if (!safeName(name) || !safeVer(ver)) return send(res, 400, 'bad package\n');
@@ -175,8 +187,11 @@ function handler(req, res) {
       if (what === 'meta' && req.method === 'GET') {
         const meta = readMeta(name, ver);
         if (!meta) return send(res, 404, 'not found\n');
-        return send(res, 200,
-          `checksum=${meta.checksum}\nsignature=${meta.signature}\nyanked=${meta.yanked}\nowners=${meta.owners}\n`);
+        let body = `checksum=${meta.checksum}\nsignature=${meta.signature}\nyanked=${meta.yanked}\nowners=${meta.owners}\n`;
+        for (const k of Object.keys(meta).sort()) {
+          if (k.startsWith('prlib.')) body += `${k}=${meta[k]}\n`;
+        }
+        return send(res, 200, body);
       }
       if (req.method === 'PUT' && !mayMutate(name, user)) {
         return send(res, 403, 'not an owner\n');
@@ -192,8 +207,41 @@ function handler(req, res) {
         return send(res, 201, 'created\n');
       }
       if (what === 'files' && req.method === 'GET') {
+        const meta = readMeta(name, ver);
+        if (!meta) return send(res, 404, 'not found\n');
+        const exposed = Object.keys(meta).some((k) => k.startsWith('prlib.'));
+        return send(res, 200, listFiles(dir, '', [], !exposed).sort().join('\n') + '\n');
+      }
+      if (what === 'prebuilt-meta' && req.method === 'PUT') {
         if (!readMeta(name, ver)) return send(res, 404, 'not found\n');
-        return send(res, 200, listFiles(dir, '', []).sort().join('\n') + '\n');
+        const incoming = {};
+        for (const line of body.toString('utf8').split('\n')) {
+          const eq = line.indexOf('=');
+          if (eq > 0) incoming[line.slice(0, eq)] = line.slice(eq + 1).trim();
+        }
+        const ck = incoming['prlib.x86_64-linux-elf.checksum'] || '';
+        const sig = incoming['prlib.x86_64-linux-elf.signature'] || '';
+        if (!/^sha256:[0-9a-f]{64}$/.test(ck)) return send(res, 400, 'bad prlib checksum\n');
+        if (!(sig === '-' || /^hmac-sha256:[0-9a-f]{64}$/.test(sig))) {
+          return send(res, 400, 'bad prlib signature\n');
+        }
+        const cur = readMeta(name, ver);
+        const curCk = cur['prlib.x86_64-linux-elf.checksum'];
+        if (curCk) {
+          const curSig = cur['prlib.x86_64-linux-elf.signature'] || '-';
+          if (curCk !== ck || curSig !== '-' || sig === '-') {
+            return send(res, 409, 'prebuilt already published\n');
+          }
+        }
+        fs.writeFileSync(path.join(dir, '.pirbaba-prebuilt-meta'), body);
+        return send(res, 201, 'created\n');
+      }
+      if (what === 'prebuilt-complete' && req.method === 'PUT') {
+        if (!fs.existsSync(path.join(dir, '.pirbaba-prebuilt-meta'))) {
+          return send(res, 404, 'not found\n');
+        }
+        fs.writeFileSync(path.join(dir, '.pirbaba-prebuilt-complete'), '1\n');
+        return send(res, 200, 'ok\n');
       }
       if (what === 'complete' && req.method === 'PUT') {
         if (!fs.existsSync(path.join(dir, '.pirbaba-meta'))) {
@@ -222,12 +270,24 @@ function handler(req, res) {
         if (!fs.existsSync(path.join(pkgDir(name, ver), '.pirbaba-meta'))) {
           return send(res, 404, 'not found\n');
         }
+        if (rel === 'prebuilt/x86_64-linux-elf-abi1.prlib' &&
+            fs.existsSync(filePath)) {
+          const meta = readMeta(name, ver);
+          if (meta && meta['prlib.x86_64-linux-elf.checksum']) {
+            return send(res, 409, 'prebuilt already published\n');
+          }
+        }
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
         fs.writeFileSync(filePath, body);
         return send(res, 201, 'created\n');
       }
       if (req.method === 'GET') {
-        if (!readMeta(name, ver) || !fs.existsSync(filePath)) {
+        const meta = readMeta(name, ver);
+        if (!meta || !fs.existsSync(filePath)) {
+          return send(res, 404, 'not found\n');
+        }
+        if (rel.startsWith('prebuilt/') &&
+            !meta['prlib.x86_64-linux-elf.checksum']) {
           return send(res, 404, 'not found\n');
         }
         return send(res, 200, fs.readFileSync(filePath));
