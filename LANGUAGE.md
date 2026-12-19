@@ -433,7 +433,7 @@ let/assign/field-assign/struct-literal/ctor/return storing
 earlier holder args only (`f(&mut x, r)` order slips).
 Std owner
 fields are `priv` since step35, so safe code cannot forge
-Vec/Map/Box/String/Thread/Mutex/Channel/Tcp* by writing fields;
+Vec/Map/Box/String/Thread/Mutex/Channel/Tcp*/UdpSocket/TlsClient by writing fields;
 remaining forge bridge: `thread_wrap(ctl)` wraps a raw thread
 handle (spawn cannot be wrapped generically in std yet), and
 unsafe code can still forge anything by design.
@@ -477,7 +477,7 @@ keys; struct values via `_ref`/`_ধার`/`_dhar` API), `Box` (i64),
 file IO returning `Result`, thread (§8). Owner fields are `priv`;
 construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
 `box_new()`, `atomic_new()`, `mutex_new()`, `channel_new()`,
-`thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()` (all
+`thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()`, `udp_socket_new()`, `ipv4_new(a,b,c,d)`, `tls_client_new()` (all
 1:1:1; generic constructors need turbofish — return-type inference
 from the `let` annotation does not exist yet). Allocator (step36):
 16-byte header per block, `std_free` validates magic (double-free/
@@ -489,10 +489,23 @@ shrink brk on free; vec/string/map grow frees the old buffer.
 Limits: no splitting/coalescing, header costs 16 B/block, chunk
 retains up to 256 KiB, runtime cells 0-3 are allocator-owned.
 Std owners implement Drop (Vec/Map/String/Box/Atomic/Mutex free,
-Thread detaches, Channel closes, Tcp* close fd), so explicit
-`*_free` is optional. Net (step33): blocking TCP/IPv4
-in std (`TcpListener`/`TcpStream`, listen/accept/connect/send/
-recv/close, all names 1:1:1; no DNS/TLS/UDP/async).
+Thread detaches, Channel closes, Tcp*/UdpSocket/TlsClient close fd), so explicit
+`*_free` is optional. Net (step33+47): blocking IPv4 in std, all names 1:1:1.
+TCP (`TcpListener`/`TcpStream`, listen/accept/connect/send/
+recv/close). UDP (step47): `UdpSocket` bind/port/connect/
+send_to/send_to_bytes/recv_from/send/send_bytes/recv/
+set_timeout_ms/close with `&Ipv4Addr` + port (sendto EPERM
+sandbox fallback: temporary connect+send+disconnect, re-bind).
+DNS (step47): A-record only over UDP — query builder,
+compression-aware response parser, fake-server response
+builder, resolver via /etc/resolv.conf first IPv4 nameserver
+or explicit server (700 ms, 2 attempts); no AAAA/CNAME
+chasing/TCP retry/search domains/cache/DNSSEC. TLS (step47):
+record layer + ClientHello builder + ServerHello/alert
+parser + `tls_probe` only; no verified TLS session (no
+X25519/key schedule/AEAD/certificate verification),
+`tls_supported()` is false and `tls_connect()` fails closed
+with no socket and no plaintext fallback. No async/IPv6.
 
 ## 8. Threads
 

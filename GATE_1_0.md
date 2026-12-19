@@ -28,12 +28,43 @@ what was measured, what was fixed in step32-33, and what still blocks a
   and `&bool`->`&dyn` coercion are not claimed.
 - Std net: blocking TCP/IPv4 (`std/net.prr`), trilingual API,
   ephemeral-port loopback cases in all three languages.
-  Limits: no DNS/TLS/UDP/async, public fd fields.
+  Limits at step33: no DNS/TLS/UDP/async (UDP/DNS/TLS-wire
+  landed step47 slice B, below), public fd fields.
 - `fmt` is now a brace-depth reindenter (string/comment-aware,
   idempotent, `--check` after `--write` in suite).
 - Mutex owner enforcement: owner tid word; non-owner unlock and
   owner relock return false (was: not prevented / deadlock).
   Fields remain public/forgable, so this is a check, not a proof.
+
+## Fixed in step47 slice B (std net DNS/UDP/TLS-wire)
+
+- UDP (`UdpSocket`/`ইউডিপি_সকেট`/`udp_soket`): bind/port/
+  connect/send_to/send_to_bytes/recv_from/send/send_bytes/
+  recv/set_timeout_ms/close, priv fd, Drop, trilingual;
+  loopback cases `tests/cases/net47_{en,bn,banglish}.prr`
+  (stage0 glob + stage1 + single-binary lists). Sandbox
+  sendto-EPERM fallback: temporary connect+send+disconnect
+  on the same fd, original port re-bound.
+- DNS A-record over UDP: query builder, compression-aware
+  response parser (id/rcode checked, CNAME skipped),
+  response builder for fake servers, resolver via first
+  IPv4 nameserver in /etc/resolv.conf or explicit server
+  (700 ms timeout, 2 attempts); fake-server thread loopback
+  in the net47 cases. Limits: no AAAA, CNAME chasing, TCP
+  retry, search domains, caching, DNSSEC.
+- TLS is record/hello wire format only: record build/parse,
+  ClientHello builder, ServerHello/alert parser, `tls_probe`.
+  NO verified TLS session: no X25519, key schedule, AEAD or
+  certificate verification; `tls_supported()` is false and
+  `tls_connect()` fails closed (no socket, no plaintext
+  fallback). A real TLS client remains a 1.0-scope decision
+  for the owner (implement crypto + X.509, or defer in
+  writing); it is not claimed here.
+- Compiler capacity fix (blocks std): stage0 fn-indexed side
+  tables were 512 entries; std fn count passed 512 and writes
+  corrupted adjacent tables (`use std` + generics failed
+  stage0). Bumped to 1024 in asm/pirbabac.s only; stage1
+  already handled >512 fns, bootstrap stage2==stage3 held.
 
 ## Fixed in step32
 

@@ -1,11 +1,13 @@
 use alloc;
 use string;
-// Pirbaba std: TCP/IPv4 net (EN/BN/Banglish 1:1:1)
+// Pirbaba std: TCP/UDP/DNS/TLS-wire IPv4 net (EN/BN/Banglish 1:1:1)
 // Blocking sockets only. Init pattern:
 //   let mut l: TcpListener = tcp_listener_new();
 //   tcp_listen(&mut l, 0); let port: i64 = tcp_port(&l);
-// Honest limits: IPv4 only, no DNS/TLS/UDP/async, fd fields priv
-// (step35), recv appends to String.
+// step47 adds UDP, DNS A resolver and TLS record/hello layer.
+// Honest limits: IPv4 only, no async, fd fields priv (step35),
+// recv appends to String, NO verified TLS session (tls_connect
+// fails closed; see step47 section below).
 
 struct TcpListener { priv fd: i64 }
 struct TcpStream { priv fd: i64 }
@@ -147,6 +149,1328 @@ impl Drop for TcpStream {
   fn drop(&mut self) -> i64 { let r: bool = tcp_close_stream(self); return 0; }
 }
 
+
+
+
+// ---- step47: UDP + DNS + TLS record/hello layer (EN) ----
+// UDP: blocking IPv4 datagrams. DNS: A-record query builder/parser +
+// resolver over UDP (explicit server, or first IPv4 nameserver in
+// /etc/resolv.conf); no AAAA/CNAME chasing (CNAME answers are
+// skipped, a following A in the same reply is used), no TCP retry,
+// no search domains, no caching, no DNSSEC. TLS: record layer +
+// ClientHello builder + ServerHello/alert parser + probe (TCP
+// connect, send ClientHello, parse ServerHello, close). There is
+// NO verified TLS session: no X25519/key schedule/AEAD/certificate
+// verification, tls_supported() is false and tls_connect() fails
+// closed without opening a socket. Never send secrets via probe.
+struct UdpSocket { priv fd: i64, priv connected: i64 }
+struct Ipv4Addr { a: i64, b: i64, c: i64, d: i64 }
+struct TlsClient { priv fd: i64, priv state: i64 }
+fn ipv4_new(a: i64, b: i64, c: i64, d: i64) -> Ipv4Addr {
+  return Ipv4Addr { a: a, b: b, c: c, d: d };
+}
+fn udp_socket_new() -> UdpSocket { return UdpSocket { fd: 0 - 1, connected: 0 }; }
+fn tls_client_new() -> TlsClient { return TlsClient { fd: 0 - 1, state: 0 }; }
+fn tls_supported() -> bool { return false; }
+
+fn net47_octet(x: i64) -> bool {
+  if x < 0 { return false; }
+  if x > 255 { return false; }
+  return true;
+}
+fn net47_port_ok(p: i64) -> bool {
+  if p < 0 { return false; }
+  if p > 65535 { return false; }
+  return true;
+}
+fn net47_u16(buf: i64, i: i64) -> i64 {
+  unsafe { return load8(buf, i) * 256 + load8(buf, i + 1); }
+}
+fn net47_put8(buf: i64, i: i64, v: i64) -> i64 {
+  unsafe { store8(buf, i, v % 256); }
+  return i + 1;
+}
+fn net47_put16(buf: i64, i: i64, v: i64) -> i64 {
+  unsafe {
+    store8(buf, i, (v / 256) % 256);
+    store8(buf, i + 1, v % 256);
+  }
+  return i + 2;
+}
+fn net47_put32(buf: i64, i: i64, v: i64) -> i64 {
+  unsafe {
+    store8(buf, i, (v / 16777216) % 256);
+    store8(buf, i + 1, (v / 65536) % 256);
+    store8(buf, i + 2, (v / 256) % 256);
+    store8(buf, i + 3, v % 256);
+  }
+  return i + 4;
+}
+fn net47_random(buf: i64, len: i64) -> bool {
+  let mut off: i64 = 0;
+  unsafe {
+    while off < len {
+      let n: i64 = syscall(318, buf + off, len - off, 0);
+      if n == 0 - 4 { off = off; }
+      if n <= 0 {
+        if n != 0 - 4 { return false; }
+      }
+      if n > 0 { off = off + n; }
+    }
+  }
+  return true;
+}
+fn net47_fd_port(fd: i64) -> i64 {
+  if fd < 0 { return 0 - 1; }
+  let addr: i64 = std_alloc(16);
+  let lenp: i64 = std_alloc(8);
+  if addr == 0 { let f0: i64 = std_free(lenp); return 0 - 1; }
+  if lenp == 0 { let f1: i64 = std_free(addr); return 0 - 1; }
+  unsafe {
+    store64(lenp, 0, 16);
+    if syscall(51, fd, addr, lenp) != 0 {
+      let f2: i64 = std_free(addr);
+      let f3: i64 = std_free(lenp);
+      return 0 - 1;
+    }
+    let port: i64 = load8(addr, 2) * 256 + load8(addr, 3);
+    let f4: i64 = std_free(addr);
+    let f5: i64 = std_free(lenp);
+    return port;
+  }
+}
+fn net47_set_timeout(fd: i64, ms: i64) -> bool {
+  if fd < 0 { return false; }
+  if ms < 0 { return false; }
+  let tv: i64 = std_alloc(16);
+  if tv == 0 { return false; }
+  unsafe {
+    store64(tv, 0, ms / 1000);
+    store64(tv, 1, (ms % 1000) * 1000);
+    let r: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+    let f: i64 = std_free(tv);
+    if r != 0 { return false; }
+    return true;
+  }
+}
+fn net47_string_buf(s: &String) -> (i64, i64) {
+  let len: i64 = string_len(s);
+  let mut cap: i64 = len;
+  if cap < 1 { cap = 1; }
+  let buf: i64 = std_alloc(cap);
+  if buf == 0 { return (0, 0 - 1); }
+  let mut i: i64 = 0;
+  while i < len {
+    let ob: Option<i64> = string_byte(s, i);
+    match ob {
+      Some(b) => { unsafe { store8(buf, i, b); } },
+      None => { let f: i64 = std_free(buf); return (0, 0 - 1); }
+    }
+    i = i + 1;
+  }
+  return (buf, len);
+}
+fn net47_buf_string(buf: i64, len: i64, out: &mut String) -> bool {
+  let mut i: i64 = 0;
+  unsafe {
+    while i < len {
+      if string_push_byte(out, load8(buf, i)) == false { return false; }
+      i = i + 1;
+    }
+  }
+  return true;
+}
+
+fn net47_udp_sendto(fd: i64, buf: i64, len: i64, addr: i64, connected: i64) -> i64 {
+  if fd < 0 { return 0 - 1; }
+  if len < 0 { return 0 - 1; }
+  if addr == 0 { return 0 - 1; }
+  let mut p: i64 = buf;
+  if len == 0 { p = addr; }
+  unsafe {
+    let mut n: i64 = syscall6(44, fd, p, len, 16384, addr, 16);
+    while n == 0 - 4 { n = syscall6(44, fd, p, len, 16384, addr, 16); }
+    if n == 0 - 1 {
+      if connected == 0 {
+        // Some sandboxes EPERM sendto-with-address but allow
+        // connect+send. Fall back via a temporary connect on the
+        // same fd (source port preserved), then disconnect
+        // (AF_UNSPEC) to restore the unconnected state.
+        let orig_port: i64 = net47_fd_port(fd);
+        if syscall(42, fd, addr, 16) == 0 {
+          let mut m: i64 = syscall6(44, fd, p, len, 16384, 0, 0);
+          while m == 0 - 4 { m = syscall6(44, fd, p, len, 16384, 0, 0); }
+          let unspec: i64 = std_alloc(16);
+          if unspec != 0 {
+            store8(unspec, 0, 0);
+            store8(unspec, 1, 0);
+            let dc: i64 = syscall(42, fd, unspec, 16);
+            let f: i64 = std_free(unspec);
+            if orig_port > 0 {
+              let rebind: i64 = tcp_sockaddr(orig_port, 0, 0, 0, 0);
+              if rebind != 0 {
+                let rb: i64 = syscall(49, fd, rebind, 16);
+                let f2: i64 = std_free(rebind);
+              }
+            }
+          }
+          return m;
+        }
+      }
+    }
+    return n;
+  }
+}
+fn net47_addr_ok(addr: &Ipv4Addr, port: i64) -> bool {
+  if net47_octet(addr.a) == false { return false; }
+  if net47_octet(addr.b) == false { return false; }
+  if net47_octet(addr.c) == false { return false; }
+  if net47_octet(addr.d) == false { return false; }
+  if net47_port_ok(port) == false { return false; }
+  return true;
+}
+fn net47_o4_buf(addr: &Ipv4Addr) -> i64 {
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { return 0; }
+  unsafe {
+    store8(o4, 0, addr.a);
+    store8(o4, 1, addr.b);
+    store8(o4, 2, addr.c);
+    store8(o4, 3, addr.d);
+  }
+  return o4;
+}
+fn net47_udp_send_conn(fd: i64, buf: i64, len: i64) -> i64 {
+  if fd < 0 { return 0 - 1; }
+  if len < 0 { return 0 - 1; }
+  let mut p: i64 = buf;
+  if len == 0 {
+    let z: i64 = std_alloc(1);
+    if z == 0 { return 0 - 1; }
+    unsafe {
+      let mut n0: i64 = syscall6(44, fd, z, 0, 16384, 0, 0);
+      while n0 == 0 - 4 { n0 = syscall6(44, fd, z, 0, 16384, 0, 0); }
+      let f0: i64 = std_free(z);
+      return n0;
+    }
+  }
+  unsafe {
+    let mut n: i64 = syscall6(44, fd, p, len, 16384, 0, 0);
+    while n == 0 - 4 { n = syscall6(44, fd, p, len, 16384, 0, 0); }
+    return n;
+  }
+}
+fn net47_udp_recvfrom(fd: i64, buf: i64, cap: i64, src: i64) -> i64 {
+  if fd < 0 { return 0 - 1; }
+  if cap <= 0 { return 0 - 1; }
+  let lenp: i64 = std_alloc(8);
+  if lenp == 0 { return 0 - 1; }
+  unsafe {
+    store64(lenp, 0, 16);
+    let mut n: i64 = syscall6(45, fd, buf, cap, 0, src, lenp);
+    while n == 0 - 4 {
+      store64(lenp, 0, 16);
+      n = syscall6(45, fd, buf, cap, 0, src, lenp);
+    }
+    let f: i64 = std_free(lenp);
+    return n;
+  }
+}
+
+fn udp_bind(s: &mut UdpSocket, port: i64) -> bool {
+  if s.fd >= 0 { return false; }
+  if net47_port_ok(port) == false { return false; }
+  unsafe {
+    let fd: i64 = syscall(41, 2, 2, 0);
+    if fd < 0 { return false; }
+    let one: i64 = std_alloc(8);
+    if one != 0 {
+      store64(one, 0, 1);
+      let so: i64 = syscall6(54, fd, 1, 2, one, 4, 0);
+      let f0: i64 = std_free(one);
+    }
+    let addr: i64 = tcp_sockaddr(port, 0, 0, 0, 0);
+    if addr == 0 { let c0: i64 = syscall(3, fd, 0, 0); return false; }
+    if syscall(49, fd, addr, 16) != 0 {
+      let c1: i64 = syscall(3, fd, 0, 0);
+      let f1: i64 = std_free(addr);
+      return false;
+    }
+    let f2: i64 = std_free(addr);
+    s.fd = fd;
+    return true;
+  }
+}
+fn udp_port(s: &UdpSocket) -> i64 { return net47_fd_port(s.fd); }
+
+fn udp_connect(s: &mut UdpSocket, addr: &Ipv4Addr, port: i64) -> bool {
+  if net47_addr_ok(addr, port) == false { return false; }
+  if port == 0 { return false; }
+  unsafe {
+    if s.fd < 0 {
+      let fd: i64 = syscall(41, 2, 2, 0);
+      if fd < 0 { return false; }
+      s.fd = fd;
+    }
+    let sa: i64 = tcp_sockaddr(port, addr.a, addr.b, addr.c, addr.d);
+    if sa == 0 { return false; }
+    if syscall(42, s.fd, sa, 16) != 0 {
+      let f1: i64 = std_free(sa);
+      return false;
+    }
+    let f2: i64 = std_free(sa);
+    s.connected = 1;
+    return true;
+  }
+}
+fn udp_set_timeout_ms(s: &UdpSocket, ms: i64) -> bool {
+  return net47_set_timeout(s.fd, ms);
+}
+
+fn udp_send_to(s: &UdpSocket, data: &str, addr: &Ipv4Addr, port: i64) -> Result<i64, i64> {
+  if net47_addr_ok(addr, port) == false { return Err(0 - 1); }
+  let sa: i64 = tcp_sockaddr(port, addr.a, addr.b, addr.c, addr.d);
+  if sa == 0 { return Err(0 - 1); }
+  unsafe {
+    let n: i64 = net47_udp_sendto(s.fd, str_ptr(data), data.len(), sa, s.connected);
+    let f: i64 = std_free(sa);
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+
+fn udp_send_to_bytes(s: &UdpSocket, data: &String, addr: &Ipv4Addr, port: i64) -> Result<i64, i64> {
+  if net47_addr_ok(addr, port) == false { return Err(0 - 1); }
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return Err(0 - 1); }
+  let sa: i64 = tcp_sockaddr(port, addr.a, addr.b, addr.c, addr.d);
+  if sa == 0 { let f0: i64 = std_free(buf); return Err(0 - 1); }
+  let n: i64 = net47_udp_sendto(s.fd, buf, len, sa, s.connected);
+  let f1: i64 = std_free(buf);
+  let f2: i64 = std_free(sa);
+  if n < 0 { return Err(n); }
+  return Ok(n);
+}
+fn udp_recv_from(s: &UdpSocket, out: &mut String, max: i64, src: &mut Ipv4Addr, src_port: &mut i64) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  if max <= 0 { return Err(0 - 1); }
+  let mut cap: i64 = max;
+  if cap > 65536 { cap = 65536; }
+  let buf: i64 = std_alloc(cap);
+  let sbuf: i64 = std_alloc(16);
+  if buf == 0 { let f0: i64 = std_free(sbuf); return Err(0 - 1); }
+  if sbuf == 0 { let f1: i64 = std_free(buf); return Err(0 - 1); }
+  let n: i64 = net47_udp_recvfrom(s.fd, buf, cap, sbuf);
+  if n < 0 {
+    let f2: i64 = std_free(buf);
+    let f3: i64 = std_free(sbuf);
+    return Err(n);
+  }
+  unsafe {
+    src.a = load8(sbuf, 4);
+    src.b = load8(sbuf, 5);
+    src.c = load8(sbuf, 6);
+    src.d = load8(sbuf, 7);
+    *src_port = load8(sbuf, 2) * 256 + load8(sbuf, 3);
+  }
+  let ok: bool = net47_buf_string(buf, n, out);
+  let f4: i64 = std_free(buf);
+  let f5: i64 = std_free(sbuf);
+  if ok == false { return Err(0 - 1); }
+  return Ok(n);
+}
+fn udp_send(s: &UdpSocket, data: &str) -> Result<i64, i64> {
+  unsafe {
+    let n: i64 = net47_udp_send_conn(s.fd, str_ptr(data), data.len());
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+fn udp_send_bytes(s: &UdpSocket, data: &String) -> Result<i64, i64> {
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return Err(0 - 1); }
+  let n: i64 = net47_udp_send_conn(s.fd, buf, len);
+  let f: i64 = std_free(buf);
+  if n < 0 { return Err(n); }
+  return Ok(n);
+}
+fn udp_recv(s: &UdpSocket, out: &mut String, max: i64) -> Result<i64, i64> {
+  let mut src: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  let mut sport: i64 = 0;
+  let r: Result<i64, i64> = udp_recv_from(s, out, max, &mut src, &mut sport);
+  return r;
+}
+fn udp_close(s: &mut UdpSocket) -> bool {
+  if s.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, s.fd, 0, 0); }
+  s.fd = 0 - 1;
+  s.connected = 0;
+  return true;
+}
+impl Drop for UdpSocket {
+  fn drop(&mut self) -> i64 { let r: bool = udp_close(self); return 0; }
+}
+
+// ---- DNS core (raw buffers) ----
+fn net47_name_char(ch: i64) -> bool {
+  if ch >= 97 { if ch <= 122 { return true; } }
+  if ch >= 65 { if ch <= 90 { return true; } }
+  if ch >= 48 { if ch <= 57 { return true; } }
+  if ch == 45 { return true; }
+  if ch == 95 { return true; }
+  return false;
+}
+fn net47_dns_build_query(np: i64, nl0: i64, id: i64, out: i64, cap: i64) -> i64 {
+  if id < 0 { return 0 - 1; }
+  if id > 65535 { return 0 - 1; }
+  let mut nl: i64 = nl0;
+  if nl <= 0 { return 0 - 1; }
+  unsafe {
+    if load8(np, nl - 1) == 46 { nl = nl - 1; }
+    if nl <= 0 { return 0 - 1; }
+    if nl > 253 { return 0 - 1; }
+    if cap < nl + 19 { return 0 - 1; }
+    let mut pos: i64 = 0;
+    pos = net47_put16(out, pos, id);
+    pos = net47_put16(out, pos, 256);
+    pos = net47_put16(out, pos, 1);
+    pos = net47_put16(out, pos, 0);
+    pos = net47_put16(out, pos, 0);
+    pos = net47_put16(out, pos, 0);
+    let mut i: i64 = 0;
+    while i < nl {
+      let mut j: i64 = i;
+      while j < nl {
+        if load8(np, j) == 46 { j = nl + 1; }
+        if j < nl { j = j + 1; }
+      }
+      let mut lab: i64 = j - i;
+      if j > nl { lab = nl - i; }
+      let mut k: i64 = i;
+      while k < i + lab {
+        if load8(np, k) == 46 { lab = k - i; k = i + lab; }
+        if k < i + lab { k = k + 1; }
+      }
+      if lab <= 0 { return 0 - 1; }
+      if lab > 63 { return 0 - 1; }
+      if load8(np, i) == 45 { return 0 - 1; }
+      if load8(np, i + lab - 1) == 45 { return 0 - 1; }
+      let mut m: i64 = 0;
+      while m < lab {
+        if net47_name_char(load8(np, i + m)) == false { return 0 - 1; }
+        m = m + 1;
+      }
+      pos = net47_put8(out, pos, lab);
+      let cp: i64 = memcpy(out + pos, np + i, lab);
+      pos = pos + lab;
+      i = i + lab + 1;
+    }
+    pos = net47_put8(out, pos, 0);
+    pos = net47_put16(out, pos, 1);
+    pos = net47_put16(out, pos, 1);
+    return pos;
+  }
+}
+fn net47_dns_skip_name(buf: i64, len: i64, start: i64) -> i64 {
+  let mut pos: i64 = start;
+  let mut ret: i64 = 0 - 1;
+  let mut jumps: i64 = 0;
+  unsafe {
+    while true {
+      if pos < 0 { return 0 - 1; }
+      if pos >= len { return 0 - 1; }
+      let l: i64 = load8(buf, pos);
+      if l == 0 {
+        if ret >= 0 { return ret; }
+        return pos + 1;
+      }
+      if l >= 192 {
+        if pos + 1 >= len { return 0 - 1; }
+        let ptr: i64 = (l - 192) * 256 + load8(buf, pos + 1);
+        if ptr >= len { return 0 - 1; }
+        if ret < 0 { ret = pos + 2; }
+        jumps = jumps + 1;
+        if jumps > 16 { return 0 - 1; }
+        pos = ptr;
+      }
+      if l < 192 {
+        if l > 63 { return 0 - 1; }
+        pos = pos + 1 + l;
+        if pos > len { return 0 - 1; }
+      }
+    }
+    return 0 - 1;
+  }
+}
+fn net47_dns_parse_a(buf: i64, len: i64, expect_id: i64, out4: i64) -> bool {
+  if len < 12 { return false; }
+  if net47_u16(buf, 0) != expect_id { return false; }
+  let flags: i64 = net47_u16(buf, 2);
+  if flags < 32768 { return false; }
+  if flags % 16 != 0 { return false; }
+  let qd: i64 = net47_u16(buf, 4);
+  let an: i64 = net47_u16(buf, 6);
+  if qd < 1 { return false; }
+  if an < 1 { return false; }
+  let mut pos: i64 = 12;
+  let mut qi: i64 = 0;
+  while qi < qd {
+    pos = net47_dns_skip_name(buf, len, pos);
+    if pos < 0 { return false; }
+    if pos + 4 > len { return false; }
+    pos = pos + 4;
+    qi = qi + 1;
+  }
+  let mut ai: i64 = 0;
+  while ai < an {
+    pos = net47_dns_skip_name(buf, len, pos);
+    if pos < 0 { return false; }
+    if pos + 10 > len { return false; }
+    let rtype: i64 = net47_u16(buf, pos);
+    let rclass: i64 = net47_u16(buf, pos + 2);
+    let rdlen: i64 = net47_u16(buf, pos + 8);
+    let rdata: i64 = pos + 10;
+    if rdata + rdlen > len { return false; }
+    if rtype == 1 {
+      if rclass == 1 {
+        if rdlen == 4 {
+          unsafe {
+            store8(out4, 0, load8(buf, rdata));
+            store8(out4, 1, load8(buf, rdata + 1));
+            store8(out4, 2, load8(buf, rdata + 2));
+            store8(out4, 3, load8(buf, rdata + 3));
+          }
+          return true;
+        }
+      }
+    }
+    pos = rdata + rdlen;
+    ai = ai + 1;
+  }
+  return false;
+}
+fn net47_dns_build_response(q: i64, qlen: i64, o4: i64, out: i64, cap: i64) -> i64 {
+  if qlen < 12 { return 0 - 1; }
+  if net47_u16(q, 4) < 1 { return 0 - 1; }
+  let qpos: i64 = net47_dns_skip_name(q, qlen, 12);
+  if qpos < 0 { return 0 - 1; }
+  let qend: i64 = qpos + 4;
+  if qend > qlen { return 0 - 1; }
+  if cap < qend + 16 { return 0 - 1; }
+  unsafe {
+    let cp: i64 = memcpy(out, q, qend);
+    let mut pos: i64 = 2;
+    pos = net47_put16(out, pos, 33152);
+    pos = net47_put16(out, pos, 1);
+    pos = net47_put16(out, pos, 1);
+    pos = net47_put16(out, pos, 0);
+    pos = net47_put16(out, pos, 0);
+    pos = qend;
+    pos = net47_put16(out, pos, 49164);
+    pos = net47_put16(out, pos, 1);
+    pos = net47_put16(out, pos, 1);
+    pos = net47_put32(out, pos, 60);
+    pos = net47_put16(out, pos, 4);
+    pos = net47_put8(out, pos, load8(o4, 0));
+    pos = net47_put8(out, pos, load8(o4, 1));
+    pos = net47_put8(out, pos, load8(o4, 2));
+    pos = net47_put8(out, pos, load8(o4, 3));
+    return pos;
+  }
+}
+fn net47_parse_ipv4(p: i64, len: i64, out4: i64) -> bool {
+  if len < 7 { return false; }
+  if len > 15 { return false; }
+  let mut pos: i64 = 0;
+  let mut part: i64 = 0;
+  unsafe {
+    while part < 4 {
+      let mut val: i64 = 0;
+      let mut digits: i64 = 0;
+      let mut first: i64 = 0;
+      let mut scanning: i64 = 1;
+      while scanning == 1 {
+        if pos >= len { scanning = 0; }
+        if scanning == 1 {
+          let ch: i64 = load8(p, pos);
+          if ch < 48 { scanning = 0; }
+          if ch > 57 { scanning = 0; }
+          if scanning == 1 {
+            if digits == 0 { first = ch; }
+            val = val * 10 + (ch - 48);
+            digits = digits + 1;
+            if digits > 3 { return false; }
+            pos = pos + 1;
+          }
+        }
+      }
+      if digits == 0 { return false; }
+      if digits > 1 { if first == 48 { return false; } }
+      if val > 255 { return false; }
+      store8(out4, part, val);
+      part = part + 1;
+      if part < 4 {
+        if pos >= len { return false; }
+        if load8(p, pos) != 46 { return false; }
+        pos = pos + 1;
+      }
+    }
+    if pos != len { return false; }
+    return true;
+  }
+}
+fn net47_skip_spaces(p: i64, len: i64, start: i64) -> i64 {
+  let mut j: i64 = start;
+  let mut scanning: i64 = 1;
+  unsafe {
+    while scanning == 1 {
+      if j >= len { scanning = 0; }
+      if scanning == 1 {
+        let ch: i64 = load8(p, j);
+        if ch == 32 { j = j + 1; }
+        if ch == 9 { j = j + 1; }
+        if ch != 32 { if ch != 9 { scanning = 0; } }
+      }
+    }
+  }
+  return j;
+}
+fn net47_parse_resolv(p: i64, len: i64, out4: i64) -> bool {
+  let mut i: i64 = 0;
+  unsafe {
+    while i < len {
+      let j: i64 = net47_skip_spaces(p, len, i);
+      let mut is_ns: i64 = 0;
+      if j + 10 < len {
+        if load8(p, j) == 110 { if load8(p, j + 1) == 97 { if load8(p, j + 2) == 109 {
+        if load8(p, j + 3) == 101 { if load8(p, j + 4) == 115 { if load8(p, j + 5) == 101 {
+        if load8(p, j + 6) == 114 { if load8(p, j + 7) == 118 { if load8(p, j + 8) == 101 {
+        if load8(p, j + 9) == 114 {
+          let after: i64 = load8(p, j + 10);
+          if after == 32 { is_ns = 1; }
+          if after == 9 { is_ns = 1; }
+        } } } } } } } } } }
+      }
+      if is_ns == 1 {
+        let k: i64 = net47_skip_spaces(p, len, j + 10);
+        let mut e: i64 = k;
+        let mut scanning: i64 = 1;
+        while scanning == 1 {
+          if e >= len { scanning = 0; }
+          if scanning == 1 {
+            let ch2: i64 = load8(p, e);
+            if ch2 == 32 { scanning = 0; }
+            if ch2 == 9 { scanning = 0; }
+            if ch2 == 10 { scanning = 0; }
+            if ch2 == 13 { scanning = 0; }
+            if ch2 == 35 { scanning = 0; }
+            if scanning == 1 { e = e + 1; }
+          }
+        }
+        if e > k {
+          if net47_parse_ipv4(p + k, e - k, out4) == true { return true; }
+        }
+      }
+      let mut eol: i64 = 1;
+      while eol == 1 {
+        if i >= len { eol = 0; }
+        if eol == 1 {
+          if load8(p, i) == 10 { i = i + 1; eol = 0; }
+          if eol == 1 { i = i + 1; }
+        }
+      }
+    }
+    return false;
+  }
+}
+fn net47_nameserver(out4: i64) -> bool {
+  let buf: i64 = std_alloc(16384);
+  if buf == 0 { return false; }
+  unsafe {
+    let fd: i64 = syscall(2, str_ptr("/etc/resolv.conf"), 0, 0);
+    if fd < 0 { let f0: i64 = std_free(buf); return false; }
+    let mut total: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if total >= 16384 { go = 0; }
+      if go == 1 {
+        let n: i64 = syscall(0, fd, buf + total, 16384 - total);
+        if n < 0 {
+          if n == 0 - 4 { go = 1; }
+          if n != 0 - 4 {
+            let c0: i64 = syscall(3, fd, 0, 0);
+            let f1: i64 = std_free(buf);
+            return false;
+          }
+        }
+        if n == 0 { go = 0; }
+        if n > 0 { total = total + n; }
+      }
+    }
+    let c: i64 = syscall(3, fd, 0, 0);
+    let ok: bool = net47_parse_resolv(buf, total, out4);
+    let f2: i64 = std_free(buf);
+    return ok;
+  }
+}
+fn net47_resolve(np: i64, nl: i64, server4: i64, sport: i64, out4: i64) -> bool {
+  if sport <= 0 { return false; }
+  if sport > 65535 { return false; }
+  let qbuf: i64 = std_alloc(512);
+  let rbuf: i64 = std_alloc(2048);
+  let idbuf: i64 = std_alloc(8);
+  if qbuf == 0 { let f0: i64 = std_free(rbuf); let f1: i64 = std_free(idbuf); return false; }
+  if rbuf == 0 { let f2: i64 = std_free(qbuf); let f3: i64 = std_free(idbuf); return false; }
+  if idbuf == 0 { let f4: i64 = std_free(qbuf); let f5: i64 = std_free(rbuf); return false; }
+  let mut id: i64 = 20562;
+  if net47_random(idbuf, 2) == true {
+    unsafe { id = load8(idbuf, 0) * 256 + load8(idbuf, 1); }
+  }
+  let qlen: i64 = net47_dns_build_query(np, nl, id, qbuf, 512);
+  if qlen < 0 {
+    let f6: i64 = std_free(qbuf);
+    let f7: i64 = std_free(rbuf);
+    let f8: i64 = std_free(idbuf);
+    return false;
+  }
+  let mut s: UdpSocket = udp_socket_new();
+  let mut server: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  unsafe {
+    server.a = load8(server4, 0);
+    server.b = load8(server4, 1);
+    server.c = load8(server4, 2);
+    server.d = load8(server4, 3);
+  }
+  if udp_connect(&mut s, &server, sport) == false {
+    let f9: i64 = std_free(qbuf);
+    let f10: i64 = std_free(rbuf);
+    let f11: i64 = std_free(idbuf);
+    return false;
+  }
+  let t: bool = udp_set_timeout_ms(&s, 700);
+  let mut attempt: i64 = 0;
+  let mut done: i64 = 0;
+  while attempt < 2 {
+    if done == 0 {
+      let sent: i64 = net47_udp_send_conn(s.fd, qbuf, qlen);
+      if sent == qlen {
+        let mut tries: i64 = 0;
+        while tries < 2 {
+          if done == 0 {
+            let srcbuf: i64 = std_alloc(16);
+            if srcbuf != 0 {
+              let n: i64 = net47_udp_recvfrom(s.fd, rbuf, 2048, srcbuf);
+              let fs: i64 = std_free(srcbuf);
+              if n > 0 {
+                if net47_dns_parse_a(rbuf, n, id, out4) == true { done = 1; }
+              }
+              if n < 0 { tries = 2; }
+            }
+            if srcbuf == 0 { tries = 2; }
+          }
+          tries = tries + 1;
+        }
+      }
+    }
+    attempt = attempt + 1;
+  }
+  let cl: bool = udp_close(&mut s);
+  let f12: i64 = std_free(qbuf);
+  let f13: i64 = std_free(rbuf);
+  let f14: i64 = std_free(idbuf);
+  if done == 1 { return true; }
+  return false;
+}
+fn dns_parse_ipv4(text: &str, out: &mut Ipv4Addr) -> bool {
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { return false; }
+  unsafe {
+    let ok: bool = net47_parse_ipv4(str_ptr(text), text.len(), o4);
+    if ok == true {
+      out.a = load8(o4, 0);
+      out.b = load8(o4, 1);
+      out.c = load8(o4, 2);
+      out.d = load8(o4, 3);
+    }
+    let f: i64 = std_free(o4);
+    return ok;
+  }
+}
+fn dns_build_query(name: &str, id: i64, out: &mut String) -> bool {
+  let buf: i64 = std_alloc(512);
+  if buf == 0 { return false; }
+  unsafe {
+    let n: i64 = net47_dns_build_query(str_ptr(name), name.len(), id, buf, 512);
+    if n < 0 { let f0: i64 = std_free(buf); return false; }
+    let ok: bool = net47_buf_string(buf, n, out);
+    let f1: i64 = std_free(buf);
+    return ok;
+  }
+}
+
+fn dns_build_a_response(query: &String, addr: &Ipv4Addr, out: &mut String) -> bool {
+  if net47_addr_ok(addr, 53) == false { return false; }
+  let (qbuf, qlen) = net47_string_buf(query);
+  if qbuf == 0 { return false; }
+  let buf: i64 = std_alloc(2048);
+  let o4: i64 = net47_o4_buf(addr);
+  if buf == 0 { let f0: i64 = std_free(qbuf); let f1: i64 = std_free(o4); return false; }
+  if o4 == 0 { let f2: i64 = std_free(qbuf); let f3: i64 = std_free(buf); return false; }
+  let n: i64 = net47_dns_build_response(qbuf, qlen, o4, buf, 2048);
+  let f4: i64 = std_free(o4);
+  if n < 0 {
+    let f5: i64 = std_free(qbuf);
+    let f6: i64 = std_free(buf);
+    return false;
+  }
+  let ok: bool = net47_buf_string(buf, n, out);
+  let f7: i64 = std_free(qbuf);
+  let f8: i64 = std_free(buf);
+  return ok;
+}
+fn dns_parse_a_response(data: &String, expect_id: i64, out: &mut Ipv4Addr) -> bool {
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return false; }
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { let f0: i64 = std_free(buf); return false; }
+  let ok: bool = net47_dns_parse_a(buf, len, expect_id, o4);
+  if ok == true {
+    unsafe {
+      out.a = load8(o4, 0);
+      out.b = load8(o4, 1);
+      out.c = load8(o4, 2);
+      out.d = load8(o4, 3);
+    }
+  }
+  let f1: i64 = std_free(buf);
+  let f2: i64 = std_free(o4);
+  return ok;
+}
+fn dns_parse_resolv_conf(data: &str, out: &mut Ipv4Addr) -> bool {
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { return false; }
+  unsafe {
+    let ok: bool = net47_parse_resolv(str_ptr(data), data.len(), o4);
+    if ok == true {
+      out.a = load8(o4, 0);
+      out.b = load8(o4, 1);
+      out.c = load8(o4, 2);
+      out.d = load8(o4, 3);
+    }
+    let f: i64 = std_free(o4);
+    return ok;
+  }
+}
+fn dns_nameserver(out: &mut Ipv4Addr) -> bool {
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { return false; }
+  let ok: bool = net47_nameserver(o4);
+  if ok == true {
+    unsafe {
+      out.a = load8(o4, 0);
+      out.b = load8(o4, 1);
+      out.c = load8(o4, 2);
+      out.d = load8(o4, 3);
+    }
+  }
+  let f: i64 = std_free(o4);
+  return ok;
+}
+
+fn dns_resolve_a_server(name: &str, server: &Ipv4Addr, port: i64, out: &mut Ipv4Addr) -> bool {
+  if net47_addr_ok(server, port) == false { return false; }
+  let o4: i64 = std_alloc(8);
+  let s4: i64 = net47_o4_buf(server);
+  if o4 == 0 { let f0: i64 = std_free(s4); return false; }
+  if s4 == 0 { let f1: i64 = std_free(o4); return false; }
+  unsafe {
+    let ok: bool = net47_resolve(str_ptr(name), name.len(), s4, port, o4);
+    if ok == true {
+      out.a = load8(o4, 0);
+      out.b = load8(o4, 1);
+      out.c = load8(o4, 2);
+      out.d = load8(o4, 3);
+    }
+    let f2: i64 = std_free(o4);
+    let f3: i64 = std_free(s4);
+    return ok;
+  }
+}
+fn dns_resolve_a(name: &str, out: &mut Ipv4Addr) -> bool {
+  let o4: i64 = std_alloc(8);
+  if o4 == 0 { return false; }
+  if net47_nameserver(o4) == false { let f0: i64 = std_free(o4); return false; }
+  unsafe {
+    let s4: i64 = std_alloc(8);
+    if s4 == 0 { let f2: i64 = std_free(o4); return false; }
+    store8(s4, 0, load8(o4, 0));
+    store8(s4, 1, load8(o4, 1));
+    store8(s4, 2, load8(o4, 2));
+    store8(s4, 3, load8(o4, 3));
+    let ok: bool = net47_resolve(str_ptr(name), name.len(), s4, 53, o4);
+    let f3: i64 = std_free(s4);
+    if ok == true {
+      out.a = load8(o4, 0);
+      out.b = load8(o4, 1);
+      out.c = load8(o4, 2);
+      out.d = load8(o4, 3);
+    }
+    let f1: i64 = std_free(o4);
+    return ok;
+  }
+}
+
+// ---- TLS core: record layer + hello wire format only ----
+fn net47_tls_record_build(ctype: i64, ver: i64, pp: i64, pl: i64, out: i64, cap: i64) -> i64 {
+  if ctype < 20 { return 0 - 1; }
+  if ctype > 23 { return 0 - 1; }
+  if ver < 768 { return 0 - 1; }
+  if ver > 772 { return 0 - 1; }
+  if pl < 0 { return 0 - 1; }
+  if pl > 16384 { return 0 - 1; }
+  if cap < pl + 5 { return 0 - 1; }
+  let mut pos: i64 = 0;
+  pos = net47_put8(out, pos, ctype);
+  pos = net47_put16(out, pos, ver);
+  pos = net47_put16(out, pos, pl);
+  if pl > 0 {
+    unsafe { let cp: i64 = memcpy(out + pos, pp, pl); }
+    pos = pos + pl;
+  }
+  return pos;
+}
+fn net47_tls_record_parse(buf: i64, len: i64, out3: i64) -> bool {
+  if len < 5 { return false; }
+  unsafe {
+    let ctype: i64 = load8(buf, 0);
+    if ctype < 20 { return false; }
+    if ctype > 23 { return false; }
+    let ver: i64 = net47_u16(buf, 1);
+    if ver < 768 { return false; }
+    if ver > 772 { return false; }
+    let pl: i64 = net47_u16(buf, 3);
+    if pl > 18432 { return false; }
+    if len < 5 + pl { return false; }
+    store64(out3, 0, ctype);
+    store64(out3, 1, ver);
+    store64(out3, 2, pl);
+    return true;
+  }
+}
+fn net47_tls_client_hello(np: i64, nl: i64, keys: i64, out: i64, cap: i64) -> i64 {
+  if nl < 0 { return 0 - 1; }
+  if nl > 253 { return 0 - 1; }
+  unsafe {
+    if nl > 0 {
+      if load8(np, 0) == 46 { return 0 - 1; }
+      if load8(np, nl - 1) == 46 { return 0 - 1; }
+      let mut i: i64 = 0;
+      while i < nl {
+        let ch: i64 = load8(np, i);
+        if ch == 46 {
+          if i + 1 < nl { if load8(np, i + 1) == 46 { return 0 - 1; } }
+        }
+        if ch != 46 {
+          if net47_name_char(ch) == false { return 0 - 1; }
+          if ch == 95 { return 0 - 1; }
+        }
+        i = i + 1;
+      }
+    }
+    let mut ext_total: i64 = 85;
+    if nl > 0 { ext_total = ext_total + 9 + nl; }
+    let body_len: i64 = 83 + ext_total;
+    let total: i64 = 5 + 4 + body_len;
+    if cap < total { return 0 - 1; }
+    let mut pos: i64 = 0;
+    pos = net47_put8(out, pos, 22);
+    pos = net47_put16(out, pos, 771);
+    pos = net47_put16(out, pos, 4 + body_len);
+    pos = net47_put8(out, pos, 1);
+    pos = net47_put8(out, pos, body_len / 65536);
+    pos = net47_put16(out, pos, body_len % 65536);
+    pos = net47_put16(out, pos, 771);
+    let c1: i64 = memcpy(out + pos, keys, 32);
+    pos = pos + 32;
+    pos = net47_put8(out, pos, 32);
+    let c2: i64 = memcpy(out + pos, keys + 32, 32);
+    pos = pos + 32;
+    pos = net47_put16(out, pos, 10);
+    pos = net47_put16(out, pos, 4865);
+    pos = net47_put16(out, pos, 4866);
+    pos = net47_put16(out, pos, 4867);
+    pos = net47_put16(out, pos, 49199);
+    pos = net47_put16(out, pos, 49195);
+    pos = net47_put8(out, pos, 1);
+    pos = net47_put8(out, pos, 0);
+    pos = net47_put16(out, pos, ext_total);
+    if nl > 0 {
+      pos = net47_put16(out, pos, 0);
+      pos = net47_put16(out, pos, 5 + nl);
+      pos = net47_put16(out, pos, 3 + nl);
+      pos = net47_put8(out, pos, 0);
+      pos = net47_put16(out, pos, nl);
+      let c3: i64 = memcpy(out + pos, np, nl);
+      pos = pos + nl;
+    }
+    pos = net47_put16(out, pos, 43);
+    pos = net47_put16(out, pos, 5);
+    pos = net47_put8(out, pos, 4);
+    pos = net47_put16(out, pos, 772);
+    pos = net47_put16(out, pos, 771);
+    pos = net47_put16(out, pos, 10);
+    pos = net47_put16(out, pos, 6);
+    pos = net47_put16(out, pos, 4);
+    pos = net47_put16(out, pos, 29);
+    pos = net47_put16(out, pos, 23);
+    pos = net47_put16(out, pos, 13);
+    pos = net47_put16(out, pos, 14);
+    pos = net47_put16(out, pos, 12);
+    pos = net47_put16(out, pos, 1027);
+    pos = net47_put16(out, pos, 2052);
+    pos = net47_put16(out, pos, 1025);
+    pos = net47_put16(out, pos, 1283);
+    pos = net47_put16(out, pos, 2053);
+    pos = net47_put16(out, pos, 1281);
+    pos = net47_put16(out, pos, 11);
+    pos = net47_put16(out, pos, 2);
+    pos = net47_put8(out, pos, 1);
+    pos = net47_put8(out, pos, 0);
+    pos = net47_put16(out, pos, 51);
+    pos = net47_put16(out, pos, 38);
+    pos = net47_put16(out, pos, 36);
+    pos = net47_put16(out, pos, 29);
+    pos = net47_put16(out, pos, 32);
+    let c4: i64 = memcpy(out + pos, keys + 64, 32);
+    pos = pos + 32;
+    if pos != total { return 0 - 1; }
+    return pos;
+  }
+}
+fn net47_tls_parse_server_hello(buf: i64, len: i64, out3: i64) -> bool {
+  let hdr: i64 = std_alloc(24);
+  if hdr == 0 { return false; }
+  if net47_tls_record_parse(buf, len, hdr) == false {
+    let f0: i64 = std_free(hdr);
+    return false;
+  }
+  unsafe {
+    let ctype: i64 = load64(hdr, 0);
+    let pl: i64 = load64(hdr, 2);
+    let f1: i64 = std_free(hdr);
+    if ctype != 22 { return false; }
+    if pl < 4 { return false; }
+    if load8(buf, 5) != 2 { return false; }
+    let hslen: i64 = load8(buf, 6) * 65536 + load8(buf, 7) * 256 + load8(buf, 8);
+    if hslen + 4 > pl { return false; }
+    let end: i64 = 9 + hslen;
+    let mut pos: i64 = 9;
+    if pos + 2 > end { return false; }
+    let legacy: i64 = net47_u16(buf, pos);
+    pos = pos + 2;
+    if pos + 32 > end { return false; }
+    if load8(buf, pos) == 207 {
+      if load8(buf, pos + 1) == 33 {
+        if load8(buf, pos + 2) == 173 {
+          if load8(buf, pos + 3) == 116 { return false; }
+        }
+      }
+    }
+    pos = pos + 32;
+    if pos + 1 > end { return false; }
+    let sidlen: i64 = load8(buf, pos);
+    pos = pos + 1 + sidlen;
+    if pos + 3 > end { return false; }
+    let cipher: i64 = net47_u16(buf, pos);
+    pos = pos + 2;
+    if load8(buf, pos) != 0 { return false; }
+    pos = pos + 1;
+    let mut version: i64 = legacy;
+    let mut group: i64 = 0;
+    if pos < end {
+      if pos + 2 > end { return false; }
+      let extlen: i64 = net47_u16(buf, pos);
+      pos = pos + 2;
+      if pos + extlen > end { return false; }
+      let eend: i64 = pos + extlen;
+      while pos < eend {
+        if pos + 4 > eend { return false; }
+        let etype: i64 = net47_u16(buf, pos);
+        let elen: i64 = net47_u16(buf, pos + 2);
+        pos = pos + 4;
+        if pos + elen > eend { return false; }
+        if etype == 43 {
+          if elen != 2 { return false; }
+          version = net47_u16(buf, pos);
+        }
+        if etype == 51 {
+          if elen < 4 { return false; }
+          group = net47_u16(buf, pos);
+          let klen: i64 = net47_u16(buf, pos + 2);
+          if klen + 4 != elen { return false; }
+        }
+        pos = pos + elen;
+      }
+      if pos != eend { return false; }
+    }
+    if version < 768 { return false; }
+    if version > 772 { return false; }
+    store64(out3, 0, version);
+    store64(out3, 1, cipher);
+    store64(out3, 2, group);
+    return true;
+  }
+}
+fn net47_tls_parse_alert(buf: i64, len: i64, out2: i64) -> bool {
+  let hdr: i64 = std_alloc(24);
+  if hdr == 0 { return false; }
+  if net47_tls_record_parse(buf, len, hdr) == false {
+    let f0: i64 = std_free(hdr);
+    return false;
+  }
+  unsafe {
+    let ctype: i64 = load64(hdr, 0);
+    let pl: i64 = load64(hdr, 2);
+    let f1: i64 = std_free(hdr);
+    if ctype != 21 { return false; }
+    if pl != 2 { return false; }
+    let level: i64 = load8(buf, 5);
+    if level < 1 { return false; }
+    if level > 2 { return false; }
+    store64(out2, 0, level);
+    store64(out2, 1, load8(buf, 6));
+    return true;
+  }
+}
+fn net47_tls_probe(server4: i64, port: i64, np: i64, nl: i64, out3: i64) -> bool {
+  let hello: i64 = std_alloc(1024);
+  let rbuf: i64 = std_alloc(16384);
+  let keys: i64 = std_alloc(96);
+  if hello == 0 { let f0: i64 = std_free(rbuf); let f1: i64 = std_free(keys); return false; }
+  if rbuf == 0 { let f2: i64 = std_free(hello); let f3: i64 = std_free(keys); return false; }
+  if keys == 0 { let f4: i64 = std_free(hello); let f5: i64 = std_free(rbuf); return false; }
+  if net47_random(keys, 96) == false {
+    let f6: i64 = std_free(hello);
+    let f7: i64 = std_free(rbuf);
+    let f8: i64 = std_free(keys);
+    return false;
+  }
+  let hlen: i64 = net47_tls_client_hello(np, nl, keys, hello, 1024);
+  if hlen < 0 {
+    let f9: i64 = std_free(hello);
+    let f10: i64 = std_free(rbuf);
+    let f11: i64 = std_free(keys);
+    return false;
+  }
+  let mut stream: TcpStream = tcp_stream_new();
+  let mut sa: i64 = 0;
+  let mut sb: i64 = 0;
+  let mut sc: i64 = 0;
+  let mut sd: i64 = 0;
+  unsafe {
+    sa = load8(server4, 0);
+    sb = load8(server4, 1);
+    sc = load8(server4, 2);
+    sd = load8(server4, 3);
+  }
+  if tcp_connect(&mut stream, sa, sb, sc, sd, port) == false {
+    let f12: i64 = std_free(hello);
+    let f13: i64 = std_free(rbuf);
+    let f14: i64 = std_free(keys);
+    return false;
+  }
+  let t: bool = net47_set_timeout(stream.fd, 3000);
+  let mut sent: i64 = 0;
+  let mut total: i64 = 0;
+  let mut ok: i64 = 1;
+  unsafe {
+    while sent < hlen {
+      let n: i64 = syscall6(44, stream.fd, hello + sent, hlen - sent, 16384, 0, 0);
+      if n == 0 - 4 { sent = sent; }
+      if n <= 0 {
+        if n != 0 - 4 { ok = 0; sent = hlen; }
+      }
+      if n > 0 { sent = sent + n; }
+    }
+    while ok == 1 {
+      if total >= 5 {
+        let pl: i64 = net47_u16(rbuf, 3);
+        if pl > 18432 { ok = 0; }
+        if total >= 5 + pl { ok = 2; }
+      }
+      if ok == 1 {
+        if total >= 16384 { ok = 0; }
+        if ok == 1 {
+          let n2: i64 = syscall6(45, stream.fd, rbuf + total, 16384 - total, 0, 0, 0);
+          if n2 == 0 - 4 { total = total; }
+          if n2 <= 0 {
+            if n2 != 0 - 4 { ok = 0; }
+          }
+          if n2 > 0 { total = total + n2; }
+        }
+      }
+    }
+  }
+  let mut result: bool = false;
+  if ok == 2 { result = net47_tls_parse_server_hello(rbuf, total, out3); }
+  let cl: bool = tcp_close_stream(&mut stream);
+  let f15: i64 = std_free(hello);
+  let f16: i64 = std_free(rbuf);
+  let f17: i64 = std_free(keys);
+  return result;
+}
+fn tls_record_build(ctype: i64, ver: i64, payload: &String, out: &mut String) -> bool {
+  let (pbuf, plen) = net47_string_buf(payload);
+  if pbuf == 0 { return false; }
+  let buf: i64 = std_alloc(16416);
+  if buf == 0 { let f0: i64 = std_free(pbuf); return false; }
+  let n: i64 = net47_tls_record_build(ctype, ver, pbuf, plen, buf, 16416);
+  if n < 0 {
+    let f1: i64 = std_free(pbuf);
+    let f2: i64 = std_free(buf);
+    return false;
+  }
+  let ok: bool = net47_buf_string(buf, n, out);
+  let f3: i64 = std_free(pbuf);
+  let f4: i64 = std_free(buf);
+  return ok;
+}
+fn tls_record_parse(data: &String, ctype: &mut i64, ver: &mut i64, payload_len: &mut i64) -> bool {
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return false; }
+  let o3: i64 = std_alloc(24);
+  if o3 == 0 { let f0: i64 = std_free(buf); return false; }
+  let ok: bool = net47_tls_record_parse(buf, len, o3);
+  if ok == true {
+    unsafe {
+      *ctype = load64(o3, 0);
+      *ver = load64(o3, 1);
+      *payload_len = load64(o3, 2);
+    }
+  }
+  let f1: i64 = std_free(buf);
+  let f2: i64 = std_free(o3);
+  return ok;
+}
+
+fn tls_build_client_hello(server_name: &str, random: &String, session_id: &String, key_share: &String, out: &mut String) -> bool {
+  if string_len(random) != 32 { return false; }
+  if string_len(session_id) != 32 { return false; }
+  if string_len(key_share) != 32 { return false; }
+  let (rbuf, rlen) = net47_string_buf(random);
+  if rbuf == 0 { return false; }
+  let (sbuf, slen) = net47_string_buf(session_id);
+  if sbuf == 0 { let f0: i64 = std_free(rbuf); return false; }
+  let (kbuf, klen) = net47_string_buf(key_share);
+  if kbuf == 0 { let f1: i64 = std_free(rbuf); let f2: i64 = std_free(sbuf); return false; }
+  let keys: i64 = std_alloc(96);
+  let buf: i64 = std_alloc(1024);
+  if keys == 0 {
+    let f3: i64 = std_free(rbuf);
+    let f4: i64 = std_free(sbuf);
+    let f5: i64 = std_free(kbuf);
+    let f6: i64 = std_free(buf);
+    return false;
+  }
+  if buf == 0 {
+    let f7: i64 = std_free(rbuf);
+    let f8: i64 = std_free(sbuf);
+    let f9: i64 = std_free(kbuf);
+    let f10: i64 = std_free(keys);
+    return false;
+  }
+  unsafe {
+    let m1: i64 = memcpy(keys, rbuf, 32);
+    let m2: i64 = memcpy(keys + 32, sbuf, 32);
+    let m3: i64 = memcpy(keys + 64, kbuf, 32);
+    let n: i64 = net47_tls_client_hello(str_ptr(server_name), server_name.len(), keys, buf, 1024);
+    if n < 0 {
+      let f11: i64 = std_free(rbuf);
+      let f12: i64 = std_free(sbuf);
+      let f13: i64 = std_free(kbuf);
+      let f14: i64 = std_free(keys);
+      let f15: i64 = std_free(buf);
+      return false;
+    }
+    let ok: bool = net47_buf_string(buf, n, out);
+    let f16: i64 = std_free(rbuf);
+    let f17: i64 = std_free(sbuf);
+    let f18: i64 = std_free(kbuf);
+    let f19: i64 = std_free(keys);
+    let f20: i64 = std_free(buf);
+    return ok;
+  }
+}
+fn tls_parse_server_hello(data: &String, version: &mut i64, cipher: &mut i64, key_share_group: &mut i64) -> bool {
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return false; }
+  let o3: i64 = std_alloc(24);
+  if o3 == 0 { let f0: i64 = std_free(buf); return false; }
+  let ok: bool = net47_tls_parse_server_hello(buf, len, o3);
+  if ok == true {
+    unsafe {
+      *version = load64(o3, 0);
+      *cipher = load64(o3, 1);
+      *key_share_group = load64(o3, 2);
+    }
+  }
+  let f1: i64 = std_free(buf);
+  let f2: i64 = std_free(o3);
+  return ok;
+}
+fn tls_parse_alert(data: &String, level: &mut i64, description: &mut i64) -> bool {
+  let (buf, len) = net47_string_buf(data);
+  if buf == 0 { return false; }
+  let o2: i64 = std_alloc(16);
+  if o2 == 0 { let f0: i64 = std_free(buf); return false; }
+  let ok: bool = net47_tls_parse_alert(buf, len, o2);
+  if ok == true {
+    unsafe {
+      *level = load64(o2, 0);
+      *description = load64(o2, 1);
+    }
+  }
+  let f1: i64 = std_free(buf);
+  let f2: i64 = std_free(o2);
+  return ok;
+}
+
+fn tls_probe(addr: &Ipv4Addr, port: i64, server_name: &str, version: &mut i64, cipher: &mut i64) -> bool {
+  if net47_addr_ok(addr, port) == false { return false; }
+  let o3: i64 = std_alloc(24);
+  let s4: i64 = net47_o4_buf(addr);
+  if o3 == 0 { let f0: i64 = std_free(s4); return false; }
+  if s4 == 0 { let f1: i64 = std_free(o3); return false; }
+  unsafe {
+    let ok: bool = net47_tls_probe(s4, port, str_ptr(server_name), server_name.len(), o3);
+    if ok == true {
+      *version = load64(o3, 0);
+      *cipher = load64(o3, 1);
+    }
+    let f2: i64 = std_free(o3);
+    let f3: i64 = std_free(s4);
+    return ok;
+  }
+}
+fn tls_connect(client: &mut TlsClient, addr: &Ipv4Addr, port: i64, server_name: &str) -> bool {
+  // Fail closed: no verified TLS session implementation exists yet
+  // (key schedule, AEAD and certificate verification are missing).
+  // No socket is opened and no plaintext fallback happens.
+  if client.state != 0 { return false; }
+  return false;
+}
+fn tls_close(client: &mut TlsClient) -> bool {
+  if client.fd >= 0 {
+    unsafe { let c: i64 = syscall(3, client.fd, 0, 0); }
+    client.fd = 0 - 1;
+  }
+  client.state = 0;
+  return true;
+}
+impl Drop for TlsClient {
+  fn drop(&mut self) -> i64 { let r: bool = tls_close(self); return 0; }
+}
+
 // ---- Bangla ----
 কাঠামো টিসিপি_শ্রোতা { গোপন fd: সংখ্যা }
 কাঠামো টিসিপি_ধারা { গোপন fd: সংখ্যা }
@@ -230,6 +1554,259 @@ impl Drop for TcpStream {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিসিপি_ধারা_বন্ধ(আমি); ফেরত 0; }
 }
 
+// ---- step47: ইউডিপি + ডিএনএস + টিএলএস রেকর্ড/হ্যালো (বাংলা) ----
+// টিএলএস সেশন নেই: টিএলএস_সমর্থিত() মিথ্যা, টিএলএস_যোগ() বন্ধ হয়ে ব্যর্থ হয়।
+কাঠামো ইউডিপি_সকেট { গোপন fd: সংখ্যা, গোপন connected: সংখ্যা }
+কাঠামো আইপি৪_ঠিকানা { a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা }
+কাঠামো টিএলএস_ক্লায়েন্ট { গোপন fd: সংখ্যা, গোপন state: সংখ্যা }
+কাজ আইপি৪_নতুন(a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা) -> আইপি৪_ঠিকানা { ফেরত আইপি৪_ঠিকানা { a: a, b: b, c: c, d: d }; }
+কাজ ইউডিপি_সকেট_নতুন() -> ইউডিপি_সকেট { ফেরত ইউডিপি_সকেট { fd: 0 - 1, connected: 0 }; }
+কাজ টিএলএস_ক্লায়েন্ট_নতুন() -> টিএলএস_ক্লায়েন্ট { ফেরত টিএলএস_ক্লায়েন্ট { fd: 0 - 1, state: 0 }; }
+কাজ টিএলএস_সমর্থিত() -> বুল { ফেরত মিথ্যা; }
+
+কাজ net47_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < নিজলেখা_দৈর্ঘ্য(s) {
+    ধরো ob: বিকল্প<সংখ্যা> = নিজলেখা_বাইট(s, i);
+    মেলাও ob {
+      কিছু(b) => { যদি string_push_byte(out, b) == মিথ্যা { ফেরত মিথ্যা; } },
+      নেই => { ফেরত মিথ্যা; }
+    }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+কাজ net47_bn_from_en(s: &String, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < string_len(s) {
+    ধরো ob: বিকল্প<সংখ্যা> = string_byte(s, i);
+    মেলাও ob {
+      কিছু(b) => { যদি বাইট_যোগ(out, b) == মিথ্যা { ফেরত মিথ্যা; } },
+      নেই => { ফেরত মিথ্যা; }
+    }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+কাজ net47_bn_addr(addr: &আইপি৪_ঠিকানা) -> Ipv4Addr {
+  ফেরত ipv4_new(addr.a, addr.b, addr.c, addr.d);
+}
+কাজ net47_bn_fill(tmp: &Ipv4Addr, out: &বদলানো আইপি৪_ঠিকানা) -> সংখ্যা {
+  out.a = tmp.a;
+  out.b = tmp.b;
+  out.c = tmp.c;
+  out.d = tmp.d;
+  ফেরত 0;
+}
+
+কাজ ইউডিপি_বাঁধো(s: &বদলানো ইউডিপি_সকেট, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: বুল = udp_bind(&বদলানো tmp, port);
+  s.fd = tmp.fd;
+  s.connected = tmp.connected;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_পোর্ট(s: &ইউডিপি_সকেট) -> সংখ্যা {
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: সংখ্যা = udp_port(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_যোগ(s: &বদলানো ইউডিপি_সকেট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো r: বুল = udp_connect(&বদলানো tmp, &en_addr, port);
+  s.fd = tmp.fd;
+  s.connected = tmp.connected;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_সময়সীমা_মিলি(s: &ইউডিপি_সকেট, ms: সংখ্যা) -> বুল {
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: বুল = udp_set_timeout_ms(&tmp, ms);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_পাঠাও_ঠিকানায়(s: &ইউডিপি_সকেট, data: &লেখা, addr: &আইপি৪_ঠিকানা, port: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send_to(&tmp, data, &en_addr, port);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_বাইট_পাঠাও_ঠিকানায়(s: &ইউডিপি_সকেট, data: &নিজলেখা, addr: &আইপি৪_ঠিকানা, port: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send_to_bytes(&tmp, &en_data, &en_addr, port);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_নাও_ঠিকানা_থেকে(s: &ইউডিপি_সকেট, out: &বদলানো নিজলেখা, max: সংখ্যা, src: &বদলানো আইপি৪_ঠিকানা, src_port: &বদলানো সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_out: String = string_new();
+  ধরো বদলানো en_src: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো বদলানো en_port: সংখ্যা = 0;
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_recv_from(&tmp, &বদলানো en_out, max, &বদলানো en_src, &বদলানো en_port);
+  ভুলে_যাও(tmp);
+  ধরো fill: সংখ্যা = net47_bn_fill(&en_src, src);
+  *src_port = en_port;
+  যদি net47_bn_from_en(&en_out, out) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ফেরত r;
+}
+কাজ ইউডিপি_পাঠাও(s: &ইউডিপি_সকেট, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send(&tmp, data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_বাইট_পাঠাও(s: &ইউডিপি_সকেট, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ধরো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = udp_send_bytes(&tmp, &en_data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউডিপি_নাও(s: &ইউডিপি_সকেট, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো src: আইপি৪_ঠিকানা = আইপি৪_নতুন(0, 0, 0, 0);
+  ধরো বদলানো sport: সংখ্যা = 0;
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = ইউডিপি_নাও_ঠিকানা_থেকে(s, out, max, &বদলানো src, &বদলানো sport);
+  ফেরত r;
+}
+কাজ ইউডিপি_বন্ধ(s: &বদলানো ইউডিপি_সকেট) -> বুল {
+  ধরো বদলানো tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  ধরো r: বুল = udp_close(&বদলানো tmp);
+  s.fd = tmp.fd;
+  s.connected = tmp.connected;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য ইউডিপি_সকেট {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = ইউডিপি_বন্ধ(আমি); ফেরত 0; }
+}
+
+কাজ ডিএনএস_আইপি৪_পড়ো(text: &লেখা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
+  ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো r: বুল = dns_parse_ipv4(text, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_প্রশ্ন_বানাও(name: &লেখা, id: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_out: String = string_new();
+  যদি dns_build_query(name, id, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ফেরত r;
+}
+কাজ ডিএনএস_উত্তর_বানাও(query: &নিজলেখা, addr: &আইপি৪_ঠিকানা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_q: String = string_new();
+  যদি net47_bn_to_en(query, &বদলানো en_q) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো বদলানো en_out: String = string_new();
+  যদি dns_build_a_response(&en_q, &en_addr, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ফেরত r;
+}
+কাজ ডিএনএস_উত্তর_পড়ো(data: &নিজলেখা, expect_id: সংখ্যা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো r: বুল = dns_parse_a_response(&en_data, expect_id, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_রিসলভ_পড়ো(data: &লেখা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
+  ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো r: বুল = dns_parse_resolv_conf(data, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_নামসার্ভার(out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
+  ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো r: বুল = dns_nameserver(&বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_সমাধান_সার্ভার(name: &লেখা, server: &আইপি৪_ঠিকানা, port: সংখ্যা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
+  ধরো en_server: Ipv4Addr = net47_bn_addr(server);
+  ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো r: বুল = dns_resolve_a_server(name, &en_server, port, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  ফেরত r;
+}
+কাজ ডিএনএস_সমাধান(name: &লেখা, out: &বদলানো আইপি৪_ঠিকানা) -> বুল {
+  ধরো বদলানো tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  ধরো r: বুল = dns_resolve_a(name, &বদলানো tmp);
+  যদি r == সত্য { ধরো fill: সংখ্যা = net47_bn_fill(&tmp, out); }
+  ফেরত r;
+}
+
+কাজ টিএলএস_রেকর্ড_বানাও(ctype: সংখ্যা, ver: সংখ্যা, payload: &নিজলেখা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_p: String = string_new();
+  যদি net47_bn_to_en(payload, &বদলানো en_p) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো en_out: String = string_new();
+  যদি tls_record_build(ctype, ver, &en_p, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ফেরত r;
+}
+কাজ টিএলএস_রেকর্ড_পড়ো(data: &নিজলেখা, ctype: &বদলানো সংখ্যা, ver: &বদলানো সংখ্যা, payload_len: &বদলানো সংখ্যা) -> বুল {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = tls_record_parse(&en_data, ctype, ver, payload_len);
+  ফেরত r;
+}
+কাজ টিএলএস_ক্লায়েন্ট_হ্যালো_বানাও(server_name: &লেখা, random: &নিজলেখা, session_id: &নিজলেখা, key_share: &নিজলেখা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো en_r: String = string_new();
+  ধরো বদলানো en_s: String = string_new();
+  ধরো বদলানো en_k: String = string_new();
+  যদি net47_bn_to_en(random, &বদলানো en_r) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net47_bn_to_en(session_id, &বদলানো en_s) == মিথ্যা { ফেরত মিথ্যা; }
+  যদি net47_bn_to_en(key_share, &বদলানো en_k) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো en_out: String = string_new();
+  যদি tls_build_client_hello(server_name, &en_r, &en_s, &en_k, &বদলানো en_out) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = net47_bn_from_en(&en_out, out);
+  ফেরত r;
+}
+কাজ টিএলএস_সার্ভার_হ্যালো_পড়ো(data: &নিজলেখা, version: &বদলানো সংখ্যা, cipher: &বদলানো সংখ্যা, key_share_group: &বদলানো সংখ্যা) -> বুল {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = tls_parse_server_hello(&en_data, version, cipher, key_share_group);
+  ফেরত r;
+}
+কাজ টিএলএস_সতর্কতা_পড়ো(data: &নিজলেখা, level: &বদলানো সংখ্যা, description: &বদলানো সংখ্যা) -> বুল {
+  ধরো বদলানো en_data: String = string_new();
+  যদি net47_bn_to_en(data, &বদলানো en_data) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো r: বুল = tls_parse_alert(&en_data, level, description);
+  ফেরত r;
+}
+কাজ টিএলএস_পরীক্ষা(addr: &আইপি৪_ঠিকানা, port: সংখ্যা, server_name: &লেখা, version: &বদলানো সংখ্যা, cipher: &বদলানো সংখ্যা) -> বুল {
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো r: বুল = tls_probe(&en_addr, port, server_name, version, cipher);
+  ফেরত r;
+}
+কাজ টিএলএস_যোগ(client: &বদলানো টিএলএস_ক্লায়েন্ট, addr: &আইপি৪_ঠিকানা, port: সংখ্যা, server_name: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  ধরো en_addr: Ipv4Addr = net47_bn_addr(addr);
+  ধরো r: বুল = tls_connect(&বদলানো tmp, &en_addr, port, server_name);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ টিএলএস_বন্ধ(client: &বদলানো টিএলএস_ক্লায়েন্ট) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  ধরো r: বুল = tls_close(&বদলানো tmp);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য টিএলএস_ক্লায়েন্ট {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিএলএস_বন্ধ(আমি); ফেরত 0; }
+}
+
 // ---- Banglish ----
 kathamo tcp_shrota { gopon fd: songkhya }
 kathamo tcp_dhara { gopon fd: songkhya }
@@ -311,4 +1888,256 @@ bastobayon FeleDao jonno tcp_shrota {
 }
 bastobayon FeleDao jonno tcp_dhara {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp_dhara_bondho(ami); ferot 0; }
+}
+// ---- step47: UDP + DNS + TLS record/hello (Banglish) ----
+// TLS session nai: tls_shomorthito() mittha, tls_jog() bondho hoye byartho hoy.
+kathamo udp_soket { gopon fd: songkhya, gopon connected: songkhya }
+kathamo ipv4_thikana { a: songkhya, b: songkhya, c: songkhya, d: songkhya }
+kathamo tls_klayent { gopon fd: songkhya, gopon state: songkhya }
+kaj ipv4_notun(a: songkhya, b: songkhya, c: songkhya, d: songkhya) -> ipv4_thikana { ferot ipv4_thikana { a: a, b: b, c: c, d: d }; }
+kaj udp_soket_notun() -> udp_soket { ferot udp_soket { fd: 0 - 1, connected: 0 }; }
+kaj tls_klayent_notun() -> tls_klayent { ferot tls_klayent { fd: 0 - 1, state: 0 }; }
+kaj tls_shomorthito() -> bul { ferot mittha; }
+
+kaj net47_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < nijlekha_doirgho(s) {
+    dhoro ob: bikolpo<songkhya> = nijlekha_bait(s, i);
+    milao ob {
+      kichu(b) => { jodi string_push_byte(out, b) == mittha { ferot mittha; } },
+      nei => { ferot mittha; }
+    }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj net47_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < string_len(s) {
+    dhoro ob: bikolpo<songkhya> = string_byte(s, i);
+    milao ob {
+      kichu(b) => { jodi bait_jog(out, b) == mittha { ferot mittha; } },
+      nei => { ferot mittha; }
+    }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj net47_bl_addr(addr: &ipv4_thikana) -> Ipv4Addr {
+  ferot ipv4_new(addr.a, addr.b, addr.c, addr.d);
+}
+kaj net47_bl_fill(tmp: &Ipv4Addr, out: &bodlano ipv4_thikana) -> songkhya {
+  out.a = tmp.a;
+  out.b = tmp.b;
+  out.c = tmp.c;
+  out.d = tmp.d;
+  ferot 0;
+}
+
+kaj udp_badho(s: &bodlano udp_soket, port: songkhya) -> bul {
+  dhoro bodlano tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: bul = udp_bind(&bodlano tmp, port);
+  s.fd = tmp.fd;
+  s.connected = tmp.connected;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_port_bl(s: &udp_soket) -> songkhya {
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: songkhya = udp_port(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_jog(s: &bodlano udp_soket, addr: &ipv4_thikana, port: songkhya) -> bul {
+  dhoro bodlano tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro r: bul = udp_connect(&bodlano tmp, &en_addr, port);
+  s.fd = tmp.fd;
+  s.connected = tmp.connected;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_shomoy_shima_ms(s: &udp_soket, ms: songkhya) -> bul {
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: bul = udp_set_timeout_ms(&tmp, ms);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_pathao_thikanay(s: &udp_soket, data: &lekha, addr: &ipv4_thikana, port: songkhya) -> folafol<songkhya, songkhya> {
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro r: folafol<songkhya, songkhya> = udp_send_to(&tmp, data, &en_addr, port);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_bait_pathao_thikanay(s: &udp_soket, data: &nijlekha, addr: &ipv4_thikana, port: songkhya) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro r: folafol<songkhya, songkhya> = udp_send_to_bytes(&tmp, &en_data, &en_addr, port);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_nao_thikana_theke(s: &udp_soket, out: &bodlano nijlekha, max: songkhya, src: &bodlano ipv4_thikana, src_port: &bodlano songkhya) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_out: String = string_new();
+  dhoro bodlano en_src: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro bodlano en_port: songkhya = 0;
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: folafol<songkhya, songkhya> = udp_recv_from(&tmp, &bodlano en_out, max, &bodlano en_src, &bodlano en_port);
+  bhule_jao(tmp);
+  dhoro fill: songkhya = net47_bl_fill(&en_src, src);
+  *src_port = en_port;
+  jodi net47_bl_from_en(&en_out, out) == mittha { ferot bhul(0 - 1); }
+  ferot r;
+}
+kaj udp_pathao(s: &udp_soket, data: &lekha) -> folafol<songkhya, songkhya> {
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: folafol<songkhya, songkhya> = udp_send(&tmp, data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_bait_pathao(s: &udp_soket, data: &nijlekha) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot bhul(0 - 1); }
+  dhoro tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: folafol<songkhya, songkhya> = udp_send_bytes(&tmp, &en_data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj udp_nao(s: &udp_soket, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
+  dhoro bodlano src: ipv4_thikana = ipv4_notun(0, 0, 0, 0);
+  dhoro bodlano sport: songkhya = 0;
+  dhoro r: folafol<songkhya, songkhya> = udp_nao_thikana_theke(s, out, max, &bodlano src, &bodlano sport);
+  ferot r;
+}
+kaj udp_bondho(s: &bodlano udp_soket) -> bul {
+  dhoro bodlano tmp: UdpSocket = UdpSocket { fd: s.fd, connected: s.connected };
+  dhoro r: bul = udp_close(&bodlano tmp);
+  s.fd = tmp.fd;
+  s.connected = tmp.connected;
+  bhule_jao(tmp);
+  ferot r;
+}
+bastobayon FeleDao jonno udp_soket {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = udp_bondho(ami); ferot 0; }
+}
+
+kaj dns_ipv4_poro(text: &lekha, out: &bodlano ipv4_thikana) -> bul {
+  dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro r: bul = dns_parse_ipv4(text, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  ferot r;
+}
+kaj dns_proshno_banao(name: &lekha, id: songkhya, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_out: String = string_new();
+  jodi dns_build_query(name, id, &bodlano en_out) == mittha { ferot mittha; }
+  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  ferot r;
+}
+kaj dns_uttor_banao(query: &nijlekha, addr: &ipv4_thikana, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_q: String = string_new();
+  jodi net47_bl_to_en(query, &bodlano en_q) == mittha { ferot mittha; }
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro bodlano en_out: String = string_new();
+  jodi dns_build_a_response(&en_q, &en_addr, &bodlano en_out) == mittha { ferot mittha; }
+  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  ferot r;
+}
+kaj dns_uttor_poro(data: &nijlekha, expect_id: songkhya, out: &bodlano ipv4_thikana) -> bul {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro r: bul = dns_parse_a_response(&en_data, expect_id, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  ferot r;
+}
+kaj dns_resolv_poro(data: &lekha, out: &bodlano ipv4_thikana) -> bul {
+  dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro r: bul = dns_parse_resolv_conf(data, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  ferot r;
+}
+kaj dns_nameserver_bl(out: &bodlano ipv4_thikana) -> bul {
+  dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro r: bul = dns_nameserver(&bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  ferot r;
+}
+kaj dns_shomadhan_server(name: &lekha, server: &ipv4_thikana, port: songkhya, out: &bodlano ipv4_thikana) -> bul {
+  dhoro en_server: Ipv4Addr = net47_bl_addr(server);
+  dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro r: bul = dns_resolve_a_server(name, &en_server, port, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  ferot r;
+}
+kaj dns_shomadhan(name: &lekha, out: &bodlano ipv4_thikana) -> bul {
+  dhoro bodlano tmp: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+  dhoro r: bul = dns_resolve_a(name, &bodlano tmp);
+  jodi r == sotto { dhoro fill: songkhya = net47_bl_fill(&tmp, out); }
+  ferot r;
+}
+
+kaj tls_record_banao(ctype: songkhya, ver: songkhya, payload: &nijlekha, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_p: String = string_new();
+  jodi net47_bl_to_en(payload, &bodlano en_p) == mittha { ferot mittha; }
+  dhoro bodlano en_out: String = string_new();
+  jodi tls_record_build(ctype, ver, &en_p, &bodlano en_out) == mittha { ferot mittha; }
+  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  ferot r;
+}
+kaj tls_record_poro(data: &nijlekha, ctype: &bodlano songkhya, ver: &bodlano songkhya, payload_len: &bodlano songkhya) -> bul {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  dhoro r: bul = tls_record_parse(&en_data, ctype, ver, payload_len);
+  ferot r;
+}
+kaj tls_client_hello_banao(server_name: &lekha, random: &nijlekha, session_id: &nijlekha, key_share: &nijlekha, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano en_r: String = string_new();
+  dhoro bodlano en_s: String = string_new();
+  dhoro bodlano en_k: String = string_new();
+  jodi net47_bl_to_en(random, &bodlano en_r) == mittha { ferot mittha; }
+  jodi net47_bl_to_en(session_id, &bodlano en_s) == mittha { ferot mittha; }
+  jodi net47_bl_to_en(key_share, &bodlano en_k) == mittha { ferot mittha; }
+  dhoro bodlano en_out: String = string_new();
+  jodi tls_build_client_hello(server_name, &en_r, &en_s, &en_k, &bodlano en_out) == mittha { ferot mittha; }
+  dhoro r: bul = net47_bl_from_en(&en_out, out);
+  ferot r;
+}
+kaj tls_server_hello_poro(data: &nijlekha, version: &bodlano songkhya, cipher: &bodlano songkhya, key_share_group: &bodlano songkhya) -> bul {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  dhoro r: bul = tls_parse_server_hello(&en_data, version, cipher, key_share_group);
+  ferot r;
+}
+kaj tls_shotorkota_poro(data: &nijlekha, level: &bodlano songkhya, description: &bodlano songkhya) -> bul {
+  dhoro bodlano en_data: String = string_new();
+  jodi net47_bl_to_en(data, &bodlano en_data) == mittha { ferot mittha; }
+  dhoro r: bul = tls_parse_alert(&en_data, level, description);
+  ferot r;
+}
+kaj tls_porikkha(addr: &ipv4_thikana, port: songkhya, server_name: &lekha, version: &bodlano songkhya, cipher: &bodlano songkhya) -> bul {
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro r: bul = tls_probe(&en_addr, port, server_name, version, cipher);
+  ferot r;
+}
+kaj tls_jog(client: &bodlano tls_klayent, addr: &ipv4_thikana, port: songkhya, server_name: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  dhoro en_addr: Ipv4Addr = net47_bl_addr(addr);
+  dhoro r: bul = tls_connect(&bodlano tmp, &en_addr, port, server_name);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_bondho(client: &bodlano tls_klayent) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state };
+  dhoro r: bul = tls_close(&bodlano tmp);
+  client.fd = tmp.fd;
+  client.state = tmp.state;
+  bhule_jao(tmp);
+  ferot r;
+}
+bastobayon FeleDao jonno tls_klayent {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tls_bondho(ami); ferot 0; }
 }
