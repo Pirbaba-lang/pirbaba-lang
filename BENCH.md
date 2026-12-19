@@ -1070,3 +1070,22 @@ checked vs gcc vectorized sum, offset by push/string/map
 gains and lower startup. 1137 tests (1128 + speed48/speed48b
 EN/BN/Banglish stage1 + speed48b stage0), stage2==stage3
 byte-identical (suite bootstrap check).
+
+Step48 integration final (2026-12-19, main a06c3d8c + this entry):
+all five slices merged (Polonius finite model checker, closure
+composite/ref/move capture, registry HTTPS/auth/owners, async
+deep cancel + select3/4 + drop-cancel, speed rounds 1-2) plus
+integration renumbering (select3/4 kw106/107 + builtin 55/56,
+fat-drop cleanup kind 3 vs cap-nodrop skip kind 2). Suite
+1137/1137, stage2==stage3 asm+ELF byte-identical, conformance
+passed (suite + deep fuzz + surface, pre-speed2 merge; suite
+re-run post-merge). Final bench.sh median-of-21 vs gcc -O2:
+stage0 ratios fib/matrix/sort/primes/stdlib/threads/async/float
+0.930/0.888/0.940/0.867/0.996/0.768/0.416/0.942, geomean
+0.819x; stage1 0.969/0.910/0.940/0.856/0.954/1.002/0.507/
+0.955, geomean 0.870x. Stdlib <=1.00 both stages in this and
+round2 runs; threads stage1 1.002 in this run and crosses
+1.00 both ways across runs (contention, 4 threads / 1.5 CPU)
+-- not reliably <=1.00, no per-bench/per-run claim. Compile
+fib single-binary 10.1ms vs gcc 83.9ms; stage1 self
+single-binary 978ms. 1.0 verdict NOT_READY unchanged.
