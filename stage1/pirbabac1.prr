@@ -29999,7 +29999,7 @@ unsafe fn lsp_server() -> i64 {
     if lsp_word_eq(method, mlen, str_ptr("initialize")) == 1 {
       lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
       lsp_putn(st, id);
-      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.5.0\"}}}"));
+      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.6.0\"}}}"));
       lsp_send(st);
     }
     if lsp_word_eq(method, mlen, str_ptr("textDocument/didOpen")) == 1 {
@@ -35235,7 +35235,7 @@ unsafe fn tool_debug_write(g: i64, fd: i64, buf: i64, rxf: i64, rwoff: i64) -> i
   t_out_le(5, 2); t_out_c(1); t_out_c(8); t_out_le(0, 4);
   t_out_c(1);
   t_out_s(path); t_out_c(0);
-  t_out_s(str_ptr("pirbaba 0.5.0 debug (per-function)")); t_out_c(0);
+  t_out_s(str_ptr("pirbaba 0.6.0 debug (per-function)")); t_out_c(0);
   t_out_le(load64(g, 165), 8);
   t_out_le(load64(g, 162), 8);
   t_out_le(0, 4);
@@ -35365,7 +35365,7 @@ unsafe fn tool_debug_asm(g: i64) -> i64 {
   es(g, str_ptr(".section .debug_info,\"\",@progbits\n"));
   es(g, str_ptr(".Lpir_dbg_info_start:\n.long .Lpir_dbg_info_end-.Lpir_dbg_info_start-4\n.short 5\n.byte 1,8\n.long 0\n.byte 1\n.asciz \""));
   t_es_escaped(g, path);
-  es(g, str_ptr("\"\n.asciz \"pirbaba 0.5.0 debug (per-function)\"\n.quad _start\n.long 0\n"));
+  es(g, str_ptr("\"\n.asciz \"pirbaba 0.6.0 debug (per-function)\"\n.quad _start\n.long 0\n"));
   i = 0;
   while i < cnt {
     let e: i64 = t_item(i);
@@ -35661,7 +35661,7 @@ unsafe fn tool_cache_key(inpath: i64, outpath: i64, debug: i64) -> i64 {
   store64(st, 13, 0);
   let ctx: i64 = t_scratch() + 200000;
   reg_sha_init(ctx);
-  t_hash_s(ctx, str_ptr("pirbaba 0.5.0 step47 cache v1\n"));
+  t_hash_s(ctx, str_ptr("pirbaba 0.6.0 step47 cache v1\n"));
   if debug == 1 { t_hash_s(ctx, str_ptr("debug=1\n")); }
   if debug == 0 { t_hash_s(ctx, str_ptr("debug=0\n")); }
   let olen: i64 = cli_len(outpath);
@@ -36582,7 +36582,7 @@ unsafe fn cli_doc_cmd(lang: i64) -> i64 {
   return 0;
 }
 unsafe fn main() -> i64 {
-  if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt|lint|doc [file] | version\n")); return 1; }
+  if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.6.0\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt|lint|doc [file] | version\n")); return 1; }
   let mut cli_mode: i64 = 0;
   let mut cli_lang: i64 = 0;
   let mut inpath: i64 = arg(1);
@@ -36590,14 +36590,14 @@ unsafe fn main() -> i64 {
   let mut run_first: i64 = argc();
   let mut tool_debug: i64 = 0;
   let mut tool_nocache: i64 = 0;
-  if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.5.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update | yank|unyank <name>@<version> [--registry <path|http://host:port[/prefix]>] [--sign-key <key>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba banao [--dibag] [--cache-chhara] [file.prr] [output]\n       pirbaba poramorsho [--sotorko-nishedh] file.prr\n       pirbaba noti file.prr [output] [--akriti html|markdown]\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad | batil|batil_tolo <naam>@<version> [--bhandar <path|http://host:port[/prefix]>] [--shakkhor_chabi <chabi>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|lint|doc|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output/link\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.5.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba বানাও [--ডিবাগ] [--ক্যাশ-ছাড়া] [file.prr] [output]\n       pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr\n       pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ | বাতিল|বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|http://host:port[/prefix]>] [--স্বাক্ষর_চাবি <চাবি>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|lint|doc|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output/link\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.5.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update | yank|unyank <name>@<version> [--registry <path|http://host:port[/prefix]>] [--sign-key <key>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba banao [--dibag] [--cache-chhara] [file.prr] [output]\n       pirbaba poramorsho [--sotorko-nishedh] file.prr\n       pirbaba noti file.prr [output] [--akriti html|markdown]\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad | batil|batil_tolo <naam>@<version> [--bhandar <path|http://host:port[/prefix]>] [--shakkhor_chabi <chabi>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|lint|doc|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output/link\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba বানাও [--ডিবাগ] [--ক্যাশ-ছাড়া] [file.prr] [output]\n       pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr\n       pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ | বাতিল|বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|http://host:port[/prefix]>] [--স্বাক্ষর_চাবি <চাবি>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|lint|doc|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output/link\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.6.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\n")); return 0; }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { cli_lang = 1; }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { cli_lang = 2; }
   if cli_eq(arg(1), str_ptr("fmt")) == 1 { cli_lang = 0; }

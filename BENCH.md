@@ -989,3 +989,16 @@ new build cache cannot skew compile medians) vs gcc 116-123ms.
 Stage1 self single-binary 1.25-1.30s (source 1.43MB with
 registry/tooling/FFI CLI). 1059 tests, stage2==stage3 asm+ELF
 byte-identical.
+
+Release v0.6.0 (2026-12-19): VERSION bumped 0.5.0 -> 0.6.0
+(steps 33-47: struct return, private fields, Drop, borrow CFG +
+loan liveness, f64 + xmm speed, generic methods/assoc/supertraits,
+raw pointers, stackless async, local+HTTP registry, language
+parity, safety parity, std/ecosystem/tooling/FFI). Suite 1059/1059,
+stage2==stage3 asm+ELF byte-identical (release script self-host
+check). Bench numbers are the step47 entry above (throttled VM,
+geomean stage0 0.912-0.924x, stage1 0.889-0.901x; stdlib/threads
+per-bench crossings above 1.00 remain, no per-bench claim).
+NOT 1.0: GATE_1_0.md verdict stays NOT_READY (owner ratification
+of LANGUAGE/STABILITY outstanding, target run-verification
+outstanding).
