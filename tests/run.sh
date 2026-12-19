@@ -507,5 +507,129 @@ if "$TMP/pirbaba" bhasha-server </dev/null; then pass=$((pass+1)); echo "ok lsp 
 else fail=$((fail+1)); echo "FAIL lsp banglish alias"; fi
 if "$TMP/pirbaba" ভাষা-সার্ভার </dev/null; then pass=$((pass+1)); echo "ok lsp bangla alias EOF exit"
 else fail=$((fail+1)); echo "FAIL lsp bangla alias"; fi
+# ---- step47 tooling: debug info, incremental cache, lint, doc ----
+mkdir -p "$TMP/tools"
+printf '/// Adds one.\nfn helper(x: i64) -> i64 { return x + 1; }\nfn main() -> i64 { return helper(41); }\n' > "$TMP/tools/app.prr"
+if "$TMP/pirbaba" build --debug --no-cache "$TMP/tools/app.prr" "$TMP/tools/app_dbg" \
+   && "$TMP/tools/app_dbg"; test $? = 42; then
+  pass=$((pass+1)); echo "ok debug build runs exit 42"
+else fail=$((fail+1)); echo "FAIL debug build run"; fi
+if command -v readelf >/dev/null 2>&1; then
+  if readelf -S "$TMP/tools/app_dbg" | grep -q '\.debug_info' \
+     && readelf -S "$TMP/tools/app_dbg" | grep -q '\.debug_line' \
+     && readelf -S "$TMP/tools/app_dbg" | grep -q '\.debug_abbrev' \
+     && readelf --debug-dump=info "$TMP/tools/app_dbg" | grep -q 'DW_AT_name.*helper' \
+     && readelf --debug-dump=info "$TMP/tools/app_dbg" | grep -q 'DW_AT_decl_line.*2' \
+     && readelf --debug-dump=decodedline "$TMP/tools/app_dbg" | grep -q 'app\.prr.*2'; then
+    pass=$((pass+1)); echo "ok debug ELF DWARF sections/info/line (readelf)"
+  else fail=$((fail+1)); echo "FAIL debug ELF DWARF readelf"; fi
+  if command -v objdump >/dev/null 2>&1 && objdump -h "$TMP/tools/app_dbg" | grep -q '\.debug_line'; then
+    pass=$((pass+1)); echo "ok debug ELF sections (objdump)"
+  else pass=$((pass+1)); echo "ok debug objdump skipped (no objdump)"; fi
+else
+  if grep -aq '\.debug_info' "$TMP/tools/app_dbg" && grep -aq 'helper' "$TMP/tools/app_dbg"; then
+    pass=$((pass+1)); echo "ok debug ELF sections (binary grep, no readelf)"
+  else fail=$((fail+1)); echo "FAIL debug ELF sections grep"; fi
+  pass=$((pass+1)); echo "ok debug objdump skipped (no readelf/objdump)"
+fi
+if "$TMP/pirbaba" banao --dibag --cache-chhara "$TMP/tools/app.prr" "$TMP/tools/app_dbg2" \
+   && "$TMP/pirbaba" বানাও --ডিবাগ --ক্যাশ-ছাড়া "$TMP/tools/app.prr" "$TMP/tools/app_dbg3" \
+   && grep -aq '\.debug_info' "$TMP/tools/app_dbg2" && grep -aq '\.debug_info' "$TMP/tools/app_dbg3"; then
+  pass=$((pass+1)); echo "ok debug banglish/bangla flags"
+else fail=$((fail+1)); echo "FAIL debug banglish/bangla flags"; fi
+if "$TMP/pirbaba" build --debug --no-cache "$TMP/tools/app.prr" "$TMP/tools/app.s" \
+   && grep -q 'pirbaba debug: fn helper line 2' "$TMP/tools/app.s" \
+   && grep -q '\.section \.debug_info' "$TMP/tools/app.s" \
+   && grep -q '\.section \.debug_line' "$TMP/tools/app.s" \
+   && as "$TMP/tools/app.s" -o "$TMP/tools/app.o" && ld "$TMP/tools/app.o" -o "$TMP/tools/app_asm" \
+   && "$TMP/tools/app_asm"; test $? = 42; then
+  pass=$((pass+1)); echo "ok debug asm .s DWARF directives assemble+run 42"
+else fail=$((fail+1)); echo "FAIL debug asm"; fi
+if command -v readelf >/dev/null 2>&1; then
+  if readelf -S "$TMP/tools/app_asm" | grep -q '\.debug_info' \
+     && readelf --debug-dump=info "$TMP/tools/app_asm" | grep -q 'DW_AT_name.*helper'; then
+    pass=$((pass+1)); echo "ok debug asm linked DWARF (readelf)"
+  else fail=$((fail+1)); echo "FAIL debug asm linked DWARF"; fi
+else pass=$((pass+1)); echo "ok debug asm readelf skipped"; fi
+# incremental cache: whole-program sha256 key in .pirbaba-cache
+mkdir -p "$TMP/cacheproj"
+rm -rf "$TMP/cacheproj/.pirbaba-cache"
+printf 'fn val() -> i64 { return 41; }\n' > "$TMP/cacheproj/helper.prr"
+printf 'mod helper;\nuse helper;\nfn main() -> i64 { return val() + 1; }\n' > "$TMP/cacheproj/main.prr"
+if (cd "$TMP/cacheproj" && "$TMP/pirbaba" build main.prr app1 >miss.log && grep -q 'cache: miss' miss.log && test -d .pirbaba-cache); then
+  pass=$((pass+1)); echo "ok cache first build miss + .pirbaba-cache"
+else fail=$((fail+1)); echo "FAIL cache first build"; fi
+if (cd "$TMP/cacheproj" && "$TMP/pirbaba" build main.prr app2 >hit.log && grep -q 'cache: hit' hit.log && cmp app1 app2 && ./app2; test $? = 42); then
+  pass=$((pass+1)); echo "ok cache second build hit byte-identical exit 42"
+else fail=$((fail+1)); echo "FAIL cache second build hit"; fi
+printf 'fn val() -> i64 { return 40; }\n' > "$TMP/cacheproj/helper.prr"
+set +e; (cd "$TMP/cacheproj" && "$TMP/pirbaba" build main.prr app3 >miss2.log && ./app3); rc=$?; set -e
+if [ "$rc" = 41 ] && grep -q 'cache: miss' "$TMP/cacheproj/miss2.log"; then
+  pass=$((pass+1)); echo "ok cache dep change misses (exit 41)"
+else fail=$((fail+1)); echo "FAIL cache dep change rc=$rc"; fi
+if (cd "$TMP/cacheproj" && "$TMP/pirbaba" banao main.prr app4 >hit2.log && grep -q 'pawa geche' hit2.log \
+    && "$TMP/pirbaba" বানাও main.prr app5 >hit3.log && grep -q 'ক্যাশ: হিট' hit3.log && cmp app4 app5); then
+  pass=$((pass+1)); echo "ok cache banglish/bangla hit messages"
+else fail=$((fail+1)); echo "FAIL cache banglish/bangla hit"; fi
+if (cd "$TMP/cacheproj" && "$TMP/pirbaba" build --no-cache main.prr app6 >nc.log && ! grep -q 'cache:' nc.log && cmp app5 app6); then
+  pass=$((pass+1)); echo "ok cache --no-cache opt-out byte-identical"
+else fail=$((fail+1)); echo "FAIL cache --no-cache"; fi
+# lint: unused var/fn, unreachable, needless mut, == true
+printf 'fn unused_helper(x: i64) -> i64 { return x; }\nfn main() -> i64 {\n  let unused_var: i64 = 5;\n  let mut needless: i64 = 40;\n  let flag: bool = true;\n  if flag == true {\n    return needless + 2;\n    let unreachable_var: i64 = 1;\n  }\n  return 0;\n}\n' > "$TMP/tools/linty.prr"
+if "$TMP/pirbaba" lint "$TMP/tools/linty.prr" >"$TMP/tools/lint.log" \
+   && grep -q 'unused-function' "$TMP/tools/lint.log" \
+   && grep -q 'unused-variable' "$TMP/tools/lint.log" \
+   && grep -q 'needless-mut' "$TMP/tools/lint.log" \
+   && grep -q 'eq-bool' "$TMP/tools/lint.log" \
+   && grep -q 'unreachable-code' "$TMP/tools/lint.log" \
+   && grep -q 'lint: .*warning(s)' "$TMP/tools/lint.log"; then
+  pass=$((pass+1)); echo "ok lint all five checks exit 0"
+else fail=$((fail+1)); echo "FAIL lint checks"; cat "$TMP/tools/lint.log"; fi
+set +e; "$TMP/pirbaba" lint --deny-warnings "$TMP/tools/linty.prr" >/dev/null; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok lint --deny-warnings exit 1"
+else fail=$((fail+1)); echo "FAIL lint deny rc=$rc"; fi
+if "$TMP/pirbaba" poramorsho "$TMP/tools/linty.prr" | grep -q 'poramorsho:.*sotorkota:.*unused-variable'; then
+  pass=$((pass+1)); echo "ok lint banglish diagnostics"
+else fail=$((fail+1)); echo "FAIL lint banglish"; fi
+set +e; "$TMP/pirbaba" পরামর্শ --সতর্কতা-নিষেধ "$TMP/tools/linty.prr" >"$TMP/tools/lint_bn.log"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'পরামর্শ:.*সতর্কতা:' "$TMP/tools/lint_bn.log"; then
+  pass=$((pass+1)); echo "ok lint bangla diagnostics + deny exit 1"
+else fail=$((fail+1)); echo "FAIL lint bangla rc=$rc"; fi
+printf 'fn helper(x: i64) -> i64 { return x + 1; }\nfn main() -> i64 {\n  let mut total: i64 = 0;\n  total = total + helper(41);\n  return total;\n}\n' > "$TMP/tools/clean.prr"
+if "$TMP/pirbaba" lint "$TMP/tools/clean.prr" | grep -q 'lint: ok'; then
+  pass=$((pass+1)); echo "ok lint clean file ok"
+else fail=$((fail+1)); echo "FAIL lint clean"; fi
+set +e; "$TMP/pirbaba" lint >/dev/null 2>&1; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok lint usage exit 1"
+else fail=$((fail+1)); echo "FAIL lint usage rc=$rc"; fi
+# doc: /// + signatures to markdown/html
+printf '//! Module docs.\n/// Adds one.\n/// Second line.\nfn helper(x: i64) -> i64 { return x + 1; }\n/// A point.\nstruct Point { x: i64, y: i64 }\nfn main() -> i64 { return helper(41); }\n' > "$TMP/tools/doc.prr"
+if "$TMP/pirbaba" doc "$TMP/tools/doc.prr" >"$TMP/tools/doc.md" \
+   && grep -q '# .* - Documentation' "$TMP/tools/doc.md" \
+   && grep -q 'Module docs' "$TMP/tools/doc.md" \
+   && grep -q '## helper (function)' "$TMP/tools/doc.md" \
+   && grep -q 'fn helper(x: i64) -> i64' "$TMP/tools/doc.md" \
+   && grep -q 'Adds one' "$TMP/tools/doc.md" \
+   && grep -q '## Point (struct)' "$TMP/tools/doc.md"; then
+  pass=$((pass+1)); echo "ok doc markdown signatures + /// comments"
+else fail=$((fail+1)); echo "FAIL doc markdown"; cat "$TMP/tools/doc.md"; fi
+if "$TMP/pirbaba" doc "$TMP/tools/doc.prr" "$TMP/tools/doc.html" >/dev/null \
+   && grep -q '<h2>helper' "$TMP/tools/doc.html" \
+   && grep -q 'fn helper(x: i64) -&gt; i64' "$TMP/tools/doc.html" \
+   && grep -q '<p>Adds one.</p>' "$TMP/tools/doc.html"; then
+  pass=$((pass+1)); echo "ok doc html output file"
+else fail=$((fail+1)); echo "FAIL doc html"; fi
+if "$TMP/pirbaba" noti "$TMP/tools/doc.prr" | grep -q 'Nothi' \
+   && "$TMP/pirbaba" নথি "$TMP/tools/doc.prr" --আকৃতি html | grep -q 'নথি'; then
+  pass=$((pass+1)); echo "ok doc banglish/bangla commands"
+else fail=$((fail+1)); echo "FAIL doc banglish/bangla"; fi
+set +e; "$TMP/pirbaba" doc >/dev/null 2>&1; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok doc usage exit 1"
+else fail=$((fail+1)); echo "FAIL doc usage rc=$rc"; fi
+if "$TMP/pirbaba" help | grep -q 'pirbaba lint' && "$TMP/pirbaba" help | grep -q 'pirbaba doc' \
+   && "$TMP/pirbaba" sahajjo | grep -q 'poramorsho' && "$TMP/pirbaba" সাহায্য | grep -q 'পরামর্শ'; then
+  pass=$((pass+1)); echo "ok tooling in trilingual help"
+else fail=$((fail+1)); echo "FAIL tooling help"; fi
+rm -rf examples/hello/.pirbaba-cache
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

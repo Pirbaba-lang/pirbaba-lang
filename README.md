@@ -148,6 +148,43 @@ Bangla — `build`/`banao`/`বানাও`, `run`/`chalao`/`চালাও`,
 the command spelling; `version` output stays `pirbaba 0.5.0`
 in all three. CLI tests cover all three languages.
 
+## Tooling: debug info, cache, lint, docs (step47)
+
+Stage1 binary only (stage0 stays the bootstrap seed), every
+command/flag/message in English / Banglish / Bangla 1:1:1:
+
+- **Debug info** — `pirbaba build --debug|--dibag|--ডিবাগ
+  [file] [output]`: per-function DWARF5. The ELF gains section
+  headers plus `.debug_abbrev`/`.debug_info`/`.debug_line`:
+  one subprogram DIE per top-level entry-file function (name,
+  low/high pc, decl_line) and one line row per function.
+  `.s` output emits the same sections as asm directives.
+  Honest level: no variables/types/scopes/inline frames, no
+  per-statement rows, no generic/const/decl or spliced-module
+  functions; `--debug` + `--target` is an error. Suite verifies
+  with `readelf`/`objdump` when available.
+- **Incremental cache** — `build` caches the whole program in
+  `.pirbaba-cache/<sha256>.bin`: key = version + debug flag +
+  output kind + entry and recursively resolved `mod`/`use`
+  dependency bytes + `pirbaba.toml`/`pirbaba.lock`. Second
+  build hits, is byte-identical, and skips compilation
+  (`cache: hit` printed trilingually); a changed dep misses.
+  `--no-cache|--cache-chhara|--ক্যাশ-ছাড়া` opts out.
+  Whole-program granularity only — no per-module reuse,
+  eviction, or locking.
+- **Lint** — `pirbaba lint|poramorsho|পরামর্শ
+  [--deny-warnings|--sotorko-nishedh|--সতর্কতা-নিষেধ] file`:
+  unused variable/parameter, unused function, unreachable
+  code, needless `mut`, `== true` style; trilingual
+  diagnostics with stable lint codes, exit 0/1 as documented
+  in `LANGUAGE.md` §9. Textual/name-based, one file, no
+  autofix.
+- **Docs** — `pirbaba doc|noti|নথি file [output]
+  [--format|--akriti|--আকৃতি html|markdown]`: `//!` module
+  docs and `///` blocks plus signatures for fn/struct/enum/
+  trait items and methods, Markdown by default, HTML by
+  extension or flag, headings in the command language.
+
 ## ARM64 + WebAssembly backends (step26)
 `pirbaba build --target arm64|wasm|windows|macos [file] [output]` — also
 `banao --lokkho arm64|wasm|windows|macos` and
