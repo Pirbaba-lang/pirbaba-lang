@@ -1,0 +1,53 @@
+byabohar std;
+// speed slice Banglish: index-pattern direct addressing, pow2
+// div/mod, mul lea, identity folds, map load-factor check
+kaj bhag4(x: songkhya) -> songkhya { ferot x / 4; }
+kaj bhagshesh4(x: songkhya) -> songkhya { ferot x % 4; }
+kaj mul() -> songkhya {
+  jodi bhag4(0 - 13) != 0 - 3 { ferot 1; }
+  jodi bhagshesh4(0 - 13) != 0 - 1 { ferot 2; }
+  jodi bhag4(13) != 3 { ferot 3; }
+  jodi bhagshesh4(13) != 1 { ferot 4; }
+  dhoro bodlano i: songkhya = 0;
+  dhoro bodlano s: songkhya = 0;
+  jotokkhon i < 100 {
+    dhoro t: songkhya = i * 2 + i * 3 + i * 4 + i * 5 + i * 8 + i * 9;
+    s = s + t;
+    i = i + 1;
+  }
+  jodi s != 31 * 4950 { ferot 7; }
+  onirapod {
+    dhoro buf: songkhya = boraddo(512);
+    jodi buf == 0 { ferot 8; }
+    i = 0;
+    jotokkhon i < 16 {
+      dhoro w1: songkhya = lekho64(buf, i * 2 + 1, i + 100);
+      dhoro w2: songkhya = lekho64(buf, i * 2, i + 200);
+      i = i + 1;
+    }
+    i = 0;
+    jotokkhon i < 16 {
+      jodi poro64(buf, i * 2 + 1) != i + 100 { ferot 9; }
+      i = i + 1;
+    }
+    dhoro j: songkhya = 5;
+    jodi poro64(buf, j - 1) != 202 { ferot 12; }
+    jodi poro64(buf, j + 1) != 203 { ferot 13; }
+    dhoro b1: songkhya = lekho8(buf, j * 2 + 1, 65);
+    jodi poro8(buf, j * 2 + 1) != 65 { ferot 14; }
+    dhoro b2: songkhya = lekho8(buf, j * 4, 66);
+    jodi poro8(buf, j * 4) != 66 { ferot 15; }
+    dhoro f1: songkhya = mukto(buf);
+  }
+  dhoro bodlano ma: manchitro<songkhya, songkhya> = manchitro_notun::<songkhya, songkhya>();
+  dhoro a3: songkhya = manchitro_shuru(&bodlano ma);
+  i = 0;
+  jotokkhon i < 5000 { dhoro ok: bul = manchitro_rakho(&bodlano ma, i - 2500, i * 3); i = i + 1; }
+  i = 0;
+  jotokkhon i < 5000 {
+    dhoro r: bikolpo<songkhya> = manchitro_nao(&ma, i - 2500);
+    milao r { kichu(x) => { jodi x != i * 3 { ferot 16; } } nei => { ferot 17; } }
+    i = i + 1;
+  }
+  ferot 42;
+}

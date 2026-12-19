@@ -1306,3 +1306,49 @@ targets not run-verified on real ARM/Windows/macOS hardware,
 borrow certificate is a checked fact trace not a compiler proof,
 and constant-time hardening is source-level structure, not a
 machine-checked side-channel proof.
+
+0.10 speed slice (2026-12-19): builtin index-pattern direct
+addressing in BOTH compilers (load8/store8/load64/store64 with
+index var[*2|*4][+/-const] and stack/field base or index, e.g.
+map probe load64(keys, i*2+1) now mov/shl/mov instead of
+push/pop/imul/jo; addressing arithmetic wraps in unsafe context,
+the load/store faults on a wild index as before), stage1 pow2
+div/mod-by-const strength reduction + /1,%1 (seed already had
+pow2), identity folds (0*x, x*0, x*1, x+-0; seed 0*const),
+mul-by-small-const (2,3,4,5,8,9) via lea only when overflow is
+interval-proven impossible (jo kept otherwise), std map
+load-factor check n >= cap - cap/4 (identical grow point for
+cap % 4 == 0, trilingual), thread_join tid spin 2000 -> 64 then
+yield (long pause-spin starves the exiting thread under CPU
+quota). No bench workload or C baseline change, no bounds/
+overflow/borrow check weakened. Inline depth 4 and 6 for fib
+measured slower than depth 5 (code size), kept 5. Suite 1297/1297 on the combined tree (1257 + JSON/HTTP 18 +
+array-cap 8 + P8 reject 8 + codegen_speed2 EN/BN/Banglish x both stages 6;
+speed tree alone 1263/1263),
+stage2==stage3 byte-identical (in suite); one earlier suite run
+1261/1263 with crypto_en 5s-timeouts under load 9-12, crypto
+alone 2.3s exit 42, rerun green.
+Measured under sibling-wave load (load 1.5-12, 1.5 CPU quota;
+sequential bench.sh ratios swing run to run, no per-bench
+claim): bench.sh run1 geomean stage0 0.907x stage1 0.836x
+(stage0 fib/matrix/sort/primes/stdlib/threads/async/float
+1.124/0.833/1.008/0.943/0.934/0.926/0.597/0.999; stage1
+1.104/0.878/0.908/0.650/0.836/1.011/0.493/1.004); run2 geomean
+0.959/0.895 (stage0 sort 1.686 and stdlib 1.236 in a load
+spike, stage1 fib 1.083 stdlib 1.105); run3 geomean
+0.794/0.931 (gcc fib measured in a spike, ratio 0.609 not
+credible as a codegen claim). Interleaved median-of-41 (15 for
+threads) x2, same binaries vs gcc -O2: geomean stage0
+0.809/0.797, stage1 0.819/0.830; per-bench crossings rotate
+with noise (stdlib stage0 1.043 then 0.902, fib stage1 0.955
+then 1.088, threads stage1 0.905 then 1.009), so per-bench
+<=1.00 is NOT reliably proven on this VM. Same-load A/B vs
+pre-slice binaries: stdlib new/old stage0 0.93x stage1 0.92x
+median; map-heavy variant (100x 2000 put/get) stage0
+59.1->30.4ms, stage1 22.4->17.3ms median. Compile fib
+single-binary 10.1-13.9ms vs gcc 131-197ms across runs (load);
+stage1 self single-binary 2.29-2.79s. Remaining limits:
+vec_at sum loop scalar bounds-checked vs gcc vectorized
+reduction, threads lock-xadd contention on 1.5 CPU with
+pointer reload + dead const-arg materialization per iteration,
+fib gcc recursion transform. 1.0 verdict NOT_READY unchanged.

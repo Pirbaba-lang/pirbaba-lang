@@ -4449,12 +4449,42 @@ unsafe fn emit_magic_general(g: i64, c: i64, d: i64, pw: i64, k: i64) -> i64 {
 unsafe fn emit_magic_divmod(g: i64, c: i64, kind: i64) -> i64 {
   if kind != 1 { return 0; }
   let d: i64 = load64(g, 13);
-  if d < 3 { return 0; }
+  if d == 1 {
+    if c == 37 { es(g, str_ptr(" xor %eax,%eax\n")); }
+    return 1;
+  }
+  if d < 2 { return 0; }
   if d > 2147483647 { return 0; }
   let mut pw: i64 = 1;
   let mut k: i64 = 0;
   while pw < d { pw = pw * 2; k = k + 1; }
-  if pw == d { return 0; }
+  if pw == d {
+    // pow2 strength reduction, C truncation semantics, no trap
+    // possible (d >= 2 const): div biases negatives then sar;
+    // mod masks magnitude then restores sign (INT_MIN % 2^k == 0).
+    if c == 47 {
+      es(g, str_ptr(" mov %rax,%rcx\n sar $63,%rcx\n and $"));
+      en(g, d - 1);
+      es(g, str_ptr(",%rcx\n add %rcx,%rax\n sar $"));
+      en(g, k);
+      es(g, str_ptr(",%rax\n"));
+    }
+    if c == 37 {
+      let mut nonneg: i64 = 0;
+      if load64(g, 81) == 3 { if load64(g, 79) >= 0 { nonneg = 1; } }
+      if nonneg == 1 {
+        es(g, str_ptr(" and $"));
+        en(g, d - 1);
+        es(g, str_ptr(",%rax\n"));
+      }
+      if nonneg == 0 {
+        es(g, str_ptr(" mov %rax,%rdx\n sar $63,%rdx\n xor %rdx,%rax\n sub %rdx,%rax\n and $"));
+        en(g, d - 1);
+        es(g, str_ptr(",%rax\n xor %rdx,%rax\n sub %rdx,%rax\n"));
+      }
+    }
+    return 1;
+  }
   // general signed magic for any LHS (no interval proof):
   // s=k=ceil(log2 d), Mp=ceil((2^s-d)*2^64/d) as signed bit pattern,
   // q_abs=((|x|-mulhi(Mp,|x|))>>1+mulhi)>>(s-1); sign restored after,
@@ -4506,8 +4536,30 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
     return 0;
   }
   let mut elide: i64 = 0;
+  let mut lhszero: i64 = 0;
+  if load64(g, 81) == 3 {
+    if load64(g, 79) == 0 { if load64(g, 80) == 0 { lhszero = 1; } }
+  }
   if prec == 1 { iv_expr_range(g, 0, 1, 3); }
   if prec != 1 {
+    // identity folds (no overflow trap possible): 0*x, x*0, x*1, x+-0
+    if c == 42 {
+      if lhszero == 1 {
+        es(g, str_ptr(" xor %eax,%eax\n"));
+        iv_expr_range(g, 0, 0, 3);
+        return 0;
+      }
+      if kind == 1 {
+        if load64(g, 13) == 0 {
+          es(g, str_ptr(" xor %eax,%eax\n"));
+          iv_expr_range(g, 0, 0, 3);
+          return 0;
+        }
+        if load64(g, 13) == 1 { return 0; }
+      }
+    }
+    if c == 43 { if kind == 1 { if load64(g, 13) == 0 { return 0; } } }
+    if c == 45 { if kind == 1 { if load64(g, 13) == 0 { return 0; } } }
     // div/mod: keep LHS interval for magic gate + result interval;
     // invalidated after emit below when no result interval proven
     if c != 47 {
@@ -4612,6 +4664,26 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
   if kind == 1 {
     if load64(g, 13) > 2147483647 { kind = 3; }
     if load64(g, 13) < 0 - 2147483648 { kind = 3; }
+  }
+  if c == 42 {
+    if kind == 1 {
+      if prec != 1 {
+        if elide == 1 {
+          // mul by small const via lea (overflow proven impossible,
+          // so no jo needed; lea does not set flags)
+          let mc: i64 = load64(g, 13);
+          let mut leaok: i64 = 1;
+          if mc == 2 { es(g, str_ptr(" lea (%rax,%rax),%rax\n")); }
+          if mc == 3 { es(g, str_ptr(" lea (%rax,%rax,2),%rax\n")); }
+          if mc == 4 { es(g, str_ptr(" lea (,%rax,4),%rax\n")); }
+          if mc == 5 { es(g, str_ptr(" lea (%rax,%rax,4),%rax\n")); }
+          if mc == 8 { es(g, str_ptr(" lea (,%rax,8),%rax\n")); }
+          if mc == 9 { es(g, str_ptr(" lea (%rax,%rax,8),%rax\n")); }
+          if mc != 2 { if mc != 3 { if mc != 4 { if mc != 5 { if mc != 8 { if mc != 9 { leaok = 0; } } } } } }
+          if leaok == 1 { return 0; }
+        }
+      }
+    }
   }
   if kind == 3 {
     es(g, str_ptr(" movabs $"));

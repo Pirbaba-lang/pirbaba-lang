@@ -1714,8 +1714,8 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     cmpq $0,unsafe_depth(%rip); je die_unsafe
     push %rax; call fdest_push_clear; pop %rax
     movq $1,loop_dirty(%rip)
-    push %rbp; mov %rsp,%rbp; sub $112,%rsp; mov %rbx,-80(%rbp)
-    mov %rax,-8(%rbp); movq $0,-104(%rbp)
+    push %rbp; mov %rsp,%rbp; sub $160,%rsp; mov %rbx,-80(%rbp)
+    mov %rax,-8(%rbp); movq $0,-104(%rbp); movq $1,-112(%rbp); movq $0,-120(%rbp)
     mov 16(%rbp),%rax; mov 8(%rbp),%rdx; add %rdx,pos(%rip)
     mov $40,%rdi; call expectc
     cmpq $24,-8(%rbp); jne 20f; cmpq $5,regcount(%rip); jbe 20f
@@ -1774,6 +1774,38 @@ bi_arg1:
     incq pos(%rip); call skip; call peekc; cmp $40,%rax; jne bi_fail
     incq pos(%rip); movq $1,bi_cast_close(%rip)
 bi_arg2:
+    cmp $1,%rbx; jne bi_arg2o
+    cmpq $25,-8(%rbp); jb bi_arg2o; cmpq $28,-8(%rbp); ja bi_arg2o
+    cmpq $0,bi_cast_close(%rip); jne bi_arg2o
+    # index pattern var[*2|*4][+/-const] (mirrors stage1): kind 3
+    call skip; mov pos(%rip),%rax; mov %rax,-144(%rbp)
+    mov $1,%rdi; xor %rsi,%rsi; push %rbx; call rhs_var; pop %rbx
+    test %rax,%rax; jz bi_pat_fail
+    mov %rax,-136(%rbp); movq $1,-112(%rbp); movq $0,-120(%rbp)
+    call peekc; cmp $42,%rax; je bi_pat_mul
+    cmp $43,%rax; je bi_pat_add; cmp $45,%rax; je bi_pat_sub
+    jmp bi_pat_end
+bi_pat_mul:
+    incq pos(%rip); call scan_number; test %rdx,%rdx; jz bi_pat_fail
+    cmp $2,%rax; je bi_pat_mok; cmp $4,%rax; jne bi_pat_fail
+bi_pat_mok: mov %rax,-112(%rbp)
+    call peekc; cmp $43,%rax; je bi_pat_add; cmp $45,%rax; je bi_pat_sub
+    jmp bi_pat_end
+bi_pat_add: movq $1,-128(%rbp); jmp bi_pat_num
+bi_pat_sub: movq $-1,-128(%rbp)
+bi_pat_num:
+    incq pos(%rip); call scan_number; test %rdx,%rdx; jz bi_pat_fail
+    cmp $1000000,%rax; ja bi_pat_fail
+    imul -128(%rbp),%rax; mov %rax,-120(%rbp)
+bi_pat_end:
+    call peekc; cmp $44,%rax; je bi_pat_ok; cmp $41,%rax; jne bi_pat_fail
+bi_pat_ok:
+    lea -72(%rbp),%rcx; movq $3,8(%rcx)
+    lea -48(%rbp),%rcx; mov -136(%rbp),%rax; mov %rax,8(%rcx)
+    jmp bi_sep
+bi_pat_fail:
+    mov -144(%rbp),%rax; mov %rax,pos(%rip)
+bi_arg2o:
     call skip; call peekc
     cmp $48,%rax; jb bi_sv; cmp $57,%rax; ja bi_sv
     call scan_number; test %rdx,%rdx; jz bi_fail
@@ -1800,21 +1832,47 @@ bi_sep2: inc %rbx; cmp -16(%rbp),%rbx; jae bi_scan
     test %rax,%rax; jz bi_fail; jmp bi_scan
 bi_fail: mov -24(%rbp),%rax; mov %rax,pos(%rip); jmp 2f
 bi_emit: mov $41,%rdi; call expectc; xor %rbx,%rbx
-    # direct addressing load8/store8/load64/store64 reg base
+    # direct addressing load8/store8/load64/store64: base/index
+    # reg, stack or field; index pattern var[*2|*4][+/-const]
     cmpq $25,-8(%rbp); jb bi_el; cmpq $28,-8(%rbp); ja bi_el
     lea -72(%rbp),%rcx; cmpq $1,(%rcx); jne bi_el
-    lea -48(%rbp),%rcx; cmpq $1,(%rcx); jb bi_el; cmpq $6,(%rcx); ja bi_el
-    lea -72(%rbp),%rcx; cmpq $2,8(%rcx); je bi_dir_idxok
-    cmpq $1,8(%rcx); jne bi_el
-    lea -48(%rbp),%rcx; cmpq $1,8(%rcx); jb bi_el; cmpq $6,8(%rcx); ja bi_el
+    lea -72(%rbp),%rcx; cmpq $3,8(%rcx); ja bi_el
+    cmpq $0,8(%rcx); je bi_el
 bi_dir_idxok:
-    cmpq $25,-8(%rbp); je bi_dir_load
-    cmpq $27,-8(%rbp); je bi_dir_load
-    # store: src kind1/2
-    lea -72(%rbp),%rcx; cmpq $1,16(%rcx); je bi_dir_src
+    # store src validated before any prelim emit (bi_el fallback)
+    cmpq $25,-8(%rbp); je bi_dir_pre
+    cmpq $27,-8(%rbp); je bi_dir_pre
+    lea -72(%rbp),%rcx; cmpq $1,16(%rcx); je bi_dir_pre
     cmpq $2,16(%rcx); jne bi_el
     lea -48(%rbp),%rcx; mov 16(%rcx),%rax; mov %rax,%rcx
     movslq %ecx,%rcx; cmp %rcx,%rax; jne bi_el
+bi_dir_pre:
+    lea -48(%rbp),%rcx; cmpq $1,(%rcx); jb bi_dir_pbase
+    cmpq $6,(%rcx); jbe bi_dir_pidx
+bi_dir_pbase:
+    lea s_mov_sp(%rip),%rsi; call emits
+    lea -48(%rbp),%rcx; mov (%rcx),%rax; call emit_var_operand
+    lea s_comma_rax_nl(%rip),%rsi; call emits
+bi_dir_pidx:
+    lea -72(%rbp),%rcx; cmpq $2,8(%rcx); je bi_dir_pdone
+    cmpq $1,-112(%rbp); jne bi_dir_pmov
+    lea -48(%rbp),%rcx; cmpq $1,8(%rcx); jb bi_dir_pmov
+    cmpq $6,8(%rcx); jbe bi_dir_pdone
+bi_dir_pmov:
+    lea s_mov_sp(%rip),%rsi; call emits
+    lea -48(%rbp),%rcx; mov 8(%rcx),%rax; call emit_var_operand
+    lea s_comma_rcx_nl(%rip),%rsi; call emits
+    cmpq $1,-112(%rbp); je bi_dir_pdone
+    lea s_shl(%rip),%rsi; call emits
+    mov $1,%rax; cmpq $4,-112(%rbp); jne bi_dir_psh
+    mov $2,%rax
+bi_dir_psh:
+    cmpq $27,-8(%rbp); jb bi_dir_psh2; add $3,%rax
+bi_dir_psh2:
+    call emitnum; lea s_comma_rcx_nl(%rip),%rsi; call emits
+bi_dir_pdone:
+    cmpq $25,-8(%rbp); je bi_dir_load
+    cmpq $27,-8(%rbp); je bi_dir_load
 bi_dir_src:
     lea -72(%rbp),%rcx; cmpq $2,16(%rcx); je bi_dir_sconst
     lea -48(%rbp),%rcx; cmpq $1,16(%rcx); jb bi_dir_smem
@@ -1872,22 +1930,36 @@ bi_dir_l8:
 bi_dir_laddr:
     call bi_dir_addr
     lea s_comma_rax_nl(%rip),%rsi; call emits; jmp 9f
-bi_dir_addr: # disp(base[,index,8]) no newline; caller frame -48/-72
+bi_dir_addr: # disp(base[,index[,8]]) no newline; caller frame -48/-72
     push %rbx
-    lea -72(%rbp),%rcx; cmpq $2,8(%rcx); jne bi_da_idx
+    lea -72(%rbp),%rcx; cmpq $2,8(%rcx); je bi_da_const
+    cmpq $3,8(%rcx); jne bi_da_disp0
+    mov -120(%rbp),%rax; jmp bi_da_disp
+bi_da_const:
     lea -48(%rbp),%rcx; mov 8(%rcx),%rax
+bi_da_disp:
     cmpq $25,-8(%rbp); je bi_da_d1
     cmpq $26,-8(%rbp); je bi_da_d1
     shl $3,%rax
 bi_da_d1: call emit_snum
+bi_da_disp0:
     lea s_lparen_c(%rip),%rsi; call emits
-    lea -48(%rbp),%rcx; mov (%rcx),%rax; call emit_var_operand
-    lea s_rp_c(%rip),%rsi; call emits; pop %rbx; ret
+    lea -48(%rbp),%rcx; cmpq $1,(%rcx); jb bi_da_brax
+    cmpq $6,(%rcx); ja bi_da_brax
+    mov (%rcx),%rax; call emit_var_operand; jmp bi_da_idx
+bi_da_brax:
+    lea s_rax_only(%rip),%rsi; call emits
 bi_da_idx:
-    lea s_lparen_c(%rip),%rsi; call emits
-    lea -48(%rbp),%rcx; mov (%rcx),%rax; call emit_var_operand
+    lea -72(%rbp),%rcx; cmpq $2,8(%rcx); je bi_da_rp
     lea s_comma(%rip),%rsi; call emits
-    lea -48(%rbp),%rcx; mov 8(%rcx),%rax; call emit_var_operand
+    cmpq $1,-112(%rbp); jne bi_da_rcx
+    lea -48(%rbp),%rcx; cmpq $1,8(%rcx); jb bi_da_rcx
+    cmpq $6,8(%rcx); ja bi_da_rcx
+    mov 8(%rcx),%rax; call emit_var_operand; jmp bi_da_scale
+bi_da_rcx:
+    lea s_rcx_only(%rip),%rsi; call emits
+bi_da_scale:
+    cmpq $1,-112(%rbp); jne bi_da_rp
     cmpq $25,-8(%rbp); je bi_da_rp
     cmpq $26,-8(%rbp); je bi_da_rp
     lea s_comma8_rp(%rip),%rsi; call emits; pop %rbx; ret

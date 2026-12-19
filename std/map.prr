@@ -7,6 +7,8 @@ struct Map<K, V> { priv keys: i64, priv vals: i64, priv n: i64, priv cap: i64 }
 fn map_new<K, V>() -> Map<K, V> { return Map { keys: 0, vals: 0, n: 0, cap: 0 }; }
 fn map_init<K, V>(m: &mut Map<K, V>) -> i64 { m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return 0; }
 inline fn map_len<K, V>(m: &Map<K, V>) -> i64 { return m.n; }
+// cap is always a power of two >= 64 once grown (map_grow);
+// load check n >= cap - cap/4 == (n+1)*4 > cap*3 for cap % 4 == 0.
 inline fn map_hash(k: i64, cap: i64) -> i64 {
   let mut h: i64 = (k % 1000003) * 1103515245 + (k / 1000003) % 1000003 * 40503;
   if h < 0 { h = 0 - h; }
@@ -69,7 +71,7 @@ fn map_grow<K, V>(m: &mut Map<K, V>) -> bool {
 }
 inline fn map_put<K, V>(m: &mut Map<K, V>, k: K, v: V) -> bool {
   if m.cap == 0 { if map_grow(m) == false { return false; } }
-  if (m.n + 1) * 4 > m.cap * 3 { if map_grow(m) == false { return false; } }
+  if m.n >= m.cap - m.cap / 4 { if map_grow(m) == false { return false; } }
   let cap: i64 = m.cap;
   let keys: i64 = m.keys;
   let vals: i64 = m.vals;
@@ -101,7 +103,7 @@ inline fn map_put<K, V>(m: &mut Map<K, V>, k: K, v: V) -> bool {
 }
 fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &V) -> bool {
   if m.cap == 0 { if map_grow(m) == false { return false; } }
-  if (m.n + 1) * 4 > m.cap * 3 { if map_grow(m) == false { return false; } }
+  if m.n >= m.cap - m.cap / 4 { if map_grow(m) == false { return false; } }
   let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
   let mut tomb: i64 = 0 - 1;
   unsafe {
@@ -239,7 +241,7 @@ impl Drop for Map {
 }
 সরাসরি কাজ মানচিত্র_রাখো<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, v: V) -> বুল {
   যদি m.ধারণ == 0 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
-  যদি (m.পরিমাণ + 1) * 4 > m.ধারণ * 3 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
+  যদি m.পরিমাণ >= m.ধারণ - m.ধারণ / 4 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
   ধরো cap: সংখ্যা = m.ধারণ;
   ধরো keys: সংখ্যা = m.চাবি;
   ধরো vals: সংখ্যা = m.মান;
@@ -271,7 +273,7 @@ impl Drop for Map {
 }
 কাজ মানচিত্র_রাখো_ধার<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, v: &V) -> বুল {
   যদি m.ধারণ == 0 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
-  যদি (m.পরিমাণ + 1) * 4 > m.ধারণ * 3 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
+  যদি m.পরিমাণ >= m.ধারণ - m.ধারণ / 4 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
   ধরো বদলানো i: সংখ্যা = map_hash_bn(রূপান্তর::<সংখ্যা>(k), m.ধারণ);
   ধরো বদলানো tomb: সংখ্যা = 0 - 1;
   অনিরাপদ {
@@ -409,7 +411,7 @@ kaj map_grow_bl<K, V>(m: &bodlano manchitro<K, V>) -> bul {
 }
 shorashori kaj manchitro_rakho<K, V>(m: &bodlano manchitro<K, V>, k: K, v: V) -> bul {
   jodi m.dharon == 0 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
-  jodi (m.poriman + 1) * 4 > m.dharon * 3 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
+  jodi m.poriman >= m.dharon - m.dharon / 4 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
   dhoro cap: songkhya = m.dharon;
   dhoro keys: songkhya = m.chabi;
   dhoro vals: songkhya = m.man;
@@ -441,7 +443,7 @@ shorashori kaj manchitro_rakho<K, V>(m: &bodlano manchitro<K, V>, k: K, v: V) ->
 }
 kaj manchitro_rakho_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, v: &V) -> bul {
   jodi m.dharon == 0 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
-  jodi (m.poriman + 1) * 4 > m.dharon * 3 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
+  jodi m.poriman >= m.dharon - m.dharon / 4 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
   dhoro bodlano i: songkhya = map_hash_bl(rupantor::<songkhya>(k), m.dharon);
   dhoro bodlano tomb: songkhya = 0 - 1;
   onirapod {

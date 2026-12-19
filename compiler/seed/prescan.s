@@ -1494,7 +1494,13 @@ pm_no_simd:
     mov expr_lo(%rip),%rax; mov %rax,-104(%rbp); mov expr_hi(%rip),%rax; mov %rax,-112(%rbp)
     mov expr_flags(%rip),%rax; mov %rax,-120(%rbp); jmp 1b
 71: cmpq $42,-40(%rbp); jne 75f
-    mov $42,%rdi; mov -104(%rbp),%rsi; mov -112(%rbp),%rdx; mov -120(%rbp),%rcx
+    # 0 * const identity (LHS interval proven [0,0], mirrors stage1)
+    cmpq $3,-120(%rbp); jne 709f
+    cmpq $0,-104(%rbp); jne 709f
+    cmpq $0,-112(%rbp); jne 709f
+    movq $0,expr_lo(%rip); movq $0,expr_hi(%rip); movq $3,expr_flags(%rip)
+    lea s_zero(%rip),%rsi; call emits; jmp 79f
+709: mov $42,%rdi; mov -104(%rbp),%rsi; mov -112(%rbp),%rdx; mov -120(%rbp),%rcx
     call rng_combine; mov %rax,-136(%rbp)
     cmpq $0,const_val(%rip); jne 710f
     movq $0,expr_lo(%rip); movq $0,expr_hi(%rip); movq $3,expr_flags(%rip)
@@ -1515,7 +1521,15 @@ pm_no_simd:
     lea s_imulimm(%rip),%rsi; call emits; mov const_val(%rip),%rax; call emit_snum
     lea s_comma(%rip),%rsi; call emits; mov -64(%rbp),%rax; call emit_var_operand
     mov -136(%rbp),%rax; call emit_comma_rax_jo; jmp 79f
-711: lea s_imulimm(%rip),%rsi; call emits; mov const_val(%rip),%rax; call emit_snum
+711: # mul by small const via lea when overflow elided (mirrors stage1)
+    cmpq $0,-136(%rbp); je 7110f
+    cmpq $2,const_val(%rip); jne 7112f; lea s_lea_mul2(%rip),%rsi; call emits; jmp 79f
+7112: cmpq $3,const_val(%rip); jne 7113f; lea s_lea_mul3(%rip),%rsi; call emits; jmp 79f
+7113: cmpq $4,const_val(%rip); jne 7114f; lea s_lea_mul4(%rip),%rsi; call emits; jmp 79f
+7114: cmpq $5,const_val(%rip); jne 7115f; lea s_lea_mul5(%rip),%rsi; call emits; jmp 79f
+7115: cmpq $8,const_val(%rip); jne 7116f; lea s_lea_mul8(%rip),%rsi; call emits; jmp 79f
+7116: cmpq $9,const_val(%rip); jne 7110f; lea s_lea_mul9(%rip),%rsi; call emits; jmp 79f
+7110: lea s_imulimm(%rip),%rsi; call emits; mov const_val(%rip),%rax; call emit_snum
     mov -136(%rbp),%rax; call emit_comma_rax_jo; jmp 79f
 75: movq $0,expr_flags(%rip)
     # hot: div/mod-by-const result interval (nonneg LHS)

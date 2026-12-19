@@ -136,10 +136,12 @@ fn thread_join(t: &mut Thread) -> Option<i64> {
     // kernel clears tid word (CLONE_CHILD_CLEARTID) only after the
     // thread stops using its stack; munmap before that races exit.
     // Yield-poll: cleartid futex wake was not delivered on the test VM.
+    // Short spin (64) then yield: under CPU quota a long pause-spin
+    // starves the exiting thread that must clear the tid word.
     let mut spin: i64 = 0;
     while atomic_load(ctl, 7) != 0 {
-      if spin < 2000 { let p: i64 = cpu_pause(); spin = spin + 1; }
-      if spin >= 2000 { let y: i64 = syscall(24, 0, 0, 0); }
+      if spin < 64 { let p: i64 = cpu_pause(); spin = spin + 1; }
+      if spin >= 64 { let y: i64 = syscall(24, 0, 0, 0); }
     }
     let r: i64 = load64(ctl, 4);
     let ssize: i64 = load64(ctl, 6);
