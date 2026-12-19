@@ -1,0 +1,1262 @@
+// Pirbaba std: JSON DOM parser + stringify (EN/BN/Banglish 1:1:1)
+//
+// Flat arena DOM: nodes are 64-byte records in one allocation,
+// addressed by i64 index (-1 = invalid). Node slots: 0 kind,
+// 1 value (bool / i64 / f64 bits / child count), 2 string ptr,
+// 3 string len, 4 first child, 5 next sibling, 6 key ptr,
+// 7 key len. Kinds: 0 null, 1 bool, 2 int, 3 float, 4 string,
+// 5 array, 6 object. Strings/keys are owned decoded UTF-8
+// copies, so the input may be freed after parsing.
+//
+// Numbers: integral values that fit i64 stay int (i64 min
+// included); anything else (fraction, exponent, i64 overflow)
+// becomes f64. Float parsing is naive decimal accumulation,
+// not correctly rounded; stringify uses 15 significant digits
+// (not shortest round-trip). Exact prices should stay JSON
+// strings, as Binance sends them. NaN/inf stringify fails.
+//
+// Limits: nesting depth cap 128, node cap 1000000, malformed
+// input returns false (never crashes) with json_error_pos set
+// to the byte offset. \uXXXX escapes incl. surrogate pairs are
+// decoded; a lone surrogate becomes U+FFFD. Duplicate object
+// keys: json_get returns the first match. No builder API yet:
+// parse, read, stringify.
+
+struct Json { priv nodes: i64, priv nnodes: i64, priv cap: i64,
+              priv root: i64, priv err: i64 }
+struct JsonParser { priv src: i64, priv blen: i64, priv pos: i64 }
+
+fn json_i_get(j: &Json, node: i64, slot: i64) -> i64 {
+  unsafe { return load64(j.nodes + node * 64, slot); }
+}
+fn json_i_set(j: &Json, node: i64, slot: i64, v: i64) -> i64 {
+  unsafe { return store64(j.nodes + node * 64, slot, v); }
+}
+fn json_i_valid(j: &Json, node: i64) -> bool {
+  if node < 0 { return false; }
+  if node >= j.nnodes { return false; }
+  return true;
+}
+fn json_i_node(j: &mut Json) -> i64 {
+  if j.nnodes >= 1000000 { return 0 - 1; }
+  if j.nnodes >= j.cap {
+    let mut ncap: i64 = j.cap * 2;
+    if ncap < 16 { ncap = 16; }
+    let nd: i64 = std_alloc(ncap * 64);
+    if nd == 0 { return 0 - 1; }
+    if j.nodes != 0 {
+      unsafe { let c: i64 = memcpy(nd, j.nodes, j.nnodes * 64); }
+      let fr: i64 = std_free(j.nodes);
+    }
+    j.nodes = nd;
+    j.cap = ncap;
+  }
+  let idx: i64 = j.nnodes;
+  j.nnodes = j.nnodes + 1;
+  let mut s: i64 = 0;
+  while s < 8 {
+    let z: i64 = json_i_set(j, idx, s, 0);
+    s = s + 1;
+  }
+  let a: i64 = json_i_set(j, idx, 4, 0 - 1);
+  let b: i64 = json_i_set(j, idx, 5, 0 - 1);
+  return idx;
+}
+fn json_clear(j: &mut Json) -> i64 {
+  let mut i: i64 = 0;
+  while i < j.nnodes {
+    let sp: i64 = json_i_get(j, i, 2);
+    if sp != 0 { let f: i64 = std_free(sp); }
+    let kp: i64 = json_i_get(j, i, 6);
+    if kp != 0 { let f: i64 = std_free(kp); }
+    i = i + 1;
+  }
+  if j.nodes != 0 { let f: i64 = std_free(j.nodes); }
+  j.nodes = 0; j.nnodes = 0; j.cap = 0; j.root = 0 - 1; j.err = 0 - 1;
+  return 0;
+}
+fn json_new() -> Json {
+  return Json { nodes: 0, nnodes: 0, cap: 0, root: 0 - 1, err: 0 - 1 };
+}
+fn json_free(j: &mut Json) -> i64 { return json_clear(j); }
+impl Drop for Json {
+  fn drop(&mut self) -> i64 { return json_clear(self); }
+}
+fn json_root(j: &Json) -> i64 { return j.root; }
+fn json_error_pos(j: &Json) -> i64 { return j.err; }
+fn json_kind(j: &Json, node: i64) -> i64 {
+  if json_i_valid(j, node) == false { return 0 - 1; }
+  return json_i_get(j, node, 0);
+}
+fn json_is_null(j: &Json, node: i64) -> bool { return json_kind(j, node) == 0; }
+fn json_is_bool(j: &Json, node: i64) -> bool { return json_kind(j, node) == 1; }
+fn json_is_int(j: &Json, node: i64) -> bool { return json_kind(j, node) == 2; }
+fn json_is_float(j: &Json, node: i64) -> bool { return json_kind(j, node) == 3; }
+fn json_is_string(j: &Json, node: i64) -> bool { return json_kind(j, node) == 4; }
+fn json_is_array(j: &Json, node: i64) -> bool { return json_kind(j, node) == 5; }
+fn json_is_object(j: &Json, node: i64) -> bool { return json_kind(j, node) == 6; }
+fn json_as_int(j: &Json, node: i64) -> Option<i64> {
+  if json_kind(j, node) != 2 { return None; }
+  return Some(json_i_get(j, node, 1));
+}
+fn json_as_float(j: &Json, node: i64) -> Option<f64> {
+  let k: i64 = json_kind(j, node);
+  if k == 2 { return Some(cast::<f64>(json_i_get(j, node, 1))); }
+  if k == 3 { return Some(bits_f64(json_i_get(j, node, 1))); }
+  return None;
+}
+fn json_as_bool(j: &Json, node: i64) -> Option<bool> {
+  if json_kind(j, node) != 1 { return None; }
+  if json_i_get(j, node, 1) != 0 { return Some(true); }
+  return Some(false);
+}
+fn json_i_copy_out(ptr: i64, len: i64, out: &mut String) -> bool {
+  let mut i: i64 = 0;
+  while i < len {
+    let mut b: i64 = 0;
+    unsafe { b = load8(ptr, i); }
+    if string_push_byte(out, b) == false { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+// Appends the string value to out (clear out first if wanted).
+fn json_as_string(j: &Json, node: i64, out: &mut String) -> bool {
+  if json_kind(j, node) != 4 { return false; }
+  return json_i_copy_out(json_i_get(j, node, 2), json_i_get(j, node, 3), out);
+}
+// Appends the member key of an object child node to out.
+fn json_key(j: &Json, node: i64, out: &mut String) -> bool {
+  if json_i_valid(j, node) == false { return false; }
+  if json_i_get(j, node, 6) == 0 { return false; }
+  return json_i_copy_out(json_i_get(j, node, 6), json_i_get(j, node, 7), out);
+}
+fn json_len(j: &Json, node: i64) -> i64 {
+  let k: i64 = json_kind(j, node);
+  if k == 5 { return json_i_get(j, node, 1); }
+  if k == 6 { return json_i_get(j, node, 1); }
+  return 0 - 1;
+}
+fn json_at(j: &Json, node: i64, idx: i64) -> i64 {
+  if json_len(j, node) < 0 { return 0 - 1; }
+  if idx < 0 { return 0 - 1; }
+  let mut cur: i64 = json_i_get(j, node, 4);
+  let mut i: i64 = 0;
+  while cur >= 0 {
+    if i == idx { return cur; }
+    cur = json_i_get(j, cur, 5);
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+fn json_get(j: &Json, node: i64, key: &str) -> i64 {
+  if json_kind(j, node) != 6 { return 0 - 1; }
+  let mut cur: i64 = json_i_get(j, node, 4);
+  while cur >= 0 {
+    if json_i_get(j, cur, 7) == key.len() {
+      let mut same: bool = true;
+      let mut i: i64 = 0;
+      while i < key.len() {
+        let mut b: i64 = 0;
+        unsafe { b = load8(json_i_get(j, cur, 6), i); }
+        let mut kb: i64 = 0;
+        unsafe { kb = load8(str_ptr(key), i); }
+        if b != kb { same = false; }
+        i = i + 1;
+      }
+      if same == true { return cur; }
+    }
+    cur = json_i_get(j, cur, 5);
+  }
+  return 0 - 1;
+}
+
+// ---- parser ----
+fn json_i_peek(p: &JsonParser) -> i64 {
+  if p.pos >= p.blen { return 0 - 1; }
+  unsafe { return load8(p.src, p.pos); }
+}
+fn json_i_ws(p: &mut JsonParser) -> i64 {
+  let mut c: i64 = json_i_peek(p);
+  while c == 32 {
+    p.pos = p.pos + 1;
+    c = json_i_peek(p);
+    if c == 9 { c = 32; }
+    if c == 10 { c = 32; }
+    if c == 13 { c = 32; }
+  }
+  if c == 9 { p.pos = p.pos + 1; return json_i_ws(p); }
+  if c == 10 { p.pos = p.pos + 1; return json_i_ws(p); }
+  if c == 13 { p.pos = p.pos + 1; return json_i_ws(p); }
+  return 0;
+}
+fn json_i_literal(p: &mut JsonParser, word: &str) -> bool {
+  let mut i: i64 = 0;
+  while i < word.len() {
+    if p.pos + i >= p.blen { return false; }
+    let mut b: i64 = 0;
+    unsafe { b = load8(p.src, p.pos + i); }
+    let mut wb: i64 = 0;
+    unsafe { wb = load8(str_ptr(word), i); }
+    if b != wb { return false; }
+    i = i + 1;
+  }
+  p.pos = p.pos + word.len();
+  return true;
+}
+fn json_i_buf_push(buf: &mut i64, len: &mut i64, cap: &mut i64,
+                   b: i64) -> bool {
+  if *len + 1 > *cap {
+    let mut ncap: i64 = *cap * 2;
+    if ncap < 16 { ncap = 16; }
+    let nd: i64 = std_alloc(ncap);
+    if nd == 0 { return false; }
+    if *buf != 0 {
+      unsafe { let c: i64 = memcpy(nd, *buf, *len); }
+      let fr: i64 = std_free(*buf);
+    }
+    *buf = nd;
+    *cap = ncap;
+  }
+  unsafe { let w: i64 = store8(*buf, *len, b % 256); }
+  *len = *len + 1;
+  return true;
+}
+fn json_i_utf8_push(buf: &mut i64, len: &mut i64, cap: &mut i64,
+                    cp: i64) -> bool {
+  if cp < 128 { return json_i_buf_push(buf, len, cap, cp); }
+  if cp < 2048 {
+    if json_i_buf_push(buf, len, cap, 192 + cp / 64) == false { return false; }
+    return json_i_buf_push(buf, len, cap, 128 + cp % 64);
+  }
+  if cp < 65536 {
+    if json_i_buf_push(buf, len, cap, 224 + cp / 4096) == false { return false; }
+    if json_i_buf_push(buf, len, cap, 128 + (cp / 64) % 64) == false { return false; }
+    return json_i_buf_push(buf, len, cap, 128 + cp % 64);
+  }
+  if json_i_buf_push(buf, len, cap, 240 + cp / 262144) == false { return false; }
+  if json_i_buf_push(buf, len, cap, 128 + (cp / 4096) % 64) == false { return false; }
+  if json_i_buf_push(buf, len, cap, 128 + (cp / 64) % 64) == false { return false; }
+  return json_i_buf_push(buf, len, cap, 128 + cp % 64);
+}
+fn json_i_hex4(p: &mut JsonParser) -> i64 {
+  let mut v: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 4 {
+    let c: i64 = json_i_peek(p);
+    let mut d: i64 = 0 - 1;
+    if c >= 48 { if c <= 57 { d = c - 48; } }
+    if c >= 97 { if c <= 102 { d = c - 87; } }
+    if c >= 65 { if c <= 70 { d = c - 55; } }
+    if d < 0 { return 0 - 1; }
+    v = v * 16 + d;
+    p.pos = p.pos + 1;
+    i = i + 1;
+  }
+  return v;
+}
+// Parses a string starting at the opening quote. On success
+// *out_ptr/*out_len hold an owned decoded buffer (caller frees
+// or stores into a node). On failure returns false, buffer freed.
+fn json_i_string(p: &mut JsonParser, out_ptr: &mut i64,
+                 out_len: &mut i64) -> bool {
+  if json_i_peek(p) != 34 { return false; }
+  p.pos = p.pos + 1;
+  let mut buf: i64 = 0;
+  let mut len: i64 = 0;
+  let mut cap: i64 = 0;
+  let mut ok: bool = true;
+  let mut done: bool = false;
+  while done == false {
+    let c: i64 = json_i_peek(p);
+    if c < 0 { ok = false; done = true; }
+    if done == false {
+      if c == 34 {
+        p.pos = p.pos + 1;
+        done = true;
+      }
+      if c != 34 {
+        if c < 32 { ok = false; done = true; }
+        if c == 92 {
+          p.pos = p.pos + 1;
+          let e: i64 = json_i_peek(p);
+          if e < 0 { ok = false; done = true; }
+          if done == false {
+            p.pos = p.pos + 1;
+            if e == 34 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 34) == false { ok = false; done = true; } }
+            if e == 92 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 92) == false { ok = false; done = true; } }
+            if e == 47 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 47) == false { ok = false; done = true; } }
+            if e == 98 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 8) == false { ok = false; done = true; } }
+            if e == 102 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 12) == false { ok = false; done = true; } }
+            if e == 110 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 10) == false { ok = false; done = true; } }
+            if e == 114 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 13) == false { ok = false; done = true; } }
+            if e == 116 { if json_i_buf_push(&mut buf, &mut len, &mut cap, 9) == false { ok = false; done = true; } }
+            if e == 117 {
+              let mut cp: i64 = json_i_hex4(p);
+              if cp < 0 { ok = false; done = true; }
+              if done == false {
+                if cp >= 55296 {
+                  if cp <= 56319 {
+                    // high surrogate: try a following \uXXXX low
+                    let save: i64 = p.pos;
+                    let mut paired: bool = false;
+                    if json_i_peek(p) == 92 {
+                      p.pos = p.pos + 1;
+                      if json_i_peek(p) == 117 {
+                        p.pos = p.pos + 1;
+                        let lo: i64 = json_i_hex4(p);
+                        if lo >= 56320 {
+                          if lo <= 57343 {
+                            cp = 65536 + (cp - 55296) * 1024 + (lo - 56320);
+                            paired = true;
+                          }
+                        }
+                      }
+                    }
+                    if paired == false {
+                      p.pos = save;
+                      cp = 65533;
+                    }
+                  }
+                }
+                if cp >= 56320 {
+                  if cp <= 57343 { cp = 65533; }
+                }
+                if json_i_utf8_push(&mut buf, &mut len, &mut cap, cp) == false { ok = false; done = true; }
+              }
+            }
+            if e != 34 { if e != 92 { if e != 47 { if e != 98 { if e != 102 { if e != 110 { if e != 114 { if e != 116 { if e != 117 { ok = false; done = true; } } } } } } } } }
+          }
+        }
+        if c != 92 {
+          if done == false {
+            if json_i_buf_push(&mut buf, &mut len, &mut cap, c) == false { ok = false; done = true; }
+            p.pos = p.pos + 1;
+          }
+        }
+      }
+    }
+  }
+  if ok == false {
+    if buf != 0 { let f: i64 = std_free(buf); }
+    return false;
+  }
+  if buf == 0 { buf = std_alloc(16); }
+  if buf == 0 { return false; }
+  *out_ptr = buf;
+  *out_len = len;
+  return true;
+}
+fn json_i_digit(c: i64) -> bool {
+  if c < 48 { return false; }
+  if c > 57 { return false; }
+  return true;
+}
+fn json_i_number(j: &mut Json, p: &mut JsonParser) -> i64 {
+  let mut neg: bool = false;
+  if json_i_peek(p) == 45 { neg = true; p.pos = p.pos + 1; }
+  let c0: i64 = json_i_peek(p);
+  if json_i_digit(c0) == false { return 0 - 1; }
+  let mut ival: i64 = 0;
+  let mut overflow: bool = false;
+  let mut fval: f64 = 0.0;
+  if c0 == 48 {
+    p.pos = p.pos + 1;
+    if json_i_digit(json_i_peek(p)) == true { return 0 - 1; }
+  }
+  if c0 != 48 {
+    while json_i_digit(json_i_peek(p)) == true {
+      let d: i64 = json_i_peek(p) - 48;
+      if overflow == false {
+        if ival < 0 - 922337203685477580 { overflow = true; }
+        if ival == 0 - 922337203685477580 {
+          if d > 8 { overflow = true; }
+        }
+        if overflow == false { ival = ival * 10 - d; }
+      }
+      fval = fval * 10.0 + cast::<f64>(d);
+      p.pos = p.pos + 1;
+    }
+  }
+  let mut is_float: bool = false;
+  if json_i_peek(p) == 46 {
+    is_float = true;
+    p.pos = p.pos + 1;
+    if json_i_digit(json_i_peek(p)) == false { return 0 - 1; }
+    let mut scale: f64 = 0.1;
+    while json_i_digit(json_i_peek(p)) == true {
+      let d: i64 = json_i_peek(p) - 48;
+      fval = fval + cast::<f64>(d) * scale;
+      scale = scale / 10.0;
+      p.pos = p.pos + 1;
+    }
+  }
+  let ec: i64 = json_i_peek(p);
+  if ec == 101 { is_float = true; }
+  if ec == 69 { is_float = true; }
+  if is_float == true {
+    if ec == 101 { p.pos = p.pos + 1; }
+    if ec == 69 { p.pos = p.pos + 1; }
+    if ec == 101 { }
+    if ec != 101 {
+      if ec != 69 { }
+    }
+  }
+  if ec == 101 { }
+  // exponent digits (only when e/E was present)
+  let mut has_exp: bool = false;
+  if ec == 101 { has_exp = true; }
+  if ec == 69 { has_exp = true; }
+  if has_exp == true {
+    let mut eneg: bool = false;
+    if json_i_peek(p) == 43 { p.pos = p.pos + 1; }
+    if json_i_peek(p) == 45 { eneg = true; p.pos = p.pos + 1; }
+    if json_i_digit(json_i_peek(p)) == false { return 0 - 1; }
+    let mut exp: i64 = 0;
+    while json_i_digit(json_i_peek(p)) == true {
+      if exp < 10000 { exp = exp * 10 + (json_i_peek(p) - 48); }
+      p.pos = p.pos + 1;
+    }
+    if exp > 400 { exp = 400; }
+    let mut i: i64 = 0;
+    while i < exp {
+      if eneg == true { fval = fval / 10.0; }
+      if eneg == false { fval = fval * 10.0; }
+      i = i + 1;
+    }
+  }
+  let node: i64 = json_i_node(j);
+  if node < 0 { return 0 - 1; }
+  if overflow == true { is_float = true; }
+  if neg == false {
+    if ival == 0 - 9223372036854775807 - 1 { is_float = true; }
+  }
+  if is_float == true {
+    if neg == true { fval = 0.0 - fval; }
+    let a: i64 = json_i_set(j, node, 0, 3);
+    let b: i64 = json_i_set(j, node, 1, f64_bits(fval));
+    return node;
+  }
+  let a: i64 = json_i_set(j, node, 0, 2);
+  if neg == true {
+    let b: i64 = json_i_set(j, node, 1, ival);
+  }
+  if neg == false {
+    let b: i64 = json_i_set(j, node, 1, 0 - ival);
+  }
+  return node;
+}
+fn json_i_value(j: &mut Json, p: &mut JsonParser, depth: i64) -> i64 {
+  if depth > 128 { return 0 - 1; }
+  let w: i64 = json_i_ws(p);
+  let c: i64 = json_i_peek(p);
+  if c == 123 {
+    p.pos = p.pos + 1;
+    let node: i64 = json_i_node(j);
+    if node < 0 { return 0 - 1; }
+    let a: i64 = json_i_set(j, node, 0, 6);
+    let w1: i64 = json_i_ws(p);
+    if json_i_peek(p) == 125 { p.pos = p.pos + 1; return node; }
+    let mut last: i64 = 0 - 1;
+    let mut count: i64 = 0;
+    let mut done: bool = false;
+    while done == false {
+      let w2: i64 = json_i_ws(p);
+      let mut kptr: i64 = 0;
+      let mut klen: i64 = 0;
+      if json_i_string(p, &mut kptr, &mut klen) == false { return 0 - 1; }
+      let w3: i64 = json_i_ws(p);
+      if json_i_peek(p) != 58 {
+        let f: i64 = std_free(kptr);
+        return 0 - 1;
+      }
+      p.pos = p.pos + 1;
+      let child: i64 = json_i_value(j, p, depth + 1);
+      if child < 0 {
+        let f: i64 = std_free(kptr);
+        return 0 - 1;
+      }
+      let s1: i64 = json_i_set(j, child, 6, kptr);
+      let s2: i64 = json_i_set(j, child, 7, klen);
+      if last < 0 {
+        let s3: i64 = json_i_set(j, node, 4, child);
+      }
+      if last >= 0 {
+        let s3: i64 = json_i_set(j, last, 5, child);
+      }
+      last = child;
+      count = count + 1;
+      let w4: i64 = json_i_ws(p);
+      if json_i_peek(p) == 125 {
+        p.pos = p.pos + 1;
+        done = true;
+      }
+      if done == false {
+        if json_i_peek(p) != 44 { return 0 - 1; }
+        p.pos = p.pos + 1;
+      }
+    }
+    let s4: i64 = json_i_set(j, node, 1, count);
+    return node;
+  }
+  if c == 91 {
+    p.pos = p.pos + 1;
+    let node: i64 = json_i_node(j);
+    if node < 0 { return 0 - 1; }
+    let a: i64 = json_i_set(j, node, 0, 5);
+    let w1: i64 = json_i_ws(p);
+    if json_i_peek(p) == 93 { p.pos = p.pos + 1; return node; }
+    let mut last: i64 = 0 - 1;
+    let mut count: i64 = 0;
+    let mut done: bool = false;
+    while done == false {
+      let child: i64 = json_i_value(j, p, depth + 1);
+      if child < 0 { return 0 - 1; }
+      if last < 0 {
+        let s3: i64 = json_i_set(j, node, 4, child);
+      }
+      if last >= 0 {
+        let s3: i64 = json_i_set(j, last, 5, child);
+      }
+      last = child;
+      count = count + 1;
+      let w4: i64 = json_i_ws(p);
+      if json_i_peek(p) == 93 {
+        p.pos = p.pos + 1;
+        done = true;
+      }
+      if done == false {
+        if json_i_peek(p) != 44 { return 0 - 1; }
+        p.pos = p.pos + 1;
+      }
+    }
+    let s4: i64 = json_i_set(j, node, 1, count);
+    return node;
+  }
+  if c == 34 {
+    let mut sptr: i64 = 0;
+    let mut slen: i64 = 0;
+    if json_i_string(p, &mut sptr, &mut slen) == false { return 0 - 1; }
+    let node: i64 = json_i_node(j);
+    if node < 0 {
+      let f: i64 = std_free(sptr);
+      return 0 - 1;
+    }
+    let a: i64 = json_i_set(j, node, 0, 4);
+    let b: i64 = json_i_set(j, node, 2, sptr);
+    let d: i64 = json_i_set(j, node, 3, slen);
+    return node;
+  }
+  if c == 116 {
+    if json_i_literal(p, "true") == false { return 0 - 1; }
+    let node: i64 = json_i_node(j);
+    if node < 0 { return 0 - 1; }
+    let a: i64 = json_i_set(j, node, 0, 1);
+    let b: i64 = json_i_set(j, node, 1, 1);
+    return node;
+  }
+  if c == 102 {
+    if json_i_literal(p, "false") == false { return 0 - 1; }
+    let node: i64 = json_i_node(j);
+    if node < 0 { return 0 - 1; }
+    let a: i64 = json_i_set(j, node, 0, 1);
+    let b: i64 = json_i_set(j, node, 1, 0);
+    return node;
+  }
+  if c == 110 {
+    if json_i_literal(p, "null") == false { return 0 - 1; }
+    let node: i64 = json_i_node(j);
+    if node < 0 { return 0 - 1; }
+    let a: i64 = json_i_set(j, node, 0, 0);
+    return node;
+  }
+  if c == 45 { return json_i_number(j, p); }
+  if json_i_digit(c) == true { return json_i_number(j, p); }
+  return 0 - 1;
+}
+fn json_i_parse_buf(j: &mut Json, src: i64, blen: i64) -> bool {
+  let cl: i64 = json_clear(j);
+  let mut p: JsonParser = JsonParser { src: src, blen: blen, pos: 0 };
+  let root: i64 = json_i_value(j, &mut p, 0);
+  if root < 0 {
+    let epos: i64 = p.pos;
+    let cl2: i64 = json_clear(j);
+    j.err = epos;
+    return false;
+  }
+  let w: i64 = json_i_ws(&mut p);
+  if p.pos != p.blen {
+    let epos: i64 = p.pos;
+    let cl3: i64 = json_clear(j);
+    j.err = epos;
+    return false;
+  }
+  j.root = root;
+  j.err = 0 - 1;
+  return true;
+}
+fn json_parse(j: &mut Json, text: &str) -> bool {
+  unsafe { return json_i_parse_buf(j, str_ptr(text), text.len()); }
+}
+fn json_parse_string(j: &mut Json, text: &String) -> bool {
+  let mut buf: i64 = 0;
+  let mut len: i64 = 0;
+  let mut cap: i64 = 0;
+  let mut i: i64 = 0;
+  while i < string_len(text) {
+    let ob: Option<i64> = string_byte(text, i);
+    match ob {
+      Some(b) => {
+        if json_i_buf_push(&mut buf, &mut len, &mut cap, b) == false {
+          if buf != 0 { let f: i64 = std_free(buf); }
+          return false;
+        }
+      },
+      None => { return false; }
+    }
+    i = i + 1;
+  }
+  let ok: bool = json_i_parse_buf(j, buf, len);
+  if buf != 0 { let f: i64 = std_free(buf); }
+  return ok;
+}
+
+// ---- stringify ----
+fn json_i_push_i64(out: &mut String, v: i64) -> bool {
+  if v == 0 { return string_push_str(out, "0"); }
+  let mut x: i64 = v;
+  if x > 0 { x = 0 - x; }
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return false; }
+  let mut n: i64 = 0;
+  while x != 0 {
+    let d: i64 = 0 - (x % 10);
+    unsafe { let w: i64 = store8(buf, n, 48 + d); }
+    n = n + 1;
+    x = x / 10;
+  }
+  let mut ok: bool = true;
+  if v < 0 {
+    if string_push_byte(out, 45) == false { ok = false; }
+  }
+  let mut i: i64 = n - 1;
+  while i >= 0 {
+    let mut b: i64 = 0;
+    unsafe { b = load8(buf, i); }
+    if string_push_byte(out, b) == false { ok = false; }
+    i = i - 1;
+  }
+  let f: i64 = std_free(buf);
+  return ok;
+}
+fn json_i_push_f64(out: &mut String, v: f64) -> bool {
+  if v != v { return false; }
+  if v > 1.7976931348623157e308 { return false; }
+  if v < 0.0 - 1.7976931348623157e308 { return false; }
+  if v == 0.0 { return string_push_str(out, "0.0"); }
+  let mut m: f64 = v;
+  if m < 0.0 {
+    if string_push_byte(out, 45) == false { return false; }
+    m = 0.0 - m;
+  }
+  let mut e: i64 = 0;
+  let mut guard: i64 = 0;
+  while m >= 10.0 {
+    m = m / 10.0;
+    e = e + 1;
+    guard = guard + 1;
+    if guard > 400 { return false; }
+  }
+  guard = 0;
+  while m < 1.0 {
+    m = m * 10.0;
+    e = e - 1;
+    guard = guard + 1;
+    if guard > 400 { return false; }
+  }
+  // 15 significant digits as a scaled integer
+  let mut scaled: i64 = cast::<i64>(m * 100000000000000.0 + 0.5);
+  if scaled >= 1000000000000000 {
+    scaled = scaled / 10;
+    e = e + 1;
+  }
+  // digits of scaled, most significant first, into buf
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return false; }
+  let mut rev: i64 = scaled;
+  let mut n: i64 = 0;
+  while rev != 0 {
+    unsafe { let w: i64 = store8(buf, n, 48 + rev % 10); }
+    n = n + 1;
+    rev = rev / 10;
+  }
+  // reverse in place via second buffer
+  let dig: i64 = std_alloc(32);
+  if dig == 0 { let f: i64 = std_free(buf); return false; }
+  let mut i: i64 = 0;
+  while i < n {
+    let mut b: i64 = 0;
+    unsafe { b = load8(buf, n - 1 - i); }
+    unsafe { let w: i64 = store8(dig, i, b); }
+    i = i + 1;
+  }
+  let f0: i64 = std_free(buf);
+  // trim trailing zeros, keep at least one digit
+  let mut trimming: bool = true;
+  while trimming == true {
+    trimming = false;
+    if n > 1 {
+      let mut b: i64 = 0;
+      unsafe { b = load8(dig, n - 1); }
+      if b == 48 { n = n - 1; trimming = true; }
+    }
+  }
+  let mut ok: bool = true;
+  if e >= 0 - 4 {
+    if e <= 14 {
+      // fixed notation
+      if e >= n - 1 {
+        let mut k: i64 = 0;
+        while k < n {
+          let mut b: i64 = 0;
+          unsafe { b = load8(dig, k); }
+          if string_push_byte(out, b) == false { ok = false; }
+          k = k + 1;
+        }
+        let mut z: i64 = e - (n - 1);
+        while z > 0 {
+          if string_push_byte(out, 48) == false { ok = false; }
+          z = z - 1;
+        }
+        if string_push_str(out, ".0") == false { ok = false; }
+      }
+      if e < n - 1 {
+        if e >= 0 {
+          let mut k: i64 = 0;
+          while k <= e {
+            let mut b: i64 = 0;
+            unsafe { b = load8(dig, k); }
+            if string_push_byte(out, b) == false { ok = false; }
+            k = k + 1;
+          }
+          if string_push_byte(out, 46) == false { ok = false; }
+          while k < n {
+            let mut b: i64 = 0;
+            unsafe { b = load8(dig, k); }
+            if string_push_byte(out, b) == false { ok = false; }
+            k = k + 1;
+          }
+        }
+        if e < 0 {
+          if string_push_str(out, "0.") == false { ok = false; }
+          let mut z: i64 = 0 - e - 1;
+          while z > 0 {
+            if string_push_byte(out, 48) == false { ok = false; }
+            z = z - 1;
+          }
+          let mut k: i64 = 0;
+          while k < n {
+            let mut b: i64 = 0;
+            unsafe { b = load8(dig, k); }
+            if string_push_byte(out, b) == false { ok = false; }
+            k = k + 1;
+          }
+        }
+      }
+      let f1: i64 = std_free(dig);
+      return ok;
+    }
+  }
+  // scientific notation
+  let mut b0: i64 = 0;
+  unsafe { b0 = load8(dig, 0); }
+  if string_push_byte(out, b0) == false { ok = false; }
+  if string_push_byte(out, 46) == false { ok = false; }
+  if n == 1 {
+    if string_push_byte(out, 48) == false { ok = false; }
+  }
+  let mut k: i64 = 1;
+  while k < n {
+    let mut b: i64 = 0;
+    unsafe { b = load8(dig, k); }
+    if string_push_byte(out, b) == false { ok = false; }
+    k = k + 1;
+  }
+  if string_push_byte(out, 101) == false { ok = false; }
+  if json_i_push_i64(out, e) == false { ok = false; }
+  let f2: i64 = std_free(dig);
+  return ok;
+}
+fn json_i_push_escaped(out: &mut String, ptr: i64, len: i64) -> bool {
+  if string_push_byte(out, 34) == false { return false; }
+  let mut i: i64 = 0;
+  while i < len {
+    let mut b: i64 = 0;
+    unsafe { b = load8(ptr, i); }
+    let mut handled: bool = false;
+    if b == 34 { if string_push_str(out, "\\\"") == false { return false; } handled = true; }
+    if b == 92 { if string_push_str(out, "\\\\") == false { return false; } handled = true; }
+    if b == 8 { if string_push_str(out, "\\b") == false { return false; } handled = true; }
+    if b == 12 { if string_push_str(out, "\\f") == false { return false; } handled = true; }
+    if b == 10 { if string_push_str(out, "\\n") == false { return false; } handled = true; }
+    if b == 13 { if string_push_str(out, "\\r") == false { return false; } handled = true; }
+    if b == 9 { if string_push_str(out, "\\t") == false { return false; } handled = true; }
+    if handled == false {
+      if b < 32 {
+        if string_push_str(out, "\\u00") == false { return false; }
+        let hi: i64 = b / 16;
+        let lo: i64 = b % 16;
+        let mut hc: i64 = 48 + hi;
+        if hi >= 10 { hc = 87 + hi; }
+        let mut lc: i64 = 48 + lo;
+        if lo >= 10 { lc = 87 + lo; }
+        if string_push_byte(out, hc) == false { return false; }
+        if string_push_byte(out, lc) == false { return false; }
+      }
+      if b >= 32 {
+        if string_push_byte(out, b) == false { return false; }
+      }
+    }
+    i = i + 1;
+  }
+  if string_push_byte(out, 34) == false { return false; }
+  return true;
+}
+fn json_i_stringify_node(j: &Json, node: i64, out: &mut String,
+                         depth: i64) -> bool {
+  if depth > 512 { return false; }
+  let k: i64 = json_kind(j, node);
+  if k < 0 { return false; }
+  if k == 0 { return string_push_str(out, "null"); }
+  if k == 1 {
+    if json_i_get(j, node, 1) != 0 { return string_push_str(out, "true"); }
+    return string_push_str(out, "false");
+  }
+  if k == 2 { return json_i_push_i64(out, json_i_get(j, node, 1)); }
+  if k == 3 { return json_i_push_f64(out, bits_f64(json_i_get(j, node, 1))); }
+  if k == 4 {
+    return json_i_push_escaped(out, json_i_get(j, node, 2),
+                               json_i_get(j, node, 3));
+  }
+  if k == 5 {
+    if string_push_byte(out, 91) == false { return false; }
+    let mut cur: i64 = json_i_get(j, node, 4);
+    let mut first: bool = true;
+    while cur >= 0 {
+      if first == false {
+        if string_push_byte(out, 44) == false { return false; }
+      }
+      first = false;
+      if json_i_stringify_node(j, cur, out, depth + 1) == false { return false; }
+      cur = json_i_get(j, cur, 5);
+    }
+    if string_push_byte(out, 93) == false { return false; }
+    return true;
+  }
+  if k == 6 {
+    if string_push_byte(out, 123) == false { return false; }
+    let mut cur: i64 = json_i_get(j, node, 4);
+    let mut first: bool = true;
+    while cur >= 0 {
+      if first == false {
+        if string_push_byte(out, 44) == false { return false; }
+      }
+      first = false;
+      if json_i_push_escaped(out, json_i_get(j, cur, 6),
+                             json_i_get(j, cur, 7)) == false { return false; }
+      if string_push_byte(out, 58) == false { return false; }
+      if json_i_stringify_node(j, cur, out, depth + 1) == false { return false; }
+      cur = json_i_get(j, cur, 5);
+    }
+    if string_push_byte(out, 125) == false { return false; }
+    return true;
+  }
+  return false;
+}
+// Appends compact JSON for node to out.
+fn json_stringify(j: &Json, node: i64, out: &mut String) -> bool {
+  return json_i_stringify_node(j, node, out, 0);
+}
+
+// ---- Bangla API (1:1:1 wrappers over the EN core) ----
+কাঠামো জেসন { গোপন nodes: সংখ্যা, গোপন nnodes: সংখ্যা, গোপন cap: সংখ্যা,
+              গোপন root: সংখ্যা, গোপন err: সংখ্যা }
+কাজ json_bn_tmp(j: &জেসন) -> Json {
+  ফেরত Json { nodes: j.nodes, nnodes: j.nnodes, cap: j.cap,
+               root: j.root, err: j.err };
+}
+কাজ json_bn_back(j: &বদলানো জেসন, tmp: &Json) -> সংখ্যা {
+  j.nodes = tmp.nodes; j.nnodes = tmp.nnodes; j.cap = tmp.cap;
+  j.root = tmp.root; j.err = tmp.err;
+  ফেরত 0;
+}
+কাজ json_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < নিজলেখা_দৈর্ঘ্য(s) {
+    ধরো ob: বিকল্প<সংখ্যা> = নিজলেখা_বাইট(s, i);
+    মেলাও ob {
+      কিছু(b) => { যদি string_push_byte(out, b) == মিথ্যা { ফেরত মিথ্যা; } },
+      নেই => { ফেরত মিথ্যা; }
+    }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+কাজ json_bn_from_en(s: &String, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < string_len(s) {
+    ধরো ob: বিকল্প<সংখ্যা> = string_byte(s, i);
+    মেলাও ob {
+      কিছু(b) => { যদি বাইট_যোগ(out, b) == মিথ্যা { ফেরত মিথ্যা; } },
+      নেই => { ফেরত মিথ্যা; }
+    }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+কাজ জেসন_নতুন() -> জেসন { ফেরত জেসন { nodes: 0, nnodes: 0, cap: 0, root: 0 - 1, err: 0 - 1 }; }
+কাজ জেসন_পড়ো(j: &বদলানো জেসন, text: &লেখা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো ok: বুল = json_parse(&বদলানো tmp, text);
+  ধরো b: সংখ্যা = json_bn_back(j, &tmp);
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ জেসন_নিজলেখা_পড়ো(j: &বদলানো জেসন, text: &নিজলেখা) -> বুল {
+  ধরো বদলানো en_s: String = string_new();
+  যদি json_bn_to_en(text, &বদলানো en_s) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো ok: বুল = json_parse_string(&বদলানো tmp, &en_s);
+  ধরো b: সংখ্যা = json_bn_back(j, &tmp);
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ জেসন_মূল(j: &জেসন) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_root(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_ভুলের_জায়গা(j: &জেসন) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_error_pos(&tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_ধরন(j: &জেসন, node: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_kind(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_শূন্য_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_null(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_বুল_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_bool(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_সংখ্যা_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_int(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_দশমিক_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_float(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_লেখা_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_string(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_তালিকা_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_array(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_বস্তু_কিনা(j: &জেসন, node: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বুল = json_is_object(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_সংখ্যা(j: &জেসন, node: সংখ্যা) -> বিকল্প<সংখ্যা> {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বিকল্প<সংখ্যা> = json_as_int(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_দশমিক(j: &জেসন, node: সংখ্যা) -> বিকল্প<দশমিক৬৪> {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বিকল্প<দশমিক৬৪> = json_as_float(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_বুল(j: &জেসন, node: সংখ্যা) -> বিকল্প<বুল> {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: বিকল্প<বুল> = json_as_bool(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_লেখা_নাও(j: &জেসন, node: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো বদলানো en_s: String = string_new();
+  ধরো ok: বুল = json_as_string(&tmp, node, &বদলানো en_s);
+  ভুলে_যাও(tmp);
+  যদি ok == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত json_bn_from_en(&en_s, out);
+}
+কাজ জেসন_চাবি(j: &জেসন, node: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো বদলানো en_s: String = string_new();
+  ধরো ok: বুল = json_key(&tmp, node, &বদলানো en_s);
+  ভুলে_যাও(tmp);
+  যদি ok == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত json_bn_from_en(&en_s, out);
+}
+কাজ জেসন_লেখো(j: &জেসন, node: সংখ্যা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো বদলানো en_s: String = string_new();
+  ধরো ok: বুল = json_stringify(&tmp, node, &বদলানো en_s);
+  ভুলে_যাও(tmp);
+  যদি ok == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত json_bn_from_en(&en_s, out);
+}
+কাজ জেসন_দৈর্ঘ্য(j: &জেসন, node: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_len(&tmp, node);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_অ্যাট(j: &জেসন, node: সংখ্যা, idx: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_at(&tmp, node, idx);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_নাও(j: &জেসন, node: সংখ্যা, key: &লেখা) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_get(&tmp, node, key);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_খালি_করো(j: &বদলানো জেসন) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_clear(&বদলানো tmp);
+  ধরো b: সংখ্যা = json_bn_back(j, &tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ জেসন_মুক্ত(j: &বদলানো জেসন) -> সংখ্যা {
+  ধরো বদলানো tmp: Json = json_bn_tmp(j);
+  ধরো r: সংখ্যা = json_free(&বদলানো tmp);
+  ধরো b: সংখ্যা = json_bn_back(j, &tmp);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য জেসন {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ফেরত জেসন_খালি_করো(আমি); }
+}
+
+// ---- Banglish API (1:1:1 wrappers over the EN core) ----
+kathamo jeson { gopon nodes: songkhya, gopon nnodes: songkhya,
+                gopon cap: songkhya, gopon root: songkhya,
+                gopon err: songkhya }
+kaj json_bl_tmp(j: &jeson) -> Json {
+  ferot Json { nodes: j.nodes, nnodes: j.nnodes, cap: j.cap,
+               root: j.root, err: j.err };
+}
+kaj json_bl_back(j: &bodlano jeson, tmp: &Json) -> songkhya {
+  j.nodes = tmp.nodes; j.nnodes = tmp.nnodes; j.cap = tmp.cap;
+  j.root = tmp.root; j.err = tmp.err;
+  ferot 0;
+}
+kaj json_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < nijlekha_doirgho(s) {
+    dhoro ob: bikolpo<songkhya> = nijlekha_bait(s, i);
+    milao ob {
+      kichu(b) => { jodi string_push_byte(out, b) == mittha { ferot mittha; } },
+      nei => { ferot mittha; }
+    }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj json_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < string_len(s) {
+    dhoro ob: bikolpo<songkhya> = string_byte(s, i);
+    milao ob {
+      kichu(b) => { jodi bait_jog(out, b) == mittha { ferot mittha; } },
+      nei => { ferot mittha; }
+    }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj jeson_notun() -> jeson { ferot jeson { nodes: 0, nnodes: 0, cap: 0, root: 0 - 1, err: 0 - 1 }; }
+kaj jeson_poro(j: &bodlano jeson, text: &lekha) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro ok: bul = json_parse(&bodlano tmp, text);
+  dhoro b: songkhya = json_bl_back(j, &tmp);
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj jeson_nijlekha_poro(j: &bodlano jeson, text: &nijlekha) -> bul {
+  dhoro bodlano en_s: String = string_new();
+  jodi json_bl_to_en(text, &bodlano en_s) == mittha { ferot mittha; }
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro ok: bul = json_parse_string(&bodlano tmp, &en_s);
+  dhoro b: songkhya = json_bl_back(j, &tmp);
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj jeson_mul(j: &jeson) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_root(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_bhuler_jayga(j: &jeson) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_error_pos(&tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_dhoron(j: &jeson, node: songkhya) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_kind(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_shunno_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_null(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_bul_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_bool(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_songkhya_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_int(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_doshomik_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_float(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_lekha_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_string(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_talika_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_array(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_bostu_kina(j: &jeson, node: songkhya) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bul = json_is_object(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_songkhya(j: &jeson, node: songkhya) -> bikolpo<songkhya> {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bikolpo<songkhya> = json_as_int(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_doshomik(j: &jeson, node: songkhya) -> bikolpo<doshomik64> {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bikolpo<doshomik64> = json_as_float(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_bul(j: &jeson, node: songkhya) -> bikolpo<bul> {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: bikolpo<bul> = json_as_bool(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_lekha_nao(j: &jeson, node: songkhya, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro bodlano en_s: String = string_new();
+  dhoro ok: bul = json_as_string(&tmp, node, &bodlano en_s);
+  bhule_jao(tmp);
+  jodi ok == mittha { ferot mittha; }
+  ferot json_bl_from_en(&en_s, out);
+}
+kaj jeson_chabi(j: &jeson, node: songkhya, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro bodlano en_s: String = string_new();
+  dhoro ok: bul = json_key(&tmp, node, &bodlano en_s);
+  bhule_jao(tmp);
+  jodi ok == mittha { ferot mittha; }
+  ferot json_bl_from_en(&en_s, out);
+}
+kaj jeson_lekho(j: &jeson, node: songkhya, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro bodlano en_s: String = string_new();
+  dhoro ok: bul = json_stringify(&tmp, node, &bodlano en_s);
+  bhule_jao(tmp);
+  jodi ok == mittha { ferot mittha; }
+  ferot json_bl_from_en(&en_s, out);
+}
+kaj jeson_doirgho(j: &jeson, node: songkhya) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_len(&tmp, node);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_at(j: &jeson, node: songkhya, idx: songkhya) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_at(&tmp, node, idx);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_nao(j: &jeson, node: songkhya, key: &lekha) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_get(&tmp, node, key);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_khali_koro(j: &bodlano jeson) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_clear(&bodlano tmp);
+  dhoro b: songkhya = json_bl_back(j, &tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj jeson_mukto(j: &bodlano jeson) -> songkhya {
+  dhoro bodlano tmp: Json = json_bl_tmp(j);
+  dhoro r: songkhya = json_free(&bodlano tmp);
+  dhoro b: songkhya = json_bl_back(j, &tmp);
+  bhule_jao(tmp);
+  ferot r;
+}
+bastobayon FeleDao jonno jeson {
+  kaj fele_dao(&bodlano ami) -> songkhya { ferot jeson_khali_koro(ami); }
+}

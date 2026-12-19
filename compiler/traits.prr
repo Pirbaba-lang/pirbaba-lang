@@ -269,11 +269,18 @@ unsafe fn tr_skip_body(g: i64) -> i64 {
   return 0;
 }
 // ---- helpers ----
+// g319 arena layout (base+47.5M, next arena base+47.8M): traitx
+// 32x256, implx 128x256, methx 512x128, tmplx 256x128, gimplx
+// 128x256 = 172032 bytes. Offsets must cover the count limits
+// enforced at registration (impl 128, method 512, gimpl 128);
+// the old layout gave implx only 64 slots, so impls 64..127
+// overwrote methx and corrupted generic method lookup (hit by
+// std+json+http, which pushes the impl count past 64).
 unsafe fn tr_traitx(g: i64, tidx: i64) -> i64 { return load64(g, 319) + tidx * 256; }
 unsafe fn tr_implx(g: i64, iidx: i64) -> i64 { return load64(g, 319) + 8192 + iidx * 256; }
-unsafe fn tr_methx(g: i64, midx: i64) -> i64 { return load64(g, 319) + 24576 + midx * 128; }
-unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64 { return load64(g, 319) + 57344 + tmpl * 128; }
-unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 319) + 90112 + idx * 256; }
+unsafe fn tr_methx(g: i64, midx: i64) -> i64 { return load64(g, 319) + 40960 + midx * 128; }
+unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64 { return load64(g, 319) + 106496 + tmpl * 128; }
+unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 319) + 139264 + idx * 256; }
 unsafe fn tr_is_type_kw(g: i64, off: i64, ln: i64) -> i64 {
   return kw_is(g, off, ln, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার"));
 }

@@ -109,6 +109,31 @@ fn tcp_send(s: &TcpStream, data: &str) -> Result<i64, i64> {
     return Ok(sent);
   }
 }
+fn tcp_send_bytes(s: &TcpStream, data: &String) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 1); }
+  let buf: i64 = std_alloc(string_len(data) + 16);
+  if buf == 0 { return Err(0 - 1); }
+  let mut i: i64 = 0;
+  while i < string_len(data) {
+    let ob: Option<i64> = string_byte(data, i);
+    match ob {
+      Some(b) => { unsafe { let w: i64 = store8(buf, i, b); } },
+      None => { let f: i64 = std_free(buf); return Err(0 - 1); }
+    }
+    i = i + 1;
+  }
+  unsafe {
+    let mut sent: i64 = 0;
+    while sent < string_len(data) {
+      let mut n: i64 = syscall6(44, s.fd, buf + sent, string_len(data) - sent, 16384, 0, 0);
+      while n == 0 - 4 { n = syscall6(44, s.fd, buf + sent, string_len(data) - sent, 16384, 0, 0); }
+      if n <= 0 { let f: i64 = std_free(buf); return Err(n); }
+      sent = sent + n;
+    }
+    let f: i64 = std_free(buf);
+    return Ok(sent);
+  }
+}
 fn tcp_recv(s: &TcpStream, out: &mut String, max: i64) -> Result<i64, i64> {
   if s.fd < 0 { return Err(0 - 1); }
   if max <= 0 { return Err(0 - 1); }
@@ -1652,6 +1677,14 @@ fn net_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
   }
   ফেরত সত্য;
 }
+কাজ টিসিপি_বাইট_পাঠাও(s: &টিসিপি_ধারা, data: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো en_s: String = string_new();
+  যদি net_bn_to_en(data, &বদলানো en_s) == মিথ্যা { ফেরত ভুল(0 - 1); }
+  ধরো tmp: TcpStream = TcpStream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp_send_bytes(&tmp, &en_s);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
 কাজ net_bn_addr(addr: &আইপি৪_ঠিকানা) -> Ipv4Addr {
   ফেরত ipv4_new(addr.a, addr.b, addr.c, addr.d);
 }
@@ -1963,6 +1996,14 @@ kaj net_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
     i = i + 1;
   }
   ferot sotto;
+}
+kaj tcp_bait_pathao(s: &tcp_dhara, data: &nijlekha) -> folafol<songkhya, songkhya> {
+  dhoro bodlano en_s: String = string_new();
+  jodi net_bl_to_en(data, &bodlano en_s) == mittha { ferot bhul(0 - 1); }
+  dhoro tmp: TcpStream = TcpStream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = tcp_send_bytes(&tmp, &en_s);
+  bhule_jao(tmp);
+  ferot r;
 }
 kaj net_bl_addr(addr: &ipv4_thikana) -> Ipv4Addr {
   ferot ipv4_new(addr.a, addr.b, addr.c, addr.d);

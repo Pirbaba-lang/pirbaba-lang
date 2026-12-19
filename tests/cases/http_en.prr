@@ -1,0 +1,113 @@
+use std;
+// HTTP client: raw response parsing (Content-Length, chunked,
+// interim 1xx, malformed) + loopback server thread serving
+// Binance-shaped replies for GET (custom headers), POST and
+// the http_get convenience form. No external network.
+// Note: Pirbaba literals have no \r escape, so canned replies
+// use LF line endings (the parser accepts both) and the
+// client itself emits CRLF.
+fn serve_one(l: &TcpListener, resp: &str) -> i64 {
+  let mut s: TcpStream = tcp_stream_new();
+  if tcp_accept(l, &mut s) == false { return 3; }
+  let mut req: String = string_new();
+  let mut done: i64 = 0;
+  while done == 0 {
+    let r: Result<i64, i64> = tcp_recv(&s, &mut req, 4096);
+    match r { Ok(n) => { if n <= 0 { done = 1; } } Err(e) => { done = 1; } }
+    if string_len(&req) >= 20 { done = 1; }
+  }
+  let sent: Result<i64, i64> = tcp_send(&s, resp);
+  match sent { Ok(n) => { } Err(e) => { return 4; } }
+  let c1: bool = tcp_close_stream(&mut s);
+  return 0;
+}
+fn server(c: &Channel) -> i64 {
+  let mut l: TcpListener = tcp_listener_new();
+  if tcp_listen(&mut l, 0) == false { return 1; }
+  let port: i64 = tcp_port(&l);
+  if channel_send(c, port) == false { return 2; }
+  let a: i64 = serve_one(&l, "HTTP/1.1 200 OK\nContent-Type: application/json\nTransfer-Encoding: chunked\nX-MBX-USED-WEIGHT-1M: 1\n\n20\n{\"symbol\":\"BTCUSDT\",\"price\":\"1\"}\n0\n\n");
+  if a != 0 { return a; }
+  let b: i64 = serve_one(&l, "HTTP/1.1 201 Created\nContent-Length: 15\n\n{\"orderId\":123}");
+  if b != 0 { return b; }
+  let d: i64 = serve_one(&l, "HTTP/1.1 200 OK\nContent-Length: 2\n\n{}");
+  if d != 0 { return d; }
+  let c2: bool = tcp_close_listener(&mut l);
+  return 7;
+}
+fn main() -> i64 {
+  // raw parse: Content-Length, case-insensitive header, trim
+  let mut raw: String = string_new();
+  let a: bool = string_push_str(&mut raw, "HTTP/1.1 418 Teapot\nContent-Length: 2\nX-Test:  hello \n\n{}extra");
+  let mut resp: HttpResponse = http_response_new();
+  if http_parse_response(&mut resp, &raw) == false { return 1; }
+  if http_status(&resp) != 418 { return 2; }
+  if http_body_len(&resp) != 2 { return 3; }
+  let mut s: String = string_new();
+  if http_header(&resp, "x-test", &mut s) == false { return 4; }
+  if string_eq_str(&s, "hello") == false { return 5; }
+  if http_header(&resp, "x-absent", &mut s) == true { return 6; }
+  // raw parse: chunked with extension + trailer, interim 100
+  let c0: i64 = string_clear(&mut raw);
+  let a2: bool = string_push_str(&mut raw, "HTTP/1.1 100 Continue\n\nHTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n5;ext=1\nhello\n6\n world\n0\nX-Trailer: t\n\n");
+  if http_parse_response(&mut resp, &raw) == false { return 7; }
+  if http_status(&resp) != 200 { return 8; }
+  let c1: i64 = string_clear(&mut s);
+  if http_body(&resp, &mut s) == false { return 9; }
+  if string_eq_str(&s, "hello world") == false { return 10; }
+  // malformed / truncated raw responses rejected
+  let c2: i64 = string_clear(&mut raw);
+  let a3: bool = string_push_str(&mut raw, "GARBAGE\n\n{}");
+  if http_parse_response(&mut resp, &raw) == true { return 11; }
+  let c3: i64 = string_clear(&mut raw);
+  let a4: bool = string_push_str(&mut raw, "HTTP/1.1 200 OK\nContent-Length: 10\n\n{}");
+  if http_parse_response(&mut resp, &raw) == true { return 12; }
+  let c4: i64 = string_clear(&mut raw);
+  let a5: bool = string_push_str(&mut raw, "HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\nzz\nhello\n0\n\n");
+  if http_parse_response(&mut resp, &raw) == true { return 13; }
+  // loopback: GET with custom header, chunked Binance reply
+  let mut ch: Channel = channel_new();
+  if channel_init(&mut ch, 4) == false { return 14; }
+  let mut t: Thread = thread_wrap(thread_spawn(server, &ch));
+  let op: Option<i64> = channel_recv(&ch);
+  let mut port: i64 = 0;
+  match op { Some(v) => { port = v; } None => { return 15; } }
+  let mut req: HttpRequest = http_request_new();
+  let s1: bool = http_request_set_port(&mut req, port);
+  let s2: bool = http_request_set_path(&mut req, "/api/v3/ticker/price?symbol=BTCUSDT");
+  let s3: bool = http_request_set_headers(&mut req, "X-MBX-APIKEY: testkey\n");
+  if http_execute(&req, "127.0.0.1", &mut resp) == false { return 16; }
+  if http_status(&resp) != 200 { return 17; }
+  let c5: i64 = string_clear(&mut s);
+  if http_body(&resp, &mut s) == false { return 18; }
+  if string_eq_str(&s, "{\"symbol\":\"BTCUSDT\",\"price\":\"1\"}") == false { return 19; }
+  let c6: i64 = string_clear(&mut s);
+  if http_header(&resp, "x-mbx-used-weight-1m", &mut s) == false { return 20; }
+  if string_eq_str(&s, "1") == false { return 21; }
+  // body feeds the JSON parser directly
+  let c7: i64 = string_clear(&mut s);
+  if http_body(&resp, &mut s) == false { return 22; }
+  let mut j: Json = json_new();
+  if json_parse_string(&mut j, &s) == false { return 23; }
+  let c8: i64 = string_clear(&mut s);
+  if json_as_string(&j, json_get(&j, json_root(&j), "symbol"), &mut s) == false { return 24; }
+  if string_eq_str(&s, "BTCUSDT") == false { return 25; }
+  // POST with body, Content-Length reply
+  let s4: bool = http_request_set_post(&mut req, true);
+  let s5: bool = http_request_set_path(&mut req, "/api/v3/order");
+  let s6: bool = http_request_set_body(&mut req, "symbol=BTCUSDT&side=BUY");
+  if http_execute(&req, "127.0.0.1", &mut resp) == false { return 26; }
+  if http_status(&resp) != 201 { return 27; }
+  let c9: i64 = string_clear(&mut s);
+  if http_body(&resp, &mut s) == false { return 28; }
+  if string_eq_str(&s, "{\"orderId\":123}") == false { return 29; }
+  // convenience GET, no custom headers
+  if http_get("127.0.0.1", port, "/api/v3/ping", &mut resp) == false { return 30; }
+  if http_status(&resp) != 200 { return 31; }
+  let c10: i64 = string_clear(&mut s);
+  if http_body(&resp, &mut s) == false { return 32; }
+  if string_eq_str(&s, "{}") == false { return 33; }
+  let oj: Option<i64> = thread_join(&mut t);
+  match oj { Some(v) => { if v != 7 { return 34; } } None => { return 35; } }
+  return 42;
+}

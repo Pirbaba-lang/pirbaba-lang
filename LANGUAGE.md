@@ -552,6 +552,40 @@ power/EM and speculation remain residual risks). Unsupported
 servers fail closed, never plaintext. `tls_probe` stays an unauthenticated
 wire-format helper — never send secrets through it.
 
+JSON (`std/json.prr`, in `use std;`): flat arena DOM —
+`Json`/`জেসন`/`jeson`, `json_parse`/`জেসন_পড়ো`/`jeson_poro`
+(+ `json_parse_string` for an owned `String` body), nodes by
+i64 index (-1 invalid), kinds 0 null / 1 bool / 2 int /
+3 float / 4 string / 5 array / 6 object, `json_get`/`json_at`/
+`json_len`, `json_as_int` (strict int) / `json_as_float` /
+`json_as_bool` / `json_as_string` (append copy-out),
+`json_stringify` (compact, escaped). Integral numbers stay
+i64 (min included), others f64; float parse is naive decimal
+and stringify 15 significant digits, neither correctly
+rounded/shortest — exact decimals belong in JSON strings.
+Depth cap 128, node cap 1,000,000, malformed input returns
+false with `json_error_pos`; `\uXXXX` incl. surrogate pairs
+(lone surrogate -> U+FFFD); duplicate keys: first match; no
+builder API. HTTP (`std/http.prr`): HTTP/1.1 client,
+`HttpRequest`/`HttpResponse` (এইচটিটিপি_অনুরোধ/উত্তর,
+http_onurodh/http_uttor) — request struct because argument
+words cap at 6 (§11) and `&str` costs 2; setters for
+path/headers/body/port/post/tls, `http_execute(req, host,
+resp)`, `http_get`/`https_get` convenience; plain TCP
+(dotted-quad or DNS A) or HTTPS over verified `TlsClient`
+(system CA + hostname; host should be a DNS name). Custom
+headers are `\n`-separated lines (literals have no `\r`
+escape; the client emits CRLF) — auth goes there
+(`X-MBX-APIKEY:`, `Authorization:`). Responses: status,
+case-insensitive first-match header lookup, body;
+Content-Length and chunked decoding, interim 1xx skipped,
+`Connection: close`; HTTP error status is still success,
+false = transport/parse failure. Limits: no redirects,
+cookies, compression, auth helpers or timeouts (blocking),
+no plain-HTTP IPv6, 16 MiB response / 64 KiB header caps.
+`tcp_send_bytes`/`টিসিপি_বাইট_পাঠাও`/`tcp_bait_pathao` added
+to net for binary-safe TCP send.
+
 ## 8. Threads
 
 `thread_spawn(worker, arg)` is a compiler form with a derived

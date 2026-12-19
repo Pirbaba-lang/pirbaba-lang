@@ -1,0 +1,94 @@
+byabohar std;
+// JSON DOM: Binance-shaped ticker, accessors, stringify
+// round-trip, escapes/unicode, malformed rejection, depth cap.
+kaj mul() -> songkhya {
+  dhoro bodlano j: jeson = jeson_notun();
+  jodi jeson_poro(&bodlano j, "{\"symbol\":\"BTCUSDT\",\"price\":\"97432.10\",\"volume\":\"1234.5\",\"count\":12345,\"bids\":[[\"97430.00\",\"0.5\"],[\"97429.50\",\"1.25\"]],\"active\":true,\"note\":null,\"ratio\":1.5}") == mittha { ferot 1; }
+  dhoro r: songkhya = jeson_mul(&j);
+  jodi jeson_bostu_kina(&j, r) == mittha { ferot 2; }
+  jodi jeson_dhoron(&j, r) != 6 { ferot 3; }
+  jodi jeson_doirgho(&j, r) != 8 { ferot 4; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  jodi jeson_lekha_nao(&j, jeson_nao(&j, r, "symbol"), &bodlano s) == mittha { ferot 5; }
+  jodi lekha_mil(&s, "BTCUSDT") == mittha { ferot 6; }
+  dhoro c: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_lekha_nao(&j, jeson_nao(&j, r, "price"), &bodlano s) == mittha { ferot 7; }
+  jodi lekha_mil(&s, "97432.10") == mittha { ferot 8; }
+  dhoro oi: bikolpo<songkhya> = jeson_songkhya(&j, jeson_nao(&j, r, "count"));
+  milao oi { kichu(v) => { jodi v != 12345 { ferot 9; } } nei => { ferot 10; } }
+  dhoro of: bikolpo<doshomik64> = jeson_doshomik(&j, jeson_nao(&j, r, "count"));
+  milao of { kichu(v) => { jodi v != 12345.0 { ferot 11; } } nei => { ferot 12; } }
+  dhoro ob: bikolpo<bul> = jeson_bul(&j, jeson_nao(&j, r, "active"));
+  milao ob { kichu(v) => { jodi v != sotto { ferot 13; } } nei => { ferot 14; } }
+  jodi jeson_shunno_kina(&j, jeson_nao(&j, r, "note")) == mittha { ferot 15; }
+  jodi jeson_doshomik_kina(&j, jeson_nao(&j, r, "ratio")) == mittha { ferot 16; }
+  dhoro bids: songkhya = jeson_nao(&j, r, "bids");
+  jodi jeson_talika_kina(&j, bids) == mittha { ferot 17; }
+  jodi jeson_doirgho(&j, bids) != 2 { ferot 18; }
+  dhoro c2: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_lekha_nao(&j, jeson_at(&j, jeson_at(&j, bids, 1), 0), &bodlano s) == mittha { ferot 19; }
+  jodi lekha_mil(&s, "97429.50") == mittha { ferot 20; }
+  jodi jeson_at(&j, bids, 2) != 0 - 1 { ferot 21; }
+  jodi jeson_nao(&j, r, "missing") != 0 - 1 { ferot 22; }
+  dhoro c3: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_chabi(&j, jeson_at(&j, r, 0), &bodlano s) == mittha { ferot 23; }
+  jodi lekha_mil(&s, "symbol") == mittha { ferot 24; }
+  // stringify round-trip is byte-identical for this fixture
+  dhoro c4: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_lekho(&j, r, &bodlano s) == mittha { ferot 25; }
+  jodi lekha_mil(&s, "{\"symbol\":\"BTCUSDT\",\"price\":\"97432.10\",\"volume\":\"1234.5\",\"count\":12345,\"bids\":[[\"97430.00\",\"0.5\"],[\"97429.50\",\"1.25\"]],\"active\":true,\"note\":null,\"ratio\":1.5}") == mittha { ferot 26; }
+  // escapes + unicode surrogate pair decode, re-escape on stringify
+  jodi jeson_poro(&bodlano j, "\"a\\nb\\u0041\\ud83d\\ude00\\\"\"") == mittha { ferot 27; }
+  dhoro c5: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_lekha_nao(&j, jeson_mul(&j), &bodlano s) == mittha { ferot 28; }
+  jodi lekha_mil(&s, "a\nbA😀\"") == mittha { ferot 29; }
+  dhoro c6: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_lekho(&j, jeson_mul(&j), &bodlano s) == mittha { ferot 30; }
+  jodi lekha_mil(&s, "\"a\\nbA😀\\\"\"") == mittha { ferot 31; }
+  // numbers: exponent float, i64 min, overflow becomes float
+  jodi jeson_poro(&bodlano j, "[1.25e2,-9223372036854775808,9223372036854775808,0,-0.5]") == mittha { ferot 32; }
+  dhoro arr: songkhya = jeson_mul(&j);
+  dhoro o0: bikolpo<doshomik64> = jeson_doshomik(&j, jeson_at(&j, arr, 0));
+  milao o0 { kichu(v) => { jodi v != 125.0 { ferot 33; } } nei => { ferot 34; } }
+  dhoro o1: bikolpo<songkhya> = jeson_songkhya(&j, jeson_at(&j, arr, 1));
+  milao o1 { kichu(v) => { jodi v != 0 - 9223372036854775807 - 1 { ferot 35; } } nei => { ferot 36; } }
+  jodi jeson_doshomik_kina(&j, jeson_at(&j, arr, 2)) == mittha { ferot 37; }
+  dhoro o4: bikolpo<doshomik64> = jeson_doshomik(&j, jeson_at(&j, arr, 4));
+  milao o4 { kichu(v) => { jodi v != 0.0 - 0.5 { ferot 38; } } nei => { ferot 39; } }
+  // parse from String (HTTP body path)
+  dhoro c7: songkhya = nijlekha_khali(&bodlano s);
+  dhoro a7: bul = lekha_jog(&bodlano s, "{\"e\":\"depthUpdate\",\"U\":100,\"u\":101}");
+  jodi jeson_nijlekha_poro(&bodlano j, &s) == mittha { ferot 40; }
+  dhoro o5: bikolpo<songkhya> = jeson_songkhya(&j, jeson_nao(&j, jeson_mul(&j), "u"));
+  milao o5 { kichu(v) => { jodi v != 101 { ferot 41; } } nei => { ferot 1; } }
+  // malformed inputs are rejected, never crash
+  jodi jeson_poro(&bodlano j, "") == sotto { ferot 2; }
+  jodi jeson_poro(&bodlano j, "{bad") == sotto { ferot 3; }
+  jodi jeson_poro(&bodlano j, "[1,2,]") == sotto { ferot 4; }
+  jodi jeson_poro(&bodlano j, "{\"a\":1,}") == sotto { ferot 5; }
+  jodi jeson_poro(&bodlano j, "01") == sotto { ferot 6; }
+  jodi jeson_poro(&bodlano j, "1.") == sotto { ferot 7; }
+  jodi jeson_poro(&bodlano j, "tru") == sotto { ferot 8; }
+  jodi jeson_poro(&bodlano j, "\"unterminated") == sotto { ferot 9; }
+  jodi jeson_poro(&bodlano j, "\"bad\\xescape\"") == sotto { ferot 10; }
+  jodi jeson_poro(&bodlano j, "[1] extra") == sotto { ferot 11; }
+  jodi jeson_poro(&bodlano j, "[1 2]") == sotto { ferot 12; }
+  jodi jeson_bhuler_jayga(&j) < 0 { ferot 13; }
+  jodi jeson_mul(&j) != 0 - 1 { ferot 14; }
+  // depth cap: 200 deep rejected, 50 deep accepted
+  dhoro bodlano deep: nijlekha = nijlekha_notun();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 200 { dhoro a: bul = bait_jog(&bodlano deep, 91); i = i + 1; }
+  dhoro a8: bul = bait_jog(&bodlano deep, 49);
+  i = 0;
+  jotokkhon i < 200 { dhoro a: bul = bait_jog(&bodlano deep, 93); i = i + 1; }
+  jodi jeson_nijlekha_poro(&bodlano j, &deep) == sotto { ferot 15; }
+  dhoro c8: songkhya = nijlekha_khali(&bodlano deep);
+  i = 0;
+  jotokkhon i < 50 { dhoro a: bul = bait_jog(&bodlano deep, 91); i = i + 1; }
+  dhoro a9: bul = bait_jog(&bodlano deep, 49);
+  i = 0;
+  jotokkhon i < 50 { dhoro a: bul = bait_jog(&bodlano deep, 93); i = i + 1; }
+  jodi jeson_nijlekha_poro(&bodlano j, &deep) == mittha { ferot 16; }
+  ferot 42;
+}

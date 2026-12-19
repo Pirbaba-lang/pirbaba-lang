@@ -1,0 +1,94 @@
+use std;
+// JSON DOM: Binance-shaped ticker, accessors, stringify
+// round-trip, escapes/unicode, malformed rejection, depth cap.
+fn main() -> i64 {
+  let mut j: Json = json_new();
+  if json_parse(&mut j, "{\"symbol\":\"BTCUSDT\",\"price\":\"97432.10\",\"volume\":\"1234.5\",\"count\":12345,\"bids\":[[\"97430.00\",\"0.5\"],[\"97429.50\",\"1.25\"]],\"active\":true,\"note\":null,\"ratio\":1.5}") == false { return 1; }
+  let r: i64 = json_root(&j);
+  if json_is_object(&j, r) == false { return 2; }
+  if json_kind(&j, r) != 6 { return 3; }
+  if json_len(&j, r) != 8 { return 4; }
+  let mut s: String = string_new();
+  if json_as_string(&j, json_get(&j, r, "symbol"), &mut s) == false { return 5; }
+  if string_eq_str(&s, "BTCUSDT") == false { return 6; }
+  let c: i64 = string_clear(&mut s);
+  if json_as_string(&j, json_get(&j, r, "price"), &mut s) == false { return 7; }
+  if string_eq_str(&s, "97432.10") == false { return 8; }
+  let oi: Option<i64> = json_as_int(&j, json_get(&j, r, "count"));
+  match oi { Some(v) => { if v != 12345 { return 9; } } None => { return 10; } }
+  let of: Option<f64> = json_as_float(&j, json_get(&j, r, "count"));
+  match of { Some(v) => { if v != 12345.0 { return 11; } } None => { return 12; } }
+  let ob: Option<bool> = json_as_bool(&j, json_get(&j, r, "active"));
+  match ob { Some(v) => { if v != true { return 13; } } None => { return 14; } }
+  if json_is_null(&j, json_get(&j, r, "note")) == false { return 15; }
+  if json_is_float(&j, json_get(&j, r, "ratio")) == false { return 16; }
+  let bids: i64 = json_get(&j, r, "bids");
+  if json_is_array(&j, bids) == false { return 17; }
+  if json_len(&j, bids) != 2 { return 18; }
+  let c2: i64 = string_clear(&mut s);
+  if json_as_string(&j, json_at(&j, json_at(&j, bids, 1), 0), &mut s) == false { return 19; }
+  if string_eq_str(&s, "97429.50") == false { return 20; }
+  if json_at(&j, bids, 2) != 0 - 1 { return 21; }
+  if json_get(&j, r, "missing") != 0 - 1 { return 22; }
+  let c3: i64 = string_clear(&mut s);
+  if json_key(&j, json_at(&j, r, 0), &mut s) == false { return 23; }
+  if string_eq_str(&s, "symbol") == false { return 24; }
+  // stringify round-trip is byte-identical for this fixture
+  let c4: i64 = string_clear(&mut s);
+  if json_stringify(&j, r, &mut s) == false { return 25; }
+  if string_eq_str(&s, "{\"symbol\":\"BTCUSDT\",\"price\":\"97432.10\",\"volume\":\"1234.5\",\"count\":12345,\"bids\":[[\"97430.00\",\"0.5\"],[\"97429.50\",\"1.25\"]],\"active\":true,\"note\":null,\"ratio\":1.5}") == false { return 26; }
+  // escapes + unicode surrogate pair decode, re-escape on stringify
+  if json_parse(&mut j, "\"a\\nb\\u0041\\ud83d\\ude00\\\"\"") == false { return 27; }
+  let c5: i64 = string_clear(&mut s);
+  if json_as_string(&j, json_root(&j), &mut s) == false { return 28; }
+  if string_eq_str(&s, "a\nbA😀\"") == false { return 29; }
+  let c6: i64 = string_clear(&mut s);
+  if json_stringify(&j, json_root(&j), &mut s) == false { return 30; }
+  if string_eq_str(&s, "\"a\\nbA😀\\\"\"") == false { return 31; }
+  // numbers: exponent float, i64 min, overflow becomes float
+  if json_parse(&mut j, "[1.25e2,-9223372036854775808,9223372036854775808,0,-0.5]") == false { return 32; }
+  let arr: i64 = json_root(&j);
+  let o0: Option<f64> = json_as_float(&j, json_at(&j, arr, 0));
+  match o0 { Some(v) => { if v != 125.0 { return 33; } } None => { return 34; } }
+  let o1: Option<i64> = json_as_int(&j, json_at(&j, arr, 1));
+  match o1 { Some(v) => { if v != 0 - 9223372036854775807 - 1 { return 35; } } None => { return 36; } }
+  if json_is_float(&j, json_at(&j, arr, 2)) == false { return 37; }
+  let o4: Option<f64> = json_as_float(&j, json_at(&j, arr, 4));
+  match o4 { Some(v) => { if v != 0.0 - 0.5 { return 38; } } None => { return 39; } }
+  // parse from String (HTTP body path)
+  let c7: i64 = string_clear(&mut s);
+  let a7: bool = string_push_str(&mut s, "{\"e\":\"depthUpdate\",\"U\":100,\"u\":101}");
+  if json_parse_string(&mut j, &s) == false { return 40; }
+  let o5: Option<i64> = json_as_int(&j, json_get(&j, json_root(&j), "u"));
+  match o5 { Some(v) => { if v != 101 { return 41; } } None => { return 1; } }
+  // malformed inputs are rejected, never crash
+  if json_parse(&mut j, "") == true { return 2; }
+  if json_parse(&mut j, "{bad") == true { return 3; }
+  if json_parse(&mut j, "[1,2,]") == true { return 4; }
+  if json_parse(&mut j, "{\"a\":1,}") == true { return 5; }
+  if json_parse(&mut j, "01") == true { return 6; }
+  if json_parse(&mut j, "1.") == true { return 7; }
+  if json_parse(&mut j, "tru") == true { return 8; }
+  if json_parse(&mut j, "\"unterminated") == true { return 9; }
+  if json_parse(&mut j, "\"bad\\xescape\"") == true { return 10; }
+  if json_parse(&mut j, "[1] extra") == true { return 11; }
+  if json_parse(&mut j, "[1 2]") == true { return 12; }
+  if json_error_pos(&j) < 0 { return 13; }
+  if json_root(&j) != 0 - 1 { return 14; }
+  // depth cap: 200 deep rejected, 50 deep accepted
+  let mut deep: String = string_new();
+  let mut i: i64 = 0;
+  while i < 200 { let a: bool = string_push_byte(&mut deep, 91); i = i + 1; }
+  let a8: bool = string_push_byte(&mut deep, 49);
+  i = 0;
+  while i < 200 { let a: bool = string_push_byte(&mut deep, 93); i = i + 1; }
+  if json_parse_string(&mut j, &deep) == true { return 15; }
+  let c8: i64 = string_clear(&mut deep);
+  i = 0;
+  while i < 50 { let a: bool = string_push_byte(&mut deep, 91); i = i + 1; }
+  let a9: bool = string_push_byte(&mut deep, 49);
+  i = 0;
+  while i < 50 { let a: bool = string_push_byte(&mut deep, 93); i = i + 1; }
+  if json_parse_string(&mut j, &deep) == false { return 16; }
+  return 42;
+}

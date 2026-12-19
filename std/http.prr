@@ -1,0 +1,1257 @@
+// Pirbaba std: HTTP/1.1 client (EN/BN/Banglish 1:1:1)
+//
+// Plain HTTP over TcpStream (dotted-quad or DNS name) and HTTPS
+// over the verified TlsClient (system CA, hostname check; host
+// should be a DNS name for TLS). GET and POST, custom headers,
+// Content-Length and chunked response decoding, interim 1xx
+// responses skipped, Connection: close.
+//
+// The request is a struct because Pirbaba argument words are
+// capped at 6 and &str costs 2: host+port+path+headers+body+
+// response cannot be one call. HttpRequest holds copied
+// path/headers/body; defaults GET, port 80, plain, path "/".
+// Custom headers are one block of "Name: value" lines separated
+// by \n (string literals have no \r escape; the client emits
+// CRLF itself). Pass auth as custom headers, e.g.
+// "X-MBX-APIKEY: ...\n" or "Authorization: Bearer ...\n".
+//
+// Limits: no redirects, cookies, compression (no
+// Accept-Encoding is sent), auth helpers, or timeouts (calls
+// block); no IPv6 for plain HTTP; response cap 16 MiB, header
+// block cap 64 KiB. An HTTP error status is still execute ==
+// true; false means transport or parse failure and the
+// response is reset.
+
+struct HttpResponse { priv status: i64, priv head_data: i64,
+                      priv head_n: i64, priv head_cap: i64,
+                      priv body_data: i64, priv body_n: i64,
+                      priv body_cap: i64 }
+struct HttpRequest { priv state: i64 }
+struct HttpHead { state: i64, status: i64, head_start: i64,
+                  head_end: i64, body_start: i64, cl: i64,
+                  chunked: i64 }
+
+fn http_i_buf_push(buf: &mut i64, len: &mut i64, cap: &mut i64,
+                   b: i64) -> bool {
+  if *len + 1 > *cap {
+    let mut ncap: i64 = *cap * 2;
+    if ncap < 64 { ncap = 64; }
+    let nd: i64 = std_alloc(ncap);
+    if nd == 0 { return false; }
+    if *buf != 0 {
+      unsafe { let c: i64 = memcpy(nd, *buf, *len); }
+      let fr: i64 = std_free(*buf);
+    }
+    *buf = nd;
+    *cap = ncap;
+  }
+  unsafe { let w: i64 = store8(*buf, *len, b % 256); }
+  *len = *len + 1;
+  return true;
+}
+fn http_i_sbyte(s: &String, i: i64) -> i64 {
+  let ob: Option<i64> = string_byte(s, i);
+  match ob {
+    Some(b) => { return b; },
+    None => { return 0 - 1; }
+  }
+}
+fn http_i_lower(c: i64) -> i64 {
+  if c >= 65 { if c <= 90 { return c + 32; } }
+  return c;
+}
+fn http_i_eq_ci(s: &String, start: i64, len: i64, word: &str) -> bool {
+  if len != word.len() { return false; }
+  let mut i: i64 = 0;
+  while i < len {
+    let mut wb: i64 = 0;
+    unsafe { wb = load8(str_ptr(word), i); }
+    if http_i_lower(http_i_sbyte(s, start + i)) != http_i_lower(wb) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+fn http_i_contains_ci(s: &String, start: i64, len: i64,
+                      word: &str) -> bool {
+  if word.len() > len { return false; }
+  let mut i: i64 = 0;
+  while i + word.len() <= len {
+    if http_i_eq_ci(s, start + i, word.len(), word) == true {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+// ---- response ----
+fn http_response_new() -> HttpResponse {
+  return HttpResponse { status: 0, head_data: 0, head_n: 0,
+                        head_cap: 0, body_data: 0, body_n: 0,
+                        body_cap: 0 };
+}
+fn http_response_clear(r: &mut HttpResponse) -> i64 {
+  if r.head_data != 0 { let f: i64 = std_free(r.head_data); }
+  if r.body_data != 0 { let f: i64 = std_free(r.body_data); }
+  r.status = 0; r.head_data = 0; r.head_n = 0; r.head_cap = 0;
+  r.body_data = 0; r.body_n = 0; r.body_cap = 0;
+  return 0;
+}
+fn http_response_free(r: &mut HttpResponse) -> i64 {
+  return http_response_clear(r);
+}
+impl Drop for HttpResponse {
+  fn drop(&mut self) -> i64 { return http_response_clear(self); }
+}
+fn http_status(r: &HttpResponse) -> i64 { return r.status; }
+fn http_body_len(r: &HttpResponse) -> i64 { return r.body_n; }
+// Appends the body to out.
+fn http_body(r: &HttpResponse, out: &mut String) -> bool {
+  let mut i: i64 = 0;
+  while i < r.body_n {
+    let mut b: i64 = 0;
+    unsafe { b = load8(r.body_data, i); }
+    if string_push_byte(out, b) == false { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+// Appends the first matching header value (trimmed) to out;
+// name match is case-insensitive.
+fn http_header(r: &HttpResponse, name: &str, out: &mut String) -> bool {
+  let mut pos: i64 = 0;
+  while pos < r.head_n {
+    let mut eol: i64 = pos;
+    let mut found: bool = false;
+    let mut scanning: bool = true;
+    while scanning == true {
+      if eol >= r.head_n { scanning = false; }
+      if scanning == true {
+        let mut b: i64 = 0;
+        unsafe { b = load8(r.head_data, eol); }
+        if b == 10 { found = true; scanning = false; }
+        if b != 10 { eol = eol + 1; }
+      }
+    }
+    let line_end: i64 = eol;
+    // find colon
+    let mut colon: i64 = 0 - 1;
+    let mut i: i64 = pos;
+    while i < line_end {
+      let mut b: i64 = 0;
+      unsafe { b = load8(r.head_data, i); }
+      if b == 58 { if colon < 0 { colon = i; } }
+      i = i + 1;
+    }
+    if colon > pos {
+      let nlen: i64 = colon - pos;
+      if nlen == name.len() {
+        let mut same: bool = true;
+        let mut k: i64 = 0;
+        while k < nlen {
+          let mut b: i64 = 0;
+          unsafe { b = load8(r.head_data, pos + k); }
+          let mut nb: i64 = 0;
+          unsafe { nb = load8(str_ptr(name), k); }
+          if http_i_lower(b) != http_i_lower(nb) { same = false; }
+          k = k + 1;
+        }
+        if same == true {
+          let mut vs: i64 = colon + 1;
+          let mut ve: i64 = line_end;
+          let mut trimming: bool = true;
+          while trimming == true {
+            trimming = false;
+            if vs < ve {
+              let mut b: i64 = 0;
+              unsafe { b = load8(r.head_data, vs); }
+              if b == 32 { vs = vs + 1; trimming = true; }
+              if b == 9 { vs = vs + 1; trimming = true; }
+            }
+          }
+          trimming = true;
+          while trimming == true {
+            trimming = false;
+            if ve > vs {
+              let mut b: i64 = 0;
+              unsafe { b = load8(r.head_data, ve - 1); }
+              if b == 32 { ve = ve - 1; trimming = true; }
+              if b == 9 { ve = ve - 1; trimming = true; }
+              if b == 13 { ve = ve - 1; trimming = true; }
+            }
+          }
+          let mut k2: i64 = vs;
+          while k2 < ve {
+            let mut b: i64 = 0;
+            unsafe { b = load8(r.head_data, k2); }
+            if string_push_byte(out, b) == false { return false; }
+            k2 = k2 + 1;
+          }
+          return true;
+        }
+      }
+    }
+    pos = line_end + 1;
+  }
+  return false;
+}
+
+// Finds the blank line ending a header block starting at from.
+// Sets body_start/head_end. False when not present yet.
+fn http_i_head_end(s: &String, from: i64, body_start: &mut i64,
+                   head_end: &mut i64) -> bool {
+  let n: i64 = string_len(s);
+  // Empty header block: blank line right after the status line.
+  if from < n {
+    if http_i_sbyte(s, from) == 10 {
+      *body_start = from + 1;
+      *head_end = from;
+      return true;
+    }
+    if http_i_sbyte(s, from) == 13 {
+      if from + 1 < n {
+        if http_i_sbyte(s, from + 1) == 10 {
+          *body_start = from + 2;
+          *head_end = from;
+          return true;
+        }
+      }
+    }
+  }
+  let mut i: i64 = from;
+  while i < n {
+    if http_i_sbyte(s, i) == 10 {
+      let mut j: i64 = i + 1;
+      if j < n { if http_i_sbyte(s, j) == 13 { j = j + 1; } }
+      if j < n {
+        if http_i_sbyte(s, j) == 10 {
+          *body_start = j + 1;
+          *head_end = i;
+          return true;
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return false;
+}
+fn http_i_parse_int(s: &String, start: i64, len: i64) -> i64 {
+  if len <= 0 { return 0 - 1; }
+  let mut v: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = http_i_sbyte(s, start + i);
+    if c < 48 { return 0 - 1; }
+    if c > 57 { return 0 - 1; }
+    if v > 1000000000000000 { return 0 - 1; }
+    v = v * 10 + (c - 48);
+    i = i + 1;
+  }
+  return v;
+}
+fn http_i_head_new(state: i64) -> HttpHead {
+  return HttpHead { state: state, status: 0, head_start: 0,
+                    head_end: 0, body_start: 0, cl: 0 - 1,
+                    chunked: 0 };
+}
+fn http_i_head_copy(h: &HttpHead) -> HttpHead {
+  return HttpHead { state: h.state, status: h.status,
+                    head_start: h.head_start, head_end: h.head_end,
+                    body_start: h.body_start, cl: h.cl,
+                    chunked: h.chunked };
+}
+// state: 1 complete, 0 incomplete (more bytes may finish it),
+// -1 invalid. cl == -2 means body runs to EOF (no CL/chunked).
+fn http_i_analyze(s: &String, head: &mut HttpHead) -> i64 {
+  let n: i64 = string_len(s);
+  let mut pos: i64 = 0;
+  head.state = 0;
+  let mut interim: bool = true;
+  while interim == true {
+    interim = false;
+    // status line: HTTP/x.y NNN
+    if n - pos < 12 { head.state = 0; return 0; }
+    if http_i_eq_ci(s, pos, 5, "HTTP/") == false {
+      head.state = 0 - 1; return 0 - 1;
+    }
+    let d1: i64 = http_i_sbyte(s, pos + 5);
+    let dot: i64 = http_i_sbyte(s, pos + 6);
+    let d2: i64 = http_i_sbyte(s, pos + 7);
+    let sp: i64 = http_i_sbyte(s, pos + 8);
+    if d1 < 48 { head.state = 0 - 1; return 0 - 1; }
+    if d1 > 57 { head.state = 0 - 1; return 0 - 1; }
+    if dot != 46 { head.state = 0 - 1; return 0 - 1; }
+    if d2 < 48 { head.state = 0 - 1; return 0 - 1; }
+    if d2 > 57 { head.state = 0 - 1; return 0 - 1; }
+    if sp != 32 { head.state = 0 - 1; return 0 - 1; }
+    let status: i64 = http_i_parse_int(s, pos + 9, 3);
+    if status < 100 { head.state = 0 - 1; return 0 - 1; }
+    if status > 599 { head.state = 0 - 1; return 0 - 1; }
+    // end of status line
+    let mut eol: i64 = pos;
+    let mut found: bool = false;
+    let mut scanning: bool = true;
+    while scanning == true {
+      if eol >= n { scanning = false; }
+      if scanning == true {
+        if http_i_sbyte(s, eol) == 10 { found = true; scanning = false; }
+        if found == false { eol = eol + 1; }
+      }
+    }
+    if found == false { head.state = 0; return 0; }
+    let line_end: i64 = eol;
+    let mut bs: i64 = 0;
+    let mut he: i64 = 0;
+    if http_i_head_end(s, line_end + 1, &mut bs, &mut he) == false {
+      if n - pos > 65536 { head.state = 0 - 1; return 0 - 1; }
+      head.state = 0; return 0;
+    }
+    head.state = 0; head.status = status;
+    head.head_start = line_end + 1; head.head_end = he;
+    head.body_start = bs; head.cl = 0 - 1; head.chunked = 0;
+    // scan headers for Content-Length / Transfer-Encoding
+    let mut hp: i64 = head.head_start;
+    while hp < head.head_end {
+      let mut eol2: i64 = hp;
+      let mut f2: bool = false;
+      let mut scanning2: bool = true;
+      while scanning2 == true {
+        if eol2 >= head.head_end { scanning2 = false; }
+        if scanning2 == true {
+          if http_i_sbyte(s, eol2) == 10 { f2 = true; scanning2 = false; }
+          if f2 == false { eol2 = eol2 + 1; }
+        }
+      }
+      let le: i64 = eol2;
+      let mut colon: i64 = 0 - 1;
+      let mut i: i64 = hp;
+      while i < le {
+        if http_i_sbyte(s, i) == 58 { if colon < 0 { colon = i; } }
+        i = i + 1;
+      }
+      if colon > hp {
+        let mut vs: i64 = colon + 1;
+        let mut ve: i64 = le;
+        let mut trimming: bool = true;
+        while trimming == true {
+          trimming = false;
+          if vs < ve {
+            let b: i64 = http_i_sbyte(s, vs);
+            if b == 32 { vs = vs + 1; trimming = true; }
+            if b == 9 { vs = vs + 1; trimming = true; }
+          }
+        }
+        trimming = true;
+        while trimming == true {
+          trimming = false;
+          if ve > vs {
+            let b: i64 = http_i_sbyte(s, ve - 1);
+            if b == 32 { ve = ve - 1; trimming = true; }
+            if b == 9 { ve = ve - 1; trimming = true; }
+            if b == 13 { ve = ve - 1; trimming = true; }
+          }
+        }
+        if http_i_eq_ci(s, hp, colon - hp, "content-length") == true {
+          let v: i64 = http_i_parse_int(s, vs, ve - vs);
+          if v < 0 { head.state = 0 - 1; return 0 - 1; }
+          head.cl = v;
+        }
+        if http_i_eq_ci(s, hp, colon - hp, "transfer-encoding") == true {
+          if http_i_contains_ci(s, vs, ve - vs, "chunked") == true {
+            head.chunked = 1;
+          }
+        }
+      }
+      hp = le + 1;
+    }
+    if status >= 100 {
+      if status < 200 {
+        if status != 101 {
+          pos = head.body_start;
+          interim = true;
+        }
+      }
+    }
+  }
+  if head.status == 204 { head.state = 1; return head.state; }
+  if head.status == 304 { head.state = 1; return head.state; }
+  if head.chunked == 1 {
+    // walk chunks to check completeness/validity
+    let mut p: i64 = head.body_start;
+    let mut done: bool = false;
+    while done == false {
+      // chunk-size line
+      let mut eol: i64 = p;
+      let mut found: bool = false;
+      let mut scanning: bool = true;
+      while scanning == true {
+        if eol >= n { scanning = false; }
+        if scanning == true {
+          if http_i_sbyte(s, eol) == 10 { found = true; scanning = false; }
+          if found == false { eol = eol + 1; }
+        }
+      }
+      if found == false { head.state = 0; return head.state; }
+      let le: i64 = eol;
+      let mut size: i64 = 0;
+      let mut digits: i64 = 0;
+      let mut i: i64 = p;
+      let mut bad: bool = false;
+      while i < le {
+        let c: i64 = http_i_sbyte(s, i);
+        if c == 59 { i = le; }
+        if i < le {
+          let mut d: i64 = 0 - 1;
+          if c >= 48 { if c <= 57 { d = c - 48; } }
+          if c >= 97 { if c <= 102 { d = c - 87; } }
+          if c >= 65 { if c <= 70 { d = c - 55; } }
+          if c == 13 { d = 0 - 2; }
+          if d == 0 - 1 { bad = true; }
+          if d >= 0 {
+            if size > 1000000000000000 { bad = true; }
+            size = size * 16 + d;
+            digits = digits + 1;
+          }
+          i = i + 1;
+        }
+      }
+      if bad == true { head.state = 0 - 1; return 0 - 1; }
+      if digits == 0 { head.state = 0 - 1; return 0 - 1; }
+      p = le + 1;
+      if size == 0 {
+        // trailers until blank line
+        let mut tdone: bool = false;
+        while tdone == false {
+          if p >= n { head.state = 0; return head.state; }
+          if http_i_sbyte(s, p) == 10 {
+            p = p + 1;
+            tdone = true;
+          }
+          if tdone == false {
+            if http_i_sbyte(s, p) == 13 {
+              if p + 1 < n {
+                if http_i_sbyte(s, p + 1) == 10 {
+                  p = p + 2;
+                  tdone = true;
+                }
+              }
+            }
+          }
+          if tdone == false {
+            let mut eol3: i64 = p;
+            let mut f3: bool = false;
+            let mut scanning3: bool = true;
+            while scanning3 == true {
+              if eol3 >= n { scanning3 = false; }
+              if scanning3 == true {
+                if http_i_sbyte(s, eol3) == 10 { f3 = true; scanning3 = false; }
+                if f3 == false { eol3 = eol3 + 1; }
+              }
+            }
+            if f3 == false { head.state = 0; return head.state; }
+            p = eol3 + 1;
+          }
+        }
+        head.state = 1;
+        done = true;
+      }
+      if size > 0 {
+        if p + size > n { head.state = 0; return head.state; }
+        p = p + size;
+        // chunk data ends with CRLF or LF
+        if p < n {
+          if http_i_sbyte(s, p) == 13 { p = p + 1; }
+        }
+        if p >= n { head.state = 0; return head.state; }
+        if http_i_sbyte(s, p) != 10 { head.state = 0 - 1; return 0 - 1; }
+        p = p + 1;
+      }
+    }
+    return head.state;
+  }
+  if head.cl >= 0 {
+    if n < head.body_start + head.cl {
+      head.state = 0;
+      return head.state;
+    }
+    head.state = 1;
+    return head.state;
+  }
+  head.cl = 0 - 2;
+  head.state = 0;
+  return head.state;
+}
+// Parses a complete raw response into resp. Exposed for tests
+// and for callers with their own transport.
+fn http_parse_response(r: &mut HttpResponse, raw: &String) -> bool {
+  let mut head: HttpHead = http_i_head_new(0);
+  let ast: i64 = http_i_analyze(raw, &mut head);
+  let mut eof_body: bool = false;
+  if head.cl == 0 - 2 { eof_body = true; }
+  if head.state != 1 {
+    if eof_body == false {
+      let c: i64 = http_response_clear(r);
+      return false;
+    }
+  }
+  let c0: i64 = http_response_clear(r);
+  r.status = head.status;
+  let mut hd: i64 = 0;
+  let mut hl: i64 = 0;
+  let mut hc: i64 = 0;
+  let mut bd: i64 = 0;
+  let mut bl: i64 = 0;
+  let mut bc: i64 = 0;
+  let mut i: i64 = head.head_start;
+  while i < head.head_end {
+    if http_i_buf_push(&mut hd, &mut hl, &mut hc,
+                       http_i_sbyte(raw, i)) == false {
+      if hd != 0 { let f: i64 = std_free(hd); }
+      let c: i64 = http_response_clear(r);
+      return false;
+    }
+    i = i + 1;
+  }
+  r.head_data = hd; r.head_n = hl; r.head_cap = hc;
+  if head.status == 204 { return true; }
+  if head.status == 304 { return true; }
+  if head.chunked == 1 {
+    let n: i64 = string_len(raw);
+    let mut p: i64 = head.body_start;
+    let mut done: bool = false;
+    while done == false {
+      let mut eol: i64 = p;
+      while http_i_sbyte(raw, eol) != 10 { eol = eol + 1; }
+      let mut size: i64 = 0;
+      let mut k: i64 = p;
+      while k < eol {
+        let c: i64 = http_i_sbyte(raw, k);
+        if c == 59 { k = eol; }
+        if k < eol {
+          let mut d: i64 = 0 - 1;
+          if c >= 48 { if c <= 57 { d = c - 48; } }
+          if c >= 97 { if c <= 102 { d = c - 87; } }
+          if c >= 65 { if c <= 70 { d = c - 55; } }
+          if d >= 0 { size = size * 16 + d; }
+          k = k + 1;
+        }
+      }
+      p = eol + 1;
+      if size == 0 { done = true; }
+      if size > 0 {
+        let mut k2: i64 = 0;
+        while k2 < size {
+          if http_i_buf_push(&mut bd, &mut bl, &mut bc,
+                             http_i_sbyte(raw, p + k2)) == false {
+            if bd != 0 { let f: i64 = std_free(bd); }
+            let c: i64 = http_response_clear(r);
+            return false;
+          }
+          k2 = k2 + 1;
+        }
+        p = p + size;
+        if http_i_sbyte(raw, p) == 13 { p = p + 1; }
+        p = p + 1;
+      }
+    }
+    r.body_data = bd; r.body_n = bl; r.body_cap = bc;
+    return true;
+  }
+  let mut body_len: i64 = head.cl;
+  if eof_body == true { body_len = string_len(raw) - head.body_start; }
+  let mut k: i64 = 0;
+  while k < body_len {
+    if http_i_buf_push(&mut bd, &mut bl, &mut bc,
+                       http_i_sbyte(raw, head.body_start + k)) == false {
+      if bd != 0 { let f: i64 = std_free(bd); }
+      let c: i64 = http_response_clear(r);
+      return false;
+    }
+    k = k + 1;
+  }
+  r.body_data = bd; r.body_n = bl; r.body_cap = bc;
+  return true;
+}
+
+// ---- request ----
+// state block slots: 0-2 path triple, 3-5 headers triple,
+// 6-8 body triple, 9 port, 10 post, 11 use_tls
+fn http_i_req_get(req: &HttpRequest, slot: i64) -> i64 {
+  if req.state == 0 { return 0; }
+  unsafe { return load64(req.state, slot); }
+}
+fn http_i_req_set(req: &HttpRequest, slot: i64, v: i64) -> i64 {
+  if req.state == 0 { return 0 - 1; }
+  unsafe { return store64(req.state, slot, v); }
+}
+fn http_request_new() -> HttpRequest {
+  let st: i64 = std_alloc(96);
+  let req: HttpRequest = HttpRequest { state: st };
+  if st != 0 {
+    let a: i64 = http_i_req_set(&req, 9, 80);
+    let b: i64 = http_i_req_set(&req, 10, 0);
+    let c: i64 = http_i_req_set(&req, 11, 0);
+  }
+  return req;
+}
+fn http_i_triple_free(req: &HttpRequest, slot: i64) -> i64 {
+  let ptr: i64 = http_i_req_get(req, slot);
+  if ptr != 0 { let f: i64 = std_free(ptr); }
+  let a: i64 = http_i_req_set(req, slot, 0);
+  let b: i64 = http_i_req_set(req, slot + 1, 0);
+  let c: i64 = http_i_req_set(req, slot + 2, 0);
+  return 0;
+}
+fn http_request_clear(req: &mut HttpRequest) -> i64 {
+  if req.state == 0 { return 0; }
+  let a: i64 = http_i_triple_free(req, 0);
+  let b: i64 = http_i_triple_free(req, 3);
+  let c: i64 = http_i_triple_free(req, 6);
+  let d: i64 = http_i_req_set(req, 9, 80);
+  let e: i64 = http_i_req_set(req, 10, 0);
+  let f: i64 = http_i_req_set(req, 11, 0);
+  return 0;
+}
+fn http_request_free(req: &mut HttpRequest) -> i64 {
+  if req.state == 0 { return 0; }
+  let a: i64 = http_request_clear(req);
+  let f: i64 = std_free(req.state);
+  req.state = 0;
+  return 0;
+}
+impl Drop for HttpRequest {
+  fn drop(&mut self) -> i64 { return http_request_free(self); }
+}
+fn http_i_triple_set(req: &HttpRequest, slot: i64, text: &str) -> bool {
+  if req.state == 0 { return false; }
+  let mut buf: i64 = http_i_req_get(req, slot);
+  let mut len: i64 = 0;
+  let mut cap: i64 = http_i_req_get(req, slot + 2);
+  let mut i: i64 = 0;
+  while i < text.len() {
+    let mut b: i64 = 0;
+    unsafe { b = load8(str_ptr(text), i); }
+    if http_i_buf_push(&mut buf, &mut len, &mut cap, b) == false {
+      return false;
+    }
+    i = i + 1;
+  }
+  let a: i64 = http_i_req_set(req, slot, buf);
+  let b: i64 = http_i_req_set(req, slot + 1, len);
+  let c: i64 = http_i_req_set(req, slot + 2, cap);
+  return true;
+}
+fn http_request_set_path(req: &mut HttpRequest, path: &str) -> bool {
+  return http_i_triple_set(req, 0, path);
+}
+fn http_request_set_headers(req: &mut HttpRequest,
+                            headers: &str) -> bool {
+  return http_i_triple_set(req, 3, headers);
+}
+fn http_request_set_body(req: &mut HttpRequest, body: &str) -> bool {
+  return http_i_triple_set(req, 6, body);
+}
+fn http_request_set_port(req: &mut HttpRequest, port: i64) -> bool {
+  return http_i_req_set(req, 9, port) == 0;
+}
+fn http_request_set_post(req: &mut HttpRequest, post: bool) -> bool {
+  let mut v: i64 = 0;
+  if post == true { v = 1; }
+  return http_i_req_set(req, 10, v) == 0;
+}
+fn http_request_set_tls(req: &mut HttpRequest, use_tls: bool) -> bool {
+  let mut v: i64 = 0;
+  if use_tls == true { v = 1; }
+  return http_i_req_set(req, 11, v) == 0;
+}
+fn http_i_no_crlf_str(t: &str) -> bool {
+  let mut i: i64 = 0;
+  while i < t.len() {
+    let mut b: i64 = 0;
+    unsafe { b = load8(str_ptr(t), i); }
+    if b == 13 { return false; }
+    if b == 10 { return false; }
+    if b == 32 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn http_i_push_crlf(out: &mut String) -> bool {
+  if string_push_byte(out, 13) == false { return false; }
+  if string_push_byte(out, 10) == false { return false; }
+  return true;
+}
+fn http_i_push_triple(req: &HttpRequest, slot: i64,
+                      out: &mut String) -> bool {
+  let ptr: i64 = http_i_req_get(req, slot);
+  let len: i64 = http_i_req_get(req, slot + 1);
+  let mut i: i64 = 0;
+  while i < len {
+    let mut b: i64 = 0;
+    unsafe { b = load8(ptr, i); }
+    if string_push_byte(out, b) == false { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn http_i_push_i64(out: &mut String, v: i64) -> bool {
+  if v == 0 { return string_push_str(out, "0"); }
+  let mut x: i64 = v;
+  if x > 0 { x = 0 - x; }
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return false; }
+  let mut n: i64 = 0;
+  while x != 0 {
+    unsafe { let w: i64 = store8(buf, n, 48 + (0 - (x % 10))); }
+    n = n + 1;
+    x = x / 10;
+  }
+  let mut ok: bool = true;
+  if v < 0 { if string_push_byte(out, 45) == false { ok = false; } }
+  let mut i: i64 = n - 1;
+  while i >= 0 {
+    let mut b: i64 = 0;
+    unsafe { b = load8(buf, i); }
+    if string_push_byte(out, b) == false { ok = false; }
+    i = i - 1;
+  }
+  let f: i64 = std_free(buf);
+  return ok;
+}
+// Executes the request against host (dotted-quad or DNS name).
+// Fills resp; true even for HTTP error statuses.
+fn http_execute(req: &HttpRequest, host: &str,
+                resp: &mut HttpResponse) -> bool {
+  let cl0: i64 = http_response_clear(resp);
+  if req.state == 0 { return false; }
+  if host.len() == 0 { return false; }
+  if http_i_no_crlf_str(host) == false { return false; }
+  let port: i64 = http_i_req_get(req, 9);
+  if port < 1 { return false; }
+  if port > 65535 { return false; }
+  let post: i64 = http_i_req_get(req, 10);
+  let use_tls: i64 = http_i_req_get(req, 11);
+  // path validation (default "/")
+  let path_len: i64 = http_i_req_get(req, 1);
+  if path_len > 0 {
+    let mut b0: i64 = 0;
+    unsafe { b0 = load8(http_i_req_get(req, 0), 0); }
+    if b0 != 47 { return false; }
+    let mut i: i64 = 0;
+    while i < path_len {
+      let mut b: i64 = 0;
+      unsafe { b = load8(http_i_req_get(req, 0), i); }
+      if b == 13 { return false; }
+      if b == 10 { return false; }
+      if b == 32 { return false; }
+      i = i + 1;
+    }
+  }
+  // custom headers: no blank line (request-smuggling guard)
+  let hdr_len: i64 = http_i_req_get(req, 4);
+  if hdr_len > 0 {
+    let mut b0: i64 = 0;
+    unsafe { b0 = load8(http_i_req_get(req, 3), 0); }
+    if b0 == 10 { return false; }
+    if b0 == 13 { return false; }
+    let mut i: i64 = 0;
+    while i + 1 < hdr_len {
+      let mut b: i64 = 0;
+      unsafe { b = load8(http_i_req_get(req, 3), i); }
+      let mut b1: i64 = 0;
+      unsafe { b1 = load8(http_i_req_get(req, 3), i + 1); }
+      if b == 10 {
+        if b1 == 10 { return false; }
+        if b1 == 13 { return false; }
+      }
+      i = i + 1;
+    }
+  }
+  // build request text
+  let mut text: String = string_new();
+  let mut built: bool = true;
+  if post == 1 {
+    if string_push_str(&mut text, "POST ") == false { built = false; }
+  }
+  if post != 1 {
+    if string_push_str(&mut text, "GET ") == false { built = false; }
+  }
+  if path_len == 0 {
+    if string_push_str(&mut text, "/") == false { built = false; }
+  }
+  if path_len > 0 {
+    if http_i_push_triple(req, 0, &mut text) == false { built = false; }
+  }
+  if string_push_str(&mut text, " HTTP/1.1") == false { built = false; }
+  if http_i_push_crlf(&mut text) == false { built = false; }
+  if string_push_str(&mut text, "Host: ") == false { built = false; }
+  if string_push_str(&mut text, host) == false { built = false; }
+  let mut default_port: i64 = 80;
+  if use_tls == 1 { default_port = 443; }
+  if port != default_port {
+    if string_push_byte(&mut text, 58) == false { built = false; }
+    if http_i_push_i64(&mut text, port) == false { built = false; }
+  }
+  if http_i_push_crlf(&mut text) == false { built = false; }
+  if string_push_str(&mut text, "Connection: close") == false { built = false; }
+  if http_i_push_crlf(&mut text) == false { built = false; }
+  if string_push_str(&mut text, "Accept: */*") == false { built = false; }
+  if http_i_push_crlf(&mut text) == false { built = false; }
+  if hdr_len > 0 {
+    if http_i_push_triple(req, 3, &mut text) == false { built = false; }
+    let mut last: i64 = 0;
+    unsafe { last = load8(http_i_req_get(req, 3), hdr_len - 1); }
+    if last != 10 {
+      if http_i_push_crlf(&mut text) == false { built = false; }
+    }
+  }
+  if post == 1 {
+    if string_push_str(&mut text, "Content-Length: ") == false { built = false; }
+    if http_i_push_i64(&mut text, http_i_req_get(req, 7)) == false { built = false; }
+    if http_i_push_crlf(&mut text) == false { built = false; }
+  }
+  if http_i_push_crlf(&mut text) == false { built = false; }
+  if post == 1 {
+    if http_i_push_triple(req, 6, &mut text) == false { built = false; }
+  }
+  if built == false { return false; }
+  // transport
+  let mut raw: String = string_new();
+  let mut transport_ok: bool = false;
+  if use_tls == 1 {
+    let mut client: TlsClient = tls_client_new();
+    if tls_connect_host(&mut client, host, port) == true {
+      let sent: Result<i64, i64> = tls_send_bytes(&client, &text);
+      let mut send_ok: bool = false;
+      match sent {
+        Ok(n) => { send_ok = true; },
+        Err(e) => { send_ok = false; }
+      }
+      if send_ok == true {
+        transport_ok = true;
+        let mut done: bool = false;
+        while done == false {
+          let mut head: HttpHead = http_i_head_new(0);
+          let ast: i64 = http_i_analyze(&raw, &mut head);
+          if head.state == 1 { done = true; }
+          if head.state == 0 - 1 { done = true; transport_ok = false; }
+          if string_len(&raw) > 16777216 { done = true; transport_ok = false; }
+          if done == false {
+            let got: Result<i64, i64> = tls_recv(&mut client, &mut raw, 16384);
+            match got {
+              Ok(n) => { if n <= 0 { done = true; } },
+              Err(e) => { done = true; }
+            }
+          }
+        }
+      }
+      let cc: bool = tls_close(&mut client);
+    }
+  }
+  if use_tls != 1 {
+    let mut addr: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+    let mut resolved: bool = dns_parse_ipv4(host, &mut addr);
+    if resolved == false { resolved = dns_resolve_a(host, &mut addr); }
+    if resolved == true {
+      let mut stream: TcpStream = tcp_stream_new();
+      if tcp_connect(&mut stream, addr.a, addr.b, addr.c, addr.d,
+                     port) == true {
+        let sent: Result<i64, i64> = tcp_send_bytes(&stream, &text);
+        let mut send_ok: bool = false;
+        match sent {
+          Ok(n) => { send_ok = true; },
+          Err(e) => { send_ok = false; }
+        }
+        if send_ok == true {
+          transport_ok = true;
+          let mut done: bool = false;
+          while done == false {
+            let mut head: HttpHead = http_i_head_new(0);
+          let ast: i64 = http_i_analyze(&raw, &mut head);
+            if head.state == 1 { done = true; }
+            if head.state == 0 - 1 { done = true; transport_ok = false; }
+            if string_len(&raw) > 16777216 { done = true; transport_ok = false; }
+            if done == false {
+              let got: Result<i64, i64> = tcp_recv(&stream, &mut raw, 16384);
+              match got {
+                Ok(n) => { if n <= 0 { done = true; } },
+                Err(e) => { done = true; }
+              }
+            }
+          }
+        }
+        let cc: bool = tcp_close_stream(&mut stream);
+      }
+    }
+  }
+  if transport_ok == false { return false; }
+  if string_len(&raw) == 0 { return false; }
+  return http_parse_response(resp, &raw);
+}
+// Convenience GET forms (no custom headers/body).
+fn http_get(host: &str, port: i64, path: &str,
+            resp: &mut HttpResponse) -> bool {
+  let mut req: HttpRequest = http_request_new();
+  let a: bool = http_request_set_port(&mut req, port);
+  if http_request_set_path(&mut req, path) == false { return false; }
+  return http_execute(&req, host, resp);
+}
+fn https_get(host: &str, port: i64, path: &str,
+             resp: &mut HttpResponse) -> bool {
+  let mut req: HttpRequest = http_request_new();
+  let a: bool = http_request_set_port(&mut req, port);
+  let b: bool = http_request_set_tls(&mut req, true);
+  if http_request_set_path(&mut req, path) == false { return false; }
+  return http_execute(&req, host, resp);
+}
+
+// ---- Bangla API (1:1:1 wrappers over the EN core) ----
+কাঠামো এইচটিটিপি_উত্তর { গোপন status: সংখ্যা, গোপন head_data: সংখ্যা,
+  গোপন head_n: সংখ্যা, গোপন head_cap: সংখ্যা, গোপন body_data: সংখ্যা,
+  গোপন body_n: সংখ্যা, গোপন body_cap: সংখ্যা }
+কাঠামো এইচটিটিপি_অনুরোধ { গোপন state: সংখ্যা }
+কাজ http_bn_resp_tmp(r: &এইচটিটিপি_উত্তর) -> HttpResponse {
+  ফেরত HttpResponse { status: r.status, head_data: r.head_data,
+    head_n: r.head_n, head_cap: r.head_cap, body_data: r.body_data,
+    body_n: r.body_n, body_cap: r.body_cap };
+}
+কাজ http_bn_resp_back(r: &বদলানো এইচটিটিপি_উত্তর, tmp: &HttpResponse) -> সংখ্যা {
+  r.status = tmp.status; r.head_data = tmp.head_data;
+  r.head_n = tmp.head_n; r.head_cap = tmp.head_cap;
+  r.body_data = tmp.body_data; r.body_n = tmp.body_n;
+  r.body_cap = tmp.body_cap;
+  ফেরত 0;
+}
+কাজ http_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < নিজলেখা_দৈর্ঘ্য(s) {
+    ধরো ob: বিকল্প<সংখ্যা> = নিজলেখা_বাইট(s, i);
+    মেলাও ob {
+      কিছু(b) => { যদি string_push_byte(out, b) == মিথ্যা { ফেরত মিথ্যা; } },
+      নেই => { ফেরত মিথ্যা; }
+    }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+কাজ http_bn_from_en(s: &String, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < string_len(s) {
+    ধরো ob: বিকল্প<সংখ্যা> = string_byte(s, i);
+    মেলাও ob {
+      কিছু(b) => { যদি বাইট_যোগ(out, b) == মিথ্যা { ফেরত মিথ্যা; } },
+      নেই => { ফেরত মিথ্যা; }
+    }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+কাজ এইচটিটিপি_উত্তর_নতুন() -> এইচটিটিপি_উত্তর {
+  ফেরত এইচটিটিপি_উত্তর { status: 0, head_data: 0, head_n: 0,
+    head_cap: 0, body_data: 0, body_n: 0, body_cap: 0 };
+}
+কাজ এইচটিটিপি_উত্তর_খালি(r: &বদলানো এইচটিটিপি_উত্তর) -> সংখ্যা {
+  ধরো বদলানো tmp: HttpResponse = http_bn_resp_tmp(r);
+  ধরো x: সংখ্যা = http_response_clear(&বদলানো tmp);
+  ধরো b: সংখ্যা = http_bn_resp_back(r, &tmp);
+  ভুলে_যাও(tmp);
+  ফেরত x;
+}
+কাজ এইচটিটিপি_উত্তর_মুক্ত(r: &বদলানো এইচটিটিপি_উত্তর) -> সংখ্যা {
+  ফেরত এইচটিটিপি_উত্তর_খালি(r);
+}
+কাজ এইচটিটিপি_অবস্থা(r: &এইচটিটিপি_উত্তর) -> সংখ্যা { ফেরত r.status; }
+কাজ এইচটিটিপি_দেহের_দৈর্ঘ্য(r: &এইচটিটিপি_উত্তর) -> সংখ্যা { ফেরত r.body_n; }
+কাজ এইচটিটিপি_দেহ(r: &এইচটিটিপি_উত্তর, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো tmp: HttpResponse = http_bn_resp_tmp(r);
+  ধরো বদলানো en_s: String = string_new();
+  ধরো ok: বুল = http_body(&tmp, &বদলানো en_s);
+  ভুলে_যাও(tmp);
+  যদি ok == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত http_bn_from_en(&en_s, out);
+}
+কাজ এইচটিটিপি_শিরোনাম(r: &এইচটিটিপি_উত্তর, name: &লেখা, out: &বদলানো নিজলেখা) -> বুল {
+  ধরো বদলানো tmp: HttpResponse = http_bn_resp_tmp(r);
+  ধরো বদলানো en_s: String = string_new();
+  ধরো ok: বুল = http_header(&tmp, name, &বদলানো en_s);
+  ভুলে_যাও(tmp);
+  যদি ok == মিথ্যা { ফেরত মিথ্যা; }
+  ফেরত http_bn_from_en(&en_s, out);
+}
+কাজ এইচটিটিপি_উত্তর_পড়ো(r: &বদলানো এইচটিটিপি_উত্তর, raw: &নিজলেখা) -> বুল {
+  ধরো বদলানো en_s: String = string_new();
+  যদি http_bn_to_en(raw, &বদলানো en_s) == মিথ্যা { ফেরত মিথ্যা; }
+  ধরো বদলানো tmp: HttpResponse = http_bn_resp_tmp(r);
+  ধরো ok: বুল = http_parse_response(&বদলানো tmp, &en_s);
+  ধরো b: সংখ্যা = http_bn_resp_back(r, &tmp);
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_অনুরোধ_নতুন() -> এইচটিটিপি_অনুরোধ {
+  ধরো বদলানো tmp: HttpRequest = http_request_new();
+  ধরো st: সংখ্যা = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত এইচটিটিপি_অনুরোধ { state: st };
+}
+কাজ এইচটিটিপি_অনুরোধ_খালি(req: &বদলানো এইচটিটিপি_অনুরোধ) -> সংখ্যা {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো x: সংখ্যা = http_request_clear(&বদলানো tmp);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত x;
+}
+কাজ এইচটিটিপি_অনুরোধ_মুক্ত(req: &বদলানো এইচটিটিপি_অনুরোধ) -> সংখ্যা {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো x: সংখ্যা = http_request_free(&বদলানো tmp);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত x;
+}
+কাজ এইচটিটিপি_পথ_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: &লেখা) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_path(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_শিরোনাম_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: &লেখা) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_headers(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_দেহ_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: &লেখা) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_body(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_পোর্ট_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_port(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_পোস্ট_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: বুল) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_post(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_টিএলএস_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: বুল) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_tls(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_চালাও(req: &এইচটিটিপি_অনুরোধ, host: &লেখা, resp: &বদলানো এইচটিটিপি_উত্তর) -> বুল {
+  ধরো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো বদলানো rtmp: HttpResponse = http_bn_resp_tmp(resp);
+  ধরো ok: বুল = http_execute(&tmp, host, &বদলানো rtmp);
+  ধরো b: সংখ্যা = http_bn_resp_back(resp, &rtmp);
+  ভুলে_যাও(tmp);
+  ভুলে_যাও(rtmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপি_পাও(host: &লেখা, port: সংখ্যা, path: &লেখা, resp: &বদলানো এইচটিটিপি_উত্তর) -> বুল {
+  ধরো বদলানো rtmp: HttpResponse = http_bn_resp_tmp(resp);
+  ধরো ok: বুল = http_get(host, port, path, &বদলানো rtmp);
+  ধরো b: সংখ্যা = http_bn_resp_back(resp, &rtmp);
+  ভুলে_যাও(rtmp);
+  ফেরত ok;
+}
+কাজ এইচটিটিপিএস_পাও(host: &লেখা, port: সংখ্যা, path: &লেখা, resp: &বদলানো এইচটিটিপি_উত্তর) -> বুল {
+  ধরো বদলানো rtmp: HttpResponse = http_bn_resp_tmp(resp);
+  ধরো ok: বুল = https_get(host, port, path, &বদলানো rtmp);
+  ধরো b: সংখ্যা = http_bn_resp_back(resp, &rtmp);
+  ভুলে_যাও(rtmp);
+  ফেরত ok;
+}
+বাস্তবায়ন ফেলেদাও জন্য এইচটিটিপি_উত্তর {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ফেরত এইচটিটিপি_উত্তর_খালি(আমি); }
+}
+বাস্তবায়ন ফেলেদাও জন্য এইচটিটিপি_অনুরোধ {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ফেরত এইচটিটিপি_অনুরোধ_মুক্ত(আমি); }
+}
+
+// ---- Banglish API (1:1:1 wrappers over the EN core) ----
+kathamo http_uttor { gopon status: songkhya, gopon head_data: songkhya,
+  gopon head_n: songkhya, gopon head_cap: songkhya,
+  gopon body_data: songkhya, gopon body_n: songkhya,
+  gopon body_cap: songkhya }
+kathamo http_onurodh { gopon state: songkhya }
+kaj http_bl_resp_tmp(r: &http_uttor) -> HttpResponse {
+  ferot HttpResponse { status: r.status, head_data: r.head_data,
+    head_n: r.head_n, head_cap: r.head_cap, body_data: r.body_data,
+    body_n: r.body_n, body_cap: r.body_cap };
+}
+kaj http_bl_resp_back(r: &bodlano http_uttor, tmp: &HttpResponse) -> songkhya {
+  r.status = tmp.status; r.head_data = tmp.head_data;
+  r.head_n = tmp.head_n; r.head_cap = tmp.head_cap;
+  r.body_data = tmp.body_data; r.body_n = tmp.body_n;
+  r.body_cap = tmp.body_cap;
+  ferot 0;
+}
+kaj http_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < nijlekha_doirgho(s) {
+    dhoro ob: bikolpo<songkhya> = nijlekha_bait(s, i);
+    milao ob {
+      kichu(b) => { jodi string_push_byte(out, b) == mittha { ferot mittha; } },
+      nei => { ferot mittha; }
+    }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj http_bl_from_en(s: &String, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < string_len(s) {
+    dhoro ob: bikolpo<songkhya> = string_byte(s, i);
+    milao ob {
+      kichu(b) => { jodi bait_jog(out, b) == mittha { ferot mittha; } },
+      nei => { ferot mittha; }
+    }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+kaj http_uttor_notun() -> http_uttor {
+  ferot http_uttor { status: 0, head_data: 0, head_n: 0,
+    head_cap: 0, body_data: 0, body_n: 0, body_cap: 0 };
+}
+kaj http_uttor_khali(r: &bodlano http_uttor) -> songkhya {
+  dhoro bodlano tmp: HttpResponse = http_bl_resp_tmp(r);
+  dhoro x: songkhya = http_response_clear(&bodlano tmp);
+  dhoro b: songkhya = http_bl_resp_back(r, &tmp);
+  bhule_jao(tmp);
+  ferot x;
+}
+kaj http_uttor_mukto(r: &bodlano http_uttor) -> songkhya {
+  ferot http_uttor_khali(r);
+}
+kaj http_obostha(r: &http_uttor) -> songkhya { ferot r.status; }
+kaj http_deher_doirgho(r: &http_uttor) -> songkhya { ferot r.body_n; }
+kaj http_deho(r: &http_uttor, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano tmp: HttpResponse = http_bl_resp_tmp(r);
+  dhoro bodlano en_s: String = string_new();
+  dhoro ok: bul = http_body(&tmp, &bodlano en_s);
+  bhule_jao(tmp);
+  jodi ok == mittha { ferot mittha; }
+  ferot http_bl_from_en(&en_s, out);
+}
+kaj http_shironam(r: &http_uttor, name: &lekha, out: &bodlano nijlekha) -> bul {
+  dhoro bodlano tmp: HttpResponse = http_bl_resp_tmp(r);
+  dhoro bodlano en_s: String = string_new();
+  dhoro ok: bul = http_header(&tmp, name, &bodlano en_s);
+  bhule_jao(tmp);
+  jodi ok == mittha { ferot mittha; }
+  ferot http_bl_from_en(&en_s, out);
+}
+kaj http_uttor_poro(r: &bodlano http_uttor, raw: &nijlekha) -> bul {
+  dhoro bodlano en_s: String = string_new();
+  jodi http_bl_to_en(raw, &bodlano en_s) == mittha { ferot mittha; }
+  dhoro bodlano tmp: HttpResponse = http_bl_resp_tmp(r);
+  dhoro ok: bul = http_parse_response(&bodlano tmp, &en_s);
+  dhoro b: songkhya = http_bl_resp_back(r, &tmp);
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_onurodh_notun() -> http_onurodh {
+  dhoro bodlano tmp: HttpRequest = http_request_new();
+  dhoro st: songkhya = tmp.state;
+  bhule_jao(tmp);
+  ferot http_onurodh { state: st };
+}
+kaj http_onurodh_khali(req: &bodlano http_onurodh) -> songkhya {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro x: songkhya = http_request_clear(&bodlano tmp);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot x;
+}
+kaj http_onurodh_mukto(req: &bodlano http_onurodh) -> songkhya {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro x: songkhya = http_request_free(&bodlano tmp);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot x;
+}
+kaj http_poth_boshao(req: &bodlano http_onurodh, v: &lekha) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_path(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_shironam_boshao(req: &bodlano http_onurodh, v: &lekha) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_headers(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_deho_boshao(req: &bodlano http_onurodh, v: &lekha) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_body(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_port_boshao(req: &bodlano http_onurodh, v: songkhya) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_port(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_post_boshao(req: &bodlano http_onurodh, v: bul) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_post(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_tls_boshao(req: &bodlano http_onurodh, v: bul) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_tls(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_chalao(req: &http_onurodh, host: &lekha, resp: &bodlano http_uttor) -> bul {
+  dhoro tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro bodlano rtmp: HttpResponse = http_bl_resp_tmp(resp);
+  dhoro ok: bul = http_execute(&tmp, host, &bodlano rtmp);
+  dhoro b: songkhya = http_bl_resp_back(resp, &rtmp);
+  bhule_jao(tmp);
+  bhule_jao(rtmp);
+  ferot ok;
+}
+kaj http_pao(host: &lekha, port: songkhya, path: &lekha, resp: &bodlano http_uttor) -> bul {
+  dhoro bodlano rtmp: HttpResponse = http_bl_resp_tmp(resp);
+  dhoro ok: bul = http_get(host, port, path, &bodlano rtmp);
+  dhoro b: songkhya = http_bl_resp_back(resp, &rtmp);
+  bhule_jao(rtmp);
+  ferot ok;
+}
+kaj https_pao(host: &lekha, port: songkhya, path: &lekha, resp: &bodlano http_uttor) -> bul {
+  dhoro bodlano rtmp: HttpResponse = http_bl_resp_tmp(resp);
+  dhoro ok: bul = https_get(host, port, path, &bodlano rtmp);
+  dhoro b: songkhya = http_bl_resp_back(resp, &rtmp);
+  bhule_jao(rtmp);
+  ferot ok;
+}
+bastobayon FeleDao jonno http_uttor {
+  kaj fele_dao(&bodlano ami) -> songkhya { ferot http_uttor_khali(ami); }
+}
+bastobayon FeleDao jonno http_onurodh {
+  kaj fele_dao(&bodlano ami) -> songkhya { ferot http_onurodh_mukto(ami); }
+}

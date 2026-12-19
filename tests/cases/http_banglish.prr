@@ -1,0 +1,113 @@
+byabohar std;
+// HTTP client: raw response parsing (Content-Length, chunked,
+// interim 1xx, malformed) + loopback server thread serving
+// Binance-shaped replies for GET (custom headers), POST and
+// the http_get convenience form. No external network.
+// Note: Pirbaba literals have no \r escape, so canned replies
+// use LF line endings (the parser accepts both) and the
+// client itself emits CRLF.
+kaj serve_one(l: &tcp_shrota, resp: &lekha) -> songkhya {
+  dhoro bodlano s: tcp_dhara = tcp_dhara_notun();
+  jodi tcp_grohon(l, &bodlano s) == mittha { ferot 3; }
+  dhoro bodlano req: nijlekha = nijlekha_notun();
+  dhoro bodlano done: songkhya = 0;
+  jotokkhon done == 0 {
+    dhoro r: folafol<songkhya, songkhya> = tcp_nao(&s, &bodlano req, 4096);
+    milao r { thik(n) => { jodi n <= 0 { done = 1; } } bhul(e) => { done = 1; } }
+    jodi nijlekha_doirgho(&req) >= 20 { done = 1; }
+  }
+  dhoro sent: folafol<songkhya, songkhya> = tcp_pathao(&s, resp);
+  milao sent { thik(n) => { } bhul(e) => { ferot 4; } }
+  dhoro c1: bul = tcp_dhara_bondho(&bodlano s);
+  ferot 0;
+}
+kaj server(c: &channel) -> songkhya {
+  dhoro bodlano l: tcp_shrota = tcp_shrota_notun();
+  jodi tcp_shono(&bodlano l, 0) == mittha { ferot 1; }
+  dhoro port: songkhya = tcp_port_bl(&l);
+  jodi channel_pathao(c, port) == mittha { ferot 2; }
+  dhoro a: songkhya = serve_one(&l, "HTTP/1.1 200 OK\nContent-Type: application/json\nTransfer-Encoding: chunked\nX-MBX-USED-WEIGHT-1M: 1\n\n20\n{\"symbol\":\"BTCUSDT\",\"price\":\"1\"}\n0\n\n");
+  jodi a != 0 { ferot a; }
+  dhoro b: songkhya = serve_one(&l, "HTTP/1.1 201 Created\nContent-Length: 15\n\n{\"orderId\":123}");
+  jodi b != 0 { ferot b; }
+  dhoro d: songkhya = serve_one(&l, "HTTP/1.1 200 OK\nContent-Length: 2\n\n{}");
+  jodi d != 0 { ferot d; }
+  dhoro c2: bul = tcp_shrota_bondho(&bodlano l);
+  ferot 7;
+}
+kaj mul() -> songkhya {
+  // raw parse: Content-Length, case-insensitive header, trim
+  dhoro bodlano raw: nijlekha = nijlekha_notun();
+  dhoro a: bul = lekha_jog(&bodlano raw, "HTTP/1.1 418 Teapot\nContent-Length: 2\nX-Test:  hello \n\n{}extra");
+  dhoro bodlano resp: http_uttor = http_uttor_notun();
+  jodi http_uttor_poro(&bodlano resp, &raw) == mittha { ferot 1; }
+  jodi http_obostha(&resp) != 418 { ferot 2; }
+  jodi http_deher_doirgho(&resp) != 2 { ferot 3; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  jodi http_shironam(&resp, "x-test", &bodlano s) == mittha { ferot 4; }
+  jodi lekha_mil(&s, "hello") == mittha { ferot 5; }
+  jodi http_shironam(&resp, "x-absent", &bodlano s) == sotto { ferot 6; }
+  // raw parse: chunked with extension + trailer, interim 100
+  dhoro c0: songkhya = nijlekha_khali(&bodlano raw);
+  dhoro a2: bul = lekha_jog(&bodlano raw, "HTTP/1.1 100 Continue\n\nHTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\n5;ext=1\nhello\n6\n world\n0\nX-Trailer: t\n\n");
+  jodi http_uttor_poro(&bodlano resp, &raw) == mittha { ferot 7; }
+  jodi http_obostha(&resp) != 200 { ferot 8; }
+  dhoro c1: songkhya = nijlekha_khali(&bodlano s);
+  jodi http_deho(&resp, &bodlano s) == mittha { ferot 9; }
+  jodi lekha_mil(&s, "hello world") == mittha { ferot 10; }
+  // malformed / truncated raw responses rejected
+  dhoro c2: songkhya = nijlekha_khali(&bodlano raw);
+  dhoro a3: bul = lekha_jog(&bodlano raw, "GARBAGE\n\n{}");
+  jodi http_uttor_poro(&bodlano resp, &raw) == sotto { ferot 11; }
+  dhoro c3: songkhya = nijlekha_khali(&bodlano raw);
+  dhoro a4: bul = lekha_jog(&bodlano raw, "HTTP/1.1 200 OK\nContent-Length: 10\n\n{}");
+  jodi http_uttor_poro(&bodlano resp, &raw) == sotto { ferot 12; }
+  dhoro c4: songkhya = nijlekha_khali(&bodlano raw);
+  dhoro a5: bul = lekha_jog(&bodlano raw, "HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\nzz\nhello\n0\n\n");
+  jodi http_uttor_poro(&bodlano resp, &raw) == sotto { ferot 13; }
+  // loopback: GET with custom header, chunked Binance reply
+  dhoro bodlano ch: channel = channel_notun();
+  jodi channel_shuru(&bodlano ch, 4) == mittha { ferot 14; }
+  dhoro bodlano t: suta = suta_moro(suta_chalu(server, &ch));
+  dhoro op: bikolpo<songkhya> = channel_nao(&ch);
+  dhoro bodlano port: songkhya = 0;
+  milao op { kichu(v) => { port = v; } nei => { ferot 15; } }
+  dhoro bodlano req: http_onurodh = http_onurodh_notun();
+  dhoro s1: bul = http_port_boshao(&bodlano req, port);
+  dhoro s2: bul = http_poth_boshao(&bodlano req, "/api/v3/ticker/price?symbol=BTCUSDT");
+  dhoro s3: bul = http_shironam_boshao(&bodlano req, "X-MBX-APIKEY: testkey\n");
+  jodi http_chalao(&req, "127.0.0.1", &bodlano resp) == mittha { ferot 16; }
+  jodi http_obostha(&resp) != 200 { ferot 17; }
+  dhoro c5: songkhya = nijlekha_khali(&bodlano s);
+  jodi http_deho(&resp, &bodlano s) == mittha { ferot 18; }
+  jodi lekha_mil(&s, "{\"symbol\":\"BTCUSDT\",\"price\":\"1\"}") == mittha { ferot 19; }
+  dhoro c6: songkhya = nijlekha_khali(&bodlano s);
+  jodi http_shironam(&resp, "x-mbx-used-weight-1m", &bodlano s) == mittha { ferot 20; }
+  jodi lekha_mil(&s, "1") == mittha { ferot 21; }
+  // body feeds the JSON parser directly
+  dhoro c7: songkhya = nijlekha_khali(&bodlano s);
+  jodi http_deho(&resp, &bodlano s) == mittha { ferot 22; }
+  dhoro bodlano j: jeson = jeson_notun();
+  jodi jeson_nijlekha_poro(&bodlano j, &s) == mittha { ferot 23; }
+  dhoro c8: songkhya = nijlekha_khali(&bodlano s);
+  jodi jeson_lekha_nao(&j, jeson_nao(&j, jeson_mul(&j), "symbol"), &bodlano s) == mittha { ferot 24; }
+  jodi lekha_mil(&s, "BTCUSDT") == mittha { ferot 25; }
+  // POST with body, Content-Length reply
+  dhoro s4: bul = http_post_boshao(&bodlano req, sotto);
+  dhoro s5: bul = http_poth_boshao(&bodlano req, "/api/v3/order");
+  dhoro s6: bul = http_deho_boshao(&bodlano req, "symbol=BTCUSDT&side=BUY");
+  jodi http_chalao(&req, "127.0.0.1", &bodlano resp) == mittha { ferot 26; }
+  jodi http_obostha(&resp) != 201 { ferot 27; }
+  dhoro c9: songkhya = nijlekha_khali(&bodlano s);
+  jodi http_deho(&resp, &bodlano s) == mittha { ferot 28; }
+  jodi lekha_mil(&s, "{\"orderId\":123}") == mittha { ferot 29; }
+  // convenience GET, no custom headers
+  jodi http_pao("127.0.0.1", port, "/api/v3/ping", &bodlano resp) == mittha { ferot 30; }
+  jodi http_obostha(&resp) != 200 { ferot 31; }
+  dhoro c10: songkhya = nijlekha_khali(&bodlano s);
+  jodi http_deho(&resp, &bodlano s) == mittha { ferot 32; }
+  jodi lekha_mil(&s, "{}") == mittha { ferot 33; }
+  dhoro oj: bikolpo<songkhya> = suta_jogdan(&bodlano t);
+  milao oj { kichu(v) => { jodi v != 7 { ferot 34; } } nei => { ferot 35; } }
+  ferot 42;
+}
