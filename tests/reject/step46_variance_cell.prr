@@ -1,0 +1,3 @@
+use std;
+fn f<'a, 'b: 'a>(a: &'a Cell<i64>) -> i64 { let r: &'b Cell<i64> = a; return cell_get::<i64>(r); }
+fn main() -> i64 { let c: Cell<i64> = cell_new::<i64>(42); return f(&c); }

@@ -340,6 +340,59 @@ Checked in **both** compilers, diagnostics trilingual with
   does not unwind drops; Vec/Map drop frees the buffer, elements
   are not dropped; Thread drop detaches, Channel drop closes but
   does not free the buffer.
+- Lifetimes, variance, auto traits, Pin, drop check (step46d):
+  references may be stored in struct fields, enum/Option/Result
+  payloads and generic arguments (`struct Ref<'a> { r: &'a i64 }`,
+  `enum E<'a>`, `struct W<'a, T>`; use `Ref<'a>`, elided `Ref`, or
+  `W<i64>`). Functions take up to two lifetimes with inline bounds
+  (`fn pick<'a: 'b, 'b>(...)`) or a trailing where clause
+  (`where 'a: 'b, T: Send`, যেখানে/jekhane); mixed
+  `fn f<'a, T>` / `fn f<T, 'a>` and `&'a self` / `&'a mut self`
+  receivers work. Elision: a `&self`/`&mut self` receiver plus other
+  reference parameters and an elided reference return ties the
+  return to `self`; otherwise an elided return needs exactly one
+  reference parameter. Outlives bounds are solved transitively
+  (origin subset/outlives, Polonius-style but not machine-checked
+  and not full Polonius): the actual returned origin must outlive
+  the declared return lifetime. Variance is checked on let/assign
+  of a bare holder into a lifetime-annotated destination:
+  `&T`/`PhantomData<T>` covariant, `&mut T`/`Cell<T>` invariant,
+  `PhantomFn<T>` contravariant, composed through generic fields.
+  `Send`/`Sync`/`Unpin` (পাঠানো/মিলিয়ে/পিন_খোলা,
+  pathano/miliye/pin_khola) are compiler-derived auto traits
+  (redeclaring them is an error), usable as generic bounds
+  `T: Send` etc., derived recursively from fields: raw pointers
+  are neither Send nor Sync, `Cell<T>` is Send but never Sync,
+  `&T` is Send/Sync iff `T: Sync`, `&mut T` iff `T: Send`,
+  Atomic/Mutex/Channel are Send+Sync. `std/safety.prr` adds
+  `Pin<P>`/`pin`/`পিন`, `PhantomData`/`chhaya_data`/`ছায়াডেটা`,
+  `PhantomFn`/`chhaya_kaj`/`ছায়াকাজ`,
+  `PhantomPinned`/`chhaya_pin`/`ছায়াপিন` (makes its owner
+  !Unpin) and `Cell<T>`/`ghor`/`ঘর` (one-word T), all 1:1:1.
+  Moving out of a Pin (`*pin_var`) is an error; `pin_get_mut`
+  (পিন_বদলানো/pin_bodlano, explicit turbofish) requires
+  `T: Unpin`; `Pin<Box>` pins the i64 Box (no `Pin<Box<T>>` for
+  arbitrary T yet). Drop check: storing a borrow of a deeper-scope
+  local into an outer owner, or of a later-declared local into a
+  droppable owner, is an error. Generic `fn id<T>(r: &mut T) ->
+  &mut T` returns work. Limits: at most two lifetimes per
+  fn/decl, one tracked lifetime per variable, call-site and
+  return-statement lifetime variance unchecked, drop check does
+  not apply inside inline/generic bodies, mutating a referent
+  while a `Pin<&mut T>` of it is live is not tracked, generic
+  template lifetime scope (names + outlives edges) is saved per
+  template and restored at instantiation. Interaction limits
+  (step46 merge): tuple elements cannot be references
+  (`(i64, &i64)` rejects in both compilers), an `&[T; N]` field
+  does not infer from `&arr` in a struct literal, generic type
+  inference still excludes the step46b scalars/tuple/slice
+  (the auto traits classify them Send/Sync/Unpin, but
+  `fn id<T>(x: T)` will not instantiate at `u8`/tuple/slice),
+  `thread_spawn` workers still take only i64/bool/f64 or `&T`
+  with `T: Sync` (u8/tuple workers reject), and
+  `Pin<&mut (tuple)>` rejects; `&[T]` is covariant and
+  `&mut [T]` invariant in its lifetime, as are `&[T; N]` /
+  `&mut [T; N]`.
 - Bounds: array indexing checked (§2); `vec_at` traps out of bounds.
 - Arithmetic traps, never wraps silently: `+ - *` overflow, negation
   of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
@@ -352,19 +405,23 @@ joins are CFG-shaped (step37), loan liveness is a structured CFG
 may-analysis (step44: conditional-borrow and dead-before-loop
 cases accept, use-after-branch and loop back-edge still reject),
 and disjoint top-level field borrows (`&p.x` + `&mut p.y`) accept
-(step44). It is still not Polonius: no origin subset/outlives
-solving, conservative textual fallback for structural surprise /
-later same-name shadows / inline expansion / defer re-parse, a
-demotion gate that keeps loop-declared holders live inside loops,
-nested-field granularity is top-level only, and holder targets
-cap at 4 (overflow leaks borrow counts conservatively). Loop-carried check is literal: move-then-`break`
+(step44). Step46d adds origin subset/outlives solving over the
+holder-target origin sets (transitive outlives closure, actual
+returned origin validated) and loop-borrow pre-demotion (the
+step44 demotion gate and its stale-sync miscompile are gone;
+loop-declared holders release normally). It is still not full
+Polonius and not machine-checked: conservative textual fallback
+for structural surprise / later same-name shadows / inline
+expansion / defer re-parse, nested-field granularity is top-level
+only, and holder targets cap at 4 (overflow leaks borrow counts
+conservatively). Loop-carried check is literal: move-then-`break`
 without revive rejects even if the break is unconditional.
 Partial-move mask is top-level-field only (parenthesised/call-arg/
 array-element field moves unmarked; through `&Struct` owner only
-the droppable check applies). Dangling check covers let/assign/
-field-assign holders, not a borrow stored via struct-literal/ctor
-into a pre-existing outer owner. Pinning covers earlier holder
-args only (`f(&mut x, r)` order slips).
+the droppable check applies). Dangling/drop check covers
+let/assign/field-assign/struct-literal/ctor/return storing
+(step46d), but not inside inline/generic bodies. Pinning covers
+earlier holder args only (`f(&mut x, r)` order slips).
 Std owner
 fields are `priv` since step35, so safe code cannot forge
 Vec/Map/Box/String/Thread/Mutex/Channel/Tcp* by writing fields;
@@ -430,9 +487,13 @@ recv/close, all names 1:1:1; no DNS/TLS/UDP/async).
 
 ## 8. Threads
 
-`thread_spawn(worker, arg)` is a compiler form with a basic Send/Sync
-check: worker must be a safe
-`fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64` defined before use.
+`thread_spawn(worker, arg)` is a compiler form with a derived
+Send/Sync check (step46d): worker must be a safe fn defined before
+use whose single parameter is a scalar (i64/bool/f64), `&T` where
+`T: Sync` (so `&Atomic`, `&Mutex`, `&Channel`, `&i64` and
+`&SyncStruct` accept; `&Cell<T>` and structs holding raw pointers
+or Cells reject), returning i64. `&mut T` and raw-pointer
+parameters reject (no scoped threads).
 `std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex,
 1 MiB stack), Atomic (seq-cst intent on x86-64), futex Mutex,
 bounded MPMC i64 Channel (blocks full/empty, close wakes both,
@@ -591,7 +652,7 @@ Error classes: syntax, type, mut, borrow, unknown name, bounds,
 unsafe, use-of-moved, trait/impl/method, thread Send/Sync,
 nesting-too-deep, literal-out-of-range, macro, attribute/cfg,
 const, visibility/use, derive, preprocessor-output-too-large
-(step46). The compiler must never
+(step46), lifetime, Send/Sync bound, Pin, drop-check (step46d). The compiler must never
 crash, hang, or trap on any input: exit 0 or 1 only — enforced by
 the fuzz gate (§11). Runtime traps exit 101.
 

@@ -1,4 +1,4 @@
-# Pirbaba soundness model (step44)
+# Pirbaba soundness model (step46)
 
 This document states what the two compilers (stage0 assembly,
 stage1 Pirbaba) actually enforce, the invariants the checks rest
@@ -170,3 +170,53 @@ A change to the rules above is done only when, in both compilers:
 Test counts are evidence of coverage, not proof by themselves.
 Remaining 1.0 gate items and non-claims live in GATE_1_0.md;
 language surface and limits live in LANGUAGE.md.
+
+## 7. Lifetimes, variance, auto traits, Pin, drop check (step46d)
+
+- Origin model: holder target sets (≤4, CFG-joined, step37/44)
+  are the origin sets. Step46 adds explicit lifetime parameters
+  (≤2 per fn/decl, struct/enum/generic decls, `&'a self`), inline
+  and `where` outlives bounds solved by transitive closure, the
+  `&self`+other-refs elision rule, and validation that the actual
+  returned origin outlives the declared return lifetime. This is
+  Polonius-style subset/outlives solving over those origin sets,
+  not full Polonius and not machine-checked. Loop-borrowed
+  variables are pre-demoted to their shadow slot at declaration,
+  removing the step44 demotion gate and its stale-sync miscompile
+  (`&mut` in a loop now accumulates correctly).
+- Variance (let/assign of a bare holder into a lifetime-annotated
+  destination): `&T` and `PhantomData<T>` covariant, `&mut T` and
+  `Cell<T>` invariant, `PhantomFn<T>` contravariant, composed
+  through generic struct/enum fields. One tracked lifetime per
+  variable/annotation; call-site argument and return-statement
+  lifetime variance are unchecked.
+- Send/Sync/Unpin are derived recursively from fields in both
+  compilers and checked as generic bounds and at `thread_spawn`:
+  scalars Send+Sync+Unpin; raw pointers neither Send nor Sync
+  (Unpin yes); `Cell<T>` Send iff T Send, never Sync;
+  Atomic/Mutex/Channel Send+Sync+Unpin; Vec/Map by their
+  arguments (Unpin yes); Box/String/Thread/Tcp* yes;
+  `PhantomData<T>` by T; `PhantomPinned` Send+Sync, !Unpin;
+  `PhantomFn<T>` always; `Pin<P>` by P; `&T` Send/Sync iff
+  T Sync; `&mut T` iff T Send; fn types yes; Future/Task/dyn/
+  type-parameter/projection conservatively no.
+- Pin: `*pin_var` (move out) rejects; `pin_get_mut` requires
+  `T: Unpin` at instantiation; the priv field blocks direct
+  access from other files. Moving the Pin itself is allowed
+  (Rust parity). Not tracked: mutating the referent through
+  another path while a `Pin<&mut T>` is live (holder tracking is
+  lost through the struct-returning generic constructor).
+  `Pin<Box>` pins the i64 Box only.
+- Drop check: at borrow creation, every enclosing storing
+  context (let/assign/field-assign/struct-literal/enum-ctor/
+  Option-Result payload/return composite) whose owner type can
+  store a borrow is checked: a referent from a deeper scope than
+  the owner, or declared after a droppable owner, rejects. Scalar
+  owners cannot store a borrow and are skipped. Not applied
+  inside inline/generic bodies; a borrow inside a call argument
+  within a storing context is conservatively checked.
+- Known implementation wart: in `std/safety.prr` the
+  `phantom_pinned()` constructors are declared before the generic
+  functions in each language section; the natural position broke
+  `use std;` under stage1 (unknown name at the spliced site, root
+  cause unknown).

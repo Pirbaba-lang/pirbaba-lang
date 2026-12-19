@@ -1,0 +1,8 @@
+use std;
+struct Pinned { pp: PhantomPinned, x: i64 }
+fn main() -> i64 {
+  let mut p: Pinned = Pinned { pp: phantom_pinned(), x: 42 };
+  let mut pin: Pin<&mut Pinned> = pin_mut::<Pinned>(&mut p);
+  let r: &mut Pinned = pin_get_mut::<Pinned>(&mut pin);
+  return r.x;
+}

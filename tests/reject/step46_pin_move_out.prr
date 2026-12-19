@@ -1,0 +1,6 @@
+use std;
+fn main() -> i64 {
+  let mut pv: i64 = 42;
+  let pin: Pin<&mut i64> = pin_mut::<i64>(&mut pv);
+  return *pin;
+}

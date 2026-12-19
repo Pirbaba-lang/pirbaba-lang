@@ -74,11 +74,14 @@ Safety proof gaps (measured target, not yet proof):
    CFG loan liveness + disjoint top-level field borrows +
    conditional-move runtime drop flag + SOUNDNESS.md conformance
    contract (step44; trilingual step44 cases + 4 new rejects,
-   both compilers). Still not a proof: not Polonius (no origin
-   subset/outlives solving), conservative textual fallback cases,
-   loop-declared holder demotion gate, holder targets cap at 4,
-   partial mask top-level only, parameter/temporary conditional
-   move can still leak.
+   both compilers). Step46d adds origin subset/outlives solving,
+   fuller lifetimes (struct/enum/generic, where bounds, &self
+   elision), variance, derived Send/Sync/Unpin, Pin and drop
+   check (trilingual step46d cases + 11 new rejects, both
+   compilers; SOUNDNESS.md §7). Still not a proof: not full
+   Polonius, not machine-checked, conservative textual fallback
+   cases, holder targets cap at 4, partial mask top-level only,
+   parameter/temporary conditional move can still leak.
 4. Owner forge via fields is closed (step35): std owner fields are
    `priv`, literal/read/write/borrow from another file is a
    trilingual compile error in both compilers. Remaining bridges:

@@ -18,7 +18,8 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | box | Box | box_init/get/set/free |
 | file | — | file_write, file_read, file_exists, file_remove |
 | net | TcpListener, TcpStream | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33; Bangla টিসিপি_*, Banglish tcp_shono/grohon/jog/pathao/nao/…) |
-| thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
+| thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, step46d derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
+| safety | Pin<P>, PhantomData<T>, PhantomFn<T>, PhantomPinned, Cell<T> | pin_mut/pin_get_mut (Unpin-checked)/pin_as_ref/pin_box_new/pin_box_get, phantom_data/phantom_fn/phantom_pinned, cell_new/get/set (step46d; পিন/ছায়াডেটা/ছায়াকাজ/ছায়াপিন/ঘর, pin/chhaya_data/chhaya_pin/ghor) |
 
 Owner fields are `priv`/`gopon`/`গোপন` (step35): safe code cannot
 forge Vec/Map/String/Box/Thread/Atomic/Mutex/Channel/Tcp* by writing

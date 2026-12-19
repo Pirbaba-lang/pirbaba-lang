@@ -1,7 +1,9 @@
 use std;
-fn worker(v: &Vec<i64>) -> i64 { return 42; }
+// step46: a struct holding a Cell is not Sync.
+struct Holder { c: Cell<i64> }
+fn worker(v: &Holder) -> i64 { return 42; }
 fn main() -> i64 {
-  let mut v: Vec<i64> = vec_new::<i64>();
-  let ctl: i64 = thread_spawn(worker, &v);
+  let h: Holder = Holder { c: cell_new::<i64>(1) };
+  let ctl: i64 = thread_spawn(worker, &h);
   return ctl;
 }

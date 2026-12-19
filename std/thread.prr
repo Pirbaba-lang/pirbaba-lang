@@ -2,8 +2,9 @@ use alloc;
 // Pirbaba std: threads, atomics, mutex, channel (EN/BN/Banglish 1:1:1)
 //
 // thread_spawn(worker, arg) is a compiler form (safe context): worker
-// must be a safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64 defined
-// before use; anything else is a compile error (Send/Sync basic check).
+// must be a safe fn defined before use taking a scalar (i64/bool/f64)
+// or &T where T: Sync (step46 derived Send/Sync: &Atomic/&Mutex/
+// &Channel/&i64/&SyncStruct accept, &Cell and &mut reject), -> i64.
 // It returns a control handle i64; store it in Thread.ctl, then
 // thread_join / thread_detach. Honest limits: i64 args can still carry
 // a forged pointer by convention, owner fields are priv (step35;
