@@ -239,9 +239,9 @@ emit: # rsi=ptr rdx=len
     mov %rsi,%r12; mov %rdx,%r13
     mov outpos(%rip),%rbx
     lea outbuf(%rip),%rdi; add %rbx,%rdi
-    xor %rcx,%rcx
-1:  cmp %r13,%rcx; jae 2f; mov (%r12,%rcx),%al; mov %al,(%rdi,%rcx); inc %rcx; jmp 1b
-2:  add %r13,%rbx; mov %rbx,outpos(%rip)
+    mov %rdx,%rcx; cld; rep movsb
+    mov %r12,%rsi
+    add %r13,%rbx; mov %rbx,outpos(%rip)
     cmp $900000,%rbx; jb 3f; call flush
 3:  pop %r13; pop %r12; pop %rbx; ret
 emits: # rsi=cstr
@@ -276,15 +276,20 @@ isident: # r8b -> carry if ident char
 1:  stc; ret
 peekident: # -> rax ptr, rdx len (0 if none), does not consume
     call skip; mov pos(%rip),%rax; xor %rdx,%rdx; mov endp(%rip),%rcx
-1:  lea (%rax,%rdx),%rsi; cmp %rcx,%rsi; jae 2f; mov (%rsi),%r8b
-    push %rax; push %rdx; push %rcx; call isident; pop %rcx; pop %rdx; pop %rax; jnc 2f
-    inc %rdx; jmp 1b
+1:  lea (%rax,%rdx),%rsi; cmp %rcx,%rsi; jae 2f; movzbq (%rsi),%r8
+    cmp $97,%r8; jb 3f; cmp $122,%r8; jbe 4f
+3:  cmp $65,%r8; jb 5f; cmp $90,%r8; jbe 4f
+5:  cmp $48,%r8; jb 6f; cmp $57,%r8; jbe 4f
+6:  cmp $95,%r8; je 4f; cmp $128,%r8; jae 4f; jmp 2f
+4:  inc %rdx; jmp 1b
 2:  ret
 kwid: # rax ptr rdx len -> rax id or 0
     push %rbx; push %r12; push %r13; push %r14
     mov %rax,%r12; mov %rdx,%r13; lea kwtab(%rip),%rbx
 1:  lea kwtab_end(%rip),%rax; cmp %rax,%rbx; jae 9f
-    cmp 8(%rbx),%r13; jne 8f; mov (%rbx),%rsi; xor %rcx,%rcx
+    cmp 8(%rbx),%r13; jne 8f; mov (%rbx),%rsi
+    test %r13,%r13; jz 7f
+    mov (%r12),%al; cmp %al,(%rsi); jne 8f; xor %rcx,%rcx
 2:  cmp %r13,%rcx; jae 7f; mov (%r12,%rcx),%al; cmp %al,(%rsi,%rcx); jne 8f; inc %rcx; jmp 2b
 7:  mov 16(%rbx),%rax; jmp 10f
 8:  add $24,%rbx; jmp 1b
@@ -776,18 +781,23 @@ pp_out_big:
     mov $20,%rdi; jmp pp_die
 pp_out_n: # rdi buf rsi off rdx len
     push %rbx; push %r12; push %r13
-    mov %rdi,%rbx; mov %rsi,%r12; mov %rdx,%r13
-    xor %rcx,%rcx
-1:  cmp %r13,%rcx; jae 2f
-    mov (%rbx,%r12),%rdi; call pp_out_c
-    inc %r12; inc %rcx; jmp 1b
-2:  pop %r13; pop %r12; pop %rbx; ret
+    mov %rsi,%r12
+    mov pp_outlen(%rip),%rax; add %rdx,%rax
+    cmp $3999990,%rax; ja pp_out_big
+    lea (%rdi,%rsi),%rsi
+    lea ppbuf(%rip),%rdi; add pp_outlen(%rip),%rdi
+    mov %rdx,%rcx; cld; rep movsb
+    mov %rax,pp_outlen(%rip); mov %r12,%rsi
+    pop %r13; pop %r12; pop %rbx; ret
 pp_out_s: # rdi cstr
     push %rbx; push %r12
-    mov %rdi,%rbx; xor %r12,%r12
-1:  mov (%rbx,%r12),%rdi; test %dil,%dil; jz 2f
-    call pp_out_c; inc %r12; jmp 1b
-2:  pop %r12; pop %rbx; ret
+    mov %rdi,%rbx; mov pp_outlen(%rip),%r12
+1:  mov (%rbx),%dil; test %dil,%dil; jz 2f
+    cmp $3999990,%r12; jae 3f
+    lea ppbuf(%rip),%rax; mov %dil,(%rax,%r12)
+    inc %r12; inc %rbx; jmp 1b
+3:  mov %r12,pp_outlen(%rip); jmp pp_out_big
+2:  mov %r12,pp_outlen(%rip); pop %r12; pop %rbx; ret
 pp_out_num: # rdi signed
     push %rbx
     mov %rdi,%rbx
@@ -807,12 +817,14 @@ pp_arena_put: # rdi buf rsi off rdx len -> rax ptr
     cld; rep movsb; pop %rax
     add %rdx,pp_arena_len(%rip); ret
 pp_kw: # rdi buf rsi off rdx len rcx cstr -> rax 1/0
-    xor %r8,%r8
-1:  cmpb $0,(%rcx,%r8); je 2f; inc %r8; jmp 1b
-2:  cmp %rdx,%r8; jne 9f
-    xor %r8,%r8
+    test %rdx,%rdx; jnz 1f
+    cmpb $0,(%rcx); je 8f; jmp 9f
+1:  lea (%rdi,%rsi),%rax; mov (%rax),%al; cmp %al,(%rcx); jne 9f
+    cmpb $0,(%rcx,%rdx); jne 9f
+    mov $1,%r8
 3:  cmp %rdx,%r8; jae 8f
     lea (%rdi,%rsi),%rax; mov (%rax,%r8),%al; cmp %al,(%rcx,%r8); jne 9f
+    cmpb $0,(%rcx,%r8); je 9f
     inc %r8; jmp 3b
 8:  mov $1,%rax; ret
 9:  xor %eax,%eax; ret
@@ -845,10 +857,12 @@ pp_skip_ws: # rdi buf rsi end rdx i -> rax i past ws/comments
 pp_ident_end: # rdi buf rsi end rdx i -> rax end
     mov %rdx,%rax
 1:  cmp %rsi,%rax; jae 9f
-    push %rax; push %rdi; push %rsi
-    mov (%rdi,%rax),%r8b; call isident
-    pop %rsi; pop %rdi; pop %rax; jnc 9f
-    inc %rax; jmp 1b
+    movzbq (%rdi,%rax),%r8
+    cmp $97,%r8; jb 3f; cmp $122,%r8; jbe 4f
+3:  cmp $65,%r8; jb 5f; cmp $90,%r8; jbe 4f
+5:  cmp $48,%r8; jb 6f; cmp $57,%r8; jbe 4f
+6:  cmp $95,%r8; je 4f; cmp $128,%r8; jae 4f; jmp 9f
+4:  inc %rax; jmp 1b
 9:  ret
 pp_name_eq: # rdi buf rsi off rdx len rcx p r8 plen -> rax 1/0
     cmp %rdx,%r8; jne 9f
