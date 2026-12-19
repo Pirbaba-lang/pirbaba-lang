@@ -119,10 +119,16 @@ Safety proof gaps (measured target, not yet proof):
    fuller lifetimes (struct/enum/generic, where bounds, &self
    elision), variance, derived Send/Sync/Unpin, Pin and drop
    check (trilingual step46d cases + 11 new rejects, both
-   compilers; SOUNDNESS.md §7). Still not a proof: not full
-   Polonius, not machine-checked, conservative textual fallback
-   cases, holder targets cap at 4, partial mask top-level only,
-   parameter/temporary conditional move can still leak.
+   compilers; SOUNDNESS.md §7). Step48 slice A adds an executable
+   exhaustive finite model checker for the abstract origin
+   subset/outlives/loan-liveness rules (trilingual `polonius48`
+   cases compiled by both compilers, in conformance;
+   SOUNDNESS.md §8). Still not a proof: the finite model checker
+   is not connected to either compiler implementation (no facts
+   extracted, no refinement argument), not full Polonius,
+   conservative textual fallback cases, holder targets cap at 4,
+   partial mask top-level only, parameter/temporary conditional
+   move can still leak.
 4. Owner forge via fields is closed (step35): std owner fields are
    `priv`, literal/read/write/borrow from another file is a
    trilingual compile error in both compilers. Remaining bridges:

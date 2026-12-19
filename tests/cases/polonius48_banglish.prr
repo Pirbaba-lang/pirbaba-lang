@@ -1,0 +1,954 @@
+// step48 Polonius shoshim model porikkhok (slice A).
+// Bimurto origin-subset / outlives / loan-liveness niyomer
+// sompurno gonona-bhittik porikkha (SOUNDNESS.md bibhag 8).
+// Eta machine-checked shoshim model, stage0/stage1 compiler-er
+// proman noy: kono compiler theke tottho neoa hoy na ebong
+// ei program kono compiler-ke dake na.
+// Shob porikkha pass hole exit 42; onno code byartho bibhag
+// janay (SOUNDNESS.md bibhag 8-er talika).
+// bt[m * 4 + i] mane mask m-er i nombor bit; or4 holo union.
+
+kaj pow2(n: songkhya) -> songkhya {
+  dhoro bodlano r: songkhya = 1;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n { r = r * 2; i = i + 1; }
+  ferot r;
+}
+
+kaj bitn(m: songkhya, i: songkhya) -> songkhya {
+  ferot (m / pow2(i)) % 2;
+}
+
+kaj popn(m: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano c: songkhya = 0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n { c = c + bitn(m, i); i = i + 1; }
+  ferot c;
+}
+
+kaj subsetn(a: songkhya, b: songkhya, n: songkhya) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < n {
+    jodi bitn(a, i) == 1 {
+      jodi bitn(b, i) == 0 { ferot 0; }
+    }
+    i = i + 1;
+  }
+  ferot 1;
+}
+
+// or4: union of two 4-bit masks via tables o0..o3, where table
+// oq holds rows x in [4q, 4q+4) at index (x - 4q) * 16 + y.
+kaj or4(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], x: songkhya, y: songkhya) -> songkhya {
+  jodi x < 4 { ferot o0[x * 16 + y]; }
+  jodi x < 8 { ferot o1[(x - 4) * 16 + y]; }
+  jodi x < 12 { ferot o2[(x - 8) * 16 + y]; }
+  ferot o3[(x - 12) * 16 + y];
+}
+
+kaj subset4(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], x: songkhya, y: songkhya) -> songkhya {
+  jodi or4(o0, o1, o2, o3, x, y) == y { ferot 1; }
+  ferot 0;
+}
+
+kaj and4(bt: &[songkhya; 64], x: songkhya, y: songkhya) -> songkhya {
+  dhoro bodlano r: songkhya = 0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 4 {
+    jodi bt[x * 4 + i] * bt[y * 4 + i] == 1 { r = r + pow2(i); }
+    i = i + 1;
+  }
+  ferot r;
+}
+
+// S1: origin outlives closure. All 2^16 relations on 4 origins
+// (self-loops included). Solver Warshall closure vs oracle
+// explicit paths of length <= 3; reflexivity, edge containment,
+// transitivity, minimal decomposition, SCC equivalence,
+// variance predicates (covariant / invariant / contravariant
+// acceptance vs oracle reachability), idempotence, and for
+// every single-edge addition: monotonicity plus the exact
+// update rule f[a] = r[a] union (r[v] when a reaches u).
+kaj s1(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano oracle_path_max_s1: songkhya = 3;
+  dhoro bodlano graphs: songkhya = 0;
+  dhoro bodlano additions: songkhya = 0;
+  dhoro bodlano nontriv: songkhya = 0;
+  dhoro bodlano mask: songkhya = 0;
+  jotokkhon mask < 65536 {
+    dhoro bodlano e: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano mm: songkhya = mask;
+    dhoro bodlano a: songkhya = 0;
+    jotokkhon a < 4 { e[a] = mm % 16; mm = mm / 16; a = a + 1; }
+    dhoro bodlano r: [songkhya; 4] = [0, 0, 0, 0];
+    r[0] = or4(o0, o1, o2, o3, e[0], 1);
+    r[1] = or4(o0, o1, o2, o3, e[1], 2);
+    r[2] = or4(o0, o1, o2, o3, e[2], 4);
+    r[3] = or4(o0, o1, o2, o3, e[3], 8);
+    dhoro bodlano k: songkhya = 0;
+    jotokkhon k < 4 {
+      a = 0;
+      jotokkhon a < 4 {
+        jodi bt[r[a] * 4 + k] == 1 { r[a] = or4(o0, o1, o2, o3, r[a], r[k]); }
+        a = a + 1;
+      }
+      k = k + 1;
+    }
+    dhoro bodlano o: [songkhya; 4] = [0, 0, 0, 0];
+    a = 0;
+    jotokkhon a < 4 {
+      dhoro bodlano reach: songkhya = or4(o0, o1, o2, o3, e[a], pow2(a));
+      dhoro bodlano frontier: songkhya = e[a];
+      dhoro bodlano len: songkhya = 1;
+      jotokkhon len < oracle_path_max_s1 {
+        dhoro bodlano nxt: songkhya = 0;
+        dhoro bodlano x: songkhya = 0;
+        jotokkhon x < 4 {
+          jodi bt[frontier * 4 + x] == 1 { nxt = or4(o0, o1, o2, o3, nxt, e[x]); }
+          x = x + 1;
+        }
+        reach = or4(o0, o1, o2, o3, reach, nxt);
+        frontier = nxt;
+        len = len + 1;
+      }
+      o[a] = reach;
+      a = a + 1;
+    }
+    a = 0;
+    jotokkhon a < 4 {
+      jodi r[a] != o[a] { ferot 1; }
+      a = a + 1;
+    }
+    jodi r[0] + r[1] + r[2] + r[3] != 15 { nontriv = nontriv + 1; }
+    a = 0;
+    jotokkhon a < 4 {
+      jodi bt[r[a] * 4 + a] != 1 { ferot 2; }
+      jodi subset4(o0, o1, o2, o3, e[a], r[a]) != 1 { ferot 2; }
+      dhoro bodlano b: songkhya = 0;
+      jotokkhon b < 4 {
+        jodi bt[r[a] * 4 + b] == 1 {
+          jodi subset4(o0, o1, o2, o3, r[b], r[a]) != 1 { ferot 3; }
+          jodi a != b {
+            jodi bt[e[a] * 4 + b] == 0 {
+              dhoro bodlano found: songkhya = 0;
+              dhoro bodlano c: songkhya = 0;
+              jotokkhon c < 4 {
+                jodi c != b {
+                  jodi bt[r[a] * 4 + c] + bt[e[c] * 4 + b] == 2 { found = 1; }
+                }
+                c = c + 1;
+              }
+              jodi found != 1 { ferot 4; }
+            }
+          }
+        }
+        b = b + 1;
+      }
+      a = a + 1;
+    }
+    // Variance acceptance is read off these masks: covariant
+    // accept(a, b) = bit(r[a], b), invariant accept(a, b) =
+    // bit(s[a], b), contravariant accept(a, b) = bit(r[b], a).
+    // r == o (code 1) and s == so (code 5) therefore check all
+    // three predicates against oracle reachability.
+    dhoro bodlano s: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano so: [songkhya; 4] = [0, 0, 0, 0];
+    a = 0;
+    jotokkhon a < 4 {
+      dhoro bodlano b: songkhya = 0;
+      jotokkhon b < 4 {
+        jodi bt[r[a] * 4 + b] * bt[r[b] * 4 + a] == 1 { s[a] = s[a] + pow2(b); }
+        jodi bt[o[a] * 4 + b] * bt[o[b] * 4 + a] == 1 { so[a] = so[a] + pow2(b); }
+        b = b + 1;
+      }
+      jodi s[a] != so[a] { ferot 5; }
+      a = a + 1;
+    }
+    a = 0;
+    jotokkhon a < 4 {
+      jodi bt[s[a] * 4 + a] != 1 { ferot 6; }
+      dhoro bodlano b: songkhya = 0;
+      jotokkhon b < 4 {
+        jodi bt[s[a] * 4 + b] != bt[s[b] * 4 + a] { ferot 6; }
+        jodi bt[s[a] * 4 + b] == 1 {
+          jodi subset4(o0, o1, o2, o3, s[b], s[a]) != 1 { ferot 6; }
+        }
+        b = b + 1;
+      }
+      a = a + 1;
+    }
+    dhoro bodlano r2: [songkhya; 4] = [0, 0, 0, 0];
+    r2[0] = r[0]; r2[1] = r[1]; r2[2] = r[2]; r2[3] = r[3];
+    k = 0;
+    jotokkhon k < 4 {
+      a = 0;
+      jotokkhon a < 4 {
+        jodi bt[r2[a] * 4 + k] == 1 { r2[a] = or4(o0, o1, o2, o3, r2[a], r2[k]); }
+        a = a + 1;
+      }
+      k = k + 1;
+    }
+    a = 0;
+    jotokkhon a < 4 {
+      jodi r2[a] != r[a] { ferot 7; }
+      a = a + 1;
+    }
+    dhoro bodlano u: songkhya = 0;
+    jotokkhon u < 4 {
+      dhoro bodlano v: songkhya = 0;
+      jotokkhon v < 4 {
+        dhoro bodlano e2: [songkhya; 4] = [0, 0, 0, 0];
+        e2[0] = e[0]; e2[1] = e[1]; e2[2] = e[2]; e2[3] = e[3];
+        jodi bt[e2[u] * 4 + v] == 0 { e2[u] = e2[u] + pow2(v); }
+        dhoro bodlano rr: [songkhya; 4] = [0, 0, 0, 0];
+        rr[0] = or4(o0, o1, o2, o3, e2[0], 1);
+        rr[1] = or4(o0, o1, o2, o3, e2[1], 2);
+        rr[2] = or4(o0, o1, o2, o3, e2[2], 4);
+        rr[3] = or4(o0, o1, o2, o3, e2[3], 8);
+        k = 0;
+        jotokkhon k < 4 {
+          a = 0;
+          jotokkhon a < 4 {
+            jodi bt[rr[a] * 4 + k] == 1 { rr[a] = or4(o0, o1, o2, o3, rr[a], rr[k]); }
+            a = a + 1;
+          }
+          k = k + 1;
+        }
+        a = 0;
+        jotokkhon a < 4 {
+          jodi subset4(o0, o1, o2, o3, r[a], rr[a]) != 1 { ferot 8; }
+          dhoro bodlano f: songkhya = r[a];
+          jodi bt[r[a] * 4 + u] == 1 { f = or4(o0, o1, o2, o3, f, r[v]); }
+          jodi rr[a] != f { ferot 8; }
+          a = a + 1;
+        }
+        additions = additions + 1;
+        v = v + 1;
+      }
+      u = u + 1;
+    }
+    graphs = graphs + 1;
+    mask = mask + 1;
+  }
+  jodi graphs != 65536 { ferot 9; }
+  jodi additions != 1048576 { ferot 9; }
+  jodi nontriv != 65520 { ferot 9; }
+  ferot 0;
+}
+
+// S2: origin-contains-loan propagation. All outlives relations
+// on 3 origins (2^9) times all initial contains relations
+// (3 origins x 3 loans, 2^9). Solver fixpoint propagation
+// along outlives edges vs oracle union over origins that reach
+// the target by a path of length <= 2.
+kaj s2(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano count: songkhya = 0;
+  dhoro bodlano propagated: songkhya = 0;
+  dhoro bodlano em: songkhya = 0;
+  jotokkhon em < 512 {
+    dhoro bodlano e: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano mm: songkhya = em;
+    dhoro bodlano a: songkhya = 0;
+    jotokkhon a < 3 { e[a] = mm % 8; mm = mm / 8; a = a + 1; }
+    dhoro bodlano reach: [songkhya; 4] = [0, 0, 0, 0];
+    a = 0;
+    jotokkhon a < 3 {
+      dhoro bodlano rr: songkhya = or4(o0, o1, o2, o3, e[a], pow2(a));
+      dhoro bodlano x: songkhya = 0;
+      jotokkhon x < 3 {
+        jodi bt[e[a] * 4 + x] == 1 { rr = or4(o0, o1, o2, o3, rr, e[x]); }
+        x = x + 1;
+      }
+      reach[a] = rr;
+      a = a + 1;
+    }
+    dhoro bodlano cm: songkhya = 0;
+    jotokkhon cm < 512 {
+      dhoro bodlano c0: [songkhya; 4] = [0, 0, 0, 0];
+      mm = cm;
+      a = 0;
+      jotokkhon a < 3 { c0[a] = mm % 8; mm = mm / 8; a = a + 1; }
+      dhoro bodlano c: [songkhya; 4] = [0, 0, 0, 0];
+      c[0] = c0[0]; c[1] = c0[1]; c[2] = c0[2];
+      dhoro bodlano iter: songkhya = 0;
+      jotokkhon iter < 3 {
+        a = 0;
+        jotokkhon a < 3 {
+          dhoro bodlano b: songkhya = 0;
+          jotokkhon b < 3 {
+            jodi bt[e[a] * 4 + b] == 1 { c[b] = or4(o0, o1, o2, o3, c[b], c[a]); }
+            b = b + 1;
+          }
+          a = a + 1;
+        }
+        iter = iter + 1;
+      }
+      a = 0;
+      jotokkhon a < 3 {
+        dhoro bodlano b: songkhya = 0;
+        jotokkhon b < 3 {
+          jodi bt[e[a] * 4 + b] == 1 {
+            jodi subset4(o0, o1, o2, o3, c[a], c[b]) != 1 { ferot 11; }
+          }
+          b = b + 1;
+        }
+        a = a + 1;
+      }
+      dhoro bodlano co: [songkhya; 4] = [0, 0, 0, 0];
+      dhoro bodlano b: songkhya = 0;
+      jotokkhon b < 3 {
+        a = 0;
+        jotokkhon a < 3 {
+          jodi bt[reach[a] * 4 + b] == 1 { co[b] = or4(o0, o1, o2, o3, co[b], c0[a]); }
+          a = a + 1;
+        }
+        b = b + 1;
+      }
+      b = 0;
+      jotokkhon b < 3 {
+        jodi c[b] != co[b] { ferot 12; }
+        jodi subset4(o0, o1, o2, o3, c0[b], c[b]) != 1 { ferot 13; }
+        dhoro bodlano pred_union: songkhya = 0;
+        a = 0;
+        jotokkhon a < 3 {
+          jodi a != b {
+            jodi bt[e[a] * 4 + b] == 1 {
+              pred_union = or4(o0, o1, o2, o3, pred_union, c[a]);
+            }
+          }
+          a = a + 1;
+        }
+        jodi subset4(o0, o1, o2, o3, c[b], or4(o0, o1, o2, o3, c0[b], pred_union)) != 1 {
+          ferot 14;
+        }
+        b = b + 1;
+      }
+      jodi c[0] + c[1] * 8 + c[2] * 64 != c0[0] + c0[1] * 8 + c0[2] * 64 {
+        propagated = propagated + 1;
+      }
+      count = count + 1;
+      cm = cm + 1;
+    }
+    em = em + 1;
+  }
+  jodi count != 262144 { ferot 15; }
+  jodi propagated != 228960 { ferot 15; }
+  ferot 0;
+}
+
+// S3: CFG loan liveness. All CFG relations on 4 points (2^16)
+// times all use masks (2^4). Solver backward fixpoint over
+// predecessor rows vs oracle: q is live iff some use point is
+// reachable from q by a path of length <= 3. Also predecessor
+// closure, minimality (live non-use point has a live successor),
+// dead characterization, and exact growth when one use point is
+// added (live set grows by exactly the points reaching it; the
+// augmented use mask is itself enumerated, so solver equality
+// for it is checked in its own iteration).
+kaj s3(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano count: songkhya = 0;
+  dhoro bodlano diff: songkhya = 0;
+  dhoro bodlano mono: songkhya = 0;
+  dhoro bodlano gm: songkhya = 0;
+  jotokkhon gm < 65536 {
+    dhoro bodlano succ: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano mm: songkhya = gm;
+    dhoro bodlano q: songkhya = 0;
+    jotokkhon q < 4 { succ[q] = mm % 16; mm = mm / 16; q = q + 1; }
+    dhoro bodlano reach: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano pred: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano predreach: [songkhya; 4] = [0, 0, 0, 0];
+    q = 0;
+    jotokkhon q < 4 {
+      dhoro bodlano rr: songkhya = or4(o0, o1, o2, o3, succ[q], pow2(q));
+      dhoro bodlano frontier: songkhya = succ[q];
+      dhoro bodlano len: songkhya = 1;
+      jotokkhon len < 3 {
+        dhoro bodlano nxt: songkhya = 0;
+        dhoro bodlano x: songkhya = 0;
+        jotokkhon x < 4 {
+          jodi bt[frontier * 4 + x] == 1 { nxt = or4(o0, o1, o2, o3, nxt, succ[x]); }
+          x = x + 1;
+        }
+        rr = or4(o0, o1, o2, o3, rr, nxt);
+        frontier = nxt;
+        len = len + 1;
+      }
+      reach[q] = rr;
+      dhoro bodlano s: songkhya = 0;
+      jotokkhon s < 4 {
+        jodi bt[succ[q] * 4 + s] == 1 { pred[s] = pred[s] + pow2(q); }
+        jodi bt[rr * 4 + s] == 1 { predreach[s] = predreach[s] + pow2(q); }
+        s = s + 1;
+      }
+      q = q + 1;
+    }
+    dhoro bodlano use_mask: songkhya = 0;
+    jotokkhon use_mask < 16 {
+      dhoro bodlano live: songkhya = use_mask;
+      dhoro bodlano changed: songkhya = 1;
+      dhoro bodlano iter: songkhya = 0;
+      jotokkhon iter < 4 {
+        jodi changed == 1 {
+          dhoro bodlano nl: songkhya = live;
+          dhoro bodlano s: songkhya = 0;
+          jotokkhon s < 4 {
+            jodi bt[live * 4 + s] == 1 { nl = or4(o0, o1, o2, o3, nl, pred[s]); }
+            s = s + 1;
+          }
+          jodi nl == live { changed = 0; }
+          live = nl;
+        }
+        iter = iter + 1;
+      }
+      jodi changed != 0 { ferot 21; }
+      dhoro bodlano lo: songkhya = 0;
+      dhoro bodlano u: songkhya = 0;
+      jotokkhon u < 4 {
+        jodi bt[use_mask * 4 + u] == 1 { lo = or4(o0, o1, o2, o3, lo, predreach[u]); }
+        u = u + 1;
+      }
+      jodi live != lo { ferot 22; }
+      dhoro bodlano pred_live: songkhya = 0;
+      dhoro bodlano s: songkhya = 0;
+      jotokkhon s < 4 {
+        jodi bt[live * 4 + s] == 1 { pred_live = or4(o0, o1, o2, o3, pred_live, pred[s]); }
+        s = s + 1;
+      }
+      jodi subset4(o0, o1, o2, o3, pred_live, live) != 1 { ferot 23; }
+      jodi subset4(o0, o1, o2, o3, use_mask, live) != 1 { ferot 24; }
+      jodi subset4(o0, o1, o2, o3, live, or4(o0, o1, o2, o3, use_mask, pred_live)) != 1 {
+        ferot 24;
+      }
+      u = 0;
+      jotokkhon u < 4 {
+        dhoro bodlano use2: songkhya = or4(o0, o1, o2, o3, use_mask, pow2(u));
+        dhoro bodlano lo2: songkhya = 0;
+        dhoro bodlano w: songkhya = 0;
+        jotokkhon w < 4 {
+          jodi bt[use2 * 4 + w] == 1 { lo2 = or4(o0, o1, o2, o3, lo2, predreach[w]); }
+          w = w + 1;
+        }
+        jodi subset4(o0, o1, o2, o3, live, lo2) != 1 { ferot 25; }
+        jodi lo2 != or4(o0, o1, o2, o3, live, predreach[u]) { ferot 25; }
+        mono = mono + 1;
+        u = u + 1;
+      }
+      jodi live != use_mask { diff = diff + 1; }
+      count = count + 1;
+      use_mask = use_mask + 1;
+    }
+    gm = gm + 1;
+  }
+  jodi count != 1048576 { ferot 26; }
+  jodi diff != 827392 { ferot 26; }
+  jodi mono != 4194304 { ferot 26; }
+  ferot 0;
+}
+
+// S4: liveness with kill (reassignment / shadowing). All CFG
+// relations on 3 points (2^9) times all use masks (2^3) times
+// all kill masks (2^3). Semantics: live(q) iff use(q), or q is
+// not killed and some successor is live; a use at the kill
+// point itself still counts (use before kill). Oracle: explicit
+// paths of length <= 2 with no kill point before the use point.
+kaj s4(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano count: songkhya = 0;
+  dhoro bodlano diff: songkhya = 0;
+  dhoro bodlano killdiff: songkhya = 0;
+  dhoro bodlano gm: songkhya = 0;
+  jotokkhon gm < 512 {
+    dhoro bodlano succ: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano mm: songkhya = gm;
+    dhoro bodlano q: songkhya = 0;
+    jotokkhon q < 3 { succ[q] = mm % 8; mm = mm / 8; q = q + 1; }
+    dhoro bodlano use_mask: songkhya = 0;
+    jotokkhon use_mask < 8 {
+      dhoro bodlano nokill: songkhya = use_mask;
+      dhoro bodlano niter: songkhya = 0;
+      jotokkhon niter < 4 {
+        dhoro bodlano nl: songkhya = nokill;
+        q = 0;
+        jotokkhon q < 3 {
+          jodi and4(bt, succ[q], nokill) != 0 { nl = or4(o0, o1, o2, o3, nl, pow2(q)); }
+          q = q + 1;
+        }
+        nokill = nl;
+        niter = niter + 1;
+      }
+      dhoro bodlano kill: songkhya = 0;
+      jotokkhon kill < 8 {
+        dhoro bodlano live: songkhya = use_mask;
+        dhoro bodlano changed: songkhya = 1;
+        dhoro bodlano iter: songkhya = 0;
+        jotokkhon iter < 4 {
+          jodi changed == 1 {
+            dhoro bodlano nl: songkhya = live;
+            q = 0;
+            jotokkhon q < 3 {
+              jodi bt[kill * 4 + q] == 0 {
+                jodi and4(bt, succ[q], live) != 0 { nl = or4(o0, o1, o2, o3, nl, pow2(q)); }
+              }
+              q = q + 1;
+            }
+            jodi nl == live { changed = 0; }
+            live = nl;
+          }
+          iter = iter + 1;
+        }
+        dhoro bodlano lo: songkhya = 0;
+        q = 0;
+        jotokkhon q < 3 {
+          dhoro bodlano ok: songkhya = bt[use_mask * 4 + q];
+          jodi bt[kill * 4 + q] == 0 {
+            dhoro bodlano s: songkhya = 0;
+            jotokkhon s < 3 {
+              jodi bt[succ[q] * 4 + s] + bt[use_mask * 4 + s] == 2 { ok = 1; }
+              jodi bt[succ[q] * 4 + s] == 1 {
+                jodi bt[kill * 4 + s] == 0 {
+                  dhoro bodlano t: songkhya = 0;
+                  jotokkhon t < 3 {
+                    jodi bt[succ[s] * 4 + t] + bt[use_mask * 4 + t] == 2 { ok = 1; }
+                    t = t + 1;
+                  }
+                }
+              }
+              s = s + 1;
+            }
+          }
+          jodi ok == 1 { lo = lo + pow2(q); }
+          jodi bt[kill * 4 + q] == 1 {
+            jodi bt[use_mask * 4 + q] == 0 {
+              jodi bt[live * 4 + q] != 0 { ferot 32; }
+            }
+          }
+          q = q + 1;
+        }
+        jodi live != lo { ferot 31; }
+        jodi subset4(o0, o1, o2, o3, live, nokill) != 1 { ferot 33; }
+        jodi live != use_mask { diff = diff + 1; }
+        jodi live != nokill { killdiff = killdiff + 1; }
+        count = count + 1;
+        kill = kill + 1;
+      }
+      use_mask = use_mask + 1;
+    }
+    gm = gm + 1;
+  }
+  jodi count != 32768 { ferot 34; }
+  jodi diff != 9984 { ferot 34; }
+  jodi killdiff != 10752 { ferot 34; }
+  ferot 0;
+}
+
+// S5: combined Polonius error rule. 2 origins, 2 loans,
+// 3 points: all outlives relations (2^4) x all initial
+// contains (2^4) x all origin-live-at-point relations (2^6)
+// x all loan-invalidated-at-point relations (2^6). Error at p
+// iff some origin o contains some loan l, o is live at p, and
+// l is invalidated at p. Origin liveness itself is S3's job;
+// here it is an exhaustively enumerated input relation.
+// Solver propagates contains by fixpoint; oracle recomputes
+// contains by path and the error mask from oracle contains.
+kaj s5(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano count: songkhya = 0;
+  dhoro bodlano errcnt: songkhya = 0;
+  dhoro bodlano em: songkhya = 0;
+  jotokkhon em < 16 {
+    dhoro bodlano e: [songkhya; 4] = [0, 0, 0, 0];
+    dhoro bodlano mm: songkhya = em;
+    dhoro bodlano a: songkhya = 0;
+    jotokkhon a < 2 { e[a] = mm % 4; mm = mm / 4; a = a + 1; }
+    dhoro bodlano reach: [songkhya; 4] = [0, 0, 0, 0];
+    reach[0] = or4(o0, o1, o2, o3, e[0], 1);
+    reach[1] = or4(o0, o1, o2, o3, e[1], 2);
+    dhoro bodlano cm: songkhya = 0;
+    jotokkhon cm < 16 {
+      dhoro bodlano c0: [songkhya; 4] = [0, 0, 0, 0];
+      mm = cm;
+      a = 0;
+      jotokkhon a < 2 { c0[a] = mm % 4; mm = mm / 4; a = a + 1; }
+      dhoro bodlano c: [songkhya; 4] = [0, 0, 0, 0];
+      c[0] = c0[0]; c[1] = c0[1];
+      dhoro bodlano iter: songkhya = 0;
+      jotokkhon iter < 3 {
+        a = 0;
+        jotokkhon a < 2 {
+          dhoro bodlano b: songkhya = 0;
+          jotokkhon b < 2 {
+            jodi bt[e[a] * 4 + b] == 1 { c[b] = or4(o0, o1, o2, o3, c[b], c[a]); }
+            b = b + 1;
+          }
+          a = a + 1;
+        }
+        iter = iter + 1;
+      }
+      dhoro bodlano co: [songkhya; 4] = [0, 0, 0, 0];
+      dhoro bodlano b: songkhya = 0;
+      jotokkhon b < 2 {
+        a = 0;
+        jotokkhon a < 2 {
+          jodi bt[reach[a] * 4 + b] == 1 { co[b] = or4(o0, o1, o2, o3, co[b], c0[a]); }
+          a = a + 1;
+        }
+        b = b + 1;
+      }
+      jodi c[0] != co[0] { ferot 41; }
+      jodi c[1] != co[1] { ferot 41; }
+      dhoro bodlano lm: songkhya = 0;
+      jotokkhon lm < 64 {
+        dhoro bodlano ol: [songkhya; 4] = [0, 0, 0, 0];
+        ol[0] = lm % 8;
+        ol[1] = (lm / 8) % 8;
+        dhoro bodlano im: songkhya = 0;
+        jotokkhon im < 64 {
+          dhoro bodlano inv: [songkhya; 4] = [0, 0, 0, 0];
+          inv[0] = im % 8;
+          inv[1] = (im / 8) % 8;
+          dhoro bodlano err: songkhya = 0;
+          dhoro bodlano oo: songkhya = 0;
+          jotokkhon oo < 2 {
+            dhoro bodlano loan: songkhya = 0;
+            jotokkhon loan < 2 {
+              jodi bt[c[oo] * 4 + loan] == 1 {
+                err = or4(o0, o1, o2, o3, err, and4(bt, ol[oo], inv[loan]));
+              }
+              loan = loan + 1;
+            }
+            oo = oo + 1;
+          }
+          dhoro bodlano eo: songkhya = 0;
+          oo = 0;
+          jotokkhon oo < 2 {
+            dhoro bodlano loan: songkhya = 0;
+            jotokkhon loan < 2 {
+              jodi bt[co[oo] * 4 + loan] == 1 {
+                eo = or4(o0, o1, o2, o3, eo, and4(bt, ol[oo], inv[loan]));
+              }
+              loan = loan + 1;
+            }
+            oo = oo + 1;
+          }
+          jodi err != eo { ferot 42; }
+          jodi err != 0 { errcnt = errcnt + 1; }
+          count = count + 1;
+          im = im + 1;
+        }
+        lm = lm + 1;
+      }
+      cm = cm + 1;
+    }
+    em = em + 1;
+  }
+  jodi count != 1048576 { ferot 43; }
+  jodi errcnt != 792640 { ferot 43; }
+  ferot 0;
+}
+
+// S6: shared-XOR-mutable conflict matrix. Loan kind 0 = shared,
+// 1 = mutable. Place 0 = whole variable, 1 = field 0,
+// 2 = field 1 (disjoint top-level fields do not overlap).
+// Solver is the rule formulation; oracle is a spec table whose
+// bit ((k1*2+k2)*3+p1)*3+p2 is the both-live conflict verdict,
+// and per action (0 read, 1 write, 2 move, 3 borrow-shared,
+// 4 borrow-mutable) bit (kind*3+p1)*3+p2 of the action table
+// is the live-loan conflict verdict for that action on place p2
+// against an existing loan of the given kind on place p1.
+kaj overlap(p: songkhya, q: songkhya) -> songkhya {
+  jodi p == 0 { ferot 1; }
+  jodi q == 0 { ferot 1; }
+  jodi p == q { ferot 1; }
+  ferot 0;
+}
+
+kaj conflict_pair(k1: songkhya, p1: songkhya, k2: songkhya, p2: songkhya, live1: songkhya, live2: songkhya) -> songkhya {
+  jodi live1 * live2 == 0 { ferot 0; }
+  jodi overlap(p1, p2) == 0 { ferot 0; }
+  jodi k1 + k2 >= 1 { ferot 1; }
+  ferot 0;
+}
+
+kaj action_conflict(act: songkhya, kind: songkhya, p1: songkhya, p2: songkhya, live: songkhya) -> songkhya {
+  jodi live == 0 { ferot 0; }
+  jodi overlap(p1, p2) == 0 { ferot 0; }
+  jodi act == 0 {
+    jodi kind == 1 { ferot 1; }
+    ferot 0;
+  }
+  jodi act == 3 {
+    jodi kind == 1 { ferot 1; }
+    ferot 0;
+  }
+  ferot 1;
+}
+
+kaj s6(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano pair_table: songkhya = 47202614784;
+  dhoro bodlano action_table: [songkhya; 5] = [179712, 180063, 180063, 179712, 180063];
+  dhoro bodlano pair_checks: songkhya = 0;
+  dhoro bodlano action_checks: songkhya = 0;
+  dhoro bodlano k1: songkhya = 0;
+  jotokkhon k1 < 2 {
+    dhoro bodlano k2: songkhya = 0;
+    jotokkhon k2 < 2 {
+      dhoro bodlano p1: songkhya = 0;
+      jotokkhon p1 < 3 {
+        dhoro bodlano p2: songkhya = 0;
+        jotokkhon p2 < 3 {
+          dhoro bodlano idx: songkhya = ((k1 * 2 + k2) * 3 + p1) * 3 + p2;
+          dhoro bodlano live1: songkhya = 0;
+          jotokkhon live1 < 2 {
+            dhoro bodlano live2: songkhya = 0;
+            jotokkhon live2 < 2 {
+              dhoro bodlano want: songkhya = bitn(pair_table, idx) * live1 * live2;
+              jodi conflict_pair(k1, p1, k2, p2, live1, live2) != want { ferot 51; }
+              jodi conflict_pair(k1, p1, k2, p2, live1, live2) != conflict_pair(k2, p2, k1, p1, live2, live1) {
+                ferot 52;
+              }
+              jodi k1 + k2 == 0 {
+                jodi conflict_pair(k1, p1, k2, p2, live1, live2) != 0 { ferot 52; }
+              }
+              jodi overlap(p1, p2) == 0 {
+                jodi conflict_pair(k1, p1, k2, p2, live1, live2) != 0 { ferot 52; }
+              }
+              pair_checks = pair_checks + 1;
+              live2 = live2 + 1;
+            }
+            live1 = live1 + 1;
+          }
+          p2 = p2 + 1;
+        }
+        p1 = p1 + 1;
+      }
+      k2 = k2 + 1;
+    }
+    k1 = k1 + 1;
+  }
+  dhoro bodlano act: songkhya = 0;
+  jotokkhon act < 5 {
+    dhoro bodlano kind: songkhya = 0;
+    jotokkhon kind < 2 {
+      dhoro bodlano p1: songkhya = 0;
+      jotokkhon p1 < 3 {
+        dhoro bodlano p2: songkhya = 0;
+        jotokkhon p2 < 3 {
+          dhoro bodlano idx: songkhya = (kind * 3 + p1) * 3 + p2;
+          dhoro bodlano live: songkhya = 0;
+          jotokkhon live < 2 {
+            dhoro bodlano want: songkhya = bitn(action_table[act], idx) * live;
+            jodi action_conflict(act, kind, p1, p2, live) != want { ferot 53; }
+            action_checks = action_checks + 1;
+            live = live + 1;
+          }
+          p2 = p2 + 1;
+        }
+        p1 = p1 + 1;
+      }
+      kind = kind + 1;
+    }
+    act = act + 1;
+  }
+  jodi pair_checks != 144 { ferot 54; }
+  jodi action_checks != 180 { ferot 54; }
+  ferot 0;
+}
+
+// S7: CFG join lattice and holder-target cap. Join state is
+// (moved 0/1, shared count 0..3, mutable count 0..3) encoded
+// moved + 2*shared + 8*mutable; join is componentwise max
+// (moved OR, counts max, step37/44). All 32^3 triples: join is
+// commutative, idempotent, associative, an upper bound, and
+// the least upper bound. Same lattice laws for partial-move
+// masks (3 fields, union join) and origin sets (4 origins,
+// union join). Holder cap: recorded target set of a subset of
+// 5 referents is exact up to 4 targets and the full set above
+// that (conservative overflow); recorded always covers actual
+// and is monotone in the actual set.
+kaj moved_of(s: songkhya) -> songkhya { ferot s % 2; }
+kaj shared_of(s: songkhya) -> songkhya { ferot (s / 2) % 4; }
+kaj mut_of(s: songkhya) -> songkhya { ferot s / 8; }
+
+kaj max2(a: songkhya, b: songkhya) -> songkhya {
+  jodi a >= b { ferot a; }
+  ferot b;
+}
+
+kaj join_code(a: songkhya, b: songkhya) -> songkhya {
+  ferot max2(moved_of(a), moved_of(b)) + 2 * max2(shared_of(a), shared_of(b)) + 8 * max2(mut_of(a), mut_of(b));
+}
+
+kaj le_code(a: songkhya, b: songkhya) -> songkhya {
+  jodi moved_of(a) > moved_of(b) { ferot 0; }
+  jodi shared_of(a) > shared_of(b) { ferot 0; }
+  jodi mut_of(a) > mut_of(b) { ferot 0; }
+  ferot 1;
+}
+
+kaj cap5(m: songkhya) -> songkhya {
+  jodi popn(m, 5) <= 4 { ferot m; }
+  ferot 31;
+}
+
+kaj s7(o0: &[songkhya; 64], o1: &[songkhya; 64], o2: &[songkhya; 64], o3: &[songkhya; 64], bt: &[songkhya; 64]) -> songkhya {
+  dhoro bodlano triples: songkhya = 0;
+  dhoro bodlano a: songkhya = 0;
+  jotokkhon a < 32 {
+    jodi join_code(a, a) != a { ferot 61; }
+    jodi join_code(a, 0) != a { ferot 61; }
+    dhoro bodlano b: songkhya = 0;
+    jotokkhon b < 32 {
+      dhoro bodlano j: songkhya = join_code(a, b);
+      jodi j != join_code(b, a) { ferot 61; }
+      jodi le_code(a, j) != 1 { ferot 61; }
+      jodi le_code(b, j) != 1 { ferot 61; }
+      dhoro bodlano c: songkhya = 0;
+      jotokkhon c < 32 {
+        jodi join_code(j, c) != join_code(a, join_code(b, c)) { ferot 62; }
+        jodi le_code(a, c) * le_code(b, c) == 1 {
+          jodi le_code(j, c) != 1 { ferot 62; }
+        }
+        triples = triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  jodi triples != 32768 { ferot 66; }
+  dhoro bodlano mask_triples: songkhya = 0;
+  a = 0;
+  jotokkhon a < 8 {
+    dhoro bodlano b: songkhya = 0;
+    jotokkhon b < 8 {
+      dhoro bodlano j: songkhya = or4(o0, o1, o2, o3, a, b);
+      jodi j != or4(o0, o1, o2, o3, b, a) { ferot 63; }
+      jodi subset4(o0, o1, o2, o3, a, j) != 1 { ferot 63; }
+      jodi subset4(o0, o1, o2, o3, b, j) != 1 { ferot 63; }
+      dhoro bodlano c: songkhya = 0;
+      jotokkhon c < 8 {
+        jodi or4(o0, o1, o2, o3, j, c) != or4(o0, o1, o2, o3, a, or4(o0, o1, o2, o3, b, c)) {
+          ferot 63;
+        }
+        jodi subset4(o0, o1, o2, o3, a, c) * subset4(o0, o1, o2, o3, b, c) == 1 {
+          jodi subset4(o0, o1, o2, o3, j, c) != 1 { ferot 63; }
+        }
+        mask_triples = mask_triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  jodi mask_triples != 512 { ferot 66; }
+  dhoro bodlano origin_triples: songkhya = 0;
+  a = 0;
+  jotokkhon a < 16 {
+    jodi or4(o0, o1, o2, o3, a, a) != a { ferot 64; }
+    jodi or4(o0, o1, o2, o3, a, 0) != a { ferot 64; }
+    dhoro bodlano b: songkhya = 0;
+    jotokkhon b < 16 {
+      dhoro bodlano j: songkhya = or4(o0, o1, o2, o3, a, b);
+      jodi subset4(o0, o1, o2, o3, a, j) != 1 { ferot 64; }
+      jodi subset4(o0, o1, o2, o3, b, j) != 1 { ferot 64; }
+      dhoro bodlano c: songkhya = 0;
+      jotokkhon c < 16 {
+        jodi subset4(o0, o1, o2, o3, a, c) * subset4(o0, o1, o2, o3, b, c) == 1 {
+          jodi subset4(o0, o1, o2, o3, j, c) != 1 { ferot 64; }
+        }
+        origin_triples = origin_triples + 1;
+        c = c + 1;
+      }
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  jodi origin_triples != 4096 { ferot 66; }
+  dhoro bodlano cap_pairs: songkhya = 0;
+  a = 0;
+  jotokkhon a < 32 {
+    jodi subsetn(a, cap5(a), 5) != 1 { ferot 65; }
+    jodi popn(a, 5) <= 4 {
+      jodi cap5(a) != a { ferot 65; }
+    }
+    jodi popn(a, 5) == 5 {
+      jodi cap5(a) != 31 { ferot 65; }
+    }
+    dhoro bodlano b: songkhya = 0;
+    jotokkhon b < 32 {
+      jodi subsetn(a, b, 5) == 1 {
+        jodi subsetn(cap5(a), cap5(b), 5) != 1 { ferot 65; }
+      }
+      cap_pairs = cap_pairs + 1;
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  jodi cap_pairs != 1024 { ferot 66; }
+  ferot 0;
+}
+
+kaj mul() -> songkhya {
+  dhoro bodlano bt: [songkhya; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  dhoro bodlano o0: [songkhya; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  dhoro bodlano o1: [songkhya; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  dhoro bodlano o2: [songkhya; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  dhoro bodlano o3: [songkhya; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  dhoro bodlano x: songkhya = 0;
+  jotokkhon x < 16 {
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < 4 {
+      bt[x * 4 + i] = bitn(x, i);
+      i = i + 1;
+    }
+    dhoro bodlano y: songkhya = 0;
+    jotokkhon y < 16 {
+      dhoro bodlano val: songkhya = 0;
+      i = 0;
+      jotokkhon i < 4 {
+        jodi bitn(x, i) + bitn(y, i) >= 1 { val = val + pow2(i); }
+        i = i + 1;
+      }
+      jodi x < 4 { o0[x * 16 + y] = val; }
+      jodi x >= 4 {
+        jodi x < 8 { o1[(x - 4) * 16 + y] = val; }
+      }
+      jodi x >= 8 {
+        jodi x < 12 { o2[(x - 8) * 16 + y] = val; }
+      }
+      jodi x >= 12 { o3[(x - 12) * 16 + y] = val; }
+      y = y + 1;
+    }
+    x = x + 1;
+  }
+  x = 0;
+  jotokkhon x < 16 {
+    dhoro bodlano y: songkhya = 0;
+    jotokkhon y < 16 {
+      dhoro bodlano i: songkhya = 0;
+      jotokkhon i < 4 {
+        jodi bt[or4(&o0, &o1, &o2, &o3, x, y) * 4 + i] != max2(bitn(x, i), bitn(y, i)) {
+          ferot 90;
+        }
+        jodi bt[x * 4 + i] != bitn(x, i) { ferot 90; }
+        i = i + 1;
+      }
+      y = y + 1;
+    }
+    x = x + 1;
+  }
+  dhoro bodlano code: songkhya = s1(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  code = s2(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  code = s3(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  code = s4(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  code = s5(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  code = s6(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  code = s7(&o0, &o1, &o2, &o3, &bt);
+  jodi code != 0 { ferot code; }
+  ferot 42;
+}
