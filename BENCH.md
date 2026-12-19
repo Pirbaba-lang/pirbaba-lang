@@ -964,3 +964,28 @@ hash (32749 slots, 35169 labels) collapsed; table enlarged to
 single-binary median 3.62s -> ~0.96-1.32s wall (0.84s CPU) despite
 larger source (1.27MB). 969 tests, stage2==stage3 asm+ELF
 byte-identical.
+
+Step47 std/ecosystem+tooling (2026-12-19): async cancel/select,
+UDP/DNS-A/TLS record+hello probe (session fail-closed), plain-HTTP
+registry + HMAC-SHA256 signing + yank/unyank, FFI extern "C"
+import/export with cc link route, per-function DWARF5 debug,
+whole-program build cache, lint, doc gen; stage0 constant-compare
+fold bug fixed (true == false folded true: operator dispatch
+clobbered the value-compare flags). Integration cap fixes: fn table
+1024->2048 (stage1 1792), gen_bounds 512->2048 entries (std fn
+count past 512 corrupted adjacent bound tables, breaking
+use-std + impl), struct/enum 128->256, impl 64->128, method
+256->512, trait 32->64 (stage0; stage1 trait table layout still
+caps at 32). Two full bench runs (median-of-21, throttled VM, gcc
+fib compile 116-123ms vs usual ~85ms): run1 stage0 ratios
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.898/0.957/0.834/0.906/1.269/1.032/0.644/0.970 geomean 0.924x,
+stage1 geomean 0.889x; run2 stage0
+0.928/0.997/0.927/0.865/1.201/1.021/0.564/0.933 geomean 0.912x,
+stage1 geomean 0.901x. Per-bench crossings above 1.00 remain
+(stdlib/threads, VM noise); no per-bench claim. Compile fib
+single-binary 9.2-9.7ms (--no-cache; bench.sh now passes it so the
+new build cache cannot skew compile medians) vs gcc 116-123ms.
+Stage1 self single-binary 1.25-1.30s (source 1.43MB with
+registry/tooling/FFI CLI). 1059 tests, stage2==stage3 asm+ELF
+byte-identical.

@@ -7940,7 +7940,7 @@ unsafe fn instantiate_decl(g: i64, which: i64, tmpl: i64) -> i64 {
     i = i + 1;
   }
   let idx: i64 = decl_total(g, which);
-  if idx >= 128 { die(g); }
+  if idx >= 256 { die(g); }
   if which == 0 { store64(g, 124, idx + 1); }
   if which == 1 { store64(g, 126, idx + 1); }
   let e: i64 = decl_ptr(g, which, idx);
@@ -24252,7 +24252,7 @@ unsafe fn drop_impl_dup(g: i64, taux: i64) -> i64 {
 }
 unsafe fn tr_register_method(g: i64, moff: i64, mln: i64, fidx: i64) -> i64 {
   let i: i64 = load64(g, 434);
-  if i >= 256 { die(g); }
+  if i >= 512 { die(g); }
   store64(g, 434, i + 1);
   let e: i64 = load64(g, 435) + i * 128;
   store64(e, 0, load64(g, 437));
@@ -24826,7 +24826,7 @@ unsafe fn parse_impl(g: i64) -> i64 {
       if tr_impl_exists(g, tidx, tk, taux) == 1 { die_kind(g, 8); }
     }
     let ii: i64 = load64(g, 432);
-    if ii >= 64 { die(g); }
+    if ii >= 128 { die(g); }
     store64(g, 432, ii + 1);
     implidx = ii;
     let e: i64 = load64(g, 433) + ii * 128;
@@ -26889,7 +26889,7 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
   if is_keyword_name(g, off, ln) == 1 { die(g); }
   if find_decl(g, which, off, ln) >= 0 { die(g); }
   let mut idx: i64 = decl_total(g, which);
-  if idx >= 128 { die(g); }
+  if idx >= 256 { die(g); }
   if which == 0 { store64(g, 124, idx + 1); }
   if which == 1 { store64(g, 126, idx + 1); }
   let e: i64 = decl_ptr(g, which, idx);

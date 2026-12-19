@@ -6697,7 +6697,7 @@ s46_synth: # globals s46_syn_* -> rax decl idx (dedup/create)
     inc %r12; jmp 11b
 12: mov %rbx,%rax; jmp 99f
 19: inc %rbx; jmp 1b
-2:  mov structcount(%rip),%rbx; cmp $128,%rbx; jae die
+2:  mov structcount(%rip),%rbx; cmp $256,%rbx; jae die
     incq structcount(%rip)
     mov %rbx,%rax; call struct_entry; mov %rax,-8(%rbp)
     mov %rax,%rdi; xor %eax,%eax; mov $64,%rcx; cld; rep stosq
@@ -7981,9 +7981,9 @@ instantiate: # rdi which rsi template idx, args inst_* -> rax decl idx
 16: mov %rbx,%rax; jmp 99f
 19: inc %rbx; jmp 1b
 2:  cmpq $0,-8(%rbp); jne 21f
-    mov structcount(%rip),%rbx; cmp $128,%rbx; jae die
+    mov structcount(%rip),%rbx; cmp $256,%rbx; jae die
     incq structcount(%rip); jmp 22f
-21: mov enumcount(%rip),%rbx; cmp $128,%rbx; jae die
+21: mov enumcount(%rip),%rbx; cmp $256,%rbx; jae die
     incq enumcount(%rip)
 22: mov %rbx,-32(%rbp)
     mov -16(%rbp),%rax; cmpq $0,-8(%rbp); jne 23f; call struct_entry; jmp 24f
@@ -8377,10 +8377,10 @@ parse_decl: # rdi 13 struct / 14 enum
     mov -24(%rbp),%rax; add %rax,pos(%rip)
     cmpq $13,-8(%rbp); je 1f
     mov -16(%rbp),%rax; mov -24(%rbp),%rdx; call find_enum; cmp $0,%rax; jge die
-    mov enumcount(%rip),%rax; cmp $128,%rax; jae die; mov %rax,-32(%rbp)
+    mov enumcount(%rip),%rax; cmp $256,%rax; jae die; mov %rax,-32(%rbp)
     call enum_entry; mov %rax,-40(%rbp); incq enumcount(%rip); jmp 2f
 1:  mov -16(%rbp),%rax; mov -24(%rbp),%rdx; call find_struct; cmp $0,%rax; jge die
-    mov structcount(%rip),%rax; cmp $128,%rax; jae die; mov %rax,-32(%rbp)
+    mov structcount(%rip),%rax; cmp $256,%rax; jae die; mov %rax,-32(%rbp)
     call struct_entry; mov %rax,-40(%rbp); incq structcount(%rip)
 2:  mov -16(%rbp),%rdi; call origin_at; shl $8,%rax
     mov -40(%rbp),%rcx; mov %rax,456(%rcx)
@@ -9921,7 +9921,7 @@ parse_trait: # pos at trait kw
     test %rax,%rax; jnz die_sendsync
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; call tr_find_trait
     cmp $0,%rax; jl pt_new; cmp $3,%rax; jb die_drop; jmp die_trait
-pt_new: mov tr_trait_count(%rip),%rbx; cmp $32,%rbx; jae die
+pt_new: mov tr_trait_count(%rip),%rbx; cmp $64,%rbx; jae die
     incq tr_trait_count(%rip)
     lea tr_traits(%rip),%rax; mov %rbx,%rcx; shl $11,%rcx; add %rcx,%rax
     mov %rax,-24(%rbp)
@@ -10105,7 +10105,7 @@ tr_parse_impl_type: # rdi ptr rsi len -> rax tk, tr_aux_out taux
     mov parsed_aux(%rip),%rax; mov %rax,tr_aux_out(%rip); mov $7,%rax
     leave; ret
 tr_register_method: # rdi mptr rsi mlen rdx fidx (ctx globals)
-    mov tr_method_count(%rip),%rcx; cmp $256,%rcx; jae die
+    mov tr_method_count(%rip),%rcx; cmp $512,%rcx; jae die
     incq tr_method_count(%rip)
     lea tr_methods(%rip),%rax; shl $7,%rcx; add %rcx,%rax
     mov tr_ctx_kind(%rip),%rcx; mov %rcx,(%rax)
@@ -10515,7 +10515,7 @@ pi_ov_newtmpl:
     mov 288(%rax),%rax; cmp -56(%rbp),%rax; je die_drop
 pi_ov_next: inc %rbx; jmp pi_ov_loop
 pi_register:
-    mov tr_impl_count(%rip),%rcx; cmp $64,%rcx; jae die
+    mov tr_impl_count(%rip),%rcx; cmp $128,%rcx; jae die
     incq tr_impl_count(%rip)
     lea tr_impls(%rip),%rax; shl $7,%rcx; add %rcx,%rax
     mov -24(%rbp),%rcx; mov %rcx,(%rax)
@@ -21313,7 +21313,7 @@ param_auxs: .skip 6*8; new_size: .quad 0; decl_base: .quad 0; decl_count: .quad 
 structcount: .quad 0; enumcount: .quad 0; member_type: .quad 0; strctr: .quad 0
 member_aux: .quad 0; member_off: .quad 0; member_size: .quad 0
 ctor_type: .quad 0; ctor_tag: .quad 0
-structs: .skip 128*512; enums: .skip 128*512
+structs: .skip 256*512; enums: .skip 256*512
 poolcount: .quad 0; typepool: .skip 512*64
 intern_x1: .quad 0; intern_x2: .quad 0; for_lt_depth: .quad 0
 sig_in_n: .quad 0; sig_in_kinds: .skip 3*8; sig_in_auxes: .skip 3*8
@@ -21411,7 +21411,7 @@ tr_arena_next: .quad 0
 vt_count: .quad 0; vt_table: .skip 64*32
 dyn_mptr: .quad 0; dyn_mlen: .quad 0
 gen_bound_tmp: .skip 4*8
-gen_bounds: .skip 512*32
+gen_bounds: .skip 2048*32
 # step39 state
 subst_self_kind: .quad 0; subst_self_aux: .quad 0; exp_offset: .quad 0
 cur_trait_idx: .quad 0; assoc_out_kind: .quad 0; assoc_out_aux: .quad 0
@@ -21441,17 +21441,17 @@ gp_tmp_assoc_ek: .skip 4*8; gp_tmp_assoc_ea: .skip 4*8
 # writes past 512 corrupted adjacent tables, breaking use-std generics)
 fn_bound_assoc_np: .skip 2048*4*8; fn_bound_assoc_nl: .skip 2048*4*8
 fn_bound_assoc_ek: .skip 2048*4*8; fn_bound_assoc_ea: .skip 2048*4*8
-tr_meth_assoc_np: .skip 32*8*4*8; tr_meth_assoc_nl: .skip 32*8*4*8
-tr_meth_assoc_ek: .skip 32*8*4*8; tr_meth_assoc_ea: .skip 32*8*4*8
+tr_meth_assoc_np: .skip 64*8*4*8; tr_meth_assoc_nl: .skip 64*8*4*8
+tr_meth_assoc_ek: .skip 64*8*4*8; tr_meth_assoc_ea: .skip 64*8*4*8
 fn_srcbase: .skip 2048*8; fn_endp: .skip 2048*8; fn_origin: .skip 2048*8
 fn_ctx_kind: .skip 2048*8; fn_ctx_aux: .skip 2048*8; fn_ctx_trait: .skip 2048*8
 bound_src_bounds: .quad 0; bound_src_anp: .quad 0; bound_src_anl: .quad 0
 bound_src_aek: .quad 0; bound_src_aea: .quad 0
 dyn_found_entry: .quad 0; dyn_found_trait: .quad 0; dyn_flat_idx: .quad 0
 tmpl_impl_n: .quad 0; tmpl_meth_n: .quad 0; tmpl_recv_idx: .quad 0
-tr_traits: .skip 32*2048
-tr_impls: .skip 64*128
-tr_methods: .skip 256*128
+tr_traits: .skip 64*2048
+tr_impls: .skip 128*128
+tr_methods: .skip 512*128
 tr_arena: .skip 500000
 srcbuf: .skip 3145728
 expbuf: .skip 4000000
@@ -21499,9 +21499,9 @@ cur_file: .quad 0; arena_origin: .quad 0 # origin+1, 0=none
 gen_org_count: .quad 0; gen_org_tab: .skip 8192*16
 # step46 safety state
 s46_var_lt_ptr: .skip 256*8; s46_var_lt_len: .skip 256*8
-s46_decl_lt_tab: .skip 2*128*8
-s46_decl_lt_ptr: .skip 2*128*2*8; s46_decl_lt_len: .skip 2*128*2*8
-s46_member_lt_ptr: .skip 2*128*8*8; s46_member_lt_len: .skip 2*128*8*8
+s46_decl_lt_tab: .skip 2*256*8
+s46_decl_lt_ptr: .skip 2*256*2*8; s46_decl_lt_len: .skip 2*256*2*8
+s46_member_lt_ptr: .skip 2*256*8*8; s46_member_lt_len: .skip 2*256*8*8
 s46_lt_edge_count: .quad 0; s46_lt_edges: .skip 32*4*8
 s46_dc_depth: .quad 0; s46_dc_stack: .skip 64*4*8
 s46_lb_count: .quad 0; s46_lb_overflow: .quad 0
