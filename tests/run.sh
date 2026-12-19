@@ -1402,5 +1402,10 @@ if command -v cc >/dev/null 2>&1; then
     pass=$((pass+1)); echo "ok ffi check (no link)"
   else fail=$((fail+1)); echo "FAIL ffi check"; fi
 else pass=$((pass+1)); echo "ok ffi skipped (no cc)"; fi
+# ---- constant-time source audit (timing mode is standalone: ----
+# ---- tests/constant_time.sh --quick/--strict on a quiet host) ----
+if sh tests/constant_time.sh --audit-only --strict >"$TMP/constant_time.log" 2>&1; then
+  pass=$((pass+1)); echo "ok constant-time source audit (no high/med secret branch/table findings)"
+else fail=$((fail+1)); echo "FAIL constant-time source audit"; cat "$TMP/constant_time.log"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

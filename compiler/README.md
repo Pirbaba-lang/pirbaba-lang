@@ -38,7 +38,7 @@ assembly for the compiler itself is unchanged by the split.
 | `cli.prr` | build/run/test/fmt/check, manifest, FFI CLI |
 | `lsp.prr` | language server (diagnostics/hover/completion) |
 | `registry.prr` | package registry, lockfile, signing, owners |
-| `ed25519.prr` | Ed25519 public-key signing (not constant-time) |
+| `ed25519.prr` | Ed25519 public-key signing (source-level constant-time hardening) |
 | `prebuilt.prr` | binary reusable libraries (`.prlib`) |
 | `miri.prr` | UB-check interpreter (subset) |
 | `tooling.prr` | debug info, build cache, lint, doc |

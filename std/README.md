@@ -86,9 +86,12 @@ AAAA, and session/client-cert/OCSP policy on the same
 captured session ticket for the next connect). RSA-PSS/ECDSA
 CertificateVerify, X.509 chain/hostname/validity vs system
 or explicit CA bundle; no early data, no revocation
-fetching, no CT/policy/Ed25519 certs, private-key ops not
-constant-time, fail-closed. Wire helpers
-remain: `tls_record_build`/`tls_record_parse`,
+fetching, no CT/policy/Ed25519 certs, fail-closed.
+Private-key paths are source-level fixed-iteration/
+arithmetic-select hardened with timing/source-audit tests; this is
+not a machine-checked side-channel proof (compiler/CPU division,
+cache, power/EM and speculation remain residual risks). Wire
+helpers remain: `tls_record_build`/`tls_record_parse`,
 `tls_build_client_hello`, `tls_parse_server_hello`,
 `tls_parse_alert`, `tls_probe` (unauthenticated — never send
 secrets over it). Internal modules: `crypto.prr` (hashes,

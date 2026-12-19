@@ -1,9 +1,15 @@
 # Pirbaba TLS protocol design
 
-Status: design + interop slice only. No code in this step; this
-document is the implementation plan/pseudocode for the integrator,
-grounded in the code at HEAD `12144b8f`. Companion harness:
-`tests/tls_interop.js` (scenario names below refer to it).
+Status: historical design + interop plan, grounded in the code at
+HEAD `12144b8f`; companion harness `tests/tls_interop.js`.
+Current-state note: the TLS 1.2/1.3 client and the
+TLS/Ed25519/RSA/ECDSA private-key paths have since been implemented
+and source-level fixed-iteration/arithmetic-select hardened, with
+`tests/constant_time.sh` timing/source-audit checks. That is not a
+machine-checked side-channel proof: compiler-generated branches,
+division/modulo timing, cache, power/EM and speculation remain
+residual risks. Historical sections below retain their original
+limits where they describe the design-time state.
 
 Scope ordered for TLS 1.3 AES-128/256-GCM suites,
 HelloRetryRequest, PSK resumption (NewSessionTicket, binder,

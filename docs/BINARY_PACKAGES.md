@@ -752,9 +752,10 @@ consumer-side. Signing is Ed25519 full form
 (`ed25519:<pubhex>:<sighex>`, seed via `--sign-seed`/
 `PIRBABA_ED25519_SEED`, trusted pubkey via `--verify-pubkey`/
 `PIRBABA_ED25519_PUBKEY`) with legacy HMAC accepted; the
-Ed25519 implementation is not constant-time and there is no
-key distribution/revocation. Non-native artifacts are not
-run-verified on real ARM/Windows/macOS hardware; DLL/dylib are
+Ed25519 implementation uses source-level fixed-iteration/
+arithmetic-select hardening, not a machine-checked side-channel
+proof, and there is no key distribution/revocation. Non-native
+artifacts are not run-verified on real ARM/Windows/macOS hardware; DLL/dylib are
 unsigned with no code signature, relocations or unwind info;
 overflow traps exit 101 in the host process (wasm traps; wasm
 overflow wraps). Stage0 is source-only. A prebuilt body is not

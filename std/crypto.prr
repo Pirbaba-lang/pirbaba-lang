@@ -8,8 +8,9 @@
 // P-256/P-384 verify (DER sig, uncompressed pubk point).
 //
 // Contract: caller owns a ctx buffer of >= 262144 bytes and
-// calls crypto_init(ctx) once (builds byte xor/and tables and
-// constants; uses 252928 bytes). Every other crypto_* fn takes
+// calls crypto_init(ctx) once (builds constants; uses 252928
+// bytes). Byte xor/and are arithmetic, never secret-indexed
+// tables. Every other crypto_* fn takes
 // ctx first (except crypto_eq_bytes / crypto_wipe) and uses ctx
 // scratch: NOT reentrant, one ctx per thread, calls must not
 // nest across subsystems sharing scratch (the public fns
@@ -30,7 +31,7 @@
 // verify = 1 valid / 0 invalid; ct_eq = 1 equal / 0 not.
 //
 // Ctx layout (byte offsets):
-//   0 xor table 256x256, 65536 and table 256x256,
+//   0..131071 reserved (formerly byte tables, now unused),
 //   131072 pow2 table, 131584 params slots (aead/rsa/ecdsa),
 //   131840 hash state/W/K (256+512), 135872 hash block+meta,
 //   136192 hmac/hkdf scratch, 136424 label buf,
@@ -39,36 +40,45 @@
 //   139264 bignum arrays (radix 2^26, 192 limbs each),
 //   239104 RSA EM/DB/MGF buffers, end 252928.
 //
-// Honest limits: NOT side-channel hardened -- bignum modmul
-// is double-and-add branching on operand bits, ECDSA scalar
-// mul branches on (public) u1/u2, X25519 ladder cswap is
-// arithmetic but field ops branch on secret-derived bits.
-// Only the AEAD tag compare (crypto_eq_bytes) is constant-time
-// in len. Verify-only RSA/ECDSA (no signing, no private-key
-// ops besides X25519). HKDF/HMAC are SHA-256 only.
+// Constant-time discipline: secret-input byte xor/and are
+// arithmetic fixed-iteration; bignum compare/iszero/add/sub/
+// Montgomery/powmod-private use fixed limbs and arithmetic
+// selects; EC scalar multiplication always doubles and adds and
+// selects; X25519/X448 use arithmetic conditional swaps;
+// ECDSA signing runs a fixed number of RFC 6979 attempts and
+// selects the first valid signature; RSA private exponentiation
+// is fixed-width. Public-exponent powmod iteration count may
+// depend on the public exponent, with the same multiply/select/
+// square sequence per bit. Honest limits: source-level
+// discipline, not a machine-checked side-channel proof.
+// Compiler-generated branches, division/modulo timing, cache,
+// power/EM and speculation are residual risks.
 
 unsafe fn crypto_pow2(ctx: i64, i: i64) -> i64 { return load64(ctx + 131072, i); }
-unsafe fn crypto_table_xor8(ctx: i64, a: i64, b: i64) -> i64 { return load8(ctx, a * 256 + b); }
-unsafe fn crypto_table_and8(ctx: i64, a: i64, b: i64) -> i64 { return load8(ctx + 65536, a * 256 + b); }
+unsafe fn crypto_table_xor8(ctx: i64, a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
+  let mut i: i64 = 0;
+  while i < 8 { r = r + (m * ((aa % 2 + bb % 2) % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
+  return r;
+}
+unsafe fn crypto_table_and8(ctx: i64, a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
+  let mut i: i64 = 0;
+  while i < 8 { r = r + (m * (aa % 2) * (bb % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
+  return r;
+}
 // xor32/and32 split words via memory (params slots 24/25 scratch)
 unsafe fn crypto_xor32(ctx: i64, a: i64, b: i64) -> i64 {
-  let sa: i64 = ctx + 131776;
-  let sb: i64 = ctx + 131784;
-  store64(sa, 0, a); store64(sb, 0, b);
-  return load8(ctx, load8(sa, 0) * 256 + load8(sb, 0))
-    + load8(ctx, load8(sa, 1) * 256 + load8(sb, 1)) * 256
-    + load8(ctx, load8(sa, 2) * 256 + load8(sb, 2)) * 65536
-    + load8(ctx, load8(sa, 3) * 256 + load8(sb, 3)) * 16777216;
+  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
+  let mut i: i64 = 0;
+  while i < 32 { r = r + (m * ((aa % 2 + bb % 2) % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
+  return r;
 }
 unsafe fn crypto_and32(ctx: i64, a: i64, b: i64) -> i64 {
-  let sa: i64 = ctx + 131776;
-  let sb: i64 = ctx + 131784;
-  store64(sa, 0, a); store64(sb, 0, b);
-  let t: i64 = ctx + 65536;
-  return load8(t, load8(sa, 0) * 256 + load8(sb, 0))
-    + load8(t, load8(sa, 1) * 256 + load8(sb, 1)) * 256
-    + load8(t, load8(sa, 2) * 256 + load8(sb, 2)) * 65536
-    + load8(t, load8(sa, 3) * 256 + load8(sb, 3)) * 16777216;
+  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
+  let mut i: i64 = 0;
+  while i < 32 { r = r + (m * ((aa % 2) * (bb % 2))); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
+  return r;
 }
 unsafe fn crypto_add32(a: i64, b: i64) -> i64 { return (a + b) % 4294967296; }
 unsafe fn crypto_rotr32(ctx: i64, x: i64, n: i64) -> i64 {
@@ -78,15 +88,15 @@ unsafe fn crypto_rotl32(ctx: i64, x: i64, n: i64) -> i64 {
   return (x * crypto_pow2(ctx, n)) % 4294967296 + x / crypto_pow2(ctx, 32 - n);
 }
 unsafe fn crypto_eq_bytes(a: i64, b: i64, len: i64) -> i64 {
-  let mut acc: i64 = 0;
-  let mut i: i64 = 0;
+  let mut acc: i64 = 0; let mut i: i64 = 0;
   while i < len {
     let d: i64 = load8(a, i) - load8(b, i);
-    if d < 0 { acc = acc - d; } else { acc = acc + d; }
+    let ad: i64 = d * (2 * ((d + 256) / 256) - 1);
+    let nz: i64 = (ad + 255) / 256;
+    let keep: i64 = 1 - acc; acc = acc + (keep * nz);
     i = i + 1;
   }
-  if acc == 0 { return 1; }
-  return 0;
+  return 1 - acc;
 }
 unsafe fn crypto_wipe(buf: i64, len: i64) -> i64 {
   let mut i: i64 = 0;
@@ -108,28 +118,6 @@ unsafe fn crypto_hex_bytes(ctx: i64, dst: i64, hex: i64, hexlen: i64) -> i64 {
 }
 
 unsafe fn crypto_init(ctx: i64) -> i64 {
-  let mut a: i64 = 0;
-  while a < 256 {
-    let mut b: i64 = 0;
-    while b < 256 {
-      let mut x: i64 = 0;
-      let mut d: i64 = 0;
-      let mut m: i64 = 1;
-      let mut aa: i64 = a;
-      let mut bb: i64 = b;
-      while m < 256 {
-        let abit: i64 = aa % 2;
-        let bbit: i64 = bb % 2;
-        if abit != bbit { x = x + m; }
-        if abit + bbit == 2 { d = d + m; }
-        aa = aa / 2; bb = bb / 2; m = m * 2;
-      }
-      store8(ctx, a * 256 + b, x);
-      store8(ctx + 65536, a * 256 + b, d);
-      b = b + 1;
-    }
-    a = a + 1;
-  }
   let mut p: i64 = 1;
   let mut i: i64 = 0;
   while i < 62 { store64(ctx + 131072, i, p); p = p * 2; i = i + 1; }
@@ -404,7 +392,7 @@ unsafe fn crypto_sha512_compress(ctx: i64) -> i64 {
     let r8: i64 = crypto_xor64(ctx, t1, t1, t2);
     let r9: i64 = crypto_shr64(ctx, t2, x2, 6);
     let r10: i64 = crypto_xor64(ctx, t1, t1, t2);
-    let wi: i64 = w + i * 16;
+    let wi: i64 = w + (i * 16);
     let r11: i64 = crypto_add64(ctx, wi, w + (i - 16) * 16, t0);
     let r12: i64 = crypto_add64(ctx, wi, wi, w + (i - 7) * 16);
     let r13: i64 = crypto_add64(ctx, wi, wi, t1);
@@ -888,13 +876,12 @@ unsafe fn crypto_poly_end(ctx: i64, tag: i64) -> i64 {
   let mut g2: i64 = h2 + carry; carry = g2 / 67108864; g2 = g2 % 67108864;
   let mut g3: i64 = h3 + carry; carry = g3 / 67108864; g3 = g3 % 67108864;
   let g4: i64 = h4 + carry - 67108864;
-  let mut sel: i64 = 0;
-  if g4 >= 0 { sel = 1; }
-  if sel == 1 { h0 = g0; }
-  if sel == 1 { h1 = g1; }
-  if sel == 1 { h2 = g2; }
-  if sel == 1 { h3 = g3; }
-  if sel == 1 { h4 = g4; }
+  let sel: i64 = (g4 + 67108864) / 67108864;
+  let d0: i64 = g0 - h0; h0 = h0 + (sel * d0);
+  let d1: i64 = g1 - h1; h1 = h1 + (sel * d1);
+  let d2: i64 = g2 - h2; h2 = h2 + (sel * d2);
+  let d3: i64 = g3 - h3; h3 = h3 + (sel * d3);
+  let d4: i64 = g4 - h4; h4 = h4 + (sel * d4);
   let limb: i64 = ctx + 137928;
   store64(limb, 0, h0);
   store64(limb, 1, h1);
@@ -1017,41 +1004,54 @@ unsafe fn crypto_bn_set(dst: i64, v: i64) -> i64 {
   store64(dst, 2, v / 4503599627370496);
   return 1;
 }
-unsafe fn crypto_bn_iszero(a: i64, nl: i64) -> i64 {
+unsafe fn crypto_bn_select(dst: i64, cond: i64, src: i64, nl: i64) -> i64 {
   let mut i: i64 = 0;
-  while i < nl {
-    if load64(a, i) != 0 { return 0; }
-    i = i + 1;
-  }
+  while i < nl { store64(dst, i, load64(dst, i) + cond * (load64(src, i) - load64(dst, i))); i = i + 1; }
   return 1;
 }
+unsafe fn crypto_bn_select_value(dst: i64, cond: i64, src: i64, nl: i64) -> i64 {
+  let mut i: i64 = 0; let mut v: i64 = src;
+  while i < nl { store64(dst, i, load64(dst, i) + cond * (v - load64(dst, i))); v = 0; i = i + 1; }
+  return 1;
+}
+unsafe fn crypto_bn_iszero(a: i64, nl: i64) -> i64 {
+  let mut acc: i64 = 0; let mut i: i64 = 0;
+  while i < nl {
+    let nz: i64 = (load64(a, i) + 67108862) / 67108863;
+    let keep: i64 = 1 - acc; acc = acc + (keep * nz);
+    i = i + 1;
+  }
+  return 1 - acc;
+}
 unsafe fn crypto_bn_cmp(a: i64, b: i64, nl: i64) -> i64 {
-  let mut i: i64 = nl - 1;
+  let mut gt: i64 = 0; let mut lt: i64 = 0; let mut i: i64 = nl - 1;
   while i >= 0 {
-    if load64(a, i) > load64(b, i) { return 1; }
-    if load64(a, i) < load64(b, i) { return 0 - 1; }
+    let d: i64 = load64(a, i) - load64(b, i);
+    let pos: i64 = (d + 67108863) / 67108864;
+    let neg: i64 = (0 - d + 67108863) / 67108864;
+    let undecided: i64 = 1 - gt - lt;
+    gt = gt + (undecided * pos);
+    lt = lt + (undecided * neg);
     i = i - 1;
   }
-  return 0;
+  return gt - lt;
 }
 unsafe fn crypto_bn_bit(ctx: i64, a: i64, i: i64) -> i64 {
   return load64(a, i / 26) / crypto_pow2(ctx, i % 26) % 2;
 }
+unsafe fn crypto_bn_pow2_small(i: i64) -> i64 {
+  let mut r: i64 = 1; let mut j: i64 = 0;
+  while j < 26 { let delta: i64 = ((i - j + 25) / 26) * r; r = r + delta; j = j + 1; }
+  return r;
+}
 unsafe fn crypto_bn_bitlen(a: i64, nl: i64) -> i64 {
-  let mut i: i64 = nl - 1;
-  while i > 0 {
-    if load64(a, i) != 0 {
-      let mut v: i64 = load64(a, i);
-      let mut bits: i64 = i * 26;
-      while v > 0 { bits = bits + 1; v = v / 2; }
-      return bits;
-    }
-    i = i - 1;
+  let mut bits: i64 = 0; let mut i: i64 = 0;
+  while i < nl * 26 {
+    let bit: i64 = load64(a, i / 26) / crypto_bn_pow2_small(i % 26) % 2;
+    let delta: i64 = i + 1 - bits; bits = bits + (bit * delta);
+    i = i + 1;
   }
-  let mut v0: i64 = load64(a, 0);
-  let mut bits0: i64 = 0;
-  while v0 > 0 { bits0 = bits0 + 1; v0 = v0 / 2; }
-  return bits0;
+  return bits;
 }
 unsafe fn crypto_bn_from_bytes(ctx: i64, dst: i64, buf: i64, len: i64) -> i64 {
   let z: i64 = crypto_bn_zero(dst);
@@ -1120,52 +1120,57 @@ unsafe fn crypto_bn_from_hex(ctx: i64, dst: i64, hex: i64, hexlen: i64) -> i64 {
   return crypto_bn_from_bytes(ctx, dst, ctx + 138112, n);
 }
 unsafe fn crypto_bn_addmod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64) -> i64 {
-  let mut carry: i64 = 0;
-  let mut i: i64 = 0;
+  let tmp: i64 = ctx + 237568;
+  let mut carry: i64 = 0; let mut i: i64 = 0;
   while i < nl {
-    let mut t: i64 = load64(a, i) + load64(b, i) + carry;
-    if t >= 67108864 { t = t - 67108864; carry = 1; } else { carry = 0; }
-    store64(dst, i, t);
+    let t: i64 = load64(a, i) + load64(b, i) + carry;
+    carry = t / 67108864;
+    store64(dst, i, t - carry * 67108864);
     i = i + 1;
   }
   store64(dst, nl, carry);
-  if crypto_bn_cmp(dst, md, nl + 1) >= 0 {
-    let mut borrow: i64 = 0;
-    i = 0;
-    while i < nl {
-      let mut t: i64 = load64(dst, i) - load64(md, i) - borrow;
-      if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
-      store64(dst, i, t);
-      i = i + 1;
-    }
+  let mut borrow: i64 = 0; i = 0;
+  while i < nl {
+    let t: i64 = load64(dst, i) - load64(md, i) - borrow;
+    borrow = 1 - (t + 67108864) / 67108864;
+    store64(tmp, i, t + borrow * 67108864);
+    i = i + 1;
   }
+  let ge: i64 = (crypto_bn_cmp(dst, md, nl + 1) + 2) / 2;
+  let sel: i64 = carry + ge - carry * ge;
+  let s1: i64 = crypto_bn_select(dst, sel, tmp, nl);
   store64(dst, nl, 0);
   return 1;
 }
 unsafe fn crypto_bn_submod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64) -> i64 {
-  let mut borrow: i64 = 0;
-  let mut i: i64 = 0;
+  let tmp: i64 = ctx + 237568;
+  let mut borrow: i64 = 0; let mut i: i64 = 0;
   while i < nl {
-    let mut t: i64 = load64(a, i) - load64(b, i) - borrow;
-    if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
-    store64(dst, i, t);
+    let t: i64 = load64(a, i) - load64(b, i) - borrow;
+    borrow = 1 - (t + 67108864) / 67108864;
+    store64(dst, i, t + borrow * 67108864);
     i = i + 1;
   }
-  if borrow == 1 {
-    let mut carry: i64 = 0;
-    i = 0;
-    while i < nl {
-      let mut t: i64 = load64(dst, i) + load64(md, i) + carry;
-      if t >= 67108864 { t = t - 67108864; carry = 1; } else { carry = 0; }
-      store64(dst, i, t);
-      i = i + 1;
-    }
+  let mut carry: i64 = 0; i = 0;
+  while i < nl {
+    let t: i64 = load64(dst, i) + load64(md, i) + carry;
+    carry = t / 67108864;
+    store64(tmp, i, t - carry * 67108864);
+    i = i + 1;
   }
+  let s1: i64 = crypto_bn_select(dst, borrow, tmp, nl);
   store64(dst, nl, 0);
   return 1;
 }
 // Montgomery multiplication (CIOS, radix 2^26). Setup caches
 // modulus/R^2/mprime in ctx, validated by modulus content.
+unsafe fn crypto_bn_reduce_once(ctx: i64, dst: i64, sub: i64, md: i64, nl: i64) -> i64 {
+  let tmp: i64 = ctx + 223744;
+  let ge: i64 = (crypto_bn_cmp(dst, sub, nl) + 2) / 2;
+  let d: i64 = crypto_bn_submod(ctx, tmp, dst, sub, md, nl);
+  let s1: i64 = crypto_bn_select(dst, ge, tmp, nl);
+  return 1;
+}
 unsafe fn crypto_mont_setup(ctx: i64, md: i64, nl: i64) -> i64 {
   let p: i64 = ctx + 131584;
   if load64(p, 21) == nl {
@@ -1196,6 +1201,7 @@ unsafe fn crypto_mont_mul(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
   let mprime: i64 = load64(p, 22);
   let md: i64 = ctx + 231424;
   let t: i64 = ctx + 236032;
+  let tmp: i64 = ctx + 237568;
   let mut i: i64 = 0;
   while i < nl + 2 { store64(t, i, 0); i = i + 1; }
   i = 0;
@@ -1205,8 +1211,8 @@ unsafe fn crypto_mont_mul(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
     let mut j: i64 = 0;
     while j < nl {
       let v: i64 = load64(t, j) + load64(a, j) * bi + carry;
-      store64(t, j, v % 67108864);
       carry = v / 67108864;
+      store64(t, j, v - carry * 67108864);
       j = j + 1;
     }
     let v1: i64 = load64(t, nl) + carry;
@@ -1218,8 +1224,8 @@ unsafe fn crypto_mont_mul(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
     j = 1;
     while j < nl {
       let v: i64 = load64(t, j) + u * load64(md, j) + carry;
-      store64(t, j - 1, v % 67108864);
       carry = v / 67108864;
+      store64(t, j - 1, v - carry * 67108864);
       j = j + 1;
     }
     let v2: i64 = load64(t, nl) + carry;
@@ -1229,20 +1235,17 @@ unsafe fn crypto_mont_mul(ctx: i64, dst: i64, a: i64, b: i64) -> i64 {
   }
   i = 0;
   while i < nl { store64(dst, i, load64(t, i)); i = i + 1; }
-  store64(dst, nl, 0);
-  let mut need_sub: i64 = 0;
-  if load64(t, nl) != 0 { need_sub = 1; }
-  if crypto_bn_cmp(dst, md, nl) >= 0 { need_sub = 1; }
-  if need_sub == 1 {
-    let mut borrow: i64 = 0;
-    i = 0;
-    while i < nl {
-      let mut v: i64 = load64(dst, i) - load64(md, i) - borrow;
-      if v < 0 { v = v + 67108864; borrow = 1; } else { borrow = 0; }
-      store64(dst, i, v);
-      i = i + 1;
-    }
+  store64(dst, nl, load64(t, nl));
+  let mut borrow: i64 = 0; i = 0;
+  while i < nl {
+    let v: i64 = load64(dst, i) - load64(md, i) - borrow;
+    borrow = 1 - (v + 67108864) / 67108864;
+    store64(tmp, i, v + borrow * 67108864);
+    i = i + 1;
   }
+  let ge: i64 = (crypto_bn_cmp(dst, md, nl + 1) + 2) / 2;
+  let s1: i64 = crypto_bn_select(dst, ge, tmp, nl);
+  store64(dst, nl, 0);
   return 1;
 }
 unsafe fn crypto_bn_mulmod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64) -> i64 {
@@ -1255,21 +1258,41 @@ unsafe fn crypto_bn_mulmod(ctx: i64, dst: i64, a: i64, b: i64, md: i64, nl: i64)
   let m4: i64 = crypto_mont_mul(ctx, dst, acc, ctx + 234496);
   return 1;
 }
-unsafe fn crypto_bn_powmod(ctx: i64, dst: i64, base: i64, exp: i64, md: i64, nl: i64) -> i64 {
+unsafe fn crypto_bn_powmod_private(ctx: i64, dst: i64, base: i64, exp: i64, md: i64, nl: i64) -> i64 {
   let su: i64 = crypto_mont_setup(ctx, md, nl);
   let acc: i64 = ctx + 142336;
   let cur: i64 = ctx + 143872;
+  let tmp: i64 = ctx + 145408;
+  let m0: i64 = crypto_mont_mul(ctx, cur, base, ctx + 232960);
+  let m1: i64 = crypto_mont_mul(ctx, acc, ctx + 234496, ctx + 232960);
+  let bits: i64 = nl * 26;
+  let mut i: i64 = 0;
+  while i < bits {
+    let bit: i64 = crypto_bn_bit(ctx, exp, i);
+    let m: i64 = crypto_mont_mul(ctx, tmp, acc, cur);
+    let s1: i64 = crypto_bn_select(acc, bit, tmp, nl);
+    let q: i64 = crypto_mont_mul(ctx, cur, cur, cur);
+    i = i + 1;
+  }
+  let m2: i64 = crypto_mont_mul(ctx, dst, acc, ctx + 234496);
+  return 1;
+}
+unsafe fn crypto_bn_powmod(ctx: i64, dst: i64, base: i64, exp: i64, md: i64, nl: i64) -> i64 {
+  // Public exponent: iteration count may depend on exp (public),
+  // but every bit does the same multiply/select/square sequence.
+  let su: i64 = crypto_mont_setup(ctx, md, nl);
+  let acc: i64 = ctx + 142336;
+  let cur: i64 = ctx + 143872;
+  let tmp: i64 = ctx + 145408;
   let m0: i64 = crypto_mont_mul(ctx, cur, base, ctx + 232960);
   let m1: i64 = crypto_mont_mul(ctx, acc, ctx + 234496, ctx + 232960);
   let bits: i64 = crypto_bn_bitlen(exp, nl);
   let mut i: i64 = 0;
   while i < bits {
-    if crypto_bn_bit(ctx, exp, i) == 1 {
-      let m: i64 = crypto_mont_mul(ctx, acc, acc, cur);
-    }
-    if i + 1 < bits {
-      let m: i64 = crypto_mont_mul(ctx, cur, cur, cur);
-    }
+    let bit: i64 = crypto_bn_bit(ctx, exp, i);
+    let m: i64 = crypto_mont_mul(ctx, tmp, acc, cur);
+    let s1: i64 = crypto_bn_select(acc, bit, tmp, nl);
+    let q: i64 = crypto_mont_mul(ctx, cur, cur, cur);
     i = i + 1;
   }
   let m2: i64 = crypto_mont_mul(ctx, dst, acc, ctx + 234496);
@@ -1281,9 +1304,9 @@ unsafe fn crypto_bn_invmod(ctx: i64, dst: i64, a: i64, md: i64, nl: i64) -> i64 
   let mut borrow: i64 = 2;
   let mut i: i64 = 0;
   while i < nl {
-    let mut t: i64 = load64(exp, i) - borrow;
-    if t < 0 { t = t + 67108864; borrow = 1; } else { borrow = 0; }
-    store64(exp, i, t);
+    let t: i64 = load64(exp, i) - borrow;
+    borrow = 1 - (t + 67108864) / 67108864;
+    store64(exp, i, t + borrow * 67108864);
     i = i + 1;
   }
   return crypto_bn_powmod(ctx, dst, a, exp, md, nl);
@@ -1292,9 +1315,9 @@ unsafe fn crypto_bn_invmod(ctx: i64, dst: i64, a: i64, md: i64, nl: i64) -> i64 
 unsafe fn crypto_bn_cswap(ctx: i64, swap: i64, a: i64, b: i64, nl: i64) -> i64 {
   let mut i: i64 = 0;
   while i < nl {
-    let t: i64 = swap * crypto_xor32(ctx, load64(a, i), load64(b, i));
-    store64(a, i, crypto_xor32(ctx, load64(a, i), t));
-    store64(b, i, crypto_xor32(ctx, load64(b, i), t));
+    let av: i64 = load64(a, i); let bv: i64 = load64(b, i);
+    store64(a, i, av + swap * (bv - av));
+    store64(b, i, bv + swap * (av - bv));
     i = i + 1;
   }
   return 1;
@@ -1359,11 +1382,14 @@ unsafe fn crypto_x25519(ctx: i64, privk: i64, pubk: i64, out: i64) -> i64 {
   let iv: i64 = crypto_bn_invmod(ctx, (ctx + 220672), (ctx + 202240), p, 10);
   let mm: i64 = crypto_bn_mulmod(ctx, (ctx + 200704), (ctx + 200704), (ctx + 220672), p, 10);
   let tb: i64 = crypto_bn_to_bytes_le(ctx, (ctx + 200704), out, 32);
-  let mut acc: i64 = 0;
+  let mut nz: i64 = 0;
   let mut i: i64 = 0;
-  while i < 32 { acc = acc + load8(out, i); i = i + 1; }
-  if acc == 0 { return 0; }
-  return 1;
+  while i < 32 {
+    let b: i64 = (load8(out, i) + 254) / 255;
+    let keep: i64 = 1 - nz; nz = nz + (keep * b);
+    i = i + 1;
+  }
+  return nz;
 }
 unsafe fn crypto_x25519_base(ctx: i64, privk: i64, out: i64) -> i64 {
   let base: i64 = ctx + 138624;
@@ -1377,8 +1403,9 @@ unsafe fn crypto_x25519_base(ctx: i64, privk: i64, out: i64) -> i64 {
 // modulus EC_P, limb count in params slot 15.
 unsafe fn crypto_ec_dbl(ctx: i64) -> i64 {
   let nl: i64 = load64(ctx + 131584, 15);
-  if crypto_bn_iszero((ctx + 162304), nl) == 1 { return 1; }
-  if crypto_bn_iszero((ctx + 160768), nl) == 1 { let z: i64 = crypto_bn_zero((ctx + 162304)); return 1; }
+  let zinf: i64 = crypto_bn_iszero((ctx + 162304), nl);
+  let yzero: i64 = crypto_bn_iszero((ctx + 160768), nl);
+  let inf: i64 = zinf + yzero - zinf * yzero;
   let o1: i64 = crypto_mont_mul(ctx, (ctx + 173056), (ctx + 162304), (ctx + 162304));
   let o2: i64 = crypto_mont_mul(ctx, (ctx + 174592), (ctx + 160768), (ctx + 160768));
   let o3: i64 = crypto_mont_mul(ctx, (ctx + 176128), (ctx + 159232), (ctx + 174592));
@@ -1403,17 +1430,19 @@ unsafe fn crypto_ec_dbl(ctx: i64) -> i64 {
   let o22: i64 = crypto_bn_addmod(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
   let o23: i64 = crypto_bn_addmod(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808), (ctx + 148480), nl);
   let o24: i64 = crypto_bn_submod(ctx, (ctx + 160768), (ctx + 182272), (ctx + 183808), (ctx + 148480), nl);
+  let my: i64 = crypto_mont_mul(ctx, (ctx + 186880), ctx + 234496, ctx + 232960);
+  let sx: i64 = crypto_bn_select_value((ctx + 159232), inf, 0, nl);
+  let sy: i64 = crypto_bn_select((ctx + 160768), inf, (ctx + 186880), nl);
+  let sz: i64 = crypto_bn_select_value((ctx + 162304), inf, 0, nl);
   return 1;
 }
 unsafe fn crypto_ec_add(ctx: i64) -> i64 {
   let nl: i64 = load64(ctx + 131584, 15);
-  if crypto_bn_iszero((ctx + 162304), nl) == 1 {
-    let c1: i64 = crypto_bn_copy((ctx + 159232), (ctx + 163840));
-    let c2: i64 = crypto_bn_copy((ctx + 160768), (ctx + 165376));
-    let c3: i64 = crypto_bn_copy((ctx + 162304), (ctx + 166912));
-    return 1;
-  }
-  if crypto_bn_iszero((ctx + 166912), nl) == 1 { return 1; }
+  let ainf: i64 = crypto_bn_iszero((ctx + 162304), nl);
+  let binf: i64 = crypto_bn_iszero((ctx + 166912), nl);
+  let c1: i64 = crypto_bn_copy((ctx + 199168), (ctx + 159232));
+  let c2: i64 = crypto_bn_copy((ctx + 200704), (ctx + 160768));
+  let c3: i64 = crypto_bn_copy((ctx + 202240), (ctx + 162304));
   let o1: i64 = crypto_mont_mul(ctx, (ctx + 173056), (ctx + 166912), (ctx + 166912));
   let o2: i64 = crypto_mont_mul(ctx, (ctx + 174592), (ctx + 162304), (ctx + 162304));
   let o3: i64 = crypto_mont_mul(ctx, (ctx + 176128), (ctx + 159232), (ctx + 173056));
@@ -1422,13 +1451,11 @@ unsafe fn crypto_ec_add(ctx: i64) -> i64 {
   let o6: i64 = crypto_mont_mul(ctx, (ctx + 179200), (ctx + 179200), (ctx + 174592));
   let o7: i64 = crypto_mont_mul(ctx, (ctx + 180736), (ctx + 160768), (ctx + 166912));
   let o8: i64 = crypto_mont_mul(ctx, (ctx + 180736), (ctx + 180736), (ctx + 173056));
-  if crypto_bn_cmp((ctx + 176128), (ctx + 177664), nl) == 0 {
-    if crypto_bn_cmp((ctx + 179200), (ctx + 180736), nl) != 0 {
-      let z: i64 = crypto_bn_zero((ctx + 162304));
-      return 1;
-    }
-    return crypto_ec_dbl(ctx);
-  }
+  let eqx: i64 = 1 - (crypto_bn_cmp((ctx + 176128), (ctx + 177664), nl) * crypto_bn_cmp((ctx + 176128), (ctx + 177664), nl));
+  let eqy: i64 = 1 - (crypto_bn_cmp((ctx + 179200), (ctx + 180736), nl) * crypto_bn_cmp((ctx + 179200), (ctx + 180736), nl));
+  let finite: i64 = (1 - ainf) * (1 - binf);
+  let equal: i64 = eqx * eqy * finite;
+  let opposite: i64 = eqx * (1 - eqy) * finite;
   let o9: i64 = crypto_bn_submod(ctx, (ctx + 182272), (ctx + 177664), (ctx + 176128), (ctx + 148480), nl);
   let o10: i64 = crypto_bn_addmod(ctx, (ctx + 183808), (ctx + 182272), (ctx + 182272), (ctx + 148480), nl);
   let o11: i64 = crypto_mont_mul(ctx, (ctx + 183808), (ctx + 183808), (ctx + 183808));
@@ -1450,6 +1477,36 @@ unsafe fn crypto_ec_add(ctx: i64) -> i64 {
   let o27: i64 = crypto_bn_submod(ctx, (ctx + 177664), (ctx + 177664), (ctx + 174592), (ctx + 148480), nl);
   let o28: i64 = crypto_bn_submod(ctx, (ctx + 177664), (ctx + 177664), (ctx + 173056), (ctx + 148480), nl);
   let o29: i64 = crypto_mont_mul(ctx, (ctx + 162304), (ctx + 177664), (ctx + 182272));
+  let g1: i64 = crypto_bn_copy((ctx + 223744), (ctx + 159232));
+  let g2: i64 = crypto_bn_copy((ctx + 225280), (ctx + 160768));
+  let g3: i64 = crypto_bn_copy((ctx + 226816), (ctx + 162304));
+  let r1: i64 = crypto_bn_copy((ctx + 159232), (ctx + 199168));
+  let r2: i64 = crypto_bn_copy((ctx + 160768), (ctx + 200704));
+  let r3: i64 = crypto_bn_copy((ctx + 162304), (ctx + 202240));
+  let dd: i64 = crypto_ec_dbl(ctx);
+  let d1: i64 = crypto_bn_copy((ctx + 228352), (ctx + 159232));
+  let d2: i64 = crypto_bn_copy((ctx + 229888), (ctx + 160768));
+  let d3: i64 = crypto_bn_copy((ctx + 186880), (ctx + 162304));
+  let b1: i64 = crypto_bn_copy((ctx + 159232), (ctx + 223744));
+  let b2: i64 = crypto_bn_copy((ctx + 160768), (ctx + 225280));
+  let b3: i64 = crypto_bn_copy((ctx + 162304), (ctx + 226816));
+  let s1: i64 = crypto_bn_select((ctx + 159232), equal, (ctx + 228352), nl);
+  let s2: i64 = crypto_bn_select((ctx + 160768), equal, (ctx + 229888), nl);
+  let s3: i64 = crypto_bn_select((ctx + 162304), equal, (ctx + 186880), nl);
+  let my: i64 = crypto_mont_mul(ctx, (ctx + 186880), ctx + 234496, ctx + 232960);
+  let t1: i64 = crypto_bn_select_value((ctx + 159232), opposite, 0, nl);
+  let t2: i64 = crypto_bn_select((ctx + 160768), opposite, (ctx + 186880), nl);
+  let t3: i64 = crypto_bn_select_value((ctx + 162304), opposite, 0, nl);
+  let u1: i64 = crypto_bn_select((ctx + 159232), binf, (ctx + 199168), nl);
+  let u2: i64 = crypto_bn_select((ctx + 160768), binf, (ctx + 200704), nl);
+  let u3: i64 = crypto_bn_select((ctx + 162304), binf, (ctx + 202240), nl);
+  let v1: i64 = crypto_bn_select((ctx + 159232), ainf, (ctx + 163840), nl);
+  let v2: i64 = crypto_bn_select((ctx + 160768), ainf, (ctx + 165376), nl);
+  let v3: i64 = crypto_bn_select((ctx + 162304), ainf, (ctx + 166912), nl);
+  let both: i64 = ainf * binf;
+  let w1: i64 = crypto_bn_select_value((ctx + 159232), both, 0, nl);
+  let w2: i64 = crypto_bn_select((ctx + 160768), both, (ctx + 186880), nl);
+  let w3: i64 = crypto_bn_select_value((ctx + 162304), both, 0, nl);
   return 1;
 }
 unsafe fn crypto_ec_scalarmul(ctx: i64, k: i64, bx: i64, by: i64) -> i64 {
@@ -1461,13 +1518,16 @@ unsafe fn crypto_ec_scalarmul(ctx: i64, k: i64, bx: i64, by: i64) -> i64 {
   let c1: i64 = crypto_mont_mul(ctx, (ctx + 163840), bx, ctx + 232960);
   let c2: i64 = crypto_mont_mul(ctx, (ctx + 165376), by, ctx + 232960);
   let c3: i64 = crypto_mont_mul(ctx, (ctx + 166912), ctx + 234496, ctx + 232960);
-  let mut i: i64 = crypto_bn_bitlen(k, nl);
+  let mut i: i64 = nl * 26;
   while i > 0 {
     i = i - 1;
+    let bit: i64 = crypto_bn_bit(ctx, k, i);
     let d: i64 = crypto_ec_dbl(ctx);
-    if crypto_bn_bit(ctx, k, i) == 1 {
-      let a: i64 = crypto_ec_add(ctx);
-    }
+    let a: i64 = crypto_ec_add(ctx);
+    let keep: i64 = 1 - bit;
+    let s1: i64 = crypto_bn_select((ctx + 159232), keep, (ctx + 199168), nl);
+    let s2: i64 = crypto_bn_select((ctx + 160768), keep, (ctx + 200704), nl);
+    let s3: i64 = crypto_bn_select((ctx + 162304), keep, (ctx + 202240), nl);
   }
   return 1;
 }
@@ -1552,9 +1612,7 @@ unsafe fn crypto_ecdsa_verify(ctx: i64, msg: i64, mlen: i64, hashalg: i64) -> i6
   let mut elen: i64 = crypto_hlen(hashalg);
   if elen > flen { elen = flen; }
   let d3: i64 = crypto_bn_from_bytes(ctx, (ctx + 188416), ctx + 139136, elen);
-  if crypto_bn_cmp((ctx + 188416), (ctx + 154624), nl) >= 0 {
-    let d4: i64 = crypto_bn_submod(ctx, (ctx + 188416), (ctx + 188416), (ctx + 154624), (ctx + 148480), nl);
-  }
+  let rd188416: i64 = crypto_bn_reduce_once(ctx, (ctx + 188416), (ctx + 154624), (ctx + 148480), nl);
   let d5: i64 = crypto_bn_invmod(ctx, (ctx + 189952), (ctx + 196096), (ctx + 154624), nl);
   let d6: i64 = crypto_bn_mulmod(ctx, (ctx + 191488), (ctx + 188416), (ctx + 189952), (ctx + 154624), nl);
   let d7: i64 = crypto_bn_mulmod(ctx, (ctx + 193024), (ctx + 194560), (ctx + 189952), (ctx + 154624), nl);
@@ -1573,9 +1631,7 @@ unsafe fn crypto_ecdsa_verify(ctx: i64, msg: i64, mlen: i64, hashalg: i64) -> i6
   let i1: i64 = crypto_bn_invmod(ctx, (ctx + 173056), (ctx + 162304), (ctx + 148480), nl);
   let i2: i64 = crypto_bn_mulmod(ctx, (ctx + 173056), (ctx + 173056), (ctx + 173056), (ctx + 148480), nl);
   let i3: i64 = crypto_bn_mulmod(ctx, (ctx + 174592), (ctx + 159232), (ctx + 173056), (ctx + 148480), nl);
-  if crypto_bn_cmp((ctx + 174592), (ctx + 154624), nl) >= 0 {
-    let i4: i64 = crypto_bn_submod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 154624), (ctx + 148480), nl);
-  }
+  let rd174592: i64 = crypto_bn_reduce_once(ctx, (ctx + 174592), (ctx + 154624), (ctx + 148480), nl);
   if crypto_bn_cmp((ctx + 174592), (ctx + 194560), nl) == 0 { return 1; }
   return 0;
 }
@@ -1761,21 +1817,18 @@ unsafe fn crypto_rsa_verify2(ctx: i64, msg: i64, mlen: i64, mode: i64, hashalg: 
 // key/peer or all-zero shared secret (448/25519); sign = sig
 // len or -1; ct_eq = 1 equal / 0 not; params/init/wipe = 1.
 //
-// Honest limits: NOT side-channel proof. AES S-box is computed
+// Honest limits: NOT a side-channel proof. AES S-box is computed
 // table-free via GF(2^8) inverse (a^254 addition chain) with
-// arithmetic (non-table) xor/and and fixed iteration counts,
-// and GHASH is bit-serial with mask selects, so the AES-GCM
-// path has no secret-indexed memory access and no secret-
-// dependent branches as written -- but the compiler/CPU are
-// not verified to preserve that (division/modulo timing,
-// instruction scheduling), and tc49 hash/bignum code reused
-// here IS table/branch based: Montgomery mul final subtract
-// branches, EC scalar mul branches on scalar bits (double-
-// and-add), RSA powmod branches on private exponent bits.
-// ECDSA/RSA/ECDH private-key ops are therefore not constant-
-// time. No RSA CRT/blinding, no EC point compression, no
-// DER/PEM key parsing (raw scalars / raw n,d only), GCM IV
-// must be 12 bytes, seq >= 0, plen/aadlen < 2^61.
+// arithmetic xor/and and fixed iteration counts; GHASH is
+// bit-serial with mask selects; Poly1305 final reduction,
+// bignum/EC/RSA/ECDSA private-key paths use fixed iterations and
+// arithmetic selects as described at the top of this file. The
+// compiler/CPU are not verified to preserve that discipline:
+// division/modulo timing, instruction scheduling, cache,
+// power/EM and speculation remain residual risks. No RSA
+// CRT/blinding, no EC point compression, no DER/PEM key parsing
+// (raw scalars / raw n,d only), GCM IV must be 12 bytes,
+// seq >= 0, plen/aadlen < 2^61.
 
 
 unsafe fn crypto_ctx_size() -> i64 { return 262144; }
@@ -1798,21 +1851,15 @@ unsafe fn crypto_random(buf: i64, len: i64) -> i64 {
 
 // Arithmetic byte xor/and: no secret-indexed table lookups.
 unsafe fn crypto_ct_xor8(a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0;
-  let mut m: i64 = 1;
-  while m < 256 {
-    r = r + (m * ((a / m + b / m) % 2));
-    m = m * 2;
-  }
+  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
+  let mut i: i64 = 0;
+  while i < 8 { r = r + (m * ((aa % 2 + bb % 2) % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
   return r;
 }
 unsafe fn crypto_ct_and8(a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0;
-  let mut m: i64 = 1;
-  while m < 256 {
-    r = r + (m * ((a / m) % 2) * ((b / m) % 2));
-    m = m * 2;
-  }
+  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
+  let mut i: i64 = 0;
+  while i < 8 { r = r + (m * ((aa % 2) * (bb % 2))); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
   return r;
 }
 unsafe fn crypto_ct_eq(a: i64, b: i64, len: i64) -> i64 {
@@ -2347,7 +2394,7 @@ unsafe fn crypto_ec_affine(ctx: i64, flen: i64, xout: i64, yout: i64) -> i64 {
   let c1: i64 = crypto_mont_mul(ctx, (ctx + 159232), (ctx + 159232), ctx + 234496);
   let c2: i64 = crypto_mont_mul(ctx, (ctx + 160768), (ctx + 160768), ctx + 234496);
   let c3: i64 = crypto_mont_mul(ctx, (ctx + 162304), (ctx + 162304), ctx + 234496);
-  if crypto_bn_iszero((ctx + 162304), nl) == 1 { return 0; }
+  let inf: i64 = crypto_bn_iszero((ctx + 162304), nl);
   let i1: i64 = crypto_bn_invmod(ctx, (ctx + 173056), (ctx + 162304), (ctx + 148480), nl);
   let i2: i64 = crypto_bn_mulmod(ctx, (ctx + 174592), (ctx + 173056), (ctx + 173056), (ctx + 148480), nl);
   let i3: i64 = crypto_bn_mulmod(ctx, (ctx + 176128), (ctx + 159232), (ctx + 174592), (ctx + 148480), nl);
@@ -2357,14 +2404,14 @@ unsafe fn crypto_ec_affine(ctx: i64, flen: i64, xout: i64, yout: i64) -> i64 {
     let i5: i64 = crypto_bn_mulmod(ctx, (ctx + 179200), (ctx + 160768), (ctx + 177664), (ctx + 148480), nl);
     let t2: i64 = crypto_bn_to_bytes(ctx, (ctx + 179200), yout, flen);
   }
-  return 1;
+  return 1 - inf;
 }
 unsafe fn crypto_ec_priv_bn(ctx: i64, privk: i64, flen: i64, dst: i64) -> i64 {
   let nl: i64 = load64(ctx + 131584, 15);
   let f: i64 = crypto_bn_from_bytes(ctx, dst, privk, flen);
-  if crypto_bn_iszero(dst, nl) == 1 { return 0; }
-  if crypto_bn_cmp(dst, (ctx + 154624), nl) >= 0 { return 0; }
-  return 1;
+  let nz: i64 = 1 - crypto_bn_iszero(dst, nl);
+  let lt: i64 = (0 - crypto_bn_cmp(dst, (ctx + 154624), nl) + 1) / 2;
+  return nz * lt;
 }
 decl unsafe fn crypto_x448(ctx: i64, privk: i64, pubk: i64, out: i64) -> i64;
 unsafe fn crypto_ecdh_pub(ctx: i64, curve: i64, privk: i64, pubk: i64) -> i64 {
@@ -2381,11 +2428,14 @@ unsafe fn crypto_ecdh_pub(ctx: i64, curve: i64, privk: i64, pubk: i64) -> i64 {
   }
   let flen: i64 = crypto_ec_setup(ctx, curve);
   if flen == 0 { return 0 - 1; }
-  if crypto_ec_priv_bn(ctx, privk, flen, ctx + 188416) == 0 { return 0 - 1; }
+  let nl: i64 = load64(ctx + 131584, 15);
+  let dok: i64 = crypto_ec_priv_bn(ctx, privk, flen, ctx + 188416);
+  let dsel: i64 = crypto_bn_select_value((ctx + 188416), 1 - dok, 1, nl);
   let m: i64 = crypto_ec_scalarmul(ctx, (ctx + 188416), (ctx + 151552), (ctx + 153088));
   store8(pubk, 0, 4);
-  if crypto_ec_affine(ctx, flen, pubk + 1, pubk + 1 + flen) == 0 { return 0 - 1; }
-  return 1 + 2 * flen;
+  let affine: i64 = crypto_ec_affine(ctx, flen, pubk + 1, pubk + 1 + flen);
+  let ok: i64 = dok * affine;
+  return ok * (1 + 2 * flen) - (1 - ok);
 }
 unsafe fn crypto_ecdh_keygen(ctx: i64, curve: i64, privk: i64, pubk: i64) -> i64 {
   if curve == 448 {
@@ -2398,15 +2448,28 @@ unsafe fn crypto_ecdh_keygen(ctx: i64, curve: i64, privk: i64, pubk: i64) -> i64
   }
   let flen: i64 = crypto_ec_setup(ctx, curve);
   if flen == 0 { return 0 - 1; }
+  let cand: i64 = ctx + 255056;
+  let wipe0: i64 = crypto_ct_wipe(privk, flen);
+  let mut have: i64 = 0;
   let mut tries: i64 = 0;
-  while tries < 1000 {
-    if crypto_random(privk, flen) == 0 { return 0 - 1; }
-    if crypto_ec_priv_bn(ctx, privk, flen, ctx + 188416) == 1 {
-      return crypto_ecdh_pub(ctx, curve, privk, pubk);
+  while tries < 4 {
+    if crypto_random(cand, flen) == 0 { return 0 - 1; }
+    let valid: i64 = crypto_ec_priv_bn(ctx, cand, flen, ctx + 188416);
+    let take: i64 = valid * (1 - have);
+    let mut i: i64 = 0;
+    while i < flen {
+      let ob: i64 = load8(privk, i);
+      let delta: i64 = load8(cand, i) - ob;
+      store8(privk, i, ob + take * delta);
+      i = i + 1;
     }
+    have = have + take;
     tries = tries + 1;
   }
-  return 0 - 1;
+  let wipe1: i64 = crypto_ct_wipe(cand, flen);
+  let publen: i64 = crypto_ecdh_pub(ctx, curve, privk, pubk);
+  let ok: i64 = have * ((publen + 127) / 128);
+  return ok * publen - (1 - ok);
 }
 unsafe fn crypto_ecdh(ctx: i64, curve: i64, privk: i64, peer: i64, peerlen: i64, out: i64) -> i64 {
   if curve == 448 {
@@ -2436,10 +2499,12 @@ unsafe fn crypto_ecdh(ctx: i64, curve: i64, privk: i64, peer: i64, peerlen: i64,
   let v6: i64 = crypto_bn_submod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 176128), (ctx + 148480), nl);
   let v7: i64 = crypto_bn_addmod(ctx, (ctx + 174592), (ctx + 174592), (ctx + 150016), (ctx + 148480), nl);
   if crypto_bn_cmp((ctx + 173056), (ctx + 174592), nl) != 0 { return 0 - 1; }
-  if crypto_ec_priv_bn(ctx, privk, flen, ctx + 188416) == 0 { return 0 - 1; }
+  let dok: i64 = crypto_ec_priv_bn(ctx, privk, flen, ctx + 188416);
+  let dsel: i64 = crypto_bn_select_value((ctx + 188416), 1 - dok, 1, nl);
   let m: i64 = crypto_ec_scalarmul(ctx, (ctx + 188416), (ctx + 156160), (ctx + 157696));
-  if crypto_ec_affine(ctx, flen, out, 0) == 0 { return 0 - 1; }
-  return flen;
+  let affine: i64 = crypto_ec_affine(ctx, flen, out, 0);
+  let ok: i64 = dok * affine;
+  return ok * flen - (1 - ok);
 }
 
 // ---- X448 (RFC7748), Montgomery ladder like tc49 X25519 ----
@@ -2501,11 +2566,14 @@ unsafe fn crypto_x448(ctx: i64, privk: i64, pubk: i64, out: i64) -> i64 {
   let mm: i64 = crypto_bn_mulmod(ctx, (ctx + 200704), (ctx + 200704), (ctx + 220672), p, 18);
   let tb: i64 = crypto_bn_to_bytes_le(ctx, (ctx + 200704), out, 56);
   let wz: i64 = crypto_ct_wipe(scal, 56);
-  let mut acc: i64 = 0;
+  let mut nz: i64 = 0;
   let mut i: i64 = 0;
-  while i < 56 { acc = acc + load8(out, i); i = i + 1; }
-  if acc == 0 { return 0; }
-  return 1;
+  while i < 56 {
+    let b: i64 = (load8(out, i) + 254) / 255;
+    let keep: i64 = 1 - nz; nz = nz + (keep * b);
+    i = i + 1;
+  }
+  return nz;
 }
 
 // ---- ECDSA signing, RFC6979 deterministic k ----
@@ -2522,20 +2590,34 @@ unsafe fn crypto_sign_params(ctx: i64, hashalg: i64, raw: i64) -> i64 {
 unsafe fn crypto_der_int(ctx: i64, bn: i64, flen: i64, out: i64) -> i64 {
   let buf: i64 = ctx + 255296;
   let t: i64 = crypto_bn_to_bytes(ctx, bn, buf, flen);
-  let mut start: i64 = 0;
-  let mut scanning: i64 = 1;
-  while scanning == 1 {
-    if start + 1 < flen {
-      if load8(buf, start) == 0 { start = start + 1; } else { scanning = 0; }
-    } else { scanning = 0; }
+  let mut start: i64 = flen;
+  let mut i: i64 = 0;
+  while i < flen {
+    let nz: i64 = (load8(buf, i) + 254) / 255;
+    let take: i64 = nz * ((start - i + 47) / 48);
+    let delta: i64 = i - start;
+    start = start + (take * delta);
+    i = i + 1;
   }
-  let mut pad: i64 = 0;
-  if load8(buf, start) >= 128 { pad = 1; }
+  let last: i64 = (start - flen + 48) / 48;
+  let sdelta: i64 = flen - 1 - start;
+  start = start + (last * sdelta);
+  let pad: i64 = load8(buf, start) / 128;
   let vlen: i64 = flen - start + pad;
   store8(out, 0, 2);
   store8(out, 1, vlen);
-  if pad == 1 { store8(out, 2, 0); }
-  let c: i64 = memcpy(out + 2 + pad, buf + start, flen - start);
+  let mut j: i64 = 0;
+  while j <= flen {
+    let idx: i64 = start + j - pad;
+    let neg: i64 = (47 - idx) / 48;
+    let mut cidx: i64 = idx + (neg * (0 - idx));
+    let over: i64 = (idx - flen + 48) / 48;
+    let odelta: i64 = flen - 1 - cidx;
+    cidx = cidx + (over * odelta);
+    let valid: i64 = ((j - pad + 64) / 64) * ((flen - idx + 63) / 64);
+    store8(out, 2 + j, valid * load8(buf, cidx));
+    j = j + 1;
+  }
   return 2 + vlen;
 }
 unsafe fn crypto_ecdsa_sign(ctx: i64, curve: i64, privk: i64, msg: i64, mlen: i64, out: i64) -> i64 {
@@ -2550,18 +2632,17 @@ unsafe fn crypto_ecdsa_sign(ctx: i64, curve: i64, privk: i64, msg: i64, mlen: i6
   }
   if alg != 256 { if alg != 384 { if alg != 512 { return 0 - 1; } } }
   let nl: i64 = load64(ctx + 131584, 15);
-  if crypto_ec_priv_bn(ctx, privk, flen, ctx + 194560) == 0 { return 0 - 1; }
+  let dok: i64 = crypto_ec_priv_bn(ctx, privk, flen, ctx + 194560);
+  let dsel: i64 = crypto_bn_select_value((ctx + 194560), 1 - dok, 1, nl);
   let holen: i64 = crypto_hlen(alg);
   let hh: i64 = crypto_hash(ctx, alg, msg, mlen, ctx + 253840);
   let mut elen: i64 = holen;
   if elen > flen { elen = flen; }
   let d3: i64 = crypto_bn_from_bytes(ctx, (ctx + 188416), ctx + 253840, elen);
-  if crypto_bn_cmp((ctx + 188416), (ctx + 154624), nl) >= 0 {
-    let d4: i64 = crypto_bn_submod(ctx, (ctx + 188416), (ctx + 188416), (ctx + 154624), (ctx + 148480), nl);
-  }
+  let rd188416: i64 = crypto_bn_reduce_once(ctx, (ctx + 188416), (ctx + 154624), (ctx + 148480), nl);
   // RFC6979 3.2: bx = int2octets(d) || bits2octets(h1)
   let bx: i64 = ctx + 255056;
-  let c1: i64 = memcpy(bx, privk, flen);
+  let c1: i64 = crypto_bn_to_bytes(ctx, (ctx + 194560), bx, flen);
   let t1: i64 = crypto_bn_to_bytes(ctx, (ctx + 188416), bx + flen, flen);
   let vbuf: i64 = ctx + 253904;
   let kbuf: i64 = ctx + 253968;
@@ -2586,67 +2667,76 @@ unsafe fn crypto_ecdsa_sign(ctx: i64, curve: i64, privk: i64, msg: i64, mlen: i6
   let d2: i64 = crypto_hmac_upd(ctx, vbuf, holen);
   let d6: i64 = crypto_hmac_end(ctx, vbuf);
   let mut result: i64 = 0 - 1;
+  let mut have: i64 = 0;
+  let cand: i64 = ctx + 239104;
   let mut tries: i64 = 0;
-  while tries < 100 {
-    if result == 0 - 1 {
-      let tbuf: i64 = ctx + 255168;
-      let mut tlen: i64 = 0;
-      while tlen < flen {
-        let h1: i64 = crypto_hmac_start(ctx, alg, kbuf, holen);
-        let h2: i64 = crypto_hmac_upd(ctx, vbuf, holen);
-        let h3: i64 = crypto_hmac_end(ctx, vbuf);
-        let cp: i64 = memcpy(tbuf + tlen, vbuf, holen);
-        tlen = tlen + holen;
-      }
-      let kf: i64 = crypto_bn_from_bytes(ctx, (ctx + 189952), tbuf, flen);
-      let mut kok: i64 = 1;
-      if crypto_bn_iszero((ctx + 189952), nl) == 1 { kok = 0; }
-      if crypto_bn_cmp((ctx + 189952), (ctx + 154624), nl) >= 0 { kok = 0; }
-      if kok == 1 {
-        let m: i64 = crypto_ec_scalarmul(ctx, (ctx + 189952), (ctx + 151552), (ctx + 153088));
-        let xbuf: i64 = ctx + 255296;
-        if crypto_ec_affine(ctx, flen, xbuf, 0) == 1 {
-          let rf: i64 = crypto_bn_from_bytes(ctx, (ctx + 191488), xbuf, flen);
-          if crypto_bn_cmp((ctx + 191488), (ctx + 154624), nl) >= 0 {
-            let rs: i64 = crypto_bn_submod(ctx, (ctx + 191488), (ctx + 191488), (ctx + 154624), (ctx + 148480), nl);
-          }
-          if crypto_bn_iszero((ctx + 191488), nl) == 0 {
-            let ki: i64 = crypto_bn_invmod(ctx, (ctx + 196096), (ctx + 189952), (ctx + 154624), nl);
-            let sm: i64 = crypto_bn_mulmod(ctx, (ctx + 193024), (ctx + 191488), (ctx + 194560), (ctx + 154624), nl);
-            let sa: i64 = crypto_bn_addmod(ctx, (ctx + 193024), (ctx + 193024), (ctx + 188416), (ctx + 154624), nl);
-            let ss: i64 = crypto_bn_mulmod(ctx, (ctx + 193024), (ctx + 196096), (ctx + 193024), (ctx + 154624), nl);
-            if crypto_bn_iszero((ctx + 193024), nl) == 0 {
-              if load64(p, 12) == 1 {
-                let w1: i64 = crypto_bn_to_bytes(ctx, (ctx + 191488), out, flen);
-                let w2: i64 = crypto_bn_to_bytes(ctx, (ctx + 193024), out + flen, flen);
-                result = 2 * flen;
-              } else {
-                let l1: i64 = crypto_der_int(ctx, ctx + 191488, flen, out + 2);
-                let l2: i64 = crypto_der_int(ctx, ctx + 193024, flen, out + 2 + l1);
-                store8(out, 0, 48);
-                store8(out, 1, l1 + l2);
-                result = 2 + l1 + l2;
-              }
-            }
-          }
-        }
-      }
-      if result == 0 - 1 {
-        let e1: i64 = crypto_hmac_start(ctx, alg, kbuf, holen);
-        let e2: i64 = crypto_hmac_upd(ctx, vbuf, holen);
-        store8(ctx + 255296, 0, 0);
-        let e3: i64 = crypto_hmac_upd(ctx, ctx + 255296, 1);
-        let e4: i64 = crypto_hmac_end(ctx, kbuf);
-        let e5: i64 = crypto_hmac_start(ctx, alg, kbuf, holen);
-        let e6: i64 = crypto_hmac_upd(ctx, vbuf, holen);
-        let e7: i64 = crypto_hmac_end(ctx, vbuf);
-      }
+  while tries < 4 {
+    let wc: i64 = crypto_ct_wipe(cand, 128);
+    let tbuf: i64 = ctx + 255168;
+    let mut tlen: i64 = 0;
+    while tlen < flen {
+      let h1: i64 = crypto_hmac_start(ctx, alg, kbuf, holen);
+      let h2: i64 = crypto_hmac_upd(ctx, vbuf, holen);
+      let h3: i64 = crypto_hmac_end(ctx, vbuf);
+      let cp: i64 = memcpy(tbuf + tlen, vbuf, holen);
+      tlen = tlen + holen;
     }
+    let kf: i64 = crypto_bn_from_bytes(ctx, (ctx + 189952), tbuf, flen);
+    let knz: i64 = 1 - crypto_bn_iszero((ctx + 189952), nl);
+    let klt: i64 = (0 - crypto_bn_cmp((ctx + 189952), (ctx + 154624), nl) + 1) / 2;
+    let kok: i64 = knz * klt;
+    let ksel: i64 = crypto_bn_select_value((ctx + 189952), 1 - kok, 1, nl);
+    let m: i64 = crypto_ec_scalarmul(ctx, (ctx + 189952), (ctx + 151552), (ctx + 153088));
+    let xbuf: i64 = ctx + 255296;
+    let affine: i64 = crypto_ec_affine(ctx, flen, xbuf, 0);
+    let rf: i64 = crypto_bn_from_bytes(ctx, (ctx + 191488), xbuf, flen);
+    let rd191488: i64 = crypto_bn_reduce_once(ctx, (ctx + 191488), (ctx + 154624), (ctx + 148480), nl);
+    let rnz: i64 = 1 - crypto_bn_iszero((ctx + 191488), nl);
+    let ki: i64 = crypto_bn_invmod(ctx, (ctx + 196096), (ctx + 189952), (ctx + 154624), nl);
+    let sm: i64 = crypto_bn_mulmod(ctx, (ctx + 193024), (ctx + 191488), (ctx + 194560), (ctx + 154624), nl);
+    let sa: i64 = crypto_bn_addmod(ctx, (ctx + 193024), (ctx + 193024), (ctx + 188416), (ctx + 154624), nl);
+    let ss: i64 = crypto_bn_mulmod(ctx, (ctx + 193024), (ctx + 196096), (ctx + 193024), (ctx + 154624), nl);
+    let snz: i64 = 1 - crypto_bn_iszero((ctx + 193024), nl);
+    let valid: i64 = kok * affine * rnz * snz;
+    let mut candlen: i64 = 0;
+    if load64(p, 12) == 1 {
+      let w1: i64 = crypto_bn_to_bytes(ctx, (ctx + 191488), cand, flen);
+      let w2: i64 = crypto_bn_to_bytes(ctx, (ctx + 193024), cand + flen, flen);
+      candlen = 2 * flen;
+    } else {
+      let l1: i64 = crypto_der_int(ctx, ctx + 191488, flen, cand + 2);
+      let l2: i64 = crypto_der_int(ctx, ctx + 193024, flen, cand + 2 + l1);
+      store8(cand, 0, 48);
+      store8(cand, 1, l1 + l2);
+      candlen = 2 + l1 + l2;
+    }
+    let take: i64 = valid * (1 - have);
+    let mut ci: i64 = 0;
+    while ci < 2 * flen + 8 {
+      let ob: i64 = load8(out, ci);
+      let delta: i64 = load8(cand, ci) - ob;
+      store8(out, ci, ob + take * delta);
+      ci = ci + 1;
+    }
+    let rdelta: i64 = candlen - result;
+    result = result + (take * rdelta);
+    have = have + take;
+    let e1: i64 = crypto_hmac_start(ctx, alg, kbuf, holen);
+    let e2: i64 = crypto_hmac_upd(ctx, vbuf, holen);
+    store8(ctx + 255296, 0, 0);
+    let e3: i64 = crypto_hmac_upd(ctx, ctx + 255296, 1);
+    let e4: i64 = crypto_hmac_end(ctx, kbuf);
+    let e5: i64 = crypto_hmac_start(ctx, alg, kbuf, holen);
+    let e6: i64 = crypto_hmac_upd(ctx, vbuf, holen);
+    let e7: i64 = crypto_hmac_end(ctx, vbuf);
     tries = tries + 1;
   }
+  let wc2: i64 = crypto_ct_wipe(cand, 128);
+  let mut oi: i64 = 0;
+  while oi < 2 * flen + 8 { store8(out, oi, load8(out, oi) * dok); oi = oi + 1; }
   let wz: i64 = crypto_ct_wipe(ctx + 253904, 128);
   let wz2: i64 = crypto_ct_wipe(bx, 2 * flen);
-  return result;
+  return result * dok - (1 - dok);
 }
 
 // ---- RSA signing: PSS (RFC8017 9.1) + PKCS1-v1_5 (9.2) ----
@@ -2669,28 +2759,29 @@ unsafe fn crypto_rsa_pss_salt(ctx: i64, salt: i64, saltlen: i64, hashalg: i64) -
 }
 unsafe fn crypto_rsa_key(ctx: i64) -> i64 {
   let p: i64 = crypto_p(ctx);
-  let mut n: i64 = load64(p, 13);
-  let mut nlen: i64 = load64(p, 14);
-  let mut d: i64 = load64(p, 15);
-  let mut dlen: i64 = load64(p, 16);
-  if n == 0 { return 0; }
+  let n0: i64 = load64(p, 13);
+  let nlen0: i64 = load64(p, 14);
+  let d: i64 = load64(p, 15);
+  let dlen: i64 = load64(p, 16);
+  if n0 == 0 { return 0; }
   if d == 0 { return 0; }
-  let mut trimming: i64 = 1;
-  while trimming == 1 {
-    if nlen > 0 {
-      if load8(n, 0) == 0 { n = n + 1; nlen = nlen - 1; } else { trimming = 0; }
-    } else { trimming = 0; }
+  if nlen0 < 1 { return 0; }
+  if nlen0 > 512 { return 0; }
+  let mut first: i64 = nlen0;
+  let mut i: i64 = 0;
+  while i < nlen0 {
+    let nz: i64 = (load8(n0, i) + 254) / 255;
+    let take: i64 = nz * ((first - i + 511) / 512);
+    let delta: i64 = i - first;
+    first = first + (take * delta);
+    i = i + 1;
   }
-  trimming = 1;
-  while trimming == 1 {
-    if dlen > 0 {
-      if load8(d, 0) == 0 { d = d + 1; dlen = dlen - 1; } else { trimming = 0; }
-    } else { trimming = 0; }
-  }
+  let n: i64 = n0 + first;
+  let nlen: i64 = nlen0 - first;
   if nlen < 128 { return 0; }
   if nlen > 512 { return 0; }
   if dlen < 1 { return 0; }
-  if dlen > nlen { return 0; }
+  if dlen > nlen0 { return 0; }
   if load8(n, nlen - 1) % 2 == 0 { return 0; }
   store64(p, 22, n); store64(p, 23, nlen);
   store64(p, 24, d); store64(p, 25, dlen);
@@ -2708,12 +2799,17 @@ unsafe fn crypto_rsa_private(ctx: i64, out: i64) -> i64 {
   let nl: i64 = (k * 8 + 25) / 26;
   let f1: i64 = crypto_bn_from_bytes(ctx, (ctx + 225280), load64(p, 22), k);
   let f2: i64 = crypto_bn_from_bytes(ctx, (ctx + 226816), load64(p, 24), load64(p, 25));
-  if crypto_bn_cmp((ctx + 226816), (ctx + 225280), nl) >= 0 { return 0 - 1; }
+  let dlt: i64 = (0 - crypto_bn_cmp((ctx + 226816), (ctx + 225280), nl) + 1) / 2;
+  let dnz: i64 = 1 - crypto_bn_iszero((ctx + 226816), nl);
   let f3: i64 = crypto_bn_from_bytes(ctx, (ctx + 228352), ctx + 239104, k);
-  if crypto_bn_cmp((ctx + 228352), (ctx + 225280), nl) >= 0 { return 0 - 1; }
-  let f4: i64 = crypto_bn_powmod(ctx, (ctx + 229888), (ctx + 228352), (ctx + 226816), (ctx + 225280), nl);
+  let elt: i64 = (0 - crypto_bn_cmp((ctx + 228352), (ctx + 225280), nl) + 1) / 2;
+  let ok: i64 = dlt * dnz * elt;
+  let dsel: i64 = crypto_bn_select_value((ctx + 226816), 1 - ok, 1, nl);
+  let f4: i64 = crypto_bn_powmod_private(ctx, (ctx + 229888), (ctx + 228352), (ctx + 226816), (ctx + 225280), nl);
   let f5: i64 = crypto_bn_to_bytes(ctx, (ctx + 229888), out, k);
-  return k;
+  let mut oi: i64 = 0;
+  while oi < k { store8(out, oi, load8(out, oi) * ok); oi = oi + 1; }
+  return ok * k - (1 - ok);
 }
 unsafe fn crypto_rsa_pss_sign(ctx: i64, msg: i64, mlen: i64, out: i64) -> i64 {
   let k: i64 = crypto_rsa_key(ctx);

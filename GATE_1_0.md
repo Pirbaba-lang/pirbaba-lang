@@ -300,3 +300,32 @@ Speed/compile:
   still compile consumer-side; stage0 source-only; registry
   is not crates.io.
 - 1.0 verdict remains NOT_READY (spec ratification owed).
+
+## Constant-time crypto hardening (2026-12-19)
+
+- TLS/Ed25519/RSA/ECDSA private-key paths: arithmetic byte
+  xor/and (no secret-indexed 256x256 tables), fixed-limb bignum
+  compare/iszero/add/sub/Montgomery with arithmetic selects,
+  fixed-width RSA private powmod (public-exponent powmod keeps
+  public bit-length loop with uniform multiply/select/square),
+  EC scalar mul always double+add+select over fixed width,
+  X25519/X448 arithmetic cswap, ECDSA fixed 4-attempt RFC 6979
+  first-valid select + fixed-scan DER, Ed25519 fixed-limb
+  field/scalar conditional-reduction selects and always
+  add+double scalar mul.
+- `tests/constant_time.sh`: source audit strict wired into
+  suite (0 high, 0 med, 5 info, 31 guards ok); timing probe
+  standalone report/strict (dudect-style median ratio + Welch t
+  on log-times), not in ordinary suite to avoid VM flakiness.
+  Suite 1222/1222, stage2==stage3 byte-identical (asm+ELF).
+  Timing --quick report: 16/16 ops PASS, LEAK=none WARN=none
+  (control ratio 1.006; rsa_pkcs1_sign ratio 1.139 at n=3 is
+  noise-level, near threshold -- not proof).
+- Bench geomean stage0 0.878x / stage1 0.858x vs gcc -O2
+  (median-of-21; per-bench crossings disclosed in BENCH.md).
+- Limits: source-level discipline, not a machine-checked
+  side-channel proof. Compiler-generated branches,
+  division/modulo timing, cache, power/EM, speculation, DER
+  public length, and no RSA blinding (signing API has n,d only,
+  no e/lambda) remain residual.
+- 1.0 verdict remains NOT_READY (spec ratification owed).

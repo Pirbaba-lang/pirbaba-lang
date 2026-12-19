@@ -1269,3 +1269,29 @@ ratification owed, non-native targets not run-verified on real
 ARM/Windows/macOS hardware, borrow certificate is a checked fact
 trace not a compiler proof, Ed25519/TLS private-key operations
 not constant-time.
+
+Constant-time crypto hardening (2026-12-19): TLS/Ed25519/RSA/ECDSA
+private-key paths moved to source-level fixed-iteration/
+arithmetic-select structure (arithmetic byte xor/and instead of
+secret-indexed tables; fixed-limb bignum compare/iszero/add/sub/
+Montgomery; fixed-width RSA private powmod; EC scalar mul always
+double+add+select; X25519/X448 arithmetic cswap; ECDSA fixed
+4-attempt RFC 6979 select; Ed25519 fixed-limb field/scalar
+selects). tests/constant_time.sh source audit strict: 0 high,
+0 med, 5 info findings, 31 guards ok; audit wired into suite,
+timing standalone. Suite 1222/1222, stage2==stage3 byte-identical
+(asm+ELF, in suite). Timing --quick report (70s, loaded VM):
+all 16 timed ops PASS, LEAK=none WARN=none, control ratio
+1.006; largest ratio rsa_pkcs1_sign 1.139 (n=3, t=1.9, near the
+1.15 LEAK threshold -- noise-level, not proof either way). This is not a machine-checked side-channel
+proof: compiler-generated branches, division/modulo timing,
+cache, power/EM, speculation and no RSA blinding remain residual.
+bench.sh median-of-21 vs gcc -O2, spawn included: stage0 ratios
+fib/matrix/sort/primes/stdlib/threads/async/float
+0.915/0.956/0.989/0.870/1.078/1.017/0.450/0.954, geomean
+0.878x; stage1 1.046/0.891/0.927/0.840/1.008/0.845/0.497/
+0.957, geomean 0.858x. Per-bench crossings remain (stage0
+stdlib/threads, stage1 fib/stdlib this run; no per-bench or
+per-run claim). Compile fib single-binary 9.9ms vs gcc 86.7ms;
+stage1 self single-binary 2080ms. 1.0 verdict NOT_READY
+unchanged.

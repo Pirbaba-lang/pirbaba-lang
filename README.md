@@ -170,8 +170,12 @@ borrow checker is CFG/Polonius-style with a machine-checked finite
 model, not a machine-checked proof of the compiler. ARM64,
 Windows and macOS targets are subset backends verified by
 assembly/header structure, not run on those systems. TLS has no
-early data, revocation fetching, CT or Ed25519 certificates, and
-private-key operations are not constant-time. The registry is not
+early data, revocation fetching, or CT/Ed25519 certificates.
+TLS/Ed25519/RSA/ECDSA private-key paths are source-level
+fixed-iteration/arithmetic-select hardened with timing/source-audit
+tests, but that is not a machine-checked side-channel proof:
+compiler-generated branches, division/modulo timing, cache, power/EM
+and speculation remain residual risks. The registry is not
 crates.io-compatible. Full ledger: `GATE_1_0.md`.
 
 ## Documentation

@@ -542,9 +542,11 @@ X.509 chain/hostname/IP-SAN/validity verification (system
 bundle or explicit CA; PEM or DER), RSA-PSS
 (sha256/384/512) + ECDSA P-256/P-384 CertificateVerify.
 No revocation fetching (stapled OCSP + CRL helpers only),
-no CT/policy/Ed25519 certificates, private-key operations
-not constant-time; unsupported servers fail closed, never
-plaintext. `tls_probe` stays an unauthenticated
+no CT/policy/Ed25519 certificates. Private-key paths use
+source-level fixed-iteration/arithmetic-select hardening (not a
+machine-checked side-channel proof; compiler/CPU division, cache,
+power/EM and speculation remain residual risks). Unsupported
+servers fail closed, never plaintext. `tls_probe` stays an unauthenticated
 wire-format helper — never send secrets through it.
 
 ## 8. Threads
@@ -1032,7 +1034,9 @@ checked at cleanup-generation point, not the panic point.
  present; tamper or wrong key rejects. Unsigned legacy
  packages still work and are reported as unsigned,
  HMAC-signed-without-key as unverified. The Ed25519
- implementation is not constant-time. Yanked versions
+ implementation uses source-level fixed-iteration/
+ arithmetic-select hardening, not a machine-checked side-channel
+ proof. Yanked versions
  (`.pirbaba-yanked` locally, meta/index flag over HTTP) are
  excluded from new resolution but an existing lock still
  fetches them. `build|run|test|check` auto-fetch;
@@ -1096,9 +1100,9 @@ checked at cleanup-generation point, not the panic point.
  is a single bearer token + declared user (no account
  system, token issuance/rotation, or per-user read ACLs in
  the client; servers decide), not crates.io-compatible,
- Ed25519 public-key signing (not constant-time, no key
- distribution/revocation), no multi-version graph, no build
- scripts/features/workspaces.
+ Ed25519 public-key signing (source-level constant-time
+ hardening, no key distribution/revocation), no multi-version
+ graph, no build scripts/features/workspaces.
 
 ## 10. Diagnostics
 
