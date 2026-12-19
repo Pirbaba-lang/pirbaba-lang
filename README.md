@@ -461,28 +461,46 @@ codegen. Compile fib single-binary 8.0-8.2ms vs gcc
 84.0-84.3ms; stage1 self single-binary 627-633ms.
 713 tests, stage2==stage3 asm+ELF byte-identical.
 
-## Package registry (step43)
+## Package registry (step43, HTTP/signing/yank step47)
 `pirbaba.toml` gains `[dependencies]`: `foo = "^1.0.0"` (caret
 default; also `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
 `bar = { path = "../bar" }`. CLI trilingual 1:1:1:
 `add|jog|যোগ <name>[@<req>]`, `fetch|ano|আনো`,
-`publish|prokash|প্রকাশ`, `update|halnagad|হালনাগাদ`, with
-`--registry|--bhandar|--ভাণ্ডার <path>` (else manifest
+`publish|prokash|প্রকাশ`, `update|halnagad|হালনাগাদ`,
+`yank|batil|বাতিল <name>@<version>`,
+`unyank|batil_tolo|বাতিল_তোলো <name>@<version>`, with
+`--registry|--bhandar|--ভাণ্ডার <path|url>` (else manifest
 `[registry] path`, else `PIRBABA_REGISTRY`, else
-`.pirbaba-registry`). The registry is a local directory
-`<registry>/<name>/<version>/`; published versions are
+`.pirbaba-registry`) and `--sign-key|--shakkhor_chabi|
+--স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`). The
+registry is a local directory `<registry>/<name>/<version>/`
+or plain HTTP `http://<ipv4|localhost>[:port][/prefix]` via
+raw TCP in the stage1 CLI (endpoints: `GET /index/<name>`,
+`GET|PUT /packages/<name>/<version>/meta`,
+`GET /packages/<name>/<version>/files`,
+`GET|PUT /packages/<name>/<version>/files/<rel>`,
+`PUT .../complete`, `PUT .../yank`; `Content-Length`
+required, no chunked encoding; test fixture
+`tests/registry_http_server.js`). Published versions are
 immutable (duplicate publish rejects). Resolution picks the
-highest version satisfying every requirement (transitive
-included, one version per name), writes `pirbaba.lock` with
-sha256 tree checksums, and fetches into `vendor/<name>/`;
-tampered registry content fails checksum verification.
+highest non-yanked version satisfying every requirement
+(transitive included, one version per name), writes
+`pirbaba.lock` with sha256 tree checksums (and signature when
+present), and fetches into `vendor/<name>/`; tampered
+registry content fails checksum verification. Publish with a
+signing key writes HMAC-SHA256 signature metadata over
+name/version/tree-checksum; fetch/add verify with a key
+(tamper/wrong key rejects), unsigned legacy packages still
+work and are reported unsigned. Yanked versions are excluded
+from new resolution; existing locks still fetch them.
 `build|run|test|check` auto-fetch when dependencies exist;
 `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
 compilers (stage0 asm + stage1). Library entry must be
-`src/lib.prr` to publish. Honest limits: local-directory
-registry only (no network/HTTP, no signing/owners/yank),
-single version per name (no multi-version graph), package
-files are `.prr/.toml/.md/.txt/LICENSE` only, no build
+`src/lib.prr` to publish. Honest limits: plain HTTP only (no
+TLS, no DNS beyond localhost/dotted IPv4, no auth/owners, not
+crates.io), HMAC shared-secret signing only, single version
+per name (no multi-version graph), package files are
+`.prr/.toml/.md/.txt/LICENSE` only, no build
 scripts/features/workspaces. Fn cap raised 512 -> 1024 in
 both compilers (stage1 source passed 512 fns).
 Bench two full runs (median-of-21): 8-bench geomean stage0

@@ -743,22 +743,47 @@ checked at cleanup-generation point, not the panic point.
   `check` compiles to /dev/null; `fmt` reindents by brace depth
   (2 spaces/level, string/comment-aware, idempotent; step33)
   plus trailing trim, blank collapse, final newline.
-- Packages (step43): `[dependencies]` in `pirbaba.toml`,
-  `name = "^1.2.0"` (caret default; `~`, `=`, `>=`, `>`, `<=`,
-  `<`, `*`) or `name = { path = "../foo" }`. Commands
-  `add|jog|যোগ`, `fetch|ano|আনো`, `publish|prokash|প্রকাশ`,
-  `update|halnagad|হালনাগাদ` with
-  `--registry|--bhandar|--ভাণ্ডার <path>` (else `[registry] path`,
-  else `PIRBABA_REGISTRY`, else `.pirbaba-registry`). Local
-  directory registry `<registry>/<name>/<version>/`, immutable
-  versions, highest-satisfying resolution (transitive, one
-  version per name), `pirbaba.lock` with sha256 tree checksums,
-  fetch into `vendor/<name>/`, checksum-verified.
-  `build|run|test|check` auto-fetch; `use <name>;` resolves
-  `vendor/<name>/src/lib.prr` in both compilers. Publish
-  requires library entry `src/lib.prr`. Limits: no network
-  registry/signing/yank, no multi-version graph, no build
-  scripts/features/workspaces.
+- Packages (step43, network/signing/yank step47):
+  `[dependencies]` in `pirbaba.toml`, `name = "^1.2.0"` (caret
+  default; `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
+  `name = { path = "../foo" }`. Commands `add|jog|যোগ`,
+  `fetch|ano|আনো`, `publish|prokash|প্রকাশ`,
+  `update|halnagad|হালনাগাদ`, `yank|batil|বাতিল`,
+  `unyank|batil_tolo|বাতিল_তোলো` with
+  `--registry|--bhandar|--ভাণ্ডার <path|url>` (else
+  `[registry] path`, else `PIRBABA_REGISTRY`, else
+  `.pirbaba-registry`) and `--sign-key|--shakkhor_chabi|
+  --স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`).
+  Registry is a local directory `<registry>/<name>/<version>/`
+  or plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
+  (raw TCP in the stage1 CLI; endpoints under the prefix:
+  `GET /index/<name>` version/yanked/checksum/signature lines,
+  `GET|PUT /packages/<name>/<version>/meta`,
+  `GET /packages/<name>/<version>/files`,
+  `GET|PUT /packages/<name>/<version>/files/<rel>`,
+  `PUT .../complete` publish commit marker,
+  `PUT .../yank` body `1`/`0`; servers must send
+  `Content-Length`, no chunked encoding; HTTP packages stage
+  into `.pirbaba-http-cache/`). Immutable versions,
+  highest-satisfying resolution (transitive, one version per
+  name), `pirbaba.lock` with sha256 tree checksums, fetch into
+  `vendor/<name>/`, checksum-verified. Signing: publish with a
+  key writes HMAC-SHA256 signature metadata over
+  name/version/tree-checksum (`.pirbaba-signature` locally,
+  `signature=` in HTTP meta, recorded in the lock); fetch/add
+  verify when a key is present, tamper or wrong key rejects;
+  unsigned legacy packages still work and are reported as
+  unsigned, signed-without-key as unverified. Yanked versions
+  (`.pirbaba-yanked` locally, meta/index flag over HTTP) are
+  excluded from new resolution but an existing lock still
+  fetches them. `build|run|test|check` auto-fetch;
+  `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
+  compilers. Publish requires library entry `src/lib.prr`.
+  Limits: plain HTTP only (no TLS, no DNS beyond
+  localhost/dotted IPv4, no auth/owners/tokens, not
+  crates.io-compatible), HMAC shared-secret signing only (no
+  public-key signatures or key distribution), no
+  multi-version graph, no build scripts/features/workspaces.
 
 ## 10. Diagnostics
 
@@ -801,7 +826,8 @@ is a breaking change under `STABILITY.md`.
 
 - Closure capture scalar by-copy only, async has no
   cancellation/select/user poll API (§8a), package registry
-  is local-directory only (no network/signing; step43),
+  HTTP is plain-HTTP/no-TLS/no-auth with HMAC-only signing
+  (step47, §9),
   ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.
