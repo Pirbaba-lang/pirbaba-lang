@@ -1,0 +1,2 @@
+kaj get() -> folafol<songkhya, bul> { ferot thik(42); }
+kaj mul() -> folafol<songkhya, bul> { dhoro v: songkhya = get()?; ferot thik(v); }

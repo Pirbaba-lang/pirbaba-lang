@@ -1,0 +1,19 @@
+byabohar std;
+kaj inc(x: songkhya) -> songkhya { ferot x + 1; }
+kaj even(x: songkhya) -> bul { ferot x % 2 == 0; }
+kaj add(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
+kaj mul() -> songkhya {
+  dhoro bodlano r: porisor_punorabritti = porisor_shuru(1, 11);
+  dhoro bodlano mapped: vektor<songkhya> = punorabritti_rupantor(&bodlano r, inc);
+  dhoro bodlano mi: vektor_punorabritti = vektor_punorabritti_shuru(&mapped);
+  dhoro bodlano filtered: vektor<songkhya> = punorabritti_chhakni(&bodlano mi, even);
+  dhoro bodlano fi: vektor_punorabritti = vektor_punorabritti_shuru(&filtered);
+  dhoro s: songkhya = punorabritti_bhaj(&bodlano fi, 0, add);
+  dhoro bodlano r2: porisor_punorabritti = porisor_shuru(0, 5);
+  dhoro c: songkhya = punorabritti_gonona(&bodlano r2);
+  dhoro bodlano r3: porisor_punorabritti = porisor_shuru(40, 42);
+  dhoro bodlano coll: vektor<songkhya> = punorabritti_songroho(&bodlano r3);
+  dhoro bodlano ci: vektor_punorabritti = vektor_punorabritti_shuru(&coll);
+  dhoro t: songkhya = punorabritti_bhaj(&bodlano ci, 0, add);
+  ferot s + c + t - 74;
+}

@@ -1,0 +1,1 @@
+fn main() -> Result<i64, bool> { return Err(true); }

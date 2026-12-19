@@ -1,0 +1,56 @@
+enum Pick { Alpha(i64), Beta(i64), Gamma }
+trait Lend { type Item<'a>; fn get<'a>(&'a self, x: &'a i64) -> Self::Item<'a>; }
+struct Holder { v: i64 }
+impl Lend for Holder { type Item<'a> = &'a i64; fn get<'a>(&'a self, x: &'a i64) -> &'a i64 { return x; } }
+trait Wrap { type Out<T>; fn wrap<T>(&self, x: T) -> Self::Out<T>; }
+struct Boxer { v: i64 }
+impl Wrap for Boxer { type Out<T> = Option<T>; fn wrap<T>(&self, x: T) -> Option<T> { return Some(x); } }
+fn sum<const N: i64>(a: &[i64; N]) -> i64 {
+  let mut s: i64 = 0; let mut i: i64 = 0;
+  while i < N { s = s + a[i]; i = i + 1; }
+  return s;
+}
+struct Buf<const N: i64> { data: [i64; N] }
+fn apply(f: for<'a> fn(&'a i64) -> i64, x: &i64) -> i64 { return f(x); }
+fn deref(r: &i64) -> i64 { return *r; }
+fn inc(x: i64) -> i64 { return x + 1; }
+fn even(x: i64) -> bool { return x % 2 == 0; }
+fn add(a: i64, b: i64) -> i64 { return a + b; }
+fn qcheck() -> Option<i64> { let o: Option<bool> = Some(true); if o? { return Some(3); } return Some(0); }
+fn main() -> i64 {
+  let s: Pick = Pick::Beta(7);
+  let mut total: i64 = 0;
+  match s {
+    Alpha(v) | Beta(v) if v == 7 => { total = total + 10; }
+    Gamma => { total = total + 100; }
+    _ => { total = total + 1000; }
+  }
+  let o: Option<i64> = Some(5);
+  match o {
+    Some(v) if v > 10 => { total = total + 100; }
+    Some(v) => { total = total + v; }
+    None => { total = total + 1000; }
+  }
+  let o2: Option<i64> = Some(5); let Some(x) = o2 else { return 1; };
+  total = total + x;
+  let r: Result<i64, i64> = Ok(2);
+  let Ok(y) = r else { return 2; };
+  total = total + y;
+  let q: Option<i64> = qcheck();
+  let Some(qv) = q else { return 3; };
+  total = total + qv;
+  let a: [i64; 3] = [1, 2, 3];
+  total = total + sum(&a) + sum::<3>(&a);
+  let b: Buf<3> = Buf { data: [1, 1, 1] };
+  total = total + b.data[0] + b.data[1] + b.data[2];
+  let h: Holder = Holder { v: 1 };
+  let xv: i64 = 4;
+  let rr: Holder::Item<'a> = h.get(&xv);
+  total = total + *rr;
+  let bx: Boxer = Boxer { v: 1 };
+  let wo: Boxer::Out<i64> = bx.wrap(2);
+  let Some(wv) = wo else { return 4; };
+  total = total + wv;
+  total = total + apply(deref, &xv);
+  return total - 8;
+}

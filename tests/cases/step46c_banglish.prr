@@ -1,0 +1,53 @@
+talika Pick { Alpha(songkhya), Beta(songkhya), Gamma }
+gun Lend { prokar Item<'a>; kaj get<'a>(&'a ami, x: &'a songkhya) -> nije::Item<'a>; }
+kathamo Holder { v: songkhya }
+bastobayon Lend jonno Holder { prokar Item<'a> = &'a songkhya; kaj get<'a>(&'a ami, x: &'a songkhya) -> &'a songkhya { ferot x; } }
+gun Wrap { prokar Out<T>; kaj wrap<T>(&ami, x: T) -> nije::Out<T>; }
+kathamo Boxer { v: songkhya }
+bastobayon Wrap jonno Boxer { prokar Out<T> = bikolpo<T>; kaj wrap<T>(&ami, x: T) -> bikolpo<T> { ferot kichu(x); } }
+kaj sum<sthir N: songkhya>(a: &[songkhya; N]) -> songkhya {
+  dhoro bodlano s: songkhya = 0; dhoro bodlano i: songkhya = 0;
+  jotokkhon i < N { s = s + a[i]; i = i + 1; }
+  ferot s;
+}
+kathamo Buf<sthir N: songkhya> { data: [songkhya; N] }
+kaj apply(f: jonno<'a> kaj(&'a songkhya) -> songkhya, x: &songkhya) -> songkhya { ferot f(x); }
+kaj deref(r: &songkhya) -> songkhya { ferot *r; }
+kaj qcheck() -> bikolpo<songkhya> { dhoro o: bikolpo<bul> = kichu(sotto); jodi o? { ferot kichu(3); } ferot kichu(0); }
+kaj mul() -> songkhya {
+  dhoro s: Pick = Pick::Beta(7);
+  dhoro bodlano total: songkhya = 0;
+  milao s {
+    Alpha(v) | Beta(v) jodi v == 7 => { total = total + 10; }
+    Gamma => { total = total + 100; }
+    _ => { total = total + 1000; }
+  }
+  dhoro o: bikolpo<songkhya> = kichu(5);
+  milao o {
+    kichu(v) jodi v > 10 => { total = total + 100; }
+    kichu(v) => { total = total + v; }
+    nei => { total = total + 1000; }
+  }
+  dhoro o2: bikolpo<songkhya> = kichu(5); dhoro kichu(x) = o2 nahole { ferot 1; };
+  total = total + x;
+  dhoro r: folafol<songkhya, songkhya> = thik(2);
+  dhoro thik(y) = r nahole { ferot 2; };
+  total = total + y;
+  dhoro q: bikolpo<songkhya> = qcheck();
+  dhoro kichu(qv) = q nahole { ferot 3; };
+  total = total + qv;
+  dhoro a: [songkhya; 3] = [1, 2, 3];
+  total = total + sum(&a) + sum::<3>(&a);
+  dhoro b: Buf<3> = Buf { data: [1, 1, 1] };
+  total = total + b.data[0] + b.data[1] + b.data[2];
+  dhoro h: Holder = Holder { v: 1 };
+  dhoro xv: songkhya = 4;
+  dhoro rr: Holder::Item<'a> = h.get(&xv);
+  total = total + *rr;
+  dhoro bx: Boxer = Boxer { v: 1 };
+  dhoro wo: Boxer::Out<songkhya> = bx.wrap(2);
+  dhoro kichu(wv) = wo nahole { ferot 4; };
+  total = total + wv;
+  total = total + apply(deref, &xv);
+  ferot total - 8;
+}
