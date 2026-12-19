@@ -1,0 +1,16 @@
+// step47 regression: constant comparison folding (stage0 == always true)
+fn main() -> i64 {
+  if true == false { return 1; }
+  if false == true { return 2; }
+  if true != true { return 3; }
+  if 1 == 0 { return 4; }
+  if 1 != 1 { return 5; }
+  if 1 < 0 { return 6; }
+  if 1 <= 0 { return 7; }
+  if 0 > 1 { return 8; }
+  if 0 >= 1 { return 9; }
+  let x: bool = true == false;
+  if x { return 10; }
+  if true == true { if 2 > 1 { return 42; } }
+  return 11;
+}

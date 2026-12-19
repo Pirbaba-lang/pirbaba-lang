@@ -15360,16 +15360,18 @@ pc_ptr_done:
     cmpq $0,-32(%rbp); je 71f
     mov -24(%rbp),%rax; cmp flushctr(%rip),%rax; jne 71f
     mov -16(%rbp),%rax; mov %rax,outpos(%rip)
-    # compute bool: lhs ? rhs
-    mov -40(%rbp),%rax; cmp const_val(%rip),%rax
+    # compute bool: lhs ? rhs (dispatch first: cmp op would clobber
+    # the value-comparison flags, making == always fold true)
     mov -48(%rbp),%rdi; mov -56(%rbp),%rsi
     cmp $61,%rdi; je 720f; cmp $33,%rdi; je 721f; cmp $60,%rdi; je 722f
-    test %rsi,%rsi; jnz 724f; setg %al; jmp 730f
-724: setge %al; jmp 730f
-720: sete %al; jmp 730f
-721: setne %al; jmp 730f
-722: test %rsi,%rsi; jnz 723f; setl %al; jmp 730f
-723: setle %al
+    test %rsi,%rsi; jnz 724f
+    mov -40(%rbp),%rax; cmp const_val(%rip),%rax; setg %al; jmp 730f
+724: mov -40(%rbp),%rax; cmp const_val(%rip),%rax; setge %al; jmp 730f
+720: mov -40(%rbp),%rax; cmp const_val(%rip),%rax; sete %al; jmp 730f
+721: mov -40(%rbp),%rax; cmp const_val(%rip),%rax; setne %al; jmp 730f
+722: test %rsi,%rsi; jnz 723f
+    mov -40(%rbp),%rax; cmp const_val(%rip),%rax; setl %al; jmp 730f
+723: mov -40(%rbp),%rax; cmp const_val(%rip),%rax; setle %al
 730: movzbq %al,%rax; mov %rax,-40(%rbp); movq $1,-32(%rbp)
     # fused branch on constant?
     cmpq $0,-8(%rbp); je 731f

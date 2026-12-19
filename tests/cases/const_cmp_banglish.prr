@@ -1,0 +1,16 @@
+// step47 regression: constant comparison folding (stage0 == always true)
+kaj mul() -> songkhya {
+  jodi sotto == mittha { ferot 1; }
+  jodi mittha == sotto { ferot 2; }
+  jodi sotto != sotto { ferot 3; }
+  jodi 1 == 0 { ferot 4; }
+  jodi 1 != 1 { ferot 5; }
+  jodi 1 < 0 { ferot 6; }
+  jodi 1 <= 0 { ferot 7; }
+  jodi 0 > 1 { ferot 8; }
+  jodi 0 >= 1 { ferot 9; }
+  dhoro x: bul = sotto == mittha;
+  jodi x { ferot 10; }
+  jodi sotto == sotto { jodi 2 > 1 { ferot 42; } }
+  ferot 11;
+}
