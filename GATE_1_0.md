@@ -183,7 +183,7 @@ Speed/compile:
   scans one file, FFI builds need `cc` (own ELF writer cannot
   link undefined symbols), no FFI in target subsets, trap/panic
   in an export exits 101 instead of unwinding into C.
-- Releases v0.4.0/v0.5.0/v0.6.0 with tarball + SHA256SUMS read-back.
+- Releases v0.4.0/v0.5.0/v0.6.0/v0.7.0 with tarball + SHA256SUMS read-back.
 - Tooling (step47 slice E): per-function DWARF5 debug info
   (`build --debug`, ELF sections + asm directives, readelf/
   objdump-verified in suite), whole-program sha256 build cache

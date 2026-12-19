@@ -1179,3 +1179,15 @@ claim). Compile fib single-binary 10.4ms vs gcc
 112.0ms this run; stage1 self single-binary 3806ms
 this run (throttling); pirbaba binary 1806336 bytes.
 1.0 verdict NOT_READY unchanged.
+
+Release v0.7.0 (2026-12-19): VERSION bumped 0.6.0 -> 0.7.0
+(VERSION, pirbaba.toml, stage1 CLI/LSP/help + prlib compiler
+strings, std/prlib.prr, README, LANGUAGE (steps through 53),
+STABILITY, VSCode extension, binary-package docs/tests).
+Suite 1194/1194, stage2==stage3 asm+ELF byte-identical.
+Bench carried from step53 entry above (median-of-21 vs
+gcc -O2, throttled VM): geomean stage0 0.876x, stage1
+0.874x; per-bench crossings above 1.00 remain, no
+per-bench claim. Compile fib single-binary 10.4ms vs
+gcc 112.0ms that run. NOT 1.0: GATE_1_0 verdict
+NOT_READY, spec ratification owed.

@@ -8,7 +8,7 @@ from LANGUAGE.md §9 / README, those describe the shipped
 behaviour (notably: signature is external metadata, not a
 SIG section; templates travel in IFACE, no GENERIC_SRC).
 Every "today" claim below was read from `stage1/pirbabac1.prr`
-(compiler version 0.6.0, `VERSION`) and `LANGUAGE.md` §9. Function
+(compiler version 0.7.0, `VERSION`) and `LANGUAGE.md` §9. Function
 names are the real ones, so an implementer can go straight to the code.
 
 Goal: a published package may ship a **prebuilt, reusable library
@@ -174,7 +174,7 @@ load-bearing).
 - **META** — UTF-8 `key=value\n` lines, sorted by key, the same
  idiom as registry `meta` (`reg_meta_field`):
  `name`, `version`, `target` (triple, §3), `abi`, `compiler`
- (exact version string, e.g. `0.6.0`), `source_checksum`
+ (exact version string, e.g. `0.7.0`), `source_checksum`
  (`sha256:<hex>`, the `reg_tree_checksum` of the source tree this
  was built from — binds binary to the published source),
  `obj_format` (`elf64-rel` in v1), `section.<kind>.sha256` per
@@ -438,7 +438,7 @@ prebuilt_target = "x86_64-linux-elf"
 prebuilt_abi = "1"
 prebuilt_checksum = "sha256:<whole-.prlib checksum>"
 prebuilt_signature = "hmac-sha256:<prlib signature>"
-prebuilt_compiler = "0.6.0"
+prebuilt_compiler = "0.7.0"
 dependencies = ["bar 1.0.0"]
 ```
 
