@@ -848,7 +848,14 @@ checked at cleanup-generation point, not the panic point.
  (alias `darwin`/`mach-o`) emits a Mach-O 64 x86_64 executable
  (LC_MAIN, dyld/libSystem load commands, exit syscall). Entry
  calls `main` and exits with its value; trap exits 101.
- Header/structure-verified only — not run on Windows/macOS.
+ Verification (suite, `tests/target_verify.py`): PE/Mach-O
+ structure parsed, and the generated x86-64 code bytes executed
+ on the Linux host (PE entry with the `ExitProcess` IAT slot
+ stubbed; Mach-O code copy with only the macOS exit-syscall
+ sequence patched to return). ARM64 asm is clang-assembled,
+ ld.lld-linked and disassembled. None of this is a run on
+ Windows, macOS or ARM hardware (no wine/qemu on the dev VM);
+ real-OS/hardware runs remain unverified.
 - CLI (all commands trilingual): `build|run|test|check [file]`,
  `fmt [--check|--write] file`, `version`, `help`, legacy
  `pirbaba input.prr [output]`.
@@ -969,7 +976,8 @@ checked at cleanup-generation point, not the panic point.
  `unyank|batil_tolo|বাতিল_তোলো`,
  `owners|malik|মালিক <name> [--add-owner|--malik_jog|
  --মালিক_যোগ <user>] [--remove-owner|--malik_bad|
- --মালিক_বাদ <user>]` with
+ --মালিক_বাদ <user>]`, `search|khojo|খোঁজো <query>` and
+ `info|tottho|তথ্য <name>` with
  `--registry|--bhandar|--ভাণ্ডার <path|url>` (else
  `[registry] path`, else `PIRBABA_REGISTRY`, else
  `.pirbaba-registry`), `--sign-key|--shakkhor_chabi|
@@ -992,9 +1000,13 @@ checked at cleanup-generation point, not the panic point.
  `PIRBABA_REGISTRY_CA` overrides the system CA bundle for
  private CAs, still verified; verification failure is an
  honest error, never a plaintext fallback). Endpoints under the prefix:
- `GET /index/<name>` version/yanked/checksum/signature lines,
+ `GET /index/<name>` sparse-index lines
+ `version yanked checksum signature description...`,
+ `GET /search/<query>` `name version yanked description...`
+ lines (latest non-yanked version, name/description substring
+ match),
  `GET|PUT /packages/<name>/<version>/meta` (checksum=/
- signature=/yanked=/owners= fields),
+ signature=/yanked=/owners=/description=/license= fields),
  `GET /packages/<name>/<version>/files`,
  `GET|PUT /packages/<name>/<version>/files/<rel>`,
  `PUT .../complete` publish commit marker,
@@ -1002,6 +1014,22 @@ checked at cleanup-generation point, not the panic point.
  `GET|PUT /owners/<name>` owner usernames one per line;
  servers must send `Content-Length`, no chunked encoding;
  HTTP(S) packages stage into `.pirbaba-http-cache/`).
+ Manifest `[package] description`/`license` are publish
+ metadata (local `.pirbaba-description`/`.pirbaba-license`
+ beside the tree, excluded from checksum/copy; HTTP(S) meta
+ fields; description trails index/search lines). `search`
+ matches name or description (case-insensitive substring) and
+ prints `name latest-version description` (yanked latest is
+ marked; an older non-yanked version is preferred). `info`
+ prints name/description/license/owners and every version
+ ascending with yanked mark, `sha256:` checksum and signed
+ mark. A local registry also maintains a sparse index file
+ `<registry>/.pirbaba-index/<name>` with the same lines as
+ `GET /index/<name>`; it is rewritten from the version dirs
+ (the source of truth) on publish/yank/unyank/info/search,
+ so it self-heals and never drives resolution. No download
+ counts, categories/keywords, features, workspaces or
+ account system — still not crates.io.
  Auth: token + user are sent as
  `Authorization: Bearer` + `X-Pirbaba-User` on HTTP(S)
  requests; the token never appears in argv, URLs or
@@ -1149,8 +1177,10 @@ is a breaking change under `STABILITY.md`.
  user poll API (§8a), package registry HTTPS is native
  TLS 1.3 one-suite (§9) with bearer-token
  auth/owners and Ed25519/HMAC signing,
- ARM64 not run-verified (no qemu
- on the dev VM), Windows/macOS header-verified only (not run),
+ ARM64 assemble/link/disassemble-verified only (no qemu
+ on the dev VM; never executed), Windows/macOS code bytes
+ host-executed with import/exit stubbed but not run on those
+ OSes (no wine/macOS),
  target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
 - FFI (§8d): no bindgen, no struct-by-value (only

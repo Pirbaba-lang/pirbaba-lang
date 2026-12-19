@@ -264,6 +264,34 @@ ROOT=$PWD
 if (cd "$TMP/winproj" && "$TMP/pirbaba" --target windows "$ROOT/examples/target_en.prr" && test -f a.exe); then
   pass=$((pass+1)); echo "ok windows default output a.exe"
 else fail=$((fail+1)); echo "FAIL windows default output"; fi
+# ---- target verification: structural + host execution of PE/Mach-O
+# code bytes, ARM64 assemble/link/disassemble. No qemu/wine here:
+# real Windows/macOS/ARM runs are NOT verified by this. ----
+if command -v python3 >/dev/null 2>&1; then
+  if "$TMP/pirbaba" --target windows examples/target_en.prr "$TMP/tv.exe" \
+     && python3 tests/target_verify.py pe "$TMP/tv.exe" 42 >"$TMP/tv-pe.out" 2>&1; then
+    pass=$((pass+1)); echo "ok target-verify PE32+ structural + entry executed, ExitProcess(42) stubbed IAT (not Windows)"
+  else fail=$((fail+1)); echo "FAIL target-verify pe"; cat "$TMP/tv-pe.out" 2>/dev/null; fi
+  if "$TMP/pirbaba" --target macos examples/target_en.prr "$TMP/tv_macho" \
+     && python3 tests/target_verify.py macho "$TMP/tv_macho" 42 >"$TMP/tv-macho.out" 2>&1; then
+    pass=$((pass+1)); echo "ok target-verify Mach-O structural + code executed main=42, exit patched in copy (not macOS)"
+  else fail=$((fail+1)); echo "FAIL target-verify macho"; cat "$TMP/tv-macho.out" 2>/dev/null; fi
+else
+  pass=$((pass+2)); echo "ok target-verify pe/macho skipped (no python3)"
+fi
+if command -v clang >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+   && (command -v ld.lld >/dev/null 2>&1 || command -v ld.lld-23 >/dev/null 2>&1); then
+  LLD=ld.lld; command -v ld.lld >/dev/null 2>&1 || LLD=ld.lld-23
+  OBJD=objdump; command -v llvm-objdump-23 >/dev/null 2>&1 && OBJD=llvm-objdump-23
+  if "$TMP/pirbaba" --target arm64 examples/target_en.prr "$TMP/tv.s" \
+     && clang --target=aarch64-linux-gnu -c "$TMP/tv.s" -o "$TMP/tv_arm.o" 2>/dev/null \
+     && "$LLD" -o "$TMP/tv_arm" "$TMP/tv_arm.o" 2>/dev/null \
+     && python3 tests/target_verify.py arm64 "$TMP/tv_arm" >"$TMP/tv-arm.out" 2>&1 \
+     && "$OBJD" -d "$TMP/tv_arm" 2>/dev/null | grep -q '<_start>:' \
+     && "$OBJD" -d "$TMP/tv_arm" 2>/dev/null | grep -Eq 'svc[[:space:]]+#0'; then
+    pass=$((pass+1)); echo "ok target-verify arm64 clang+lld link ELF e_machine=183 disasm _start/svc (NOT executed, no qemu)"
+  else fail=$((fail+1)); echo "FAIL target-verify arm64"; cat "$TMP/tv-arm.out" 2>/dev/null; fi
+else pass=$((pass+1)); echo "ok target-verify arm64 skipped (no clang/lld/python3)"; fi
 # ---- package registry: deps/lockfile/local registry trilingual ----
 mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
 printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"
@@ -391,6 +419,41 @@ if "$TMP/pirbaba" help | grep -q 'yank|unyank' && "$TMP/pirbaba" sahajjo | grep 
    && "$TMP/pirbaba" সাহায্য | grep -q 'বাতিল|বাতিল_তোলো'; then
   pass=$((pass+1)); echo "ok registry yank/unyank trilingual help"
 else fail=$((fail+1)); echo "FAIL registry yank help"; fi
+# ---- registry sparse index + search/info (local, trilingual) ----
+mkdir -p "$TMP/reg/descfoo/src" "$TMP/reg/descbar/src"
+printf '[package]\nname = "descfoo"\nversion = "1.0.0"\ndescription = "Fast math helpers"\nlicense = "MIT"\nentry = "src/lib.prr"\n' > "$TMP/reg/descfoo/pirbaba.toml"
+printf 'fn descfoo_value() -> i64 { return 40; }\n' > "$TMP/reg/descfoo/src/lib.prr"
+printf '[package]\nname = "descbar"\nversion = "2.0.0"\ndescription = "Math charts"\nentry = "src/lib.prr"\n' > "$TMP/reg/descbar/pirbaba.toml"
+printf 'fn descbar_value() -> i64 { return 2; }\n' > "$TMP/reg/descbar/src/lib.prr"
+if (cd "$TMP/reg/descfoo" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/descfoo/pirbaba.toml" \
+   && (cd "$TMP/reg/descfoo" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/descbar" && "$TMP/pirbaba" publish --registry ../registry >/dev/null) \
+   && grep -Eq '^1\.0\.0 0 sha256:[0-9a-f]{64} - Fast math helpers$' "$TMP/reg/registry/.pirbaba-index/descfoo" \
+   && grep -Eq '^1\.1\.0 0 sha256:[0-9a-f]{64} - Fast math helpers$' "$TMP/reg/registry/.pirbaba-index/descfoo" \
+   && "$TMP/pirbaba" search math --registry "$TMP/reg/registry" >"$TMP/reg/search.out" \
+   && grep -q '^descbar 2.0.0 Math charts$' "$TMP/reg/search.out" \
+   && grep -q '^descfoo 1.1.0 Fast math helpers$' "$TMP/reg/search.out" \
+   && "$TMP/pirbaba" khojo descfoo --bhandar "$TMP/reg/registry" | grep -q '^descfoo 1.1.0' \
+   && "$TMP/pirbaba" খোঁজো zzzqq --ভাণ্ডার "$TMP/reg/registry" | grep -q 'কোনো প্যাকেজ মেলেনি: zzzqq'; then
+  pass=$((pass+1)); echo "ok registry sparse index file + search name/description trilingual"
+else fail=$((fail+1)); echo "FAIL registry index/search"; cat "$TMP/reg/search.out" 2>/dev/null; fi
+if "$TMP/pirbaba" info descfoo --registry "$TMP/reg/registry" >"$TMP/reg/info.out" \
+   && grep -q '^name: descfoo$' "$TMP/reg/info.out" \
+   && grep -q '^description: Fast math helpers$' "$TMP/reg/info.out" \
+   && grep -q '^license: MIT$' "$TMP/reg/info.out" \
+   && grep -Eq '^  1\.0\.0 sha256:[0-9a-f]{64}$' "$TMP/reg/info.out" \
+   && grep -Eq '^  1\.1\.0 sha256:[0-9a-f]{64}$' "$TMP/reg/info.out" \
+   && "$TMP/pirbaba" yank 'descfoo@1.1.0' --registry "$TMP/reg/registry" >/dev/null \
+   && grep -Eq '^1\.1\.0 1 sha256:' "$TMP/reg/registry/.pirbaba-index/descfoo" \
+   && "$TMP/pirbaba" তথ্য descfoo --ভাণ্ডার "$TMP/reg/registry" | grep -q '1.1.0 (বাতিল)' \
+   && "$TMP/pirbaba" tottho descfoo --bhandar "$TMP/reg/registry" | grep -q '^bornona: Fast math helpers$' \
+   && "$TMP/pirbaba" search descfoo --registry "$TMP/reg/registry" | grep -q '^descfoo 1.0.0 Fast math helpers$'; then
+  pass=$((pass+1)); echo "ok registry info versions/checksum/license + yank visibility in index/info/search"
+else fail=$((fail+1)); echo "FAIL registry info"; cat "$TMP/reg/info.out" 2>/dev/null; fi
+set +e; "$TMP/pirbaba" info nosuchpkg --registry "$TMP/reg/registry" >/dev/null 2>&1; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok registry info unknown package rejected"
+else fail=$((fail+1)); echo "FAIL registry info unknown rc=$rc"; fi
 # ---- binary reusable libraries (prebuilt .prlib) ----
 mkdir -p "$TMP/reg/mathlib/src" "$TMP/reg/papp"
 printf '[package]\nname = "mathlib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/mathlib/pirbaba.toml"
@@ -861,7 +924,7 @@ if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/httpbar/src" "$TMP/reg/httppkg/src" "$TMP/reg/happ" "$TMP/reg/happ2"
   printf '[package]\nname = "httpbar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/httpbar/pirbaba.toml"
   printf 'fn httpbar_value() -> i64 { return 2; }\n' > "$TMP/reg/httpbar/src/lib.prr"
-  printf '[package]\nname = "httppkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n\n[dependencies]\nhttpbar = "^1.0.0"\n' > "$TMP/reg/httppkg/pirbaba.toml"
+  printf '[package]\nname = "httppkg"\nversion = "1.0.0"\ndescription = "Http math package"\nlicense = "Apache-2.0"\nentry = "src/lib.prr"\n\n[dependencies]\nhttpbar = "^1.0.0"\n' > "$TMP/reg/httppkg/pirbaba.toml"
   printf 'use httpbar;\nfn httppkg_value() -> i64 { return 40 + httpbar_value(); }\n' > "$TMP/reg/httppkg/src/lib.prr"
   printf 'use httppkg;\nfn main() -> i64 { return httppkg_value(); }\n' > "$TMP/reg/happ/main.prr"
   cp "$TMP/reg/happ/main.prr" "$TMP/reg/happ2/main.prr"
@@ -914,6 +977,16 @@ if command -v node >/dev/null 2>&1; then
   set +e; (cd "$TMP/reg/happ" && "$TMP/pirbaba" fetch --registry https://127.0.0.1:9/reg >/dev/null 2>&1); rc=$?; set -e
   if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok https registry unreachable fails honestly (curl TLS transport)"
   else fail=$((fail+1)); echo "FAIL https registry rc=$rc"; fi
+  if "$TMP/pirbaba" search math --registry "$HURL" >"$TMP/reg/hsearch.out" \
+     && grep -q '^httppkg 1.1.0 Http math package$' "$TMP/reg/hsearch.out" \
+     && "$TMP/pirbaba" info httppkg --registry "$HURL" >"$TMP/reg/hinfo.out" \
+     && grep -q '^description: Http math package$' "$TMP/reg/hinfo.out" \
+     && grep -q '^license: Apache-2.0$' "$TMP/reg/hinfo.out" \
+     && grep -Eq '^  1\.0\.0 sha256:[0-9a-f]{64} signed$' "$TMP/reg/hinfo.out" \
+     && grep -Eq '^  1\.1\.0 sha256:[0-9a-f]{64} signed$' "$TMP/reg/hinfo.out" \
+     && "$TMP/pirbaba" khojo httppkg --bhandar "$HURL" | grep -q '^httppkg 1.1.0'; then
+    pass=$((pass+1)); echo "ok http registry search endpoint + info index/meta description/license/signed"
+  else fail=$((fail+1)); echo "FAIL http registry search/info"; cat "$TMP/reg/hsearch.out" "$TMP/reg/hinfo.out" 2>/dev/null; fi
   kill "$SRV" 2>/dev/null || true
 else pass=$((pass+1)); echo "ok http registry skipped (no node)"; fi
 

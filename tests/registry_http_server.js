@@ -1,7 +1,8 @@
 // Test fixture: minimal Pirbaba HTTP(S) registry server (// auth/owners/TLS ).
 // Usage: node tests/registry_http_server.js <root> <portfile> [prefix]
 // Implements the documented endpoints (see LANGUAGE.md registry):
-//   GET  /index/<name>
+//   GET  /index/<name>  (ver yanked checksum sig description...)
+//   GET  /search/<query> (name ver yanked description...; latest)
 //   GET|PUT /packages/<name>/<ver>/meta
 //   GET  /packages/<name>/<ver>/files
 //   GET|PUT /packages/<name>/<ver>/files/<rel>
@@ -197,10 +198,42 @@ function handler(req, res) {
       for (const ver of fs.readdirSync(nameDir).sort()) {
         if (!safeVer(ver)) continue;
         const meta = readMeta(name, ver);
-        if (meta) lines.push(`${ver} ${meta.yanked} ${meta.checksum} ${meta.signature}`);
+        if (meta) lines.push(`${ver} ${meta.yanked} ${meta.checksum} ${meta.signature}` +
+          (meta.description ? ' ' + meta.description : ''));
       }
       if (lines.length === 0) return send(res, 404, 'not found\n');
       return send(res, 200, lines.join('\n') + '\n');
+    }
+    m = url.match(/^\/search\/([^/]+)$/);
+    if (m && req.method === 'GET') {
+      const q = m[1].toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]*$/.test(q)) return send(res, 400, 'bad query\n');
+      const verCmp = (a, b) => {
+        const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+        for (let i = 0; i < 3; i++) if ((pa[i]||0) !== (pb[i]||0)) return (pa[i]||0) - (pb[i]||0);
+        return 0;
+      };
+      const lines = [];
+      if (fs.existsSync(root)) {
+        for (const name of fs.readdirSync(root).sort()) {
+          if (!safeName(name)) continue;
+          const nameDir = path.join(root, name);
+          if (!fs.statSync(nameDir).isDirectory()) continue;
+          const vers = fs.readdirSync(nameDir).filter(safeVer)
+            .filter((v) => readMeta(name, v)).sort(verCmp);
+          if (vers.length === 0) continue;
+          let pick = vers[vers.length - 1];
+          for (let i = vers.length - 1; i >= 0; i--) {
+            if (readMeta(name, vers[i]).yanked !== '1') { pick = vers[i]; break; }
+          }
+          const meta = readMeta(name, pick);
+          const desc = meta.description || '';
+          if (name.includes(q) || desc.toLowerCase().includes(q)) {
+            lines.push(`${name} ${pick} ${meta.yanked}` + (desc ? ' ' + desc : ''));
+          }
+        }
+      }
+      return send(res, 200, lines.length ? lines.join('\n') + '\n' : '');
     }
     m = url.match(/^\/owners\/([^/]+)$/);
     if (m) {
@@ -238,6 +271,8 @@ function handler(req, res) {
         const meta = readMeta(name, ver);
         if (!meta) return send(res, 404, 'not found\n');
         let body = `checksum=${meta.checksum}\nsignature=${meta.signature}\nyanked=${meta.yanked}\nowners=${meta.owners}\n`;
+        if (meta.description) body += `description=${meta.description}\n`;
+        if (meta.license) body += `license=${meta.license}\n`;
         for (const k of Object.keys(meta).sort()) {
           if (k.startsWith('prlib.')) body += `${k}=${meta[k]}\n`;
         }

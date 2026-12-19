@@ -168,8 +168,12 @@ Pre-1.0. The specification (`LANGUAGE.md`) and stability policy
 (`STABILITY.md`) are drafts awaiting owner ratification. The
 borrow checker is CFG/Polonius-style with a machine-checked finite
 model, not a machine-checked proof of the compiler. ARM64,
-Windows and macOS targets are subset backends verified by
-assembly/header structure, not run on those systems. TLS has no
+Windows and macOS targets are subset backends: ARM64 is
+assemble/link/disassemble-verified (never executed, no qemu),
+PE/Mach-O code bytes are host-executed with the OS exit stubbed,
+but none is run on real ARM/Windows/macOS systems. The registry
+has sparse-index/search/info with description/license metadata,
+but no download counts, features, workspaces or account system. TLS has no
 early data, revocation fetching, or CT/Ed25519 certificates.
 TLS/Ed25519/RSA/ECDSA private-key paths are source-level
 fixed-iteration/arithmetic-select hardened with timing/source-audit

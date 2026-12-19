@@ -2871,6 +2871,10 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let out: i64 = base + 5574656 + 45888;
   let pr: i64 = reg_parse_manifest(str_ptr("pirbaba.toml"), out, 0);
   if pr != 1 { return reg_err(str_ptr("error: pirbaba.toml not found\n"), str_ptr("bhul: pirbaba.toml paoa jayni\n"), str_ptr("ভুল: pirbaba.toml পাওয়া যায়নি\n")); }
+  let dsv: i64 = reg_cpy(reg_desc_saved(), reg_desc_slot());
+  let dsn: i64 = reg_sanitize_line(reg_desc_saved());
+  let lsv: i64 = reg_cpy(reg_license_saved(), reg_license_slot());
+  let lsn: i64 = reg_sanitize_line(reg_license_saved());
   if reg_valid_name(out) == 0 { return reg_err(str_ptr("error: invalid or missing package name\n"), str_ptr("bhul: package-er naam nai ba thik na\n"), str_ptr("ভুল: প্যাকেজের নাম নেই বা ঠিক না\n")); }
   if reg_parse_ver(out + 64, base + 5566464 + 128) == 0 { return reg_err(str_ptr("error: invalid or missing package version\n"), str_ptr("bhul: package-er version nai ba thik na\n"), str_ptr("ভুল: প্যাকেজের সংস্করণ নেই বা ঠিক না\n")); }
   if cli_len(out + 96) > 0 {
@@ -3020,6 +3024,16 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let yankpath2: i64 = base + 5574656 + 36864;
   let yj2: i64 = reg_join(yankpath2, dest, str_ptr(".pirbaba-yanked"));
   let yw2: i64 = reg_write_file(yankpath2, str_ptr("0\n"), 2);
+  if cli_len(reg_desc_saved()) > 0 {
+    let dpath2: i64 = base + 5574656 + 36864;
+    let dj2: i64 = reg_join(dpath2, dest, str_ptr(".pirbaba-description"));
+    let dw2: i64 = reg_write_file(dpath2, reg_desc_saved(), cli_len(reg_desc_saved()));
+  }
+  if cli_len(reg_license_saved()) > 0 {
+    let lpath2: i64 = base + 5574656 + 36864;
+    let lj2: i64 = reg_join(lpath2, dest, str_ptr(".pirbaba-license"));
+    let lw2: i64 = reg_write_file(lpath2, reg_license_saved(), cli_len(reg_license_saved()));
+  }
   let ownlist2: i64 = base + 5574656 + 61440;
   let usr4: i64 = base + 5574656 + 61024;
   if reg_owners_count(ownlist2) == 0 {
@@ -3052,6 +3066,7 @@ unsafe fn reg_publish(flag: i64) -> i64 {
       ftidx = ftidx + 1;
     }
   }
+  let iw9: i64 = reg_idx_write_local(regpath, out);
   let m1: i64 = reg_msg(str_ptr("published "), str_ptr("prokash holo "), str_ptr("প্রকাশ হলো "));
   let m2: i64 = reg_print(out);
   let m3: i64 = reg_print(str_ptr(" "));
@@ -3339,6 +3354,14 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   if mode == 5 {
     if spec == 0 { return reg_err(str_ptr("usage: pirbaba unyank <name>@<version> [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba batil_tolo <naam>@<version> [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|url>]\n")); }
     return reg_yank(spec, flag, 0);
+  }
+  if mode == 10 {
+    if spec == 0 { return reg_err(str_ptr("usage: pirbaba search <query> [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba khojo <query> [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba খোঁজো <কোয়েরি> [--ভাণ্ডার <পাথ|url>]\n")); }
+    return reg_search_cmd(spec, flag);
+  }
+  if mode == 11 {
+    if spec == 0 { return reg_err(str_ptr("usage: pirbaba info <name> [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba tottho <naam> [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba তথ্য <নাম> [--ভাণ্ডার <পাথ|url>]\n")); }
+    return reg_info_cmd(spec, flag);
   }
   if mode == 6 {
     if spec == 0 { return reg_err(str_ptr("usage: pirbaba owners <name> [--add-owner <user>] [--remove-owner <user>] [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba malik <naam> [--malik_jog <byaboharkari>] [--malik_bad <byaboharkari>] [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba মালিক <নাম> [--মালিক_যোগ <ব্যবহারকারী>] [--মালিক_বাদ <ব্যবহারকারী>] [--ভাণ্ডার <পাথ|url>]\n")); }

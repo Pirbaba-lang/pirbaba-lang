@@ -150,10 +150,12 @@ Safety proof gaps (measured target, not yet proof):
    drop closes but leaks the buffer; Vec/Map elements not dropped.
 
 Targets:
-6. ARM64 assemble/link-verified only (no qemu run); Windows PE and
-   macOS Mach-O header/structure-verified only, not run on those
-   OSes; all four targets are a subset (no struct/enum/string/std/
-   unsafe/borrow checking).
+6. ARM64 assemble/link/disassemble-verified only (no qemu run,
+   never executed); Windows PE and macOS Mach-O structure parsed
+   and generated x86-64 code bytes host-executed with
+   ExitProcess/exit stubbed (tests/target_verify.py), still not
+   run on those OSes (no wine/macOS); all four targets are a
+   subset (no struct/enum/string/std/unsafe/borrow checking).
 
 Speed/compile:
 7. Geomean vs gcc -O2 is at/below 1.00x on median-of-3 (BENCH.md),
@@ -328,4 +330,39 @@ Speed/compile:
   division/modulo timing, cache, power/EM, speculation, DER
   public length, and no RSA blinding (signing API has n,d only,
   no e/lambda) remain residual.
+- 1.0 verdict remains NOT_READY (spec ratification owed).
+
+## Registry index/search/info + target verification (2026-12-19)
+
+- Sparse index: per-package lines
+  `ver yanked sha256:checksum signature|- description...` —
+  remote `GET /index/<name>` (description now trailing),
+  local `<registry>/.pirbaba-index/<name>` rewritten from the
+  version dirs (source of truth) on publish/yank/unyank/
+  info/search. Manifest `[package] description`/`license`
+  publish metadata (local sidecars excluded from checksum,
+  HTTP(S) meta fields).
+- `search|khojo|খোঁজো <query>`: name/description substring,
+  latest non-yanked version, yanked marked; local scan +
+  remote `GET /search/<query>` (fixture implemented; old
+  servers without it get an honest error). `info|tottho|তথ্য
+  <name>`: description/license/owners + all versions
+  ascending with yanked mark, checksum, signed mark.
+- Target verification (`tests/target_verify.py`, wired in
+  suite): PE32+ parsed (headers/sections/imports), image
+  mapped at ImageBase, entry executed on Linux host with
+  ExitProcess IAT stubbed (records exit code); Mach-O parsed
+  (load commands/LC_MAIN), code executed with only the macOS
+  exit-syscall sequence patched to return; ARM64 asm
+  clang-assembled + ld.lld-linked, ELF parsed
+  (e_machine=183, entry in exec segment, svc present) and
+  llvm-objdump disassembled. qemu/wine absent on dev VM
+  (apt has no qemu-user candidate); nothing installed.
+- Suite 1229/1229, stage2==stage3 byte-identical.
+- Limits: still NOT run on real ARM/Windows/macOS hardware
+  or OSes — host execution of x86-64 code bytes with OS
+  exit stubbed is not a Windows/macOS run, ARM64 is never
+  executed. Registry still not crates.io: no download
+  counts, categories/keywords, features, workspaces,
+  account system/token issuance, or read ACLs.
 - 1.0 verdict remains NOT_READY (spec ratification owed).
