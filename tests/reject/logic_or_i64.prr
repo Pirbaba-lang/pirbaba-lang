@@ -1,0 +1,1 @@
+fn main() -> i64 { let x: i64 = 1; let e: bool = true || x; if e { return 42; } return 1; }

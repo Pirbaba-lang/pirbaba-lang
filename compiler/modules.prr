@@ -136,7 +136,11 @@ unsafe fn mod_register_path(g: i64, fid: i64, ptr: i64, len: i64) -> i64 {
   return 0;
 }
 unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
-  if load64(g, 401) + (end - start) * 2 + 64 > 4000000 { mod_die(g, buf, start, 2); }
+  // reserve is 1x segment length; char-literal rewrite growth
+  // beyond that is caught by the per-write bound in the loop
+  // below (the old 2x reserve rejected ~2MiB single files and
+  // still under-reserved pathological char-literal density).
+  if load64(g, 401) + (end - start) + 64 > 4000000 { mod_die(g, buf, start, 2); }
   let mut seg: i64 = 0 - 1;
   if end > start {
     if load64(g, 491) >= 8192 { mod_die(g, buf, start, 2); }
@@ -171,6 +175,7 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   let mut instr: i64 = 0;
   let mut incomment: i64 = 0;
   while i < end {
+    if load64(g, 401) >= 3999900 { mod_die(g, buf, i, 2); }
     let c: i64 = load8(buf, i);
     let mut handled: i64 = 0;
     if incomment == 1 {

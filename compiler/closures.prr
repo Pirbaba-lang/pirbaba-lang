@@ -215,7 +215,7 @@ unsafe fn cl_has_prefix(g: i64, off: i64, ln: i64) -> i64 {
 // arena (offsets >= 4000000 in the same src buffer) and parsed by the
 // main loop after the user items / generic instances.
 unsafe fn cl_putc(g: i64, c: i64) -> i64 {
-  if load64(g, 436) >= 4500000 { die(g); }
+  if load64(g, 436) >= 4500000 { die_kind(g, 22); } // synthesized-source arena
   store8(load64(g, 2), load64(g, 436), c);
   store64(g, 436, load64(g, 436) + 1);
   return 0;
@@ -688,7 +688,7 @@ unsafe fn cl_type_put(g: i64, t: i64, aux: i64) -> i64 {
   return cl_type_put2(g, t, aux, 1, 0);
 }
 unsafe fn cl_queue_add(g: i64, start: i64) -> i64 {
-  if load64(g, 473) >= 8000 { die(g); }
+  if load64(g, 473) >= 16384 { die_kind(g, 22); } // synthesized fn queue; table g472 fits 29166
   store64(load64(g, 472), load64(g, 473) * 3, start);
   store64(load64(g, 472), load64(g, 473) * 3 + 1, load64(g, 436));
   store64(load64(g, 472), load64(g, 473) * 3 + 2, origin_at(g, load64(g, 0)));
@@ -716,7 +716,7 @@ unsafe fn cl_declared(g: i64, off: i64, ln: i64) -> i64 {
   return 0;
 }
 unsafe fn cl_add_declared(g: i64, off: i64, ln: i64, depth: i64) -> i64 {
-  if load64(g, 476) >= 8000 { die(g); }
+  if load64(g, 476) >= 8000 { die_kind(g, 22); } // closure capture-scan declared names (scratch layout bound)
   store64(load64(g, 475), 5000 + load64(g, 476) * 3, off);
   store64(load64(g, 475), 5000 + load64(g, 476) * 3 + 1, ln);
   store64(load64(g, 475), 5000 + load64(g, 476) * 3 + 2, depth);
@@ -957,7 +957,7 @@ unsafe fn cl_scan_captures(g: i64, start: i64, end: i64) -> i64 {
         }
         if skipit == 0 {
           if letstate == 1 {
-            if load64(g, 477) >= 2000 { die(g); }
+            if load64(g, 477) >= 2000 { die_kind(g, 22); } // closure capture-scan pending lets
             store64(load64(g, 475), 30000 + load64(g, 477) * 4, off);
             store64(load64(g, 475), 30000 + load64(g, 477) * 4 + 1, ln);
             store64(load64(g, 475), 30000 + load64(g, 477) * 4 + 2, depth);
@@ -1675,7 +1675,7 @@ unsafe fn cl_parse_indirect(g: i64, off: i64, ln: i64, vidx: i64) -> i64 {
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       store64(g, 464, 0);
       check_expr_typed(g, cl_sig_p(g, aux, i), cl_sig_paux(g, aux, i));
       cl_move_arg(g, src);
@@ -2715,7 +2715,7 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
     // materialized from env/source words with the kind's rax/rdx
     // convention (struct ptr, enum tag in rdx, fat pair, scalar).
     expect_c(g, 40);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
@@ -2834,11 +2834,11 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
     // __pirbaba_cap_wb(dst, src, words): copy words src->dst
     // (defer write-back of an owned/&mut capture).
     expect_c(g, 40);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
@@ -2905,13 +2905,13 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
   if id == 51 {
     // __pirbaba_cap_store2(env, eoff, val): *load64(env,eoff) = val
     expect_c(g, 40);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
     let eoff: i64 = cap_lit(g);
     expect_c(g, 44);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     expect_c(g, 41);
     es(g, str_ptr(" pop %rcx\n mov "));
@@ -2927,7 +2927,7 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
   if id == 52 {
     // __pirbaba_cap_load2(env, eoff, idx): load64(load64(env,eoff),idx)
     expect_c(g, 40);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
@@ -2950,13 +2950,13 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
   if id == 53 {
     // __pirbaba_cap_store_env(env, eoff, val): env[eoff] = val
     expect_c(g, 40);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
     let eoff3: i64 = cap_lit(g);
     expect_c(g, 44);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     expect_c(g, 41);
     es(g, str_ptr(" pop %rcx\n mov %rax,"));
@@ -2972,7 +2972,7 @@ unsafe fn parse_cap_builtin(g: i64, id: i64) -> i64 {
   if id == 54 {
     // __pirbaba_cap_ptr(env, eoff): env[eoff] (source pointer)
     expect_c(g, 40);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     es(g, str_ptr(" push %rax\n"));
     expect_c(g, 44);
@@ -3006,7 +3006,7 @@ unsafe fn parse_panic_builtin(g: i64) -> i64 {
       es(g, str_ptr(" xor %eax,%eax\n"));
     }
     if has_arg == 1 {
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 1 { die_kind(g, 1); }
       expect_c(g, 41);
     }
@@ -3025,7 +3025,7 @@ unsafe fn parse_catch_builtin(g: i64) -> i64 {
     cl_push_vregs(g);
     let bare: i64 = cl_bare_arg_ahead(g);
     store64(g, 67, 1);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 25 { die_kind(g, 1); }
     if cl_sig_n(g, load64(g, 140)) != 0 { die_kind(g, 1); }
     if cl_sig_ret(g, load64(g, 140)) != 1 { die_kind(g, 1); }
@@ -3075,7 +3075,7 @@ unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
   let mut rt: i64 = 1;
   let mut raux: i64 = 0;
   if id == 44 {
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 27 { die_kind(g, 1); }
     expect_c(g, 41);
     es(g, str_ptr(" mov %rdx,%rdi\n xor %esi,%esi\n"));
@@ -3092,7 +3092,7 @@ unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
     while ai < narm {
       if ai > 0 { expect_c(g, 44); }
       let src_a: i64 = cl_bare_arg_ahead(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       let ta: i64 = load64(g, 63);
       if ta != 26 { if ta != 27 { die_kind(g, 1); } }
       if ai == 0 { tval = cl_fut_t(g, load64(g, 140)); }
@@ -3138,7 +3138,7 @@ unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
 unsafe fn parse_fn_word_builtin(g: i64, id: i64) -> i64 {
   if load64(g, 64) == 0 { die_kind(g, 6); }
   expect_c(g, 40);
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   if load64(g, 63) != 25 { die_kind(g, 1); }
   expect_c(g, 41);
   if id == 59 { es(g, str_ptr(" mov %rdx,%rax\n")); }
@@ -3197,7 +3197,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     if lang_is_scalar(tt) == 1 {
       cast_scratch = fdest_begin_scratch(g);
     }
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     let mut srct: i64 = load64(g, 63);
     let saux: i64 = load64(g, 140);
     let castlo: i64 = load64(g, 79);
@@ -3361,7 +3361,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     expect_c(g, 40);
     if id == 35 { store64(g, 464, 54); }
     if id == 40 { store64(g, 464, 55); }
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     store64(g, 464, 0);
     let mut at: i64 = load64(g, 63);
     if id == 40 {
@@ -3473,7 +3473,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     expect_c(g, 40);
     let mut bits_scratch: i64 = 0 - 1;
     if id == 33 { bits_scratch = fdest_begin_scratch(g); }
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if bits_scratch >= 0 {
       fdest_finish_rax(g);
       es(g, str_ptr(" movq "));
@@ -3555,11 +3555,11 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     if id == 31 {
       if load64(g, 471) == 0 { die_kind(g, 12); }
       expect_c(g, 40);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 1 { die_kind(g, 1); }
       es(g, str_ptr(" push %rax\n"));
       expect_c(g, 44);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       if load64(g, 63) != 1 { die_kind(g, 1); }
       expect_c(g, 41);
       es(g, str_ptr(" mov %rax,%rcx\n pop %rax\n mov (%rax,%rcx,8),%rax\n"));
@@ -3589,7 +3589,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     let bmsave: i64 = load64(g, 67);
     store64(g, 67, 1);
     store64(g, 464, 0);
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     let t: i64 = load64(g, 63);
     let aux: i64 = load64(g, 140);
     expect_c(g, 41);
@@ -3639,7 +3639,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if load64(g, 64) == 0 { die_kind(g, 6); }
   expect_c(g, 40);
   if id == 24 {
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     let et: i64 = load64(g, 63);
     let mut ok24: i64 = 0;
     if et == 4 { ok24 = 1; }
@@ -3713,7 +3713,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     return 0;
   }
   if id == 6 {
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     expect_c(g, 41);
     es(g, str_ptr(" mov __argv(%rip),%rcx\n mov (%rcx,%rax,8),%rax\n"));
@@ -3722,7 +3722,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     return 0;
   }
   if id == 8 {
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 8 { die_kind(g, 1); }
     expect_c(g, 41);
     store64(g, 63, 1);
@@ -4143,7 +4143,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   let mut phi9: i64 = 0;
   let mut pf9: i64 = 0;
   while i < n {
-    parse_expr(g, 1);
+    parse_expr(g, 0 - 2);
     if load64(g, 63) != 1 { die_kind(g, 1); }
     if i == 2 { plo9 = load64(g, 79); phi9 = load64(g, 80); pf9 = load64(g, 81); }
     es(g, str_ptr(" push %rax\n"));
@@ -4267,7 +4267,7 @@ unsafe fn parse_spawn_inner(g: i64) -> i64 {
   }
   store64(g, 0, woff + wln);
   expect_c(g, 44);
-  parse_expr(g, 1);
+  parse_expr(g, 0 - 2);
   if load64(g, 63) != ptype { die_kind(g, 9); }
   if ptype == 11 { if load64(g, 140) != paux { die_kind(g, 9); } }
   expect_c(g, 41);
@@ -4714,7 +4714,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
     store64(g, 0, load64(g, 0) + 1);
     if istuple == 0 {
       if peek(g) != 41 {
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         expect_c(g, 41);
         done = 1;
       }
@@ -4763,7 +4763,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
           store64(g, 465, load64(he, 6 + tn * 6));
         }
         let bsrc: i64 = bare_var_ahead(g);
-        parse_expr(g, 1);
+        parse_expr(g, 0 - 2);
         store64(g, 464, 0);
         move_or_copy(g, bsrc, load64(g, 63), load64(g, 66));
         if hintn > tn {
@@ -5125,7 +5125,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
               let alen5: i64 = intern_arg_type(g, faux, 1);
               if alen5 < 1 { die_kind(g, 1); }
               es(g, str_ptr(" push %rax\n"));
-              parse_expr(g, 1);
+              parse_expr(g, 0 - 2);
               if load64(g, 63) != 1 { die_kind(g, 1); }
               expect_c(g, 93);
               emit_bounds(g, alen5);

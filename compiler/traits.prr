@@ -1757,7 +1757,7 @@ unsafe fn tr_call_args(g: i64, fidx: i64, first: i64, words0: i64) -> i64 {
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       store64(g, 464, 0);
       check_expr_typed(g, load64(fe, 20 + n), load64(fe, 35 + n));
       cl_move_arg(g, load64(g, 481));
@@ -2076,7 +2076,7 @@ unsafe fn tr_generic_method_call(g: i64, vidx: i64, off: i64, ln: i64, tmpl: i64
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       cl_move_arg(g, load64(scratch, 100 + n));
       cfg_pin_arg(g, load64(scratch, 100 + n));
       cfg_arg_record(g, load64(scratch, 100 + n), load64(g, 63), load64(g, 66), n);
@@ -2393,7 +2393,7 @@ unsafe fn tr_dyn_call(g: i64, vidx: i64, off: i64, ln: i64, moff: i64, mln: i64)
       store64(g, 315, 0);
       store64(g, 503, 0);
       cfg_result_extras_clear(g);
-      parse_expr(g, 1);
+      parse_expr(g, 0 - 2);
       store64(g, 464, 0);
       check_expr_typed(g, pt, paux);
       cl_move_arg(g, load64(g, 481));
@@ -2953,7 +2953,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
     if fidx < 0 {
       fidx = load64(g, 21);
-      if fidx >= 1792 { die(g); }
+      if fidx >= 16384 { die_kind(g, 22); }
       store64(g, 21, fidx + 1);
     }
   }

@@ -187,7 +187,7 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
   ffi_name_check(g, off, ln);
   if find_fn(g, off, ln) >= 0 { die_kind(g, 19); }
   let fidx: i64 = load64(g, 21);
-  if fidx >= 1792 { die(g); }
+  if fidx >= 16384 { die_kind(g, 22); }
   store64(g, 21, fidx + 1);
   let fe: i64 = load64(g, 20) + fidx * 512;
   store64(fe, 0, off);
@@ -308,7 +308,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
   let ln: i64 = expect_ident(g);
   if find_fn(g, off, ln) >= 0 { die(g); }
   let fidx: i64 = load64(g, 21);
-  if fidx >= 1792 { die(g); }
+  if fidx >= 16384 { die_kind(g, 22); }
   store64(g, 21, fidx + 1);
   let fe: i64 = load64(g, 20) + fidx * 512;
   store64(fe, 0, off);
