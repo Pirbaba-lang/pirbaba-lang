@@ -17,12 +17,12 @@ Every public name exists in English, Bangla script and Banglish 1:1:1
 | map | Map<K, V> | map_init/put/get/contains/remove/len/free + put_ref/get_ref |
 | box | Box | box_init/get/set/free |
 | file | — | file_write, file_read, file_exists, file_remove |
-| net | TcpListener, TcpStream | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33; Bangla টিসিপি_*, Banglish tcp_shono/grohon/jog/pathao/nao/…) |
+| net | TcpListener, TcpStream, UdpSocket, Ipv4Addr, TlsClient | tcp_listen/port/accept/connect/send/recv/close_stream/close_listener (blocking TCP/IPv4, step33); step47: udp_bind/port/connect/send_to/send_to_bytes/recv_from/send/send_bytes/recv/set_timeout_ms/close, dns_parse_ipv4/build_query/build_a_response/parse_a_response/parse_resolv_conf/nameserver/resolve_a/resolve_a_server, tls_supported/record_build/record_parse/build_client_hello/parse_server_hello/parse_alert/probe/connect/close (Bangla টিসিপি_*/ইউডিপি_*/ডিএনএস_*/টিএলএস_*, Banglish tcp_*/udp_*/dns_*/tls_*) |
 | thread | Thread, Atomic, Mutex, Channel | thread_spawn (compiler form, step46d derived Send/Sync: scalar or &T with T: Sync), thread_join/detach/yield/sleep_ms, atomic_init/get/set/fetch_add/fetch_sub/compare_exchange/swap_value/free, mutex_init/lock/try_lock/unlock/free, channel_init/send/recv/close/len/free |
 | safety | Pin<P>, PhantomData<T>, PhantomFn<T>, PhantomPinned, Cell<T> | pin_mut/pin_get_mut (Unpin-checked)/pin_as_ref/pin_box_new/pin_box_get, phantom_data/phantom_fn/phantom_pinned, cell_new/get/set (step46d; পিন/ছায়াডেটা/ছায়াকাজ/ছায়াপিন/ঘর, pin/chhaya_data/chhaya_pin/ghor) |
 
 Owner fields are `priv`/`gopon`/`গোপন` (step35): safe code cannot
-forge Vec/Map/String/Box/Thread/Atomic/Mutex/Channel/Tcp* by writing
+forge Vec/Map/String/Box/Thread/Atomic/Mutex/Channel/Tcp*/UdpSocket/TlsClient by writing
 fields. Construct via `vec_new::<T>()`/`ভেক্টর_নতুন::<T>()`/
 `vektor_notun::<T>()`, `map_new::<K, V>()`/`মানচিত্র_নতুন`/
 `manchitro_notun`, `string_new()`/`নিজলেখা_নতুন()`/`nijlekha_notun()`,
@@ -31,7 +31,7 @@ fields. Construct via `vec_new::<T>()`/`ভেক্টর_নতুন::<T>()`/
 `tala_notun()`, `channel_new()`/`চ্যানেল_নতুন()`/`channel_notun()`,
 `thread_empty()`/`সুতা_খালি()`/`suta_khali()`, `tcp_listener_new()`/
 `টিসিপি_শ্রোতা_নতুন()`/`tcp_shrota_notun()`, `tcp_stream_new()`/
-`টিসিপি_ধারা_নতুন()`/`tcp_dhara_notun()`. Generic constructors need
+`টিসিপি_ধারা_নতুন()`/`tcp_dhara_notun()`, `udp_socket_new()`/`ইউডিপি_সকেট_নতুন()`/`udp_soket_notun()`, `ipv4_new(a,b,c,d)`/`আইপি৪_নতুন`/`ipv4_notun`, `tls_client_new()`/`টিএলএস_ক্লায়েন্ট_নতুন()`/`tls_klayent_notun()`. Generic constructors need
 turbofish. `thread_wrap(ctl)`/`সুতা_মোড়ো`/`suta_moro` wraps the raw
 `thread_spawn` handle — the one remaining forge bridge.
 
@@ -49,10 +49,34 @@ Honest limits: Box holds i64, String holds bytes; Vec/Map are generic
 (step25) but map keys are scalar only (i64/bool), struct values need
 the ref API, bool payloads use the scalar API, and
 dyn trait objects cannot be collection elements; Map is open-addressing hash;
-allocator (step36) is a free-list + chunk allocator: header per block, std_free validates magic (double-free returns -1), reuse is zeroed, small blocks bump in a 256 KiB chunk, large blocks direct brk (std_extend grows in place at the top, otherwise alloc+copy+free); std owners implement Drop/FeleDao/ফেলেদাও (Vec/Map/String/Box/Atomic/Mutex free at scope exit, Thread detaches, Channel closes, Tcp* close), explicit *_free optional, forget/bhule_jao/ভুলে_যাও suppresses drop;
+allocator (step36) is a free-list + chunk allocator: header per block, std_free validates magic (double-free returns -1), reuse is zeroed, small blocks bump in a 256 KiB chunk, large blocks direct brk (std_extend grows in place at the top, otherwise alloc+copy+free); std owners implement Drop/FeleDao/ফেলেদাও (Vec/Map/String/Box/Atomic/Mutex free at scope exit, Thread detaches, Channel closes, Tcp*/UdpSocket/TlsClient close), explicit *_free optional, forget/bhule_jao/ভুলে_যাও suppresses drop;
 file paths are &str literals (NUL-terminated), errors are Result<i64,i64>
-with negative errno-ish codes; net is blocking TCP/IPv4 only
-(no DNS/TLS/UDP/async, public fd fields, init `TcpListener { fd: 0 - 1 }`).
+with negative errno-ish codes; net is blocking IPv4 only (no async/IPv6).
+Step47 net: UDP datagrams (`udp_bind` 0.0.0.0, `udp_send_to`/
+`udp_recv_from` with `&Ipv4Addr` + port, connected
+`udp_connect`/`udp_send`/`udp_recv`, `udp_set_timeout_ms`;
+recv appends to String, binary-safe `_bytes` variants; if a
+sandbox EPERMs sendto-with-address, `udp_send_to` on an
+unconnected socket falls back to temporary connect+send+
+disconnect on the same fd and re-binds the original port).
+DNS is A-record only over UDP: `dns_build_query`/
+`dns_parse_a_response` (compression-aware, id/rcode checked,
+CNAME answers skipped), `dns_build_a_response` for fake/test
+servers, `dns_resolve_a` via first IPv4 `nameserver` in
+/etc/resolv.conf or `dns_resolve_a_server` explicit server
+(700 ms timeout, 2 attempts); no AAAA, CNAME chasing, TCP
+retry, search domains, caching or DNSSEC.
+TLS is wire-format only, NOT a session: `tls_record_build`/
+`tls_record_parse`, `tls_build_client_hello` (TLS 1.3-capable
+hello, caller supplies random/session-id/X25519 key-share
+bytes), `tls_parse_server_hello` (negotiated version/cipher/
+key-share group; HelloRetryRequest rejected), `tls_parse_alert`,
+and `tls_probe` (TCP connect, send ClientHello, parse
+ServerHello, close; probe key-share is random, no private key).
+No X25519/key schedule/AEAD/certificate verification exists:
+`tls_supported()` returns false and `tls_connect()` fails
+closed without opening a socket or plaintext fallback. Never
+send secrets over `tls_probe`.
 
 Threads (step23): `thread_spawn(worker, arg)` / `suta_chalu` /
 `সুতা_চালু` is a compiler form in both compilers with a basic
