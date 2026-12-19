@@ -1718,7 +1718,7 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
     if pt == 21 { words = words + 1; }
     if pt == 22 { words = words + 1; }
     if cl_is_newfat(pt) == 1 { words = words + 1; }
-    if words > 6 { die_kind(g, 1); }
+    if words > 6 { die_kind(g, 20); }
     n = n + 1;
   }
   subst_restore(g, buf);
@@ -2105,7 +2105,7 @@ unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
         words = words + 1;
       }
       n = n + 1;
-      if n > 6 { die(g); }
+      if n > 6 { die_kind(g, 20); }
       if accept_c(g, 44) == 0 { go = 0; }
     }
     expect_c(g, 41);

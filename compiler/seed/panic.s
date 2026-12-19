@@ -693,7 +693,7 @@ count_param_word: # rax param type -> param_words += 1 (2 for &str/dyn)
     cmp $8,%rax; je 2f; cmp $21,%rax; je 2f; cmp $22,%rax; je 2f
     cmp $23,%rax; je 2f; cmp $24,%rax; je 2f; cmp $25,%rax; jne 1f
 2:  incq param_words(%rip)
-1:  cmpq $6,param_words(%rip); ja die_type; ret
+1:  cmpq $6,param_words(%rip); ja die_params; ret
 
 acc_proven: # rdi op -> rax 1 if trip-count bound proves accumulator add safe
     push %rbp; mov %rsp,%rbp; sub $96,%rsp

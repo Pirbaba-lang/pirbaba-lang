@@ -309,7 +309,7 @@ pfd_fn:
     call parse_lt_decl
 71: mov $40,%rdi; call expectc; xor %rbx,%rbx
 1:  mov $41,%rdi; call acceptc; test %rax,%rax; jnz 3f
-    cmp $6,%rbx; jae die
+    cmp $6,%rbx; jae die_params
     mov $9,%rdi; call acceptkw
     call peekident; test %rdx,%rdx; jz die; add %rdx,pos(%rip)
     mov $58,%rdi; call expectc; push %rbx; call parse_type; pop %rbx
@@ -435,7 +435,7 @@ pf_noasync:
     mov $40,%rdi; call expectc
     xor %rbx,%rbx
 1:  mov $41,%rdi; call acceptc; test %rax,%rax; jnz 3f
-    cmp $6,%rbx; jae die
+    cmp $6,%rbx; jae die_params
     cmpq $0,tr_ctx_kind(%rip); je 101f; test %rbx,%rbx; jnz 101f
     movq $0,parsed_lt_len(%rip); movq $0,parsed_lt_ptr(%rip)
     call peekc; cmp $38,%rax; jne 102f
@@ -775,7 +775,7 @@ pgf_names: cmp $2,%rcx; jae pgf_names_done
 pgf_names_done:
     mov $40,%rdi; call expectc; xor %rbx,%rbx
 2:  mov $41,%rdi; call acceptc; test %rax,%rax; jnz 3f
-    cmp $6,%rbx; jae die
+    cmp $6,%rbx; jae die_params
     mov $9,%rdi; call acceptkw
     call peekident; test %rdx,%rdx; jz die
     lea param_name_ptrs(%rip),%rcx; mov %rax,(%rcx,%rbx,8)

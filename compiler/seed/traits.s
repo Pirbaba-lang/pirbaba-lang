@@ -1244,7 +1244,7 @@ pt_params:
     mov $40,%rdi; call expectc
     movq $1,tr_sig_mode(%rip); movq $0,-56(%rbp); movq $0,-64(%rbp)
     mov $41,%rdi; call acceptc; test %rax,%rax; jnz 5f
-4:  cmpq $6,-64(%rbp); jae die
+4:  cmpq $6,-64(%rbp); jae die_params
     movq $0,-72(%rbp)
     cmpq $0,-64(%rbp); jne 44f
     call peekc; cmp $38,%rax; jne 41f
@@ -1475,7 +1475,7 @@ tpm_gp_all_done:
     mov $40,%rdi; call expectc; xor %rbx,%rbx
 tpm_param_loop:
     mov $41,%rdi; call acceptc; test %rax,%rax; jnz tpm_params_done
-    cmp $6,%rbx; jae die
+    cmp $6,%rbx; jae die_params
     test %rbx,%rbx; jnz tpm_param_normal
     call peekc; cmp $38,%rax; jne tpm_param_byval
     incq pos(%rip)

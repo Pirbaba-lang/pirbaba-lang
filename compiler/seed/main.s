@@ -153,6 +153,10 @@ die_closure:
     lea m_clo_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_clo_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_clo_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_params:
+    lea m_par_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_par_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_par_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_type:
     lea m_typ_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_typ_bn(%rip),%rax; mov %rax,err_bn(%rip)

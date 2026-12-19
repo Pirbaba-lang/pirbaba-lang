@@ -362,7 +362,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
       if ptype == 21 { words = words + 1; }
       if ptype == 22 { words = words + 1; }
       if cl_is_newfat(ptype) == 1 { words = words + 1; }
-      if words > 6 { die_kind(g, 1); }
+      if words > 6 { store64(g, 0, poff); die_kind(g, 20); }
       if n < 6 {
         store64(fe, 6 + n, poff);
         store64(fe, 12 + n, pln);
@@ -375,7 +375,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
     }
     expect_c(g, 41);
   }
-  if n > 6 { die(g); }
+  if n > 6 { die_kind(g, 20); }
   store64(fe, 4, n);
   let mut rtype: i64 = 1;
   let mut raux: i64 = 0;

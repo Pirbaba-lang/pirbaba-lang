@@ -788,7 +788,7 @@ unsafe fn parse_trait(g: i64) -> i64 {
     if accept_c(g, 41) == 0 {
       let mut go: i64 = 1;
       while go == 1 {
-        if n >= 6 { die(g); }
+        if n >= 6 { skip(g); die_kind(g, 20); }
         skip(g);
         let mut handled: i64 = 0;
         if n == 0 {
@@ -2866,7 +2866,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
           if ptype == 21 { words = words + 1; }
           if ptype == 22 { words = words + 1; }
           if cl_is_newfat(ptype) == 1 { words = words + 1; }
-          if words > 6 { die_kind(g, 1); }
+          if words > 6 { store64(g, 0, poff); die_kind(g, 20); }
           if n < 6 {
             store64(te, 13 + n, ptype);
             store64(te, 19 + n, load64(g, 122));
@@ -2879,7 +2879,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
         }
         expect_c(g, 41);
       }
-      if n > 6 { die(g); }
+      if n > 6 { die_kind(g, 20); }
       store64(te, 10, n);
       let mut rtype: i64 = 1;
       let mut raux: i64 = 0;
@@ -3086,7 +3086,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if ptype == 21 { words = words + 1; }
       if ptype == 22 { words = words + 1; }
       if cl_is_newfat(ptype) == 1 { words = words + 1; }
-      if words > 6 { die_kind(g, 1); }
+      if words > 6 { store64(g, 0, poff); die_kind(g, 20); }
       let mut slot: i64 = 0;
       if ptype == 6 {
         if lang_cat(g, 6, paux) > 0 { slot = add_composite_var(g, poff, pln, ptype, paux, m); }
@@ -3114,7 +3114,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
     expect_c(g, 41);
   }
-  if n > 6 { die(g); }
+  if n > 6 { die_kind(g, 20); }
   let mut rtype: i64 = 1;
   let mut raux: i64 = 0;
   let mut rltln: i64 = 0;

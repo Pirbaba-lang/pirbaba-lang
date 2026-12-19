@@ -272,7 +272,9 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 - Arithmetic `+ - * / %`, comparisons `== != < <= > >=`, logic
  `&& || !`, bitwise/shift in the target subset, unary `- ! * & &mut`,
  compound assignment `+= -= *= /= %=`, calls (<= 6 argument words on
- x86-64; `&str` takes 2), recursion, method calls on simple-variable
+ x86-64; `&str`/slice/`dyn` take 2; a declaration over the limit
+ is a located trilingual compile error naming the limit — pack
+ extras into a struct or array), recursion, method calls on simple-variable
  receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
  (i64<->bool), `type_words::<T>()`.
 - Statements: `let [mut] x: T = expr;`, assignment, `if/else` (including `else if` chains and else + single
