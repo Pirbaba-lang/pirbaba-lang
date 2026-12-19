@@ -1,0 +1,274 @@
+// step50: tc50 crypto slice KATs. Vectors: FIPS197 AES,
+// NIST/McGrew-Viega GCM, RFC4231 HMAC, RFC5869-style HKDF
+// (SHA-384/512 cross-checked vs node), TLS1.3 label SHA-384,
+// RFC6979 A.2.5 ECDSA P-256 (+P-384 same construction),
+// RFC7748 X25519/X448, RSA-2048 PSS/PKCS1 with fixed salt
+// (cross-checked vs node/OpenSSL). Exit 42 = all pass.
+use alloc;
+use tls_crypto50;
+
+unsafe fn hx(dst: i64, s: &str, hexlen: i64) -> i64 {
+  let p: i64 = str_ptr(s);
+  let mut i: i64 = 0;
+  while i * 2 < hexlen {
+    store8(dst, i, tc49_hexval(load8(p, i * 2)) * 16
+      + tc49_hexval(load8(p, i * 2 + 1)));
+    i = i + 1;
+  }
+  return i;
+}
+unsafe fn eqhex(buf: i64, s: &str, hexlen: i64, exp: i64) -> i64 {
+  let n: i64 = hx(exp, s, hexlen);
+  return tc50_ct_eq(buf, exp, n);
+}
+
+unsafe fn check(ctx: i64, b: i64) -> i64 {
+  let key: i64 = b;
+  let iv: i64 = b + 64;
+  let aad: i64 = b + 128;
+  let plain: i64 = b + 256;
+  let out: i64 = b + 512;
+  let out2: i64 = b + 1024;
+  let exp: i64 = b + 1536;
+  let privk: i64 = b + 2048;
+  let pubk: i64 = b + 2176;
+  let peer: i64 = b + 2304;
+  let shared: i64 = b + 2432;
+  let shared2: i64 = b + 2496;
+  let msg: i64 = b + 2560;
+  let sig: i64 = b + 2688;
+  let rn: i64 = b + 3328;
+  let rd: i64 = b + 3968;
+  let salt: i64 = b + 4608;
+  let tmp: i64 = b + 4736;
+  let priv2: i64 = b + 5376;
+  let pub2: i64 = b + 5504;
+  let i1: i64 = tc49_init(ctx);
+  let i2: i64 = tc50_init(ctx);
+  if tc50_ctx_size() != 262144 { return 1; }
+  // ct primitives
+  let h1: i64 = hx(tmp, "00112233445566778899aabbccddeeff", 32);
+  let h2: i64 = hx(tmp + 32, "00112233445566778899aabbccddeefe", 32);
+  if tc50_ct_eq(tmp, tmp, 16) != 1 { return 2; }
+  if tc50_ct_eq(tmp, tmp + 32, 16) != 0 { return 3; }
+  let s1: i64 = tc50_ct_select(1, tmp, tmp + 32, out, 16);
+  if tc50_ct_eq(out, tmp, 16) != 1 { return 4; }
+  let s2: i64 = tc50_ct_select(0, tmp, tmp + 32, out, 16);
+  if tc50_ct_eq(out, tmp + 32, 16) != 1 { return 5; }
+  let w1: i64 = tc50_ct_wipe(out, 16);
+  if load8(out, 0) != 0 { return 6; }
+  // AES FIPS197
+  let k1: i64 = hx(key, "000102030405060708090a0b0c0d0e0f", 32);
+  let p1: i64 = hx(plain, "00112233445566778899aabbccddeeff", 32);
+  if tc50_aes_block(ctx, key, 16, plain, out) != 1 { return 7; }
+  if eqhex(out, "69c4e0d86a7b0430d8cdb78070b4c55a", 32, exp) != 1 { return 8; }
+  let k2: i64 = hx(key, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", 64);
+  if tc50_aes_block(ctx, key, 32, plain, out) != 1 { return 9; }
+  if eqhex(out, "8ea2b7ca516745bfeafc49904b496089", 32, exp) != 1 { return 10; }
+  if tc50_aes_block(ctx, key, 24, plain, out) != 0 { return 11; }
+  // GCM zero vectors
+  let z1: i64 = tc50_ct_wipe(key, 32);
+  let z2: i64 = tc50_ct_wipe(iv, 12);
+  let z3: i64 = tc50_ct_wipe(plain, 16);
+  let g1: i64 = tc50_gcm_aadlen(ctx, 0);
+  let g2: i64 = tc50_gcm_params(ctx, key, 16, iv, 0, 0);
+  if tc50_gcm_seal(ctx, plain, 0, out) != 16 { return 12; }
+  if eqhex(out, "58e2fccefa7e3061367f1d57a4e7455a", 32, exp) != 1 { return 13; }
+  if tc50_gcm_seal(ctx, plain, 16, out) != 32 { return 14; }
+  if eqhex(out, "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", 64, exp) != 1 { return 15; }
+  if tc50_gcm_open(ctx, out, 32, out2) != 16 { return 16; }
+  if tc50_ct_eq(out2, plain, 16) != 1 { return 17; }
+  let g3: i64 = tc50_gcm_params(ctx, key, 32, iv, 0, 0);
+  if tc50_gcm_seal(ctx, plain, 16, out) != 32 { return 18; }
+  if eqhex(out, "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919", 64, exp) != 1 { return 19; }
+  // GCM McGrew-Viega with AAD, AES-128 and AES-256
+  let k3: i64 = hx(key, "feffe9928665731c6d6a8f9467308308", 32);
+  let v1: i64 = hx(iv, "cafebabefacedbaddecaf888", 24);
+  let p2: i64 = hx(plain, "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39", 120);
+  let a1: i64 = hx(aad, "feedfacedeadbeeffeedfacedeadbeefabaddad2", 40);
+  let g4: i64 = tc50_gcm_aadlen(ctx, 20);
+  let g5: i64 = tc50_gcm_params(ctx, key, 16, iv, 0, aad);
+  if tc50_gcm_seal(ctx, plain, 60, out) != 76 { return 20; }
+  if eqhex(out, "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47", 152, exp) != 1 { return 21; }
+  if tc50_gcm_open(ctx, out, 76, out2) != 60 { return 22; }
+  if tc50_ct_eq(out2, plain, 60) != 1 { return 23; }
+  store8(out, 75, load8(out, 75) + 1);
+  store8(out2, 0, 171);
+  if tc50_gcm_open(ctx, out, 76, out2) != 0 - 1 { return 24; }
+  if load8(out2, 0) != 171 { return 25; }
+  store8(out, 75, load8(out, 75) - 1);
+  store8(aad, 0, load8(aad, 0) + 1);
+  if tc50_gcm_open(ctx, out, 76, out2) != 0 - 1 { return 26; }
+  store8(aad, 0, load8(aad, 0) - 1);
+  let k4: i64 = hx(key, "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308", 64);
+  let g6: i64 = tc50_gcm_params(ctx, key, 32, iv, 0, aad);
+  if tc50_gcm_seal(ctx, plain, 60, out) != 76 { return 27; }
+  if eqhex(out, "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b", 152, exp) != 1 { return 28; }
+  // seq changes nonce; in-place seal/open
+  let g7: i64 = tc50_gcm_aadlen(ctx, 0);
+  let g8: i64 = tc50_gcm_params(ctx, key, 32, iv, 5, 0);
+  let c1: i64 = memcpy(out, plain, 60);
+  if tc50_gcm_seal(ctx, out, 60, out) != 76 { return 29; }
+  let g9: i64 = tc50_gcm_params(ctx, key, 32, iv, 6, 0);
+  if tc50_gcm_open(ctx, out, 76, out2) != 0 - 1 { return 30; }
+  let g10: i64 = tc50_gcm_params(ctx, key, 32, iv, 5, 0);
+  if tc50_gcm_open(ctx, out, 76, out) != 60 { return 31; }
+  if tc50_ct_eq(out, plain, 60) != 1 { return 32; }
+  // AEAD dispatch: ChaCha marker klen=33, and GCM via aead
+  let z4: i64 = tc50_ct_wipe(key, 32);
+  let z5: i64 = tc50_ct_wipe(iv, 12);
+  let a2: i64 = tc50_aead_aadlen(ctx, 0);
+  let a3: i64 = tc50_aead_params(ctx, key, 33, iv, 0, 0);
+  if tc50_aead_seal(ctx, plain, 60, out) != 76 { return 33; }
+  if tc50_aead_open(ctx, out, 76, out2) != 60 { return 34; }
+  if tc50_ct_eq(out2, plain, 60) != 1 { return 35; }
+  let a4: i64 = tc50_aead_params(ctx, key, 16, iv, 0, 0);
+  if tc50_aead_seal(ctx, plain, 16, out) != 32 { return 36; }
+  let a5: i64 = tc50_aead_params(ctx, key, 24, iv, 0, 0);
+  if tc50_aead_seal(ctx, plain, 16, out) != 0 - 1 { return 37; }
+  // HMAC RFC4231 case 1, SHA-384/512
+  let hk: i64 = b + 6000;
+  let mut hi: i64 = 0;
+  while hi < 20 { store8(hk, hi, 11); hi = hi + 1; }
+  let hm: i64 = memcpy(msg, str_ptr("Hi There"), 8);
+  let ml: i64 = tc50_hmac_msglen(ctx, 8);
+  if tc50_hmac(ctx, 384, hk, 20, msg, out) != 48 { return 38; }
+  if eqhex(out, "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6", 96, exp) != 1 { return 39; }
+  if tc50_hmac(ctx, 512, hk, 20, msg, out) != 64 { return 40; }
+  if eqhex(out, "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854", 128, exp) != 1 { return 41; }
+  if tc50_hmac(ctx, 999, hk, 20, msg, out) != 0 { return 43; }
+  // HKDF SHA-384/512 (ikm=0b*22, salt=0001..0c, info=f0..f9)
+  hi = 0;
+  while hi < 22 { store8(hk, hi, 11); hi = hi + 1; }
+  let hs: i64 = hx(salt, "000102030405060708090a0b0c", 26);
+  let hf: i64 = hx(aad, "f0f1f2f3f4f5f6f7f8f9", 20);
+  let e1: i64 = tc50_hkdf_ikmlen(ctx, 22);
+  if tc50_hkdf_extract(ctx, 384, salt, 13, hk, tmp) != 48 { return 44; }
+  let e2: i64 = tc50_hkdf_params(ctx, 42, 0);
+  if tc50_hkdf_expand(ctx, 384, tmp, aad, 10, out) != 42 { return 45; }
+  if eqhex(out, "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5", 84, exp) != 1 { return 46; }
+  if tc50_hkdf_extract(ctx, 512, salt, 13, hk, tmp) != 64 { return 47; }
+  if tc50_hkdf_expand(ctx, 512, tmp, aad, 10, out) != 42 { return 48; }
+  if eqhex(out, "832390086cda71fb47625bb5ceb168e4c8e26a1a16ed34d9fc7fe92c1481579338da362cb8d9f925d7cb", 84, exp) != 1 { return 49; }
+  // HKDF-Expand-Label SHA-384, secret=0*48, label "key", no hash
+  let z6: i64 = tc50_ct_wipe(tmp, 48);
+  let e3: i64 = tc50_hkdf_params(ctx, 32, 0);
+  let e4: i64 = tc50_hkdf_out(ctx, out);
+  if tc50_hkdf_label50(ctx, 384, tmp, str_ptr("key"), 3, 0) != 32 { return 50; }
+  if eqhex(out, "f603d68cd6fccabbaa4969a9a6661434e018f296f4cd0369c934363a589a69ea", 64, exp) != 1 { return 51; }
+  // ECDH P-256: priv=1 -> G, priv=2 -> 2G, shared KAT
+  let d1: i64 = hx(privk, "0000000000000000000000000000000000000000000000000000000000000001", 64);
+  if tc50_ecdh_pub(ctx, 256, privk, pubk) != 65 { return 52; }
+  if eqhex(pubk, "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", 130, exp) != 1 { return 53; }
+  let d2: i64 = hx(privk, "0000000000000000000000000000000000000000000000000000000000000002", 64);
+  if tc50_ecdh_pub(ctx, 256, privk, pubk) != 65 { return 54; }
+  if eqhex(pubk, "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1", 130, exp) != 1 { return 55; }
+  let d3: i64 = hx(privk, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", 64);
+  let pp: i64 = hx(peer, "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", 130);
+  if tc50_ecdh(ctx, 256, privk, peer, 65, shared) != 32 { return 56; }
+  if eqhex(shared, "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6", 64, exp) != 1 { return 57; }
+  store8(peer, 64, load8(peer, 64) + 1);
+  if tc50_ecdh(ctx, 256, privk, peer, 65, shared) != 0 - 1 { return 58; }
+  let z7: i64 = tc50_ct_wipe(privk, 32);
+  if tc50_ecdh_pub(ctx, 256, privk, pubk) != 0 - 1 { return 59; }
+  if tc50_ecdh_pub(ctx, 999, privk, pubk) != 0 - 1 { return 60; }
+  // ECDH P-384
+  let d4: i64 = hx(privk, "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", 96);
+  if tc50_ecdh_pub(ctx, 384, privk, pubk) != 97 { return 61; }
+  if eqhex(pubk, "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f", 194, exp) != 1 { return 62; }
+  let d5: i64 = hx(privk, "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab8", 96);
+  let pp2: i64 = hx(peer, "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f", 194);
+  if tc50_ecdh(ctx, 384, privk, peer, 97, shared) != 48 { return 63; }
+  if eqhex(shared, "e1b4cedbd1716988eeea38e218cd1385a0058dbb9bb82b9aa52fc8e0578651be8d8385b1f054314c8862bd7f434194b2", 96, exp) != 1 { return 64; }
+  // X448 KATs + all-zero peer rejected
+  let d6: i64 = hx(privk, "9a8f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", 112);
+  if tc50_ecdh_pub(ctx, 448, privk, pubk) != 56 { return 65; }
+  if eqhex(pubk, "dc12c570a3b98b84e9821fb48ccec7349b4fd12e0228a3b600b255c9e03a9bbb1d509abc01981f9a916fce4d9768082a72132eccff55b585", 112, exp) != 1 { return 66; }
+  let pp3: i64 = hx(peer, "3863f2804a4448514055308f4d69fe7ba52394983ab8b23ea2c34e847ee9c1100f29f55826d260f3e373c3e8cf0f6564b98dc0abd1389b05", 112);
+  if tc50_ecdh(ctx, 448, privk, peer, 56, shared) != 56 { return 67; }
+  if eqhex(shared, "4907f863f95fe180850bfba7c91e7185b1f5b08607a8c4a18ac9804eb6833cc25ff51b6cfebe77b3825d14317177d056af5be13ebbc0d112", 112, exp) != 1 { return 68; }
+  let z8: i64 = tc50_ct_wipe(peer, 56);
+  if tc50_ecdh(ctx, 448, privk, peer, 56, shared) != 0 - 1 { return 69; }
+  // X25519 RFC7748 via curve 25519
+  let d7: i64 = hx(privk, "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", 64);
+  if tc50_ecdh_pub(ctx, 25519, privk, pubk) != 32 { return 70; }
+  if eqhex(pubk, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", 64, exp) != 1 { return 71; }
+  let pp4: i64 = hx(peer, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", 64);
+  if tc50_ecdh(ctx, 25519, privk, peer, 32, shared) != 32 { return 72; }
+  if eqhex(shared, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", 64, exp) != 1 { return 73; }
+  // keygen roundtrips all curves
+  let curves: i64 = b + 6100;
+  store64(curves, 0, 256); store64(curves, 1, 384);
+  store64(curves, 2, 448); store64(curves, 3, 25519);
+  let mut ci: i64 = 0;
+  while ci < 4 {
+    let curve: i64 = load64(curves, ci);
+    let pl1: i64 = tc50_ecdh_keygen(ctx, curve, privk, pubk);
+    if pl1 < 32 { return 74; }
+    let pl2: i64 = tc50_ecdh_keygen(ctx, curve, priv2, pub2);
+    if pl2 != pl1 { return 75; }
+    let sl1: i64 = tc50_ecdh(ctx, curve, privk, pub2, pl1, shared);
+    let sl2: i64 = tc50_ecdh(ctx, curve, priv2, pubk, pl1, shared2);
+    if sl1 < 32 { return 76; }
+    if sl1 != sl2 { return 77; }
+    if tc50_ct_eq(shared, shared2, sl1) != 1 { return 78; }
+    ci = ci + 1;
+  }
+  // ECDSA sign P-256 RFC6979 A.2.5, msg "sample"
+  let sm: i64 = memcpy(msg, str_ptr("sample"), 6);
+  let d8: i64 = hx(privk, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", 64);
+  let sp1: i64 = tc50_sign_params(ctx, 0, 0);
+  if tc50_ecdsa_sign(ctx, 256, privk, msg, 6, sig) != 72 { return 79; }
+  if eqhex(sig, "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8", 144, exp) != 1 { return 80; }
+  let pp5: i64 = hx(pubk, "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299", 130);
+  let vp1: i64 = tc49_ecdsa_params(ctx, 256, pubk, sig, 72);
+  if tc49_ecdsa_verify(ctx, msg, 6, 256) != 1 { return 81; }
+  // raw r||s mode, then reset params
+  let sp2: i64 = tc50_sign_params(ctx, 0, 1);
+  if tc50_ecdsa_sign(ctx, 256, privk, msg, 6, sig) != 64 { return 82; }
+  if eqhex(sig, "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8", 128, exp) != 1 { return 83; }
+  let sp3: i64 = tc50_sign_params(ctx, 512, 0);
+  let sl3: i64 = tc50_ecdsa_sign(ctx, 256, privk, msg, 6, sig);
+  if sl3 < 8 { return 84; }
+  let vp2: i64 = tc49_ecdsa_params(ctx, 256, pubk, sig, sl3);
+  if tc49_ecdsa_verify(ctx, msg, 6, 512) != 1 { return 85; }
+  let sp4: i64 = tc50_sign_params(ctx, 0, 0);
+  // ECDSA sign P-384, msg "sample", SHA-384 default
+  let d9: i64 = hx(privk, "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab8", 96);
+  if tc50_ecdsa_sign(ctx, 384, privk, msg, 6, sig) != 104 { return 86; }
+  if eqhex(sig, "30660231009f4fa580afe68b71575c0c3675d2c659443254e2fc284c0fc757d9091885cfa07119d094227e54ecdf3bb781d58bb60c023100b61362f2ffc2479274eb777ab315b22491af9bcd13de923dc266c1196b4fc7f7be5667095d2c35cbc45c801662704270", 208, exp) != 1 { return 87; }
+  let pp6: i64 = hx(pubk, "04e1b4cedbd1716988eeea38e218cd1385a0058dbb9bb82b9aa52fc8e0578651be8d8385b1f054314c8862bd7f434194b2c909f672572c5e049a85f9b987b163db9f3bb2734198659421f60fe4bea669385ed993ca8271c8bc95e9ba93762eb70b", 194);
+  let vp3: i64 = tc49_ecdsa_params(ctx, 384, pubk, sig, 104);
+  if tc49_ecdsa_verify(ctx, msg, 6, 384) != 1 { return 88; }
+  // RSA-2048 PSS sign (fixed salt) + PKCS1 sign, exact KATs
+  let rm: i64 = memcpy(msg, str_ptr("pirbaba step50 rsa-pss test"), 27);
+  let rn1: i64 = hx(rn, "b777f8fa676643615f2cd1d4cb030b622acf749ab8a6df0eab0bd993b71c243a2f3b52a0ce51628515c4441f272fdae677075cc8df15b6840434996f9ffca5b2c64a785ff268473a82af8125b88db20e53ebaa05646f6cffbec8feb259fac4b1d6f11b3decca97f79b8d072c3cbaaa0b2e745d3402be05993fab69069753fc1fd6e26eaf57a4d527cdf1471652aa611027e16b9761ab720661e218096f8e95a77513b5c581582b4f4061572d7173ecf712fad4bd83059d5c7a9bed0b7b348055c953477619a54bbe2e419de024821c51bd8a1ac6b04705f58e6f4cad3946ea91e4109a510dc112bc35fd32ec11d28292c369c1a3406c683cb2c1f467120e2755", 512);
+  let rd1: i64 = hx(rd, "0072c91cd2383442f3d36d61da95d3d1cb6ea80776c5baf6d3613088c5624ab90a58d7ef5a57103ebe050af0e937708eaea21f23c333cf8c8c0c15873f24aec251ecbdaae7b1ec8bf93a1f93d8307476722b0f1bd0993072d6e45bdc53644dab1798e2eafda8a86d6ba7bbbeebc3bdb0504e957f0fe0a757d95ed1b4b94049cb4864c3a8e99310ba6ff49784d39b969306224ad16de0b1c5745e2dd68f2fb93a7913715214e3ff9b1baedcbbda8bf147adce7d03c579f2ea2007bb96b666548456cdc6baa60024933d9d877f027249bc3fecbeac1bad1df677cfb07b3dae576075b7ceb14e9b2488c2b45819b9677f151ca5bceffb994223635af8064ae7acf1", 512);
+  let rs1: i64 = hx(salt, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", 64);
+  let rp1: i64 = tc50_rsa_pss_params(ctx, rn, 256, rd, 256);
+  let rp2: i64 = tc50_rsa_pss_salt(ctx, salt, 32, 256);
+  if tc50_rsa_pss_sign(ctx, msg, 27, sig) != 256 { return 89; }
+  if eqhex(sig, "3ad55dfc5560122698ac6281379069e074c4e5650ac8311dca3d512bd66a342da5902005e75eaf04f68555a963d25d25f1283aa602edeb39fd36eefff77c19dd7b8f05a3784e73b91809a0032ce1160cc9dc743fd9d5a6c9590aad2e6f225b3af618b338e7a94f6d10b16a2cfe2d2beea55f0d060bac5c1c698261a592bb67282f2c303cbadeef7b46deba307ed67c0990a14d61af7fff0a4d16506bcb427976d86c05f8644c0313762cbd278ac409447e6cc73f71947c9412d2f7168aba7b70f92718c045bcf8e39ea7812b954b04452f3ff7741f2850bd8abc7b2d4457ff2d04b3836e07012429d3a282181ee629149d0dbe6539dabc472d52f0451ac8a0cd", 512, tmp) != 1 { return 90; }
+  let re1: i64 = hx(tmp + 512, "010001", 6);
+  let rv1: i64 = tc49_rsa_params(ctx, rn, 256, tmp + 512, 3);
+  let rv2: i64 = tc49_rsa_sig_params(ctx, sig, 256);
+  if tc49_rsa_verify(ctx, msg, 27, 1, 256) != 1 { return 91; }
+  if tc50_rsa_pkcs1_sign(ctx, msg, 27, sig) != 256 { return 92; }
+  if eqhex(sig, "b2ca5f10328610e64a677e4b0becccc74547ffe115083871cedddf6035ecfddcf7f8d82755707f7df1c19a453d3c6e82d3468b2fbb0fca97f266d0f4e74e566d5e3ed10783175472679aa8d1a1bc66434b38655365ff0090eb30d5eb6f4c4bf514380b60961d71a68c18d460d3347a0d3413b4485cdab3f3a936fbadfa5525bdc84df9a699f25b2bb18243d79adc77771c2cd9e63b85d2276367de1813a542711387864c12961f762762d45558cb38577f230b641839307117f02b11157eb7e5f0cea3c9af21cfb31971ecab5a6103a00c28e753e300de759f8c3d04df60e5cbc1b89fac542de13048c731c7f6928b3cb0b2f2e8da11e333fd77e155b7cc1e24", 512, tmp) != 1 { return 93; }
+  let rv3: i64 = tc49_rsa_params(ctx, rn, 256, tmp + 512, 3);
+  let rv4: i64 = tc49_rsa_sig_params(ctx, sig, 256);
+  if tc49_rsa_verify(ctx, msg, 27, 0, 256) != 1 { return 94; }
+  // random-salt PSS sign verifies too
+  let rp3: i64 = tc50_rsa_pss_salt(ctx, 0, 0, 384);
+  if tc50_rsa_pss_sign(ctx, msg, 27, sig) != 256 { return 95; }
+  let rv5: i64 = tc49_rsa_params(ctx, rn, 256, tmp + 512, 3);
+  let rv6: i64 = tc49_rsa_sig_params(ctx, sig, 256);
+  if tc49_rsa_verify(ctx, msg, 27, 1, 384) != 1 { return 96; }
+  return 42;
+}
+
+fn main() -> i64 {
+  let base: i64 = std_alloc(262144 + 8192);
+  if base == 0 { return 1; }
+  unsafe { return check(base, base + 262144); }
+}

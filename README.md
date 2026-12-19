@@ -570,10 +570,28 @@ from new resolution; existing locks still fetch them.
 `build|run|test|check` auto-fetch when dependencies exist;
 `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
 compilers (stage0 asm + stage1). Library entry must be
-`src/lib.prr` to publish. Honest limits: native TLS is
-one suite only (TLS_CHACHA20_POLY1305_SHA256 + X25519, no
-TLS 1.2/HelloRetryRequest/PSK/client certs; plain HTTP no
-DNS beyond localhost/dotted IPv4), single bearer token + declared user
+`src/lib.prr` to publish. Binary reusable libraries (step51):
+`publish --prebuilt` (`prokash --age_toiri` /
+`প্রকাশ --আগে_তৈরি`) also stores
+`prebuilt/x86_64-linux-elf-abi1.prlib` (META/IFACE/SYMS/OBJ,
+footer SHA-256) beside the source; fetch/build verifies
+checksum + ABI 1 + target + name/version/source-checksum +
+compiler and, on exact match, splices the interface and links
+the prebuilt object without recompiling library source
+(`--prebuilt=auto|never|always`, trilingual; mismatch falls
+back to source with a reason note, `always` errors).
+`inspect|dekho|দেখো <file.prlib>` prints metadata. Eligible
+v1 surface: top-level non-generic `fn` with scalar/`&str`/ref
+signatures only; generics/struct/trait/`use` packages are
+source-only. Needs `cc`; stage0 always uses source.
+Honest limits: native TLS (step50) is TLS 1.3
+(AES-128/256-GCM + ChaCha20-Poly1305, groups
+x25519/secp256r1/secp384r1/x448, HelloRetryRequest, PSK
+resumption, client certificates, OCSP stapling) + TLS 1.2
+(six ECDHE AEAD suites, EMS required) over IPv4/IPv6 with
+DNS A/AAAA; no early data, no revocation fetching, no
+CT/policy/Ed25519 certs, private-key ops not constant-time;
+plain HTTP no DNS beyond localhost/dotted IPv4, single bearer token + declared user
 (no accounts/issuance/rotation, no client read ACLs), not
 crates.io, HMAC shared-secret signing only, single version
 per name (no multi-version graph), package files are

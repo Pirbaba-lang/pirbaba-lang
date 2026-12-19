@@ -1111,3 +1111,28 @@ spliced in, was 978ms step48); pirbaba binary 1478656
 bytes. TLS handshake+HTTP GET vs local Node RSA-2048
 self-signed server: 42-53ms per run incl. process spawn
 (5 runs). 1.0 verdict NOT_READY unchanged.
+
+Step50 TLS complete + step51 binary libraries (2026-12-19):
+TLS 1.3 AES-128/256-GCM + ChaCha20-Poly1305, groups
+x25519/secp256r1/secp384r1/x448, HelloRetryRequest, PSK
+resumption (binder finished-key derivation fixed), client
+certificates, OCSP stapling, IPv6/DNS AAAA; TLS 1.2 six
+ECDHE AEAD suites, EMS required. OpenSSL 3.0.13 interop
+harness tests/tls50_interop.js: 25/25 scenarios pass with
+stage0-built client and 25/25 with stage1-built client
+(HRR + resumption observed, wrong-CA/downgrade rejected).
+Binary reusable libraries: publish --prebuilt stores
+.prlib (META/IFACE/SYMS/OBJ, footer SHA-256); fetch/build
+verifies checksum/ABI/target/source-checksum/compiler,
+links prebuilt OBJ without recompiling library source,
+mismatch falls back to source (suite: no-rebuild proof with
+broken vendor source, tamper/missing fallback, never/always,
+ineligible surface source-only). bench.sh median-of-21 vs
+gcc -O2: stage0 ratios 0.895/0.889/0.963/0.870/0.971/
+0.977/0.484/0.947 geomean 0.857x; stage1 1.013/0.888/
+0.969/0.873/0.949/1.092/0.497/0.916 geomean 0.880x.
+Per-bench crossings remain (stage1 fib 1.013, threads
+1.092 this run; contention/VM noise, no per-bench claim).
+Compile fib single-binary 10.2ms vs gcc 84.1ms; stage1
+self single-binary 1324ms (TLS+prebuilt source spliced);
+pirbaba binary 1712128 bytes. 1.0 verdict NOT_READY.

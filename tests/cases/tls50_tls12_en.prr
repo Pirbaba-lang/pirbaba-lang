@@ -1,0 +1,559 @@
+// step50: TLS 1.2 client machine KATs (std/tls12_core.prr).
+// Vectors generated independently with Node crypto (PRF,
+// EMS master/key-block/Finished, AES-128-GCM explicit-nonce
+// record, ChaCha20-Poly1305 RFC 7905 record, RSA-PSS /
+// RSA-PKCS1 / ECDSA P-256+P-384 ServerKeyExchange
+// signatures). The tls49_*/tls50_* helpers below mirror
+// std/tls_core.prr's ctx layout exactly so this case links
+// standalone; in the real build tls_core provides them.
+// Exit 42 = all pass.
+use alloc;
+use tls_crypto50;
+use tls_x50950;
+
+unsafe fn tls50_opt(ctx: i64) -> i64 { return ctx + 1298560; }
+unsafe fn tls50_ccert(ctx: i64) -> i64 { return ctx + 1327104; }
+unsafe fn tls50_ckey(ctx: i64) -> i64 { return ctx + 1458176; }
+unsafe fn tls50_ocspbuf(ctx: i64) -> i64 { return ctx + 1466368; }
+unsafe fn tls50_misc(ctx: i64) -> i64 { return ctx + 1597440; }
+unsafe fn tls49_state(ctx: i64) -> i64 { return ctx + 294912; }
+unsafe fn tls49_sec(ctx: i64) -> i64 { return ctx + 299008; }
+unsafe fn tls49_rin(ctx: i64) -> i64 { return ctx + 303104; }
+unsafe fn tls49_rout(ctx: i64) -> i64 { return ctx + 321600; }
+unsafe fn tls49_hs(ctx: i64) -> i64 { return ctx + 340096; }
+unsafe fn tls49_plain(ctx: i64) -> i64 { return ctx + 602240; }
+unsafe fn tls49_leaf(ctx: i64) -> i64 { return ctx + 618624; }
+unsafe fn tls49_certs(ctx: i64) -> i64 { return ctx + 626816; }
+unsafe fn tls49_cader(ctx: i64) -> i64 { return ctx + 888960; }
+unsafe fn tls49_stream(ctx: i64) -> i64 { return ctx + 340096 + 131072; }
+unsafe fn tls49_err(ctx: i64, code: i64) -> i64 {
+  store64(tls49_state(ctx), 0, code);
+  return 0;
+}
+unsafe fn tls49_u16(buf: i64, i: i64) -> i64 {
+  return load8(buf, i) * 256 + load8(buf, i + 1);
+}
+unsafe fn tls49_put8(buf: i64, i: i64, v: i64) -> i64 {
+  store8(buf, i, v % 256);
+  return i + 1;
+}
+unsafe fn tls49_put16(buf: i64, i: i64, v: i64) -> i64 {
+  store8(buf, i, (v / 256) % 256);
+  store8(buf, i + 1, v % 256);
+  return i + 2;
+}
+unsafe fn tls49_put24(buf: i64, i: i64, v: i64) -> i64 {
+  store8(buf, i, (v / 65536) % 256);
+  store8(buf, i + 1, (v / 256) % 256);
+  store8(buf, i + 2, v % 256);
+  return i + 3;
+}
+unsafe fn tls49_write_all(fd: i64, buf: i64, len: i64) -> i64 {
+  let mut sent: i64 = 0;
+  while sent < len {
+    let n: i64 = syscall6(44, fd, buf + sent, len - sent, 16384, 0, 0);
+    if n <= 0 {
+      if n != 0 - 4 { return 0; }
+    }
+    if n > 0 { sent = sent + n; }
+  }
+  return 1;
+}
+unsafe fn tls49_read_exact(fd: i64, buf: i64, len: i64) -> i64 {
+  let mut got: i64 = 0;
+  while got < len {
+    let n: i64 = syscall(0, fd, buf + got, len - got);
+    if n <= 0 {
+      if n != 0 - 4 { return 0; }
+    }
+    if n > 0 { got = got + n; }
+  }
+  return 1;
+}
+unsafe fn tls49_read_record(ctx: i64, fd: i64) -> i64 {
+  let rin: i64 = tls49_rin(ctx);
+  if tls49_read_exact(fd, rin, 5) == 0 { return 0 - 1; }
+  let ctype: i64 = load8(rin, 0);
+  if ctype < 20 { return 0 - 1; }
+  if ctype > 23 { return 0 - 1; }
+  let ver: i64 = tls49_u16(rin, 1);
+  if ver < 768 { return 0 - 1; }
+  if ver > 772 { return 0 - 1; }
+  let pl: i64 = tls49_u16(rin, 3);
+  if pl > 18432 { return 0 - 1; }
+  if tls49_read_exact(fd, rin + 5, pl) == 0 { return 0 - 1; }
+  store64(tls49_state(ctx), 20, ctype);
+  return pl;
+}
+unsafe fn tls49_transcript_add(ctx: i64, buf: i64, len: i64) -> i64 {
+  let n: i64 = load64(tls49_state(ctx), 1);
+  if n + len > 131072 { return 0; }
+  let m: i64 = memcpy(tls49_hs(ctx) + n, buf, len);
+  store64(tls49_state(ctx), 1, n + len);
+  return 1;
+}
+unsafe fn tls49_transcript_hash(ctx: i64, out: i64) -> i64 {
+  let n: i64 = load64(tls49_state(ctx), 1);
+  let r: i64 = tc49_hash(ctx, load64(tls49_state(ctx), 35), tls49_hs(ctx), n, out);
+  return 1;
+}
+unsafe fn tls49_pem_decode(ctx: i64, ca: i64, calen: i64) -> i64 { return 0; }
+unsafe fn tls50_alert_code(ctx: i64, n: i64) -> i64 {
+  let mut buf: i64 = tls49_rin(ctx) + 5;
+  if load64(tls49_state(ctx), 21) == 21 { buf = tls49_rout(ctx); }
+  if n >= 2 {
+    store64(tls50_opt(ctx), 30, load8(buf, 0) * 256 + load8(buf, 1));
+    return load8(buf, 1);
+  }
+  return 0;
+}
+unsafe fn tls50_ocsp_check(ctx: i64) -> i64 { return 1; }
+unsafe fn tls50_group_curve(group: i64) -> i64 {
+  if group == 29 { return 25519; }
+  if group == 23 { return 256; }
+  if group == 24 { return 384; }
+  if group == 30 { return 448; }
+  return 0;
+}
+unsafe fn tls50_group_publen(group: i64) -> i64 {
+  if group == 29 { return 32; }
+  if group == 23 { return 65; }
+  if group == 24 { return 97; }
+  if group == 30 { return 56; }
+  return 0;
+}
+use tls12_core;
+
+unsafe fn t12hx(dst: i64, s: &str, hexlen: i64) -> i64 {
+  let p: i64 = str_ptr(s);
+  let mut i: i64 = 0;
+  while i * 2 < hexlen {
+    store8(dst, i, tc49_hexval(load8(p, i * 2)) * 16
+      + tc49_hexval(load8(p, i * 2 + 1)));
+    i = i + 1;
+  }
+  return i;
+}
+unsafe fn t12eq(buf: i64, s: &str, hexlen: i64, exp: i64) -> i64 {
+  let n: i64 = t12hx(exp, s, hexlen);
+  return tc50_ct_eq(buf, exp, n);
+}
+unsafe fn t12zero_state(ctx: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 64 {
+    store64(tls49_state(ctx), i, 0);
+    store64(tls50_opt(ctx), i, 0);
+    i = i + 1;
+  }
+  return 1;
+}
+// Build a ServerHello record in rin; mode: 0 good,
+// 1 no EMS, 2 downgrade sentinel, 3 unknown extension,
+// 4 no renegotiation_info, 5 weak suite. Returns pl.
+unsafe fn t12build_sh(ctx: i64, mode: i64) -> i64 {
+  let sec: i64 = tls49_sec(ctx);
+  let rin: i64 = tls49_rin(ctx);
+  let buf: i64 = rin + 5;
+  let mut i: i64 = 0;
+  while i < 32 {
+    store8(sec + 2850, i, 64 + i);
+    store8(sec + 944, i, 32 + i);
+    i = i + 1;
+  }
+  if mode == 2 {
+    let sent: i64 = str_ptr("DOWNGRD");
+    let m: i64 = memcpy(sec + 2850 + 24, sent, 7);
+    store8(sec + 2850, 31, 1);
+  }
+  let mut pos: i64 = 0;
+  pos = tls49_put8(buf, pos, 2);
+  let body_at: i64 = pos;
+  pos = tls49_put24(buf, pos, 0);
+  pos = tls49_put16(buf, pos, 771);
+  let m1: i64 = memcpy(buf + pos, sec + 2850, 32);
+  pos = pos + 32;
+  pos = tls49_put8(buf, pos, 32);
+  let m2: i64 = memcpy(buf + pos, sec + 944, 32);
+  pos = pos + 32;
+  let mut suite: i64 = 49199;
+  if mode == 5 { suite = 49171; }
+  pos = tls49_put16(buf, pos, suite);
+  pos = tls49_put8(buf, pos, 0);
+  let ext_at: i64 = pos;
+  pos = tls49_put16(buf, pos, 0);
+  let ext_start: i64 = pos;
+  if mode != 1 {
+    pos = tls49_put16(buf, pos, 23);
+    pos = tls49_put16(buf, pos, 0);
+  }
+  if mode != 4 {
+    pos = tls49_put16(buf, pos, 65281);
+    pos = tls49_put16(buf, pos, 1);
+    pos = tls49_put8(buf, pos, 0);
+  }
+  pos = tls49_put16(buf, pos, 16);
+  pos = tls49_put16(buf, pos, 11);
+  pos = tls49_put16(buf, pos, 9);
+  pos = tls49_put8(buf, pos, 8);
+  let ap: i64 = str_ptr("http/1.1");
+  let m3: i64 = memcpy(buf + pos, ap, 8);
+  pos = pos + 8;
+  pos = tls49_put16(buf, pos, 5);
+  pos = tls49_put16(buf, pos, 5);
+  pos = tls49_put8(buf, pos, 1);
+  pos = tls49_put16(buf, pos, 0);
+  pos = tls49_put16(buf, pos, 0);
+  pos = tls49_put16(buf, pos, 11);
+  pos = tls49_put16(buf, pos, 2);
+  pos = tls49_put8(buf, pos, 1);
+  pos = tls49_put8(buf, pos, 0);
+  if mode == 3 {
+    pos = tls49_put16(buf, pos, 43);
+    pos = tls49_put16(buf, pos, 2);
+    pos = tls49_put16(buf, pos, 772);
+  }
+  let extlen: i64 = pos - ext_start;
+  store8(buf, ext_at, extlen / 256);
+  store8(buf, ext_at + 1, extlen % 256);
+  let bodylen: i64 = pos - 4;
+  store8(buf, body_at, bodylen / 65536);
+  store8(buf, body_at + 1, bodylen / 256 % 256);
+  store8(buf, body_at + 2, bodylen % 256);
+  store8(rin, 0, 22);
+  store8(rin, 1, 3);
+  store8(rin, 2, 3);
+  store8(rin, 3, pos / 256);
+  store8(rin, 4, pos % 256);
+  return pos;
+}
+
+unsafe fn check(ctx: i64, ctx2: i64, b: i64) -> i64 {
+  let st: i64 = tls49_state(ctx);
+  let sec: i64 = tls49_sec(ctx);
+  let exp: i64 = b;
+  let tmp: i64 = b + 1024;
+  let tmp2: i64 = b + 2048;
+  let msg: i64 = b + 4096;
+  let fds: i64 = b + 8192;
+  let i1: i64 = tc49_init(ctx);
+  let i2: i64 = tc50_init(ctx);
+  let i3: i64 = tx50_init(ctx);
+  let j1: i64 = tc49_init(ctx2);
+  let j2: i64 = tc50_init(ctx2);
+  let j3: i64 = tx50_init(ctx2);
+  let z1: i64 = t12zero_state(ctx);
+  let z2: i64 = t12zero_state(ctx2);
+  // socketpair for record/alert traffic
+  if syscall6(53, 1, 1, 0, fds, 0, 0) != 0 { return 2; }
+  let fd0: i64 = load64(fds, 0) % 4294967296;
+  let fd1: i64 = load64(fds, 0) / 4294967296;
+  // ---- suite table ----
+  if t12_suite_params(ctx, 49199) != 1 { return 3; }
+  if load64(st, 35) != 256 { return 4; }
+  if load64(st, 37) != 16 { return 5; }
+  if load64(st, 16) != 1 { return 6; }
+  if load64(st, 17) != 4 { return 7; }
+  if t12_suite_params(ctx, 49200) != 1 { return 8; }
+  if load64(st, 35) != 384 { return 9; }
+  if load64(st, 36) != 48 { return 10; }
+  if load64(st, 37) != 32 { return 11; }
+  if t12_suite_params(ctx, 52393) != 1 { return 12; }
+  if load64(st, 17) != 12 { return 13; }
+  if load64(st, 18) != 2 { return 14; }
+  if load64(st, 16) != 2 { return 15; }
+  if t12_suite_params(ctx, 49195) != 1 { return 16; }
+  if t12_suite_params(ctx, 49196) != 1 { return 17; }
+  if t12_suite_params(ctx, 52392) != 1 { return 18; }
+  if t12_suite_params(ctx, 49171) != 0 { return 19; }
+  if t12_suite_params(ctx, 4865) != 0 { return 20; }
+  if t12_suite_params(ctx, 47) != 0 { return 21; }
+  if tls50_is12(ctx) != 1 { return 22; }
+  // ---- PRF vectors ----
+  let sp: i64 = t12_suite_params(ctx, 49199);
+  let h1: i64 = t12hx(tmp, "9bbe436baaae9a71a9a8d2e1a5a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5", 64);
+  let h2: i64 = t12hx(tmp2, "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", 32);
+  let pp1: i64 = t12_prf_params(ctx, 32, 10, 16, 100);
+  if t12_prf(ctx, tmp, str_ptr("test label"), tmp2, msg) != 100 { return 23; }
+  if t12eq(msg, "983ac0f4f617e6466424f739e635fb80cc462407638eb8a98a43ecb2d09024831dd3207467e65025b161b6ef7125143d1e97ea1b37be8bf78f028d818a57e339bc07bd0babc39cc81f07065bf3c19603869d45eaa18ffc573071676d21cb9e4211953397", 200, exp) != 1 { return 24; }
+  let sp2: i64 = t12_suite_params(ctx, 49200);
+  let pp2: i64 = t12_prf_params(ctx, 32, 10, 16, 100);
+  if t12_prf(ctx, tmp, str_ptr("test label"), tmp2, msg) != 100 { return 25; }
+  if t12eq(msg, "c817a3e375f80ff1c5b831ac90e43e52d8ab0bf4356366eee59f8dec94e00341bafca90a18a9cd6bc441d47afe88e34cc77f3c7b730e7482f50168735f6b9ddd9a877eab22b1713ce0d57a0fe2f74158f1c554c2eba551751e711ff48280e6708afafd32", 200, exp) != 1 { return 26; }
+  // ---- EMS master / key block / Finished ----
+  let sp3: i64 = t12_suite_params(ctx, 49199);
+  let mut i: i64 = 0;
+  while i < 32 {
+    store8(tmp, i, 17);
+    store8(sec + 872, i, 192);
+    store8(sec + 2850, i, 80);
+    i = i + 1;
+  }
+  let h3: i64 = t12hx(tmp2, "3f3af1ecebbd1410ab417ec0d27bbfcb5d340e177ae159b59fc8626c2dfd9175", 64);
+  if t12_master(ctx, tmp, 32, tmp2) != 48 { return 27; }
+  if t12eq(sec + 144, "43eebae604478d0825fbde073070a78327bfb81f0460afcba83d6ea8f7901b80e0e3467c12d3f09f3e96061638cfd22d", 96, exp) != 1 { return 28; }
+  if t12_keyblock(ctx) != 1 { return 29; }
+  if t12eq(sec + 512, "23d21f38ff6965786131121fef4a27c8", 32, exp) != 1 { return 30; }
+  if t12eq(sec + 576, "99832d28478f27b324253b95ba4aa25b", 32, exp) != 1 { return 31; }
+  if t12eq(sec + 544, "d443e630", 8, exp) != 1 { return 32; }
+  if t12eq(sec + 608, "8088a662", 8, exp) != 1 { return 33; }
+  let h4: i64 = t12hx(tmp2, "54e6289e14c7b0e7ad9acc2dfc4c1e3d027d0eef7f5c4c3fe7c292761d0e06a6", 64);
+  let pp3: i64 = t12_prf_params(ctx, 48, 15, 32, 12);
+  if t12_prf(ctx, sec + 144, str_ptr("client finished"), tmp2, msg) != 12 { return 34; }
+  if t12eq(msg, "59a710102fe409e9b0c586ca", 24, exp) != 1 { return 35; }
+  let pp4: i64 = t12_prf_params(ctx, 48, 15, 32, 12);
+  if t12_prf(ctx, sec + 144, str_ptr("server finished"), tmp2, msg) != 12 { return 36; }
+  if t12eq(msg, "6474faa4e53d37c9b13878e9", 24, exp) != 1 { return 37; }
+  // Finished verify_data wrapper over a known transcript
+  store64(st, 1, 0);
+  let ht: i64 = str_ptr("hello transcript");
+  let ta: i64 = tls49_transcript_add(ctx, ht, 16);
+  if t12_finished_vd(ctx, str_ptr("client finished"), 15, msg) != 12 { return 38; }
+  if t12eq(msg, "6643cc5ffe988afb09c0b48e", 24, exp) != 1 { return 39; }
+  if t12_finished_vd(ctx, str_ptr("server finished"), 15, msg) != 12 { return 40; }
+  if t12eq(msg, "a87ff24b2d4e56007353d678", 24, exp) != 1 { return 41; }
+  // ---- AES-128-GCM record, explicit nonce = seq ----
+  let sp4: i64 = t12_suite_params(ctx, 49199);
+  let hk: i64 = t12hx(sec + 512, "000102030405060708090a0b0c0d0e0f", 32);
+  let hiv: i64 = t12hx(sec + 544, "01020304", 8);
+  let hp: i64 = t12hx(tmp, "1400000caaaaaaaaaaaaaaaaaaaaaaaa", 32);
+  store64(st, 5, 1);
+  if t12_send_record(ctx, fd0, 22, tmp, 16) != 1 { return 43; }
+  if load64(st, 5) != 2 { return 44; }
+  if tls49_read_exact(fd1, msg, 45) == 0 { return 45; }
+  if load8(msg, 0) != 22 { return 46; }
+  if tls49_u16(msg, 3) != 40 { return 47; }
+  if t12eq(msg + 5, "0000000000000001", 16, exp) != 1 { return 48; }
+  if t12eq(msg + 13, "bef6534b9be1387ab1e5c0dda0719b15be3c075b6d211ea25b59dc0d663a6865", 64, exp) != 1 { return 49; }
+  // open the same record as the server side
+  let hk2: i64 = t12hx(sec + 576, "000102030405060708090a0b0c0d0e0f", 32);
+  let hiv2: i64 = t12hx(sec + 608, "01020304", 8);
+  let rin: i64 = tls49_rin(ctx);
+  let mc: i64 = memcpy(rin, msg, 45);
+  store64(st, 20, 22);
+  store64(st, 6, 1);
+  if t12_open_record(ctx, 40) != 16 { return 50; }
+  if t12eq(tls49_rout(ctx), "1400000caaaaaaaaaaaaaaaaaaaaaaaa", 32, exp) != 1 { return 51; }
+  if load64(st, 6) != 2 { return 52; }
+  store8(rin, 44, load8(rin, 44) + 1);
+  store64(st, 6, 1);
+  if t12_open_record(ctx, 40) != 0 - 1 { return 53; }
+  // ---- ChaCha20-Poly1305 record (RFC 7905) ----
+  let sp5: i64 = t12_suite_params(ctx, 52392);
+  i = 0;
+  while i < 32 {
+    store8(sec + 512, i, 0);
+    store8(sec + 576, i, 0);
+    i = i + 1;
+  }
+  let hiv3: i64 = t12hx(sec + 544, "070000004041424344454647", 24);
+  let hiv4: i64 = t12hx(sec + 608, "070000004041424344454647", 24);
+  let hello: i64 = str_ptr("hello tls12");
+  store64(st, 5, 2);
+  if t12_send_record(ctx, fd0, 23, hello, 11) != 1 { return 54; }
+  if tls49_read_exact(fd1, msg, 32) == 0 { return 55; }
+  if load8(msg, 0) != 23 { return 56; }
+  if tls49_u16(msg, 3) != 27 { return 57; }
+  if t12eq(msg + 5, "892f9fd62feb3a3f199ab0bfd7b44bebeabcad558851f739a90095", 54, exp) != 1 { return 58; }
+  let mc2: i64 = memcpy(rin, msg, 32);
+  store64(st, 20, 23);
+  store64(st, 6, 2);
+  if t12_open_record(ctx, 27) != 11 { return 59; }
+  if tc50_ct_eq(tls49_rout(ctx), hello, 11) != 1 { return 60; }
+  // ---- ServerHello extension / downgrade policy ----
+  let pl0: i64 = t12build_sh(ctx, 0);
+  if t12_parse_sh(ctx, fd0, pl0) != 1 { return 61; }
+  if load64(st, 25) != 1 { return 62; }
+  if load64(st, 59) != 1 { return 63; }
+  if load64(st, 34) != 49199 { return 64; }
+  let pl1: i64 = t12build_sh(ctx, 1);
+  if t12_parse_sh(ctx, fd0, pl1) != 0 { return 65; }
+  if load64(st, 0) != 72 { return 66; }
+  let pl2: i64 = t12build_sh(ctx, 2);
+  if t12_parse_sh(ctx, fd0, pl2) != 0 { return 67; }
+  if load64(st, 0) != 71 { return 68; }
+  let pl3: i64 = t12build_sh(ctx, 3);
+  if t12_parse_sh(ctx, fd0, pl3) != 0 { return 69; }
+  if load64(st, 0) != 73 { return 70; }
+  let pl4: i64 = t12build_sh(ctx, 4);
+  if t12_parse_sh(ctx, fd0, pl4) != 0 { return 71; }
+  if load64(st, 0) != 72 { return 72; }
+  let pl5: i64 = t12build_sh(ctx, 5);
+  if t12_parse_sh(ctx, fd0, pl5) != 0 { return 73; }
+  if load64(st, 0) != 6 { return 74; }
+  // drain the five fatal alerts (7 bytes each)
+  if tls49_read_exact(fd1, msg, 35) == 0 { return 75; }
+  if load8(msg, 0) != 21 { return 76; }
+  // ---- ServerKeyExchange signature verification ----
+  let sp6: i64 = t12_suite_params(ctx, 49199);
+  i = 0;
+  while i < 32 {
+    store8(sec + 872, i, 1);
+    store8(sec + 2850, i, 2);
+    i = i + 1;
+  }
+  let leaf: i64 = tls49_leaf(ctx);
+  store64(leaf, 0, 1);
+  store64(leaf, 1, 256);
+  store64(leaf, 2, 3);
+  let hn: i64 = t12hx(leaf + 32, "e22d2a4a1e7774515ef11bd1123b055a6c870d541984923f8c9745d4c82d331a81034a205a18690c54c7ca8661d0ef2750257e5f33aec7ce9a5e059900595a4e1bde62781e6a36b658a92e70cf61732233502c0d5ef9c0adbb9b2f3991b81662086cd50ceb72e6813397599dd808342c9aa4844b6d07bee2137e241421c772a3ee0d043fd5fcbc262ca8424f95800388fc824d9341a91f682463880fe9660e2c0ce94281926e86d192eb266e2e88798b7ab1572ff00cfa0d3eddb7021df3f2ac8945381652634f39d3e7f3da7940af8f2f0cefcf0bd84e19fc22c0647bdce5491ca94172ca9e6524f1253b0150108ae60a57b0d680260744d7d6109880324a45", 512);
+  let he: i64 = t12hx(leaf + 32 + 256, "010001", 6);
+  // msg: 12 || len || 03 001d 20 point || alg || siglen || sig
+  let hpt: i64 = t12hx(tmp, "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899", 64);
+  let mut pos: i64 = 0;
+  pos = tls49_put8(msg, pos, 12);
+  pos = tls49_put24(msg, pos, 4 + 32 + 4 + 256);
+  pos = tls49_put8(msg, pos, 3);
+  pos = tls49_put16(msg, pos, 29);
+  pos = tls49_put8(msg, pos, 32);
+  let mpt: i64 = memcpy(msg + pos, tmp, 32);
+  pos = pos + 32;
+  pos = tls49_put16(msg, pos, 2052);
+  pos = tls49_put16(msg, pos, 256);
+  let hs1: i64 = t12hx(msg + pos, "9154e723ed0e639659d2acd9711b7a8424e7d81d3d514fa24e7ec612990aa8962266c73eb433cdf0c7175e2258aec1b9eb88847e03f25a2e19812d8a3d0e83bb6374909331bdefef3fb7830b11b2b535abf137ed2b1b37e43420ca927c564b35364790a782a8703926e334929517a752204dd8a6dca9a8aa42acb3908a627910d25782ca1435b9a394df5e223d822dfc85f15727a1d8720b48234e798e698c720e315c3664f20cd519838cf0048d1cd9d4450a3b02e121458ce941d9b5fadecbae26a0325411d6a9b3a54a4801a31ad199cc1b29682f5c34715e111f9babbc657dc09c64da49108ce465c3aaa64f3376f43c0c3b656b69fc2d857fd88de07f74", 512);
+  pos = pos + 256;
+  if t12_parse_ske(ctx, msg, pos) != 1 { return 77; }
+  if load64(st, 38) != 29 { return 78; }
+  store8(msg, pos - 1, load8(msg, pos - 1) + 1);
+  if t12_parse_ske(ctx, msg, pos) != 0 { return 79; }
+  if load64(st, 0) != 74 { return 80; }
+  // RSA-PKCS1 SHA-384 (0501)
+  store8(msg, 40, 5);
+  store8(msg, 41, 1);
+  let hs2: i64 = t12hx(msg + 44, "522353e6b285222fedf66b51065aec928447460ec871c5ce8544db77218befd4cacc215503cf5ef8d23d753af72d8d9dec628dde25af45c2a7ab537194fb6dd82105f130bd83d3c209d89c9d7bdc1bddd14aececf629735979065cc65d14e10cec15214fb4f271b3d0494163c52e2ceeba08df0d955c11dc7de210baf4b7425e19e8a7d1a78485cf20e0562b9b6f2c1b05cb54aad81fc182b770c9c5f237de837897b31b2ccec9560924578d72d0befa0697272224c92358bd42d8b22c2b420b28a654cceb2617eef9770eb4cc5dc0417a6b3755f2576f5b920cf07dc4fa961e5b1bd72a35036b61796b7c13cee40cdc14d5f12857ae98afbff913efe8c2b041", 512);
+  if t12_parse_ske(ctx, msg, pos) != 1 { return 81; }
+  // ECDSA P-256 (0403)
+  let sp7: i64 = t12_suite_params(ctx, 49195);
+  store64(leaf, 0, 2);
+  let hpub: i64 = t12hx(leaf + 32, "0452b8f4a202f4873ffcffb7febf482b9af3de013f939d929eb8b82f13726ddafe1f7d16e87fa4aa5685f4dc5d62eb8e5f16742175dd8f7f5a9fe50ba6192690c4", 130);
+  store8(msg, 40, 4);
+  store8(msg, 41, 3);
+  let hs3: i64 = t12hx(msg + 44, "30450220395160e222de62bb46f8d03f3004a60664ba8b568ab5762707e1f6d211392db70221009b51014121e8ef07b319b1d498d7e00d556ab75b7ba3e4fe819340b94940fdf3", 142);
+  store8(msg, 42, 0);
+  store8(msg, 43, 71);
+  store8(msg, 2, 0);
+  store8(msg, 3, 4 + 32 + 4 + 71);
+  if t12_parse_ske(ctx, msg, 44 + 71) != 1 { return 82; }
+  // ECDSA P-384 (0503)
+  let sp8: i64 = t12_suite_params(ctx, 49196);
+  store64(leaf, 0, 3);
+  let hpub4: i64 = t12hx(leaf + 32, "049f3aefe0fcd467ece3d531ac4fb874d267ad6e1b392b74e55381db465bb8566d7d1ac5990bafd7048dff19652df08d4d38a44cf460d3589e4cc40faac3fcd1ef42fe8c840dc95fe02317584e7048407318ccc36d1d4095e48cca3ab6758ea589", 194);
+  store8(msg, 40, 5);
+  store8(msg, 41, 3);
+  let hs4: i64 = t12hx(msg + 44, "3066023100cdc13c9e53e16bd32623ee0099a092163d7f7562020554a2334cfc4b5d26dec09648ed4ebd5718c164b9621a95bbc95a023100c6155fef3add25000e798887e44d008f8b4cca7d28dbab2b560de1335a2bc71a4a62abd7d27adc8c0d7d8f16bc4e9045", 208);
+  store8(msg, 42, 0);
+  store8(msg, 43, 104);
+  store8(msg, 3, 4 + 32 + 4 + 104);
+  if t12_parse_ske(ctx, msg, 44 + 104) != 1 { return 83; }
+  // sigalg / leaf-curve mismatch is rejected
+  store8(msg, 40, 4);
+  store8(msg, 41, 3);
+  if t12_parse_ske(ctx, msg, 44 + 104) != 0 { return 84; }
+  // ---- CertificateRequest parsing ----
+  pos = 0;
+  pos = tls49_put8(msg, pos, 13);
+  pos = tls49_put24(msg, pos, 1 + 2 + 2 + 4 + 2 + 2 + 5);
+  pos = tls49_put8(msg, pos, 2);
+  pos = tls49_put8(msg, pos, 1);
+  pos = tls49_put8(msg, pos, 64);
+  pos = tls49_put16(msg, pos, 4);
+  pos = tls49_put16(msg, pos, 1025);
+  pos = tls49_put16(msg, pos, 2052);
+  pos = tls49_put16(msg, pos, 7);
+  pos = tls49_put16(msg, pos, 5);
+  pos = tls49_put8(msg, pos, 48);
+  pos = tls49_put8(msg, pos, 3);
+  pos = tls49_put8(msg, pos, 2);
+  pos = tls49_put8(msg, pos, 1);
+  pos = tls49_put8(msg, pos, 5);
+  if t12_parse_cr(ctx, msg, pos) != 1 { return 85; }
+  if load64(st, 41) != 1 { return 86; }
+  if load64(st, 28) != 3 { return 87; }
+  if load64(st, 29) != 2 { return 88; }
+  if load64(st, 2) != 5 { return 89; }
+  store8(msg, pos - 4, 4);
+  if t12_parse_cr(ctx, msg, pos) != 0 { return 90; }
+  // ---- app send/recv/close over the socketpair ----
+  // ctx and ctx2 are mirror peers (AES-128-GCM suite).
+  let z3: i64 = t12zero_state(ctx);
+  let z4: i64 = t12zero_state(ctx2);
+  let spa: i64 = t12_suite_params(ctx, 49199);
+  let spb: i64 = t12_suite_params(ctx2, 49199);
+  let sec2: i64 = tls49_sec(ctx2);
+  let st2: i64 = tls49_state(ctx2);
+  i = 0;
+  while i < 16 {
+    store8(sec + 512, i, i + 1);
+    store8(sec2 + 576, i, i + 1);
+    store8(sec + 576, i, i + 65);
+    store8(sec2 + 512, i, i + 65);
+    i = i + 1;
+  }
+  i = 0;
+  while i < 4 {
+    store8(sec + 544, i, i + 9);
+    store8(sec2 + 608, i, i + 9);
+    store8(sec + 608, i, i + 21);
+    store8(sec2 + 544, i, i + 21);
+    i = i + 1;
+  }
+  store64(st, 15, 1);
+  store64(st2, 15, 1);
+  let ping: i64 = str_ptr("ping");
+  if tls50_send12(ctx, fd0, ping, 4) != 4 { return 91; }
+  if tls50_recv12(ctx2, fd1, tmp, 64) != 4 { return 92; }
+  if tc50_ct_eq(tmp, ping, 4) != 1 { return 93; }
+  // NewSessionTicket is discarded, app data still flows
+  pos = 0;
+  pos = tls49_put8(msg, pos, 4);
+  pos = tls49_put24(msg, pos, 6);
+  pos = tls49_put16(msg, pos, 0);
+  pos = tls49_put8(msg, pos, 0);
+  pos = tls49_put8(msg, pos, 0);
+  pos = tls49_put8(msg, pos, 0);
+  pos = tls49_put8(msg, pos, 0);
+  if t12_send_record(ctx, fd0, 22, msg, pos) != 1 { return 94; }
+  let pong: i64 = str_ptr("pong!");
+  if tls50_send12(ctx, fd0, pong, 5) != 5 { return 95; }
+  if tls50_recv12(ctx2, fd1, tmp, 64) != 5 { return 96; }
+  if tc50_ct_eq(tmp, pong, 5) != 1 { return 97; }
+  // close_notify => clean EOF
+  if tls50_close12(ctx, fd0) != 1 { return 98; }
+  if tls50_recv12(ctx2, fd1, tmp, 64) != 0 { return 99; }
+  if load64(st2, 26) != 1 { return 100; }
+  // HelloRequest after the handshake => renegotiation abort
+  let z5: i64 = t12zero_state(ctx);
+  let z6: i64 = t12zero_state(ctx2);
+  let spc: i64 = t12_suite_params(ctx, 49199);
+  let spd: i64 = t12_suite_params(ctx2, 49199);
+  i = 0;
+  while i < 16 {
+    store8(sec + 512, i, i + 1);
+    store8(sec2 + 576, i, i + 1);
+    i = i + 1;
+  }
+  i = 0;
+  while i < 4 {
+    store8(sec + 544, i, i + 9);
+    store8(sec2 + 608, i, i + 9);
+    i = i + 1;
+  }
+  store64(st, 15, 1);
+  store64(st2, 15, 1);
+  pos = 0;
+  pos = tls49_put8(msg, pos, 0);
+  pos = tls49_put24(msg, pos, 0);
+  if t12_send_record(ctx, fd0, 22, msg, pos) != 1 { return 101; }
+  if tls50_recv12(ctx2, fd1, tmp, 64) != 0 - 1 { return 102; }
+  if load64(st2, 0) != 79 { return 103; }
+  return 42;
+}
+
+fn main() -> i64 {
+  let ctx: i64 = std_alloc(1703936);
+  let ctx2: i64 = std_alloc(1703936);
+  let b: i64 = std_alloc(65536);
+  if ctx == 0 { return 1; }
+  if ctx2 == 0 { return 1; }
+  if b == 0 { return 1; }
+  unsafe { return check(ctx, ctx2, b); }
+}

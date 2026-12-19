@@ -1,0 +1,1709 @@
+use alloc;
+// Pirbaba std: .prlib binary package artifact (step51 prototype, EN)
+//
+// Implements the container format from docs/BINARY_PACKAGES.md sec.2
+// as a standalone library: pack / verify / unpack helpers plus the
+// symbol-table builder and mangling. It does NOT wire the compiler,
+// registry, or linker (see docs/BINARY_PACKAGES_IMPL.md for that
+// plan); nothing here executes or loads artifact bytes.
+//
+// Format v1 (all integers little-endian):
+//   header 64B: magic "PRLIB\0" 01 00 | header_len u32 (=64) |
+//     abi_version u32 | section_count u32 (<=16) | flags u32
+//     (bit0 has SIG, bit1 has GENERIC_SRC, rest zero) |
+//     total_len u64 (= file size) | 32B reserved zero
+//   section table: section_count * 32B entries
+//     { kind u32, reserved u32=0, offset u64, length u64,
+//       reserved u64=0 }, kinds strictly increasing
+//   sections: 1=META 2=IFACE 3=SYMS 4=OBJ 5=GENERIC_SRC
+//             6=LICENSE 7=SIG   (1,2,3,4 required)
+//   footer 40B: magic "PRLEND\0\0" + raw SHA-256 of every
+//     preceding byte
+// META is sorted key=value lines: abi, compiler, name, obj_format,
+// runtime, section.<kind>.sha256 (every non-META section; META
+// cannot hash itself), source_checksum (64 hex, binds the binary
+// to the published source tree), target (triple), version.
+// SYMS: u32 count, then records { u16 name_len, name,
+//   u16 mangled_len, mangled, u8 kind (1=fn 2=static 3=vtable),
+//   u16 sig_len, sig, u64 size, u64 align }, sorted by mangled.
+// Caps: file <=16MiB, OBJ <=8MiB, IFACE/GENERIC_SRC <=1MiB,
+// SYMS <=256KiB, META <=64KiB, LICENSE <=256KiB, SIG <=4KiB,
+// symbols <=1024, name <=256B, mangled <=768B, sig <=512B.
+// OBJ with obj_format=elf64-rel must carry an ELF64 ET_REL
+// x86-64 header (magic/class/data/type/machine checked; the
+// object is otherwise opaque bytes here).
+//
+// Error codes (negative returns): -1 bad argument, -2 output
+// capacity, -3 magic/format, -4 truncated/out of bounds,
+// -5 checksum mismatch, -6 section table, -7 META,
+// -8 SYMS, -9 required section missing, -10 ABI mismatch,
+// -11 target mismatch, -12 compiler mismatch, -13 unknown or
+// unsupported target, -14 flags/reserved inconsistency.
+// Packing is deterministic: same spec -> byte-identical artifact
+// (no timestamps, paths, or hostnames anywhere).
+// Honest limits: EN only for now (BN/Banglish wrappers owed
+// before this joins std.prr, 1:1:1); producer accepts only
+// target x86_64-linux-elf / obj_format elf64-rel (verify reads
+// any known target so future artifacts stay inspectable);
+// SHA-256 is arithmetic (no bitwise ops in the language), fine
+// for artifact sizes, not a hot-path hash.
+
+fn prlib_abi_current() -> i64 { return 1; }
+fn prlib_runtime_current() -> i64 { return 1; }
+fn prlib_sec_meta() -> i64 { return 1; }
+fn prlib_sec_iface() -> i64 { return 2; }
+fn prlib_sec_syms() -> i64 { return 3; }
+fn prlib_sec_obj() -> i64 { return 4; }
+fn prlib_sec_generic() -> i64 { return 5; }
+fn prlib_sec_license() -> i64 { return 6; }
+fn prlib_sec_sig() -> i64 { return 7; }
+fn prlib_sym_fn() -> i64 { return 1; }
+fn prlib_sym_static() -> i64 { return 2; }
+fn prlib_sym_vtable() -> i64 { return 3; }
+
+// ---- small helpers (prl_ prefix: module splice has no namespace) ----
+
+fn prl_pow2(n: i64) -> i64 {
+  let mut r: i64 = 1;
+  let mut i: i64 = 0;
+  while i < n { r = r * 2; i = i + 1; }
+  return r;
+}
+fn prl_xor8(a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut p: i64 = 1;
+  let mut i: i64 = 0;
+  while i < 8 {
+    let ba: i64 = a / p % 2;
+    let bb: i64 = b / p % 2;
+    if ba != bb { r = r + p; }
+    p = p * 2;
+    i = i + 1;
+  }
+  return r;
+}
+fn prl_and8(a: i64, b: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut p: i64 = 1;
+  let mut i: i64 = 0;
+  while i < 8 {
+    let ba: i64 = a / p % 2;
+    let bb: i64 = b / p % 2;
+    if ba == 1 { if bb == 1 { r = r + p; } }
+    p = p * 2;
+    i = i + 1;
+  }
+  return r;
+}
+fn prl_xor32(a: i64, b: i64) -> i64 {
+  let b0: i64 = prl_xor8(a % 256, b % 256);
+  let b1: i64 = prl_xor8(a / 256 % 256, b / 256 % 256);
+  let b2: i64 = prl_xor8(a / 65536 % 256, b / 65536 % 256);
+  let b3: i64 = prl_xor8(a / 16777216 % 256, b / 16777216 % 256);
+  return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+}
+fn prl_and32(a: i64, b: i64) -> i64 {
+  let b0: i64 = prl_and8(a % 256, b % 256);
+  let b1: i64 = prl_and8(a / 256 % 256, b / 256 % 256);
+  let b2: i64 = prl_and8(a / 65536 % 256, b / 65536 % 256);
+  let b3: i64 = prl_and8(a / 16777216 % 256, b / 16777216 % 256);
+  return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+}
+fn prl_rotr32(x: i64, n: i64) -> i64 {
+  let p: i64 = prl_pow2(n);
+  let q: i64 = prl_pow2(32 - n);
+  let hi: i64 = x / p;
+  let lo: i64 = x % p;
+  return hi + lo * q;
+}
+fn prl_shr32(x: i64, n: i64) -> i64 { return x / prl_pow2(n); }
+
+fn prl_put16(buf: i64, off: i64, v: i64) -> i64 {
+  unsafe {
+    store8(buf, off, v % 256);
+    store8(buf, off + 1, v / 256 % 256);
+  }
+  return 0;
+}
+fn prl_put32(buf: i64, off: i64, v: i64) -> i64 {
+  unsafe {
+    store8(buf, off, v % 256);
+    store8(buf, off + 1, v / 256 % 256);
+    store8(buf, off + 2, v / 65536 % 256);
+    store8(buf, off + 3, v / 16777216 % 256);
+  }
+  return 0;
+}
+fn prl_put64(buf: i64, off: i64, v: i64) -> i64 {
+  let mut i: i64 = 0;
+  let mut x: i64 = v;
+  while i < 8 {
+    unsafe { store8(buf, off + i, x % 256); }
+    x = x / 256;
+    i = i + 1;
+  }
+  return 0;
+}
+fn prl_get16(buf: i64, off: i64) -> i64 {
+  unsafe { return load8(buf, off) + load8(buf, off + 1) * 256; }
+}
+fn prl_get32(buf: i64, off: i64) -> i64 {
+  unsafe {
+    return load8(buf, off) + load8(buf, off + 1) * 256
+      + load8(buf, off + 2) * 65536 + load8(buf, off + 3) * 16777216;
+  }
+}
+fn prl_get64(buf: i64, off: i64) -> i64 {
+  let mut r: i64 = 0;
+  let mut i: i64 = 7;
+  while i >= 0 {
+    unsafe { r = r * 256 + load8(buf, off + i); }
+    i = i - 1;
+  }
+  return r;
+}
+fn prl_copy(dst: i64, doff: i64, src: i64, soff: i64, n: i64) -> i64 {
+  if n <= 0 { return 0; }
+  unsafe { let c: i64 = memcpy(dst + doff, src + soff, n); }
+  return 0;
+}
+fn prl_eq(a: i64, aoff: i64, b: i64, boff: i64, n: i64) -> bool {
+  let mut i: i64 = 0;
+  while i < n {
+    unsafe {
+      if load8(a, aoff + i) != load8(b, boff + i) { return false; }
+    }
+    i = i + 1;
+  }
+  return true;
+}
+fn prl_eq_str(ptr: i64, len: i64, s: &str) -> bool {
+  if len != s.len() { return false; }
+  unsafe { return prl_eq(ptr, 0, str_ptr(s), 0, len); }
+}
+fn prl_cmp2(a: i64, alen: i64, b: i64, blen: i64) -> i64 {
+  let mut n: i64 = alen;
+  if blen < n { n = blen; }
+  let mut i: i64 = 0;
+  while i < n {
+    let mut ca: i64 = 0;
+    let mut cb: i64 = 0;
+    unsafe { ca = load8(a, i); cb = load8(b, i); }
+    if ca < cb { return 0 - 1; }
+    if ca > cb { return 1; }
+    i = i + 1;
+  }
+  if alen < blen { return 0 - 1; }
+  if alen > blen { return 1; }
+  return 0;
+}
+fn prl_hexval(c: i64) -> i64 {
+  if c >= 48 { if c <= 57 { return c - 48; } }
+  if c >= 97 { if c <= 102 { return c - 87; } }
+  if c >= 65 { if c <= 70 { return c - 55; } }
+  return 0 - 1;
+}
+fn prl_is_hex(ptr: i64, len: i64) -> bool {
+  let mut i: i64 = 0;
+  while i < len {
+    let mut c: i64 = 0;
+    unsafe { c = load8(ptr, i); }
+    if prl_hexval(c) < 0 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn prl_meta_safe(ptr: i64, len: i64) -> bool {
+  // META value/key bytes: printable, no '=' (would break parsing)
+  if len <= 0 { return false; }
+  let mut i: i64 = 0;
+  while i < len {
+    let mut c: i64 = 0;
+    unsafe { c = load8(ptr, i); }
+    if c < 32 { return false; }
+    if c == 61 { return false; }
+    if c == 127 { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn prl_dec_len(v: i64) -> i64 {
+  if v <= 0 { return 1; }
+  let mut n: i64 = 0;
+  let mut x: i64 = v;
+  while x > 0 { n = n + 1; x = x / 10; }
+  return n;
+}
+fn prl_put_dec(buf: i64, pos: i64, v: i64) -> i64 {
+  let n: i64 = prl_dec_len(v);
+  let mut x: i64 = v;
+  let mut i: i64 = n - 1;
+  while i >= 0 {
+    unsafe { store8(buf, pos + i, 48 + x % 10); }
+    x = x / 10;
+    i = i - 1;
+  }
+  return pos + n;
+}
+fn prl_parse_dec(ptr: i64, len: i64) -> i64 {
+  if len <= 0 { return 0 - 1; }
+  if len > 9 { return 0 - 1; }
+  let mut r: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    let mut c: i64 = 0;
+    unsafe { c = load8(ptr, i); }
+    if c < 48 { return 0 - 1; }
+    if c > 57 { return 0 - 1; }
+    r = r * 10 + (c - 48);
+    i = i + 1;
+  }
+  return r;
+}
+fn prl_put_lit(buf: i64, pos: i64, s: &str) -> i64 {
+  unsafe { let c: i64 = memcpy(buf + pos, str_ptr(s), s.len()); }
+  return pos + s.len();
+}
+fn prl_target_known_ptr(ptr: i64, len: i64) -> bool {
+  if prl_eq_str(ptr, len, "x86_64-linux-elf") == true { return true; }
+  if prl_eq_str(ptr, len, "aarch64-linux-elf") == true { return true; }
+  if prl_eq_str(ptr, len, "x86_64-windows-coff") == true { return true; }
+  if prl_eq_str(ptr, len, "x86_64-macos-macho") == true { return true; }
+  if prl_eq_str(ptr, len, "wasm32-unknown-wasm") == true { return true; }
+  return false;
+}
+fn prl_section_cap(kind: i64) -> i64 {
+  if kind == 1 { return 65536; }
+  if kind == 2 { return 1048576; }
+  if kind == 3 { return 262144; }
+  if kind == 4 { return 8388608; }
+  if kind == 5 { return 1048576; }
+  if kind == 6 { return 262144; }
+  if kind == 7 { return 4096; }
+  return 0 - 1;
+}
+fn prl_obj_elf_ok(ptr: i64, len: i64) -> bool {
+  if len < 64 { return false; }
+  unsafe {
+    if load8(ptr, 0) != 127 { return false; }
+    if load8(ptr, 1) != 69 { return false; }
+    if load8(ptr, 2) != 76 { return false; }
+    if load8(ptr, 3) != 70 { return false; }
+    if load8(ptr, 4) != 2 { return false; }
+    if load8(ptr, 5) != 1 { return false; }
+    if load8(ptr, 6) != 1 { return false; }
+  }
+  if prl_get16(ptr, 16) != 1 { return false; }
+  if prl_get16(ptr, 18) != 62 { return false; }
+  return true;
+}
+
+fn prlib_is_known_target(s: &str) -> bool {
+  let mut p: i64 = 0;
+  unsafe { p = str_ptr(s); }
+  return prl_target_known_ptr(p, s.len());
+}
+
+// ---- SHA-256 (arithmetic; the language has no bitwise ops) ----
+
+fn prl_sha_k(i: i64) -> i64 {
+  if i == 0 { return 1116352408; }
+  if i == 1 { return 1899447441; }
+  if i == 2 { return 3049323471; }
+  if i == 3 { return 3921009573; }
+  if i == 4 { return 961987163; }
+  if i == 5 { return 1508970993; }
+  if i == 6 { return 2453635748; }
+  if i == 7 { return 2870763221; }
+  if i == 8 { return 3624381080; }
+  if i == 9 { return 310598401; }
+  if i == 10 { return 607225278; }
+  if i == 11 { return 1426881987; }
+  if i == 12 { return 1925078388; }
+  if i == 13 { return 2162078206; }
+  if i == 14 { return 2614888103; }
+  if i == 15 { return 3248222580; }
+  if i == 16 { return 3835390401; }
+  if i == 17 { return 4022224774; }
+  if i == 18 { return 264347078; }
+  if i == 19 { return 604807628; }
+  if i == 20 { return 770255983; }
+  if i == 21 { return 1249150122; }
+  if i == 22 { return 1555081692; }
+  if i == 23 { return 1996064986; }
+  if i == 24 { return 2554220882; }
+  if i == 25 { return 2821834349; }
+  if i == 26 { return 2952996808; }
+  if i == 27 { return 3210313671; }
+  if i == 28 { return 3336571891; }
+  if i == 29 { return 3584528711; }
+  if i == 30 { return 113926993; }
+  if i == 31 { return 338241895; }
+  if i == 32 { return 666307205; }
+  if i == 33 { return 773529912; }
+  if i == 34 { return 1294757372; }
+  if i == 35 { return 1396182291; }
+  if i == 36 { return 1695183700; }
+  if i == 37 { return 1986661051; }
+  if i == 38 { return 2177026350; }
+  if i == 39 { return 2456956037; }
+  if i == 40 { return 2730485921; }
+  if i == 41 { return 2820302411; }
+  if i == 42 { return 3259730800; }
+  if i == 43 { return 3345764771; }
+  if i == 44 { return 3516065817; }
+  if i == 45 { return 3600352804; }
+  if i == 46 { return 4094571909; }
+  if i == 47 { return 275423344; }
+  if i == 48 { return 430227734; }
+  if i == 49 { return 506948616; }
+  if i == 50 { return 659060556; }
+  if i == 51 { return 883997877; }
+  if i == 52 { return 958139571; }
+  if i == 53 { return 1322822218; }
+  if i == 54 { return 1537002063; }
+  if i == 55 { return 1747873779; }
+  if i == 56 { return 1955562222; }
+  if i == 57 { return 2024104815; }
+  if i == 58 { return 2227730452; }
+  if i == 59 { return 2361852424; }
+  if i == 60 { return 2428436474; }
+  if i == 61 { return 2756734187; }
+  if i == 62 { return 3204031479; }
+  return 3329325298;
+}
+fn prl_sha_h0(i: i64) -> i64 {
+  if i == 0 { return 1779033703; }
+  if i == 1 { return 3144134277; }
+  if i == 2 { return 1013904242; }
+  if i == 3 { return 2773480762; }
+  if i == 4 { return 1359893119; }
+  if i == 5 { return 2600822924; }
+  if i == 6 { return 528734635; }
+  return 1541459225;
+}
+fn prl_sha_byte(buf: i64, len: i64, pos: i64, padded: i64) -> i64 {
+  if pos < len { unsafe { return load8(buf, pos); } }
+  if pos == len { return 128; }
+  if pos >= padded - 8 {
+    let bitlen: i64 = len * 8;
+    let shift: i64 = (padded - 1 - pos) * 8;
+    return bitlen / prl_pow2(shift) % 256;
+  }
+  return 0;
+}
+// Writes 32 raw digest bytes to out. Returns 0 or -1.
+fn prlib_sha256(buf: i64, len: i64, out: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  if len < 0 { return 0 - 1; }
+  if len > 268435455 { return 0 - 1; }
+  if len > 0 { if buf == 0 { return 0 - 1; } }
+  let w: i64 = std_alloc(512);
+  let h: i64 = std_alloc(64);
+  if w == 0 { return 0 - 1; }
+  if h == 0 { let f0: i64 = std_free(w); return 0 - 1; }
+  let mut hi: i64 = 0;
+  while hi < 8 {
+    let hv: i64 = prl_sha_h0(hi);
+    unsafe { store64(h, hi, hv); }
+    hi = hi + 1;
+  }
+  let padded: i64 = (len + 72) / 64 * 64;
+  let mut block: i64 = 0;
+  while block < padded {
+    let mut t: i64 = 0;
+    while t < 16 {
+      let p: i64 = block + t * 4;
+      let b0: i64 = prl_sha_byte(buf, len, p, padded);
+      let b1: i64 = prl_sha_byte(buf, len, p + 1, padded);
+      let b2: i64 = prl_sha_byte(buf, len, p + 2, padded);
+      let b3: i64 = prl_sha_byte(buf, len, p + 3, padded);
+      let wv: i64 = b0 * 16777216 + b1 * 65536 + b2 * 256 + b3;
+      unsafe { store64(w, t, wv); }
+      t = t + 1;
+    }
+    while t < 64 {
+      let mut w15: i64 = 0;
+      let mut w2: i64 = 0;
+      let mut w16: i64 = 0;
+      let mut w7: i64 = 0;
+      unsafe {
+        w15 = load64(w, t - 15);
+        w2 = load64(w, t - 2);
+        w16 = load64(w, t - 16);
+        w7 = load64(w, t - 7);
+      }
+      let s0a: i64 = prl_rotr32(w15, 7);
+      let s0b: i64 = prl_rotr32(w15, 18);
+      let s0c: i64 = prl_shr32(w15, 3);
+      let s0: i64 = prl_xor32(prl_xor32(s0a, s0b), s0c);
+      let s1a: i64 = prl_rotr32(w2, 17);
+      let s1b: i64 = prl_rotr32(w2, 19);
+      let s1c: i64 = prl_shr32(w2, 10);
+      let s1: i64 = prl_xor32(prl_xor32(s1a, s1b), s1c);
+      let wv2: i64 = (w16 + s0 + w7 + s1) % 4294967296;
+      unsafe { store64(w, t, wv2); }
+      t = t + 1;
+    }
+    let mut a: i64 = 0;
+    let mut b: i64 = 0;
+    let mut c: i64 = 0;
+    let mut d: i64 = 0;
+    let mut e: i64 = 0;
+    let mut f: i64 = 0;
+    let mut g: i64 = 0;
+    let mut hh: i64 = 0;
+    unsafe {
+      a = load64(h, 0); b = load64(h, 1); c = load64(h, 2);
+      d = load64(h, 3); e = load64(h, 4); f = load64(h, 5);
+      g = load64(h, 6); hh = load64(h, 7);
+    }
+    let mut r: i64 = 0;
+    while r < 64 {
+      let bs1: i64 = prl_xor32(prl_xor32(prl_rotr32(e, 6),
+        prl_rotr32(e, 11)), prl_rotr32(e, 25));
+      let ch: i64 = prl_xor32(prl_and32(e, f),
+        prl_and32(4294967295 - e, g));
+      let mut wr: i64 = 0;
+      unsafe { wr = load64(w, r); }
+      let temp1: i64 = (hh + bs1 + ch + prl_sha_k(r) + wr) % 4294967296;
+      let bs0: i64 = prl_xor32(prl_xor32(prl_rotr32(a, 2),
+        prl_rotr32(a, 13)), prl_rotr32(a, 22));
+      let maj: i64 = prl_xor32(prl_xor32(prl_and32(a, b),
+        prl_and32(a, c)), prl_and32(b, c));
+      let temp2: i64 = (bs0 + maj) % 4294967296;
+      hh = g; g = f; f = e;
+      e = (d + temp1) % 4294967296;
+      d = c; c = b; b = a;
+      a = (temp1 + temp2) % 4294967296;
+      r = r + 1;
+    }
+    let mut vars: i64 = std_alloc(64);
+    unsafe {
+      store64(vars, 0, a); store64(vars, 1, b); store64(vars, 2, c);
+      store64(vars, 3, d); store64(vars, 4, e); store64(vars, 5, f);
+      store64(vars, 6, g); store64(vars, 7, hh);
+    }
+    let mut j: i64 = 0;
+    while j < 8 {
+      let mut old: i64 = 0;
+      let mut add: i64 = 0;
+      unsafe { old = load64(h, j); add = load64(vars, j); }
+      let nv: i64 = (old + add) % 4294967296;
+      unsafe { store64(h, j, nv); }
+      j = j + 1;
+    }
+    let fv: i64 = std_free(vars);
+    block = block + 64;
+  }
+  let mut k: i64 = 0;
+  while k < 8 {
+    let mut hv2: i64 = 0;
+    unsafe { hv2 = load64(h, k); }
+    unsafe {
+      store8(out, k * 4, hv2 / 16777216 % 256);
+      store8(out, k * 4 + 1, hv2 / 65536 % 256);
+      store8(out, k * 4 + 2, hv2 / 256 % 256);
+      store8(out, k * 4 + 3, hv2 % 256);
+    }
+    k = k + 1;
+  }
+  let f1: i64 = std_free(w);
+  let f2: i64 = std_free(h);
+  return 0;
+}
+// Writes 64 lowercase hex chars (no NUL) to out. Returns 64 or -1.
+fn prlib_sha256_hex(buf: i64, len: i64, out: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let raw: i64 = std_alloc(32);
+  if raw == 0 { return 0 - 1; }
+  let rc: i64 = prlib_sha256(buf, len, raw);
+  if rc != 0 { let f: i64 = std_free(raw); return rc; }
+  let mut i: i64 = 0;
+  while i < 32 {
+    let mut byte: i64 = 0;
+    unsafe { byte = load8(raw, i); }
+    let hi: i64 = byte / 16;
+    let lo: i64 = byte % 16;
+    let mut ch1: i64 = 48 + hi;
+    if hi >= 10 { ch1 = 87 + hi; }
+    let mut ch2: i64 = 48 + lo;
+    if lo >= 10 { ch2 = 87 + lo; }
+    unsafe { store8(out, i * 2, ch1); store8(out, i * 2 + 1, ch2); }
+    i = i + 1;
+  }
+  let f2: i64 = std_free(raw);
+  return 64;
+}
+
+// ---- symbol table + mangling ----
+// Mangled form: __pir_pkg_<pkg>_<srchash8>__<fn|st|vt>_<escaped>
+// where escaped is the Pirbaba name's UTF-8 bytes with
+// [A-Za-z0-9_] verbatim and every other byte as _xHH (lowercase).
+
+fn prl_is_name_byte(c: i64) -> bool {
+  if c >= 65 { if c <= 90 { return true; } }
+  if c >= 97 { if c <= 122 { return true; } }
+  if c >= 48 { if c <= 57 { return true; } }
+  if c == 95 { return true; }
+  return false;
+}
+fn prl_escaped_len(ptr: i64, len: i64) -> i64 {
+  let mut n: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    let mut c: i64 = 0;
+    unsafe { c = load8(ptr, i); }
+    if prl_is_name_byte(c) == true { n = n + 1; }
+    if prl_is_name_byte(c) == false { n = n + 4; }
+    i = i + 1;
+  }
+  return n;
+}
+// Writes escaped name (no NUL). Returns length or -1/-2.
+fn prlib_escape_name(out: i64, cap: i64, name: &str) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let mut ptr: i64 = 0;
+  unsafe { ptr = str_ptr(name); }
+  let need: i64 = prl_escaped_len(ptr, name.len());
+  if need > cap { return 0 - 2; }
+  let mut pos: i64 = 0;
+  let mut i: i64 = 0;
+  while i < name.len() {
+    let mut c: i64 = 0;
+    unsafe { c = load8(ptr, i); }
+    if prl_is_name_byte(c) == true {
+      unsafe { store8(out, pos, c); }
+      pos = pos + 1;
+    }
+    if prl_is_name_byte(c) == false {
+      let hi: i64 = c / 16;
+      let lo: i64 = c % 16;
+      let mut ch1: i64 = 48 + hi;
+      if hi >= 10 { ch1 = 87 + hi; }
+      let mut ch2: i64 = 48 + lo;
+      if lo >= 10 { ch2 = 87 + lo; }
+      unsafe {
+        store8(out, pos, 95);
+        store8(out, pos + 1, 120);
+        store8(out, pos + 2, ch1);
+        store8(out, pos + 3, ch2);
+      }
+      pos = pos + 4;
+    }
+    i = i + 1;
+  }
+  return pos;
+}
+
+// Handles are allocated slot buffers (the language caps structs
+// at 8 fields; a spec needs 27). Slot layouts are private; use
+// the prlib_sym_*/prlib_syms_*/prlib_spec_* accessors.
+fn prl_get(h: i64, slot: i64) -> i64 {
+  unsafe { return load64(h, slot); }
+}
+fn prl_put(h: i64, slot: i64, v: i64) -> i64 {
+  unsafe { store64(h, slot, v); }
+  return 0;
+}
+// PrlibSym slots: 0 name_ptr 1 name_len 2 mangled_ptr
+// 3 mangled_len 4 kind 5 sig_ptr 6 sig_len 7 size 8 align
+// 9 pkg_ptr 10 pkg_len 11 hash_ptr 12 hash_len
+fn prlib_sym_new(name: &str, mangled: &str, kind: i64) -> i64 {
+  let h: i64 = std_alloc(104);
+  if h == 0 { return 0; }
+  let mut np: i64 = 0;
+  let mut mp: i64 = 0;
+  unsafe { np = str_ptr(name); mp = str_ptr(mangled); }
+  let a1: i64 = prl_put(h, 0, np);
+  let a2: i64 = prl_put(h, 1, name.len());
+  let a3: i64 = prl_put(h, 2, mp);
+  let a4: i64 = prl_put(h, 3, mangled.len());
+  let a5: i64 = prl_put(h, 4, kind);
+  return h;
+}
+fn prlib_sym_free(s: i64) -> i64 { return std_free(s); }
+fn prlib_sym_set_mangled(s: i64, ptr: i64, len: i64) -> i64 {
+  let a1: i64 = prl_put(s, 2, ptr);
+  let a2: i64 = prl_put(s, 3, len);
+  return 0;
+}
+fn prlib_sym_sig(s: i64, sig: &str, size: i64, align: i64) -> i64 {
+  let mut p: i64 = 0;
+  unsafe { p = str_ptr(sig); }
+  let a1: i64 = prl_put(s, 5, p);
+  let a2: i64 = prl_put(s, 6, sig.len());
+  let a3: i64 = prl_put(s, 7, size);
+  let a4: i64 = prl_put(s, 8, align);
+  return 0;
+}
+fn prlib_sym_pkg(s: i64, pkg: &str, hash8: &str) -> i64 {
+  let mut p: i64 = 0;
+  let mut hp: i64 = 0;
+  unsafe { p = str_ptr(pkg); hp = str_ptr(hash8); }
+  let a1: i64 = prl_put(s, 9, p);
+  let a2: i64 = prl_put(s, 10, pkg.len());
+  let a3: i64 = prl_put(s, 11, hp);
+  let a4: i64 = prl_put(s, 12, hash8.len());
+  return 0;
+}
+fn prl_kind_text(kind: i64, slot: i64) -> i64 {
+  // writes ptr/len of "fn"/"st"/"vt" into slot[0],slot[1]
+  if kind == 1 {
+    unsafe { store64(slot, 0, str_ptr("fn")); store64(slot, 1, 2); }
+    return 0;
+  }
+  if kind == 2 {
+    unsafe { store64(slot, 0, str_ptr("st")); store64(slot, 1, 2); }
+    return 0;
+  }
+  if kind == 3 {
+    unsafe { store64(slot, 0, str_ptr("vt")); store64(slot, 1, 2); }
+    return 0;
+  }
+  return 0 - 1;
+}
+// Writes full mangled symbol (no NUL) from pkg/hash8/kind/name.
+// Returns length or -1/-2.
+fn prlib_mangle(out: i64, cap: i64, s: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  if prl_get(s, 10) <= 0 { return 0 - 1; }
+  if prl_get(s, 10) > 64 { return 0 - 1; }
+  if prl_get(s, 12) != 8 { return 0 - 1; }
+  if prl_is_hex(prl_get(s, 11), 8) == false { return 0 - 1; }
+  if prl_get(s, 1) <= 0 { return 0 - 1; }
+  let slot: i64 = std_alloc(16);
+  if slot == 0 { return 0 - 1; }
+  let kr: i64 = prl_kind_text(prl_get(s, 4), slot);
+  if kr != 0 { let f: i64 = std_free(slot); return 0 - 1; }
+  let mut kt_ptr: i64 = 0;
+  let mut kt_len: i64 = 0;
+  unsafe { kt_ptr = load64(slot, 0); kt_len = load64(slot, 1); }
+  let esc: i64 = prl_escaped_len(prl_get(s, 0), prl_get(s, 1));
+  let need: i64 = 10 + prl_get(s, 10) + 1 + 8 + 2 + kt_len + 1 + esc;
+  if need > cap { let f2: i64 = std_free(slot); return 0 - 2; }
+  let mut pos: i64 = 0;
+  pos = prl_put_lit(out, pos, "__pir_pkg_");
+  let c1: i64 = prl_copy(out, pos, prl_get(s, 9), 0, prl_get(s, 10));
+  pos = pos + prl_get(s, 10);
+  pos = prl_put_lit(out, pos, "_");
+  let c2: i64 = prl_copy(out, pos, prl_get(s, 11), 0, 8);
+  pos = pos + 8;
+  pos = prl_put_lit(out, pos, "__");
+  let c3: i64 = prl_copy(out, pos, kt_ptr, 0, kt_len);
+  pos = pos + kt_len;
+  pos = prl_put_lit(out, pos, "_");
+  // escaped name bytes, written in place
+  let mut i: i64 = 0;
+  while i < prl_get(s, 1) {
+    let mut c: i64 = 0;
+    unsafe { c = load8(prl_get(s, 0), i); }
+    if prl_is_name_byte(c) == true {
+      unsafe { store8(out, pos, c); }
+      pos = pos + 1;
+    }
+    if prl_is_name_byte(c) == false {
+      let hi: i64 = c / 16;
+      let lo: i64 = c % 16;
+      let mut ch1: i64 = 48 + hi;
+      if hi >= 10 { ch1 = 87 + hi; }
+      let mut ch2: i64 = 48 + lo;
+      if lo >= 10 { ch2 = 87 + lo; }
+      unsafe {
+        store8(out, pos, 95);
+        store8(out, pos + 1, 120);
+        store8(out, pos + 2, ch1);
+        store8(out, pos + 3, ch2);
+      }
+      pos = pos + 4;
+    }
+    i = i + 1;
+  }
+  let f3: i64 = std_free(slot);
+  return pos;
+}
+
+// PrlibSyms slots: 0 buf 1 len 2 cap 3 count
+fn prlib_syms_new() -> i64 {
+  let h: i64 = std_alloc(32);
+  if h == 0 { return 0; }
+  let buf: i64 = std_alloc(4096);
+  if buf != 0 {
+    let z: i64 = prl_put32(buf, 0, 0);
+  }
+  let a1: i64 = prl_put(h, 0, buf);
+  let a2: i64 = prl_put(h, 1, 4);
+  let a3: i64 = prl_put(h, 2, 4096);
+  let a4: i64 = prl_put(h, 3, 0);
+  return h;
+}
+fn prlib_syms_ptr(s: i64) -> i64 { return prl_get(s, 0); }
+fn prlib_syms_len(s: i64) -> i64 { return prl_get(s, 1); }
+fn prlib_syms_count(s: i64) -> i64 { return prl_get(s, 3); }
+fn prlib_syms_free(s: i64) -> i64 {
+  let f: i64 = std_free(prl_get(s, 0));
+  let f2: i64 = std_free(s);
+  return f;
+}
+fn prl_align_ok(align: i64) -> bool {
+  if align == 0 { return true; }
+  if align < 0 { return false; }
+  if align > 4096 { return false; }
+  let mut p: i64 = 1;
+  while p < align { p = p * 2; }
+  if p == align { return true; }
+  return false;
+}
+fn prl_sym_fields_ok(s: i64) -> bool {
+  if prl_get(s, 1) <= 0 { return false; }
+  if prl_get(s, 1) > 256 { return false; }
+  if prl_get(s, 0) == 0 { return false; }
+  if prl_get(s, 3) <= 0 { return false; }
+  if prl_get(s, 3) > 768 { return false; }
+  if prl_get(s, 2) == 0 { return false; }
+  if prl_get(s, 4) < 1 { return false; }
+  if prl_get(s, 4) > 3 { return false; }
+  if prl_get(s, 6) < 0 { return false; }
+  if prl_get(s, 6) > 512 { return false; }
+  if prl_get(s, 6) > 0 { if prl_get(s, 5) == 0 { return false; } }
+  if prl_get(s, 7) < 0 { return false; }
+  if prl_align_ok(prl_get(s, 8)) == false { return false; }
+  return true;
+}
+// Append one symbol. Add in mangled-sorted order; pack/validate
+// rejects unsorted tables. Returns false on bad fields/capacity.
+fn prlib_syms_add(s: i64, sym: i64) -> bool {
+  if prl_get(s, 0) == 0 { return false; }
+  if prl_get(s, 3) >= 1024 { return false; }
+  if prl_sym_fields_ok(sym) == false { return false; }
+  let rec: i64 = 2 + prl_get(sym, 1) + 2 + prl_get(sym, 3) + 1
+    + 2 + prl_get(sym, 6) + 8 + 8;
+  let need: i64 = prl_get(s, 1) + rec;
+  if need > 262144 { return false; }
+  if need > prl_get(s, 2) {
+    let mut ncap: i64 = prl_get(s, 2) * 2;
+    while ncap < need { ncap = ncap * 2; }
+    let nb: i64 = std_alloc(ncap);
+    if nb == 0 { return false; }
+    let c: i64 = prl_copy(nb, 0, prl_get(s, 0), 0, prl_get(s, 1));
+    let f: i64 = std_free(prl_get(s, 0));
+    let putv: i64 = prl_put(s, 0, nb);
+    let putv: i64 = prl_put(s, 2, ncap);
+  }
+  let mut pos: i64 = prl_get(s, 1);
+  let w1: i64 = prl_put16(prl_get(s, 0), pos, prl_get(sym, 1));
+  pos = pos + 2;
+  let c1: i64 = prl_copy(prl_get(s, 0), pos, prl_get(sym, 0), 0, prl_get(sym, 1));
+  pos = pos + prl_get(sym, 1);
+  let w2: i64 = prl_put16(prl_get(s, 0), pos, prl_get(sym, 3));
+  pos = pos + 2;
+  let c2: i64 = prl_copy(prl_get(s, 0), pos, prl_get(sym, 2), 0, prl_get(sym, 3));
+  pos = pos + prl_get(sym, 3);
+  unsafe { store8(prl_get(s, 0), pos, prl_get(sym, 4)); }
+  pos = pos + 1;
+  let w3: i64 = prl_put16(prl_get(s, 0), pos, prl_get(sym, 6));
+  pos = pos + 2;
+  let c3: i64 = prl_copy(prl_get(s, 0), pos, prl_get(sym, 5), 0, prl_get(sym, 6));
+  pos = pos + prl_get(sym, 6);
+  let w4: i64 = prl_put64(prl_get(s, 0), pos, prl_get(sym, 7));
+  pos = pos + 8;
+  let w5: i64 = prl_put64(prl_get(s, 0), pos, prl_get(sym, 8));
+  pos = pos + 8;
+  let putv: i64 = prl_put(s, 1, pos);
+  let putv: i64 = prl_put(s, 3, prl_get(s, 3) + 1);
+  let w6: i64 = prl_put32(prl_get(s, 0), 0, prl_get(s, 3));
+  return true;
+}
+// Validate a SYMS section body. Returns 0 or -8.
+fn prlib_syms_validate(ptr: i64, len: i64) -> i64 {
+  if ptr == 0 { return 0 - 8; }
+  if len < 4 { return 0 - 8; }
+  if len > 262144 { return 0 - 8; }
+  let count: i64 = prl_get32(ptr, 0);
+  if count > 1024 { return 0 - 8; }
+  let mut pos: i64 = 4;
+  let mut prev_off: i64 = 0;
+  let mut prev_len: i64 = 0;
+  let mut i: i64 = 0;
+  while i < count {
+    if pos + 2 > len { return 0 - 8; }
+    let name_len: i64 = prl_get16(ptr, pos);
+    pos = pos + 2;
+    if name_len <= 0 { return 0 - 8; }
+    if name_len > 256 { return 0 - 8; }
+    if pos + name_len > len { return 0 - 8; }
+    pos = pos + name_len;
+    if pos + 2 > len { return 0 - 8; }
+    let mangled_len: i64 = prl_get16(ptr, pos);
+    pos = pos + 2;
+    if mangled_len <= 0 { return 0 - 8; }
+    if mangled_len > 768 { return 0 - 8; }
+    if pos + mangled_len > len { return 0 - 8; }
+    if i > 0 {
+      let cmp: i64 = prl_cmp2(ptr + prev_off, prev_len,
+        ptr + pos, mangled_len);
+      if cmp >= 0 { return 0 - 8; }
+    }
+    prev_off = pos;
+    prev_len = mangled_len;
+    pos = pos + mangled_len;
+    if pos + 1 > len { return 0 - 8; }
+    let mut kind: i64 = 0;
+    unsafe { kind = load8(ptr, pos); }
+    pos = pos + 1;
+    if kind < 1 { return 0 - 8; }
+    if kind > 3 { return 0 - 8; }
+    if pos + 2 > len { return 0 - 8; }
+    let sig_len: i64 = prl_get16(ptr, pos);
+    pos = pos + 2;
+    if sig_len > 512 { return 0 - 8; }
+    if pos + sig_len > len { return 0 - 8; }
+    pos = pos + sig_len;
+    if pos + 16 > len { return 0 - 8; }
+    let align: i64 = prl_get64(ptr, pos + 8);
+    if prl_align_ok(align) == false { return 0 - 8; }
+    pos = pos + 16;
+    i = i + 1;
+  }
+  if pos != len { return 0 - 8; }
+  return 0;
+}
+
+// ---- pack ----
+
+// PrlibSpec slots: 0 abi 1 flags 2 runtime 3 name_ptr 4 name_len
+// 5 version_ptr 6 version_len 7 compiler_ptr 8 compiler_len
+// 9 target_ptr 10 target_len 11 srccheck_ptr 12 srccheck_len
+// 13 objfmt_ptr 14 objfmt_len 15 iface_ptr 16 iface_len
+// 17 syms_ptr 18 syms_len 19 obj_ptr 20 obj_len
+// 21 generic_ptr 22 generic_len 23 license_ptr 24 license_len
+// 25 sig_ptr 26 sig_len
+fn prlib_spec_new() -> i64 {
+  let h: i64 = std_alloc(216);
+  if h == 0 { return 0; }
+  let mut cp: i64 = 0;
+  let mut tp: i64 = 0;
+  let mut op: i64 = 0;
+  unsafe {
+    cp = str_ptr("0.6.0");
+    tp = str_ptr("x86_64-linux-elf");
+    op = str_ptr("elf64-rel");
+  }
+  let a1: i64 = prl_put(h, 0, 1);
+  let a2: i64 = prl_put(h, 2, 1);
+  let a3: i64 = prl_put(h, 7, cp);
+  let a4: i64 = prl_put(h, 8, 5);
+  let a5: i64 = prl_put(h, 9, tp);
+  let a6: i64 = prl_put(h, 10, 16);
+  let a7: i64 = prl_put(h, 13, op);
+  let a8: i64 = prl_put(h, 14, 9);
+  return h;
+}
+fn prlib_spec_free(s: i64) -> i64 { return std_free(s); }
+fn prlib_spec_set_abi(s: i64, v: i64) -> i64 {
+  return prl_put(s, 0, v);
+}
+fn prlib_spec_set_runtime(s: i64, v: i64) -> i64 {
+  return prl_put(s, 2, v);
+}
+fn prlib_spec_name(s: i64, v: &str) -> i64 {
+  let mut vp: i64 = 0;
+  unsafe { vp = str_ptr(v); }
+  let putv: i64 = prl_put(s, 3, vp);
+  let putv: i64 = prl_put(s, 4, v.len());
+  return 0;
+}
+fn prlib_spec_version(s: i64, v: &str) -> i64 {
+  let mut vp: i64 = 0;
+  unsafe { vp = str_ptr(v); }
+  let putv: i64 = prl_put(s, 5, vp);
+  let putv: i64 = prl_put(s, 6, v.len());
+  return 0;
+}
+fn prlib_spec_compiler(s: i64, v: &str) -> i64 {
+  let mut vp: i64 = 0;
+  unsafe { vp = str_ptr(v); }
+  let putv: i64 = prl_put(s, 7, vp);
+  let putv: i64 = prl_put(s, 8, v.len());
+  return 0;
+}
+fn prlib_spec_target(s: i64, v: &str) -> i64 {
+  let mut vp: i64 = 0;
+  unsafe { vp = str_ptr(v); }
+  let putv: i64 = prl_put(s, 9, vp);
+  let putv: i64 = prl_put(s, 10, v.len());
+  return 0;
+}
+fn prlib_spec_source_checksum(s: i64, v: &str) -> i64 {
+  let mut vp: i64 = 0;
+  unsafe { vp = str_ptr(v); }
+  let putv: i64 = prl_put(s, 11, vp);
+  let putv: i64 = prl_put(s, 12, v.len());
+  return 0;
+}
+fn prlib_spec_obj_format(s: i64, v: &str) -> i64 {
+  let mut vp: i64 = 0;
+  unsafe { vp = str_ptr(v); }
+  let putv: i64 = prl_put(s, 13, vp);
+  let putv: i64 = prl_put(s, 14, v.len());
+  return 0;
+}
+// Set a section body by kind (2..7; META is generated).
+fn prlib_spec_section(s: i64, kind: i64, ptr: i64, len: i64) -> i64 {
+  if kind == 2 { let putv: i64 = prl_put(s, 15, ptr); let putv: i64 = prl_put(s, 16, len); return 0; }
+  if kind == 3 { let putv: i64 = prl_put(s, 17, ptr); let putv: i64 = prl_put(s, 18, len); return 0; }
+  if kind == 4 { let putv: i64 = prl_put(s, 19, ptr); let putv: i64 = prl_put(s, 20, len); return 0; }
+  if kind == 5 { let putv: i64 = prl_put(s, 21, ptr); let putv: i64 = prl_put(s, 22, len); return 0; }
+  if kind == 6 { let putv: i64 = prl_put(s, 23, ptr); let putv: i64 = prl_put(s, 24, len); return 0; }
+  if kind == 7 { let putv: i64 = prl_put(s, 25, ptr); let putv: i64 = prl_put(s, 26, len); return 0; }
+  return 0 - 1;
+}
+fn prl_spec_sec_ptr(s: i64, kind: i64) -> i64 {
+  if kind == 2 { return prl_get(s, 15); }
+  if kind == 3 { return prl_get(s, 17); }
+  if kind == 4 { return prl_get(s, 19); }
+  if kind == 5 { return prl_get(s, 21); }
+  if kind == 6 { return prl_get(s, 23); }
+  if kind == 7 { return prl_get(s, 25); }
+  return 0;
+}
+fn prl_spec_sec_len(s: i64, kind: i64) -> i64 {
+  if kind == 2 { return prl_get(s, 16); }
+  if kind == 3 { return prl_get(s, 18); }
+  if kind == 4 { return prl_get(s, 20); }
+  if kind == 5 { return prl_get(s, 22); }
+  if kind == 6 { return prl_get(s, 24); }
+  if kind == 7 { return prl_get(s, 26); }
+  return 0;
+}
+fn prl_spec_count(s: i64) -> i64 {
+  let mut n: i64 = 1;
+  let mut kind: i64 = 2;
+  while kind <= 7 {
+    if prl_spec_sec_len(s, kind) > 0 { n = n + 1; }
+    kind = kind + 1;
+  }
+  return n;
+}
+fn prl_spec_validate(s: i64) -> i64 {
+  if prl_get(s, 0) < 1 { return 0 - 1; }
+  if prl_get(s, 0) > 1000000 { return 0 - 1; }
+  if prl_get(s, 2) < 1 { return 0 - 1; }
+  if prl_get(s, 1) < 0 { return 0 - 14; }
+  if prl_get(s, 1) > 3 { return 0 - 14; }
+  if prl_meta_safe(prl_get(s, 3), prl_get(s, 4)) == false { return 0 - 7; }
+  if prl_meta_safe(prl_get(s, 5), prl_get(s, 6)) == false { return 0 - 7; }
+  if prl_meta_safe(prl_get(s, 7), prl_get(s, 8)) == false { return 0 - 7; }
+  if prl_meta_safe(prl_get(s, 13), prl_get(s, 14)) == false { return 0 - 7; }
+  if prl_target_known_ptr(prl_get(s, 9), prl_get(s, 10)) == false {
+    return 0 - 13;
+  }
+  // v1 producer: only the x86_64 ELF target is buildable today
+  if prl_eq_str(prl_get(s, 9), prl_get(s, 10), "x86_64-linux-elf") == false {
+    return 0 - 13;
+  }
+  if prl_eq_str(prl_get(s, 13), prl_get(s, 14), "elf64-rel") == false {
+    return 0 - 1;
+  }
+  if prl_get(s, 12) != 64 { return 0 - 7; }
+  if prl_is_hex(prl_get(s, 11), 64) == false { return 0 - 7; }
+  let mut kind: i64 = 2;
+  while kind <= 7 {
+    let slen: i64 = prl_spec_sec_len(s, kind);
+    if slen < 0 { return 0 - 1; }
+    if slen > prl_section_cap(kind) { return 0 - 2; }
+    if slen > 0 {
+      if prl_spec_sec_ptr(s, kind) == 0 { return 0 - 1; }
+    }
+    kind = kind + 1;
+  }
+  if prl_get(s, 16) <= 0 { return 0 - 9; }
+  if prl_get(s, 18) <= 0 { return 0 - 9; }
+  if prl_get(s, 20) <= 0 { return 0 - 9; }
+  if prlib_syms_validate(prl_get(s, 17), prl_get(s, 18)) != 0 { return 0 - 8; }
+  if prl_obj_elf_ok(prl_get(s, 19), prl_get(s, 20)) == false { return 0 - 1; }
+  return 0;
+}
+fn prl_meta_len(s: i64) -> i64 {
+  let mut n: i64 = 0;
+  n = n + 4 + prl_dec_len(prl_get(s, 0)) + 1;
+  n = n + 9 + prl_get(s, 8) + 1;
+  n = n + 5 + prl_get(s, 4) + 1;
+  n = n + 11 + prl_get(s, 14) + 1;
+  n = n + 8 + prl_dec_len(prl_get(s, 2)) + 1;
+  let mut kind: i64 = 2;
+  while kind <= 7 {
+    if prl_spec_sec_len(s, kind) > 0 { n = n + 82; }
+    kind = kind + 1;
+  }
+  n = n + 16 + 64 + 1;
+  n = n + 7 + prl_get(s, 10) + 1;
+  n = n + 8 + prl_get(s, 6) + 1;
+  return n;
+}
+// Exact artifact size for this spec, or a negative error code.
+fn prlib_pack_len(s: i64) -> i64 {
+  let v: i64 = prl_spec_validate(s);
+  if v != 0 { return v; }
+  let mut total: i64 = 64 + 32 * prl_spec_count(s) + prl_meta_len(s) + 40;
+  let mut kind: i64 = 2;
+  while kind <= 7 {
+    total = total + prl_spec_sec_len(s, kind);
+    kind = kind + 1;
+  }
+  if total > 16777216 { return 0 - 2; }
+  return total;
+}
+fn prl_put_kv_str(buf: i64, pos: i64, key: &str, vptr: i64, vlen: i64) -> i64 {
+  let mut p: i64 = prl_put_lit(buf, pos, key);
+  p = prl_put_lit(buf, p, "=");
+  let c: i64 = prl_copy(buf, p, vptr, 0, vlen);
+  p = p + vlen;
+  p = prl_put_lit(buf, p, "\n");
+  return p;
+}
+fn prl_put_kv_int(buf: i64, pos: i64, key: &str, v: i64) -> i64 {
+  let mut p: i64 = prl_put_lit(buf, pos, key);
+  p = prl_put_lit(buf, p, "=");
+  p = prl_put_dec(buf, p, v);
+  p = prl_put_lit(buf, p, "\n");
+  return p;
+}
+fn prl_meta_build(s: i64, buf: i64) -> i64 {
+  let mut pos: i64 = 0;
+  pos = prl_put_kv_int(buf, pos, "abi", prl_get(s, 0));
+  pos = prl_put_kv_str(buf, pos, "compiler", prl_get(s, 7), prl_get(s, 8));
+  pos = prl_put_kv_str(buf, pos, "name", prl_get(s, 3), prl_get(s, 4));
+  pos = prl_put_kv_str(buf, pos, "obj_format", prl_get(s, 13), prl_get(s, 14));
+  pos = prl_put_kv_int(buf, pos, "runtime", prl_get(s, 2));
+  let mut kind: i64 = 2;
+  while kind <= 7 {
+    let slen: i64 = prl_spec_sec_len(s, kind);
+    if slen > 0 {
+      pos = prl_put_lit(buf, pos, "section.");
+      unsafe { store8(buf, pos, 48 + kind); }
+      pos = pos + 1;
+      pos = prl_put_lit(buf, pos, ".sha256=");
+      let h: i64 = prlib_sha256_hex(prl_spec_sec_ptr(s, kind), slen,
+        buf + pos);
+      pos = pos + 64;
+      pos = prl_put_lit(buf, pos, "\n");
+    }
+    kind = kind + 1;
+  }
+  pos = prl_put_kv_str(buf, pos, "source_checksum",
+    prl_get(s, 11), prl_get(s, 12));
+  pos = prl_put_kv_str(buf, pos, "target", prl_get(s, 9), prl_get(s, 10));
+  pos = prl_put_kv_str(buf, pos, "version", prl_get(s, 5), prl_get(s, 6));
+  return pos;
+}
+// Pack into out[cap]. Returns artifact length or a negative code.
+// Flags bit0/bit1 are derived from SIG/GENERIC_SRC presence.
+fn prlib_pack(s: i64, out: i64, cap: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let total: i64 = prlib_pack_len(s);
+  if total < 0 { return total; }
+  if cap < total { return 0 - 2; }
+  let count: i64 = prl_spec_count(s);
+  let meta_len: i64 = prl_meta_len(s);
+  let meta: i64 = std_alloc(meta_len + 1);
+  if meta == 0 { return 0 - 1; }
+  let built: i64 = prl_meta_build(s, meta);
+  if built != meta_len { let f: i64 = std_free(meta); return 0 - 7; }
+  let head: i64 = 64 + 32 * count;
+  let mut i: i64 = 0;
+  while i < head {
+    unsafe { store8(out, i, 0); }
+    i = i + 1;
+  }
+  let m1: i64 = prl_put_lit(out, 0, "PRLIB");
+  unsafe {
+    store8(out, 5, 0);
+    store8(out, 6, 1);
+    store8(out, 7, 0);
+  }
+  let w1: i64 = prl_put32(out, 8, 64);
+  let w2: i64 = prl_put32(out, 12, prl_get(s, 0));
+  let w3: i64 = prl_put32(out, 16, count);
+  let mut flags: i64 = 0;
+  if prl_get(s, 26) > 0 { flags = flags + 1; }
+  if prl_get(s, 22) > 0 { flags = flags + 2; }
+  let w4: i64 = prl_put32(out, 20, flags);
+  let w5: i64 = prl_put64(out, 24, total);
+  let mut off: i64 = head;
+  let mut entry: i64 = 0;
+  // META first (kind 1), then kinds 2..7 in order
+  let e0: i64 = 64;
+  let ew1: i64 = prl_put32(out, e0, 1);
+  let ew2: i64 = prl_put64(out, e0 + 8, off);
+  let ew3: i64 = prl_put64(out, e0 + 16, meta_len);
+  let mc: i64 = prl_copy(out, off, meta, 0, meta_len);
+  off = off + meta_len;
+  entry = entry + 1;
+  let mut kind: i64 = 2;
+  while kind <= 7 {
+    let slen: i64 = prl_spec_sec_len(s, kind);
+    if slen > 0 {
+      let e: i64 = 64 + entry * 32;
+      let a1: i64 = prl_put32(out, e, kind);
+      let a2: i64 = prl_put64(out, e + 8, off);
+      let a3: i64 = prl_put64(out, e + 16, slen);
+      let cc: i64 = prl_copy(out, off, prl_spec_sec_ptr(s, kind), 0, slen);
+      off = off + slen;
+      entry = entry + 1;
+    }
+    kind = kind + 1;
+  }
+  let fpos: i64 = total - 40;
+  let fm: i64 = prl_put_lit(out, fpos, "PRLEND");
+  unsafe { store8(out, fpos + 6, 0); store8(out, fpos + 7, 0); }
+  let digest: i64 = prlib_sha256(out, fpos, out + fpos + 8);
+  let fmeta: i64 = std_free(meta);
+  if digest != 0 { return digest; }
+  return total;
+}
+
+// ---- verify / unpack ----
+
+fn prl_header_check(buf: i64, len: i64) -> i64 {
+  if buf == 0 { return 0 - 1; }
+  if len < 64 + 32 + 40 { return 0 - 4; }
+  if len > 16777216 { return 0 - 2; }
+  let mut magic_ok: i64 = 1;
+  unsafe {
+    if load8(buf, 0) != 80 { magic_ok = 0; }
+    if load8(buf, 1) != 82 { magic_ok = 0; }
+    if load8(buf, 2) != 76 { magic_ok = 0; }
+    if load8(buf, 3) != 73 { magic_ok = 0; }
+    if load8(buf, 4) != 66 { magic_ok = 0; }
+    if load8(buf, 5) != 0 { magic_ok = 0; }
+    if load8(buf, 6) != 1 { magic_ok = 0; }
+    if load8(buf, 7) != 0 { magic_ok = 0; }
+  }
+  if magic_ok == 0 { return 0 - 3; }
+  if prl_get32(buf, 8) != 64 { return 0 - 3; }
+  if prl_get32(buf, 12) < 1 { return 0 - 3; }
+  let count: i64 = prl_get32(buf, 16);
+  if count < 1 { return 0 - 6; }
+  if count > 16 { return 0 - 6; }
+  let flags: i64 = prl_get32(buf, 20);
+  if flags > 3 { return 0 - 14; }
+  if prl_get64(buf, 24) != len { return 0 - 4; }
+  let mut i: i64 = 32;
+  while i < 64 {
+    let mut c: i64 = 0;
+    unsafe { c = load8(buf, i); }
+    if c != 0 { return 0 - 14; }
+    i = i + 1;
+  }
+  if 64 + 32 * count + 40 > len { return 0 - 4; }
+  return 0;
+}
+fn prl_entry_kind(buf: i64, i: i64) -> i64 {
+  return prl_get32(buf, 64 + i * 32);
+}
+fn prl_entry_off(buf: i64, i: i64) -> i64 {
+  return prl_get64(buf, 64 + i * 32 + 8);
+}
+fn prl_entry_len(buf: i64, i: i64) -> i64 {
+  return prl_get64(buf, 64 + i * 32 + 16);
+}
+// Section offset/length, or -1 if absent/invalid header.
+// Callers should prlib_verify first; these only re-check the header.
+fn prlib_section_off(buf: i64, len: i64, kind: i64) -> i64 {
+  if prl_header_check(buf, len) != 0 { return 0 - 1; }
+  let count: i64 = prl_get32(buf, 16);
+  let mut i: i64 = 0;
+  while i < count {
+    if prl_entry_kind(buf, i) == kind { return prl_entry_off(buf, i); }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+fn prlib_section_len(buf: i64, len: i64, kind: i64) -> i64 {
+  if prl_header_check(buf, len) != 0 { return 0 - 1; }
+  let count: i64 = prl_get32(buf, 16);
+  let mut i: i64 = 0;
+  while i < count {
+    if prl_entry_kind(buf, i) == kind { return prl_entry_len(buf, i); }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+fn prlib_abi(buf: i64, len: i64) -> i64 {
+  if prl_header_check(buf, len) != 0 { return 0 - 1; }
+  return prl_get32(buf, 12);
+}
+fn prlib_flags(buf: i64, len: i64) -> i64 {
+  if prl_header_check(buf, len) != 0 { return 0 - 1; }
+  return prl_get32(buf, 20);
+}
+// Find META key; stores value offset (into buf) in slot[0],
+// returns value length or -1.
+fn prl_meta_find(buf: i64, len: i64, key: &str, slot: i64) -> i64 {
+  let moff: i64 = prlib_section_off(buf, len, 1);
+  let mlen: i64 = prlib_section_len(buf, len, 1);
+  if moff < 0 { return 0 - 1; }
+  let mut kp: i64 = 0;
+  unsafe { kp = str_ptr(key); }
+  let mut pos: i64 = 0;
+  while pos < mlen {
+    let mut lend: i64 = pos;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if lend >= mlen { go = 0; }
+      if go == 1 {
+        let mut c: i64 = 0;
+        unsafe { c = load8(buf, moff + lend); }
+        if c == 10 { go = 0; }
+        if go == 1 { lend = lend + 1; }
+      }
+    }
+    let mut eq: i64 = 0 - 1;
+    let mut i: i64 = pos;
+    while i < lend {
+      let mut c2: i64 = 0;
+      unsafe { c2 = load8(buf, moff + i); }
+      if c2 == 61 { if eq < 0 { eq = i; } }
+      i = i + 1;
+    }
+    if eq > pos {
+      if eq - pos == key.len() {
+        if prl_eq(buf, moff + pos, kp, 0, key.len()) == true {
+          unsafe { store64(slot, 0, moff + eq + 1); }
+          return lend - eq - 1;
+        }
+      }
+    }
+    pos = lend + 1;
+  }
+  return 0 - 1;
+}
+// Copy a META value (no NUL) to out. Returns length or -1/-2.
+fn prlib_meta_get(buf: i64, len: i64, key: &str, out: i64, cap: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let slot: i64 = std_alloc(8);
+  if slot == 0 { return 0 - 1; }
+  let vlen: i64 = prl_meta_find(buf, len, key, slot);
+  if vlen < 0 { let f: i64 = std_free(slot); return 0 - 1; }
+  if vlen > cap { let f2: i64 = std_free(slot); return 0 - 2; }
+  let mut voff: i64 = 0;
+  unsafe { voff = load64(slot, 0); }
+  let c: i64 = prl_copy(out, 0, buf, voff, vlen);
+  let f3: i64 = std_free(slot);
+  return vlen;
+}
+fn prl_meta_key_known(ptr: i64, len: i64) -> bool {
+  if prl_eq_str(ptr, len, "abi") == true { return true; }
+  if prl_eq_str(ptr, len, "compiler") == true { return true; }
+  if prl_eq_str(ptr, len, "name") == true { return true; }
+  if prl_eq_str(ptr, len, "obj_format") == true { return true; }
+  if prl_eq_str(ptr, len, "runtime") == true { return true; }
+  if prl_eq_str(ptr, len, "source_checksum") == true { return true; }
+  if prl_eq_str(ptr, len, "target") == true { return true; }
+  if prl_eq_str(ptr, len, "version") == true { return true; }
+  if len == 16 {
+    if prl_eq_str(ptr, 8, "section.") == true {
+      let mut d: i64 = 0;
+      unsafe { d = load8(ptr, 8); }
+      if d >= 50 { if d <= 55 {
+        if prl_eq_str(ptr + 9, 7, ".sha256") == true { return true; }
+      } }
+    }
+  }
+  return false;
+}
+fn prl_meta_check(buf: i64, len: i64) -> i64 {
+  let moff: i64 = prlib_section_off(buf, len, 1);
+  let mlen: i64 = prlib_section_len(buf, len, 1);
+  if moff < 0 { return 0 - 9; }
+  if mlen <= 0 { return 0 - 7; }
+  // line shape, known keys, no duplicates, sorted keys
+  let mut pos: i64 = 0;
+  let mut prev_off: i64 = 0;
+  let mut prev_len: i64 = 0;
+  let mut lines: i64 = 0;
+  while pos < mlen {
+    let mut lend: i64 = pos;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if lend >= mlen { go = 0; }
+      if go == 1 {
+        let mut c: i64 = 0;
+        unsafe { c = load8(buf, moff + lend); }
+        if c == 10 { go = 0; }
+        if go == 1 { lend = lend + 1; }
+      }
+    }
+    if lend >= mlen { return 0 - 7; }
+    let mut eq: i64 = 0 - 1;
+    let mut i: i64 = pos;
+    while i < lend {
+      let mut c2: i64 = 0;
+      unsafe { c2 = load8(buf, moff + i); }
+      if c2 < 32 { return 0 - 7; }
+      if c2 == 127 { return 0 - 7; }
+      if c2 == 61 { if eq < 0 { eq = i; } }
+      i = i + 1;
+    }
+    if eq <= pos { return 0 - 7; }
+    if eq + 1 >= lend { return 0 - 7; }
+    let klen: i64 = eq - pos;
+    if prl_meta_key_known(buf + moff + pos, klen) == false {
+      return 0 - 7;
+    }
+    if lines > 0 {
+      let cmp: i64 = prl_cmp2(buf + moff + prev_off, prev_len,
+        buf + moff + pos, klen);
+      if cmp >= 0 { return 0 - 7; }
+    }
+    prev_off = pos;
+    prev_len = klen;
+    lines = lines + 1;
+    pos = lend + 1;
+  }
+  if pos != mlen { return 0 - 7; }
+  // required keys + cross-checks
+  let slot: i64 = std_alloc(8);
+  if slot == 0 { return 0 - 1; }
+  let mut rc: i64 = 0;
+  let abi_len: i64 = prl_meta_find(buf, len, "abi", slot);
+  if abi_len < 0 { rc = 0 - 7; }
+  if rc == 0 {
+    let mut voff: i64 = 0;
+    unsafe { voff = load64(slot, 0); }
+    if prl_parse_dec(buf + voff, abi_len) != prl_get32(buf, 12) {
+      rc = 0 - 7;
+    }
+  }
+  if rc == 0 {
+    let rt_len: i64 = prl_meta_find(buf, len, "runtime", slot);
+    if rt_len < 0 { rc = 0 - 7; }
+    if rc == 0 {
+      let mut voff2: i64 = 0;
+      unsafe { voff2 = load64(slot, 0); }
+      if prl_parse_dec(buf + voff2, rt_len) < 1 { rc = 0 - 7; }
+    }
+  }
+  let keys: i64 = std_alloc(64);
+  if rc == 0 {
+    if prl_meta_find(buf, len, "compiler", slot) < 0 { rc = 0 - 7; }
+  }
+  if rc == 0 {
+    if prl_meta_find(buf, len, "name", slot) < 0 { rc = 0 - 7; }
+  }
+  if rc == 0 {
+    if prl_meta_find(buf, len, "version", slot) < 0 { rc = 0 - 7; }
+  }
+  if rc == 0 {
+    let of_len: i64 = prl_meta_find(buf, len, "obj_format", slot);
+    if of_len < 0 { rc = 0 - 7; }
+    if rc == 0 {
+      let mut voff3: i64 = 0;
+      unsafe { voff3 = load64(slot, 0); }
+      if prl_eq_str(buf + voff3, of_len, "elf64-rel") == false {
+        rc = 0 - 7;
+      }
+    }
+  }
+  if rc == 0 {
+    let tg_len: i64 = prl_meta_find(buf, len, "target", slot);
+    if tg_len < 0 { rc = 0 - 7; }
+    if rc == 0 {
+      let mut voff4: i64 = 0;
+      unsafe { voff4 = load64(slot, 0); }
+      if prl_target_known_ptr(buf + voff4, tg_len) == false {
+        rc = 0 - 13;
+      }
+    }
+  }
+  if rc == 0 {
+    let sc_len: i64 = prl_meta_find(buf, len, "source_checksum", slot);
+    if sc_len != 64 { rc = 0 - 7; }
+    if rc == 0 {
+      let mut voff5: i64 = 0;
+      unsafe { voff5 = load64(slot, 0); }
+      if prl_is_hex(buf + voff5, 64) == false { rc = 0 - 7; }
+    }
+  }
+  // per-section checksums: present iff section present, must match
+  if rc == 0 {
+    let hexbuf: i64 = std_alloc(80);
+    let mut kind: i64 = 2;
+    while kind <= 7 {
+      if rc == 0 {
+        let koff: i64 = prl_put_lit(keys, 0, "section.");
+        unsafe { store8(keys, 8, 48 + kind); }
+        let k2: i64 = prl_put_lit(keys, 9, ".sha256");
+        unsafe { store8(keys, 16, 0); }
+        // find by scanning META for this exact key text
+        let slen: i64 = prlib_section_len(buf, len, kind);
+        let mut found_len: i64 = 0 - 1;
+        let mut found_off: i64 = 0;
+        let mut p2: i64 = 0;
+        while p2 < mlen {
+          let mut lend2: i64 = p2;
+          let mut go2: i64 = 1;
+          while go2 == 1 {
+            if lend2 >= mlen { go2 = 0; }
+            if go2 == 1 {
+              let mut c3: i64 = 0;
+              unsafe { c3 = load8(buf, moff + lend2); }
+              if c3 == 10 { go2 = 0; }
+              if go2 == 1 { lend2 = lend2 + 1; }
+            }
+          }
+          if lend2 - p2 > 17 {
+            if prl_eq(buf, moff + p2, keys, 0, 16) == true {
+              let mut eqc: i64 = 0;
+              unsafe { eqc = load8(buf, moff + p2 + 16); }
+              if eqc == 61 {
+                found_off = moff + p2 + 17;
+                found_len = lend2 - p2 - 17;
+              }
+            }
+          }
+          p2 = lend2 + 1;
+        }
+        if slen > 0 {
+          if found_len != 64 { rc = 0 - 7; }
+          if rc == 0 {
+            let soff: i64 = prlib_section_off(buf, len, kind);
+            let h: i64 = prlib_sha256_hex(buf + soff, slen, hexbuf);
+            if prl_eq(buf, found_off, hexbuf, 0, 64) == false {
+              rc = 0 - 5;
+            }
+          }
+        }
+        if slen <= 0 {
+          if found_len >= 0 { rc = 0 - 7; }
+        }
+      }
+      kind = kind + 1;
+    }
+    let fh: i64 = std_free(hexbuf);
+  }
+  let fk: i64 = std_free(keys);
+  let fs: i64 = std_free(slot);
+  return rc;
+}
+// Full structural + checksum verification. Parses bytes only;
+// never executes or loads anything. Returns 0 or a negative code.
+fn prlib_verify(buf: i64, len: i64) -> i64 {
+  let hc: i64 = prl_header_check(buf, len);
+  if hc != 0 { return hc; }
+  let count: i64 = prl_get32(buf, 16);
+  let table_end: i64 = 64 + 32 * count;
+  let body_end: i64 = len - 40;
+  // footer magic + whole-file checksum first: nothing is trusted
+  // until this passes
+  let mut fmagic: i64 = 1;
+  unsafe {
+    if load8(buf, body_end) != 80 { fmagic = 0; }
+    if load8(buf, body_end + 1) != 82 { fmagic = 0; }
+    if load8(buf, body_end + 2) != 76 { fmagic = 0; }
+    if load8(buf, body_end + 3) != 69 { fmagic = 0; }
+    if load8(buf, body_end + 4) != 78 { fmagic = 0; }
+    if load8(buf, body_end + 5) != 68 { fmagic = 0; }
+    if load8(buf, body_end + 6) != 0 { fmagic = 0; }
+    if load8(buf, body_end + 7) != 0 { fmagic = 0; }
+  }
+  if fmagic == 0 { return 0 - 3; }
+  let digest: i64 = std_alloc(32);
+  if digest == 0 { return 0 - 1; }
+  let drc: i64 = prlib_sha256(buf, body_end, digest);
+  let mut digest_ok: i64 = 0;
+  if drc == 0 {
+    if prl_eq(digest, 0, buf, body_end + 8, 32) == true {
+      digest_ok = 1;
+    }
+  }
+  let fd: i64 = std_free(digest);
+  if digest_ok == 0 { return 0 - 5; }
+  // section table
+  let mut prev_kind: i64 = 0;
+  let mut present: i64 = 0;
+  let mut i: i64 = 0;
+  while i < count {
+    let kind: i64 = prl_entry_kind(buf, i);
+    if kind < 1 { return 0 - 6; }
+    if kind > 7 { return 0 - 6; }
+    if kind <= prev_kind { return 0 - 6; }
+    prev_kind = kind;
+    present = present + prl_pow2(kind);
+    if prl_get32(buf, 64 + i * 32 + 4) != 0 { return 0 - 14; }
+    if prl_get64(buf, 64 + i * 32 + 24) != 0 { return 0 - 14; }
+    let off: i64 = prl_entry_off(buf, i);
+    let slen: i64 = prl_entry_len(buf, i);
+    if slen <= 0 { return 0 - 6; }
+    if slen > prl_section_cap(kind) { return 0 - 2; }
+    if off < table_end { return 0 - 4; }
+    if off > body_end { return 0 - 4; }
+    if slen > body_end - off { return 0 - 4; }
+    let mut j: i64 = 0;
+    while j < i {
+      let ooff: i64 = prl_entry_off(buf, j);
+      let olen: i64 = prl_entry_len(buf, j);
+      if off < ooff + olen {
+        if ooff < off + slen { return 0 - 6; }
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  // required META/IFACE/SYMS/OBJ: bits 1,2,3,4 -> 2+4+8+16=30
+  if present % 32 != 30 { return 0 - 9; }
+  let flags: i64 = prl_get32(buf, 20);
+  let mut want_flags: i64 = 0;
+  if present / 128 % 2 == 1 { want_flags = want_flags + 1; }
+  if present / 32 % 2 == 1 { want_flags = want_flags + 2; }
+  if flags != want_flags { return 0 - 14; }
+  let mc: i64 = prl_meta_check(buf, len);
+  if mc != 0 { return mc; }
+  let syms_off: i64 = prlib_section_off(buf, len, 3);
+  let syms_len: i64 = prlib_section_len(buf, len, 3);
+  if prlib_syms_validate(buf + syms_off, syms_len) != 0 {
+    return 0 - 8;
+  }
+  let obj_off: i64 = prlib_section_off(buf, len, 4);
+  let obj_len: i64 = prlib_section_len(buf, len, 4);
+  if prl_obj_elf_ok(buf + obj_off, obj_len) == false { return 0 - 1; }
+  return 0;
+}
+// Selection check: verify, then exact ABI + target match.
+// 0 = selectable, -10 ABI, -11 target, else verify's code.
+fn prlib_check(buf: i64, len: i64, want_abi: i64, want_target: &str) -> i64 {
+  let v: i64 = prlib_verify(buf, len);
+  if v != 0 { return v; }
+  if prl_get32(buf, 12) != want_abi { return 0 - 10; }
+  let slot: i64 = std_alloc(8);
+  if slot == 0 { return 0 - 1; }
+  let tg_len: i64 = prl_meta_find(buf, len, "target", slot);
+  let mut voff: i64 = 0;
+  unsafe { voff = load64(slot, 0); }
+  let f: i64 = std_free(slot);
+  if tg_len != want_target.len() { return 0 - 11; }
+  let mut wp: i64 = 0;
+  unsafe { wp = str_ptr(want_target); }
+  if prl_eq(buf, voff, wp, 0, tg_len) == false { return 0 - 11; }
+  return 0;
+}
+// Strict-mode compiler-version check. 0 or -12 (or verify code).
+fn prlib_check_compiler(buf: i64, len: i64, want: &str) -> i64 {
+  let v: i64 = prlib_verify(buf, len);
+  if v != 0 { return v; }
+  let slot: i64 = std_alloc(8);
+  if slot == 0 { return 0 - 1; }
+  let c_len: i64 = prl_meta_find(buf, len, "compiler", slot);
+  let mut voff: i64 = 0;
+  unsafe { voff = load64(slot, 0); }
+  let f: i64 = std_free(slot);
+  if c_len != want.len() { return 0 - 12; }
+  let mut wp: i64 = 0;
+  unsafe { wp = str_ptr(want); }
+  if prl_eq(buf, voff, wp, 0, c_len) == false { return 0 - 12; }
+  return 0;
+}
+// Verify, then copy one section body out. Returns length or
+// a negative code (-1 absent, -2 capacity, else verify's code).
+fn prlib_unpack_section(buf: i64, len: i64, kind: i64, out: i64, cap: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let v: i64 = prlib_verify(buf, len);
+  if v != 0 { return v; }
+  let off: i64 = prlib_section_off(buf, len, kind);
+  let slen: i64 = prlib_section_len(buf, len, kind);
+  if off < 0 { return 0 - 1; }
+  if slen > cap { return 0 - 2; }
+  let c: i64 = prl_copy(out, 0, buf, off, slen);
+  return slen;
+}
+// ---- symbol accessors on a verified artifact ----
+fn prl_sym_record_off(buf: i64, len: i64, idx: i64) -> i64 {
+  let soff: i64 = prlib_section_off(buf, len, 3);
+  let slen: i64 = prlib_section_len(buf, len, 3);
+  if soff < 0 { return 0 - 1; }
+  if idx < 0 { return 0 - 1; }
+  let count: i64 = prl_get32(buf, soff);
+  if idx >= count { return 0 - 1; }
+  let mut pos: i64 = soff + 4;
+  let mut i: i64 = 0;
+  while i < idx {
+    let name_len: i64 = prl_get16(buf, pos);
+    pos = pos + 2 + name_len;
+    let mangled_len: i64 = prl_get16(buf, pos);
+    pos = pos + 2 + mangled_len + 1;
+    let sig_len: i64 = prl_get16(buf, pos);
+    pos = pos + 2 + sig_len + 16;
+    i = i + 1;
+  }
+  return pos;
+}
+fn prlib_sym_count(buf: i64, len: i64) -> i64 {
+  let soff: i64 = prlib_section_off(buf, len, 3);
+  if soff < 0 { return 0 - 1; }
+  return prl_get32(buf, soff);
+}
+fn prlib_sym_kind(buf: i64, len: i64, idx: i64) -> i64 {
+  let rec: i64 = prl_sym_record_off(buf, len, idx);
+  if rec < 0 { return 0 - 1; }
+  let name_len: i64 = prl_get16(buf, rec);
+  let mut pos: i64 = rec + 2 + name_len;
+  let mangled_len: i64 = prl_get16(buf, pos);
+  pos = pos + 2 + mangled_len;
+  unsafe { return load8(buf, pos); }
+}
+fn prlib_sym_name(buf: i64, len: i64, idx: i64, out: i64, cap: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let rec: i64 = prl_sym_record_off(buf, len, idx);
+  if rec < 0 { return 0 - 1; }
+  let name_len: i64 = prl_get16(buf, rec);
+  if name_len > cap { return 0 - 2; }
+  let c: i64 = prl_copy(out, 0, buf, rec + 2, name_len);
+  return name_len;
+}
+fn prlib_sym_mangled(buf: i64, len: i64, idx: i64, out: i64, cap: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let rec: i64 = prl_sym_record_off(buf, len, idx);
+  if rec < 0 { return 0 - 1; }
+  let name_len: i64 = prl_get16(buf, rec);
+  let pos: i64 = rec + 2 + name_len;
+  let mangled_len: i64 = prl_get16(buf, pos);
+  if mangled_len > cap { return 0 - 2; }
+  let c: i64 = prl_copy(out, 0, buf, pos + 2, mangled_len);
+  return mangled_len;
+}
+fn prlib_sym_sig_text(buf: i64, len: i64, idx: i64, out: i64, cap: i64) -> i64 {
+  if out == 0 { return 0 - 1; }
+  let rec: i64 = prl_sym_record_off(buf, len, idx);
+  if rec < 0 { return 0 - 1; }
+  let name_len: i64 = prl_get16(buf, rec);
+  let mut pos: i64 = rec + 2 + name_len;
+  let mangled_len: i64 = prl_get16(buf, pos);
+  pos = pos + 2 + mangled_len + 1;
+  let sig_len: i64 = prl_get16(buf, pos);
+  if sig_len > cap { return 0 - 2; }
+  let c: i64 = prl_copy(out, 0, buf, pos + 2, sig_len);
+  return sig_len;
+}
+fn prlib_sym_size(buf: i64, len: i64, idx: i64) -> i64 {
+  let rec: i64 = prl_sym_record_off(buf, len, idx);
+  if rec < 0 { return 0 - 1; }
+  let name_len: i64 = prl_get16(buf, rec);
+  let mut pos: i64 = rec + 2 + name_len;
+  let mangled_len: i64 = prl_get16(buf, pos);
+  pos = pos + 2 + mangled_len + 1;
+  let sig_len: i64 = prl_get16(buf, pos);
+  pos = pos + 2 + sig_len;
+  return prl_get64(buf, pos);
+}
+fn prlib_sym_align(buf: i64, len: i64, idx: i64) -> i64 {
+  let rec: i64 = prl_sym_record_off(buf, len, idx);
+  if rec < 0 { return 0 - 1; }
+  let name_len: i64 = prl_get16(buf, rec);
+  let mut pos: i64 = rec + 2 + name_len;
+  let mangled_len: i64 = prl_get16(buf, pos);
+  pos = pos + 2 + mangled_len + 1;
+  let sig_len: i64 = prl_get16(buf, pos);
+  pos = pos + 2 + sig_len + 8;
+  return prl_get64(buf, pos);
+}

@@ -1,0 +1,2740 @@
+use tls_x509;
+// Pirbaba std: TLS X.509 revocation / extensions / client-cert
+// helpers (step50 slice). Builds on std/tls_x509.prr (tx49_*)
+// and std/tls_crypto.prr (tc49_*); caller tc49_init's the ctx
+// first and may tx49_set_now to pin validation time.
+//
+// ctx: same ctx as tls49 (tls49_ctx_size = 1343488). This
+// file uses scratch ctx[1282176..1298560), the free tail above
+// tls_core's CA-DER buffer, so tx50_ctx_size() = 1298560 is
+// the minimum ctx. No allocation, no globals, not reentrant
+// on one ctx. All cert/record parsing reuses tx49 TLV, time,
+// name, SPKI, signature-algorithm and signature-verify code,
+// but scans certificates itself (tx50_cert_fields) instead of
+// tx49_parse_cert, so certs carrying nameConstraints or other
+// extensions tx49 rejects can still be inspected here. That
+// also means these helpers do NOT replace tx49_verify_chain:
+// chain trust, hostname, BC/KU/EKU/pathlen policy for server
+// chains stays there. Extraction helpers only walk TLVs.
+//
+// Setters (6-argument limit, mirroring tx49_set_host):
+//   tx50_init(ctx) -> 1. Clears tx50 scratch.
+//   tx50_set_issuer(ctx, cert, cert_len) -> 1. Issuer (CA)
+//     cert whose subject/key anchor OCSP + CRL checks.
+//   tx50_set_serial(ctx, serial, serial_len) -> 1. Target
+//     serial as DER INTEGER content bytes (minimal, <= 32B).
+//   tx50_set_max_age(ctx, seconds) -> 1. Max age for OCSP /
+//     CRL without nextUpdate; 0 (default) means 604800 (7d).
+//
+// Revocation:
+//   tx50_ocsp_verify(ctx, resp, resp_len, signer, signer_len,
+//     out) -> 1 good, 2 revoked, 3 unknown, 0 invalid.
+//     Needs set_issuer + set_serial. signer may be 0/0: then
+//     the first embedded BasicOCSPResponse cert is used, else
+//     the issuer cert itself. A non-issuer signer must be
+//     issued by the issuer, valid now, EKU id-kp-OCSPSigning
+//     present, not CA:TRUE, KU digitalSignature if KU present.
+//     Checks: responseStatus successful, id-pkix-ocsp-basic,
+//     responderID byName/byKey matches signer, exactly one
+//     SingleResponse whose CertID matches issuer name/key hash
+//     (SHA-1/256/384/512) and the set serial, signature over
+//     tbsResponseData (RSA/PSS/ECDSA as tx49), thisUpdate not
+//     >300s in future, nextUpdate (if present) not passed
+//     (300s skew), else thisUpdate within max_age.
+//     out >= 8 qwords: 0 status, 1 thisUpdate, 2 nextUpdate
+//     (-1 absent), 3 producedAt, 4 revocationTime (-1),
+//     5 revocationReason (-1), 6 responder kind (1 byName,
+//     2 byKey), 7 SingleResponse count.
+//   tx50_crl_verify(ctx, crl, crl_len, out) -> 1 verified and
+//     fresh, 2 signature/issuer verified but stale or not yet
+//     valid (do not use), 0 invalid. Needs set_issuer.
+//     out >= 6 qwords: 0 thisUpdate, 1 nextUpdate (-1),
+//     2 revoked-entry count, 3 version (1 if absent),
+//     4/5 unused here (filled by tx50_crl_check).
+//   tx50_crl_lookup(ctx, crl, crl_len, serial, serial_len,
+//     out) -> 1 listed, 0 not listed, -1 parse error. Does
+//     NOT verify the CRL signature; call tx50_crl_verify or
+//     tx50_crl_check first. out[4]=revocationTime,
+//     out[5]=reasonCode (-1 absent).
+//   tx50_crl_check(ctx, crl, crl_len, serial, serial_len,
+//     out) -> 1 revoked, 2 not listed on a fresh verified
+//     CRL, 0 invalid/stale. out as crl_verify + lookup.
+//
+// Extensions / names (out qwords point into the cert):
+//   tx50_ext_find(ctx, cert, cert_len, oid, oid_len, out)
+//     -> 1 found, 0 absent, -1 malformed/duplicate. oid is
+//     OID content bytes (<= 14). out: 0 value ptr, 1 value
+//     len (OCTET STRING content), 2 critical flag.
+//   tx50_aia_url(ctx, cert, cert_len, which, out) -> 1/0.
+//     which 1 = OCSP, 2 = caIssuers; first URI. out: ptr,len.
+//   tx50_aia_count(ctx, cert, cert_len, which) -> count or -1.
+//   tx50_crldp_url(ctx, cert, cert_len, index, out) -> 1/0.
+//     index-th fullName URI in CRLDistributionPoints.
+//   tx50_crldp_count(ctx, cert, cert_len) -> count or -1.
+//   tx50_san_match(ctx, leaf, leaf_len, host, host_len) -> 1/0.
+//     DNS (case-insensitive, single-label wildcard), IPv4 and
+//     IPv6 literal (brackets optional, zone ids rejected)
+//     against SAN dNSName / iPAddress. No CN fallback.
+//   tx50_ipv6_parse(ctx, text, text_len, out16) -> 1/0.
+//   tx50_nc_check_name(ctx, issuer, issuer_len, name,
+//     name_len, kind) -> 1 allowed, 0 denied/invalid. kind
+//     1 DNS text, 2 IPv4 text, 3 IPv6 text. Enforces the
+//     issuer cert's nameConstraints permitted/excluded DNS
+//     and IP subtrees; no NC extension means allowed.
+//   tx50_nc_check_leaf(ctx, leaf, leaf_len, issuer,
+//     issuer_len) -> 1/0. Every SAN dNSName/iPAddress of leaf
+//     against issuer NC. Fail-closed: NC present + no SAN, or
+//     SAN types other than DNS/IP, is denied (directoryName /
+//     email / URI constraints are not enforced, see limits).
+//
+// Client certificates:
+//   tx50_set_out_cap(ctx, out_cap) -> 1, then
+//   tx50_chain_order(ctx, pool, pool_len, leaf, leaf_len, out)
+//     -> bytes written (leaf first, then issuers
+//     found in the unordered concatenated-DER pool by
+//     issuer/subject name + signature) or 0. Pool <= 16 certs,
+//     unparseable pool certs are skipped, greedy first match
+//     (no backtracking over cross-signed alternatives).
+//     tx50_chain_count(ctx) / tx50_chain_complete(ctx) report
+//     certs written and whether the last is self-signed.
+//   tx50_pick_client_cert(ctx, pool, pool_len, names,
+//     names_len) -> index or -1. First pool cert valid now,
+//     EKU clientAuth/anyEKU or no EKU, KU digitalSignature if
+//     present, whose issuer or subject Name is in names
+//     (concatenated DER Name SEQUENCEs, as in a TLS
+//     CertificateRequest certificate_authorities list).
+//   tx50_key_parse(ctx, buf, buf_len, out) -> type or 0:
+//     1 RSA, 2 EC P-256, 3 EC P-384. Accepts DER or PEM
+//     PKCS#8 (PRIVATE KEY), SEC1 EC (EC PRIVATE KEY) and
+//     PKCS#1 RSA (RSA PRIVATE KEY). Encrypted keys rejected.
+//     out >= 8192B recommended (min 64 + 3*1024): qwords
+//     0 type, 1 modulus/scalar len, 2 exponent len (RSA),
+//     3 private-exponent len (RSA), 4 curve (256/384 or 0);
+//     bytes at out+64: RSA modulus||exponent||d (leading
+//     zero stripped) or EC scalar left-padded to curve size.
+//     RSA CRT primes are not exported (d-only signing).
+//   tx50_cert_der_first(ctx, buf, buf_len, out, out_cap)
+//     -> DER length copied or 0. First cert of a PEM bundle
+//     or first DER cert of a concatenated DER buffer.
+//   tx50_cert_der_at(ctx, buf, buf_len, index, out, out_cap)
+//     -> same for the index-th cert (PEM or DER).
+//
+// Limits / honest gaps: no OCSP request building, no nonce
+// binding (a critical nonce/response extension is rejected,
+// non-critical ones ignored), no delta CRLs, no indirect
+// CRLs (certificateIssuer entry extension rejected), no
+// issuing-distribution-point scope enforcement (rejected if
+// present), any critical CRL/OCSP extension is rejected.
+// Name constraints: DNS/IP only, minimum must be 0/absent
+// and maximum absent, other GeneralName subtree types are
+// ignored for the name kind being checked (a permitted set
+// with no subtree of that kind denies the name). Times are
+// tx49 times (Z suffix only). Keys: RSA 2048..8192, EC
+// P-256/P-384 only, no Ed25519/DSA, no encrypted PEM.
+
+// ---- scratch -------------------------------------------------
+unsafe fn tx50_base(ctx: i64) -> i64 { return ctx + 1282176; }
+unsafe fn tx50_ctx_size() -> i64 { return 1298560; }
+unsafe fn tx50_hg(ctx: i64, f: i64) -> i64 {
+  return load64(tx50_base(ctx), f);
+}
+unsafe fn tx50_hs(ctx: i64, f: i64, v: i64) -> i64 {
+  store64(tx50_base(ctx), f, v);
+  return v;
+}
+// scratch qwords: 0 issuer ptr, 1 issuer len, 2 serial ptr,
+// 3 serial len, 4 max_age, 5 chain count, 6 chain complete,
+// 7 tmp ptr, 8 tmp len, 9 tmp2 ptr, 10 tmp2 len,
+// 11 key label kind, 16..31 pool ptrs, 32..47 pool lens,
+// 48..63 used flags / groups, 64..79 ipv6 groups,
+// 80..111 seen-OID packs. Byte buffers: +1024 hash A (128B),
+// +1152 hash B, +1280 ip bytes (32B), +2048 SHA-1 W/state,
+// +4096 PEM decode (8192B).
+unsafe fn tx50_init(ctx: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < 16 {
+    let s: i64 = tx50_hs(ctx, i, 0);
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn tx50_set_issuer(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if cert == 0 { return 0; }
+  if cert_len < 1 { return 0; }
+  let a: i64 = tx50_hs(ctx, 0, cert);
+  let b: i64 = tx50_hs(ctx, 1, cert_len);
+  return 1;
+}
+unsafe fn tx50_set_serial(ctx: i64, serial: i64, serial_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if serial == 0 { return 0; }
+  if serial_len < 1 { return 0; }
+  if serial_len > 32 { return 0; }
+  if tx49_int_minimal(serial, serial_len) == 0 { return 0; }
+  let a: i64 = tx50_hs(ctx, 2, serial);
+  let b: i64 = tx50_hs(ctx, 3, serial_len);
+  return 1;
+}
+unsafe fn tx50_set_max_age(ctx: i64, seconds: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if seconds < 0 { return 0; }
+  let a: i64 = tx50_hs(ctx, 4, seconds);
+  return 1;
+}
+unsafe fn tx50_max_age(ctx: i64) -> i64 {
+  let v: i64 = tx50_hg(ctx, 4);
+  if v == 0 { return 604800; }
+  return v;
+}
+
+// ---- SHA-1 (CertID / responderID hashes; tc49 has none) ----
+unsafe fn tx50_sha1_block(ctx: i64, block: i64) -> i64 {
+  let w: i64 = tx50_base(ctx) + 2048;
+  let mut i: i64 = 0;
+  while i < 16 {
+    let v: i64 = load8(block, i * 4) * 16777216
+      + load8(block, i * 4 + 1) * 65536
+      + load8(block, i * 4 + 2) * 256 + load8(block, i * 4 + 3);
+    store64(w, i, v);
+    i = i + 1;
+  }
+  while i < 80 {
+    let x: i64 = tc49_xor32(ctx, load64(w, i - 3),
+                             load64(w, i - 8));
+    let y: i64 = tc49_xor32(ctx, load64(w, i - 14),
+                             load64(w, i - 16));
+    store64(w, i, tc49_rotl32(ctx, tc49_xor32(ctx, x, y), 1));
+    i = i + 1;
+  }
+  let st: i64 = tx50_base(ctx) + 2752;
+  let mut a: i64 = load64(st, 0);
+  let mut b: i64 = load64(st, 1);
+  let mut c: i64 = load64(st, 2);
+  let mut d: i64 = load64(st, 3);
+  let mut e: i64 = load64(st, 4);
+  i = 0;
+  while i < 80 {
+    let mut f: i64 = 0;
+    let mut k: i64 = 0;
+    if i < 20 {
+      f = tc49_xor32(ctx, d,
+                      tc49_and32(ctx, b, tc49_xor32(ctx, c, d)));
+      k = 1518500249;
+    }
+    if i >= 20 {
+      if i < 40 {
+        f = tc49_xor32(ctx, tc49_xor32(ctx, b, c), d);
+        k = 1859775393;
+      }
+    }
+    if i >= 40 {
+      if i < 60 {
+        f = tc49_xor32(ctx,
+                tc49_and32(ctx, b, c),
+                tc49_and32(ctx, d, tc49_xor32(ctx, b, c)));
+        k = 2400959708;
+      }
+    }
+    if i >= 60 {
+      f = tc49_xor32(ctx, tc49_xor32(ctx, b, c), d);
+      k = 3395469782;
+    }
+    let tmp: i64 = (tc49_rotl32(ctx, a, 5) + f + e + k
+                    + load64(w, i)) % 4294967296;
+    e = d;
+    d = c;
+    c = tc49_rotl32(ctx, b, 30);
+    b = a;
+    a = tmp;
+    i = i + 1;
+  }
+  store64(st, 0, (load64(st, 0) + a) % 4294967296);
+  store64(st, 1, (load64(st, 1) + b) % 4294967296);
+  store64(st, 2, (load64(st, 2) + c) % 4294967296);
+  store64(st, 3, (load64(st, 3) + d) % 4294967296);
+  store64(st, 4, (load64(st, 4) + e) % 4294967296);
+  return 1;
+}
+unsafe fn tx50_sha1(ctx: i64, buf: i64, len: i64, out: i64) -> i64 {
+  let st: i64 = tx50_base(ctx) + 2752;
+  store64(st, 0, 1732584193);
+  store64(st, 1, 4023233417);
+  store64(st, 2, 2562383102);
+  store64(st, 3, 271733878);
+  store64(st, 4, 3285377520);
+  let mut off: i64 = 0;
+  while len - off >= 64 {
+    let r: i64 = tx50_sha1_block(ctx, buf + off);
+    off = off + 64;
+  }
+  let tail: i64 = tx50_base(ctx) + 2816;
+  let rem: i64 = len - off;
+  let mut i: i64 = 0;
+  while i < 128 {
+    store8(tail, i, 0);
+    i = i + 1;
+  }
+  if rem > 0 {
+    let c: i64 = memcpy(tail, buf + off, rem);
+  }
+  store8(tail, rem, 128);
+  let mut blocks: i64 = 1;
+  if rem >= 56 { blocks = 2; }
+  let bits: i64 = len * 8;
+  i = 0;
+  while i < 8 {
+    store8(tail, blocks * 64 - 8 + i,
+           bits / tc49_pow2(ctx, 56 - i * 8) % 256);
+    i = i + 1;
+  }
+  let r1: i64 = tx50_sha1_block(ctx, tail);
+  if blocks == 2 {
+    let r2: i64 = tx50_sha1_block(ctx, tail + 64);
+  }
+  i = 0;
+  while i < 5 {
+    let v: i64 = load64(st, i);
+    store8(out, i * 4, v / 16777216 % 256);
+    store8(out, i * 4 + 1, v / 65536 % 256);
+    store8(out, i * 4 + 2, v / 256 % 256);
+    store8(out, i * 4 + 3, v % 256);
+    i = i + 1;
+  }
+  return 20;
+}
+// Hash AlgorithmIdentifier incl. SHA-1; returns 1/256/384/512
+// or 0, consumed length in tx49 header qword 5.
+unsafe fn tx50_hash_algid(ctx: i64, p: i64, end: i64) -> i64 {
+  let total: i64 = tx49_tlv(ctx, p, end);
+  if total < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let hdr: i64 = tx49_hg(ctx, 4);
+  let s5: i64 = tx49_hs(ctx, 5, total);
+  let mut q: i64 = p + hdr;
+  let qend: i64 = p + total;
+  let ot: i64 = tx49_tlv(ctx, q, qend);
+  if ot < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 6 { return 0; }
+  let op: i64 = q + tx49_hg(ctx, 4);
+  let olen: i64 = tx49_hg(ctx, 3);
+  let mut alg: i64 = 0;
+  if tx49_oid_is(op, olen, 1284430299674, 0) == 1 { alg = 1; }
+  if tx49_oid_is(op, olen, 1514081354085, 4345561601) == 1 {
+    alg = 256;
+  }
+  if tx49_oid_is(op, olen, 1514081354085, 4345561602) == 1 {
+    alg = 384;
+  }
+  if tx49_oid_is(op, olen, 1514081354085, 4345561603) == 1 {
+    alg = 512;
+  }
+  if alg == 0 { return 0; }
+  q = q + ot;
+  if q < qend {
+    let pt: i64 = tx49_tlv(ctx, q, qend);
+    if pt < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 5 { return 0; }
+    if tx49_hg(ctx, 3) != 0 { return 0; }
+    q = q + pt;
+  }
+  if q != qend { return 0; }
+  let s6: i64 = tx49_hs(ctx, 5, total);
+  return alg;
+}
+unsafe fn tx50_hash_len(alg: i64) -> i64 {
+  if alg == 1 { return 20; }
+  if alg == 256 { return 32; }
+  if alg == 384 { return 48; }
+  if alg == 512 { return 64; }
+  return 0;
+}
+unsafe fn tx50_hash(ctx: i64, alg: i64, buf: i64, len: i64, out: i64) -> i64 {
+  if alg == 1 { return tx50_sha1(ctx, buf, len, out); }
+  let r: i64 = tc49_hash(ctx, alg, buf, len, out);
+  return r;
+}
+
+// ---- certificate field scan ----------------------------------
+// Like tx49_parse_cert but without extension policy: fills the
+// same tx49 record fields (tbs, sig, serial, issuer, subject,
+// validity, SPKI key, sig alg). Extensions are not validated
+// here; use tx50_ext_find. Returns 1/0.
+unsafe fn tx50_cert_fields(ctx: i64, rec: i64, p: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 40 {
+    let z: i64 = tx49_rs(ctx, rec, i, 0);
+    i = i + 1;
+  }
+  let s28: i64 = tx49_rs(ctx, rec, 28, 0 - 1);
+  let s0: i64 = tx49_rs(ctx, rec, 0, p);
+  let s1: i64 = tx49_rs(ctx, rec, 1, len);
+  let total: i64 = tx49_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let tbs_t: i64 = tx49_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = q;
+  let tbs_hdr: i64 = tx49_hg(ctx, 4);
+  let s2: i64 = tx49_rs(ctx, rec, 2, tbs_p);
+  let s3: i64 = tx49_rs(ctx, rec, 3, tbs_t);
+  q = q + tbs_t;
+  let alg_t: i64 = tx49_tlv(ctx, q, end);
+  if alg_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = q;
+  q = q + alg_t;
+  let sig_t: i64 = tx49_tlv(ctx, q, end);
+  if sig_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 3 { return 0; }
+  if tx49_hg(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = q + tx49_hg(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let s8: i64 = tx49_rs(ctx, rec, 8, sig_cp + 1);
+  let s9: i64 = tx49_rs(ctx, rec, 9, tx49_hg(ctx, 3) - 1);
+  q = q + sig_t;
+  if q != end { return 0; }
+  if tx49_sig_alg(ctx, rec, alg_p, alg_t) == 0 { return 0; }
+  let mut r: i64 = tbs_p + tbs_hdr;
+  let rend: i64 = tbs_p + tbs_t;
+  let peek: i64 = tx49_tlv(ctx, r, rend);
+  if peek < 0 { return 0; }
+  if tx49_hg(ctx, 2) == 160 {
+    r = r + peek;
+  }
+  let serial_t: i64 = tx49_tlv(ctx, r, rend);
+  if serial_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 2 { return 0; }
+  let serial_cp: i64 = r + tx49_hg(ctx, 4);
+  let serial_clen: i64 = tx49_hg(ctx, 3);
+  if serial_clen > 32 { return 0; }
+  if tx49_int_minimal(serial_cp, serial_clen) == 0 { return 0; }
+  let s10: i64 = tx49_rs(ctx, rec, 10, serial_cp);
+  let s11: i64 = tx49_rs(ctx, rec, 11, serial_clen);
+  r = r + serial_t;
+  let tbs_alg_t: i64 = tx49_tlv(ctx, r, rend);
+  if tbs_alg_t != alg_t { return 0; }
+  if tx49_mem_eq(r, alg_p, alg_t) == 0 { return 0; }
+  r = r + tbs_alg_t;
+  let issuer_t: i64 = tx49_tlv(ctx, r, rend);
+  if issuer_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  if tx49_name_valid(ctx, r, issuer_t) == 0 { return 0; }
+  let s12: i64 = tx49_rs(ctx, rec, 12, r);
+  let s13: i64 = tx49_rs(ctx, rec, 13, issuer_t);
+  r = r + issuer_t;
+  let val_t: i64 = tx49_tlv(ctx, r, rend);
+  if val_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut vr: i64 = r + tx49_hg(ctx, 4);
+  let vend: i64 = r + val_t;
+  let nb_t: i64 = tx49_tlv(ctx, vr, vend);
+  if nb_t < 0 { return 0; }
+  let nb: i64 = tx49_time(vr + tx49_hg(ctx, 4), tx49_hg(ctx, 3),
+                          tx49_hg(ctx, 2));
+  if nb < 0 { return 0; }
+  vr = vr + nb_t;
+  let na_t: i64 = tx49_tlv(ctx, vr, vend);
+  if na_t < 0 { return 0; }
+  let na: i64 = tx49_time(vr + tx49_hg(ctx, 4), tx49_hg(ctx, 3),
+                          tx49_hg(ctx, 2));
+  if na < 0 { return 0; }
+  vr = vr + na_t;
+  if vr != vend { return 0; }
+  if nb > na { return 0; }
+  let s16: i64 = tx49_rs(ctx, rec, 16, nb);
+  let s17: i64 = tx49_rs(ctx, rec, 17, na);
+  r = r + val_t;
+  let subj_t: i64 = tx49_tlv(ctx, r, rend);
+  if subj_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  if tx49_name_valid(ctx, r, subj_t) == 0 { return 0; }
+  let s14: i64 = tx49_rs(ctx, rec, 14, r);
+  let s15: i64 = tx49_rs(ctx, rec, 15, subj_t);
+  r = r + subj_t;
+  let spki_t: i64 = tx49_tlv(ctx, r, rend);
+  if spki_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let s18: i64 = tx49_rs(ctx, rec, 18, r);
+  let s19: i64 = tx49_rs(ctx, rec, 19, spki_t);
+  if tx49_spki(ctx, rec, r, spki_t) == 0 { return 0; }
+  r = r + spki_t;
+  let mut stage: i64 = 0;
+  while r < rend {
+    let t: i64 = tx49_tlv(ctx, r, rend);
+    if t < 0 { return 0; }
+    let tag: i64 = tx49_hg(ctx, 2);
+    if tag == 129 {
+      if stage > 0 { return 0; }
+      stage = 1;
+    }
+    if tag == 130 {
+      if stage > 1 { return 0; }
+      stage = 2;
+    }
+    if tag == 163 {
+      if stage > 2 { return 0; }
+      stage = 3;
+    }
+    if tag != 129 {
+      if tag != 130 {
+        if tag != 163 { return 0; }
+      }
+    }
+    r = r + t;
+  }
+  if r != rend { return 0; }
+  return 1;
+}
+// Extensions SEQUENCE content location: 1 has (tmp 7/8 set),
+// 0 none, -1 malformed. Structural walk only.
+unsafe fn tx50_exts_loc(ctx: i64, p: i64, len: i64) -> i64 {
+  let total: i64 = tx49_tlv(ctx, p, p + len);
+  if total != len { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let tbs_t: i64 = tx49_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut r: i64 = q + tx49_hg(ctx, 4);
+  let rend: i64 = q + tbs_t;
+  let mut has: i64 = 0;
+  let mut first: i64 = 1;
+  while r < rend {
+    let t: i64 = tx49_tlv(ctx, r, rend);
+    if t < 0 { return 0 - 1; }
+    let tag: i64 = tx49_hg(ctx, 2);
+    let cp: i64 = r + tx49_hg(ctx, 4);
+    let clen: i64 = tx49_hg(ctx, 3);
+    if tag == 160 {
+      if first == 0 { return 0 - 1; }
+    }
+    if tag == 163 {
+      if has == 1 { return 0 - 1; }
+      let et: i64 = tx49_tlv(ctx, cp, cp + clen);
+      if et != clen { return 0 - 1; }
+      if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+      let a: i64 = tx50_hs(ctx, 7, cp + tx49_hg(ctx, 4));
+      let b: i64 = tx50_hs(ctx, 8, tx49_hg(ctx, 3));
+      if tx50_hg(ctx, 8) == 0 { return 0 - 1; }
+      has = 1;
+    }
+    first = 0;
+    r = r + t;
+  }
+  if r != rend { return 0 - 1; }
+  return has;
+}
+// Find extension by packed OID. out: value ptr/len, critical.
+unsafe fn tx50_ext_find_pack(ctx: i64, cert: i64, cert_len: i64, pa: i64, pb: i64, out: i64) -> i64 {
+  if cert == 0 { return 0 - 1; }
+  if cert_len < 1 { return 0 - 1; }
+  let has: i64 = tx50_exts_loc(ctx, cert, cert_len);
+  if has <= 0 { return has; }
+  let mut q: i64 = tx50_hg(ctx, 7);
+  let end: i64 = q + tx50_hg(ctx, 8);
+  let mut found: i64 = 0;
+  let mut seen: i64 = 0;
+  while q < end {
+    if seen >= 32 { return 0 - 1; }
+    seen = seen + 1;
+    let t: i64 = tx49_tlv(ctx, q, end);
+    if t < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+    let mut r: i64 = q + tx49_hg(ctx, 4);
+    let rend: i64 = q + t;
+    let ot: i64 = tx49_tlv(ctx, r, rend);
+    if ot < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 6 { return 0 - 1; }
+    let op: i64 = r + tx49_hg(ctx, 4);
+    let olen: i64 = tx49_hg(ctx, 3);
+    if tx49_oid_valid(op, olen) == 0 { return 0 - 1; }
+    let is_it: i64 = tx49_oid_is(op, olen, pa, pb);
+    r = r + ot;
+    let mut critical: i64 = 0;
+    let vt0: i64 = tx49_tlv(ctx, r, rend);
+    if vt0 < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) == 1 {
+      if tx49_hg(ctx, 3) != 1 { return 0 - 1; }
+      if load8(r + tx49_hg(ctx, 4), 0) != 255 { return 0 - 1; }
+      critical = 1;
+      r = r + vt0;
+    }
+    let vt: i64 = tx49_tlv(ctx, r, rend);
+    if vt < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 4 { return 0 - 1; }
+    let vp: i64 = r + tx49_hg(ctx, 4);
+    let vlen: i64 = tx49_hg(ctx, 3);
+    r = r + vt;
+    if r != rend { return 0 - 1; }
+    if is_it == 1 {
+      if found == 1 { return 0 - 1; }
+      found = 1;
+      if out != 0 {
+        store64(out, 0, vp);
+        store64(out, 1, vlen);
+        store64(out, 2, critical);
+      }
+    }
+    q = q + t;
+  }
+  if q != end { return 0 - 1; }
+  return found;
+}
+unsafe fn tx50_ext_find(ctx: i64, cert: i64, cert_len: i64, oid: i64, oid_len: i64, out: i64) -> i64 {
+  if oid == 0 { return 0 - 1; }
+  if oid_len < 1 { return 0 - 1; }
+  if oid_len > 14 { return 0 - 1; }
+  if tx49_oid_valid(oid, oid_len) == 0 { return 0 - 1; }
+  let mut first: i64 = oid_len;
+  if first > 5 { first = 5; }
+  let pa: i64 = tx49_oid_pack(oid, 0, first);
+  let pb: i64 = tx49_oid_pack(oid, 5, oid_len - 5);
+  return tx50_ext_find_pack(ctx, cert, cert_len, pa, pb, out);
+}
+// EKU: 1 listed, 0 EKU present but not listed, 2 no EKU,
+// -1 malformed. anyEKU counts only if allow_any == 1.
+unsafe fn tx50_eku_has(ctx: i64, cert: i64, cert_len: i64, pa: i64, pb: i64) -> i64 {
+  let out: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, cert, cert_len,
+                                   22355237, 0, out);
+  if r == 0 { return 2; }
+  if r < 0 { return 0 - 1; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + tx49_hg(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0 - 1; }
+  let mut found: i64 = 0;
+  while q < end {
+    let ot: i64 = tx49_tlv(ctx, q, end);
+    if ot < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 6 { return 0 - 1; }
+    let op: i64 = q + tx49_hg(ctx, 4);
+    let olen: i64 = tx49_hg(ctx, 3);
+    if tx49_oid_valid(op, olen) == 0 { return 0 - 1; }
+    if tx49_oid_is(op, olen, pa, pb) == 1 { found = 1; }
+    q = q + ot;
+  }
+  if q != end { return 0 - 1; }
+  return found;
+}
+// basicConstraints CA flag: 1 CA:true, 0 absent/CA:false,
+// -1 malformed.
+unsafe fn tx50_bc_ca(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  let out: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, cert, cert_len,
+                                   22355219, 0, out);
+  if r <= 0 { return r; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + tx49_hg(ctx, 4);
+  let end: i64 = vp + vlen;
+  let mut ca: i64 = 0;
+  if q < end {
+    let bt: i64 = tx49_tlv(ctx, q, end);
+    if bt < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) == 1 {
+      if tx49_hg(ctx, 3) != 1 { return 0 - 1; }
+      let v: i64 = load8(q + tx49_hg(ctx, 4), 0);
+      if v == 255 { ca = 1; }
+      if v != 0 {
+        if v != 255 { return 0 - 1; }
+      }
+    }
+  }
+  return ca;
+}
+// keyUsage bit (0 digitalSignature, 5 keyCertSign, 6 cRLSign):
+// 1 set, 0 clear or no KU, -1 malformed.
+unsafe fn tx50_ku_bit(ctx: i64, cert: i64, cert_len: i64, bit: i64) -> i64 {
+  let out: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, cert, cert_len,
+                                   22355215, 0, out);
+  if r <= 0 { return r; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 3 { return 0 - 1; }
+  let cp: i64 = vp + tx49_hg(ctx, 4);
+  let clen: i64 = tx49_hg(ctx, 3);
+  if clen < 2 { return 0 - 1; }
+  if load8(cp, 0) > 7 { return 0 - 1; }
+  let byte: i64 = 1 + bit / 8;
+  if byte >= clen { return 0; }
+  let shift: i64 = 7 - bit % 8;
+  return load8(cp, byte) / tc49_pow2(ctx, shift) % 2;
+}
+// SPKI public-key bytes (BIT STRING content after unused-bits
+// byte) of a parsed record: tmp2 9/10. Returns 1/0.
+unsafe fn tx50_spki_key(ctx: i64, rec: i64) -> i64 {
+  let p: i64 = tx49_rg(ctx, rec, 18);
+  let len: i64 = tx49_rg(ctx, rec, 19);
+  let total: i64 = tx49_tlv(ctx, p, p + len);
+  if total != len { return 0; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let at: i64 = tx49_tlv(ctx, q, end);
+  if at < 0 { return 0; }
+  q = q + at;
+  let bt: i64 = tx49_tlv(ctx, q, end);
+  if bt < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 3 { return 0; }
+  if tx49_hg(ctx, 3) < 1 { return 0; }
+  let cp: i64 = q + tx49_hg(ctx, 4);
+  if load8(cp, 0) != 0 { return 0; }
+  let a: i64 = tx50_hs(ctx, 9, cp + 1);
+  let b: i64 = tx50_hs(ctx, 10, tx49_hg(ctx, 3) - 1);
+  return 1;
+}
+// DER INTEGER content equality ignoring one leading zero.
+unsafe fn tx50_serial_eq(a: i64, alen: i64, b: i64, blen: i64) -> i64 {
+  let mut ap: i64 = a;
+  let mut bp: i64 = b;
+  let mut al: i64 = alen;
+  let mut bl: i64 = blen;
+  if al > 1 {
+    if load8(ap, 0) == 0 { ap = ap + 1; al = al - 1; }
+  }
+  if bl > 1 {
+    if load8(bp, 0) == 0 { bp = bp + 1; bl = bl - 1; }
+  }
+  if al != bl { return 0; }
+  return tx49_mem_eq(ap, bp, al);
+}
+// Load pseudo-record 38 for tx49_verify_sig(ctx, 38, signer).
+unsafe fn tx50_pseudo(ctx: i64, tbs: i64, tbs_len: i64, sig: i64, sig_len: i64) -> i64 {
+  let a: i64 = tx49_rs(ctx, 38, 2, tbs);
+  let b: i64 = tx49_rs(ctx, 38, 3, tbs_len);
+  let c: i64 = tx49_rs(ctx, 38, 8, sig);
+  let d: i64 = tx49_rs(ctx, 38, 9, sig_len);
+  return 1;
+}
+// Validate an Extensions SEQUENCE content (OCSP/CRL): any
+// critical extension is rejected; delta-CRL / issuing-DP /
+// certificateIssuer are rejected even non-critical.
+unsafe fn tx50_ext_list_ok(ctx: i64, p: i64, len: i64) -> i64 {
+  let end: i64 = p + len;
+  let mut q: i64 = p;
+  let mut seen: i64 = 0;
+  if len == 0 { return 0; }
+  while q < end {
+    if seen >= 16 { return 0; }
+    let t: i64 = tx49_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 48 { return 0; }
+    let mut r: i64 = q + tx49_hg(ctx, 4);
+    let rend: i64 = q + t;
+    let ot: i64 = tx49_tlv(ctx, r, rend);
+    if ot < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 6 { return 0; }
+    let op: i64 = r + tx49_hg(ctx, 4);
+    let olen: i64 = tx49_hg(ctx, 3);
+    if tx49_oid_valid(op, olen) == 0 { return 0; }
+    if tx49_oid_is(op, olen, 22355227, 0) == 1 { return 0; }
+    if tx49_oid_is(op, olen, 22355228, 0) == 1 { return 0; }
+    if tx49_oid_is(op, olen, 22355229, 0) == 1 { return 0; }
+    let mut first: i64 = olen;
+    if first > 5 { first = 5; }
+    let pa: i64 = tx49_oid_pack(op, 0, first);
+    let pb: i64 = tx49_oid_pack(op, 5, olen - 5) * 64 + olen;
+    let mut i: i64 = 0;
+    while i < seen {
+      if tx50_hg(ctx, 80 + i * 2) == pa {
+        if tx50_hg(ctx, 81 + i * 2) == pb { return 0; }
+      }
+      i = i + 1;
+    }
+    let sa: i64 = tx50_hs(ctx, 80 + seen * 2, pa);
+    let sb: i64 = tx50_hs(ctx, 81 + seen * 2, pb);
+    seen = seen + 1;
+    r = r + ot;
+    let vt0: i64 = tx49_tlv(ctx, r, rend);
+    if vt0 < 0 { return 0; }
+    if tx49_hg(ctx, 2) == 1 { return 0; }
+    if tx49_hg(ctx, 2) != 4 { return 0; }
+    r = r + vt0;
+    if r != rend { return 0; }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  return 1;
+}
+
+// ---- IPv6 / SAN ----------------------------------------------
+unsafe fn tx50_hexval(c: i64) -> i64 {
+  if c >= 48 {
+    if c <= 57 { return c - 48; }
+  }
+  if c >= 65 {
+    if c <= 70 { return c - 55; }
+  }
+  if c >= 97 {
+    if c <= 102 { return c - 87; }
+  }
+  return 0 - 1;
+}
+// Parse colon-separated groups p..p+len into scratch qwords
+// base_q.. ; an IPv4 tail (if allow_v4) expands to 2 groups.
+// Returns group count or -1. Empty input returns 0.
+unsafe fn tx50_v6_groups(ctx: i64, p: i64, len: i64, base_q: i64, allow_v4: i64) -> i64 {
+  if len == 0 { return 0; }
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    if count >= 8 { return 0 - 1; }
+    let mut j: i64 = i;
+    let mut has_dot: i64 = 0;
+    while j < len {
+      if load8(p, j) == 58 { break; }
+      if load8(p, j) == 46 { has_dot = 1; }
+      j = j + 1;
+    }
+    let glen: i64 = j - i;
+    if glen < 1 { return 0 - 1; }
+    if has_dot == 1 {
+      if allow_v4 == 0 { return 0 - 1; }
+      if j != len { return 0 - 1; }
+      if tx49_ipv4(ctx, p + i, glen) == 0 { return 0 - 1; }
+      if count > 6 { return 0 - 1; }
+      let g1: i64 = tx49_hg(ctx, 10) * 256 + tx49_hg(ctx, 11);
+      let g2: i64 = tx49_hg(ctx, 12) * 256 + tx49_hg(ctx, 13);
+      let sa: i64 = tx50_hs(ctx, base_q + count, g1);
+      let sb: i64 = tx50_hs(ctx, base_q + count + 1, g2);
+      count = count + 2;
+    }
+    if has_dot == 0 {
+      if glen > 4 { return 0 - 1; }
+      let mut v: i64 = 0;
+      let mut k: i64 = 0;
+      while k < glen {
+        let h: i64 = tx50_hexval(load8(p, i + k));
+        if h < 0 { return 0 - 1; }
+        v = v * 16 + h;
+        k = k + 1;
+      }
+      let s: i64 = tx50_hs(ctx, base_q + count, v);
+      count = count + 1;
+    }
+    i = j + 1;
+    if j == len { i = len; }
+    if j < len {
+      if j + 1 >= len { return 0 - 1; }
+    }
+  }
+  return count;
+}
+unsafe fn tx50_ipv6_parse(ctx: i64, text: i64, text_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if text == 0 { return 0; }
+  if out == 0 { return 0; }
+  let mut p: i64 = text;
+  let mut len: i64 = text_len;
+  if len >= 2 {
+    if load8(p, 0) == 91 {
+      if load8(p, len - 1) != 93 { return 0; }
+      p = p + 1;
+      len = len - 2;
+    }
+  }
+  if len < 2 { return 0; }
+  if len > 45 { return 0; }
+  let mut dbl: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(p, i);
+    if c == 37 { return 0; }
+    if c == 58 {
+      if i + 1 < len {
+        if load8(p, i + 1) == 58 {
+          if dbl >= 0 { return 0; }
+          dbl = i;
+          i = i + 1;
+        }
+      }
+    }
+    i = i + 1;
+  }
+  let mut head: i64 = 0;
+  let mut tail: i64 = 0;
+  if dbl < 0 {
+    head = tx50_v6_groups(ctx, p, len, 64, 1);
+    if head != 8 { return 0; }
+  }
+  if dbl >= 0 {
+    head = tx50_v6_groups(ctx, p, dbl, 64, 0);
+    if head < 0 { return 0; }
+    tail = tx50_v6_groups(ctx, p + dbl + 2, len - dbl - 2,
+                          72, 1);
+    if tail < 0 { return 0; }
+    if head + tail > 7 { return 0; }
+    let mut k: i64 = 0;
+    while k < 8 {
+      let s: i64 = tx50_hs(ctx, 56 + k, 0);
+      k = k + 1;
+    }
+    k = 0;
+    while k < head {
+      let s: i64 = tx50_hs(ctx, 56 + k, tx50_hg(ctx, 64 + k));
+      k = k + 1;
+    }
+    k = 0;
+    while k < tail {
+      let s: i64 = tx50_hs(ctx, 56 + 8 - tail + k,
+                           tx50_hg(ctx, 72 + k));
+      k = k + 1;
+    }
+    k = 0;
+    while k < 8 {
+      let s: i64 = tx50_hs(ctx, 64 + k, tx50_hg(ctx, 56 + k));
+      k = k + 1;
+    }
+  }
+  i = 0;
+  while i < 8 {
+    let v: i64 = tx50_hg(ctx, 64 + i);
+    store8(out, i * 2, v / 256);
+    store8(out, i * 2 + 1, v % 256);
+    i = i + 1;
+  }
+  return 1;
+}
+// SAN content location via ext_find; out scratch 1408.
+unsafe fn tx50_san_loc(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  let out: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, cert, cert_len,
+                                   22355217, 0, out);
+  if r != 1 { return r; }
+  let vp: i64 = load64(out, 0);
+  let vlen: i64 = load64(out, 1);
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  if tx49_hg(ctx, 3) == 0 { return 0 - 1; }
+  store64(out, 0, vp + tx49_hg(ctx, 4));
+  store64(out, 1, tx49_hg(ctx, 3));
+  return 1;
+}
+unsafe fn tx50_dns_match(gp: i64, glen: i64, host: i64, hlen: i64) -> i64 {
+  if tx49_ci_eq(gp, 0, glen, host, 0, hlen) == 1 { return 1; }
+  if glen > 3 {
+    if load8(gp, 0) == 42 {
+      if load8(gp, 1) == 46 {
+        let mut dot: i64 = 0 - 1;
+        let mut m: i64 = 0;
+        while m < hlen {
+          if dot < 0 {
+            if load8(host, m) == 46 { dot = m; }
+          }
+          m = m + 1;
+        }
+        if dot > 0 {
+          if tx49_ci_eq(gp, 2, glen - 2, host, dot + 1,
+                        hlen - dot - 1) == 1 { return 1; }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn tx50_san_match(ctx: i64, leaf: i64, leaf_len: i64, host: i64, host_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if host == 0 { return 0; }
+  let mut hlen: i64 = host_len;
+  if hlen > 1 {
+    if load8(host, hlen - 1) == 46 { hlen = hlen - 1; }
+  }
+  if hlen < 1 { return 0; }
+  if hlen > 254 { return 0; }
+  let ip: i64 = tx50_base(ctx) + 1280;
+  let mut kind: i64 = 1;
+  let mut i: i64 = 0;
+  let mut has_colon: i64 = 0;
+  while i < hlen {
+    if load8(host, i) == 58 { has_colon = 1; }
+    i = i + 1;
+  }
+  if load8(host, 0) == 91 { has_colon = 1; }
+  if has_colon == 1 {
+    if tx50_ipv6_parse(ctx, host, hlen, ip) == 0 { return 0; }
+    kind = 3;
+  }
+  if has_colon == 0 {
+    if tx49_ipv4(ctx, host, hlen) == 1 {
+      kind = 2;
+      i = 0;
+      while i < 4 {
+        store8(ip, i, tx49_hg(ctx, 10 + i));
+        i = i + 1;
+      }
+    }
+    if kind == 1 {
+      if tx49_dns_valid(host, hlen, 0) == 0 { return 0; }
+    }
+  }
+  if tx50_san_loc(ctx, leaf, leaf_len) != 1 { return 0; }
+  let out: i64 = tx50_base(ctx) + 1408;
+  let mut q: i64 = load64(out, 0);
+  let end: i64 = q + load64(out, 1);
+  while q < end {
+    let t: i64 = tx49_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    let tag: i64 = tx49_hg(ctx, 2);
+    let gp: i64 = q + tx49_hg(ctx, 4);
+    let glen: i64 = tx49_hg(ctx, 3);
+    if kind == 1 {
+      if tag == 130 {
+        if tx49_dns_valid(gp, glen, 1) == 0 { return 0; }
+        if tx50_dns_match(gp, glen, host, hlen) == 1 {
+          return 1;
+        }
+      }
+    }
+    if kind == 2 {
+      if tag == 135 {
+        if glen == 4 {
+          if tx49_mem_eq(gp, ip, 4) == 1 { return 1; }
+        }
+      }
+    }
+    if kind == 3 {
+      if tag == 135 {
+        if glen == 16 {
+          if tx49_mem_eq(gp, ip, 16) == 1 { return 1; }
+        }
+      }
+    }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  return 0;
+}
+
+// ---- AIA / CRLDP ---------------------------------------------
+unsafe fn tx50_uri_ok(p: i64, len: i64) -> i64 {
+  if len < 1 { return 0; }
+  if len > 2048 { return 0; }
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(p, i);
+    if c <= 32 { return 0; }
+    if c >= 127 { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+// which 1 OCSP, 2 caIssuers. index-th URI; out ptr/len or
+// count-only when out == 0. Returns 1 found / 0 / -1.
+unsafe fn tx50_aia_scan(ctx: i64, cert: i64, cert_len: i64, which: i64, index: i64, out: i64) -> i64 {
+  let eout: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, cert, cert_len,
+                                   1284295951621, 17236225, eout);
+  if r != 1 { return r; }
+  let vp: i64 = load64(eout, 0);
+  let vlen: i64 = load64(eout, 1);
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + tx49_hg(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0 - 1; }
+  let mut want_b: i64 = 17248257;
+  if which == 2 { want_b = 17248258; }
+  if which != 1 {
+    if which != 2 { return 0 - 1; }
+  }
+  let mut count: i64 = 0;
+  while q < end {
+    let at: i64 = tx49_tlv(ctx, q, end);
+    if at < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+    let mut s: i64 = q + tx49_hg(ctx, 4);
+    let send: i64 = q + at;
+    let ot: i64 = tx49_tlv(ctx, s, send);
+    if ot < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 6 { return 0 - 1; }
+    let op: i64 = s + tx49_hg(ctx, 4);
+    let olen: i64 = tx49_hg(ctx, 3);
+    if tx49_oid_valid(op, olen) == 0 { return 0 - 1; }
+    let is_it: i64 = tx49_oid_is(op, olen, 1284295951621,
+                                 want_b);
+    s = s + ot;
+    let gt: i64 = tx49_tlv(ctx, s, send);
+    if gt < 0 { return 0 - 1; }
+    let tag: i64 = tx49_hg(ctx, 2);
+    let gp: i64 = s + tx49_hg(ctx, 4);
+    let glen: i64 = tx49_hg(ctx, 3);
+    s = s + gt;
+    if s != send { return 0 - 1; }
+    if is_it == 1 {
+      if tag == 134 {
+        if tx50_uri_ok(gp, glen) == 0 { return 0 - 1; }
+        if count == index {
+          if out != 0 {
+            store64(out, 0, gp);
+            store64(out, 1, glen);
+            return 1;
+          }
+        }
+        count = count + 1;
+      }
+    }
+    q = q + at;
+  }
+  if q != end { return 0 - 1; }
+  if out == 0 { return count; }
+  return 0;
+}
+unsafe fn tx50_aia_url(ctx: i64, cert: i64, cert_len: i64, which: i64, out: i64) -> i64 {
+  if out == 0 { return 0; }
+  let r: i64 = tx50_aia_scan(ctx, cert, cert_len, which, 0, out);
+  if r == 1 { return 1; }
+  return 0;
+}
+unsafe fn tx50_aia_count(ctx: i64, cert: i64, cert_len: i64, which: i64) -> i64 {
+  return tx50_aia_scan(ctx, cert, cert_len, which, 0 - 1, 0);
+}
+// CRLDP: index-th fullName URI; out == 0 counts.
+unsafe fn tx50_crldp_scan(ctx: i64, cert: i64, cert_len: i64, index: i64, out: i64) -> i64 {
+  let eout: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, cert, cert_len,
+                                   22355231, 0, eout);
+  if r != 1 { return r; }
+  let vp: i64 = load64(eout, 0);
+  let vlen: i64 = load64(eout, 1);
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = vp + tx49_hg(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0 - 1; }
+  let mut count: i64 = 0;
+  while q < end {
+    let dt: i64 = tx49_tlv(ctx, q, end);
+    if dt < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+    let mut s: i64 = q + tx49_hg(ctx, 4);
+    let send: i64 = q + dt;
+    while s < send {
+      let ft: i64 = tx49_tlv(ctx, s, send);
+      if ft < 0 { return 0 - 1; }
+      let ftag: i64 = tx49_hg(ctx, 2);
+      let fcp: i64 = s + tx49_hg(ctx, 4);
+      let fclen: i64 = tx49_hg(ctx, 3);
+      if ftag == 160 {
+        let mut u: i64 = fcp;
+        let uend: i64 = fcp + fclen;
+        while u < uend {
+          let gt: i64 = tx49_tlv(ctx, u, uend);
+          if gt < 0 { return 0 - 1; }
+          let gtag: i64 = tx49_hg(ctx, 2);
+          let gcp: i64 = u + tx49_hg(ctx, 4);
+          let gclen: i64 = tx49_hg(ctx, 3);
+          if gtag == 160 {
+            let mut v: i64 = gcp;
+            let vend: i64 = gcp + gclen;
+            while v < vend {
+              let nt: i64 = tx49_tlv(ctx, v, vend);
+              if nt < 0 { return 0 - 1; }
+              let ntag: i64 = tx49_hg(ctx, 2);
+              let np: i64 = v + tx49_hg(ctx, 4);
+              let nlen: i64 = tx49_hg(ctx, 3);
+              if ntag == 134 {
+                if tx50_uri_ok(np, nlen) == 0 { return 0 - 1; }
+                if count == index {
+                  if out != 0 {
+                    store64(out, 0, np);
+                    store64(out, 1, nlen);
+                    return 1;
+                  }
+                }
+                count = count + 1;
+              }
+              v = v + nt;
+            }
+            if v != vend { return 0 - 1; }
+          }
+          u = u + gt;
+        }
+        if u != uend { return 0 - 1; }
+      }
+      if ftag != 160 {
+        if ftag != 129 {
+          if ftag != 162 { return 0 - 1; }
+        }
+      }
+      s = s + ft;
+    }
+    if s != send { return 0 - 1; }
+    q = q + dt;
+  }
+  if q != end { return 0 - 1; }
+  if out == 0 { return count; }
+  return 0;
+}
+unsafe fn tx50_crldp_url(ctx: i64, cert: i64, cert_len: i64, index: i64, out: i64) -> i64 {
+  if out == 0 { return 0; }
+  if index < 0 { return 0; }
+  let r: i64 = tx50_crldp_scan(ctx, cert, cert_len, index, out);
+  if r == 1 { return 1; }
+  return 0;
+}
+unsafe fn tx50_crldp_count(ctx: i64, cert: i64, cert_len: i64) -> i64 {
+  return tx50_crldp_scan(ctx, cert, cert_len, 0 - 1, 0);
+}
+
+// ---- name constraints ----------------------------------------
+// One GeneralSubtree base vs name. kind 1 DNS text, 2 IPv4
+// bytes (4), 3 IPv6 bytes (16). Returns 1 match, 0 no match
+// (incl. other name types), -1 malformed/unsupported.
+unsafe fn tx50_nc_base_match(ctx: i64, gp: i64, glen: i64, tag: i64) -> i64 {
+  // name ptr/len/kind in scratch qwords 13/14/15 (6-arg limit)
+  let name: i64 = tx50_hg(ctx, 13);
+  let nlen: i64 = tx50_hg(ctx, 14);
+  let kind: i64 = tx50_hg(ctx, 15);
+  if kind == 1 {
+    if tag != 130 { return 0; }
+    if glen == 0 { return 1; }
+    if tx49_dns_valid(gp, glen, 0) == 0 { return 0 - 1; }
+    if tx49_ci_eq(gp, 0, glen, name, 0, nlen) == 1 { return 1; }
+    if nlen > glen + 1 {
+      if load8(name, nlen - glen - 1) == 46 {
+        if tx49_ci_eq(gp, 0, glen, name, nlen - glen,
+                      glen) == 1 { return 1; }
+      }
+    }
+    return 0;
+  }
+  if tag != 135 { return 0; }
+  let mut want: i64 = 8;
+  if kind == 3 { want = 32; }
+  if glen != want { return 0; }
+  let half: i64 = want / 2;
+  let mut i: i64 = 0;
+  while i < half {
+    let addr: i64 = load8(gp, i);
+    let mask: i64 = load8(gp, half + i);
+    if tc49_and8(ctx, addr, 255 - mask) != 0 { return 0 - 1; }
+    if tc49_and8(ctx, load8(name, i), mask)
+        != tc49_and8(ctx, addr, mask) { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+// Evaluate NC extension value (vp/vlen) for one name.
+unsafe fn tx50_nc_eval(ctx: i64, vp: i64, vlen: i64, name: i64, nlen: i64, kind: i64) -> i64 {
+  let t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+  if t != vlen { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = vp + tx49_hg(ctx, 4);
+  let end: i64 = vp + vlen;
+  if q >= end { return 0; }
+  let mut stage: i64 = 0;
+  let mut has_permitted: i64 = 0;
+  let mut permitted_match: i64 = 0;
+  while q < end {
+    let st: i64 = tx49_tlv(ctx, q, end);
+    if st < 0 { return 0; }
+    let stag: i64 = tx49_hg(ctx, 2);
+    let scp: i64 = q + tx49_hg(ctx, 4);
+    let sclen: i64 = tx49_hg(ctx, 3);
+    let mut excluded: i64 = 0;
+    if stag == 160 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      has_permitted = 1;
+    }
+    if stag == 161 {
+      if stage > 1 { return 0; }
+      stage = 2;
+      excluded = 1;
+    }
+    if stag != 160 {
+      if stag != 161 { return 0; }
+    }
+    if sclen == 0 { return 0; }
+    let mut u: i64 = scp;
+    let uend: i64 = scp + sclen;
+    while u < uend {
+      let gt: i64 = tx49_tlv(ctx, u, uend);
+      if gt < 0 { return 0; }
+      if tx49_hg(ctx, 2) != 48 { return 0; }
+      let mut v: i64 = u + tx49_hg(ctx, 4);
+      let vend: i64 = u + gt;
+      let bt: i64 = tx49_tlv(ctx, v, vend);
+      if bt < 0 { return 0; }
+      let btag: i64 = tx49_hg(ctx, 2);
+      let bp: i64 = v + tx49_hg(ctx, 4);
+      let blen: i64 = tx49_hg(ctx, 3);
+      v = v + bt;
+      while v < vend {
+        let mt: i64 = tx49_tlv(ctx, v, vend);
+        if mt < 0 { return 0; }
+        let mtag: i64 = tx49_hg(ctx, 2);
+        let mcp: i64 = v + tx49_hg(ctx, 4);
+        let mclen: i64 = tx49_hg(ctx, 3);
+        if mtag == 128 {
+          if tx49_int_val(mcp, mclen) != 0 { return 0; }
+        }
+        if mtag != 128 { return 0; }
+        v = v + mt;
+      }
+      if v != vend { return 0; }
+      let sn1: i64 = tx50_hs(ctx, 13, name);
+      let sn2: i64 = tx50_hs(ctx, 14, nlen);
+      let sn3: i64 = tx50_hs(ctx, 15, kind);
+      let m: i64 = tx50_nc_base_match(ctx, bp, blen, btag);
+      if m < 0 { return 0; }
+      if m == 1 {
+        if excluded == 1 { return 0; }
+        permitted_match = 1;
+      }
+      u = u + gt;
+    }
+    if u != uend { return 0; }
+    q = q + st;
+  }
+  if q != end { return 0; }
+  if has_permitted == 1 {
+    if permitted_match == 0 { return 0; }
+  }
+  return 1;
+}
+unsafe fn tx50_nc_check_name(ctx: i64, issuer: i64, issuer_len: i64, name: i64, name_len: i64, kind: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if name == 0 { return 0; }
+  let ip: i64 = tx50_base(ctx) + 1280;
+  let mut np: i64 = name;
+  let mut nlen: i64 = name_len;
+  if kind == 1 {
+    if tx49_dns_valid(name, name_len, 0) == 0 { return 0; }
+  }
+  if kind == 2 {
+    if tx49_ipv4(ctx, name, name_len) == 0 { return 0; }
+    let mut i: i64 = 0;
+    while i < 4 {
+      store8(ip, i, tx49_hg(ctx, 10 + i));
+      i = i + 1;
+    }
+    np = ip;
+    nlen = 4;
+  }
+  if kind == 3 {
+    if tx50_ipv6_parse(ctx, name, name_len, ip) == 0 {
+      return 0;
+    }
+    np = ip;
+    nlen = 16;
+  }
+  if kind != 1 {
+    if kind != 2 {
+      if kind != 3 { return 0; }
+    }
+  }
+  let eout: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, issuer, issuer_len,
+                                   22355230, 0, eout);
+  if r == 0 { return 1; }
+  if r < 0 { return 0; }
+  return tx50_nc_eval(ctx, load64(eout, 0), load64(eout, 1),
+                      np, nlen, kind);
+}
+unsafe fn tx50_nc_check_leaf(ctx: i64, leaf: i64, leaf_len: i64, issuer: i64, issuer_len: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  let eout: i64 = tx50_base(ctx) + 1408;
+  let r: i64 = tx50_ext_find_pack(ctx, issuer, issuer_len,
+                                   22355230, 0, eout);
+  if r == 0 {
+    if tx50_cert_fields(ctx, 36, leaf, leaf_len) == 0 {
+      return 0;
+    }
+    return 1;
+  }
+  if r < 0 { return 0; }
+  let nc_p: i64 = load64(eout, 0);
+  let nc_len: i64 = load64(eout, 1);
+  if tx50_san_loc(ctx, leaf, leaf_len) != 1 { return 0; }
+  let mut q: i64 = load64(eout, 0);
+  let end: i64 = q + load64(eout, 1);
+  let mut checked: i64 = 0;
+  while q < end {
+    let t: i64 = tx49_tlv(ctx, q, end);
+    if t < 0 { return 0; }
+    let tag: i64 = tx49_hg(ctx, 2);
+    let gp: i64 = q + tx49_hg(ctx, 4);
+    let glen: i64 = tx49_hg(ctx, 3);
+    if tag == 130 {
+      if tx49_dns_valid(gp, glen, 1) == 0 { return 0; }
+      let mut np: i64 = gp;
+      let mut nlen: i64 = glen;
+      if glen > 2 {
+        if load8(gp, 0) == 42 {
+          if load8(gp, 1) == 46 {
+            np = gp + 2;
+            nlen = glen - 2;
+          }
+        }
+      }
+      if tx50_nc_eval(ctx, nc_p, nc_len, np, nlen, 1) == 0 {
+        return 0;
+      }
+      checked = checked + 1;
+    }
+    if tag == 135 {
+      if glen == 4 {
+        if tx50_nc_eval(ctx, nc_p, nc_len, gp, 4, 2) == 0 {
+          return 0;
+        }
+        checked = checked + 1;
+      }
+      if glen == 16 {
+        if tx50_nc_eval(ctx, nc_p, nc_len, gp, 16, 3) == 0 {
+          return 0;
+        }
+        checked = checked + 1;
+      }
+      if glen != 4 {
+        if glen != 16 { return 0; }
+      }
+    }
+    if tag != 130 {
+      if tag != 135 { return 0; }
+    }
+    q = q + t;
+  }
+  if q != end { return 0; }
+  if checked == 0 { return 0; }
+  return 1;
+}
+
+// ---- OCSP ----------------------------------------------------
+// Parse one SingleResponse; if its CertID matches issuer
+// (rec 39) + set serial, fill out and return status 1/2/3.
+// Returns 0 = no match, -1 = malformed.
+unsafe fn tx50_ocsp_single(ctx: i64, p: i64, len: i64, out: i64) -> i64 {
+  let t: i64 = tx49_tlv(ctx, p, p + len);
+  if t != len { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let cid_t: i64 = tx49_tlv(ctx, q, end);
+  if cid_t < 0 { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+  let mut c: i64 = q + tx49_hg(ctx, 4);
+  let cend: i64 = q + cid_t;
+  let alg: i64 = tx50_hash_algid(ctx, c, cend);
+  if alg == 0 { return 0 - 1; }
+  c = c + tx49_hg(ctx, 5);
+  let hlen: i64 = tx50_hash_len(alg);
+  let nh_t: i64 = tx49_tlv(ctx, c, cend);
+  if nh_t < 0 { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 4 { return 0 - 1; }
+  if tx49_hg(ctx, 3) != hlen { return 0 - 1; }
+  let nh_p: i64 = c + tx49_hg(ctx, 4);
+  c = c + nh_t;
+  let kh_t: i64 = tx49_tlv(ctx, c, cend);
+  if kh_t < 0 { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 4 { return 0 - 1; }
+  if tx49_hg(ctx, 3) != hlen { return 0 - 1; }
+  let kh_p: i64 = c + tx49_hg(ctx, 4);
+  c = c + kh_t;
+  let ser_t: i64 = tx49_tlv(ctx, c, cend);
+  if ser_t < 0 { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 2 { return 0 - 1; }
+  let ser_p: i64 = c + tx49_hg(ctx, 4);
+  let ser_len: i64 = tx49_hg(ctx, 3);
+  if tx49_int_minimal(ser_p, ser_len) == 0 { return 0 - 1; }
+  c = c + ser_t;
+  if c != cend { return 0 - 1; }
+  q = q + cid_t;
+  let st_t: i64 = tx49_tlv(ctx, q, end);
+  if st_t < 0 { return 0 - 1; }
+  let st_tag: i64 = tx49_hg(ctx, 2);
+  let st_cp: i64 = q + tx49_hg(ctx, 4);
+  let st_clen: i64 = tx49_hg(ctx, 3);
+  let mut status: i64 = 0;
+  let mut rev_time: i64 = 0 - 1;
+  let mut reason: i64 = 0 - 1;
+  if st_tag == 128 {
+    if st_clen != 0 { return 0 - 1; }
+    status = 1;
+  }
+  if st_tag == 162 {
+    if st_clen != 0 { return 0 - 1; }
+    status = 3;
+  }
+  if st_tag == 161 {
+    status = 2;
+    let mut u: i64 = st_cp;
+    let uend: i64 = st_cp + st_clen;
+    let rt_t: i64 = tx49_tlv(ctx, u, uend);
+    if rt_t < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 24 { return 0 - 1; }
+    rev_time = tx49_time(u + tx49_hg(ctx, 4), tx49_hg(ctx, 3),
+                         24);
+    if rev_time < 0 { return 0 - 1; }
+    u = u + rt_t;
+    if u < uend {
+      let rr_t: i64 = tx49_tlv(ctx, u, uend);
+      if rr_t < 0 { return 0 - 1; }
+      if tx49_hg(ctx, 2) != 160 { return 0 - 1; }
+      let ep: i64 = u + tx49_hg(ctx, 4);
+      let elen: i64 = tx49_hg(ctx, 3);
+      let et: i64 = tx49_tlv(ctx, ep, ep + elen);
+      if et != elen { return 0 - 1; }
+      if tx49_hg(ctx, 2) != 10 { return 0 - 1; }
+      reason = tx49_int_val(ep + tx49_hg(ctx, 4),
+                            tx49_hg(ctx, 3));
+      if reason < 0 { return 0 - 1; }
+      if reason > 10 { return 0 - 1; }
+      if reason == 7 { return 0 - 1; }
+      u = u + rr_t;
+    }
+    if u != uend { return 0 - 1; }
+  }
+  if status == 0 { return 0 - 1; }
+  q = q + st_t;
+  let tu_t: i64 = tx49_tlv(ctx, q, end);
+  if tu_t < 0 { return 0 - 1; }
+  if tx49_hg(ctx, 2) != 24 { return 0 - 1; }
+  let this_update: i64 = tx49_time(q + tx49_hg(ctx, 4),
+                                   tx49_hg(ctx, 3), 24);
+  if this_update < 0 { return 0 - 1; }
+  q = q + tu_t;
+  let mut next_update: i64 = 0 - 1;
+  let mut stage: i64 = 0;
+  while q < end {
+    let ft: i64 = tx49_tlv(ctx, q, end);
+    if ft < 0 { return 0 - 1; }
+    let ftag: i64 = tx49_hg(ctx, 2);
+    let fcp: i64 = q + tx49_hg(ctx, 4);
+    let fclen: i64 = tx49_hg(ctx, 3);
+    if ftag == 160 {
+      if stage > 0 { return 0 - 1; }
+      stage = 1;
+      let gt: i64 = tx49_tlv(ctx, fcp, fcp + fclen);
+      if gt != fclen { return 0 - 1; }
+      if tx49_hg(ctx, 2) != 24 { return 0 - 1; }
+      next_update = tx49_time(fcp + tx49_hg(ctx, 4),
+                              tx49_hg(ctx, 3), 24);
+      if next_update < 0 { return 0 - 1; }
+      if next_update < this_update { return 0 - 1; }
+    }
+    if ftag == 161 {
+      if stage > 1 { return 0 - 1; }
+      stage = 2;
+      let et: i64 = tx49_tlv(ctx, fcp, fcp + fclen);
+      if et != fclen { return 0 - 1; }
+      if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+      if tx50_ext_list_ok(ctx, fcp + tx49_hg(ctx, 4),
+                          tx49_hg(ctx, 3)) == 0 { return 0 - 1; }
+    }
+    if ftag != 160 {
+      if ftag != 161 { return 0 - 1; }
+    }
+    q = q + ft;
+  }
+  if q != end { return 0 - 1; }
+  if tx50_serial_eq(ser_p, ser_len, tx50_hg(ctx, 2),
+                    tx50_hg(ctx, 3)) == 0 { return 0; }
+  let hash_a: i64 = tx50_base(ctx) + 1024;
+  let hash_b: i64 = tx50_base(ctx) + 1152;
+  let h1: i64 = tx50_hash(ctx, alg, tx49_rg(ctx, 39, 14),
+                          tx49_rg(ctx, 39, 15), hash_a);
+  if tx49_mem_eq(hash_a, nh_p, hlen) == 0 { return 0; }
+  if tx50_spki_key(ctx, 39) == 0 { return 0 - 1; }
+  let h2: i64 = tx50_hash(ctx, alg, tx50_hg(ctx, 9),
+                          tx50_hg(ctx, 10), hash_b);
+  if tx49_mem_eq(hash_b, kh_p, hlen) == 0 { return 0; }
+  store64(out, 0, status);
+  store64(out, 1, this_update);
+  store64(out, 2, next_update);
+  store64(out, 4, rev_time);
+  store64(out, 5, reason);
+  return status;
+}
+unsafe fn tx50_ocsp_verify(ctx: i64, resp: i64, resp_len: i64, signer: i64, signer_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if resp == 0 { return 0; }
+  if out == 0 { return 0; }
+  if tx50_hg(ctx, 0) == 0 { return 0; }
+  if tx50_hg(ctx, 2) == 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < 8 {
+    store64(out, i, 0 - 1);
+    i = i + 1;
+  }
+  store64(out, 0, 0);
+  if tx50_cert_fields(ctx, 39, tx50_hg(ctx, 0),
+                      tx50_hg(ctx, 1)) == 0 { return 0; }
+  let total: i64 = tx49_tlv(ctx, resp, resp + resp_len);
+  if total != resp_len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = resp + tx49_hg(ctx, 4);
+  let end: i64 = resp + resp_len;
+  let st_t: i64 = tx49_tlv(ctx, q, end);
+  if st_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 10 { return 0; }
+  if tx49_int_val(q + tx49_hg(ctx, 4), tx49_hg(ctx, 3)) != 0 {
+    return 0;
+  }
+  q = q + st_t;
+  let rb_t: i64 = tx49_tlv(ctx, q, end);
+  if rb_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 160 { return 0; }
+  let rb_cp: i64 = q + tx49_hg(ctx, 4);
+  let rb_clen: i64 = tx49_hg(ctx, 3);
+  q = q + rb_t;
+  if q != end { return 0; }
+  let rbs_t: i64 = tx49_tlv(ctx, rb_cp, rb_cp + rb_clen);
+  if rbs_t != rb_clen { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut r: i64 = rb_cp + tx49_hg(ctx, 4);
+  let rend: i64 = rb_cp + rb_clen;
+  let ot: i64 = tx49_tlv(ctx, r, rend);
+  if ot < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 6 { return 0; }
+  if tx49_oid_is(r + tx49_hg(ctx, 4), tx49_hg(ctx, 3),
+                 1284295951621, 4415553793) == 0 { return 0; }
+  r = r + ot;
+  let oct_t: i64 = tx49_tlv(ctx, r, rend);
+  if oct_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 4 { return 0; }
+  let basic_p: i64 = r + tx49_hg(ctx, 4);
+  let basic_len: i64 = tx49_hg(ctx, 3);
+  r = r + oct_t;
+  if r != rend { return 0; }
+  let bt: i64 = tx49_tlv(ctx, basic_p, basic_p + basic_len);
+  if bt != basic_len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut s: i64 = basic_p + tx49_hg(ctx, 4);
+  let send: i64 = basic_p + basic_len;
+  let tbs_t: i64 = tx49_tlv(ctx, s, send);
+  if tbs_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = s;
+  let tbs_hdr: i64 = tx49_hg(ctx, 4);
+  s = s + tbs_t;
+  let alg_t: i64 = tx49_tlv(ctx, s, send);
+  if alg_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = s;
+  s = s + alg_t;
+  let sig_t: i64 = tx49_tlv(ctx, s, send);
+  if sig_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 3 { return 0; }
+  if tx49_hg(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = s + tx49_hg(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let sig_p: i64 = sig_cp + 1;
+  let sig_len: i64 = tx49_hg(ctx, 3) - 1;
+  s = s + sig_t;
+  let mut emb_p: i64 = 0;
+  let mut emb_len: i64 = 0;
+  if s < send {
+    let ct: i64 = tx49_tlv(ctx, s, send);
+    if ct < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 160 { return 0; }
+    let ccp: i64 = s + tx49_hg(ctx, 4);
+    let cclen: i64 = tx49_hg(ctx, 3);
+    let cst: i64 = tx49_tlv(ctx, ccp, ccp + cclen);
+    if cst != cclen { return 0; }
+    if tx49_hg(ctx, 2) != 48 { return 0; }
+    let mut u: i64 = ccp + tx49_hg(ctx, 4);
+    let uend: i64 = ccp + cclen;
+    if u >= uend { return 0; }
+    while u < uend {
+      let cert_t: i64 = tx49_tlv(ctx, u, uend);
+      if cert_t < 0 { return 0; }
+      if tx49_hg(ctx, 2) != 48 { return 0; }
+      if emb_p == 0 {
+        emb_p = u;
+        emb_len = cert_t;
+      }
+      u = u + cert_t;
+    }
+    if u != uend { return 0; }
+    s = s + ct;
+  }
+  if s != send { return 0; }
+  // ResponseData
+  let mut d: i64 = tbs_p + tbs_hdr;
+  let dend: i64 = tbs_p + tbs_t;
+  let peek: i64 = tx49_tlv(ctx, d, dend);
+  if peek < 0 { return 0; }
+  if tx49_hg(ctx, 2) == 160 {
+    let vp: i64 = d + tx49_hg(ctx, 4);
+    let vlen: i64 = tx49_hg(ctx, 3);
+    let vt: i64 = tx49_tlv(ctx, vp, vp + vlen);
+    if vt != vlen { return 0; }
+    if tx49_hg(ctx, 2) != 2 { return 0; }
+    if tx49_int_val(vp + tx49_hg(ctx, 4),
+                    tx49_hg(ctx, 3)) != 0 { return 0; }
+    d = d + peek;
+  }
+  let rid_t: i64 = tx49_tlv(ctx, d, dend);
+  if rid_t < 0 { return 0; }
+  let rid_tag: i64 = tx49_hg(ctx, 2);
+  let mut rid_cp: i64 = d + tx49_hg(ctx, 4);
+  let mut rid_clen: i64 = tx49_hg(ctx, 3);
+  let mut rid_kind: i64 = 0;
+  if rid_tag == 161 { rid_kind = 1; }
+  if rid_tag == 130 {
+    rid_kind = 2;
+    if rid_clen != 20 { return 0; }
+  }
+  if rid_tag == 162 {
+    // CHOICE tagging: [2] wraps the OCTET STRING.
+    rid_kind = 2;
+    let kt: i64 = tx49_tlv(ctx, rid_cp, rid_cp + rid_clen);
+    if kt != rid_clen { return 0; }
+    if tx49_hg(ctx, 2) != 4 { return 0; }
+    if tx49_hg(ctx, 3) != 20 { return 0; }
+    rid_cp = rid_cp + tx49_hg(ctx, 4);
+    rid_clen = 20;
+  }
+  if rid_kind == 0 { return 0; }
+  d = d + rid_t;
+  let pa_t: i64 = tx49_tlv(ctx, d, dend);
+  if pa_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 24 { return 0; }
+  let produced: i64 = tx49_time(d + tx49_hg(ctx, 4),
+                                tx49_hg(ctx, 3), 24);
+  if produced < 0 { return 0; }
+  d = d + pa_t;
+  let resps_t: i64 = tx49_tlv(ctx, d, dend);
+  if resps_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut u: i64 = d + tx49_hg(ctx, 4);
+  let uend: i64 = d + resps_t;
+  if u >= uend { return 0; }
+  let mut status: i64 = 0;
+  let mut single_count: i64 = 0;
+  while u < uend {
+    let one_t: i64 = tx49_tlv(ctx, u, uend);
+    if one_t < 0 { return 0; }
+    let one: i64 = tx50_ocsp_single(ctx, u, one_t, out);
+    if one < 0 { return 0; }
+    if one > 0 {
+      if status != 0 { return 0; }
+      status = one;
+    }
+    single_count = single_count + 1;
+    u = u + one_t;
+  }
+  if u != uend { return 0; }
+  if status == 0 { return 0; }
+  d = d + resps_t;
+  if d < dend {
+    let et: i64 = tx49_tlv(ctx, d, dend);
+    if et < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 161 { return 0; }
+    let ecp: i64 = d + tx49_hg(ctx, 4);
+    let eclen: i64 = tx49_hg(ctx, 3);
+    let est: i64 = tx49_tlv(ctx, ecp, ecp + eclen);
+    if est != eclen { return 0; }
+    if tx49_hg(ctx, 2) != 48 { return 0; }
+    if tx50_ext_list_ok(ctx, ecp + tx49_hg(ctx, 4),
+                        tx49_hg(ctx, 3)) == 0 { return 0; }
+    d = d + et;
+  }
+  if d != dend { return 0; }
+  // signer selection + authorization
+  let mut sign_p: i64 = signer;
+  let mut sign_len: i64 = signer_len;
+  if sign_len <= 0 {
+    sign_p = emb_p;
+    sign_len = emb_len;
+  }
+  if sign_len <= 0 {
+    sign_p = tx50_hg(ctx, 0);
+    sign_len = tx50_hg(ctx, 1);
+  }
+  if tx50_cert_fields(ctx, 37, sign_p, sign_len) == 0 {
+    return 0;
+  }
+  let now: i64 = tx49_now(ctx);
+  if now < 0 { return 0; }
+  let mut direct: i64 = 0;
+  if sign_len == tx50_hg(ctx, 1) {
+    if tx49_mem_eq(sign_p, tx50_hg(ctx, 0), sign_len) == 1 {
+      direct = 1;
+    }
+  }
+  if direct == 0 {
+    if tx49_rg(ctx, 37, 13) != tx49_rg(ctx, 39, 15) {
+      return 0;
+    }
+    if tx49_mem_eq(tx49_rg(ctx, 37, 12), tx49_rg(ctx, 39, 14),
+                   tx49_rg(ctx, 37, 13)) == 0 { return 0; }
+    if tx49_verify_sig(ctx, 37, 39) == 0 { return 0; }
+    if tx49_valid_at(ctx, 37, now) == 0 { return 0; }
+    if tx50_eku_has(ctx, sign_p, sign_len, 1284295951621,
+                    17236745) != 1 { return 0; }
+    if tx50_bc_ca(ctx, sign_p, sign_len) != 0 { return 0; }
+    let ku: i64 = tx50_ku_bit(ctx, sign_p, sign_len, 0);
+    if ku < 0 { return 0; }
+    let eout: i64 = tx50_base(ctx) + 1408;
+    let has_ku: i64 = tx50_ext_find_pack(ctx, sign_p, sign_len,
+                                         22355215, 0, eout);
+    if has_ku == 1 {
+      if ku != 1 { return 0; }
+    }
+    if has_ku < 0 { return 0; }
+  }
+  // responderID vs signer
+  if rid_kind == 1 {
+    // Name is a CHOICE, so [1] wraps the full Name SEQUENCE.
+    if rid_clen != tx49_rg(ctx, 37, 15) { return 0; }
+    if tx49_mem_eq(rid_cp, tx49_rg(ctx, 37, 14),
+                   rid_clen) == 0 { return 0; }
+  }
+  if rid_kind == 2 {
+    if tx50_spki_key(ctx, 37) == 0 { return 0; }
+    let hash_a: i64 = tx50_base(ctx) + 1024;
+    let h: i64 = tx50_sha1(ctx, tx50_hg(ctx, 9),
+                           tx50_hg(ctx, 10), hash_a);
+    if tx49_mem_eq(hash_a, rid_cp, 20) == 0 { return 0; }
+  }
+  // signature over tbsResponseData
+  if tx49_sig_alg(ctx, 38, alg_p, alg_t) == 0 { return 0; }
+  let ps: i64 = tx50_pseudo(ctx, tbs_p, tbs_t, sig_p, sig_len);
+  if tx49_verify_sig(ctx, 38, 37) == 0 { return 0; }
+  // freshness
+  let this_update: i64 = load64(out, 1);
+  let next_update: i64 = load64(out, 2);
+  if this_update > now + 300 { return 0; }
+  if produced > now + 300 { return 0; }
+  if next_update >= 0 {
+    if now > next_update + 300 { return 0; }
+  }
+  if next_update < 0 {
+    if now - this_update > tx50_max_age(ctx) { return 0; }
+  }
+  store64(out, 3, produced);
+  store64(out, 6, rid_kind);
+  store64(out, 7, single_count);
+  return status;
+}
+
+// ---- CRL -----------------------------------------------------
+// Parse CertificateList into scratch qwords 16..29 (see
+// header). Structural validation only; no signature check.
+unsafe fn tx50_crl_parse(ctx: i64, crl: i64, crl_len: i64) -> i64 {
+  if crl == 0 { return 0; }
+  if crl_len < 1 { return 0; }
+  let total: i64 = tx49_tlv(ctx, crl, crl + crl_len);
+  if total != crl_len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = crl + tx49_hg(ctx, 4);
+  let end: i64 = crl + crl_len;
+  let tbs_t: i64 = tx49_tlv(ctx, q, end);
+  if tbs_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let tbs_p: i64 = q;
+  let tbs_hdr: i64 = tx49_hg(ctx, 4);
+  q = q + tbs_t;
+  let alg_t: i64 = tx49_tlv(ctx, q, end);
+  if alg_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let alg_p: i64 = q;
+  q = q + alg_t;
+  let sig_t: i64 = tx49_tlv(ctx, q, end);
+  if sig_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 3 { return 0; }
+  if tx49_hg(ctx, 3) < 2 { return 0; }
+  let sig_cp: i64 = q + tx49_hg(ctx, 4);
+  if load8(sig_cp, 0) != 0 { return 0; }
+  let sig_len: i64 = tx49_hg(ctx, 3) - 1;
+  q = q + sig_t;
+  if q != end { return 0; }
+  let mut d: i64 = tbs_p + tbs_hdr;
+  let dend: i64 = tbs_p + tbs_t;
+  let mut version: i64 = 1;
+  let peek: i64 = tx49_tlv(ctx, d, dend);
+  if peek < 0 { return 0; }
+  if tx49_hg(ctx, 2) == 2 {
+    let v: i64 = tx49_int_val(d + tx49_hg(ctx, 4),
+                              tx49_hg(ctx, 3));
+    if v < 0 { return 0; }
+    if v > 2 { return 0; }
+    version = v + 1;
+    d = d + peek;
+  }
+  let talg_t: i64 = tx49_tlv(ctx, d, dend);
+  if talg_t != alg_t { return 0; }
+  if tx49_mem_eq(d, alg_p, alg_t) == 0 { return 0; }
+  d = d + talg_t;
+  let iss_t: i64 = tx49_tlv(ctx, d, dend);
+  if iss_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  if tx49_name_valid(ctx, d, iss_t) == 0 { return 0; }
+  let iss_p: i64 = d;
+  d = d + iss_t;
+  let tu_t: i64 = tx49_tlv(ctx, d, dend);
+  if tu_t < 0 { return 0; }
+  let this_update: i64 = tx49_time(d + tx49_hg(ctx, 4),
+                                   tx49_hg(ctx, 3),
+                                   tx49_hg(ctx, 2));
+  if this_update < 0 { return 0; }
+  d = d + tu_t;
+  let mut next_update: i64 = 0 - 1;
+  let mut rev_p: i64 = 0;
+  let mut rev_len: i64 = 0;
+  let mut count: i64 = 0;
+  let mut stage: i64 = 0;
+  while d < dend {
+    let ft: i64 = tx49_tlv(ctx, d, dend);
+    if ft < 0 { return 0; }
+    let ftag: i64 = tx49_hg(ctx, 2);
+    let fcp: i64 = d + tx49_hg(ctx, 4);
+    let fclen: i64 = tx49_hg(ctx, 3);
+    if ftag == 23 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      next_update = tx49_time(fcp, fclen, 23);
+      if next_update < 0 { return 0; }
+    }
+    if ftag == 24 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      next_update = tx49_time(fcp, fclen, 24);
+      if next_update < 0 { return 0; }
+    }
+    if ftag == 48 {
+      if stage > 1 { return 0; }
+      stage = 2;
+      rev_p = fcp;
+      rev_len = fclen;
+      if fclen == 0 { return 0; }
+      let mut u: i64 = fcp;
+      let uend: i64 = fcp + fclen;
+      while u < uend {
+        let et: i64 = tx49_tlv(ctx, u, uend);
+        if et < 0 { return 0; }
+        if tx49_hg(ctx, 2) != 48 { return 0; }
+        let mut v: i64 = u + tx49_hg(ctx, 4);
+        let vend: i64 = u + et;
+        let ser_t: i64 = tx49_tlv(ctx, v, vend);
+        if ser_t < 0 { return 0; }
+        if tx49_hg(ctx, 2) != 2 { return 0; }
+        if tx49_hg(ctx, 3) > 32 { return 0; }
+        if tx49_int_minimal(v + tx49_hg(ctx, 4),
+                            tx49_hg(ctx, 3)) == 0 { return 0; }
+        v = v + ser_t;
+        let rd_t: i64 = tx49_tlv(ctx, v, vend);
+        if rd_t < 0 { return 0; }
+        let rd: i64 = tx49_time(v + tx49_hg(ctx, 4),
+                                tx49_hg(ctx, 3),
+                                tx49_hg(ctx, 2));
+        if rd < 0 { return 0; }
+        v = v + rd_t;
+        if v < vend {
+          let xt: i64 = tx49_tlv(ctx, v, vend);
+          if xt < 0 { return 0; }
+          if tx49_hg(ctx, 2) != 48 { return 0; }
+          if tx50_ext_list_ok(ctx, v + tx49_hg(ctx, 4),
+                              tx49_hg(ctx, 3)) == 0 { return 0; }
+          v = v + xt;
+        }
+        if v != vend { return 0; }
+        count = count + 1;
+        u = u + et;
+      }
+      if u != uend { return 0; }
+    }
+    if ftag == 160 {
+      if stage > 2 { return 0; }
+      stage = 3;
+      let et: i64 = tx49_tlv(ctx, fcp, fcp + fclen);
+      if et != fclen { return 0; }
+      if tx49_hg(ctx, 2) != 48 { return 0; }
+      if tx50_ext_list_ok(ctx, fcp + tx49_hg(ctx, 4),
+                          tx49_hg(ctx, 3)) == 0 { return 0; }
+    }
+    if ftag != 23 {
+      if ftag != 24 {
+        if ftag != 48 {
+          if ftag != 160 { return 0; }
+        }
+      }
+    }
+    d = d + ft;
+  }
+  if d != dend { return 0; }
+  if next_update >= 0 {
+    if next_update < this_update { return 0; }
+  }
+  let s16: i64 = tx50_hs(ctx, 16, tbs_p);
+  let s17: i64 = tx50_hs(ctx, 17, tbs_t);
+  let s18: i64 = tx50_hs(ctx, 18, alg_p);
+  let s19: i64 = tx50_hs(ctx, 19, alg_t);
+  let s20: i64 = tx50_hs(ctx, 20, sig_cp + 1);
+  let s21: i64 = tx50_hs(ctx, 21, sig_len);
+  let s22: i64 = tx50_hs(ctx, 22, iss_p);
+  let s23: i64 = tx50_hs(ctx, 23, iss_t);
+  let s24: i64 = tx50_hs(ctx, 24, this_update);
+  let s25: i64 = tx50_hs(ctx, 25, next_update);
+  let s26: i64 = tx50_hs(ctx, 26, count);
+  let s27: i64 = tx50_hs(ctx, 27, version);
+  let s28: i64 = tx50_hs(ctx, 28, rev_p);
+  let s29: i64 = tx50_hs(ctx, 29, rev_len);
+  return 1;
+}
+unsafe fn tx50_crl_verify(ctx: i64, crl: i64, crl_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if out == 0 { return 0; }
+  if tx50_hg(ctx, 0) == 0 { return 0; }
+  if tx50_cert_fields(ctx, 39, tx50_hg(ctx, 0),
+                      tx50_hg(ctx, 1)) == 0 { return 0; }
+  if tx50_crl_parse(ctx, crl, crl_len) == 0 { return 0; }
+  if tx50_hg(ctx, 23) != tx49_rg(ctx, 39, 15) { return 0; }
+  if tx49_mem_eq(tx50_hg(ctx, 22), tx49_rg(ctx, 39, 14),
+                 tx50_hg(ctx, 23)) == 0 { return 0; }
+  if tx49_sig_alg(ctx, 38, tx50_hg(ctx, 18),
+                  tx50_hg(ctx, 19)) == 0 { return 0; }
+  let ps: i64 = tx50_pseudo(ctx, tx50_hg(ctx, 16),
+                            tx50_hg(ctx, 17), tx50_hg(ctx, 20),
+                            tx50_hg(ctx, 21));
+  if tx49_verify_sig(ctx, 38, 39) == 0 { return 0; }
+  store64(out, 0, tx50_hg(ctx, 24));
+  store64(out, 1, tx50_hg(ctx, 25));
+  store64(out, 2, tx50_hg(ctx, 26));
+  store64(out, 3, tx50_hg(ctx, 27));
+  let now: i64 = tx49_now(ctx);
+  if now < 0 { return 0; }
+  if tx50_hg(ctx, 24) > now + 300 { return 2; }
+  if tx50_hg(ctx, 25) >= 0 {
+    if now > tx50_hg(ctx, 25) + 300 { return 2; }
+  }
+  if tx50_hg(ctx, 25) < 0 {
+    if now - tx50_hg(ctx, 24) > tx50_max_age(ctx) {
+      return 2;
+    }
+  }
+  return 1;
+}
+unsafe fn tx50_crl_lookup(ctx: i64, crl: i64, crl_len: i64, serial: i64, serial_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0 - 1; }
+  if serial == 0 { return 0 - 1; }
+  if tx50_crl_parse(ctx, crl, crl_len) == 0 { return 0 - 1; }
+  let mut q: i64 = tx50_hg(ctx, 28);
+  let end: i64 = q + tx50_hg(ctx, 29);
+  while q < end {
+    let et: i64 = tx49_tlv(ctx, q, end);
+    if et < 0 { return 0 - 1; }
+    let mut v: i64 = q + tx49_hg(ctx, 4);
+    let vend: i64 = q + et;
+    let ser_t: i64 = tx49_tlv(ctx, v, vend);
+    let ser_p: i64 = v + tx49_hg(ctx, 4);
+    let ser_len: i64 = tx49_hg(ctx, 3);
+    v = v + ser_t;
+    let rd_t: i64 = tx49_tlv(ctx, v, vend);
+    let rd: i64 = tx49_time(v + tx49_hg(ctx, 4),
+                            tx49_hg(ctx, 3), tx49_hg(ctx, 2));
+    v = v + rd_t;
+    if tx50_serial_eq(ser_p, ser_len, serial,
+                      serial_len) == 1 {
+      let mut reason: i64 = 0 - 1;
+      if v < vend {
+        let xt: i64 = tx49_tlv(ctx, v, vend);
+        let mut u: i64 = v + tx49_hg(ctx, 4);
+        let uend: i64 = v + xt;
+        while u < uend {
+          let one_t: i64 = tx49_tlv(ctx, u, uend);
+          let mut r: i64 = u + tx49_hg(ctx, 4);
+          let rend: i64 = u + one_t;
+          let ot: i64 = tx49_tlv(ctx, r, rend);
+          let op: i64 = r + tx49_hg(ctx, 4);
+          let olen: i64 = tx49_hg(ctx, 3);
+          let is_reason: i64 = tx49_oid_is(op, olen,
+                                           22355221, 0);
+          r = r + ot;
+          let vt: i64 = tx49_tlv(ctx, r, rend);
+          if is_reason == 1 {
+            let vp: i64 = r + tx49_hg(ctx, 4);
+            let vlen: i64 = tx49_hg(ctx, 3);
+            let enum_t: i64 = tx49_tlv(ctx, vp, vp + vlen);
+            if enum_t != vlen { return 0 - 1; }
+            if tx49_hg(ctx, 2) != 10 { return 0 - 1; }
+            reason = tx49_int_val(vp + tx49_hg(ctx, 4),
+                                  tx49_hg(ctx, 3));
+            if reason < 0 { return 0 - 1; }
+            if reason > 10 { return 0 - 1; }
+          }
+          u = u + one_t;
+        }
+      }
+      if out != 0 {
+        store64(out, 4, rd);
+        store64(out, 5, reason);
+      }
+      return 1;
+    }
+    q = q + et;
+  }
+  return 0;
+}
+unsafe fn tx50_crl_check(ctx: i64, crl: i64, crl_len: i64, serial: i64, serial_len: i64, out: i64) -> i64 {
+  if out == 0 { return 0; }
+  store64(out, 4, 0 - 1);
+  store64(out, 5, 0 - 1);
+  let v: i64 = tx50_crl_verify(ctx, crl, crl_len, out);
+  if v != 1 { return 0; }
+  let r: i64 = tx50_crl_lookup(ctx, crl, crl_len, serial,
+                               serial_len, out);
+  if r == 1 { return 1; }
+  if r == 0 { return 2; }
+  return 0;
+}
+
+// ---- PEM -----------------------------------------------------
+// Decode index-th matching PEM block to out. mode 0 =
+// CERTIFICATE, mode 1 = private-key labels (kind in scratch
+// qword 11: 1 PKCS#8, 2 SEC1 EC, 3 PKCS#1 RSA). PEM header
+// lines (encrypted keys) are rejected. Returns DER len or 0.
+unsafe fn tx50_pem_block(ctx: i64, buf: i64, buf_len: i64, index: i64, mode: i64, out: i64) -> i64 {
+  // out capacity is in scratch qword 12 (6-arg limit)
+  let cap: i64 = tx50_hg(ctx, 12);
+  let mut pos: i64 = 0;
+  let mut count: i64 = 0;
+  while pos < buf_len {
+    let begin: i64 = tx49_find_str(buf, pos, buf_len,
+                                   "-----BEGIN ");
+    if begin < 0 { return 0; }
+    let label_start: i64 = begin + 11;
+    let label_end: i64 = tx49_find_str(buf, label_start,
+                                       buf_len, "-----");
+    if label_end < 0 { return 0; }
+    let label_len: i64 = label_end - label_start;
+    let mut kind: i64 = 0;
+    if mode == 0 {
+      if tx49_mem_eq_str(buf + label_start, label_len,
+                         "CERTIFICATE") == 1 { kind = 4; }
+    }
+    if mode == 1 {
+      if tx49_mem_eq_str(buf + label_start, label_len,
+                         "PRIVATE KEY") == 1 { kind = 1; }
+      if tx49_mem_eq_str(buf + label_start, label_len,
+                         "EC PRIVATE KEY") == 1 { kind = 2; }
+      if tx49_mem_eq_str(buf + label_start, label_len,
+                         "RSA PRIVATE KEY") == 1 { kind = 3; }
+    }
+    let mut content_start: i64 = label_end + 5;
+    while content_start < buf_len {
+      let c0: i64 = load8(buf, content_start);
+      content_start = content_start + 1;
+      if c0 == 10 { break; }
+    }
+    let endmark: i64 = tx49_find_str(buf, content_start,
+                                     buf_len, "-----END ");
+    if endmark < 0 { return 0; }
+    if kind != 0 {
+      if count == index {
+        let sk: i64 = tx50_hs(ctx, 11, kind);
+        let mut acc: i64 = 0;
+        let mut bits: i64 = 0;
+        let mut pads: i64 = 0;
+        let mut written: i64 = 0;
+        let mut i: i64 = content_start;
+        while i < endmark {
+          let c: i64 = load8(buf, i);
+          if c == 58 { return 0; }
+          if c == 61 {
+            pads = pads + 1;
+            if pads > 2 { return 0; }
+          }
+          if c != 10 {
+            if c != 13 {
+              if c != 32 {
+                if c != 9 {
+                  if c != 61 {
+                    if pads > 0 { return 0; }
+                    let v: i64 = tx49_b64_val(c);
+                    if v < 0 { return 0; }
+                    acc = acc * 64 + v;
+                    bits = bits + 6;
+                    if bits >= 8 {
+                      bits = bits - 8;
+                      let mut div: i64 = 1;
+                      let mut k: i64 = 0;
+                      while k < bits {
+                        div = div * 2;
+                        k = k + 1;
+                      }
+                      if written >= cap { return 0; }
+                      store8(out, written, acc / div);
+                      written = written + 1;
+                      acc = acc % div;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          i = i + 1;
+        }
+        if bits >= 6 { return 0; }
+        if acc != 0 { return 0; }
+        if written < 1 { return 0; }
+        return written;
+      }
+      count = count + 1;
+    }
+    let mut after: i64 = endmark + 9;
+    while after < buf_len {
+      let c1: i64 = load8(buf, after);
+      after = after + 1;
+      if c1 == 10 { break; }
+    }
+    pos = after;
+  }
+  return 0;
+}
+unsafe fn tx50_cert_der_at(ctx: i64, buf: i64, buf_len: i64, index: i64, out: i64, out_cap: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if buf == 0 { return 0; }
+  if out == 0 { return 0; }
+  if buf_len < 1 { return 0; }
+  if index < 0 { return 0; }
+  if load8(buf, 0) == 48 {
+    let mut pos: i64 = 0;
+    let mut count: i64 = 0;
+    while pos < buf_len {
+      let t: i64 = tx49_tlv(ctx, buf + pos, buf + buf_len);
+      if t < 0 { return 0; }
+      if tx49_hg(ctx, 2) != 48 { return 0; }
+      if count == index {
+        if t > out_cap { return 0; }
+        let c: i64 = memcpy(out, buf + pos, t);
+        return t;
+      }
+      count = count + 1;
+      pos = pos + t;
+    }
+    return 0;
+  }
+  let sc: i64 = tx50_hs(ctx, 12, out_cap);
+  return tx50_pem_block(ctx, buf, buf_len, index, 0, out);
+}
+unsafe fn tx50_cert_der_first(ctx: i64, buf: i64, buf_len: i64, out: i64, out_cap: i64) -> i64 {
+  return tx50_cert_der_at(ctx, buf, buf_len, 0, out, out_cap);
+}
+
+// ---- private keys --------------------------------------------
+// Copy INTEGER content (one leading zero stripped) to
+// out+off; returns bytes written or -1.
+unsafe fn tx50_key_copy_int(cp: i64, clen: i64, out: i64, off: i64) -> i64 {
+  if tx49_int_minimal(cp, clen) == 0 { return 0 - 1; }
+  let mut p: i64 = cp;
+  let mut len: i64 = clen;
+  if len > 1 {
+    if load8(p, 0) == 0 { p = p + 1; len = len - 1; }
+  }
+  if len < 1 { return 0 - 1; }
+  if load8(p, 0) == 0 {
+    if len == 1 { return 0 - 1; }
+  }
+  let c: i64 = memcpy(out + off, p, len);
+  return len;
+}
+unsafe fn tx50_key_rsa(ctx: i64, p: i64, len: i64, out: i64) -> i64 {
+  let t: i64 = tx49_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let mut field: i64 = 0;
+  let mut nlen: i64 = 0;
+  let mut elen: i64 = 0;
+  let mut dlen: i64 = 0;
+  while q < end {
+    let ft: i64 = tx49_tlv(ctx, q, end);
+    if ft < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 2 { return 0; }
+    let cp: i64 = q + tx49_hg(ctx, 4);
+    let clen: i64 = tx49_hg(ctx, 3);
+    if field == 0 {
+      if tx49_int_val(cp, clen) != 0 { return 0; }
+    }
+    if field == 1 {
+      nlen = tx50_key_copy_int(cp, clen, out, 64);
+      if nlen < 256 { return 0; }
+      if nlen > 1024 { return 0; }
+      if load8(out, 64 + nlen - 1) % 2 == 0 { return 0; }
+      let mut bits: i64 = (nlen - 1) * 8;
+      let mut top: i64 = load8(out, 64);
+      while top > 0 { bits = bits + 1; top = top / 2; }
+      if bits < 2048 { return 0; }
+    }
+    if field == 2 {
+      elen = tx50_key_copy_int(cp, clen, out, 64 + nlen);
+      if elen < 1 { return 0; }
+      if elen > 8 { return 0; }
+      if load8(out, 64 + nlen + elen - 1) % 2 == 0 {
+        return 0;
+      }
+      if elen <= 4 {
+        if tx49_int_val(cp, clen) < 3 { return 0; }
+      }
+    }
+    if field == 3 {
+      dlen = tx50_key_copy_int(cp, clen, out,
+                               64 + nlen + elen);
+      if dlen < 1 { return 0; }
+      if dlen > nlen { return 0; }
+    }
+    if field >= 4 {
+      if tx49_int_minimal(cp, clen) == 0 { return 0; }
+      if clen > 1025 { return 0; }
+    }
+    field = field + 1;
+    q = q + ft;
+  }
+  if q != end { return 0; }
+  if field != 9 { return 0; }
+  store64(out, 0, 1);
+  store64(out, 1, nlen);
+  store64(out, 2, elen);
+  store64(out, 3, dlen);
+  store64(out, 4, 0);
+  return 1;
+}
+unsafe fn tx50_key_ec(ctx: i64, p: i64, len: i64, curve_hint: i64, out: i64) -> i64 {
+  let t: i64 = tx49_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let vt: i64 = tx49_tlv(ctx, q, end);
+  if vt < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 2 { return 0; }
+  if tx49_int_val(q + tx49_hg(ctx, 4), tx49_hg(ctx, 3)) != 1 {
+    return 0;
+  }
+  q = q + vt;
+  let ot: i64 = tx49_tlv(ctx, q, end);
+  if ot < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 4 { return 0; }
+  let scalar_p: i64 = q + tx49_hg(ctx, 4);
+  let scalar_len: i64 = tx49_hg(ctx, 3);
+  if scalar_len < 1 { return 0; }
+  if scalar_len > 48 { return 0; }
+  q = q + ot;
+  let mut curve: i64 = curve_hint;
+  let mut stage: i64 = 0;
+  while q < end {
+    let ft: i64 = tx49_tlv(ctx, q, end);
+    if ft < 0 { return 0; }
+    let ftag: i64 = tx49_hg(ctx, 2);
+    let fcp: i64 = q + tx49_hg(ctx, 4);
+    let fclen: i64 = tx49_hg(ctx, 3);
+    if ftag == 160 {
+      if stage > 0 { return 0; }
+      stage = 1;
+      let ct: i64 = tx49_tlv(ctx, fcp, fcp + fclen);
+      if ct != fclen { return 0; }
+      if tx49_hg(ctx, 2) != 6 { return 0; }
+      let op: i64 = fcp + tx49_hg(ctx, 4);
+      let olen: i64 = tx49_hg(ctx, 3);
+      let mut named: i64 = 0;
+      if tx49_oid_is(op, olen, 1282153172541, 16974087) == 1 {
+        named = 256;
+      }
+      if tx49_oid_is(op, olen, 1286359744546, 0) == 1 {
+        named = 384;
+      }
+      if named == 0 { return 0; }
+      if curve != 0 {
+        if curve != named { return 0; }
+      }
+      curve = named;
+    }
+    if ftag == 161 {
+      if stage > 1 { return 0; }
+      stage = 2;
+      let bt: i64 = tx49_tlv(ctx, fcp, fcp + fclen);
+      if bt != fclen { return 0; }
+      if tx49_hg(ctx, 2) != 3 { return 0; }
+    }
+    if ftag != 160 {
+      if ftag != 161 { return 0; }
+    }
+    q = q + ft;
+  }
+  if q != end { return 0; }
+  if curve == 0 {
+    if scalar_len <= 32 { curve = 256; }
+    if scalar_len > 32 { curve = 384; }
+  }
+  let mut want: i64 = 32;
+  if curve == 384 { want = 48; }
+  if curve != 256 {
+    if curve != 384 { return 0; }
+  }
+  if scalar_len > want { return 0; }
+  let mut i: i64 = 0;
+  while i < want {
+    store8(out, 64 + i, 0);
+    i = i + 1;
+  }
+  let c: i64 = memcpy(out + 64 + want - scalar_len, scalar_p,
+                      scalar_len);
+  let mut nonzero: i64 = 0;
+  i = 0;
+  while i < want {
+    if load8(out, 64 + i) != 0 { nonzero = 1; }
+    i = i + 1;
+  }
+  if nonzero == 0 { return 0; }
+  let order: i64 = tx50_base(ctx) + 1152;
+  if curve == 256 {
+    let h: i64 = tc49_hex_bytes(ctx, order, str_ptr(
+      "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"), 64);
+  }
+  if curve == 384 {
+    let h: i64 = tc49_hex_bytes(ctx, order, str_ptr(
+      "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"), 96);
+  }
+  let mut less: i64 = 0;
+  i = 0;
+  while i < want {
+    if less == 0 {
+      if load8(out, 64 + i) < load8(order, i) { less = 1; }
+      if load8(out, 64 + i) > load8(order, i) { return 0; }
+    }
+    i = i + 1;
+  }
+  if less == 0 { return 0; }
+  let mut ktype: i64 = 2;
+  if curve == 384 { ktype = 3; }
+  store64(out, 0, ktype);
+  store64(out, 1, want);
+  store64(out, 2, 0);
+  store64(out, 3, 0);
+  store64(out, 4, curve);
+  return ktype;
+}
+unsafe fn tx50_key_pkcs8(ctx: i64, p: i64, len: i64, out: i64) -> i64 {
+  let t: i64 = tx49_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let vt: i64 = tx49_tlv(ctx, q, end);
+  if vt < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 2 { return 0; }
+  if tx49_int_val(q + tx49_hg(ctx, 4), tx49_hg(ctx, 3)) != 0 {
+    return 0;
+  }
+  q = q + vt;
+  let at: i64 = tx49_tlv(ctx, q, end);
+  if at < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut a: i64 = q + tx49_hg(ctx, 4);
+  let aend: i64 = q + at;
+  let ot: i64 = tx49_tlv(ctx, a, aend);
+  if ot < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 6 { return 0; }
+  let op: i64 = a + tx49_hg(ctx, 4);
+  let olen: i64 = tx49_hg(ctx, 3);
+  let mut kind: i64 = 0;
+  if tx49_oid_is(op, olen, 1282153154295, 4513136897) == 1 {
+    kind = 1;
+  }
+  if tx49_oid_is(op, olen, 1282153172541, 66049) == 1 {
+    kind = 2;
+  }
+  if kind == 0 { return 0; }
+  a = a + ot;
+  let mut curve: i64 = 0;
+  if a < aend {
+    let pt: i64 = tx49_tlv(ctx, a, aend);
+    if pt < 0 { return 0; }
+    let ptag: i64 = tx49_hg(ctx, 2);
+    let pcp: i64 = a + tx49_hg(ctx, 4);
+    let pclen: i64 = tx49_hg(ctx, 3);
+    if kind == 1 {
+      if ptag != 5 { return 0; }
+      if pclen != 0 { return 0; }
+    }
+    if kind == 2 {
+      if ptag != 6 { return 0; }
+      if tx49_oid_is(pcp, pclen, 1282153172541,
+                     16974087) == 1 { curve = 256; }
+      if tx49_oid_is(pcp, pclen, 1286359744546, 0) == 1 {
+        curve = 384;
+      }
+      if curve == 0 { return 0; }
+    }
+    a = a + pt;
+  }
+  if a != aend { return 0; }
+  if kind == 2 {
+    if curve == 0 { return 0; }
+  }
+  q = q + at;
+  let oct_t: i64 = tx49_tlv(ctx, q, end);
+  if oct_t < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 4 { return 0; }
+  let inner_p: i64 = q + tx49_hg(ctx, 4);
+  let inner_len: i64 = tx49_hg(ctx, 3);
+  q = q + oct_t;
+  let mut stage: i64 = 0;
+  while q < end {
+    let ft: i64 = tx49_tlv(ctx, q, end);
+    if ft < 0 { return 0; }
+    let ftag: i64 = tx49_hg(ctx, 2);
+    if ftag == 160 {
+      if stage > 0 { return 0; }
+      stage = 1;
+    }
+    if ftag == 161 {
+      if stage > 1 { return 0; }
+      stage = 2;
+    }
+    if ftag != 160 {
+      if ftag != 161 { return 0; }
+    }
+    q = q + ft;
+  }
+  if q != end { return 0; }
+  if kind == 1 { return tx50_key_rsa(ctx, inner_p, inner_len,
+                                     out); }
+  return tx50_key_ec(ctx, inner_p, inner_len, curve, out);
+}
+unsafe fn tx50_key_parse(ctx: i64, buf: i64, buf_len: i64, out: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if buf == 0 { return 0; }
+  if out == 0 { return 0; }
+  if buf_len < 1 { return 0; }
+  let mut i: i64 = 0;
+  while i < 5 {
+    store64(out, i, 0);
+    i = i + 1;
+  }
+  let mut p: i64 = buf;
+  let mut len: i64 = buf_len;
+  let mut kind: i64 = 0;
+  if load8(buf, 0) != 48 {
+    let pem: i64 = tx50_base(ctx) + 4096;
+    let sc: i64 = tx50_hs(ctx, 12, 8192);
+    len = tx50_pem_block(ctx, buf, buf_len, 0, 1, pem);
+    if len <= 0 { return 0; }
+    kind = tx50_hg(ctx, 11);
+    p = pem;
+  }
+  if kind == 1 { return tx50_key_pkcs8(ctx, p, len, out); }
+  if kind == 2 { return tx50_key_ec(ctx, p, len, 0, out); }
+  if kind == 3 { return tx50_key_rsa(ctx, p, len, out); }
+  // DER: dispatch on the second field's tag.
+  let t: i64 = tx49_tlv(ctx, p, p + len);
+  if t != len { return 0; }
+  if tx49_hg(ctx, 2) != 48 { return 0; }
+  let mut q: i64 = p + tx49_hg(ctx, 4);
+  let end: i64 = p + len;
+  let vt: i64 = tx49_tlv(ctx, q, end);
+  if vt < 0 { return 0; }
+  if tx49_hg(ctx, 2) != 2 { return 0; }
+  q = q + vt;
+  let st: i64 = tx49_tlv(ctx, q, end);
+  if st < 0 { return 0; }
+  let stag: i64 = tx49_hg(ctx, 2);
+  if stag == 48 { return tx50_key_pkcs8(ctx, p, len, out); }
+  if stag == 4 { return tx50_key_ec(ctx, p, len, 0, out); }
+  if stag == 2 { return tx50_key_rsa(ctx, p, len, out); }
+  return 0;
+}
+
+// ---- client-certificate chain building -----------------------
+unsafe fn tx50_chain_count(ctx: i64) -> i64 {
+  return tx50_hg(ctx, 5);
+}
+unsafe fn tx50_chain_complete(ctx: i64) -> i64 {
+  return tx50_hg(ctx, 6);
+}
+unsafe fn tx50_chain_order(ctx: i64, pool: i64, pool_len: i64, leaf: i64, leaf_len: i64, out: i64) -> i64 {
+  // out capacity set via tx50_set_out_cap (6-arg limit).
+  let cap: i64 = tx50_hg(ctx, 12);
+  if ctx == 0 { return 0; }
+  if out == 0 { return 0; }
+  if cap < 1 { return 0; }
+  if tx50_cert_fields(ctx, 36, leaf, leaf_len) == 0 {
+    return 0;
+  }
+  let mut pool_count: i64 = 0;
+  let mut pos: i64 = 0;
+  while pos < pool_len {
+    if pool_count >= 16 { return 0; }
+    let t: i64 = tx49_tlv(ctx, pool + pos, pool + pool_len);
+    if t < 0 { return 0; }
+    if tx49_hg(ctx, 2) != 48 { return 0; }
+    let sp: i64 = tx50_hs(ctx, 16 + pool_count, pool + pos);
+    let sl: i64 = tx50_hs(ctx, 32 + pool_count, t);
+    let su: i64 = tx50_hs(ctx, 48 + pool_count, 0);
+    if tx50_cert_fields(ctx, 8 + pool_count, pool + pos,
+                        t) == 0 {
+      let z: i64 = tx50_hs(ctx, 32 + pool_count, 0);
+    }
+    pool_count = pool_count + 1;
+    pos = pos + t;
+  }
+  if pos != pool_len { return 0; }
+  if leaf_len > cap { return 0; }
+  let c0: i64 = memcpy(out, leaf, leaf_len);
+  let mut written: i64 = leaf_len;
+  let mut count: i64 = 1;
+  let mut complete: i64 = 0;
+  let mut current: i64 = 36;
+  let mut guard: i64 = 0;
+  while guard < 17 {
+    guard = guard + 1;
+    let mut self_signed: i64 = 0;
+    if tx49_rg(ctx, current, 13) == tx49_rg(ctx, current, 15) {
+      if tx49_mem_eq(tx49_rg(ctx, current, 12),
+                     tx49_rg(ctx, current, 14),
+                     tx49_rg(ctx, current, 13)) == 1 {
+        if tx49_verify_sig(ctx, current, current) == 1 {
+          self_signed = 1;
+        }
+      }
+    }
+    if self_signed == 1 {
+      complete = 1;
+      guard = 99;
+    }
+    if self_signed == 0 {
+      let mut found: i64 = 0 - 1;
+      let mut k: i64 = 0;
+      while k < pool_count {
+        if found < 0 {
+          if tx50_hg(ctx, 48 + k) == 0 {
+            if tx50_hg(ctx, 32 + k) > 0 {
+              let cand: i64 = 8 + k;
+              let mut same: i64 = 0;
+              if tx50_hg(ctx, 32 + k)
+                  == tx49_rg(ctx, current, 1) {
+                if tx49_mem_eq(tx50_hg(ctx, 16 + k),
+                               tx49_rg(ctx, current, 0),
+                               tx50_hg(ctx, 32 + k)) == 1 {
+                  same = 1;
+                }
+              }
+              if same == 0 {
+                if tx49_rg(ctx, cand, 15)
+                    == tx49_rg(ctx, current, 13) {
+                  if tx49_mem_eq(tx49_rg(ctx, cand, 14),
+                                 tx49_rg(ctx, current, 12),
+                                 tx49_rg(ctx, cand, 15))
+                      == 1 {
+                    if tx49_verify_sig(ctx, current,
+                                       cand) == 1 {
+                      found = k;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        k = k + 1;
+      }
+      if found < 0 { guard = 99; }
+      if found >= 0 {
+        let flen: i64 = tx50_hg(ctx, 32 + found);
+        if written + flen > cap { return 0; }
+        let cc: i64 = memcpy(out + written,
+                             tx50_hg(ctx, 16 + found), flen);
+        written = written + flen;
+        count = count + 1;
+        let su: i64 = tx50_hs(ctx, 48 + found, 1);
+        current = 8 + found;
+      }
+    }
+  }
+  let sc: i64 = tx50_hs(ctx, 5, count);
+  let sd: i64 = tx50_hs(ctx, 6, complete);
+  return written;
+}
+unsafe fn tx50_set_out_cap(ctx: i64, cap: i64) -> i64 {
+  if ctx == 0 { return 0; }
+  if cap < 1 { return 0; }
+  let s: i64 = tx50_hs(ctx, 12, cap);
+  return 1;
+}
+unsafe fn tx50_pick_client_cert(ctx: i64, pool: i64, pool_len: i64, names: i64, names_len: i64) -> i64 {
+  if ctx == 0 { return 0 - 1; }
+  if pool == 0 { return 0 - 1; }
+  let now: i64 = tx49_now(ctx);
+  if now < 0 { return 0 - 1; }
+  let mut pos: i64 = 0;
+  let mut index: i64 = 0;
+  while pos < pool_len {
+    let t: i64 = tx49_tlv(ctx, pool + pos, pool + pool_len);
+    if t < 0 { return 0 - 1; }
+    if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+    let cert_p: i64 = pool + pos;
+    let mut ok: i64 = 1;
+    if tx50_cert_fields(ctx, 36, cert_p, t) == 0 { ok = 0; }
+    if ok == 1 {
+      if tx49_valid_at(ctx, 36, now) == 0 { ok = 0; }
+    }
+    if ok == 1 {
+      let eku: i64 = tx50_eku_has(ctx, cert_p, t,
+                                  1284295951621, 17236738);
+      if eku == 0 {
+        let any: i64 = tx50_eku_has(ctx, cert_p, t,
+                                    5722940672, 0);
+        if any != 1 { ok = 0; }
+      }
+      if eku < 0 { ok = 0; }
+    }
+    if ok == 1 {
+      let eout: i64 = tx50_base(ctx) + 1408;
+      let has_ku: i64 = tx50_ext_find_pack(ctx, cert_p, t,
+                                           22355215, 0, eout);
+      if has_ku < 0 { ok = 0; }
+      if has_ku == 1 {
+        if tx50_ku_bit(ctx, cert_p, t, 0) != 1 { ok = 0; }
+      }
+    }
+    if ok == 1 {
+      if names_len <= 0 { return index; }
+      let mut npos: i64 = 0;
+      let mut matched: i64 = 0;
+      while npos < names_len {
+        let nt: i64 = tx49_tlv(ctx, names + npos,
+                               names + names_len);
+        if nt < 0 { return 0 - 1; }
+        if tx49_hg(ctx, 2) != 48 { return 0 - 1; }
+        if nt == tx49_rg(ctx, 36, 13) {
+          if tx49_mem_eq(names + npos, tx49_rg(ctx, 36, 12),
+                         nt) == 1 { matched = 1; }
+        }
+        if nt == tx49_rg(ctx, 36, 15) {
+          if tx49_mem_eq(names + npos, tx49_rg(ctx, 36, 14),
+                         nt) == 1 { matched = 1; }
+        }
+        npos = npos + nt;
+      }
+      if npos != names_len { return 0 - 1; }
+      if matched == 1 { return index; }
+    }
+    index = index + 1;
+    pos = pos + t;
+  }
+  if pos != pool_len { return 0 - 1; }
+  return 0 - 1;
+}

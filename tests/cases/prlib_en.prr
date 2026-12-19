@@ -1,0 +1,205 @@
+use alloc;
+use prlib;
+// step51: .prlib binary package artifact prototype (EN)
+// pack -> verify -> unpack round-trip, checksum/tamper rejection,
+// ABI/target/compiler selection codes, symbol table + mangling,
+// determinism. Exit 42 iff every check passes.
+
+fn t_eq(ptr: i64, len: i64, s: &str) -> bool {
+  if len != s.len() { return false; }
+  let mut i: i64 = 0;
+  while i < len {
+    let mut a: i64 = 0;
+    let mut b: i64 = 0;
+    unsafe { a = load8(ptr, i); b = load8(str_ptr(s), i); }
+    if a != b { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+fn t_byte(ptr: i64, off: i64) -> i64 {
+  unsafe { return load8(ptr, off); }
+}
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  // SHA-256 known vectors: "abc" and ""
+  let digest: i64 = std_alloc(32);
+  let r1: i64 = prlib_sha256(0, 0, digest);
+  if r1 == 0 {
+    if t_byte(digest, 0) == 227 { if t_byte(digest, 1) == 176 {
+      if t_byte(digest, 2) == 196 { if t_byte(digest, 3) == 66 {
+        total = total + 1;
+      } }
+    } }
+  }
+  let hexbuf: i64 = std_alloc(80);
+  let mut abc_ptr: i64 = 0;
+  unsafe { abc_ptr = str_ptr("abc"); }
+  let r2: i64 = prlib_sha256_hex(abc_ptr, 3, hexbuf);
+  if r2 == 64 {
+    if t_eq(hexbuf, 16, "ba7816bf8f01cfea") == true {
+      total = total + 1;
+    }
+  }
+  // name escaping + mangling
+  let esc: i64 = std_alloc(256);
+  let e1: i64 = prlib_escape_name(esc, 256, "a b");
+  if e1 == 6 { if t_eq(esc, 6, "a_x20b") == true { total = total + 1; } }
+  let sym1: i64 = prlib_sym_new("answer", "", 1);
+  let p1: i64 = prlib_sym_pkg(sym1, "foo", "0123abcd");
+  let mg: i64 = std_alloc(256);
+  let m1: i64 = prlib_mangle(mg, 256, sym1);
+  if t_eq(mg, m1, "__pir_pkg_foo_0123abcd__fn_answer") == true {
+    total = total + 1;
+  }
+  let s1: i64 = prlib_sym_set_mangled(sym1, mg, m1);
+  let g1: i64 = prlib_sym_sig(sym1, "fn() -> i64", 0, 0);
+  let sym2: i64 = prlib_sym_new("counter",
+    "__pir_pkg_foo_0123abcd__st_counter", 2);
+  let g2: i64 = prlib_sym_sig(sym2, "i64", 8, 8);
+  // mangled-sorted order: fn_answer < st_counter
+  let syms: i64 = prlib_syms_new();
+  if prlib_syms_add(syms, sym1) == true { total = total + 1; }
+  if prlib_syms_add(syms, sym2) == true { total = total + 1; }
+  if prlib_syms_count(syms) == 2 { total = total + 1; }
+  if prlib_syms_validate(prlib_syms_ptr(syms),
+      prlib_syms_len(syms)) == 0 { total = total + 1; }
+  // unsorted table must be rejected by validate
+  let bad: i64 = prlib_syms_new();
+  let b1: bool = prlib_syms_add(bad, sym2);
+  let b2: bool = prlib_syms_add(bad, sym1);
+  if prlib_syms_validate(prlib_syms_ptr(bad),
+      prlib_syms_len(bad)) == 0 - 8 { total = total + 1; }
+  let bf: i64 = prlib_syms_free(bad);
+  // fake ELF64 ET_REL x86-64 object body (header only)
+  let obj: i64 = std_alloc(64);
+  let mut i: i64 = 0;
+  while i < 64 { unsafe { store8(obj, i, 0); } i = i + 1; }
+  unsafe {
+    store8(obj, 0, 127); store8(obj, 1, 69);
+    store8(obj, 2, 76); store8(obj, 3, 70);
+    store8(obj, 4, 2); store8(obj, 5, 1); store8(obj, 6, 1);
+    store8(obj, 16, 1); store8(obj, 17, 0);
+    store8(obj, 18, 62); store8(obj, 19, 0);
+  }
+  let mut iface_ptr: i64 = 0;
+  unsafe { iface_ptr = str_ptr("decl fn answer() -> i64;\n"); }
+  let spec: i64 = prlib_spec_new();
+  let n1: i64 = prlib_spec_name(spec, "foo");
+  let n2: i64 = prlib_spec_version(spec, "1.1.0");
+  let n3: i64 = prlib_spec_source_checksum(spec,
+    "0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd");
+  let n4: i64 = prlib_spec_section(spec, 2, iface_ptr, 25);
+  let n5: i64 = prlib_spec_section(spec, 3,
+    prlib_syms_ptr(syms), prlib_syms_len(syms));
+  let n6: i64 = prlib_spec_section(spec, 4, obj, 64);
+  let need: i64 = prlib_pack_len(spec);
+  if need > 64 + 32 * 4 + 40 { total = total + 1; }
+  let art: i64 = std_alloc(need);
+  let packed: i64 = prlib_pack(spec, art, need);
+  if packed == need { total = total + 1; }
+  // capacity and bad-spec rejection
+  if prlib_pack(spec, art, need - 1) == 0 - 2 { total = total + 1; }
+  let repacked: i64 = prlib_pack(spec, art, need);
+  if repacked == need { total = total + 1; }
+  // verify + header/meta accessors
+  if prlib_verify(art, packed) == 0 { total = total + 1; }
+  if prlib_abi(art, packed) == 1 { total = total + 1; }
+  if prlib_flags(art, packed) == 0 { total = total + 1; }
+  let mv: i64 = std_alloc(256);
+  let mv1: i64 = prlib_meta_get(art, packed, "target", mv, 256);
+  if t_eq(mv, mv1, "x86_64-linux-elf") == true { total = total + 1; }
+  let mv2: i64 = prlib_meta_get(art, packed, "compiler", mv, 256);
+  if t_eq(mv, mv2, "0.6.0") == true { total = total + 1; }
+  let mv3: i64 = prlib_meta_get(art, packed, "name", mv, 256);
+  if t_eq(mv, mv3, "foo") == true { total = total + 1; }
+  let mv4: i64 = prlib_meta_get(art, packed, "source_checksum", mv, 256);
+  if mv4 == 64 { total = total + 1; }
+  if prlib_meta_get(art, packed, "nope", mv, 256) == 0 - 1 {
+    total = total + 1;
+  }
+  // selection checks
+  if prlib_check(art, packed, 1, "x86_64-linux-elf") == 0 {
+    total = total + 1;
+  }
+  if prlib_check(art, packed, 2, "x86_64-linux-elf") == 0 - 10 {
+    total = total + 1;
+  }
+  if prlib_check(art, packed, 1, "aarch64-linux-elf") == 0 - 11 {
+    total = total + 1;
+  }
+  if prlib_check_compiler(art, packed, "0.6.0") == 0 {
+    total = total + 1;
+  }
+  if prlib_check_compiler(art, packed, "0.7.0") == 0 - 12 {
+    total = total + 1;
+  }
+  if prlib_is_known_target("wasm32-unknown-wasm") == true {
+    total = total + 1;
+  }
+  if prlib_is_known_target("sparc-solaris") == false {
+    total = total + 1;
+  }
+  // unpack IFACE + symbol accessors
+  let out: i64 = std_alloc(512);
+  let u1: i64 = prlib_unpack_section(art, packed, 2, out, 512);
+  if t_eq(out, u1, "decl fn answer() -> i64;\n") == true {
+    total = total + 1;
+  }
+  if prlib_unpack_section(art, packed, 5, out, 512) == 0 - 1 {
+    total = total + 1;
+  }
+  if prlib_sym_count(art, packed) == 2 { total = total + 1; }
+  let sn1: i64 = prlib_sym_name(art, packed, 0, out, 512);
+  if t_eq(out, sn1, "answer") == true { total = total + 1; }
+  let sn2: i64 = prlib_sym_mangled(art, packed, 1, out, 512);
+  if t_eq(out, sn2, "__pir_pkg_foo_0123abcd__st_counter") == true {
+    total = total + 1;
+  }
+  if prlib_sym_kind(art, packed, 0) == 1 { total = total + 1; }
+  if prlib_sym_kind(art, packed, 1) == 2 { total = total + 1; }
+  let ss1: i64 = prlib_sym_sig_text(art, packed, 0, out, 512);
+  if t_eq(out, ss1, "fn() -> i64") == true { total = total + 1; }
+  if prlib_sym_size(art, packed, 1) == 8 { total = total + 1; }
+  if prlib_sym_align(art, packed, 1) == 8 { total = total + 1; }
+  // determinism: second pack byte-identical
+  let art2: i64 = std_alloc(need);
+  let packed2: i64 = prlib_pack(spec, art2, need);
+  let mut same: i64 = 1;
+  if packed2 != packed { same = 0; }
+  let mut j: i64 = 0;
+  while j < packed {
+    if t_byte(art, j) != t_byte(art2, j) { same = 0; }
+    j = j + 1;
+  }
+  if same == 1 { total = total + 1; }
+  // tamper: flip one OBJ byte -> checksum reject (-5)
+  let obj_off: i64 = prlib_section_off(art, packed, 4);
+  let orig: i64 = t_byte(art, obj_off + 40);
+  unsafe { store8(art, obj_off + 40, orig + 1); }
+  if prlib_verify(art, packed) == 0 - 5 { total = total + 1; }
+  unsafe { store8(art, obj_off + 40, orig); }
+  if prlib_verify(art, packed) == 0 { total = total + 1; }
+  // bad magic / truncation
+  unsafe { store8(art, 0, 88); }
+  if prlib_verify(art, packed) == 0 - 3 { total = total + 1; }
+  unsafe { store8(art, 0, 80); }
+  if prlib_verify(art, packed - 10) < 0 { total = total + 1; }
+  // GENERIC_SRC presence sets flag bit1 and still verifies
+  let mut gen_ptr: i64 = 0;
+  unsafe { gen_ptr = str_ptr("fn id<T>(x: T) -> T { return x; }\n"); }
+  let n7: i64 = prlib_spec_section(spec, 5, gen_ptr, 34);
+  let need2: i64 = prlib_pack_len(spec);
+  let art3: i64 = std_alloc(need2);
+  let packed3: i64 = prlib_pack(spec, art3, need2);
+  if packed3 == need2 { total = total + 1; }
+  if prlib_verify(art3, packed3) == 0 { total = total + 1; }
+  if prlib_flags(art3, packed3) == 2 { total = total + 1; }
+  let u2: i64 = prlib_unpack_section(art3, packed3, 5, out, 512);
+  if u2 == 34 { total = total + 1; }
+  // unknown target rejected at pack time
+  let n8: i64 = prlib_spec_target(spec, "sparc-solaris");
+  if prlib_pack_len(spec) == 0 - 13 { total = total + 1; }
+  if total == 48 { return 42; }
+  return total;
+}

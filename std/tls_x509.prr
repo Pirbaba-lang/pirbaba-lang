@@ -1,4 +1,5 @@
 use tls_crypto;
+decl unsafe fn tx50_ipv6_parse(ctx: i64, text: i64, text_len: i64, out: i64) -> i64;
 // Pirbaba std: TLS X.509 chain verification (step49 slice).
 // Pair with std/tls_crypto.prr (tc49_*). Caller tc49_init's a
 // 262144-byte ctx first. The step49 brief assigned crypto
@@ -1168,14 +1169,23 @@ unsafe fn tx49_host_match(ctx: i64, host: i64, host_len: i64) -> i64 {
     if load8(host, hlen - 1) == 46 { hlen = hlen - 1; }
   }
   if hlen < 1 { return 0; }
+  let mut has_colon: i64 = 0;
   let mut i: i64 = 0;
   while i < hlen {
-    if load8(host, i) == 58 { return 0; }
+    if load8(host, i) == 58 { has_colon = 1; }
     i = i + 1;
   }
-  let is_ip: i64 = tx49_ipv4(ctx, host, hlen);
-  if is_ip == 0 {
-    if tx49_dns_valid(host, hlen, 0) == 0 { return 0; }
+  let mut is_ip: i64 = 0;
+  let ip6buf: i64 = ctx + 278528;
+  if has_colon == 1 {
+    if tx50_ipv6_parse(ctx, host, hlen, ip6buf) == 0 { return 0; }
+    is_ip = 2;
+  }
+  if has_colon == 0 {
+    is_ip = tx49_ipv4(ctx, host, hlen);
+    if is_ip == 0 {
+      if tx49_dns_valid(host, hlen, 0) == 0 { return 0; }
+    }
   }
   let san_p: i64 = tx49_rg(ctx, 0, 34);
   let san_len: i64 = tx49_rg(ctx, 0, 35);
@@ -1187,6 +1197,13 @@ unsafe fn tx49_host_match(ctx: i64, host: i64, host_len: i64) -> i64 {
     let tag: i64 = tx49_hg(ctx, 2);
     let gp: i64 = q + tx49_hg(ctx, 4);
     let glen: i64 = tx49_hg(ctx, 3);
+    if is_ip == 2 {
+      if tag == 135 {
+        if glen == 16 {
+          if tx49_mem_eq(gp, ip6buf, 16) == 1 { return 1; }
+        }
+      }
+    }
     if is_ip == 1 {
       if tag == 135 {
         if glen == 4 {

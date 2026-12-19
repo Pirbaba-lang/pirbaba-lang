@@ -512,26 +512,33 @@ DNS (step47): A-record only over UDP — query builder,
 compression-aware response parser, fake-server response
 builder, resolver via /etc/resolv.conf first IPv4 nameserver
 or explicit server (700 ms, 2 attempts); no AAAA/CNAME
-chasing/TCP retry/search domains/cache/DNSSEC. TLS
-(step47 wire helpers + step49 native client): verified
-TLS 1.3 session, trilingual — `tls_connect` (system CA),
+chasing/TCP retry/search domains/cache/DNSSEC (step50:
+AAAA + IPv6 in the TLS/net50 path). TLS
+(step47 wire helpers + step49 native client + step50
+complete): verified TLS 1.3 + TLS 1.2 session, trilingual — `tls_connect` (system CA),
 `tls_connect_ca` (explicit CA file, dotted-quad IP SAN),
 `tls_connect_host`/`tls_connect_host_ca` (DNS A + hostname
 verification), `tls_send`/`tls_send_bytes`/`tls_recv`
-(appends plaintext)/`tls_error`/`tls_close`; BN
+(appends plaintext)/`tls_error`/`tls_close`, plus step50
+`net50` options client `tls50_*` (session resumption,
+client certificate, OCSP policy, negotiated
+version/suite/group, trilingual); BN
 `টিএলএস_যোগ*`/`টিএলএস_পাঠাও`/`টিএলএস_নাও`/`টিএলএস_বন্ধ`,
 Banglish `tls_jog*`/`tls_pathao`/`tls_nao`/`tls_bondho`
-(1:1:1). X25519 + HKDF key schedule + ChaCha20-Poly1305
-AEAD + X.509 chain/hostname/IP-SAN/validity verification
-(system bundle `/etc/ssl/certs/ca-certificates.crt` etc.
-or explicit CA; PEM or DER). One cipher suite only
-(TLS_CHACHA20_POLY1305_SHA256), X25519 only, RSA-PSS
-(sha256/384/512) + ECDSA P-256/P-384 CertificateVerify;
-no TLS 1.2, HelloRetryRequest, PSK/resumption, client
-certificates, revocation or IPv6; unsupported servers
-fail closed, never plaintext. `tls_probe` stays an
-unauthenticated wire-format helper — never send secrets
-through it. No async/IPv6.
+(1:1:1). TLS 1.3 suites AES-128-GCM-SHA256,
+AES-256-GCM-SHA384, ChaCha20-Poly1305-SHA256; groups
+x25519/secp256r1/secp384r1/x448; HelloRetryRequest, PSK
+resumption (early data never sent), client certificates,
+OCSP stapling; TLS 1.2 six ECDHE AEAD suites with EMS
+required, downgrade sentinel rejected; IPv6 + DNS AAAA.
+X.509 chain/hostname/IP-SAN/validity verification (system
+bundle or explicit CA; PEM or DER), RSA-PSS
+(sha256/384/512) + ECDSA P-256/P-384 CertificateVerify.
+No revocation fetching (stapled OCSP + CRL helpers only),
+no CT/policy/Ed25519 certificates, private-key operations
+not constant-time; unsupported servers fail closed, never
+plaintext. `tls_probe` stays an unauthenticated
+wire-format helper — never send secrets through it.
 
 ## 8. Threads
 
@@ -1006,10 +1013,17 @@ checked at cleanup-generation point, not the panic point.
   fetches them. `build|run|test|check` auto-fetch;
   `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
   compilers. Publish requires library entry `src/lib.prr`.
-  Limits: native TLS is TLS 1.3 with one cipher suite
-  (TLS_CHACHA20_POLY1305_SHA256 + X25519; no TLS 1.2,
-  HelloRetryRequest, PSK/resumption, client certificates;
-  plain HTTP has no DNS beyond localhost/dotted IPv4), auth
+  Binary reusable libraries (step51): `publish --prebuilt`
+  stores `prebuilt/x86_64-linux-elf-abi1.prlib`
+  (META/IFACE/SYMS/OBJ, footer SHA-256); fetch/build
+  verifies checksum/ABI/target/name/version/source-checksum/
+  compiler, exact match links the prebuilt object without
+  recompiling library source, mismatch falls back to source
+  (`--prebuilt=auto|never|always`, trilingual; `inspect`
+  prints metadata). Eligible: top-level non-generic scalar/
+  `&str`/ref `fn` surface only; needs `cc`; stage0 source.
+  Limits: native TLS is step50 TLS 1.3 + TLS 1.2 (above);
+  plain HTTP has no DNS beyond localhost/dotted IPv4, auth
   is a single bearer token + declared user (no account
   system, token issuance/rotation, or per-user read ACLs in
   the client; servers decide), not crates.io-compatible,

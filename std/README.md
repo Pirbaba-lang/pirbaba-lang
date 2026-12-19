@@ -66,23 +66,29 @@ servers, `dns_resolve_a` via first IPv4 `nameserver` in
 /etc/resolv.conf or `dns_resolve_a_server` explicit server
 (700 ms timeout, 2 attempts); no AAAA, CNAME chasing, TCP
 retry, search domains, caching or DNSSEC.
-TLS (step49): native verified TLS 1.3 client —
+TLS (step49+50): native verified TLS 1.3 + TLS 1.2 client —
 `tls_supported()` is true; `tls_connect` (system CA),
 `tls_connect_ca` (explicit CA file, IP-SAN verify),
 `tls_connect_host`/`tls_connect_host_ca` (DNS A + hostname
 verify), `tls_send`/`tls_send_bytes`/`tls_recv`/`tls_error`/
 `tls_close`, BN `টিএলএস_যোগ*`/`টিএলএস_পাঠাও`/`টিএলএস_নাও`/
 `টিএলএস_বন্ধ`, Banglish `tls_jog*`/`tls_pathao`/`tls_nao`/
-`tls_bondho` (1:1:1). One suite only
-(TLS_CHACHA20_POLY1305_SHA256 + X25519), RSA-PSS/ECDSA
+`tls_bondho` (1:1:1). Step50 adds AES-128/256-GCM,
+groups x25519/secp256r1/secp384r1/x448, HelloRetryRequest,
+PSK session resumption, client certificates, OCSP stapling,
+TLS 1.2 six ECDHE AEAD suites (EMS required), IPv6 + DNS
+AAAA, and the `net50` options client (`tls50_*`, trilingual)
+for session/client-cert/OCSP policy. RSA-PSS/ECDSA
 CertificateVerify, X.509 chain/hostname/validity vs system
-or explicit CA bundle; no TLS 1.2/HelloRetryRequest/PSK/
-client certs/revocation/IPv6, fail-closed. Wire helpers
+or explicit CA bundle; no early data, no revocation
+fetching, no CT/policy/Ed25519 certs, private-key ops not
+constant-time, fail-closed. Wire helpers
 remain: `tls_record_build`/`tls_record_parse`,
 `tls_build_client_hello`, `tls_parse_server_hello`,
 `tls_parse_alert`, `tls_probe` (unauthenticated — never send
-secrets over it). Internal slices: `tls_crypto.prr`,
-`tls_x509.prr`, `tls_core.prr` (also spliced into the
+secrets over it). Internal slices: `tls_crypto.prr`, `tls_crypto50.prr`,
+`tls_x509.prr`, `tls_x50950.prr`, `tls_core.prr`,
+`tls12_core.prr`, `net50.prr` (core also spliced into the
 stage1 registry HTTPS transport).
 
 Threads (step23): `thread_spawn(worker, arg)` / `suta_chalu` /

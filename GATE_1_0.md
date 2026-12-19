@@ -208,3 +208,20 @@ Speed/compile:
    binary reports version in all three languages.
 5. Safety limits above either closed or stated in the 1.0 notes as
    known limits — no "as safe as Rust" claim beyond evidence.
+
+## Step50 TLS + step51 binary libraries (2026-12-19)
+
+- TLS complete slice: TLS 1.3 AES-GCM/ChaCha, four groups,
+  HRR, PSK resumption, client certs, OCSP stapling, IPv6;
+  TLS 1.2 six ECDHE AEAD suites EMS-required. OpenSSL
+  interop 25/25 stage0 client + 25/25 stage1 client.
+  Limits: no early data, no revocation fetching (stapled
+  OCSP/CRL helpers only), no CT/policy/Ed25519 certs,
+  private-key ops not constant-time, ALPN fixed http/1.1.
+- Binary reusable libraries Phase A: .prlib publish/
+  download, checksum/ABI/target/source/compiler verify,
+  source fallback, no library-source rebuild on match.
+  Limits: eligible scalar/&str/ref fn surface only, needs
+  cc, stage0 source-only, x86_64-linux-elf ABI1 only, no
+  lockfile prebuilt fields or artifact signature yet.
+- 1.0 verdict remains NOT_READY (spec ratification owed).
