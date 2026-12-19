@@ -1,0 +1,248 @@
+use alloc;
+use string;
+// Pirbaba std: dynamic loading (dlopen/dlsym/dlclose/dlerror)
+// over libc, EN/BN/Banglish 1:1:1.
+//
+// OPT-IN MODULE, deliberately NOT wired into std.prr:
+//   use dl;
+//   pirbaba build app.prr app --link -lc
+// The extern "C" declarations below route the build through cc
+// and produce a dynamically linked PIE (PT_INTERP, libc at
+// runtime). The default static build (own ELF writer, no
+// PT_INTERP, no cc) cannot dlopen: there is no dynamic loader
+// in the process. Wiring this file into std.prr would silently
+// turn every `use std;` program dynamic and cc-dependent, so
+// `use std;` alone stays static and only programs that name
+// `use dl;` pay for dynamic linking. (--link -lc is the
+// explicit, documented form; the extern declarations alone
+// already select the cc route on the current toolchain.)
+//
+// Handles and symbol addresses are plain i64 words, like C
+// void*. dl_open/dl_sym return 0 on failure; call
+// dl_error_into immediately after a failure (dlerror clears
+// the pending error when read). Paths/names are copied to a
+// NUL-terminated buffer, so any &str works, not just literals.
+// dl_open uses RTLD_NOW|RTLD_LOCAL; dl_open_flags takes raw
+// RTLD_* bits (dl_rtld_* helpers give the Linux values).
+// dl_open_self() is dlopen(NULL, RTLD_NOW): symbols of the main
+// program and its already-loaded libraries.
+//
+// Calling a looked-up symbol: dl_call0..dl_call3 are unsafe
+// and pass i64 words in SysV integer registers (rdi/rsi/rdx),
+// so pointer arguments travel as i64 addresses (str_ptr(s),
+// ref_addr(&x), std_alloc results). The return word is rax:
+// integer/pointer returns only. Limits, honestly: no float
+// arguments or returns (xmm registers are not set/read), no
+// struct-by-value, at most 3 arguments, narrow-integer returns
+// are not sign/zero extended for you, and a wrong signature
+// is undefined behaviour exactly like a bad C cast. For a
+// library with wide signatures (e.g. libpcre2-8, whose
+// compile/match take 8 arguments) declare the functions with
+// extern "C" and link the library directly (--link -lpcre2-8);
+// use dl only where runtime-optional loading is the point.
+// Do not redeclare extern "C" dlopen/dlsym/dlclose/dlerror in
+// a program that uses this module (duplicate import).
+// dl_close invalidates every symbol from that handle; there
+// is no Drop auto-close, closing is explicit.
+
+extern "C" {
+  fn dlopen(path: *const u8, flags: i64) -> i64;
+  fn dlsym(handle: i64, name: *const u8) -> i64;
+  fn dlclose(handle: i64) -> i64;
+  fn dlerror() -> i64;
+}
+
+// ---- internal raw core (shared by the three public surfaces) ----
+// NUL-terminated copy of a &str; 0 on allocation failure.
+fn dl_i_cstr_buf(ptr: i64, n: i64) -> i64 {
+  if n < 0 { return 0; }
+  let buf: i64 = std_alloc(n + 1);
+  if buf == 0 { return 0; }
+  unsafe {
+    let c: i64 = memcpy(buf, ptr, n);
+    let z: i64 = store8(buf, n, 0);
+  }
+  return buf;
+}
+fn dl_i_open_buf(ptr: i64, n: i64, flags: i64) -> i64 {
+  let buf: i64 = dl_i_cstr_buf(ptr, n);
+  if buf == 0 { return 0; }
+  unsafe {
+    let h: i64 = dlopen(cast::<*const u8>(buf), flags);
+    let f: i64 = std_free(buf);
+    return h;
+  }
+}
+fn dl_i_open(path: &str, flags: i64) -> i64 {
+  unsafe { return dl_i_open_buf(str_ptr(path), path.len(), flags); }
+}
+fn dl_i_sym_buf(handle: i64, ptr: i64, n: i64) -> i64 {
+  if handle == 0 { return 0; }
+  let buf: i64 = dl_i_cstr_buf(ptr, n);
+  if buf == 0 { return 0; }
+  unsafe {
+    let p: i64 = dlsym(handle, cast::<*const u8>(buf));
+    let f: i64 = std_free(buf);
+    return p;
+  }
+}
+fn dl_i_sym(handle: i64, name: &str) -> i64 {
+  unsafe { return dl_i_sym_buf(handle, str_ptr(name), name.len()); }
+}
+fn dl_i_error_ptr() -> i64 {
+  unsafe { return dlerror(); }
+}
+
+// ---- English ----
+fn dl_rtld_lazy() -> i64 { return 1; }
+fn dl_rtld_now() -> i64 { return 2; }
+fn dl_rtld_local() -> i64 { return 0; }
+fn dl_rtld_global() -> i64 { return 256; }
+fn dl_open(path: &str) -> i64 { return dl_i_open(path, 2); }
+fn dl_open_flags(path: &str, flags: i64) -> i64 {
+  return dl_i_open(path, flags);
+}
+fn dl_open_self() -> i64 {
+  unsafe { return dlopen(cast::<*const u8>(0), 2); }
+}
+fn dl_sym(handle: i64, name: &str) -> i64 { return dl_i_sym(handle, name); }
+// Runtime-built path/name (argv, config): String forms, since
+// std has no String -> &str view yet.
+fn dl_open_string(path: &String) -> i64 {
+  unsafe { return dl_i_open_buf(string_data_ptr(path), string_len(path), 2); }
+}
+fn dl_sym_string(handle: i64, name: &String) -> i64 {
+  unsafe {
+    return dl_i_sym_buf(handle, string_data_ptr(name), string_len(name));
+  }
+}
+fn dl_close(handle: i64) -> i64 {
+  if handle == 0 { return 0 - 1; }
+  unsafe { return dlclose(handle); }
+}
+// Replace out with the pending dlerror message. Returns false
+// (and leaves out empty) when there is no pending error.
+fn dl_error_into(out: &mut String) -> bool {
+  let p: i64 = dl_i_error_ptr();
+  let c: i64 = string_clear(out);
+  if p == 0 { return false; }
+  let mut i: i64 = 0;
+  while i < 4096 {
+    let mut b: i64 = 0;
+    unsafe { b = load8(p, i); }
+    if b == 0 { return true; }
+    if string_push_byte(out, b) == false { return true; }
+    i = i + 1;
+  }
+  return true;
+}
+unsafe fn dl_call0(sym: i64) -> i64 { return call_ptr(sym, 0); }
+unsafe fn dl_call1(sym: i64, a: i64) -> i64 { return call_ptr(sym, a); }
+unsafe fn dl_call2(sym: i64, a: i64, b: i64) -> i64 {
+  return call_ptr2(sym, a, b);
+}
+unsafe fn dl_call3(sym: i64, a: i64, b: i64, c: i64) -> i64 {
+  return call_ptr3(sym, a, b, c);
+}
+
+// ---- বাংলা ----
+কাজ লাইব্রেরি_অলস() -> সংখ্যা { ফেরত 1; }
+কাজ লাইব্রেরি_এখনই() -> সংখ্যা { ফেরত 2; }
+কাজ লাইব্রেরি_স্থানীয়() -> সংখ্যা { ফেরত 0; }
+কাজ লাইব্রেরি_সার্বজনীন() -> সংখ্যা { ফেরত 256; }
+কাজ লাইব্রেরি_খোলো(path: &লেখা) -> সংখ্যা { ফেরত dl_i_open(path, 2); }
+কাজ লাইব্রেরি_খোলো_পতাকা(path: &লেখা, flags: সংখ্যা) -> সংখ্যা {
+  ফেরত dl_i_open(path, flags);
+}
+কাজ লাইব্রেরি_নিজে_খোলো() -> সংখ্যা { ফেরত dl_open_self(); }
+কাজ লাইব্রেরি_চিহ্ন(handle: সংখ্যা, name: &লেখা) -> সংখ্যা {
+  ফেরত dl_i_sym(handle, name);
+}
+কাজ লাইব্রেরি_বন্ধ(handle: সংখ্যা) -> সংখ্যা { ফেরত dl_close(handle); }
+কাজ লাইব্রেরি_খোলো_নিজলেখা(path: &নিজলেখা) -> সংখ্যা {
+  অনিরাপদ {
+    ফেরত dl_i_open_buf(নিজলেখা_তথ্য_ঠিকানা(path), নিজলেখা_দৈর্ঘ্য(path), 2);
+  }
+}
+কাজ লাইব্রেরি_চিহ্ন_নিজলেখা(handle: সংখ্যা, name: &নিজলেখা) -> সংখ্যা {
+  অনিরাপদ {
+    ফেরত dl_i_sym_buf(handle, নিজলেখা_তথ্য_ঠিকানা(name), নিজলেখা_দৈর্ঘ্য(name));
+  }
+}
+কাজ লাইব্রেরি_ভুল_লেখো(out: &বদলানো নিজলেখা) -> বুল {
+  ধরো p: সংখ্যা = dl_i_error_ptr();
+  ধরো c: সংখ্যা = নিজলেখা_খালি(out);
+  যদি p == 0 { ফেরত মিথ্যা; }
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < 4096 {
+    ধরো বদলানো b: সংখ্যা = 0;
+    অনিরাপদ { b = পড়ো৮(p, i); }
+    যদি b == 0 { ফেরত সত্য; }
+    যদি বাইট_যোগ(out, b) == মিথ্যা { ফেরত সত্য; }
+    i = i + 1;
+  }
+  ফেরত সত্য;
+}
+অনিরাপদ কাজ লাইব্রেরি_ডাক০(sym: সংখ্যা) -> সংখ্যা {
+  ফেরত ঠিকানা_ডাকো(sym, 0);
+}
+অনিরাপদ কাজ লাইব্রেরি_ডাক১(sym: সংখ্যা, a: সংখ্যা) -> সংখ্যা {
+  ফেরত ঠিকানা_ডাকো(sym, a);
+}
+অনিরাপদ কাজ লাইব্রেরি_ডাক২(sym: সংখ্যা, a: সংখ্যা, b: সংখ্যা) -> সংখ্যা {
+  ফেরত ঠিকানা_ডাকো২(sym, a, b);
+}
+অনিরাপদ কাজ লাইব্রেরি_ডাক৩(sym: সংখ্যা, a: সংখ্যা, b: সংখ্যা, c: সংখ্যা) -> সংখ্যা {
+  ফেরত ঠিকানা_ডাকো৩(sym, a, b, c);
+}
+
+// ---- Banglish ----
+kaj dl_olosh() -> songkhya { ferot 1; }
+kaj dl_ekhoni() -> songkhya { ferot 2; }
+kaj dl_sthanio() -> songkhya { ferot 0; }
+kaj dl_sharbojonin() -> songkhya { ferot 256; }
+kaj dl_kholo(path: &lekha) -> songkhya { ferot dl_i_open(path, 2); }
+kaj dl_kholo_potaka(path: &lekha, flags: songkhya) -> songkhya {
+  ferot dl_i_open(path, flags);
+}
+kaj dl_nije_kholo() -> songkhya { ferot dl_open_self(); }
+kaj dl_chinno(handle: songkhya, name: &lekha) -> songkhya {
+  ferot dl_i_sym(handle, name);
+}
+kaj dl_bondho(handle: songkhya) -> songkhya { ferot dl_close(handle); }
+kaj dl_kholo_nijlekha(path: &nijlekha) -> songkhya {
+  onirapod {
+    ferot dl_i_open_buf(nijlekha_tottho_thikana(path), nijlekha_doirgho(path), 2);
+  }
+}
+kaj dl_chinno_nijlekha(handle: songkhya, name: &nijlekha) -> songkhya {
+  onirapod {
+    ferot dl_i_sym_buf(handle, nijlekha_tottho_thikana(name), nijlekha_doirgho(name));
+  }
+}
+kaj dl_bhul_lekho(out: &bodlano nijlekha) -> bul {
+  dhoro p: songkhya = dl_i_error_ptr();
+  dhoro c: songkhya = nijlekha_khali(out);
+  jodi p == 0 { ferot mittha; }
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 4096 {
+    dhoro bodlano b: songkhya = 0;
+    onirapod { b = poro8(p, i); }
+    jodi b == 0 { ferot sotto; }
+    jodi bait_jog(out, b) == mittha { ferot sotto; }
+    i = i + 1;
+  }
+  ferot sotto;
+}
+onirapod kaj dl_dak0(sym: songkhya) -> songkhya {
+  ferot thikana_dako(sym, 0);
+}
+onirapod kaj dl_dak1(sym: songkhya, a: songkhya) -> songkhya {
+  ferot thikana_dako(sym, a);
+}
+onirapod kaj dl_dak2(sym: songkhya, a: songkhya, b: songkhya) -> songkhya {
+  ferot thikana_dako2(sym, a, b);
+}
+onirapod kaj dl_dak3(sym: songkhya, a: songkhya, b: songkhya, c: songkhya) -> songkhya {
+  ferot thikana_dako3(sym, a, b, c);
+}

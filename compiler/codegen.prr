@@ -2697,7 +2697,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     if vt == 11 {
       if field >= 0 {
         emit_load_var(g, off, ln);
-        es(g, str_ptr(" lea -"));
+        es(g, str_ptr(" lea "));
         en(g, load64(g, 174) * 8);
         es(g, str_ptr("(%rax),%rax\n"));
       }
@@ -2705,7 +2705,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     if vt == 12 {
       if field >= 0 {
         emit_load_var(g, off, ln);
-        es(g, str_ptr(" lea -"));
+        es(g, str_ptr(" lea "));
         en(g, load64(g, 174) * 8);
         es(g, str_ptr("(%rax),%rax\n"));
       }
@@ -2783,7 +2783,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       }
       if vt != 6 {
         emit_load_var(g, off, ln);
-        es(g, str_ptr(" mov -"));
+        es(g, str_ptr(" mov "));
         en(g, load64(g, 174) * 8);
         es(g, str_ptr("(%rax),%rax\n"));
       }

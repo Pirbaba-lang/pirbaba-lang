@@ -1,0 +1,42 @@
+// R17: std/dl gotishil loading. tests/run.sh --link -lc diye banay;
+// argv[1] holo fixture .so-r poth.
+byabohar std;
+byabohar dl;
+kaj mul() -> songkhya {
+  dhoro bad: songkhya = dl_kholo("libpirbaba_no_such_lib_42.so");
+  jodi bad != 0 { ferot 1; }
+  dhoro bodlano err: nijlekha = nijlekha_notun();
+  jodi dl_bhul_lekho(&bodlano err) == mittha { ferot 2; }
+  jodi nijlekha_doirgho(&err) == 0 { ferot 3; }
+  dhoro bodlano path: nijlekha = nijlekha_notun();
+  jodi jukti_nokol(1, &bodlano path) == mittha { ferot 4; }
+  dhoro lib: songkhya = dl_kholo_nijlekha(&path);
+  jodi lib == 0 { ferot 5; }
+  dhoro answer: songkhya = dl_chinno(lib, "pir_dl_answer");
+  jodi answer == 0 { ferot 6; }
+  dhoro add: songkhya = dl_chinno(lib, "pir_dl_add");
+  dhoro sum3: songkhya = dl_chinno(lib, "pir_dl_sum3");
+  dhoro first: songkhya = dl_chinno(lib, "pir_dl_first_byte");
+  jodi add == 0 { ferot 7; }
+  jodi sum3 == 0 { ferot 8; }
+  jodi first == 0 { ferot 9; }
+  jodi dl_chinno(lib, "pir_dl_no_such_symbol") != 0 { ferot 10; }
+  jodi dl_bhul_lekho(&bodlano err) == mittha { ferot 11; }
+  jodi nijlekha_doirgho(&err) == 0 { ferot 12; }
+  onirapod {
+    jodi dl_dak0(answer) != 42 { ferot 13; }
+    jodi dl_dak2(add, 20, 22) != 42 { ferot 14; }
+    jodi dl_dak3(sum3, 10, 20, 12) != 42 { ferot 15; }
+    jodi dl_dak1(first, lekha_thikana("Z")) != 90 { ferot 16; }
+  }
+  dhoro libc: songkhya = dl_kholo_potaka("libc.so.6", dl_ekhoni() + dl_sthanio());
+  jodi libc == 0 { ferot 17; }
+  dhoro labs: songkhya = dl_chinno(libc, "labs");
+  jodi labs == 0 { ferot 18; }
+  onirapod { jodi dl_dak1(labs, 0 - 42) != 42 { ferot 19; } }
+  jodi dl_bondho(libc) != 0 { ferot 20; }
+  jodi dl_bondho(lib) != 0 { ferot 21; }
+  dhoro zero: songkhya = 0;
+  jodi dl_bondho(zero) != 0 - 1 { ferot 22; }
+  ferot 42;
+}

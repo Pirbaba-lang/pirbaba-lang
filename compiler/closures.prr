@@ -4168,19 +4168,19 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 18 {
     es(g, str_ptr(" pop %rdi\n pop %rcx\n"));
     emit_xmm_spill(g);
-    es(g, str_ptr(" call *%rcx\n"));
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n call *%rcx\n mov %rbp,%rsp\n pop %rbp\n"));
     emit_xmm_restore(g);
   }
   if id == 57 {
     es(g, str_ptr(" pop %rsi\n pop %rdi\n pop %rcx\n"));
     emit_xmm_spill(g);
-    es(g, str_ptr(" call *%rcx\n"));
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n call *%rcx\n mov %rbp,%rsp\n pop %rbp\n"));
     emit_xmm_restore(g);
   }
   if id == 60 {
     es(g, str_ptr(" pop %rdx\n pop %rsi\n pop %rdi\n pop %rcx\n"));
     emit_xmm_spill(g);
-    es(g, str_ptr(" call *%rcx\n"));
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n call *%rcx\n mov %rbp,%rsp\n pop %rbp\n"));
     emit_xmm_restore(g);
   }
   if id == 21 { es(g, str_ptr(" pop %rcx\n mov %rcx,%rax\n lea __runtime_cells(%rip),%rcx\n lea (%rcx,%rax,8),%rax\n")); }

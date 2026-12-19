@@ -1,0 +1,47 @@
+// R17: std/dl dynamic loading. Built by tests/run.sh FFI/dl
+// section with --link -lc; argv[1] is the fixture .so path.
+// Not in the generic cases loop (needs cc + dynamic linking).
+use std;
+use dl;
+fn main() -> i64 {
+  // missing library: 0 handle + non-empty dlerror into String
+  let bad: i64 = dl_open("libpirbaba_no_such_lib_42.so");
+  if bad != 0 { return 1; }
+  let mut err: String = string_new();
+  if dl_error_into(&mut err) == false { return 2; }
+  if string_len(&err) == 0 { return 3; }
+  // runtime path from argv via the String form
+  let mut path: String = string_new();
+  if arg_copy(1, &mut path) == false { return 4; }
+  let lib: i64 = dl_open_string(&path);
+  if lib == 0 { return 5; }
+  let answer: i64 = dl_sym(lib, "pir_dl_answer");
+  if answer == 0 { return 6; }
+  let add: i64 = dl_sym(lib, "pir_dl_add");
+  let sum3: i64 = dl_sym(lib, "pir_dl_sum3");
+  let first: i64 = dl_sym(lib, "pir_dl_first_byte");
+  if add == 0 { return 7; }
+  if sum3 == 0 { return 8; }
+  if first == 0 { return 9; }
+  // missing symbol: 0 + error message
+  if dl_sym(lib, "pir_dl_no_such_symbol") != 0 { return 10; }
+  if dl_error_into(&mut err) == false { return 11; }
+  if string_len(&err) == 0 { return 12; }
+  unsafe {
+    if dl_call0(answer) != 42 { return 13; }
+    if dl_call2(add, 20, 22) != 42 { return 14; }
+    if dl_call3(sum3, 10, 20, 12) != 42 { return 15; }
+    if dl_call1(first, str_ptr("Z")) != 90 { return 16; }
+  }
+  // libc itself through dlopen, known symbol
+  let libc: i64 = dl_open_flags("libc.so.6", dl_rtld_now() + dl_rtld_local());
+  if libc == 0 { return 17; }
+  let labs: i64 = dl_sym(libc, "labs");
+  if labs == 0 { return 18; }
+  unsafe { if dl_call1(labs, 0 - 42) != 42 { return 19; } }
+  if dl_close(libc) != 0 { return 20; }
+  if dl_close(lib) != 0 { return 21; }
+  let zero: i64 = 0;
+  if dl_close(zero) != 0 - 1 { return 22; }
+  return 42;
+}

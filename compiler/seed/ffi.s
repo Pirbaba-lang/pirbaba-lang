@@ -101,7 +101,7 @@ ffi_th_imp_str:
     call ffi_th_imp_int; call ffi_th_imp_int; jmp ffi_th_imp_next
 ffi_th_imp_float:
     lea s_ffi_movq(%rip),%rsi; call emits
-    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; add $8,%rax; call emitnum
+    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; call emitnum
     lea s_ffi_rsp_xmm(%rip),%rsi; call emits
     mov -40(%rbp),%rax; call emitnum; lea s_nl(%rip),%rsi; call emits
     incq -24(%rbp); incq -40(%rbp)
@@ -109,7 +109,7 @@ ffi_th_imp_next:
     inc %rbx; jmp ffi_th_imp_loop
 ffi_th_imp_int: # one int word: saved internal -> SysV int reg
     lea s_ffi_mov(%rip),%rsi; call emits
-    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; add $8,%rax; call emitnum
+    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; call emitnum
     lea s_ffi_rsp_comma(%rip),%rsi; call emits
     mov -32(%rbp),%rcx; lea argregs(%rip),%rsi; mov (%rsi,%rcx,8),%rsi
     call emits; lea s_nl(%rip),%rsi; call emits

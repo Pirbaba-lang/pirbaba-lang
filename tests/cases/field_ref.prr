@@ -1,0 +1,19 @@
+// Regression: &s.field / *s.field through a &struct parameter
+// with a non-first field. Stage1 emitted lea/mov with a negative
+// field offset (seed was correct), so &bundle.counter-style code
+// read the wrong word / segfaulted. Struct memory layout is
+// ascending field order; the offset is positive.
+struct Inner { x: i64 }
+struct Outer { pad: i64, inner: Inner }
+fn getx(i: &Inner) -> i64 { return i.x; }
+fn work(o: &Outer) -> i64 { return getx(&o.inner); }
+struct Holder<'a> { pad: i64, r: &'a i64 }
+fn deref(h: &Holder) -> i64 { return *h.r; }
+fn main() -> i64 {
+  let o: Outer = Outer { pad: 1, inner: Inner { x: 42 } };
+  if work(&o) != 42 { return 2; }
+  let v: i64 = 42;
+  let h: Holder = Holder { pad: 1, r: &v };
+  if deref(&h) != 42 { return 3; }
+  return 42;
+}

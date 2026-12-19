@@ -1,0 +1,92 @@
+// R16: promanito suta-obostha bhager dhoron (LANGUAGE.md 8).
+// Kormi = nirapod kaj, ekta songkhya othoba &T (T: Sync) jukti.
+// 1. Sob bhag kora obostha ek Sync kathamote bendhe &bundle dao.
+// 2. Tala + paromanu ek bundle-e. 3. Sthayi bodlano ek kormi
+// lekhe, jogdaner por mul pore. 4. Proti-kormi nokol: suchok
+// bhetore, kormi nijer vektor banay; kichui bhag noy.
+byabohar std;
+kathamo bhagkora { shima: songkhya, gonok: paromanu, khobor: channel }
+kaj gonona_kaj(s: &bhagkora) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < s.shima {
+    dhoro old: songkhya = paromanu_jog_nao(&s.gonok, 1);
+    i = i + 1;
+  }
+  jodi channel_pathao(&s.khobor, s.shima) == mittha { ferot 0 - 1; }
+  ferot s.shima;
+}
+kathamo pahara { fak: songkhya, tala: tala, mot: paromanu }
+kaj pahara_kaj(g: &pahara) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 100 {
+    jodi tala_lagao(&g.tala) == mittha { ferot 0 - 1; }
+    dhoro cur: songkhya = paromanu_nao(&g.mot);
+    dhoro set: songkhya = paromanu_boshao(&g.mot, cur + 1);
+    jodi tala_kholo(&g.tala) == mittha { ferot 0 - 2; }
+    i = i + 1;
+  }
+  ferot 0;
+}
+sthayi bodlano AGHAT: songkhya = 0;
+kaj aghat_kaj(x: songkhya) -> songkhya {
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < x { onirapod { AGHAT = AGHAT + 1; } i = i + 1; }
+  ferot x;
+}
+kaj nokol_kaj(idx: songkhya) -> songkhya {
+  dhoro bodlano v: vektor<songkhya> = vektor_notun::<songkhya>();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 10 {
+    dhoro p: songkhya = vektor_dhokao(&bodlano v, idx * 10 + i);
+    i = i + 1;
+  }
+  dhoro bodlano sum: songkhya = 0;
+  dhoro bodlano j: songkhya = 0;
+  jotokkhon j < vektor_doirgho(&v) { sum = sum + vektor_at(&v, j); j = j + 1; }
+  ferot sum;
+}
+kaj mul() -> songkhya {
+  dhoro bodlano a: paromanu = paromanu_notun();
+  jodi paromanu_shuru(&bodlano a, 0) == mittha { ferot 1; }
+  dhoro bodlano c: channel = channel_notun();
+  jodi channel_shuru(&bodlano c, 8) == mittha { ferot 2; }
+  dhoro sh: bhagkora = bhagkora { shima: 1000, gonok: a, khobor: c };
+  dhoro bodlano t1: suta = suta_moro(suta_chalu(gonona_kaj, &sh));
+  dhoro bodlano t2: suta = suta_moro(suta_chalu(gonona_kaj, &sh));
+  dhoro bodlano got: songkhya = 0;
+  dhoro bodlano k: songkhya = 0;
+  jotokkhon k < 2 {
+    dhoro rv: bikolpo<songkhya> = channel_nao(&sh.khobor);
+    milao rv { kichu(v) => { got = got + v; }, nei => { ferot 3; } }
+    k = k + 1;
+  }
+  dhoro r1: bikolpo<songkhya> = suta_jogdan(&bodlano t1);
+  dhoro r2: bikolpo<songkhya> = suta_jogdan(&bodlano t2);
+  jodi got != 2000 { ferot 4; }
+  jodi paromanu_nao(&sh.gonok) != 2000 { ferot 5; }
+  dhoro bodlano m: tala = tala_notun();
+  jodi tala_shuru(&bodlano m) == mittha { ferot 6; }
+  dhoro bodlano a2: paromanu = paromanu_notun();
+  jodi paromanu_shuru(&bodlano a2, 0) == mittha { ferot 7; }
+  dhoro g: pahara = pahara { fak: 0, tala: m, mot: a2 };
+  dhoro bodlano t3: suta = suta_moro(suta_chalu(pahara_kaj, &g));
+  dhoro bodlano t4: suta = suta_moro(suta_chalu(pahara_kaj, &g));
+  dhoro r3: bikolpo<songkhya> = suta_jogdan(&bodlano t3);
+  dhoro r4: bikolpo<songkhya> = suta_jogdan(&bodlano t4);
+  milao r3 { kichu(v) => { jodi v != 0 { ferot 8; } }, nei => { ferot 9; } }
+  milao r4 { kichu(v) => { jodi v != 0 { ferot 10; } }, nei => { ferot 11; } }
+  jodi paromanu_nao(&g.mot) != 200 { ferot 12; }
+  dhoro bodlano t5: suta = suta_moro(suta_chalu(aghat_kaj, 5));
+  dhoro r5: bikolpo<songkhya> = suta_jogdan(&bodlano t5);
+  onirapod { jodi AGHAT != 5 { ferot 13; } }
+  dhoro bodlano total: songkhya = 0;
+  dhoro bodlano idx: songkhya = 0;
+  jotokkhon idx < 4 {
+    dhoro bodlano t: suta = suta_moro(suta_chalu(nokol_kaj, idx));
+    dhoro r: bikolpo<songkhya> = suta_jogdan(&bodlano t);
+    milao r { kichu(v) => { total = total + v; }, nei => { ferot 14; } }
+    idx = idx + 1;
+  }
+  jodi total != 780 { ferot 15; }
+  ferot 42;
+}
