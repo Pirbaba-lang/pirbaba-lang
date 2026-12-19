@@ -1,0 +1,117 @@
+// R15/R18/R20: env overlay + base, isatty, process capture/spawn.
+byabohar std;
+kaj jukti_jog(args: &bodlano vektor<nijlekha>, t: &lekha) -> songkhya {
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro ok: bul = lekha_jog(&bodlano s, t);
+  dhoro p: songkhya = vektor_dhokao_dhar(args, &s);
+  dhoro r: songkhya = nijlekha_shuru(&bodlano s);
+  ferot p;
+}
+kaj mul() -> songkhya {
+  // env: set-then-get overlay, replace, remove, invalid names
+  jodi poribesh_bosao("PIRBABA_R15_TEST", "hello") == mittha { ferot 1; }
+  dhoro bodlano v: nijlekha = nijlekha_notun();
+  jodi poribesh_nao("PIRBABA_R15_TEST", &bodlano v) == mittha { ferot 2; }
+  jodi lekha_mil(&v, "hello") == mittha { ferot 3; }
+  jodi poribesh_achhe_ki("PIRBABA_R15_TEST") == mittha { ferot 4; }
+  jodi poribesh_bosao("PIRBABA_R15_TEST", "world") == mittha { ferot 5; }
+  jodi poribesh_nao("PIRBABA_R15_TEST", &bodlano v) == mittha { ferot 6; }
+  jodi lekha_mil(&v, "world") == mittha { ferot 7; }
+  jodi poribesh_bosao("BAD=NAME", "x") { ferot 8; }
+  jodi poribesh_bosao("", "x") { ferot 9; }
+  jodi poribesh_gona() < 1 { ferot 10; }
+  dhoro bodlano vars: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro vr: folafol<songkhya, songkhya> = poribesh_sob(&bodlano vars);
+  milao vr { thik(n) => { jodi n != poribesh_gona() { ferot 11; } } bhul(e) => { ferot 11; } }
+  jodi vektor_doirgho(&vars) != poribesh_gona() { ferot 12; }
+  // overlay visible in vars snapshot
+  dhoro bodlano found: songkhya = 0;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < vektor_doirgho(&vars) {
+    dhoro bodlano entry: nijlekha = nijlekha_notun();
+    dhoro got: bul = vektor_nao_dhar(&vars, i, &bodlano entry);
+    jodi lekha_mil(&entry, "PIRBABA_R15_TEST=world") { found = 1; }
+    dhoro fr: songkhya = nijlekha_mukto(&bodlano entry);
+    i = i + 1;
+  }
+  jodi found == 0 { ferot 13; }
+  jodi poribesh_muchho("PIRBABA_R15_TEST") == mittha { ferot 14; }
+  jodi poribesh_nao("PIRBABA_R15_TEST", &bodlano v) { ferot 15; }
+  jodi poribesh_achhe_ki("PIRBABA_R15_TEST") { ferot 16; }
+  jodi poribesh_muchho("PIRBABA_R15_TEST") { ferot 17; }
+  // base env: PATH or HOME normally present; tolerate bare env
+  dhoro bodlano home: nijlekha = nijlekha_notun();
+  jodi poribesh_achhe_ki("HOME") {
+    jodi barir_poth(&bodlano home) == mittha { ferot 18; }
+    jodi nijlekha_doirgho(&home) == 0 { ferot 19; }
+  }
+  dhoro bodlano tmp: nijlekha = nijlekha_notun();
+  jodi osthayi_poth(&bodlano tmp) == mittha { ferot 20; }
+  jodi nijlekha_doirgho(&tmp) == 0 { ferot 21; }
+  // term: stdout is a pipe/file under the harness, never a tty;
+  // a bad fd is never a terminal and has no size
+  jodi terminal_ki(9999) { ferot 22; }
+  jodi terminal_prostho(9999) != 0 { ferot 23; }
+  jodi terminal_uchchota(9999) != 0 { ferot 24; }
+  dhoro st: bul = aut_terminal_ki();
+  dhoro si: bul = in_terminal_ki();
+  dhoro se: bul = bhul_terminal_ki();
+  // process: capture /bin/echo, exit codes, PATH search, not-found
+  dhoro bodlano args: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro p1: songkhya = jukti_jog(&bodlano args, "pirbaba-r20");
+  dhoro bodlano out: nijlekha = nijlekha_notun();
+  dhoro r1: folafol<songkhya, songkhya> = prokriya_chalao("/bin/echo", &args, &bodlano out);
+  milao r1 { thik(code) => { jodi code != 0 { ferot 25; } } bhul(e) => { ferot 26; } }
+  jodi lekha_mil(&out, "pirbaba-r20\n") == mittha { ferot 27; }
+  dhoro bodlano noargs: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro bodlano out2: nijlekha = nijlekha_notun();
+  dhoro r2: folafol<songkhya, songkhya> = prokriya_chalao("/bin/false", &noargs, &bodlano out2);
+  milao r2 { thik(code) => { jodi code != 1 { ferot 28; } } bhul(e) => { ferot 29; } }
+  dhoro r3: folafol<songkhya, songkhya> = prokriya_obostha("true", &noargs);
+  milao r3 { thik(code) => { jodi code != 0 { ferot 30; } } bhul(e) => { ferot 31; } }
+  dhoro r4: folafol<songkhya, songkhya> = prokriya_chalao("pirbaba-no-such-prog-r20", &noargs, &bodlano out2);
+  milao r4 { thik(code) => { ferot 32; } bhul(e) => { jodi e != 0 - 2 { ferot 33; } } }
+  dhoro r5: folafol<songkhya, songkhya> = prokriya_chalao("/bin/pirbaba-no-such-prog-r20", &noargs, &bodlano out2);
+  milao r5 { thik(code) => { ferot 34; } bhul(e) => { jodi e != 0 - 2 { ferot 35; } } }
+  // env overlay reaches the child
+  jodi poribesh_bosao("PIRBABA_R15_CHILD", "overlay-ok") == mittha { ferot 36; }
+  dhoro bodlano shargs: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro p2: songkhya = jukti_jog(&bodlano shargs, "-c");
+  dhoro p3: songkhya = jukti_jog(&bodlano shargs, "printf %s \"$PIRBABA_R15_CHILD\"");
+  dhoro bodlano out3: nijlekha = nijlekha_notun();
+  dhoro r6: folafol<songkhya, songkhya> = prokriya_chalao("/bin/sh", &shargs, &bodlano out3);
+  milao r6 { thik(code) => { jodi code != 0 { ferot 37; } } bhul(e) => { ferot 38; } }
+  jodi lekha_mil(&out3, "overlay-ok") == mittha { ferot 39; }
+  dhoro rm: bul = poribesh_muchho("PIRBABA_R15_CHILD");
+  // stdin feeding through cat
+  dhoro bodlano input: nijlekha = nijlekha_notun();
+  dhoro ip: bul = lekha_jog(&bodlano input, "feed-me\n");
+  dhoro bodlano out4: nijlekha = nijlekha_notun();
+  dhoro r7: folafol<songkhya, songkhya> = prokriya_input_chalao("/bin/cat", &noargs, &input, &bodlano out4);
+  milao r7 { thik(code) => { jodi code != 0 { ferot 40; } } bhul(e) => { ferot 41; } }
+  jodi lekha_mil(&out4, "feed-me\n") == mittha { ferot 43; }
+  // spawn_capture + read + wait
+  dhoro bodlano child: shontan = shontan_notun();
+  dhoro r8: folafol<songkhya, songkhya> = prokriya_dhore_shuru("/bin/echo", &args, &bodlano child);
+  milao r8 { thik(pid) => { jodi pid <= 0 { ferot 44; } } bhul(e) => { ferot 45; } }
+  jodi shontan_pid(&child) <= 0 { ferot 46; }
+  dhoro bodlano out5: nijlekha = nijlekha_notun();
+  dhoro bodlano go: songkhya = 1;
+  jotokkhon go == 1 {
+    dhoro step: folafol<songkhya, songkhya> = shontan_poro(&bodlano child, &bodlano out5, 4);
+    milao step { thik(n) => { jodi n == 0 { go = 0; } } bhul(e) => { ferot 47; } }
+  }
+  jodi lekha_mil(&out5, "pirbaba-r20\n") == mittha { ferot 48; }
+  dhoro r9: folafol<songkhya, songkhya> = shontan_opekkha(&bodlano child);
+  milao r9 { thik(code) => { jodi code != 0 { ferot 49; } } bhul(e) => { ferot 50; } }
+  // spawn + kill + wait: sleep killed by SIGTERM reports 128+15
+  dhoro bodlano sargs: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro p4: songkhya = jukti_jog(&bodlano sargs, "30");
+  dhoro bodlano child2: shontan = shontan_notun();
+  dhoro r10: folafol<songkhya, songkhya> = prokriya_shuru("/bin/sleep", &sargs, &bodlano child2);
+  milao r10 { thik(pid) => { jodi pid <= 0 { ferot 51; } } bhul(e) => { ferot 52; } }
+  jodi shontan_maro(&child2, 15) == mittha { ferot 53; }
+  dhoro r11: folafol<songkhya, songkhya> = shontan_opekkha(&bodlano child2);
+  milao r11 { thik(code) => { jodi code != 143 { ferot 54; } } bhul(e) => { ferot 55; } }
+  ferot 42;
+}

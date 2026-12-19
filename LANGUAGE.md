@@ -605,6 +605,52 @@ no plain-HTTP IPv6, 16 MiB response / 64 KiB header caps.
 `tcp_send_bytes`/`টিসিপি_বাইট_পাঠাও`/`tcp_bait_pathao` added
 to net for binary-safe TCP send.
 
+Environment, terminal, processes (`std/env.prr`, `std/process.prr`,
+in `use std;`, Linux x86-64 only, 1:1:1): `env_get`/`পরিবেশ_নাও`/
+`poribesh_nao(name, &mut String) -> bool` (replaces out),
+`env_set`/`পরিবেশ_বসাও`/`poribesh_bosao`,
+`env_remove`/`পরিবেশ_মুছো`/`poribesh_muchho` (true = was present),
+`env_has`/`পরিবেশ_আছে_কি`/`poribesh_achhe_ki`,
+`env_count`/`পরিবেশ_গণনা`/`poribesh_gona`,
+`env_vars`/`পরিবেশ_সব`/`poribesh_sob(&mut Vec<String>)` (merged
+`NAME=value` entries), `home_dir`/`বাড়ির_পথ`/`barir_poth` (HOME),
+`temp_dir`/`অস্থায়ী_পথ`/`osthayi_poth` (TMPDIR else `/tmp`).
+The base environment is read from `/proc/self/environ` per lookup
+(the runtime exposes no envp); set/remove maintain a process-local
+overlay consulted first and passed to children spawned through
+`std/process` — they do not rewrite `/proc/self/environ`, the
+parent, or raw fork/exec children. Names must be non-empty without
+`=`/NUL; values are bytes without NUL. Terminal:
+`is_terminal`/`টার্মিনাল_কি`/`terminal_ki(fd)` (ioctl TCGETS),
+`stdin_is_terminal`/`ইন_টার্মিনাল_কি`/`in_terminal_ki`,
+`stdout_is_terminal`/`আউট_টার্মিনাল_কি`/`aut_terminal_ki`,
+`stderr_is_terminal`/`ভুল_টার্মিনাল_কি`/`bhul_terminal_ki`,
+`terminal_width`/`টার্মিনাল_প্রস্থ`/`terminal_prostho(fd)` and
+`terminal_height`/`টার্মিনাল_উচ্চতা`/`terminal_uchchota(fd)`
+(TIOCGWINSZ, 0 = not a terminal/unknown). Processes (fork/execve/
+wait4, never a shell): `process_run`/`প্রক্রিয়া_চালাও`/
+`prokriya_chalao(prog, &Vec<String> args, &mut String out)`
+captures stdout (appended; stdin is /dev/null),
+`process_run_input`/`প্রক্রিয়া_ইনপুট_চালাও`/`prokriya_input_chalao`
+feeds a `String` to stdin while capturing (poll loop, SIGPIPE
+ignored-and-restored during the write side),
+`process_status`/`প্রক্রিয়া_অবস্থা`/`prokriya_obostha` inherits
+stdio, `process_spawn`/`প্রক্রিয়া_শুরু`/`prokriya_shuru` and
+`process_spawn_capture`/`প্রক্রিয়া_ধরে_শুরু`/`prokriya_dhore_shuru`
+fill a `Child`/`সন্তান`/`shontan` for `child_pid`/`সন্তান_পিড`/
+`shontan_pid`, `child_read`/`সন্তান_পড়ো`/`shontan_poro`
+(chunked append, Ok(0) = EOF), `child_kill`/`সন্তান_মারো`/
+`shontan_maro`, `child_wait`/`সন্তান_অপেক্ষা`/`shontan_opekkha`.
+All return `Result<i64, i64>`: Ok is the exit code 0..255 or
+128+signal; Err is -errno (exec failure reported via a
+close-on-exec error pipe, child reaped). A prog without `/` is
+searched in the merged PATH (default `/usr/local/bin:/usr/bin:/bin`
+when unset; empty element = cwd); argv[0] is prog as given;
+arguments are verbatim bytes (NUL rejected). Dropping an unwaited
+Child closes its pipes and waits. No cwd/env-per-child override,
+no stderr capture, no process groups/sessions, signal
+dispositions inherited.
+
 ## 8. Threads
 
 `thread_spawn(worker, arg)` is a compiler form with a derived

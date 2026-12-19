@@ -1,0 +1,117 @@
+// R15/R18/R20: env overlay + base, isatty, process capture/spawn.
+use std;
+fn push_arg(args: &mut Vec<String>, t: &str) -> i64 {
+  let mut s: String = string_new();
+  let ok: bool = string_push_str(&mut s, t);
+  let p: i64 = vec_push_ref(args, &s);
+  let r: i64 = string_init(&mut s);
+  return p;
+}
+fn main() -> i64 {
+  // env: set-then-get overlay, replace, remove, invalid names
+  if env_set("PIRBABA_R15_TEST", "hello") == false { return 1; }
+  let mut v: String = string_new();
+  if env_get("PIRBABA_R15_TEST", &mut v) == false { return 2; }
+  if string_eq_str(&v, "hello") == false { return 3; }
+  if env_has("PIRBABA_R15_TEST") == false { return 4; }
+  if env_set("PIRBABA_R15_TEST", "world") == false { return 5; }
+  if env_get("PIRBABA_R15_TEST", &mut v) == false { return 6; }
+  if string_eq_str(&v, "world") == false { return 7; }
+  if env_set("BAD=NAME", "x") { return 8; }
+  if env_set("", "x") { return 9; }
+  if env_count() < 1 { return 10; }
+  let mut vars: Vec<String> = vec_new::<String>();
+  let vr: Result<i64, i64> = env_vars(&mut vars);
+  match vr { Ok(n) => { if n != env_count() { return 11; } } Err(e) => { return 11; } }
+  if vec_len(&vars) != env_count() { return 12; }
+  // overlay visible in vars snapshot
+  let mut found: i64 = 0;
+  let mut i: i64 = 0;
+  while i < vec_len(&vars) {
+    let mut entry: String = string_new();
+    let got: bool = vec_get_ref(&vars, i, &mut entry);
+    if string_eq_str(&entry, "PIRBABA_R15_TEST=world") { found = 1; }
+    let fr: i64 = string_free(&mut entry);
+    i = i + 1;
+  }
+  if found == 0 { return 13; }
+  if env_remove("PIRBABA_R15_TEST") == false { return 14; }
+  if env_get("PIRBABA_R15_TEST", &mut v) { return 15; }
+  if env_has("PIRBABA_R15_TEST") { return 16; }
+  if env_remove("PIRBABA_R15_TEST") { return 17; }
+  // base env: PATH or HOME normally present; tolerate bare env
+  let mut home: String = string_new();
+  if env_has("HOME") {
+    if home_dir(&mut home) == false { return 18; }
+    if string_len(&home) == 0 { return 19; }
+  }
+  let mut tmp: String = string_new();
+  if temp_dir(&mut tmp) == false { return 20; }
+  if string_len(&tmp) == 0 { return 21; }
+  // term: stdout is a pipe/file under the harness, never a tty;
+  // a bad fd is never a terminal and has no size
+  if is_terminal(9999) { return 22; }
+  if terminal_width(9999) != 0 { return 23; }
+  if terminal_height(9999) != 0 { return 24; }
+  let st: bool = stdout_is_terminal();
+  let si: bool = stdin_is_terminal();
+  let se: bool = stderr_is_terminal();
+  // process: capture /bin/echo, exit codes, PATH search, not-found
+  let mut args: Vec<String> = vec_new::<String>();
+  let p1: i64 = push_arg(&mut args, "pirbaba-r20");
+  let mut out: String = string_new();
+  let r1: Result<i64, i64> = process_run("/bin/echo", &args, &mut out);
+  match r1 { Ok(code) => { if code != 0 { return 25; } } Err(e) => { return 26; } }
+  if string_eq_str(&out, "pirbaba-r20\n") == false { return 27; }
+  let mut noargs: Vec<String> = vec_new::<String>();
+  let mut out2: String = string_new();
+  let r2: Result<i64, i64> = process_run("/bin/false", &noargs, &mut out2);
+  match r2 { Ok(code) => { if code != 1 { return 28; } } Err(e) => { return 29; } }
+  let r3: Result<i64, i64> = process_status("true", &noargs);
+  match r3 { Ok(code) => { if code != 0 { return 30; } } Err(e) => { return 31; } }
+  let r4: Result<i64, i64> = process_run("pirbaba-no-such-prog-r20", &noargs, &mut out2);
+  match r4 { Ok(code) => { return 32; } Err(e) => { if e != 0 - 2 { return 33; } } }
+  let r5: Result<i64, i64> = process_run("/bin/pirbaba-no-such-prog-r20", &noargs, &mut out2);
+  match r5 { Ok(code) => { return 34; } Err(e) => { if e != 0 - 2 { return 35; } } }
+  // env overlay reaches the child
+  if env_set("PIRBABA_R15_CHILD", "overlay-ok") == false { return 36; }
+  let mut shargs: Vec<String> = vec_new::<String>();
+  let p2: i64 = push_arg(&mut shargs, "-c");
+  let p3: i64 = push_arg(&mut shargs, "printf %s \"$PIRBABA_R15_CHILD\"");
+  let mut out3: String = string_new();
+  let r6: Result<i64, i64> = process_run("/bin/sh", &shargs, &mut out3);
+  match r6 { Ok(code) => { if code != 0 { return 37; } } Err(e) => { return 38; } }
+  if string_eq_str(&out3, "overlay-ok") == false { return 39; }
+  let rm: bool = env_remove("PIRBABA_R15_CHILD");
+  // stdin feeding through cat
+  let mut input: String = string_new();
+  let ip: bool = string_push_str(&mut input, "feed-me\n");
+  let mut out4: String = string_new();
+  let r7: Result<i64, i64> = process_run_input("/bin/cat", &noargs, &input, &mut out4);
+  match r7 { Ok(code) => { if code != 0 { return 40; } } Err(e) => { return 41; } }
+  if string_eq_str(&out4, "feed-me\n") == false { return 43; }
+  // spawn_capture + read + wait
+  let mut child: Child = child_new();
+  let r8: Result<i64, i64> = process_spawn_capture("/bin/echo", &args, &mut child);
+  match r8 { Ok(pid) => { if pid <= 0 { return 44; } } Err(e) => { return 45; } }
+  if child_pid(&child) <= 0 { return 46; }
+  let mut out5: String = string_new();
+  let mut go: i64 = 1;
+  while go == 1 {
+    let step: Result<i64, i64> = child_read(&mut child, &mut out5, 4);
+    match step { Ok(n) => { if n == 0 { go = 0; } } Err(e) => { return 47; } }
+  }
+  if string_eq_str(&out5, "pirbaba-r20\n") == false { return 48; }
+  let r9: Result<i64, i64> = child_wait(&mut child);
+  match r9 { Ok(code) => { if code != 0 { return 49; } } Err(e) => { return 50; } }
+  // spawn + kill + wait: sleep killed by SIGTERM reports 128+15
+  let mut sargs: Vec<String> = vec_new::<String>();
+  let p4: i64 = push_arg(&mut sargs, "30");
+  let mut child2: Child = child_new();
+  let r10: Result<i64, i64> = process_spawn("/bin/sleep", &sargs, &mut child2);
+  match r10 { Ok(pid) => { if pid <= 0 { return 51; } } Err(e) => { return 52; } }
+  if child_kill(&child2, 15) == false { return 53; }
+  let r11: Result<i64, i64> = child_wait(&mut child2);
+  match r11 { Ok(code) => { if code != 143 { return 54; } } Err(e) => { return 55; } }
+  return 42;
+}
