@@ -1,0 +1,1043 @@
+// Pirbaba compiler module: decls (spliced by compiler/main.prr, in order).
+decl unsafe fn die(g: i64) -> i64;
+decl unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64;
+decl unsafe fn drop_flag_slot(g: i64, idx: i64) -> i64;
+decl unsafe fn die_kind(g: i64, kind: i64) -> i64;
+decl unsafe fn find_fn(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn var_meta(g: i64, idx: i64, kind: i64) -> i64;
+decl unsafe fn set_var_meta(g: i64, idx: i64, kind: i64, v: i64) -> i64;
+decl unsafe fn es(g: i64, p: i64) -> i64;
+decl unsafe fn es_peep_line(g: i64) -> i64;
+decl unsafe fn ec(g: i64, c: i64) -> i64;
+decl unsafe fn en(g: i64, n: i64) -> i64;
+decl unsafe fn flush_out(g: i64) -> i64;
+decl unsafe fn skip(g: i64) -> i64;
+decl unsafe fn peek(g: i64) -> i64;
+decl unsafe fn ident_len(g: i64) -> i64;
+decl unsafe fn kw_is(g: i64, off: i64, ln: i64, a: i64, b: i64, c: i64) -> i64;
+decl unsafe fn accept_kw(g: i64, a: i64, b: i64, c: i64) -> i64;
+decl unsafe fn accept_c(g: i64, c: i64) -> i64;
+decl unsafe fn expect_c(g: i64, c: i64) -> i64;
+decl unsafe fn parse_type(g: i64) -> i64;
+decl unsafe fn parse_type_inner(g: i64) -> i64;
+decl unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64;
+decl unsafe fn parse_block_inner(g: i64) -> i64;
+decl unsafe fn eval_expr_inner(g: i64, minp: i64) -> i64;
+decl unsafe fn parse_expr(g: i64, minp: i64) -> i64;
+decl unsafe fn parse_atom(g: i64) -> i64;
+decl unsafe fn parse_block(g: i64) -> i64;
+decl unsafe fn parse_stmt(g: i64) -> i64;
+decl unsafe fn parse_fn(g: i64) -> i64;
+decl unsafe fn parse_ident_atom(g: i64) -> i64;
+decl unsafe fn check_const_index(g: i64, n: i64) -> i64;
+decl unsafe fn emit_slot(g: i64, slot: i64) -> i64;
+decl unsafe fn find_var(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn count_args(g: i64) -> i64;
+decl unsafe fn try_lea_arg(g: i64, idx: i64) -> i64;
+decl unsafe fn find_inline(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn parse_inline_call(g: i64, idx: i64) -> i64;
+decl unsafe fn name_eq(g: i64, o1: i64, l1: i64, o2: i64, l2: i64) -> i64;
+decl unsafe fn find_idx(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn mark_dirty(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn pat_peek(g: i64) -> i64;
+decl unsafe fn pat_num(g: i64) -> i64;
+decl unsafe fn pat_proven(g: i64) -> i64;
+decl unsafe fn chk_invalidate(g: i64) -> i64;
+decl unsafe fn chk_kill(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn chk_redundant(g: i64) -> i64;
+decl unsafe fn chk_record(g: i64) -> i64;
+decl unsafe fn emit_arr_disp(g: i64, extra: i64) -> i64;
+decl unsafe fn emit_pat_load(g: i64) -> i64;
+decl unsafe fn emit_pat_store(g: i64) -> i64;
+decl unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64;
+decl unsafe fn scan_cmov(g: i64) -> i64;
+decl unsafe fn emit_cmov(g: i64, c: i64, oplen: i64) -> i64;
+decl unsafe fn scan_rotate(g: i64) -> i64;
+decl unsafe fn try_inline_arg(g: i64) -> i64;
+decl unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn emit_memcpy_const(g: i64, k: i64) -> i64;
+decl unsafe fn iv_kill_all(g: i64) -> i64;
+decl unsafe fn iv_expr_invalid(g: i64) -> i64;
+decl unsafe fn eval_expr(g: i64, minp: i64) -> i64;
+decl unsafe fn find_decl(g: i64, which: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn decl_count(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn var_aux(g: i64, idx: i64) -> i64;
+decl unsafe fn set_var_aux(g: i64, idx: i64, v: i64) -> i64;
+decl unsafe fn check_expr_typed(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn dyn_coerce(g: i64, t: i64, tidx: i64, tk: i64, taux: i64) -> i64;
+decl unsafe fn type_size(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn emit_store_typed(g: i64, slot: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn add_composite_var(g: i64, off: i64, ln: i64, t: i64, aux: i64, m: i64) -> i64;
+decl unsafe fn parse_match(g: i64) -> i64;
+decl unsafe fn parse_decl(g: i64, which: i64) -> i64;
+decl unsafe fn iv_kill_var(g: i64, idx: i64) -> i64;
+decl unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn try_simple(g: i64, prec: i64) -> i64;
+decl unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64;
+decl unsafe fn a_elf(g: i64, outpath: i64) -> i64;
+decl unsafe fn a_reloc_record(g: i64, sec: i64, off: i64, typ: i64, noff: i64, nlen: i64) -> i64;
+decl unsafe fn a_global_add(g: i64, off: i64, len: i64) -> i64;
+decl unsafe fn a_rel(g: i64, outpath: i64) -> i64;
+decl unsafe fn lk_link_inputs(g: i64, outpath: i64) -> i64;
+decl unsafe fn tool_debug_on() -> i64;
+decl unsafe fn tool_debug_write(g: i64, fd: i64, buf: i64, rxf: i64, rwoff: i64) -> i64;
+decl unsafe fn intern_type(g: i64, kind: i64, a0t: i64, a0aux: i64, a1t: i64) -> i64;
+decl unsafe fn lang_is_int(t: i64) -> i64;
+decl unsafe fn lang_is_scalar(t: i64) -> i64;
+decl unsafe fn lang_cat(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64;
+decl unsafe fn lang_scratch(g: i64) -> i64;
+decl unsafe fn lang_lit_ok(t: i64, v: i64) -> i64;
+decl unsafe fn lang_emit_range(g: i64, t: i64) -> i64;
+decl unsafe fn lang_emit_trunc(g: i64, t: i64) -> i64;
+decl unsafe fn lang_rhs_ok(g: i64, lt: i64) -> i64;
+decl unsafe fn lang_scalar_kw(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn lang_parse_char(g: i64) -> i64;
+decl unsafe fn lang_utf8_decode(buf: i64, pos: i64, len: i64) -> i64;
+decl unsafe fn lang_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64;
+decl unsafe fn lang_slice_index(g: i64, et: i64, ea: i64) -> i64;
+decl unsafe fn lang_emit_binop(g: i64, ltype: i64, laux: i64, c: i64, oplen: i64, prec: i64) -> i64;
+decl unsafe fn resolve_type(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn instantiate_decl(g: i64, which: i64, tmpl: i64) -> i64;
+decl unsafe fn compute_layout(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn decl_ptr(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn type_compat(g: i64, t: i64, aux: i64, et: i64, eaux: i64) -> i64;
+decl unsafe fn find_template(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn emit_generic_instances(g: i64) -> i64;
+decl unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64;
+decl unsafe fn origin_at(g: i64, pos: i64) -> i64;
+decl unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64;
+decl unsafe fn parse_trait(g: i64) -> i64;
+decl unsafe fn parse_impl(g: i64) -> i64;
+decl unsafe fn tr_find_trait(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn tr_impl_exists(g: i64, tidx: i64, tk: i64, taux: i64) -> i64;
+decl unsafe fn tr_find_method(g: i64, tk: i64, taux: i64, moff: i64, mln: i64, assoc: i64) -> i64;
+decl unsafe fn tr_method_call(g: i64, vidx: i64, off: i64, ln: i64, midx: i64) -> i64;
+decl unsafe fn tr_assoc_call(g: i64, midx: i64) -> i64;
+decl unsafe fn tr_mangle(g: i64, moff: i64, mln: i64) -> i64;
+decl unsafe fn tr_is_self(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn tr_is_self_type(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn emit_call_label(g: i64, fidx: i64) -> i64;
+decl unsafe fn tr_recv_type(g: i64, recv: i64, tk: i64, taux: i64) -> i64;
+decl unsafe fn tr_dyn_call(g: i64, vidx: i64, off: i64, ln: i64, moff: i64, mln: i64) -> i64;
+decl unsafe fn tr_emit_vtables(g: i64) -> i64;
+decl unsafe fn backend_compile(inpath: i64, outpath: i64, target: i64, lang: i64) -> i64;
+decl unsafe fn pp_init(g: i64, outbuf: i64) -> i64;
+decl unsafe fn pp_die(g: i64, kind: i64) -> i64;
+decl unsafe fn pp_out_c(g: i64, c: i64) -> i64;
+decl unsafe fn pp_out_n(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_out_s(g: i64, p: i64) -> i64;
+decl unsafe fn pp_out_num(g: i64, mut n: i64) -> i64;
+decl unsafe fn pp_arena_put(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_kw3(buf: i64, off: i64, len: i64, a: i64, b: i64, c: i64) -> i64;
+decl unsafe fn pp_skip_ws(buf: i64, end: i64, mut i: i64) -> i64;
+decl unsafe fn pp_ident_end(buf: i64, end: i64, i: i64) -> i64;
+decl unsafe fn pp_balanced(g: i64, buf: i64, end: i64, i: i64, open: i64, kind: i64) -> i64;
+decl unsafe fn pp_name_eq(buf: i64, off: i64, len: i64, p: i64, plen: i64) -> i64;
+decl unsafe fn pp_scalar_type(buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_is_any_kw(buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_register_rename(g: i64, fileid: i64, fbuf: i64, foff: i64, flen: i64, kind: i64) -> i64;
+decl unsafe fn pp_find_rename(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_find_const(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_find_cfn(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_find_macro(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_find_struct(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_register_struct(g: i64, buf: i64, off: i64, len: i64, kind: i64, flags: i64) -> i64;
+decl unsafe fn pp_cfg_eval(g: i64, buf: i64, i0: i64, end: i64) -> i64;
+decl unsafe fn ce_die(g: i64) -> i64;
+decl unsafe fn ce_skip(g: i64) -> i64;
+decl unsafe fn ce_peek(g: i64) -> i64;
+decl unsafe fn ce_peek2(g: i64) -> i64;
+decl unsafe fn ce_env_find(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn ce_env_push(g: i64, nptr: i64, nlen: i64, val: i64, typ: i64) -> i64;
+decl unsafe fn ce_bitwise(g: i64, op: i64, a: i64, b: i64) -> i64;
+decl unsafe fn ce_binop(g: i64, op: i64, a: i64, at: i64, b: i64, bt: i64) -> i64;
+decl unsafe fn ce_op_prec(op: i64) -> i64;
+decl unsafe fn ce_look_op(g: i64) -> i64;
+decl unsafe fn ce_expr(g: i64, minp: i64) -> i64;
+decl unsafe fn ce_unary(g: i64) -> i64;
+decl unsafe fn ce_atom(g: i64) -> i64;
+decl unsafe fn ce_call(g: i64, cidx: i64) -> i64;
+decl unsafe fn ce_block(g: i64, bound: i64) -> i64;
+decl unsafe fn ce_expect(g: i64, c: i64) -> i64;
+decl unsafe fn ce_braced(g: i64, exec: i64) -> i64;
+decl unsafe fn ce_stmt(g: i64, bound: i64) -> i64;
+decl unsafe fn pp_macro_def(g: i64, buf: i64, i0: i64, end: i64, is_rules: i64) -> i64;
+decl unsafe fn pp_macro_invoke(g: i64, buf: i64, ns: i64, ne: i64, end: i64) -> i64;
+decl unsafe fn pp_const_item(g: i64, buf: i64, i0: i64, end: i64) -> i64;
+decl unsafe fn pp_const_fn(g: i64, buf: i64, i0: i64, end: i64) -> i64;
+decl unsafe fn pp_emit_mangled(g: i64, buf: i64, off: i64, len: i64) -> i64;
+decl unsafe fn pp_derive_helpers(g: i64) -> i64;
+decl unsafe fn pp_field_class(g: i64, buf: i64, ts: i64, te: i64) -> i64;
+decl unsafe fn pp_derive_struct(g: i64, buf: i64, s: i64, end: i64) -> i64;
+decl unsafe fn pp_attribute(g: i64, buf: i64, i0: i64, end: i64) -> i64;
+decl unsafe fn pp_skip_item(g: i64, buf: i64, i0: i64, end: i64) -> i64;
+decl unsafe fn pp_clear_pending(g: i64) -> i64;
+decl unsafe fn pp_has_pending(g: i64) -> i64;
+decl unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64;
+decl unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64;
+decl unsafe fn pp_run(g: i64) -> i64;
+decl unsafe fn tr_arena_put(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn tr_arena_puts(g: i64, p: i64) -> i64;
+decl unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64;
+decl unsafe fn cl_skip_ws_at(g: i64, pos: i64, end: i64) -> i64;
+decl unsafe fn cl_tgt_idx(v: i64) -> i64;
+decl unsafe fn cl_cap(g: i64, i: i64, f: i64) -> i64;
+decl unsafe fn cl_parse_await(g: i64) -> i64;
+decl unsafe fn cl_parse_fn_value(g: i64, off: i64, ln: i64, fidx: i64) -> i64;
+decl unsafe fn cl_parse_indirect(g: i64, off: i64, ln: i64, vidx: i64) -> i64;
+decl unsafe fn cl_emit_runtime(g: i64) -> i64;
+decl unsafe fn cl_bare_arg_ahead(g: i64) -> i64;
+decl unsafe fn cl_move_arg(g: i64, src: i64) -> i64;
+decl unsafe fn cl_is_newfat(t: i64) -> i64;
+decl unsafe fn cl_sig_aux(g: i64, n: i64, p0: i64, p1: i64, p2: i64, ret: i64) -> i64;
+decl unsafe fn cl_sig_paux(g: i64, aux: i64, i: i64) -> i64;
+decl unsafe fn cl_sig_retaux(g: i64, aux: i64) -> i64;
+decl unsafe fn tr_accept_for_lt(g: i64) -> i64;
+decl unsafe fn tr_assoc_param_info(g: i64, tidx: i64, noff: i64, nln: i64) -> i64;
+decl unsafe fn tr_gat_finish(g: i64, tidx: i64, noff: i64, nln: i64, bk: i64, baux: i64) -> i64;
+decl unsafe fn tr_gat_param_proj(g: i64, bt: i64, paramidx: i64, noff: i64, nln: i64) -> i64;
+decl unsafe fn cl_sig_kind_ok(g: i64, t: i64) -> i64;
+decl unsafe fn cl_fut_aux(g: i64, kind: i64, t: i64) -> i64;
+decl unsafe fn cl_push_vregs(g: i64) -> i64;
+decl unsafe fn cl_pop_vregs(g: i64) -> i64;
+decl unsafe fn cl_block_emit(g: i64, t: i64) -> i64;
+decl unsafe fn cl_emit_save_regs(g: i64) -> i64;
+decl unsafe fn cl_emit_restore_regs(g: i64) -> i64;
+decl unsafe fn cl_emit_async_stub(g: i64, fidx: i64, n: i64, na: i64) -> i64;
+decl unsafe fn tr_traitx(g: i64, tidx: i64) -> i64;
+decl unsafe fn tr_implx(g: i64, iidx: i64) -> i64;
+decl unsafe fn tr_methx(g: i64, midx: i64) -> i64;
+decl unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64;
+decl unsafe fn tr_assoc_lookup(g: i64, tidx: i64, tk: i64, taux: i64, noff: i64, nln: i64) -> i64;
+decl unsafe fn tr_object_safe(g: i64, tidx: i64) -> i64;
+decl unsafe fn tr_is_type_kw(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn tr_super_check_all(g: i64) -> i64;
+decl unsafe fn tr_generic_method_call(g: i64, vidx: i64, off: i64, ln: i64, tmpl: i64, recv: i64) -> i64;
+decl unsafe fn tr_instantiate_generic_impl(g: i64, tk: i64, taux: i64, moff: i64, mln: i64, assoc: i64) -> i64;
+decl unsafe fn tr_bound_binding_check(g: i64, tmpl: i64, which: i64, ck: i64, caux: i64) -> i64;
+decl unsafe fn tr_gimplx(g: i64, idx: i64) -> i64;
+decl unsafe fn emit_xmm(g: i64, r: i64) -> i64;
+decl unsafe fn emit_f64_var_dest(g: i64, off: i64, ln: i64, slot: i64) -> i64;
+decl unsafe fn fassign_begin(g: i64, aidx: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn fassign_end(g: i64) -> i64;
+decl unsafe fn fdest_push_clear(g: i64) -> i64;
+decl unsafe fn fdest_pop_restore(g: i64) -> i64;
+decl unsafe fn fdest_begin_scratch(g: i64) -> i64;
+decl unsafe fn fdest_end_scratch(g: i64, r: i64) -> i64;
+decl unsafe fn fdest_finish_rax(g: i64) -> i64;
+decl unsafe fn fdest_to_rax(g: i64) -> i64;
+decl unsafe fn emit_xmm_spill(g: i64) -> i64;
+decl unsafe fn emit_xmm_restore(g: i64) -> i64;
+decl unsafe fn fborrow_scan_range(g: i64, a: i64, b: i64) -> i64;
+decl unsafe fn alloc_f64_var(g: i64, idx: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn fassign_safe(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn peek_f64_xmm_var(g: i64, mode: i64) -> i64;
+decl unsafe fn emit_fcond_jump(g: i64, c: i64, oplen: i64, id: i64, iswhile: i64) -> i64;
+decl unsafe fn tr_assoc_in_trait(g: i64, tidx: i64, noff: i64, nln: i64) -> i64;
+decl unsafe fn tr_assoc_in_trait_or_super(g: i64, tidx: i64, noff: i64, nln: i64) -> i64;
+decl unsafe fn tr_dyn_count(g: i64, tidx: i64) -> i64;
+decl unsafe fn tr_dyn_nth(g: i64, tidx: i64, n: i64) -> i64;
+decl unsafe fn tr_dyn_slot(g: i64, tidx: i64, moff: i64, mln: i64) -> i64;
+decl unsafe fn tr_find_body(g: i64, start: i64) -> i64;
+decl unsafe fn tr_synth_gimpl_method(g: i64, start: i64, end: i64) -> i64;
+decl unsafe fn tr_push_receiver(g: i64, vidx: i64, off: i64, ln: i64, recv: i64) -> i64;
+decl unsafe fn tr_infer_slot(g: i64, which: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn tr_check_generic_sig(g: i64, tidx: i64, moff: i64, mln: i64, tmpl: i64) -> i64;
+decl unsafe fn intern_arg_type(g: i64, aux: i64, i: i64) -> i64;
+decl unsafe fn intern_arg_aux(g: i64, aux: i64, i: i64) -> i64;
+decl unsafe fn lang_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64;
+decl unsafe fn lang_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> i64;
+decl unsafe fn lang_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64) -> i64;
+decl unsafe fn lang_bound_kind(g: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn lang_decl_kind(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn lang_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64;
+decl unsafe fn lang_lt_outlives(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64;
+decl unsafe fn lang_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn lang_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, src: i64) -> i64;
+decl unsafe fn lang_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i64;
+decl unsafe fn lang_dc_end(g: i64) -> i64;
+decl unsafe fn lang_dc_borrow(g: i64, tidx: i64) -> i64;
+decl unsafe fn lang_is_pin(g: i64, t: i64, aux: i64) -> i64;
+decl unsafe fn lang_decl_lt_count(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn lang_parse_where(g: i64, tidx: i64) -> i64;
+decl unsafe fn cl_sig_n(g: i64, aux: i64) -> i64;
+decl unsafe fn cl_sig_ret(g: i64, aux: i64) -> i64;
+decl unsafe fn emit_vreg(g: i64, r: i64) -> i64;
+decl unsafe fn emit_drop_thunks(g: i64) -> i64;
+decl unsafe fn iv_snapshot(g: i64) -> i64;
+decl unsafe fn iv_restore(g: i64, d: i64) -> i64;
+decl unsafe fn miri_cmd(lang: i64) -> i64;
+decl unsafe fn emit_defer_thunks(g: i64, downto: i64) -> i64;
+
+unsafe fn die(g: i64) -> i64 {
+  die_kind(g, 0);
+  return 0;
+}
+unsafe fn wr2(g: i64, p: i64) -> i64 {
+  let mut n: i64 = 0;
+  while load8(p, n) != 0 { n = n + 1; }
+  let w: i64 = syscall(1, 2, p, n);
+  return 0;
+}
+unsafe fn wr2num(g: i64, mut n: i64) -> i64 {
+  if n >= 10 { wr2num(g, n / 10); }
+  let buf: i64 = load64(g, 2) + 900000;
+  store8(buf, 0, 48 + n % 10);
+  let w: i64 = syscall(1, 2, buf, 1);
+  return 0;
+}
+// kind: 0 syntax 1 type 2 mut 3 borrow 4 unknown 5 bounds 6 unsafe
+unsafe fn die_kind(g: i64, kind: i64) -> i64 {
+  let mut line: i64 = 1;
+  let mut col: i64 = 1;
+  let mut i: i64 = 0;
+  let pos: i64 = load64(g, 0);
+  while i < pos {
+    if i < load64(g, 1) {
+      let c: i64 = load8(load64(g, 2), i);
+      if c == 10 { line = line + 1; col = 1; }
+      if c != 10 {
+        if c < 128 { col = col + 1; }
+        if c >= 192 { col = col + 1; }
+      }
+    }
+    i = i + 1;
+  }
+  wr2(g, str_ptr("error at "));
+  wr2num(g, line);
+  wr2(g, str_ptr(":"));
+  wr2num(g, col);
+  wr2(g, str_ptr("\nEN: "));
+  if kind == 0 { wr2(g, str_ptr("syntax error")); }
+  if kind == 1 { wr2(g, str_ptr("type mismatch")); }
+  if kind == 2 { wr2(g, str_ptr("cannot assign to immutable variable")); }
+  if kind == 3 { wr2(g, str_ptr("borrow conflict: shared XOR mutable")); }
+  if kind == 4 { wr2(g, str_ptr("unknown name")); }
+  if kind == 5 { wr2(g, str_ptr("array index out of bounds")); }
+  if kind == 6 { wr2(g, str_ptr("unsafe operation outside unsafe context")); }
+  if kind == 7 { wr2(g, str_ptr("use of moved value")); }
+  if kind == 8 { wr2(g, str_ptr("trait/impl/method error")); }
+  if kind == 9 { wr2(g, str_ptr("thread Send/Sync error: worker must be safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64")); }
+  if kind == 10 { wr2(g, str_ptr("nesting too deep (limit 256)")); }
+  if kind == 11 { wr2(g, str_ptr("integer literal out of range for i64")); }
+  if kind == 12 { wr2(g, str_ptr("closure/async error: bad capture, await outside async fn, or unsupported closure/async form")); }
+  if kind == 13 { wr2(g, str_ptr("break/continue outside a loop")); }
+  if kind == 14 { wr2(g, str_ptr("private field: only the defining file may access it")); }
+  if kind == 15 { wr2(g, str_ptr("lifetime error: outlives bound or variance does not allow this borrow")); }
+  if kind == 16 { wr2(g, str_ptr("Send/Sync error: type is not Send/Sync for this thread or bound")); }
+  if kind == 17 { wr2(g, str_ptr("Pin error: cannot move out of Pin or get_mut a non-Unpin value")); }
+  if kind == 18 { wr2(g, str_ptr("drop-check error: borrow stored in a droppable value may outlive its referent")); }
+  if kind == 19 { wr2(g, str_ptr("FFI error: extern \"C\" needs a C identifier name and scalar/pointer/&str types (no struct-by-value, varargs, generics or other ABI)")); }
+  wr2(g, str_ptr("\nBN: "));
+  if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
+  if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
+  if kind == 2 { wr2(g, str_ptr("অপরিবর্তনীয় চলকে মান দেওয়া যাবে না")); }
+  if kind == 3 { wr2(g, str_ptr("ধার নেওয়ার সংঘাত: ভাগ করা অথবা পরিবর্তনীয়, দুটো একসাথে নয়")); }
+  if kind == 4 { wr2(g, str_ptr("অজানা নাম")); }
+  if kind == 5 { wr2(g, str_ptr("অ্যারের সীমার বাইরে সূচক")); }
+  if kind == 6 { wr2(g, str_ptr("অনিরাপদ প্রসঙ্গের বাইরে অনিরাপদ কাজ")); }
+  if kind == 7 { wr2(g, str_ptr("সরিয়ে নেওয়া মান ব্যবহার করা যাবে না")); }
+  if kind == 8 { wr2(g, str_ptr("গুণ/বাস্তবায়ন/পদ্ধতিতে ভুল")); }
+  if kind == 9 { wr2(g, str_ptr("সুতা Send/Sync ভুল: কাজটি নিরাপদ fn(সংখ্যা|বুল|&পরমাণু|&তালা|&চ্যানেল) -> সংখ্যা হতে হবে")); }
+  if kind == 10 { wr2(g, str_ptr("বাসা বাঁধা খুব গভীর (সীমা ২৫৬)")); }
+  if kind == 11 { wr2(g, str_ptr("পূর্ণসংখ্যা আক্ষরিক সংখ্যার সীমার বাইরে")); }
+  if kind == 12 { wr2(g, str_ptr("বন্ধনী/একসাথে ভুল: খারাপ ধরা, একসাথে কাজের বাইরে অপেক্ষা, অথবা অসমর্থিত বন্ধনী/একসাথে রূপ")); }
+  if kind == 13 { wr2(g, str_ptr("লুপের বাইরে থামো/চলুক ব্যবহার করা যাবে না")); }
+  if kind == 14 { wr2(g, str_ptr("গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই এটি ব্যবহার করতে পারে")); }
+  if kind == 15 { wr2(g, str_ptr("আয়ু ভুল: আউটলিভস বাঁধন বা ভ্যারিয়ান্স এই ধার অনুমোদন করে না")); }
+  if kind == 16 { wr2(g, str_ptr("Send/Sync ভুল: এই সুতা বা বাঁধনের জন্য টাইপটি Send/Sync নয়")); }
+  if kind == 17 { wr2(g, str_ptr("পিন ভুল: Pin থেকে মান সরানো বা non-Unpin মানের get_mut করা যাবে না")); }
+  if kind == 18 { wr2(g, str_ptr("ড্রপ-চেক ভুল: ফেলেদাও মানের ভেতরের ধার তার লক্ষ্যের চেয়ে বেশি বাঁচতে পারে")); }
+  if kind == 19 { wr2(g, str_ptr("FFI ভুল: বাহির \"C\"-তে C নাম ও স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান, varargs, জেনেরিক বা অন্য ABI নয়)")); }
+  wr2(g, str_ptr("\nBanglish: "));
+  if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
+  if kind == 1 { wr2(g, str_ptr("type milche na")); }
+  if kind == 2 { wr2(g, str_ptr("oporibortoniyo choloke man deoya jabe na")); }
+  if kind == 3 { wr2(g, str_ptr("dhar neoyar songhat: bhag kora othoba poribortoniyo, duto eksathe noy")); }
+  if kind == 4 { wr2(g, str_ptr("ojana nam")); }
+  if kind == 5 { wr2(g, str_ptr("array-er shimar baire suchok")); }
+  if kind == 6 { wr2(g, str_ptr("onirapod prosonger baire onirapod kaj")); }
+  if kind == 7 { wr2(g, str_ptr("soriye neoya man bebohar kora jabe na")); }
+  if kind == 8 { wr2(g, str_ptr("gun/bastobayon/poddhoti-te bhul")); }
+  if kind == 9 { wr2(g, str_ptr("suta Send/Sync bhul: kajti nirapod fn(songkhya|bul|&paromanu|&tala|&channel) -> songkhya hote hobe")); }
+  if kind == 10 { wr2(g, str_ptr("basa bandha khub gobhir (shima 256)")); }
+  if kind == 11 { wr2(g, str_ptr("purnosongkhya akkhorik songkhyar shimar baire")); }
+  if kind == 12 { wr2(g, str_ptr("bondhoni/ekshathe bhul: kharap dhora, ekshathe kajer baire opekkha, othoba osomorthito bondhoni/ekshathe rup")); }
+  if kind == 13 { wr2(g, str_ptr("loop-er baire thamo/choluk bebohar kora jabe na")); }
+  if kind == 14 { wr2(g, str_ptr("gopon field: shudhu songya deoya file-i eti bebohar korte pare")); }
+  if kind == 15 { wr2(g, str_ptr("ayu bhul: outlives bandhon ba variance ei dhar onumodon kore na")); }
+  if kind == 16 { wr2(g, str_ptr("Send/Sync bhul: ei suta ba bandhoner jonno type-ti Send/Sync noy")); }
+  if kind == 17 { wr2(g, str_ptr("pin bhul: Pin theke man sorano ba non-Unpin maner get_mut kora jabe na")); }
+  if kind == 18 { wr2(g, str_ptr("drop-check bhul: feledao maner bhitorer dhar tar lokkher cheye beshi banchte pare")); }
+  if kind == 19 { wr2(g, str_ptr("FFI bhul: bahir \"C\"-te C nam o scalar/pointer/&lekha type lagbe (kathamo-man, varargs, generic ba onno ABI noy)")); }
+  wr2(g, str_ptr("\n"));
+  let x: i64 = syscall(60, 1, 0, 0);
+  return 0;
+}
+// fuzz gate: literal accumulation never traps the compiler.
+// lit_next returns -1 past i64 max; lit_sat saturates (lookahead scans).
+unsafe fn lit_next(v: i64, d: i64) -> i64 {
+  if v > 922337203685477580 { return 0 - 1; }
+  if v == 922337203685477580 { if d > 7 { return 0 - 1; } }
+  return v * 10 + d;
+}
+unsafe fn lit_sat(v: i64, d: i64) -> i64 {
+  let r: i64 = lit_next(v, d);
+  if r < 0 { return 9223372036854775807; }
+  return r;
+}
+unsafe fn imm32_ok(v: i64) -> i64 {
+  if v > 2147483647 { return 0; }
+  if v < 0 - 2147483648 { return 0; }
+  return 1;
+}
+// parse recursion depth (g467), limit 256, clean diagnostic
+// instead of stack-overflow segfault on adversarial nesting.
+unsafe fn depth_enter(g: i64) -> i64 {
+  store64(g, 467, load64(g, 467) + 1);
+  if load64(g, 467) > 256 { die_kind(g, 10); }
+  return 0;
+}
+unsafe fn depth_leave(g: i64) -> i64 {
+  store64(g, 467, load64(g, 467) - 1);
+  return 0;
+}
+
+unsafe fn flush_out(g: i64) -> i64 {
+  if load64(g, 170) == 1 { return 0; }
+  if load64(g, 4) > 0 {
+    let w: i64 = syscall(1, load64(g, 5), load64(g, 3), load64(g, 4));
+    store64(g, 4, 0);
+    store64(g, 48, load64(g, 48) + 1);
+  }
+  return 0;
+}
+unsafe fn ec(g: i64, c: i64) -> i64 {
+  if load64(g, 170) == 1 {
+    if load64(g, 4) > 14000000 { die(g); }
+  }
+  if load64(g, 4) > 1900000 { flush_out(g); }
+  store8(load64(g, 3), load64(g, 4), c);
+  store64(g, 4, load64(g, 4) + 1);
+  if c == 10 { let q: i64 = es_peep_line(g); }
+  return 0;
+}
+// emit peephole: adjacent push/pop -> mov (or nothing),
+// mov %A,%B after mov %B,%A / identical mov -> skip. Only when the
+// previous line is still in the output buffer; locally sound
+// (flags/rsp unchanged), checks untouched.
+unsafe fn es_peep(g: i64, p: i64) -> i64 {
+  let out: i64 = load64(g, 3);
+  let pos: i64 = load64(g, 4);
+  if pos < 8 { return 0; }
+  if load8(out, pos - 1) != 10 { return 0; }
+  let mut ls: i64 = pos - 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if ls == 0 { go = 0; }
+    if go == 1 {
+      if load8(out, ls - 1) == 10 { go = 0; }
+      if go == 1 {
+        ls = ls - 1;
+        if pos - ls > 40 { return 0; }
+      }
+    }
+  }
+  // chunk " pop %REG\n"
+  if load8(p, 0) == 32 {
+    if load8(p, 1) == 112 {
+      if load8(p, 2) == 111 {
+        if load8(p, 3) == 112 {
+          if load8(p, 4) == 32 {
+            if load8(p, 5) == 37 {
+              let mut re: i64 = 6;
+              while load8(p, re) != 10 {
+                if load8(p, re) == 0 { return 0; }
+                re = re + 1;
+                if re > 12 { return 0; }
+              }
+              if load8(p, re + 1) != 0 { return 0; }
+              // tail " push %REG2"
+              if pos - 1 - ls < 8 { return 0; }
+              if load8(out, ls) != 32 { return 0; }
+              if load8(out, ls + 1) != 112 { return 0; }
+              if load8(out, ls + 2) != 117 { return 0; }
+              if load8(out, ls + 3) != 115 { return 0; }
+              if load8(out, ls + 4) != 104 { return 0; }
+              if load8(out, ls + 5) != 32 { return 0; }
+              if load8(out, ls + 6) != 37 { return 0; }
+              let r2s: i64 = ls + 7;
+              let r2e: i64 = pos - 1;
+              let mut same: i64 = 1;
+              if re - 6 != r2e - r2s { same = 0; }
+              if same == 1 {
+                let mut i: i64 = 0;
+                while i < re - 6 {
+                  if load8(p, 6 + i) != load8(out, r2s + i) { same = 0; }
+                  i = i + 1;
+                }
+              }
+              let mut np: i64 = ls;
+              if same == 0 {
+                // write " mov %REG2,%REG\n" at ls (shorter than push line)
+                let pre: i64 = str_ptr(" mov %");
+                let mut i: i64 = 0;
+                while load8(pre, i) != 0 { store8(out, np, load8(pre, i)); np = np + 1; i = i + 1; }
+                i = 0;
+                while i < r2e - r2s { store8(out, np, load8(out, r2s + i)); np = np + 1; i = i + 1; }
+                store8(out, np, 44); np = np + 1;
+                store8(out, np, 37); np = np + 1;
+                i = 0;
+                while i < re - 6 { store8(out, np, load8(p, 6 + i)); np = np + 1; i = i + 1; }
+                store8(out, np, 10); np = np + 1;
+              }
+              store64(g, 4, np);
+              return 1;
+            }
+          }
+        }
+      }
+    }
+  }
+  // chunk " mov %A,%B\n": skip if tail is identical or " mov %B,%A"
+  if load8(p, 0) == 32 {
+    if load8(p, 1) == 109 {
+      if load8(p, 2) == 111 {
+        if load8(p, 3) == 118 {
+          if load8(p, 4) == 32 {
+            if load8(p, 5) == 37 {
+              let mut ae: i64 = 6;
+              while load8(p, ae) != 44 {
+                if load8(p, ae) == 0 { return 0; }
+                if load8(p, ae) == 10 { return 0; }
+                ae = ae + 1;
+                if ae > 12 { return 0; }
+              }
+              if load8(p, ae + 1) != 37 { return 0; }
+              let mut be: i64 = ae + 2;
+              while load8(p, be) != 10 {
+                if load8(p, be) == 0 { return 0; }
+                be = be + 1;
+                if be > 20 { return 0; }
+              }
+              if load8(p, be + 1) != 0 { return 0; }
+              // tail must be " mov %X,%Y" with (X,Y)==(A,B) or (B,A)
+              if pos - 1 - ls != be { return 0; }
+              let mut ident: i64 = 1;
+              let mut i: i64 = 0;
+              while i < be {
+                if load8(out, ls + i) != load8(p, i) { ident = 0; }
+                i = i + 1;
+              }
+              if ident == 1 { return 1; }
+              // reverse: tail[0..6)==" mov %", tail reg1 == B, then ",%", reg2 == A
+              if load8(out, ls + 1) != 109 { return 0; }
+              if load8(out, ls + 2) != 111 { return 0; }
+              if load8(out, ls + 3) != 118 { return 0; }
+              if load8(out, ls + 4) != 32 { return 0; }
+              if load8(out, ls + 5) != 37 { return 0; }
+              let alen: i64 = ae - 6;
+              let blen: i64 = be - ae - 2;
+              if load8(out, ls + 6 + blen) != 44 { return 0; }
+              if load8(out, ls + 7 + blen) != 37 { return 0; }
+              let mut ok: i64 = 1;
+              i = 0;
+              while i < blen {
+                if load8(out, ls + 6 + i) != load8(p, ae + 2 + i) { ok = 0; }
+                i = i + 1;
+              }
+              i = 0;
+              while i < alen {
+                if load8(out, ls + 8 + blen + i) != load8(p, 6 + i) { ok = 0; }
+                i = i + 1;
+              }
+              if ok == 1 { return 1; }
+              return 0;
+            }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+// parse " mov %REG,SLOT" (kind 1) or " mov SLOT,%REG" (kind 2),
+// SLOT = [-0-9]+(%rbp); packed kind|regoff<<2|reglen<<8|slotoff<<12|slotlen<<20
+unsafe fn peep_parse(out: i64, s: i64, e: i64) -> i64 {
+  if e - s < 14 { return 0; }
+  if load8(out, s) != 32 { return 0; }
+  if load8(out, s + 1) != 109 { return 0; }
+  if load8(out, s + 2) != 111 { return 0; }
+  if load8(out, s + 3) != 118 { return 0; }
+  if load8(out, s + 4) != 32 { return 0; }
+  let mut comma: i64 = s + 5;
+  while comma < e {
+    if load8(out, comma) == 44 { comma = e + 100; }
+    if comma < e { comma = comma + 1; }
+  }
+  if comma == e { return 0; }
+  comma = comma - 100;
+  // left operand [s+5, comma), right [comma+1, e)
+  let mut kind: i64 = 0;
+  let mut regoff: i64 = 0;
+  let mut reglen: i64 = 0;
+  let mut slotoff: i64 = 0;
+  let mut slotlen: i64 = 0;
+  if load8(out, s + 5) == 37 {
+    kind = 1; regoff = 6; reglen = comma - s - 6;
+    slotoff = comma + 1 - s; slotlen = e - comma - 1;
+  }
+  if load8(out, comma + 1) == 37 {
+    if kind != 0 { return 0; }
+    kind = 2; regoff = comma + 2 - s; reglen = e - comma - 2;
+    slotoff = 5; slotlen = comma - s - 5;
+  }
+  if kind == 0 { return 0; }
+  if reglen < 2 { return 0; }
+  if reglen > 4 { return 0; }
+  // slot must end "(%rbp)" and start with digit or '-'
+  if slotlen < 7 { return 0; }
+  let ss: i64 = s + slotoff;
+  let se: i64 = ss + slotlen;
+  if load8(out, se - 6) != 40 { return 0; }
+  if load8(out, se - 5) != 37 { return 0; }
+  if load8(out, se - 4) != 114 { return 0; }
+  if load8(out, se - 3) != 98 { return 0; }
+  if load8(out, se - 2) != 112 { return 0; }
+  if load8(out, se - 1) != 41 { return 0; }
+  let mut i: i64 = ss;
+  if load8(out, i) == 45 { i = i + 1; }
+  if i >= se - 6 { return 0; }
+  while i < se - 6 {
+    if load8(out, i) < 48 { return 0; }
+    if load8(out, i) > 57 { return 0; }
+    i = i + 1;
+  }
+  return kind + regoff * 4 + reglen * 256 + slotoff * 4096 + slotlen * 1048576;
+}
+// speed2 trap-if peephole: JCC .LelseN / jmp .Ltrap101 /
+// mov %rax,DEST / .LelseN:  ->  INVJCC .Ltrap101 / .LelseN:
+// (jmp form -> label only). The mov is unreachable after the trap
+// jump; the trap check itself is preserved exactly.
+unsafe fn peep_line_start(out: i64, endpos: i64) -> i64 {
+  let mut ls: i64 = endpos - 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if ls == 0 { go = 0; }
+    if go == 1 {
+      if load8(out, ls - 1) == 10 { go = 0; }
+      if go == 1 { ls = ls - 1; if endpos - ls > 40 { return 0 - 1; } }
+    }
+  }
+  return ls;
+}
+unsafe fn peep_trap(g: i64) -> i64 {
+  let out: i64 = load64(g, 3);
+  let pos: i64 = load64(g, 4);
+  if pos < 40 { return 0; }
+  if load8(out, pos - 1) != 10 { return 0; }
+  let s3: i64 = peep_line_start(out, pos);
+  if s3 <= 0 { return 0; }
+  // label ".Lelse<digits>:" or ".Lend<digits>:"
+  if load8(out, s3) != 46 { return 0; }
+  if load8(out, s3 + 1) != 76 { return 0; }
+  if load8(out, pos - 2) != 58 { return 0; }
+  let mut labkind: i64 = 0;
+  if load8(out, s3 + 2) == 101 { if load8(out, s3 + 3) == 108 { labkind = 1; } }
+  if load8(out, s3 + 2) == 101 { if load8(out, s3 + 3) == 110 { labkind = 2; } }
+  if labkind == 0 { return 0; }
+  let s2: i64 = peep_line_start(out, s3);
+  if s2 <= 0 { return 0; }
+  let s1: i64 = peep_line_start(out, s2);
+  if s1 <= 0 { return 0; }
+  let s0: i64 = peep_line_start(out, s1);
+  if s0 < 0 { return 0; }
+  // form A: jcc / jmp trap / mov %rax,DEST / label
+  // form B: jcc / jmp trap / label (dead trap-let store elided)
+  let t1: i64 = str_ptr(" jmp .Ltrap101");
+  let mut i: i64 = 0;
+  let mut jstart: i64 = s0;
+  let mut jend: i64 = s1;
+  let mut ok: i64 = 1;
+  if s2 - 1 - s1 != 14 { ok = 0; }
+  if ok == 1 {
+    while i < 14 {
+      if load8(out, s1 + i) != load8(t1, i) { ok = 0; }
+      i = i + 1;
+    }
+  }
+  if ok == 1 {
+    let t2: i64 = str_ptr(" mov %rax,");
+    if s3 - 1 - s2 < 11 { ok = 0; }
+    if ok == 1 {
+      i = 0;
+      while i < 10 {
+        if load8(out, s2 + i) != load8(t2, i) { ok = 0; }
+        i = i + 1;
+      }
+    }
+  }
+  if ok == 0 {
+    // form B check: s2 line is jmp trap, jcc line is s1..s2
+    ok = 1;
+    if s3 - 1 - s2 != 14 { ok = 0; }
+    if ok == 1 {
+      i = 0;
+      while i < 14 {
+        if load8(out, s2 + i) != load8(t1, i) { ok = 0; }
+        i = i + 1;
+      }
+    }
+    if ok == 0 { return 0; }
+    jstart = s1;
+    jend = s2;
+  }
+  // jcc line == " <jcc> .LelseN" matching label text (without colon)
+  if load8(out, jstart) != 32 { return 0; }
+  if load8(out, jstart + 1) != 106 { return 0; }
+  let mut sp2: i64 = jstart + 2;
+  let mut found: i64 = 0;
+  while sp2 < jend - 1 {
+    if load8(out, sp2) == 32 { found = sp2; sp2 = jend; }
+    if sp2 < jend - 1 { sp2 = sp2 + 1; }
+  }
+  if found == 0 { return 0; }
+  let mnlen: i64 = found - jstart - 1;
+  if mnlen < 2 { return 0; }
+  if mnlen > 3 { return 0; }
+  // target text must equal label text
+  if jend - 1 - found - 1 != pos - 2 - s3 { return 0; }
+  i = 0;
+  while i < pos - 2 - s3 {
+    if load8(out, found + 1 + i) != load8(out, s3 + i) { return 0; }
+    i = i + 1;
+  }
+  // mnemonic -> inverse (0 = jmp, drop)
+  let m0: i64 = load8(out, jstart + 1);
+  let m1: i64 = load8(out, jstart + 2);
+  let mut m2: i64 = 0;
+  if mnlen == 3 { m2 = load8(out, jstart + 3); }
+  let mut inv: i64 = 0;
+  if mnlen == 3 { if m1 == 109 { if m2 == 112 { inv = 1; } } }
+  if mnlen == 2 { if m1 == 108 { inv = 2; } }
+  if mnlen == 3 { if m1 == 108 { if m2 == 101 { inv = 3; } } }
+  if mnlen == 2 { if m1 == 103 { inv = 4; } }
+  if mnlen == 3 { if m1 == 103 { if m2 == 101 { inv = 5; } } }
+  if mnlen == 2 { if m1 == 101 { inv = 6; } }
+  if mnlen == 3 { if m1 == 110 { if m2 == 101 { inv = 7; } } }
+  if mnlen == 2 { if m1 == 98 { inv = 8; } }
+  if mnlen == 3 { if m1 == 98 { if m2 == 101 { inv = 9; } } }
+  if mnlen == 2 { if m1 == 97 { inv = 10; } }
+  if mnlen == 3 { if m1 == 97 { if m2 == 101 { inv = 11; } } }
+  if inv == 0 { return 0; }
+  let mut np: i64 = jstart;
+  if inv != 1 {
+    let mut pre: i64 = str_ptr(" jge .Ltrap101\n");
+    if inv == 3 { pre = str_ptr(" jg .Ltrap101\n"); }
+    if inv == 4 { pre = str_ptr(" jle .Ltrap101\n"); }
+    if inv == 5 { pre = str_ptr(" jl .Ltrap101\n"); }
+    if inv == 6 { pre = str_ptr(" jne .Ltrap101\n"); }
+    if inv == 7 { pre = str_ptr(" je .Ltrap101\n"); }
+    if inv == 8 { pre = str_ptr(" jae .Ltrap101\n"); }
+    if inv == 9 { pre = str_ptr(" ja .Ltrap101\n"); }
+    if inv == 10 { pre = str_ptr(" jbe .Ltrap101\n"); }
+    if inv == 11 { pre = str_ptr(" jb .Ltrap101\n"); }
+    i = 0;
+    while load8(pre, i) != 0 { store8(out, np, load8(pre, i)); np = np + 1; i = i + 1; }
+  }
+  i = s3;
+  while i < pos { store8(out, np, load8(out, i)); np = np + 1; i = i + 1; }
+  store64(g, 4, np);
+  return 1;
+}
+// line peephole (rewrites only the last line, rollback-safe):
+// mov %A,SLOT / mov SLOT,%B -> mov %A,%B (or nothing);
+// mov SLOT,%A / mov %A,SLOT -> nothing.
+unsafe fn es_peep_line(g: i64) -> i64 {
+  if peep_trap(g) == 1 { return 1; }
+  let out: i64 = load64(g, 3);
+  let pos: i64 = load64(g, 4);
+  if pos < 30 { return 0; }
+  if load8(out, pos - 1) != 10 { return 0; }
+  let mut ls: i64 = pos - 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if ls == 0 { go = 0; }
+    if go == 1 {
+      if load8(out, ls - 1) == 10 { go = 0; }
+      if go == 1 { ls = ls - 1; if pos - ls > 32 { return 0; } }
+    }
+  }
+  if ls < 15 { return 0; }
+  let mut ps: i64 = ls - 1;
+  go = 1;
+  while go == 1 {
+    if ps == 0 { go = 0; }
+    if go == 1 {
+      if load8(out, ps - 1) == 10 { go = 0; }
+      if go == 1 { ps = ps - 1; if ls - ps > 32 { return 0; } }
+    }
+  }
+  let pk: i64 = peep_parse(out, ps, ls - 1);
+  if pk == 0 { return 0; }
+  let lk: i64 = peep_parse(out, ls, pos - 1);
+  if lk == 0 { return 0; }
+  let pkind: i64 = pk % 4;
+  let lkind: i64 = lk % 4;
+  // slot text equal?
+  let pso: i64 = pk / 4096 % 256;
+  let psl: i64 = pk / 1048576;
+  let lso: i64 = lk / 4096 % 256;
+  let lsl: i64 = lk / 1048576;
+  if psl != lsl { return 0; }
+  let mut i: i64 = 0;
+  while i < psl {
+    if load8(out, ps + pso + i) != load8(out, ls + lso + i) { return 0; }
+    i = i + 1;
+  }
+  let pro: i64 = pk / 4 % 64;
+  let prl: i64 = pk / 256 % 16;
+  let lro: i64 = lk / 4 % 64;
+  let lrl: i64 = lk / 256 % 16;
+  if pkind == 2 {
+    if lkind == 1 {
+      // prev load, last store same reg+slot -> drop last
+      if prl != lrl { return 0; }
+      i = 0;
+      while i < prl {
+        if load8(out, ps + pro + i) != load8(out, ls + lro + i) { return 0; }
+        i = i + 1;
+      }
+      store64(g, 4, ls);
+      return 1;
+    }
+    return 0;
+  }
+  if lkind != 2 { return 0; }
+  // prev store %A,SLOT; last load SLOT,%B
+  let mut same: i64 = 1;
+  if prl != lrl { same = 0; }
+  if same == 1 {
+    i = 0;
+    while i < prl {
+      if load8(out, ps + pro + i) != load8(out, ls + lro + i) { same = 0; }
+      i = i + 1;
+    }
+  }
+  if same == 1 { store64(g, 4, ls); return 1; }
+  // rewrite last line as " mov %A,%B\n" (shorter than slot form)
+  let mut np: i64 = ls;
+  let pre: i64 = str_ptr(" mov %");
+  i = 0;
+  while load8(pre, i) != 0 { store8(out, np, load8(pre, i)); np = np + 1; i = i + 1; }
+  i = 0;
+  while i < prl { store8(out, np, load8(out, ps + pro + i)); np = np + 1; i = i + 1; }
+  store8(out, np, 44); np = np + 1;
+  store8(out, np, 37); np = np + 1;
+  i = 0;
+  while i < lrl { store8(out, np, load8(out, ls + lro + i)); np = np + 1; i = i + 1; }
+  store8(out, np, 10); np = np + 1;
+  store64(g, 4, np);
+  return 1;
+}
+unsafe fn es(g: i64, p: i64) -> i64 {
+  if es_peep(g, p) == 1 { return 0; }
+  // ec inlined: 5.2M ec calls per self-compile otherwise.
+  let out: i64 = load64(g, 3);
+  let mut pos: i64 = load64(g, 4);
+  let mut i: i64 = 0;
+  if load64(g, 170) == 1 {
+    while load8(p, i) != 0 {
+      if pos > 14000000 { store64(g, 4, pos); die(g); }
+      store8(out, pos, load8(p, i));
+      pos = pos + 1;
+      i = i + 1;
+    }
+    store64(g, 4, pos);
+    if i > 0 { if load8(p, i - 1) == 10 { let q: i64 = es_peep_line(g); } }
+    return 0;
+  }
+  while load8(p, i) != 0 {
+    if pos > 1900000 { store64(g, 4, pos); flush_out(g); pos = 0; }
+    store8(out, pos, load8(p, i));
+    pos = pos + 1;
+    i = i + 1;
+  }
+  store64(g, 4, pos);
+  if i > 0 { if load8(p, i - 1) == 10 { let q: i64 = es_peep_line(g); } }
+  return 0;
+}
+unsafe fn en(g: i64, mut n: i64) -> i64 {
+  if n < 0 { ec(g, 45); n = 0 - n; }
+  if n >= 10 { en(g, n / 10); }
+  ec(g, 48 + n % 10);
+  return 0;
+}
+unsafe fn el(g: i64, p: i64, id: i64) -> i64 {
+  es(g, p); en(g, id);
+  return 0;
+}
+unsafe fn emit_src(g: i64, off: i64, ln: i64) -> i64 {
+  let src: i64 = load64(g, 2);
+  let out: i64 = load64(g, 3);
+  let mut pos: i64 = load64(g, 4);
+  let mut i: i64 = 0;
+  if load64(g, 170) == 1 {
+    while i < ln {
+      if pos > 14000000 { store64(g, 4, pos); die(g); }
+      store8(out, pos, load8(src, off + i));
+      pos = pos + 1;
+      i = i + 1;
+    }
+    store64(g, 4, pos);
+    return 0;
+  }
+  while i < ln {
+    if pos > 1900000 { store64(g, 4, pos); flush_out(g); pos = 0; }
+    store8(out, pos, load8(src, off + i));
+    pos = pos + 1;
+    i = i + 1;
+  }
+  store64(g, 4, pos);
+  return 0;
+}
+unsafe fn skip(g: i64) -> i64 {
+  let src: i64 = load64(g, 2);
+  let len: i64 = load64(g, 1);
+  let mut pos: i64 = load64(g, 0);
+  if pos < len {
+    let c0: i64 = load8(src, pos);
+    let mut ws: i64 = 0;
+    if c0 == 32 { ws = 1; }
+    if c0 == 9 { ws = 1; }
+    if c0 == 10 { ws = 1; }
+    if c0 == 13 { ws = 1; }
+    if c0 == 47 { ws = 1; }
+    if ws == 0 { return 0; }
+  }
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if pos < len {
+      let c: i64 = load8(src, pos);
+      if c == 32 { pos = pos + 1; go = 1; }
+      if c == 9 { pos = pos + 1; go = 1; }
+      if c == 10 { pos = pos + 1; go = 1; }
+      if c == 13 { pos = pos + 1; go = 1; }
+      if c == 47 {
+        if pos + 1 < len {
+          if load8(src, pos + 1) == 47 {
+            let mut go2: i64 = 1;
+            while go2 == 1 {
+              if pos >= len { go2 = 0; }
+              if go2 == 1 {
+                if load8(src, pos) == 10 { go2 = 0; }
+                if go2 == 1 { pos = pos + 1; }
+              }
+            }
+            go = 1;
+          }
+        }
+      }
+    }
+  }
+  store64(g, 0, pos);
+  return 0;
+}
+unsafe fn peek(g: i64) -> i64 {
+  let pos: i64 = load64(g, 0);
+  if pos < load64(g, 1) {
+    let c: i64 = load8(load64(g, 2), pos);
+    let mut ws: i64 = 0;
+    if c == 32 { ws = 1; }
+    if c == 9 { ws = 1; }
+    if c == 10 { ws = 1; }
+    if c == 13 { ws = 1; }
+    if c == 47 { ws = 1; }
+    if ws == 0 { return c; }
+  }
+  skip(g);
+  if load64(g, 0) >= load64(g, 1) { return 0; }
+  return load8(load64(g, 2), load64(g, 0));
+}
+unsafe fn is_id(c: i64) -> i64 {
+  if c >= 97 { if c <= 122 { return 1; } }
+  if c >= 65 { if c <= 90 { return 1; } }
+  if c >= 48 { if c <= 57 { return 1; } }
+  if c == 95 { return 1; }
+  if c >= 128 { return 1; }
+  return 0;
+}
+unsafe fn ident_len(g: i64) -> i64 {
+  skip(g);
+  let src: i64 = load64(g, 2);
+  let len: i64 = load64(g, 1);
+  let pos: i64 = load64(g, 0);
+  let mut n: i64 = 0;
+  while pos + n < len {
+    if is_id(load8(src, pos + n)) == 0 { return n; }
+    n = n + 1;
+  }
+  return n;
+}
+unsafe fn cstr_eq(g: i64, off: i64, ln: i64, p: i64) -> i64 {
+  // hot: first byte + terminator at ln reject almost every keyword
+  // without scanning the literal for its length first.
+  if ln == 0 { if load8(p, 0) == 0 { return 1; } return 0; }
+  let src: i64 = load64(g, 2);
+  if load8(src, off) != load8(p, 0) { return 0; }
+  if load8(p, ln) != 0 { return 0; }
+  let mut i: i64 = 1;
+  while i < ln {
+    let pc: i64 = load8(p, i);
+    if pc == 0 { return 0; }
+    if load8(src, off + i) != pc { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn kw_is(g: i64, off: i64, ln: i64, a: i64, b: i64, c: i64) -> i64 {
+  // hot (6M calls/self-compile): only call cstr_eq when the first
+  // byte can match; trilingual spellings start with distinct bytes.
+  if ln == 0 { return 0; }
+  let first: i64 = load8(load64(g, 2), off);
+  if load8(a, 0) == first { if cstr_eq(g, off, ln, a) == 1 { return 1; } }
+  if load8(b, 0) == first { if cstr_eq(g, off, ln, b) == 1 { return 1; } }
+  if load8(c, 0) == first { if cstr_eq(g, off, ln, c) == 1 { return 1; } }
+  return 0;
+}
+unsafe fn accept_kw(g: i64, a: i64, b: i64, c: i64) -> i64 {
+  let ln: i64 = ident_len(g);
+  if ln == 0 { return 0; }
+  let first: i64 = load8(load64(g, 2), load64(g, 0));
+  let mut hit: i64 = 0;
+  if load8(a, 0) == first { if cstr_eq(g, load64(g, 0), ln, a) == 1 { hit = 1; } }
+  if hit == 0 {
+    if load8(b, 0) == first { if cstr_eq(g, load64(g, 0), ln, b) == 1 { hit = 1; } }
+  }
+  if hit == 0 {
+    if load8(c, 0) == first { if cstr_eq(g, load64(g, 0), ln, c) == 1 { hit = 1; } }
+  }
+  if hit == 1 {
+    store64(g, 0, load64(g, 0) + ln);
+    return 1;
+  }
+  return 0;
+}
+unsafe fn accept_c(g: i64, c: i64) -> i64 {
+  if peek(g) == c { store64(g, 0, load64(g, 0) + 1); return 1; }
+  return 0;
+}
+unsafe fn expect_c(g: i64, c: i64) -> i64 {
+  if accept_c(g, c) == 0 { die(g); }
+  return 0;
+}
+unsafe fn expect_ident(g: i64) -> i64 {
+  let ln: i64 = ident_len(g);
+  if ln == 0 { die(g); }
+  store64(g, 0, load64(g, 0) + ln);
+  return ln;
+}

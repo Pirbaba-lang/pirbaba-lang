@@ -1,0 +1,1417 @@
+// Pirbaba compiler module: ownership (spliced by compiler/main.prr, in order).
+// ---- Drop/FeleDao/ফেলেদাও ----
+// Compiler-known trait, no declaration: impls register in the impl
+// table with trait idx -2 and methods in the method table (e4 = -2,
+// e5 = recv 2, e6 = fn idx). Exact aux match wins; an instantiation
+// falls back to a template impl (impl Drop for Vec, aux = template
+// decl idx) shared by all instantiations. A struct is droppable if
+// it has a Drop impl or any field is transitively droppable. Drop
+// entries ride the cleanup stack (g301) interleaved with defers, so
+// block exit / return / ? / break / continue / inline return all
+// drop in LIFO order via emit_defers. Moved vars skip their drop
+// (conditional move therefore leaks, never double-drops). No drop
+// for temporaries, array/enum/Option/Result locals, captures.
+// g495..498 pending match-arm binding drop (idx, aux, slot, flag),
+// consumed by parse_block_inner so the arm block owns the entry.
+unsafe fn drop_is_trait_name(g: i64, off: i64, ln: i64) -> i64 {
+  return kw_is(g, off, ln, str_ptr("Drop"), str_ptr("FeleDao"), str_ptr("ফেলেদাও"));
+}
+unsafe fn drop_is_method_name(g: i64, off: i64, ln: i64) -> i64 {
+  return kw_is(g, off, ln, str_ptr("drop"), str_ptr("fele_dao"), str_ptr("ফেলে_দাও"));
+}
+unsafe fn drop_method_fidx(g: i64, aux: i64) -> i64 {
+  let mut pass: i64 = 0;
+  while pass < 2 {
+    let mut i: i64 = 0;
+    while i < load64(g, 434) {
+      let e: i64 = load64(g, 435) + i * 128;
+      if load64(e, 4) == 0 - 2 {
+        if load64(e, 0) == 6 {
+          if pass == 0 {
+            if load64(e, 1) == aux { return load64(e, 6); }
+          }
+          if pass == 1 {
+            if load64(decl_ptr(g, 0, aux), 52) == 2 {
+              if load64(e, 1) == load64(decl_ptr(g, 0, aux), 53) { return load64(e, 6); }
+            }
+          }
+        }
+      }
+      i = i + 1;
+    }
+    pass = pass + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn drop_is_droppable(g: i64, aux: i64, depth: i64) -> i64 {
+  if depth > 32 { return 0; }
+  if drop_method_fidx(g, aux) >= 0 { return 1; }
+  let e: i64 = decl_ptr(g, 0, aux);
+  let mut i: i64 = 0;
+  while i < load64(e, 2) {
+    if load64(e, 3 + i * 6 + 2) == 6 {
+      if drop_is_droppable(g, load64(e, 3 + i * 6 + 3), depth + 1) == 1 { return 1; }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn cfg_is_droppable(g: i64, aux: i64) -> i64 {
+  return drop_is_droppable(g, aux, 0);
+}
+// ---- safety: Polonius origins, lifetimes, Send/Sync, Pin,
+// variance, drop-check. Checker only; no codegen change except the
+// loop-borrow pre-demotion below. State in g501 region offsets:
+// 900000 var_lt_off[1000] 901000 var_lt_len[1000]
+// 902000 decl_lt_count[2x1000] 904000 decl_lt0_off 905000 decl_lt0_len
+// 906000 decl_lt1_off 907000 decl_lt1_len (index which*1000+idx)
+// 910000 outlives edge count, edges at 910001 stride 4 (max 32)
+// 911000 drop-check stack depth, entries 911001 stride 4 (max 64)
+// 913000 loop-borrow name count 913001 overflow, names 913002 stride 2
+// 920000 member_lt_off/len pairs: ((which*128+idx)*8+member)*2
+unsafe fn lang_decl_kind(g: i64, which: i64, idx: i64) -> i64 {
+  if which != 0 { return 0; }
+  let e: i64 = decl_ptr(g, 0, idx);
+  let off: i64 = load64(e, 0);
+  let ln: i64 = load64(e, 1);
+  if kw_is(g, off, ln, str_ptr("Pin"), str_ptr("pin"), str_ptr("পিন")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("PhantomData"), str_ptr("chhaya_data"), str_ptr("ছায়াডেটা")) == 1 { return 2; }
+  if kw_is(g, off, ln, str_ptr("PhantomPinned"), str_ptr("chhaya_pin"), str_ptr("ছায়াপিন")) == 1 { return 3; }
+  if kw_is(g, off, ln, str_ptr("Cell"), str_ptr("ghor"), str_ptr("ঘর")) == 1 { return 4; }
+  if kw_is(g, off, ln, str_ptr("Atomic"), str_ptr("paromanu"), str_ptr("পরমাণু")) == 1 { return 5; }
+  if kw_is(g, off, ln, str_ptr("Mutex"), str_ptr("tala"), str_ptr("তালা")) == 1 { return 6; }
+  if kw_is(g, off, ln, str_ptr("Channel"), str_ptr("channel"), str_ptr("চ্যানেল")) == 1 { return 7; }
+  if kw_is(g, off, ln, str_ptr("Vec"), str_ptr("vektor"), str_ptr("ভেক্টর")) == 1 { return 8; }
+  if kw_is(g, off, ln, str_ptr("Map"), str_ptr("manchitro"), str_ptr("মানচিত্র")) == 1 { return 9; }
+  if kw_is(g, off, ln, str_ptr("Box"), str_ptr("baksho"), str_ptr("বাক্স")) == 1 { return 10; }
+  if kw_is(g, off, ln, str_ptr("String"), str_ptr("nijlekha"), str_ptr("নিজলেখা")) == 1 { return 11; }
+  if kw_is(g, off, ln, str_ptr("Thread"), str_ptr("suta"), str_ptr("সুতা")) == 1 { return 12; }
+  if kw_is(g, off, ln, str_ptr("TcpListener"), str_ptr("tcp_shrota"), str_ptr("টিসিপি_শ্রোতা")) == 1 { return 13; }
+  if kw_is(g, off, ln, str_ptr("TcpStream"), str_ptr("tcp_dhara"), str_ptr("টিসিপি_ধারা")) == 1 { return 14; }
+  if kw_is(g, off, ln, str_ptr("PhantomFn"), str_ptr("chhaya_kaj"), str_ptr("ছায়াকাজ")) == 1 { return 15; }
+  return 0;
+}
+unsafe fn lang_bound_kind(g: i64, off: i64, ln: i64) -> i64 {
+  if kw_is(g, off, ln, str_ptr("Send"), str_ptr("pathano"), str_ptr("পাঠানো")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("Sync"), str_ptr("miliye"), str_ptr("মিলিয়ে")) == 1 { return 2; }
+  if kw_is(g, off, ln, str_ptr("Unpin"), str_ptr("pin_khola"), str_ptr("পিন_খোলা")) == 1 { return 3; }
+  return 0;
+}
+unsafe fn lang_decl_arg(g: i64, idx: i64, which: i64, k: i64) -> i64 {
+  let e: i64 = decl_ptr(g, which, idx);
+  if load64(e, 52) != 2 { return 0; }
+  if k == 0 { return load64(e, 59); }
+  return load64(e, 61);
+}
+unsafe fn lang_decl_arg_aux(g: i64, idx: i64, which: i64, k: i64) -> i64 {
+  let e: i64 = decl_ptr(g, which, idx);
+  if load64(e, 52) != 2 { return 0; }
+  if k == 0 { return load64(e, 60); }
+  return load64(e, 62);
+}
+// kind: 1 Send, 2 Sync, 3 Unpin. Auto traits derived from fields;
+// compiler-known std owners/markers override their erased fields.
+unsafe fn lang_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64 {
+  if depth > 32 { return 0; }
+  if t == 1 { return 1; }
+  if t == 2 { return 1; }
+  if t == 30 { return 1; }
+  if t == 3 { return 1; }
+  if t == 8 { return 1; }
+  if t == 25 { return 1; }
+  if t >= 45 { if t <= 55 { return 1; } }
+  if t == 43 { if kind == 3 { return 1; } return 0; }
+  if t == 44 { if kind == 3 { return 1; } return 0; }
+  if cfg_is_shared_ref(t) == 1 {
+    if kind == 3 { return 1; }
+    let mut pt: i64 = 1;
+    let mut paux: i64 = 0;
+    if t == 28 { pt = 2; }
+    if t == 31 { pt = 30; }
+    if t == 11 { pt = 6; paux = aux; }
+    if t == 35 { pt = 7; paux = aux; }
+    if t == 21 { return 0; }
+    return lang_type_auto(g, pt, paux, 2, depth + 1);
+  }
+  if cfg_is_mut_ref(t) == 1 {
+    if kind == 3 { return 1; }
+    let mut pt: i64 = 1;
+    let mut paux: i64 = 0;
+    if t == 29 { pt = 2; }
+    if t == 32 { pt = 30; }
+    if t == 12 { pt = 6; paux = aux; }
+    if t == 36 { pt = 7; paux = aux; }
+    if t == 22 { return 0; }
+    return lang_type_auto(g, pt, paux, 1, depth + 1);
+  }
+  if t == 9 {
+    return lang_type_auto(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), kind, depth + 1);
+  }
+  if t == 10 {
+    if lang_type_auto(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), kind, depth + 1) == 0 { return 0; }
+    return lang_type_auto(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), kind, depth + 1);
+  }
+  if t == 6 {
+    let dk: i64 = lang_decl_kind(g, 0, aux);
+    if dk == 3 { if kind == 3 { return 0; } return 1; }
+    if dk == 15 { return 1; }
+    if dk >= 5 { if dk <= 7 { return 1; } }
+    if dk >= 10 { if dk <= 14 { return 1; } }
+    if dk == 1 { return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1); }
+    if dk == 2 { return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1); }
+    if dk == 4 {
+      if kind == 2 { return 0; }
+      return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1);
+    }
+    if dk == 8 {
+      if kind == 3 { return 1; }
+      return lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1);
+    }
+    if dk == 9 {
+      if kind == 3 { return 1; }
+      if lang_type_auto(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), kind, depth + 1) == 0 { return 0; }
+      return lang_type_auto(g, lang_decl_arg(g, aux, 0, 1), lang_decl_arg_aux(g, aux, 0, 1), kind, depth + 1);
+    }
+    let e: i64 = decl_ptr(g, 0, aux);
+    let mut i: i64 = 0;
+    while i < load64(e, 2) {
+      let mt: i64 = load64(e, 3 + i * 6 + 2);
+      if mt != 0 {
+        if lang_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
+      }
+      i = i + 1;
+    }
+    return 1;
+  }
+  if t == 7 {
+    let e: i64 = decl_ptr(g, 1, aux);
+    let mut i: i64 = 0;
+    while i < load64(e, 2) {
+      let mt: i64 = load64(e, 3 + i * 6 + 2);
+      if mt != 0 {
+        if lang_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
+      }
+      i = i + 1;
+    }
+    return 1;
+  }
+  return 0;
+}
+// Variance: 0 none, 1 covariant, 2 contravariant, 3 invariant.
+// mode: 0 type param 0, 1 type param 1, 2 lifetime parameter.
+unsafe fn lang_var_combine(a: i64, b: i64) -> i64 {
+  if a == 0 { return b; }
+  if b == 0 { return a; }
+  if a == 3 { return 3; }
+  if b == 3 { return 3; }
+  if a == b { return a; }
+  return 3;
+}
+unsafe fn lang_var_flip(v: i64) -> i64 {
+  if v == 1 { return 2; }
+  if v == 2 { return 1; }
+  return v;
+}
+unsafe fn lang_var_through(outer: i64, inner: i64) -> i64 {
+  if outer == 0 { return 0; }
+  if inner == 0 { return 0; }
+  if outer == 3 { return 3; }
+  if inner == 3 { return 3; }
+  if outer == 2 { return lang_var_flip(inner); }
+  return inner;
+}
+unsafe fn lang_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64) -> i64 {
+  if depth > 32 { return 3; }
+  let e: i64 = decl_ptr(g, which, idx);
+  if load64(e, 52) == 2 {
+    return lang_decl_variance(g, which, load64(e, 53), mode, depth + 1);
+  }
+  if which == 0 {
+    let dk: i64 = lang_decl_kind(g, 0, idx);
+    if mode == 0 {
+      if dk == 2 { return 1; }
+      if dk == 15 { return 2; }
+      if dk == 4 { return 3; }
+      if dk == 1 { return 1; }
+      if dk == 8 { return 1; }
+      if dk == 9 { return 1; }
+    }
+    if mode == 1 { if dk == 9 { return 1; } }
+  }
+  let mut v: i64 = 0;
+  let mut i: i64 = 0;
+  while i < load64(e, 2) {
+    let mt: i64 = load64(e, 3 + i * 6 + 2);
+    if mt != 0 {
+      v = lang_var_combine(v, lang_type_variance(g, mt, load64(e, 3 + i * 6 + 3), mode, depth + 1));
+    }
+    i = i + 1;
+  }
+  return v;
+}
+unsafe fn lang_type_variance(g: i64, t: i64, aux: i64, mode: i64, depth: i64) -> i64 {
+  if depth > 32 { return 3; }
+  if mode == 0 { if t == 13 { return 1; } }
+  if mode == 1 { if t == 14 { return 1; } }
+  if mode == 2 {
+    if cfg_is_shared_ref(t) == 1 { return 1; }
+    if cfg_is_mut_ref(t) == 1 { return 3; }
+    if t == 16 { return 1; }
+    if t == 17 { return 3; }
+  }
+  if cfg_is_shared_ref(t) == 1 {
+    if t == 11 { return lang_decl_variance(g, 0, aux, mode, depth + 1); }
+    if t == 35 { return lang_decl_variance(g, 1, aux, mode, depth + 1); }
+    return 0;
+  }
+  if cfg_is_mut_ref(t) == 1 {
+    let mut inner: i64 = 0;
+    if t == 12 { inner = lang_decl_variance(g, 0, aux, mode, depth + 1); }
+    if t == 36 { inner = lang_decl_variance(g, 1, aux, mode, depth + 1); }
+    if inner != 0 { return 3; }
+    return 0;
+  }
+  if t == 16 {
+    if mode == 0 { if aux == 0 { return 1; } }
+    if mode == 1 { if aux == 1 { return 1; } }
+    return 0;
+  }
+  if t == 17 {
+    if mode == 0 { if aux == 0 { return 3; } }
+    if mode == 1 { if aux == 1 { return 3; } }
+    return 0;
+  }
+  if t == 43 { return lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1); }
+  if t == 44 {
+    if lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1) != 0 { return 3; }
+    return 0;
+  }
+  if t == 9 { return lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1); }
+  if t == 10 {
+    let a: i64 = lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1);
+    let b: i64 = lang_type_variance(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), mode, depth + 1);
+    return lang_var_combine(a, b);
+  }
+  if t == 15 {
+    let pe: i64 = load64(g, 175) + aux * 64;
+    let which: i64 = load64(pe, 5);
+    let tmpl: i64 = load64(pe, 6);
+    let a: i64 = lang_type_variance(g, intern_arg_type(g, aux, 0), intern_arg_aux(g, aux, 0), mode, depth + 1);
+    let b: i64 = lang_type_variance(g, intern_arg_type(g, aux, 1), intern_arg_aux(g, aux, 1), mode, depth + 1);
+    let va: i64 = lang_var_through(lang_decl_variance(g, which, tmpl, 0, depth + 1), a);
+    let vb: i64 = lang_var_through(lang_decl_variance(g, which, tmpl, 1, depth + 1), b);
+    return lang_var_combine(va, vb);
+  }
+  if t == 6 {
+    let dk: i64 = lang_decl_kind(g, 0, aux);
+    if dk == 15 {
+      return lang_var_flip(lang_type_variance(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), mode, depth + 1));
+    }
+    if dk == 4 {
+      if lang_type_variance(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), mode, depth + 1) != 0 { return 3; }
+      return 0;
+    }
+    let e: i64 = decl_ptr(g, 0, aux);
+    if load64(e, 52) == 2 {
+      let tmpl: i64 = load64(e, 53);
+      let a: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 0, 0), lang_decl_arg_aux(g, aux, 0, 0), mode, depth + 1);
+      let b: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 0, 1), lang_decl_arg_aux(g, aux, 0, 1), mode, depth + 1);
+      let va: i64 = lang_var_through(lang_decl_variance(g, 0, tmpl, 0, depth + 1), a);
+      let vb: i64 = lang_var_through(lang_decl_variance(g, 0, tmpl, 1, depth + 1), b);
+      return lang_var_combine(va, vb);
+    }
+    return lang_decl_variance(g, 0, aux, mode, depth + 1);
+  }
+  if t == 7 {
+    let e: i64 = decl_ptr(g, 1, aux);
+    if load64(e, 52) == 2 {
+      let tmpl: i64 = load64(e, 53);
+      let a: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 1, 0), lang_decl_arg_aux(g, aux, 1, 0), mode, depth + 1);
+      let b: i64 = lang_type_variance(g, lang_decl_arg(g, aux, 1, 1), lang_decl_arg_aux(g, aux, 1, 1), mode, depth + 1);
+      let va: i64 = lang_var_through(lang_decl_variance(g, 1, tmpl, 0, depth + 1), a);
+      let vb: i64 = lang_var_through(lang_decl_variance(g, 1, tmpl, 1, depth + 1), b);
+      return lang_var_combine(va, vb);
+    }
+    return lang_decl_variance(g, 1, aux, mode, depth + 1);
+  }
+  return 0;
+}
+// Outlives constraint solving: 'a: 'b edges, transitive closure by
+// bounded DFS. Origin subset form: a loan with origin 'a may be used
+// where 'b is required iff 'a outlives 'b.
+unsafe fn lang_lt_add(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
+  let n: i64 = load64(load64(g, 501), 910000);
+  if n >= 32 { die_kind(g, 15); }
+  store64(load64(g, 501), 910001 + n * 4, aoff);
+  store64(load64(g, 501), 910001 + n * 4 + 1, aln);
+  store64(load64(g, 501), 910001 + n * 4 + 2, boff);
+  store64(load64(g, 501), 910001 + n * 4 + 3, bln);
+  store64(load64(g, 501), 910000, n + 1);
+  return 0;
+}
+unsafe fn lang_lt_outlives_d(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64, depth: i64) -> i64 {
+  if aln == 0 { return 0; }
+  if bln == 0 { return 0; }
+  if name_eq(g, aoff, aln, boff, bln) == 1 { return 1; }
+  if depth > 32 { return 0; }
+  let n: i64 = load64(load64(g, 501), 910000);
+  let mut i: i64 = 0;
+  while i < n {
+    if name_eq(g, load64(load64(g, 501), 910001 + i * 4), load64(load64(g, 501), 910001 + i * 4 + 1), aoff, aln) == 1 {
+      let moff: i64 = load64(load64(g, 501), 910001 + i * 4 + 2);
+      let mln: i64 = load64(load64(g, 501), 910001 + i * 4 + 3);
+      if lang_lt_outlives_d(g, moff, mln, boff, bln, depth + 1) == 1 { return 1; }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn lang_lt_outlives(g: i64, aoff: i64, aln: i64, boff: i64, bln: i64) -> i64 {
+  return lang_lt_outlives_d(g, aoff, aln, boff, bln, 0);
+}
+unsafe fn lang_var_lt_set(g: i64, idx: i64, off: i64, ln: i64) -> i64 {
+  if idx >= 0 {
+    if idx < 1000 {
+      store64(load64(g, 501), 900000 + idx, off);
+      store64(load64(g, 501), 901000 + idx, ln);
+    }
+  }
+  return 0;
+}
+unsafe fn lang_decl_lt_count(g: i64, which: i64, idx: i64) -> i64 {
+  let e: i64 = decl_ptr(g, which, idx);
+  let mut ti: i64 = idx;
+  if load64(e, 52) == 2 { ti = load64(e, 53); }
+  return load64(load64(g, 501), 902000 + which * 1000 + ti);
+}
+// Variance-checked assignment of a bare holder to a lifetime-
+// annotated destination. Elided lifetimes on either side accept
+// (existing elision rules govern those); explicit lifetimes must
+// satisfy covariance / contravariance / invariance of the type.
+unsafe fn lang_check_assign_lt(g: i64, dt: i64, daux: i64, doff: i64, dln: i64, src: i64) -> i64 {
+  if dln == 0 { return 0; }
+  if src < 0 { return 0; }
+  let soff: i64 = load64(load64(g, 501), 900000 + src);
+  let sln: i64 = load64(load64(g, 501), 901000 + src);
+  if sln == 0 { return 0; }
+  if name_eq(g, soff, sln, doff, dln) == 1 { return 0; }
+  let mut v: i64 = 3;
+  if cfg_is_shared_ref(dt) == 1 { v = 1; }
+  if cfg_is_mut_ref(dt) == 1 { v = 3; }
+  if lang_cat(g, dt, daux) == 2 { v = 1; }
+  if lang_cat(g, dt, daux) == 3 { v = 3; }
+  if dt == 11 {
+    v = lang_type_variance(g, 6, daux, 2, 0);
+    if v == 0 { v = 1; }
+  }
+  if dt == 35 {
+    v = lang_type_variance(g, 7, daux, 2, 0);
+    if v == 0 { v = 1; }
+  }
+  if dt == 6 {
+    if lang_cat(g, dt, daux) == 0 {
+      if lang_decl_lt_count(g, 0, daux) > 0 { v = lang_decl_variance(g, 0, daux, 2, 0); }
+      if lang_decl_lt_count(g, 0, daux) == 0 { v = lang_type_variance(g, dt, daux, 2, 0); }
+    }
+  }
+  if dt == 7 {
+    if lang_decl_lt_count(g, 1, daux) > 0 { v = lang_decl_variance(g, 1, daux, 2, 0); }
+    if lang_decl_lt_count(g, 1, daux) == 0 { v = lang_type_variance(g, dt, daux, 2, 0); }
+  }
+  if v == 1 {
+    if lang_lt_outlives(g, soff, sln, doff, dln) == 1 { return 0; }
+  }
+  if v == 2 {
+    if lang_lt_outlives(g, doff, dln, soff, sln) == 1 { return 0; }
+  }
+  die_kind(g, 15);
+  return 0;
+}
+// Drop-check: storing a borrow into an owner (struct literal field,
+// enum/Option/Result payload, field assignment). The referent must
+// not be in a deeper scope than the owner (dangling store), and if
+// the owner is droppable the referent must be declared before the
+// owner, so the owner drops before the referent dies.
+unsafe fn lang_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> i64 {
+  let d: i64 = load64(load64(g, 501), 911000);
+  if d >= 64 { die(g); }
+  let mut droppable: i64 = 0;
+  if ot == 6 { droppable = cfg_is_droppable(g, oaux); }
+  if ot == 7 {
+    let e: i64 = decl_ptr(g, 1, oaux);
+    let mut i: i64 = 0;
+    while i < load64(e, 2) {
+      if load64(e, 3 + i * 6 + 2) == 6 {
+        if cfg_is_droppable(g, load64(e, 3 + i * 6 + 3)) == 1 { droppable = 1; }
+      }
+      i = i + 1;
+    }
+  }
+  store64(load64(g, 501), 911001 + d * 4, owner);
+  store64(load64(g, 501), 911001 + d * 4 + 1, odepth);
+  store64(load64(g, 501), 911001 + d * 4 + 2, droppable);
+  store64(load64(g, 501), 911001 + d * 4 + 3, ot);
+  store64(load64(g, 501), 911000, d + 1);
+  return 0;
+}
+unsafe fn lang_dc_end(g: i64) -> i64 {
+  let d: i64 = load64(load64(g, 501), 911000);
+  if d > 0 { store64(load64(g, 501), 911000, d - 1); }
+  return 0;
+}
+// Names borrowed inside a loop body. Such variables are pre-demoted
+// to their shadow slot at declaration, so the borrow-creation
+// reg->slot sync can never overwrite a newer slot value on a later
+// iteration (the demotion gate + its miscompile).
+unsafe fn lang_loop_borrow_has(g: i64, off: i64, ln: i64) -> i64 {
+  if load64(load64(g, 501), 913001) == 1 { return 1; }
+  let mut i: i64 = 0;
+  while i < load64(load64(g, 501), 913000) {
+    if name_eq(g, load64(load64(g, 501), 913002 + i * 2), load64(load64(g, 501), 913002 + i * 2 + 1), off, ln) == 1 { return 1; }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn lang_loop_borrow_add(g: i64, off: i64, ln: i64) -> i64 {
+  if lang_loop_borrow_has(g, off, ln) == 1 { return 0; }
+  let n: i64 = load64(load64(g, 501), 913000);
+  if n >= 128 { store64(load64(g, 501), 913001, 1); return 0; }
+  store64(load64(g, 501), 913002 + n * 2, off);
+  store64(load64(g, 501), 913002 + n * 2 + 1, ln);
+  store64(load64(g, 501), 913000, n + 1);
+  return 0;
+}
+unsafe fn lang_var_lt_off(g: i64, idx: i64) -> i64 {
+  if idx < 0 { return 0; }
+  if idx >= 1000 { return 0; }
+  return load64(load64(g, 501), 900000 + idx);
+}
+unsafe fn lang_var_lt_len(g: i64, idx: i64) -> i64 {
+  if idx < 0 { return 0; }
+  if idx >= 1000 { return 0; }
+  return load64(load64(g, 501), 901000 + idx);
+}
+unsafe fn lang_dc_owner(g: i64) -> i64 {
+  let d: i64 = load64(load64(g, 501), 911000);
+  if d == 0 { return load64(g, 7); }
+  return load64(load64(g, 501), 911001 + (d - 1) * 4);
+}
+unsafe fn lang_dc_odepth(g: i64) -> i64 {
+  let d: i64 = load64(load64(g, 501), 911000);
+  if d == 0 { return load64(g, 502); }
+  return load64(load64(g, 501), 911001 + (d - 1) * 4 + 1);
+}
+unsafe fn lang_dc_stores(ot: i64) -> i64 {
+  // Only owner types that can actually store a borrow participate;
+  // scalar owners (i64/bool/f64/inferred) cannot, so a call-arg
+  // borrow in their RHS is not a drop-check hazard.
+  if ot == 4 { return 1; }
+  if ot == 5 { return 1; }
+  if ot == 6 { return 1; }
+  if ot == 7 { return 1; }
+  if ot == 9 { return 1; }
+  if ot == 10 { return 1; }
+  if ot == 11 { return 1; }
+  if ot == 12 { return 1; }
+  if ot == 16 { return 1; }
+  if ot == 17 { return 1; }
+  if ot == 23 { return 1; }
+  if ot == 24 { return 1; }
+  if ot == 28 { return 1; }
+  if ot == 29 { return 1; }
+  if ot == 31 { return 1; }
+  if ot == 32 { return 1; }
+  if ot == 35 { return 1; }
+  if ot == 36 { return 1; }
+  if ot == 37 { return 1; }
+  if ot == 38 { return 1; }
+  return 0;
+}
+unsafe fn lang_dc_borrow(g: i64, tidx: i64) -> i64 {
+  if load64(g, 22) > 0 { return 0; }
+  let d: i64 = load64(load64(g, 501), 911000);
+  if d == 0 { return 0; }
+  if tidx < 0 { return 0; }
+  let mut i: i64 = 0;
+  while i < d {
+    let owner: i64 = load64(load64(g, 501), 911001 + i * 4);
+    let odepth: i64 = load64(load64(g, 501), 911001 + i * 4 + 1);
+    let droppable: i64 = load64(load64(g, 501), 911001 + i * 4 + 2);
+    let ot: i64 = load64(load64(g, 501), 911001 + i * 4 + 3);
+    if lang_dc_stores(ot) == 1 {
+      if cfg_depth_of(g, tidx) > odepth { die_kind(g, 18); }
+      if droppable == 1 {
+        if tidx > owner { die_kind(g, 18); }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn lang_is_pin(g: i64, t: i64, aux: i64) -> i64 {
+  if t != 6 { return 0; }
+  if lang_decl_kind(g, 0, aux) == 1 { return 1; }
+  return 0;
+}
+// Effective return-borrow origin param: actual returned origin
+// recorded at return statements (fe61) wins over signature retref.
+unsafe fn lang_retref(g: i64, fe: i64) -> i64 {
+  if load64(fe, 61) >= 0 { return load64(fe, 61); }
+  return load64(fe, 48);
+}
+// where clause: where 'a: 'b, T: Send + Sync (trilingual where).
+// tidx >= 0 is a generic template whose bound table receives T bounds.
+unsafe fn lang_parse_where(g: i64, tidx: i64) -> i64 {
+  if accept_kw(g, str_ptr("where"), str_ptr("jekhane"), str_ptr("যেখানে")) == 0 { return 0; }
+  let mut go: i64 = 1;
+  while go == 1 {
+    skip(g);
+    let mut waslt: i64 = 0;
+    if peek(g) == 39 {
+      waslt = 1;
+      store64(g, 0, load64(g, 0) + 1);
+      skip(g);
+      let aoff: i64 = load64(g, 0);
+      let aln: i64 = expect_ident(g);
+      expect_c(g, 58);
+      expect_c(g, 39);
+      skip(g);
+      let boff: i64 = load64(g, 0);
+      let bln: i64 = expect_ident(g);
+      lang_lt_add(g, aoff, aln, boff, bln);
+    }
+    if waslt == 0 {
+      if tidx < 0 { die_kind(g, 15); }
+      skip(g);
+      let poff: i64 = load64(g, 0);
+      let pln: i64 = expect_ident(g);
+      let te: i64 = load64(g, 189) + tidx * 512;
+      let mut pidx: i64 = 0 - 1;
+      if name_eq(g, poff, pln, load64(te, 6), load64(te, 7)) == 1 { pidx = 0; }
+      if load64(te, 4) >= 2 {
+        if name_eq(g, poff, pln, load64(te, 8), load64(te, 9)) == 1 { pidx = 1; }
+      }
+      if pidx < 0 { die_kind(g, 8); }
+      expect_c(g, 58);
+      let mut nb: i64 = 0;
+      let mut bgo: i64 = 1;
+      while bgo == 1 {
+        if nb >= 2 { die_kind(g, 8); }
+        skip(g);
+        let boff: i64 = load64(g, 0);
+        let bln: i64 = expect_ident(g);
+        let mut bt: i64 = tr_find_trait(g, boff, bln);
+        if drop_is_trait_name(g, boff, bln) == 1 { bt = 0 - 2; }
+        if lang_bound_kind(g, boff, bln) > 0 { bt = 0 - 2 - lang_bound_kind(g, boff, bln); }
+        if bt == 0 - 1 { die_kind(g, 8); }
+        let mut slot: i64 = pidx * 2 + nb;
+        if load64(load64(g, 461) + tidx * 32, slot) != 0 - 1 {
+          slot = pidx * 2 + 1;
+          if load64(load64(g, 461) + tidx * 32, slot) != 0 - 1 { die_kind(g, 8); }
+        }
+        store64(load64(g, 461) + tidx * 32, slot, bt);
+        nb = nb + 1;
+        if accept_c(g, 43) == 0 { bgo = 0; }
+      }
+    }
+    if accept_c(g, 44) == 0 { go = 0; }
+  }
+  return 0;
+}
+// Partial-move scan: bare field chain at parse pos terminated by
+// ; , } ) { . Returns encoded (owner+1)*256 + top_ordinal*32 + final
+// type, or -1. Droppable final field dies kind 7 (partial move out of a
+// droppable owner). Owner -1 encoded when owner is &Struct/&mut Struct
+// (droppable check only, no mask). Does not consume input.
+unsafe fn cfg_partial_scan(g: i64) -> i64 {
+  let savepos: i64 = load64(g, 0);
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = ident_len(g);
+  if ln == 0 {
+    store64(g, 0, savepos);
+    return 0 - 1;
+  }
+  let vidx: i64 = find_idx(g, off, ln);
+  if vidx < 0 {
+    store64(g, 0, savepos);
+    return 0 - 1;
+  }
+  let vt: i64 = var_meta(g, vidx, 0);
+  if vt != 6 {
+    if vt != 11 {
+      if vt != 12 {
+        store64(g, 0, savepos);
+        return 0 - 1;
+      }
+    }
+  }
+  store64(g, 0, off + ln);
+  let mut caux: i64 = var_aux(g, vidx);
+  let mut ftype: i64 = 0;
+  let mut faux: i64 = 0;
+  let mut nfield: i64 = 0;
+  let mut top: i64 = 0 - 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if peek(g) == 46 {
+      store64(g, 0, load64(g, 0) + 1);
+      skip(g);
+      let foff: i64 = load64(g, 0);
+      let fln: i64 = ident_len(g);
+      if fln == 0 {
+        store64(g, 0, savepos);
+        return 0 - 1;
+      }
+      store64(g, 0, foff + fln);
+      let fidx: i64 = find_member(g, 0, caux, foff, fln);
+      if fidx < 0 {
+        store64(g, 0, savepos);
+        return 0 - 1;
+      }
+      if nfield == 0 { top = fidx; }
+      ftype = load64(g, 127);
+      faux = load64(g, 172);
+      nfield = nfield + 1;
+      if ftype == 6 {
+        caux = faux;
+        go = 1;
+      }
+    }
+  }
+  let term: i64 = peek(g);
+  store64(g, 0, savepos);
+  if nfield == 0 { return 0 - 1; }
+  let mut termok: i64 = 0;
+  if term == 59 { termok = 1; }
+  if term == 44 { termok = 1; }
+  if term == 125 { termok = 1; }
+  if term == 41 { termok = 1; }
+  if term == 123 { termok = 1; }
+  if termok == 0 { return 0 - 1; }
+  if ftype == 6 {
+    if cfg_is_droppable(g, faux) == 1 { die_kind(g, 7); }
+  }
+  if vt != 6 { return top * 32 + ftype; }
+  return (vidx + 1) * 256 + top * 32 + ftype;
+}
+unsafe fn cfg_partial_push(g: i64) -> i64 {
+  let d: i64 = load64(g, 506);
+  if d >= 256 { die(g); }
+  store64(load64(g, 501), 8304 + d, cfg_partial_scan(g));
+  store64(g, 506, d + 1);
+  return 0;
+}
+unsafe fn cfg_partial_pop_mark(g: i64) -> i64 {
+  let d: i64 = load64(g, 506) - 1;
+  store64(g, 506, d);
+  let v: i64 = load64(load64(g, 501), 8304 + d);
+  if v < 0 { return 0; }
+  let owner: i64 = v / 256 - 1;
+  let top: i64 = v % 256 / 32;
+  let ftype: i64 = v % 32;
+  if owner < 0 { return 0; }
+  if is_copy_type(ftype) == 1 { return 0; }
+  cfg_mark_field(g, owner, top);
+  return 0;
+}
+
+// conditional-move drop flag: droppable locals carry a
+// runtime flag slot (1 = owns value, needs drop). Move-out and
+// forget clear it at the runtime point; let/match registration
+// and overwrite assignment set it; scope-exit drop checks and
+// clears it. A conditional move therefore drops exactly once on
+// either path. Flag slot per var idx at g501+803000+idx (0=none:
+// params/temporaries keep the compile-time moved behaviour).
+unsafe fn drop_flag_slot(g: i64, idx: i64) -> i64 {
+  return load64(load64(g, 501), 803000 + idx);
+}
+unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64 {
+  let fs: i64 = drop_flag_slot(g, idx);
+  if fs > 0 {
+    es(g, str_ptr(" movq $"));
+    en(g, val);
+    es(g, str_ptr(",-"));
+    en(g, fs * 8 + 40);
+    es(g, str_ptr("(%rbp)\n"));
+  }
+  return 0;
+}
+// panic cleanup registration. Parallel arrays in the g501
+// region by cleanup-entry index: 805000 node-ptr slot, 806000 defer
+// thunk id, 808000 defer thunk emitted flag; 807000 drop-thunk aux
+// registry (count g334, emitted g336). g333 = panic name seen in the
+// expanded source (registration emitted only then), g335 thunk ctr.
+unsafe fn cleanup_slot_alloc(g: i64) -> i64 {
+  let slot: i64 = load64(g, 8);
+  store64(g, 8, slot + 1);
+  if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  store64(g, 47, 1);
+  return slot;
+}
+// Spill every register/xmm var to its stack slot and demote it, so a
+// defer thunk running on the panic path (frame %rbp restored, regs
+// belonging to inner frames) reads current values from memory.
+unsafe fn demote_all_regs(g: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(g, 7) {
+    let ve: i64 = load64(g, 9) + i * 40;
+    let r: i64 = load64(ve, 4);
+    if r >= 0 {
+      if r < 6 {
+        es(g, str_ptr(" mov "));
+        emit_vreg(g, r);
+        ec(g, 44);
+        emit_slot(g, load64(ve, 2));
+        ec(g, 10);
+        store64(ve, 4, 0 - 1);
+        store64(g, 47, 1);
+      }
+      if r >= 50 {
+        es(g, str_ptr(" movq "));
+        emit_xmm(g, r - 42);
+        ec(g, 44);
+        emit_slot(g, load64(ve, 2));
+        ec(g, 10);
+        store64(ve, 4, 0 - 1);
+        store64(g, 47, 1);
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+// Emit runtime cleanup-node push for entry `entry`: pool node,
+// node ptr kept in the entry hidden slot.
+// thunk id, arg = frame %rbp, no flag. isdrop=1: drop thunk for aux,
+// arg = lea word0 slot, flag = lea drop-flag slot.
+unsafe fn emit_cleanup_push(g: i64, entry: i64, isdrop: i64, thunk: i64, argslot: i64, flagslot: i64) -> i64 {
+  let nslot: i64 = cleanup_slot_alloc(g);
+  store64(load64(g, 501), 805000 + entry, nslot);
+  es(g, str_ptr(" push %rax\n push %rdx\n"));
+  cl_push_vregs(g);
+  es(g, str_ptr(" lea "));
+  if isdrop == 1 {
+    es(g, str_ptr(".Ldropthunk"));
+    en(g, thunk);
+    let mut found: i64 = 0;
+    let mut i: i64 = 0;
+    while i < load64(g, 334) {
+      if load64(load64(g, 501), 807000 + i) == thunk { found = 1; }
+      i = i + 1;
+    }
+    if found == 0 {
+      if load64(g, 334) >= 512 { die(g); }
+      store64(load64(g, 501), 807000 + load64(g, 334), thunk);
+      store64(g, 334, load64(g, 334) + 1);
+    }
+  }
+  if isdrop == 0 {
+    es(g, str_ptr(".Ldeferthunk"));
+    en(g, thunk);
+  }
+  es(g, str_ptr("(%rip),%rdi\n"));
+  if isdrop == 1 {
+    es(g, str_ptr(" lea "));
+    emit_slot(g, argslot);
+    es(g, str_ptr(",%rsi\n lea "));
+    emit_slot(g, flagslot);
+    es(g, str_ptr(",%rdx\n"));
+  }
+  if isdrop == 0 {
+    es(g, str_ptr(" mov %rbp,%rsi\n xor %edx,%edx\n"));
+  }
+  es(g, str_ptr(" call __pir_cleanup_push\n mov %rax,"));
+  emit_slot(g, nslot);
+  ec(g, 10);
+  cl_pop_vregs(g);
+  es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+  return 0;
+}
+unsafe fn drop_register(g: i64, idx: i64, aux: i64, slot: i64) -> i64 {
+  if drop_is_droppable(g, aux, 0) == 0 { return 0; }
+  if load64(g, 302) >= 256 { die(g); }
+  let mut fs: i64 = load64(load64(g, 501), 804000 + idx);
+  if fs == 0 {
+    fs = load64(g, 8);
+    store64(g, 8, fs + 1);
+    if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  }
+  store64(load64(g, 501), 803000 + idx, fs);
+  drop_flag_emit(g, idx, 1);
+  let e: i64 = load64(g, 301) + load64(g, 302) * 32;
+  store64(e, 0, 1);
+  store64(e, 1, idx);
+  store64(e, 2, aux);
+  store64(e, 3, slot);
+  if load64(g, 333) == 1 {
+    emit_cleanup_push(g, load64(g, 302), 1, aux, slot + type_size(g, 6, aux) - 1, fs);
+  }
+  store64(g, 302, load64(g, 302) + 1);
+  return 0;
+}
+// drop-cancel: a Future/Task let local rides the cleanup
+// stack as kind 3 (kind 2 = cap-nodrop skip); scope exit / return / break / continue / ?
+// deep-cancels it if the runtime ownership flag is still set.
+// Move-out (await/block_on/spawn/select/return/let) and forget
+// clear the flag, so a consumed value is never cancelled and
+// forget(task) detaches. Overwrite assignment cancels the old
+// value first (see assignment path). Panic unwind runs the
+// sentinel drop thunk 999999 (value ptr = state slot, [state,code]).
+unsafe fn fat_drop_register(g: i64, idx: i64, slot: i64) -> i64 {
+  store64(g, 468, 1);
+  if load64(g, 302) >= 256 { die(g); }
+  let mut fs: i64 = load64(load64(g, 501), 804000 + idx);
+  if fs == 0 {
+    fs = load64(g, 8);
+    store64(g, 8, fs + 1);
+    if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  }
+  store64(load64(g, 501), 803000 + idx, fs);
+  drop_flag_emit(g, idx, 1);
+  let e: i64 = load64(g, 301) + load64(g, 302) * 32;
+  store64(e, 0, 3);
+  store64(e, 1, idx);
+  store64(e, 2, 0);
+  store64(e, 3, slot);
+  if load64(g, 333) == 1 {
+    emit_cleanup_push(g, load64(g, 302), 1, 999999, slot + 1, fs);
+  }
+  store64(g, 302, load64(g, 302) + 1);
+  return 0;
+}
+// Emit deep-cancel of the fat Future/Task at base `slot`
+// (code at slot, state at slot+1); preserves rax/rdx (caller),
+// var regs and xmm vars.
+unsafe fn fat_drop_emit(g: i64, slot: i64) -> i64 {
+  cl_push_vregs(g);
+  es(g, str_ptr(" mov "));
+  emit_slot(g, slot);
+  es(g, str_ptr(",%rdi\n mov "));
+  emit_slot(g, slot + 1);
+  es(g, str_ptr(",%rsi\n xor %edx,%edx\n"));
+  emit_xmm_spill(g);
+  es(g, str_ptr(" call __cl_deep_cancel\n"));
+  emit_xmm_restore(g);
+  cl_pop_vregs(g);
+  return 0;
+}
+// Emit drop of the struct value at mode 0: word0 stack slot `slot`
+// (field word0 slot = slot - field offset); mode 1: %rdi = base ptr
+// (field at +offset*8). Own Drop method first, then fields in
+// declaration order. Preserves %r10/%r11 var regs around the call;
+// caller preserves %rax/%rdx.
+unsafe fn drop_emit_value(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) -> i64 {
+  if depth > 32 { return 0; }
+  if mode == 1 { es(g, str_ptr(" push %rdi\n")); }
+  let fidx: i64 = drop_method_fidx(g, aux);
+  if fidx >= 0 {
+    store64(g, 47, 1);
+    if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); }
+    if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); }
+    if load64(g, 12) == 5 { es(g, str_ptr(" sub $8,%rsp\n")); }
+    if mode == 0 {
+      es(g, str_ptr(" lea "));
+      emit_slot(g, slot);
+      es(g, str_ptr(",%rdi\n"));
+    }
+    emit_xmm_spill(g);
+    es(g, str_ptr(" call "));
+    emit_call_label(g, fidx);
+    ec(g, 10);
+    emit_xmm_restore(g);
+    if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); }
+    if load64(g, 12) == 5 { es(g, str_ptr(" add $8,%rsp\n")); }
+    if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); }
+  }
+  if mode == 1 { es(g, str_ptr(" pop %rdi\n")); }
+  let e: i64 = decl_ptr(g, 0, aux);
+  let mut i: i64 = 0;
+  while i < load64(e, 2) {
+    if load64(e, 3 + i * 6 + 2) == 6 {
+      let faux: i64 = load64(e, 3 + i * 6 + 3);
+      if drop_is_droppable(g, faux, 0) == 1 {
+        let foff: i64 = load64(e, 3 + i * 6 + 5);
+        if mode == 0 { drop_emit_value(g, faux, 0, slot - foff, depth + 1); }
+        if mode == 1 {
+          es(g, str_ptr(" push %rdi\n"));
+          if foff > 0 {
+            es(g, str_ptr(" lea "));
+            en(g, foff * 8);
+            es(g, str_ptr("(%rdi),%rdi\n"));
+          }
+          drop_emit_value(g, faux, 1, 0, depth + 1);
+          es(g, str_ptr(" pop %rdi\n"));
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+// Set g333 when a panic/catch name appears as a token in the
+// expanded source (strings/comments skipped): cleanup-node
+// registration is emitted only then, so other programs keep their
+// exact codegen.
+unsafe fn panic_scan(g: i64) -> i64 {
+  store64(g, 333, 0);
+  let src: i64 = load64(g, 2);
+  let len: i64 = load64(g, 1);
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(src, i);
+    if c == 34 {
+      i = i + 1;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if i >= len { go = 0; }
+        if go == 1 {
+          let d: i64 = load8(src, i);
+          i = i + 1;
+          if d == 92 { i = i + 1; }
+          if d == 34 { go = 0; }
+        }
+      }
+    }
+    if c == 47 {
+      if i + 1 < len {
+        if load8(src, i + 1) == 47 {
+          let mut go2: i64 = 1;
+          while go2 == 1 {
+            if i >= len { go2 = 0; }
+            if go2 == 1 {
+              if load8(src, i) == 10 { go2 = 0; }
+              i = i + 1;
+            }
+          }
+        }
+      }
+    }
+    if i < len {
+      if is_ident_byte(load8(src, i)) == 1 {
+        let start: i64 = i;
+        let mut go3: i64 = 1;
+        while go3 == 1 {
+          if i >= len { go3 = 0; }
+          if go3 == 1 {
+            if is_ident_byte(load8(src, i)) == 0 { go3 = 0; }
+            if go3 == 1 { i = i + 1; }
+          }
+        }
+        let bid: i64 = builtin_id(g, start, i - start);
+        if bid == 42 { store64(g, 333, 1); return 0; }
+        if bid == 43 { store64(g, 333, 1); return 0; }
+      }
+      if i < len {
+        if is_ident_byte(load8(src, i)) == 0 { i = i + 1; }
+      }
+    }
+  }
+  return 0;
+}
+// Emit queued per-type drop thunks (.Ldropthunk<aux>: %rdi = value
+// ptr) for panic unwinding; called after each generic-instance pass.
+unsafe fn emit_drop_thunks(g: i64) -> i64 {
+  while load64(g, 336) < load64(g, 334) {
+    let aux: i64 = load64(load64(g, 501), 807000 + load64(g, 336));
+    store64(g, 336, load64(g, 336) + 1);
+    let save12: i64 = load64(g, 12);
+    let save365: i64 = load64(g, 365);
+    store64(g, 12, 6);
+    store64(g, 365, 0);
+    es(g, str_ptr(".Ldropthunk"));
+    en(g, aux);
+    es(g, str_ptr(":\n"));
+    if aux == 999999 {
+      es(g, str_ptr(" mov (%rdi),%rsi\n mov 8(%rdi),%rdi\n xor %edx,%edx\n call __cl_deep_cancel\n"));
+    }
+    if aux != 999999 { drop_emit_value(g, aux, 1, 0, 0); }
+    es(g, str_ptr(" ret\n"));
+    store64(g, 12, save12);
+    store64(g, 365, save365);
+  }
+  return 0;
+}
+// Bare var exactly ahead (terminated by , } ) ] ;): its idx or -1.
+unsafe fn drop_bare_ahead(g: i64) -> i64 {
+  let savepos: i64 = load64(g, 0);
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = ident_len(g);
+  if ln == 0 {
+    store64(g, 0, savepos);
+    return 0 - 1;
+  }
+  store64(g, 0, off + ln);
+  let c: i64 = peek(g);
+  store64(g, 0, savepos);
+  if c == 44 { return find_idx(g, off, ln); }
+  if c == 125 { return find_idx(g, off, ln); }
+  if c == 41 { return find_idx(g, off, ln); }
+  if c == 93 { return find_idx(g, off, ln); }
+  if c == 59 { return find_idx(g, off, ln); }
+  return 0 - 1;
+}
+// After parsing a bare-var source expr in a move position (struct
+// field init, ctor payload, array element): mark it moved with the
+// usual borrow check. Copy types are untouched by move_or_copy.
+unsafe fn drop_move_bare(g: i64, src: i64) -> i64 {
+  if src < 0 {
+    if load64(g, 315) == 1 {
+      move_or_copy(g, 0 - 1, load64(g, 63), load64(g, 66));
+      cfg_result_extras_apply(g, 0 - 1, load64(g, 63));
+    }
+    return 0;
+  }
+  move_or_copy(g, src, load64(g, 63), load64(g, 66));
+  if cfg_is_shared_ref(load64(g, 63)) == 1 {
+    let mut k: i64 = 1;
+    while k < 4 {
+      let tgt: i64 = cfg_target(g, src, k);
+      if tgt >= 0 { set_var_meta(g, tgt, 2, var_meta(g, tgt, 2) + 1); }
+      k = k + 1;
+    }
+  }
+  if cfg_is_mut_ref(load64(g, 63)) == 1 {
+    let mut k: i64 = 1;
+    while k < 4 {
+      cfg_set_target(g, src, k, 0 - 1);
+      k = k + 1;
+    }
+  }
+  return 0;
+}
+// Bare-source stack in the spare tail of the cleanup region
+// (g301+8192, depth g499): callers in huge fns (parse_ident_atom,
+// parse_stmt) cannot spend new locals, stage0 caps vars per fn.
+unsafe fn drop_src_push(g: i64, src: i64) -> i64 {
+  let d: i64 = load64(g, 499);
+  if d >= 200 { die(g); }
+  store64(load64(g, 301) + 8192, d, src);
+  store64(g, 499, d + 1);
+  return 0;
+}
+unsafe fn drop_src_pop(g: i64) -> i64 {
+  let d: i64 = load64(g, 499) - 1;
+  store64(g, 499, d);
+  return load64(load64(g, 301) + 8192, d);
+}
+unsafe fn drop_src_peek(g: i64) -> i64 {
+  return load64(load64(g, 301) + 8192, load64(g, 499) - 1);
+}
+// Reject a bare field chain (w.inner / w.a.b) as the whole RHS of
+// let/assign/return when the final field is a droppable struct:
+// partial move out of a droppable owner. Scalar tail, borrow and
+// method call forms do not match the scan and stay legal.
+unsafe fn drop_partial_check(g: i64) -> i64 {
+  let v: i64 = cfg_partial_scan(g);
+  return 0;
+}
+// Parse+emit a deferred call expression, releasing call borrows it
+// acquires (shared by inline cleanup and panic thunk generation).
+unsafe fn emit_defer_expr(g: i64, srcpos: i64, save68: i64) -> i64 {
+  store64(g, 0, srcpos);
+  store64(g, 67, 1);
+  parse_expr(g, 1);
+  let mut cb: i64 = save68;
+  while cb < load64(g, 68) {
+    let bt: i64 = load64(load64(g, 75), cb * 2);
+    if load64(load64(g, 75), cb * 2 + 1) == 1 { if var_meta(g, bt, 3) > 0 { set_var_meta(g, bt, 3, var_meta(g, bt, 3) - 1); } }
+    if load64(load64(g, 75), cb * 2 + 1) == 0 {
+      set_var_meta(g, bt, 2, var_meta(g, bt, 2) - 1);
+    }
+    cb = cb + 1;
+  }
+  store64(g, 68, save68);
+  return 0;
+}
+unsafe fn emit_defers(g: i64, downto: i64) -> i64 {
+  if load64(g, 302) <= downto { return 0; }
+  es(g, str_ptr(" push %rax\n push %rdx\n"));
+  let savepos: i64 = load64(g, 0);
+  let save63: i64 = load64(g, 63);
+  let save66: i64 = load64(g, 66);
+  let save140: i64 = load64(g, 140);
+  let save141: i64 = load64(g, 141);
+  let save314: i64 = load64(g, 314);
+  let save315: i64 = load64(g, 315);
+  store64(g, 317, load64(g, 317) + 1);
+  let save67: i64 = load64(g, 67);
+  let save68: i64 = load64(g, 68);
+  let mut d: i64 = load64(g, 302);
+  while d > downto {
+    d = d - 1;
+    let ent: i64 = load64(g, 301) + d * 32;
+    if load64(ent, 0) == 2 { }
+    if load64(g, 333) == 1 {
+      if load64(ent, 0) != 2 {
+      // Unregister this node before running its cleanup inline, so a
+      // panic inside the cleanup does not run it twice; entries not
+      // yet reached stay registered for the unwind.
+      cl_push_vregs(g);
+      es(g, str_ptr(" mov "));
+      emit_slot(g, load64(load64(g, 501), 805000 + d));
+      es(g, str_ptr(",%rdi\n call __pir_cleanup_remove\n"));
+      cl_pop_vregs(g);
+      }
+    }
+    if load64(ent, 0) == 1 {
+      let daux: i64 = load64(ent, 2);
+      let dfs: i64 = drop_flag_slot(g, load64(ent, 1));
+      if dfs > 0 {
+        store64(g, 6, load64(g, 6) + 1);
+        let dfid: i64 = load64(g, 6);
+        es(g, str_ptr(" cmpq $0,-"));
+        en(g, dfs * 8 + 40);
+        es(g, str_ptr("(%rbp)\n je "));
+        el(g, str_ptr(".Ldf"), dfid);
+        ec(g, 10);
+        drop_flag_emit(g, load64(ent, 1), 0);
+        drop_emit_value(g, daux, 0, load64(ent, 3) + type_size(g, 6, daux) - 1, 0);
+        el(g, str_ptr(".Ldf"), dfid);
+        es(g, str_ptr(":\n"));
+      }
+      if dfs == 0 {
+        if load64(load64(g, 300), load64(ent, 1)) == 0 {
+          drop_emit_value(g, daux, 0, load64(ent, 3) + type_size(g, 6, daux) - 1, 0);
+        }
+      }
+    }
+    if load64(ent, 0) == 3 {
+      let fdfs: i64 = drop_flag_slot(g, load64(ent, 1));
+      if fdfs > 0 {
+        store64(g, 6, load64(g, 6) + 1);
+        let fdfid: i64 = load64(g, 6);
+        es(g, str_ptr(" cmpq $0,-"));
+        en(g, fdfs * 8 + 40);
+        es(g, str_ptr("(%rbp)\n je "));
+        el(g, str_ptr(".Ldf"), fdfid);
+        ec(g, 10);
+        drop_flag_emit(g, load64(ent, 1), 0);
+        fat_drop_emit(g, load64(ent, 3));
+        el(g, str_ptr(".Ldf"), fdfid);
+        es(g, str_ptr(":\n"));
+      }
+      if fdfs == 0 {
+        if load64(load64(g, 300), load64(ent, 1)) == 0 {
+          fat_drop_emit(g, load64(ent, 3));
+        }
+      }
+    }
+    if load64(ent, 0) == 0 {
+      store64(g, 0, load64(ent, 1));
+      store64(g, 67, 1);
+      parse_expr(g, 1);
+      let mut cb: i64 = save68;
+      while cb < load64(g, 68) {
+        let bt: i64 = load64(load64(g, 75), cb * 2);
+        if load64(load64(g, 75), cb * 2 + 1) == 1 { if var_meta(g, bt, 3) > 0 { set_var_meta(g, bt, 3, var_meta(g, bt, 3) - 1); } }
+        if load64(load64(g, 75), cb * 2 + 1) == 0 {
+          set_var_meta(g, bt, 2, var_meta(g, bt, 2) - 1);
+        }
+        cb = cb + 1;
+      }
+      store64(g, 68, save68);
+    }
+  }
+  store64(g, 67, save67);
+  store64(g, 317, load64(g, 317) - 1);
+  store64(g, 0, savepos);
+  store64(g, 63, save63);
+  store64(g, 66, save66);
+  store64(g, 140, save140);
+  store64(g, 141, save141);
+  store64(g, 314, save314);
+  store64(g, 315, save315);
+  es(g, str_ptr(" pop %rdx\n pop %rax\n"));
+  if load64(g, 333) == 1 { emit_defer_thunks(g, downto); }
+  return 0;
+}
+// Generate panic thunks for defer entries in this range not yet
+// generated (vars still in scope here): .Ldeferthunk<id> takes the
+// frame %rbp in %rdi. Interval/nonneg facts from the cleanup point
+// must not fold into the thunk (it can run at any panic point after
+// registration), so kill them for the thunk parse and restore after.
+unsafe fn emit_defer_thunks(g: i64, downto: i64) -> i64 {
+    let mut pending: i64 = 0;
+    let mut d2: i64 = downto;
+    while d2 < load64(g, 302) {
+      if load64(load64(g, 301) + d2 * 32, 0) == 0 {
+        if load64(load64(g, 501), 808000 + d2) == 0 { pending = pending + 1; }
+      }
+      d2 = d2 + 1;
+    }
+    if pending > 0 {
+      store64(g, 6, load64(g, 6) + 1);
+      let doneid: i64 = load64(g, 6);
+      es(g, str_ptr(" jmp "));
+      el(g, str_ptr(".Ldeferdone"), doneid);
+      ec(g, 10);
+      let mut ni: i64 = 0;
+      while ni < load64(g, 7) {
+        store64(load64(g, 501), 809000 + ni, load64(load64(g, 23), ni));
+        store64(load64(g, 23), ni, 0);
+        ni = ni + 1;
+      }
+      let ivd: i64 = iv_snapshot(g);
+      iv_kill_all(g);
+      chk_invalidate(g);
+      store64(g, 317, load64(g, 317) + 1);
+      let mut d3: i64 = downto;
+      while d3 < load64(g, 302) {
+        let ent3: i64 = load64(g, 301) + d3 * 32;
+        if load64(ent3, 0) == 0 {
+          if load64(load64(g, 501), 808000 + d3) == 0 {
+            store64(load64(g, 501), 808000 + d3, 1);
+            es(g, str_ptr(".Ldeferthunk"));
+            en(g, load64(load64(g, 501), 806000 + d3));
+            es(g, str_ptr(":\n push %rbp\n mov %rdi,%rbp\n"));
+            let tpos: i64 = load64(g, 0);
+            let t63: i64 = load64(g, 63);
+            let t66: i64 = load64(g, 66);
+            let t140: i64 = load64(g, 140);
+            let t141: i64 = load64(g, 141);
+            let t314: i64 = load64(g, 314);
+            let t315: i64 = load64(g, 315);
+            let t67: i64 = load64(g, 67);
+            emit_defer_expr(g, load64(ent3, 1), load64(g, 68));
+            store64(g, 0, tpos);
+            store64(g, 63, t63);
+            store64(g, 66, t66);
+            store64(g, 140, t140);
+            store64(g, 141, t141);
+            store64(g, 314, t314);
+            store64(g, 315, t315);
+            store64(g, 67, t67);
+            es(g, str_ptr(" pop %rbp\n ret\n"));
+          }
+        }
+        d3 = d3 + 1;
+      }
+      store64(g, 317, load64(g, 317) - 1);
+      iv_restore(g, ivd);
+      store64(g, 88, ivd);
+      let mut ni2: i64 = 0;
+      while ni2 < load64(g, 7) {
+        store64(load64(g, 23), ni2, load64(load64(g, 501), 809000 + ni2));
+        ni2 = ni2 + 1;
+      }
+      chk_invalidate(g);
+      el(g, str_ptr(".Ldeferdone"), doneid);
+      es(g, str_ptr(":\n"));
+    }
+  return 0;
+}
+unsafe fn add_var(g: i64, off: i64, ln: i64) -> i64 {
+  let i: i64 = load64(g, 7);
+  if i >= 1000 { die(g); }
+  store64(load64(g, 9), i * 5, off);
+  store64(load64(g, 9), i * 5 + 1, ln);
+  store64(load64(g, 9), i * 5 + 2, load64(g, 8));
+  store64(load64(g, 9), i * 5 + 3, 0);
+  store64(load64(g, 9), i * 5 + 4, 0 - 1);
+  store64(load64(g, 23), i, 0);
+  set_var_meta(g, i, 0, 1);
+  set_var_meta(g, i, 1, 0);
+  set_var_meta(g, i, 2, 0);
+  set_var_meta(g, i, 3, 0);
+  set_var_meta(g, i, 4, 0 - 1);
+  store64(load64(g, 300), i, 0);
+  cfg_set_mask(g, i, 0);
+  dj_set_field(g, i, 0);
+  store64(load64(g, 501), 803000 + i, 0);
+  store64(load64(g, 501), 804000 + i, 0);
+  lang_var_lt_set(g, i, 0, 0);
+  cfg_set_depth(g, i, load64(g, 502));
+  cfg_set_target(g, i, 1, 0 - 1);
+  cfg_set_target(g, i, 2, 0 - 1);
+  cfg_set_target(g, i, 3, 0 - 1);
+  store64(load64(g, 501), 5000 + i, 0);
+  set_var_aux(g, i, 0);
+  store64(load64(g, 78), i, 0);
+  store64(load64(g, 37), i, load64(g, 28));
+  store64(load64(g, 38), i, 1);
+  if load64(g, 29) != 0 { store64(load64(g, 38), i, 0); }
+  if load64(g, 12) >= 6 { store64(g, 47, 1); }
+  if lang_loop_borrow_has(g, off, ln) == 1 { store64(g, 47, 1); }
+  if load64(g, 12) < 6 {
+    if lang_loop_borrow_has(g, off, ln) == 0 {
+      store64(load64(g, 9), i * 5 + 4, load64(g, 12));
+      store64(g, 12, load64(g, 12) + 1);
+      if load64(g, 12) > load64(g, 16) { store64(g, 16, load64(g, 12)); }
+    }
+  }
+  store64(g, 7, i + 1);
+  store64(g, 8, load64(g, 8) + 1);
+  if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  return load64(g, 8) - 1;
+}
+// speed2: inline ref param (ptr value) gets a register even
+// when its name matches a loop-borrowed caller var (name demotion in
+// add_var). Safe: &&T does not exist, field access/assignment go
+// through the pointer, reborrow loads the pointer; no borrow of the
+// param slot itself can be formed, so no reg/slot sync hazard.
+unsafe fn ref_param_reg(g: i64, idx: i64, pt: i64) -> i64 {
+  let mut isref: i64 = 0;
+  if pt == 4 { isref = 1; }
+  if pt == 5 { isref = 1; }
+  if pt == 11 { isref = 1; }
+  if pt == 12 { isref = 1; }
+  if isref == 0 { return 0; }
+  if load64(load64(g, 9), idx * 5 + 4) >= 0 { return 0; }
+  if load64(g, 12) >= 6 { return 0; }
+  store64(load64(g, 9), idx * 5 + 4, load64(g, 12));
+  store64(g, 12, load64(g, 12) + 1);
+  if load64(g, 12) > load64(g, 16) { store64(g, 16, load64(g, 12)); }
+  return 0;
+}
+unsafe fn var_arrlen(g: i64, off: i64, ln: i64) -> i64 {
+  let mut i: i64 = load64(g, 7);
+  while i > 0 {
+    i = i - 1;
+    if load64(load64(g, 9), i * 5 + 1) == ln {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < ln {
+        if load8(load64(g, 2), load64(load64(g, 9), i * 5) + j) != load8(load64(g, 2), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return load64(load64(g, 9), i * 5 + 3); }
+    }
+  }
+  return 0;
+}
+
+unsafe fn var_reg(g: i64, off: i64, ln: i64) -> i64 {
+  let mut i: i64 = load64(g, 7);
+  while i > 0 {
+    i = i - 1;
+    if load64(load64(g, 9), i * 5 + 1) == ln {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < ln {
+        if load8(load64(g, 2), load64(load64(g, 9), i * 5) + j) != load8(load64(g, 2), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return load64(load64(g, 9), i * 5 + 4); }
+    }
+  }
+  return 0 - 1;
+}
+unsafe fn var_demote(g: i64, off: i64, ln: i64) -> i64 {
+  let mut i: i64 = load64(g, 7);
+  while i > 0 {
+    i = i - 1;
+    if load64(load64(g, 9), i * 5 + 1) == ln {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < ln {
+        if load8(load64(g, 2), load64(load64(g, 9), i * 5) + j) != load8(load64(g, 2), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { store64(load64(g, 9), i * 5 + 4, 0 - 1); store64(g, 47, 1); return 0; }
+    }
+  }
+  return 0;
+}

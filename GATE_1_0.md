@@ -65,7 +65,7 @@ what was measured, what was fixed in step32-33, and what still blocks a
 - Compiler capacity fix (blocks std): stage0 fn-indexed side
   tables were 512 entries; std fn count passed 512 and writes
   corrupted adjacent tables (`use std` + generics failed
-  stage0). Bumped to 1024 in asm/pirbabac.s only; stage1
+  stage0). Bumped to 1024 in compiler/seed/ only; stage1
   already handled >512 fns, bootstrap stage2==stage3 held.
 
 ## Fixed in step32
@@ -131,7 +131,7 @@ Safety proof gaps (measured target, not yet proof):
    check (trilingual step46d cases + 11 new rejects, both
    compilers; SOUNDNESS.md §7). Step48 slice A adds an executable
    exhaustive finite model checker for the abstract origin
-   subset/outlives/loan-liveness rules (trilingual `polonius48`
+   subset/outlives/loan-liveness rules (trilingual `polonius`
    cases compiled by both compilers, in conformance;
    SOUNDNESS.md §8). Still not a proof: the finite model checker
    is not connected to either compiler implementation (no facts

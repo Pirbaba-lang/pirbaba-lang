@@ -21,10 +21,10 @@ Current version: **0.7.0** (pre-1.0; the 1.0 gate ledger is
 
 ```sh
 # build the bootstrap seed (hand-written x86-64 assembly, syscalls only)
-as asm/pirbabac.s -o pirbabac.o && ld pirbabac.o -o pirbabac
+sh scripts/build-seed.sh pirbabac   # or: make seed
 
 # build the self-hosted compiler with it
-./pirbabac stage1/pirbabac1.prr stage1.s
+./pirbabac compiler/main.prr stage1.s
 as stage1.s -o stage1.o && ld stage1.o -o pirbaba
 
 ./pirbaba examples/fib_en.prr fib && ./fib; echo $?   # 42
@@ -127,8 +127,12 @@ mismatch. Design: `docs/BINARY_PACKAGES.md`.
 ## Repository layout
 
 ```
-asm/        stage0 bootstrap compiler (x86-64 assembly)
-stage1/     self-hosted compiler (Pirbaba), single binary
+compiler/   self-hosted compiler (Pirbaba): main.prr splices the
+            named modules (lexer via decls, borrow, codegen, cli,
+            registry, prebuilt, miri, targets, ...); see
+            compiler/README.md for the module map
+compiler/seed/  stage0 bootstrap compiler (hand-written x86-64
+            assembly modules, included by seed/main.s)
 std/        standard library (Pirbaba)
 examples/   trilingual example programs
 tests/      conformance suite (sh tests/run.sh)

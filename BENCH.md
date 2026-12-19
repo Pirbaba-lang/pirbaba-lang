@@ -1191,3 +1191,27 @@ gcc -O2, throttled VM): geomean stage0 0.876x, stage1
 per-bench claim. Compile fib single-binary 10.4ms vs
 gcc 112.0ms that run. NOT 1.0: GATE_1_0 verdict
 NOT_READY, spec ratification owed.
+
+Professional structure (2026-12-19): asm/pirbabac.s split into
+compiler/seed/{main,output,lexer,modules,preprocess,borrow,
+panic,optimize,types_ext,traits,closures,ffi,prescan,codegen,
+data}.s (.include in original order, scripts/build-seed.sh);
+stage1/pirbabac1.prr split into compiler/main.prr + 20 named
+modules (decls, modules, preprocess, borrow, ownership, types,
+optimize, types_ext, closures, codegen, traits, ffi, assembler,
+cli, lsp, registry, prebuilt, miri, tooling, targets; use-splice
+in original order, compiler/README.md module map, Makefile).
+Split at section boundaries without reordering: module bodies
+concatenate byte-identical to the single files, and the seed's
+generated stage1 assembly is byte-identical to pre-split.
+Suite 1194/1194, stage2==stage3 asm+ELF byte-identical (in
+suite); tests/polonius.sh gate repaired (step53 rename had
+left polonius48 paths; conformance strings updated).
+bench.sh median-of-21 vs gcc -O2 (VM throttled: gcc fib
+compile 97.5ms): stage1 ratios fib/matrix/sort/primes/
+stdlib/threads/async/float 0.988/0.919/0.954/0.877/1.012/
+0.898/0.465/0.943, geomean 0.861x; per-bench crossing
+remains (stdlib this run; no per-bench claim). Compile fib
+single-binary 11.5ms vs gcc 97.5ms this run; stage1 self
+single-binary 2883ms this run (throttling). 1.0 verdict
+NOT_READY unchanged.

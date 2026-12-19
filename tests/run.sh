@@ -3,8 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-as asm/pirbabac.s -o "$TMP/pirbabac.o"
-ld "$TMP/pirbabac.o" -o "$TMP/pirbabac"
+sh scripts/build-seed.sh "$TMP/pirbabac"
 pass=0; fail=0
 for f in examples/*.prr tests/cases/*.prr; do
   case "$f" in tests/cases/ffi_*) continue;; esac
@@ -15,7 +14,7 @@ for f in examples/*.prr tests/cases/*.prr; do
   else fail=$((fail+1)); echo "FAIL $f compile"; fi
 done
 # ---- bootstrap: stage1 (Pirbaba) compiled by stage0 compiles itself ----
-if "$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s" && as "$TMP/stage1.s" -o "$TMP/stage1.o" && ld "$TMP/stage1.o" -o "$TMP/pirbabac1"; then
+if "$TMP/pirbabac" compiler/main.prr "$TMP/stage1.s" && as "$TMP/stage1.s" -o "$TMP/stage1.o" && ld "$TMP/stage1.o" -o "$TMP/pirbabac1"; then
   pass=$((pass+1)); echo "ok bootstrap stage1 builds"
 else fail=$((fail+1)); echo "FAIL bootstrap stage1 build"; fi
 # ---- safety: reject + runtime traps in BOTH stages ----
@@ -68,8 +67,8 @@ for f in tests/cases/modtest/main_en.prr tests/cases/modtest/main_bn.prr tests/c
     else fail=$((fail+1)); echo "FAIL stage0 $f exit=$rc"; fi
   else fail=$((fail+1)); echo "FAIL stage0 $f compile"; fi
 done
-if "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/stage2.s" && as "$TMP/stage2.s" -o "$TMP/stage2.o" && ld "$TMP/stage2.o" -o "$TMP/pirbabac2" \
-   && "$TMP/pirbabac2" stage1/pirbabac1.prr "$TMP/stage3.s" && cmp "$TMP/stage2.s" "$TMP/stage3.s"; then
+if "$TMP/pirbabac1" compiler/main.prr "$TMP/stage2.s" && as "$TMP/stage2.s" -o "$TMP/stage2.o" && ld "$TMP/stage2.o" -o "$TMP/pirbabac2" \
+   && "$TMP/pirbabac2" compiler/main.prr "$TMP/stage3.s" && cmp "$TMP/stage2.s" "$TMP/stage3.s"; then
   pass=$((pass+1)); echo "ok bootstrap stage2 == stage3 byte-identical"
 else fail=$((fail+1)); echo "FAIL bootstrap stage2/stage3"; fi
 # ---- codegen guards: cmov, guarded idiv, rotation, frameless ----
@@ -133,9 +132,9 @@ done
   else fail=$((fail+1)); echo "FAIL single-binary $f compile"; fi
 done
 # pirbaba (ELF built by pirbabac1) compiles itself; stage2 == stage3 ELF
-if env -i "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/pirbaba" \
-   && env -i "$TMP/pirbaba" stage1/pirbabac1.prr "$TMP/pirbaba2" \
-   && env -i "$TMP/pirbaba2" stage1/pirbabac1.prr "$TMP/pirbaba3" \
+if env -i "$TMP/pirbabac1" compiler/main.prr "$TMP/pirbaba" \
+   && env -i "$TMP/pirbaba" compiler/main.prr "$TMP/pirbaba2" \
+   && env -i "$TMP/pirbaba2" compiler/main.prr "$TMP/pirbaba3" \
    && cmp "$TMP/pirbaba2" "$TMP/pirbaba3"; then
   pass=$((pass+1)); echo "ok single-binary self-host stage2 == stage3 ELF byte-identical"
 else fail=$((fail+1)); echo "FAIL single-binary self-host"; fi

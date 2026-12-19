@@ -1,0 +1,398 @@
+// Pirbaba compiler module: types_ext (spliced by compiler/main.prr, in order).
+// ---- slice B: tuple/slice/char/f32/int widths/SIMD ----
+// New scalar kinds: 45 i8 46 i16 47 i32 48 u8 49 u16 50 u32 51 u64
+// 52 usize 53 isize 54 char 55 f32. Canonical one-word form: signed
+// narrow sign-extended, unsigned narrow zero-extended, u64/usize full
+// bits, char = Unicode scalar, f32 = binary32 bits zero-extended.
+// Tuple/slice/SIMD are synthetic struct decls (slot52=3, slot53=cat:
+// 1 tuple, 2 &[T], 3 &mut [T], 4 i64x4, 5 f64x2), nameless so user
+// code cannot forge them; slice elem type/aux in slots 59/60.
+// g142 binop ltype, g143 literal kind (1 int, 2 float), g144 literal
+// value, g145 cond unsigned flag.
+unsafe fn lang_is_int(t: i64) -> i64 {
+  if t >= 45 { if t <= 53 { return 1; } }
+  return 0;
+}
+unsafe fn lang_is_scalar(t: i64) -> i64 {
+  if t >= 45 { if t <= 55 { return 1; } }
+  return 0;
+}
+unsafe fn lang_lo(t: i64) -> i64 {
+  if t == 45 { return 0 - 128; }
+  if t == 46 { return 0 - 32768; }
+  if t == 47 { return 0 - 2147483648; }
+  if t == 53 { return 0 - 9223372036854775807 - 1; }
+  return 0;
+}
+unsafe fn lang_hi(t: i64) -> i64 {
+  if t == 45 { return 127; }
+  if t == 46 { return 32767; }
+  if t == 47 { return 2147483647; }
+  if t == 48 { return 255; }
+  if t == 49 { return 65535; }
+  if t == 50 { return 4294967295; }
+  if t == 54 { return 1114111; }
+  return 9223372036854775807;
+}
+unsafe fn lang_lit_ok(t: i64, v: i64) -> i64 {
+  if lang_is_int(t) == 0 {
+    if t != 54 { return 0; }
+  }
+  if t == 51 { if v < 0 { return 0; } return 1; }
+  if t == 52 { if v < 0 { return 0; } return 1; }
+  if v < lang_lo(t) { return 0; }
+  if v > lang_hi(t) { return 0; }
+  return 1;
+}
+unsafe fn lang_scratch(g: i64) -> i64 {
+  return load64(g, 463) + 8192;
+}
+unsafe fn lang_cat(g: i64, t: i64, aux: i64) -> i64 {
+  if t != 6 { return 0; }
+  let e: i64 = decl_ptr(g, 0, aux);
+  if load64(e, 52) != 3 { return 0; }
+  return load64(e, 53);
+}
+unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
+  let sc: i64 = lang_scratch(g);
+  let mut i: i64 = 0;
+  while i < load64(g, 124) {
+    let e: i64 = decl_ptr(g, 0, i);
+    if load64(e, 52) == 3 {
+      if load64(e, 53) == cat {
+        if load64(e, 2) == n {
+          let mut ok: i64 = 1;
+          if cat == 2 { if load64(e, 59) != et { ok = 0; } }
+          if cat == 2 { if load64(e, 60) != eaux { ok = 0; } }
+          if cat == 3 { if load64(e, 59) != et { ok = 0; } }
+          if cat == 3 { if load64(e, 60) != eaux { ok = 0; } }
+          let mut j: i64 = 0;
+          while j < n {
+            if load64(e, 5 + j * 6) != load64(sc, j * 2) { ok = 0; }
+            if load64(e, 6 + j * 6) != load64(sc, j * 2 + 1) { ok = 0; }
+            j = j + 1;
+          }
+          if ok == 1 { return i; }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  if load64(g, 124) >= 128 { die_kind(g, 10); }
+  let idx: i64 = load64(g, 124);
+  store64(g, 124, idx + 1);
+  let e2: i64 = decl_ptr(g, 0, idx);
+  let mut k: i64 = 0;
+  while k < 64 { store64(e2, k, 0); k = k + 1; }
+  store64(e2, 2, n);
+  let mut j2: i64 = 0;
+  while j2 < n {
+    store64(e2, 5 + j2 * 6, load64(sc, j2 * 2));
+    store64(e2, 6 + j2 * 6, load64(sc, j2 * 2 + 1));
+    j2 = j2 + 1;
+  }
+  store64(e2, 52, 3);
+  store64(e2, 53, cat);
+  store64(e2, 59, et);
+  store64(e2, 60, eaux);
+  compute_layout(g, 0, idx);
+  return idx;
+}
+unsafe fn lang_emit_range(g: i64, t: i64) -> i64 {
+  if t == 51 { return 0; }
+  if t == 52 { return 0; }
+  if t == 53 { return 0; }
+  if lang_is_int(t) == 0 {
+    if t != 54 { return 0; }
+  }
+  let id: i64 = load64(g, 6);
+  store64(g, 6, id + 1);
+  es(g, str_ptr(" movabs $"));
+  en(g, lang_hi(t));
+  es(g, str_ptr(",%rcx\n cmp %rcx,%rax\n ja .Ltrap"));
+  en(g, id);
+  es(g, str_ptr("\n cmp $"));
+  en(g, lang_lo(t));
+  es(g, str_ptr(",%rax\n jl .Ltrap"));
+  en(g, id);
+  es(g, str_ptr("\n jmp .Lok"));
+  en(g, id);
+  es(g, str_ptr("\n.Ltrap"));
+  en(g, id);
+  es(g, str_ptr(":\n mov $101,%rdi\n mov $60,%rax\n syscall\n.Lok"));
+  en(g, id);
+  es(g, str_ptr(":\n"));
+  return 0;
+}
+unsafe fn lang_emit_trunc(g: i64, t: i64) -> i64 {
+  if t == 45 { es(g, str_ptr(" movsbq %al,%rax\n")); }
+  if t == 46 { es(g, str_ptr(" movswq %ax,%rax\n")); }
+  if t == 47 { es(g, str_ptr(" movslq %eax,%rax\n")); }
+  if t == 48 { es(g, str_ptr(" movzbq %al,%rax\n")); }
+  if t == 49 { es(g, str_ptr(" movzwq %ax,%rax\n")); }
+  if t == 50 { es(g, str_ptr(" mov %eax,%eax\n")); }
+  if t == 54 {
+    let id: i64 = load64(g, 6);
+    store64(g, 6, id + 1);
+    es(g, str_ptr(" cmp $1114111,%rax\n ja .Ltrap"));
+    en(g, id);
+    es(g, str_ptr("\n mov %rax,%rcx\n sub $55296,%rcx\n cmp $2047,%rcx\n jbe .Ltrap"));
+    en(g, id);
+    es(g, str_ptr("\n jmp .Lok"));
+    en(g, id);
+    es(g, str_ptr("\n.Ltrap"));
+    en(g, id);
+    es(g, str_ptr(":\n mov $101,%rdi\n mov $60,%rax\n syscall\n.Lok"));
+    en(g, id);
+    es(g, str_ptr(":\n"));
+  }
+  if t == 55 {
+    es(g, str_ptr(" movq %rax,%xmm0\n cvtsd2ss %xmm0,%xmm0\n movd %xmm0,%eax\n"));
+  }
+  return 0;
+}
+unsafe fn lang_rhs_ok(g: i64, lt: i64) -> i64 {
+  let rt: i64 = load64(g, 63);
+  if rt == lt { store64(g, 143, 0); return 1; }
+  if load64(g, 143) == 1 {
+    if lang_lit_ok(lt, load64(g, 144)) == 1 {
+      store64(g, 143, 0);
+      return 1;
+    }
+  }
+  if load64(g, 143) == 2 {
+    if lt == 55 {
+      if rt == 30 {
+        lang_emit_trunc(g, 55);
+        store64(g, 143, 0);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn lang_scalar_kw(g: i64, off: i64, ln: i64) -> i64 {
+  if kw_is(g, off, ln, str_ptr("i8"), str_ptr("songkhya8"), str_ptr("সংখ্যা৮")) == 1 { return 45; }
+  if kw_is(g, off, ln, str_ptr("i16"), str_ptr("songkhya16"), str_ptr("সংখ্যা১৬")) == 1 { return 46; }
+  if kw_is(g, off, ln, str_ptr("i32"), str_ptr("songkhya32"), str_ptr("সংখ্যা৩২")) == 1 { return 47; }
+  if kw_is(g, off, ln, str_ptr("u8"), str_ptr("osongkhya8"), str_ptr("অসংখ্যা৮")) == 1 { return 48; }
+  if kw_is(g, off, ln, str_ptr("u16"), str_ptr("osongkhya16"), str_ptr("অসংখ্যা১৬")) == 1 { return 49; }
+  if kw_is(g, off, ln, str_ptr("u32"), str_ptr("osongkhya32"), str_ptr("অসংখ্যা৩২")) == 1 { return 50; }
+  if kw_is(g, off, ln, str_ptr("u64"), str_ptr("osongkhya64"), str_ptr("অসংখ্যা৬৪")) == 1 { return 51; }
+  if kw_is(g, off, ln, str_ptr("usize"), str_ptr("akarsongkhya"), str_ptr("আকারসংখ্যা")) == 1 { return 52; }
+  if kw_is(g, off, ln, str_ptr("isize"), str_ptr("chinhoakarsongkhya"), str_ptr("চিহ্নআকারসংখ্যা")) == 1 { return 53; }
+  if kw_is(g, off, ln, str_ptr("char"), str_ptr("akkhor"), str_ptr("অক্ষর")) == 1 { return 54; }
+  if kw_is(g, off, ln, str_ptr("f32"), str_ptr("doshomik32"), str_ptr("দশমিক৩২")) == 1 { return 55; }
+  if kw_is(g, off, ln, str_ptr("i64x4"), str_ptr("songkhya64x4"), str_ptr("সংখ্যা৬৪x৪")) == 1 { return 60; }
+  if kw_is(g, off, ln, str_ptr("f64x2"), str_ptr("doshomik64x2"), str_ptr("দশমিক৬৪x২")) == 1 { return 61; }
+  return 0;
+}
+// rax = u64 bits -> rax = f64 bits (round-to-nearest, exact for
+// values that fit; the odd-bit fold keeps rounding correct).
+unsafe fn lang_emit_u64_f64(g: i64) -> i64 {
+  es(g, str_ptr(" test %rax,%rax\n jns 9f\n mov %rax,%rcx\n shr $1,%rcx\n and $1,%eax\n or %rcx,%rax\n cvtsi2sd %rax,%xmm0\n addsd %xmm0,%xmm0\n movq %xmm0,%rax\n jmp 8f\n9:cvtsi2sd %rax,%xmm0\n movq %xmm0,%rax\n8:\n"));
+  return 0;
+}
+// rax = f64 bits -> rax = u64, saturating (NaN -> 0).
+unsafe fn lang_emit_f64_u64(g: i64) -> i64 {
+  es(g, str_ptr(" movq %rax,%xmm0\n ucomisd %xmm0,%xmm0\n jp 9f\n xor %ecx,%ecx\n movq %rcx,%xmm1\n ucomisd %xmm0,%xmm1\n jae 7f\n movabs $4895412794951729152,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm1,%xmm0\n jae 8f\n movabs $4890909195324358656,%rcx\n movq %rcx,%xmm1\n ucomisd %xmm1,%xmm0\n jae 6f\n cvttsd2si %xmm0,%rax\n jmp 5f\n6:subsd %xmm1,%xmm0\n cvttsd2si %xmm0,%rax\n movabs $-9223372036854775808,%rcx\n or %rcx,%rax\n jmp 5f\n9:xor %eax,%eax\n jmp 5f\n7:xor %eax,%eax\n jmp 5f\n8:mov $-1,%rax\n5:\n"));
+  return 0;
+}
+// rax = composite ptr; load field at word offset foff into rax/rdx
+// following the tagged-payload convention.
+unsafe fn lang_emit_field_load(g: i64, ftype: i64, fsize: i64, foff: i64) -> i64 {
+  if ftype == 6 {
+    if foff > 0 {
+      es(g, str_ptr(" addq $"));
+      en(g, foff * 8);
+      es(g, str_ptr(",%rax\n"));
+    }
+    return 0;
+  }
+  let mut scalar: i64 = 0;
+  if ftype == 1 { scalar = 1; }
+  if ftype == 2 { scalar = 1; }
+  if ftype == 30 { scalar = 1; }
+  if ftype == 43 { scalar = 1; }
+  if ftype == 44 { scalar = 1; }
+  if lang_is_scalar(ftype) == 1 { scalar = 1; }
+  if cfg_is_ref(ftype) == 1 { if fsize == 1 { scalar = 1; } }
+  if scalar == 1 {
+    es(g, str_ptr(" mov "));
+    en(g, foff * 8);
+    es(g, str_ptr("(%rax),%rax\n"));
+    return 0;
+  }
+  es(g, str_ptr(" mov "));
+  en(g, foff * 8);
+  es(g, str_ptr("(%rax),%rdx\n"));
+  if fsize - 1 <= 1 {
+    es(g, str_ptr(" mov "));
+    en(g, (foff + 1) * 8);
+    es(g, str_ptr("(%rax),%rax\n"));
+  }
+  if fsize - 1 > 1 {
+    es(g, str_ptr(" addq $"));
+    en(g, (foff + 1) * 8);
+    es(g, str_ptr(",%rax\n"));
+  }
+  store64(g, 141, fsize - 1);
+  return 0;
+}
+// rax = slice fat-ptr; parse [index], bounds-check (trap 101),
+// load element. Index type i64 or usize.
+unsafe fn lang_slice_index(g: i64, et: i64, ea: i64) -> i64 {
+  es(g, str_ptr(" push %rax\n"));
+  expect_c(g, 91);
+  parse_expr(g, 1);
+  if load64(g, 63) != 1 {
+    if load64(g, 63) != 52 { die_kind(g, 1); }
+  }
+  expect_c(g, 93);
+  es(g, str_ptr(" pop %rcx\n cmp 8(%rcx),%rax\n jae .Ltrap101\n mov (%rcx),%rcx\n"));
+  let esz: i64 = type_size(g, et, ea);
+  if esz > 1 {
+    es(g, str_ptr(" imul $"));
+    en(g, esz);
+    es(g, str_ptr(",%rax\n"));
+  }
+  if et == 6 {
+    es(g, str_ptr(" lea (%rcx,%rax,8),%rax\n"));
+  }
+  if et != 6 {
+    if esz == 1 {
+      es(g, str_ptr(" mov (%rcx,%rax,8),%rax\n"));
+    }
+    if esz > 1 {
+      es(g, str_ptr(" lea (%rcx,%rax,8),%rcx\n mov (%rcx),%rdx\n"));
+      if esz - 1 <= 1 {
+        es(g, str_ptr(" mov 8(%rcx),%rax\n"));
+      }
+      if esz - 1 > 1 {
+        es(g, str_ptr(" lea 8(%rcx),%rax\n"));
+      }
+      store64(g, 141, esz - 1);
+    }
+  }
+  store64(g, 63, et);
+  store64(g, 66, 0 - 1);
+  store64(g, 140, ea);
+  store64(g, 143, 0);
+  store64(g, 367, 0);
+  iv_expr_invalid(g);
+  return 0;
+}
+// const generic argument: integer literal 1..64 (EN/BN digits)
+unsafe fn cg_const_arg(g: i64) -> i64 {
+  skip(g);
+  let mut n: i64 = 0;
+  let mut any: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if load64(g, 0) < load64(g, 1) {
+      let c: i64 = load8(load64(g, 2), load64(g, 0));
+      if c >= 48 { if c <= 57 { n = lit_sat(n, c - 48); store64(g, 0, load64(g, 0) + 1); go = 1; any = 1; } }
+      if c == 224 {
+        if load64(g, 0) + 2 < load64(g, 1) {
+          if load8(load64(g, 2), load64(g, 0) + 1) == 167 {
+            let d: i64 = load8(load64(g, 2), load64(g, 0) + 2);
+            if d >= 166 { if d <= 175 { n = lit_sat(n, d - 166); store64(g, 0, load64(g, 0) + 3); go = 1; any = 1; } }
+          }
+        }
+      }
+    }
+  }
+  if any == 0 { die_kind(g, 1); }
+  if n < 1 { die_kind(g, 5); }
+  if n > 64 { die_kind(g, 5); }
+  return n;
+}
+unsafe fn parse_decl_type(g: i64, which: i64, idx: i64) -> i64 {
+  let e: i64 = decl_ptr(g, which, idx);
+  let nlt: i64 = lang_decl_lt_count(g, which, idx);
+  if load64(e, 52) != 1 {
+    if peek(g) == 60 {
+      if nlt == 0 { die_kind(g, 1); }
+      expect_c(g, 60);
+      let mut lgo: i64 = 1;
+      let mut seenlt: i64 = 0;
+      while lgo == 1 {
+        skip(g);
+        if peek(g) != 39 { die_kind(g, 15); }
+        store64(g, 0, load64(g, 0) + 1);
+        skip(g);
+        let ltoff: i64 = load64(g, 0);
+        let ltln: i64 = expect_ident(g);
+        if seenlt == 0 { store64(g, 307, ltoff); store64(g, 308, ltln); }
+        seenlt = seenlt + 1;
+        if accept_c(g, 44) == 0 { lgo = 0; }
+      }
+      expect_c(g, 62);
+      if seenlt != nlt { die_kind(g, 15); }
+    }
+    store64(g, 122, idx);
+    if which == 0 { return 6; }
+    return 7;
+  }
+  expect_c(g, 60);
+  let cmask: i64 = (load64(e, 63) / 1048576) % 4;
+  let mut a0t: i64 = 0;
+  let mut a0aux: i64 = 0;
+  let mut a1t: i64 = 0;
+  let mut a1aux: i64 = 0;
+  let mut narg: i64 = 0;
+  let mut seenlt: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    skip(g);
+    let mut waslt: i64 = 0;
+    if peek(g) == 39 {
+      waslt = 1;
+      store64(g, 0, load64(g, 0) + 1);
+      skip(g);
+      let ltoff: i64 = load64(g, 0);
+      let ltln: i64 = expect_ident(g);
+      if seenlt == 0 { store64(g, 307, ltoff); store64(g, 308, ltln); }
+      seenlt = seenlt + 1;
+    }
+    if waslt == 0 {
+      let savelt_off: i64 = load64(g, 307);
+      let savelt_ln: i64 = load64(g, 308);
+      let mut at: i64 = 0;
+      let mut aaux: i64 = 0;
+      let mut isconst46: i64 = 0;
+      if narg == 0 { if cmask == 1 { isconst46 = 1; } if cmask == 3 { isconst46 = 1; } }
+      if narg == 1 { if cmask >= 2 { isconst46 = 1; } }
+      if isconst46 == 1 { at = 58; aaux = cg_const_arg(g); }
+      if isconst46 == 0 {
+        at = parse_type(g);
+        if seenlt > 0 { store64(g, 307, savelt_off); store64(g, 308, savelt_ln); }
+        aaux = load64(g, 122);
+        check_payload_type(g, at);
+      }
+      if narg == 0 { a0t = at; a0aux = aaux; }
+      if narg == 1 { a1t = at; a1aux = aaux; }
+      narg = narg + 1;
+    }
+    if accept_c(g, 44) == 0 { go = 0; }
+  }
+  expect_c(g, 62);
+  if narg != load64(e, 54) { die_kind(g, 1); }
+  if seenlt > nlt { die_kind(g, 15); }
+  if type_has_param(g, a0t, a0aux) == 1 {
+    store64(g, 196, a1aux); store64(g, 197, which); store64(g, 198, idx);
+    store64(g, 122, intern_type(g, 15, a0t, a0aux, a1t));
+    return 15;
+  }
+  if type_has_param(g, a1t, a1aux) == 1 {
+    store64(g, 196, a1aux); store64(g, 197, which); store64(g, 198, idx);
+    store64(g, 122, intern_type(g, 15, a0t, a0aux, a1t));
+    return 15;
+  }
+  store64(g, 192, a0t); store64(g, 193, a0aux);
+  store64(g, 194, a1t); store64(g, 195, a1aux);
+  store64(g, 122, instantiate_decl(g, which, idx));
+  if which == 0 { return 6; }
+  return 7;
+}

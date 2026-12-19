@@ -1,0 +1,802 @@
+// Pirbaba stage1 compiler, written in Pirbaba (bootstrap subset).
+// Struct return: sret pointer in %r10 (unified with stage0 enum sret);
+// caller lea temp,%r10 after arg pops, callee spills %r10 before params.
+// Compiled by stage0 (compiler/seed/); compiles itself; stage2 == stage3.
+// Subset: fn/decl/let/mut/return/if/else/while, struct/enum/match,
+// Option/Result/?, i64/bool/&str/&i64/&mut i64/&Struct/&mut Struct types
+// (checked: type/mut/borrow shared-XOR-mut, call/return/cond types,
+// field/variant/payload types, exhaustive match), arithmetic with
+// overflow/div0 traps (exit 101), comparisons, calls, string literals +
+// .len(), borrow/deref of locals and struct fields, bounds-checked
+// [i64; N] arrays, trilingual keywords + diagnostics EN/Bangla/Banglish 1:1:1,
+// unsafe builtins syscall/syscall6/load8/store8/load64/store64/arg/argc/str_ptr
+// + atomic_*/fn_addr/call_ptr/cpu_pause/fence/runtime_cell/clone_thread;
+// safe thread_spawn(worker,arg) Send/Sync checked (i64|bool|&Atomic|&Mutex|&Channel).
+// gated behind unsafe fn / unsafe block (onirapod/অনিরাপদ).
+// dyn trait objects &dyn/&mut dyn (dyn/choloman/চলমান,
+// fat ptr data+vtable, coercion from &T/&mut T with conformance
+// check, vtable dispatch), generic collections support (&Vec<T> /
+// &Map<K,V> params in generic fns, inference from instantiation),
+// type_words::<T>() + unsafe ref_addr builtins (trilingual), and
+// trilingual CLI commands/messages in the single binary.
+// closures + async. fn(P..)->R / Future<T> / Task<T> are
+// 2-word fat values (rax=code/control, rdx=env/state), non-Copy.
+// Closure literals capture enclosing locals into a heap env
+// (copy/shared/&mut/move modes, LANGUAGE.md 8a; brk bump
+// arena, spinlock, never freed); named fns coerce to fn
+// values via a queued wrapper. async fn calls are lazy: the stub
+// copies args to a heap env and returns Future<T>; await/block_on
+// stackless poll/waker executor; async bodies are heap
+// state machines, spawn_task enqueues an executor task (no thread).
+// Generated closure/wrapper bodies are queued as synthesized source
+// in the arena and parsed after the user items. Keywords/builtins
+// trilingual 1:1:1: async/ekshathe, await/opekkha, Future/Bhabishyat,
+// Task/KajDol, block_on/chaliye_dao, spawn_task/dol_chalu,
+// ready_task/prostut, sleep_task/ghumo, yield_task/chharo,
+// cancel_task/kaj_batil, select2/bachai2 (+Bangla, );
+// deep cancel + select3/bachai3 + select4/bachai4 +
+// drop-cancel of Future/Task let locals (forget detaches).
+// hot-path specialization inside inline-marked expansions
+// (g427 hot depth): inline param intervals propagate from args,
+// interval-proven comparisons fold (bounds-check hoisting, e.g.
+// vec_at i<0 when the caller loop proves i>=0), div/mod-by-const
+// result intervals, and x % var gets a power-of-two fast path
+// (and-mask when divisor is a positive power of two and x>=0,
+// guarded idiv otherwise; trap semantics preserved).
+// Drop/FeleDao/ফেলেদাও compiler-known trait: impl Drop for
+// struct / instantiation / bare generic template, fn drop(&mut self)
+// -> i64; droppable locals + match bindings drop LIFO interleaved
+// with defer on block exit/return/?/break/continue, fields after
+// the owner, moved values skipped, overwrite drops the old value.
+// Safe builtin forget/bhule_jao/ভুলে_যাও(x): bare local only, marks
+// x moved (no Drop at scope exit, later use = use-after-move), i64 0.
+// &mut T coerces to &T where &T is expected (stage0 parity).
+// generic methods (inherent/trait/default, inference +
+// turbofish, monomorphized as fn templates), associated types
+// (type/prokar/প্রকার, Self::Item, Square::Item, S::Item,
+// bound equality S: Shape<Item = i64>), supertraits (trait B: A,
+// flattened dyn vtable), enum impls + generic impls
+// (impl<T> Pair<T> / Maybe<T>, synthesized templates), and
+// object-safety rejects for &dyn with generic methods/assoc types.
+// Type kinds 33 projection, 34 Self::Assoc, 35/36 &enum/&mut enum,
+// 37/38 &pending-enum. 43 *const T, 44 *mut T (aux =
+// interned pointee), unsafe-only deref/arith/cast, Copy, no borrow
+// tracking. tables at g512 (trait/impl/method/
+// template/generic-impl extras), g513 generic-impl method count,
+// g514 trait-sig idx, g515 current template idx, g518 synth ctx.
+// FFI: extern/bahir/বাহির "C" { fn name(...) -> T; } imports
+// (unsafe to call, SysV thunk fn_<name> -> raw C symbol) and
+// [pub] extern "C" fn name(...) { } exports (.globl raw symbol thunk ->
+// fn_<name>). Scalar/bool/f64/f32/narrow ints, *const/*mut T, &T/&mut T
+// and &str (ptr+len two regs, C struct pirbaba_str); f64/f32 cross in
+// xmm regs via the thunk. No struct-by-value/varargs/other ABI. FFI
+// builds link through cc (see CLI --link/--obj/header below); the own
+// assembler/ELF path stays for non-FFI programs.
+// own assembler+ELF writer: output not ending .s is a static
+// ELF64 executable, no as/ld. sound interval analysis elides overflow jo where provably safe
+// (per-var/elem intervals, loop prescan + condition refinement, trip-count
+// accumulator bound); all other arithmetic keeps the trap.
+// panic unwind: panic/panik/প্যানিক[(v)] + panic!(v) and
+// catch_unwind/panik_dhoro/প্যানিক_ধরো(f) -> Result<i64,i64> (f:
+// fn() -> i64 closure/named fn/fn value). Defer/drop registrations
+// push a runtime cleanup node (only when a panic name appears in the
+// expanded source, g333) so unwinding runs defer+Drop LIFO across
+// frames to the nearest catch handler, else prints the panic value
+// trilingually, cleans up and exits 101. Double panic aborts 101.
+// Arithmetic/bounds traps still abort without unwinding.
+// State g is a heap block: 0 pos, 1 srclen, 2 src, 3 out, 4 outpos,
+// 5 outfd, 6 labelctr, 7 varcount, 8 nextslot, 9 vars, 10 retlabel, 11 strctr.
+// native TLS 1.3 client core shared with std (registry
+// HTTPS transport; std/tls.prr spliced via ../std search).
+use tls;
+// Compiler modules, spliced in the original single-file order.
+use decls;
+use modules;
+use preprocess;
+use borrow;
+use ownership;
+use types;
+use optimize;
+use types_ext;
+use closures;
+use codegen;
+use traits;
+use ffi;
+use assembler;
+use cli;
+use lsp;
+use registry;
+use prebuilt;
+use miri;
+use tooling;
+unsafe fn main() -> i64 {
+  if argc() < 2 { let h: i64 = cli_print(str_ptr("pirbaba 0.7.0\nusage: pirbaba <input.prr> [output] | build|run|test|check|fmt|lint|doc [file] | version\n")); return 1; }
+  let mut cli_mode: i64 = 0;
+  let mut cli_lang: i64 = 0;
+  let mut inpath: i64 = arg(1);
+  let mut cli_out: i64 = 0;
+  let mut run_first: i64 = argc();
+  let mut tool_debug: i64 = 0;
+  let mut tool_nocache: i64 = 0;
+  if cli_eq(arg(1), str_ptr("version")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.7.0\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.7.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish [--prebuilt] | update | yank|unyank | inspect <file.prlib> | build --prebuilt=auto|always|never <name>@<version> | owners <name> [--add-owner <user>] [--remove-owner <user>] [--registry <path|http(s)://host[:port][/prefix]>] [--sign-key <key>] [--token <token>] [--user <user>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.7.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba banao [--dibag] [--cache-chhara] [file.prr] [output]\n       pirbaba poramorsho [--sotorko-nishedh] file.prr\n       pirbaba noti file.prr [output] [--akriti html|markdown]\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash [--age_toiri] | halnagad | batil|batil_tolo | dekho <file.prlib> | banao --age_toiri=nije|shobshomoy|kokhono_na <naam>@<version> | malik <naam> [--malik_jog <byaboharkari>] [--malik_bad <byaboharkari>] [--bhandar <path|http(s)://host[:port][/prefix]>] [--shakkhor_chabi <chabi>] [--gopon_chinho <token>] [--byaboharkari <naam>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|lint|doc|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output/link\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.7.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba বানাও [--ডিবাগ] [--ক্যাশ-ছাড়া] [file.prr] [output]\n       pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr\n       pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ [--আগে_তৈরি] | হালনাগাদ | বাতিল|বাতিল_তোলো | দেখো <file.prlib> | বানাও --আগে_তৈরি=নিজে|সবসময়|কখনো_না <নাম>@<সংস্করণ> | মালিক <নাম> [--মালিক_যোগ <ব্যবহারকারী>] [--মালিক_বাদ <ব্যবহারকারী>] [--ভাণ্ডার <পাথ|http(s)://host[:port][/prefix]>] [--স্বাক্ষর_চাবি <চাবি>] [--টোকেন <টোকেন>] [--ব্যবহারকারী <নাম>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|lint|doc|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output/link\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.7.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sajao")) == 1 { cli_lang = 1; }
+  if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { cli_lang = 2; }
+  if cli_eq(arg(1), str_ptr("fmt")) == 1 { cli_lang = 0; }
+  if cli_eq(arg(1), str_ptr("fmt")) == 1 { return cli_fmt_cmd(cli_lang); }
+  if cli_eq(arg(1), str_ptr("sajao")) == 1 { return cli_fmt_cmd(cli_lang); }
+  if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { return cli_fmt_cmd(cli_lang); }
+  if cli_eq(arg(1), str_ptr("lint")) == 1 { return cli_lint_cmd(0); }
+  if cli_eq(arg(1), str_ptr("poramorsho")) == 1 { return cli_lint_cmd(1); }
+  if cli_eq(arg(1), str_ptr("পরামর্শ")) == 1 { return cli_lint_cmd(2); }
+  if cli_eq(arg(1), str_ptr("doc")) == 1 { return cli_doc_cmd(0); }
+  if cli_eq(arg(1), str_ptr("noti")) == 1 { return cli_doc_cmd(1); }
+  if cli_eq(arg(1), str_ptr("নথি")) == 1 { return cli_doc_cmd(2); }
+  if cli_eq(arg(1), str_ptr("header")) == 1 { return header_cmd(0); }
+  if cli_eq(arg(1), str_ptr("shironam")) == 1 { return header_cmd(1); }
+  if cli_eq(arg(1), str_ptr("শিরোনাম")) == 1 { return header_cmd(2); }
+  if cli_eq(arg(1), str_ptr("miri")) == 1 { return miri_cmd(0); }
+  if cli_eq(arg(1), str_ptr("মিরি")) == 1 { return miri_cmd(2); }
+  if cli_eq(arg(1), str_ptr("lsp")) == 1 { return lsp_server(); }
+  if cli_eq(arg(1), str_ptr("language-server")) == 1 { return lsp_server(); }
+  if cli_eq(arg(1), str_ptr("bhasha-server")) == 1 { return lsp_server(); }
+  if cli_eq(arg(1), str_ptr("ভাষা-সার্ভার")) == 1 { return lsp_server(); }
+  if cli_eq(arg(1), str_ptr("add")) == 1 { return reg_cmd(0, 0); }
+  if cli_eq(arg(1), str_ptr("jog")) == 1 { return reg_cmd(1, 0); }
+  if cli_eq(arg(1), str_ptr("যোগ")) == 1 { return reg_cmd(2, 0); }
+  if cli_eq(arg(1), str_ptr("fetch")) == 1 { return reg_cmd(0, 1); }
+  if cli_eq(arg(1), str_ptr("ano")) == 1 { return reg_cmd(1, 1); }
+  if cli_eq(arg(1), str_ptr("আনো")) == 1 { return reg_cmd(2, 1); }
+  if cli_eq(arg(1), str_ptr("publish")) == 1 { return reg_cmd(0, 2); }
+  if cli_eq(arg(1), str_ptr("prokash")) == 1 { return reg_cmd(1, 2); }
+  if cli_eq(arg(1), str_ptr("প্রকাশ")) == 1 { return reg_cmd(2, 2); }
+  if cli_eq(arg(1), str_ptr("update")) == 1 { return reg_cmd(0, 3); }
+  if cli_eq(arg(1), str_ptr("halnagad")) == 1 { return reg_cmd(1, 3); }
+  if cli_eq(arg(1), str_ptr("হালনাগাদ")) == 1 { return reg_cmd(2, 3); }
+  if cli_eq(arg(1), str_ptr("yank")) == 1 { return reg_cmd(0, 4); }
+  if cli_eq(arg(1), str_ptr("batil")) == 1 { return reg_cmd(1, 4); }
+  if cli_eq(arg(1), str_ptr("বাতিল")) == 1 { return reg_cmd(2, 4); }
+  if cli_eq(arg(1), str_ptr("unyank")) == 1 { return reg_cmd(0, 5); }
+  if cli_eq(arg(1), str_ptr("batil_tolo")) == 1 { return reg_cmd(1, 5); }
+  if cli_eq(arg(1), str_ptr("বাতিল_তোলো")) == 1 { return reg_cmd(2, 5); }
+  if cli_eq(arg(1), str_ptr("inspect")) == 1 { return reg_cmd(0, 7); }
+  if cli_eq(arg(1), str_ptr("dekho")) == 1 { return reg_cmd(1, 7); }
+  if cli_eq(arg(1), str_ptr("দেখো")) == 1 { return reg_cmd(2, 7); }
+  if cli_eq(arg(1), str_ptr("owners")) == 1 { return reg_cmd(0, 6); }
+  if cli_eq(arg(1), str_ptr("malik")) == 1 { return reg_cmd(1, 6); }
+  if cli_eq(arg(1), str_ptr("মালিক")) == 1 { return reg_cmd(2, 6); }
+  let mut manifest_link: i64 = 0;
+  let mut is_cmd: i64 = 0;
+  if cli_eq(arg(1), str_ptr("build")) == 1 { is_cmd = 1; cli_mode = 0; cli_lang = 0; }
+  if cli_eq(arg(1), str_ptr("run")) == 1 { is_cmd = 1; cli_mode = 1; cli_lang = 0; }
+  if cli_eq(arg(1), str_ptr("test")) == 1 { is_cmd = 1; cli_mode = 2; cli_lang = 0; }
+  if cli_eq(arg(1), str_ptr("check")) == 1 { is_cmd = 1; cli_mode = 3; cli_lang = 0; }
+  if cli_eq(arg(1), str_ptr("banao")) == 1 { is_cmd = 1; cli_mode = 0; cli_lang = 1; }
+  if cli_eq(arg(1), str_ptr("chalao")) == 1 { is_cmd = 1; cli_mode = 1; cli_lang = 1; }
+  if cli_eq(arg(1), str_ptr("porikkha")) == 1 { is_cmd = 1; cli_mode = 2; cli_lang = 1; }
+  if cli_eq(arg(1), str_ptr("jachai")) == 1 { is_cmd = 1; cli_mode = 3; cli_lang = 1; }
+  if cli_eq(arg(1), str_ptr("বানাও")) == 1 { is_cmd = 1; cli_mode = 0; cli_lang = 2; }
+  if cli_eq(arg(1), str_ptr("চালাও")) == 1 { is_cmd = 1; cli_mode = 1; cli_lang = 2; }
+  if cli_eq(arg(1), str_ptr("পরীক্ষা")) == 1 { is_cmd = 1; cli_mode = 2; cli_lang = 2; }
+  if cli_eq(arg(1), str_ptr("যাচাই")) == 1 { is_cmd = 1; cli_mode = 3; cli_lang = 2; }
+  if is_cmd == 1 {
+    let cbuf: i64 = cli_buf();
+    let name_buf: i64 = cbuf + 100000;
+    let entry_buf: i64 = cbuf + 101000;
+    let output_buf: i64 = cbuf + 102000;
+    let link_buf: i64 = cbuf + 103000;
+    store8(name_buf, 0, 0); store8(entry_buf, 0, 0); store8(output_buf, 0, 0); store8(link_buf, 0, 0);
+    let mlen: i64 = cli_read(str_ptr("pirbaba.toml"), cbuf, 90000);
+    if mlen >= 0 {
+      let f1: i64 = cli_toml(cbuf, mlen, str_ptr("name"), name_buf);
+      let f2: i64 = cli_toml(cbuf, mlen, str_ptr("entry"), entry_buf);
+      let f3: i64 = cli_toml(cbuf, mlen, str_ptr("output"), output_buf);
+      let f4: i64 = cli_toml(cbuf, mlen, str_ptr("link"), link_buf);
+      if load8(link_buf, 0) != 0 { manifest_link = link_buf; }
+    }
+    inpath = str_ptr("main.prr");
+    if load8(entry_buf, 0) != 0 { inpath = entry_buf; }
+    if cli_mode == 2 { if load8(entry_buf, 0) == 0 { inpath = str_ptr("tests/main.prr"); } }
+    cli_out = str_ptr("a.out");
+    if load8(output_buf, 0) != 0 { cli_out = output_buf; }
+    if load8(output_buf, 0) == 0 { if load8(name_buf, 0) != 0 { cli_out = name_buf; } }
+    if cli_mode == 3 { cli_out = str_ptr("/dev/null"); }
+    let mut ai: i64 = 2;
+    let mut pos: i64 = 0;
+    let mut ago: i64 = 1;
+    while ago == 1 {
+      if ai >= argc() { ago = 0; }
+      if ago == 1 {
+        let a: i64 = arg(ai);
+        if cli_eq(a, str_ptr("--")) == 1 { run_first = ai + 1; ago = 0; }
+        if ago == 1 {
+          let fk: i64 = tool_flag_kind(a);
+          if fk == 1 { tool_debug = 1; }
+          if fk == 2 { tool_nocache = 1; }
+          if fk != 0 { ai = ai + 1; }
+          if fk == 0 {
+            let mut is_tgt: i64 = 0;
+            if cli_eq(a, str_ptr("--target")) == 1 { is_tgt = 1; }
+            if cli_eq(a, str_ptr("--lokkho")) == 1 { is_tgt = 1; }
+            if cli_eq(a, str_ptr("--লক্ষ্য")) == 1 { is_tgt = 1; }
+            if cli_is_link_flag(a) == 1 { is_tgt = 2; }
+            if cli_is_obj_flag(a) == 1 { is_tgt = 3; }
+            if prl_policy_arg(a) >= 0 { is_tgt = 3; }
+            if is_tgt == 1 { ai = ai + 2; }
+            if is_tgt == 2 { ai = ai + 2; }
+            if is_tgt == 3 { ai = ai + 1; }
+            if is_tgt == 0 {
+              let cur: i64 = pos;
+              if cur == 0 { inpath = a; pos = 1; ai = ai + 1; }
+              if cur == 1 {
+                if cli_mode == 0 { cli_out = a; pos = 2; ai = ai + 1; }
+                if cli_mode != 0 { run_first = ai; ago = 0; }
+              }
+              if cur >= 2 {
+                if cli_mode == 0 {
+                  if load8(a, 0) == 45 {
+                    if load8(a, 1) == 45 {
+                      let e: i64 = cli_eprint(cli_msg(cli_lang, str_ptr("error: unknown build flag\n"), str_ptr("bhul: ojana banao flag\n"), str_ptr("ভুল: অজানা বানাও ফ্ল্যাগ\n")));
+                      return 1;
+                    }
+                  }
+                  ai = ai + 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    let mut ri: i64 = 2;
+    while ri < argc() {
+      if cli_eq(arg(ri), str_ptr("--")) == 1 { if run_first >= argc() { run_first = ri + 1; } ri = argc(); }
+      ri = ri + 1;
+    }
+  }
+  if is_cmd == 0 {
+    let mut dai: i64 = 2;
+    while dai < argc() {
+      let fk: i64 = tool_flag_kind(arg(dai));
+      if fk == 1 { tool_debug = 1; cli_lang = tool_flag_lang(arg(dai)); }
+      if fk == 2 { tool_nocache = 1; cli_lang = tool_flag_lang(arg(dai)); }
+      if fk == 0 {
+        if dai == 2 { cli_out = arg(2); }
+      }
+      dai = dai + 1;
+    }
+  }
+
+  if is_cmd == 1 {
+    let reg_rc: i64 = reg_auto(cli_lang);
+    if reg_rc != 0 { return reg_rc; }
+  }
+  // --target arm64|wasm|windows|macos (trilingual flag: --lokkho/--লক্ষ্য)
+  let mut tgt: i64 = 0 - 1;
+  let mut tgt_lang: i64 = cli_lang;
+  let mut tgt_in: i64 = 0;
+  let mut tgt_out: i64 = 0;
+  let mut tai: i64 = 1;
+  while tai < argc() {
+    if tai == 1 { if is_cmd == 1 { tai = 2; } }
+    if tai >= argc() { tai = argc(); }
+    let mut a: i64 = str_ptr("");
+    if tai < argc() { a = arg(tai); }
+    let mut is_flag: i64 = 0;
+    if cli_eq(a, str_ptr("--target")) == 1 { is_flag = 1; tgt_lang = 0; }
+    if cli_eq(a, str_ptr("--lokkho")) == 1 { is_flag = 1; tgt_lang = 1; }
+    if cli_eq(a, str_ptr("--লক্ষ্য")) == 1 { is_flag = 1; tgt_lang = 2; }
+    if is_flag == 1 {
+      if tai + 1 >= argc() { let e: i64 = cli_eprint(cli_msg(tgt_lang, str_ptr("error: --target needs arm64, wasm, windows or macos\n"), str_ptr("bhul: --lokkho te arm64, wasm, windows ba macos lagbe\n"), str_ptr("ভুল: --লক্ষ্য-তে arm64, wasm, windows বা macos লাগবে\n"))); return 1; }
+      let tv: i64 = arg(tai + 1);
+      if cli_eq(tv, str_ptr("arm64")) == 1 { tgt = 0; }
+      if cli_eq(tv, str_ptr("aarch64")) == 1 { tgt = 0; }
+      if cli_eq(tv, str_ptr("wasm")) == 1 { tgt = 1; }
+      if cli_eq(tv, str_ptr("webassembly")) == 1 { tgt = 1; }
+      if cli_eq(tv, str_ptr("windows")) == 1 { tgt = 2; }
+      if cli_eq(tv, str_ptr("win64")) == 1 { tgt = 2; }
+      if cli_eq(tv, str_ptr("pe")) == 1 { tgt = 2; }
+      if cli_eq(tv, str_ptr("macos")) == 1 { tgt = 3; }
+      if cli_eq(tv, str_ptr("darwin")) == 1 { tgt = 3; }
+      if cli_eq(tv, str_ptr("mach-o")) == 1 { tgt = 3; }
+      if tgt < 0 { let e2: i64 = cli_eprint(cli_msg(tgt_lang, str_ptr("error: unknown target (arm64|wasm|windows|macos)\n"), str_ptr("bhul: ojana lokkho (arm64|wasm|windows|macos)\n"), str_ptr("ভুল: অজানা লক্ষ্য (arm64|wasm|windows|macos)\n"))); return 1; }
+      tai = tai + 2;
+    }
+    if is_flag == 0 {
+      if tai < argc() {
+        let a2: i64 = arg(tai);
+        if cli_eq(a2, str_ptr("--")) == 0 {
+          if tool_flag_kind(a2) == 0 {
+            if tgt_in == 0 { tgt_in = a2; }
+            if tgt_in != a2 { if tgt_out == 0 { tgt_out = a2; } }
+          }
+        }
+        tai = tai + 1;
+      }
+    }
+  }
+  if tgt >= 0 {
+    if tool_debug == 1 { let ed: i64 = cli_eprint(cli_msg(cli_lang, str_ptr("error: --debug is only for the native x86-64 target\n"), str_ptr("bhul: --dibag shudhu native x86-64 lokkher jonno\n"), str_ptr("ভুল: --ডিবাগ শুধু নেটিভ x86-64 লক্ষ্যের জন্য\n"))); return 1; }
+    if cli_mode == 1 { let e3: i64 = cli_eprint(cli_msg(tgt_lang, str_ptr("error: run not supported for target\n"), str_ptr("bhul: lokkho te chalao chole na\n"), str_ptr("ভুল: লক্ষ্যে চালাও চলে না\n"))); return 1; }
+    if cli_mode == 2 { let e4: i64 = cli_eprint(cli_msg(tgt_lang, str_ptr("error: test not supported for target\n"), str_ptr("bhul: lokkho te porikkha chole na\n"), str_ptr("ভুল: লক্ষ্যে পরীক্ষা চলে না\n"))); return 1; }
+    let mut bin: i64 = inpath;
+    if tgt_in != 0 { if is_cmd == 0 { bin = tgt_in; } }
+    if tgt_in != 0 { if is_cmd == 1 { if argc() >= 3 { bin = tgt_in; } } }
+    let mut bout: i64 = tgt_out;
+    if bout == 0 { if tgt == 0 { bout = str_ptr("a.s"); } }
+    if bout == 0 { if tgt == 1 { bout = str_ptr("a.wasm"); } }
+    if bout == 0 { if tgt == 2 { bout = str_ptr("a.exe"); } }
+    if bout == 0 { if tgt == 3 { bout = str_ptr("a.out"); } }
+    if cli_mode == 3 { bout = str_ptr("/dev/null"); }
+    return backend_compile(bin, bout, tgt, tgt_lang);
+  }
+  // whole-program build cache + per-function debug table
+  let mut tool_out: i64 = cli_out;
+  if tool_out == 0 { tool_out = str_ptr("a.out"); }
+  let mut tool_cache: i64 = 0;
+  if is_cmd == 1 {
+    if cli_mode == 0 {
+      if tool_nocache == 0 {
+        if reg_exists(inpath) == 1 { tool_cache = 1; }
+        if cli_link_count() > 0 { tool_cache = 0; }
+        if cli_obj_flag() == 1 { tool_cache = 0; }
+        if cli_suffix2(inpath, 115) == 1 { tool_cache = 0; }
+        if prl_objs_exist() == 1 { tool_cache = 0; }
+        if manifest_link != 0 { tool_cache = 0; }
+      }
+    }
+  }
+  if tool_cache == 1 {
+    if tool_cache_lookup(inpath, tool_out, tool_debug, cli_lang) == 1 { return 0; }
+  }
+  if tool_debug == 1 {
+    if cli_mode != 3 { tool_debug_prepare(inpath, cli_lang); }
+  }
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 120000000, 0, 0);
+  let g: i64 = base;
+  store64(g, 2, base + 4096);
+  store64(g, 3, base + 31000000);
+  store64(g, 9, base + 3149824);
+  store64(g, 20, base + 23000000);
+  store64(g, 21, 0);
+  store64(g, 22, 0);
+  store64(g, 23, base + 3400000);
+  store64(g, 37, base + 3410000);
+  store64(g, 38, base + 3420000);
+  store64(g, 24, 0);
+  store64(g, 25, 0);
+  store64(g, 26, 0);
+  store64(g, 27, 0);
+  store64(g, 28, 0);
+  store64(g, 29, 0);
+  store64(g, 39, 0);
+  store64(g, 63, 1);
+  store64(g, 64, 0);
+  store64(g, 65, 1);
+  store64(g, 66, 0 - 1);
+  store64(g, 67, 0);
+  store64(g, 68, 0);
+  store64(g, 69, base + 3430000);
+  store64(g, 70, base + 3440000);
+  store64(g, 71, base + 3450000);
+  store64(g, 72, base + 3460000);
+  store64(g, 73, base + 3470000);
+  store64(g, 74, 0);
+  store64(g, 75, base + 3480000);
+  store64(g, 76, base + 3490000);
+  store64(g, 77, base + 3500000);
+  store64(g, 78, base + 3510000);
+  store64(g, 81, 0);
+  store64(g, 84, 0);
+  store64(g, 85, base + 3520000);
+  store64(g, 86, base + 4300000);
+  store64(g, 87, base + 5080000);
+  store64(g, 88, 0);
+  store64(g, 89, 0);
+  store64(g, 90, base + 5860000);
+  store64(g, 91, 0);
+  store64(g, 92, base + 10680000);
+  store64(g, 93, base + 10700000);
+  store64(g, 115, 0);
+  store64(g, 120, 0);
+  store64(g, 140, 0);
+  store64(g, 122, 0);
+  store64(g, 123, base + 20000000);
+  store64(g, 124, 0);
+  store64(g, 125, base + 21000000);
+  store64(g, 126, 0);
+  store64(g, 127, 0);
+  store64(g, 128, 0);
+  store64(g, 129, base + 11120000);
+  store64(g, 59, 0);
+  store64(g, 60, 0);
+  store64(g, 48, 0);
+  store64(g, 50, 0);
+  store64(g, 51, 0);
+  store64(g, 5, 1);
+  store64(g, 158, base + 66000000); // label hash 262144x32B, ends 74.4M < 80M brk
+  store64(g, 159, 0);
+  store64(g, 160, base + 14500000);
+  store64(g, 161, base + 19000000);
+  store64(g, 168, base + 14100000);
+  store64(g, 169, 0);
+  store64(g, 170, 0);
+  store64(g, 171, base + 21500000);
+  store64(g, 243, base + 74500000);
+  store64(g, 244, 0);
+  store64(g, 245, base + 89200000);
+  store64(g, 246, 0);
+  store64(g, 247, 0);
+  store64(g, 248, base + 91100000);
+  store64(g, 249, 0);
+  store64(g, 250, base + 92000000);
+  store64(g, 251, 0);
+  store64(g, 252, base + 96100000);
+  store64(g, 253, base + 104200000);
+  store64(g, 254, base + 106300000);
+  store64(g, 255, 0);
+  store64(g, 256, 0);
+  store64(g, 257, 0);
+  store64(g, 258, 0);
+  store64(g, 272, base + 108400000);
+  store64(g, 273, base + 110600000);
+  store64(g, 274, base + 110800000);
+  store64(g, 141, 0);
+  store64(g, 175, base + 11130000);
+  store64(g, 176, 0);
+  store64(g, 177, 0);
+  store64(g, 186, base + 12500000);
+  store64(g, 187, 0);
+  store64(g, 188, 0);
+  store64(g, 189, base + 24000000);
+  store64(g, 190, 0);
+  store64(g, 199, 0);
+  store64(g, 296, 0);
+  store64(g, 300, base + 22000000);
+  store64(g, 301, base + 22010000);
+  store64(g, 302, 0);
+  store64(g, 303, 0);
+  store64(g, 304, 0 - 1);
+  store64(g, 305, 0);
+  store64(g, 306, 0);
+  store64(g, 307, 0);
+  store64(g, 308, 0);
+  store64(g, 313, 0);
+  store64(g, 379, 0);
+  store64(g, 314, 0);
+  store64(g, 315, 0);
+  store64(g, 316, 0 - 1);
+  store64(g, 317, 0);
+  store64(g, 485, 0);
+  store64(g, 486, 0);
+  store64(g, 487, 0);
+  store64(g, 488, 0);
+  store64(g, 443, base + 22030000);
+  store64(g, 444, 0);
+  store64(g, 452, 0);
+  store64(g, 318, base + 22020000);
+  store64(g, 430, 0);
+  store64(g, 431, base + 47000000);
+  store64(g, 432, 0);
+  store64(g, 433, base + 47100000);
+  store64(g, 434, 0);
+  store64(g, 435, base + 47200000);
+  store64(g, 461, base + 47300000);
+  store64(g, 462, 0);
+  store64(g, 463, base + 47400000);
+  store64(g, 464, 0);
+  store64(g, 465, 0);
+  store64(g, 466, 0);
+  store64(g, 467, 0);
+  store64(g, 468, 0);
+  store64(g, 469, 0);
+  store64(g, 470, 0);
+  store64(g, 471, 0);
+  store64(g, 472, base + 47800000);
+  store64(g, 490, base + 48500000);
+  store64(g, 491, 0);
+  store64(g, 492, 0);
+  store64(g, 493, 0 - 1);
+  store64(g, 494, 0);
+  store64(g, 495, 0);
+  store64(g, 496, 0);
+  store64(g, 497, 0);
+  store64(g, 498, 0);
+  store64(g, 499, 0);
+  store64(g, 500, 0);
+  store64(g, 501, base + 49000000);
+  store64(g, 333, 0);
+  store64(g, 334, 0);
+  store64(g, 335, 0);
+  store64(g, 336, 0);
+  store64(g, 365, 0);
+  store64(g, 366, 0);
+  store64(g, 367, 0);
+  store64(g, 368, 0);
+  store64(g, 369, 0);
+  store64(g, 370, 0);
+  store64(g, 371, base + 56000000);
+  store64(g, 372, 0);
+  store64(g, 373, base + 56100000);
+  store64(g, 374, 0 - 1);
+  store64(g, 375, 0);
+  cfg_reset(g);
+  store64(g, 473, 0);
+  store64(g, 474, 0);
+  store64(g, 475, base + 48060000);
+  store64(g, 476, 0);
+  store64(g, 477, 0);
+  store64(g, 478, 0);
+  store64(g, 436, 4000000);
+  store64(g, 437, 0);
+  store64(g, 438, 0);
+  store64(g, 439, 0 - 1);
+  store64(g, 440, 0);
+  store64(g, 445, 0);
+  store64(g, 319, base + 47500000);
+  store64(g, 320, 0);
+  store64(g, 321, 0 - 1);
+  store64(g, 322, 0 - 1);
+  store64(g, 323, 0);
+  store64(g, 324, 0);
+  store64(g, 325, 0);
+  store64(g, 337, 0);
+  store64(g, 338, 0);
+  store64(g, 339, 0 - 1);
+  store64(g, 355, 0);
+  store64(g, 362, 0);
+  store64(g, 363, 0);
+  store64(g, 400, base + 26000000);
+  store64(g, 401, 0);
+  store64(g, 402, base + 46000000);
+  store64(g, 403, 0);
+  store64(g, 404, base + 30000000);
+  store64(g, 405, base + 46100000);
+  store64(g, 406, base + 46300000);
+  store64(g, 407, base + 62000000);
+  store64(g, 408, 0);
+  pp_init(g, base + 58000000);
+  let fd: i64 = syscall(2, inpath, 0, 0);
+  if fd < 0 { return 1; }
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let got: i64 = syscall(0, fd, load64(g, 2) + total, 65536);
+    if got < 0 { return 1; }
+    if got == 0 { go = 0; }
+    total = total + got;
+    if total > 3000000 { return 1; }
+  }
+  store64(g, 1, total);
+  if cli_suffix2(inpath, 115) == 1 {
+    // assembler mode: pirbaba build [--obj] in.s out.o
+    // assembles compiler-generated asm text to ET_REL, no cc/as.
+    let mut asm_out: i64 = cli_out;
+    if asm_out == 0 { asm_out = str_ptr("a.o"); }
+    let mut ci: i64 = 0;
+    while ci < total { store8(load64(g, 3), ci, load8(load64(g, 2), ci)); ci = ci + 1; }
+    store64(g, 4, total);
+    store64(g, 277, 0);
+    let ar: i64 = a_rel(g, asm_out);
+    return 0;
+  }
+  let st0: i64 = syscall(4, inpath, load64(g, 406), 0);
+  if st0 == 0 {
+    store64(load64(g, 402), 0, load64(load64(g, 406), 0));
+    store64(load64(g, 402), 1, load64(load64(g, 406), 1));
+    store64(g, 403, 1);
+  }
+  let mut idirlen: i64 = 0;
+  let mut ij: i64 = 0;
+  while load8(inpath, ij) != 0 {
+    if load8(inpath, ij) == 47 { idirlen = ij + 1; }
+    ij = ij + 1;
+  }
+  store64(g, 494, 0);
+  mod_expand(g, load64(g, 2), total, inpath, idirlen, 0);
+  pp_run(g);
+  store64(g, 2, load64(g, 400));
+  store64(g, 1, load64(g, 401));
+  store64(g, 0, 0);
+  panic_scan(g);
+  let mut outpath: i64 = str_ptr("a.out");
+  store64(g, 170, 1);
+  if cli_out != 0 { outpath = cli_out; }
+  if is_cmd == 0 {
+    if argc() >= 3 {
+      if tool_flag_kind(arg(2)) == 0 { if load8(arg(2), 0) != 45 { outpath = arg(2); } }
+    }
+  }
+  // own ET_REL/linker: --obj/.o emits ET_REL with the own
+  // assembler; prebuilt objects and --link *.o merge with the own
+  // linker (no cc). cc remains only for extern "C" executable
+  // links, manifest link strings, and non-.o link inputs
+  // (archives/shared/cc flags). .s stays asm; check never links.
+  let obj_flag: i64 = cli_obj_flag();
+  let mut ffi_obj: i64 = obj_flag;
+  if cli_suffix2(outpath, 111) == 1 { ffi_obj = 1; }
+  if cli_suffix2(outpath, 115) == 1 { ffi_obj = 0; }
+  if cli_mode == 3 { ffi_obj = 0; }
+  let mut ffi_linkn: i64 = cli_link_count();
+  let prl_objs: i64 = prl_objs_exist();
+  let ffi_extern: i64 = cli_has_extern(load64(g, 400), load64(g, 401));
+  let mut own_link: i64 = 0;
+  if ffi_obj == 0 {
+    if cli_mode != 3 {
+      if cli_suffix2(outpath, 115) == 0 {
+        if manifest_link == 0 {
+          if ffi_extern == 0 {
+            if cli_link_all_obj() == 1 {
+              if ffi_linkn > 0 { own_link = 1; }
+              if prl_objs == 1 { own_link = 1; }
+            }
+          }
+        }
+      }
+    }
+  }
+  let mut ffi_cc: i64 = 0;
+  if ffi_obj == 0 {
+    if own_link == 0 {
+      if ffi_linkn > 0 { ffi_cc = 1; }
+      if manifest_link != 0 { ffi_cc = 1; }
+      if prl_objs == 1 { ffi_cc = 1; }
+      if ffi_extern == 1 { ffi_cc = 1; }
+    }
+  }
+  if cli_mode == 3 { ffi_cc = 0; }
+  if cli_suffix2(outpath, 115) == 1 { ffi_cc = 0; }
+  let mut ffi_no_start: i64 = 0;
+  if ffi_cc == 1 { ffi_no_start = 1; }
+  if ffi_obj == 1 { ffi_no_start = 1; }
+  if obj_flag == 1 { ffi_no_start = 1; }
+  if own_link == 1 { ffi_no_start = 1; }
+  if cli_mode == 3 { if ffi_extern == 1 { ffi_no_start = 1; } }
+  if ffi_no_start == 1 { store64(load64(g, 501), 822000, 1); }
+  let mut ffi_tmp: i64 = 0;
+  if ffi_cc == 1 {
+    store64(g, 170, 0);
+    ffi_tmp = load64(g, 501) + 6900000;
+    let mut ti: i64 = 0;
+    while load8(outpath, ti) != 0 { store8(ffi_tmp, ti, load8(outpath, ti)); ti = ti + 1; }
+    let suf: i64 = str_ptr(".pir.s");
+    let mut tj: i64 = 0;
+    while load8(suf, tj) != 0 { store8(ffi_tmp, ti, load8(suf, tj)); ti = ti + 1; tj = tj + 1; }
+    store8(ffi_tmp, ti, 0);
+    let tfd: i64 = syscall(2, ffi_tmp, 577, 420);
+    if tfd < 0 { return 1; }
+    store64(g, 5, tfd);
+  }
+  if ffi_cc == 0 {
+    if cli_suffix2(outpath, 115) == 1 { store64(g, 170, 0); }
+    if cli_mode == 3 { if ffi_extern == 1 { store64(g, 170, 0); } }
+    if load64(g, 170) == 0 {
+      let ofd: i64 = syscall(2, outpath, 577, 420);
+      if ofd < 0 { return 1; }
+      store64(g, 5, ofd);
+    }
+  }
+  if ffi_no_start == 0 { es(g, str_ptr(".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $231,%rax\n syscall\n")); }
+  if own_link == 1 { es(g, str_ptr(".text\n.globl _start\n_start:\n mov (%rsp),%rax\n mov %rax,__argc(%rip)\n lea 8(%rsp),%rax\n mov %rax,__argv(%rip)\n call main\n mov %rax,%rdi\n mov $231,%rax\n syscall\n")); }
+  es(g, str_ptr(".section .bss\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n__cl_ready_head: .quad 0\n__cl_ready_tail: .quad 0\n__cl_ready_len: .quad 0\n__cl_timer_head: .quad 0\n__cl_lock: .quad 0\n__pir_cleanup_head: .quad 0\n__pir_cleanup_lock: .quad 0\n__pir_handler_head: .quad 0\n__pir_handler_lock: .quad 0\n__pir_node_freelist: .quad 0\n__pir_node_cur: .quad 0\n__pir_node_end: .quad 0\n.text\n.Ltrap101:\n mov $101,%rdi\n mov $231,%rax\n syscall\n"));
+  es(g, str_ptr("__pir_cl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_cleanup_lock(%rip)\n test %rax,%rax\n je .Lpncl1\n pause\n jmp __pir_cl_acq\n.Lpncl1:\n ret\n__pir_cl_rel:\n xor %eax,%eax\n mov %rax,__pir_cleanup_lock(%rip)\n ret\n__pir_hl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_handler_lock(%rip)\n test %rax,%rax\n je .Lpnhl1\n pause\n jmp __pir_hl_acq\n.Lpnhl1:\n ret\n__pir_hl_rel:\n xor %eax,%eax\n mov %rax,__pir_handler_lock(%rip)\n ret\n__pir_gettid:\n mov $186,%rax\n syscall\n ret\n__pir_node_alloc:\n mov __pir_node_freelist(%rip),%rax\n test %rax,%rax\n je .Lpnna1\n mov (%rax),%rcx\n mov %rcx,__pir_node_freelist(%rip)\n ret\n.Lpnna1:\n mov __pir_node_cur(%rip),%rax\n mov __pir_node_end(%rip),%rcx\n cmp %rcx,%rax\n jae .Lpnna3\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n ret\n.Lpnna3:\n push %rbx\n xor %edi,%edi\n mov $16777216,%rsi\n mov $3,%rdx\n mov $34,%r10\n mov $-1,%r8\n xor %r9,%r9\n mov $9,%rax\n syscall\n cmp $0,%rax\n jl .Lpnna9\n mov %rax,%rbx\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n lea 16777216(%rax),%rcx\n mov %rcx,__pir_node_end(%rip)\n mov %rbx,%rax\n pop %rbx\n ret\n.Lpnna9:\n jmp .Ltrap101\n__pir_node_free:\n mov __pir_node_freelist(%rip),%rax\n mov %rax,(%rdi)\n mov %rdi,__pir_node_freelist(%rip)\n ret\n__pir_cleanup_push:\n push %rbx\n push %r12\n push %r13\n push %r14\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,%r14\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n mov %r12,8(%rcx)\n mov %r13,16(%rcx)\n mov %r14,24(%rcx)\n xor %eax,%eax\n test %r14,%r14\n je .Lpnpush1\n mov $1,%rax\n.Lpnpush1:\n mov %rax,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n__pir_cleanup_marker:\n push %rbx\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n movq $0,8(%rcx)\n movq $0,16(%rcx)\n movq $0,24(%rcx)\n movq $2,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %rbx\n ret\n__pir_cleanup_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%r12\n.Lpnrm1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnrm9\n cmp %rbx,%rax\n je .Lpnrm2\n mov %rax,%r12\n jmp .Lpnrm1\n.Lpnrm2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n mov %rbx,%rdi\n call __pir_node_free\n.Lpnrm9:\n call __pir_cl_rel\n pop %r12\n pop %rbx\n ret\n__pir_handler_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_hl_acq\n lea __pir_handler_head(%rip),%r12\n.Lpnhr1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnhr9\n cmp %rbx,%rax\n je .Lpnhr2\n mov %rax,%r12\n jmp .Lpnhr1\n.Lpnhr2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n.Lpnhr9:\n call __pir_hl_rel\n pop %r12\n pop %rbx\n ret\n__pir_catch:\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $160,%rsp\n lea 64(%rsp),%rbx\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,72(%rbx)\n lea 16(%rbp),%rax\n mov %rax,16(%rbx)\n mov (%rbp),%rax\n mov %rax,24(%rbx)\n mov -8(%rbp),%rax\n mov %rax,32(%rbx)\n mov -16(%rbp),%rax\n mov %rax,40(%rbx)\n mov -24(%rbp),%rax\n mov %rax,48(%rbx)\n mov -32(%rbp),%rax\n mov %rax,56(%rbx)\n mov -40(%rbp),%rax\n mov %rax,64(%rbx)\n movq $0,80(%rbx)\n call __pir_gettid\n mov %rax,8(%rbx)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n mov %rax,(%rbx)\n mov %rbx,__pir_handler_head(%rip)\n call __pir_hl_rel\n call __pir_cleanup_marker\n mov %rax,(%rsp)\n mov %r13,%rdi\n call *%r12\n mov %rax,%r12\n mov (%rsp),%rdi\n call __pir_cleanup_remove\n mov %rbx,%rdi\n call __pir_handler_remove\n mov %r12,%rax\n xor %edx,%edx\n add $160,%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n__pir_panic_write:\n mov $1,%rax\n mov $2,%rdi\n syscall\n ret\n__pir_panic_print:\n push %rbx\n push %r12\n sub $64,%rsp\n mov %rdi,%rbx\n lea .Lpnmsg_en(%rip),%rsi\n mov $11,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bn(%rip),%rsi\n mov $28,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bl(%rip),%rsi\n mov $18,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_nl(%rip),%rsi\n mov $1,%rdx\n call __pir_panic_write\n add $64,%rsp\n pop %r12\n pop %rbx\n ret\n__pir_panic_num:\n push %rbx\n sub $48,%rsp\n mov %rdi,%rax\n lea 48(%rsp),%rbx\n test %rax,%rax\n jns .Lpnn1\n neg %rax\n.Lpnn1:\n mov $10,%rcx\n.Lpnn2:\n xor %edx,%edx\n div %rcx\n add $48,%rdx\n dec %rbx\n mov %dl,(%rbx)\n test %rax,%rax\n jne .Lpnn2\n cmpq $0,%rdi\n jge .Lpnn3\n dec %rbx\n mov $45,%dl\n mov %dl,(%rbx)\n.Lpnn3:\n lea 48(%rsp),%rdx\n sub %rbx,%rdx\n mov %rbx,%rsi\n call __pir_panic_write\n add $48,%rsp\n pop %rbx\n ret\n__pir_panic:\n sub $128,%rsp\n mov %rdi,96(%rsp)\n call __pir_panic_print\n call __pir_gettid\n mov %rax,104(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n.Lpnpf1:\n test %rax,%rax\n je .Lpnpf9\n mov 104(%rsp),%rcx\n cmp %rcx,8(%rax)\n je .Lpnpf2\n mov (%rax),%rax\n jmp .Lpnpf1\n.Lpnpf2:\n cmpq $0,80(%rax)\n jne .Lpnpabort\n movq $1,80(%rax)\n mov %rax,112(%rsp)\n call __pir_hl_rel\n jmp .Lpnpunwind\n.Lpnpf9:\n call __pir_hl_rel\n movq $0,(%rsp)\n mov 104(%rsp),%rax\n mov %rax,8(%rsp)\n movq $1,80(%rsp)\n movq $0,112(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rcx\n mov %rcx,(%rsp)\n mov %rsp,%rcx\n mov %rcx,__pir_handler_head(%rip)\n call __pir_hl_rel\n.Lpnpunwind:\n.Lpnpu1:\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%rcx\n.Lpnpu2:\n mov (%rcx),%rax\n test %rax,%rax\n je .Lpnpudone\n mov 104(%rsp),%rdx\n cmp %rdx,32(%rax)\n jne .Lpnpunext\n mov (%rax),%rdx\n mov %rdx,(%rcx)\n mov %rax,120(%rsp)\n call __pir_cl_rel\n mov 120(%rsp),%rax\n cmpq $2,40(%rax)\n je .Lpnpumarker\n cmpq $1,40(%rax)\n je .Lpnpudrop\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n jmp .Lpnpufree\n.Lpnpudrop:\n mov 120(%rsp),%rax\n mov 24(%rax),%rcx\n cmpq $0,(%rcx)\n je .Lpnpufree\n movq $0,(%rcx)\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n.Lpnpufree:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n jmp .Lpnpu1\n.Lpnpunext:\n mov %rax,%rcx\n jmp .Lpnpu2\n.Lpnpumarker:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n cmpq $0,112(%rsp)\n je .Lpnpu1\n jmp .Lpnpudone2\n.Lpnpudone:\n call __pir_cl_rel\n.Lpnpudone2:\n cmpq $0,112(%rsp)\n je .Lpnpuexit\n mov 112(%rsp),%rdi\n call __pir_handler_remove\n mov 112(%rsp),%rcx\n mov 96(%rsp),%rax\n mov 72(%rcx),%r8\n mov 16(%rcx),%rdx\n mov 24(%rcx),%rbp\n mov 40(%rcx),%r12\n mov 48(%rcx),%r13\n mov 56(%rcx),%r14\n mov 64(%rcx),%r15\n mov 32(%rcx),%rbx\n mov %rdx,%rsp\n mov $1,%rdx\n jmp *%r8\n.Lpnpuexit:\n mov $101,%rdi\n mov $231,%rax\n syscall\n.Lpnpabort:\n call __pir_hl_rel\n mov $101,%rdi\n mov $231,%rax\n syscall\n.section .rodata\n.Lpnmsg_en:\n .byte 69,78,58,32,112,97,110,105,99,58,32\n.Lpnmsg_bn:\n .byte 10,66,78,58,32,224,166,170,224,167,141,224,166,175,224,166,190,224,166,168,224,166,191,224,166,149,58,32\n.Lpnmsg_bl:\n .byte 10,66,97,110,103,108,105,115,104,58,32,112,97,110,105,107,58,32\n.Lpnmsg_nl:\n .byte 10\n.text\n"));
+  go = 1;
+  while go == 1 {
+  while peek(g) != 0 {
+    let mut handled: i64 = 0;
+    if accept_kw(g, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 {
+      parse_decl(g, 0);
+      handled = 1;
+    }
+    if handled == 0 {
+      if accept_kw(g, str_ptr("enum"), str_ptr("talika"), str_ptr("তালিকা")) == 1 {
+        parse_decl(g, 1);
+        handled = 1;
+      }
+    }
+    if handled == 0 {
+      if accept_kw(g, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 {
+        parse_trait(g);
+        handled = 1;
+      }
+    }
+    if handled == 0 {
+      if accept_kw(g, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 {
+        parse_impl(g);
+        handled = 1;
+      }
+    }
+    if handled == 0 {
+      if accept_kw(g, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 {
+        parse_extern(g);
+        handled = 1;
+      }
+    }
+    if handled == 0 {
+      let isdecl: i64 = accept_kw(g, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা"));
+      if isdecl == 1 { parse_decl_skip(g); }
+      if isdecl == 0 { parse_fn(g); }
+    }
+  }
+  emit_generic_instances(g);
+  if load64(g, 474) < load64(g, 473) {
+    store64(g, 483, load64(g, 0));
+    store64(g, 484, load64(g, 1));
+    store64(g, 0, load64(load64(g, 472), load64(g, 474) * 3));
+    store64(g, 1, load64(load64(g, 472), load64(g, 474) * 3 + 1));
+    store64(g, 493, load64(load64(g, 472), load64(g, 474) * 3 + 2));
+    store64(g, 474, load64(g, 474) + 1);
+    store64(g, 471, 1);
+    parse_fn(g);
+    store64(g, 471, 0);
+    store64(g, 493, 0 - 1);
+    store64(g, 0, load64(g, 483));
+    store64(g, 1, load64(g, 484));
+  }
+  if load64(g, 474) >= load64(g, 473) {
+    if peek(g) == 0 { go = 0; }
+  }
+  }
+  tr_super_check_all(g);
+  cl_emit_runtime(g);
+  tr_emit_vtables(g);
+  emit_drop_thunks(g);
+  emit_generic_instances(g);
+  cl_emit_runtime(g);
+  tr_emit_vtables(g);
+  emit_drop_thunks(g);
+  emit_generic_instances(g);
+  cl_emit_runtime(g);
+  tr_emit_vtables(g);
+  emit_drop_thunks(g);
+  if load64(g, 170) == 0 {
+    if tool_debug == 1 { tool_debug_asm(g); }
+  }
+  if ffi_no_start == 1 {
+    if ffi_has_main(g) == 1 {
+      es(g, str_ptr(".text\n.globl main\nmain:\n mov %rdi,__argc(%rip)\n mov %rsi,__argv(%rip)\n jmp __pir_main\n"));
+    }
+  }
+  if ffi_cc == 1 {
+    flush_out(g);
+    let cfd: i64 = syscall(3, load64(g, 5), 0, 0);
+    let cc_rc: i64 = cli_cc(ffi_tmp, outpath, ffi_obj, manifest_link);
+    let unl: i64 = syscall(87, ffi_tmp, 0, 0);
+    if cc_rc != 0 {
+      let e5: i64 = cli_eprint(cli_msg(cli_lang, str_ptr("error: cc link failed (FFI builds need cc; check --link inputs)\n"), str_ptr("bhul: cc link byartho (FFI build e cc lagbe; --linko input dekho)\n"), str_ptr("ভুল: cc লিংক ব্যর্থ (FFI বিল্ডে cc লাগবে; --লিংক ইনপুট দেখো)\n")));
+      return cc_rc;
+    }
+  }
+  if ffi_cc == 0 {
+    if ffi_obj == 1 { store64(g, 277, 1); let ar: i64 = a_rel(g, outpath); }
+    if own_link == 1 { let lk: i64 = lk_link_inputs(g, outpath); }
+    if ffi_obj == 0 {
+      if own_link == 0 {
+        if load64(g, 170) == 1 { a_elf(g, outpath); }
+        if load64(g, 170) == 0 { flush_out(g); }
+      }
+    }
+  if tool_cache == 1 {
+    let cs: i64 = tool_cache_store(outpath);
+  }
+  }
+  if cli_mode == 1 { return cli_exec(outpath, run_first); }
+  if cli_mode == 2 {
+    let rc: i64 = cli_exec(outpath, run_first);
+    if rc == 0 { let p: i64 = cli_print(cli_msg(cli_lang, str_ptr("test: ok\n"), str_ptr("porikkha: thik ache\n"), str_ptr("পরীক্ষা: ঠিক আছে\n"))); return 0; }
+    if rc == 42 { let p2: i64 = cli_print(cli_msg(cli_lang, str_ptr("test: ok (exit 42)\n"), str_ptr("porikkha: thik ache (exit 42)\n"), str_ptr("পরীক্ষা: ঠিক আছে (exit 42)\n"))); return 0; }
+    let p3: i64 = cli_eprint(cli_msg(cli_lang, str_ptr("test: FAILED\n"), str_ptr("porikkha: byartho\n"), str_ptr("পরীক্ষা: ব্যর্থ\n")));
+    return rc;
+  }
+  if cli_mode == 3 { let p4: i64 = cli_print(cli_msg(cli_lang, str_ptr("check: ok\n"), str_ptr("jachai: thik ache\n"), str_ptr("যাচাই: ঠিক আছে\n"))); return 0; }
+  return 0;
+}
+
+use targets;

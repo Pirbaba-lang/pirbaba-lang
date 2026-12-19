@@ -1,5 +1,5 @@
 [package]
 name = "pirbaba"
 version = "0.7.0"
-entry = "stage1/pirbabac1.prr"
+entry = "compiler/main.prr"
 output = "pirbaba"

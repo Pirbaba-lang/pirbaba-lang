@@ -1,0 +1,3125 @@
+// Pirbaba compiler module: registry (spliced by compiler/main.prr, in order).
+// ---- package registry: deps + lockfile + local registry ----
+// Manifest [dependencies] name = "^1.2.0" (caret default; also ~, =, >=,
+// >, <=, <, *) or name = { version = "1.0.0", path = "../foo" }.
+// Local registry layout: <registry>/<name>/<version>/ (immutable once
+// published) with src/lib.prr entry. Resolution picks the highest
+// version satisfying every requirement, one version per name, writes
+// pirbaba.lock with sha256 tree checksums, and fetches into vendor/.
+// `use <name>;` then resolves vendor/<name>/src/lib.prr in both
+// compilers. Registry path: --registry flag > manifest [registry]
+// path > PIRBABA_REGISTRY env > .pirbaba-registry. adds
+// plain-HTTP registry, HMAC signing and yank (see block below).
+// Buffer layout (8 MiB brk): manifest 0, lock 262144, tmp 524288,
+// content 786432 (4 MiB), dirent 4980736, paths 5046272 (6x4096),
+// chosen 5070848 (64x512), reqs 5103616 (256x256), filelist 5169152
+// (1024x256), xor_tab 5431296, and_tab 5496832, sha 5562368,
+// misc 5566464, stats 5570560 (qwords), env 5574656.
+unsafe fn reg_base() -> i64 {
+  let cell: i64 = runtime_cell(15);
+  let cur: i64 = load64(cell, 0);
+  if cur != 0 { return cur; }
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 12582912, 0, 0);
+  store64(cell, 0, base);
+  // byte xor/and tables for sha256 (no bitwise ops in the language)
+  let xt: i64 = base + 5431296;
+  let at: i64 = base + 5496832;
+  let mut a: i64 = 0;
+  while a < 256 {
+    let mut b: i64 = 0;
+    while b < 256 {
+      let mut x: i64 = 0;
+      let mut y: i64 = 0;
+      let mut bit: i64 = 1;
+      let mut aa: i64 = a;
+      let mut bb: i64 = b;
+      let mut k: i64 = 0;
+      while k < 8 {
+        let abit: i64 = aa % 2;
+        let bbit: i64 = bb % 2;
+        if abit != bbit { x = x + bit; }
+        if abit == 1 { if bbit == 1 { y = y + bit; } }
+        aa = aa / 2;
+        bb = bb / 2;
+        bit = bit * 2;
+        k = k + 1;
+      }
+      store8(xt, a * 256 + b, x);
+      store8(at, a * 256 + b, y);
+      b = b + 1;
+    }
+    a = a + 1;
+  }
+  return base;
+}
+unsafe fn reg_stats() -> i64 { return reg_base() + 5570560; }
+unsafe fn reg_lang() -> i64 { return load64(reg_stats(), 3); }
+unsafe fn reg_print(p: i64) -> i64 { return syscall(1, 1, p, cli_len(p)); }
+unsafe fn reg_eprint(p: i64) -> i64 { return syscall(1, 2, p, cli_len(p)); }
+unsafe fn reg_msg(en: i64, banglish: i64, bn: i64) -> i64 {
+  return reg_print(cli_msg(reg_lang(), en, banglish, bn));
+}
+unsafe fn reg_err(en: i64, banglish: i64, bn: i64) -> i64 {
+  let e: i64 = reg_eprint(cli_msg(reg_lang(), en, banglish, bn));
+  return 1;
+}
+unsafe fn reg_cpy(dst: i64, src: i64) -> i64 {
+  let mut i: i64 = 0;
+  while load8(src, i) != 0 { store8(dst, i, load8(src, i)); i = i + 1; }
+  store8(dst, i, 0);
+  return i;
+}
+unsafe fn reg_cpyn(dst: i64, src: i64, n: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < n { store8(dst, i, load8(src, i)); i = i + 1; }
+  store8(dst, n, 0);
+  return n;
+}
+unsafe fn reg_cat(dst: i64, src: i64) -> i64 {
+  let mut i: i64 = cli_len(dst);
+  let mut j: i64 = 0;
+  while load8(src, j) != 0 { store8(dst, i, load8(src, j)); i = i + 1; j = j + 1; }
+  store8(dst, i, 0);
+  return i;
+}
+unsafe fn reg_join(dst: i64, a: i64, b: i64) -> i64 {
+  let n: i64 = reg_cpy(dst, a);
+  if n > 0 {
+    if load8(dst, n - 1) != 47 { let c: i64 = reg_cat(dst, str_ptr("/")); }
+  }
+  if n == 0 { store8(dst, 0, 0); }
+  return reg_cat(dst, b);
+}
+unsafe fn reg_starts(p: i64, prefix: i64) -> i64 {
+  let mut i: i64 = 0;
+  while load8(prefix, i) != 0 {
+    if load8(p, i) != load8(prefix, i) { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn reg_strcmp(a: i64, b: i64) -> i64 {
+  let mut i: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let ca: i64 = load8(a, i);
+    let cb: i64 = load8(b, i);
+    if ca != cb {
+      if ca < cb { return 0 - 1; }
+      return 1;
+    }
+    if ca == 0 { go = 0; }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_mkdir_p(path: i64) -> i64 {
+  let buf: i64 = reg_base() + 5046272 + 20480;
+  let n: i64 = reg_cpy(buf, path);
+  let mut i: i64 = 1;
+  while i < n {
+    if load8(buf, i) == 47 {
+      store8(buf, i, 0);
+      let m: i64 = syscall(83, buf, 493, 0);
+      store8(buf, i, 47);
+    }
+    i = i + 1;
+  }
+  let m2: i64 = syscall(83, buf, 493, 0);
+  return 0;
+}
+unsafe fn reg_parent_mkdir(path: i64) -> i64 {
+  let buf: i64 = reg_base() + 5046272 + 20480;
+  let n: i64 = reg_cpy(buf, path);
+  let mut last: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < n {
+    if load8(buf, i) == 47 { last = i; }
+    i = i + 1;
+  }
+  if last > 0 {
+    store8(buf, last, 0);
+    let r: i64 = reg_mkdir_p(buf);
+  }
+  return 0;
+}
+unsafe fn reg_exists(path: i64) -> i64 {
+  let fd: i64 = syscall(2, path, 0, 0);
+  if fd < 0 { return 0; }
+  let c: i64 = syscall(3, fd, 0, 0);
+  return 1;
+}
+unsafe fn reg_is_dir(path: i64) -> i64 {
+  let fd: i64 = syscall(2, path, 0, 0);
+  if fd < 0 { return 0; }
+  let st: i64 = reg_base() + 5566464 + 3072;
+  let f: i64 = syscall(5, fd, st, 0);
+  let mode: i64 = load64(st, 3) % 65536;
+  let c: i64 = syscall(3, fd, 0, 0);
+  if mode / 4096 == 4 { return 1; }
+  return 0;
+}
+unsafe fn reg_write_file(path: i64, buf: i64, len: i64) -> i64 {
+  let pm: i64 = reg_parent_mkdir(path);
+  let fd: i64 = syscall(2, path, 577, 420);
+  if fd < 0 { return 0 - 1; }
+  let mut w: i64 = 0;
+  while w < len {
+    let got: i64 = syscall(1, fd, buf + w, len - w);
+    if got <= 0 { let c: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
+    w = w + got;
+  }
+  let c2: i64 = syscall(3, fd, 0, 0);
+  return 0;
+}
+unsafe fn reg_copy_file(src: i64, dst: i64) -> i64 {
+  let buf: i64 = reg_base() + 786432;
+  let len: i64 = cli_read(src, buf, 4194304);
+  if len < 0 { return 0 - 1; }
+  if len >= 4194304 { return 0 - 1; }
+  return reg_write_file(dst, buf, len);
+}
+// ---- sha256 (byte-table xor/and, arithmetic rotr) ----
+unsafe fn reg_xor32(a: i64, b: i64) -> i64 {
+  let xt: i64 = reg_base() + 5431296;
+  let mut r: i64 = 0;
+  let mut mul: i64 = 1;
+  let mut aa: i64 = a;
+  let mut bb: i64 = b;
+  let mut k: i64 = 0;
+  while k < 4 {
+    r = r + load8(xt, (aa % 256) * 256 + (bb % 256)) * mul;
+    aa = aa / 256;
+    bb = bb / 256;
+    mul = mul * 256;
+    k = k + 1;
+  }
+  return r;
+}
+unsafe fn reg_and32(a: i64, b: i64) -> i64 {
+  let at: i64 = reg_base() + 5496832;
+  let mut r: i64 = 0;
+  let mut mul: i64 = 1;
+  let mut aa: i64 = a;
+  let mut bb: i64 = b;
+  let mut k: i64 = 0;
+  while k < 4 {
+    r = r + load8(at, (aa % 256) * 256 + (bb % 256)) * mul;
+    aa = aa / 256;
+    bb = bb / 256;
+    mul = mul * 256;
+    k = k + 1;
+  }
+  return r;
+}
+unsafe fn reg_rotr(x: i64, n: i64) -> i64 {
+  // constant divisors for the rotations sha256 actually uses
+  if n == 2 { return x / 4 + (x % 4) * 1073741824; }
+  if n == 6 { return x / 64 + (x % 64) * 67108864; }
+  if n == 7 { return x / 128 + (x % 128) * 33554432; }
+  if n == 11 { return x / 2048 + (x % 2048) * 2097152; }
+  if n == 13 { return x / 8192 + (x % 8192) * 524288; }
+  if n == 17 { return x / 131072 + (x % 131072) * 32768; }
+  if n == 18 { return x / 262144 + (x % 262144) * 16384; }
+  if n == 19 { return x / 524288 + (x % 524288) * 8192; }
+  if n == 22 { return x / 4194304 + (x % 4194304) * 1024; }
+  if n == 25 { return x / 33554432 + (x % 33554432) * 128; }
+  let mut p: i64 = 1;
+  let mut i: i64 = 0;
+  while i < n { p = p * 2; i = i + 1; }
+  let mut q: i64 = 1;
+  let mut j: i64 = 0;
+  while j < 32 - n { q = q * 2; j = j + 1; }
+  return x / p + (x % p) * q;
+}
+unsafe fn reg_sha_block(ctx: i64, blk: i64) -> i64 {
+  let w: i64 = ctx + 256;
+  let mut i: i64 = 0;
+  while i < 16 {
+    let v: i64 = load8(blk, i * 4) * 16777216 + load8(blk, i * 4 + 1) * 65536 + load8(blk, i * 4 + 2) * 256 + load8(blk, i * 4 + 3);
+    store64(w, i, v);
+    i = i + 1;
+  }
+  while i < 64 {
+    let x: i64 = load64(w, i - 15);
+    let s0: i64 = reg_xor32(reg_xor32(reg_rotr(x, 7), reg_rotr(x, 18)), x / 8);
+    let y: i64 = load64(w, i - 2);
+    let s1: i64 = reg_xor32(reg_xor32(reg_rotr(y, 17), reg_rotr(y, 19)), y / 1024);
+    let v2: i64 = (load64(w, i - 16) + s0 + load64(w, i - 7) + s1) % 4294967296;
+    store64(w, i, v2);
+    i = i + 1;
+  }
+  let mut a: i64 = load64(ctx, 0);
+  let mut b: i64 = load64(ctx, 1);
+  let mut c: i64 = load64(ctx, 2);
+  let mut d: i64 = load64(ctx, 3);
+  let mut e: i64 = load64(ctx, 4);
+  let mut f: i64 = load64(ctx, 5);
+  let mut g2: i64 = load64(ctx, 6);
+  let mut h: i64 = load64(ctx, 7);
+  let mut t: i64 = 0;
+  while t < 64 {
+    let s1b: i64 = reg_xor32(reg_xor32(reg_rotr(e, 6), reg_rotr(e, 11)), reg_rotr(e, 25));
+    let ch: i64 = reg_xor32(reg_and32(e, f), reg_and32(4294967295 - e, g2));
+    let t1: i64 = (h + s1b + ch + load64(ctx + 1024, t) + load64(w, t)) % 4294967296;
+    let s0b: i64 = reg_xor32(reg_xor32(reg_rotr(a, 2), reg_rotr(a, 13)), reg_rotr(a, 22));
+    let maj: i64 = reg_xor32(reg_xor32(reg_and32(a, b), reg_and32(a, c)), reg_and32(b, c));
+    let t2: i64 = (s0b + maj) % 4294967296;
+    h = g2;
+    g2 = f;
+    f = e;
+    e = (d + t1) % 4294967296;
+    d = c;
+    c = b;
+    b = a;
+    a = (t1 + t2) % 4294967296;
+    t = t + 1;
+  }
+  store64(ctx, 0, (load64(ctx, 0) + a) % 4294967296);
+  store64(ctx, 1, (load64(ctx, 1) + b) % 4294967296);
+  store64(ctx, 2, (load64(ctx, 2) + c) % 4294967296);
+  store64(ctx, 3, (load64(ctx, 3) + d) % 4294967296);
+  store64(ctx, 4, (load64(ctx, 4) + e) % 4294967296);
+  store64(ctx, 5, (load64(ctx, 5) + f) % 4294967296);
+  store64(ctx, 6, (load64(ctx, 6) + g2) % 4294967296);
+  store64(ctx, 7, (load64(ctx, 7) + h) % 4294967296);
+  return 0;
+}
+unsafe fn reg_sha_init(ctx: i64) -> i64 {
+  store64(ctx, 0, 1779033703);
+  store64(ctx, 1, 3144134277);
+  store64(ctx, 2, 1013904242);
+  store64(ctx, 3, 2773480762);
+  store64(ctx, 4, 1359893119);
+  store64(ctx, 5, 2600822924);
+  store64(ctx, 6, 528734635);
+  store64(ctx, 7, 1541459225);
+  store64(ctx, 8, 0);
+  store64(ctx, 9, 0);
+  store64(ctx + 1024, 0, 1116352408);
+  store64(ctx + 1024, 1, 1899447441);
+  store64(ctx + 1024, 2, 3049323471);
+  store64(ctx + 1024, 3, 3921009573);
+  store64(ctx + 1024, 4, 961987163);
+  store64(ctx + 1024, 5, 1508970993);
+  store64(ctx + 1024, 6, 2453635748);
+  store64(ctx + 1024, 7, 2870763221);
+  store64(ctx + 1024, 8, 3624381080);
+  store64(ctx + 1024, 9, 310598401);
+  store64(ctx + 1024, 10, 607225278);
+  store64(ctx + 1024, 11, 1426881987);
+  store64(ctx + 1024, 12, 1925078388);
+  store64(ctx + 1024, 13, 2162078206);
+  store64(ctx + 1024, 14, 2614888103);
+  store64(ctx + 1024, 15, 3248222580);
+  store64(ctx + 1024, 16, 3835390401);
+  store64(ctx + 1024, 17, 4022224774);
+  store64(ctx + 1024, 18, 264347078);
+  store64(ctx + 1024, 19, 604807628);
+  store64(ctx + 1024, 20, 770255983);
+  store64(ctx + 1024, 21, 1249150122);
+  store64(ctx + 1024, 22, 1555081692);
+  store64(ctx + 1024, 23, 1996064986);
+  store64(ctx + 1024, 24, 2554220882);
+  store64(ctx + 1024, 25, 2821834349);
+  store64(ctx + 1024, 26, 2952996808);
+  store64(ctx + 1024, 27, 3210313671);
+  store64(ctx + 1024, 28, 3336571891);
+  store64(ctx + 1024, 29, 3584528711);
+  store64(ctx + 1024, 30, 113926993);
+  store64(ctx + 1024, 31, 338241895);
+  store64(ctx + 1024, 32, 666307205);
+  store64(ctx + 1024, 33, 773529912);
+  store64(ctx + 1024, 34, 1294757372);
+  store64(ctx + 1024, 35, 1396182291);
+  store64(ctx + 1024, 36, 1695183700);
+  store64(ctx + 1024, 37, 1986661051);
+  store64(ctx + 1024, 38, 2177026350);
+  store64(ctx + 1024, 39, 2456956037);
+  store64(ctx + 1024, 40, 2730485921);
+  store64(ctx + 1024, 41, 2820302411);
+  store64(ctx + 1024, 42, 3259730800);
+  store64(ctx + 1024, 43, 3345764771);
+  store64(ctx + 1024, 44, 3516065817);
+  store64(ctx + 1024, 45, 3600352804);
+  store64(ctx + 1024, 46, 4094571909);
+  store64(ctx + 1024, 47, 275423344);
+  store64(ctx + 1024, 48, 430227734);
+  store64(ctx + 1024, 49, 506948616);
+  store64(ctx + 1024, 50, 659060556);
+  store64(ctx + 1024, 51, 883997877);
+  store64(ctx + 1024, 52, 958139571);
+  store64(ctx + 1024, 53, 1322822218);
+  store64(ctx + 1024, 54, 1537002063);
+  store64(ctx + 1024, 55, 1747873779);
+  store64(ctx + 1024, 56, 1955562222);
+  store64(ctx + 1024, 57, 2024104815);
+  store64(ctx + 1024, 58, 2227730452);
+  store64(ctx + 1024, 59, 2361852424);
+  store64(ctx + 1024, 60, 2428436474);
+  store64(ctx + 1024, 61, 2756734187);
+  store64(ctx + 1024, 62, 3204031479);
+  store64(ctx + 1024, 63, 3329325298);
+  return 0;
+}
+unsafe fn reg_sha_update(ctx: i64, buf: i64, len: i64) -> i64 {
+  let blk: i64 = ctx + 128;
+  let mut buflen: i64 = load64(ctx, 8);
+  store64(ctx, 9, load64(ctx, 9) + len);
+  let mut i: i64 = 0;
+  if buflen == 0 {
+    // whole blocks straight from the input, no byte copy
+    while len - i >= 64 {
+      let r: i64 = reg_sha_block(ctx, buf + i);
+      i = i + 64;
+    }
+  }
+  while i < len {
+    store8(blk, buflen, load8(buf, i));
+    buflen = buflen + 1;
+    i = i + 1;
+    if buflen == 64 {
+      let r: i64 = reg_sha_block(ctx, blk);
+      buflen = 0;
+      while len - i >= 64 {
+        let r2: i64 = reg_sha_block(ctx, buf + i);
+        i = i + 64;
+      }
+    }
+  }
+  store64(ctx, 8, buflen);
+  return 0;
+}
+unsafe fn reg_sha_final(ctx: i64, out: i64) -> i64 {
+  let blk: i64 = ctx + 128;
+  let total: i64 = load64(ctx, 9);
+  let mut buflen: i64 = load64(ctx, 8);
+  store8(blk, buflen, 128);
+  buflen = buflen + 1;
+  if buflen > 56 {
+    while buflen < 64 { store8(blk, buflen, 0); buflen = buflen + 1; }
+    let r: i64 = reg_sha_block(ctx, blk);
+    buflen = 0;
+  }
+  while buflen < 56 { store8(blk, buflen, 0); buflen = buflen + 1; }
+  let bits: i64 = total * 8;
+  let mut i: i64 = 0;
+  while i < 8 {
+    let mut shift: i64 = 1;
+    let mut j: i64 = 0;
+    while j < (7 - i) * 8 { shift = shift * 2; j = j + 1; }
+    store8(blk, 56 + i, (bits / shift) % 256);
+    i = i + 1;
+  }
+  let r2: i64 = reg_sha_block(ctx, blk);
+  let hex: i64 = str_ptr("0123456789abcdef");
+  let mut n: i64 = 0;
+  let mut w2: i64 = 0;
+  while w2 < 8 {
+    let v: i64 = load64(ctx, w2);
+    let mut k: i64 = 0;
+    while k < 8 {
+      let mut shift2: i64 = 1;
+      let mut j2: i64 = 0;
+      while j2 < (7 - k) * 4 { shift2 = shift2 * 2; j2 = j2 + 1; }
+      store8(out, n, load8(hex, (v / shift2) % 16));
+      n = n + 1;
+      k = k + 1;
+    }
+    w2 = w2 + 1;
+  }
+  store8(out, n, 0);
+  return 0;
+}
+// ---- package tree walk (getdents64) ----
+unsafe fn reg_skip_name(name: i64) -> i64 {
+  if cli_eq(name, str_ptr(".")) == 1 { return 1; }
+  if cli_eq(name, str_ptr("..")) == 1 { return 1; }
+  if cli_eq(name, str_ptr("vendor")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".git")) == 1 { return 1; }
+  if cli_eq(name, str_ptr("dist")) == 1 { return 1; }
+  if cli_eq(name, str_ptr("pirbaba.lock")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".pirbaba-checksum")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".pirbaba-signature")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".pirbaba-yanked")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".pirbaba-owners")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".pirbaba-http-cache")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn reg_want_file(name: i64) -> i64 {
+  let n: i64 = cli_len(name);
+  if cli_eq(name, str_ptr("LICENSE")) == 1 { return 1; }
+  if n > 4 {
+    if reg_starts(name + n - 4, str_ptr(".prr")) == 1 { return 1; }
+    if reg_starts(name + n - 5, str_ptr(".toml")) == 1 { if n > 5 { return 1; } }
+  }
+  if n > 3 {
+    if reg_starts(name + n - 3, str_ptr(".md")) == 1 { return 1; }
+  }
+  if n > 4 {
+    if reg_starts(name + n - 4, str_ptr(".txt")) == 1 { return 1; }
+  }
+  return 0;
+}
+// collect relative paths under root into filelist; rel is prefix ("" or "src")
+unsafe fn reg_collect(root: i64, rel: i64, depth: i64) -> i64 {
+  if depth > 8 { return 0 - 1; }
+  let base: i64 = reg_base();
+  let dirpath: i64 = base + 5046272;
+  if cli_len(rel) == 0 { let c: i64 = reg_cpy(dirpath, root); }
+  if cli_len(rel) > 0 { let c2: i64 = reg_join(dirpath, root, rel); }
+  let fd: i64 = syscall(2, dirpath, 65536, 0);
+  if fd < 0 { return 0 - 1; }
+  let dents: i64 = base + 4980736 + depth * 8192;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let got: i64 = syscall(217, fd, dents, 8192);
+    if got <= 0 { go = 0; }
+    if go == 1 {
+      let mut off: i64 = 0;
+      while off < got {
+        let reclen: i64 = load8(dents, off + 16) + load8(dents, off + 17) * 256;
+        let dtype: i64 = load8(dents, off + 18);
+        let name: i64 = dents + off + 19;
+        if reg_skip_name(name) == 0 {
+          let childrel: i64 = base + 5046272 + 4096 + depth * 512;
+          if cli_len(rel) == 0 { let c3: i64 = reg_cpy(childrel, name); }
+          if cli_len(rel) > 0 { let c4: i64 = reg_join(childrel, rel, name); }
+          let childpath: i64 = base + 5046272 + 8192 + depth * 512;
+          let c5: i64 = reg_join(childpath, root, childrel);
+          let mut isdir: i64 = 0;
+          if dtype == 4 { isdir = 1; }
+          if dtype == 0 { isdir = reg_is_dir(childpath); }
+          if isdir == 1 {
+            let saved: i64 = base + 5046272 + 12288 + depth * 512;
+            let c6: i64 = reg_cpy(saved, childrel);
+            let r: i64 = reg_collect(root, saved, depth + 1);
+            if r < 0 { let cl: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
+          }
+          if isdir == 0 {
+            if reg_want_file(name) == 1 {
+              let cnt: i64 = load64(reg_stats(), 0);
+              if cnt >= 1024 { let cl2: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
+              let dst: i64 = base + 5169152 + cnt * 256;
+              let c7: i64 = reg_cpy(dst, childrel);
+              store64(reg_stats(), 0, cnt + 1);
+            }
+          }
+        }
+        off = off + reclen;
+      }
+    }
+  }
+  let cl3: i64 = syscall(3, fd, 0, 0);
+  return 0;
+}
+unsafe fn reg_sort_files() -> i64 {
+  let base: i64 = reg_base();
+  let cnt: i64 = load64(reg_stats(), 0);
+  let tmp: i64 = base + 5046272 + 16384;
+  let mut i: i64 = 0;
+  while i < cnt {
+    let mut j: i64 = 0;
+    while j + 1 < cnt - i {
+      let a: i64 = base + 5169152 + j * 256;
+      let b: i64 = base + 5169152 + (j + 1) * 256;
+      if reg_strcmp(a, b) > 0 {
+        let c: i64 = reg_cpy(tmp, a);
+        let c2: i64 = reg_cpy(a, b);
+        let c3: i64 = reg_cpy(b, tmp);
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_tree_checksum(root: i64, out: i64) -> i64 {
+  let base: i64 = reg_base();
+  store64(reg_stats(), 0, 0);
+  let r: i64 = reg_collect(root, str_ptr(""), 0);
+  if r < 0 { return 0 - 1; }
+  if load64(reg_stats(), 0) == 0 { return 0 - 1; }
+  let s: i64 = reg_sort_files();
+  let ctx: i64 = base + 5562368;
+  let i0: i64 = reg_sha_init(ctx);
+  let cnt: i64 = load64(reg_stats(), 0);
+  let mut i: i64 = 0;
+  while i < cnt {
+    let rel: i64 = base + 5169152 + i * 256;
+    let u: i64 = reg_sha_update(ctx, rel, cli_len(rel));
+    let u2: i64 = reg_sha_update(ctx, str_ptr("\n"), 1);
+    let path: i64 = base + 5046272 + 4096;
+    let j: i64 = reg_join(path, root, rel);
+    let buf: i64 = base + 786432;
+    let len: i64 = cli_read(path, buf, 4194304);
+    if len < 0 { return 0 - 1; }
+    if len >= 4194304 { return 0 - 1; }
+    let u3: i64 = reg_sha_update(ctx, buf, len);
+    let u4: i64 = reg_sha_update(ctx, str_ptr("\n"), 1);
+    i = i + 1;
+  }
+  let f: i64 = reg_sha_final(ctx, out);
+  return 0;
+}
+unsafe fn reg_copy_tree(srcroot: i64, dstroot: i64) -> i64 {
+  let base: i64 = reg_base();
+  store64(reg_stats(), 0, 0);
+  let r: i64 = reg_collect(srcroot, str_ptr(""), 0);
+  if r < 0 { return 0 - 1; }
+  if load64(reg_stats(), 0) == 0 { return 0 - 1; }
+  let s: i64 = reg_sort_files();
+  let cnt: i64 = load64(reg_stats(), 0);
+  let mut i: i64 = 0;
+  while i < cnt {
+    let rel: i64 = base + 5169152 + i * 256;
+    let sp: i64 = base + 5046272 + 4096;
+    let dp: i64 = base + 5046272 + 8192;
+    let j: i64 = reg_join(sp, srcroot, rel);
+    let j2: i64 = reg_join(dp, dstroot, rel);
+    let c: i64 = reg_copy_file(sp, dp);
+    if c < 0 { return 0 - 1; }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_remove_tree(path: i64, depth: i64) -> i64 {
+  if depth > 8 { return 0 - 1; }
+  if reg_is_dir(path) == 0 {
+    let u: i64 = syscall(87, path, 0, 0);
+    return 0;
+  }
+  let base: i64 = reg_base();
+  let fd: i64 = syscall(2, path, 65536, 0);
+  if fd < 0 { return 0; }
+  let dents: i64 = base + 4980736 + depth * 8192;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let got: i64 = syscall(217, fd, dents, 8192);
+    if got <= 0 { go = 0; }
+    if go == 1 {
+      let mut off: i64 = 0;
+      while off < got {
+        let reclen: i64 = load8(dents, off + 16) + load8(dents, off + 17) * 256;
+        let name: i64 = dents + off + 19;
+        if cli_eq(name, str_ptr(".")) == 0 {
+          if cli_eq(name, str_ptr("..")) == 0 {
+            let child: i64 = base + 5046272 + 4096 + depth * 512;
+            let j: i64 = reg_join(child, path, name);
+            let saved: i64 = base + 5046272 + 8192 + depth * 512;
+            let c: i64 = reg_cpy(saved, child);
+            let r: i64 = reg_remove_tree(saved, depth + 1);
+          }
+        }
+        off = off + reclen;
+      }
+    }
+  }
+  let cl: i64 = syscall(3, fd, 0, 0);
+  let rd: i64 = syscall(84, path, 0, 0);
+  return 0;
+}
+// ---- semver ----
+unsafe fn reg_parse_ver(p: i64, out: i64) -> i64 {
+  store64(out, 0, 0);
+  store64(out, 1, 0);
+  store64(out, 2, 0);
+  let mut i: i64 = 0;
+  let mut part: i64 = 0;
+  let mut val: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = load8(p, i);
+    if c == 0 { go = 0; }
+    if go == 1 {
+      if c >= 48 {
+        if c <= 57 {
+          val = val * 10 + (c - 48);
+          digits = digits + 1;
+          if val > 1000000 { return 0; }
+        }
+      }
+      if c == 46 {
+        if digits == 0 { return 0; }
+        if part >= 2 { return 0; }
+        store64(out, part, val);
+        part = part + 1;
+        val = 0;
+        digits = 0;
+      }
+      if c != 46 {
+        if c < 48 { return 0; }
+        if c > 57 { return 0; }
+      }
+      i = i + 1;
+    }
+  }
+  if digits == 0 { return 0; }
+  store64(out, part, val);
+  return 1;
+}
+unsafe fn reg_ver_cmp3(a: i64, b: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 3 {
+    if load64(a, i) < load64(b, i) { return 0 - 1; }
+    if load64(a, i) > load64(b, i) { return 1; }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_satisfies(req: i64, ver: i64) -> i64 {
+  let base: i64 = reg_base();
+  let vb: i64 = base + 5566464;
+  let rb: i64 = base + 5566464 + 64;
+  if reg_parse_ver(ver, vb) == 0 { return 0; }
+  let mut p: i64 = req;
+  while load8(p, 0) == 32 { p = p + 1; }
+  if cli_eq(p, str_ptr("*")) == 1 { return 1; }
+  let mut op: i64 = 0;
+  if load8(p, 0) == 94 { op = 1; p = p + 1; }
+  if load8(p, 0) == 126 { op = 2; p = p + 1; }
+  if load8(p, 0) == 61 { op = 3; p = p + 1; }
+  if load8(p, 0) == 62 {
+    op = 4;
+    p = p + 1;
+    if load8(p, 0) == 61 { op = 5; p = p + 1; }
+  }
+  if load8(p, 0) == 60 {
+    op = 6;
+    p = p + 1;
+    if load8(p, 0) == 61 { op = 7; p = p + 1; }
+  }
+  while load8(p, 0) == 32 { p = p + 1; }
+  if reg_parse_ver(p, rb) == 0 { return 0; }
+  let cmp: i64 = reg_ver_cmp3(vb, rb);
+  if op == 3 {
+    if cmp == 0 { return 1; }
+    return 0;
+  }
+  if op == 4 {
+    if cmp > 0 { return 1; }
+    return 0;
+  }
+  if op == 5 {
+    if cmp >= 0 { return 1; }
+    return 0;
+  }
+  if op == 6 {
+    if cmp < 0 { return 1; }
+    return 0;
+  }
+  if op == 7 {
+    if cmp <= 0 { return 1; }
+    return 0;
+  }
+  if cmp < 0 { return 0; }
+  if op == 2 {
+    if load64(vb, 0) != load64(rb, 0) { return 0; }
+    if load64(vb, 1) != load64(rb, 1) { return 0; }
+    return 1;
+  }
+  if load64(rb, 0) > 0 {
+    if load64(vb, 0) != load64(rb, 0) { return 0; }
+    return 1;
+  }
+  if load64(rb, 1) > 0 {
+    if load64(vb, 0) != 0 { return 0; }
+    if load64(vb, 1) != load64(rb, 1) { return 0; }
+    return 1;
+  }
+  if load64(vb, 0) != 0 { return 0; }
+  if load64(vb, 1) != 0 { return 0; }
+  if load64(vb, 2) != load64(rb, 2) { return 0; }
+  return 1;
+}
+unsafe fn reg_valid_name(p: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n == 0 { return 0; }
+  if n > 63 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 95 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if ok == 0 { return 0; }
+    i = i + 1;
+  }
+  let c0: i64 = load8(p, 0);
+  if c0 >= 97 { if c0 <= 122 { return 1; } }
+  if c0 >= 48 { if c0 <= 57 { return 1; } }
+  return 0;
+}
+// ---- manifest parse ----
+// out: name0/64 version64/32 entry96/128 regpath224/256 depcount qword at 480
+// add_reqs=1 appends [dependencies] to req table with from = package name
+unsafe fn reg_trim_span(buf: i64, start: i64, end: i64, dst: i64) -> i64 {
+  let mut a: i64 = start;
+  let mut b: i64 = end;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if a >= b { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(buf, a);
+      if c == 32 { a = a + 1; }
+      if c == 9 { a = a + 1; }
+      if c == 13 { a = a + 1; }
+      if c != 32 { if c != 9 { if c != 13 { go = 0; } } }
+    }
+  }
+  go = 1;
+  while go == 1 {
+    if b <= a { go = 0; }
+    if go == 1 {
+      let c2: i64 = load8(buf, b - 1);
+      if c2 == 32 { b = b - 1; }
+      if c2 == 9 { b = b - 1; }
+      if c2 == 13 { b = b - 1; }
+      if c2 != 32 { if c2 != 9 { if c2 != 13 { go = 0; } } }
+    }
+  }
+  return reg_cpyn(dst, buf + a, b - a);
+}
+unsafe fn reg_unquote(p: i64, dst: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n >= 2 {
+    if load8(p, 0) == 34 {
+      if load8(p, n - 1) == 34 { return reg_cpyn(dst, p + 1, n - 2); }
+    }
+  }
+  return reg_cpy(dst, p);
+}
+unsafe fn reg_add_req(name: i64, req: i64, from: i64) -> i64 {
+  let base: i64 = reg_base();
+  let cnt: i64 = load64(reg_stats(), 1);
+  let mut i: i64 = 0;
+  while i < cnt {
+    let e: i64 = base + 5103616 + i * 256;
+    if cli_eq(e, name) == 1 {
+      if cli_eq(e + 64, req) == 1 {
+        if cli_eq(e + 192, from) == 1 { return 0; }
+      }
+    }
+    i = i + 1;
+  }
+  if cnt >= 256 { return 0 - 1; }
+  let e2: i64 = base + 5103616 + cnt * 256;
+  let c: i64 = reg_cpy(e2, name);
+  let c2: i64 = reg_cpy(e2 + 64, req);
+  let c3: i64 = reg_cpy(e2 + 192, from);
+  store64(reg_stats(), 1, cnt + 1);
+  return 0;
+}
+unsafe fn reg_parse_manifest(path: i64, out: i64, add_reqs: i64) -> i64 {
+  let base: i64 = reg_base();
+  store8(out, 0, 0);
+  store8(out + 64, 0, 0);
+  store8(out + 96, 0, 0);
+  store8(out + 224, 0, 0);
+  store64(out, 60, 0);
+  let buf: i64 = base + 524288;
+  let len: i64 = cli_read(path, buf, 262144);
+  if len < 0 { return 0; }
+  if len >= 262144 { return 0 - 1; }
+  let section: i64 = base + 5566464 + 512;
+  store8(section, 0, 0);
+  let key: i64 = base + 5566464 + 640;
+  let val: i64 = base + 5566464 + 1024;
+  let mut i: i64 = 0;
+  while i < len {
+    let mut lend: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if lend >= len { go = 0; }
+      if go == 1 {
+        if load8(buf, lend) == 10 { go = 0; }
+        if go == 1 { lend = lend + 1; }
+      }
+    }
+    let line: i64 = base + 5566464 + 1536;
+    let ln: i64 = reg_trim_span(buf, i, lend, line);
+    if ln > 0 {
+      if load8(line, 0) != 35 {
+        if load8(line, 0) == 91 {
+          let mut close: i64 = 1;
+          let mut go2: i64 = 1;
+          while go2 == 1 {
+            if close >= ln { go2 = 0; }
+            if go2 == 1 {
+              if load8(line, close) == 93 { go2 = 0; }
+              if go2 == 1 { close = close + 1; }
+            }
+          }
+          let sn: i64 = reg_trim_span(line, 1, close, section);
+        }
+        if load8(line, 0) != 91 {
+          let mut eq: i64 = 0 - 1;
+          let mut k: i64 = 0;
+          let mut inq: i64 = 0;
+          while k < ln {
+            if load8(line, k) == 34 { inq = 1 - inq; }
+            if inq == 0 {
+              if load8(line, k) == 61 {
+                if eq < 0 { eq = k; }
+              }
+            }
+            k = k + 1;
+          }
+          if eq > 0 {
+            let kn: i64 = reg_trim_span(line, 0, eq, key);
+            let vn: i64 = reg_trim_span(line, eq + 1, ln, val);
+            if cli_eq(section, str_ptr("package")) == 1 {
+              if cli_eq(key, str_ptr("name")) == 1 { let u: i64 = reg_unquote(val, out); }
+              if cli_eq(key, str_ptr("version")) == 1 { let u2: i64 = reg_unquote(val, out + 64); }
+              if cli_eq(key, str_ptr("entry")) == 1 { let u3: i64 = reg_unquote(val, out + 96); }
+            }
+            if cli_eq(section, str_ptr("registry")) == 1 {
+              if cli_eq(key, str_ptr("path")) == 1 { let u4: i64 = reg_unquote(val, out + 224); }
+            }
+            if cli_eq(section, str_ptr("dependencies")) == 1 {
+              store64(out, 60, load64(out, 60) + 1);
+              if add_reqs == 1 {
+                let reqbuf: i64 = base + 5566464 + 2048;
+                if load8(val, 0) == 123 {
+                  let vpos: i64 = lsp_find(val, vn, str_ptr("path"));
+                  if vpos >= 0 {
+                    let raw: i64 = base + 5566464 + 2560;
+                    let q1: i64 = lsp_find(val + vpos, vn - vpos, str_ptr("\""));
+                    let q2: i64 = lsp_find(val + vpos + q1 + 1, vn - vpos - q1 - 1, str_ptr("\""));
+                    let cp: i64 = reg_cpyn(raw, val + vpos + q1 + 1, q2);
+                    let c1: i64 = reg_cpy(reqbuf, str_ptr("path:"));
+                    let c2: i64 = reg_cat(reqbuf, raw);
+                  }
+                  if vpos < 0 {
+                    let wpos: i64 = lsp_find(val, vn, str_ptr("version"));
+                    if wpos < 0 { return 0 - 1; }
+                    let raw2: i64 = base + 5566464 + 2560;
+                    let q3: i64 = lsp_find(val + wpos, vn - wpos, str_ptr("\""));
+                    let q4: i64 = lsp_find(val + wpos + q3 + 1, vn - wpos - q3 - 1, str_ptr("\""));
+                    let cp2: i64 = reg_cpyn(reqbuf, val + wpos + q3 + 1, q4);
+                  }
+                }
+                if load8(val, 0) != 123 {
+                  let u5: i64 = reg_unquote(val, reqbuf);
+                }
+                let from: i64 = base + 5566464 + 2944;
+                if cli_len(out) > 0 { let cf: i64 = reg_cpy(from, out); }
+                if cli_len(out) == 0 { let cf2: i64 = reg_cpy(from, str_ptr("root")); }
+                let ar: i64 = reg_add_req(key, reqbuf, from);
+                if ar < 0 { return 0 - 1; }
+              }
+            }
+          }
+        }
+      }
+    }
+    i = lend + 1;
+  }
+  return 1;
+}
+// ---- registry path / resolution / lock / fetch ----
+unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  if cli_len(manifest_reg) > 0 { return reg_cpy(dst, manifest_reg); }
+  let base: i64 = reg_base();
+  let env: i64 = base + 5574656 + 131072;
+  let len: i64 = cli_read(str_ptr("/proc/self/environ"), env, 262144);
+  if len > 0 {
+    let pat: i64 = str_ptr("PIRBABA_REGISTRY=");
+    let plen: i64 = cli_len(pat);
+    let mut i: i64 = 0;
+    while i + plen < len {
+      let mut ok: i64 = 1;
+      if i > 0 { if load8(env, i - 1) != 0 { ok = 0; } }
+      let mut j: i64 = 0;
+      while j < plen {
+        if load8(env, i + j) != load8(pat, j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 {
+        let mut n: i64 = 0;
+        let mut go: i64 = 1;
+        while go == 1 {
+          let c: i64 = load8(env, i + plen + n);
+          if c == 0 { go = 0; }
+          if go == 1 {
+            store8(dst, n, c);
+            n = n + 1;
+          }
+        }
+        store8(dst, n, 0);
+        if n > 0 { return n; }
+      }
+      i = i + 1;
+    }
+  }
+  return reg_cpy(dst, str_ptr(".pirbaba-registry"));
+}
+// ---- registry network/signing/yank, https/auth/owners ----
+// Registry may be http://<ipv4|localhost>[:port][/prefix] (plain HTTP,
+// raw TCP, no DNS) or https://<host>[:port][/prefix] (native
+// TLS 1.3 client in std/tls.prr, certificate + hostname
+// verification always on, DNS A via resolv.conf; token only in the
+// Authorization header inside TLS, never argv/logs;
+// PIRBABA_REGISTRY_CA overrides the system CA bundle for private
+// CAs, still verified). Not crates.io. Endpoints under prefix:
+//   GET  /index/<name> -> "<ver> <yanked> <checksum|-> <sig|->" lines
+//   GET  /packages/<name>/<ver>/meta -> checksum=/signature=/yanked=
+//   GET  /packages/<name>/<ver>/files -> relative path lines
+//   GET  /packages/<name>/<ver>/files/<rel> -> file bytes
+//   PUT  /packages/<name>/<ver>/meta (409 if version claimed)
+//   PUT  /packages/<name>/<ver>/files/<rel> -> file bytes
+//   PUT  /packages/<name>/<ver>/complete (publish commit marker;
+//        meta/index/files are 404 until complete)
+//   PUT  /packages/<name>/<ver>/yank body "1\n" or "0\n"
+// GET|PUT /owners/<name> -> owner usernames, one per line
+// Auth: bearer token from --token|--gopon_chinho|--টোকেন or
+// PIRBABA_REGISTRY_TOKEN, identity from --user|--byaboharkari|
+// --ব্যবহারকারী or PIRBABA_REGISTRY_USER; sent as Authorization:
+// Bearer + X-Pirbaba-User on HTTP(S) requests (plain HTTP = cleartext,
+// warned). Owners: per-package list, local file
+// <registry>/<name>/.pirbaba-owners, HTTP(S) /owners/<name>, meta
+// owners= field, version-dir .pirbaba-owners snapshot. First publish
+// with a user claims an unclaimed package; publish/yank/owners edits
+// by a non-owner are refused client-side and must also be refused by
+// the server (401/403 surfaced). Local-directory enforcement is
+// cooperative only (filesystem access is the real boundary there).
+// No user + no owners recorded = legacy unauthenticated behaviour.
+// Servers must send Content-Length (no chunked encoding). HTTP
+// packages download into .pirbaba-http-cache/<name>/<ver>/ staging,
+// then the resolve/lock/fetch/checksum path runs unchanged.
+// Signing: HMAC-SHA256(key, "pirbaba-package-v1\n<name>\n<ver>\n
+// <checksum-hex>\n"), key from --sign-key|--shakkhor_chabi|
+// --স্বাক্ষর_চাবি or PIRBABA_SIGNING_KEY. Local metadata files
+// .pirbaba-signature/.pirbaba-yanked sit beside the package tree
+// (excluded from checksum/copy). Yanked versions are excluded from
+// new resolution; an existing lock still fetches them.
+// stats: 4 http body off, 5 http body len, 7 registry ptr,
+// 8 sign-key flag ptr, 9 token flag ptr, 10 last http status,
+// 11 last tls error class (60 cert verify, 77 CA unreadable),
+// 14 add-owner ptr, 15 remove-owner ptr.
+unsafe fn reg_env(pat: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  let env: i64 = base + 5574656 + 131072;
+  let len: i64 = cli_read(str_ptr("/proc/self/environ"), env, 262144);
+  store8(dst, 0, 0);
+  if len <= 0 { return 0; }
+  let plen: i64 = cli_len(pat);
+  let mut i: i64 = 0;
+  while i + plen < len {
+    let mut ok: i64 = 1;
+    if i > 0 { if load8(env, i - 1) != 0 { ok = 0; } }
+    let mut j: i64 = 0;
+    while j < plen {
+      if load8(env, i + j) != load8(pat, j) { ok = 0; }
+      j = j + 1;
+    }
+    if ok == 1 {
+      let mut n: i64 = 0;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if i + plen + n >= len { go = 0; }
+        if go == 1 {
+          let c: i64 = load8(env, i + plen + n);
+          if c == 0 { go = 0; }
+          if go == 1 { store8(dst, n, c); n = n + 1; }
+        }
+      }
+      store8(dst, n, 0);
+      return n;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_sign_key(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 8);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_SIGNING_KEY="), dst);
+}
+unsafe fn reg_is_http(p: i64) -> i64 {
+  return reg_starts(p, str_ptr("http://"));
+}
+unsafe fn reg_is_https(p: i64) -> i64 {
+  return reg_starts(p, str_ptr("https://"));
+}
+unsafe fn reg_is_remote(p: i64) -> i64 {
+  if reg_is_http(p) == 1 { return 1; }
+  return reg_is_https(p);
+}
+// auth token: --token flag (stats 9) > PIRBABA_REGISTRY_TOKEN env.
+// Caller buffer >= 1024. Never printed, never in argv or URLs.
+unsafe fn reg_token(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 9);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_REGISTRY_TOKEN="), dst);
+}
+// registry identity: --user flag (stats 13) > PIRBABA_REGISTRY_USER.
+unsafe fn reg_user(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 13);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_REGISTRY_USER="), dst);
+}
+// token charset: no space/quote/backslash/CR/LF (header
+// injection impossible), 1..512 chars.
+unsafe fn reg_valid_token(p: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n == 0 { return 0; }
+  if n > 512 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 65 { if c <= 90 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 46 { ok = 1; }
+    if c == 95 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 126 { ok = 1; }
+    if c == 43 { ok = 1; }
+    if c == 47 { ok = 1; }
+    if c == 61 { ok = 1; }
+    if ok == 0 { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+// username charset: same shape as a package name plus dot.
+unsafe fn reg_valid_user(p: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n == 0 { return 0; }
+  if n > 63 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 95 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 46 { ok = 1; }
+    if ok == 0 { return 0; }
+    i = i + 1;
+  }
+  let c0: i64 = load8(p, 0);
+  if c0 >= 97 { if c0 <= 122 { return 1; } }
+  if c0 >= 48 { if c0 <= 57 { return 1; } }
+  return 0;
+}
+// https URL shape: https://host[:port][/prefix], host/prefix in a
+// safe charset, no userinfo/query/fragment (token never in URL).
+unsafe fn reg_valid_https_url(p: i64) -> i64 {
+  if reg_is_https(p) == 0 { return 0; }
+  let n: i64 = cli_len(p);
+  if n <= 8 { return 0; }
+  if n > 1024 { return 0; }
+  let mut hostchars: i64 = 0;
+  let mut i: i64 = 8;
+  let mut inprefix: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 65 { if c <= 90 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 46 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 95 { if inprefix == 1 { ok = 1; } }
+    if c == 126 { if inprefix == 1 { ok = 1; } }
+    if c == 58 { if inprefix == 0 { ok = 1; } }
+    if c == 47 { ok = 1; inprefix = 1; }
+    if ok == 0 { return 0; }
+    if inprefix == 0 { if c != 58 { hostchars = hostchars + 1; } }
+    i = i + 1;
+  }
+  if hostchars == 0 { return 0; }
+  return 1;
+}
+unsafe fn reg_check_registry(regpath: i64) -> i64 {
+  store64(reg_stats(), 7, regpath);
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 60000;
+  let tlen: i64 = reg_token(tok);
+  if tlen > 0 {
+    if reg_valid_token(tok) == 0 {
+      return reg_err(str_ptr("error: invalid registry token (allowed: letters, digits, . _ - ~ + / =)\n"), str_ptr("bhul: registry token thik na (cholbe: okkhor, onko, . _ - ~ + / =)\n"), str_ptr("ভুল: রেজিস্ট্রি টোকেন ঠিক না (চলবে: অক্ষর, অঙ্ক, . _ - ~ + / =)\n"));
+    }
+  }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen > 0 {
+    if reg_valid_user(usr) == 0 {
+      return reg_err(str_ptr("error: invalid registry user name\n"), str_ptr("bhul: registry byaboharkarir naam thik na\n"), str_ptr("ভুল: রেজিস্ট্রি ব্যবহারকারীর নাম ঠিক না\n"));
+    }
+  }
+  if reg_is_https(regpath) == 1 {
+    if reg_valid_https_url(regpath) == 0 {
+      return reg_err(str_ptr("error: invalid https registry url (want https://host[:port][/prefix], no userinfo/query)\n"), str_ptr("bhul: https registry url thik na (chai https://host[:port][/prefix], userinfo/query na)\n"), str_ptr("ভুল: https রেজিস্ট্রি url ঠিক না (চাই https://host[:port][/prefix], userinfo/query না)\n"));
+    }
+    return 0;
+  }
+  if reg_is_http(regpath) == 1 {
+    if tlen > 0 {
+      if load64(reg_stats(), 12) == 0 {
+        store64(reg_stats(), 12, 1);
+        let w: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("warning: registry token sent over plain http (cleartext); use https\n"), str_ptr("sabdhan: registry token plain http-te jachhe (porishkar lekha); https byabohar koro\n"), str_ptr("সাবধান: রেজিস্ট্রি টোকেন plain http-তে যাচ্ছে (পরিষ্কার লেখা); https ব্যবহার করো\n")));
+      }
+    }
+    return 0;
+  }
+  let mut i: i64 = 0;
+  while load8(regpath, i) != 0 {
+    if load8(regpath, i) == 58 {
+      if load8(regpath, i + 1) == 47 {
+        if load8(regpath, i + 2) == 47 {
+          return reg_err(str_ptr("error: unsupported registry url scheme (want http:// or https://)\n"), str_ptr("bhul: registry url scheme chole na (chai http:// ba https://)\n"), str_ptr("ভুল: রেজিস্ট্রি url scheme চলে না (চাই http:// বা https://)\n"));
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_itoa(n: i64, dst: i64) -> i64 {
+  if n == 0 { store8(dst, 0, 48); store8(dst, 1, 0); return 1; }
+  let mut tmp: i64 = reg_base() + 5574656 + 56900;
+  let mut m: i64 = n;
+  let mut k: i64 = 0;
+  while m > 0 { store8(tmp, k, 48 + m % 10); m = m / 10; k = k + 1; }
+  let mut i: i64 = 0;
+  while i < k { store8(dst, i, load8(tmp, k - 1 - i)); i = i + 1; }
+  store8(dst, k, 0);
+  return k;
+}
+unsafe fn reg_hexval(c: i64) -> i64 {
+  if c >= 48 { if c <= 57 { return c - 48; } }
+  if c >= 97 { if c <= 102 { return c - 87; } }
+  if c >= 65 { if c <= 70 { return c - 55; } }
+  return 0 - 1;
+}
+unsafe fn reg_sha256_hex(buf: i64, len: i64, out: i64) -> i64 {
+  let ctx: i64 = reg_base() + 5562368;
+  let i0: i64 = reg_sha_init(ctx);
+  let u: i64 = reg_sha_update(ctx, buf, len);
+  return reg_sha_final(ctx, out);
+}
+unsafe fn reg_hmac_hex(key: i64, msg: i64, out: i64) -> i64 {
+  let base: i64 = reg_base();
+  let xt: i64 = base + 5431296;
+  let kblock: i64 = base + 5574656 + 55500;
+  let mut i: i64 = 0;
+  while i < 64 { store8(kblock, i, 0); i = i + 1; }
+  let klen: i64 = cli_len(key);
+  if klen > 64 {
+    let hex: i64 = base + 5574656 + 56400;
+    let h: i64 = reg_sha256_hex(key, klen, hex);
+    let mut j: i64 = 0;
+    while j < 32 {
+      store8(kblock, j, reg_hexval(load8(hex, j * 2)) * 16 + reg_hexval(load8(hex, j * 2 + 1)));
+      j = j + 1;
+    }
+  }
+  if klen <= 64 {
+    let mut j2: i64 = 0;
+    while j2 < klen { store8(kblock, j2, load8(key, j2)); j2 = j2 + 1; }
+  }
+  let ipad: i64 = base + 5574656 + 55600;
+  let opad: i64 = base + 5574656 + 55700;
+  i = 0;
+  while i < 64 {
+    store8(ipad, i, load8(xt, load8(kblock, i) * 256 + 54));
+    store8(opad, i, load8(xt, load8(kblock, i) * 256 + 92));
+    i = i + 1;
+  }
+  let ctx: i64 = base + 5562368;
+  let i1: i64 = reg_sha_init(ctx);
+  let u1: i64 = reg_sha_update(ctx, ipad, 64);
+  let u2: i64 = reg_sha_update(ctx, msg, cli_len(msg));
+  let hex2: i64 = base + 5574656 + 56400;
+  let f1: i64 = reg_sha_final(ctx, hex2);
+  let digest: i64 = base + 5574656 + 56500;
+  let mut j3: i64 = 0;
+  while j3 < 32 {
+    store8(digest, j3, reg_hexval(load8(hex2, j3 * 2)) * 16 + reg_hexval(load8(hex2, j3 * 2 + 1)));
+    j3 = j3 + 1;
+  }
+  let i2: i64 = reg_sha_init(ctx);
+  let u3: i64 = reg_sha_update(ctx, opad, 64);
+  let u4: i64 = reg_sha_update(ctx, digest, 32);
+  return reg_sha_final(ctx, out);
+}
+unsafe fn reg_sig_for(name: i64, ver: i64, checksumhex: i64, key: i64, out: i64) -> i64 {
+  let msg: i64 = reg_base() + 5574656 + 55800;
+  let c1: i64 = reg_cpy(msg, str_ptr("pirbaba-package-v1\n"));
+  let c2: i64 = reg_cat(msg, name);
+  let c3: i64 = reg_cat(msg, str_ptr("\n"));
+  let c4: i64 = reg_cat(msg, ver);
+  let c5: i64 = reg_cat(msg, str_ptr("\n"));
+  let c6: i64 = reg_cat(msg, checksumhex);
+  let c7: i64 = reg_cat(msg, str_ptr("\n"));
+  return reg_hmac_hex(key, msg, out);
+}
+unsafe fn reg_read_sig(src: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  store8(dst, 0, 0);
+  let path: i64 = base + 5046272 + 16384;
+  let j: i64 = reg_join(path, src, str_ptr(".pirbaba-signature"));
+  let buf: i64 = base + 5574656 + 55200;
+  let len: i64 = cli_read(path, buf, 256);
+  if len <= 0 { return 0; }
+  let mut n: i64 = len;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if n <= 0 { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(buf, n - 1);
+      if c == 10 { n = n - 1; }
+      if c == 13 { n = n - 1; }
+      if c == 32 { n = n - 1; }
+      if c != 10 { if c != 13 { if c != 32 { go = 0; } } }
+    }
+  }
+  store8(buf, n, 0);
+  if reg_starts(buf, str_ptr("hmac-sha256:")) == 1 {
+    let c2: i64 = reg_cpy(dst, buf + 12);
+  }
+  if reg_starts(buf, str_ptr("hmac-sha256:")) == 0 {
+    let c3: i64 = reg_cpy(dst, buf);
+  }
+  if cli_len(dst) > 0 { return 1; }
+  return 0;
+}
+// mode: 0 report+strict, 1 quiet+lenient (vendor fresh), 2 quiet+strict.
+// Strict: missing signature against a signed lock is an error.
+unsafe fn reg_verify_sig(name: i64, ver: i64, checksumhex: i64, src: i64, locksig: i64, mode: i64) -> i64 {
+  let mut report: i64 = 0;
+  let mut strict: i64 = 1;
+  if mode == 0 { report = 1; }
+  if mode == 1 { strict = 0; }
+  let base: i64 = reg_base();
+  let srcsig: i64 = base + 5574656 + 53300;
+  let has: i64 = reg_read_sig(src, srcsig);
+  if cli_len(locksig) > 0 {
+    if has == 0 {
+      if strict == 1 {
+        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: signature missing for "), str_ptr("bhul: shakkhor nai: "), str_ptr("ভুল: স্বাক্ষর নেই: ")));
+        let e2: i64 = reg_eprint(name);
+        let e3: i64 = reg_eprint(str_ptr("\n"));
+        return 1;
+      }
+    }
+    if has == 1 {
+      if cli_eq(srcsig, locksig) == 0 {
+        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: signature mismatch for "), str_ptr("bhul: shakkhor mileni: "), str_ptr("ভুল: স্বাক্ষর মেলেনি: ")));
+        let e2: i64 = reg_eprint(name);
+        let e3: i64 = reg_eprint(str_ptr("\n"));
+        return 1;
+      }
+    }
+  }
+  let mut sig: i64 = srcsig;
+  if has == 0 { sig = locksig; }
+  if cli_len(sig) == 0 {
+    if report == 1 {
+      let m1: i64 = reg_msg(str_ptr("note: unsigned package "), str_ptr("note: shakkhor-chhara package "), str_ptr("নোট: স্বাক্ষর-ছাড়া প্যাকেজ "));
+      let m2: i64 = reg_print(name);
+      let m3: i64 = reg_msg(str_ptr(" (no signature metadata)\n"), str_ptr(" (shakkhor metadata nai)\n"), str_ptr(" (স্বাক্ষর মেটাডেটা নেই)\n"));
+    }
+    return 0;
+  }
+  let key: i64 = base + 5574656 + 48000;
+  let klen: i64 = reg_sign_key(key);
+  if klen == 0 {
+    if report == 1 {
+      let m1: i64 = reg_msg(str_ptr("note: signed package "), str_ptr("note: shakkhor-kora package "), str_ptr("নোট: স্বাক্ষর-করা প্যাকেজ "));
+      let m2: i64 = reg_print(name);
+      let m3: i64 = reg_msg(str_ptr(" (unverified: no signing key)\n"), str_ptr(" (jachai hoyni: chabi nai)\n"), str_ptr(" (যাচাই হয়নি: চাবি নেই)\n"));
+    }
+    return 0;
+  }
+  let expected: i64 = base + 5574656 + 56600;
+  let s: i64 = reg_sig_for(name, ver, checksumhex, key, expected);
+  if cli_eq(expected, sig) == 0 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: signature verification failed for "), str_ptr("bhul: shakkhor jachai byartho: "), str_ptr("ভুল: স্বাক্ষর যাচাই ব্যর্থ: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (tampered or wrong key)\n"), str_ptr(" (bodlano ba bhul chabi)\n"), str_ptr(" (বদলানো বা ভুল চাবি)\n")));
+    return 1;
+  }
+  if report == 1 {
+    let m1: i64 = reg_msg(str_ptr("signature verified "), str_ptr("shakkhor jachai holo "), str_ptr("স্বাক্ষর যাচাই হলো "));
+    let m2: i64 = reg_print(name);
+    let m3: i64 = reg_print(str_ptr(" "));
+    let m4: i64 = reg_print(ver);
+    let m5: i64 = reg_print(str_ptr("\n"));
+  }
+  return 0;
+}
+unsafe fn reg_yanked_local(dest: i64) -> i64 {
+  let base: i64 = reg_base();
+  let path: i64 = base + 5574656 + 51600;
+  let j: i64 = reg_join(path, dest, str_ptr(".pirbaba-yanked"));
+  let buf: i64 = base + 5574656 + 55200;
+  let len: i64 = cli_read(path, buf, 64);
+  if len <= 0 { return 0; }
+  if load8(buf, 0) == 49 { return 1; }
+  return 0;
+}
+unsafe fn reg_safe_rel(p: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n == 0 { return 0; }
+  if n > 400 { return 0; }
+  if load8(p, 0) == 47 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 65 { if c <= 90 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 46 { ok = 1; }
+    if c == 95 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 47 { ok = 1; }
+    if ok == 0 { return 0; }
+    if c == 47 {
+      if i + 1 < n { if load8(p, i + 1) == 47 { return 0; } }
+    }
+    if c == 46 {
+      if i + 1 < n {
+        if load8(p, i + 1) == 46 {
+          let mut bad: i64 = 0;
+          if i == 0 { bad = 1; }
+          if i > 0 { if load8(p, i - 1) == 47 { bad = 1; } }
+          if bad == 1 {
+            if i + 2 >= n { return 0; }
+            if load8(p, i + 2) == 47 { return 0; }
+          }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return 1;
+}
+// parse http://host[:port][/prefix]; ip bytes at misc+7000, prefix
+// copied to prefixdst; returns port or -1 (no DNS: localhost/dotted)
+unsafe fn reg_http_parse(url: i64, prefixdst: i64) -> i64 {
+  let base: i64 = reg_base();
+  let ip: i64 = base + 5574656 + 56800;
+  if reg_is_http(url) == 0 { return 0 - 1; }
+  let p: i64 = url + 7;
+  let mut hend: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = load8(p, hend);
+    if c == 0 { go = 0; }
+    if c == 58 { go = 0; }
+    if c == 47 { go = 0; }
+    if go == 1 { hend = hend + 1; }
+  }
+  if hend == 0 { return 0 - 1; }
+  let host: i64 = base + 5574656 + 57000;
+  let hc: i64 = reg_cpyn(host, p, hend);
+  if cli_eq(host, str_ptr("localhost")) == 1 {
+    store8(ip, 0, 127); store8(ip, 1, 0); store8(ip, 2, 0); store8(ip, 3, 1);
+  }
+  if cli_eq(host, str_ptr("localhost")) == 0 {
+    let mut part: i64 = 0;
+    let mut val: i64 = 0;
+    let mut digits: i64 = 0;
+    let mut i: i64 = 0;
+    let mut bad: i64 = 0;
+    while i <= hend {
+      let c: i64 = load8(host, i);
+      if c >= 48 { if c <= 57 { val = val * 10 + c - 48; digits = digits + 1; } }
+      if c == 46 {
+        if digits == 0 { bad = 1; }
+        if val > 255 { bad = 1; }
+        if part > 3 { bad = 1; }
+        if bad == 0 { store8(ip, part, val); }
+        part = part + 1; val = 0; digits = 0;
+      }
+      if c == 0 {
+        if digits == 0 { bad = 1; }
+        if val > 255 { bad = 1; }
+        if part != 3 { bad = 1; }
+        if bad == 0 { store8(ip, part, val); }
+      }
+      if c != 46 {
+        if c != 0 {
+          if c < 48 { bad = 1; }
+          if c > 57 { bad = 1; }
+        }
+      }
+      i = i + 1;
+    }
+    if bad == 1 { return 0 - 1; }
+  }
+  let mut port: i64 = 80;
+  let mut rest: i64 = p + hend;
+  if load8(rest, 0) == 58 {
+    rest = rest + 1;
+    port = 0;
+    let mut digits2: i64 = 0;
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      let c: i64 = load8(rest, 0);
+      if c >= 48 { if c <= 57 { port = port * 10 + c - 48; digits2 = digits2 + 1; rest = rest + 1; } }
+      if c < 48 { go2 = 0; }
+      if c > 57 { go2 = 0; }
+    }
+    if digits2 == 0 { return 0 - 1; }
+    if port <= 0 { return 0 - 1; }
+    if port > 65535 { return 0 - 1; }
+  }
+  let pc: i64 = reg_cpy(prefixdst, rest);
+  let plen: i64 = cli_len(prefixdst);
+  if plen > 0 {
+    if load8(prefixdst, plen - 1) == 47 { store8(prefixdst, plen - 1, 0); }
+  }
+  return port;
+}
+// raw TCP HTTP/1.1 request; body (may be 0) sent as-is, response in
+// content buffer, body at +stats4 len stats5. Returns status or -1.
+unsafe fn reg_cat_crlf(dst: i64) -> i64 {
+  let n: i64 = cli_len(dst);
+  store8(dst, n, 13);
+  store8(dst, n + 1, 10);
+  store8(dst, n + 2, 0);
+  return n + 2;
+}
+// https transport via native TLS 1.3 (std/tls.prr):
+// certificate + hostname verification always on (system CA bundle
+// or PIRBABA_REGISTRY_CA), DNS A via resolv.conf, no redirects.
+// Token/user only in headers inside TLS. Returns HTTP status, or
+// -1 with stats 11 = 60 (certificate verification failed) / 77
+// (CA bundle unreadable) / 0 (other transport failure).
+decl unsafe fn reg_parse_response(total: i64) -> i64;
+unsafe fn reg_tls_arena() -> i64 {
+  let cell: i64 = runtime_cell(13);
+  let cur: i64 = load64(cell, 0);
+  if cur != 0 { return cur; }
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 2621440, 0, 0);
+  if r != base + 2621440 { return 0; }
+  store64(cell, 0, base);
+  return base;
+}
+// Parse https://host[:port][/prefix]; host to env+82000, prefix to
+// prefixdst. Returns port or -1.
+unsafe fn reg_https_parse(url: i64, prefixdst: i64) -> i64 {
+  let base: i64 = reg_base();
+  if reg_is_https(url) == 0 { return 0 - 1; }
+  let p: i64 = url + 8;
+  let mut hend: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = load8(p, hend);
+    if c == 0 { go = 0; }
+    if c == 58 { go = 0; }
+    if c == 47 { go = 0; }
+    if go == 1 { hend = hend + 1; }
+  }
+  if hend == 0 { return 0 - 1; }
+  if hend > 253 { return 0 - 1; }
+  let host: i64 = base + 5574656 + 82000;
+  let hc: i64 = reg_cpyn(host, p, hend);
+  let mut port: i64 = 443;
+  let mut rest: i64 = p + hend;
+  if load8(rest, 0) == 58 {
+    rest = rest + 1;
+    port = 0;
+    let mut digits: i64 = 0;
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      let c2: i64 = load8(rest, 0);
+      if c2 >= 48 {
+        if c2 <= 57 {
+          port = port * 10 + c2 - 48;
+          digits = digits + 1;
+          rest = rest + 1;
+        }
+      }
+      if c2 < 48 { go2 = 0; }
+      if c2 > 57 { go2 = 0; }
+    }
+    if digits == 0 { return 0 - 1; }
+    if port <= 0 { return 0 - 1; }
+    if port > 65535 { return 0 - 1; }
+  }
+  let pc: i64 = reg_cpy(prefixdst, rest);
+  let plen: i64 = cli_len(prefixdst);
+  if plen > 0 {
+    if load8(prefixdst, plen - 1) == 47 { store8(prefixdst, plen - 1, 0); }
+  }
+  return port;
+}
+unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
+  let base: i64 = reg_base();
+  store64(reg_stats(), 11, 0);
+  let prefix: i64 = base + 5574656 + 50720;
+  let port: i64 = reg_https_parse(regpath, prefix);
+  if port < 0 { return 0 - 1; }
+  let host: i64 = base + 5574656 + 82000;
+  let arena: i64 = reg_tls_arena();
+  if arena == 0 { return 0 - 1; }
+  let ctx: i64 = arena;
+  let ca: i64 = arena + 1343488;
+  let capath: i64 = base + 5574656 + 74752;
+  let calen_env: i64 = reg_env(str_ptr("PIRBABA_REGISTRY_CA="), capath);
+  let mut calen: i64 = 0 - 1;
+  if calen_env > 0 {
+    calen = cli_read(capath, ca, 1048576);
+    if calen < 1 {
+      store64(reg_stats(), 11, 77);
+      return 0 - 1;
+    }
+  }
+  if calen_env == 0 {
+    calen = cli_read(str_ptr("/etc/ssl/certs/ca-certificates.crt"), ca, 1048576);
+    if calen < 1 { calen = cli_read(str_ptr("/etc/pki/tls/certs/ca-bundle.crt"), ca, 1048576); }
+    if calen < 1 { calen = cli_read(str_ptr("/etc/ssl/cert.pem"), ca, 1048576); }
+    if calen < 1 {
+      store64(reg_stats(), 11, 77);
+      return 0 - 1;
+    }
+  }
+  let fd: i64 = tls_core_https_connect(ctx, host, cli_len(host), port, ca, calen);
+  if fd < 0 {
+    let te: i64 = tls_core_error(ctx);
+    if te == 16 { store64(reg_stats(), 11, 60); }
+    if te == 17 { store64(reg_stats(), 11, 60); }
+    if te == 18 { store64(reg_stats(), 11, 60); }
+    return 0 - 1;
+  }
+  let hdr: i64 = base + 524288;
+  let h1: i64 = reg_cpy(hdr, method);
+  let h2: i64 = reg_cat(hdr, str_ptr(" "));
+  let h3: i64 = reg_cat(hdr, prefix);
+  let h4: i64 = reg_cat(hdr, suffix);
+  let h5: i64 = reg_cat(hdr, str_ptr(" HTTP/1.1"));
+  let h5b: i64 = reg_cat_crlf(hdr);
+  let h5c: i64 = reg_cat(hdr, str_ptr("Host: "));
+  let h5d: i64 = reg_cat(hdr, host);
+  if port != 443 {
+    let h5e: i64 = reg_cat(hdr, str_ptr(":"));
+    let pnum: i64 = base + 5574656 + 57200;
+    let pn: i64 = reg_itoa(port, pnum);
+    let h5f: i64 = reg_cat(hdr, pnum);
+  }
+  let h5g: i64 = reg_cat_crlf(hdr);
+  let tok: i64 = base + 5574656 + 60000;
+  if reg_token(tok) > 0 {
+    let ha1: i64 = reg_cat(hdr, str_ptr("Authorization: Bearer "));
+    let ha2: i64 = reg_cat(hdr, tok);
+    let ha3: i64 = reg_cat_crlf(hdr);
+  }
+  let usr: i64 = base + 5574656 + 61024;
+  if reg_user(usr) > 0 {
+    let hb1: i64 = reg_cat(hdr, str_ptr("X-Pirbaba-User: "));
+    let hb2: i64 = reg_cat(hdr, usr);
+    let hb3: i64 = reg_cat_crlf(hdr);
+  }
+  let h6a: i64 = reg_cat(hdr, str_ptr("Content-Length: "));
+  let num: i64 = base + 5574656 + 57200;
+  let hn: i64 = reg_itoa(bodylen, num);
+  let h6: i64 = reg_cat(hdr, num);
+  let h7: i64 = reg_cat_crlf(hdr);
+  let h8: i64 = reg_cat(hdr, str_ptr("Connection: close"));
+  let h9: i64 = reg_cat_crlf(hdr);
+  let h10: i64 = reg_cat_crlf(hdr);
+  if tls_core_send(ctx, fd, hdr, cli_len(hdr)) < 0 {
+    let cl0: i64 = tls_core_close(ctx, fd);
+    let c0: i64 = syscall(3, fd, 0, 0);
+    return 0 - 1;
+  }
+  if bodylen > 0 {
+    if tls_core_send(ctx, fd, body, bodylen) < 0 {
+      let cl1: i64 = tls_core_close(ctx, fd);
+      let c1: i64 = syscall(3, fd, 0, 0);
+      return 0 - 1;
+    }
+  }
+  let resp: i64 = base + 786432;
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if total >= 4194303 { go = 0; }
+    if go == 1 {
+      let n: i64 = tls_core_recv(ctx, fd, resp + total, 4194303 - total);
+      if n <= 0 { go = 0; }
+      if n > 0 { total = total + n; }
+    }
+  }
+  let cl2: i64 = tls_core_close(ctx, fd);
+  let c2: i64 = syscall(3, fd, 0, 0);
+  return reg_parse_response(total);
+}
+unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
+  let base: i64 = reg_base();
+  store64(reg_stats(), 10, 0);
+  if reg_is_https(regpath) == 1 {
+    return reg_https_req(method, regpath, suffix, body, bodylen);
+  }
+  let prefix: i64 = base + 5574656 + 50720;
+  let port: i64 = reg_http_parse(regpath, prefix);
+  if port < 0 { return 0 - 1; }
+  let hdr: i64 = base + 524288;
+  let h1: i64 = reg_cpy(hdr, method);
+  let h2: i64 = reg_cat(hdr, str_ptr(" "));
+  let h3: i64 = reg_cat(hdr, prefix);
+  let h4: i64 = reg_cat(hdr, suffix);
+  let h5: i64 = reg_cat(hdr, str_ptr(" HTTP/1.1"));
+  let h5b: i64 = reg_cat_crlf(hdr);
+  let h5c: i64 = reg_cat(hdr, str_ptr("Host: registry"));
+  let h5d: i64 = reg_cat_crlf(hdr);
+  let tok2: i64 = base + 5574656 + 60000;
+  if reg_token(tok2) > 0 {
+    let ha1: i64 = reg_cat(hdr, str_ptr("Authorization: Bearer "));
+    let ha2: i64 = reg_cat(hdr, tok2);
+    let ha3: i64 = reg_cat_crlf(hdr);
+  }
+  let usr2: i64 = base + 5574656 + 61024;
+  if reg_user(usr2) > 0 {
+    let hb1: i64 = reg_cat(hdr, str_ptr("X-Pirbaba-User: "));
+    let hb2: i64 = reg_cat(hdr, usr2);
+    let hb3: i64 = reg_cat_crlf(hdr);
+  }
+  let h5e: i64 = reg_cat(hdr, str_ptr("Content-Length: "));
+  let num: i64 = base + 5574656 + 57200;
+  let hn: i64 = reg_itoa(bodylen, num);
+  let h6: i64 = reg_cat(hdr, num);
+  let h7: i64 = reg_cat_crlf(hdr);
+  let h8: i64 = reg_cat(hdr, str_ptr("Connection: close"));
+  let h9: i64 = reg_cat_crlf(hdr);
+  let h10: i64 = reg_cat_crlf(hdr);
+  let fd: i64 = syscall(41, 2, 1, 0);
+  if fd < 0 { return 0 - 1; }
+  let tv: i64 = base + 5574656 + 54064;
+  store64(tv, 0, 10);
+  store64(tv, 1, 0);
+  let so1: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+  let so2: i64 = syscall6(54, fd, 1, 21, tv, 16, 0);
+  let addr: i64 = base + 5574656 + 54000;
+  let ip: i64 = base + 5574656 + 56800;
+  let mut ai: i64 = 0;
+  while ai < 16 { store8(addr, ai, 0); ai = ai + 1; }
+  store8(addr, 0, 2);
+  store8(addr, 2, port / 256);
+  store8(addr, 3, port % 256);
+  store8(addr, 4, load8(ip, 0));
+  store8(addr, 5, load8(ip, 1));
+  store8(addr, 6, load8(ip, 2));
+  store8(addr, 7, load8(ip, 3));
+  if syscall(42, fd, addr, 16) != 0 {
+    let c0: i64 = syscall(3, fd, 0, 0);
+    return 0 - 1;
+  }
+  let mut sent: i64 = 0;
+  let hlen: i64 = cli_len(hdr);
+  while sent < hlen {
+    let n: i64 = syscall6(44, fd, hdr + sent, hlen - sent, 16384, 0, 0);
+    if n <= 0 { let c1: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
+    sent = sent + n;
+  }
+  sent = 0;
+  while sent < bodylen {
+    let n2: i64 = syscall6(44, fd, body + sent, bodylen - sent, 16384, 0, 0);
+    if n2 <= 0 { let c2: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
+    sent = sent + n2;
+  }
+  let resp: i64 = base + 786432;
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if total >= 4194303 { go = 0; }
+    if go == 1 {
+      let mut got: i64 = syscall(0, fd, resp + total, 4194303 - total);
+      while got == 0 - 4 { got = syscall(0, fd, resp + total, 4194303 - total); }
+      if got <= 0 { go = 0; }
+      if got > 0 { total = total + got; }
+    }
+  }
+  let c3: i64 = syscall(3, fd, 0, 0);
+  return reg_parse_response(total);
+}
+unsafe fn reg_parse_response(total: i64) -> i64 {
+  let base: i64 = reg_base();
+  let resp: i64 = base + 786432;
+  if total < 12 { return 0 - 1; }
+  if reg_starts(resp, str_ptr("HTTP/")) == 0 { return 0 - 1; }
+  let status: i64 = (load8(resp, 9) - 48) * 100 + (load8(resp, 10) - 48) * 10 + load8(resp, 11) - 48;
+  if status < 100 { return 0 - 1; }
+  if status > 599 { return 0 - 1; }
+  let mut hoff: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i + 3 < total {
+    if load8(resp, i) == 13 {
+      if load8(resp, i + 1) == 10 {
+        if load8(resp, i + 2) == 13 {
+          if load8(resp, i + 3) == 10 { hoff = i + 4; i = total; }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  if hoff < 0 { return 0 - 1; }
+  let mut clen: i64 = 0 - 1;
+  let pat: i64 = str_ptr("content-length:");
+  let mut k: i64 = 0;
+  while k + 15 < hoff {
+    let mut ok: i64 = 1;
+    let mut j: i64 = 0;
+    while j < 15 {
+      let mut c: i64 = load8(resp, k + j);
+      if c >= 65 { if c <= 90 { c = c + 32; } }
+      if c != load8(pat, j) { ok = 0; }
+      j = j + 1;
+    }
+    if ok == 1 {
+      let mut q: i64 = k + 15;
+      while load8(resp, q) == 32 { q = q + 1; }
+      clen = 0;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        let c2: i64 = load8(resp, q);
+        if c2 >= 48 { if c2 <= 57 { clen = clen * 10 + c2 - 48; q = q + 1; } }
+        if c2 < 48 { go2 = 0; }
+        if c2 > 57 { go2 = 0; }
+      }
+      k = hoff;
+    }
+    k = k + 1;
+  }
+  let mut blen: i64 = total - hoff;
+  if clen >= 0 {
+    if blen < clen { return 0 - 1; }
+    blen = clen;
+  }
+  store64(reg_stats(), 4, hoff);
+  store64(reg_stats(), 5, blen);
+  store64(reg_stats(), 10, status);
+  store8(resp, hoff + blen, 0);
+  return status;
+}
+unsafe fn reg_http_body() -> i64 {
+  return reg_base() + 786432 + load64(reg_stats(), 4);
+}
+unsafe fn reg_suffix_pkg(name: i64, ver: i64, tail: i64) -> i64 {
+  let suffix: i64 = reg_base() + 5574656 + 48640;
+  let c1: i64 = reg_cpy(suffix, str_ptr("/packages/"));
+  let c2: i64 = reg_cat(suffix, name);
+  let c3: i64 = reg_cat(suffix, str_ptr("/"));
+  let c4: i64 = reg_cat(suffix, ver);
+  let c5: i64 = reg_cat(suffix, tail);
+  return suffix;
+}
+// ---- owners + auth errors ----
+// Owners list text: usernames separated by newline (file/endpoint) or
+// comma (meta owners=). Buffers: list 61440 (4096), tmp 76288 (4096).
+unsafe fn reg_owners_contains(list: i64, user: i64) -> i64 {
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 80384;
+  let n: i64 = cli_len(list);
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        if cli_eq(tok, user) == 1 { return 1; }
+      }
+    }
+    i = e + 1;
+  }
+  return 0;
+}
+unsafe fn reg_owners_count(list: i64) -> i64 {
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 80384;
+  let n: i64 = cli_len(list);
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        if cli_eq(tok, str_ptr("-")) == 0 { count = count + 1; }
+      }
+    }
+    i = e + 1;
+  }
+  return count;
+}
+// list -> comma-joined dst (for meta owners= and messages)
+unsafe fn reg_owners_csv(list: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 80384;
+  store8(dst, 0, 0);
+  let n: i64 = cli_len(list);
+  let mut first: i64 = 1;
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        if cli_eq(tok, str_ptr("-")) == 0 {
+          if first == 0 { let cm: i64 = reg_cat(dst, str_ptr(",")); }
+          first = 0;
+          let ct: i64 = reg_cat(dst, tok);
+        }
+      }
+    }
+    i = e + 1;
+  }
+  return cli_len(dst);
+}
+// fetch owners list into dst (4096): 1 = list present, 0 = unclaimed
+// (no file / 404), -1 = request failed (stats 10/11 say why)
+unsafe fn reg_owners_fetch(regpath: i64, name: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  store8(dst, 0, 0);
+  if reg_is_remote(regpath) == 1 {
+    let suffix: i64 = base + 5574656 + 48640;
+    let s1: i64 = reg_cpy(suffix, str_ptr("/owners/"));
+    let s2: i64 = reg_cat(suffix, name);
+    let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
+    if st == 404 { return 0; }
+    if st != 200 { return 0 - 1; }
+    let blen: i64 = load64(reg_stats(), 5);
+    if blen >= 4096 { return 0 - 1; }
+    let cp: i64 = reg_cpyn(dst, reg_http_body(), blen);
+    return 1;
+  }
+  let path: i64 = base + 5574656 + 75264;
+  let j: i64 = reg_join(path, regpath, name);
+  let j2: i64 = reg_join(path, path, str_ptr(".pirbaba-owners"));
+  let len: i64 = cli_read(path, dst, 4096);
+  if len < 0 { store8(dst, 0, 0); return 0; }
+  if len >= 4096 { return 0 - 1; }
+  store8(dst, len, 0);
+  return 1;
+}
+// write owners list (newline text): 0 ok, 1 failed (auth msg printed
+// on 401/403), 2 endpoint unsupported (remote 404/405)
+unsafe fn reg_owners_write(regpath: i64, name: i64, list: i64) -> i64 {
+  let base: i64 = reg_base();
+  if reg_is_remote(regpath) == 1 {
+    let suffix: i64 = base + 5574656 + 48640;
+    let s1: i64 = reg_cpy(suffix, str_ptr("/owners/"));
+    let s2: i64 = reg_cat(suffix, name);
+    let st: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix, list, cli_len(list));
+    if st == 200 { return 0; }
+    if st == 201 { return 0; }
+    if st == 404 { return 2; }
+    if st == 405 { return 2; }
+    return 1;
+  }
+  let dir: i64 = base + 5574656 + 75264;
+  let j: i64 = reg_join(dir, regpath, name);
+  let mk: i64 = reg_mkdir_p(dir);
+  let path: i64 = base + 5574656 + 81408;
+  let j2: i64 = reg_join(path, dir, str_ptr(".pirbaba-owners"));
+  let wf: i64 = reg_write_file(path, list, cli_len(list));
+  if wf < 0 { return 1; }
+  return 0;
+}
+unsafe fn reg_auth_error() -> i64 {
+  let st: i64 = load64(reg_stats(), 10);
+  if st == 401 {
+    return reg_err(str_ptr("error: registry authentication failed (401; check --token/PIRBABA_REGISTRY_TOKEN)\n"), str_ptr("bhul: registry proman byartho (401; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)\n"), str_ptr("ভুল: রেজিস্ট্রি প্রমাণ ব্যর্থ (401; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)\n"));
+  }
+  if st == 403 {
+    return reg_err(str_ptr("error: registry refused: not authorized for this package (403; owners only)\n"), str_ptr("bhul: registry mana koreche: ei package-e onumoti nai (403; shudhu malik)\n"), str_ptr("ভুল: রেজিস্ট্রি মানা করেছে: এই প্যাকেজে অনুমতি নেই (403; শুধু মালিক)\n"));
+  }
+  let ce: i64 = load64(reg_stats(), 11);
+  if ce == 60 {
+    return reg_err(str_ptr("error: https certificate verification failed (untrusted CA or wrong host; set PIRBABA_REGISTRY_CA for a private CA)\n"), str_ptr("bhul: https certificate jachai byartho (CA bishwasto na ba host bhul; private CA hole PIRBABA_REGISTRY_CA dao)\n"), str_ptr("ভুল: https সার্টিফিকেট যাচাই ব্যর্থ (CA বিশ্বস্ত না বা হোস্ট ভুল; private CA হলে PIRBABA_REGISTRY_CA দাও)\n"));
+  }
+  if ce == 77 {
+    return reg_err(str_ptr("error: https CA bundle not readable (PIRBABA_REGISTRY_CA)\n"), str_ptr("bhul: https CA bundle pora jay na (PIRBABA_REGISTRY_CA)\n"), str_ptr("ভুল: https CA বান্ডল পড়া যায় না (PIRBABA_REGISTRY_CA)\n"));
+  }
+  return reg_err(str_ptr("error: registry request failed (unreachable?)\n"), str_ptr("bhul: registry request byartho (paoa jay ni?)\n"), str_ptr("ভুল: রেজিস্ট্রি অনুরোধ ব্যর্থ (পাওয়া যায়নি?)\n"));
+}
+unsafe fn reg_fetch_fail(name: i64) -> i64 {
+  let st: i64 = load64(reg_stats(), 10);
+  if st == 401 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (401 authentication failed; check --token/PIRBABA_REGISTRY_TOKEN)\n"), str_ptr(" (401 proman byartho; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)\n"), str_ptr(" (401 প্রমাণ ব্যর্থ; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)\n")));
+    return 1;
+  }
+  if st == 403 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (403 not authorized)\n"), str_ptr(" (403 onumoti nai)\n"), str_ptr(" (403 অনুমতি নেই)\n")));
+    return 1;
+  }
+  let ce: i64 = load64(reg_stats(), 11);
+  if ce == 60 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https certificate verification failed)\n"), str_ptr(" (https certificate jachai byartho)\n"), str_ptr(" (https সার্টিফিকেট যাচাই ব্যর্থ)\n")));
+    return 1;
+  }
+  if ce == 77 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https CA bundle not readable; PIRBABA_REGISTRY_CA)\n"), str_ptr(" (https CA bundle pora jay na; PIRBABA_REGISTRY_CA)\n"), str_ptr(" (https CA বান্ডল পড়া যায় না; PIRBABA_REGISTRY_CA)\n")));
+    return 1;
+  }
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+  let e2: i64 = reg_eprint(name);
+  let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (registry unreachable or checksum mismatch)\n"), str_ptr(" (registry paoa jay ni ba checksum mileni)\n"), str_ptr(" (রেজিস্ট্রি পাওয়া যায়নি বা চেকসাম মেলেনি)\n")));
+  return 1;
+}
+// authorize current user against owners of name: 0 ok (owner or
+// unclaimed), 1 refused (message printed). Owners list left in the
+// 61440 buffer for the caller (claim/meta).
+unsafe fn reg_owners_authorize(regpath: i64, name: i64) -> i64 {
+  let base: i64 = reg_base();
+  let list: i64 = base + 5574656 + 61440;
+  let got: i64 = reg_owners_fetch(regpath, name, list);
+  if got < 0 {
+    if reg_is_remote(regpath) == 1 { return reg_auth_error(); }
+    return reg_err(str_ptr("error: cannot read owners metadata\n"), str_ptr("bhul: malik metadata pora jay na\n"), str_ptr("ভুল: মালিক মেটাডেটা পড়া যায় না\n"));
+  }
+  if reg_owners_count(list) == 0 { return 0; }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen > 0 {
+    if reg_owners_contains(list, usr) == 1 { return 0; }
+  }
+  let csv: i64 = base + 5574656 + 76288;
+  let cn: i64 = reg_owners_csv(list, csv);
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: not an owner of "), str_ptr("bhul: malik na: "), str_ptr("ভুল: মালিক না: ")));
+  let e2: i64 = reg_eprint(name);
+  let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (owners: "), str_ptr(" (malik: "), str_ptr(" (মালিক: ")));
+  let e4: i64 = reg_eprint(csv);
+  let e5: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); set --user/PIRBABA_REGISTRY_USER to an owner\n"), str_ptr("); --byaboharkari/PIRBABA_REGISTRY_USER-e maliker naam dao\n"), str_ptr("); --ব্যবহারকারী/PIRBABA_REGISTRY_USER-এ মালিকের নাম দাও\n")));
+  return 1;
+}
+// claim an unclaimed package for the current user after a successful
+// publish: 0 ok/nothing to do, 1 failed (message printed). A remote
+// registry without the owners endpoint warns and stays unclaimed.
+unsafe fn reg_owners_claim(regpath: i64, name: i64) -> i64 {
+  let base: i64 = reg_base();
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen == 0 { return 0; }
+  let list: i64 = base + 5574656 + 61440;
+  let got: i64 = reg_owners_fetch(regpath, name, list);
+  if got < 0 { return 0; }
+  if reg_owners_count(list) > 0 { return 0; }
+  let body: i64 = base + 5574656 + 76288;
+  let b1: i64 = reg_cpy(body, usr);
+  let b2: i64 = reg_cat(body, str_ptr("\n"));
+  let wr: i64 = reg_owners_write(regpath, name, body);
+  if wr == 0 {
+    let m1: i64 = reg_msg(str_ptr("claimed "), str_ptr("dokhol holo "), str_ptr("দখল হলো "));
+    let m2: i64 = reg_print(name);
+    let m3: i64 = reg_msg(str_ptr(" for owner "), str_ptr(" malik: "), str_ptr(" মালিক: "));
+    let m4: i64 = reg_print(usr);
+    let m5: i64 = reg_print(str_ptr("\n"));
+    return 0;
+  }
+  if wr == 2 {
+    let w1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("warning: registry has no owners endpoint; package left unclaimed\n"), str_ptr("sabdhan: registry-te malik endpoint nai; package dokhol-chhara roilo\n"), str_ptr("সাবধান: রেজিস্ট্রিতে মালিক এন্ডপয়েন্ট নেই; প্যাকেজ দখল-ছাড়া রইল\n")));
+    return 0;
+  }
+  return reg_auth_error();
+}
+// pirbaba owners <name> [--add-owner <user>] [--remove-owner <user>]
+unsafe fn reg_owners_cmd(spec: i64, flag: i64) -> i64 {
+  let base: i64 = reg_base();
+  let name: i64 = base + 5574656 + 45056;
+  let cn: i64 = reg_cpy(name, spec);
+  if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
+  let out: i64 = base + 5574656 + 45888;
+  let pr: i64 = reg_parse_manifest(str_ptr("pirbaba.toml"), out, 0);
+  let regpath: i64 = base + 5574656 + 40960;
+  let rp: i64 = reg_registry_path(flag, out + 224, regpath);
+  let chk: i64 = reg_check_registry(regpath);
+  if chk != 0 { return chk; }
+  let add: i64 = load64(reg_stats(), 14);
+  let rem: i64 = load64(reg_stats(), 15);
+  let list: i64 = base + 5574656 + 61440;
+  if add == 0 {
+    if rem == 0 {
+      let got: i64 = reg_owners_fetch(regpath, name, list);
+      if got < 0 { return reg_auth_error(); }
+      if reg_owners_count(list) == 0 {
+        let m1: i64 = reg_msg(str_ptr("no owners recorded for "), str_ptr("malik lekha nai: "), str_ptr("মালিক লেখা নেই: "));
+        let m2: i64 = reg_print(name);
+        let m3: i64 = reg_print(str_ptr("\n"));
+        return 0;
+      }
+      let csv: i64 = base + 5574656 + 76288;
+      let cn2: i64 = reg_owners_csv(list, csv);
+      let m1: i64 = reg_msg(str_ptr("owners of "), str_ptr("malik: "), str_ptr("মালিক: "));
+      let m2: i64 = reg_print(name);
+      let m3: i64 = reg_print(str_ptr(": "));
+      let m4: i64 = reg_print(csv);
+      let m5: i64 = reg_print(str_ptr("\n"));
+      return 0;
+    }
+  }
+  let mut target: i64 = add;
+  if target == 0 { target = rem; }
+  if reg_valid_user(target) == 0 { return reg_err(str_ptr("error: invalid owner user name\n"), str_ptr("bhul: maliker naam thik na\n"), str_ptr("ভুল: মালিকের নাম ঠিক না\n")); }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen == 0 {
+    return reg_err(str_ptr("error: set --user or PIRBABA_REGISTRY_USER to change owners\n"), str_ptr("bhul: malik bodlate --byaboharkari ba PIRBABA_REGISTRY_USER dao\n"), str_ptr("ভুল: মালিক বদলাতে --ব্যবহারকারী বা PIRBABA_REGISTRY_USER দাও\n"));
+  }
+  let got2: i64 = reg_owners_fetch(regpath, name, list);
+  if got2 < 0 { return reg_auth_error(); }
+  let count: i64 = reg_owners_count(list);
+  if count == 0 {
+    if add == 0 {
+      return reg_err(str_ptr("error: package has no owners to remove\n"), str_ptr("bhul: package-er kono malik nai, bad deoa jay na\n"), str_ptr("ভুল: প্যাকেজের কোনো মালিক নেই, বাদ দেওয়া যায় না\n"));
+    }
+    if cli_eq(target, usr) == 0 {
+      return reg_err(str_ptr("error: unclaimed package: first owner must be yourself\n"), str_ptr("bhul: dokhol-chhara package: prothom malik nijei hote hobe\n"), str_ptr("ভুল: দখল-ছাড়া প্যাকেজ: প্রথম মালিক নিজেই হতে হবে\n"));
+    }
+  }
+  if count > 0 {
+    if reg_owners_contains(list, usr) == 0 {
+      let az: i64 = reg_owners_authorize(regpath, name);
+      return 1;
+    }
+  }
+  if add != 0 {
+    if reg_owners_contains(list, target) == 1 {
+      let m1: i64 = reg_msg(str_ptr("already an owner: "), str_ptr("agei malik: "), str_ptr("আগেই মালিক: "));
+      let m2: i64 = reg_print(target);
+      let m3: i64 = reg_print(str_ptr("\n"));
+      return 0;
+    }
+  }
+  if rem != 0 {
+    if reg_owners_contains(list, target) == 0 {
+      return reg_err(str_ptr("error: not an owner, cannot remove\n"), str_ptr("bhul: malik na, bad deoa jay na\n"), str_ptr("ভুল: মালিক না, বাদ দেওয়া যায় না\n"));
+    }
+    if count <= 1 {
+      return reg_err(str_ptr("error: cannot remove the last owner\n"), str_ptr("bhul: shesh malik bad deoa jay na\n"), str_ptr("ভুল: শেষ মালিক বাদ দেওয়া যায় না\n"));
+    }
+  }
+  let newlist: i64 = base + 5574656 + 76288;
+  store8(newlist, 0, 0);
+  let tok: i64 = base + 5574656 + 80384;
+  let n: i64 = cli_len(list);
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        let mut keep: i64 = 1;
+        if cli_eq(tok, str_ptr("-")) == 1 { keep = 0; }
+        if rem != 0 { if cli_eq(tok, target) == 1 { keep = 0; } }
+        if keep == 1 {
+          let a1: i64 = reg_cat(newlist, tok);
+          let a2: i64 = reg_cat(newlist, str_ptr("\n"));
+        }
+      }
+    }
+    i = e + 1;
+  }
+  if add != 0 {
+    let a3: i64 = reg_cat(newlist, target);
+    let a4: i64 = reg_cat(newlist, str_ptr("\n"));
+  }
+  let wr: i64 = reg_owners_write(regpath, name, newlist);
+  if wr == 2 {
+    return reg_err(str_ptr("error: registry has no owners endpoint\n"), str_ptr("bhul: registry-te malik endpoint nai\n"), str_ptr("ভুল: রেজিস্ট্রিতে মালিক এন্ডপয়েন্ট নেই\n"));
+  }
+  if wr != 0 { return reg_auth_error(); }
+  let csv2: i64 = base + 5574656 + 61440;
+  let cn3: i64 = reg_owners_csv(newlist, csv2);
+  let m1: i64 = reg_msg(str_ptr("owners of "), str_ptr("malik: "), str_ptr("মালিক: "));
+  let m2: i64 = reg_print(name);
+  let m3: i64 = reg_print(str_ptr(": "));
+  let m4: i64 = reg_print(csv2);
+  let m5: i64 = reg_print(str_ptr("\n"));
+  return 0;
+}
+unsafe fn reg_meta_field(body: i64, key: i64, dst: i64) -> i64 {
+  store8(dst, 0, 0);
+  let klen: i64 = cli_len(key);
+  let mut i: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = load8(body, i);
+    if c == 0 { go = 0; }
+    if go == 1 {
+      let mut lend: i64 = i;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        let c2: i64 = load8(body, lend);
+        if c2 == 0 { go2 = 0; }
+        if c2 == 10 { go2 = 0; }
+        if go2 == 1 { lend = lend + 1; }
+      }
+      if lend - i > klen {
+        if load8(body, i + klen) == 61 {
+          let mut ok: i64 = 1;
+          let mut j: i64 = 0;
+          while j < klen {
+            if load8(body, i + j) != load8(key, j) { ok = 0; }
+            j = j + 1;
+          }
+          if ok == 1 {
+            let mut e: i64 = lend;
+            if e > i { if load8(body, e - 1) == 13 { e = e - 1; } }
+            return reg_cpyn(dst, body + i + klen + 1, e - i - klen - 1);
+          }
+        }
+      }
+      i = lend + 1;
+    }
+  }
+  return 0;
+}
+unsafe fn reg_staging_path(dst: i64, name: i64, ver: i64) -> i64 {
+  let c1: i64 = reg_cpy(dst, str_ptr(".pirbaba-http-cache/"));
+  let c2: i64 = reg_cat(dst, name);
+  let c3: i64 = reg_cat(dst, str_ptr("/"));
+  let c4: i64 = reg_cat(dst, ver);
+  return cli_len(dst);
+}
+// download name@ver into staging dst; 0 ok, -1 fail (incl. checksum
+// mismatch against registry meta)
+unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
+  let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
+  if st != 200 { return 0 - 1; }
+  let meta: i64 = base + 262144;
+  if load64(reg_stats(), 5) >= 200000 { return 0 - 1; }
+  let mc: i64 = reg_cpyn(meta, reg_http_body(), load64(reg_stats(), 5));
+  let metacheck: i64 = base + 5574656 + 51300;
+  let metasig: i64 = base + 5574656 + 51400;
+  let metayank: i64 = base + 5574656 + 51500;
+  let metaowners: i64 = base + 5574656 + 61440;
+  let f1: i64 = reg_meta_field(meta, str_ptr("checksum"), metacheck);
+  let f2: i64 = reg_meta_field(meta, str_ptr("signature"), metasig);
+  let f3: i64 = reg_meta_field(meta, str_ptr("yanked"), metayank);
+  let f4: i64 = reg_meta_field(meta, str_ptr("owners"), metaowners);
+  let metaprl: i64 = base + 5574656 + 51800;
+  let metaprlsig: i64 = base + 5574656 + 51900;
+  let f5: i64 = reg_meta_field(meta, str_ptr("prlib.x86_64-linux-elf.checksum"), metaprl);
+  let f6: i64 = reg_meta_field(meta, str_ptr("prlib.x86_64-linux-elf.signature"), metaprlsig);
+  let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/files"));
+  let st2: i64 = reg_http_req(str_ptr("GET"), regpath, suffix2, 0, 0);
+  if st2 != 200 { return 0 - 1; }
+  let list: i64 = base + 262144;
+  if load64(reg_stats(), 5) >= 262000 { return 0 - 1; }
+  let listlen: i64 = load64(reg_stats(), 5);
+  let lc: i64 = reg_cpyn(list, reg_http_body(), listlen);
+  let rm: i64 = reg_remove_tree(dst, 0);
+  let mk: i64 = reg_mkdir_p(dst);
+  let rel: i64 = base + 5574656 + 52700;
+  let mut i: i64 = 0;
+  let mut count: i64 = 0;
+  while i < listlen {
+    let mut lend: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if lend >= listlen { go = 0; }
+      if go == 1 {
+        if load8(list, lend) == 10 { go = 0; }
+        if go == 1 { lend = lend + 1; }
+      }
+    }
+    let mut e: i64 = lend;
+    if e > i { if load8(list, e - 1) == 13 { e = e - 1; } }
+    if e > i {
+      let rc: i64 = reg_cpyn(rel, list + i, e - i);
+      if reg_safe_rel(rel) == 0 { return 0 - 1; }
+      let mut want: i64 = reg_want_file(rel);
+      let rn: i64 = cli_len(rel);
+      if rn > 8 {
+        if reg_starts(rel + rn - 8, str_ptr("/LICENSE")) == 1 { want = 1; }
+      }
+      if cli_eq(rel, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib")) == 1 { want = 1; }
+      if want == 0 { return 0 - 1; }
+      let suffix3: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
+      let sc: i64 = reg_cat(suffix3, rel);
+      let st3: i64 = reg_http_req(str_ptr("GET"), regpath, suffix3, 0, 0);
+      if st3 != 200 { return 0 - 1; }
+      let dstfile: i64 = base + 5574656 + 51600;
+      let dj: i64 = reg_join(dstfile, dst, rel);
+      let wf: i64 = reg_write_file(dstfile, reg_http_body(), load64(reg_stats(), 5));
+      if wf < 0 { return 0 - 1; }
+      count = count + 1;
+    }
+    i = lend + 1;
+  }
+  if count == 0 { return 0 - 1; }
+  if cli_len(metacheck) > 0 {
+    let stamp: i64 = base + 5574656 + 51600;
+    let sj: i64 = reg_join(stamp, dst, str_ptr(".pirbaba-checksum"));
+    let sw: i64 = reg_write_file(stamp, metacheck, cli_len(metacheck));
+    let hex: i64 = base + 5566464 + 512;
+    let tc: i64 = reg_tree_checksum(dst, hex);
+    if tc < 0 { return 0 - 1; }
+    let want2: i64 = base + 5566464 + 640;
+    let w1: i64 = reg_cpy(want2, str_ptr("sha256:"));
+    let w2: i64 = reg_cat(want2, hex);
+    if cli_eq(want2, metacheck) == 0 { return 0 - 1; }
+  }
+  if cli_len(metasig) > 0 {
+    if cli_eq(metasig, str_ptr("-")) == 0 {
+      let sigpath: i64 = base + 5574656 + 51600;
+      let sj2: i64 = reg_join(sigpath, dst, str_ptr(".pirbaba-signature"));
+      let sw2: i64 = reg_write_file(sigpath, metasig, cli_len(metasig));
+    }
+  }
+  let yankpath: i64 = base + 5574656 + 51600;
+  let yj: i64 = reg_join(yankpath, dst, str_ptr(".pirbaba-yanked"));
+  let mut yv: i64 = str_ptr("0\n");
+  if cli_eq(metayank, str_ptr("1")) == 1 { yv = str_ptr("1\n"); }
+  let yw: i64 = reg_write_file(yankpath, yv, 2);
+  if cli_len(metaprl) > 0 {
+    let artpath2: i64 = base + 5574656 + 51600;
+    let aj3: i64 = reg_join(artpath2, dst, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib"));
+    let abuf: i64 = base + 786432;
+    let alen2: i64 = cli_read(artpath2, abuf, 4194304);
+    if alen2 < 0 { return 0 - 1; }
+    if alen2 >= 4194304 { return 0 - 1; }
+    let whole3: i64 = base + 5566464 + 512;
+    let wh3: i64 = reg_sha256_hex(abuf, alen2, whole3);
+    let want3: i64 = base + 5566464 + 640;
+    let ww1: i64 = reg_cpy(want3, str_ptr("sha256:"));
+    let ww2: i64 = reg_cat(want3, whole3);
+    if cli_eq(want3, metaprl) == 0 { return 0 - 1; }
+    if cli_len(metaprlsig) > 0 {
+      if cli_eq(metaprlsig, str_ptr("-")) == 0 {
+        let spath2: i64 = base + 5574656 + 52000;
+        let sc3: i64 = reg_cpy(spath2, artpath2);
+        let sc4: i64 = reg_cat(spath2, str_ptr(".signature"));
+        let sline2: i64 = base + 5566464 + 640;
+        let sl4: i64 = reg_cpy(sline2, metaprlsig);
+        let sl5: i64 = reg_cat(sline2, str_ptr("\n"));
+        let sw2: i64 = reg_write_file(spath2, sline2, cli_len(sline2));
+      }
+    }
+  }
+  if reg_owners_count(metaowners) > 0 {
+    let ownpath: i64 = base + 5574656 + 51600;
+    let oj: i64 = reg_join(ownpath, dst, str_ptr(".pirbaba-owners"));
+    let owntext: i64 = base + 5574656 + 76288;
+    store8(owntext, 0, 0);
+    let oc: i64 = reg_owners_csv(metaowners, owntext);
+    let mut oi: i64 = 0;
+    while load8(owntext, oi) != 0 {
+      if load8(owntext, oi) == 44 { store8(owntext, oi, 10); }
+      oi = oi + 1;
+    }
+    let oc2: i64 = reg_cat(owntext, str_ptr("\n"));
+    let ow: i64 = reg_write_file(ownpath, owntext, cli_len(owntext));
+  }
+  return 0;
+}
+// publish cwd package over HTTP(S); 0 ok, 2 already published,
+// 3 auth refused (401/403), -1 fail
+unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, sighex: i64) -> i64 {
+  let prlchecksum: i64 = load64(reg_stats(), 20);
+  let prlsig: i64 = load64(reg_stats(), 21);
+  let base: i64 = reg_base();
+  store64(reg_stats(), 0, 0);
+  let r: i64 = reg_collect(str_ptr("."), str_ptr(""), 0);
+  if r < 0 { return 0 - 1; }
+  if load64(reg_stats(), 0) == 0 { return 0 - 1; }
+  let s: i64 = reg_sort_files();
+  let cnt: i64 = load64(reg_stats(), 0);
+  let mut vi: i64 = 0;
+  while vi < cnt {
+    let rel0: i64 = base + 5169152 + vi * 256;
+    if reg_safe_rel(rel0) == 0 { return 0 - 1; }
+    vi = vi + 1;
+  }
+  let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
+  let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
+  if st == 200 {
+    // add prebuilt (or its signature) to an existing version
+    if load64(reg_stats(), 16) == 0 { return 2; }
+    let oldmeta: i64 = base + 262144;
+    if load64(reg_stats(), 5) >= 200000 { return 0 - 1; }
+    let omc: i64 = reg_cpyn(oldmeta, reg_http_body(), load64(reg_stats(), 5));
+    let oldprl: i64 = base + 5574656 + 51300;
+    let oldsig: i64 = base + 5574656 + 51400;
+    let of1: i64 = reg_meta_field(oldmeta, str_ptr("prlib.x86_64-linux-elf.checksum"), oldprl);
+    let of2: i64 = reg_meta_field(oldmeta, str_ptr("prlib.x86_64-linux-elf.signature"), oldsig);
+    if cli_len(oldprl) > 0 {
+      // sign-later only: same artifact, signature was absent
+      if cli_eq(oldprl, prlchecksum) == 0 { return 2; }
+      if cli_len(prlsig) == 0 { return 2; }
+      if cli_len(oldsig) > 0 {
+        if cli_eq(oldsig, str_ptr("-")) == 0 { return 2; }
+      }
+    }
+    let pmeta: i64 = base + 262144;
+    let pm1: i64 = reg_cpy(pmeta, str_ptr("prlib.x86_64-linux-elf.abi=1\nprlib.x86_64-linux-elf.checksum="));
+    let pm2: i64 = reg_cat(pmeta, prlchecksum);
+    let pm3: i64 = reg_cat(pmeta, str_ptr("\nprlib.x86_64-linux-elf.signature="));
+    if cli_len(prlsig) > 0 {
+      let pm4: i64 = reg_cat(pmeta, str_ptr("hmac-sha256:"));
+      let pm5: i64 = reg_cat(pmeta, prlsig);
+    }
+    if cli_len(prlsig) == 0 {
+      let pm6: i64 = reg_cat(pmeta, str_ptr("-"));
+    }
+    let pm7: i64 = reg_cat(pmeta, str_ptr("\nprlib.x86_64-linux-elf.compiler=0.7.0\n"));
+    let suffix6: i64 = reg_suffix_pkg(name, ver, str_ptr("/prebuilt-meta"));
+    let st6: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix6, pmeta, cli_len(pmeta));
+    if st6 == 409 { return 2; }
+    if st6 == 401 { return 3; }
+    if st6 == 403 { return 3; }
+    if st6 != 200 { if st6 != 201 { return 0 - 1; } }
+    if cli_len(oldprl) == 0 {
+      let pbuf2: i64 = base + 786432;
+      let plen3: i64 = cli_read(str_ptr(".pirbaba-prebuilt.prlib"), pbuf2, 4194304);
+      if plen3 < 0 { return 0 - 1; }
+      let suffix7: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/prebuilt/x86_64-linux-elf-abi1.prlib"));
+      let st7: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix7, pbuf2, plen3);
+      if st7 == 401 { return 3; }
+      if st7 == 403 { return 3; }
+      if st7 != 200 { if st7 != 201 { return 0 - 1; } }
+    }
+    let suffix8: i64 = reg_suffix_pkg(name, ver, str_ptr("/prebuilt-complete"));
+    let st8: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix8, str_ptr("1\n"), 2);
+    if st8 == 401 { return 3; }
+    if st8 == 403 { return 3; }
+    if st8 != 200 { if st8 != 201 { return 0 - 1; } }
+    return 4;
+  }
+  if st == 401 { return 3; }
+  if st == 403 { return 3; }
+  if st != 404 { return 0 - 1; }
+  let meta: i64 = base + 262144;
+  let m1: i64 = reg_cpy(meta, str_ptr("checksum=sha256:"));
+  let m2: i64 = reg_cat(meta, checksumhex);
+  let m3: i64 = reg_cat(meta, str_ptr("\nsignature="));
+  if cli_len(sighex) > 0 {
+    let m4: i64 = reg_cat(meta, str_ptr("hmac-sha256:"));
+    let m5: i64 = reg_cat(meta, sighex);
+  }
+  if cli_len(sighex) == 0 {
+    let m6: i64 = reg_cat(meta, str_ptr("-"));
+  }
+  let m7: i64 = reg_cat(meta, str_ptr("\nyanked=0\nowners="));
+  let ownlist: i64 = base + 5574656 + 61440;
+  let owncsv: i64 = base + 5574656 + 76288;
+  let ocn: i64 = reg_owners_csv(ownlist, owncsv);
+  if cli_len(owncsv) > 0 {
+    let m8: i64 = reg_cat(meta, owncsv);
+  }
+  if cli_len(owncsv) == 0 {
+    let usr3: i64 = base + 5574656 + 61024;
+    if reg_user(usr3) > 0 {
+      let m9: i64 = reg_cat(meta, usr3);
+    }
+    if reg_user(usr3) == 0 {
+      let m10: i64 = reg_cat(meta, str_ptr("-"));
+    }
+  }
+  let m11: i64 = reg_cat(meta, str_ptr("\n"));
+  if load64(reg_stats(), 16) == 1 {
+    let q1: i64 = reg_cat(meta, str_ptr("prlib.x86_64-linux-elf.abi=1\nprlib.x86_64-linux-elf.checksum="));
+    let q2: i64 = reg_cat(meta, prlchecksum);
+    let q3: i64 = reg_cat(meta, str_ptr("\nprlib.x86_64-linux-elf.signature="));
+    if cli_len(prlsig) > 0 {
+      let q4: i64 = reg_cat(meta, str_ptr("hmac-sha256:"));
+      let q5: i64 = reg_cat(meta, prlsig);
+    }
+    if cli_len(prlsig) == 0 {
+      let q6: i64 = reg_cat(meta, str_ptr("-"));
+    }
+    let q7: i64 = reg_cat(meta, str_ptr("\nprlib.x86_64-linux-elf.compiler=0.7.0\n"));
+  }
+  let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
+  let st2: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix2, meta, cli_len(meta));
+  if st2 == 409 { return 2; }
+  if st2 == 401 { return 3; }
+  if st2 == 403 { return 3; }
+  if st2 != 200 { if st2 != 201 { return 0 - 1; } }
+  let mut i: i64 = 0;
+  while i < cnt {
+    let rel: i64 = base + 5169152 + i * 256;
+    let relcopy: i64 = base + 5574656 + 52700;
+    let rc: i64 = reg_cpy(relcopy, rel);
+    let path: i64 = base + 5574656 + 51600;
+    let pj: i64 = reg_join(path, str_ptr("."), relcopy);
+    let buf: i64 = base + 786432;
+    let len: i64 = cli_read(path, buf, 4194304);
+    if len < 0 { return 0 - 1; }
+    if len >= 4194304 { return 0 - 1; }
+    let suffix3: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
+    let sc: i64 = reg_cat(suffix3, relcopy);
+    let st3: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix3, buf, len);
+    if st3 == 401 { return 3; }
+    if st3 == 403 { return 3; }
+    if st3 != 200 { if st3 != 201 { return 0 - 1; } }
+    i = i + 1;
+  }
+  if load64(reg_stats(), 16) == 1 {
+    let pbuf: i64 = base + 786432;
+    let plen2: i64 = cli_read(str_ptr(".pirbaba-prebuilt.prlib"), pbuf, 4194304);
+    if plen2 < 0 { return 0 - 1; }
+    let suffix5: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/prebuilt/x86_64-linux-elf-abi1.prlib"));
+    let st5: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix5, pbuf, plen2);
+    if st5 == 401 { return 3; }
+    if st5 == 403 { return 3; }
+    if st5 != 200 { if st5 != 201 { return 0 - 1; } }
+  }
+  let suffix4: i64 = reg_suffix_pkg(name, ver, str_ptr("/complete"));
+  let st4: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix4, str_ptr("1\n"), 2);
+  if st4 == 401 { return 3; }
+  if st4 == 403 { return 3; }
+  if st4 != 200 { if st4 != 201 { return 0 - 1; } }
+  return 0;
+}
+unsafe fn reg_yank(spec: i64, flag: i64, yanked: i64) -> i64 {
+  let base: i64 = reg_base();
+  let name: i64 = base + 5574656 + 45056;
+  let ver: i64 = base + 5574656 + 45120;
+  let mut at: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while load8(spec, i) != 0 {
+    if load8(spec, i) == 64 { at = i; }
+    i = i + 1;
+  }
+  if at <= 0 {
+    return reg_err(str_ptr("usage: pirbaba yank|unyank <name>@<version> [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba batil|batil_tolo <naam>@<version> [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba বাতিল|বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|url>]\n"));
+  }
+  let cn: i64 = reg_cpyn(name, spec, at);
+  let cv: i64 = reg_cpy(ver, spec + at + 1);
+  if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
+  if reg_parse_ver(ver, base + 5566464 + 128) == 0 { return reg_err(str_ptr("error: invalid version\n"), str_ptr("bhul: version thik na\n"), str_ptr("ভুল: সংস্করণ ঠিক না\n")); }
+  let out: i64 = base + 5574656 + 45888;
+  let pr: i64 = reg_parse_manifest(str_ptr("pirbaba.toml"), out, 0);
+  let regpath: i64 = base + 5574656 + 40960;
+  let rp: i64 = reg_registry_path(flag, out + 224, regpath);
+  let chk: i64 = reg_check_registry(regpath);
+  if chk != 0 { return chk; }
+  let az: i64 = reg_owners_authorize(regpath, name);
+  if az != 0 { return az; }
+  if reg_is_remote(regpath) == 1 {
+    let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/yank"));
+    let mut body: i64 = str_ptr("0\n");
+    if yanked == 1 { body = str_ptr("1\n"); }
+    let st: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix, body, 2);
+    if st == 404 {
+      let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: package version not found in registry: "), str_ptr("bhul: registry-te package version nai: "), str_ptr("ভুল: রেজিস্ট্রিতে প্যাকেজ সংস্করণ নেই: ")));
+      let e2: i64 = reg_eprint(name);
+      let e3: i64 = reg_eprint(str_ptr(" "));
+      let e4: i64 = reg_eprint(ver);
+      let e5: i64 = reg_eprint(str_ptr("\n"));
+      return 1;
+    }
+    if st == 401 { return reg_auth_error(); }
+    if st == 403 { return reg_auth_error(); }
+    if st != 200 {
+      return reg_err(str_ptr("error: yank request failed (registry unreachable?)\n"), str_ptr("bhul: batil request byartho (registry paoa jay ni?)\n"), str_ptr("ভুল: বাতিল অনুরোধ ব্যর্থ (রেজিস্ট্রি পাওয়া যায়নি?)\n"));
+    }
+  }
+  if reg_is_remote(regpath) == 0 {
+    let dest: i64 = base + 5574656 + 32768;
+    let j: i64 = reg_join(dest, regpath, name);
+    let cat: i64 = reg_cat(dest, str_ptr("/"));
+    let cat2: i64 = reg_cat(dest, ver);
+    if reg_exists(dest) == 0 {
+      let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: package version not found in registry: "), str_ptr("bhul: registry-te package version nai: "), str_ptr("ভুল: রেজিস্ট্রিতে প্যাকেজ সংস্করণ নেই: ")));
+      let e2: i64 = reg_eprint(name);
+      let e3: i64 = reg_eprint(str_ptr(" "));
+      let e4: i64 = reg_eprint(ver);
+      let e5: i64 = reg_eprint(str_ptr("\n"));
+      return 1;
+    }
+    let ypath: i64 = base + 5574656 + 36864;
+    let yj: i64 = reg_join(ypath, dest, str_ptr(".pirbaba-yanked"));
+    let mut yv: i64 = str_ptr("0\n");
+    if yanked == 1 { yv = str_ptr("1\n"); }
+    let yw: i64 = reg_write_file(ypath, yv, 2);
+    if yw < 0 { return reg_err(str_ptr("error: cannot write yank metadata\n"), str_ptr("bhul: batil metadata lekha jay na\n"), str_ptr("ভুল: বাতিল মেটাডেটা লেখা যায় না\n")); }
+  }
+  if yanked == 1 {
+    let m1: i64 = reg_msg(str_ptr("yanked "), str_ptr("batil holo "), str_ptr("বাতিল হলো "));
+    let m2: i64 = reg_print(name);
+    let m3: i64 = reg_print(str_ptr(" "));
+    let m4: i64 = reg_print(ver);
+    let m5: i64 = reg_msg(str_ptr(" (excluded from new resolution; existing locks still fetch)\n"), str_ptr(" (notun resolution-e bad; purono lock ekhono anbe)\n"), str_ptr(" (নতুন রেজোলিউশনে বাদ; পুরনো লক এখনো আনবে)\n"));
+  }
+  if yanked == 0 {
+    let m1: i64 = reg_msg(str_ptr("unyanked "), str_ptr("batil tola holo "), str_ptr("বাতিল তোলা হলো "));
+    let m2: i64 = reg_print(name);
+    let m3: i64 = reg_print(str_ptr(" "));
+    let m4: i64 = reg_print(ver);
+    let m5: i64 = reg_print(str_ptr("\n"));
+  }
+  return 0;
+}
+unsafe fn reg_best_version(regpath: i64, name: i64, dstver: i64) -> i64 {
+  let base: i64 = reg_base();
+  store8(dstver, 0, 0);
+  if reg_is_remote(regpath) == 1 {
+    let suffix: i64 = base + 5574656 + 48640;
+    let s1: i64 = reg_cpy(suffix, str_ptr("/index/"));
+    let s2: i64 = reg_cat(suffix, name);
+    let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
+    if st != 200 { return 0; }
+    let body: i64 = reg_http_body();
+    let blen: i64 = load64(reg_stats(), 5);
+    let verbuf2: i64 = base + 5566464 + 128;
+    let vname2: i64 = base + 5574656 + 53600;
+    let mut i2: i64 = 0;
+    while i2 < blen {
+      let mut lend2: i64 = i2;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        if lend2 >= blen { go2 = 0; }
+        if go2 == 1 {
+          if load8(body, lend2) == 10 { go2 = 0; }
+          if go2 == 1 { lend2 = lend2 + 1; }
+        }
+      }
+      let mut sp: i64 = i2;
+      let mut go3: i64 = 1;
+      while go3 == 1 {
+        if sp >= lend2 { go3 = 0; }
+        if go3 == 1 {
+          if load8(body, sp) == 32 { go3 = 0; }
+          if go3 == 1 { sp = sp + 1; }
+        }
+      }
+      if sp > i2 {
+        let vc: i64 = reg_cpyn(vname2, body + i2, sp - i2);
+        let mut yanked2: i64 = 0;
+        if sp + 1 < lend2 { if load8(body, sp + 1) == 49 { yanked2 = 1; } }
+        if yanked2 == 0 {
+          if reg_parse_ver(vname2, verbuf2) == 1 {
+            let mut ok2: i64 = 1;
+            let rcnt2: i64 = load64(reg_stats(), 1);
+            let mut ri: i64 = 0;
+            while ri < rcnt2 {
+              let e2: i64 = base + 5103616 + ri * 256;
+              if cli_eq(e2, name) == 1 {
+                if reg_starts(e2 + 64, str_ptr("path:")) == 0 {
+                  if reg_satisfies(e2 + 64, vname2) == 0 { ok2 = 0; }
+                }
+              }
+              ri = ri + 1;
+            }
+            if ok2 == 1 {
+              if cli_len(dstver) == 0 { let c9: i64 = reg_cpy(dstver, vname2); }
+              if cli_len(dstver) > 0 {
+                let vb2: i64 = base + 5566464 + 192;
+                let p9: i64 = reg_parse_ver(vname2, verbuf2);
+                let p10: i64 = reg_parse_ver(dstver, vb2);
+                if reg_ver_cmp3(verbuf2, vb2) > 0 { let c10: i64 = reg_cpy(dstver, vname2); }
+              }
+            }
+          }
+        }
+      }
+      i2 = lend2 + 1;
+    }
+    if cli_len(dstver) > 0 { return 1; }
+    return 0;
+  }
+  let dirpath: i64 = base + 5046272;
+  let j: i64 = reg_join(dirpath, regpath, name);
+  let fd: i64 = syscall(2, dirpath, 65536, 0);
+  if fd < 0 { return 0; }
+  store8(dstver, 0, 0);
+  let dents: i64 = base + 4980736;
+  let verbuf: i64 = base + 5566464 + 128;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let got: i64 = syscall(217, fd, dents, 8192);
+    if got <= 0 { go = 0; }
+    if go == 1 {
+      let mut off: i64 = 0;
+      while off < got {
+        let reclen: i64 = load8(dents, off + 16) + load8(dents, off + 17) * 256;
+        let vname: i64 = dents + off + 19;
+        if reg_parse_ver(vname, verbuf) == 1 {
+          let mut ok: i64 = 1;
+          let rcnt: i64 = load64(reg_stats(), 1);
+          let mut i: i64 = 0;
+          while i < rcnt {
+            let e: i64 = base + 5103616 + i * 256;
+            if cli_eq(e, name) == 1 {
+              if reg_starts(e + 64, str_ptr("path:")) == 0 {
+                if reg_satisfies(e + 64, vname) == 0 { ok = 0; }
+              }
+            }
+            i = i + 1;
+          }
+          if ok == 1 {
+            let ydest: i64 = base + 5574656 + 53600;
+            let yj: i64 = reg_join(ydest, dirpath, vname);
+            if reg_yanked_local(ydest) == 1 { ok = 0; }
+          }
+          if ok == 1 {
+            if cli_len(dstver) == 0 { let c: i64 = reg_cpy(dstver, vname); }
+            if cli_len(dstver) > 0 {
+              let vb: i64 = base + 5566464 + 192;
+              let p1: i64 = reg_parse_ver(vname, verbuf);
+              let p2: i64 = reg_parse_ver(dstver, vb);
+              if reg_ver_cmp3(verbuf, vb) > 0 { let c2: i64 = reg_cpy(dstver, vname); }
+            }
+          }
+        }
+        off = off + reclen;
+      }
+    }
+  }
+  let cl: i64 = syscall(3, fd, 0, 0);
+  if cli_len(dstver) > 0 { return 1; }
+  return 0;
+}
+decl unsafe fn prl_lock_entry(idx: i64) -> i64;
+decl unsafe fn prl_probe(idx: i64, ce: i64, srccheck: i64) -> i64;
+decl unsafe fn prl_lock_valid(idx: i64) -> i64;
+unsafe fn reg_chosen_find(name: i64) -> i64 {
+  let base: i64 = reg_base();
+  let cnt: i64 = load64(reg_stats(), 2);
+  let mut i: i64 = 0;
+  while i < cnt {
+    let e: i64 = base + 5070848 + i * 512;
+    if cli_eq(e, name) == 1 { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn reg_resolve(regpath: i64) -> i64 {
+  let base: i64 = reg_base();
+  store64(reg_stats(), 2, 0);
+  let mut iter: i64 = 0;
+  let mut changed: i64 = 1;
+  while changed == 1 {
+    changed = 0;
+    iter = iter + 1;
+    if iter > 64 {
+      return reg_err(str_ptr("error: dependency resolution did not converge\n"), str_ptr("bhul: dependency milano sesh hoy ni\n"), str_ptr("ভুল: ডিপেন্ডেন্সি মেলানো শেষ হয়নি\n"));
+    }
+    let rcnt: i64 = load64(reg_stats(), 1);
+    let mut i: i64 = 0;
+    while i < rcnt {
+      let e: i64 = base + 5103616 + i * 256;
+      let name: i64 = base + 5574656 + 45056;
+      let cn: i64 = reg_cpy(name, e);
+      let ci: i64 = reg_chosen_find(name);
+      let mut need: i64 = 0;
+      if ci < 0 { need = 1; }
+      if ci >= 0 {
+        let ce: i64 = base + 5070848 + ci * 512;
+        if reg_starts(e + 64, str_ptr("path:")) == 0 {
+          if reg_satisfies(e + 64, ce + 64) == 0 { need = 1; }
+        }
+      }
+      if need == 1 {
+        let ver: i64 = base + 5574656 + 45120;
+        let mut src: i64 = base + 5046272 + 4096;
+        let mut kind: i64 = 0;
+        if reg_starts(e + 64, str_ptr("path:")) == 1 {
+          kind = 1;
+          let cp: i64 = reg_cpy(src, e + 64 + 5);
+          let mpath: i64 = base + 5046272 + 8192;
+          let j: i64 = reg_join(mpath, src, str_ptr("pirbaba.toml"));
+          let out: i64 = base + 5574656 + 45376;
+          let pr: i64 = reg_parse_manifest(mpath, out, 0);
+          if pr != 1 {
+            let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: path dependency not found: "), str_ptr("bhul: path dependency paoa jayni: "), str_ptr("ভুল: পাথ ডিপেন্ডেন্সি পাওয়া যায়নি: ")));
+            let e2: i64 = reg_eprint(name);
+            let e3: i64 = reg_eprint(str_ptr("\n"));
+            return 1;
+          }
+          let cv: i64 = reg_cpy(ver, out + 64);
+          if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
+          if reg_parse_ver(ver, base + 5566464 + 128) == 0 { return reg_err(str_ptr("error: invalid version in path dependency\n"), str_ptr("bhul: path dependency-te version thik na\n"), str_ptr("ভুল: পাথ ডিপেন্ডেন্সিতে সংস্করণ ঠিক না\n")); }
+        }
+        if kind == 0 {
+          if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
+          let best: i64 = reg_best_version(regpath, name, ver);
+          if best == 0 {
+            if load64(reg_stats(), 10) == 401 { return reg_auth_error(); }
+            if load64(reg_stats(), 10) == 403 { return reg_auth_error(); }
+            if load64(reg_stats(), 11) == 60 { return reg_auth_error(); }
+            let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: no version of "), str_ptr("bhul: "), str_ptr("ভুল: ")));
+            let e2: i64 = reg_eprint(name);
+            let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" satisfies the requirements (registry: "), str_ptr("-er kono version requirement metay na (registry: "), str_ptr("-এর কোনো সংস্করণ রিকোয়ারমেন্ট মেটায় না (রেজিস্ট্রি: ")));
+            let e4: i64 = reg_eprint(regpath);
+            let e5: i64 = reg_eprint(str_ptr(")\n"));
+            return 1;
+          }
+          if reg_is_remote(regpath) == 1 {
+            src = base + 5574656 + 53000;
+            let sp2: i64 = reg_staging_path(src, name, ver);
+            let dl: i64 = reg_http_download(regpath, name, ver, src);
+            if dl != 0 { return reg_fetch_fail(name); }
+          }
+          if reg_is_remote(regpath) == 0 {
+            let j2: i64 = reg_join(src, regpath, name);
+            let cat: i64 = reg_cat(src, str_ptr("/"));
+            let cat2: i64 = reg_cat(src, ver);
+          }
+        }
+        let mut idx: i64 = ci;
+        if idx < 0 {
+          idx = load64(reg_stats(), 2);
+          if idx >= 64 { return reg_err(str_ptr("error: too many dependencies\n"), str_ptr("bhul: onek beshi dependency\n"), str_ptr("ভুল: অনেক বেশি ডিপেন্ডেন্সি\n")); }
+          store64(reg_stats(), 2, idx + 1);
+        }
+        let ce2: i64 = base + 5070848 + idx * 512;
+        let same: i64 = cli_eq(ce2 + 64, ver);
+        let c1: i64 = reg_cpy(ce2, name);
+        let c2: i64 = reg_cpy(ce2 + 64, ver);
+        let c3: i64 = reg_cpy(ce2 + 176, src);
+        store64(ce2, 54, kind);
+        if same == 0 { changed = 1; }
+        if ci < 0 { changed = 1; }
+        // transitive requirements from the chosen package manifest
+        let mpath2: i64 = base + 5046272 + 8192;
+        let j3: i64 = reg_join(mpath2, src, str_ptr("pirbaba.toml"));
+        let out2: i64 = base + 5574656 + 45376;
+        let pr2: i64 = reg_parse_manifest(mpath2, out2, 1);
+        if pr2 != 1 {
+          let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: dependency manifest missing: "), str_ptr("bhul: dependency manifest nai: "), str_ptr("ভুল: ডিপেন্ডেন্সি ম্যানিফেস্ট নেই: ")));
+          let e2: i64 = reg_eprint(name);
+          let e3: i64 = reg_eprint(str_ptr("\n"));
+          return 1;
+        }
+      }
+      i = i + 1;
+    }
+  }
+  // checksums
+  let cnt: i64 = load64(reg_stats(), 2);
+  let mut k: i64 = 0;
+  while k < cnt {
+    let ce3: i64 = base + 5070848 + k * 512;
+    let hex: i64 = base + 5566464 + 512;
+    let tc: i64 = reg_tree_checksum(ce3 + 176, hex);
+    if tc < 0 {
+      let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: cannot read dependency files: "), str_ptr("bhul: dependency file pora jay na: "), str_ptr("ভুল: ডিপেন্ডেন্সি ফাইল পড়া যায় না: ")));
+      let e2: i64 = reg_eprint(ce3);
+      let e3: i64 = reg_eprint(str_ptr("\n"));
+      return 1;
+    }
+    let cc: i64 = reg_cpy(ce3 + 96, str_ptr("sha256:"));
+    let cc2: i64 = reg_cat(ce3 + 96, hex);
+    let rs: i64 = reg_read_sig(ce3 + 176, ce3 + 440);
+    let vs: i64 = reg_verify_sig(ce3, ce3 + 64, hex, ce3 + 176, str_ptr(""), 2);
+    if vs != 0 { return 1; }
+    let probe: i64 = prl_probe(k, ce3, hex);
+    if probe != 0 { return 1; }
+    k = k + 1;
+  }
+  return 0;
+}
+unsafe fn reg_lock_cat(s: i64) -> i64 {
+  let base: i64 = reg_base();
+  let buf: i64 = base + 262144;
+  let mut n: i64 = load64(reg_stats(), 6);
+  let mut i: i64 = 0;
+  while load8(s, i) != 0 {
+    if n < 262000 { store8(buf, n, load8(s, i)); n = n + 1; }
+    i = i + 1;
+  }
+  store8(buf, n, 0);
+  store64(reg_stats(), 6, n);
+  return n;
+}
+unsafe fn reg_sort_chosen() -> i64 {
+  let base: i64 = reg_base();
+  let cnt: i64 = load64(reg_stats(), 2);
+  let tmp: i64 = base + 5046272 + 16384;
+  let mut i: i64 = 0;
+  while i < cnt {
+    let mut j: i64 = 0;
+    while j + 1 < cnt - i {
+      let a: i64 = base + 5070848 + j * 512;
+      let b: i64 = base + 5070848 + (j + 1) * 512;
+      if reg_strcmp(a, b) > 0 {
+        let mut k: i64 = 0;
+        while k < 512 { store8(tmp, k, load8(a, k)); k = k + 1; }
+        k = 0;
+        while k < 512 { store8(a, k, load8(b, k)); k = k + 1; }
+        k = 0;
+        while k < 512 { store8(b, k, load8(tmp, k)); k = k + 1; }
+        let pa: i64 = prl_lock_entry(j);
+        let pb: i64 = prl_lock_entry(j + 1);
+        k = 0;
+        while k < 512 { store8(tmp, k, load8(pa, k)); k = k + 1; }
+        k = 0;
+        while k < 512 { store8(pa, k, load8(pb, k)); k = k + 1; }
+        k = 0;
+        while k < 512 { store8(pb, k, load8(tmp, k)); k = k + 1; }
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn reg_write_lock() -> i64 {
+  let base: i64 = reg_base();
+  let s: i64 = reg_sort_chosen();
+  store64(reg_stats(), 6, 0);
+  store8(base + 262144, 0, 0);
+  let h: i64 = reg_lock_cat(str_ptr("# pirbaba.lock - generated by pirbaba; do not edit\nversion = 1\n"));
+  let cnt: i64 = load64(reg_stats(), 2);
+  let mut i: i64 = 0;
+  while i < cnt {
+    let ce: i64 = base + 5070848 + i * 512;
+    let a: i64 = reg_lock_cat(str_ptr("\n[[package]]\nname = \""));
+    let a2: i64 = reg_lock_cat(ce);
+    let a3: i64 = reg_lock_cat(str_ptr("\"\nversion = \""));
+    let a4: i64 = reg_lock_cat(ce + 64);
+    let a5: i64 = reg_lock_cat(str_ptr("\"\nsource = \""));
+    if load64(ce, 54) == 1 {
+      let a6: i64 = reg_lock_cat(str_ptr("path:"));
+      let a7: i64 = reg_lock_cat(ce + 176);
+    }
+    if load64(ce, 54) == 0 {
+      let a8: i64 = reg_lock_cat(str_ptr("registry"));
+    }
+    let a9: i64 = reg_lock_cat(str_ptr("\"\nchecksum = \""));
+    let a10: i64 = reg_lock_cat(ce + 96);
+    if cli_len(ce + 440) > 0 {
+      let a13: i64 = reg_lock_cat(str_ptr("\"\nsignature = \"hmac-sha256:"));
+      let a14: i64 = reg_lock_cat(ce + 440);
+    }
+    let ple: i64 = prl_lock_entry(i);
+    if cli_len(ple) > 0 {
+      let p1: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_target = \""));
+      let p2: i64 = reg_lock_cat(ple + 152);
+      let p3: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_abi = \""));
+      let p4: i64 = reg_lock_cat(ple + 248);
+      let p5: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_checksum = \""));
+      let p6: i64 = reg_lock_cat(ple);
+      if cli_len(ple + 80) > 0 {
+        let p7: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_signature = \"hmac-sha256:"));
+        let p8: i64 = reg_lock_cat(ple + 80);
+      }
+      let p9: i64 = reg_lock_cat(str_ptr("\"\nprebuilt_compiler = \""));
+      let p10: i64 = reg_lock_cat(ple + 216);
+    }
+    let a11: i64 = reg_lock_cat(str_ptr("\"\ndependencies = ["));
+    let rcnt: i64 = load64(reg_stats(), 1);
+    let mut first: i64 = 1;
+    let mut j: i64 = 0;
+    while j < rcnt {
+      let e: i64 = base + 5103616 + j * 256;
+      if cli_eq(e + 192, ce) == 1 {
+        let di: i64 = reg_chosen_find(e);
+        if di >= 0 {
+          let de: i64 = base + 5070848 + di * 512;
+          if first == 0 { let cm: i64 = reg_lock_cat(str_ptr(", ")); }
+          first = 0;
+          let q: i64 = reg_lock_cat(str_ptr("\""));
+          let q2: i64 = reg_lock_cat(e);
+          let q3: i64 = reg_lock_cat(str_ptr(" "));
+          let q4: i64 = reg_lock_cat(de + 64);
+          let q5: i64 = reg_lock_cat(str_ptr("\""));
+        }
+      }
+      j = j + 1;
+    }
+    let a12: i64 = reg_lock_cat(str_ptr("]\n"));
+    i = i + 1;
+  }
+  return reg_write_file(str_ptr("pirbaba.lock"), base + 262144, load64(reg_stats(), 6));
+}
+unsafe fn reg_parse_lock(regpath: i64) -> i64 {
+  let base: i64 = reg_base();
+  let buf: i64 = base + 262144;
+  let len: i64 = cli_read(str_ptr("pirbaba.lock"), buf, 262144);
+  if len < 0 { return 0; }
+  store64(reg_stats(), 2, 0);
+  let mut cur: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < len {
+    let mut lend: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if lend >= len { go = 0; }
+      if go == 1 {
+        if load8(buf, lend) == 10 { go = 0; }
+        if go == 1 { lend = lend + 1; }
+      }
+    }
+    let line: i64 = base + 5566464 + 1536;
+    let ln: i64 = reg_trim_span(buf, i, lend, line);
+    if cli_eq(line, str_ptr("[[package]]")) == 1 {
+      cur = load64(reg_stats(), 2);
+      if cur >= 64 { return 0 - 1; }
+      store64(reg_stats(), 2, cur + 1);
+      let ce: i64 = base + 5070848 + cur * 512;
+      store8(ce, 0, 0);
+      store8(ce + 64, 0, 0);
+      store8(ce + 96, 0, 0);
+      store8(ce + 176, 0, 0);
+      store8(ce + 440, 0, 0);
+      store64(ce, 54, 0);
+      let ple0: i64 = prl_lock_entry(cur);
+      let mut zi: i64 = 0;
+      while zi < 512 { store8(ple0, zi, 0); zi = zi + 1; }
+    }
+    if cur >= 0 {
+      let ce2: i64 = base + 5070848 + cur * 512;
+      let key: i64 = base + 5566464 + 640;
+      let val: i64 = base + 5566464 + 1024;
+      let mut eq: i64 = 0 - 1;
+      let mut k: i64 = 0;
+      let mut inq: i64 = 0;
+      while k < ln {
+        if load8(line, k) == 34 { inq = 1 - inq; }
+        if inq == 0 {
+          if load8(line, k) == 61 {
+            if eq < 0 { eq = k; }
+          }
+        }
+        k = k + 1;
+      }
+      if eq > 0 {
+        let kn: i64 = reg_trim_span(line, 0, eq, key);
+        let vn: i64 = reg_trim_span(line, eq + 1, ln, val);
+        if cli_eq(key, str_ptr("name")) == 1 { let u: i64 = reg_unquote(val, ce2); }
+        if cli_eq(key, str_ptr("version")) == 1 { let u2: i64 = reg_unquote(val, ce2 + 64); }
+        if cli_eq(key, str_ptr("checksum")) == 1 { let u3: i64 = reg_unquote(val, ce2 + 96); }
+        if cli_eq(key, str_ptr("signature")) == 1 {
+          let raw3: i64 = base + 5566464 + 2048;
+          let u6: i64 = reg_unquote(val, raw3);
+          if reg_starts(raw3, str_ptr("hmac-sha256:")) == 1 { let u7: i64 = reg_cpy(ce2 + 440, raw3 + 12); }
+          if reg_starts(raw3, str_ptr("hmac-sha256:")) == 0 { let u8: i64 = reg_cpy(ce2 + 440, raw3); }
+        }
+        let ple2: i64 = prl_lock_entry(cur);
+        if cli_eq(key, str_ptr("prebuilt_checksum")) == 1 { let u9: i64 = reg_unquote(val, ple2); }
+        if cli_eq(key, str_ptr("prebuilt_target")) == 1 { let u10: i64 = reg_unquote(val, ple2 + 152); }
+        if cli_eq(key, str_ptr("prebuilt_compiler")) == 1 { let u11: i64 = reg_unquote(val, ple2 + 216); }
+        if cli_eq(key, str_ptr("prebuilt_abi")) == 1 { let u12: i64 = reg_unquote(val, ple2 + 248); }
+        if cli_eq(key, str_ptr("prebuilt_signature")) == 1 {
+          let raw4: i64 = base + 5566464 + 2048;
+          let u13: i64 = reg_unquote(val, raw4);
+          if reg_starts(raw4, str_ptr("hmac-sha256:")) == 1 { let u14: i64 = reg_cpy(ple2 + 80, raw4 + 12); }
+          if reg_starts(raw4, str_ptr("hmac-sha256:")) == 0 { let u15: i64 = reg_cpy(ple2 + 80, raw4); }
+        }
+        if cli_eq(key, str_ptr("source")) == 1 {
+          let raw: i64 = base + 5566464 + 2048;
+          let u4: i64 = reg_unquote(val, raw);
+          if reg_starts(raw, str_ptr("path:")) == 1 {
+            store64(ce2, 54, 1);
+            let cp: i64 = reg_cpy(ce2 + 176, raw + 5);
+          }
+        }
+      }
+    }
+    i = lend + 1;
+  }
+  let cnt: i64 = load64(reg_stats(), 2);
+  let mut m: i64 = 0;
+  while m < cnt {
+    let ce3: i64 = base + 5070848 + m * 512;
+    if cli_len(ce3) == 0 { return 0 - 1; }
+    if prl_lock_valid(m) == 0 { return 0 - 1; }
+    if load64(ce3, 54) == 0 {
+      if reg_is_remote(regpath) == 1 {
+        let sp3: i64 = reg_staging_path(ce3 + 176, ce3, ce3 + 64);
+      }
+      if reg_is_remote(regpath) == 0 {
+        let j: i64 = reg_join(ce3 + 176, regpath, ce3);
+        let cat: i64 = reg_cat(ce3 + 176, str_ptr("/"));
+        let cat2: i64 = reg_cat(ce3 + 176, ce3 + 64);
+      }
+    }
+    m = m + 1;
+  }
+  return 1;
+}
+unsafe fn reg_lock_satisfies() -> i64 {
+  let base: i64 = reg_base();
+  let rcnt: i64 = load64(reg_stats(), 1);
+  let mut i: i64 = 0;
+  while i < rcnt {
+    let e: i64 = base + 5103616 + i * 256;
+    let ci: i64 = reg_chosen_find(e);
+    if ci < 0 { return 0; }
+    let ce: i64 = base + 5070848 + ci * 512;
+    if reg_starts(e + 64, str_ptr("path:")) == 1 {
+      if load64(ce, 54) != 1 { return 0; }
+    }
+    if reg_starts(e + 64, str_ptr("path:")) == 0 {
+      if reg_satisfies(e + 64, ce + 64) == 0 { return 0; }
+    }
+    i = i + 1;
+  }
+  return 1;
+}

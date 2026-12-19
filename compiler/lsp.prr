@@ -1,0 +1,567 @@
+// Pirbaba compiler module: lsp (spliced by compiler/main.prr, in order).
+// ---- LSP server: diagnostics/hover/completion trilingual ----
+// stdio JSON-RPC, Content-Length framing. Diagnostics run the real
+// compiler (self, via /proc/self/exe check) on the document text in a
+// child process and map `error at line:col` + EN/BN/Banglish lines to
+// one publishDiagnostics notification. Hover/completion are trilingual
+// keyword/type/builtin tables plus document symbol scan.
+unsafe fn lsp_find(buf: i64, len: i64, pat: i64) -> i64 {
+  let pl: i64 = cli_len(pat);
+  let mut i: i64 = 0;
+  while i + pl <= len {
+    let mut ok: i64 = 1;
+    let mut j: i64 = 0;
+    while j < pl { if load8(buf, i + j) != load8(pat, j) { ok = 0; } j = j + 1; }
+    if ok == 1 { return i; }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn lsp_hex(c: i64) -> i64 {
+  if c >= 48 { if c <= 57 { return c - 48; } }
+  if c >= 97 { if c <= 102 { return c - 87; } }
+  if c >= 65 { if c <= 70 { return c - 55; } }
+  return 0;
+}
+// extract JSON string value for "key":"..." (first occurrence), unescape
+// into dst, return length or -1
+unsafe fn lsp_json_str(buf: i64, len: i64, key: i64, dst: i64) -> i64 {
+  let mut at: i64 = lsp_find(buf, len, key);
+  if at < 0 { return 0 - 1; }
+  let mut i: i64 = at + cli_len(key);
+  while i < len { if load8(buf, i) == 34 { i = len; } if i < len { i = i + 1; } }
+  // i==len trick above overshoots; rescan properly:
+  i = at + cli_len(key);
+  let mut go: i64 = 1;
+  while go == 1 {
+    if i >= len { return 0 - 1; }
+    if load8(buf, i) == 34 { go = 0; }
+    if go == 1 { i = i + 1; }
+  }
+  i = i + 1;
+  let mut n: i64 = 0;
+  let mut open: i64 = 1;
+  while open == 1 {
+    if i >= len { open = 0; }
+    if open == 1 {
+      let c: i64 = load8(buf, i);
+      if c == 34 { open = 0; }
+      if c == 92 {
+        i = i + 1;
+        let e: i64 = load8(buf, i);
+        if e == 110 { store8(dst, n, 10); n = n + 1; }
+        if e == 116 { store8(dst, n, 9); n = n + 1; }
+        if e == 114 { store8(dst, n, 13); n = n + 1; }
+        if e == 34 { store8(dst, n, 34); n = n + 1; }
+        if e == 92 { store8(dst, n, 92); n = n + 1; }
+        if e == 47 { store8(dst, n, 47); n = n + 1; }
+        if e == 117 {
+          let mut cp: i64 = 0;
+          let mut k: i64 = 0;
+          while k < 4 { cp = cp * 16 + lsp_hex(load8(buf, i + 1 + k)); k = k + 1; }
+          i = i + 4;
+          if cp < 128 { store8(dst, n, cp); n = n + 1; }
+          if cp >= 128 { if cp < 2048 {
+            store8(dst, n, 192 + cp / 64); store8(dst, n + 1, 128 + cp % 64); n = n + 2;
+          } }
+          if cp >= 2048 {
+            store8(dst, n, 224 + cp / 4096);
+            store8(dst, n + 1, 128 + cp / 64 % 64);
+            store8(dst, n + 2, 128 + cp % 64);
+            n = n + 3;
+          }
+        }
+        i = i + 1;
+      }
+      if c != 34 { if c != 92 { store8(dst, n, c); n = n + 1; i = i + 1; } }
+    }
+  }
+  store8(dst, n, 0);
+  return n;
+}
+unsafe fn lsp_json_num(buf: i64, len: i64, key: i64) -> i64 {
+  let mut at: i64 = lsp_find(buf, len, key);
+  if at < 0 { return 0 - 1; }
+  let mut i: i64 = at + cli_len(key);
+  while i < len {
+    let c: i64 = load8(buf, i);
+    if c >= 48 { if c <= 57 {
+      let mut v: i64 = 0;
+      while i < len {
+        let d: i64 = load8(buf, i);
+        if d < 48 { return v; }
+        if d > 57 { return v; }
+        v = v * 10 + d - 48; i = i + 1;
+      }
+      return v;
+    } }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+// output builder in buf, length at buf-8 style: use globals via array
+unsafe fn lsp_put(st: i64, p: i64) -> i64 {
+  let buf: i64 = load64(st, 0);
+  let mut n: i64 = load64(st, 1);
+  let mut i: i64 = 0;
+  while load8(p, i) != 0 { store8(buf, n, load8(p, i)); n = n + 1; i = i + 1; }
+  store64(st, 1, n);
+  return 0;
+}
+unsafe fn lsp_putn(st: i64, mut v: i64) -> i64 {
+  if v < 0 { lsp_put(st, str_ptr("-")); v = 0 - v; }
+  if v >= 10 { lsp_putn(st, v / 10); }
+  let buf: i64 = load64(st, 0);
+  let n: i64 = load64(st, 1);
+  store8(buf, n, 48 + v % 10);
+  store64(st, 1, n + 1);
+  return 0;
+}
+unsafe fn lsp_put_esc(st: i64, p: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < len {
+    let c: i64 = load8(p, i);
+    if c == 34 { lsp_put(st, str_ptr("\\\"")); }
+    if c == 92 { lsp_put(st, str_ptr("\\\\")); }
+    if c == 10 { lsp_put(st, str_ptr("\\n")); }
+    if c == 9 { lsp_put(st, str_ptr("\\t")); }
+    if c == 13 { lsp_put(st, str_ptr("\\r")); }
+    if c >= 32 { if c != 34 { if c != 92 {
+      let buf: i64 = load64(st, 0);
+      let n: i64 = load64(st, 1);
+      store8(buf, n, c);
+      store64(st, 1, n + 1);
+    } } }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn lsp_send(st: i64) -> i64 {
+  let hdr: i64 = load64(st, 2);
+  let mut n: i64 = 0;
+  let pre: i64 = str_ptr("Content-Length: ");
+  let mut i: i64 = 0;
+  while load8(pre, i) != 0 { store8(hdr, n, load8(pre, i)); n = n + 1; i = i + 1; }
+  let mut v: i64 = load64(st, 1);
+  let mut digits: i64 = 0;
+  let mut t: i64 = v;
+  if t == 0 { digits = 1; }
+  while t > 0 { digits = digits + 1; t = t / 10; }
+  let mut k: i64 = digits;
+  while k > 0 { store8(hdr, n + k - 1, 48 + v % 10); v = v / 10; k = k - 1; }
+  n = n + digits;
+  store8(hdr, n, 13); store8(hdr, n + 1, 10); store8(hdr, n + 2, 13); store8(hdr, n + 3, 10);
+  let w: i64 = syscall(1, 1, hdr, n + 4);
+  let w2: i64 = syscall(1, 1, load64(st, 0), load64(st, 1));
+  store64(st, 1, 0);
+  return 0;
+}
+unsafe fn lsp_word_eq(w: i64, wl: i64, p: i64) -> i64 {
+  if wl != cli_len(p) { return 0; }
+  let mut i: i64 = 0;
+  while i < wl { if load8(w, i) != load8(p, i) { return 0; } i = i + 1; }
+  return 1;
+}
+// trilingual hover text for a keyword/type/builtin word, 0 if none
+unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
+  if lsp_word_eq(w, wl, str_ptr("fn")) == 1 { return str_ptr("**fn / kaj / কাজ** — function declaration\\n\\n`fn name(x: i64) -> i64 { ... }`"); }
+  if lsp_word_eq(w, wl, str_ptr("kaj")) == 1 { return str_ptr("**fn / kaj / কাজ** — function declaration\\n\\n`kaj name(x: songkhya) -> songkhya { ... }`"); }
+  if lsp_word_eq(w, wl, str_ptr("কাজ")) == 1 { return str_ptr("**fn / kaj / কাজ** — ফাংশন ঘোষণা\\n\\n`কাজ নাম(ক: সংখ্যা) -> সংখ্যা { ... }`"); }
+  if lsp_word_eq(w, wl, str_ptr("let")) == 1 { return str_ptr("**let / dhoro / ধরো** — immutable binding; add `mut`/`bodlano`/`বদলানো` to mutate"); }
+  if lsp_word_eq(w, wl, str_ptr("dhoro")) == 1 { return str_ptr("**let / dhoro / ধরো** — immutable binding; bodlano dile bodlano jay"); }
+  if lsp_word_eq(w, wl, str_ptr("ধরো")) == 1 { return str_ptr("**let / dhoro / ধরো** — অপরিবর্তনীয় চলক; বদলানো দিলে বদলানো যায়"); }
+  if lsp_word_eq(w, wl, str_ptr("mut")) == 1 { return str_ptr("**mut / bodlano / বদলানো** — mutable binding / &mut reference / *mut T raw pointer (unsafe deref)"); }
+  if lsp_word_eq(w, wl, str_ptr("const")) == 1 { return str_ptr("**const / sthir / স্থির** — *const T raw pointer; deref/arith/cast are unsafe-only"); }
+  if lsp_word_eq(w, wl, str_ptr("sthir")) == 1 { return str_ptr("**const / sthir / স্থির** — *sthir T kancha pointer; deref/arith/cast onirapod-ei"); }
+  if lsp_word_eq(w, wl, str_ptr("স্থির")) == 1 { return str_ptr("**const / sthir / স্থির** — *স্থির T কাঁচা পয়েন্টার; deref/arith/cast অনিরাপদেই"); }
+  if lsp_word_eq(w, wl, str_ptr("bodlano")) == 1 { return str_ptr("**mut / bodlano / বদলানো** — mutable binding"); }
+  if lsp_word_eq(w, wl, str_ptr("বদলানো")) == 1 { return str_ptr("**mut / bodlano / বদলানো** — পরিবর্তনীয় চলক"); }
+  if lsp_word_eq(w, wl, str_ptr("return")) == 1 { return str_ptr("**return / ferot / ফেরত** — return a value from the function"); }
+  if lsp_word_eq(w, wl, str_ptr("ferot")) == 1 { return str_ptr("**return / ferot / ফেরত** — function theke man ferot dao"); }
+  if lsp_word_eq(w, wl, str_ptr("ফেরত")) == 1 { return str_ptr("**return / ferot / ফেরত** — ফাংশন থেকে মান ফেরত দাও"); }
+  if lsp_word_eq(w, wl, str_ptr("if")) == 1 { return str_ptr("**if / jodi / যদি** — conditional; condition must be bool"); }
+  if lsp_word_eq(w, wl, str_ptr("jodi")) == 1 { return str_ptr("**if / jodi / যদি** — shorto, bool hote hobe"); }
+  if lsp_word_eq(w, wl, str_ptr("যদি")) == 1 { return str_ptr("**if / jodi / যদি** — শর্ত, বুল হতে হবে"); }
+  if lsp_word_eq(w, wl, str_ptr("else")) == 1 { return str_ptr("**else / nahole / নাহলে** — otherwise branch"); }
+  if lsp_word_eq(w, wl, str_ptr("nahole")) == 1 { return str_ptr("**else / nahole / নাহলে** — noile shakha"); }
+  if lsp_word_eq(w, wl, str_ptr("নাহলে")) == 1 { return str_ptr("**else / nahole / নাহলে** — নইলে শাখা"); }
+  if lsp_word_eq(w, wl, str_ptr("while")) == 1 { return str_ptr("**while / jotokkhon / যতক্ষণ** — loop while condition holds"); }
+  if lsp_word_eq(w, wl, str_ptr("jotokkhon")) == 1 { return str_ptr("**while / jotokkhon / যতক্ষণ** — shorto thakle ghure"); }
+  if lsp_word_eq(w, wl, str_ptr("যতক্ষণ")) == 1 { return str_ptr("**while / jotokkhon / যতক্ষণ** — শর্ত থাকলে ঘোরে"); }
+  if lsp_word_eq(w, wl, str_ptr("break")) == 1 { return str_ptr("**break / thamo / থামো** — exit the innermost loop; defers of exited scopes run"); }
+  if lsp_word_eq(w, wl, str_ptr("thamo")) == 1 { return str_ptr("**break / thamo / থামো** — bhitore loop theke beriye jao; chhara scope-er defer chole"); }
+  if lsp_word_eq(w, wl, str_ptr("থামো")) == 1 { return str_ptr("**break / thamo / থামো** — ভেতরের লুপ থেকে বেরিয়ে যাও; ছাড়া স্কোপের ডিফার চলে"); }
+  if lsp_word_eq(w, wl, str_ptr("continue")) == 1 { return str_ptr("**continue / choluk / চলুক** — next iteration of the innermost loop; defers of exited scopes run"); }
+  if lsp_word_eq(w, wl, str_ptr("choluk")) == 1 { return str_ptr("**continue / choluk / চলুক** — bhitore loop-er porer ghurnon; chhara scope-er defer chole"); }
+  if lsp_word_eq(w, wl, str_ptr("চলুক")) == 1 { return str_ptr("**continue / choluk / চলুক** — ভেতরের লুপের পরের ঘূর্ণন; ছাড়া স্কোপের ডিফার চলে"); }
+  if lsp_word_eq(w, wl, str_ptr("i64")) == 1 { return str_ptr("**i64 / songkhya / সংখ্যা** — 64-bit signed integer, overflow traps (exit 101)"); }
+  if lsp_word_eq(w, wl, str_ptr("songkhya")) == 1 { return str_ptr("**i64 / songkhya / সংখ্যা** — 64-bit purnosongkhya, overflow trap"); }
+  if lsp_word_eq(w, wl, str_ptr("সংখ্যা")) == 1 { return str_ptr("**i64 / songkhya / সংখ্যা** — ৬৪-বিট পূর্ণসংখ্যা, ওভারফ্লো ট্র্যাপ"); }
+  if lsp_word_eq(w, wl, str_ptr("f64")) == 1 { return str_ptr("**f64 / doshomik64 / দশমিক৬৪** — IEEE-754 binary64, NaN/inf, no trap"); }
+  if lsp_word_eq(w, wl, str_ptr("doshomik64")) == 1 { return str_ptr("**f64 / doshomik64 / দশমিক৬৪** — IEEE-754 binary64, NaN/inf, trap nai"); }
+  if lsp_word_eq(w, wl, str_ptr("দশমিক৬৪")) == 1 { return str_ptr("**f64 / doshomik64 / দশমিক৬৪** — IEEE-754 binary64, NaN/inf, ট্র্যাপ নেই"); }
+  if lsp_word_eq(w, wl, str_ptr("bool")) == 1 { return str_ptr("**bool / bul / বুল** — true/false (sotto/mittha, সত্য/মিথ্যা)"); }
+  if lsp_word_eq(w, wl, str_ptr("bul")) == 1 { return str_ptr("**bool / bul / বুল** — sotto/mittha"); }
+  if lsp_word_eq(w, wl, str_ptr("বুল")) == 1 { return str_ptr("**bool / bul / বুল** — সত্য/মিথ্যা"); }
+  if lsp_word_eq(w, wl, str_ptr("struct")) == 1 { return str_ptr("**struct / kathamo / কাঠামো** — record type with named fields"); }
+  if lsp_word_eq(w, wl, str_ptr("kathamo")) == 1 { return str_ptr("**struct / kathamo / কাঠামো** — nam-deoya field-er record"); }
+  if lsp_word_eq(w, wl, str_ptr("কাঠামো")) == 1 { return str_ptr("**struct / kathamo / কাঠামো** — নাম-দেওয়া ফিল্ডের রেকর্ড"); }
+  if lsp_word_eq(w, wl, str_ptr("enum")) == 1 { return str_ptr("**enum / talika / তালিকা** — variants with optional payload; match is exhaustive"); }
+  if lsp_word_eq(w, wl, str_ptr("talika")) == 1 { return str_ptr("**enum / talika / তালিকা** — variant, match exhaustive"); }
+  if lsp_word_eq(w, wl, str_ptr("তালিকা")) == 1 { return str_ptr("**enum / talika / তালিকা** — ভ্যারিয়েন্ট, মেলাও সম্পূর্ণ"); }
+  if lsp_word_eq(w, wl, str_ptr("match")) == 1 { return str_ptr("**match / milao / মেলাও** — exhaustive pattern match on enum/Option/Result"); }
+  if lsp_word_eq(w, wl, str_ptr("milao")) == 1 { return str_ptr("**match / milao / মেলাও** — exhaustive pattern milao"); }
+  if lsp_word_eq(w, wl, str_ptr("মেলাও")) == 1 { return str_ptr("**match / milao / মেলাও** — সম্পূর্ণ প্যাটার্ন মেলাও"); }
+  if lsp_word_eq(w, wl, str_ptr("trait")) == 1 { return str_ptr("**trait / gun / গুণ** — interface with required + default methods"); }
+  if lsp_word_eq(w, wl, str_ptr("gun")) == 1 { return str_ptr("**trait / gun / গুণ** — method-er interface"); }
+  if lsp_word_eq(w, wl, str_ptr("গুণ")) == 1 { return str_ptr("**trait / gun / গুণ** — পদ্ধতির ইন্টারফেস"); }
+  if lsp_word_eq(w, wl, str_ptr("impl")) == 1 { return str_ptr("**impl / bastobayon / বাস্তবায়ন** — implement a trait or inherent methods"); }
+  if lsp_word_eq(w, wl, str_ptr("bastobayon")) == 1 { return str_ptr("**impl / bastobayon / বাস্তবায়ন** — trait bastobayon koro"); }
+  if lsp_word_eq(w, wl, str_ptr("বাস্তবায়ন")) == 1 { return str_ptr("**impl / bastobayon / বাস্তবায়ন** — গুণ বাস্তবায়ন করো"); }
+  if lsp_word_eq(w, wl, str_ptr("unsafe")) == 1 { return str_ptr("**unsafe / onirapod / অনিরাপদ** — raw pointers/syscalls; explicit and auditable"); }
+  if lsp_word_eq(w, wl, str_ptr("onirapod")) == 1 { return str_ptr("**unsafe / onirapod / অনিরাপদ** — kancha pointer/syscall"); }
+  if lsp_word_eq(w, wl, str_ptr("অনিরাপদ")) == 1 { return str_ptr("**unsafe / onirapod / অনিরাপদ** — কাঁচা পয়েন্টার/সিস্টেমকল"); }
+  if lsp_word_eq(w, wl, str_ptr("Option")) == 1 { return str_ptr("**Option / bikolpo / বিকল্প** — Some/None (kichu/nei, কিছু/নেই); no null"); }
+  if lsp_word_eq(w, wl, str_ptr("bikolpo")) == 1 { return str_ptr("**Option / bikolpo / বিকল্প** — kichu/nei, null nai"); }
+  if lsp_word_eq(w, wl, str_ptr("বিকল্প")) == 1 { return str_ptr("**Option / bikolpo / বিকল্প** — কিছু/নেই, নাল নেই"); }
+  if lsp_word_eq(w, wl, str_ptr("Result")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — Ok/Err (thik/bhul, ঠিক/ভুল), `?` propagates"); }
+  if lsp_word_eq(w, wl, str_ptr("folafol")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — thik/bhul, `?` diye choray"); }
+  if lsp_word_eq(w, wl, str_ptr("ফলাফল")) == 1 { return str_ptr("**Result / folafol / ফলাফল** — ঠিক/ভুল, `?` দিয়ে ছড়ায়"); }
+  if lsp_word_eq(w, wl, str_ptr("Drop")) == 1 { return str_ptr("**Drop / FeleDao / ফেলেদাও** — compiler-known trait: fn drop(&mut self) -> i64 runs at scope exit"); }
+  if lsp_word_eq(w, wl, str_ptr("FeleDao")) == 1 { return str_ptr("**Drop / FeleDao / ফেলেদাও** — scope sheshe drop chole"); }
+  if lsp_word_eq(w, wl, str_ptr("ফেলেদাও")) == 1 { return str_ptr("**Drop / FeleDao / ফেলেদাও** — scope শেষে drop চলে"); }
+  if lsp_word_eq(w, wl, str_ptr("forget")) == 1 { return str_ptr("**forget / bhule_jao / ভুলে_যাও** — suppress Drop, leak on purpose (mem::forget)"); }
+  if lsp_word_eq(w, wl, str_ptr("bhule_jao")) == 1 { return str_ptr("**forget / bhule_jao / ভুলে_যাও** — Drop bondho, ichha kore leak"); }
+  if lsp_word_eq(w, wl, str_ptr("ভুলে_যাও")) == 1 { return str_ptr("**forget / bhule_jao / ভুলে_যাও** — Drop বন্ধ, ইচ্ছা করে leak"); }
+  if lsp_word_eq(w, wl, str_ptr("priv")) == 1 { return str_ptr("**priv / gopon / গোপন** — private struct field: only the defining file may access it"); }
+  if lsp_word_eq(w, wl, str_ptr("gopon")) == 1 { return str_ptr("**priv / gopon / গোপন** — gopon field: shudhu songya deoya file-i bebohar korte pare"); }
+  if lsp_word_eq(w, wl, str_ptr("গোপন")) == 1 { return str_ptr("**priv / gopon / গোপন** — গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই ব্যবহার করতে পারে"); }
+  if lsp_word_eq(w, wl, str_ptr("main")) == 1 { return str_ptr("**main / mul / মূল** — entry point, returns i64 exit code"); }
+  if lsp_word_eq(w, wl, str_ptr("mul")) == 1 { return str_ptr("**main / mul / মূল** — shurur jayga, exit code ferot"); }
+  if lsp_word_eq(w, wl, str_ptr("মূল")) == 1 { return str_ptr("**main / mul / মূল** — শুরুর জায়গা, প্রস্থান কোড ফেরত"); }
+  if lsp_word_eq(w, wl, str_ptr("use")) == 1 { return str_ptr("**use / byabohar / ব্যবহার** — import a module, e.g. `use std;`"); }
+  if lsp_word_eq(w, wl, str_ptr("byabohar")) == 1 { return str_ptr("**use / byabohar / ব্যবহার** — module ano, jemon `byabohar std;`"); }
+  if lsp_word_eq(w, wl, str_ptr("ব্যবহার")) == 1 { return str_ptr("**use / byabohar / ব্যবহার** — মডিউল আনো, যেমন `ব্যবহার std;`"); }
+  if lsp_word_eq(w, wl, str_ptr("dyn")) == 1 { return str_ptr("**dyn / choloman / চলমান** — trait object, vtable dispatch"); }
+  if lsp_word_eq(w, wl, str_ptr("choloman")) == 1 { return str_ptr("**dyn / choloman / চলমান** — trait object, vtable dispatch"); }
+  if lsp_word_eq(w, wl, str_ptr("চলমান")) == 1 { return str_ptr("**dyn / choloman / চলমান** — গুণ বস্তু, ভিটেবল ডিসপ্যাচ"); }
+  if lsp_word_eq(w, wl, str_ptr("defer")) == 1 { return str_ptr("**defer / sheshe_koro / শেষে_করো** — run at block exit, LIFO"); }
+  if lsp_word_eq(w, wl, str_ptr("sheshe_koro")) == 1 { return str_ptr("**defer / sheshe_koro / শেষে_করো** — block sheshe chole"); }
+  if lsp_word_eq(w, wl, str_ptr("শেষে_করো")) == 1 { return str_ptr("**defer / sheshe_koro / শেষে_করো** — ব্লক শেষে চলে"); }
+  if lsp_word_eq(w, wl, str_ptr("async")) == 1 { return str_ptr("**async / ekshathe / একসাথে** — async function; call returns a lazy Future<T>\\n\\n`async fn f(x: i64) -> i64 { ... }`"); }
+  if lsp_word_eq(w, wl, str_ptr("ekshathe")) == 1 { return str_ptr("**async / ekshathe / ekshathe** — async kaj; dak dile lazy Bhabishyat<T> ferot"); }
+  if lsp_word_eq(w, wl, str_ptr("একসাথে")) == 1 { return str_ptr("**async / ekshathe / একসাথে** — অ্যাসিঙ্ক কাজ; ডাক দিলে অলস ভবিষ্যৎ<T> ফেরত"); }
+  if lsp_word_eq(w, wl, str_ptr("await")) == 1 { return str_ptr("**await / opekkha / অপেক্ষা** — wait for a Future/Task inside an async fn"); }
+  if lsp_word_eq(w, wl, str_ptr("opekkha")) == 1 { return str_ptr("**await / opekkha / opekkha** — async kajer bhitore Bhabishyat/KajDol-er jonno opekkha"); }
+  if lsp_word_eq(w, wl, str_ptr("অপেক্ষা")) == 1 { return str_ptr("**await / opekkha / অপেক্ষা** — অ্যাসিঙ্ক কাজের ভিতরে ভবিষ্যৎ/কাজদলের জন্য অপেক্ষা"); }
+  if lsp_word_eq(w, wl, str_ptr("Future")) == 1 { return str_ptr("**Future / Bhabishyat / ভবিষ্যৎ** — lazy future value, Future<i64|bool>; run with block_on/await/spawn_task"); }
+  if lsp_word_eq(w, wl, str_ptr("Bhabishyat")) == 1 { return str_ptr("**Future / Bhabishyat / Bhabishyat** — lazy future man, chaliye_dao/opekkha/dol_chalu diye chalao"); }
+  if lsp_word_eq(w, wl, str_ptr("ভবিষ্যৎ")) == 1 { return str_ptr("**Future / Bhabishyat / ভবিষ্যৎ** — অলস ভবিষ্যৎ মান, চালিয়ে_দাও/অপেক্ষা/দল_চালু দিয়ে চালাও"); }
+  if lsp_word_eq(w, wl, str_ptr("Task")) == 1 { return str_ptr("**Task / KajDol / কাজদল** — executor task, Task<i64|bool|f64>; block_on drives it, await suspends"); }
+  if lsp_word_eq(w, wl, str_ptr("KajDol")) == 1 { return str_ptr("**Task / KajDol / KajDol** — executor-e chola kaj, chaliye_dao chalao, opekkha suspend kore"); }
+  if lsp_word_eq(w, wl, str_ptr("কাজদল")) == 1 { return str_ptr("**Task / KajDol / কাজদল** — এক্সিকিউটরে চলা কাজ, চালিয়ে_দাও চালাও, অপেক্ষা সাসপেন্ড করে"); }
+  if lsp_word_eq(w, wl, str_ptr("block_on")) == 1 { return str_ptr("**block_on / chaliye_dao / চালিয়ে_দাও** — run a Future/Task to completion, returns its value"); }
+  if lsp_word_eq(w, wl, str_ptr("chaliye_dao")) == 1 { return str_ptr("**block_on / chaliye_dao / chaliye_dao** — Bhabishyat/KajDol shesh porjonto chalao"); }
+  if lsp_word_eq(w, wl, str_ptr("চালিয়ে_দাও")) == 1 { return str_ptr("**block_on / chaliye_dao / চালিয়ে_দাও** — ভবিষ্যৎ/কাজদল শেষ পর্যন্ত চালাও"); }
+  if lsp_word_eq(w, wl, str_ptr("spawn_task")) == 1 { return str_ptr("**spawn_task / dol_chalu / দল_চালু** — enqueue a Future as an executor task, returns Task<T>"); }
+  if lsp_word_eq(w, wl, str_ptr("dol_chalu")) == 1 { return str_ptr("**spawn_task / dol_chalu / dol_chalu** — Bhabishyat executor task hishebe chalao, KajDol<T> ferot"); }
+  if lsp_word_eq(w, wl, str_ptr("দল_চালু")) == 1 { return str_ptr("**spawn_task / dol_chalu / দল_চালু** — ভবিষ্যৎ এক্সিকিউটর কাজ হিসেবে চালাও, কাজদল<T> ফেরত"); }
+  if lsp_word_eq(w, wl, str_ptr("ready_task")) == 1 { return str_ptr("**ready_task / prostut / প্রস্তুত** — already-ready Future from a scalar value"); }
+  if lsp_word_eq(w, wl, str_ptr("prostut")) == 1 { return str_ptr("**ready_task / prostut / prostut** — scalar man theke prostut Bhabishyat"); }
+  if lsp_word_eq(w, wl, str_ptr("প্রস্তুত")) == 1 { return str_ptr("**ready_task / prostut / প্রস্তুত** — স্কেলার মান থেকে প্রস্তুত ভবিষ্যৎ"); }
+  if lsp_word_eq(w, wl, str_ptr("sleep_task")) == 1 { return str_ptr("**sleep_task / ghumo / ঘুমো** — timer Future<i64>: suspends until ms deadline, returns ms"); }
+  if lsp_word_eq(w, wl, str_ptr("ghumo")) == 1 { return str_ptr("**sleep_task / ghumo / ghumo** — ms millisecond ghumay, ms ferot"); }
+  if lsp_word_eq(w, wl, str_ptr("ঘুমো")) == 1 { return str_ptr("**sleep_task / ghumo / ঘুমো** — মিলিসেকেন্ড ঘুমায়, সেই মান ফেরত"); }
+  if lsp_word_eq(w, wl, str_ptr("yield_task")) == 1 { return str_ptr("**yield_task / chharo / ছাড়ো** — Future<i64>: wakes itself, suspends once, returns 0"); }
+  if lsp_word_eq(w, wl, str_ptr("chharo")) == 1 { return str_ptr("**yield_task / chharo / chharo** — CPU chharo, 0 ferot"); }
+  if lsp_word_eq(w, wl, str_ptr("ছাড়ো")) == 1 { return str_ptr("**yield_task / chharo / ছাড়ো** — সিপিইউ ছাড়ো, ০ ফেরত"); }
+  if lsp_word_eq(w, wl, str_ptr("cancel_task")) == 1 { return str_ptr("**cancel_task / kaj_batil / কাজ_বাতিল** — cancel a Task, returns i64 1 newly cancelled / 0 already done; task not consumed, block_on/await then yields -1"); }
+  if lsp_word_eq(w, wl, str_ptr("kaj_batil")) == 1 { return str_ptr("**cancel_task / kaj_batil / kaj_batil** — KajDol batil koro, 1 notun batil / 0 agei shesh; pore chaliye_dao/opekkha -1 dey"); }
+  if lsp_word_eq(w, wl, str_ptr("কাজ_বাতিল")) == 1 { return str_ptr("**cancel_task / kaj_batil / কাজ_বাতিল** — কাজদল বাতিল করো, ১ নতুন বাতিল / ০ আগেই শেষ; পরে চালিয়ে_দাও/অপেক্ষা -১ দেয়"); }
+  if lsp_word_eq(w, wl, str_ptr("select2")) == 1 { return str_ptr("**select2 / bachai2 / বাছাই২** — select2(a, b) -> Future<T>: first Ready of two Future/Task wins, loser cancelled"); }
+  if lsp_word_eq(w, wl, str_ptr("bachai2")) == 1 { return str_ptr("**select2 / bachai2 / bachai2** — bachai2(a, b) -> Bhabishyat<T>: prothom prostut jete, harata batil"); }
+  if lsp_word_eq(w, wl, str_ptr("বাছাই২")) == 1 { return str_ptr("**select2 / bachai2 / বাছাই২** — বাছাই২(a, b) -> ভবিষ্যৎ<T>: প্রথম প্রস্তুত জেতে, হারাটা বাতিল"); }
+  if lsp_word_eq(w, wl, str_ptr("select3")) == 1 { return str_ptr("**select3 / bachai3 / বাছাই৩** — select3(a, b, c) -> Future<T>: first Ready of three Future/Task wins, losers deep-cancelled"); }
+  if lsp_word_eq(w, wl, str_ptr("bachai3")) == 1 { return str_ptr("**select3 / bachai3 / bachai3** — bachai3(a, b, c) -> Bhabishyat<T>: prothom prostut jete, haragulo govir batil"); }
+  if lsp_word_eq(w, wl, str_ptr("বাছাই৩")) == 1 { return str_ptr("**select3 / bachai3 / বাছাই৩** — বাছাই৩(a, b, c) -> ভবিষ্যৎ<T>: প্রথম প্রস্তুত জেতে, হারাগুলো গভীর বাতিল"); }
+  if lsp_word_eq(w, wl, str_ptr("select4")) == 1 { return str_ptr("**select4 / bachai4 / বাছাই৪** — select4(a, b, c, d) -> Future<T>: first Ready of four Future/Task wins, losers deep-cancelled"); }
+  if lsp_word_eq(w, wl, str_ptr("bachai4")) == 1 { return str_ptr("**select4 / bachai4 / bachai4** — bachai4(a, b, c, d) -> Bhabishyat<T>: prothom prostut jete, haragulo govir batil"); }
+  if lsp_word_eq(w, wl, str_ptr("বাছাই৪")) == 1 { return str_ptr("**select4 / bachai4 / বাছাই৪** — বাছাই৪(a, b, c, d) -> ভবিষ্যৎ<T>: প্রথম প্রস্তুত জেতে, হারাগুলো গভীর বাতিল"); }
+  if lsp_word_eq(w, wl, str_ptr("type")) == 1 { return str_ptr("**type / prokar / প্রকার** — associated type: `type Item;` in a trait, `type Item = i64;` in an impl, used as `Self::Item`"); }
+  if lsp_word_eq(w, wl, str_ptr("prokar")) == 1 { return str_ptr("**type / prokar / প্রকার** — associated type: gun-e `prokar Item;`, bastobayon-e `prokar Item = songkhya;`, bebohar `nije::Item`"); }
+  if lsp_word_eq(w, wl, str_ptr("প্রকার")) == 1 { return str_ptr("**type / prokar / প্রকার** — সংযুক্ত প্রকার: গুণে `প্রকার আইটেম;`, বাস্তবায়নে `প্রকার আইটেম = সংখ্যা;`, ব্যবহার `নিজে::আইটেম`"); }
+  if lsp_word_eq(w, wl, str_ptr("panic")) == 1 { return str_ptr("**panic / panik / প্যানিক** — panic!(v): unwind defer+Drop cleanup, exit 101 if uncaught"); }
+  if lsp_word_eq(w, wl, str_ptr("panik")) == 1 { return str_ptr("**panic / panik / প্যানিক** — panik!(v): defer+Drop cleanup chaliye unwind, na dhorle exit 101"); }
+  if lsp_word_eq(w, wl, str_ptr("প্যানিক")) == 1 { return str_ptr("**panic / panik / প্যানিক** — প্যানিক!(v): defer+Drop cleanup চালিয়ে unwind, না ধরলে exit 101"); }
+  if lsp_word_eq(w, wl, str_ptr("catch_unwind")) == 1 { return str_ptr("**catch_unwind / panik_dhoro / প্যানিক_ধরো** — catch_unwind(f) -> Result<i64,i64>: Ok(value) / Err(panic value)"); }
+  if lsp_word_eq(w, wl, str_ptr("panik_dhoro")) == 1 { return str_ptr("**catch_unwind / panik_dhoro / প্যানিক_ধরো** — panik_dhoro(f) -> folafol<songkhya,songkhya>: thik(man) / bhul(panik man)"); }
+  if lsp_word_eq(w, wl, str_ptr("প্যানিক_ধরো")) == 1 { return str_ptr("**catch_unwind / panik_dhoro / প্যানিক_ধরো** — প্যানিক_ধরো(f) -> ফলাফল<সংখ্যা,সংখ্যা>: ঠিক(মান) / ভুল(প্যানিক মান)"); }
+  return 0;
+}
+unsafe fn lsp_completion_items() -> i64 {
+  return str_ptr("[{\"label\":\"fn\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"kaj\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — function\"},{\"label\":\"কাজ\",\"kind\":14,\"detail\":\"fn / kaj / কাজ — ফাংশন\"},{\"label\":\"let\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"dhoro\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"ধরো\",\"kind\":14,\"detail\":\"let / dhoro / ধরো\"},{\"label\":\"mut\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"bodlano\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"বদলানো\",\"kind\":14,\"detail\":\"mut / bodlano / বদলানো\"},{\"label\":\"return\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ferot\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"ফেরত\",\"kind\":14,\"detail\":\"return / ferot / ফেরত\"},{\"label\":\"if\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"jodi\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"যদি\",\"kind\":14,\"detail\":\"if / jodi / যদি\"},{\"label\":\"else\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"nahole\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"নাহলে\",\"kind\":14,\"detail\":\"else / nahole / নাহলে\"},{\"label\":\"while\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"jotokkhon\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"যতক্ষণ\",\"kind\":14,\"detail\":\"while / jotokkhon / যতক্ষণ\"},{\"label\":\"break\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"thamo\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"থামো\",\"kind\":14,\"detail\":\"break / thamo / থামো\"},{\"label\":\"continue\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"choluk\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"চলুক\",\"kind\":14,\"detail\":\"continue / choluk / চলুক\"},{\"label\":\"i64\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"songkhya\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"সংখ্যা\",\"kind\":25,\"detail\":\"i64 / songkhya / সংখ্যা\"},{\"label\":\"bool\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"f64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"doshomik64\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"দশমিক৬৪\",\"kind\":25,\"detail\":\"f64 / doshomik64 / দশমিক৬৪\"},{\"label\":\"print_f64\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"doshomik64_chhapao\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"দশমিক৬৪_ছাপাও\",\"kind\":3,\"detail\":\"print_f64 / doshomik64_chhapao / দশমিক৬৪_ছাপাও (std)\"},{\"label\":\"bul\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"বুল\",\"kind\":25,\"detail\":\"bool / bul / বুল\"},{\"label\":\"struct\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"kathamo\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"কাঠামো\",\"kind\":14,\"detail\":\"struct / kathamo / কাঠামো\"},{\"label\":\"enum\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"talika\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"তালিকা\",\"kind\":14,\"detail\":\"enum / talika / তালিকা\"},{\"label\":\"match\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"milao\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"মেলাও\",\"kind\":14,\"detail\":\"match / milao / মেলাও\"},{\"label\":\"trait\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"gun\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"গুণ\",\"kind\":14,\"detail\":\"trait / gun / গুণ\"},{\"label\":\"impl\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"bastobayon\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"বাস্তবায়ন\",\"kind\":14,\"detail\":\"impl / bastobayon / বাস্তবায়ন\"},{\"label\":\"unsafe\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"onirapod\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"অনিরাপদ\",\"kind\":14,\"detail\":\"unsafe / onirapod / অনিরাপদ\"},{\"label\":\"Option\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"bikolpo\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"বিকল্প\",\"kind\":25,\"detail\":\"Option / bikolpo / বিকল্প\"},{\"label\":\"Result\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"folafol\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"ফলাফল\",\"kind\":25,\"detail\":\"Result / folafol / ফলাফল\"},{\"label\":\"main\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"mul\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"মূল\",\"kind\":3,\"detail\":\"main / mul / মূল\"},{\"label\":\"use\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"byabohar\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"ব্যবহার\",\"kind\":14,\"detail\":\"use / byabohar / ব্যবহার\"},{\"label\":\"dyn\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"choloman\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"চলমান\",\"kind\":14,\"detail\":\"dyn / choloman / চলমান\"},{\"label\":\"println\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"chhapao_line\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"ছাপাও_লাইন\",\"kind\":3,\"detail\":\"println / chhapao_line / ছাপাও_লাইন (std)\"},{\"label\":\"async\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"ekshathe\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"একসাথে\",\"kind\":14,\"detail\":\"async / ekshathe / একসাথে\"},{\"label\":\"await\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"opekkha\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"অপেক্ষা\",\"kind\":14,\"detail\":\"await / opekkha / অপেক্ষা\"},{\"label\":\"Future\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Bhabishyat\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"ভবিষ্যৎ\",\"kind\":25,\"detail\":\"Future / Bhabishyat / ভবিষ্যৎ\"},{\"label\":\"Task\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"KajDol\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"কাজদল\",\"kind\":25,\"detail\":\"Task / KajDol / কাজদল\"},{\"label\":\"block_on\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"chaliye_dao\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"চালিয়ে_দাও\",\"kind\":3,\"detail\":\"block_on / chaliye_dao / চালিয়ে_দাও\"},{\"label\":\"spawn_task\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"dol_chalu\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"দল_চালু\",\"kind\":3,\"detail\":\"spawn_task / dol_chalu / দল_চালু\"},{\"label\":\"ready_task\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"prostut\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"প্রস্তুত\",\"kind\":3,\"detail\":\"ready_task / prostut / প্রস্তুত\"},{\"label\":\"sleep_task\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ghumo\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"ঘুমো\",\"kind\":3,\"detail\":\"sleep_task / ghumo / ঘুমো\"},{\"label\":\"priv\",\"kind\":14,\"detail\":\"priv / gopon / গোপন — private field\"},{\"label\":\"gopon\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"গোপন\",\"kind\":14,\"detail\":\"priv / gopon / গোপন\"},{\"label\":\"Drop\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও — scope-exit drop trait\"},{\"label\":\"FeleDao\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"ফেলেদাও\",\"kind\":25,\"detail\":\"Drop / FeleDao / ফেলেদাও\"},{\"label\":\"forget\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও — suppress Drop\"},{\"label\":\"bhule_jao\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"ভুলে_যাও\",\"kind\":3,\"detail\":\"forget / bhule_jao / ভুলে_যাও\"},{\"label\":\"yield_task\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"chharo\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"ছাড়ো\",\"kind\":3,\"detail\":\"yield_task / chharo / ছাড়ো\"},{\"label\":\"cancel_task\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"kaj_batil\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"কাজ_বাতিল\",\"kind\":3,\"detail\":\"cancel_task / kaj_batil / কাজ_বাতিল\"},{\"label\":\"select2\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"bachai2\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"বাছাই২\",\"kind\":3,\"detail\":\"select2 / bachai2 / বাছাই২\"},{\"label\":\"select3\",\"kind\":3,\"detail\":\"select3 / bachai3 / বাছাই৩\"},{\"label\":\"bachai3\",\"kind\":3,\"detail\":\"select3 / bachai3 / বাছাই৩\"},{\"label\":\"বাছাই৩\",\"kind\":3,\"detail\":\"select3 / bachai3 / বাছাই৩\"},{\"label\":\"select4\",\"kind\":3,\"detail\":\"select4 / bachai4 / বাছাই৪\"},{\"label\":\"bachai4\",\"kind\":3,\"detail\":\"select4 / bachai4 / বাছাই৪\"},{\"label\":\"বাছাই৪\",\"kind\":3,\"detail\":\"select4 / bachai4 / বাছাই৪\"},{\"label\":\"type\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"prokar\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — associated type\"},{\"label\":\"প্রকার\",\"kind\":14,\"detail\":\"type / prokar / প্রকার — সংযুক্ত প্রকার\"},{\"label\":\"const\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *const T raw pointer\"},{\"label\":\"sthir\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *sthir T\"},{\"label\":\"স্থির\",\"kind\":14,\"detail\":\"const / sthir / স্থির — *স্থির T\"},{\"label\":\"panic\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক — panic!(v) unwind\"},{\"label\":\"panik\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"প্যানিক\",\"kind\":3,\"detail\":\"panic / panik / প্যানিক\"},{\"label\":\"catch_unwind\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"panik_dhoro\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"},{\"label\":\"প্যানিক_ধরো\",\"kind\":3,\"detail\":\"catch_unwind / panik_dhoro / প্যানিক_ধরো\"}]");
+}
+unsafe fn lsp_is_ident(c: i64) -> i64 {
+  if c >= 128 { return 1; }
+  if c == 95 { return 1; }
+  if c >= 65 { if c <= 90 { return 1; } }
+  if c >= 97 { if c <= 122 { return 1; } }
+  if c >= 48 { if c <= 57 { return 1; } }
+  return 0;
+}
+// diagnostics: write doc to temp, fork self check, parse stderr
+unsafe fn lsp_diagnose(st: i64, uri: i64, urilen: i64, doc: i64, doclen: i64) -> i64 {
+  let tmp: i64 = load64(st, 3);
+  let errp: i64 = load64(st, 4);
+  let pid: i64 = syscall(39, 0, 0, 0);
+  // build /tmp/pirbaba-lsp-<pid>.prr and .err in st buffers 5,6
+  let mut which: i64 = 0;
+  while which < 2 {
+    let dst: i64 = load64(st, 5 + which);
+    let pre: i64 = str_ptr("/tmp/pirbaba-lsp-");
+    let mut n: i64 = 0;
+    let mut i: i64 = 0;
+    while load8(pre, i) != 0 { store8(dst, n, load8(pre, i)); n = n + 1; i = i + 1; }
+    let mut v: i64 = pid;
+    let mut digits: i64 = 0;
+    let mut t: i64 = v;
+    if t == 0 { digits = 1; }
+    while t > 0 { digits = digits + 1; t = t / 10; }
+    let mut k: i64 = digits;
+    while k > 0 { store8(dst, n + k - 1, 48 + v % 10); v = v / 10; k = k - 1; }
+    n = n + digits;
+    let mut suf: i64 = str_ptr(".prr");
+    if which == 1 { suf = str_ptr(".err"); }
+    i = 0;
+    while load8(suf, i) != 0 { store8(dst, n, load8(suf, i)); n = n + 1; i = i + 1; }
+    store8(dst, n, 0);
+    which = which + 1;
+  }
+  let fd: i64 = syscall(2, load64(st, 5), 577, 420);
+  if fd >= 0 {
+    let w: i64 = syscall(1, fd, doc, doclen);
+    let c: i64 = syscall(3, fd, 0, 0);
+  }
+  let child: i64 = syscall(57, 0, 0, 0);
+  if child == 0 {
+    let efd: i64 = syscall(2, load64(st, 6), 577, 420);
+    let d: i64 = syscall(33, efd, 2, 0);
+    let dn: i64 = syscall(2, str_ptr("/dev/null"), 1, 0);
+    let d2: i64 = syscall(33, dn, 1, 0);
+    let argv: i64 = load64(st, 7);
+    store64(argv, 0, str_ptr("/proc/self/exe"));
+    store64(argv, 1, str_ptr("check"));
+    store64(argv, 2, load64(st, 5));
+    store64(argv, 3, 0);
+    let envp: i64 = load64(st, 7) + 4096;
+    store64(envp, 0, 0);
+    let e: i64 = syscall(59, str_ptr("/proc/self/exe"), argv, envp);
+    let x: i64 = syscall(60, 127, 0, 0);
+    return 127;
+  }
+  let status: i64 = load64(st, 7) + 8192;
+  store64(status, 0, 0);
+  let wp: i64 = syscall(61, child, status, 0);
+  let elen: i64 = cli_read(load64(st, 6), errp, 60000);
+  lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""));
+  lsp_put_esc(st, uri, urilen);
+  lsp_put(st, str_ptr("\",\"diagnostics\":["));
+  let mut at: i64 = 0 - 1;
+  if elen > 0 { at = lsp_find(errp, elen, str_ptr("error at ")); }
+  if at >= 0 {
+    let mut i: i64 = at + 9;
+    let mut line: i64 = 0;
+    while i < elen { let c: i64 = load8(errp, i); if c < 48 { i = elen; } if c > 57 { i = elen; } if i < elen { line = line * 10 + c - 48; i = i + 1; } }
+    i = at + 9;
+    while i < elen { if load8(errp, i) == 58 { i = i + 1; } if load8(errp, i - 1) == 58 { i = elen; } if i < elen { if load8(errp, i - 1) != 58 { i = i + 1; } } }
+    // simpler col parse: find ':' after at
+    let mut j: i64 = at + 9;
+    while j < elen { if load8(errp, j) == 58 { j = j + 1000000; } if j < elen { j = j + 1; } }
+    let mut col: i64 = 0;
+    let mut ci: i64 = j - 1000000 + 1;
+    while ci < elen {
+      let c2: i64 = load8(errp, ci);
+      if c2 < 48 { ci = elen; }
+      if c2 > 57 { ci = elen; }
+      if ci < elen { col = col * 10 + c2 - 48; ci = ci + 1; }
+    }
+    if line < 1 { line = 1; }
+    if col < 1 { col = 1; }
+    lsp_put(st, str_ptr("{\"range\":{\"start\":{\"line\":"));
+    lsp_putn(st, line - 1);
+    lsp_put(st, str_ptr(",\"character\":"));
+    lsp_putn(st, col - 1);
+    lsp_put(st, str_ptr("},\"end\":{\"line\":"));
+    lsp_putn(st, line - 1);
+    lsp_put(st, str_ptr(",\"character\":"));
+    lsp_putn(st, col);
+    lsp_put(st, str_ptr("}},\"severity\":1,\"source\":\"pirbaba\",\"message\":\""));
+    // message = EN/BN/Banglish lines (skip "error at L:C" line)
+    let mut mi: i64 = at;
+    while mi < elen { if load8(errp, mi) == 10 { mi = mi + 1000000; } if mi < elen { mi = mi + 1; } }
+    let mstart: i64 = mi - 1000000 + 1;
+    let mut mend: i64 = elen;
+    while mend > mstart { if load8(errp, mend - 1) == 10 { mend = mend - 1; } if load8(errp, mend - 1) != 10 { mend = mstart; } }
+    if mend == mstart { mend = elen; }
+    lsp_put_esc(st, errp + mstart, mend - mstart);
+    lsp_put(st, str_ptr("\"}"));
+  }
+  lsp_put(st, str_ptr("]} }"));
+  lsp_send(st);
+  let u1: i64 = syscall(87, load64(st, 5), 0, 0);
+  let u2: i64 = syscall(87, load64(st, 6), 0, 0);
+  return 0;
+}
+unsafe fn lsp_server() -> i64 {
+  let base: i64 = cli_buf();
+  // st: 0 outbuf 1 outlen 2 hdr 3 tmp 4 errbuf 5 path 6 errpath 7 argv
+  let st: i64 = base + 3900000;
+  store64(st, 0, base + 2000000);
+  store64(st, 1, 0);
+  store64(st, 2, base + 3901000);
+  store64(st, 3, base + 3000000);
+  store64(st, 4, base + 3100000);
+  store64(st, 5, base + 3902000);
+  store64(st, 6, base + 3903000);
+  store64(st, 7, base + 3800000);
+  let body: i64 = base;
+  let doc: i64 = base + 1000000;
+  let uri: i64 = base + 3200000;
+  let method: i64 = base + 3300000;
+  let mut doclen: i64 = 0;
+  let mut urilen: i64 = 0;
+  let mut shutdown: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    // read header byte by byte until \r\n\r\n, parse Content-Length
+    let mut clen: i64 = 0 - 1;
+    let mut hlen: i64 = 0;
+    let hdr: i64 = base + 3400000;
+    let mut hgo: i64 = 1;
+    while hgo == 1 {
+      let got: i64 = syscall(0, 0, hdr + hlen, 1);
+      if got <= 0 { return shutdown; }
+      hlen = hlen + 1;
+      if hlen >= 4 {
+        if load8(hdr, hlen - 4) == 13 { if load8(hdr, hlen - 3) == 10 {
+          if load8(hdr, hlen - 2) == 13 { if load8(hdr, hlen - 1) == 10 { hgo = 0; } }
+        } }
+      }
+      if hlen > 8000 { return 1; }
+    }
+    clen = lsp_json_num(hdr, hlen, str_ptr("Content-Length:"));
+    if clen < 0 { return 1; }
+    if clen > 900000 { return 1; }
+    let mut readn: i64 = 0;
+    while readn < clen {
+      let got2: i64 = syscall(0, 0, body + readn, clen - readn);
+      if got2 <= 0 { return shutdown; }
+      readn = readn + got2;
+    }
+    store8(body, clen, 0);
+    let mlen: i64 = lsp_json_str(body, clen, str_ptr("\"method\""), method);
+    let id: i64 = lsp_json_num(body, clen, str_ptr("\"id\""));
+    if lsp_word_eq(method, mlen, str_ptr("initialize")) == 1 {
+      lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
+      lsp_putn(st, id);
+      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.7.0\"}}}"));
+      lsp_send(st);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("textDocument/didOpen")) == 1 {
+      urilen = lsp_json_str(body, clen, str_ptr("\"uri\""), uri);
+      doclen = lsp_json_str(body, clen, str_ptr("\"text\""), doc);
+      if doclen < 0 { doclen = 0; }
+      lsp_diagnose(st, uri, urilen, doc, doclen);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("textDocument/didChange")) == 1 {
+      urilen = lsp_json_str(body, clen, str_ptr("\"uri\""), uri);
+      doclen = lsp_json_str(body, clen, str_ptr("\"text\""), doc);
+      if doclen < 0 { doclen = 0; }
+      lsp_diagnose(st, uri, urilen, doc, doclen);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("textDocument/didClose")) == 1 {
+      urilen = lsp_json_str(body, clen, str_ptr("\"uri\""), uri);
+      doclen = 0;
+      lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""));
+      lsp_put_esc(st, uri, urilen);
+      lsp_put(st, str_ptr("\",\"diagnostics\":[]}}"));
+      lsp_send(st);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("textDocument/hover")) == 1 {
+      let line: i64 = lsp_json_num(body, clen, str_ptr("\"line\""));
+      let ch: i64 = lsp_json_num(body, clen, str_ptr("\"character\""));
+      // byte offset of line, then advance ch codepoints
+      let mut off: i64 = 0;
+      let mut ln: i64 = 0;
+      while ln < line {
+        while off < doclen { let c: i64 = load8(doc, off); off = off + 1; if c == 10 { ln = ln + 1; off = off; } if ln >= line { off = off; } }
+        if off >= doclen { ln = line; }
+      }
+      let mut adv: i64 = 0;
+      while adv < ch {
+        if off >= doclen { adv = ch; }
+        if adv < ch {
+          let c2: i64 = load8(doc, off);
+          off = off + 1;
+          if c2 < 128 { adv = adv + 1; }
+          if c2 >= 192 { adv = adv + 1; }
+        }
+      }
+      let mut ws: i64 = off;
+      let mut back: i64 = 1;
+      while back == 1 {
+        back = 0;
+        if ws > 0 {
+          if lsp_is_ident(load8(doc, ws - 1)) == 1 { ws = ws - 1; back = 1; }
+        }
+      }
+      let mut we: i64 = ws;
+      while we < doclen { if lsp_is_ident(load8(doc, we)) == 1 { we = we + 1; } if we < doclen { if lsp_is_ident(load8(doc, we)) == 0 { we = doclen + 1; } } }
+      if we > doclen { we = doclen; }
+      // recompute we cleanly
+      we = ws;
+      let mut fwd: i64 = 1;
+      while fwd == 1 {
+        if we >= doclen { fwd = 0; }
+        if fwd == 1 { if lsp_is_ident(load8(doc, we)) == 1 { we = we + 1; } if we < doclen { if lsp_is_ident(load8(doc, we)) == 0 { fwd = 0; } } }
+      }
+      let mut txt: i64 = lsp_hover_text(doc + ws, we - ws);
+      lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
+      lsp_putn(st, id);
+      if txt == 0 {
+        if we > ws {
+          lsp_put(st, str_ptr(",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"**"));
+          lsp_put_esc(st, doc + ws, we - ws);
+          lsp_put(st, str_ptr("** — Pirbaba symbol / প্রতীক / protik\"}}}"));
+        }
+        if we <= ws { lsp_put(st, str_ptr(",\"result\":null}")); }
+      }
+      if txt != 0 {
+        lsp_put(st, str_ptr(",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\""));
+        lsp_put(st, txt);
+        lsp_put(st, str_ptr("\"}}}"));
+      }
+      lsp_send(st);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("textDocument/completion")) == 1 {
+      lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
+      lsp_putn(st, id);
+      lsp_put(st, str_ptr(",\"result\":"));
+      lsp_put(st, lsp_completion_items());
+      lsp_put(st, str_ptr("}"));
+      lsp_send(st);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("shutdown")) == 1 {
+      shutdown = 1;
+      lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
+      lsp_putn(st, id);
+      lsp_put(st, str_ptr(",\"result\":null}"));
+      lsp_send(st);
+    }
+    if lsp_word_eq(method, mlen, str_ptr("exit")) == 1 {
+      if shutdown == 1 { return 0; }
+      return 1;
+    }
+  }
+  return 0;
+}

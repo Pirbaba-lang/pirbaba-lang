@@ -1,0 +1,647 @@
+// Pirbaba compiler module: modules (spliced by compiler/main.prr, in order).
+// ---- mod/use imports ----
+// g400 expbuf g401 explen g402 dedup (st_dev,st_ino) pairs g403 count
+// g404 per-depth module bufs g405 per-depth seg/cand path bufs g406 statbuf
+// g410..413 splice frame: buf, directive off, dir, dirlen.
+// Directive at brace depth 0: mod/module/মডিউল or use/byabohar/ব্যবহার
+// then path (:: path)* ; -- the file text is spliced in at top level,
+// each file once (dedup by dev+inode, so repeats/cycles splice once).
+// Search order: <dir>/<path>.prr, <dir>/std/<name>.prr, std/<name>.prr
+// (cwd), <dir>/../std/<name>.prr, then vendor/<name>/src/lib.prr and
+// vendor/<name>/lib.prr (fetched deps; <dir>, cwd, <dir>/../../); <path> is the:: path as directories,
+// <name> its last segment, <dir> the importing file's directory.
+unsafe fn mod_die(g: i64, buf: i64, off: i64, kind: i64) -> i64 {
+  let mut line: i64 = 1;
+  let mut col: i64 = 1;
+  let mut i: i64 = 0;
+  while i < off {
+    let c: i64 = load8(buf, i);
+    if c == 10 { line = line + 1; col = 1; }
+    if c != 10 {
+      if c < 128 { col = col + 1; }
+      if c >= 192 { col = col + 1; }
+    }
+    i = i + 1;
+  }
+  wr2(g, str_ptr("error at "));
+  wr2num(g, line);
+  wr2(g, str_ptr(":"));
+  wr2num(g, col);
+  wr2(g, str_ptr("\nEN: "));
+  if kind == 0 { wr2(g, str_ptr("syntax error")); }
+  if kind == 1 { wr2(g, str_ptr("module not found")); }
+  if kind == 2 { wr2(g, str_ptr("module too large or nested too deep")); }
+  wr2(g, str_ptr("\nBN: "));
+  if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
+  if kind == 1 { wr2(g, str_ptr("মডিউল পাওয়া যায়নি")); }
+  if kind == 2 { wr2(g, str_ptr("মডিউল খুব বড় অথবা বেশি গভীরে বাসা বেঁধেছে")); }
+  wr2(g, str_ptr("\nBanglish: "));
+  if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
+  if kind == 1 { wr2(g, str_ptr("module paoa jayni")); }
+  if kind == 2 { wr2(g, str_ptr("module khub boro othoba beshi gobhire basha bedheche")); }
+  wr2(g, str_ptr("\n"));
+  let x: i64 = syscall(60, 1, 0, 0);
+  return 0;
+}
+unsafe fn mod_kw(buf: i64, off: i64, ln: i64, p: i64) -> i64 {
+  if ln == 0 { if load8(p, 0) == 0 { return 1; } return 0; }
+  if load8(buf, off) != load8(p, 0) { return 0; }
+  if load8(p, ln) != 0 { return 0; }
+  let mut i: i64 = 1;
+  while i < ln {
+    let pc: i64 = load8(p, i);
+    if pc == 0 { return 0; }
+    if load8(buf, off + i) != pc { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn mod_is_kw(buf: i64, off: i64, ln: i64) -> i64 {
+  if mod_kw(buf, off, ln, str_ptr("mod")) == 1 { return 1; }
+  if mod_kw(buf, off, ln, str_ptr("module")) == 1 { return 1; }
+  if mod_kw(buf, off, ln, str_ptr("মডিউল")) == 1 { return 1; }
+  if mod_kw(buf, off, ln, str_ptr("use")) == 1 { return 1; }
+  if mod_kw(buf, off, ln, str_ptr("byabohar")) == 1 { return 1; }
+  if mod_kw(buf, off, ln, str_ptr("ব্যবহার")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn mod_skip(buf: i64, len: i64, mut i: i64) -> i64 {
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if i < len {
+      let c: i64 = load8(buf, i);
+      if c == 32 { i = i + 1; go = 1; }
+      if c == 9 { i = i + 1; go = 1; }
+      if c == 10 { i = i + 1; go = 1; }
+      if c == 13 { i = i + 1; go = 1; }
+      if c == 47 {
+        if i + 1 < len {
+          if load8(buf, i + 1) == 47 {
+            let mut go2: i64 = 1;
+            while go2 == 1 {
+              if i >= len { go2 = 0; }
+              if go2 == 1 {
+                if load8(buf, i) == 10 { go2 = 0; }
+                if go2 == 1 { i = i + 1; }
+              }
+            }
+            go = 1;
+          }
+        }
+      }
+    }
+  }
+  return i;
+}
+// private fields: splice segment table g490 (start,end,fileid
+// triples), g491 count, g492 file being expanded, g493 arena origin
+// (generated closure/trait-default source inherits its defining file).
+// origin_at(pos) = file id owning expanded-source offset pos, so
+// inline/generic re-parse of a callee body naturally checks against
+// the callee file, not the call site.
+unsafe fn origin_at(g: i64, pos: i64) -> i64 {
+  if pos >= 4000000 { return load64(g, 493); }
+  let mut i: i64 = 0;
+  while i < load64(g, 491) {
+    if pos >= load64(load64(g, 490), i * 3) {
+      if pos < load64(load64(g, 490), i * 3 + 1) { return load64(load64(g, 490), i * 3 + 2); }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
+  if load64(g, 401) + (end - start) * 2 + 64 > 4000000 { mod_die(g, buf, start, 2); }
+  let mut seg: i64 = 0 - 1;
+  if end > start {
+    if load64(g, 491) >= 8192 { mod_die(g, buf, start, 2); }
+    seg = load64(g, 491);
+    store64(load64(g, 490), seg * 3, load64(g, 401));
+    store64(load64(g, 490), seg * 3 + 1, load64(g, 401) + (end - start));
+    store64(load64(g, 490), seg * 3 + 2, load64(g, 492));
+    store64(g, 491, seg + 1);
+  }
+  // rewrite char literals 'x' to char_of(cp) while copying,
+  // so every textual scanner downstream stays char-literal-blind
+  // (braces/quotes/semicolons inside a literal cannot break scans).
+  // Lifetimes ('a, 'static) have no closing quote after one scalar
+  // and pass through untouched. Strings/comments are not rewritten.
+  let mut i: i64 = start;
+  let mut instr: i64 = 0;
+  let mut incomment: i64 = 0;
+  while i < end {
+    let c: i64 = load8(buf, i);
+    let mut handled: i64 = 0;
+    if incomment == 1 {
+      if c == 10 { incomment = 0; }
+    }
+    if instr == 1 {
+      if c == 92 {
+        store8(load64(g, 400), load64(g, 401), c);
+        store64(g, 401, load64(g, 401) + 1);
+        i = i + 1;
+        if i < end {
+          store8(load64(g, 400), load64(g, 401), load8(buf, i));
+          store64(g, 401, load64(g, 401) + 1);
+          i = i + 1;
+        }
+        handled = 1;
+      }
+      if handled == 0 {
+        if c == 34 { instr = 0; }
+      }
+    }
+    if handled == 0 {
+      if instr == 0 {
+        if incomment == 0 {
+          if c == 34 { instr = 1; }
+          if c == 47 {
+            if i + 1 < end {
+              if load8(buf, i + 1) == 47 { incomment = 1; }
+            }
+          }
+          if c == 39 {
+            let mut cp: i64 = 0 - 1;
+            let mut j: i64 = i + 1;
+            if j < end {
+              let d: i64 = load8(buf, j);
+              if d == 92 {
+                if j + 1 < end {
+                  let e: i64 = load8(buf, j + 1);
+                  j = j + 2;
+                  if e == 110 { cp = 10; }
+                  if e == 116 { cp = 9; }
+                  if e == 114 { cp = 13; }
+                  if e == 48 { cp = 0; }
+                  if e == 92 { cp = 92; }
+                  if e == 39 { cp = 39; }
+                  if e == 34 { cp = 34; }
+                  if e == 117 {
+                    if j < end {
+                      if load8(buf, j) == 123 {
+                        j = j + 1;
+                        let mut v: i64 = 0;
+                        let mut any: i64 = 0;
+                        let mut hgo: i64 = 1;
+                        while hgo == 1 {
+                          hgo = 0;
+                          if j < end {
+                            let h: i64 = load8(buf, j);
+                            let mut hd: i64 = 0 - 1;
+                            if h >= 48 { if h <= 57 { hd = h - 48; } }
+                            if h >= 97 { if h <= 102 { hd = h - 87; } }
+                            if h >= 65 { if h <= 70 { hd = h - 55; } }
+                            if hd >= 0 {
+                              v = v * 16 + hd;
+                              any = 1;
+                              j = j + 1;
+                              hgo = 1;
+                            }
+                          }
+                        }
+                        if any == 1 {
+                          if j < end {
+                            if load8(buf, j) == 125 {
+                              j = j + 1;
+                              if v <= 1114111 { cp = v; }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              if d != 92 {
+                if d != 39 {
+                  if d != 10 {
+                    cp = lang_utf8_decode(buf, j, end);
+                    if cp >= 0 {
+                      if cp < 128 { j = j + 1; }
+                      if cp >= 128 { if cp < 2048 { j = j + 2; } }
+                      if cp >= 2048 { if cp < 65536 { j = j + 3; } }
+                      if cp >= 65536 { j = j + 4; }
+                    }
+                  }
+                }
+              }
+            }
+            if cp >= 55296 { if cp <= 57343 { cp = 0 - 1; } }
+            if cp >= 0 {
+              if j < end {
+                if load8(buf, j) == 39 {
+                  let pre: i64 = str_ptr("char_of(");
+                  let mut k: i64 = 0;
+                  while load8(pre, k) != 0 {
+                    store8(load64(g, 400), load64(g, 401), load8(pre, k));
+                    store64(g, 401, load64(g, 401) + 1);
+                    k = k + 1;
+                  }
+                  let mut digs: i64 = 1;
+                  let mut tv: i64 = cp;
+                  while tv >= 10 { tv = tv / 10; digs = digs + 1; }
+                  let mut pow: i64 = 1;
+                  let mut dk: i64 = 1;
+                  while dk < digs { pow = pow * 10; dk = dk + 1; }
+                  tv = cp;
+                  while pow > 0 {
+                    store8(load64(g, 400), load64(g, 401), 48 + tv / pow);
+                    store64(g, 401, load64(g, 401) + 1);
+                    tv = tv % pow;
+                    pow = pow / 10;
+                  }
+                  store8(load64(g, 400), load64(g, 401), 41);
+                  store64(g, 401, load64(g, 401) + 1);
+                  i = j + 1;
+                  handled = 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      store8(load64(g, 400), load64(g, 401), c);
+      store64(g, 401, load64(g, 401) + 1);
+      i = i + 1;
+    }
+  }
+  if seg >= 0 {
+    store64(load64(g, 490), seg * 3 + 1, load64(g, 401));
+  }
+  return 0;
+}
+unsafe fn mod_putn(dst: i64, n: i64, src: i64, ln: i64) -> i64 {
+  if n < 0 { return 0 - 1; }
+  if n + ln > 4000 { return 0 - 1; }
+  let mut i: i64 = 0;
+  while i < ln {
+    store8(dst, n + i, load8(src, i));
+    i = i + 1;
+  }
+  return n + ln;
+}
+unsafe fn mod_puts(dst: i64, n: i64, p: i64) -> i64 {
+  let mut ln: i64 = 0;
+  while load8(p, ln) != 0 { ln = ln + 1; }
+  return mod_putn(dst, n, p, ln);
+}
+// If vendor/<pkg>/.pirbaba-use-prebuilt exists, splice the extracted
+// prebuilt IFACE instead of src/lib.prr (binary library selection).
+unsafe fn mod_prebuilt_redirect(cand: i64, n: i64) -> i64 {
+  if n < 12 { return n; }
+  let marker: i64 = cand + 2048;
+  let mut i: i64 = 0;
+  while i < n - 11 { store8(marker, i, load8(cand, i)); i = i + 1; }
+  let suf: i64 = str_ptr(".pirbaba-use-prebuilt");
+  let mut j: i64 = 0;
+  while load8(suf, j) != 0 { store8(marker, i, load8(suf, j)); i = i + 1; j = j + 1; }
+  store8(marker, i, 0);
+  let fd: i64 = syscall(2, marker, 0, 0);
+  if fd < 0 { return n; }
+  let cl: i64 = syscall(3, fd, 0, 0);
+  let mut p: i64 = n - 11;
+  let suf2: i64 = str_ptr("prebuilt/iface.prr");
+  let mut k: i64 = 0;
+  while load8(suf2, k) != 0 { store8(cand, p, load8(suf2, k)); p = p + 1; k = k + 1; }
+  store8(cand, p, 0);
+  return p;
+}
+unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
+  let buf: i64 = load64(g, 410);
+  let off: i64 = load64(g, 411);
+  let dir: i64 = load64(g, 412);
+  let dirlen: i64 = load64(g, 413);
+  let seg: i64 = load64(g, 405) + depth * 8192;
+  let cand: i64 = seg + 4096;
+  let mut nameoff: i64 = 0;
+  let mut ni: i64 = 0;
+  while ni < seglen {
+    if load8(seg, ni) == 47 { nameoff = ni + 1; }
+    ni = ni + 1;
+  }
+  let mut which: i64 = 0;
+  while which < 10 {
+    let mut n: i64 = 0;
+    if which == 0 { n = mod_putn(cand, n, dir, dirlen); }
+    if which == 1 {
+      n = mod_putn(cand, n, dir, dirlen);
+      n = mod_puts(cand, n, str_ptr("std/"));
+    }
+    if which == 2 { n = mod_puts(cand, n, str_ptr("std/")); }
+    if which == 3 {
+      n = mod_putn(cand, n, dir, dirlen);
+      n = mod_puts(cand, n, str_ptr("../std/"));
+    }
+    // vendor deps: vendor/<name>/src/lib.prr (fetched packages)
+    if which == 4 {
+      n = mod_putn(cand, n, dir, dirlen);
+      n = mod_puts(cand, n, str_ptr("vendor/"));
+    }
+    if which == 5 {
+      n = mod_putn(cand, n, dir, dirlen);
+      n = mod_puts(cand, n, str_ptr("vendor/"));
+    }
+    if which == 6 { n = mod_puts(cand, n, str_ptr("vendor/")); }
+    if which == 7 { n = mod_puts(cand, n, str_ptr("vendor/")); }
+    if which == 8 {
+      n = mod_putn(cand, n, dir, dirlen);
+      n = mod_puts(cand, n, str_ptr("../../vendor/"));
+    }
+    if which == 9 {
+      n = mod_putn(cand, n, dir, dirlen);
+      n = mod_puts(cand, n, str_ptr("../../vendor/"));
+    }
+    if which == 0 { n = mod_putn(cand, n, seg, seglen); }
+    if which > 0 { n = mod_putn(cand, n, seg + nameoff, seglen - nameoff); }
+    if which < 4 { n = mod_puts(cand, n, str_ptr(".prr")); }
+    if which == 4 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
+    if which == 5 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
+    if which == 6 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
+    if which == 7 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
+    if which == 8 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
+    if which == 9 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
+    if n >= 0 {
+      store8(cand, n, 0);
+      if which == 4 { n = mod_prebuilt_redirect(cand, n); }
+      if which == 6 { n = mod_prebuilt_redirect(cand, n); }
+      if which == 8 { n = mod_prebuilt_redirect(cand, n); }
+      let fd: i64 = syscall(2, cand, 0, 0);
+      if fd >= 0 {
+        let fs: i64 = syscall(5, fd, load64(g, 406), 0);
+        let mode: i64 = load64(load64(g, 406), 3) % 65536;
+        if mode / 4096 == 8 {
+          let dev: i64 = load64(load64(g, 406), 0);
+          let ino: i64 = load64(load64(g, 406), 1);
+          let mut seen: i64 = 0;
+          let mut k: i64 = 0;
+          while k < load64(g, 403) {
+            if load64(load64(g, 402), k * 2) == dev {
+              if load64(load64(g, 402), k * 2 + 1) == ino { seen = 1; }
+            }
+            k = k + 1;
+          }
+          if seen == 1 {
+            let cl: i64 = syscall(3, fd, 0, 0);
+            return 0;
+          }
+          if load64(g, 403) >= 256 { mod_die(g, buf, off, 2); }
+          let fileid: i64 = load64(g, 403);
+          store64(load64(g, 402), load64(g, 403) * 2, dev);
+          store64(load64(g, 402), load64(g, 403) * 2 + 1, ino);
+          store64(g, 403, load64(g, 403) + 1);
+          let mbuf: i64 = load64(g, 404) + depth * 1000000;
+          let mut total: i64 = 0;
+          let mut go: i64 = 1;
+          while go == 1 {
+            if total >= 1000000 { mod_die(g, buf, off, 2); }
+            let got: i64 = syscall(0, fd, mbuf + total, 1000000 - total);
+            if got < 0 { mod_die(g, buf, off, 1); }
+            if got == 0 { go = 0; }
+            total = total + got;
+          }
+          let cl2: i64 = syscall(3, fd, 0, 0);
+          let mut cdirlen: i64 = 0;
+          let mut j: i64 = 0;
+          while j < n {
+            if load8(cand, j) == 47 { cdirlen = j + 1; }
+            j = j + 1;
+          }
+          store64(g, 494, fileid);
+          mod_expand(g, mbuf, total, cand, cdirlen, depth + 1);
+          return 1;
+        }
+        let cl3: i64 = syscall(3, fd, 0, 0);
+      }
+    }
+    which = which + 1;
+  }
+  if load64(g, 408) == 1 { return 0 - 1; }
+  mod_die(g, buf, off, 1);
+  return 0;
+}
+unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64 {
+  if depth > 16 { mod_die(g, buf, 0, 2); }
+  let oldfile: i64 = load64(g, 492);
+  store64(g, 492, load64(g, 494));
+  let mut i: i64 = 0;
+  let mut copyfrom: i64 = 0;
+  let mut brace: i64 = 0;
+  while i < len {
+    let c: i64 = load8(buf, i);
+    let mut handled: i64 = 0;
+    if c == 34 {
+      handled = 1;
+      i = i + 1;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if i >= len { go = 0; }
+        if go == 1 {
+          let d: i64 = load8(buf, i);
+          i = i + 1;
+          if d == 92 { i = i + 1; }
+          if d == 34 { go = 0; }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 47 {
+        if i + 1 < len {
+          if load8(buf, i + 1) == 47 {
+            handled = 1;
+            let mut go2: i64 = 1;
+            while go2 == 1 {
+              if i >= len { go2 = 0; }
+              if go2 == 1 {
+                if load8(buf, i) == 10 { go2 = 0; }
+                if go2 == 1 { i = i + 1; }
+              }
+            }
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 123 { brace = brace + 1; i = i + 1; handled = 1; }
+      if c == 125 { brace = brace - 1; i = i + 1; handled = 1; }
+    }
+    if handled == 0 {
+      if is_id(c) == 1 {
+        handled = 1;
+        let st: i64 = i;
+        let mut igo: i64 = 1;
+        while igo == 1 {
+          if i >= len { igo = 0; }
+          if igo == 1 {
+            if is_id(load8(buf, i)) == 1 { i = i + 1; }
+            if i < len {
+              if is_id(load8(buf, i)) == 0 { igo = 0; }
+            }
+          }
+        }
+        if brace == 0 {
+          if mod_is_kw(buf, st, i - st) == 1 {
+            mod_copy(g, buf, copyfrom, st);
+            let seg: i64 = load64(g, 405) + depth * 8192;
+            let mut seglen: i64 = 0;
+            let mut done: i64 = 0;
+            let mut nseg: i64 = 0;
+            let mut last_off: i64 = 0;
+            let mut last_len: i64 = 0;
+            let mut alias_s: i64 = 0;
+            let mut alias_e: i64 = 0;
+            while done == 0 {
+              i = mod_skip(buf, len, i);
+              let sst: i64 = i;
+              let mut sgo: i64 = 1;
+              while sgo == 1 {
+                if i >= len { sgo = 0; }
+                if sgo == 1 {
+                  if is_id(load8(buf, i)) == 1 { i = i + 1; }
+                  if i < len {
+                    if is_id(load8(buf, i)) == 0 { sgo = 0; }
+                  }
+                }
+              }
+              if i == sst { mod_die(g, buf, st, 0); }
+              if load8(buf, sst) >= 48 {
+                if load8(buf, sst) <= 57 { mod_die(g, buf, st, 0); }
+              }
+              if mod_is_kw(buf, sst, i - sst) == 1 { mod_die(g, buf, st, 0); }
+              let mut is_as: i64 = 0;
+              if nseg > 0 {
+                if pp_kw3(buf, sst, i - sst, str_ptr("as"), str_ptr("hisebe"), str_ptr("হিসেবে")) == 1 { is_as = 1; }
+              }
+              if is_as == 1 {
+                i = mod_skip(buf, len, i);
+                alias_s = i;
+                let mut ago: i64 = 1;
+                while ago == 1 {
+                  if i >= len { ago = 0; }
+                  if ago == 1 {
+                    if is_id(load8(buf, i)) == 1 { i = i + 1; }
+                    if i < len {
+                      if is_id(load8(buf, i)) == 0 { ago = 0; }
+                    }
+                  }
+                }
+                alias_e = i;
+                if alias_e == alias_s { mod_die(g, buf, st, 0); }
+                if pp_is_any_kw(buf, alias_s, alias_e - alias_s) == 1 { mod_die(g, buf, st, 0); }
+                i = mod_skip(buf, len, i);
+                if i >= len { mod_die(g, buf, st, 0); }
+                if load8(buf, i) != 59 { mod_die(g, buf, st, 0); }
+                i = i + 1;
+                done = 1;
+              }
+              if is_as == 0 {
+                if seglen > 0 { seglen = mod_puts(seg, seglen, str_ptr("/")); }
+                last_off = seglen;
+                last_len = i - sst;
+                seglen = mod_putn(seg, seglen, buf + sst, i - sst);
+                if seglen < 0 { mod_die(g, buf, st, 2); }
+                nseg = nseg + 1;
+                i = mod_skip(buf, len, i);
+                let mut sep: i64 = 0;
+                if i < len {
+                  if load8(buf, i) == 59 { sep = 1; }
+                  if load8(buf, i) == 58 {
+                    if i + 1 < len {
+                      if load8(buf, i + 1) == 58 { sep = 2; }
+                    }
+                  }
+                }
+                if sep == 0 {
+                  // `use path as alias;` (as after last segment)
+                  let n1: i64 = i;
+                  let mut n2: i64 = i;
+                  let mut ngo: i64 = 1;
+                  while ngo == 1 {
+                    if n2 >= len { ngo = 0; }
+                    if ngo == 1 {
+                      if is_id(load8(buf, n2)) == 1 { n2 = n2 + 1; }
+                      if n2 < len {
+                        if is_id(load8(buf, n2)) == 0 { ngo = 0; }
+                      }
+                    }
+                  }
+                  if pp_kw3(buf, n1, n2 - n1, str_ptr("as"), str_ptr("hisebe"), str_ptr("হিসেবে")) == 1 {
+                    i = mod_skip(buf, len, n2);
+                    alias_s = i;
+                    let mut ago: i64 = 1;
+                    while ago == 1 {
+                      if i >= len { ago = 0; }
+                      if ago == 1 {
+                        if is_id(load8(buf, i)) == 1 { i = i + 1; }
+                        if i < len {
+                          if is_id(load8(buf, i)) == 0 { ago = 0; }
+                        }
+                      }
+                    }
+                    alias_e = i;
+                    if alias_e == alias_s { mod_die(g, buf, st, 0); }
+                    if pp_is_any_kw(buf, alias_s, alias_e - alias_s) == 1 { mod_die(g, buf, st, 0); }
+                    i = mod_skip(buf, len, i);
+                    if i >= len { mod_die(g, buf, st, 0); }
+                    if load8(buf, i) != 59 { mod_die(g, buf, st, 0); }
+                    i = i + 1;
+                    sep = 1;
+                    done = 1;
+                  }
+                }
+                if sep == 0 { mod_die(g, buf, st, 0); }
+                if sep == 1 { i = i + 1; done = 1; }
+                if sep == 2 { i = i + 2; }
+              }
+            }
+            store64(g, 410, buf);
+            store64(g, 411, st);
+            store64(g, 412, dir);
+            store64(g, 413, dirlen);
+            let mut sp: i64 = 0;
+            if alias_e == 0 {
+              sp = mod_splice(g, seglen, depth);
+            }
+            if alias_e != 0 {
+              // use rename: try full path as module (namespace
+              // alias), else parent module + item rename, else bare
+              // item rename with no splice.
+              let pst: i64 = load64(g, 407);
+              store64(pst, 11, buf);
+              store64(pst, 12, alias_s);
+              store64(pst, 21, 0);
+              store64(g, 408, 1);
+              sp = mod_splice(g, seglen, depth);
+              store64(g, 408, 0);
+              if sp >= 0 {
+                store64(pst, 40, buf);
+                store64(pst, 41, alias_s);
+                store64(pst, 42, 0);
+                pp_register_rename(g, load64(g, 492), buf, alias_s, alias_e - alias_s, 0);
+              }
+              if sp < 0 {
+                if nseg >= 2 {
+                  sp = mod_splice(g, last_off - 1, depth);
+                }
+                store64(pst, 40, seg);
+                store64(pst, 41, last_off);
+                store64(pst, 42, last_len);
+                pp_register_rename(g, load64(g, 492), buf, alias_s, alias_e - alias_s, 1);
+              }
+            }
+            if load64(g, 401) >= 4000000 { mod_die(g, buf, st, 2); }
+            store8(load64(g, 400), load64(g, 401), 10);
+            store64(g, 401, load64(g, 401) + 1);
+            copyfrom = i;
+          }
+        }
+      }
+    }
+    if handled == 0 { i = i + 1; }
+  }
+  mod_copy(g, buf, copyfrom, len);
+  store64(g, 492, oldfile);
+  return 0;
+}

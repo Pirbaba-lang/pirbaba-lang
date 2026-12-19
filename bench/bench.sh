@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu; cd "$(dirname "$0")/.."; TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-as asm/pirbabac.s -o "$TMP/p.o"; ld "$TMP/p.o" -o "$TMP/pirbabac"
+sh scripts/build-seed.sh "$TMP/pirbabac"
 median_us() { # cmd... runs 21x, prints median microseconds (process spawn included)
   i=0; : > "$TMP/times"
   while [ $i -lt 21 ]; do s=$(date +%s%N); "$@" >/dev/null 2>&1 || true; e=$(date +%s%N)
@@ -21,11 +21,11 @@ done
 echo "ratios pir/gcc:$ratios"
 echo "geomean ratio: $(echo $ratios | awk '{p=1; for(i=1;i<=NF;i++) p*=$i; printf "%.3f", p^(1/NF)}')"
 echo "compile fib gcc -O2 us: $(median_us gcc -O2 bench/fib.c -o "$TMP/fc")"
-"$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s"; as "$TMP/stage1.s" -o "$TMP/stage1.o"; ld "$TMP/stage1.o" -o "$TMP/pirbabac1"
-echo "compile stage1 self (pirbabac1+as+ld) us: $(median_us sh -c "$TMP/pirbabac1 stage1/pirbabac1.prr $TMP/x.s --no-cache && as $TMP/x.s -o $TMP/x.o && ld $TMP/x.o -o $TMP/x")"
+"$TMP/pirbabac" compiler/main.prr "$TMP/stage1.s"; as "$TMP/stage1.s" -o "$TMP/stage1.o"; ld "$TMP/stage1.o" -o "$TMP/pirbabac1"
+echo "compile stage1 self (pirbabac1+as+ld) us: $(median_us sh -c "$TMP/pirbabac1 compiler/main.prr $TMP/x.s --no-cache && as $TMP/x.s -o $TMP/x.o && ld $TMP/x.o -o $TMP/x")"
 echo "compile fib single-binary (pirbabac1 ELF, no as/ld) us: $(median_us sh -c "$TMP/pirbabac1 bench/fib.prr $TMP/x --no-cache")"
-echo "compile stage1 self single-binary (pirbabac1 ELF, no as/ld) us: $(median_us sh -c "$TMP/pirbabac1 stage1/pirbabac1.prr $TMP/x --no-cache")"
-"$TMP/pirbabac1" bench/fib.prr "$TMP/fib_elf"; "$TMP/pirbabac1" stage1/pirbabac1.prr "$TMP/pirbaba"
+echo "compile stage1 self single-binary (pirbabac1 ELF, no as/ld) us: $(median_us sh -c "$TMP/pirbabac1 compiler/main.prr $TMP/x --no-cache")"
+"$TMP/pirbabac1" bench/fib.prr "$TMP/fib_elf"; "$TMP/pirbabac1" compiler/main.prr "$TMP/pirbaba"
 ls -l "$TMP/fib_elf" "$TMP/pirbaba" | awk '{print $5, $9}' 
 ratios1=""
 for b in fib matrix sort primes stdlib threads async float; do

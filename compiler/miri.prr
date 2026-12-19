@@ -1,0 +1,1838 @@
+// Pirbaba compiler module: miri (spliced by compiler/main.prr, in order).
+// ---- miri: UB-check interpreter (documented subset) ----
+// `pirbaba miri file.prr` / `pirbaba মিরি file.prr` (Banglish
+// spelling is also `miri`). Interprets fn/let/if/while/arithmetic/
+// calls/arrays/refs/raw-pointer subset with abstract allocations:
+// OOB index, div/mod by zero, signed overflow, use-after-free /
+// double-free / invalid free, dangling/null deref, uninitialized
+// read are UB (exit 101, trilingual diagnostic). Syntax errors,
+// unsupported constructs and step/recursion limits exit 1. Clean
+// run exits 0 and prints main's return value. Not full Miri: no
+// struct/enum/match/closure/async/generic/dyn/f64/std execution;
+// modelled builtins only (print_i64/println_i64/println string,
+// std_alloc/std_free in bytes, miri_alloc/miri_free in cells,
+// panic, cast). Pointers are abstract ((alloc+1)<<32 | offset).
+// State m qwords: 0 src 1 len 2 pos 3 eval 4 steps 5 calldepth
+// 6 retval 7 errcode 8 errpos 9 errkind 10 cells 11 init 12 allocs
+// 13 nalloc 14 celltop 15 vars 16 nvars 17 fns 18 nfns 19 scope
+// 20 lang 21 exprtag 22 panicval 23 argvals 24 argtags 25 params
+// 26 exprdepth 27 typetag 28 arrlen 29 scratch
+decl unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64;
+decl unsafe fn miri_exec_block(m: i64) -> i64;
+decl unsafe fn miri_call_fn(m: i64, fidx: i64, nargs: i64) -> i64;
+decl unsafe fn miri_parse_lvalue(m: i64) -> i64;
+decl unsafe fn miri_exec_stmt(m: i64) -> i64;
+decl unsafe fn miri_skip_stmt(m: i64) -> i64;
+decl unsafe fn miri_skip_block(m: i64) -> i64;
+decl unsafe fn miri_putnum(fd: i64, v: i64) -> i64;
+decl unsafe fn miri_skip_if(m: i64) -> i64;
+unsafe fn miri_write(fd: i64, p: i64, n: i64) -> i64 {
+  return syscall(1, fd, p, n);
+}
+unsafe fn miri_puts(fd: i64, p: i64) -> i64 {
+  return miri_write(fd, p, cli_len(p));
+}
+unsafe fn miri_putnum(fd: i64, v: i64) -> i64 {
+  if v == 0 - 9223372036854775807 - 1 {
+    return miri_puts(fd, str_ptr("-9223372036854775808"));
+  }
+  let mut mag: i64 = v;
+  if v < 0 {
+    let w: i64 = miri_write(fd, str_ptr("-"), 1);
+    mag = 0 - v;
+  }
+  if mag >= 10 {
+    let w2: i64 = miri_putnum(fd, mag / 10);
+  }
+  return miri_write(fd, str_ptr("0123456789") + mag % 10, 1);
+}
+unsafe fn miri_error(m: i64, kind: i64, pos: i64) -> i64 {
+  if load64(m, 7) == 0 {
+    store64(m, 9, kind);
+    store64(m, 8, pos);
+    if kind <= 3 { store64(m, 7, 1); }
+    if kind == 18 { store64(m, 7, 1); }
+    if kind == 19 { store64(m, 7, 1); }
+    if load64(m, 7) == 0 { store64(m, 7, 101); }
+  }
+  return 0;
+}
+unsafe fn miri_err_msg(kind: i64, which: i64) -> i64 {
+  if kind == 1 {
+    if which == 0 { return str_ptr("miri: syntax error"); }
+    if which == 1 { return str_ptr("মিরি: বাক্য গঠনে ভুল"); }
+    return str_ptr("miri: bakko gothone bhul");
+  }
+  if kind == 2 {
+    if which == 0 { return str_ptr("miri: unsupported construct in interpreter subset"); }
+    if which == 1 { return str_ptr("মিরি: interpreter subset-e ei gothon chole na"); }
+    return str_ptr("miri: interpreter subset-e ei gothon chole na");
+  }
+  if kind == 3 {
+    if which == 0 { return str_ptr("miri: unknown name"); }
+    if which == 1 { return str_ptr("মিরি: অজানা নাম"); }
+    return str_ptr("miri: ojana nam");
+  }
+  if kind == 10 {
+    if which == 0 { return str_ptr("miri: undefined behavior: array index out of bounds"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: অ্যারে সূচক সীমার বাইরে"); }
+    return str_ptr("miri: onirdharito achoron: array suchok shimar baire");
+  }
+  if kind == 11 {
+    if which == 0 { return str_ptr("miri: undefined behavior: division by zero"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: শূন্য দিয়ে ভাগ"); }
+    return str_ptr("miri: onirdharito achoron: shunno diye bhag");
+  }
+  if kind == 12 {
+    if which == 0 { return str_ptr("miri: undefined behavior: signed integer overflow"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: চিহ্নিত পূর্ণসংখ্যা উপচে পড়েছে"); }
+    return str_ptr("miri: onirdharito achoron: chinnito purnosongkhya upche poreche");
+  }
+  if kind == 13 {
+    if which == 0 { return str_ptr("miri: undefined behavior: use of freed or dangling allocation"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: মুক্ত বা ঝুলন্ত বরাদ্দের ব্যবহার"); }
+    return str_ptr("miri: onirdharito achoron: mukto ba jhulonto boradder bebohar");
+  }
+  if kind == 14 {
+    if which == 0 { return str_ptr("miri: undefined behavior: double or invalid free"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: দ্বিগুণ বা অবৈধ মুক্তি"); }
+    return str_ptr("miri: onirdharito achoron: digun ba oboidho mukti");
+  }
+  if kind == 15 {
+    if which == 0 { return str_ptr("miri: undefined behavior: null pointer dereference"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: শূন্য পয়েন্টার ডিরেফারেন্স"); }
+    return str_ptr("miri: onirdharito achoron: shunno pointer dereference");
+  }
+  if kind == 16 {
+    if which == 0 { return str_ptr("miri: undefined behavior: read of uninitialized memory"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: অপ্রারম্ভিক মেমরি পড়া"); }
+    return str_ptr("miri: onirdharito achoron: oproarombhik memory pora");
+  }
+  if kind == 17 {
+    if which == 0 { return str_ptr("miri: panic: "); }
+    if which == 1 { return str_ptr("মিরি: প্যানিক: "); }
+    return str_ptr("miri: panik: ");
+  }
+  if kind == 18 {
+    if which == 0 { return str_ptr("miri: step limit exceeded"); }
+    if which == 1 { return str_ptr("মিরি: ধাপের সীমা ছাড়িয়ে গেছে"); }
+    return str_ptr("miri: dhaper shima chhariye geche");
+  }
+  if kind == 19 {
+    if which == 0 { return str_ptr("miri: recursion limit exceeded"); }
+    if which == 1 { return str_ptr("মিরি: পুনরাবৃত্তির সীমা ছাড়িয়ে গেছে"); }
+    return str_ptr("miri: punorabrittir shima chhariye geche");
+  }
+  if kind == 20 {
+    if which == 0 { return str_ptr("miri: undefined behavior: invalid shift amount"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: অবৈধ শিফট পরিমাণ"); }
+    return str_ptr("miri: onirdharito achoron: oboidho shift poriman");
+  }
+  if kind == 21 {
+    if which == 0 { return str_ptr("miri: undefined behavior: pointer out of bounds"); }
+    if which == 1 { return str_ptr("মিরি: অনির্ধারিত আচরণ: পয়েন্টার সীমার বাইরে"); }
+    return str_ptr("miri: onirdharito achoron: pointer shimar baire");
+  }
+  if which == 0 { return str_ptr("miri: invalid allocation size"); }
+  if which == 1 { return str_ptr("মিরি: অবৈধ বরাদ্দের আকার"); }
+  return str_ptr("miri: oboidho boradder akar");
+}
+unsafe fn miri_report(m: i64) -> i64 {
+  let src: i64 = load64(m, 0);
+  let pos: i64 = load64(m, 8);
+  let mut line: i64 = 1;
+  let mut col: i64 = 1;
+  let mut i: i64 = 0;
+  while i < pos {
+    if i >= load64(m, 1) { i = pos; }
+    if i < pos {
+      let c: i64 = load8(src, i);
+      if c == 10 { line = line + 1; col = 1; }
+      if c != 10 {
+        if c < 128 { col = col + 1; }
+        if c >= 192 { col = col + 1; }
+      }
+      i = i + 1;
+    }
+  }
+  let w: i64 = miri_puts(2, str_ptr("error at "));
+  let w2: i64 = miri_putnum(2, line);
+  let w3: i64 = miri_puts(2, str_ptr(":"));
+  let w4: i64 = miri_putnum(2, col);
+  let w5: i64 = miri_puts(2, str_ptr("\nEN: "));
+  let w6: i64 = miri_puts(2, miri_err_msg(load64(m, 9), 0));
+  if load64(m, 9) == 17 { let w7: i64 = miri_putnum(2, load64(m, 22)); }
+  let w8: i64 = miri_puts(2, str_ptr("\nBN: "));
+  let w9: i64 = miri_puts(2, miri_err_msg(load64(m, 9), 1));
+  if load64(m, 9) == 17 { let w10: i64 = miri_putnum(2, load64(m, 22)); }
+  let w11: i64 = miri_puts(2, str_ptr("\nBanglish: "));
+  let w12: i64 = miri_puts(2, miri_err_msg(load64(m, 9), 2));
+  if load64(m, 9) == 17 { let w13: i64 = miri_putnum(2, load64(m, 22)); }
+  let w14: i64 = miri_puts(2, str_ptr("\n"));
+  return 0;
+}
+unsafe fn miri_step(m: i64) -> i64 {
+  store64(m, 4, load64(m, 4) + 1);
+  if load64(m, 4) > 10000000 {
+    let e: i64 = miri_error(m, 18, load64(m, 2));
+  }
+  return 0;
+}
+unsafe fn miri_is_ident(c: i64) -> i64 {
+  if c >= 128 { return 1; }
+  if c == 95 { return 1; }
+  if c >= 48 { if c <= 57 { return 1; } }
+  if c >= 65 { if c <= 90 { return 1; } }
+  if c >= 97 { if c <= 122 { return 1; } }
+  return 0;
+}
+unsafe fn miri_skip(m: i64) -> i64 {
+  let src: i64 = load64(m, 0);
+  let len: i64 = load64(m, 1);
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if load64(m, 2) < len {
+      let c: i64 = load8(src, load64(m, 2));
+      if c == 32 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 9 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 10 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 13 { store64(m, 2, load64(m, 2) + 1); go = 1; }
+      if c == 47 {
+        if load64(m, 2) + 1 < len {
+          if load8(src, load64(m, 2) + 1) == 47 {
+            let mut go2: i64 = 1;
+            while go2 == 1 {
+              if load64(m, 2) >= len { go2 = 0; }
+              if go2 == 1 {
+                if load8(src, load64(m, 2)) == 10 { go2 = 0; }
+                store64(m, 2, load64(m, 2) + 1);
+              }
+            }
+            go = 1;
+          }
+          if load8(src, load64(m, 2) + 1) == 42 {
+            store64(m, 2, load64(m, 2) + 2);
+            let mut go3: i64 = 1;
+            while go3 == 1 {
+              if load64(m, 2) + 1 >= len { go3 = 0; store64(m, 2, len); }
+              if go3 == 1 {
+                if load8(src, load64(m, 2)) == 42 {
+                  if load8(src, load64(m, 2) + 1) == 47 {
+                    store64(m, 2, load64(m, 2) + 2);
+                    go3 = 0;
+                  }
+                }
+                if go3 == 1 { store64(m, 2, load64(m, 2) + 1); }
+              }
+            }
+            go = 1;
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_peek(m: i64) -> i64 {
+  let s: i64 = miri_skip(m);
+  if load64(m, 2) >= load64(m, 1) { return 0; }
+  return load8(load64(m, 0), load64(m, 2));
+}
+unsafe fn miri_peek2(m: i64) -> i64 {
+  let s: i64 = miri_skip(m);
+  if load64(m, 2) + 1 >= load64(m, 1) { return 0; }
+  return load8(load64(m, 0), load64(m, 2) + 1);
+}
+unsafe fn miri_accept(m: i64, c: i64) -> i64 {
+  if miri_peek(m) == c {
+    store64(m, 2, load64(m, 2) + 1);
+    return 1;
+  }
+  return 0;
+}
+unsafe fn miri_expect(m: i64, c: i64) -> i64 {
+  if miri_accept(m, c) == 0 {
+    let e: i64 = miri_error(m, 1, load64(m, 2));
+    return 0;
+  }
+  return 1;
+}
+unsafe fn miri_ident_len(m: i64, pos: i64) -> i64 {
+  let mut n: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if pos + n >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      if miri_is_ident(load8(load64(m, 0), pos + n)) == 0 { go = 0; }
+      if go == 1 { n = n + 1; }
+    }
+  }
+  return n;
+}
+unsafe fn miri_name_eq(m: i64, off: i64, len: i64, p: i64) -> i64 {
+  if cli_len(p) != len { return 0; }
+  let mut i: i64 = 0;
+  while i < len {
+    if load8(load64(m, 0), off + i) != load8(p, i) { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+unsafe fn miri_kw3(m: i64, off: i64, len: i64, en: i64, bl: i64, bn: i64) -> i64 {
+  if miri_name_eq(m, off, len, en) == 1 { return 1; }
+  if miri_name_eq(m, off, len, bl) == 1 { return 1; }
+  if miri_name_eq(m, off, len, bn) == 1 { return 1; }
+  return 0;
+}
+// keyword ids: 1 fn 2 let 3 mut 4 if 5 else 6 while 7 return
+// 8 break 9 continue 10 true 11 false 12 unsafe 13 panic 14 catch
+// 15 main 16 use 17 mod 18 defer 19 cast 20 inline 21 async 22 decl
+// 23 const 24 i64type 25 booltype 26 print_i64 27 println_i64
+// 28 println 29 print 30 std_alloc 31 std_free 32 miri_alloc
+// 33 miri_free 34 structish 35 matchish 36 f64type
+unsafe fn miri_is_kw(m: i64, off: i64, len: i64, id: i64) -> i64 {
+  if id == 1 { return miri_kw3(m, off, len, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")); }
+  if id == 2 { return miri_kw3(m, off, len, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")); }
+  if id == 3 { return miri_kw3(m, off, len, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")); }
+  if id == 4 { return miri_kw3(m, off, len, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")); }
+  if id == 5 { return miri_kw3(m, off, len, str_ptr("else"), str_ptr("nahole"), str_ptr("নাহলে")); }
+  if id == 6 { return miri_kw3(m, off, len, str_ptr("while"), str_ptr("jotokkhon"), str_ptr("যতক্ষণ")); }
+  if id == 7 { return miri_kw3(m, off, len, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")); }
+  if id == 8 { return miri_kw3(m, off, len, str_ptr("break"), str_ptr("thamo"), str_ptr("থামো")); }
+  if id == 9 { return miri_kw3(m, off, len, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")); }
+  if id == 10 { return miri_kw3(m, off, len, str_ptr("true"), str_ptr("sotto"), str_ptr("সত্য")); }
+  if id == 11 { return miri_kw3(m, off, len, str_ptr("false"), str_ptr("mittha"), str_ptr("মিথ্যা")); }
+  if id == 12 { return miri_kw3(m, off, len, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")); }
+  if id == 13 { return miri_kw3(m, off, len, str_ptr("panic"), str_ptr("panik"), str_ptr("প্যানিক")); }
+  if id == 14 { return miri_kw3(m, off, len, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")); }
+  if id == 15 { return miri_kw3(m, off, len, str_ptr("main"), str_ptr("mul"), str_ptr("মূল")); }
+  if id == 16 { return miri_kw3(m, off, len, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")); }
+  if id == 17 { return miri_kw3(m, off, len, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")); }
+  if id == 18 { return miri_kw3(m, off, len, str_ptr("defer"), str_ptr("sheshe_koro"), str_ptr("শেষে_করো")); }
+  if id == 19 { return miri_kw3(m, off, len, str_ptr("cast"), str_ptr("rupantor"), str_ptr("রূপান্তর")); }
+  if id == 20 { return miri_kw3(m, off, len, str_ptr("inline"), str_ptr("shorashori"), str_ptr("সরাসরি")); }
+  if id == 21 { return miri_kw3(m, off, len, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")); }
+  if id == 22 { return miri_kw3(m, off, len, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা")); }
+  if id == 23 { return miri_kw3(m, off, len, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")); }
+  if id == 24 { return miri_kw3(m, off, len, str_ptr("i64"), str_ptr("songkhya"), str_ptr("সংখ্যা")); }
+  if id == 25 { return miri_kw3(m, off, len, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")); }
+  if id == 26 { return miri_kw3(m, off, len, str_ptr("print_i64"), str_ptr("songkhya_chhapao"), str_ptr("সংখ্যা_ছাপাও")); }
+  if id == 27 { return miri_kw3(m, off, len, str_ptr("println_i64"), str_ptr("songkhya_chhapao_line"), str_ptr("সংখ্যা_ছাপাও_লাইন")); }
+  if id == 28 { return miri_kw3(m, off, len, str_ptr("println"), str_ptr("chhapao_line"), str_ptr("ছাপাও_লাইন")); }
+  if id == 29 { return miri_kw3(m, off, len, str_ptr("print"), str_ptr("chhapao"), str_ptr("ছাপাও")); }
+  if id == 30 { return miri_kw3(m, off, len, str_ptr("std_alloc"), str_ptr("boraddo"), str_ptr("বরাদ্দ")); }
+  if id == 31 { return miri_kw3(m, off, len, str_ptr("std_free"), str_ptr("mukto"), str_ptr("মুক্ত")); }
+  if id == 32 { return miri_name_eq(m, off, len, str_ptr("miri_alloc")); }
+  if id == 33 { return miri_name_eq(m, off, len, str_ptr("miri_free")); }
+  if id == 34 {
+    if miri_kw3(m, off, len, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("enum"), str_ptr("talika"), str_ptr("তালিকা")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
+    return 0;
+  }
+  if id == 35 {
+    if miri_kw3(m, off, len, str_ptr("match"), str_ptr("milao"), str_ptr("মেলাও")) == 1 { return 1; }
+    if miri_kw3(m, off, len, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 { return 1; }
+    if miri_name_eq(m, off, len, str_ptr("loop")) == 1 { return 1; }
+    return 0;
+  }
+  if id == 36 { return miri_kw3(m, off, len, str_ptr("f64"), str_ptr("doshomik64"), str_ptr("দশমিক৬৪")); }
+  return 0;
+}
+unsafe fn miri_peek_kw(m: i64, id: i64) -> i64 {
+  let s: i64 = miri_skip(m);
+  let off: i64 = load64(m, 2);
+  let len: i64 = miri_ident_len(m, off);
+  if len == 0 { return 0; }
+  return miri_is_kw(m, off, len, id);
+}
+unsafe fn miri_accept_kw(m: i64, id: i64) -> i64 {
+  if miri_peek_kw(m, id) == 1 {
+    store64(m, 2, load64(m, 2) + miri_ident_len(m, load64(m, 2)));
+    return 1;
+  }
+  return 0;
+}
+// ---- abstract memory ----
+unsafe fn miri_alloc_new(m: i64, size: i64, kind: i64, pos: i64) -> i64 {
+  if size < 1 { let e: i64 = miri_error(m, 22, pos); return 0 - 1; }
+  if load64(m, 13) >= 65536 { let e2: i64 = miri_error(m, 22, pos); return 0 - 1; }
+  if load64(m, 14) + size > 1000000 { let e3: i64 = miri_error(m, 22, pos); return 0 - 1; }
+  let id: i64 = load64(m, 13);
+  let ent: i64 = load64(m, 12) + id * 40;
+  store64(ent, 0, load64(m, 14));
+  store64(ent, 1, size);
+  store64(ent, 2, 1);
+  store64(ent, 3, kind);
+  store64(ent, 4, load64(m, 19));
+  store64(m, 14, load64(m, 14) + size);
+  store64(m, 13, id + 1);
+  return id;
+}
+unsafe fn miri_encode(alloc: i64, off: i64) -> i64 {
+  let mut low: i64 = off % 4294967296;
+  if low < 0 { low = low + 4294967296; }
+  return (alloc + 1) * 65536 * 65536 + low;
+}
+unsafe fn miri_ptr_alloc(p: i64) -> i64 {
+  if p <= 0 { return 0 - 1; }
+  return p / 65536 / 65536 - 1;
+}
+unsafe fn miri_ptr_off(p: i64) -> i64 {
+  let low: i64 = p % 4294967296;
+  if low >= 2147483648 { return low - 4294967296; }
+  return low;
+}
+unsafe fn miri_check_ptr(m: i64, p: i64, oobkind: i64, pos: i64) -> i64 {
+  if p == 0 { let e: i64 = miri_error(m, 15, pos); return 0 - 1; }
+  let alloc: i64 = miri_ptr_alloc(p);
+  if alloc < 0 { let e2: i64 = miri_error(m, 21, pos); return 0 - 1; }
+  if alloc >= load64(m, 13) { let e3: i64 = miri_error(m, 21, pos); return 0 - 1; }
+  let ent: i64 = load64(m, 12) + alloc * 40;
+  if load64(ent, 2) == 0 { let e4: i64 = miri_error(m, 13, pos); return 0 - 1; }
+  let off: i64 = miri_ptr_off(p);
+  if off < 0 { let e5: i64 = miri_error(m, oobkind, pos); return 0 - 1; }
+  if off >= load64(ent, 1) { let e6: i64 = miri_error(m, oobkind, pos); return 0 - 1; }
+  return load64(ent, 0) + off;
+}
+unsafe fn miri_load(m: i64, p: i64, oobkind: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  let cell: i64 = miri_check_ptr(m, p, oobkind, pos);
+  if cell < 0 { return 0; }
+  if load8(load64(m, 11), cell) == 0 {
+    let e: i64 = miri_error(m, 16, pos);
+    return 0;
+  }
+  return load64(load64(m, 10), cell);
+}
+unsafe fn miri_store(m: i64, p: i64, v: i64, oobkind: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  let cell: i64 = miri_check_ptr(m, p, oobkind, pos);
+  if cell < 0 { return 0; }
+  store64(load64(m, 10), cell, v);
+  store8(load64(m, 11), cell, 1);
+  return 0;
+}
+unsafe fn miri_kill_scope(m: i64, scope: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(m, 13) {
+    let ent: i64 = load64(m, 12) + i * 40;
+    if load64(ent, 3) == 0 {
+      if load64(ent, 4) == scope { store64(ent, 2, 0); }
+    }
+    i = i + 1;
+  }
+  return 0;
+}
+unsafe fn miri_find_var(m: i64, off: i64, len: i64) -> i64 {
+  let mut i: i64 = load64(m, 16);
+  while i > 0 {
+    i = i - 1;
+    let ent: i64 = load64(m, 15) + i * 48;
+    if load64(ent, 1) == len {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < len {
+        if load8(load64(m, 0), load64(ent, 0) + j) != load8(load64(m, 0), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return i; }
+    }
+  }
+  return 0 - 1;
+}
+unsafe fn miri_add_var(m: i64, off: i64, len: i64, alloc: i64, tag: i64, own: i64) -> i64 {
+  if load64(m, 16) >= 8192 {
+    let e: i64 = miri_error(m, 22, off);
+    return 0 - 1;
+  }
+  let i: i64 = load64(m, 16);
+  let ent: i64 = load64(m, 15) + i * 48;
+  store64(ent, 0, off);
+  store64(ent, 1, len);
+  store64(ent, 2, alloc);
+  store64(ent, 3, tag);
+  store64(ent, 4, load64(m, 19));
+  store64(ent, 5, own);
+  store64(m, 16, i + 1);
+  return i;
+}
+unsafe fn miri_pop_scope_vars(m: i64, scope: i64) -> i64 {
+  let mut go: i64 = 1;
+  while go == 1 {
+    if load64(m, 16) == 0 { go = 0; }
+    if go == 1 {
+      let ent: i64 = load64(m, 15) + (load64(m, 16) - 1) * 48;
+      if load64(ent, 4) != scope { go = 0; }
+      if go == 1 { store64(m, 16, load64(m, 16) - 1); }
+    }
+  }
+  return 0;
+}
+// ---- checked arithmetic ----
+unsafe fn miri_ovf(m: i64, pos: i64) -> i64 {
+  let e: i64 = miri_error(m, 12, pos);
+  return 0;
+}
+unsafe fn miri_add(m: i64, a: i64, b: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if b > 0 { if a > 9223372036854775807 - b { return miri_ovf(m, pos); } }
+  if b < 0 { if a < 0 - 9223372036854775807 - 1 - b { return miri_ovf(m, pos); } }
+  return a + b;
+}
+unsafe fn miri_sub(m: i64, a: i64, b: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if b < 0 { if a > 9223372036854775807 + b { return miri_ovf(m, pos); } }
+  if b > 0 { if a < 0 - 9223372036854775807 - 1 + b { return miri_ovf(m, pos); } }
+  return a - b;
+}
+unsafe fn miri_mul(m: i64, a: i64, b: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if a == 0 { return 0; }
+  if b == 0 { return 0; }
+  if b == 0 - 1 {
+    if a == 0 - 9223372036854775807 - 1 { return miri_ovf(m, pos); }
+    return 0 - a;
+  }
+  if a == 0 - 1 {
+    if b == 0 - 9223372036854775807 - 1 { return miri_ovf(m, pos); }
+    return 0 - b;
+  }
+  if b > 0 {
+    if a > 9223372036854775807 / b { return miri_ovf(m, pos); }
+    if a < (0 - 9223372036854775807 - 1) / b { return miri_ovf(m, pos); }
+  }
+  if b < 0 {
+    if a > (0 - 9223372036854775807 - 1) / b { return miri_ovf(m, pos); }
+    if a < 9223372036854775807 / b { return miri_ovf(m, pos); }
+  }
+  return a * b;
+}
+unsafe fn miri_div(m: i64, a: i64, b: i64, pos: i64, ismod: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if b == 0 {
+    let e: i64 = miri_error(m, 11, pos);
+    return 0;
+  }
+  if a == 0 - 9223372036854775807 - 1 {
+    if b == 0 - 1 { return miri_ovf(m, pos); }
+  }
+  if ismod == 1 { return a % b; }
+  return a / b;
+}
+unsafe fn miri_ptr_add(m: i64, p: i64, n: i64, pos: i64) -> i64 {
+  if load64(m, 3) == 0 { return 0; }
+  if p == 0 {
+    if n == 0 { return 0; }
+    let e: i64 = miri_error(m, 21, pos);
+    return 0;
+  }
+  let alloc: i64 = miri_ptr_alloc(p);
+  if alloc < 0 { let e2: i64 = miri_error(m, 21, pos); return 0; }
+  let off: i64 = miri_add(m, miri_ptr_off(p), n, pos);
+  if off > 2147483647 { return miri_ovf(m, pos); }
+  if off < 0 - 2147483648 { return miri_ovf(m, pos); }
+  return miri_encode(alloc, off);
+}
+// ---- types ----
+unsafe fn miri_parse_type(m: i64) -> i64 {
+  store64(m, 27, 0);
+  store64(m, 28, 0);
+  let c: i64 = miri_peek(m);
+  if c == 38 {
+    store64(m, 2, load64(m, 2) + 1);
+    let a: i64 = miri_accept_kw(m, 3);
+    let t: i64 = miri_parse_type(m);
+    store64(m, 27, 1);
+    return 0;
+  }
+  if c == 42 {
+    store64(m, 2, load64(m, 2) + 1);
+    if miri_accept_kw(m, 3) == 0 {
+      if miri_accept_kw(m, 23) == 0 {
+        let e: i64 = miri_error(m, 1, load64(m, 2));
+      }
+    }
+    let t2: i64 = miri_parse_type(m);
+    store64(m, 27, 1);
+    return 0;
+  }
+  if c == 91 {
+    store64(m, 2, load64(m, 2) + 1);
+    let t3: i64 = miri_parse_type(m);
+    let x: i64 = miri_expect(m, 59);
+    let v: i64 = miri_eval_expr(m, 1);
+    let y: i64 = miri_expect(m, 93);
+    store64(m, 27, 2);
+    store64(m, 28, v);
+    return 0;
+  }
+  let s: i64 = miri_skip(m);
+  let off: i64 = load64(m, 2);
+  let len: i64 = miri_ident_len(m, off);
+  if len == 0 {
+    let e2: i64 = miri_error(m, 1, off);
+    return 0;
+  }
+  store64(m, 2, off + len);
+  if miri_is_kw(m, off, len, 24) == 1 { return 0; }
+  if miri_is_kw(m, off, len, 25) == 1 { return 0; }
+  let e3: i64 = miri_error(m, 2, off);
+  if miri_peek(m) == 60 {
+    let mut depth: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if load64(m, 2) >= load64(m, 1) { go = 0; }
+      if go == 1 {
+        let ch: i64 = load8(load64(m, 0), load64(m, 2));
+        store64(m, 2, load64(m, 2) + 1);
+        if ch == 60 { depth = depth + 1; }
+        if ch == 62 { depth = depth - 1; if depth == 0 { go = 0; } }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_skip_balanced(m: i64, open: i64, close: i64) -> i64 {
+  let x: i64 = miri_expect(m, open);
+  let mut depth: i64 = 1;
+  while depth > 0 {
+    if load64(m, 2) >= load64(m, 1) {
+      let e: i64 = miri_error(m, 1, load64(m, 2));
+      return 0;
+    }
+    let c: i64 = load8(load64(m, 0), load64(m, 2));
+    if c == 34 {
+      store64(m, 2, load64(m, 2) + 1);
+      let mut go: i64 = 1;
+      while go == 1 {
+        if load64(m, 2) >= load64(m, 1) { go = 0; }
+        if go == 1 {
+          let d: i64 = load8(load64(m, 0), load64(m, 2));
+          store64(m, 2, load64(m, 2) + 1);
+          if d == 92 { store64(m, 2, load64(m, 2) + 1); }
+          if d == 34 { go = 0; }
+        }
+      }
+    }
+    if c != 34 {
+      if c == open { depth = depth + 1; }
+      if c == close { depth = depth - 1; }
+      store64(m, 2, load64(m, 2) + 1);
+    }
+  }
+  return 0;
+}
+unsafe fn miri_skip_block(m: i64) -> i64 {
+  return miri_skip_balanced(m, 123, 125);
+}
+unsafe fn miri_skip_if(m: i64) -> i64 {
+  let a: i64 = miri_accept_kw(m, 4);
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if load64(m, 2) >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(load64(m, 0), load64(m, 2));
+      if c == 40 { depth = depth + 1; }
+      if c == 91 { depth = depth + 1; }
+      if c == 41 { depth = depth - 1; }
+      if c == 93 { depth = depth - 1; }
+      if c == 123 { if depth == 0 { go = 0; } }
+      if go == 1 { store64(m, 2, load64(m, 2) + 1); }
+    }
+  }
+  let sk: i64 = miri_skip_block(m);
+  if miri_peek_kw(m, 5) == 1 {
+    let a2: i64 = miri_accept_kw(m, 5);
+    if miri_peek_kw(m, 4) == 1 { return miri_skip_if(m); }
+    return miri_skip_block(m);
+  }
+  return 0;
+}
+// ---- expressions ----
+unsafe fn miri_find_fn(m: i64, off: i64, len: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < load64(m, 18) {
+    let ent: i64 = load64(m, 17) + i * 64;
+    if load64(ent, 1) == len {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < len {
+        if load8(load64(m, 0), load64(ent, 0) + j) != load8(load64(m, 0), off + j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return i; }
+    }
+    i = i + 1;
+  }
+  return 0 - 1;
+}
+unsafe fn miri_eval_args(m: i64, base: i64) -> i64 {
+  let x: i64 = miri_expect(m, 40);
+  let mut n: i64 = 0;
+  if miri_peek(m) != 41 {
+    let mut go: i64 = 1;
+    while go == 1 {
+      if n >= 16 {
+        let e: i64 = miri_error(m, 2, load64(m, 2));
+        go = 0;
+      }
+      if go == 1 {
+        let v: i64 = miri_eval_expr(m, 1);
+        store64(load64(m, 23), base + n, v);
+        store64(load64(m, 24), base + n, load64(m, 21));
+        n = n + 1;
+        if miri_accept(m, 44) == 0 { go = 0; }
+      }
+    }
+  }
+  let y: i64 = miri_expect(m, 41);
+  return n;
+}
+unsafe fn miri_builtin_call(m: i64, off: i64, len: i64) -> i64 {
+  let base: i64 = load64(m, 5) * 16;
+  if miri_is_kw(m, off, len, 14) == 1 {
+    let e: i64 = miri_error(m, 2, off);
+    let n: i64 = miri_eval_args(m, base);
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 13) == 1 {
+    let mut v: i64 = 0;
+    if miri_accept(m, 33) == 1 { }
+    let x: i64 = miri_expect(m, 40);
+    if miri_peek(m) != 41 { v = miri_eval_expr(m, 1); }
+    let y: i64 = miri_expect(m, 41);
+    if load64(m, 3) == 1 {
+      store64(m, 22, v);
+      let e2: i64 = miri_error(m, 17, off);
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 26) == 1 {
+    let n2: i64 = miri_eval_args(m, base);
+    if load64(m, 3) == 1 {
+      if n2 != 1 { let e3: i64 = miri_error(m, 1, off); }
+      let w: i64 = miri_putnum(1, load64(load64(m, 23), base));
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 27) == 1 {
+    let n3: i64 = miri_eval_args(m, base);
+    if load64(m, 3) == 1 {
+      if n3 != 1 { let e4: i64 = miri_error(m, 1, off); }
+      let w2: i64 = miri_putnum(1, load64(load64(m, 23), base));
+      let w3: i64 = miri_puts(1, str_ptr("\n"));
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  let mut isln: i64 = 0;
+  if miri_is_kw(m, off, len, 28) == 1 { isln = 1; }
+  if miri_is_kw(m, off, len, 29) == 1 { isln = 2; }
+  if isln != 0 {
+    let x2: i64 = miri_expect(m, 40);
+    if miri_peek(m) == 34 {
+      let spos: i64 = load64(m, 2);
+      let mut i: i64 = spos + 1;
+      let mut go: i64 = 1;
+      while go == 1 {
+        if i >= load64(m, 1) { go = 0; }
+        if go == 1 {
+          let c: i64 = load8(load64(m, 0), i);
+          if c == 34 { go = 0; }
+          if c != 34 {
+            if load64(m, 3) == 1 {
+              if c == 92 {
+                i = i + 1;
+                let d: i64 = load8(load64(m, 0), i);
+                if d == 110 { let w4: i64 = miri_puts(1, str_ptr("\n")); }
+                if d == 116 { let w5: i64 = miri_puts(1, str_ptr("\t")); }
+                if d != 110 { if d != 116 { let w6: i64 = miri_write(1, load64(m, 0) + i, 1); } }
+              }
+              if c != 92 { let w7: i64 = miri_write(1, load64(m, 0) + i, 1); }
+            }
+            i = i + 1;
+          }
+        }
+      }
+      store64(m, 2, i + 1);
+      if isln == 1 { if load64(m, 3) == 1 { let w8: i64 = miri_puts(1, str_ptr("\n")); } }
+    }
+    if miri_peek(m) != 41 {
+      if load64(m, 2) > 0 {
+        let e5: i64 = miri_error(m, 2, off);
+        let v2: i64 = miri_eval_expr(m, 1);
+      }
+    }
+    let y2: i64 = miri_expect(m, 41);
+    store64(m, 21, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 30) == 1 {
+    let n4: i64 = miri_eval_args(m, base);
+    store64(m, 21, 1);
+    if load64(m, 3) == 0 { return 0; }
+    let bytes: i64 = load64(load64(m, 23), base);
+    if bytes < 0 { let e6: i64 = miri_error(m, 22, off); return 0; }
+    let mut cells: i64 = (bytes + 7) / 8;
+    if cells < 1 { cells = 1; }
+    let alloc: i64 = miri_alloc_new(m, cells, 1, off);
+    if alloc < 0 { return 0; }
+    return miri_encode(alloc, 0);
+  }
+  if miri_is_kw(m, off, len, 32) == 1 {
+    let n5: i64 = miri_eval_args(m, base);
+    store64(m, 21, 1);
+    if load64(m, 3) == 0 { return 0; }
+    let alloc2: i64 = miri_alloc_new(m, load64(load64(m, 23), base), 1, off);
+    if alloc2 < 0 { return 0; }
+    return miri_encode(alloc2, 0);
+  }
+  if miri_is_kw(m, off, len, 31) == 1 {
+    let n6: i64 = miri_eval_args(m, base);
+    store64(m, 21, 0);
+    if load64(m, 3) == 0 { return 0; }
+    let p: i64 = load64(load64(m, 23), base);
+    let alloc3: i64 = miri_ptr_alloc(p);
+    if alloc3 < 0 { let e7: i64 = miri_error(m, 14, off); return 0; }
+    if alloc3 >= load64(m, 13) { let e8: i64 = miri_error(m, 14, off); return 0; }
+    let ent: i64 = load64(m, 12) + alloc3 * 40;
+    if load64(ent, 3) != 1 { let e9: i64 = miri_error(m, 14, off); return 0; }
+    if load64(ent, 2) == 0 { let e10: i64 = miri_error(m, 14, off); return 0; }
+    if miri_ptr_off(p) != 0 { let e11: i64 = miri_error(m, 14, off); return 0; }
+    store64(ent, 2, 0);
+    return 0;
+  }
+  if miri_is_kw(m, off, len, 33) == 1 {
+    let n7: i64 = miri_eval_args(m, base);
+    store64(m, 21, 0);
+    if load64(m, 3) == 0 { return 0; }
+    let p2: i64 = load64(load64(m, 23), base);
+    let alloc4: i64 = miri_ptr_alloc(p2);
+    if alloc4 < 0 { let e12: i64 = miri_error(m, 14, off); return 0; }
+    if alloc4 >= load64(m, 13) { let e13: i64 = miri_error(m, 14, off); return 0; }
+    let ent2: i64 = load64(m, 12) + alloc4 * 40;
+    if load64(ent2, 3) != 1 { let e14: i64 = miri_error(m, 14, off); return 0; }
+    if load64(ent2, 2) == 0 { let e15: i64 = miri_error(m, 14, off); return 0; }
+    if miri_ptr_off(p2) != 0 { let e16: i64 = miri_error(m, 14, off); return 0; }
+    store64(ent2, 2, 0);
+    return 0;
+  }
+  return 0 - 1;
+}
+unsafe fn miri_eval_primary(m: i64) -> i64 {
+  let s: i64 = miri_step(m);
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  store64(m, 21, 0);
+  if c == 40 {
+    store64(m, 2, load64(m, 2) + 1);
+    let v: i64 = miri_eval_expr(m, 1);
+    let x: i64 = miri_expect(m, 41);
+    return v;
+  }
+  if c == 91 {
+    store64(m, 2, load64(m, 2) + 1);
+    let base: i64 = load64(m, 5) * 16;
+    let mut n: i64 = 0;
+    let mut rep: i64 = 0;
+    if miri_peek(m) != 93 {
+      let v2: i64 = miri_eval_expr(m, 1);
+      store64(load64(m, 23), base, v2);
+      n = 1;
+      if miri_accept(m, 59) == 1 {
+        rep = miri_eval_expr(m, 1);
+        n = rep;
+      }
+      if rep == 0 {
+        let mut go: i64 = 1;
+        while go == 1 {
+          if miri_accept(m, 44) == 0 { go = 0; }
+          if go == 1 {
+            if miri_peek(m) == 93 { go = 0; }
+            if go == 1 {
+              if n >= 16 { let e: i64 = miri_error(m, 2, pos); go = 0; }
+              if go == 1 {
+                let v3: i64 = miri_eval_expr(m, 1);
+                store64(load64(m, 23), base + n, v3);
+                n = n + 1;
+              }
+            }
+          }
+        }
+      }
+    }
+    let y: i64 = miri_expect(m, 93);
+    store64(m, 21, 2);
+    if load64(m, 3) == 0 { return 0; }
+    if n < 1 { let e2: i64 = miri_error(m, 22, pos); return 0; }
+    let alloc: i64 = miri_alloc_new(m, n, 0, pos);
+    if alloc < 0 { return 0; }
+    let mut i: i64 = 0;
+    while i < n {
+      let mut val: i64 = load64(load64(m, 23), base);
+      if rep == 0 { val = load64(load64(m, 23), base + i); }
+      let st: i64 = miri_store(m, miri_encode(alloc, i), val, 10, pos);
+      i = i + 1;
+    }
+    return miri_encode(alloc, 0);
+  }
+  if c >= 48 {
+    if c <= 57 {
+      let mut v4: i64 = 0;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        if load64(m, 2) >= load64(m, 1) { go2 = 0; }
+        if go2 == 1 {
+          let d: i64 = load8(load64(m, 0), load64(m, 2));
+          let mut dig: i64 = 0 - 1;
+          if d >= 48 { if d <= 57 { dig = d - 48; } }
+          if dig < 0 { go2 = 0; }
+          if go2 == 1 {
+            if v4 > (9223372036854775807 - dig) / 10 {
+              let e3: i64 = miri_error(m, 12, pos);
+              go2 = 0;
+            }
+            if go2 == 1 {
+              v4 = v4 * 10 + dig;
+              store64(m, 2, load64(m, 2) + 1);
+            }
+          }
+        }
+      }
+      return v4;
+    }
+  }
+  let mut isbndigit: i64 = 0;
+  if c == 224 {
+    if load64(m, 2) + 2 < load64(m, 1) {
+      if load8(load64(m, 0), load64(m, 2) + 1) == 167 {
+        let bb: i64 = load8(load64(m, 0), load64(m, 2) + 2);
+        if bb >= 166 { if bb <= 175 { isbndigit = 1; } }
+      }
+    }
+  }
+  if isbndigit == 1 {
+    let mut v5: i64 = 0;
+    let mut go3: i64 = 1;
+    while go3 == 1 {
+      if load64(m, 2) + 2 >= load64(m, 1) { go3 = 0; }
+      if go3 == 1 {
+        let b0: i64 = load8(load64(m, 0), load64(m, 2));
+        let b1: i64 = load8(load64(m, 0), load64(m, 2) + 1);
+        let b2: i64 = load8(load64(m, 0), load64(m, 2) + 2);
+        if b0 != 224 { go3 = 0; }
+        if b1 != 167 { go3 = 0; }
+        if b2 < 166 { go3 = 0; }
+        if b2 > 175 { go3 = 0; }
+        if go3 == 1 {
+          let dig2: i64 = b2 - 166;
+          if v5 > (9223372036854775807 - dig2) / 10 {
+            let e4: i64 = miri_error(m, 12, pos);
+            go3 = 0;
+          }
+          if go3 == 1 {
+            v5 = v5 * 10 + dig2;
+            store64(m, 2, load64(m, 2) + 3);
+          }
+        }
+      }
+    }
+    if load64(m, 2) == pos {
+      let e5: i64 = miri_error(m, 1, pos);
+    }
+    return v5;
+  }
+  let off: i64 = load64(m, 2);
+  let len: i64 = miri_ident_len(m, off);
+  if len == 0 {
+    let e6: i64 = miri_error(m, 1, pos);
+    if load64(m, 2) < load64(m, 1) { store64(m, 2, load64(m, 2) + 1); }
+    return 0;
+  }
+  store64(m, 2, off + len);
+  if miri_is_kw(m, off, len, 10) == 1 { return 1; }
+  if miri_is_kw(m, off, len, 11) == 1 { return 0; }
+  if miri_is_kw(m, off, len, 19) == 1 {
+    let x2: i64 = miri_expect(m, 58);
+    let x3: i64 = miri_expect(m, 58);
+    let x4: i64 = miri_expect(m, 60);
+    let t: i64 = miri_parse_type(m);
+    let tag: i64 = load64(m, 27);
+    let x5: i64 = miri_expect(m, 62);
+    let x6: i64 = miri_expect(m, 40);
+    let v6: i64 = miri_eval_expr(m, 1);
+    let x7: i64 = miri_expect(m, 41);
+    store64(m, 21, tag);
+    return v6;
+  }
+  if miri_peek(m) == 40 {
+    let bv: i64 = miri_builtin_call(m, off, len);
+    if bv != 0 - 1 { return bv; }
+    if load64(m, 7) != 0 { return 0; }
+    let fidx: i64 = miri_find_fn(m, off, len);
+    if fidx < 0 {
+      let e7: i64 = miri_error(m, 3, off);
+      let n2: i64 = miri_eval_args(m, load64(m, 5) * 16);
+      store64(m, 21, 0);
+      return 0;
+    }
+    let base2: i64 = load64(m, 5) * 16;
+    let nargs: i64 = miri_eval_args(m, base2);
+    if load64(m, 3) == 0 {
+      store64(m, 21, 0);
+      return 0;
+    }
+    return miri_call_fn(m, fidx, nargs);
+  }
+  if miri_peek(m) == 33 {
+    if miri_is_kw(m, off, len, 13) == 1 {
+      let bv2: i64 = miri_builtin_call(m, off, len);
+      return bv2;
+    }
+  }
+  let vidx: i64 = miri_find_var(m, off, len);
+  if vidx < 0 {
+    if load64(m, 3) == 1 {
+      let e8: i64 = miri_error(m, 3, off);
+    }
+    store64(m, 21, 0);
+    return 0;
+  }
+  let ent: i64 = load64(m, 15) + vidx * 48;
+  store64(m, 21, load64(ent, 3));
+  if load64(ent, 3) == 2 {
+    return miri_encode(load64(ent, 2), 0);
+  }
+  return miri_load(m, miri_encode(load64(ent, 2), 0), 10, off);
+}
+unsafe fn miri_eval_postfix(m: i64) -> i64 {
+  let mut v: i64 = miri_eval_primary(m);
+  let mut tag: i64 = load64(m, 21);
+  let mut go: i64 = 1;
+  while go == 1 {
+    if miri_peek(m) == 91 {
+      let pos: i64 = load64(m, 2);
+      store64(m, 2, load64(m, 2) + 1);
+      let idx: i64 = miri_eval_expr(m, 1);
+      let x: i64 = miri_expect(m, 93);
+      let p: i64 = miri_ptr_add(m, v, idx, pos);
+      let mut oob: i64 = 21;
+      if tag == 2 { oob = 10; }
+      v = miri_load(m, p, oob, pos);
+      tag = 0;
+      store64(m, 21, 0);
+    }
+    if miri_peek(m) != 91 { go = 0; }
+  }
+  store64(m, 21, tag);
+  return v;
+}
+unsafe fn miri_eval_unary(m: i64) -> i64 {
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  if c == 45 {
+    store64(m, 2, load64(m, 2) + 1);
+    let v: i64 = miri_eval_unary(m);
+    store64(m, 21, 0);
+    if load64(m, 3) == 0 { return 0; }
+    if v == 0 - 9223372036854775807 - 1 { return miri_ovf(m, pos); }
+    return 0 - v;
+  }
+  if c == 33 {
+    if miri_peek2(m) != 61 {
+      store64(m, 2, load64(m, 2) + 1);
+      let v2: i64 = miri_eval_unary(m);
+      store64(m, 21, 0);
+      if v2 == 0 { return 1; }
+      return 0;
+    }
+  }
+  if c == 42 {
+    store64(m, 2, load64(m, 2) + 1);
+    let v4: i64 = miri_eval_unary(m);
+    store64(m, 21, 0);
+    return miri_load(m, v4, 21, pos);
+  }
+  if c == 38 {
+    if miri_peek2(m) != 38 {
+      store64(m, 2, load64(m, 2) + 1);
+      let a: i64 = miri_accept_kw(m, 3);
+      let p: i64 = miri_parse_lvalue(m);
+      store64(m, 21, 1);
+      return p;
+    }
+  }
+  return miri_eval_postfix(m);
+}
+unsafe fn miri_binop_prec(m: i64) -> i64 {
+  let c: i64 = miri_peek(m);
+  let c2: i64 = miri_peek2(m);
+  if c == 124 { if c2 == 124 { return 1; } return 0; }
+  if c == 38 { if c2 == 38 { return 2; } return 0; }
+  if c == 61 { if c2 == 61 { return 6; } return 0; }
+  if c == 33 { if c2 == 61 { return 6; } return 0; }
+  if c == 60 { return 7; }
+  if c == 62 { return 7; }
+  if c == 43 { return 9; }
+  if c == 45 { return 9; }
+  if c == 42 { return 10; }
+  if c == 47 { return 10; }
+  if c == 37 { return 10; }
+  return 0;
+}
+unsafe fn miri_eval_expr(m: i64, minprec: i64) -> i64 {
+  store64(m, 26, load64(m, 26) + 1);
+  if load64(m, 26) > 512 {
+    let e: i64 = miri_error(m, 1, load64(m, 2));
+    store64(m, 26, load64(m, 26) - 1);
+    return 0;
+  }
+  let mut lhs: i64 = miri_eval_unary(m);
+  let mut ltag: i64 = load64(m, 21);
+  let mut go: i64 = 1;
+  while go == 1 {
+    let prec: i64 = miri_binop_prec(m);
+    if prec < minprec { go = 0; }
+    if prec == 0 { go = 0; }
+    if go == 1 {
+      let pos: i64 = load64(m, 2);
+      let c: i64 = load8(load64(m, 0), pos);
+      let c2: i64 = miri_peek2(m);
+      let mut oplen: i64 = 1;
+      if c2 == 61 { oplen = 2; }
+      if c == 38 { if c2 == 38 { oplen = 2; } }
+      if c == 124 { if c2 == 124 { oplen = 2; } }
+      store64(m, 2, pos + oplen);
+      let saveeval: i64 = load64(m, 3);
+      if c == 38 {
+        if oplen == 2 {
+          if saveeval == 1 {
+            if lhs == 0 { store64(m, 3, 0); }
+          }
+        }
+      }
+      if c == 124 {
+        if oplen == 2 {
+          if saveeval == 1 {
+            if lhs != 0 { store64(m, 3, 0); }
+          }
+        }
+      }
+      let rhs: i64 = miri_eval_expr(m, prec + 1);
+      let rtag: i64 = load64(m, 21);
+      store64(m, 3, saveeval);
+      store64(m, 21, 0);
+      if saveeval == 1 {
+        if c == 38 {
+          if oplen == 2 {
+            if lhs == 0 { lhs = 0; }
+            if lhs != 0 {
+              if rhs == 0 { lhs = 0; }
+              if rhs != 0 { lhs = 1; }
+            }
+          }
+        }
+        if c == 124 {
+          if oplen == 2 {
+            if lhs != 0 { lhs = 1; }
+            if lhs == 0 {
+              if rhs == 0 { lhs = 0; }
+              if rhs != 0 { lhs = 1; }
+            }
+          }
+        }
+        if c == 61 {
+          let mut eq: i64 = 0;
+          if lhs == rhs { eq = 1; }
+          lhs = eq;
+        }
+        if c == 33 {
+          let mut ne: i64 = 0;
+          if lhs != rhs { ne = 1; }
+          lhs = ne;
+        }
+        if c == 60 {
+          if c2 == 61 {
+            if lhs <= rhs { lhs = 1; }
+            if lhs > rhs { lhs = 0; }
+          }
+          if c2 != 61 {
+            if lhs < rhs { lhs = 1; }
+            if lhs >= rhs { lhs = 0; }
+          }
+        }
+        if c == 62 {
+          if c2 == 61 {
+            if lhs >= rhs { lhs = 1; }
+            if lhs < rhs { lhs = 0; }
+          }
+          if c2 != 61 {
+            if lhs > rhs { lhs = 1; }
+            if lhs <= rhs { lhs = 0; }
+          }
+        }
+        if c == 43 {
+          if ltag != 0 { lhs = miri_ptr_add(m, lhs, rhs, pos); store64(m, 21, 1); }
+          if ltag == 0 {
+            if rtag != 0 { lhs = miri_ptr_add(m, rhs, lhs, pos); store64(m, 21, 1); }
+            if rtag == 0 { lhs = miri_add(m, lhs, rhs, pos); }
+          }
+        }
+        if c == 45 {
+          if ltag != 0 {
+            if rtag != 0 {
+              if miri_ptr_alloc(lhs) != miri_ptr_alloc(rhs) {
+                let e8: i64 = miri_error(m, 21, pos);
+              }
+              lhs = miri_ptr_off(lhs) - miri_ptr_off(rhs);
+            }
+            if rtag == 0 {
+              lhs = miri_ptr_add(m, lhs, 0 - rhs, pos);
+              store64(m, 21, 1);
+            }
+          }
+          if ltag == 0 { lhs = miri_sub(m, lhs, rhs, pos); }
+        }
+        if c == 42 { lhs = miri_mul(m, lhs, rhs, pos); }
+        if c == 47 { lhs = miri_div(m, lhs, rhs, pos, 0); }
+        if c == 37 { lhs = miri_div(m, lhs, rhs, pos, 1); }
+      }
+      ltag = load64(m, 21);
+    }
+  }
+  store64(m, 21, ltag);
+  store64(m, 26, load64(m, 26) - 1);
+  return lhs;
+}
+unsafe fn miri_parse_lvalue(m: i64) -> i64 {
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  let mut p: i64 = 0;
+  let mut oob: i64 = 21;
+  if c == 42 {
+    store64(m, 2, load64(m, 2) + 1);
+    p = miri_eval_unary(m);
+  }
+  if c != 42 {
+    let off: i64 = load64(m, 2);
+    let len: i64 = miri_ident_len(m, off);
+    if len == 0 {
+      let e: i64 = miri_error(m, 1, pos);
+      return 0;
+    }
+    store64(m, 2, off + len);
+    let vidx: i64 = miri_find_var(m, off, len);
+    if vidx < 0 {
+      if load64(m, 3) == 1 { let e2: i64 = miri_error(m, 3, off); }
+      return 0;
+    }
+    let ent: i64 = load64(m, 15) + vidx * 48;
+    if load64(ent, 3) == 2 { oob = 10; }
+    p = miri_encode(load64(ent, 2), 0);
+    if load64(ent, 3) == 1 {
+      if miri_peek(m) == 91 {
+        p = miri_load(m, p, 21, off);
+      }
+    }
+  }
+  let mut go: i64 = 1;
+  while go == 1 {
+    if miri_peek(m) == 91 {
+      let ipos: i64 = load64(m, 2);
+      store64(m, 2, load64(m, 2) + 1);
+      let idx: i64 = miri_eval_expr(m, 1);
+      let x: i64 = miri_expect(m, 93);
+      p = miri_ptr_add(m, p, idx, ipos);
+    }
+    if miri_peek(m) != 91 { go = 0; }
+  }
+  store64(m, 29, oob);
+  return p;
+}
+unsafe fn miri_assign_ahead(m: i64) -> i64 {
+  let mut i: i64 = load64(m, 2);
+  let mut depth: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if i >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(load64(m, 0), i);
+      if c == 34 {
+        i = i + 1;
+        let mut go2: i64 = 1;
+        while go2 == 1 {
+          if i >= load64(m, 1) { go2 = 0; }
+          if go2 == 1 {
+            let d: i64 = load8(load64(m, 0), i);
+            i = i + 1;
+            if d == 92 { i = i + 1; }
+            if d == 34 { go2 = 0; }
+          }
+        }
+      }
+      if c != 34 {
+        if c == 40 { depth = depth + 1; }
+        if c == 91 { depth = depth + 1; }
+        if c == 123 { depth = depth + 1; }
+        if c == 41 { depth = depth - 1; }
+        if c == 93 { depth = depth - 1; }
+        if c == 125 { depth = depth - 1; }
+        if depth == 0 {
+          if c == 59 { return 0; }
+          if c == 61 {
+            let mut prev: i64 = 0;
+            if i > 0 { prev = load8(load64(m, 0), i - 1); }
+            let mut nxt: i64 = 0;
+            if i + 1 < load64(m, 1) { nxt = load8(load64(m, 0), i + 1); }
+            if nxt == 61 { i = i + 1; }
+            if nxt != 61 {
+              if prev == 61 { }
+              if prev == 33 { }
+              if prev == 60 { }
+              if prev == 62 { }
+              if prev != 61 {
+                if prev != 33 {
+                  if prev != 60 {
+                    if prev != 62 { return 1; }
+                  }
+                }
+              }
+            }
+          }
+        }
+        i = i + 1;
+      }
+    }
+  }
+  return 0;
+}
+// ---- statements ----
+// exec return: 0 normal 1 return 2 break 3 continue
+unsafe fn miri_exec_stmt(m: i64) -> i64 {
+  let s: i64 = miri_step(m);
+  let pos: i64 = load64(m, 2);
+  let c: i64 = miri_peek(m);
+  if c == 59 {
+    store64(m, 2, load64(m, 2) + 1);
+    return 0;
+  }
+  if c == 123 { return miri_exec_block(m); }
+  if miri_peek_kw(m, 2) == 1 {
+    let a: i64 = miri_accept_kw(m, 2);
+    let a2: i64 = miri_accept_kw(m, 3);
+    let s2: i64 = miri_skip(m);
+    let off: i64 = load64(m, 2);
+    let len: i64 = miri_ident_len(m, off);
+    if len == 0 {
+      let e: i64 = miri_error(m, 1, pos);
+      return 0;
+    }
+    store64(m, 2, off + len);
+    let mut tag: i64 = 0;
+    let mut arrlen: i64 = 0;
+    if miri_accept(m, 58) == 1 {
+      let t: i64 = miri_parse_type(m);
+      tag = load64(m, 27);
+      arrlen = load64(m, 28);
+    }
+    let mut hasinit: i64 = 0;
+    let mut initval: i64 = 0;
+    let mut inittag: i64 = 0;
+    if miri_accept(m, 61) == 1 {
+      hasinit = 1;
+      initval = miri_eval_expr(m, 1);
+      inittag = load64(m, 21);
+    }
+    let x: i64 = miri_expect(m, 59);
+    if load64(m, 3) == 0 { return 0; }
+    if inittag == 2 { tag = 2; }
+    if tag == 2 {
+      if inittag == 2 {
+        let alloc0: i64 = miri_ptr_alloc(initval);
+        let v0: i64 = miri_add_var(m, off, len, alloc0, 2, 0);
+        return 0;
+      }
+      let alloc1: i64 = miri_alloc_new(m, arrlen, 0, pos);
+      if alloc1 < 0 { return 0; }
+      let v1: i64 = miri_add_var(m, off, len, alloc1, 2, 1);
+      return 0;
+    }
+    let alloc2: i64 = miri_alloc_new(m, 1, 0, pos);
+    if alloc2 < 0 { return 0; }
+    let v2: i64 = miri_add_var(m, off, len, alloc2, tag, 1);
+    if hasinit == 1 {
+      let st: i64 = miri_store(m, miri_encode(alloc2, 0), initval, 10, pos);
+    }
+    return 0;
+  }
+  if miri_peek_kw(m, 4) == 1 {
+    let a3: i64 = miri_accept_kw(m, 4);
+    let cond: i64 = miri_eval_expr(m, 1);
+    if cond != 0 {
+      let r: i64 = miri_exec_block(m);
+      if miri_peek_kw(m, 5) == 1 {
+        let a4: i64 = miri_accept_kw(m, 5);
+        if miri_peek_kw(m, 4) == 1 {
+          let sk: i64 = miri_skip_if(m);
+        }
+        if miri_peek(m) == 123 {
+          let sk2: i64 = miri_skip_block(m);
+        }
+      }
+      return r;
+    }
+    let sk3: i64 = miri_skip_block(m);
+    if miri_peek_kw(m, 5) == 1 {
+      let a5: i64 = miri_accept_kw(m, 5);
+      if miri_peek_kw(m, 4) == 1 { return miri_exec_stmt(m); }
+      return miri_exec_block(m);
+    }
+    return 0;
+  }
+  if miri_peek_kw(m, 6) == 1 {
+    let a6: i64 = miri_accept_kw(m, 6);
+    let condpos: i64 = load64(m, 2);
+    let mut go: i64 = 1;
+    let mut result: i64 = 0;
+    while go == 1 {
+      store64(m, 2, condpos);
+      let cond2: i64 = miri_eval_expr(m, 1);
+      if load64(m, 7) != 0 { go = 0; }
+      if go == 1 {
+        if cond2 == 0 {
+          let sk4: i64 = miri_skip_block(m);
+          go = 0;
+        }
+        if cond2 != 0 {
+          let r2: i64 = miri_exec_block(m);
+          if r2 == 2 {
+            let sk5: i64 = miri_skip_block(m);
+            go = 0;
+          }
+          if r2 == 1 { result = 1; go = 0; }
+          if load64(m, 7) != 0 { go = 0; }
+          let st2: i64 = miri_step(m);
+        }
+      }
+    }
+    return result;
+  }
+  if miri_peek_kw(m, 7) == 1 {
+    let a7: i64 = miri_accept_kw(m, 7);
+    if miri_peek(m) != 59 {
+      let v3: i64 = miri_eval_expr(m, 1);
+      store64(m, 6, v3);
+      store64(m, 21, load64(m, 21));
+    }
+    let x2: i64 = miri_expect(m, 59);
+    return 1;
+  }
+  if miri_peek_kw(m, 8) == 1 {
+    let a8: i64 = miri_accept_kw(m, 8);
+    let x3: i64 = miri_expect(m, 59);
+    return 2;
+  }
+  if miri_peek_kw(m, 9) == 1 {
+    let a9: i64 = miri_accept_kw(m, 9);
+    let x4: i64 = miri_expect(m, 59);
+    return 3;
+  }
+  if miri_peek_kw(m, 12) == 1 {
+    let a10: i64 = miri_accept_kw(m, 12);
+    if miri_peek(m) == 123 { return miri_exec_block(m); }
+    return miri_exec_stmt(m);
+  }
+  if miri_peek_kw(m, 18) == 1 {
+    let e2: i64 = miri_error(m, 2, pos);
+    let sk6: i64 = miri_skip_stmt(m);
+    return 0;
+  }
+  if miri_peek_kw(m, 35) == 1 {
+    let e3: i64 = miri_error(m, 2, pos);
+    let sk7: i64 = miri_skip_stmt(m);
+    return 0;
+  }
+  if miri_assign_ahead(m) == 1 {
+    let p: i64 = miri_parse_lvalue(m);
+    let oob: i64 = load64(m, 29);
+    let c2: i64 = miri_peek(m);
+    let c3: i64 = miri_peek2(m);
+    if c3 == 61 {
+      if c2 == 43 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur: i64 = miri_load(m, p, oob, pos);
+        let v4: i64 = miri_eval_expr(m, 1);
+        let nv: i64 = miri_add(m, cur, v4, pos);
+        let st3: i64 = miri_store(m, p, nv, oob, pos);
+        let x5: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 45 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur2: i64 = miri_load(m, p, oob, pos);
+        let v5: i64 = miri_eval_expr(m, 1);
+        let nv2: i64 = miri_sub(m, cur2, v5, pos);
+        let st4: i64 = miri_store(m, p, nv2, oob, pos);
+        let x6: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 42 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur3: i64 = miri_load(m, p, oob, pos);
+        let v6: i64 = miri_eval_expr(m, 1);
+        let nv3: i64 = miri_mul(m, cur3, v6, pos);
+        let st5: i64 = miri_store(m, p, nv3, oob, pos);
+        let x7: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 47 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur4: i64 = miri_load(m, p, oob, pos);
+        let v7: i64 = miri_eval_expr(m, 1);
+        let nv4: i64 = miri_div(m, cur4, v7, pos, 0);
+        let st6: i64 = miri_store(m, p, nv4, oob, pos);
+        let x8: i64 = miri_expect(m, 59);
+        return 0;
+      }
+      if c2 == 37 {
+        store64(m, 2, load64(m, 2) + 2);
+        let cur5: i64 = miri_load(m, p, oob, pos);
+        let v8: i64 = miri_eval_expr(m, 1);
+        let nv5: i64 = miri_div(m, cur5, v8, pos, 1);
+        let st7: i64 = miri_store(m, p, nv5, oob, pos);
+        let x9: i64 = miri_expect(m, 59);
+        return 0;
+      }
+    }
+    let x10: i64 = miri_expect(m, 61);
+    let v9: i64 = miri_eval_expr(m, 1);
+    let st8: i64 = miri_store(m, p, v9, oob, pos);
+    let x11: i64 = miri_expect(m, 59);
+    return 0;
+  }
+  let v10: i64 = miri_eval_expr(m, 1);
+  let x12: i64 = miri_expect(m, 59);
+  return 0;
+}
+unsafe fn miri_skip_stmt(m: i64) -> i64 {
+  let mut go: i64 = 1;
+  while go == 1 {
+    if load64(m, 2) >= load64(m, 1) { go = 0; }
+    if go == 1 {
+      let c: i64 = miri_peek(m);
+      if c == 59 {
+        store64(m, 2, load64(m, 2) + 1);
+        go = 0;
+      }
+      if c == 123 {
+        let sk: i64 = miri_skip_block(m);
+        go = 0;
+      }
+      if c != 59 {
+        if c != 123 {
+          if c == 34 {
+            let sk2: i64 = miri_skip_balanced(m, 34, 34);
+          }
+          if c != 34 { store64(m, 2, load64(m, 2) + 1); }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_exec_block(m: i64) -> i64 {
+  let x: i64 = miri_expect(m, 123);
+  store64(m, 19, load64(m, 19) + 1);
+  let scope: i64 = load64(m, 19);
+  let mut result: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if miri_peek(m) == 125 { go = 0; }
+    if load64(m, 2) >= load64(m, 1) {
+      let e: i64 = miri_error(m, 1, load64(m, 2));
+      go = 0;
+    }
+    if go == 1 {
+      result = miri_exec_stmt(m);
+      if result != 0 { go = 0; }
+      if load64(m, 7) != 0 { go = 0; }
+    }
+  }
+  if result != 0 {
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      if miri_peek(m) == 125 { go2 = 0; }
+      if load64(m, 2) >= load64(m, 1) { go2 = 0; }
+      if go2 == 1 {
+        let sk: i64 = miri_skip_stmt(m);
+      }
+    }
+  }
+  let y: i64 = miri_expect(m, 125);
+  let k: i64 = miri_kill_scope(m, scope);
+  let p: i64 = miri_pop_scope_vars(m, scope);
+  store64(m, 19, scope - 1);
+  return result;
+}
+unsafe fn miri_call_fn(m: i64, fidx: i64, nargs: i64) -> i64 {
+  if load64(m, 5) >= 512 {
+    let e: i64 = miri_error(m, 19, load64(m, 2));
+    store64(m, 21, 0);
+    return 0;
+  }
+  let ent: i64 = load64(m, 17) + fidx * 64;
+  if nargs != load64(ent, 2) {
+    let e2: i64 = miri_error(m, 1, load64(ent, 0));
+    store64(m, 21, 0);
+    return 0;
+  }
+  let base: i64 = load64(m, 5) * 16;
+  let savepos: i64 = load64(m, 2);
+  let savescope: i64 = load64(m, 19);
+  let savevars: i64 = load64(m, 16);
+  store64(m, 5, load64(m, 5) + 1);
+  store64(m, 19, savescope + 1);
+  let fscope: i64 = load64(m, 19);
+  let mut i: i64 = 0;
+  while i < nargs {
+    let pent: i64 = load64(m, 25) + (load64(ent, 5) + i) * 32;
+    let tag: i64 = load64(pent, 2);
+    let aval: i64 = load64(load64(m, 23), base + i);
+    if tag == 2 {
+      let v: i64 = miri_add_var(m, load64(pent, 0), load64(pent, 1), miri_ptr_alloc(aval), 2, 0);
+    }
+    if tag != 2 {
+      let alloc: i64 = miri_alloc_new(m, 1, 0, load64(pent, 0));
+      let v2: i64 = miri_add_var(m, load64(pent, 0), load64(pent, 1), alloc, tag, 1);
+      let st: i64 = miri_store(m, miri_encode(alloc, 0), aval, 10, load64(pent, 0));
+    }
+    i = i + 1;
+  }
+  store64(m, 2, load64(ent, 3));
+  store64(m, 6, 0);
+  let r: i64 = miri_exec_block(m);
+  let retval: i64 = load64(m, 6);
+  let k: i64 = miri_kill_scope(m, fscope);
+  store64(m, 16, savevars);
+  store64(m, 19, savescope);
+  store64(m, 5, load64(m, 5) - 1);
+  store64(m, 2, savepos);
+  store64(m, 21, 0);
+  return retval;
+}
+unsafe fn miri_prescan(m: i64) -> i64 {
+  store64(m, 2, 0);
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = miri_peek(m);
+    if c == 0 { go = 0; }
+    if go == 1 {
+      let pos: i64 = load64(m, 2);
+      if miri_peek_kw(m, 16) == 1 {
+        let sk: i64 = miri_skip_stmt(m);
+      }
+      if miri_peek_kw(m, 17) == 1 {
+        let sk2: i64 = miri_skip_stmt(m);
+      }
+      if miri_peek_kw(m, 23) == 1 {
+        let ac: i64 = miri_accept_kw(m, 23);
+        let s3: i64 = miri_skip(m);
+        let coff: i64 = load64(m, 2);
+        let clen: i64 = miri_ident_len(m, coff);
+        store64(m, 2, coff + clen);
+        if miri_accept(m, 58) == 1 {
+          let tc: i64 = miri_parse_type(m);
+        }
+        let xc: i64 = miri_expect(m, 61);
+        let cval: i64 = miri_eval_expr(m, 1);
+        let yc: i64 = miri_expect(m, 59);
+        let calloc: i64 = miri_alloc_new(m, 1, 0, pos);
+        let cv: i64 = miri_add_var(m, coff, clen, calloc, 0, 1);
+        let cst: i64 = miri_store(m, miri_encode(calloc, 0), cval, 10, pos);
+      }
+      if miri_peek_kw(m, 34) == 1 {
+        let e: i64 = miri_error(m, 2, pos);
+        go = 0;
+      }
+      if go == 1 {
+        let a: i64 = miri_accept_kw(m, 12);
+        let a2: i64 = miri_accept_kw(m, 20);
+        if miri_peek_kw(m, 21) == 1 {
+          let e2: i64 = miri_error(m, 2, pos);
+          go = 0;
+        }
+        if go == 1 {
+          if miri_peek_kw(m, 22) == 1 {
+            let sk3: i64 = miri_skip_stmt(m);
+          }
+          if miri_peek_kw(m, 1) == 1 {
+            let a3: i64 = miri_accept_kw(m, 1);
+            if miri_peek(m) == 60 {
+              let e3: i64 = miri_error(m, 2, pos);
+              go = 0;
+            }
+            if go == 1 {
+              let s: i64 = miri_skip(m);
+              let off: i64 = load64(m, 2);
+              let len: i64 = miri_ident_len(m, off);
+              if len == 0 {
+                let e4: i64 = miri_error(m, 1, pos);
+                go = 0;
+              }
+              if go == 1 {
+                store64(m, 2, off + len);
+                let x: i64 = miri_expect(m, 40);
+                let pbase: i64 = load64(m, 29);
+                let mut nparams: i64 = 0;
+                if miri_peek(m) != 41 {
+                  let mut go2: i64 = 1;
+                  while go2 == 1 {
+                    let a4: i64 = miri_accept_kw(m, 3);
+                    let s2: i64 = miri_skip(m);
+                    let poff: i64 = load64(m, 2);
+                    let plen: i64 = miri_ident_len(m, poff);
+                    if plen == 0 {
+                      let e5: i64 = miri_error(m, 1, poff);
+                      go2 = 0;
+                    }
+                    if go2 == 1 {
+                      store64(m, 2, poff + plen);
+                      let x2: i64 = miri_expect(m, 58);
+                      let t: i64 = miri_parse_type(m);
+                      let pent: i64 = load64(m, 25) + (pbase + nparams) * 32;
+                      store64(pent, 0, poff);
+                      store64(pent, 1, plen);
+                      store64(pent, 2, load64(m, 27));
+                      store64(pent, 3, load64(m, 28));
+                      nparams = nparams + 1;
+                      store64(m, 29, load64(m, 29) + 1);
+                      if miri_accept(m, 44) == 0 { go2 = 0; }
+                    }
+                  }
+                }
+                let y: i64 = miri_expect(m, 41);
+                if miri_peek(m) == 45 {
+                  if miri_peek2(m) == 62 {
+                    store64(m, 2, load64(m, 2) + 2);
+                    let t2: i64 = miri_parse_type(m);
+                  }
+                }
+                let mut hadbody: i64 = 0;
+                if miri_peek(m) == 59 {
+                  store64(m, 2, load64(m, 2) + 1);
+                  hadbody = 1;
+                }
+                if miri_peek(m) == 123 {
+                  hadbody = 1;
+                  if load64(m, 18) >= 256 {
+                    let e6: i64 = miri_error(m, 22, pos);
+                    go = 0;
+                  }
+                  if go == 1 {
+                    let fent: i64 = load64(m, 17) + load64(m, 18) * 64;
+                    store64(fent, 0, off);
+                    store64(fent, 1, len);
+                    store64(fent, 2, nparams);
+                    store64(fent, 3, load64(m, 2));
+                    store64(fent, 5, pbase);
+                    let sk4: i64 = miri_skip_block(m);
+                    store64(fent, 4, load64(m, 2));
+                    store64(m, 18, load64(m, 18) + 1);
+                  }
+                }
+                if hadbody == 0 {
+                  if go == 1 {
+                    let e7: i64 = miri_error(m, 1, load64(m, 2));
+                    go = 0;
+                  }
+                }
+              }
+            }
+          }
+          if miri_peek_kw(m, 1) == 0 {
+            if go == 1 {
+              if load64(m, 2) == pos {
+                let e8: i64 = miri_error(m, 2, pos);
+                go = 0;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+unsafe fn miri_cmd(lang: i64) -> i64 {
+  if argc() < 3 {
+    let w: i64 = cli_eprint(cli_msg(lang, str_ptr("error: miri needs a file: pirbaba miri file.prr\n"), str_ptr("bhul: miri te file lagbe: pirbaba miri file.prr\n"), str_ptr("ভুল: মিরিতে ফাইল লাগবে: pirbaba মিরি file.prr\n")));
+    return 1;
+  }
+  let base: i64 = syscall6(9, 0, 33554432, 3, 34, 0 - 1, 0);
+  if base < 0 { return 1; }
+  let m: i64 = base + 18874368;
+  store64(m, 0, base);
+  store64(m, 3, 1);
+  store64(m, 10, base + 2097152);
+  store64(m, 11, base + 10485760);
+  store64(m, 12, base + 11534336);
+  store64(m, 15, base + 13631488);
+  store64(m, 17, base + 14680064);
+  store64(m, 23, base + 16777216);
+  store64(m, 24, base + 16842752);
+  store64(m, 25, base + 15728640);
+  store64(m, 20, lang);
+  let len: i64 = cli_read(arg(2), base, 1000000);
+  if len < 0 {
+    let w2: i64 = cli_eprint(cli_msg(lang, str_ptr("error: cannot read file for miri\n"), str_ptr("bhul: miri file pora jayni\n"), str_ptr("ভুল: মিরির ফাইল পড়া যায়নি\n")));
+    return 1;
+  }
+  store64(m, 1, len);
+  let p: i64 = miri_prescan(m);
+  if load64(m, 7) != 0 {
+    let r: i64 = miri_report(m);
+    return load64(m, 7);
+  }
+  let mut mainidx: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < load64(m, 18) {
+    let ent: i64 = load64(m, 17) + i * 64;
+    if miri_is_kw(m, load64(ent, 0), load64(ent, 1), 15) == 1 {
+      mainidx = i;
+    }
+    i = i + 1;
+  }
+  if mainidx < 0 {
+    let e: i64 = miri_error(m, 3, 0);
+    let r2: i64 = miri_report(m);
+    return 1;
+  }
+  let retval: i64 = miri_call_fn(m, mainidx, 0);
+  if load64(m, 7) != 0 {
+    let r3: i64 = miri_report(m);
+    return load64(m, 7);
+  }
+  if lang == 2 {
+    let w3: i64 = miri_puts(1, str_ptr("মিরি: ঠিক আছে (মূল "));
+    let w4: i64 = miri_putnum(1, retval);
+    let w5: i64 = miri_puts(1, str_ptr(" ফেরত দিয়েছে)\n"));
+    return 0;
+  }
+  if lang == 1 {
+    let w6: i64 = miri_puts(1, str_ptr("miri: thik ache (mul "));
+    let w7: i64 = miri_putnum(1, retval);
+    let w8: i64 = miri_puts(1, str_ptr(" ferot diyeche)\n"));
+    return 0;
+  }
+  let w9: i64 = miri_puts(1, str_ptr("miri: ok (main returned "));
+  let w10: i64 = miri_putnum(1, retval);
+  let w11: i64 = miri_puts(1, str_ptr(")\n"));
+  return 0;
+}

@@ -4,14 +4,13 @@ set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(cat VERSION)
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-as asm/pirbabac.s -o "$TMP/pirbabac.o"
-ld "$TMP/pirbabac.o" -o "$TMP/pirbabac"
-"$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/stage1.s"
+sh scripts/build-seed.sh "$TMP/pirbabac"
+"$TMP/pirbabac" compiler/main.prr "$TMP/stage1.s"
 as "$TMP/stage1.s" -o "$TMP/stage1.o"
 ld "$TMP/stage1.o" -o "$TMP/pirbaba"
 # self-host check: pirbaba compiles itself, stage2 == stage3
-"$TMP/pirbaba" stage1/pirbabac1.prr "$TMP/pirbaba2"
-"$TMP/pirbaba2" stage1/pirbabac1.prr "$TMP/pirbaba3"
+"$TMP/pirbaba" compiler/main.prr "$TMP/pirbaba2"
+"$TMP/pirbaba2" compiler/main.prr "$TMP/pirbaba3"
 cmp "$TMP/pirbaba2" "$TMP/pirbaba3"
 mkdir -p dist "dist/pirbaba-$VERSION"
 cp "$TMP/pirbaba" "dist/pirbaba-$VERSION/pirbaba"

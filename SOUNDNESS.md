@@ -231,7 +231,7 @@ language surface and limits live in LANGUAGE.md.
 
 ## 8. Polonius finite model checker (slice A)
 
-`tests/cases/polonius48_{en,bn,banglish}.prr` is a Pirbaba
+`tests/cases/polonius_{en,bn,banglish}.prr` is a Pirbaba
 program that exhaustively model-checks the abstract rules of
 §2/§7 over small finite universes. It is compiled by both
 compilers (stage0 glob in `tests/run.sh`, stage1 and

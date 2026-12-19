@@ -15,8 +15,8 @@ cd "$(dirname "$0")/.."
 ITER=${1:-400}
 SEED=${2:-20261218}
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-as asm/pirbabac.s -o "$TMP/p.o" && ld "$TMP/p.o" -o "$TMP/pirbabac" || exit 1
-"$TMP/pirbabac" stage1/pirbabac1.prr "$TMP/s1.s" && as "$TMP/s1.s" -o "$TMP/s1.o" \
+sh scripts/build-seed.sh "$TMP/pirbabac" || exit 1
+"$TMP/pirbabac" compiler/main.prr "$TMP/s1.s" && as "$TMP/s1.s" -o "$TMP/s1.o" \
   && ld "$TMP/s1.o" -o "$TMP/pirbaba" || exit 1
 
 runs=0; bad=0; accepted=0
@@ -91,7 +91,7 @@ printf 'fn main() -> i64 { return 42; }\377\376' > "$TMP/case.prr"; CHECK_TARGET
 # LCG state in shell for mutation choices; awk has its own for soup.
 state=$SEED
 rnd() { state=$(( (state * 1664525 + 1013904223) % 4294967296 )); R=$state; }
-seeds="examples/fib_en.prr examples/fib_bn.prr examples/struct_en.prr examples/dyn_en.prr examples/generic_en.prr examples/std_en.prr examples/thread_en.prr tests/cases/trait_en.prr tests/cases/generics_en.prr stage1/pirbabac1.prr"
+seeds="examples/fib_en.prr examples/fib_bn.prr examples/struct_en.prr examples/dyn_en.prr examples/generic_en.prr examples/std_en.prr examples/thread_en.prr tests/cases/trait_en.prr tests/cases/generics_en.prr compiler/main.prr"
 i=0
 while [ $i -lt "$ITER" ]; do
   i=$((i+1))

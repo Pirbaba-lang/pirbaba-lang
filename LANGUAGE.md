@@ -368,7 +368,7 @@ Checked in **both** compilers, diagnostics trilingual with
  reference parameter. Outlives bounds are solved transitively
  (origin subset/outlives, Polonius-style, not full Polonius;
  the abstract rules are exhaustively finite-model-checked by
- `tests/cases/polonius48_{en,bn,banglish}.prr`, SOUNDNESS.md
+ `tests/cases/polonius_{en,bn,banglish}.prr`, SOUNDNESS.md
  §8, but neither compiler implementation is machine-checked):
  the actual returned origin must outlive
  the declared return lifetime. Variance is checked on let/assign
@@ -428,7 +428,7 @@ returned origin validated) and loop-borrow pre-demotion (the
 demotion gate and its stale-sync miscompile are gone;
 loop-declared holders release normally). adds an
 executable exhaustive finite model checker for the abstract
-origin/outlives/loan-liveness rules (`polonius48` trilingual
+origin/outlives/loan-liveness rules (`polonius` trilingual
 cases, wired into `tests/conformance.sh`; SOUNDNESS.md §8) —
 a machine-checked finite model, not a compiler proof. It is
 still not full Polonius: conservative textual fallback

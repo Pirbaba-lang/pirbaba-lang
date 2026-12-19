@@ -20,7 +20,7 @@ New files only; no existing file was edited.
  (that would edit an existing file, and BN/Banglish wrappers are
  owed first, §7).
 - `tests/cases/prlib_en.prr` — 48 checks, exit 42. Verified locally
- with both compilers (stage0 from `asm/pirbabac.s`, stage1 built by
+ with both compilers (stage0 from `compiler/seed/main.s`, stage1 built by
  stage0): both exit 42. Not added to `tests/run.sh` (existing file);
  the cases glob in `run.sh` picks it up for the stage0 loop anyway —
  confirm on the next full run, and add it to the stage1 list when
@@ -133,7 +133,7 @@ parameters (≤ 6 words counting `&str` as two).
 
 Each step is its own commit-sized slice with the registry test
 block green before/after; do not batch them. Function names are
-the real ones in `stage1/pirbabac1.prr` at HEAD `12144b8f`.
+the real ones in `compiler/main.prr` at HEAD `12144b8f`.
 
 ### Step A — ABI + runtime contract constants
 

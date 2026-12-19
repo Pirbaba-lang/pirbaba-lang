@@ -9,8 +9,8 @@ Spec: `LANGUAGE.md` · English: `en.md` · Bangla: `bn.md`.
 ## Banao / install
 
 ```sh
-as asm/pirbabac.s -o /tmp/p.o && ld /tmp/p.o -o /tmp/pirbabac
-/tmp/pirbabac stage1/pirbabac1.prr /tmp/s1.s && as /tmp/s1.s -o /tmp/s1.o && ld /tmp/s1.o -o pirbaba
+as compiler/seed/main.s -o /tmp/p.o && ld /tmp/p.o -o /tmp/pirbabac
+/tmp/pirbabac compiler/main.prr /tmp/s1.s && as /tmp/s1.s -o /tmp/s1.o && ld /tmp/s1.o -o pirbaba
 ./pirbaba shongskoron
 ```
 
