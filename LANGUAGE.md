@@ -861,28 +861,60 @@ checked at cleanup-generation point, not the panic point.
   `check` compiles to /dev/null; `fmt` reindents by brace depth
   (2 spaces/level, string/comment-aware, idempotent; step33)
   plus trailing trim, blank collapse, final newline.
-- Packages (step43, network/signing/yank step47):
+- Packages (step43, network/signing/yank step47,
+  https/auth/owners step48):
   `[dependencies]` in `pirbaba.toml`, `name = "^1.2.0"` (caret
   default; `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
   `name = { path = "../foo" }`. Commands `add|jog|যোগ`,
   `fetch|ano|আনো`, `publish|prokash|প্রকাশ`,
   `update|halnagad|হালনাগাদ`, `yank|batil|বাতিল`,
-  `unyank|batil_tolo|বাতিল_তোলো` with
+  `unyank|batil_tolo|বাতিল_তোলো`,
+  `owners|malik|মালিক <name> [--add-owner|--malik_jog|
+  --মালিক_যোগ <user>] [--remove-owner|--malik_bad|
+  --মালিক_বাদ <user>]` with
   `--registry|--bhandar|--ভাণ্ডার <path|url>` (else
   `[registry] path`, else `PIRBABA_REGISTRY`, else
-  `.pirbaba-registry`) and `--sign-key|--shakkhor_chabi|
-  --স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`).
-  Registry is a local directory `<registry>/<name>/<version>/`
-  or plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
-  (raw TCP in the stage1 CLI; endpoints under the prefix:
+  `.pirbaba-registry`), `--sign-key|--shakkhor_chabi|
+  --স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`),
+  `--token|--gopon_chinho|--টোকেন <token>` (else
+  `PIRBABA_REGISTRY_TOKEN`) and `--user|--byaboharkari|
+  --ব্যবহারকারী <user>` (else `PIRBABA_REGISTRY_USER`).
+  Registry is a local directory `<registry>/<name>/<version>/`,
+  plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
+  (raw TCP in the stage1 CLI), or HTTPS
+  `https://<host>[:port][/prefix]` via external `curl`
+  (step48; certificate verification always on, never `-k`,
+  `--proto =https`, no redirects followed, TLS >= 1.2;
+  `PIRBABA_CURL` overrides the curl path,
+  `PIRBABA_REGISTRY_CA` adds a CA bundle for private CAs,
+  still verified; missing curl is an honest error, never a
+  plaintext fallback). Endpoints under the prefix:
   `GET /index/<name>` version/yanked/checksum/signature lines,
-  `GET|PUT /packages/<name>/<version>/meta`,
+  `GET|PUT /packages/<name>/<version>/meta` (checksum=/
+  signature=/yanked=/owners= fields),
   `GET /packages/<name>/<version>/files`,
   `GET|PUT /packages/<name>/<version>/files/<rel>`,
   `PUT .../complete` publish commit marker,
-  `PUT .../yank` body `1`/`0`; servers must send
-  `Content-Length`, no chunked encoding; HTTP packages stage
-  into `.pirbaba-http-cache/`). Immutable versions,
+  `PUT .../yank` body `1`/`0`,
+  `GET|PUT /owners/<name>` owner usernames one per line;
+  servers must send `Content-Length`, no chunked encoding;
+  HTTP(S) packages stage into `.pirbaba-http-cache/`).
+  Auth (step48): token + user are sent as
+  `Authorization: Bearer` + `X-Pirbaba-User` on HTTP(S)
+  requests; the token never appears in argv (curl config on
+  stdin), URLs or output, and a plain-HTTP token warns
+  (cleartext). 401/403 responses surface as authentication /
+  not-authorized errors. Owners (step48): a per-package owner
+  list (local `<registry>/<name>/.pirbaba-owners`, HTTP(S)
+  `/owners/<name>`, meta `owners=`, version-dir
+  `.pirbaba-owners` snapshot); first publish with a user
+  claims an unclaimed package, publish/yank/owners edits by
+  a non-owner are refused client-side and servers must also
+  refuse them (403); the last owner cannot be removed. No
+  user + no owners recorded keeps the legacy unauthenticated
+  behaviour. Local-directory owner enforcement is
+  cooperative only — filesystem access is the real boundary
+  there. Immutable versions,
   highest-satisfying resolution (transitive, one version per
   name), `pirbaba.lock` with sha256 tree checksums, fetch into
   `vendor/<name>/`, checksum-verified. Signing: publish with a
@@ -897,11 +929,14 @@ checked at cleanup-generation point, not the panic point.
   fetches them. `build|run|test|check` auto-fetch;
   `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
   compilers. Publish requires library entry `src/lib.prr`.
-  Limits: plain HTTP only (no TLS, no DNS beyond
-  localhost/dotted IPv4, no auth/owners/tokens, not
-  crates.io-compatible), HMAC shared-secret signing only (no
-  public-key signatures or key distribution), no
-  multi-version graph, no build scripts/features/workspaces.
+  Limits: HTTPS needs external curl (no native TLS client;
+  plain HTTP has no DNS beyond localhost/dotted IPv4), auth
+  is a single bearer token + declared user (no account
+  system, token issuance/rotation, or per-user read ACLs in
+  the client; servers decide), not crates.io-compatible,
+  HMAC shared-secret signing only (no public-key signatures
+  or key distribution), no multi-version graph, no build
+  scripts/features/workspaces.
 
 ## 10. Diagnostics
 
@@ -944,8 +979,8 @@ is a breaking change under `STABILITY.md`.
 
 - Closure capture scalar by-copy only, async has no
   cancellation/select/user poll API (§8a), package registry
-  HTTP is plain-HTTP/no-TLS/no-auth with HMAC-only signing
-  (step47, §9),
+  HTTPS rides external curl (no native TLS) with bearer-token
+  auth/owners and HMAC-only signing (step48, §9),
   ARM64 not run-verified (no qemu
   on the dev VM), Windows/macOS header-verified only (not run),
   target subset lacks most of the language.

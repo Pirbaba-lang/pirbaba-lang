@@ -1,4 +1,5 @@
-// Test fixture: minimal Pirbaba HTTP registry server (step47).
+// Test fixture: minimal Pirbaba HTTP(S) registry server (step47,
+// auth/owners/TLS step48).
 // Usage: node tests/registry_http_server.js <root> <portfile> [prefix]
 // Implements the documented endpoints (see LANGUAGE.md registry):
 //   GET  /index/<name>
@@ -7,9 +8,21 @@
 //   GET|PUT /packages/<name>/<ver>/files/<rel>
 //   PUT  /packages/<name>/<ver>/complete
 //   PUT  /packages/<name>/<ver>/yank
+//   GET|PUT /owners/<name>   (owner usernames, one per line)
 // Storage: <root>/<name>/<ver>/ package files plus .pirbaba-meta,
-// .pirbaba-complete, .pirbaba-yanked metadata. Loopback only.
+// .pirbaba-complete, .pirbaba-yanked metadata and
+// <root>/<name>/.pirbaba-owners. Loopback only.
+// Auth (step48): if PIRBABA_TEST_TOKENS="alice:tok-a,bob:tok-b" is
+// set, every request needs `Authorization: Bearer <token>` (401
+// otherwise) and the token decides the user. Without it, the user is
+// the X-Pirbaba-User header (may be absent = anonymous legacy mode).
+// Owners enforcement: first publish claims the package for the
+// publisher; publish/files/complete/yank/owners edits by a non-owner
+// get 403. Any authenticated user may read (fetch).
+// TLS (step48): PIRBABA_TEST_TLS_CERT + PIRBABA_TEST_TLS_KEY (PEM
+// paths) switch the fixture to HTTPS. Tokens are never logged.
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
@@ -17,6 +30,12 @@ const root = process.argv[2];
 const portfile = process.argv[3];
 const prefix = process.argv[4] || '';
 fs.mkdirSync(root, { recursive: true });
+
+const tokens = new Map();
+for (const pair of (process.env.PIRBABA_TEST_TOKENS || '').split(',')) {
+  const i = pair.indexOf(':');
+  if (i > 0) tokens.set(pair.slice(i + 1), pair.slice(0, i));
+}
 
 function send(res, code, body) {
   const buf = Buffer.isBuffer(body) ? body : Buffer.from(body || '');
@@ -28,6 +47,7 @@ function send(res, code, body) {
   res.end(buf);
 }
 function safeName(s) { return /^[a-z0-9][a-z0-9_-]*$/.test(s); }
+function safeUser(s) { return /^[a-z0-9][a-z0-9._-]*$/.test(s); }
 function safeVer(s) { return /^[0-9]+(\.[0-9]+)*$/.test(s); }
 function safeRel(s) {
   return s.length > 0 && !s.startsWith('/') &&
@@ -35,6 +55,34 @@ function safeRel(s) {
     /^[A-Za-z0-9._/-]+$/.test(s);
 }
 function pkgDir(name, ver) { return path.join(root, name, ver); }
+function ownersPath(name) { return path.join(root, name, '.pirbaba-owners'); }
+function readOwners(name) {
+  const p = ownersPath(name);
+  if (!fs.existsSync(p)) return [];
+  return fs.readFileSync(p, 'utf8').split('\n')
+    .map((x) => x.trim()).filter((x) => safeUser(x));
+}
+function writeOwners(name, list) {
+  fs.mkdirSync(path.join(root, name), { recursive: true });
+  fs.writeFileSync(ownersPath(name), list.join('\n') + '\n');
+}
+// requester user, or null when auth is configured and token is bad
+function requester(req) {
+  if (tokens.size > 0) {
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Bearer ')) return null;
+    return tokens.get(auth.slice(7)) || null;
+  }
+  const u = req.headers['x-pirbaba-user'] || '';
+  return safeUser(u) ? u : '';
+}
+// may `user` mutate package `name`? Unclaimed = anyone (claims on
+// publish); claimed = owners only.
+function mayMutate(name, user) {
+  const owners = readOwners(name);
+  if (owners.length === 0) return true;
+  return user !== '' && owners.includes(user);
+}
 function readMeta(name, ver) {
   const dir = pkgDir(name, ver);
   if (!fs.existsSync(path.join(dir, '.pirbaba-complete'))) return null;
@@ -51,6 +99,8 @@ function readMeta(name, ver) {
   if (!meta.yanked) meta.yanked = '0';
   if (!meta.signature) meta.signature = '-';
   if (!meta.checksum) meta.checksum = '-';
+  const owners = readOwners(name);
+  meta.owners = owners.length > 0 ? owners.join(',') : (meta.owners || '-');
   return meta;
 }
 function listFiles(dir, rel, out) {
@@ -63,7 +113,7 @@ function listFiles(dir, rel, out) {
   return out;
 }
 
-const server = http.createServer((req, res) => {
+function handler(req, res) {
   let url = decodeURIComponent(req.url.split('?')[0]);
   if (prefix) {
     if (!url.startsWith(prefix + '/')) return send(res, 404, 'not found\n');
@@ -73,6 +123,8 @@ const server = http.createServer((req, res) => {
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     const body = Buffer.concat(chunks);
+    const user = requester(req);
+    if (user === null) return send(res, 401, 'unauthorized\n');
     let m = url.match(/^\/index\/([^/]+)$/);
     if (m && req.method === 'GET') {
       const name = m[1];
@@ -88,6 +140,33 @@ const server = http.createServer((req, res) => {
       if (lines.length === 0) return send(res, 404, 'not found\n');
       return send(res, 200, lines.join('\n') + '\n');
     }
+    m = url.match(/^\/owners\/([^/]+)$/);
+    if (m) {
+      const name = m[1];
+      if (!safeName(name)) return send(res, 400, 'bad name\n');
+      if (req.method === 'GET') {
+        const owners = readOwners(name);
+        if (owners.length === 0) return send(res, 404, 'not found\n');
+        return send(res, 200, owners.join('\n') + '\n');
+      }
+      if (req.method === 'PUT') {
+        const list = body.toString('utf8').split('\n')
+          .map((x) => x.trim()).filter((x) => x !== '');
+        if (list.length === 0 || !list.every(safeUser)) {
+          return send(res, 400, 'bad owners\n');
+        }
+        const existing = readOwners(name);
+        if (existing.length > 0 && !existing.includes(user)) {
+          return send(res, 403, 'not an owner\n');
+        }
+        if (existing.length === 0 && user !== '' && !list.includes(user)) {
+          return send(res, 403, 'first owner must include yourself\n');
+        }
+        writeOwners(name, list);
+        return send(res, 200, 'ok\n');
+      }
+      return send(res, 405, 'method not allowed\n');
+    }
     m = url.match(/^\/packages\/([^/]+)\/([^/]+)\/(meta|files|complete|yank)$/);
     if (m) {
       const [, name, ver, what] = m;
@@ -97,13 +176,19 @@ const server = http.createServer((req, res) => {
         const meta = readMeta(name, ver);
         if (!meta) return send(res, 404, 'not found\n');
         return send(res, 200,
-          `checksum=${meta.checksum}\nsignature=${meta.signature}\nyanked=${meta.yanked}\n`);
+          `checksum=${meta.checksum}\nsignature=${meta.signature}\nyanked=${meta.yanked}\nowners=${meta.owners}\n`);
+      }
+      if (req.method === 'PUT' && !mayMutate(name, user)) {
+        return send(res, 403, 'not an owner\n');
       }
       if (what === 'meta' && req.method === 'PUT') {
         const metaPath = path.join(dir, '.pirbaba-meta');
         if (fs.existsSync(metaPath)) return send(res, 409, 'already published\n');
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(metaPath, body);
+        if (readOwners(name).length === 0 && user !== '') {
+          writeOwners(name, [user]);
+        }
         return send(res, 201, 'created\n');
       }
       if (what === 'files' && req.method === 'GET') {
@@ -133,6 +218,7 @@ const server = http.createServer((req, res) => {
       }
       const filePath = path.join(pkgDir(name, ver), rel);
       if (req.method === 'PUT') {
+        if (!mayMutate(name, user)) return send(res, 403, 'not an owner\n');
         if (!fs.existsSync(path.join(pkgDir(name, ver), '.pirbaba-meta'))) {
           return send(res, 404, 'not found\n');
         }
@@ -150,7 +236,16 @@ const server = http.createServer((req, res) => {
     }
     return send(res, 404, 'not found\n');
   });
-});
+}
+let server;
+if (process.env.PIRBABA_TEST_TLS_CERT && process.env.PIRBABA_TEST_TLS_KEY) {
+  server = https.createServer({
+    cert: fs.readFileSync(process.env.PIRBABA_TEST_TLS_CERT),
+    key: fs.readFileSync(process.env.PIRBABA_TEST_TLS_KEY),
+  }, handler);
+} else {
+  server = http.createServer(handler);
+}
 server.listen(0, '127.0.0.1', () => {
   fs.writeFileSync(portfile, String(server.address().port) + '\n');
 });

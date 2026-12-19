@@ -498,27 +498,48 @@ codegen. Compile fib single-binary 8.0-8.2ms vs gcc
 84.0-84.3ms; stage1 self single-binary 627-633ms.
 713 tests, stage2==stage3 asm+ELF byte-identical.
 
-## Package registry (step43, HTTP/signing/yank step47)
+## Package registry (step43, HTTP/signing/yank step47, HTTPS/auth/owners step48)
 `pirbaba.toml` gains `[dependencies]`: `foo = "^1.0.0"` (caret
 default; also `~`, `=`, `>=`, `>`, `<=`, `<`, `*`) or
 `bar = { path = "../bar" }`. CLI trilingual 1:1:1:
 `add|jog|যোগ <name>[@<req>]`, `fetch|ano|আনো`,
 `publish|prokash|প্রকাশ`, `update|halnagad|হালনাগাদ`,
 `yank|batil|বাতিল <name>@<version>`,
-`unyank|batil_tolo|বাতিল_তোলো <name>@<version>`, with
+`unyank|batil_tolo|বাতিল_তোলো <name>@<version>`,
+`owners|malik|মালিক <name> [--add-owner <user>]
+[--remove-owner <user>]` (trilingual flags too), with
 `--registry|--bhandar|--ভাণ্ডার <path|url>` (else manifest
 `[registry] path`, else `PIRBABA_REGISTRY`, else
-`.pirbaba-registry`) and `--sign-key|--shakkhor_chabi|
---স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`). The
-registry is a local directory `<registry>/<name>/<version>/`
-or plain HTTP `http://<ipv4|localhost>[:port][/prefix]` via
-raw TCP in the stage1 CLI (endpoints: `GET /index/<name>`,
+`.pirbaba-registry`), `--sign-key|--shakkhor_chabi|
+--স্বাক্ষর_চাবি <key>` (else `PIRBABA_SIGNING_KEY`),
+`--token|--gopon_chinho|--টোকেন <token>` (else
+`PIRBABA_REGISTRY_TOKEN`) and `--user|--byaboharkari|
+--ব্যবহারকারী <user>` (else `PIRBABA_REGISTRY_USER`). The
+registry is a local directory `<registry>/<name>/<version>/`,
+plain HTTP `http://<ipv4|localhost>[:port][/prefix]` via
+raw TCP in the stage1 CLI, or HTTPS
+`https://<host>[:port][/prefix]` via external curl with
+certificate verification always on (never `-k`,
+`--proto =https`, no redirects, token in curl config on
+stdin — never argv/URL/logs; `PIRBABA_CURL` overrides the
+curl path, `PIRBABA_REGISTRY_CA` adds a private-CA bundle,
+still verified). Endpoints: `GET /index/<name>`,
 `GET|PUT /packages/<name>/<version>/meta`,
 `GET /packages/<name>/<version>/files`,
 `GET|PUT /packages/<name>/<version>/files/<rel>`,
-`PUT .../complete`, `PUT .../yank`; `Content-Length`
-required, no chunked encoding; test fixture
-`tests/registry_http_server.js`). Published versions are
+`PUT .../complete`, `PUT .../yank`,
+`GET|PUT /owners/<name>`; `Content-Length` required, no
+chunked encoding; test fixture
+`tests/registry_http_server.js` (token auth + owners
+enforcement + optional TLS via env). Auth: bearer token +
+declared user on HTTP(S) requests (plain-HTTP token warns,
+cleartext), 401/403 surfaced. Owners: per-package list
+(local `.pirbaba-owners`, `/owners/<name>` endpoint, meta
+`owners=`); first publish with a user claims the package,
+non-owner publish/yank/owners edits are refused (client
+and server), last owner cannot be removed; no user + no
+owners = legacy unauthenticated mode. Local-directory
+enforcement is cooperative only. Published versions are
 immutable (duplicate publish rejects). Resolution picks the
 highest non-yanked version satisfying every requirement
 (transitive included, one version per name), writes
@@ -533,9 +554,11 @@ from new resolution; existing locks still fetch them.
 `build|run|test|check` auto-fetch when dependencies exist;
 `use <name>;` resolves `vendor/<name>/src/lib.prr` in both
 compilers (stage0 asm + stage1). Library entry must be
-`src/lib.prr` to publish. Honest limits: plain HTTP only (no
-TLS, no DNS beyond localhost/dotted IPv4, no auth/owners, not
-crates.io), HMAC shared-secret signing only, single version
+`src/lib.prr` to publish. Honest limits: HTTPS needs
+external curl (no native TLS; plain HTTP no DNS beyond
+localhost/dotted IPv4), single bearer token + declared user
+(no accounts/issuance/rotation, no client read ACLs), not
+crates.io, HMAC shared-secret signing only, single version
 per name (no multi-version graph), package files are
 `.prr/.toml/.md/.txt/LICENSE` only, no build
 scripts/features/workspaces. Fn cap raised 512 -> 1024 in

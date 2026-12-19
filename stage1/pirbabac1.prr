@@ -30544,6 +30544,7 @@ unsafe fn reg_skip_name(name: i64) -> i64 {
   if cli_eq(name, str_ptr(".pirbaba-checksum")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".pirbaba-signature")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".pirbaba-yanked")) == 1 { return 1; }
+  if cli_eq(name, str_ptr(".pirbaba-owners")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".pirbaba-http-cache")) == 1 { return 1; }
   return 0;
 }
@@ -31028,8 +31029,8 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
   }
   if cli_len(manifest_reg) > 0 { return reg_cpy(dst, manifest_reg); }
   let base: i64 = reg_base();
-  let env: i64 = base + 5574656;
-  let len: i64 = cli_read(str_ptr("/proc/self/environ"), env, 65536);
+  let env: i64 = base + 5574656 + 131072;
+  let len: i64 = cli_read(str_ptr("/proc/self/environ"), env, 262144);
   if len > 0 {
     let pat: i64 = str_ptr("PIRBABA_REGISTRY=");
     let plen: i64 = cli_len(pat);
@@ -31061,9 +31062,13 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
   }
   return reg_cpy(dst, str_ptr(".pirbaba-registry"));
 }
-// ---- step47 registry network/signing/yank ----
+// ---- step47 registry network/signing/yank, step48 https/auth/owners ----
 // Registry may be http://<ipv4|localhost>[:port][/prefix] (plain HTTP,
-// no TLS/DNS/auth/owners; not crates.io). Endpoints under prefix:
+// raw TCP, no DNS) or https://<host>[:port][/prefix] (step48: TLS via
+// external curl, certificate verification always on, never -k; token
+// passed in curl config on stdin, never argv/logs; PIRBABA_CURL
+// overrides the curl path, PIRBABA_REGISTRY_CA adds a CA bundle for
+// private CAs, still verified). Not crates.io. Endpoints under prefix:
 //   GET  /index/<name> -> "<ver> <yanked> <checksum|-> <sig|->" lines
 //   GET  /packages/<name>/<ver>/meta -> checksum=/signature=/yanked=
 //   GET  /packages/<name>/<ver>/files -> relative path lines
@@ -31073,6 +31078,19 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 //   PUT  /packages/<name>/<ver>/complete (publish commit marker;
 //        meta/index/files are 404 until complete)
 //   PUT  /packages/<name>/<ver>/yank body "1\n" or "0\n"
+//   GET|PUT /owners/<name> -> owner usernames, one per line (step48)
+// Auth (step48): bearer token from --token|--gopon_chinho|--টোকেন or
+// PIRBABA_REGISTRY_TOKEN, identity from --user|--byaboharkari|
+// --ব্যবহারকারী or PIRBABA_REGISTRY_USER; sent as Authorization:
+// Bearer + X-Pirbaba-User on HTTP(S) requests (plain HTTP = cleartext,
+// warned). Owners: per-package list, local file
+// <registry>/<name>/.pirbaba-owners, HTTP(S) /owners/<name>, meta
+// owners= field, version-dir .pirbaba-owners snapshot. First publish
+// with a user claims an unclaimed package; publish/yank/owners edits
+// by a non-owner are refused client-side and must also be refused by
+// the server (401/403 surfaced). Local-directory enforcement is
+// cooperative only (filesystem access is the real boundary there).
+// No user + no owners recorded = legacy unauthenticated behaviour.
 // Servers must send Content-Length (no chunked encoding). HTTP
 // packages download into .pirbaba-http-cache/<name>/<ver>/ staging,
 // then the step43 resolve/lock/fetch/checksum path runs unchanged.
@@ -31083,10 +31101,12 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 // (excluded from checksum/copy). Yanked versions are excluded from
 // new resolution; an existing lock still fetches them.
 // stats: 4 http body off, 5 http body len, 7 registry ptr,
-// 8 sign-key flag ptr.
+// 8 sign-key flag ptr, 9 token flag ptr, 10 last http status,
+// 11 last curl exit, 12 plain-http token warned, 13 user flag ptr,
+// 14 add-owner ptr, 15 remove-owner ptr.
 unsafe fn reg_env(pat: i64, dst: i64) -> i64 {
   let base: i64 = reg_base();
-  let env: i64 = base + 524288;
+  let env: i64 = base + 5574656 + 131072;
   let len: i64 = cli_read(str_ptr("/proc/self/environ"), env, 262144);
   store8(dst, 0, 0);
   if len <= 0 { return 0; }
@@ -31128,10 +31148,166 @@ unsafe fn reg_sign_key(dst: i64) -> i64 {
 unsafe fn reg_is_http(p: i64) -> i64 {
   return reg_starts(p, str_ptr("http://"));
 }
+unsafe fn reg_is_https(p: i64) -> i64 {
+  return reg_starts(p, str_ptr("https://"));
+}
+unsafe fn reg_is_remote(p: i64) -> i64 {
+  if reg_is_http(p) == 1 { return 1; }
+  return reg_is_https(p);
+}
+// auth token: --token flag (stats 9) > PIRBABA_REGISTRY_TOKEN env.
+// Caller buffer >= 1024. Never printed, never in argv or URLs.
+unsafe fn reg_token(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 9);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_REGISTRY_TOKEN="), dst);
+}
+// registry identity: --user flag (stats 13) > PIRBABA_REGISTRY_USER.
+unsafe fn reg_user(dst: i64) -> i64 {
+  let flag: i64 = load64(reg_stats(), 13);
+  if flag != 0 {
+    if cli_len(flag) > 0 { return reg_cpy(dst, flag); }
+  }
+  return reg_env(str_ptr("PIRBABA_REGISTRY_USER="), dst);
+}
+// token charset: no space/quote/backslash/CR/LF (header + curl-config
+// injection impossible), 1..512 chars.
+unsafe fn reg_valid_token(p: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n == 0 { return 0; }
+  if n > 512 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 65 { if c <= 90 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 46 { ok = 1; }
+    if c == 95 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 126 { ok = 1; }
+    if c == 43 { ok = 1; }
+    if c == 47 { ok = 1; }
+    if c == 61 { ok = 1; }
+    if ok == 0 { return 0; }
+    i = i + 1;
+  }
+  return 1;
+}
+// username charset: same shape as a package name plus dot.
+unsafe fn reg_valid_user(p: i64) -> i64 {
+  let n: i64 = cli_len(p);
+  if n == 0 { return 0; }
+  if n > 63 { return 0; }
+  let mut i: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 95 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 46 { ok = 1; }
+    if ok == 0 { return 0; }
+    i = i + 1;
+  }
+  let c0: i64 = load8(p, 0);
+  if c0 >= 97 { if c0 <= 122 { return 1; } }
+  if c0 >= 48 { if c0 <= 57 { return 1; } }
+  return 0;
+}
+// curl for https transport: PIRBABA_CURL > well-known paths.
+// dst >= 512. Returns 1 if an executable path was found.
+unsafe fn reg_curl_path(dst: i64) -> i64 {
+  let n: i64 = reg_env(str_ptr("PIRBABA_CURL="), dst);
+  if n > 0 {
+    if reg_exists(dst) == 1 { return 1; }
+    return 0;
+  }
+  if reg_exists(str_ptr("/usr/bin/curl")) == 1 { let c: i64 = reg_cpy(dst, str_ptr("/usr/bin/curl")); return 1; }
+  if reg_exists(str_ptr("/usr/local/bin/curl")) == 1 { let c2: i64 = reg_cpy(dst, str_ptr("/usr/local/bin/curl")); return 1; }
+  if reg_exists(str_ptr("/bin/curl")) == 1 { let c3: i64 = reg_cpy(dst, str_ptr("/bin/curl")); return 1; }
+  store8(dst, 0, 0);
+  return 0;
+}
+// https URL shape: https://host[:port][/prefix], host/prefix in a
+// safe charset, no userinfo/query/fragment (token never in URL).
+unsafe fn reg_valid_https_url(p: i64) -> i64 {
+  if reg_is_https(p) == 0 { return 0; }
+  let n: i64 = cli_len(p);
+  if n <= 8 { return 0; }
+  if n > 1024 { return 0; }
+  let mut hostchars: i64 = 0;
+  let mut i: i64 = 8;
+  let mut inprefix: i64 = 0;
+  while i < n {
+    let c: i64 = load8(p, i);
+    let mut ok: i64 = 0;
+    if c >= 97 { if c <= 122 { ok = 1; } }
+    if c >= 65 { if c <= 90 { ok = 1; } }
+    if c >= 48 { if c <= 57 { ok = 1; } }
+    if c == 46 { ok = 1; }
+    if c == 45 { ok = 1; }
+    if c == 95 { if inprefix == 1 { ok = 1; } }
+    if c == 126 { if inprefix == 1 { ok = 1; } }
+    if c == 58 { if inprefix == 0 { ok = 1; } }
+    if c == 47 { ok = 1; inprefix = 1; }
+    if ok == 0 { return 0; }
+    if inprefix == 0 { if c != 58 { hostchars = hostchars + 1; } }
+    i = i + 1;
+  }
+  if hostchars == 0 { return 0; }
+  return 1;
+}
 unsafe fn reg_check_registry(regpath: i64) -> i64 {
   store64(reg_stats(), 7, regpath);
-  if reg_starts(regpath, str_ptr("https://")) == 1 {
-    return reg_err(str_ptr("error: https registry not supported (plain http:// only, no TLS)\n"), str_ptr("bhul: https registry chole na (shudhu http://, TLS nai)\n"), str_ptr("ভুল: https রেজিস্ট্রি চলে না (শুধু http://, TLS নেই)\n"));
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 60000;
+  let tlen: i64 = reg_token(tok);
+  if tlen > 0 {
+    if reg_valid_token(tok) == 0 {
+      return reg_err(str_ptr("error: invalid registry token (allowed: letters, digits, . _ - ~ + / =)\n"), str_ptr("bhul: registry token thik na (cholbe: okkhor, onko, . _ - ~ + / =)\n"), str_ptr("ভুল: রেজিস্ট্রি টোকেন ঠিক না (চলবে: অক্ষর, অঙ্ক, . _ - ~ + / =)\n"));
+    }
+  }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen > 0 {
+    if reg_valid_user(usr) == 0 {
+      return reg_err(str_ptr("error: invalid registry user name\n"), str_ptr("bhul: registry byaboharkarir naam thik na\n"), str_ptr("ভুল: রেজিস্ট্রি ব্যবহারকারীর নাম ঠিক না\n"));
+    }
+  }
+  if reg_is_https(regpath) == 1 {
+    if reg_valid_https_url(regpath) == 0 {
+      return reg_err(str_ptr("error: invalid https registry url (want https://host[:port][/prefix], no userinfo/query)\n"), str_ptr("bhul: https registry url thik na (chai https://host[:port][/prefix], userinfo/query na)\n"), str_ptr("ভুল: https রেজিস্ট্রি url ঠিক না (চাই https://host[:port][/prefix], userinfo/query না)\n"));
+    }
+    let curlp: i64 = base + 5574656 + 69632;
+    if reg_curl_path(curlp) == 0 {
+      return reg_err(str_ptr("error: https registry needs curl for verified TLS (install curl or set PIRBABA_CURL)\n"), str_ptr("bhul: https registry-r jonno jachai-kora TLS-e curl lagbe (curl bosao ba PIRBABA_CURL dao)\n"), str_ptr("ভুল: https রেজিস্ট্রির জন্য যাচাই-করা TLS-এ curl লাগবে (curl বসাও বা PIRBABA_CURL দাও)\n"));
+    }
+    return 0;
+  }
+  if reg_is_http(regpath) == 1 {
+    if tlen > 0 {
+      if load64(reg_stats(), 12) == 0 {
+        store64(reg_stats(), 12, 1);
+        let w: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("warning: registry token sent over plain http (cleartext); use https\n"), str_ptr("sabdhan: registry token plain http-te jachhe (porishkar lekha); https byabohar koro\n"), str_ptr("সাবধান: রেজিস্ট্রি টোকেন plain http-তে যাচ্ছে (পরিষ্কার লেখা); https ব্যবহার করো\n")));
+      }
+    }
+    return 0;
+  }
+  let mut i: i64 = 0;
+  while load8(regpath, i) != 0 {
+    if load8(regpath, i) == 58 {
+      if load8(regpath, i + 1) == 47 {
+        if load8(regpath, i + 2) == 47 {
+          return reg_err(str_ptr("error: unsupported registry url scheme (want http:// or https://)\n"), str_ptr("bhul: registry url scheme chole na (chai http:// ba https://)\n"), str_ptr("ভুল: রেজিস্ট্রি url scheme চলে না (চাই http:// বা https://)\n"));
+        }
+      }
+    }
+    i = i + 1;
   }
   return 0;
 }
@@ -31443,8 +31619,174 @@ unsafe fn reg_cat_crlf(dst: i64) -> i64 {
   store8(dst, n + 2, 0);
   return n + 2;
 }
+// https transport via external curl (step48): TLS + certificate
+// verification by curl (never -k/--insecure; --proto =https pins the
+// scheme, no redirects followed). Token/user go in a curl config on
+// stdin (pipe), never argv, URL or logs. Body/response via temp
+// files under .pirbaba-http-cache/ (unlinked after). Returns HTTP
+// status, or -1 with stats 11 = curl exit (60 = cert verify failed).
+unsafe fn reg_curl_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
+  let base: i64 = reg_base();
+  store64(reg_stats(), 11, 0);
+  let curlp: i64 = base + 5574656 + 69632;
+  if reg_curl_path(curlp) == 0 { store64(reg_stats(), 11, 127); return 0 - 1; }
+  let url: i64 = base + 5574656 + 65536;
+  let uc: i64 = reg_cpy(url, regpath);
+  let ulen: i64 = cli_len(url);
+  if ulen > 0 {
+    if load8(url, ulen - 1) == 47 { store8(url, ulen - 1, 0); }
+  }
+  let uc2: i64 = reg_cat(url, suffix);
+  let pid: i64 = syscall(39, 0, 0, 0);
+  let pidbuf: i64 = base + 5574656 + 75700;
+  let pn: i64 = reg_itoa(pid, pidbuf);
+  let reqfile: i64 = base + 5574656 + 70144;
+  let r1: i64 = reg_cpy(reqfile, str_ptr(".pirbaba-http-cache/curl-"));
+  let r2: i64 = reg_cat(reqfile, pidbuf);
+  let r3: i64 = reg_cat(reqfile, str_ptr(".req"));
+  let respfile: i64 = base + 5574656 + 70656;
+  let r4: i64 = reg_cpy(respfile, str_ptr(".pirbaba-http-cache/curl-"));
+  let r5: i64 = reg_cat(respfile, pidbuf);
+  let r6: i64 = reg_cat(respfile, str_ptr(".resp"));
+  let statfile: i64 = base + 5574656 + 71168;
+  let r7: i64 = reg_cpy(statfile, str_ptr(".pirbaba-http-cache/curl-"));
+  let r8: i64 = reg_cat(statfile, pidbuf);
+  let r9: i64 = reg_cat(statfile, str_ptr(".status"));
+  let mk: i64 = reg_mkdir_p(str_ptr(".pirbaba-http-cache"));
+  if bodylen > 0 {
+    let wf: i64 = reg_write_file(reqfile, body, bodylen);
+    if wf < 0 { return 0 - 1; }
+  }
+  let ca: i64 = base + 5574656 + 74752;
+  let calen: i64 = reg_env(str_ptr("PIRBABA_REGISTRY_CA="), ca);
+  if calen > 0 {
+    if reg_exists(ca) == 0 { store64(reg_stats(), 11, 77); return 0 - 1; }
+  }
+  let config: i64 = base + 5574656 + 71680;
+  store8(config, 0, 0);
+  let tok: i64 = base + 5574656 + 60000;
+  let tlen: i64 = reg_token(tok);
+  if tlen > 0 {
+    let c1: i64 = reg_cat(config, str_ptr("header = \"Authorization: Bearer "));
+    let c2: i64 = reg_cat(config, tok);
+    let c3: i64 = reg_cat(config, str_ptr("\"\n"));
+  }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen2: i64 = reg_user(usr);
+  if ulen2 > 0 {
+    let c4: i64 = reg_cat(config, str_ptr("header = \"X-Pirbaba-User: "));
+    let c5: i64 = reg_cat(config, usr);
+    let c6: i64 = reg_cat(config, str_ptr("\"\n"));
+  }
+  let dataarg: i64 = base + 5574656 + 75264;
+  let d1: i64 = reg_cpy(dataarg, str_ptr("@"));
+  let d2: i64 = reg_cat(dataarg, reqfile);
+  let argv: i64 = base + 5574656 + 73728;
+  let mut an: i64 = 0;
+  store64(argv, an, curlp); an = an + 1;
+  store64(argv, an, str_ptr("-q")); an = an + 1;
+  store64(argv, an, str_ptr("-sS")); an = an + 1;
+  store64(argv, an, str_ptr("--proto")); an = an + 1;
+  store64(argv, an, str_ptr("=https")); an = an + 1;
+  store64(argv, an, str_ptr("--proto-redir")); an = an + 1;
+  store64(argv, an, str_ptr("=https")); an = an + 1;
+  store64(argv, an, str_ptr("--tlsv1.2")); an = an + 1;
+  store64(argv, an, str_ptr("--connect-timeout")); an = an + 1;
+  store64(argv, an, str_ptr("10")); an = an + 1;
+  store64(argv, an, str_ptr("--max-time")); an = an + 1;
+  store64(argv, an, str_ptr("60")); an = an + 1;
+  store64(argv, an, str_ptr("-K")); an = an + 1;
+  store64(argv, an, str_ptr("-")); an = an + 1;
+  store64(argv, an, str_ptr("-X")); an = an + 1;
+  store64(argv, an, method); an = an + 1;
+  if bodylen > 0 {
+    store64(argv, an, str_ptr("--data-binary")); an = an + 1;
+    store64(argv, an, dataarg); an = an + 1;
+  }
+  if calen > 0 {
+    store64(argv, an, str_ptr("--cacert")); an = an + 1;
+    store64(argv, an, ca); an = an + 1;
+  }
+  store64(argv, an, str_ptr("-o")); an = an + 1;
+  store64(argv, an, respfile); an = an + 1;
+  store64(argv, an, str_ptr("-w")); an = an + 1;
+  store64(argv, an, str_ptr("%{http_code}")); an = an + 1;
+  store64(argv, an, str_ptr("--")); an = an + 1;
+  store64(argv, an, url); an = an + 1;
+  store64(argv, an, 0);
+  let envp: i64 = base + 5574656 + 74240;
+  store64(envp, 0, 0);
+  let pipefds: i64 = base + 5574656 + 75776;
+  if syscall(22, pipefds, 0, 0) != 0 { return 0 - 1; }
+  let pipe_r: i64 = load64(pipefds, 0) % 4294967296;
+  let pipe_w: i64 = load64(pipefds, 0) / 4294967296;
+  let statfd: i64 = syscall(2, statfile, 577, 420);
+  if statfd < 0 { return 0 - 1; }
+  let nullfd: i64 = syscall(2, str_ptr("/dev/null"), 1, 0);
+  let child: i64 = syscall(57, 0, 0, 0);
+  if child == 0 {
+    let d3: i64 = syscall(33, pipe_r, 0, 0);
+    let d4: i64 = syscall(33, statfd, 1, 0);
+    if nullfd >= 0 { let d5: i64 = syscall(33, nullfd, 2, 0); }
+    let cl1: i64 = syscall(3, pipe_r, 0, 0);
+    let cl2: i64 = syscall(3, pipe_w, 0, 0);
+    let e: i64 = syscall(59, curlp, argv, envp);
+    let x: i64 = syscall(60, 127, 0, 0);
+    return 127;
+  }
+  let cl3: i64 = syscall(3, pipe_r, 0, 0);
+  let clen2: i64 = cli_len(config);
+  let mut sent: i64 = 0;
+  while sent < clen2 {
+    let n: i64 = syscall(1, pipe_w, config + sent, clen2 - sent);
+    if n <= 0 { sent = clen2; }
+    if n > 0 { sent = sent + n; }
+  }
+  let cl4: i64 = syscall(3, pipe_w, 0, 0);
+  let cl5: i64 = syscall(3, statfd, 0, 0);
+  if nullfd >= 0 { let cl6: i64 = syscall(3, nullfd, 0, 0); }
+  if child < 0 { return 0 - 1; }
+  let status: i64 = base + 5574656 + 75800;
+  store64(status, 0, 0);
+  let w: i64 = syscall(61, child, status, 0);
+  let st: i64 = load64(status, 0);
+  let mut exitcode: i64 = st / 256 % 256;
+  if st % 128 != 0 { exitcode = 128 + st % 128; }
+  store64(reg_stats(), 11, exitcode);
+  let statbuf: i64 = base + 5574656 + 75864;
+  let slen: i64 = cli_read(statfile, statbuf, 64);
+  let mut httpstatus: i64 = 0;
+  if slen > 0 {
+    store8(statbuf, slen, 0);
+    let mut i: i64 = 0;
+    while load8(statbuf, i) != 0 {
+      let c: i64 = load8(statbuf, i);
+      if c >= 48 { if c <= 57 { httpstatus = httpstatus * 10 + c - 48; } }
+      i = i + 1;
+    }
+  }
+  store64(reg_stats(), 10, httpstatus);
+  let resp: i64 = base + 786432;
+  let blen: i64 = cli_read(respfile, resp, 4194304);
+  let u1: i64 = syscall(87, reqfile, 0, 0);
+  let u2: i64 = syscall(87, respfile, 0, 0);
+  let u3: i64 = syscall(87, statfile, 0, 0);
+  if exitcode != 0 { return 0 - 1; }
+  if blen < 0 { return 0 - 1; }
+  if blen >= 4194304 { return 0 - 1; }
+  if httpstatus < 100 { return 0 - 1; }
+  if httpstatus > 599 { return 0 - 1; }
+  store64(reg_stats(), 4, 0);
+  store64(reg_stats(), 5, blen);
+  store8(resp, blen, 0);
+  return httpstatus;
+}
 unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
   let base: i64 = reg_base();
+  store64(reg_stats(), 10, 0);
+  if reg_is_https(regpath) == 1 {
+    return reg_curl_req(method, regpath, suffix, body, bodylen);
+  }
   let prefix: i64 = base + 5574656 + 50720;
   let port: i64 = reg_http_parse(regpath, prefix);
   if port < 0 { return 0 - 1; }
@@ -31457,6 +31799,18 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
   let h5b: i64 = reg_cat_crlf(hdr);
   let h5c: i64 = reg_cat(hdr, str_ptr("Host: registry"));
   let h5d: i64 = reg_cat_crlf(hdr);
+  let tok2: i64 = base + 5574656 + 60000;
+  if reg_token(tok2) > 0 {
+    let ha1: i64 = reg_cat(hdr, str_ptr("Authorization: Bearer "));
+    let ha2: i64 = reg_cat(hdr, tok2);
+    let ha3: i64 = reg_cat_crlf(hdr);
+  }
+  let usr2: i64 = base + 5574656 + 61024;
+  if reg_user(usr2) > 0 {
+    let hb1: i64 = reg_cat(hdr, str_ptr("X-Pirbaba-User: "));
+    let hb2: i64 = reg_cat(hdr, usr2);
+    let hb3: i64 = reg_cat_crlf(hdr);
+  }
   let h5e: i64 = reg_cat(hdr, str_ptr("Content-Length: "));
   let num: i64 = base + 5574656 + 57200;
   let hn: i64 = reg_itoa(bodylen, num);
@@ -31565,6 +31919,7 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
   }
   store64(reg_stats(), 4, hoff);
   store64(reg_stats(), 5, blen);
+  store64(reg_stats(), 10, status);
   store8(resp, hoff + blen, 0);
   return status;
 }
@@ -31579,6 +31934,383 @@ unsafe fn reg_suffix_pkg(name: i64, ver: i64, tail: i64) -> i64 {
   let c4: i64 = reg_cat(suffix, ver);
   let c5: i64 = reg_cat(suffix, tail);
   return suffix;
+}
+// ---- step48 owners + auth errors ----
+// Owners list text: usernames separated by newline (file/endpoint) or
+// comma (meta owners=). Buffers: list 61440 (4096), tmp 76288 (4096).
+unsafe fn reg_owners_contains(list: i64, user: i64) -> i64 {
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 80384;
+  let n: i64 = cli_len(list);
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        if cli_eq(tok, user) == 1 { return 1; }
+      }
+    }
+    i = e + 1;
+  }
+  return 0;
+}
+unsafe fn reg_owners_count(list: i64) -> i64 {
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 80384;
+  let n: i64 = cli_len(list);
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        if cli_eq(tok, str_ptr("-")) == 0 { count = count + 1; }
+      }
+    }
+    i = e + 1;
+  }
+  return count;
+}
+// list -> comma-joined dst (for meta owners= and messages)
+unsafe fn reg_owners_csv(list: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  let tok: i64 = base + 5574656 + 80384;
+  store8(dst, 0, 0);
+  let n: i64 = cli_len(list);
+  let mut first: i64 = 1;
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        if cli_eq(tok, str_ptr("-")) == 0 {
+          if first == 0 { let cm: i64 = reg_cat(dst, str_ptr(",")); }
+          first = 0;
+          let ct: i64 = reg_cat(dst, tok);
+        }
+      }
+    }
+    i = e + 1;
+  }
+  return cli_len(dst);
+}
+// fetch owners list into dst (4096): 1 = list present, 0 = unclaimed
+// (no file / 404), -1 = request failed (stats 10/11 say why)
+unsafe fn reg_owners_fetch(regpath: i64, name: i64, dst: i64) -> i64 {
+  let base: i64 = reg_base();
+  store8(dst, 0, 0);
+  if reg_is_remote(regpath) == 1 {
+    let suffix: i64 = base + 5574656 + 48640;
+    let s1: i64 = reg_cpy(suffix, str_ptr("/owners/"));
+    let s2: i64 = reg_cat(suffix, name);
+    let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
+    if st == 404 { return 0; }
+    if st != 200 { return 0 - 1; }
+    let blen: i64 = load64(reg_stats(), 5);
+    if blen >= 4096 { return 0 - 1; }
+    let cp: i64 = reg_cpyn(dst, reg_http_body(), blen);
+    return 1;
+  }
+  let path: i64 = base + 5574656 + 75264;
+  let j: i64 = reg_join(path, regpath, name);
+  let j2: i64 = reg_join(path, path, str_ptr(".pirbaba-owners"));
+  let len: i64 = cli_read(path, dst, 4096);
+  if len < 0 { store8(dst, 0, 0); return 0; }
+  if len >= 4096 { return 0 - 1; }
+  store8(dst, len, 0);
+  return 1;
+}
+// write owners list (newline text): 0 ok, 1 failed (auth msg printed
+// on 401/403), 2 endpoint unsupported (remote 404/405)
+unsafe fn reg_owners_write(regpath: i64, name: i64, list: i64) -> i64 {
+  let base: i64 = reg_base();
+  if reg_is_remote(regpath) == 1 {
+    let suffix: i64 = base + 5574656 + 48640;
+    let s1: i64 = reg_cpy(suffix, str_ptr("/owners/"));
+    let s2: i64 = reg_cat(suffix, name);
+    let st: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix, list, cli_len(list));
+    if st == 200 { return 0; }
+    if st == 201 { return 0; }
+    if st == 404 { return 2; }
+    if st == 405 { return 2; }
+    return 1;
+  }
+  let dir: i64 = base + 5574656 + 75264;
+  let j: i64 = reg_join(dir, regpath, name);
+  let mk: i64 = reg_mkdir_p(dir);
+  let path: i64 = base + 5574656 + 81408;
+  let j2: i64 = reg_join(path, dir, str_ptr(".pirbaba-owners"));
+  let wf: i64 = reg_write_file(path, list, cli_len(list));
+  if wf < 0 { return 1; }
+  return 0;
+}
+unsafe fn reg_auth_error() -> i64 {
+  let st: i64 = load64(reg_stats(), 10);
+  if st == 401 {
+    return reg_err(str_ptr("error: registry authentication failed (401; check --token/PIRBABA_REGISTRY_TOKEN)\n"), str_ptr("bhul: registry proman byartho (401; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)\n"), str_ptr("ভুল: রেজিস্ট্রি প্রমাণ ব্যর্থ (401; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)\n"));
+  }
+  if st == 403 {
+    return reg_err(str_ptr("error: registry refused: not authorized for this package (403; owners only)\n"), str_ptr("bhul: registry mana koreche: ei package-e onumoti nai (403; shudhu malik)\n"), str_ptr("ভুল: রেজিস্ট্রি মানা করেছে: এই প্যাকেজে অনুমতি নেই (403; শুধু মালিক)\n"));
+  }
+  let ce: i64 = load64(reg_stats(), 11);
+  if ce == 60 {
+    return reg_err(str_ptr("error: https certificate verification failed (untrusted CA or wrong host; set PIRBABA_REGISTRY_CA for a private CA)\n"), str_ptr("bhul: https certificate jachai byartho (CA bishwasto na ba host bhul; private CA hole PIRBABA_REGISTRY_CA dao)\n"), str_ptr("ভুল: https সার্টিফিকেট যাচাই ব্যর্থ (CA বিশ্বস্ত না বা হোস্ট ভুল; private CA হলে PIRBABA_REGISTRY_CA দাও)\n"));
+  }
+  if ce == 77 {
+    return reg_err(str_ptr("error: https CA bundle not readable (PIRBABA_REGISTRY_CA)\n"), str_ptr("bhul: https CA bundle pora jay na (PIRBABA_REGISTRY_CA)\n"), str_ptr("ভুল: https CA বান্ডল পড়া যায় না (PIRBABA_REGISTRY_CA)\n"));
+  }
+  if ce == 127 {
+    return reg_err(str_ptr("error: https registry needs curl for verified TLS (install curl or set PIRBABA_CURL)\n"), str_ptr("bhul: https registry-r jonno jachai-kora TLS-e curl lagbe (curl bosao ba PIRBABA_CURL dao)\n"), str_ptr("ভুল: https রেজিস্ট্রির জন্য যাচাই-করা TLS-এ curl লাগবে (curl বসাও বা PIRBABA_CURL দাও)\n"));
+  }
+  return reg_err(str_ptr("error: registry request failed (unreachable?)\n"), str_ptr("bhul: registry request byartho (paoa jay ni?)\n"), str_ptr("ভুল: রেজিস্ট্রি অনুরোধ ব্যর্থ (পাওয়া যায়নি?)\n"));
+}
+unsafe fn reg_fetch_fail(name: i64) -> i64 {
+  let st: i64 = load64(reg_stats(), 10);
+  if st == 401 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (401 authentication failed; check --token/PIRBABA_REGISTRY_TOKEN)\n"), str_ptr(" (401 proman byartho; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)\n"), str_ptr(" (401 প্রমাণ ব্যর্থ; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)\n")));
+    return 1;
+  }
+  if st == 403 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (403 not authorized)\n"), str_ptr(" (403 onumoti nai)\n"), str_ptr(" (403 অনুমতি নেই)\n")));
+    return 1;
+  }
+  let ce: i64 = load64(reg_stats(), 11);
+  if ce == 60 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+    let e2: i64 = reg_eprint(name);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https certificate verification failed)\n"), str_ptr(" (https certificate jachai byartho)\n"), str_ptr(" (https সার্টিফিকেট যাচাই ব্যর্থ)\n")));
+    return 1;
+  }
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
+  let e2: i64 = reg_eprint(name);
+  let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (registry unreachable or checksum mismatch)\n"), str_ptr(" (registry paoa jay ni ba checksum mileni)\n"), str_ptr(" (রেজিস্ট্রি পাওয়া যায়নি বা চেকসাম মেলেনি)\n")));
+  return 1;
+}
+// authorize current user against owners of name: 0 ok (owner or
+// unclaimed), 1 refused (message printed). Owners list left in the
+// 61440 buffer for the caller (claim/meta).
+unsafe fn reg_owners_authorize(regpath: i64, name: i64) -> i64 {
+  let base: i64 = reg_base();
+  let list: i64 = base + 5574656 + 61440;
+  let got: i64 = reg_owners_fetch(regpath, name, list);
+  if got < 0 {
+    if reg_is_remote(regpath) == 1 { return reg_auth_error(); }
+    return reg_err(str_ptr("error: cannot read owners metadata\n"), str_ptr("bhul: malik metadata pora jay na\n"), str_ptr("ভুল: মালিক মেটাডেটা পড়া যায় না\n"));
+  }
+  if reg_owners_count(list) == 0 { return 0; }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen > 0 {
+    if reg_owners_contains(list, usr) == 1 { return 0; }
+  }
+  let csv: i64 = base + 5574656 + 76288;
+  let cn: i64 = reg_owners_csv(list, csv);
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: not an owner of "), str_ptr("bhul: malik na: "), str_ptr("ভুল: মালিক না: ")));
+  let e2: i64 = reg_eprint(name);
+  let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (owners: "), str_ptr(" (malik: "), str_ptr(" (মালিক: ")));
+  let e4: i64 = reg_eprint(csv);
+  let e5: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); set --user/PIRBABA_REGISTRY_USER to an owner\n"), str_ptr("); --byaboharkari/PIRBABA_REGISTRY_USER-e maliker naam dao\n"), str_ptr("); --ব্যবহারকারী/PIRBABA_REGISTRY_USER-এ মালিকের নাম দাও\n")));
+  return 1;
+}
+// claim an unclaimed package for the current user after a successful
+// publish: 0 ok/nothing to do, 1 failed (message printed). A remote
+// registry without the owners endpoint warns and stays unclaimed.
+unsafe fn reg_owners_claim(regpath: i64, name: i64) -> i64 {
+  let base: i64 = reg_base();
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen == 0 { return 0; }
+  let list: i64 = base + 5574656 + 61440;
+  let got: i64 = reg_owners_fetch(regpath, name, list);
+  if got < 0 { return 0; }
+  if reg_owners_count(list) > 0 { return 0; }
+  let body: i64 = base + 5574656 + 76288;
+  let b1: i64 = reg_cpy(body, usr);
+  let b2: i64 = reg_cat(body, str_ptr("\n"));
+  let wr: i64 = reg_owners_write(regpath, name, body);
+  if wr == 0 {
+    let m1: i64 = reg_msg(str_ptr("claimed "), str_ptr("dokhol holo "), str_ptr("দখল হলো "));
+    let m2: i64 = reg_print(name);
+    let m3: i64 = reg_msg(str_ptr(" for owner "), str_ptr(" malik: "), str_ptr(" মালিক: "));
+    let m4: i64 = reg_print(usr);
+    let m5: i64 = reg_print(str_ptr("\n"));
+    return 0;
+  }
+  if wr == 2 {
+    let w1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("warning: registry has no owners endpoint; package left unclaimed\n"), str_ptr("sabdhan: registry-te malik endpoint nai; package dokhol-chhara roilo\n"), str_ptr("সাবধান: রেজিস্ট্রিতে মালিক এন্ডপয়েন্ট নেই; প্যাকেজ দখল-ছাড়া রইল\n")));
+    return 0;
+  }
+  return reg_auth_error();
+}
+// pirbaba owners <name> [--add-owner <user>] [--remove-owner <user>]
+unsafe fn reg_owners_cmd(spec: i64, flag: i64) -> i64 {
+  let base: i64 = reg_base();
+  let name: i64 = base + 5574656 + 45056;
+  let cn: i64 = reg_cpy(name, spec);
+  if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
+  let out: i64 = base + 5574656 + 45888;
+  let pr: i64 = reg_parse_manifest(str_ptr("pirbaba.toml"), out, 0);
+  let regpath: i64 = base + 5574656 + 40960;
+  let rp: i64 = reg_registry_path(flag, out + 224, regpath);
+  let chk: i64 = reg_check_registry(regpath);
+  if chk != 0 { return chk; }
+  let add: i64 = load64(reg_stats(), 14);
+  let rem: i64 = load64(reg_stats(), 15);
+  let list: i64 = base + 5574656 + 61440;
+  if add == 0 {
+    if rem == 0 {
+      let got: i64 = reg_owners_fetch(regpath, name, list);
+      if got < 0 { return reg_auth_error(); }
+      if reg_owners_count(list) == 0 {
+        let m1: i64 = reg_msg(str_ptr("no owners recorded for "), str_ptr("malik lekha nai: "), str_ptr("মালিক লেখা নেই: "));
+        let m2: i64 = reg_print(name);
+        let m3: i64 = reg_print(str_ptr("\n"));
+        return 0;
+      }
+      let csv: i64 = base + 5574656 + 76288;
+      let cn2: i64 = reg_owners_csv(list, csv);
+      let m1: i64 = reg_msg(str_ptr("owners of "), str_ptr("malik: "), str_ptr("মালিক: "));
+      let m2: i64 = reg_print(name);
+      let m3: i64 = reg_print(str_ptr(": "));
+      let m4: i64 = reg_print(csv);
+      let m5: i64 = reg_print(str_ptr("\n"));
+      return 0;
+    }
+  }
+  let mut target: i64 = add;
+  if target == 0 { target = rem; }
+  if reg_valid_user(target) == 0 { return reg_err(str_ptr("error: invalid owner user name\n"), str_ptr("bhul: maliker naam thik na\n"), str_ptr("ভুল: মালিকের নাম ঠিক না\n")); }
+  let usr: i64 = base + 5574656 + 61024;
+  let ulen: i64 = reg_user(usr);
+  if ulen == 0 {
+    return reg_err(str_ptr("error: set --user or PIRBABA_REGISTRY_USER to change owners\n"), str_ptr("bhul: malik bodlate --byaboharkari ba PIRBABA_REGISTRY_USER dao\n"), str_ptr("ভুল: মালিক বদলাতে --ব্যবহারকারী বা PIRBABA_REGISTRY_USER দাও\n"));
+  }
+  let got2: i64 = reg_owners_fetch(regpath, name, list);
+  if got2 < 0 { return reg_auth_error(); }
+  let count: i64 = reg_owners_count(list);
+  if count == 0 {
+    if add == 0 {
+      return reg_err(str_ptr("error: package has no owners to remove\n"), str_ptr("bhul: package-er kono malik nai, bad deoa jay na\n"), str_ptr("ভুল: প্যাকেজের কোনো মালিক নেই, বাদ দেওয়া যায় না\n"));
+    }
+    if cli_eq(target, usr) == 0 {
+      return reg_err(str_ptr("error: unclaimed package: first owner must be yourself\n"), str_ptr("bhul: dokhol-chhara package: prothom malik nijei hote hobe\n"), str_ptr("ভুল: দখল-ছাড়া প্যাকেজ: প্রথম মালিক নিজেই হতে হবে\n"));
+    }
+  }
+  if count > 0 {
+    if reg_owners_contains(list, usr) == 0 {
+      let az: i64 = reg_owners_authorize(regpath, name);
+      return 1;
+    }
+  }
+  if add != 0 {
+    if reg_owners_contains(list, target) == 1 {
+      let m1: i64 = reg_msg(str_ptr("already an owner: "), str_ptr("agei malik: "), str_ptr("আগেই মালিক: "));
+      let m2: i64 = reg_print(target);
+      let m3: i64 = reg_print(str_ptr("\n"));
+      return 0;
+    }
+  }
+  if rem != 0 {
+    if reg_owners_contains(list, target) == 0 {
+      return reg_err(str_ptr("error: not an owner, cannot remove\n"), str_ptr("bhul: malik na, bad deoa jay na\n"), str_ptr("ভুল: মালিক না, বাদ দেওয়া যায় না\n"));
+    }
+    if count <= 1 {
+      return reg_err(str_ptr("error: cannot remove the last owner\n"), str_ptr("bhul: shesh malik bad deoa jay na\n"), str_ptr("ভুল: শেষ মালিক বাদ দেওয়া যায় না\n"));
+    }
+  }
+  let newlist: i64 = base + 5574656 + 76288;
+  store8(newlist, 0, 0);
+  let tok: i64 = base + 5574656 + 80384;
+  let n: i64 = cli_len(list);
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        let c: i64 = load8(list, e);
+        if c == 10 { go = 0; }
+        if c == 44 { go = 0; }
+        if c == 13 { go = 0; }
+        if c == 32 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    if e > i {
+      if e - i < 64 {
+        let cp: i64 = reg_cpyn(tok, list + i, e - i);
+        let mut keep: i64 = 1;
+        if cli_eq(tok, str_ptr("-")) == 1 { keep = 0; }
+        if rem != 0 { if cli_eq(tok, target) == 1 { keep = 0; } }
+        if keep == 1 {
+          let a1: i64 = reg_cat(newlist, tok);
+          let a2: i64 = reg_cat(newlist, str_ptr("\n"));
+        }
+      }
+    }
+    i = e + 1;
+  }
+  if add != 0 {
+    let a3: i64 = reg_cat(newlist, target);
+    let a4: i64 = reg_cat(newlist, str_ptr("\n"));
+  }
+  let wr: i64 = reg_owners_write(regpath, name, newlist);
+  if wr == 2 {
+    return reg_err(str_ptr("error: registry has no owners endpoint\n"), str_ptr("bhul: registry-te malik endpoint nai\n"), str_ptr("ভুল: রেজিস্ট্রিতে মালিক এন্ডপয়েন্ট নেই\n"));
+  }
+  if wr != 0 { return reg_auth_error(); }
+  let csv2: i64 = base + 5574656 + 61440;
+  let cn3: i64 = reg_owners_csv(newlist, csv2);
+  let m1: i64 = reg_msg(str_ptr("owners of "), str_ptr("malik: "), str_ptr("মালিক: "));
+  let m2: i64 = reg_print(name);
+  let m3: i64 = reg_print(str_ptr(": "));
+  let m4: i64 = reg_print(csv2);
+  let m5: i64 = reg_print(str_ptr("\n"));
+  return 0;
 }
 unsafe fn reg_meta_field(body: i64, key: i64, dst: i64) -> i64 {
   store8(dst, 0, 0);
@@ -31631,15 +32363,17 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
   let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
   if st != 200 { return 0 - 1; }
-  let meta: i64 = base + 5574656 + 54128;
-  if load64(reg_stats(), 5) >= 1000 { return 0 - 1; }
+  let meta: i64 = base + 262144;
+  if load64(reg_stats(), 5) >= 200000 { return 0 - 1; }
   let mc: i64 = reg_cpyn(meta, reg_http_body(), load64(reg_stats(), 5));
   let metacheck: i64 = base + 5574656 + 51300;
   let metasig: i64 = base + 5574656 + 51400;
   let metayank: i64 = base + 5574656 + 51500;
+  let metaowners: i64 = base + 5574656 + 61440;
   let f1: i64 = reg_meta_field(meta, str_ptr("checksum"), metacheck);
   let f2: i64 = reg_meta_field(meta, str_ptr("signature"), metasig);
   let f3: i64 = reg_meta_field(meta, str_ptr("yanked"), metayank);
+  let f4: i64 = reg_meta_field(meta, str_ptr("owners"), metaowners);
   let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/files"));
   let st2: i64 = reg_http_req(str_ptr("GET"), regpath, suffix2, 0, 0);
   if st2 != 200 { return 0 - 1; }
@@ -31710,9 +32444,24 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let mut yv: i64 = str_ptr("0\n");
   if cli_eq(metayank, str_ptr("1")) == 1 { yv = str_ptr("1\n"); }
   let yw: i64 = reg_write_file(yankpath, yv, 2);
+  if reg_owners_count(metaowners) > 0 {
+    let ownpath: i64 = base + 5574656 + 51600;
+    let oj: i64 = reg_join(ownpath, dst, str_ptr(".pirbaba-owners"));
+    let owntext: i64 = base + 5574656 + 76288;
+    store8(owntext, 0, 0);
+    let oc: i64 = reg_owners_csv(metaowners, owntext);
+    let mut oi: i64 = 0;
+    while load8(owntext, oi) != 0 {
+      if load8(owntext, oi) == 44 { store8(owntext, oi, 10); }
+      oi = oi + 1;
+    }
+    let oc2: i64 = reg_cat(owntext, str_ptr("\n"));
+    let ow: i64 = reg_write_file(ownpath, owntext, cli_len(owntext));
+  }
   return 0;
 }
-// publish cwd package over HTTP; 0 ok, 2 already published, -1 fail
+// publish cwd package over HTTP(S); 0 ok, 2 already published,
+// 3 auth refused (401/403), -1 fail
 unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, sighex: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 0, 0);
@@ -31730,8 +32479,10 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
   let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
   let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
   if st == 200 { return 2; }
+  if st == 401 { return 3; }
+  if st == 403 { return 3; }
   if st != 404 { return 0 - 1; }
-  let meta: i64 = base + 5574656 + 54128;
+  let meta: i64 = base + 262144;
   let m1: i64 = reg_cpy(meta, str_ptr("checksum=sha256:"));
   let m2: i64 = reg_cat(meta, checksumhex);
   let m3: i64 = reg_cat(meta, str_ptr("\nsignature="));
@@ -31742,10 +32493,28 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
   if cli_len(sighex) == 0 {
     let m6: i64 = reg_cat(meta, str_ptr("-"));
   }
-  let m7: i64 = reg_cat(meta, str_ptr("\nyanked=0\n"));
+  let m7: i64 = reg_cat(meta, str_ptr("\nyanked=0\nowners="));
+  let ownlist: i64 = base + 5574656 + 61440;
+  let owncsv: i64 = base + 5574656 + 76288;
+  let ocn: i64 = reg_owners_csv(ownlist, owncsv);
+  if cli_len(owncsv) > 0 {
+    let m8: i64 = reg_cat(meta, owncsv);
+  }
+  if cli_len(owncsv) == 0 {
+    let usr3: i64 = base + 5574656 + 61024;
+    if reg_user(usr3) > 0 {
+      let m9: i64 = reg_cat(meta, usr3);
+    }
+    if reg_user(usr3) == 0 {
+      let m10: i64 = reg_cat(meta, str_ptr("-"));
+    }
+  }
+  let m11: i64 = reg_cat(meta, str_ptr("\n"));
   let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/meta"));
   let st2: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix2, meta, cli_len(meta));
   if st2 == 409 { return 2; }
+  if st2 == 401 { return 3; }
+  if st2 == 403 { return 3; }
   if st2 != 200 { if st2 != 201 { return 0 - 1; } }
   let mut i: i64 = 0;
   while i < cnt {
@@ -31761,11 +32530,15 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
     let suffix3: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
     let sc: i64 = reg_cat(suffix3, relcopy);
     let st3: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix3, buf, len);
+    if st3 == 401 { return 3; }
+    if st3 == 403 { return 3; }
     if st3 != 200 { if st3 != 201 { return 0 - 1; } }
     i = i + 1;
   }
   let suffix4: i64 = reg_suffix_pkg(name, ver, str_ptr("/complete"));
   let st4: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix4, str_ptr("1\n"), 2);
+  if st4 == 401 { return 3; }
+  if st4 == 403 { return 3; }
   if st4 != 200 { if st4 != 201 { return 0 - 1; } }
   return 0;
 }
@@ -31792,7 +32565,9 @@ unsafe fn reg_yank(spec: i64, flag: i64, yanked: i64) -> i64 {
   let rp: i64 = reg_registry_path(flag, out + 224, regpath);
   let chk: i64 = reg_check_registry(regpath);
   if chk != 0 { return chk; }
-  if reg_is_http(regpath) == 1 {
+  let az: i64 = reg_owners_authorize(regpath, name);
+  if az != 0 { return az; }
+  if reg_is_remote(regpath) == 1 {
     let suffix: i64 = reg_suffix_pkg(name, ver, str_ptr("/yank"));
     let mut body: i64 = str_ptr("0\n");
     if yanked == 1 { body = str_ptr("1\n"); }
@@ -31805,11 +32580,13 @@ unsafe fn reg_yank(spec: i64, flag: i64, yanked: i64) -> i64 {
       let e5: i64 = reg_eprint(str_ptr("\n"));
       return 1;
     }
+    if st == 401 { return reg_auth_error(); }
+    if st == 403 { return reg_auth_error(); }
     if st != 200 {
       return reg_err(str_ptr("error: yank request failed (registry unreachable?)\n"), str_ptr("bhul: batil request byartho (registry paoa jay ni?)\n"), str_ptr("ভুল: বাতিল অনুরোধ ব্যর্থ (রেজিস্ট্রি পাওয়া যায়নি?)\n"));
     }
   }
-  if reg_is_http(regpath) == 0 {
+  if reg_is_remote(regpath) == 0 {
     let dest: i64 = base + 5574656 + 32768;
     let j: i64 = reg_join(dest, regpath, name);
     let cat: i64 = reg_cat(dest, str_ptr("/"));
@@ -31848,7 +32625,7 @@ unsafe fn reg_yank(spec: i64, flag: i64, yanked: i64) -> i64 {
 unsafe fn reg_best_version(regpath: i64, name: i64, dstver: i64) -> i64 {
   let base: i64 = reg_base();
   store8(dstver, 0, 0);
-  if reg_is_http(regpath) == 1 {
+  if reg_is_remote(regpath) == 1 {
     let suffix: i64 = base + 5574656 + 48640;
     let s1: i64 = reg_cpy(suffix, str_ptr("/index/"));
     let s2: i64 = reg_cat(suffix, name);
@@ -32027,6 +32804,9 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
           if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
           let best: i64 = reg_best_version(regpath, name, ver);
           if best == 0 {
+            if load64(reg_stats(), 10) == 401 { return reg_auth_error(); }
+            if load64(reg_stats(), 10) == 403 { return reg_auth_error(); }
+            if load64(reg_stats(), 11) == 60 { return reg_auth_error(); }
             let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: no version of "), str_ptr("bhul: "), str_ptr("ভুল: ")));
             let e2: i64 = reg_eprint(name);
             let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" satisfies the requirements (registry: "), str_ptr("-er kono version requirement metay na (registry: "), str_ptr("-এর কোনো সংস্করণ রিকোয়ারমেন্ট মেটায় না (রেজিস্ট্রি: ")));
@@ -32034,18 +32814,13 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
             let e5: i64 = reg_eprint(str_ptr(")\n"));
             return 1;
           }
-          if reg_is_http(regpath) == 1 {
+          if reg_is_remote(regpath) == 1 {
             src = base + 5574656 + 53000;
             let sp2: i64 = reg_staging_path(src, name, ver);
             let dl: i64 = reg_http_download(regpath, name, ver, src);
-            if dl != 0 {
-              let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-              let e2: i64 = reg_eprint(name);
-              let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (http registry unreachable or checksum mismatch)\n"), str_ptr(" (http registry paoa jay ni ba checksum mileni)\n"), str_ptr(" (http রেজিস্ট্রি পাওয়া যায়নি বা চেকসাম মেলেনি)\n")));
-              return 1;
-            }
+            if dl != 0 { return reg_fetch_fail(name); }
           }
-          if reg_is_http(regpath) == 0 {
+          if reg_is_remote(regpath) == 0 {
             let j2: i64 = reg_join(src, regpath, name);
             let cat: i64 = reg_cat(src, str_ptr("/"));
             let cat2: i64 = reg_cat(src, ver);
@@ -32271,10 +33046,10 @@ unsafe fn reg_parse_lock(regpath: i64) -> i64 {
     let ce3: i64 = base + 5070848 + m * 512;
     if cli_len(ce3) == 0 { return 0 - 1; }
     if load64(ce3, 54) == 0 {
-      if reg_is_http(regpath) == 1 {
+      if reg_is_remote(regpath) == 1 {
         let sp3: i64 = reg_staging_path(ce3 + 176, ce3, ce3 + 64);
       }
-      if reg_is_http(regpath) == 0 {
+      if reg_is_remote(regpath) == 0 {
         let j: i64 = reg_join(ce3 + 176, regpath, ce3);
         let cat: i64 = reg_cat(ce3 + 176, str_ptr("/"));
         let cat2: i64 = reg_cat(ce3 + 176, ce3 + 64);
@@ -32312,14 +33087,9 @@ unsafe fn reg_fetch_all() -> i64 {
     if load64(ce, 54) == 0 {
       let regpath2: i64 = load64(reg_stats(), 7);
       if regpath2 != 0 {
-        if reg_is_http(regpath2) == 1 {
+        if reg_is_remote(regpath2) == 1 {
           let dl2: i64 = reg_http_download(regpath2, ce, ce + 64, ce + 176);
-          if dl2 != 0 {
-            let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-            let e2: i64 = reg_eprint(ce);
-            let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (http registry unreachable or checksum mismatch)\n"), str_ptr(" (http registry paoa jay ni ba checksum mileni)\n"), str_ptr(" (http রেজিস্ট্রি পাওয়া যায়নি বা চেকসাম মেলেনি)\n")));
-            return 1;
-          }
+          if dl2 != 0 { return reg_fetch_fail(ce); }
         }
       }
     }
@@ -32441,6 +33211,8 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let rp: i64 = reg_registry_path(flag, out + 224, regpath);
   let chk3: i64 = reg_check_registry(regpath);
   if chk3 != 0 { return chk3; }
+  let az3: i64 = reg_owners_authorize(regpath, out);
+  if az3 != 0 { return az3; }
   let hex0: i64 = base + 5566464 + 512;
   let tc0: i64 = reg_tree_checksum(str_ptr("."), hex0);
   if tc0 < 0 {
@@ -32453,8 +33225,9 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   if klen2 > 0 {
     let sg: i64 = reg_sig_for(out, out + 64, hex0, key2, sighex);
   }
-  if reg_is_http(regpath) == 1 {
+  if reg_is_remote(regpath) == 1 {
     let hrc: i64 = reg_http_publish(regpath, out, out + 64, hex0, sighex);
+    if hrc == 3 { return reg_auth_error(); }
     if hrc == 2 {
       let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: "), str_ptr("bhul: "), str_ptr("ভুল: ")));
       let e2: i64 = reg_eprint(out);
@@ -32464,8 +33237,14 @@ unsafe fn reg_publish(flag: i64) -> i64 {
       return 1;
     }
     if hrc != 0 {
-      return reg_err(str_ptr("error: publish failed (http registry unreachable?)\n"), str_ptr("bhul: prokash byartho (http registry paoa jay ni?)\n"), str_ptr("ভুল: প্রকাশ ব্যর্থ (http রেজিস্ট্রি পাওয়া যায়নি?)\n"));
+      let ce9: i64 = load64(reg_stats(), 11);
+      if ce9 == 60 { return reg_auth_error(); }
+      if ce9 == 77 { return reg_auth_error(); }
+      if ce9 == 127 { return reg_auth_error(); }
+      return reg_err(str_ptr("error: publish failed (registry unreachable?)\n"), str_ptr("bhul: prokash byartho (registry paoa jay ni?)\n"), str_ptr("ভুল: প্রকাশ ব্যর্থ (রেজিস্ট্রি পাওয়া যায়নি?)\n"));
     }
+    let claim9: i64 = reg_owners_claim(regpath, out);
+    if claim9 != 0 { return claim9; }
     let m1: i64 = reg_msg(str_ptr("published "), str_ptr("prokash holo "), str_ptr("প্রকাশ হলো "));
     let m2: i64 = reg_print(out);
     let m3: i64 = reg_print(str_ptr(" "));
@@ -32522,6 +33301,21 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   let yankpath2: i64 = base + 5574656 + 36864;
   let yj2: i64 = reg_join(yankpath2, dest, str_ptr(".pirbaba-yanked"));
   let yw2: i64 = reg_write_file(yankpath2, str_ptr("0\n"), 2);
+  let ownlist2: i64 = base + 5574656 + 61440;
+  let usr4: i64 = base + 5574656 + 61024;
+  if reg_owners_count(ownlist2) == 0 {
+    if reg_user(usr4) > 0 {
+      let oc9: i64 = reg_cpy(ownlist2, usr4);
+      let oc10: i64 = reg_cat(ownlist2, str_ptr("\n"));
+    }
+  }
+  if reg_owners_count(ownlist2) > 0 {
+    let ownpath2: i64 = base + 5574656 + 36864;
+    let oj2: i64 = reg_join(ownpath2, dest, str_ptr(".pirbaba-owners"));
+    let ow2: i64 = reg_write_file(ownpath2, ownlist2, cli_len(ownlist2));
+  }
+  let claim10: i64 = reg_owners_claim(regpath, out);
+  if claim10 != 0 { return claim10; }
   let m1: i64 = reg_msg(str_ptr("published "), str_ptr("prokash holo "), str_ptr("প্রকাশ হলো "));
   let m2: i64 = reg_print(out);
   let m3: i64 = reg_print(str_ptr(" "));
@@ -32569,6 +33363,9 @@ unsafe fn reg_add(spec: i64, flag: i64) -> i64 {
     let ver: i64 = base + 5574656 + 45248;
     let best: i64 = reg_best_version(regpath, name, ver);
     if best == 0 {
+      if load64(reg_stats(), 10) == 401 { return reg_auth_error(); }
+      if load64(reg_stats(), 10) == 403 { return reg_auth_error(); }
+      if load64(reg_stats(), 11) == 60 { return reg_auth_error(); }
       let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: package not found in registry: "), str_ptr("bhul: registry-te package nai: "), str_ptr("ভুল: রেজিস্ট্রিতে প্যাকেজ নেই: ")));
       let e2: i64 = reg_eprint(name);
       let e3: i64 = reg_eprint(str_ptr("\n"));
@@ -32663,11 +33460,17 @@ unsafe fn reg_add(spec: i64, flag: i64) -> i64 {
   let m5: i64 = reg_print(str_ptr("\n"));
   return 0;
 }
-// mode: 0 add, 1 fetch, 2 publish, 3 update, 4 yank, 5 unyank
+// mode: 0 add, 1 fetch, 2 publish, 3 update, 4 yank, 5 unyank,
+// 6 owners (step48)
 unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   let b: i64 = reg_base();
   store64(reg_stats(), 3, lang);
   store64(reg_stats(), 8, 0);
+  store64(reg_stats(), 9, 0);
+  store64(reg_stats(), 12, 0);
+  store64(reg_stats(), 13, 0);
+  store64(reg_stats(), 14, 0);
+  store64(reg_stats(), 15, 0);
   let mut flag: i64 = 0;
   let mut spec: i64 = 0;
   let mut i: i64 = 2;
@@ -32687,8 +33490,48 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
       i = i + 2;
       isflag = 2;
     }
+    let mut istoken: i64 = 0;
+    if cli_eq(a, str_ptr("--token")) == 1 { istoken = 1; }
+    if cli_eq(a, str_ptr("--gopon_chinho")) == 1 { istoken = 1; }
+    if cli_eq(a, str_ptr("--টোকেন")) == 1 { istoken = 1; }
+    if istoken == 1 {
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --token needs a token\n"), str_ptr("bhul: --gopon_chinho-te token lagbe\n"), str_ptr("ভুল: --টোকেন-এ টোকেন লাগবে\n")); }
+      store64(reg_stats(), 9, arg(i + 1));
+      i = i + 2;
+      isflag = 2;
+    }
+    let mut isuser: i64 = 0;
+    if cli_eq(a, str_ptr("--user")) == 1 { isuser = 1; }
+    if cli_eq(a, str_ptr("--byaboharkari")) == 1 { isuser = 1; }
+    if cli_eq(a, str_ptr("--ব্যবহারকারী")) == 1 { isuser = 1; }
+    if isuser == 1 {
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --user needs a user name\n"), str_ptr("bhul: --byaboharkari-te naam lagbe\n"), str_ptr("ভুল: --ব্যবহারকারী-তে নাম লাগবে\n")); }
+      store64(reg_stats(), 13, arg(i + 1));
+      i = i + 2;
+      isflag = 2;
+    }
+    let mut isaddown: i64 = 0;
+    if cli_eq(a, str_ptr("--add-owner")) == 1 { isaddown = 1; }
+    if cli_eq(a, str_ptr("--malik_jog")) == 1 { isaddown = 1; }
+    if cli_eq(a, str_ptr("--মালিক_যোগ")) == 1 { isaddown = 1; }
+    if isaddown == 1 {
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --add-owner needs a user name\n"), str_ptr("bhul: --malik_jog-e naam lagbe\n"), str_ptr("ভুল: --মালিক_যোগ-এ নাম লাগবে\n")); }
+      store64(reg_stats(), 14, arg(i + 1));
+      i = i + 2;
+      isflag = 2;
+    }
+    let mut isremown: i64 = 0;
+    if cli_eq(a, str_ptr("--remove-owner")) == 1 { isremown = 1; }
+    if cli_eq(a, str_ptr("--malik_bad")) == 1 { isremown = 1; }
+    if cli_eq(a, str_ptr("--মালিক_বাদ")) == 1 { isremown = 1; }
+    if isremown == 1 {
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --remove-owner needs a user name\n"), str_ptr("bhul: --malik_bad-e naam lagbe\n"), str_ptr("ভুল: --মালিক_বাদ-এ নাম লাগবে\n")); }
+      store64(reg_stats(), 15, arg(i + 1));
+      i = i + 2;
+      isflag = 2;
+    }
     if isflag == 1 {
-      if i + 1 >= argc() { return reg_err(str_ptr("error: --registry needs a path or http url\n"), str_ptr("bhul: --bhandar-e path ba http url lagbe\n"), str_ptr("ভুল: --ভাণ্ডার-এ পাথ বা http url লাগবে\n")); }
+      if i + 1 >= argc() { return reg_err(str_ptr("error: --registry needs a path or http(s) url\n"), str_ptr("bhul: --bhandar-e path ba http(s) url lagbe\n"), str_ptr("ভুল: --ভাণ্ডার-এ পাথ বা http(s) url লাগবে\n")); }
       flag = arg(i + 1);
       i = i + 2;
     }
@@ -32715,6 +33558,10 @@ unsafe fn reg_cmd(lang: i64, mode: i64) -> i64 {
   if mode == 5 {
     if spec == 0 { return reg_err(str_ptr("usage: pirbaba unyank <name>@<version> [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba batil_tolo <naam>@<version> [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|url>]\n")); }
     return reg_yank(spec, flag, 0);
+  }
+  if mode == 6 {
+    if spec == 0 { return reg_err(str_ptr("usage: pirbaba owners <name> [--add-owner <user>] [--remove-owner <user>] [--registry <path|url>]\n"), str_ptr("byabohar: pirbaba malik <naam> [--malik_jog <byaboharkari>] [--malik_bad <byaboharkari>] [--bhandar <path|url>]\n"), str_ptr("ব্যবহার: pirbaba মালিক <নাম> [--মালিক_যোগ <ব্যবহারকারী>] [--মালিক_বাদ <ব্যবহারকারী>] [--ভাণ্ডার <পাথ|url>]\n")); }
+    return reg_owners_cmd(spec, flag);
   }
   return reg_ensure(flag, 2);
 }
@@ -36594,9 +37441,9 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("shongskoron")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("সংস্করণ")) == 1 { let v: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
   if cli_eq(arg(1), str_ptr("--version")) == 1 { let v2: i64 = cli_print(str_ptr("pirbaba 0.6.0\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update | yank|unyank <name>@<version> [--registry <path|http://host:port[/prefix]>] [--sign-key <key>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba banao [--dibag] [--cache-chhara] [file.prr] [output]\n       pirbaba poramorsho [--sotorko-nishedh] file.prr\n       pirbaba noti file.prr [output] [--akriti html|markdown]\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad | batil|batil_tolo <naam>@<version> [--bhandar <path|http://host:port[/prefix]>] [--shakkhor_chabi <chabi>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|lint|doc|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output/link\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
-  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba বানাও [--ডিবাগ] [--ক্যাশ-ছাড়া] [file.prr] [output]\n       pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr\n       pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ | বাতিল|বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|http://host:port[/prefix]>] [--স্বাক্ষর_চাবি <চাবি>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|lint|doc|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output/link\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("help")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba miri file.prr (UB-check interpreter, subset)\n       pirbaba add <name>[@<req>] | fetch | publish | update | yank|unyank <name>@<version> | owners <name> [--add-owner <user>] [--remove-owner <user>] [--registry <path|http(s)://host[:port][/prefix]>] [--sign-key <key>] [--token <token>] [--user <user>]\n       pirbaba version\n       pirbaba lsp\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\ntargets: pirbaba build --target arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("sahajjo")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nbyabohar: pirbaba <input.prr> [output]\n       pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n       pirbaba sajao [--jachai|--lekho] file.prr\n       pirbaba banao [--dibag] [--cache-chhara] [file.prr] [output]\n       pirbaba poramorsho [--sotorko-nishedh] file.prr\n       pirbaba noti file.prr [output] [--akriti html|markdown]\n       pirbaba miri file.prr (UB-jachai interpreter, subset)\n       pirbaba jog <naam>[@<req>] | ano | prokash | halnagad | batil|batil_tolo <naam>@<version> | malik <naam> [--malik_jog <byaboharkari>] [--malik_bad <byaboharkari>] [--bhandar <path|http(s)://host[:port][/prefix]>] [--shakkhor_chabi <chabi>] [--gopon_chinho <token>] [--byaboharkari <naam>]\n       pirbaba shongskoron\ncommand aro: build|run|test|check|fmt|lint|doc|version|help (English)\n             বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml e name/version/entry/output/link\nlokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]\n")); return 0; }
+  if cli_eq(arg(1), str_ptr("সাহায্য")) == 1 { let h2: i64 = cli_print(str_ptr("pirbaba 0.6.0\nব্যবহার: pirbaba <input.prr> [output]\n       pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n       pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n       pirbaba বানাও [--ডিবাগ] [--ক্যাশ-ছাড়া] [file.prr] [output]\n       pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr\n       pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n       pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n       pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ | হালনাগাদ | বাতিল|বাতিল_তোলো <নাম>@<সংস্করণ> | মালিক <নাম> [--মালিক_যোগ <ব্যবহারকারী>] [--মালিক_বাদ <ব্যবহারকারী>] [--ভাণ্ডার <পাথ|http(s)://host[:port][/prefix]>] [--স্বাক্ষর_চাবি <চাবি>] [--টোকেন <টোকেন>] [--ব্যবহারকারী <নাম>]\n       pirbaba সংস্করণ\nকমান্ড আরও: build|run|test|check|fmt|lint|doc|version|help (English)\n             banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\nmanifest: pirbaba.toml-এ name/version/entry/output/link\nলক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]\n")); return 0; }
   if cli_eq(arg(1), str_ptr("--help")) == 1 { let h3: i64 = cli_print(str_ptr("pirbaba 0.6.0\nusage: pirbaba <input.prr> [output]\n       pirbaba build|run|test|check [file.prr] [-- args]\n       pirbaba fmt [--check|--write] file.prr\n       pirbaba build [--debug] [--no-cache] [file.prr] [output]\n       pirbaba lint [--deny-warnings] file.prr\n       pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n       pirbaba version\ncommands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n               বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\nmanifest: pirbaba.toml with name/version/entry/output/link\n")); return 0; }
   if cli_eq(arg(1), str_ptr("sajao")) == 1 { cli_lang = 1; }
   if cli_eq(arg(1), str_ptr("সাজাও")) == 1 { cli_lang = 2; }
@@ -36637,6 +37484,9 @@ unsafe fn main() -> i64 {
   if cli_eq(arg(1), str_ptr("unyank")) == 1 { return reg_cmd(0, 5); }
   if cli_eq(arg(1), str_ptr("batil_tolo")) == 1 { return reg_cmd(1, 5); }
   if cli_eq(arg(1), str_ptr("বাতিল_তোলো")) == 1 { return reg_cmd(2, 5); }
+  if cli_eq(arg(1), str_ptr("owners")) == 1 { return reg_cmd(0, 6); }
+  if cli_eq(arg(1), str_ptr("malik")) == 1 { return reg_cmd(1, 6); }
+  if cli_eq(arg(1), str_ptr("মালিক")) == 1 { return reg_cmd(2, 6); }
   let mut manifest_link: i64 = 0;
   let mut is_cmd: i64 = 0;
   if cli_eq(arg(1), str_ptr("build")) == 1 { is_cmd = 1; cli_mode = 0; cli_lang = 0; }

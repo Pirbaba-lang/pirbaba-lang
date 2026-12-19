@@ -448,11 +448,142 @@ if command -v node >/dev/null 2>&1; then
   if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http registry wrong signing key rejected"
   else fail=$((fail+1)); echo "FAIL http registry wrong key rc=$rc"; fi
   set +e; (cd "$TMP/reg/happ" && "$TMP/pirbaba" fetch --registry https://127.0.0.1:9/reg >/dev/null 2>&1); rc=$?; set -e
-  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok https registry rejected honestly (no TLS)"
+  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok https registry unreachable fails honestly (curl TLS transport)"
   else fail=$((fail+1)); echo "FAIL https registry rc=$rc"; fi
   kill "$SRV" 2>/dev/null || true
 else pass=$((pass+1)); echo "ok http registry skipped (no node)"; fi
 
+
+# ---- step48 registry owners (local) + auth/https ----
+mkdir -p "$TMP/reg/ownpkg/src" "$TMP/reg/ownapp"
+printf '[package]\nname = "ownpkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/ownpkg/pirbaba.toml"
+printf 'fn own_value() -> i64 { return 42; }\n' > "$TMP/reg/ownpkg/src/lib.prr"
+if (cd "$TMP/reg/ownpkg" && "$TMP/pirbaba" publish --registry ../ownreg --user alice >"$TMP/reg/own.out") \
+   && grep -q 'claimed ownpkg for owner alice' "$TMP/reg/own.out" \
+   && [ "$(cat "$TMP/reg/ownreg/ownpkg/.pirbaba-owners")" = "alice" ] \
+   && [ "$(cat "$TMP/reg/ownreg/ownpkg/1.0.0/.pirbaba-owners")" = "alice" ] \
+   && "$TMP/pirbaba" owners ownpkg --registry "$TMP/reg/ownreg" | grep -q 'owners of ownpkg: alice'; then
+  pass=$((pass+1)); echo "ok owners local first publish claims + metadata + list"
+else fail=$((fail+1)); echo "FAIL owners local claim"; cat "$TMP/reg/own.out" 2>/dev/null; fi
+sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/ownpkg/pirbaba.toml"
+set +e; (cd "$TMP/reg/ownpkg" && "$TMP/pirbaba" publish --registry ../ownreg --user bob >"$TMP/reg/own2.out" 2>&1); rc=$?; set -e
+set +e; (cd "$TMP/reg/ownpkg" && "$TMP/pirbaba" publish --registry ../ownreg >/dev/null 2>&1); rc2=$?; set -e
+set +e; "$TMP/pirbaba" yank 'ownpkg@1.0.0' --registry "$TMP/reg/ownreg" --user bob >/dev/null 2>&1; rc3=$?; set -e
+if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && [ "$rc3" = 1 ] && grep -q 'not an owner of ownpkg (owners: alice)' "$TMP/reg/own2.out"; then
+  pass=$((pass+1)); echo "ok owners local non-owner/anonymous publish+yank denied"
+else fail=$((fail+1)); echo "FAIL owners local deny rc=$rc/$rc2/$rc3"; cat "$TMP/reg/own2.out"; fi
+if "$TMP/pirbaba" malik ownpkg --bhandar "$TMP/reg/ownreg" --byaboharkari alice --malik_jog bob | grep -q 'malik: ownpkg: alice,bob' \
+   && (cd "$TMP/reg/ownpkg" && "$TMP/pirbaba" prokash --bhandar ../ownreg --byaboharkari bob >/dev/null) \
+   && "$TMP/pirbaba" মালিক ownpkg --ভাণ্ডার "$TMP/reg/ownreg" --ব্যবহারকারী bob --মালিক_বাদ alice | grep -q 'মালিক: ownpkg: bob'; then
+  pass=$((pass+1)); echo "ok owners trilingual add-owner, co-owner publish, remove-owner"
+else fail=$((fail+1)); echo "FAIL owners trilingual add/remove"; fi
+set +e; "$TMP/pirbaba" owners ownpkg --registry "$TMP/reg/ownreg" --user bob --remove-owner bob >/dev/null 2>&1; rc=$?; set -e
+printf '[package]\nname = "ownapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "ownapp"\n' > "$TMP/reg/ownapp/pirbaba.toml"
+printf 'use ownpkg;\nfn main() -> i64 { return own_value(); }\n' > "$TMP/reg/ownapp/main.prr"
+if [ "$rc" = 1 ] && (cd "$TMP/reg/ownapp" && "$TMP/pirbaba" add ownpkg --registry ../ownreg >/dev/null && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/ownapp/ownapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok owners last-owner removal denied, owned pkg fetches/builds 42"
+  else fail=$((fail+1)); echo "FAIL owners app exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL owners last-owner/fetch"; fi
+set +e; "$TMP/pirbaba" owners ownpkg --registry 'ftp://127.0.0.1/reg' >/dev/null 2>"$TMP/reg/scheme.err"; rc=$?; set -e
+set +e; "$TMP/pirbaba" owners ownpkg --registry 'https://user@127.0.0.1/reg' >/dev/null 2>"$TMP/reg/userinfo.err"; rc2=$?; set -e
+set +e; "$TMP/pirbaba" fetch --registry "$TMP/reg/ownreg" --token 'bad token!' >/dev/null 2>"$TMP/reg/token.err"; rc3=$?; set -e
+if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && [ "$rc3" = 1 ] \
+   && grep -q 'unsupported registry url scheme' "$TMP/reg/scheme.err" \
+   && grep -q 'invalid https registry url' "$TMP/reg/userinfo.err" \
+   && grep -q 'invalid registry token' "$TMP/reg/token.err"; then
+  pass=$((pass+1)); echo "ok registry scheme/userinfo/token-charset rejected"
+else fail=$((fail+1)); echo "FAIL registry validation rc=$rc/$rc2/$rc3"; fi
+if "$TMP/pirbaba" help | grep -q 'owners <name>' && "$TMP/pirbaba" sahajjo | grep -q 'malik <naam>' \
+   && "$TMP/pirbaba" সাহায্য | grep -q 'মালিক <নাম>'; then
+  pass=$((pass+1)); echo "ok owners/token/user trilingual help"
+else fail=$((fail+1)); echo "FAIL owners help"; fi
+if command -v node >/dev/null 2>&1; then
+  mkdir -p "$TMP/reg/authpkg/src" "$TMP/reg/authapp"
+  printf '[package]\nname = "authpkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/authpkg/pirbaba.toml"
+  printf 'fn auth_value() -> i64 { return 42; }\n' > "$TMP/reg/authpkg/src/lib.prr"
+  PIRBABA_TEST_TOKENS='alice:tok-a-secret,bob:tok-b-secret' \
+    node tests/registry_http_server.js "$TMP/reg/authreg" "$TMP/reg/auth.port" /reg >"$TMP/reg/auth.log" 2>&1 &
+  SRV=$!
+  i=0; while [ ! -f "$TMP/reg/auth.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  AURL="http://127.0.0.1:$(cat "$TMP/reg/auth.port")/reg"
+  set +e; (cd "$TMP/reg/authpkg" && "$TMP/pirbaba" publish --registry "$AURL" --user alice >/dev/null 2>"$TMP/reg/auth1.err"); rc=$?; set -e
+  set +e; (cd "$TMP/reg/authpkg" && "$TMP/pirbaba" publish --registry "$AURL" --user alice --token wrong >/dev/null 2>"$TMP/reg/auth2.err"); rc2=$?; set -e
+  if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && grep -q '401' "$TMP/reg/auth2.err" \
+     && ! grep -q 'tok-a-secret' "$TMP/reg/auth1.err" "$TMP/reg/auth2.err"; then
+    pass=$((pass+1)); echo "ok http auth publish without/with wrong token rejected 401, no token in output"
+  else fail=$((fail+1)); echo "FAIL http auth 401 rc=$rc/$rc2"; cat "$TMP/reg/auth2.err"; fi
+  if (cd "$TMP/reg/authpkg" && "$TMP/pirbaba" publish --registry "$AURL" --user alice --token tok-a-secret >"$TMP/reg/auth3.out" 2>"$TMP/reg/auth3.err") \
+     && grep -q 'warning: registry token sent over plain http' "$TMP/reg/auth3.err" \
+     && [ "$(cat "$TMP/reg/authreg/authpkg/.pirbaba-owners")" = "alice" ]; then
+    pass=$((pass+1)); echo "ok http auth alice publish claims, plain-http token warning"
+  else fail=$((fail+1)); echo "FAIL http auth publish"; cat "$TMP/reg/auth3.out" "$TMP/reg/auth3.err" 2>/dev/null; fi
+  sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/authpkg/pirbaba.toml"
+  set +e; (cd "$TMP/reg/authpkg" && "$TMP/pirbaba" publish --registry "$AURL" --user bob --token tok-b-secret >/dev/null 2>"$TMP/reg/auth4.err"); rc=$?; set -e
+  set +e; "$TMP/pirbaba" yank 'authpkg@1.0.0' --registry "$AURL" --user bob --token tok-b-secret >/dev/null 2>&1; rc2=$?; set -e
+  if [ "$rc" = 1 ] && [ "$rc2" = 1 ] && grep -q 'not an owner of authpkg' "$TMP/reg/auth4.err"; then
+    pass=$((pass+1)); echo "ok http owners non-owner publish+yank denied"
+  else fail=$((fail+1)); echo "FAIL http owners deny rc=$rc/$rc2"; cat "$TMP/reg/auth4.err"; fi
+  printf '[package]\nname = "authapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "authapp"\n' > "$TMP/reg/authapp/pirbaba.toml"
+  printf 'use authpkg;\nfn main() -> i64 { return auth_value(); }\n' > "$TMP/reg/authapp/main.prr"
+  set +e; (cd "$TMP/reg/authapp" && "$TMP/pirbaba" add authpkg --registry "$AURL" >/dev/null 2>"$TMP/reg/auth5.err"); rc=$?; set -e
+  if [ "$rc" = 1 ] && grep -q '401' "$TMP/reg/auth5.err" \
+     && "$TMP/pirbaba" owners authpkg --registry "$AURL" --user alice --token tok-a-secret --add-owner bob >/dev/null 2>&1 \
+     && (cd "$TMP/reg/authpkg" && PIRBABA_REGISTRY_TOKEN=tok-b-secret PIRBABA_REGISTRY_USER=bob "$TMP/pirbaba" publish --registry "$AURL" >/dev/null 2>&1) \
+     && (cd "$TMP/reg/authapp" && PIRBABA_REGISTRY_TOKEN=tok-b-secret "$TMP/pirbaba" add authpkg --registry "$AURL" >/dev/null 2>&1) \
+     && grep -A1 'name = "authpkg"' "$TMP/reg/authapp/pirbaba.lock" | grep -q 'version = "1.1.0"' \
+     && [ "$(cat "$TMP/reg/authapp/.pirbaba-http-cache/authpkg/1.1.0/.pirbaba-owners")" = "alice
+bob" ] \
+     && (cd "$TMP/reg/authapp" && "$TMP/pirbaba" build >/dev/null); then
+    set +e; "$TMP/reg/authapp/authapp"; rc=$?; set -e
+    if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok http auth fetch 401 w/o token, env-token add-owner/publish/fetch/build 42 + owners snapshot"
+    else fail=$((fail+1)); echo "FAIL http auth app exit=$rc"; fi
+  else fail=$((fail+1)); echo "FAIL http auth fetch/owners flow"; cat "$TMP/reg/auth5.err"; fi
+  kill "$SRV" 2>/dev/null || true
+  # ---- step48 https registry (curl TLS, self-signed fixture CA) ----
+  if command -v openssl >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    mkdir -p "$TMP/reg/tlspkg/src" "$TMP/reg/tlsapp"
+    printf '[package]\nname = "tlspkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/tlspkg/pirbaba.toml"
+    printf 'fn tls_value() -> i64 { return 42; }\n' > "$TMP/reg/tlspkg/src/lib.prr"
+    openssl req -x509 -newkey rsa:2048 -keyout "$TMP/reg/tls-key.pem" -out "$TMP/reg/tls-cert.pem" \
+      -days 2 -nodes -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >/dev/null 2>&1
+    PIRBABA_TEST_TOKENS='alice:tok-a-secret,bob:tok-b-secret' \
+    PIRBABA_TEST_TLS_CERT="$TMP/reg/tls-cert.pem" PIRBABA_TEST_TLS_KEY="$TMP/reg/tls-key.pem" \
+      node tests/registry_http_server.js "$TMP/reg/tlsreg" "$TMP/reg/tls.port" /reg >"$TMP/reg/tls.log" 2>&1 &
+    SRV=$!
+    i=0; while [ ! -f "$TMP/reg/tls.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    TURL="https://127.0.0.1:$(cat "$TMP/reg/tls.port")/reg"
+    set +e; (cd "$TMP/reg/tlspkg" && "$TMP/pirbaba" publish --registry "$TURL" --user alice --token tok-a-secret >/dev/null 2>"$TMP/reg/tls1.err"); rc=$?; set -e
+    if [ "$rc" = 1 ] && grep -q 'certificate verification failed' "$TMP/reg/tls1.err"; then
+      pass=$((pass+1)); echo "ok https self-signed rejected without CA (verification on)"
+    else fail=$((fail+1)); echo "FAIL https cert reject rc=$rc"; cat "$TMP/reg/tls1.err"; fi
+    if (cd "$TMP/reg/tlspkg" && PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" "$TMP/pirbaba" publish --registry "$TURL" --user alice --token tok-a-secret >/dev/null 2>&1) \
+       && [ "$(cat "$TMP/reg/tlsreg/tlspkg/.pirbaba-owners")" = "alice" ]; then
+      pass=$((pass+1)); echo "ok https verified publish with CA bundle claims owner"
+    else fail=$((fail+1)); echo "FAIL https publish"; cat "$TMP/reg/tls.log"; fi
+    sed -i 's/^version = "1.0.0"/version = "1.1.0"/' "$TMP/reg/tlspkg/pirbaba.toml"
+    set +e; (cd "$TMP/reg/tlspkg" && PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" "$TMP/pirbaba" publish --registry "$TURL" --user bob --token tok-b-secret >/dev/null 2>"$TMP/reg/tls2.err"); rc=$?; set -e
+    printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s"\nexec curl "$@"\n' "$TMP/reg/curl-argv.log" > "$TMP/reg/curl-stub.sh"
+    chmod +x "$TMP/reg/curl-stub.sh"
+    printf '[package]\nname = "tlsapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "tlsapp"\n' > "$TMP/reg/tlsapp/pirbaba.toml"
+    printf 'use tlspkg;\nfn main() -> i64 { return tls_value(); }\n' > "$TMP/reg/tlsapp/main.prr"
+    if [ "$rc" = 1 ] && grep -q 'not an owner of tlspkg' "$TMP/reg/tls2.err" \
+       && (cd "$TMP/reg/tlsapp" && PIRBABA_CURL="$TMP/reg/curl-stub.sh" PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" PIRBABA_REGISTRY_TOKEN=tok-b-secret "$TMP/pirbaba" add tlspkg --registry "$TURL" >/dev/null 2>&1) \
+       && ! grep -q 'tok-b-secret' "$TMP/reg/curl-argv.log" \
+       && grep -q '^--proto$' "$TMP/reg/curl-argv.log" \
+       && ! grep -qE '^-k$|--insecure' "$TMP/reg/curl-argv.log" \
+       && (cd "$TMP/reg/tlsapp" && "$TMP/pirbaba" build >/dev/null); then
+      set +e; "$TMP/reg/tlsapp/tlsapp"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok https owner deny + fetch/build 42, token absent from curl argv, proto pinned, no -k"
+      else fail=$((fail+1)); echo "FAIL https app exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL https deny/fetch"; cat "$TMP/reg/tls2.err" "$TMP/reg/curl-argv.log" 2>/dev/null; fi
+    set +e; (cd "$TMP/reg/tlsapp" && PIRBABA_CURL=/nonexistent/curl "$TMP/pirbaba" fetch --registry "$TURL" >/dev/null 2>"$TMP/reg/tls3.err"); rc=$?; set -e
+    if [ "$rc" = 1 ] && grep -q 'https registry needs curl' "$TMP/reg/tls3.err"; then
+      pass=$((pass+1)); echo "ok https missing curl honest error"
+    else fail=$((fail+1)); echo "FAIL https missing curl rc=$rc"; cat "$TMP/reg/tls3.err"; fi
+    kill "$SRV" 2>/dev/null || true
+  else pass=$((pass+1)); echo "ok https registry skipped (no openssl/curl)"; fi
+else pass=$((pass+1)); echo "ok auth/https registry skipped (no node)"; fi
 
 # ---- step46 panic unwind observable order + miri interpreter ----
 for comp in pirbabac pirbaba; do
