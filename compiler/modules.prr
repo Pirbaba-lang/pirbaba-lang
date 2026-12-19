@@ -7,9 +7,15 @@
 // then path (:: path)* ; -- the file text is spliced in at top level,
 // each file once (dedup by dev+inode, so repeats/cycles splice once).
 // Search order: <dir>/<path>.prr, <dir>/std/<name>.prr, std/<name>.prr
-// (cwd), <dir>/../std/<name>.prr, then vendor/<name>/src/lib.prr and
-// vendor/<name>/lib.prr (fetched deps; <dir>, cwd, <dir>/../../); <path> is the:: path as directories,
-// <name> its last segment, <dir> the importing file's directory.
+// (cwd), <dir>/../std/<name>.prr, then the installed std library:
+// $PIRBABA_HOME/std/<name>.prr, $PIRBABA_HOME/<name>.prr,
+// <exe-dir>/std/<name>.prr, <exe-dir>/../std/<name>.prr and
+// <exe-dir>/../share/pirbaba/std/<name>.prr (exe-dir from
+// /proc/self/exe, so an installed pirbaba finds its std from any
+// cwd), then vendor/<name>/src/lib.prr and vendor/<name>/lib.prr
+// (fetched deps; <dir>, cwd, <dir>/../../); <path> is the :: path as
+// directories, <name> its last segment, <dir> the importing file's
+// directory.
 unsafe fn mod_die(g: i64, buf: i64, off: i64, kind: i64) -> i64 {
   let mut line: i64 = 1;
   let mut col: i64 = 1;
@@ -309,6 +315,81 @@ unsafe fn mod_prebuilt_redirect(cand: i64, n: i64) -> i64 {
   store8(cand, p, 0);
   return p;
 }
+// Installed-std prefixes, cached in runtime_cell(5): buffer layout
+// home 0..4096 ($PIRBABA_HOME value), exe-dir 4096..8192 (with
+// trailing slash, from /proc/self/exe), environ scratch 8192..57344,
+// meta qwords at 57344: home_len, exe_len.
+unsafe fn mod_install_buf() -> i64 {
+  let cell: i64 = runtime_cell(5);
+  let cur: i64 = load64(cell, 0);
+  if cur != 0 { return cur; }
+  let base: i64 = syscall(12, 0, 0, 0);
+  let r: i64 = syscall(12, base + 65536, 0, 0);
+  store64(cell, 0, base);
+  store8(base, 0, 0);
+  store8(base + 4096, 0, 0);
+  store64(base + 57344, 0, 0);
+  store64(base + 57344, 1, 0);
+  // $PIRBABA_HOME from /proc/self/environ
+  let env: i64 = base + 8192;
+  let fd: i64 = syscall(2, str_ptr("/proc/self/environ"), 0, 0);
+  if fd >= 0 {
+    let mut total: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if total >= 49152 { go = 0; }
+      if go == 1 {
+        let got: i64 = syscall(0, fd, env + total, 49152 - total);
+        if got <= 0 { go = 0; }
+        if got > 0 { total = total + got; }
+      }
+    }
+    let cl: i64 = syscall(3, fd, 0, 0);
+    let pat: i64 = str_ptr("PIRBABA_HOME=");
+    let plen: i64 = 13;
+    let mut i: i64 = 0;
+    while i + plen < total {
+      let mut ok: i64 = 1;
+      if i > 0 { if load8(env, i - 1) != 0 { ok = 0; } }
+      let mut j: i64 = 0;
+      while j < plen {
+        if load8(env, i + j) != load8(pat, j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 {
+        let mut n: i64 = 0;
+        let mut go2: i64 = 1;
+        while go2 == 1 {
+          if i + plen + n >= total { go2 = 0; }
+          if n >= 4000 { go2 = 0; }
+          if go2 == 1 {
+            let c: i64 = load8(env, i + plen + n);
+            if c == 0 { go2 = 0; }
+            if go2 == 1 { store8(base, n, c); n = n + 1; }
+          }
+        }
+        store8(base, n, 0);
+        store64(base + 57344, 0, n);
+        i = total;
+      }
+      i = i + 1;
+    }
+  }
+  // exe dir via readlink("/proc/self/exe")
+  let exebuf: i64 = base + 4096;
+  let elen: i64 = syscall6(89, str_ptr("/proc/self/exe"), exebuf, 4000, 0, 0, 0);
+  if elen > 0 {
+    let mut last: i64 = 0;
+    let mut k: i64 = 0;
+    while k < elen {
+      if load8(exebuf, k) == 47 { last = k + 1; }
+      k = k + 1;
+    }
+    store8(exebuf, last, 0);
+    store64(base + 57344, 1, last);
+  }
+  return base;
+}
 unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
   let buf: i64 = load64(g, 410);
   let off: i64 = load64(g, 411);
@@ -323,7 +404,7 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
     ni = ni + 1;
   }
   let mut which: i64 = 0;
-  while which < 10 {
+  while which < 15 {
     let mut n: i64 = 0;
     if which == 0 { n = mod_putn(cand, n, dir, dirlen); }
     if which == 1 {
@@ -335,39 +416,83 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("../std/"));
     }
+    // installed std: $PIRBABA_HOME, then relative to the executable
+    if which >= 4 {
+      if which <= 8 {
+        let ibuf: i64 = mod_install_buf();
+        let hlen: i64 = load64(ibuf + 57344, 0);
+        let xlen: i64 = load64(ibuf + 57344, 1);
+        if which == 4 {
+          if hlen == 0 { n = 0 - 1; }
+          if hlen > 0 {
+            n = mod_putn(cand, n, ibuf, hlen);
+            n = mod_puts(cand, n, str_ptr("/std/"));
+          }
+        }
+        if which == 5 {
+          if hlen == 0 { n = 0 - 1; }
+          if hlen > 0 {
+            n = mod_putn(cand, n, ibuf, hlen);
+            n = mod_puts(cand, n, str_ptr("/"));
+          }
+        }
+        if which == 6 {
+          if xlen == 0 { n = 0 - 1; }
+          if xlen > 0 {
+            n = mod_putn(cand, n, ibuf + 4096, xlen);
+            n = mod_puts(cand, n, str_ptr("std/"));
+          }
+        }
+        if which == 7 {
+          if xlen == 0 { n = 0 - 1; }
+          if xlen > 0 {
+            n = mod_putn(cand, n, ibuf + 4096, xlen);
+            n = mod_puts(cand, n, str_ptr("../std/"));
+          }
+        }
+        if which == 8 {
+          if xlen == 0 { n = 0 - 1; }
+          if xlen > 0 {
+            n = mod_putn(cand, n, ibuf + 4096, xlen);
+            n = mod_puts(cand, n, str_ptr("../share/pirbaba/std/"));
+          }
+        }
+      }
+    }
     // vendor deps: vendor/<name>/src/lib.prr (fetched packages)
-    if which == 4 {
+    if which == 9 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("vendor/"));
     }
-    if which == 5 {
+    if which == 10 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("vendor/"));
     }
-    if which == 6 { n = mod_puts(cand, n, str_ptr("vendor/")); }
-    if which == 7 { n = mod_puts(cand, n, str_ptr("vendor/")); }
-    if which == 8 {
+    if which == 11 { n = mod_puts(cand, n, str_ptr("vendor/")); }
+    if which == 12 { n = mod_puts(cand, n, str_ptr("vendor/")); }
+    if which == 13 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("../../vendor/"));
     }
-    if which == 9 {
+    if which == 14 {
       n = mod_putn(cand, n, dir, dirlen);
       n = mod_puts(cand, n, str_ptr("../../vendor/"));
     }
     if which == 0 { n = mod_putn(cand, n, seg, seglen); }
     if which > 0 { n = mod_putn(cand, n, seg + nameoff, seglen - nameoff); }
     if which < 4 { n = mod_puts(cand, n, str_ptr(".prr")); }
-    if which == 4 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
-    if which == 5 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
-    if which == 6 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
-    if which == 7 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
-    if which == 8 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
-    if which == 9 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
+    if which >= 4 { if which <= 8 { n = mod_puts(cand, n, str_ptr(".prr")); } }
+    if which == 9 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
+    if which == 10 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
+    if which == 11 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
+    if which == 12 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
+    if which == 13 { n = mod_puts(cand, n, str_ptr("/src/lib.prr")); }
+    if which == 14 { n = mod_puts(cand, n, str_ptr("/lib.prr")); }
     if n >= 0 {
       store8(cand, n, 0);
-      if which == 4 { n = mod_prebuilt_redirect(cand, n); }
-      if which == 6 { n = mod_prebuilt_redirect(cand, n); }
-      if which == 8 { n = mod_prebuilt_redirect(cand, n); }
+      if which == 9 { n = mod_prebuilt_redirect(cand, n); }
+      if which == 11 { n = mod_prebuilt_redirect(cand, n); }
+      if which == 13 { n = mod_prebuilt_redirect(cand, n); }
       let fd: i64 = syscall(2, cand, 0, 0);
       if fd >= 0 {
         let fs: i64 = syscall(5, fd, load64(g, 406), 0);

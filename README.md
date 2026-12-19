@@ -17,6 +17,24 @@ Design targets, measured at every change (see `BENCH.md`):
 Current version: **0.9.0** (pre-1.0; the 1.0 gate ledger is
 `GATE_1_0.md`, the language specification draft is `LANGUAGE.md`).
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/turjaun985123/pirbaba-lang/main/install.sh | sh
+```
+
+Downloads the latest release, verifies its SHA-256 checksum,
+installs to `~/.local/share/pirbaba/<version>`, symlinks
+`~/.local/bin/pirbaba`, wires PATH and bash/zsh/fish Tab
+completion, and verifies the install by building and running a
+Bangla Fibonacci program that uses the standard library. The
+compiler finds `std` relative to its own install directory (or
+`$PIRBABA_HOME`), so `use std;` works from any directory.
+Pin a version with `PIRBABA_VERSION=0.9.0`, or install manually
+from the [releases page](https://github.com/turjaun985123/pirbaba-lang/releases):
+extract the tarball and put its `pirbaba` binary on your PATH,
+keeping the `std/` directory beside it.
+
 ## Quick start
 
 ```sh
@@ -108,6 +126,11 @@ One binary, trilingual CLI (`build`/`banao`/`বানাও`, …):
 - `lsp` — language server (diagnostics, hover, completion);
   VS Code extension in `editors/vscode/`
 - `miri` — UB-checking interpreter for a language subset
+- `completions install` (`puron bosao` / `পূরণ বসাও`) — installs
+  bash/zsh/fish Tab completion for every subcommand (all three
+  languages), flags and `.prr` files, and wires your shell rc file;
+  `completions bash|zsh|fish` prints the script instead. Copies
+  also ship in `completions/`.
 - Targets: Linux x86-64 ELF (full language); ARM64 assembly,
   WebAssembly, Windows PE and macOS Mach-O (subset, see limits)
 - `--debug` DWARF5, build cache, `--obj`/`--link` with an own

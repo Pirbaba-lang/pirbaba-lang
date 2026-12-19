@@ -1290,6 +1290,85 @@ if "$TMP/pirbaba" bhasha-server </dev/null; then pass=$((pass+1)); echo "ok lsp 
 else fail=$((fail+1)); echo "FAIL lsp banglish alias"; fi
 if "$TMP/pirbaba" ভাষা-সার্ভার </dev/null; then pass=$((pass+1)); echo "ok lsp bangla alias EOF exit"
 else fail=$((fail+1)); echo "FAIL lsp bangla alias"; fi
+# ---- shell completion: bash/zsh/fish print + install, trilingual ----
+if "$TMP/pirbaba" completions bash > "$TMP/comp.bash" && bash -n "$TMP/comp.bash" \
+   && grep -q 'complete -F _pirbaba pirbaba' "$TMP/comp.bash" \
+   && cmp -s "$TMP/comp.bash" completions/pirbaba.bash \
+   && "$TMP/pirbaba" puron zsh > "$TMP/comp.zsh" && grep -q '#compdef pirbaba' "$TMP/comp.zsh" \
+   && cmp -s "$TMP/comp.zsh" completions/_pirbaba \
+   && "$TMP/pirbaba" পূরণ fish > "$TMP/comp.fish" && grep -q 'complete -c pirbaba' "$TMP/comp.fish" \
+   && cmp -s "$TMP/comp.fish" completions/pirbaba.fish; then
+  pass=$((pass+1)); echo "ok completions bash/zsh/fish print (puron/পূরণ, shipped copies match)"
+else fail=$((fail+1)); echo "FAIL completions print"; fi
+if command -v zsh >/dev/null 2>&1; then
+  if zsh -n "$TMP/comp.zsh"; then pass=$((pass+1)); echo "ok completions zsh syntax"
+  else fail=$((fail+1)); echo "FAIL completions zsh syntax"; fi
+else pass=$((pass+1)); echo "ok completions zsh syntax skipped (no zsh)"; fi
+if command -v fish >/dev/null 2>&1; then
+  if fish -n "$TMP/comp.fish"; then pass=$((pass+1)); echo "ok completions fish syntax"
+  else fail=$((fail+1)); echo "FAIL completions fish syntax"; fi
+else pass=$((pass+1)); echo "ok completions fish syntax skipped (no fish)"; fi
+# simulate Tab in bash: subcommands (EN+BN), completions args, targets, flags
+if bash -c '
+  source "$1"
+  COMP_WORDS=(pirbaba b); COMP_CWORD=1; _pirbaba
+  case " ${COMPREPLY[*]} " in *" build "*) ;; *) exit 1;; esac
+  COMP_WORDS=(pirbaba ব); COMP_CWORD=1; _pirbaba
+  case " ${COMPREPLY[*]} " in *" বানাও "*) ;; *) exit 1;; esac
+  COMP_WORDS=(pirbaba completions ""); COMP_CWORD=2; _pirbaba
+  case " ${COMPREPLY[*]} " in *" install "*) ;; *) exit 1;; esac
+  COMP_WORDS=(pirbaba build --target ""); COMP_CWORD=3; _pirbaba
+  case " ${COMPREPLY[*]} " in *" arm64 "*) ;; *) exit 1;; esac
+  COMP_WORDS=(pirbaba build --d); COMP_CWORD=2; _pirbaba
+  case " ${COMPREPLY[*]} " in *" --debug "*) ;; *) exit 1;; esac
+' _ "$TMP/comp.bash"; then
+  pass=$((pass+1)); echo "ok completions bash Tab simulation (commands/targets/flags)"
+else fail=$((fail+1)); echo "FAIL completions bash Tab simulation"; fi
+mkdir -p "$TMP/comp-home"
+if HOME="$TMP/comp-home" SHELL=/bin/bash "$TMP/pirbaba" completions install > "$TMP/comp-install.log" \
+   && test -f "$TMP/comp-home/.local/share/bash-completion/completions/pirbaba" \
+   && grep -q '# pirbaba completion' "$TMP/comp-home/.bashrc" \
+   && HOME="$TMP/comp-home" "$TMP/pirbaba" পূরণ বসাও সব >> "$TMP/comp-install.log" \
+   && test -f "$TMP/comp-home/.local/share/zsh/site-functions/_pirbaba" \
+   && test -f "$TMP/comp-home/.config/fish/completions/pirbaba.fish" \
+   && grep -q 'site-functions' "$TMP/comp-home/.zshrc" \
+   && [ "$(grep -c '# pirbaba completion' "$TMP/comp-home/.bashrc")" = 1 ] \
+   && [ "$(grep -c '# pirbaba completion' "$TMP/comp-home/.zshrc")" = 1 ]; then
+  pass=$((pass+1)); echo "ok completions install bash+zsh+fish (rc wired, idempotent)"
+else fail=$((fail+1)); echo "FAIL completions install"; cat "$TMP/comp-install.log"; fi
+set +e; "$TMP/pirbaba" puron nosuchshell >/dev/null 2>"$TMP/comp-err.log"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'puron bosao' "$TMP/comp-err.log"; then
+  pass=$((pass+1)); echo "ok completions unknown shell rejected (banglish usage)"
+else fail=$((fail+1)); echo "FAIL completions unknown shell rc=$rc"; fi
+# ---- -h/--help, -V/--version, no-args help (exit 0) ----
+if "$TMP/pirbaba" -h | grep -q 'usage: pirbaba' && "$TMP/pirbaba" --help | grep -q 'completions install' \
+   && "$TMP/pirbaba" build --help | grep -q 'usage: pirbaba' \
+   && "$TMP/pirbaba" -V | grep -q '^pirbaba ' && "$TMP/pirbaba" --version | grep -q '^pirbaba ' \
+   && "$TMP/pirbaba" | grep -q 'usage: pirbaba'; then
+  pass=$((pass+1)); echo "ok cli -h/--help -V/--version no-args help exit 0"
+else fail=$((fail+1)); echo "FAIL cli -h/-V/no-args"; fi
+# ---- installed layout: std found via exe dir / PIRBABA_HOME ----
+mkdir -p "$TMP/inst/install" "$TMP/inst/work" "$TMP/inst/layout/bin" "$TMP/inst/onlybin"
+cp "$TMP/pirbaba" "$TMP/inst/install/pirbaba"
+cp -r std "$TMP/inst/install/std"
+cp "$TMP/pirbaba" "$TMP/inst/layout/bin/pirbaba"
+cp -r std "$TMP/inst/layout/std"
+cp "$TMP/pirbaba" "$TMP/inst/onlybin/pirbaba"
+printf 'use std;\nfn main() -> i64 { let x: i64 = println_i64(42); return 0; }\n' > "$TMP/inst/work/app.prr"
+if (cd "$TMP/inst/work" && ../install/pirbaba build --no-cache app.prr app >/dev/null && ./app | grep -q '^42$') \
+   && (cd "$TMP/inst/work" && ../layout/bin/pirbaba build --no-cache app.prr app2 >/dev/null && ./app2 | grep -q '^42$') \
+   && (cd "$TMP/inst/work" && PIRBABA_HOME="$TMP/inst/install" ../onlybin/pirbaba build --no-cache app.prr app3 >/dev/null && ./app3 | grep -q '^42$'); then
+  pass=$((pass+1)); echo "ok installed std discovery (exe-dir, bin/../std, PIRBABA_HOME)"
+else fail=$((fail+1)); echo "FAIL installed std discovery"; fi
+# ---- install.sh: syntax + contract (network install tested manually) ----
+if sh -n install.sh && grep -q 'sha256sum -c' install.sh && grep -q 'completions install' install.sh \
+   && grep -q 'PIRBABA_HOME' install.sh && grep -q 'raw.githubusercontent.com/turjaun985123/pirbaba-lang/main/install.sh' README.md; then
+  pass=$((pass+1)); echo "ok install.sh syntax/checksum/completion/verify contract"
+else fail=$((fail+1)); echo "FAIL install.sh contract"; fi
+if "$TMP/pirbaba" help | grep -q 'completions install' && "$TMP/pirbaba" sahajjo | grep -q 'puron bosao' \
+   && "$TMP/pirbaba" সাহায্য | grep -q 'পূরণ বসাও'; then
+  pass=$((pass+1)); echo "ok completions trilingual help"
+else fail=$((fail+1)); echo "FAIL completions help"; fi
 # ---- tooling: debug info, incremental cache, lint, doc ----
 mkdir -p "$TMP/tools"
 printf '/// Adds one.\nfn helper(x: i64) -> i64 { return x + 1; }\nfn main() -> i64 { return helper(41); }\n' > "$TMP/tools/app.prr"
