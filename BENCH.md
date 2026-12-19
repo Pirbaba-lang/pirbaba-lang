@@ -1034,3 +1034,39 @@ inline-call/field codegen vs gcc tight loops + vectorized sum,
 partly offset by ~0.48ms lower process startup. 1062 tests
 (1059 + speed48 EN/BN/Banglish), stage2==stage3 asm+ELF
 byte-identical.
+
+Step48 speed round2 (2026-12-19, branch step48-speed2): inline
+ref params take registers (loop-borrow name demotion no longer
+spills a param shadowed by a caller var of the same name; no &&T
+exists so the param slot is never borrowed), scalar field =
+simple RHS direct store (const/var/field, imm32-guarded; stage1
+duplicate store removed), generic general inline args direct
+(unify binds/checks at assign; vec_push/map_put arg expressions
+no longer push/pop), &str literal/bare-var direct inline args
+(string_push_str; arg-split string scan fixed in stage1),
+dead-let register reclaim + dead store elision, load8/store8/
+load64/store64 direct addressing (reg base/index, byte regs,
+own assembler gained movb), trap-if peephole (jcc .Lelse /
+jmp .Ltrap101 / [mov %rax,X] / .Lelse: -> inverted jcc
+.Ltrap101; trap check preserved exactly), bare ref-param hot
+alias (atomic bump), cast interval preservation + div/mod-by-
+const identity when |lhs| < divisor is proven (map hash).
+No bench workload change, no check weakened: bounds/overflow/
+borrow/type checks unchanged, runtime traps still exit 101.
+Measured median-of-21, spawn included, load ~1.0-1.2:
+official bench.sh run1 geomean stage0 0.837x stage1 0.871x,
+stdlib 0.978/0.991, threads 1.013/1.002; run2 geomean
+0.861/0.864, stdlib 0.930/0.941, threads 1.038/0.963.
+Interleaved median-of-21 x2: stdlib stage0 0.952/0.958,
+stage1 0.962/0.959; threads stage0 0.994/1.017, stage1
+1.010/1.015. Stdlib is now <=1.00 both stages in every run
+above (was 1.040/1.110 at round start). Threads is NOT
+reliably <=1.00: 4 threads on 1.5 CPU quota, contention-
+dominated, median crosses 1.00 both ways; gcc also unrolls
+the atomic loop x2 with rip-relative lock addq and no pointer
+load, Pirbaba loads the Atomic data pointer each iteration.
+Remaining stdlib limit: vec_at sum loop is scalar bounds-
+checked vs gcc vectorized sum, offset by push/string/map
+gains and lower startup. 1137 tests (1128 + speed48/speed48b
+EN/BN/Banglish stage1 + speed48b stage0), stage2==stage3
+byte-identical (suite bootstrap check).
