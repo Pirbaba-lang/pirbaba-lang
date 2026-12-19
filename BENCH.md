@@ -946,3 +946,21 @@ remain (stdlib/threads, VM noise). Compile fib single-binary
 749-759ms (was 726-733ms step44; helpers inline again in the
 compiler itself, more expansion work despite smaller source).
 749 tests, stage2==stage3 asm+ELF byte-identical.
+
+Step46 language+safety parity (2026-12-19): macros/derive/cfg/pub/
+rename/const, tuple/slice/char/f32/int widths/SIMD, const generics/
+GAT/HRTB/guards/or-patterns/let-else/?/iterator, Polonius-style
+origins/lifetimes/Send-Sync-Unpin/Pin/variance/drop-check, panic
+unwind + miri interpreter; both compilers, trilingual. Two full
+bench runs (median-of-21) on a throttled VM (gcc fib compile swung
+84.9-126.5ms vs usual ~85ms, so ratios are noisy): run1 geomean
+stage0 0.968x, stage1 0.874x; run2 stage0 0.978x, stage1 1.040x
+(sort/stdlib outliers 2.12/1.97 in run2). Per-bench crossings
+above 1.00 remain (stdlib/threads, VM noise); no per-bench claim.
+Compile fib single-binary 9.8-18.4ms vs gcc 84.9-126.5ms.
+Self-compile regression found and fixed in-step: assembler label
+hash (32749 slots, 35169 labels) collapsed; table enlarged to
+262144 + frontend string-compare prefilters. Stage1 self
+single-binary median 3.62s -> ~0.96-1.32s wall (0.84s CPU) despite
+larger source (1.27MB). 969 tests, stage2==stage3 asm+ELF
+byte-identical.
