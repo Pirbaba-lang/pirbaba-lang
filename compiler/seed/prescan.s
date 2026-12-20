@@ -622,7 +622,9 @@ emit_cmov_ne: # test %rax already emitted: cmovne src,dst
     lea s_cmovne(%rip),%rsi; call emits; jmp emit_cmov_tail
 emit_cmov_always: # unconditional mov src,dst (const-true cond)
     cmpq $1,cmov_kind(%rip); jne 1f
-    lea s_movimm(%rip),%rsi; call emits
+    # movq: dst may be a stack slot; bare mov $imm,mem is a
+    # 32-bit store and leaves garbage in the upper half
+    lea s_movqimm(%rip),%rsi; call emits
     mov cmov_val(%rip),%rax; call emit_snum
     lea s_comma(%rip),%rsi; call emits; jmp 2f
 1:  lea s_mov(%rip),%rsi; call emits
@@ -3597,7 +3599,9 @@ emit_simple_to_slot: # rax=dst slot, simple_kind/val/disp set
     lea s_mov(%rip),%rsi; call emits
     mov simple_val(%rip),%rax; call emit_var_operand
     lea s_comma(%rip),%rsi; call emits; jmp 9f
-2:  lea s_movimm(%rip),%rsi; call emits
+2:  # movq: dst is a slot operand; bare mov $imm,mem is a
+    # 32-bit store and leaves garbage in the upper half
+    lea s_movqimm(%rip),%rsi; call emits
     mov simple_val(%rip),%rax; call emit_snum
     lea s_comma(%rip),%rsi; call emits; jmp 9f
 3:  lea s_lea(%rip),%rsi; call emits

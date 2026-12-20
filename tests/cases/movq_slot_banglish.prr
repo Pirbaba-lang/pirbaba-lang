@@ -1,0 +1,31 @@
+// regression: literal spilled to a stack slot under register
+// pressure was emitted as bare `mov $0,-N(%rbp)` — a 32-bit
+// store leaving garbage in the upper half (dl_close(0)
+// segfaulted). Must be movq in both compilers.
+kaj nao(x: songkhya) -> songkhya { jodi x == 0 { ferot 0 - 1; } ferot x; }
+kaj mul() -> songkhya {
+  dhoro a1: songkhya = 4294967296 + 1;
+  dhoro a2: songkhya = 4294967296 + 2;
+  dhoro a3: songkhya = 4294967296 + 3;
+  dhoro a4: songkhya = 4294967296 + 4;
+  dhoro a5: songkhya = 4294967296 + 5;
+  dhoro a6: songkhya = 4294967296 + 6;
+  dhoro a7: songkhya = 4294967296 + 7;
+  dhoro a8: songkhya = 4294967296 + 8;
+  dhoro bodlano p: songkhya = 0;
+  jodi a1 > 0 {
+    dhoro b1: songkhya = 4294967296 + 11;
+    dhoro b2: songkhya = 4294967296 + 12;
+    dhoro b3: songkhya = 4294967296 + 13;
+    dhoro b4: songkhya = 4294967296 + 14;
+    p = b1 + b2 + b3 + b4;
+  }
+  dhoro bodlano x: songkhya = 4294967296 + 21;
+  jodi x > 0 { x = 0; }
+  dhoro r: songkhya = nao(0);
+  jodi x != 0 { ferot 4; }
+  jodi r != 0 - 1 { ferot 1; }
+  jodi p != 17179869234 { ferot 2; }
+  jodi a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 != 34359738404 { ferot 3; }
+  ferot 42;
+}

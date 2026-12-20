@@ -1,0 +1,31 @@
+// regression: literal spilled to a stack slot under register
+// pressure was emitted as bare `mov $0,-N(%rbp)` — a 32-bit
+// store leaving garbage in the upper half (dl_close(0)
+// segfaulted). Must be movq in both compilers.
+fn id(x: i64) -> i64 { if x == 0 { return 0 - 1; } return x; }
+fn main() -> i64 {
+  let a1: i64 = 4294967296 + 1;
+  let a2: i64 = 4294967296 + 2;
+  let a3: i64 = 4294967296 + 3;
+  let a4: i64 = 4294967296 + 4;
+  let a5: i64 = 4294967296 + 5;
+  let a6: i64 = 4294967296 + 6;
+  let a7: i64 = 4294967296 + 7;
+  let a8: i64 = 4294967296 + 8;
+  let mut p: i64 = 0;
+  if a1 > 0 {
+    let b1: i64 = 4294967296 + 11;
+    let b2: i64 = 4294967296 + 12;
+    let b3: i64 = 4294967296 + 13;
+    let b4: i64 = 4294967296 + 14;
+    p = b1 + b2 + b3 + b4;
+  }
+  let mut x: i64 = 4294967296 + 21;
+  if x > 0 { x = 0; }
+  let r: i64 = id(0);
+  if x != 0 { return 4; }
+  if r != 0 - 1 { return 1; }
+  if p != 17179869234 { return 2; }
+  if a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 != 34359738404 { return 3; }
+  return 42;
+}

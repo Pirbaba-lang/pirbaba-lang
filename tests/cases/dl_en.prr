@@ -41,7 +41,6 @@ fn main() -> i64 {
   unsafe { if dl_call1(labs, 0 - 42) != 42 { return 19; } }
   if dl_close(libc) != 0 { return 20; }
   if dl_close(lib) != 0 { return 21; }
-  let zero: i64 = 0;
-  if dl_close(zero) != 0 - 1 { return 22; }
+  if dl_close(0) != 0 - 1 { return 22; }
   return 42;
 }

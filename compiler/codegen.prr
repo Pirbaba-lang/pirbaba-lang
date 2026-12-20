@@ -921,7 +921,9 @@ unsafe fn parse_inline_call(g: i64, idx: i64) -> i64 {
       iv_set_var_range(g, load64(g, 7) - 1, plo, phi, pf);
       let dreg: i64 = var_reg(g, load64(e, 6), load64(e, 12));
       if load64(g, 52) == 1 {
-        es(g, str_ptr(" mov $"));
+        // movq: dst may be a stack slot (dreg < 0); bare
+        // mov $imm,mem is a 32-bit store, upper half garbage
+        es(g, str_ptr(" movq $"));
         en(g, load64(g, 54));
         ec(g, 44);
       }

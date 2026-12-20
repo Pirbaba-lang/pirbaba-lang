@@ -36,7 +36,6 @@ kaj mul() -> songkhya {
   onirapod { jodi dl_dak1(labs, 0 - 42) != 42 { ferot 19; } }
   jodi dl_bondho(libc) != 0 { ferot 20; }
   jodi dl_bondho(lib) != 0 { ferot 21; }
-  dhoro zero: songkhya = 0;
-  jodi dl_bondho(zero) != 0 - 1 { ferot 22; }
+  jodi dl_bondho(0) != 0 - 1 { ferot 22; }
   ferot 42;
 }
