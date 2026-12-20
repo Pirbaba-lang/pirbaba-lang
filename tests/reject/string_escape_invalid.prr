@@ -1,0 +1,5 @@
+// R29: unknown escape is a compile error, not a dropped backslash
+fn main() -> i64 {
+  let s: &str = "bad\qescape";
+  return 42;
+}

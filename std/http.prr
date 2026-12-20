@@ -11,8 +11,7 @@
 // response cannot be one call. HttpRequest holds copied
 // path/headers/body; defaults GET, port 80, plain, path "/".
 // Custom headers are one block of "Name: value" lines separated
-// by \n (string literals have no \r escape; the client emits
-// CRLF itself). Pass auth as custom headers, e.g.
+// by \n (the client emits CRLF itself). Pass auth as custom headers, e.g.
 // "X-MBX-APIKEY: ...\n" or "Authorization: Bearer ...\n".
 //
 // Limits: no redirects, cookies, compression (no

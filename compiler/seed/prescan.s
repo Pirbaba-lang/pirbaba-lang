@@ -2385,6 +2385,8 @@ pa_noshadow:
     cmp $76,%rax; je do_builtin25; cmp $77,%rax; je do_builtin25
     cmp $91,%rax; je do_simd_ctor; cmp $92,%rax; je do_simd_ctor
     cmp $114,%rax; je do_string_slice
+    cmp $115,%rax; jb pa_no_wide; cmp $124,%rax; jbe do_builtin
+pa_no_wide:
     cmp $93,%rax; jb pa_no_langb; cmp $99,%rax; jbe do_lang_builtin
 pa_no_langb:
     cmp $63,%rax; je do_await_prefix
@@ -2955,6 +2957,15 @@ dfa_arr_ld: lea s_pop_rcx(%rip),%rsi; call emits
     lea s_cmpimm_rcx(%rip),%rsi; call emits; mov arr_len(%rip),%rax; call emitnum
     lea s_comma_rcx_nl(%rip),%rsi; call emits; lea s_jae_trap(%rip),%rsi; call emits
     lea s_mov_rcx_rax8(%rip),%rsi; call emits; jmp 9b
+str_emit_byte: # rcx byte, rbx count -> rbx+1 (R29 escapes)
+    test %rbx,%rbx; jz 1f; push %rcx; lea s_comma(%rip),%rsi; call emits; pop %rcx
+1:  mov %rcx,%rax; call emitnum; inc %rbx; ret
+str_hex_digit: # -> rax 0..15, advances pos, die on non-hex
+    mov pos(%rip),%rax; cmp endp(%rip),%rax; jae die; movzbq (%rax),%rax
+    cmp $48,%rax; jb 2f; cmp $57,%rax; ja 2f; sub $48,%rax; jmp 9f
+2:  cmp $97,%rax; jb 3f; cmp $102,%rax; ja 3f; sub $87,%rax; jmp 9f
+3:  cmp $65,%rax; jb die; cmp $70,%rax; ja die; sub $55,%rax
+9:  incq pos(%rip); ret
 parse_string:
     incq pos(%rip); incq strctr(%rip)
     lea s_section_ro(%rip),%rsi; call emits
@@ -2968,9 +2979,31 @@ parse_string:
     mov pos(%rip),%rax; cmp endp(%rip),%rax; jae die; movzbq (%rax),%rcx; incq pos(%rip)
     cmp $110,%rcx; jne 11f; mov $10,%rcx; jmp 2f
 11: cmp $116,%rcx; jne 12f; mov $9,%rcx; jmp 2f
-12: cmp $48,%rcx; jne 2f; xor %rcx,%rcx
-2:  test %rbx,%rbx; jz 21f; push %rcx; lea s_comma(%rip),%rsi; call emits; pop %rcx
-21: mov %rcx,%rax; call emitnum; inc %rbx; jmp 1b
+12: cmp $114,%rcx; jne 13f; mov $13,%rcx; jmp 2f
+13: cmp $48,%rcx; jne 14f; xor %rcx,%rcx; jmp 2f
+14: cmp $92,%rcx; je 2f; cmp $34,%rcx; je 2f; cmp $39,%rcx; je 2f
+    cmp $120,%rcx; je 30f; cmp $117,%rcx; je 40f; jmp die
+30: call str_hex_digit; shl $4,%rax; push %rax; call str_hex_digit; pop %rcx; add %rax,%rcx; jmp 2f
+40: mov pos(%rip),%rax; cmp endp(%rip),%rax; jae die; cmpb $123,(%rax); jne die; incq pos(%rip)
+    push %r12; push %r13; xor %r12,%r12; xor %r13,%r13
+41: mov pos(%rip),%rax; cmp endp(%rip),%rax; jae die; cmpb $125,(%rax); je 42f
+    call str_hex_digit; shl $4,%r12; add %rax,%r12; cmp $1114111,%r12; ja die; mov $1,%r13; jmp 41b
+42: incq pos(%rip); test %r13,%r13; jz die
+    cmp $55296,%r12; jb 43f; cmp $57343,%r12; jbe die
+43: cmp $128,%r12; jae 44f; mov %r12,%rcx; call str_emit_byte; jmp 49f
+44: cmp $2048,%r12; jae 45f
+    mov %r12,%rcx; shr $6,%rcx; add $192,%rcx; call str_emit_byte
+    mov %r12,%rcx; and $63,%rcx; add $128,%rcx; call str_emit_byte; jmp 49f
+45: cmp $65536,%r12; jae 46f
+    mov %r12,%rcx; shr $12,%rcx; add $224,%rcx; call str_emit_byte
+    mov %r12,%rcx; shr $6,%rcx; and $63,%rcx; add $128,%rcx; call str_emit_byte
+    mov %r12,%rcx; and $63,%rcx; add $128,%rcx; call str_emit_byte; jmp 49f
+46: mov %r12,%rcx; shr $18,%rcx; add $240,%rcx; call str_emit_byte
+    mov %r12,%rcx; shr $12,%rcx; and $63,%rcx; add $128,%rcx; call str_emit_byte
+    mov %r12,%rcx; shr $6,%rcx; and $63,%rcx; add $128,%rcx; call str_emit_byte
+    mov %r12,%rcx; and $63,%rcx; add $128,%rcx; call str_emit_byte
+49: pop %r13; pop %r12; jmp 1b
+2:  call str_emit_byte; jmp 1b
 9:  incq pos(%rip)
     test %rbx,%rbx; jnz 91f; lea s_zero_byte(%rip),%rsi; call emits; jmp 92f
 91: lea s_comma_zero(%rip),%rsi; call emits

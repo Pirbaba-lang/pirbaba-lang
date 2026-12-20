@@ -4223,6 +4223,7 @@ unsafe fn parse_ident_atom(g: i64) -> i64 {
   let r: i64 = parse_ident_atom_inner(g);
   fdest_pop_restore(g);
   if load64(g, 376) == 1 { store64(g, 367, 1); }
+  store64(g, 376, 0);
   return r;
 }
 unsafe fn op_prec_at(g: i64, pos: i64) -> i64 {

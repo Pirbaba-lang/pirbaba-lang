@@ -1,0 +1,18 @@
+// C4: cast::<i64> must truncate a call-derived f64, and the outer
+// cast::<f64> result must land in q (not the stale untruncated xmm0).
+use std;
+fn parse_num(x: f64) -> f64 { return x; }
+fn main() -> i64 {
+  let mut v: f64 = parse_num(10.0);
+  let d: f64 = parse_num(3.0);
+  let q: f64 = cast::<f64>(cast::<i64>(v / d));
+  if cast::<i64>(q * 1000.0) != 3000 { return 1; }
+  v = v - q * d;
+  if cast::<i64>(v * 1000.0) != 1000 { return 2; }
+  if cast::<i64>(parse_num(0.0 - 3.7)) != 0 - 3 { return 3; }
+  let a: f64 = parse_num(1.5);
+  if a + cast::<f64>(2) != 3.5 { return 4; }
+  let w: f64 = v;
+  if cast::<i64>(w * 1000.0) != 1000 { return 5; }
+  return 42;
+}

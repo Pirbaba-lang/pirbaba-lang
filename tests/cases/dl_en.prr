@@ -20,6 +20,16 @@ fn main() -> i64 {
   let add: i64 = dl_sym(lib, "pir_dl_add");
   let sum3: i64 = dl_sym(lib, "pir_dl_sum3");
   let first: i64 = dl_sym(lib, "pir_dl_first_byte");
+  let sum4: i64 = dl_sym(lib, "pir_dl_sum4");
+  let sum5: i64 = dl_sym(lib, "pir_dl_sum5");
+  let sum6: i64 = dl_sym(lib, "pir_dl_sum6");
+  let sum7: i64 = dl_sym(lib, "pir_dl_sum7");
+  let sum8: i64 = dl_sym(lib, "pir_dl_sum8");
+  if sum4 == 0 { return 23; }
+  if sum5 == 0 { return 24; }
+  if sum6 == 0 { return 25; }
+  if sum7 == 0 { return 26; }
+  if sum8 == 0 { return 27; }
   if add == 0 { return 7; }
   if sum3 == 0 { return 8; }
   if first == 0 { return 9; }
@@ -32,6 +42,14 @@ fn main() -> i64 {
     if dl_call2(add, 20, 22) != 42 { return 14; }
     if dl_call3(sum3, 10, 20, 12) != 42 { return 15; }
     if dl_call1(first, str_ptr("Z")) != 90 { return 16; }
+    // R28: wide calls, weighted fixture proves arg order incl.
+    // stack args 7/8 (PCRE2 compile/match shape)
+    if dl_call4(sum4, 1, 2, 3, 4) != 30 { return 28; }
+    if dl_call5(sum5, 1, 2, 3, 4, 5) != 55 { return 29; }
+    if dl_call6(sum6, 1, 2, 3, 4, 5, 6) != 91 { return 30; }
+    if dl_call7(sum7, 1, 2, 3, 4, 5, 6, 7) != 140 { return 31; }
+    if dl_call8(sum8, 1, 2, 3, 4, 5, 6, 7, 8) != 204 { return 32; }
+    if call_ptr8(sum8, 8, 7, 6, 5, 4, 3, 2, 1) != 120 { return 33; }
   }
   // libc itself through dlopen, known symbol
   let libc: i64 = dl_open_flags("libc.so.6", dl_rtld_now() + dl_rtld_local());

@@ -2637,6 +2637,20 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("call_ptr"), str_ptr("thikana_dako"), str_ptr("ঠিকানা_ডাকো")) == 1 { return 18; }
   if kw_is(g, off, ln, str_ptr("call_ptr2"), str_ptr("thikana_dako2"), str_ptr("ঠিকানা_ডাকো২")) == 1 { return 57; }
   if kw_is(g, off, ln, str_ptr("call_ptr3"), str_ptr("thikana_dako3"), str_ptr("ঠিকানা_ডাকো৩")) == 1 { return 60; }
+  // R28: wide indirect calls. call_ptr4..8 take sym + 4..8 i64
+  // words (SysV rdi/rsi/rdx/rcx/r8/r9 + stack args 7/8).
+  // dl_call4..8 are compiler builtins, not std fns: a std wrapper
+  // would need 7..9 params, over the 6-argument-word fn cap.
+  if kw_is(g, off, ln, str_ptr("call_ptr4"), str_ptr("thikana_dako4"), str_ptr("ঠিকানা_ডাকো৪")) == 1 { return 64; }
+  if kw_is(g, off, ln, str_ptr("call_ptr5"), str_ptr("thikana_dako5"), str_ptr("ঠিকানা_ডাকো৫")) == 1 { return 65; }
+  if kw_is(g, off, ln, str_ptr("call_ptr6"), str_ptr("thikana_dako6"), str_ptr("ঠিকানা_ডাকো৬")) == 1 { return 66; }
+  if kw_is(g, off, ln, str_ptr("call_ptr7"), str_ptr("thikana_dako7"), str_ptr("ঠিকানা_ডাকো৭")) == 1 { return 67; }
+  if kw_is(g, off, ln, str_ptr("call_ptr8"), str_ptr("thikana_dako8"), str_ptr("ঠিকানা_ডাকো৮")) == 1 { return 68; }
+  if kw_is(g, off, ln, str_ptr("dl_call6"), str_ptr("dl_dak6"), str_ptr("লাইব্রেরি_ডাক৬")) == 1 { return 69; }
+  if kw_is(g, off, ln, str_ptr("dl_call7"), str_ptr("dl_dak7"), str_ptr("লাইব্রেরি_ডাক৭")) == 1 { return 70; }
+  if kw_is(g, off, ln, str_ptr("dl_call8"), str_ptr("dl_dak8"), str_ptr("লাইব্রেরি_ডাক৮")) == 1 { return 71; }
+  if kw_is(g, off, ln, str_ptr("dl_call4"), str_ptr("dl_dak4"), str_ptr("লাইব্রেরি_ডাক৪")) == 1 { return 72; }
+  if kw_is(g, off, ln, str_ptr("dl_call5"), str_ptr("dl_dak5"), str_ptr("লাইব্রেরি_ডাক৫")) == 1 { return 73; }
   if kw_is(g, off, ln, str_ptr("fn_code"), str_ptr("kaj_code"), str_ptr("কাজ_কোড")) == 1 { return 58; }
   if kw_is(g, off, ln, str_ptr("fn_env"), str_ptr("kaj_poribesh"), str_ptr("কাজ_পরিবেশ")) == 1 { return 59; }
   if kw_is(g, off, ln, str_ptr("cpu_pause"), str_ptr("cpu_bishram"), str_ptr("সিপিইউ_বিশ্রাম")) == 1 { return 19; }
@@ -3741,6 +3755,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 11 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id == 57 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id == 60 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
+  if id >= 64 { if id <= 73 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } } }
   if id == 18 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id == 22 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id == 10 {
@@ -3788,6 +3803,9 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 22 { n = 3; }
   if id == 57 { n = 3; }
   if id == 60 { n = 4; }
+  if id >= 64 { if id <= 68 { n = id - 59; } }
+  if id >= 69 { if id <= 71 { n = id - 62; } }
+  if id >= 72 { if id <= 73 { n = id - 67; } }
   if id == 2 { } if id == 3 { } if id == 4 { } if id == 5 { } if id == 9 { }
   if id >= 2 { if id <= 5 { } }
   let mut direct_ok: i64 = 0;
@@ -4228,12 +4246,32 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n call *%rcx\n mov %rbp,%rsp\n pop %rbp\n"));
     emit_xmm_restore(g);
   }
+  if id >= 64 { if id <= 73 {
+    // R28 wide call: sym in rax, args rdi/rsi/rdx/rcx/r8/r9,
+    // 7th/8th args on the stack at (%rsp)/8(%rsp) after the
+    // SysV alignment (sub $16 keeps rsp % 16 == 0 at call).
+    let mut arity: i64 = id - 60;
+    if id >= 69 { arity = id - 63; }
+    if id >= 72 { arity = id - 68; }
+    if arity == 8 { es(g, str_ptr(" pop %r11\n")); }
+    if arity >= 7 { es(g, str_ptr(" pop %r10\n")); }
+    if arity >= 6 { es(g, str_ptr(" pop %r9\n")); }
+    if arity >= 5 { es(g, str_ptr(" pop %r8\n")); }
+    es(g, str_ptr(" pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n pop %rax\n"));
+    emit_xmm_spill(g);
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n"));
+    if arity >= 7 { es(g, str_ptr(" sub $16,%rsp\n mov %r10,(%rsp)\n")); }
+    if arity == 8 { es(g, str_ptr(" mov %r11,8(%rsp)\n")); }
+    es(g, str_ptr(" call *%rax\n mov %rbp,%rsp\n pop %rbp\n"));
+    emit_xmm_restore(g);
+  } }
   if id == 21 { es(g, str_ptr(" pop %rcx\n mov %rcx,%rax\n lea __runtime_cells(%rip),%rcx\n lea (%rcx,%rax,8),%rax\n")); }
   if id == 22 { es(g, str_ptr(" pop %r9\n pop %rsi\n pop %r8\n mov $2952960,%rdi\n lea 56(%r8),%r10\n xor %rdx,%rdx\n mov $56,%rax\n syscall\n test %rax,%rax\n jne 1f\n mov %r8,%rdi\n call *%r9\n mov $60,%rax\n xor %rdi,%rdi\n syscall\n1:\n")); }
   if id == 11 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 18 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 57 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 60 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
+  if id >= 64 { if id <= 73 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } } }
   if id == 22 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 9 {
     es(g, str_ptr(" pop %rcx\n pop %rsi\n pop %rdi\n"));
@@ -4267,6 +4305,7 @@ unsafe fn parse_builtin(g: i64, id: i64) -> i64 {
   let r: i64 = parse_builtin_inner(g, id);
   fdest_pop_restore(g);
   if load64(g, 376) == 1 { store64(g, 367, 1); }
+  store64(g, 376, 0);
   return r;
 }
 // thread_spawn(worker, arg): safe form, Send/Sync checked.
@@ -4376,6 +4415,25 @@ unsafe fn emit_memcpy_const(g: i64, k: i64) -> i64 {
   es(g, str_ptr("(%rdi)\n"));
   return 0;
 }
+// R29: string escapes \n \t \r \0 \\ \" \' \xHH \u{...}.
+// Unknown escapes are a compile error (they used to silently
+// drop the backslash, so "\r\n" sent the bytes r, LF).
+unsafe fn str_emit_byte(g: i64, n: i64, c: i64) -> i64 {
+  if n > 0 { ec(g, 44); }
+  en(g, c);
+  return n + 1;
+}
+unsafe fn str_hex_digit(g: i64) -> i64 {
+  if load64(g, 0) >= load64(g, 1) { die(g); }
+  let h: i64 = load8(load64(g, 2), load64(g, 0));
+  let mut d: i64 = 0 - 1;
+  if h >= 48 { if h <= 57 { d = h - 48; } }
+  if h >= 97 { if h <= 102 { d = h - 87; } }
+  if h >= 65 { if h <= 70 { d = h - 55; } }
+  if d < 0 { die(g); }
+  store64(g, 0, load64(g, 0) + 1);
+  return d;
+}
 unsafe fn parse_string(g: i64) -> i64 {
   store64(g, 0, load64(g, 0) + 1);
   store64(g, 11, load64(g, 11) + 1);
@@ -4392,16 +4450,64 @@ unsafe fn parse_string(g: i64) -> i64 {
     if c == 10 { die(g); }
     if go == 1 {
       store64(g, 0, load64(g, 0) + 1);
+      if c != 92 { n = str_emit_byte(g, n, c); }
       if c == 92 {
+        if load64(g, 0) >= load64(g, 1) { die(g); }
         c = load8(load64(g, 2), load64(g, 0));
         store64(g, 0, load64(g, 0) + 1);
-        if c == 110 { c = 10; }
-        if c == 116 { c = 9; }
-        if c == 48 { c = 0; }
+        let mut done: i64 = 0;
+        if c == 110 { n = str_emit_byte(g, n, 10); done = 1; }
+        if c == 116 { n = str_emit_byte(g, n, 9); done = 1; }
+        if c == 114 { n = str_emit_byte(g, n, 13); done = 1; }
+        if c == 48 { n = str_emit_byte(g, n, 0); done = 1; }
+        if c == 92 { n = str_emit_byte(g, n, 92); done = 1; }
+        if c == 34 { n = str_emit_byte(g, n, 34); done = 1; }
+        if c == 39 { n = str_emit_byte(g, n, 39); done = 1; }
+        if c == 120 {
+          let hi: i64 = str_hex_digit(g);
+          let lo: i64 = str_hex_digit(g);
+          n = str_emit_byte(g, n, hi * 16 + lo);
+          done = 1;
+        }
+        if c == 117 {
+          expect_c(g, 123);
+          let mut v: i64 = 0;
+          let mut any: i64 = 0;
+          let mut ugo: i64 = 1;
+          while ugo == 1 {
+            ugo = 0;
+            if load64(g, 0) < load64(g, 1) {
+              if load8(load64(g, 2), load64(g, 0)) != 125 {
+                v = v * 16 + str_hex_digit(g);
+                if v > 1114111 { die(g); }
+                any = 1;
+                ugo = 1;
+              }
+            }
+          }
+          if any == 0 { die(g); }
+          expect_c(g, 125);
+          if v >= 55296 { if v <= 57343 { die(g); } }
+          if v < 128 { n = str_emit_byte(g, n, v); }
+          if v >= 128 { if v < 2048 {
+            n = str_emit_byte(g, n, 192 + v / 64);
+            n = str_emit_byte(g, n, 128 + v % 64);
+          } }
+          if v >= 2048 { if v < 65536 {
+            n = str_emit_byte(g, n, 224 + v / 4096);
+            n = str_emit_byte(g, n, 128 + v / 64 % 64);
+            n = str_emit_byte(g, n, 128 + v % 64);
+          } }
+          if v >= 65536 {
+            n = str_emit_byte(g, n, 240 + v / 262144);
+            n = str_emit_byte(g, n, 128 + v / 4096 % 64);
+            n = str_emit_byte(g, n, 128 + v / 64 % 64);
+            n = str_emit_byte(g, n, 128 + v % 64);
+          }
+          done = 1;
+        }
+        if done == 0 { die(g); }
       }
-      if n > 0 { ec(g, 44); }
-      en(g, c);
-      n = n + 1;
     }
   }
   store64(g, 0, load64(g, 0) + 1);

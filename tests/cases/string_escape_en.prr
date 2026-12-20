@@ -1,0 +1,24 @@
+// R29: string escapes \n \t \r \0 \\ \" \' \xHH \u{...}
+fn main() -> i64 {
+  let s: &str = "a\r\n\t\0\\\"\'\x41\xff\u{42}\u{e9}\u{1F600}";
+  if s.len() != 17 { return 1; }
+  unsafe {
+    if load8(str_ptr(s), 1) != 13 { return 2; }
+    if load8(str_ptr(s), 2) != 10 { return 3; }
+    if load8(str_ptr(s), 3) != 9 { return 4; }
+    if load8(str_ptr(s), 4) != 0 { return 5; }
+    if load8(str_ptr(s), 5) != 92 { return 6; }
+    if load8(str_ptr(s), 6) != 34 { return 7; }
+    if load8(str_ptr(s), 7) != 39 { return 8; }
+    if load8(str_ptr(s), 8) != 65 { return 9; }
+    if load8(str_ptr(s), 9) != 255 { return 10; }
+    if load8(str_ptr(s), 10) != 66 { return 11; }
+    if load8(str_ptr(s), 11) != 195 { return 12; }
+    if load8(str_ptr(s), 12) != 169 { return 13; }
+    if load8(str_ptr(s), 13) != 240 { return 14; }
+    if load8(str_ptr(s), 16) != 128 { return 15; }
+  }
+  let req: &str = "GET / HTTP/1.0\r\n\r\n";
+  if req.len() != 18 { return 16; }
+  return 42;
+}

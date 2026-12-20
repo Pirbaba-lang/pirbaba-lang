@@ -1752,7 +1752,8 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     cmpq $52,-8(%rbp); je bi_preserve
     cmpq $108,-8(%rbp); je bi_preserve
     cmpq $111,-8(%rbp); je bi_preserve
-    cmpq $56,-8(%rbp); jne 201f
+    cmpq $115,-8(%rbp); jb 203f; cmpq $124,-8(%rbp); jbe bi_preserve
+203: cmpq $56,-8(%rbp); jne 201f
 bi_preserve:
     cmpq $4,regcount(%rip); jbe 202f
     lea s_push_r10(%rip),%rsi; call emits
@@ -1764,6 +1765,14 @@ bi_preserve:
     cmpq $29,-8(%rbp); je bi_arg
     # arg count: syscall 4, load 2, store 3
     movq $2,-16(%rbp)
+    cmpq $115,-8(%rbp); jb 204f; cmpq $124,-8(%rbp); ja 204f
+    # R28 wide call_ptr4..8 / dl_call4..8: sym + arity words
+    mov -8(%rbp),%rax
+    cmp $119,%rax; ja 205f; sub $110,%rax; jmp 206f
+205: cmp $122,%rax; ja 207f; sub $113,%rax; jmp 206f
+207: sub $118,%rax
+206: mov %rax,-16(%rbp); jmp 2f
+204:
     cmpq $24,-8(%rbp); jne 1f; movq $4,-16(%rbp); jmp 2f
 1:  cmpq $45,-8(%rbp); jne 12f; movq $7,-16(%rbp); jmp 2f
 12: cmpq $49,-8(%rbp); jne 13f; movq $4,-16(%rbp); jmp 2f
@@ -2118,7 +2127,18 @@ bi_tail_idx:
     lea s_bi_call_ptr3_pops(%rip),%rsi; call emits
     call emit_xmm_spill; lea s_call_rcx(%rip),%rsi; call emits; call emit_xmm_restore
     jmp bi_restore
-791: cmpq $55,-8(%rbp); jne 80f
+791: cmpq $115,-8(%rbp); jb 793f; cmpq $124,-8(%rbp); ja 793f
+    cmpq $9,-16(%rbp); jne 794f; lea s_bi_wide_r11(%rip),%rsi; call emits
+794: cmpq $8,-16(%rbp); jb 795f; lea s_bi_wide_r10(%rip),%rsi; call emits
+795: cmpq $7,-16(%rbp); jb 796f; lea s_bi_wide_r9(%rip),%rsi; call emits
+796: cmpq $6,-16(%rbp); jb 797f; lea s_bi_wide_r8(%rip),%rsi; call emits
+797: lea s_bi_wide_base(%rip),%rsi; call emits
+    call emit_xmm_spill; lea s_bi_wide_pre(%rip),%rsi; call emits
+    cmpq $8,-16(%rbp); jb 798f; lea s_bi_wide_stack(%rip),%rsi; call emits
+    cmpq $9,-16(%rbp); jne 798f; lea s_bi_wide_stack8(%rip),%rsi; call emits
+798: lea s_bi_wide_call(%rip),%rsi; call emits; call emit_xmm_restore
+    jmp bi_restore
+793: cmpq $55,-8(%rbp); jne 80f
     lea s_pop_rcx(%rip),%rsi; call emits; lea s_mov_rcx_rax(%rip),%rsi; call emits
     lea s_bi_runtime_cell(%rip),%rsi; call emits; jmp 9f
 80: cmpq $56,-8(%rbp); jne 81f; lea s_bi_clone(%rip),%rsi; call emits; jmp bi_restore

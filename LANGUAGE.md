@@ -23,7 +23,9 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
  mixed (`4২`). Range: `0 ..= 9223372036854775807` (i64 max). A literal
  outside the range is a compile error in all three languages
  . Write i64 min as `0 - 9223372036854775807 - 1`.
-- String literals `"..."` with escapes `\n \t \0 \\ \"`; type `&str`
+- String literals `"..."` with escapes `\n \t \r \0 \\ \" \'`,
+ `\xHH` (one byte) and `\u{...}` (UTF-8 encoded scalar);
+ unknown/invalid escapes are a compile error; type `&str`
  (fat pointer ptr+len, byte length via `.len()`).
 - Comments: `//` line and `/* ... */` block.
 - Every keyword has three spellings, freely mixable in one file:
@@ -704,8 +706,7 @@ path/headers/body/port/post/tls, `http_execute(req, host,
 resp)`, `http_get`/`https_get` convenience; plain TCP
 (dotted-quad or DNS A) or HTTPS over verified `TlsClient`
 (system CA + hostname; host should be a DNS name). Custom
-headers are `\n`-separated lines (literals have no `\r`
-escape; the client emits CRLF) — auth goes there
+headers are `\n`-separated lines (the client emits CRLF) — auth goes there
 (`X-MBX-APIKEY:`, `Authorization:`). Responses: status,
 case-insensitive first-match header lookup, body;
 Content-Length and chunked decoding, interim 1xx skipped,
@@ -1165,9 +1166,14 @@ checked at cleanup-generation point, not the panic point.
  String)` (Bangla `লাইব্রেরি_খোলো`/`লাইব্রেরি_চিহ্ন`/
  `লাইব্রেরি_বন্ধ`/`লাইব্রেরি_ভুল_লেখো`, Banglish `dl_kholo`/
  `dl_chinno`/`dl_bondho`/`dl_bhul_lekho`) over libc
- dlopen/dlsym/dlclose/dlerror, plus unsafe `dl_call0..3`
- (`লাইব্রেরি_ডাক০..৩`/`dl_dak0..3`) passing i64 words in
- rdi/rsi/rdx and returning rax. This requires a dynamically
+ dlopen/dlsym/dlclose/dlerror, plus unsafe `dl_call0..8`
+ (`লাইব্রেরি_ডাক০..৮`/`dl_dak0..8`) passing i64 words in
+ rdi/rsi/rdx/rcx/r8/r9 with arguments 7-8 on the stack
+ (SysV, rsp % 16 == 0 before `call`) and returning rax.
+ `dl_call4..8` (and the raw `call_ptr4..8` /
+ `ঠিকানা_ডাকো৪..৮` / `thikana_dako4..8`) are compiler
+ builtins, not std wrappers: a wrapper would need 7-9
+ parameters, over the 6-argument-word cap. This requires a dynamically
  linked binary: the extern declarations route the build
  through `cc` (PIE, PT_INTERP, libc at runtime). The default
  static build has no dynamic loader and cannot dlopen, which
@@ -1178,13 +1184,13 @@ checked at cleanup-generation point, not the panic point.
  failure with the message in `dl_error_into`; paths/names
  are copied NUL-terminated, so runtime String paths work.
  Limits: `dl_call*` is integer/pointer words only — no float
- args/returns (xmm untouched), no struct-by-value, at most 3
+ args/returns (xmm untouched), no struct-by-value, at most 8
  arguments, narrow returns not extended, wrong signature is
  UB like a bad C cast, `dl_close` invalidates its symbols
- and is explicit (no Drop). For wide signatures (e.g.
- libpcre2-8 compile/match, 8 arguments) declare `extern
- "C"` functions and link directly (`--link -lpcre2-8`); use
- dl where runtime-optional loading is the point. Do not
+ and is explicit (no Drop). Wide signatures up to 8 words
+ (e.g. libpcre2-8 compile/match) work through `dl_call6..8`;
+ beyond that, declare `extern "C"` functions and link
+ directly (`--link -lpcre2-8`). Do not
  redeclare `extern "C" dlopen` etc. alongside `use dl;`.
 
 ## 9. Targets and CLI

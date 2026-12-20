@@ -17,6 +17,16 @@ kaj mul() -> songkhya {
   dhoro add: songkhya = dl_chinno(lib, "pir_dl_add");
   dhoro sum3: songkhya = dl_chinno(lib, "pir_dl_sum3");
   dhoro first: songkhya = dl_chinno(lib, "pir_dl_first_byte");
+  dhoro sum4: songkhya = dl_chinno(lib, "pir_dl_sum4");
+  dhoro sum5: songkhya = dl_chinno(lib, "pir_dl_sum5");
+  dhoro sum6: songkhya = dl_chinno(lib, "pir_dl_sum6");
+  dhoro sum7: songkhya = dl_chinno(lib, "pir_dl_sum7");
+  dhoro sum8: songkhya = dl_chinno(lib, "pir_dl_sum8");
+  jodi sum4 == 0 { ferot 23; }
+  jodi sum5 == 0 { ferot 24; }
+  jodi sum6 == 0 { ferot 25; }
+  jodi sum7 == 0 { ferot 26; }
+  jodi sum8 == 0 { ferot 27; }
   jodi add == 0 { ferot 7; }
   jodi sum3 == 0 { ferot 8; }
   jodi first == 0 { ferot 9; }
@@ -28,6 +38,12 @@ kaj mul() -> songkhya {
     jodi dl_dak2(add, 20, 22) != 42 { ferot 14; }
     jodi dl_dak3(sum3, 10, 20, 12) != 42 { ferot 15; }
     jodi dl_dak1(first, lekha_thikana("Z")) != 90 { ferot 16; }
+    jodi dl_dak4(sum4, 1, 2, 3, 4) != 30 { ferot 28; }
+    jodi dl_dak5(sum5, 1, 2, 3, 4, 5) != 55 { ferot 29; }
+    jodi dl_dak6(sum6, 1, 2, 3, 4, 5, 6) != 91 { ferot 30; }
+    jodi dl_dak7(sum7, 1, 2, 3, 4, 5, 6, 7) != 140 { ferot 31; }
+    jodi dl_dak8(sum8, 1, 2, 3, 4, 5, 6, 7, 8) != 204 { ferot 32; }
+    jodi thikana_dako8(sum8, 8, 7, 6, 5, 4, 3, 2, 1) != 120 { ferot 33; }
   }
   dhoro libc: songkhya = dl_kholo_potaka("libc.so.6", dl_ekhoni() + dl_sthanio());
   jodi libc == 0 { ferot 17; }

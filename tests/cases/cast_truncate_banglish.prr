@@ -1,0 +1,16 @@
+byabohar std;
+kaj songkhya_poro(x: doshomik64) -> doshomik64 { ferot x; }
+kaj mul() -> songkhya {
+  dhoro bodlano v: doshomik64 = songkhya_poro(10.0);
+  dhoro d: doshomik64 = songkhya_poro(3.0);
+  dhoro q: doshomik64 = rupantor::<doshomik64>(rupantor::<songkhya>(v / d));
+  jodi rupantor::<songkhya>(q * 1000.0) != 3000 { ferot 1; }
+  v = v - q * d;
+  jodi rupantor::<songkhya>(v * 1000.0) != 1000 { ferot 2; }
+  jodi rupantor::<songkhya>(songkhya_poro(0.0 - 3.7)) != 0 - 3 { ferot 3; }
+  dhoro a: doshomik64 = songkhya_poro(1.5);
+  jodi a + rupantor::<doshomik64>(2) != 3.5 { ferot 4; }
+  dhoro w: doshomik64 = v;
+  jodi rupantor::<songkhya>(w * 1000.0) != 1000 { ferot 5; }
+  ferot 42;
+}

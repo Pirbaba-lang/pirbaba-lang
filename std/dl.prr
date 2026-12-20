@@ -27,19 +27,22 @@ use string;
 // dl_open_self() is dlopen(NULL, RTLD_NOW): symbols of the main
 // program and its already-loaded libraries.
 //
-// Calling a looked-up symbol: dl_call0..dl_call3 are unsafe
-// and pass i64 words in SysV integer registers (rdi/rsi/rdx),
-// so pointer arguments travel as i64 addresses (str_ptr(s),
+// Calling a looked-up symbol: dl_call0..dl_call8 are unsafe
+// and pass i64 words in SysV integer registers
+// (rdi/rsi/rdx/rcx/r8/r9, arguments 7-8 on the stack), so
+// pointer arguments travel as i64 addresses (str_ptr(s),
 // ref_addr(&x), std_alloc results). The return word is rax:
-// integer/pointer returns only. Limits, honestly: no float
-// arguments or returns (xmm registers are not set/read), no
-// struct-by-value, at most 3 arguments, narrow-integer returns
-// are not sign/zero extended for you, and a wrong signature
-// is undefined behaviour exactly like a bad C cast. For a
-// library with wide signatures (e.g. libpcre2-8, whose
-// compile/match take 8 arguments) declare the functions with
-// extern "C" and link the library directly (--link -lpcre2-8);
-// use dl only where runtime-optional loading is the point.
+// integer/pointer returns only. dl_call0..3 are std wrappers
+// below; dl_call4..8 are compiler builtins (both compilers,
+// লাইব্রেরি_ডাক৪..৮ / dl_dak4..8), because a std wrapper would
+// need 7-9 parameters, over the 6-argument-word cap. Limits,
+// honestly: no float arguments or returns (xmm registers are
+// not set/read), no struct-by-value, at most 8 arguments,
+// narrow-integer returns are not sign/zero extended for you,
+// and a wrong signature is undefined behaviour exactly like a
+// bad C cast. Wide signatures up to 8 words (e.g. libpcre2-8
+// compile/match) work through dl_call6..8; beyond that,
+// declare extern "C" functions and link directly.
 // Do not redeclare extern "C" dlopen/dlsym/dlclose/dlerror in
 // a program that uses this module (duplicate import).
 // dl_close invalidates every symbol from that handle; there

@@ -1,0 +1,12 @@
+// R29: lekha escape \n \t \r \0 \\ \" \' \xHH \u{...}
+kaj mul() -> songkhya {
+  dhoro s: &lekha = "a\r\n\t\0\\\"\'\x41\xff\u{42}\u{e9}\u{1F600}";
+  jodi s.doirgho() != 17 { ferot 1; }
+  onirapod {
+    jodi poro8(lekha_thikana(s), 1) != 13 { ferot 2; }
+    jodi poro8(lekha_thikana(s), 8) != 65 { ferot 9; }
+    jodi poro8(lekha_thikana(s), 11) != 195 { ferot 12; }
+    jodi poro8(lekha_thikana(s), 13) != 240 { ferot 14; }
+  }
+  ferot 42;
+}
