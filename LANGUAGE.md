@@ -1243,7 +1243,17 @@ checked at cleanup-generation point, not the panic point.
  `call_ptr(p, args...)` (`thikana_dako`/`ঠিকানা_ডাকো`)
  calls through a fn pointer (Win64/SysV/AAPCS by target;
  Wasm rejected); a bare extern name loads its import slot.
- Examples: `tests/target_extern_{en,bn,banglish}.prr`,
+ `call_ptr` argument order is pinned by weighted-argument
+ regression tests (the fn-pointer word does not shift arg1;
+ stack arguments included). Fn cap is 512 per subset program
+ (was 64; Wasm per-fn code buffer 32 KiB, overflow is a clean
+ reject). `mod`/`use` (all spellings) work in the subset: the
+ native module splicer runs before the subset prescan, so
+ sibling/nested/vendor files splice with dedup by dev+inode
+ (cycles once, depth <= 16, expanded source <= 4 MiB, per-file
+ <= 1 MiB; `use x as y;` alias renames are not applied in
+ subset targets). Examples: `tests/target_extern_{en,bn,banglish}.prr`,
+ `tests/target_callptr_{en,bn,banglish}.prr`,
  `tests/target_plat_{en,bn,banglish,wasm}.prr`,
  `tests/target_window_en.prr` (user32 window sequence),
  `tests/target_window_macos.prr` (AppKit via objc_msgSend) —

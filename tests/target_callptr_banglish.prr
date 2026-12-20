@@ -1,0 +1,11 @@
+bahir "user32.dll" {
+  kaj FakeSeven(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya;
+}
+kaj w6(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya) -> songkhya {
+  ferot a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
+}
+kaj mul() -> songkhya {
+  dhoro r: songkhya = thikana_dako(w6, 1, 2, 3, 4, 5, 6);
+  jodi r != 91 { ferot 7; }
+  ferot thikana_dako(FakeSeven, 1, 2, 3, 4, 5, 6, 7) + 14;
+}

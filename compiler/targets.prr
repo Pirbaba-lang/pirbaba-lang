@@ -7,8 +7,9 @@
 // backend_compile_lib: same subset, no main required; every top-level
 // fn exported by source name (ARM64 .globl alias, Wasm export, PE32+
 // DLL export directory + DllMain, Mach-O dylib export trie). State
-// slot 6 = lib flag; slots 40.. = sorted fn indices, 120.. = PE name
-// string offsets, 30 = Mach-O code offset (for trie addresses).
+// slot 6 = lib flag; slots 40/41 = sorted fn indices / PE name
+// string offset arrays (base+61.4M), 42 = Wasm fn-body phase,
+// 30 = Mach-O code offset (for trie addresses).
 // Compiler-unblock: PE/Mach-O extern imports in the subset:
 //   extern "user32.dll" { fn CreateWindowExW(a: i64, ...) -> i64; }
 //   bahir/বাহির spellings too. Library string names the DLL/dylib
@@ -32,12 +33,19 @@
 // &local address (x86/ARM; Wasm locals are not addressable).
 // String table slot 33 (entry0 = count), buffer table slot 35.
 // Fixup labels 7000+i string, 8000+i buffer.
+// Fn cap 512 (was 64; fixup label ranges 2000/3000/4000+fidx are
+// 1000 wide, sorted-export arrays live at base+61.4M via slots
+// 40/41, Wasm per-fn code buffer 32KiB at slot 16, overflow dies).
+// mod/use: native module splicer runs before prescan (see
+// be_compile), so multi-file subset programs work on all targets;
+// expanded source cap 4MiB, per-file 1MiB, alias rename not applied.
 unsafe fn be_die(b: i64) -> i64 {
   let e: i64 = cli_eprint(str_ptr("error: target backend subset: unsupported syntax or name\nBN: লক্ষ্য ব্যাকএন্ড উপসেট: অসমর্থিত সিনট্যাক্স বা নাম\nBanglish: lokkho backend subset: osomorthito syntax ba nam\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 1;
 }
 unsafe fn be_c(b: i64, c: i64) -> i64 {
+  if load64(b, 42) == 1 { if load64(b, 4) >= 32768 { be_die(b); } }
   store8(load64(b, 3), load64(b, 4), c);
   store64(b, 4, load64(b, 4) + 1);
   return 0;
@@ -779,7 +787,7 @@ unsafe fn be_prescan(b: i64) -> i64 {
       if be_find_extern(b, noff, nln) >= 0 { be_die(b); }
       if be_find_buffer(b, noff, nln) >= 0 { be_die(b); }
       store64(b, 7, load64(b, 7) + 1);
-      if load64(b, 7) > 64 { be_die(b); }
+      if load64(b, 7) > 512 { be_die(b); }
       }
     }
   }
@@ -1026,7 +1034,7 @@ unsafe fn be_extern_call(b: i64, eidx: i64, n: i64) -> i64 {
   be_c(b, 76); be_c(b, 137); be_c(b, 148); be_c(b, 36); be_x32(b, frame - 8);
   let mut i: i64 = nreg;
   while i < n {
-    be_c(b, 73); be_c(b, 139); be_c(b, 130); be_x32(b, (n - 1 - i + extra) * 8);
+    be_c(b, 73); be_c(b, 139); be_c(b, 130); be_x32(b, (n - 1 - i) * 8);
     be_c(b, 72); be_c(b, 137); be_c(b, 132); be_c(b, 36);
     let mut dest: i64 = (i - nreg) * 8;
     if load64(b, 5) == 2 { dest = dest + 32; }
@@ -1053,7 +1061,7 @@ unsafe fn be_extern_call(b: i64, eidx: i64, n: i64) -> i64 {
         if r == 4 { be_c(b, 77); be_c(b, 139); be_c(b, 130); }
         if r == 5 { be_c(b, 77); be_c(b, 139); be_c(b, 138); }
       }
-      be_x32(b, (n - 1 - r + extra) * 8);
+      be_x32(b, (n - 1 - r) * 8);
       r = r + 1;
     }
   }
@@ -1166,7 +1174,7 @@ unsafe fn be_arm_extern_call(b: i64, eidx: i64, n: i64) -> i64 {
   let mut i: i64 = 8;
   while i < n {
     be_s(b, str_ptr(" ldr x10, [x9, #"));
-    be_n(b, (n - 1 - i + extra) * 16);
+    be_n(b, (n - 1 - i) * 16);
     be_s(b, str_ptr("]\n str x10, [sp, #"));
     be_n(b, (i - 8) * 8);
     be_s(b, str_ptr("]\n"));
@@ -1178,7 +1186,7 @@ unsafe fn be_arm_extern_call(b: i64, eidx: i64, n: i64) -> i64 {
       be_s(b, str_ptr(" ldr x"));
       be_n(b, r);
       be_s(b, str_ptr(", [x9, #"));
-      be_n(b, (n - 1 - r + extra) * 16);
+      be_n(b, (n - 1 - r) * 16);
       be_s(b, str_ptr("]\n"));
     }
     r = r + 1;
@@ -1773,7 +1781,8 @@ unsafe fn be_parse_fn(b: i64) -> i64 {
     }
   }
   if load64(b, 5) == 1 {
-    store64(b, 3, load64(b, 16) + fidx * 262144);
+    store64(b, 3, load64(b, 16) + fidx * 32768);
+    store64(b, 42, 1);
     store64(b, 4, 0);
   }
   if be_x86(b) == 1 {
@@ -1808,7 +1817,8 @@ unsafe fn be_parse_fn(b: i64) -> i64 {
     be_const(b, 0);
     be_c(b, 11);
     store64(load64(b, 17) + fidx * 8, 0, load64(b, 4));
-    store64(load64(b, 17) + 512 + fidx * 8, 0, load64(b, 18));
+    store64(load64(b, 17) + 4096 + fidx * 8, 0, load64(b, 18));
+    store64(b, 42, 0);
   }
   return 0;
 }
@@ -1906,7 +1916,10 @@ unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
       i = i + 1;
     }
   }
-  be_section(b, 3, be_leb_len(nf) + nf);
+  let mut fslen: i64 = be_leb_len(nf);
+  i = 0;
+  while i < nf { fslen = fslen + be_leb_len(i); i = i + 1; }
+  be_section(b, 3, fslen);
   be_leb_u(b, nf);
   i = 0;
   while i < nf { be_leb_u(b, i); i = i + 1; }
@@ -1964,7 +1977,7 @@ unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
   i = 0;
   while i < nf {
     let body_len: i64 = load64(load64(b, 17) + i * 8, 0);
-    let maxvar: i64 = load64(load64(b, 17) + 512 + i * 8, 0);
+    let maxvar: i64 = load64(load64(b, 17) + 4096 + i * 8, 0);
     let arity2: i64 = load64(load64(b, 8) + i * 32, 2);
     let mut locals: i64 = maxvar - arity2;
     if locals < 0 { locals = 0; }
@@ -1979,7 +1992,7 @@ unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
   i = 0;
   while i < nf {
     let body_len2: i64 = load64(load64(b, 17) + i * 8, 0);
-    let maxvar2: i64 = load64(load64(b, 17) + 512 + i * 8, 0);
+    let maxvar2: i64 = load64(load64(b, 17) + 4096 + i * 8, 0);
     let arity3: i64 = load64(load64(b, 8) + i * 32, 2);
     let mut locals2: i64 = maxvar2 - arity3;
     if locals2 < 0 { locals2 = 0; }
@@ -1990,7 +2003,7 @@ unsafe fn be_wasm_module(b: i64, outpath: i64) -> i64 {
       be_leb_u(b, locals2);
       be_c(b, 126);
     }
-    let srcp: i64 = load64(b, 16) + i * 262144;
+    let srcp: i64 = load64(b, 16) + i * 32768;
     let mut k: i64 = 0;
     while k < body_len2 { be_c(b, load8(srcp, k)); k = k + 1; }
     i = i + 1;
@@ -2084,15 +2097,15 @@ unsafe fn be_name_cmp(b: i64, x: i64, y: i64) -> i64 {
 unsafe fn be_sort_fns(b: i64) -> i64 {
   let nf: i64 = load64(b, 7);
   let mut i: i64 = 0;
-  while i < nf { store64(b, 40 + i, i); i = i + 1; }
+  while i < nf { store64(load64(b, 40), i, i); i = i + 1; }
   i = 0;
   while i < nf {
     let mut j: i64 = 0;
     while j + 1 < nf {
-      if be_name_cmp(b, load64(b, 40 + j), load64(b, 41 + j)) > 0 {
-        let tmp: i64 = load64(b, 40 + j);
-        store64(b, 40 + j, load64(b, 41 + j));
-        store64(b, 41 + j, tmp);
+      if be_name_cmp(b, load64(load64(b, 40), j), load64(load64(b, 40), j + 1)) > 0 {
+        let tmp: i64 = load64(load64(b, 40), j);
+        store64(load64(b, 40), j, load64(load64(b, 40), j + 1));
+        store64(load64(b, 40), j + 1, tmp);
       }
       j = j + 1;
     }
@@ -2279,7 +2292,7 @@ unsafe fn be_pe_lib(b: i64, outpath: i64) -> i64 {
   let mut cur: i64 = names;
   let mut i: i64 = 0;
   while i < nf {
-    store64(b, 120 + i, cur);
+    store64(load64(b, 41), i, cur);
     cur = cur + load64(load64(b, 8) + i * 32, 1) + 1;
     i = i + 1;
   }
@@ -2342,11 +2355,11 @@ unsafe fn be_pe_lib(b: i64, outpath: i64) -> i64 {
   }
   i = 0;
   while i < nf {
-    be_x32(b, 4096 + load64(b, 120 + load64(b, 40 + i)));
+    be_x32(b, 4096 + load64(load64(b, 41), load64(load64(b, 40), i)));
     i = i + 1;
   }
   i = 0;
-  while i < nf { be_o16(b, load64(b, 40 + i)); i = i + 1; }
+  while i < nf { be_o16(b, load64(load64(b, 40), i)); i = i + 1; }
   be_pad_to(b, 512 + names);
   i = 0;
   while i < nf { be_write_name(b, i); be_c(b, 0); i = i + 1; }
@@ -2371,20 +2384,20 @@ unsafe fn be_trie_size(b: i64, lo: i64, hi: i64, depth: i64) -> i64 {
   if depth > 1024 { be_die(b); }
   let mut size: i64 = 2;
   let mut start: i64 = lo;
-  if be_exp_len(b, load64(b, 40 + lo)) == depth {
-    let taddr: i64 = be_exp_addr(b, load64(b, 40 + lo));
+  if be_exp_len(b, load64(load64(b, 40), lo)) == depth {
+    let taddr: i64 = be_exp_addr(b, load64(load64(b, 40), lo));
     let tlen: i64 = be_leb_len(taddr);
     size = size + 1 + tlen;
     start = lo + 1;
   }
   let mut i: i64 = start;
   while i < hi {
-    let c: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let c: i64 = be_exp_char(b, load64(load64(b, 40), i), depth);
     let mut j: i64 = i + 1;
     let mut go: i64 = 1;
     while go == 1 {
       if j >= hi { go = 0; }
-      if go == 1 { if be_exp_char(b, load64(b, 40 + j), depth) != c { go = 0; } }
+      if go == 1 { if be_exp_char(b, load64(load64(b, 40), j), depth) != c { go = 0; } }
       if go == 1 { j = j + 1; }
     }
     size = size + 7 + be_trie_size(b, i, j, depth + 1);
@@ -2396,24 +2409,24 @@ unsafe fn be_trie_emit(b: i64, lo: i64, hi: i64, depth: i64, node_off: i64) -> i
   if depth > 1024 { be_die(b); }
   let mut start: i64 = lo;
   let mut term: i64 = 0;
-  if be_exp_len(b, load64(b, 40 + lo)) == depth { term = 1; start = lo + 1; }
+  if be_exp_len(b, load64(load64(b, 40), lo)) == depth { term = 1; start = lo + 1; }
   let mut hdr: i64 = 2;
   let mut taddr: i64 = 0;
   let mut tlen: i64 = 0;
   if term == 1 {
-    taddr = be_exp_addr(b, load64(b, 40 + lo));
+    taddr = be_exp_addr(b, load64(load64(b, 40), lo));
     tlen = be_leb_len(taddr);
     hdr = hdr + 1 + tlen;
   }
   let mut groups: i64 = 0;
   let mut i: i64 = start;
   while i < hi {
-    let c: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let c: i64 = be_exp_char(b, load64(load64(b, 40), i), depth);
     let mut j: i64 = i + 1;
     let mut go: i64 = 1;
     while go == 1 {
       if j >= hi { go = 0; }
-      if go == 1 { if be_exp_char(b, load64(b, 40 + j), depth) != c { go = 0; } }
+      if go == 1 { if be_exp_char(b, load64(load64(b, 40), j), depth) != c { go = 0; } }
       if go == 1 { j = j + 1; }
     }
     groups = groups + 1;
@@ -2429,12 +2442,12 @@ unsafe fn be_trie_emit(b: i64, lo: i64, hi: i64, depth: i64, node_off: i64) -> i
   let mut child_off: i64 = node_off + hdr + groups * 7;
   i = start;
   while i < hi {
-    let c2: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let c2: i64 = be_exp_char(b, load64(load64(b, 40), i), depth);
     let mut j2: i64 = i + 1;
     let mut go2: i64 = 1;
     while go2 == 1 {
       if j2 >= hi { go2 = 0; }
-      if go2 == 1 { if be_exp_char(b, load64(b, 40 + j2), depth) != c2 { go2 = 0; } }
+      if go2 == 1 { if be_exp_char(b, load64(load64(b, 40), j2), depth) != c2 { go2 = 0; } }
       if go2 == 1 { j2 = j2 + 1; }
     }
     be_c(b, c2);
@@ -2446,12 +2459,12 @@ unsafe fn be_trie_emit(b: i64, lo: i64, hi: i64, depth: i64, node_off: i64) -> i
   child_off = node_off + hdr + groups * 7;
   i = start;
   while i < hi {
-    let c3: i64 = be_exp_char(b, load64(b, 40 + i), depth);
+    let c3: i64 = be_exp_char(b, load64(load64(b, 40), i), depth);
     let mut j3: i64 = i + 1;
     let mut go3: i64 = 1;
     while go3 == 1 {
       if j3 >= hi { go3 = 0; }
-      if go3 == 1 { if be_exp_char(b, load64(b, 40 + j3), depth) != c3 { go3 = 0; } }
+      if go3 == 1 { if be_exp_char(b, load64(load64(b, 40), j3), depth) != c3 { go3 = 0; } }
       if go3 == 1 { j3 = j3 + 1; }
     }
     be_trie_emit(b, i, j3, depth + 1, child_off);
@@ -2848,7 +2861,7 @@ unsafe fn be_win64_thunks(b: i64) -> i64 {
   return 0;
 }
 unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64) -> i64 {
-  let base: i64 = syscall6(9, 0, 33554432, 3, 34, 0 - 1, 0);
+  let base: i64 = syscall6(9, 0, 67108864, 3, 34, 0 - 1, 0);
   if base < 0 { return 1; }
   let b: i64 = base;
   store64(b, 0, base + 4096);
@@ -2876,12 +2889,57 @@ unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64
   store64(b, 35, base + 5340000);
   store64(base + 5330000, 0, 0);
   store64(base + 5340000, 0, 0);
+  store64(b, 40, base + 61400000);
+  store64(b, 41, base + 61410000);
+  store64(b, 42, 0);
   let len: i64 = cli_read(inpath, load64(b, 0), 1000000);
   if len < 0 {
     let e: i64 = cli_eprint(cli_msg(lang, str_ptr("error: cannot read file\n"), str_ptr("bhul: file pora jay na\n"), str_ptr("ভুল: ফাইল পড়া যায় না\n")));
     return 1;
   }
-  store64(b, 1, len);
+  // mod/use expansion: reuse the native splicer (modules.prr) on
+  // this state page (its g slots 278..494 are unused by targets).
+  // Expanded source (<=4MiB) replaces the single-file source, so
+  // mod/module/মডিউল + use/byabohar/ব্যবহার splice sibling/vendor
+  // files exactly as the native compiler does (dedup by dev+inode,
+  // cycles splice once, depth <=16). Alias renames are registered
+  // but not applied (no pp_run in the subset), so `use x as y;`
+  // does not rename in subset targets.
+  store64(b, 400, base + 40000000);
+  store64(b, 401, 0);
+  store64(b, 402, base + 61000000);
+  store64(b, 403, 0);
+  store64(b, 404, base + 44000000);
+  store64(b, 405, base + 61100000);
+  store64(b, 406, base + 61200000);
+  store64(b, 407, base + 62000000);
+  store64(b, 408, 0);
+  store64(b, 278, 0);
+  store64(b, 279, 0);
+  store64(b, 280, 0);
+  store64(b, 490, base + 61300000);
+  store64(b, 491, 0);
+  store64(b, 492, 0);
+  store64(b, 493, 0);
+  store64(b, 494, 0);
+  let ppi: i64 = pp_init(b, base + 63900000);
+  let st0: i64 = syscall(4, inpath, load64(b, 406), 0);
+  if st0 == 0 {
+    store64(load64(b, 402), 0, load64(load64(b, 406), 0));
+    store64(load64(b, 402), 1, load64(load64(b, 406), 1));
+    store64(b, 403, 1);
+  }
+  let mut idirlen: i64 = 0;
+  let mut ij: i64 = 0;
+  while load8(inpath, ij) != 0 {
+    if load8(inpath, ij) == 47 { idirlen = ij + 1; }
+    ij = ij + 1;
+  }
+  store64(b, 2, base + 4096);
+  mod_expand(b, load64(b, 0), len, inpath, idirlen, 0);
+  store64(b, 0, load64(b, 400));
+  store64(b, 1, load64(b, 401));
+  store8(load64(b, 0), load64(b, 1), 0);
   be_prescan(b);
   store64(b, 2, 0);
   if target == 0 {

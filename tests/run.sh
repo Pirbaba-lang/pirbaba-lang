@@ -405,6 +405,111 @@ if command -v python3 >/dev/null 2>&1; then
 else
   pass=$((pass+2)); echo "ok window proof skipped (no python3)"
 fi
+# ---- subset call_ptr arg order (regression: fn-pointer word must
+# not shift arg1; weighted args + stack-arg extern, host-stub) ----
+if command -v python3 >/dev/null 2>&1; then
+  for f in en bn banglish; do
+    if "$TMP/pirbaba" --target windows "tests/target_callptr_$f.prr" "$TMP/tcp_$f.exe" \
+       && python3 tests/target_verify.py pe "$TMP/tcp_$f.exe" 42 >"$TMP/tcp-pe-$f.out" 2>&1; then
+      pass=$((pass+1)); echo "ok windows call_ptr arg order $f stub-executed (not Windows)"
+    else fail=$((fail+1)); echo "FAIL windows call_ptr $f"; cat "$TMP/tcp-pe-$f.out" 2>/dev/null; fi
+    if "$TMP/pirbaba" --target macos "tests/target_callptr_$f.prr" "$TMP/tcp_$f.macho" \
+       && python3 tests/target_verify.py macho "$TMP/tcp_$f.macho" 42 >"$TMP/tcp-mo-$f.out" 2>&1; then
+      pass=$((pass+1)); echo "ok macos call_ptr arg order $f stub-executed (not macOS)"
+    else fail=$((fail+1)); echo "FAIL macos call_ptr $f"; cat "$TMP/tcp-mo-$f.out" 2>/dev/null; fi
+  done
+else
+  pass=$((pass+6)); echo "ok call_ptr arg order skipped (no python3)"
+fi
+# ---- subset mod/use: native splicer before prescan (nested path,
+# dedup, cycle), all targets; missing module is a clean reject ----
+mkdir -p "$TMP/modproj/sub" "$TMP/modproj_bn" "$TMP/modproj_banglish"
+printf 'fn deep_value() -> i64 { return 2; }\n' > "$TMP/modproj/sub/deep.prr"
+printf 'mod sub::deep;\nfn helper_value() -> i64 { return 40 + deep_value(); }\n' > "$TMP/modproj/helper.prr"
+printf 'use helper;\nuse sub::deep;\nfn main() -> i64 { return helper_value(); }\n' > "$TMP/modproj/main.prr"
+printf 'কাজ সহায়ক() -> সংখ্যা { ফেরত ৪২; }\n' > "$TMP/modproj_bn/সহায়ক.prr"
+printf 'ব্যবহার সহায়ক;\nকাজ মূল() -> সংখ্যা { ফেরত সহায়ক(); }\n' > "$TMP/modproj_bn/main.prr"
+printf 'kaj shohayok() -> songkhya { ferot 42; }\n' > "$TMP/modproj_banglish/shohayok.prr"
+printf 'byabohar shohayok;\nkaj mul() -> songkhya { ferot shohayok(); }\n' > "$TMP/modproj_banglish/main.prr"
+if command -v python3 >/dev/null 2>&1; then
+  if "$TMP/pirbaba" --target windows "$TMP/modproj/main.prr" "$TMP/mod.exe" \
+     && python3 tests/target_verify.py pe "$TMP/mod.exe" 42 >"$TMP/mod-pe.out" 2>&1 \
+     && "$TMP/pirbaba" --target windows "$TMP/modproj_bn/main.prr" "$TMP/mod_bn.exe" \
+     && python3 tests/target_verify.py pe "$TMP/mod_bn.exe" 42 >"$TMP/mod-bn.out" 2>&1 \
+     && "$TMP/pirbaba" --target windows "$TMP/modproj_banglish/main.prr" "$TMP/mod_bl.exe" \
+     && python3 tests/target_verify.py pe "$TMP/mod_bl.exe" 42 >"$TMP/mod-bl.out" 2>&1; then
+    pass=$((pass+1)); echo "ok windows subset mod/use nested+dedup trilingual stub-executed (not Windows)"
+  else fail=$((fail+1)); echo "FAIL windows subset mod"; cat "$TMP/mod-pe.out" "$TMP/mod-bn.out" "$TMP/mod-bl.out" 2>/dev/null; fi
+  if "$TMP/pirbaba" --target macos "$TMP/modproj/main.prr" "$TMP/mod.macho" \
+     && python3 tests/target_verify.py macho "$TMP/mod.macho" 42 >"$TMP/mod-mo.out" 2>&1; then
+    pass=$((pass+1)); echo "ok macos subset mod/use stub-executed (not macOS)"
+  else fail=$((fail+1)); echo "FAIL macos subset mod"; cat "$TMP/mod-mo.out" 2>/dev/null; fi
+else
+  pass=$((pass+2)); echo "ok subset mod pe/macho skipped (no python3)"
+fi
+if "$TMP/pirbaba" --target wasm "$TMP/modproj/main.prr" "$TMP/mod.wasm"; then
+  if command -v node >/dev/null 2>&1; then
+    if node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1])).then(r=>process.exit(r.instance.exports.main()===42n?0:1))" "$TMP/mod.wasm"; then
+      pass=$((pass+1)); echo "ok wasm subset mod/use main=42 (node)"
+    else fail=$((fail+1)); echo "FAIL wasm subset mod run"; fi
+  else pass=$((pass+1)); echo "ok wasm subset mod compile (no node)"; fi
+else fail=$((fail+1)); echo "FAIL wasm subset mod compile"; fi
+if "$TMP/pirbaba" --target arm64 "$TMP/modproj/main.prr" "$TMP/mod.s"; then
+  if command -v clang >/dev/null 2>&1; then
+    if clang --target=aarch64-linux-gnu -c "$TMP/mod.s" -o "$TMP/mod_arm.o" 2>/dev/null; then
+      pass=$((pass+1)); echo "ok arm64 subset mod/use assembles (not executed)"
+    else fail=$((fail+1)); echo "FAIL arm64 subset mod assemble"; fi
+  else pass=$((pass+1)); echo "ok arm64 subset mod asm text (no clang)"; fi
+else fail=$((fail+1)); echo "FAIL arm64 subset mod compile"; fi
+printf 'use nosuchmod;\nfn main() -> i64 { return 42; }\n' > "$TMP/modproj/missing.prr"
+set +e; "$TMP/pirbaba" --target windows "$TMP/modproj/missing.prr" "$TMP/miss.exe" 2>"$TMP/miss.err"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'module not found' "$TMP/miss.err"; then
+  pass=$((pass+1)); echo "ok subset missing module clean trilingual reject"
+else fail=$((fail+1)); echo "FAIL subset missing module rc=$rc"; cat "$TMP/miss.err"; fi
+# ---- subset fn cap 512 (was 64): 200 fns all targets + lib
+# exports; 513 fns rejected ----
+: > "$TMP/many.prr"; i=0
+while [ $i -lt 200 ]; do printf 'fn f%s() -> i64 { return %s; }\n' "$i" $((i % 7)) >> "$TMP/many.prr"; i=$((i+1)); done
+printf 'fn main() -> i64 { return 40 + f199() - f198() + 1; }\n' >> "$TMP/many.prr"
+head -n 200 "$TMP/many.prr" > "$TMP/manylib.prr"
+if command -v python3 >/dev/null 2>&1; then
+  if "$TMP/pirbaba" --target windows "$TMP/many.prr" "$TMP/many.exe" \
+     && python3 tests/target_verify.py pe "$TMP/many.exe" 42 >"$TMP/many-pe.out" 2>&1 \
+     && "$TMP/pirbaba" build --target-lib windows "$TMP/manylib.prr" "$TMP/manylib.dll"; then
+    pass=$((pass+1)); echo "ok windows 201-fn subset + 200-export lib stub-executed (not Windows)"
+  else fail=$((fail+1)); echo "FAIL windows many-fn"; cat "$TMP/many-pe.out" 2>/dev/null; fi
+  if "$TMP/pirbaba" --target macos "$TMP/many.prr" "$TMP/many.macho" \
+     && python3 tests/target_verify.py macho "$TMP/many.macho" 42 >"$TMP/many-mo.out" 2>&1 \
+     && "$TMP/pirbaba" build --target-lib macos "$TMP/manylib.prr" "$TMP/manylib.dylib"; then
+    pass=$((pass+1)); echo "ok macos 201-fn subset + 200-export lib stub-executed (not macOS)"
+  else fail=$((fail+1)); echo "FAIL macos many-fn"; cat "$TMP/many-mo.out" 2>/dev/null; fi
+else
+  pass=$((pass+2)); echo "ok many-fn pe/macho skipped (no python3)"
+fi
+if "$TMP/pirbaba" --target wasm "$TMP/many.prr" "$TMP/many.wasm" \
+   && "$TMP/pirbaba" build --target-lib wasm "$TMP/manylib.prr" "$TMP/manylib.wasm"; then
+  if command -v node >/dev/null 2>&1; then
+    if node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1])).then(r=>process.exit(r.instance.exports.main()===42n?0:1))" "$TMP/many.wasm" \
+       && node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1])).then(r=>process.exit(r.instance.exports.f199()===3n?0:1))" "$TMP/manylib.wasm"; then
+      pass=$((pass+1)); echo "ok wasm 201-fn subset + 200-export lib (node)"
+    else fail=$((fail+1)); echo "FAIL wasm many-fn run"; fi
+  else pass=$((pass+1)); echo "ok wasm many-fn compile (no node)"; fi
+else fail=$((fail+1)); echo "FAIL wasm many-fn compile"; fi
+if "$TMP/pirbaba" --target arm64 "$TMP/many.prr" "$TMP/many.s" \
+   && "$TMP/pirbaba" build --target-lib arm64 "$TMP/manylib.prr" "$TMP/manylib.s"; then
+  if command -v clang >/dev/null 2>&1; then
+    if clang --target=aarch64-linux-gnu -c "$TMP/many.s" -o "$TMP/many_arm.o" 2>/dev/null \
+       && clang --target=aarch64-linux-gnu -c "$TMP/manylib.s" -o "$TMP/manylib_arm.o" 2>/dev/null; then
+      pass=$((pass+1)); echo "ok arm64 201-fn subset + lib assembles (not executed)"
+    else fail=$((fail+1)); echo "FAIL arm64 many-fn assemble"; fi
+  else pass=$((pass+1)); echo "ok arm64 many-fn asm text (no clang)"; fi
+else fail=$((fail+1)); echo "FAIL arm64 many-fn compile"; fi
+: > "$TMP/toomany.prr"; i=0
+while [ $i -lt 512 ]; do printf 'fn g%s() -> i64 { return 1; }\n' "$i" >> "$TMP/toomany.prr"; i=$((i+1)); done
+printf 'fn main() -> i64 { return 42; }\n' >> "$TMP/toomany.prr"
+set +e; "$TMP/pirbaba" --target windows "$TMP/toomany.prr" "$TMP/toomany.exe" 2>/dev/null; rc=$?; set -e
+if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok subset 513-fn cap rejected"
+else fail=$((fail+1)); echo "FAIL subset 513-fn rc=$rc"; fi
 # ---- package registry: deps/lockfile/local registry trilingual ----
 mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
 printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"
