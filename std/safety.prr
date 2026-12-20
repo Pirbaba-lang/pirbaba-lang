@@ -39,6 +39,35 @@ fn cell_set<T>(c: &Cell<T>, x: T) -> i64 {
   return 0;
 }
 
+// R27: checked i64 arithmetic. Plain + - * trap (exit 101) on
+// overflow BEFORE any guard expression using the result can run,
+// so `if a + delta > limit` panics instead of guarding. Use these
+// pre-checks: let r: Option<i64> = checked_add(a, delta); match r { Some(v) => ..., None
+// => overflow }. None on overflow, Some(result) otherwise.
+inline fn checked_add(a: i64, b: i64) -> Option<i64> {
+  if b > 0 { if a > 9223372036854775807 - b { return None; } }
+  if b < 0 { if a < 0 - 9223372036854775807 - 1 - b { return None; } }
+  return Some(a + b);
+}
+inline fn checked_sub(a: i64, b: i64) -> Option<i64> {
+  if b < 0 { if a > 9223372036854775807 + b { return None; } }
+  if b > 0 { if a < 0 - 9223372036854775807 - 1 + b { return None; } }
+  return Some(a - b);
+}
+inline fn checked_mul(a: i64, b: i64) -> Option<i64> {
+  if a == 0 { return Some(0); }
+  if b == 0 { return Some(0); }
+  if a > 0 {
+    if b > 0 { if a > 9223372036854775807 / b { return None; } }
+    if b < 0 { if b < (0 - 9223372036854775807 - 1) / a { return None; } }
+  }
+  if a < 0 {
+    if b > 0 { if a < (0 - 9223372036854775807 - 1) / b { return None; } }
+    if b < 0 { if b < 9223372036854775807 / a { return None; } }
+  }
+  return Some(a * b);
+}
+
 কাঠামো পিন<P> { গোপন প: P }
 কাঠামো ছায়াডেটা<T> { গোপন শূন্য: সংখ্যা }
 কাঠামো ছায়াকাজ<T> { গোপন শূন্য: সংখ্যা }
@@ -64,6 +93,30 @@ fn cell_set<T>(c: &Cell<T>, x: T) -> i64 {
   ফেরত 0;
 }
 
+সরাসরি কাজ যাচাই_যোগ(a: সংখ্যা, b: সংখ্যা) -> বিকল্প<সংখ্যা> {
+  যদি b > 0 { যদি a > 9223372036854775807 - b { ফেরত নেই; } }
+  যদি b < 0 { যদি a < 0 - 9223372036854775807 - 1 - b { ফেরত নেই; } }
+  ফেরত কিছু(a + b);
+}
+সরাসরি কাজ যাচাই_বিয়োগ(a: সংখ্যা, b: সংখ্যা) -> বিকল্প<সংখ্যা> {
+  যদি b < 0 { যদি a > 9223372036854775807 + b { ফেরত নেই; } }
+  যদি b > 0 { যদি a < 0 - 9223372036854775807 - 1 + b { ফেরত নেই; } }
+  ফেরত কিছু(a - b);
+}
+সরাসরি কাজ যাচাই_গুণ(a: সংখ্যা, b: সংখ্যা) -> বিকল্প<সংখ্যা> {
+  যদি a == 0 { ফেরত কিছু(0); }
+  যদি b == 0 { ফেরত কিছু(0); }
+  যদি a > 0 {
+    যদি b > 0 { যদি a > 9223372036854775807 / b { ফেরত নেই; } }
+    যদি b < 0 { যদি b < (0 - 9223372036854775807 - 1) / a { ফেরত নেই; } }
+  }
+  যদি a < 0 {
+    যদি b > 0 { যদি a < (0 - 9223372036854775807 - 1) / b { ফেরত নেই; } }
+    যদি b < 0 { যদি b < 9223372036854775807 / a { ফেরত নেই; } }
+  }
+  ফেরত কিছু(a * b);
+}
+
 kathamo pin<P> { gopon p: P }
 kathamo chhaya_data<T> { gopon shunno: songkhya }
 kathamo chhaya_kaj<T> { gopon shunno: songkhya }
@@ -87,4 +140,28 @@ kaj ghor_nao<T>(c: &ghor<T>) -> T { ferot c.man; }
 kaj ghor_boshao<T>(c: &ghor<T>, x: T) -> songkhya {
   onirapod { lekho64(dhar_thikana(c), 0, rupantor::<songkhya>(x)); }
   ferot 0;
+}
+
+shorashori kaj jachai_jog(a: songkhya, b: songkhya) -> bikolpo<songkhya> {
+  jodi b > 0 { jodi a > 9223372036854775807 - b { ferot nei; } }
+  jodi b < 0 { jodi a < 0 - 9223372036854775807 - 1 - b { ferot nei; } }
+  ferot kichu(a + b);
+}
+shorashori kaj jachai_biyog(a: songkhya, b: songkhya) -> bikolpo<songkhya> {
+  jodi b < 0 { jodi a > 9223372036854775807 + b { ferot nei; } }
+  jodi b > 0 { jodi a < 0 - 9223372036854775807 - 1 + b { ferot nei; } }
+  ferot kichu(a - b);
+}
+shorashori kaj jachai_gun(a: songkhya, b: songkhya) -> bikolpo<songkhya> {
+  jodi a == 0 { ferot kichu(0); }
+  jodi b == 0 { ferot kichu(0); }
+  jodi a > 0 {
+    jodi b > 0 { jodi a > 9223372036854775807 / b { ferot nei; } }
+    jodi b < 0 { jodi b < (0 - 9223372036854775807 - 1) / a { ferot nei; } }
+  }
+  jodi a < 0 {
+    jodi b > 0 { jodi a < (0 - 9223372036854775807 - 1) / b { ferot nei; } }
+    jodi b < 0 { jodi b < 9223372036854775807 / a { ferot nei; } }
+  }
+  ferot kichu(a * b);
 }

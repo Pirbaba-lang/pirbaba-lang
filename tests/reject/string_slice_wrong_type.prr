@@ -1,0 +1,6 @@
+use std;
+fn main() -> i64 {
+  let mut v: Vec<i64> = vec_new::<i64>();
+  let s: &str = string_slice(&v);
+  return s.len();
+}

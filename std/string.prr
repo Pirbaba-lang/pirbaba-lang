@@ -6,6 +6,10 @@ struct String { priv data: i64, priv n: i64, priv cap: i64 }
 fn string_new() -> String { return String { data: 0, n: 0, cap: 0 }; }
 fn string_init(s: &mut String) -> i64 { s.data = 0; s.n = 0; s.cap = 0; return 0; }
 inline fn string_len(s: &String) -> i64 { return s.n; }
+// R26: borrowed &str view of the owned bytes (no copy). The slice
+// borrows s: it must not outlive s, and s must not be mutated
+// (push/reserve may realloc) while the slice is in use.
+inline fn string_as_str(s: &String) -> &str { return string_slice(s); }
 unsafe fn string_data_ptr(s: &String) -> i64 { return s.data; }
 fn string_reserve(s: &mut String, need: i64) -> bool {
   if need <= s.cap { return true; }
@@ -203,6 +207,7 @@ impl Drop for String {
 কাজ নিজলেখা_নতুন() -> নিজলেখা { ফেরত নিজলেখা { তথ্য: 0, আকার: 0, ধারণ: 0 }; }
 কাজ নিজলেখা_শুরু(s: &বদলানো নিজলেখা) -> সংখ্যা { s.তথ্য = 0; s.আকার = 0; s.ধারণ = 0; ফেরত 0; }
 সরাসরি কাজ নিজলেখা_দৈর্ঘ্য(s: &নিজলেখা) -> সংখ্যা { ফেরত s.আকার; }
+সরাসরি কাজ নিজলেখা_লেখা(s: &নিজলেখা) -> &লেখা { ফেরত নিজলেখা_টুকরো(s); }
 অনিরাপদ কাজ নিজলেখা_তথ্য_ঠিকানা(s: &নিজলেখা) -> সংখ্যা { ফেরত s.তথ্য; }
 কাজ string_reserve_bn(s: &বদলানো নিজলেখা, need: সংখ্যা) -> বুল {
   যদি need <= s.ধারণ { ফেরত সত্য; }
@@ -399,6 +404,7 @@ kathamo nijlekha { gopon tottho: songkhya, gopon akar: songkhya, gopon dharon: s
 kaj nijlekha_notun() -> nijlekha { ferot nijlekha { tottho: 0, akar: 0, dharon: 0 }; }
 kaj nijlekha_shuru(s: &bodlano nijlekha) -> songkhya { s.tottho = 0; s.akar = 0; s.dharon = 0; ferot 0; }
 shorashori kaj nijlekha_doirgho(s: &nijlekha) -> songkhya { ferot s.akar; }
+shorashori kaj nijlekha_lekha(s: &nijlekha) -> &lekha { ferot nijlekha_tukro(s); }
 onirapod kaj nijlekha_tottho_thikana(s: &nijlekha) -> songkhya { ferot s.tottho; }
 kaj string_reserve_bl(s: &bodlano nijlekha, need: songkhya) -> bul {
   jodi need <= s.dharon { ferot sotto; }

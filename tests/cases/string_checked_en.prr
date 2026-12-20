@@ -1,0 +1,33 @@
+// R26/R27: String -> &str slice coercion + checked arithmetic guards.
+use std;
+fn main() -> i64 {
+  let mut p: String = string_new();
+  if string_push_str(&mut p, "std") == false { return 1; }
+  if path_is_dir(string_as_str(&p)) == false { return 2; }
+  if path_is_dir(string_slice(&p)) == false { return 3; }
+  let s: &str = string_slice(&p);
+  if s.len() != 3 { return 4; }
+  let mx: i64 = 9223372036854775807;
+  let mn: i64 = 0 - 9223372036854775807 - 1;
+  let r1: Option<i64> = checked_add(mx, 1);
+  match r1 { Some(v) => { return 5; } None => { } }
+  let r2: Option<i64> = checked_add(mx, 0);
+  match r2 { Some(v) => { if v != mx { return 6; } } None => { return 6; } }
+  let r3: Option<i64> = checked_add(40, 2);
+  match r3 { Some(v) => { if v != 42 { return 7; } } None => { return 7; } }
+  let r4: Option<i64> = checked_sub(mn, 1);
+  match r4 { Some(v) => { return 8; } None => { } }
+  let r5: Option<i64> = checked_sub(mn, 0 - 1);
+  match r5 { Some(v) => { if v != mn + 1 { return 9; } } None => { return 9; } }
+  let r6: Option<i64> = checked_mul(mx, 100);
+  match r6 { Some(v) => { return 10; } None => { } }
+  let r7: Option<i64> = checked_mul(mn, 0 - 1);
+  match r7 { Some(v) => { return 11; } None => { } }
+  let r8: Option<i64> = checked_mul(0 - 2, 4611686018427387904);
+  match r8 { Some(v) => { if v != mn { return 12; } } None => { return 12; } }
+  let r9: Option<i64> = checked_mul(0 - 2, 4611686018427387905);
+  match r9 { Some(v) => { return 13; } None => { } }
+  let r10: Option<i64> = checked_mul(6, 7);
+  match r10 { Some(v) => { if v != 42 { return 14; } } None => { return 14; } }
+  return 42;
+}

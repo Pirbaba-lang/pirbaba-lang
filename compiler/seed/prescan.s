@@ -2384,6 +2384,7 @@ pa_noshadow:
     cmp $61,%rax; je do_builtin25
     cmp $76,%rax; je do_builtin25; cmp $77,%rax; je do_builtin25
     cmp $91,%rax; je do_simd_ctor; cmp $92,%rax; je do_simd_ctor
+    cmp $114,%rax; je do_string_slice
     cmp $93,%rax; jb pa_no_langb; cmp $99,%rax; jbe do_lang_builtin
 pa_no_langb:
     cmp $63,%rax; je do_await_prefix

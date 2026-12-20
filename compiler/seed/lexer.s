@@ -53,7 +53,7 @@ kw_name_ok: # rax kwid -> rax kwid if hard-reserved name, else 0
     cmp $74,%rax; je 9f; cmp $76,%rax; je 9f; cmp $77,%rax; je 9f
     cmp $91,%rax; jb 8f; cmp $99,%rax; jbe 9f
     cmp $100,%rax; jb 8f; cmp $103,%rax; jbe 9f
-    cmp $106,%rax; jb 8f; cmp $113,%rax; jbe 9f
+    cmp $106,%rax; jb 8f; cmp $114,%rax; jbe 9f
 8:  ret
 9:  xor %eax,%eax; ret
 acceptkw: # rdi=id -> rax 1 consumed / 0

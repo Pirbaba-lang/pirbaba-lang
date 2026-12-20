@@ -1152,6 +1152,29 @@ do_lang_builtin: # rax kw 93..99, name on stack
 90: movq $0,expr_aux(%rip)
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     call clear_const; leave; add $16,%rsp; ret
+do_string_slice: # kw114 string_slice(&String) -> &str; name on stack
+    push %rbp; mov %rsp,%rbp; sub $80,%rsp
+    mov fdest(%rip),%rax; mov %rax,-48(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    mov 8(%rbp),%rax; add %rax,pos(%rip)
+    mov $40,%rdi; call expectc; call parse_expr
+    mov expr_type(%rip),%rax; mov %rax,-16(%rbp)
+    mov expr_aux(%rip),%rax; mov %rax,-24(%rbp)
+    mov $41,%rdi; call expectc
+    cmpq $11,-16(%rbp); je 1f
+    cmpq $12,-16(%rbp); jne die_type
+1:  mov -24(%rbp),%rax; call struct_entry; mov %rax,-40(%rbp)
+    cmpq $3,16(%rax); jne die_type
+    mov (%rax),%rdi; mov 8(%rax),%rsi; lea s46s_str0(%rip),%rdx
+    call lang_name_is; test %rax,%rax; jnz 2f
+    mov -40(%rbp),%rax; mov (%rax),%rdi; mov 8(%rax),%rsi
+    lea s46s_str1(%rip),%rdx; call lang_name_is; test %rax,%rax; jnz 2f
+    mov -40(%rbp),%rax; mov (%rax),%rdi; mov 8(%rax),%rsi
+    lea s46s_str2(%rip),%rdx; call lang_name_is; test %rax,%rax; jz die_type
+2:  lea s46s_string_slice_emit(%rip),%rsi; call emits
+    movq $8,expr_type(%rip); movq $0,expr_aux(%rip)
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    call clear_const; leave; add $16,%rsp; ret
 do_panic: # kw100 panic (renumbered in merge; kw80-99 = types)/panik/প্যানিক[(v)] / panic![(v)]; name on stack
     call fdest_push_clear
     push %rbp; mov %rsp,%rbp; sub $32,%rsp

@@ -227,7 +227,13 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  are ptr+len fat values: `&arr` / `&mut arr` from an array,
  `vec_slice(&v)` / `vec_slice_mut(&mut v)` from a `Vec<T>`
  (Banglish `vec_tukro`/`vec_tukro_bodlano`, Bangla
- `ভেক্টর_টুকরো`/`ভেক্টর_টুকরো_বদলানো`), `s.len()` /
+ `ভেক্টর_টুকরো`/`ভেক্টর_টুকরো_বদলানো`). Owned `String` coerces
+ to a borrowed `&str` view with `string_slice(&s)` (Banglish
+ `nijlekha_tukro`, Bangla `নিজলেখা_টুকরো`; std wrapper
+ `string_as_str`/`nijlekha_lekha`/`নিজলেখা_লেখা`) — no copy,
+ the slice borrows `s` and must not outlive it or span a
+ mutation that may realloc; this is how a built path `String`
+ is passed to `&str` APIs such as `path_is_dir`. `s.len()` /
  `s.doirgho()` / `s.দৈর্ঘ্য()`, bounds-checked `s[i]`
  (trap 101 out of bounds), `s[i] = v` through `&mut [T]`
  only, `&mut [T]` coerces to `&[T]`, slice parameters and
@@ -530,6 +536,12 @@ bindings where they already worked:
  of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
  at runtime (constant cases may trap identically). Provably-safe
  checks may be elided by interval analysis; semantics unchanged.
+ Guard warning: a guard that computes the overflowing value first
+ (`if a + delta > limit`) traps before the guard can run. Pre-check
+ with std `checked_add`/`checked_sub`/`checked_mul` (Banglish
+ `jachai_jog`/`jachai_biyog`/`jachai_gun`, Bangla
+ `যাচাই_যোগ`/`যাচাই_বিয়োগ`/`যাচাই_গুণ`), which return
+ `Option<i64>` — `None` on overflow, `Some(result)` otherwise.
 - No null; absence is `Option`. No garbage collector.
 
 Honest limits of the safety proof today (SOUNDNESS.md): state

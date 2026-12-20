@@ -610,6 +610,10 @@ s46s_rparen: .asciz ")"
 s46s_vec0: .asciz "Vec"
 s46s_vec1: .asciz "vektor"
 s46s_vec2: .asciz "ভেক্টর"
+s46s_str0: .asciz "String"
+s46s_str1: .asciz "nijlekha"
+s46s_str2: .asciz "নিজলেখা"
+s46s_string_slice_emit: .asciz " mov 8(%rax),%rdx\n mov (%rax),%rax\n"
 s46s_char_from: .asciz " mov %rax,%rdx\n cmp $1114111,%rax\n ja 8f\n mov %rax,%rcx\n sub $55296,%rcx\n cmp $2047,%rcx\n jbe 8f\n xor %edx,%edx\n jmp "
 s46s_char_from2: .asciz "8: xor %eax,%eax\n mov $1,%rdx\n"
 s46s_vec_slice_emit: .asciz " mov (%rax),%rcx\n mov %rcx,"
@@ -966,6 +970,9 @@ kw112_2: .byte 224,166,170,224,166,161,224,166,188,224,167,139,224,167,172,224,1
 kw113_0: .byte 115,116,111,114,101,54,52,95,98,121,116,101
 kw113_1: .byte 108,101,107,104,111,54,52,95,98,121,116,101
 kw113_2: .byte 224,166,178,224,167,135,224,166,150,224,167,139,224,167,172,224,167,170,95,224,166,172,224,166,190,224,166,135,224,166,159
+kw114_0: .byte 115,116,114,105,110,103,95,115,108,105,99,101
+kw114_1: .byte 110,105,106,108,101,107,104,97,95,116,117,107,114,111
+kw114_2: .byte 224,166,168,224,166,191,224,166,156,224,166,178,224,167,135,224,166,150,224,166,190,95,224,166,159,224,167,129,224,166,149,224,166,176,224,167,139
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1306,6 +1313,9 @@ kwtab:
  .quad kw113_0,12,113
  .quad kw113_1,12,113
  .quad kw113_2,31,113
+ .quad kw114_0,12,114
+ .quad kw114_1,14,114
+ .quad kw114_2,37,114
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0

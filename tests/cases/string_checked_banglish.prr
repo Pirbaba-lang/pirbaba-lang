@@ -1,0 +1,23 @@
+// R26/R27: nijlekha -> &lekha tukro + jachai gonit.
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro bodlano p: nijlekha = nijlekha_notun();
+  jodi lekha_jog(&bodlano p, "std") == mittha { ferot 1; }
+  jodi poth_dir_ki(nijlekha_lekha(&p)) == mittha { ferot 2; }
+  jodi poth_dir_ki(nijlekha_tukro(&p)) == mittha { ferot 3; }
+  dhoro s: &lekha = nijlekha_tukro(&p);
+  jodi s.doirgho() != 3 { ferot 4; }
+  dhoro mx: songkhya = 9223372036854775807;
+  dhoro mn: songkhya = 0 - 9223372036854775807 - 1;
+  dhoro r1: bikolpo<songkhya> = jachai_jog(mx, 1);
+  milao r1 { kichu(v) => { ferot 5; } nei => { } }
+  dhoro r2: bikolpo<songkhya> = jachai_jog(40, 2);
+  milao r2 { kichu(v) => { jodi v != 42 { ferot 6; } } nei => { ferot 6; } }
+  dhoro r3: bikolpo<songkhya> = jachai_biyog(mn, 1);
+  milao r3 { kichu(v) => { ferot 7; } nei => { } }
+  dhoro r4: bikolpo<songkhya> = jachai_gun(mx, 100);
+  milao r4 { kichu(v) => { ferot 8; } nei => { } }
+  dhoro r5: bikolpo<songkhya> = jachai_gun(6, 7);
+  milao r5 { kichu(v) => { jodi v != 42 { ferot 9; } } nei => { ferot 9; } }
+  ferot 42;
+}

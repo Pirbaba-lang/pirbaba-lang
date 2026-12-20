@@ -2660,6 +2660,8 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("char_from_code"), str_ptr("akkhor_code_hote"), str_ptr("অক্ষর_কোড_হতে")) == 1 { return 37; }
   if kw_is(g, off, ln, str_ptr("vec_slice"), str_ptr("vec_tukro"), str_ptr("ভেক্টর_টুকরো")) == 1 { return 38; }
   if kw_is(g, off, ln, str_ptr("vec_slice_mut"), str_ptr("vec_tukro_bodlano"), str_ptr("ভেক্টর_টুকরো_বদলানো")) == 1 { return 39; }
+  // R26: string_slice(&String) -> &str (nijlekha_tukro / নিজলেখা_টুকরো)
+  if kw_is(g, off, ln, str_ptr("string_slice"), str_ptr("nijlekha_tukro"), str_ptr("নিজলেখা_টুকরো")) == 1 { return 63; }
   if kw_is(g, off, ln, str_ptr("f32_bits"), str_ptr("doshomik32_bit"), str_ptr("দশমিক৩২_বিট")) == 1 { return 40; }
   if kw_is(g, off, ln, str_ptr("bits_f32"), str_ptr("bit_doshomik32"), str_ptr("বিট_দশমিক৩২")) == 1 { return 41; }
   if kw_is(g, off, ln, str_ptr("panic"), str_ptr("panik"), str_ptr("প্যানিক")) == 1 { return 42; }
@@ -3184,7 +3186,35 @@ unsafe fn parse_byte64_builtin(g: i64, is_store: i64) -> i64 {
   iv_expr_invalid(g);
   return 0;
 }
+// R26: string_slice(&String) -> &str. The owned String/nijlekha/
+// নিজলেখা layout is (data, n, cap); &str is the fat pair
+// (rax=data, rdx=n). Borrow target propagates like vec_slice, so
+// the slice cannot outlive the String borrow. &mut String also
+// accepted (downgrades to shared &str).
+unsafe fn parse_string_slice_builtin(g: i64) -> i64 {
+  expect_c(g, 40);
+  parse_expr(g, 0 - 2);
+  let at: i64 = load64(g, 63);
+  let aaux: i64 = load64(g, 140);
+  let atgt: i64 = load64(g, 66);
+  expect_c(g, 41);
+  let mut ok: i64 = 0;
+  if at == 11 { ok = 1; }
+  if at == 12 { ok = 1; }
+  if ok == 0 { die_kind(g, 1); }
+  let de: i64 = decl_ptr(g, 0, aaux);
+  if load64(de, 2) != 3 { die_kind(g, 1); }
+  if kw_is(g, load64(de, 0), load64(de, 1), str_ptr("String"), str_ptr("nijlekha"), str_ptr("নিজলেখা")) == 0 { die_kind(g, 1); }
+  es(g, str_ptr(" mov 8(%rax),%rdx\n mov (%rax),%rax\n"));
+  store64(g, 63, 8);
+  store64(g, 140, 0);
+  store64(g, 141, 0);
+  store64(g, 66, atgt);
+  iv_expr_invalid(g);
+  return 0;
+}
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
+  if id == 63 { return parse_string_slice_builtin(g); }
   if id == 61 { return parse_byte64_builtin(g, 0); }
   if id == 62 { return parse_byte64_builtin(g, 1); }
   if id >= 46 { if id <= 54 { return parse_cap_builtin(g, id); } }
