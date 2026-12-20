@@ -1,0 +1,58 @@
+// Windows GUI window proof (subset): user32 RegisterClassExW +
+// CreateWindowExW (12 args) + ShowWindow + message pump exit.
+// Host-stub verified only; not run on Windows. Returns 42 when
+// every step reports success.
+extern "kernel32.dll" {
+  fn GetModuleHandleW(name: i64) -> i64;
+}
+extern "user32.dll" {
+  fn RegisterClassExW(wc: i64) -> i64;
+  fn CreateWindowExW(ex: i64, cls: i64, title: i64, style: i64, x: i64, y: i64, w: i64, h: i64, parent: i64, menu: i64, inst: i64, param: i64) -> i64;
+  fn ShowWindow(hwnd: i64, cmd: i64) -> i64;
+  fn UpdateWindow(hwnd: i64) -> i64;
+  fn GetMessageW(msg: i64, hwnd: i64, min: i64, max: i64) -> i64;
+  fn TranslateMessage(msg: i64) -> i64;
+  fn DispatchMessageW(msg: i64) -> i64;
+  fn DefWindowProcW(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64;
+  fn PostQuitMessage(code: i64) -> i64;
+  fn LoadCursorW(inst: i64, name: i64) -> i64;
+}
+static wc: [u8; 80];
+static msgbuf: [u8; 48];
+fn wndproc(hwnd: i64, msg: i64, wp: i64, lp: i64) -> i64 {
+  if msg == 2 {
+    let q: i64 = PostQuitMessage(0);
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+fn main() -> i64 {
+  let inst: i64 = GetModuleHandleW(0);
+  if inst == 0 { return 1; }
+  let a1: i64 = store32(wc, 0, 80);
+  let a2: i64 = store32(wc, 4, 3);
+  let a3: i64 = store64_byte(wc, 8, wndproc);
+  let a4: i64 = store64_byte(wc, 24, inst);
+  let cursor: i64 = LoadCursorW(0, 32512);
+  let a5: i64 = store64_byte(wc, 40, cursor);
+  let a6: i64 = store64_byte(wc, 64, wide("PirbabaWindow"));
+  let atom: i64 = RegisterClassExW(wc);
+  if atom == 0 { return 2; }
+  let hwnd: i64 = CreateWindowExW(0, wide("PirbabaWindow"), wide("Pirbaba"), 13565952, 100, 100, 800, 600, 0, 0, inst, 0);
+  if hwnd == 0 { return 3; }
+  let s1: i64 = ShowWindow(hwnd, 5);
+  let s2: i64 = UpdateWindow(hwnd);
+  let mut go: i64 = 1;
+  let mut guard: i64 = 0;
+  while go == 1 {
+    let got: i64 = GetMessageW(msgbuf, 0, 0, 0);
+    if got == 0 { go = 0; }
+    if got > 0 {
+      let t: i64 = TranslateMessage(msgbuf);
+      let d: i64 = DispatchMessageW(msgbuf);
+    }
+    guard = guard + 1;
+    if guard > 1000 { return 4; }
+  }
+  return 42;
+}

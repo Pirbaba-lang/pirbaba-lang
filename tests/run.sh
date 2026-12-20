@@ -354,11 +354,57 @@ for t in windows macos; do
     if "$TMP/pirbaba" --target $t "$TMP/te_rej$r.prr" "$TMP/te_rej.out" >/dev/null 2>&1; then te_rej_ok=0; fi
   done
 done
-if "$TMP/pirbaba" --target wasm tests/target_extern_en.prr "$TMP/te.wasm" >/dev/null 2>&1; then te_rej_ok=0; fi
-if "$TMP/pirbaba" --target arm64 tests/target_extern_en.prr "$TMP/te.s" >/dev/null 2>&1; then te_rej_ok=0; fi
 if [ "$te_rej_ok" = 1 ]; then
-  pass=$((pass+1)); echo "ok target extern rejects f64/duplicate/C/arity13/wasm/arm64"
+  pass=$((pass+1)); echo "ok target extern rejects f64/duplicate/C/arity13"
 else fail=$((fail+1)); echo "FAIL target extern rejects"; fi
+# ---- all-platform subset: strings/wide/static buffers/load-store/
+# &local on PE/Mach-O (host-stub), ARM64 (assemble), Wasm (node) ----
+if command -v python3 >/dev/null 2>&1; then
+  for f in en bn banglish; do
+    if "$TMP/pirbaba" --target windows "tests/target_plat_$f.prr" "$TMP/tp_$f.exe" \
+       && python3 tests/target_verify.py pe "$TMP/tp_$f.exe" 42 >"$TMP/tp-pe-$f.out" 2>&1; then
+      pass=$((pass+1)); echo "ok windows strings/buffers/load-store $f stub-executed (not Windows)"
+    else fail=$((fail+1)); echo "FAIL windows plat $f"; cat "$TMP/tp-pe-$f.out" 2>/dev/null; fi
+    if "$TMP/pirbaba" --target macos "tests/target_plat_$f.prr" "$TMP/tp_$f.macho" \
+       && python3 tests/target_verify.py macho "$TMP/tp_$f.macho" 42 >"$TMP/tp-mo-$f.out" 2>&1; then
+      pass=$((pass+1)); echo "ok macos strings/buffers/load-store $f stub-executed (not macOS)"
+    else fail=$((fail+1)); echo "FAIL macos plat $f"; cat "$TMP/tp-mo-$f.out" 2>/dev/null; fi
+  done
+else
+  pass=$((pass+6)); echo "ok target plat pe/macho skipped (no python3)"
+fi
+if command -v clang >/dev/null 2>&1; then
+  tp_arm_ok=1
+  for f in en bn banglish; do
+    if ! "$TMP/pirbaba" --target arm64 "tests/target_plat_$f.prr" "$TMP/tp_$f.s" \
+       || ! clang --target=aarch64-linux-gnu -c "$TMP/tp_$f.s" -o "$TMP/tp_$f.o" 2>/dev/null; then tp_arm_ok=0; fi
+  done
+  if [ "$tp_arm_ok" = 1 ]; then
+    pass=$((pass+1)); echo "ok arm64 strings/buffers/extern bl assemble (not executed)"
+  else fail=$((fail+1)); echo "FAIL arm64 plat"; fi
+else pass=$((pass+1)); echo "ok arm64 plat skipped (no clang)"; fi
+if command -v node >/dev/null 2>&1; then
+  if "$TMP/pirbaba" --target wasm tests/target_plat_wasm.prr "$TMP/tp.wasm" \
+     && node -e "const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{'user32.dll':{FakeSeven:(a,b,c,d,e,f,g)=>a+b+c+d+e+f+g}}).then(r=>{process.exit(r.instance.exports.main()===42n?0:1)})" "$TMP/tp.wasm"; then
+    pass=$((pass+1)); echo "ok wasm strings/buffers/import main=42 (node)"
+  else fail=$((fail+1)); echo "FAIL wasm plat"; fi
+else pass=$((pass+1)); echo "ok wasm plat skipped (no node)"; fi
+# ---- GUI window proof programs (subset): user32 window sequence
+# + AppKit/objc chain, host-stub executed (not Windows/macOS) ----
+if command -v python3 >/dev/null 2>&1; then
+  if "$TMP/pirbaba" --target windows tests/target_window_en.prr "$TMP/twin.exe" \
+     && python3 tests/target_verify.py pe "$TMP/twin.exe" 42 >"$TMP/twin-pe.out" 2>&1 \
+     && grep -q 'CreateWindowExW' "$TMP/twin-pe.out"; then
+    pass=$((pass+1)); echo "ok windows GUI window sequence stub-executed (not Windows)"
+  else fail=$((fail+1)); echo "FAIL windows window"; cat "$TMP/twin-pe.out" 2>/dev/null; fi
+  if "$TMP/pirbaba" --target macos tests/target_window_macos.prr "$TMP/twin.macho" \
+     && python3 tests/target_verify.py macho "$TMP/twin.macho" 42 >"$TMP/twin-mo.out" 2>&1 \
+     && grep -q '_objc_msgSend' "$TMP/twin-mo.out"; then
+    pass=$((pass+1)); echo "ok macos GUI objc/AppKit chain stub-executed (not macOS)"
+  else fail=$((fail+1)); echo "FAIL macos window"; cat "$TMP/twin-mo.out" 2>/dev/null; fi
+else
+  pass=$((pass+2)); echo "ok window proof skipped (no python3)"
+fi
 # ---- package registry: deps/lockfile/local registry trilingual ----
 mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
 printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"

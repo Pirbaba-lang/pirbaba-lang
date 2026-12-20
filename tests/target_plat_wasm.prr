@@ -1,0 +1,27 @@
+extern "user32.dll" {
+  fn FakeSeven(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64;
+}
+static msg: [u8; 64];
+static big: [u8; 128];
+fn main() -> i64 {
+  let s: i64 = "Hello";
+  if load8(s, 0) != 72 { return 1; }
+  if load8(s, 5) != 0 { return 2; }
+  let w: i64 = wide("Hi");
+  if load16(w, 0) != 72 { return 3; }
+  if load16(w, 2) != 105 { return 4; }
+  if load16(w, 4) != 0 { return 5; }
+  let bn: i64 = "বাংলা";
+  if load8(bn, 0) != 224 { return 6; }
+  let wb: i64 = wide("ব");
+  if load16(wb, 0) != 2476 { return 7; }
+  let a: i64 = store64_byte(msg, 0, 40);
+  let b2: i64 = store32(msg, 8, 2);
+  if load64_byte(msg, 0) + load32(msg, 8) != 42 { return 8; }
+  let c: i64 = store8(big, 100, 7);
+  if load8(big, 100) != 7 { return 9; }
+  let mut local: i64 = 42;
+  let p: i64 = msg;
+  if load64_byte(p, 0) != 40 { return 10; }
+  return FakeSeven(1, 2, 3, 4, 5, 6, 7) + 14;
+}

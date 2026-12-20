@@ -1225,11 +1225,29 @@ checked at cleanup-generation point, not the panic point.
  `__DATA,__got` slots bound by classic `LC_DYLD_INFO_ONLY`
  bind opcodes (two-level namespace, `_`-prefixed symbols),
  SysV calls. A bare fn name is a fn pointer (PE: Win64 thunk
- preserving rdi/rsi; Mach-O: internal SysV fn). ARM64/Wasm
- reject extern blocks. Still missing for a GUI backend:
- string literals (UTF-8/UTF-16), writable buffers/globals,
- address-of-local. Examples:
- `tests/target_extern_{en,bn,banglish}.prr`.
+ preserving rdi/rsi; Mach-O: internal SysV fn; ARM64: internal
+ AAPCS fn). ARM64 externs emit `bl symbol` (AAPCS x0-x7 +
+ stack args, library name ignored, linker resolves); Wasm
+ externs are imports (module = library string).
+- Subset strings/buffers/memory (all targets): string literal
+ is a NUL-terminated UTF-8 rodata pointer; `wide("...")`
+ (`chowra`/`চওড়া`) is UTF-16LE (compile-time conversion,
+ surrogate pairs). `static NAME: [u8; N];`
+ (`sthitishil`/`স্থিতিশীল`) is a zero-filled writable buffer,
+ NAME evaluates to its address (PE `.data`, Mach-O `__DATA`,
+ ARM64 `.bss`, Wasm memory at 1 MiB). Intrinsics
+ `load8/16/32/64`, `load64_byte`, `store8/16/32/64`,
+ `store64_byte` (trilingual spellings as the main compiler;
+ 16/32 are subset-only; `load64`/`store64` word-indexed).
+ `&local` address on x86/ARM64 (Wasm locals not addressable).
+ `call_ptr(p, args...)` (`thikana_dako`/`ঠিকানা_ডাকো`)
+ calls through a fn pointer (Win64/SysV/AAPCS by target;
+ Wasm rejected); a bare extern name loads its import slot.
+ Examples: `tests/target_extern_{en,bn,banglish}.prr`,
+ `tests/target_plat_{en,bn,banglish,wasm}.prr`,
+ `tests/target_window_en.prr` (user32 window sequence),
+ `tests/target_window_macos.prr` (AppKit via objc_msgSend) —
+ both host-stub executed in the suite, not real-OS runs.
  Verification (suite, `tests/target_verify.py`): PE/Mach-O
  structure parsed, and the generated x86-64 code bytes executed
  on the Linux host (PE entry with `ExitProcess` and every

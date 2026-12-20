@@ -154,8 +154,25 @@ def verify_pe(path, expected):
     arity_words = {"Zero": 0, "One": 1, "Two": 2, "Three": 3,
                    "Four": 4, "Five": 5, "Six": 6, "Seven": 7,
                    "Eight": 8, "Twelve": 12}
+    # Window-proof stubs: plausible success values, so the
+    # subset window program runs its full sequence on host.
+    const_stubs = {
+        "GetModuleHandleW": 0x400000, "RegisterClassExW": 1,
+        "CreateWindowExW": 0x1234, "ShowWindow": 1,
+        "UpdateWindow": 1, "GetMessageW": 0,
+        "TranslateMessage": 1, "DispatchMessageW": 0,
+        "DefWindowProcW": 0, "PostQuitMessage": 0,
+        "LoadCursorW": 0x5678,
+    }
     stub_off = 0x100
     for dll, fname, slot_rva in other_imports:
+        if fname in const_stubs:
+            code = b"\x48\xb8" + struct.pack("<Q", const_stubs[fname]) + b"\xc3"
+            ctypes.memmove(stub_page + stub_off, code, len(code))
+            ctypes.memmove(base + slot_rva,
+                           struct.pack("<Q", stub_page + stub_off), 8)
+            stub_off += 0x40
+            continue
         nargs = None
         for word, n in arity_words.items():
             if fname.endswith(word):
@@ -269,9 +286,20 @@ def verify_macho_extern(d, segments, dylibs, bind, entryoff, expected):
     arity_words = {"Zero": 0, "One": 1, "Two": 2, "Three": 3,
                    "Four": 4, "Five": 5, "Six": 6, "Seven": 7,
                    "Eight": 8, "Twelve": 12}
+    const_stubs = {
+        "_objc_getClass": 0x1000, "_sel_registerName": 0x2000,
+        "_objc_msgSend": 0x3000, "_NSApplicationMain": 0,
+    }
     stub_page = mmap_at(None, 0x1000)
     stub_off = 0
     for ordinal, symbol, segidx, offset in binds:
+        if symbol in const_stubs:
+            code = b"\x48\xb8" + struct.pack("<Q", const_stubs[symbol]) + b"\xc3"
+            ctypes.memmove(stub_page + stub_off, code, len(code))
+            slot = segments[segidx][1] + offset
+            ctypes.memmove(slot, struct.pack("<Q", stub_page + stub_off), 8)
+            stub_off += 0x40
+            continue
         nargs = None
         for word, n in arity_words.items():
             if symbol.endswith(word):

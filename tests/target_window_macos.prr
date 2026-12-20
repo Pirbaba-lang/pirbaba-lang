@@ -1,0 +1,24 @@
+// macOS GUI proof (subset): AppKit via libobjc objc_msgSend.
+// Host-stub verified only; not run on macOS. Returns 42 when
+// the NSApplication chain reports non-null at every step.
+extern "/System/Library/Frameworks/AppKit.framework/AppKit" {
+  fn NSApplicationMain(argc: i64, argv: i64) -> i64;
+}
+extern "/usr/lib/libobjc.A.dylib" {
+  fn objc_getClass(name: i64) -> i64;
+  fn sel_registerName(name: i64) -> i64;
+  fn objc_msgSend(self: i64, sel: i64) -> i64;
+}
+fn main() -> i64 {
+  let cls: i64 = objc_getClass("NSApplication");
+  if cls == 0 { return 1; }
+  let sel_app: i64 = sel_registerName("sharedApplication");
+  if sel_app == 0 { return 2; }
+  let app: i64 = objc_msgSend(cls, sel_app);
+  if app == 0 { return 3; }
+  let sel_policy: i64 = sel_registerName("setActivationPolicy:");
+  let r1: i64 = call_ptr(objc_msgSend, app, sel_policy, 0);
+  let sel_run: i64 = sel_registerName("run");
+  if sel_run == 0 { return 4; }
+  return 42;
+}

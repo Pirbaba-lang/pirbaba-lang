@@ -1,0 +1,21 @@
+bahir "user32.dll" {
+  kaj FakeSeven(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya;
+}
+sthitishil msg: [u8; 64];
+sthitishil big: [u8; 128];
+kaj mul() -> songkhya {
+  dhoro s: songkhya = "Hello";
+  jodi poro8(s, 0) != 72 { ferot 1; }
+  dhoro w: songkhya = chowra("Hi");
+  jodi poro16(w, 0) != 72 { ferot 3; }
+  jodi poro16(w, 4) != 0 { ferot 5; }
+  dhoro a: songkhya = lekho64_byte(msg, 0, 40);
+  dhoro b2: songkhya = lekho32(msg, 8, 2);
+  jodi poro64_byte(msg, 0) + poro32(msg, 8) != 42 { ferot 8; }
+  dhoro c: songkhya = lekho8(big, 100, 7);
+  jodi poro8(big, 100) != 7 { ferot 9; }
+  dhoro bodlano local: songkhya = 42;
+  dhoro p: songkhya = &local;
+  jodi poro64_byte(p, 0) != 42 { ferot 10; }
+  ferot FakeSeven(1, 2, 3, 4, 5, 6, 7) + 14;
+}
