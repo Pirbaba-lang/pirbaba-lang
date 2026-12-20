@@ -1414,7 +1414,7 @@ do_closure_literal:
 cl_param:
     cmpq $3,cl_nparams(%rip); jae die_type
     call peekident; test %rdx,%rdx; jz die
-    push %rax; push %rdx; call kwid; test %rax,%rax; jnz die
+    push %rax; push %rdx; call kwid; call kw_name_ok; test %rax,%rax; jnz die
     pop %rdx; pop %rax
     mov cl_nparams(%rip),%rcx
     lea cl_param_ptrs(%rip),%rsi; mov %rax,(%rsi,%rcx,8)

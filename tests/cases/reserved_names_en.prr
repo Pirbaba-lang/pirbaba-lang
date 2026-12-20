@@ -1,0 +1,71 @@
+// R23/R24/R25: contextual keywords + arg/argc usable as names;
+// fn_ inside identifiers; load64/store64 WORD index vs _byte.
+fn enum(x: i64) -> i64 { return x + 1; }
+fn trait(x: i64) -> i64 { return x + 1; }
+fn type(x: i64) -> i64 { return x + 1; }
+fn extern(x: i64) -> i64 { return x + 1; }
+fn inline(x: i64) -> i64 { return x + 1; }
+fn dyn(x: i64) -> i64 { return x + 1; }
+fn await(x: i64) -> i64 { return x + 1; }
+fn macro(x: i64) -> i64 { return x + 1; }
+fn Err(x: i64) -> i64 { return x + 1; }
+fn str(x: i64) -> i64 { return x + 1; }
+fn fn(x: i64) -> i64 { return x + 1; }
+fn Some(x: i64) -> i64 { return x + 1; }
+fn Ok(x: i64) -> i64 { return x + 1; }
+fn None(x: i64) -> i64 { return x + 1; }
+fn arg(x: i64) -> i64 { return x + 1; }
+fn argc(x: i64) -> i64 { return x + 1; }
+fn st4pa_fn_code(x: i64) -> i64 { return x + 1; }
+fn st4pa_fn_arg_gona(x: i64) -> i64 { return st4pa_fn_code(x); }
+struct S { enum: i64, arg: i64, Err: i64 }
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  if enum(41) == 42 { total = total + 1; }
+  if trait(41) == 42 { total = total + 1; }
+  if type(41) == 42 { total = total + 1; }
+  if extern(41) == 42 { total = total + 1; }
+  if inline(41) == 42 { total = total + 1; }
+  if dyn(41) == 42 { total = total + 1; }
+  if await(41) == 42 { total = total + 1; }
+  if macro(41) == 42 { total = total + 1; }
+  if Err(41) == 42 { total = total + 1; }
+  if str(41) == 42 { total = total + 1; }
+  if fn(41) == 42 { total = total + 1; }
+  if Some(41) == 42 { total = total + 1; }
+  if Ok(41) == 42 { total = total + 1; }
+  if None(41) == 42 { total = total + 1; }
+  if arg(41) == 42 { total = total + 1; }
+  if argc(41) == 42 { total = total + 1; }
+  if true { let mut enum: i64 = 40; enum = enum + 2; if enum == 42 { total = total + 1; } }
+  if true { let mut trait: i64 = 40; trait = trait + 2; if trait == 42 { total = total + 1; } }
+  if true { let mut type: i64 = 40; type = type + 2; if type == 42 { total = total + 1; } }
+  if true { let mut extern: i64 = 40; extern = extern + 2; if extern == 42 { total = total + 1; } }
+  if true { let mut inline: i64 = 40; inline = inline + 2; if inline == 42 { total = total + 1; } }
+  if true { let mut dyn: i64 = 40; dyn = dyn + 2; if dyn == 42 { total = total + 1; } }
+  if true { let mut await: i64 = 40; await = await + 2; if await == 42 { total = total + 1; } }
+  if true { let mut macro: i64 = 40; macro = macro + 2; if macro == 42 { total = total + 1; } }
+  if true { let mut Err: i64 = 40; Err = Err + 2; if Err == 42 { total = total + 1; } }
+  if true { let mut str: i64 = 40; str = str + 2; if str == 42 { total = total + 1; } }
+  if true { let mut fn: i64 = 40; fn = fn + 2; if fn == 42 { total = total + 1; } }
+  if true { let mut Some: i64 = 40; Some = Some + 2; if Some == 42 { total = total + 1; } }
+  if true { let mut Ok: i64 = 40; Ok = Ok + 2; if Ok == 42 { total = total + 1; } }
+  if true { let mut None: i64 = 40; None = None + 2; if None == 42 { total = total + 1; } }
+  if true { let mut arg: i64 = 40; arg = arg + 2; if arg == 42 { total = total + 1; } }
+  if true { let mut argc: i64 = 40; argc = argc + 2; if argc == 42 { total = total + 1; } }
+  if st4pa_fn_arg_gona(41) == 42 { total = total + 1; }
+  let s: S = S { enum: 40, arg: 1, Err: 1 };
+  if s.enum + s.arg + s.Err == 42 { total = total + 1; }
+  unsafe {
+    let buf: i64 = syscall6(9, 0, 4096, 3, 34, 0 - 1, 0);
+    let w1: i64 = store64_byte(buf, 16, 42);
+    if load64(buf, 2) == 42 { total = total + 1; }
+    if load64_byte(buf, 16) == 42 { total = total + 1; }
+    if load64_byte(buf, 8) == 0 { total = total + 1; }
+    let w2: i64 = store64(buf, 3, 9);
+    if load64_byte(buf, 24) == 9 { total = total + 1; }
+    if load64_byte(buf, 3) == 0 { total = total + 1; }
+  }
+  if total == 39 { return 42; }
+  return 1;
+}

@@ -485,7 +485,7 @@ parse_proj_suffix: # rdi basek rsi baseaux -> rax proj kind or 0 (no ::)
     call peekident; test %rdx,%rdx; jz die_trait
     mov %rax,-24(%rbp); mov %rdx,-32(%rbp)
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
-    test %rax,%rax; jnz die_trait
+    call kw_name_ok; test %rax,%rax; jnz die_trait
     mov -32(%rbp),%rax; add %rax,pos(%rip)
     # GAT argument <'a> / <T>
     movq $0,gat_arg_kind(%rip); movq $0,gat_arg_aux(%rip)
@@ -1933,7 +1933,7 @@ parse_decl: # rdi 13 struct / 14 enum
     mov %rdi,-8(%rbp); call acceptkw; test %rax,%rax; jz die
     call peekident; test %rdx,%rdx; jz die
     mov %rax,-16(%rbp); mov %rdx,-24(%rbp)
-    call kwid; test %rax,%rax; jnz die
+    call kwid; call kw_name_ok; test %rax,%rax; jnz die
     mov -24(%rbp),%rax; add %rax,pos(%rip)
     cmpq $13,-8(%rbp); je 1f
     mov -16(%rbp),%rax; mov -24(%rbp),%rdx; call find_enum; cmp $0,%rax; jge die
@@ -1975,7 +1975,7 @@ parse_decl: # rdi 13 struct / 14 enum
 201: cmpq $4,-48(%rbp); jae die
     mov $79,%rdi; call acceptkw; mov %rax,-96(%rbp) # const param flag (lt count is -88)
     call peekident; test %rdx,%rdx; jz die
-    mov %rax,-56(%rbp); mov %rdx,-64(%rbp); call kwid; test %rax,%rax; jnz die
+    mov %rax,-56(%rbp); mov %rdx,-64(%rbp); call kwid; call kw_name_ok; test %rax,%rax; jnz die
     mov -64(%rbp),%rax; add %rax,pos(%rip)
     mov -40(%rbp),%rax; lea 320(%rax),%rcx; mov -48(%rbp),%rdx; shl $4,%rdx; add %rdx,%rcx
     mov -56(%rbp),%rax; mov %rax,(%rcx); mov -64(%rbp),%rax; mov %rax,8(%rcx)
@@ -2012,7 +2012,7 @@ parse_decl: # rdi 13 struct / 14 enum
     test %rax,%rax; jz 31f; cmpq $13,-8(%rbp); jne die
 31: call peekident; test %rdx,%rdx; jz die
     mov %rax,-56(%rbp); mov %rdx,-64(%rbp)
-    push %rbx; call kwid; pop %rbx; test %rax,%rax; jnz die
+    push %rbx; call kwid; pop %rbx; call kw_name_ok; test %rax,%rax; jnz die
     mov -64(%rbp),%rax; add %rax,pos(%rip)
     mov -40(%rbp),%rax; lea 24(%rax),%rsi; mov %rbx,%rax; shl $5,%rax; add %rax,%rsi
     mov -56(%rbp),%rax; mov %rax,(%rsi)

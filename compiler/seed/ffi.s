@@ -13,7 +13,7 @@ ffi_name_check: # ffi_name_ptr/len set; die_ffi unless C identifier, non-kw
     mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx
     test %rdx,%rdx; jz die_ffi
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
-    test %rax,%rax; jnz die_ffi
+    call kw_name_ok; test %rax,%rax; jnz die_ffi
     xor %rcx,%rcx
 1:  cmp ffi_name_len(%rip),%rcx; jae 9f
     mov ffi_name_ptr(%rip),%rax; movzbq (%rax,%rcx),%rax
@@ -2093,10 +2093,8 @@ do_let:
     # let-else detection: constructor kw or Variant( / Enum::
     call peekident; test %rdx,%rdx; jz die
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
-    cmp $18,%rax; je do_let_else
-    cmp $19,%rax; je do_let_else
-    cmp $21,%rax; je do_let_else
-    cmp $22,%rax; je do_let_else
+    # R23: let bhul: i64 / let bhul = .. binds; pattern needs '('
+    cmp $19,%rax; je le_none_det
     lea (%rcx,%rdx),%rax
 le_det_ws:
     cmp endp(%rip),%rax; jae le_det_no
@@ -2109,6 +2107,20 @@ le_det_ch:
     cmp $58,%rdx; jne le_det_no
     lea 1(%rax),%rcx; cmp endp(%rip),%rcx; jae le_det_no
     cmpb $58,1(%rax); je do_let_else
+    jmp le_det_no
+le_none_det:
+    lea (%rcx,%rdx),%rax
+le_none_ws:
+    cmp endp(%rip),%rax; jae le_det_no
+    movzbq (%rax),%rdx
+    cmp $32,%rdx; je le_none_inc; cmp $9,%rdx; je le_none_inc
+    cmp $10,%rdx; je le_none_inc; cmp $13,%rdx; jne le_none_ch
+le_none_inc: inc %rax; jmp le_none_ws
+le_none_ch:
+    cmp $61,%rdx; jne le_det_no
+    lea 1(%rax),%rcx; cmp endp(%rip),%rcx; jae do_let_else
+    cmpb $61,1(%rax); je le_det_no
+    jmp do_let_else
 le_det_no:
     call peekident; test %rdx,%rdx; jz die
     push %rbx; push %rax; push %rdx; add %rdx,pos(%rip)

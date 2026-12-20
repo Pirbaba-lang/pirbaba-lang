@@ -2359,6 +2359,21 @@ parse_atom:
     cmpb $112,12(%rax); jne 31f
     jmp do_cap_builtin
 31: push %rax; push %rdx; call kwid
+    # R23: local/user-fn named Some/None/Ok/Err/await/arg/argc
+    # (kwid 18/19/21/22/63/29/30) shadows keyword/builtin
+    cmp $18,%rax; je pa_shadow; cmp $19,%rax; je pa_shadow
+    cmp $21,%rax; je pa_shadow; cmp $22,%rax; je pa_shadow
+    cmp $63,%rax; je pa_shadow; cmp $29,%rax; je pa_shadow
+    cmp $30,%rax; je pa_shadow; jmp pa_noshadow
+pa_shadow:
+    mov 8(%rsp),%rax; mov (%rsp),%rdx; call findvaridx
+    cmp $0,%rax; jge pa_shadowed
+    mov 8(%rsp),%rax; mov (%rsp),%rdx; call find_fn
+    cmp $0,%rax; jge pa_shadowed
+    mov 8(%rsp),%rax; mov (%rsp),%rdx; call kwid; jmp pa_noshadow
+pa_shadowed:
+    mov $0,%rax; jmp 31f
+pa_noshadow:
     cmp $7,%rax; je atom_true; cmp $8,%rax; je atom_false
     cmp $18,%rax; je ctor_some; cmp $19,%rax; je ctor_none
     cmp $21,%rax; je ctor_ok; cmp $22,%rax; je ctor_err
@@ -2381,6 +2396,7 @@ pa_no_langb:
     cmp $106,%rax; je do_async_cancel_builtin
     cmp $107,%rax; je do_async_cancel_builtin
     cmp $108,%rax; je do_builtin
+    cmp $112,%rax; je do_builtin; cmp $113,%rax; je do_builtin
     cmp $111,%rax; je do_builtin
     cmp $109,%rax; je do_builtin
     cmp $110,%rax; je do_builtin

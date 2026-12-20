@@ -39,6 +39,23 @@ kwid: # rax ptr rdx len -> rax id or 0
 8:  add $24,%rbx; jmp 1b
 9:  xor %eax,%eax
 10: pop %r14; pop %r13; pop %r12; pop %rbx; ret
+kw_name_ok: # rax kwid -> rax kwid if hard-reserved name, else 0
+    cmp $1,%rax; je 9f; cmp $14,%rax; je 9f; cmp $16,%rax; je 9f
+    cmp $18,%rax; je 9f; cmp $19,%rax; je 9f; cmp $21,%rax; je 9f
+    cmp $22,%rax; je 9f; cmp $37,%rax; je 9f; cmp $40,%rax; je 9f
+    cmp $58,%rax; je 9f; cmp $63,%rax; je 9f; cmp $78,%rax; je 9f
+    cmp $104,%rax; je 9f
+    cmp $24,%rax; jb 8f; cmp $31,%rax; jbe 9f
+    cmp $38,%rax; je 9f; cmp $39,%rax; je 9f
+    cmp $45,%rax; jb 8f; cmp $56,%rax; jbe 9f
+    cmp $59,%rax; jb 8f; cmp $61,%rax; jbe 9f
+    cmp $66,%rax; jb 8f; cmp $70,%rax; jbe 9f
+    cmp $74,%rax; je 9f; cmp $76,%rax; je 9f; cmp $77,%rax; je 9f
+    cmp $91,%rax; jb 8f; cmp $99,%rax; jbe 9f
+    cmp $100,%rax; jb 8f; cmp $103,%rax; jbe 9f
+    cmp $106,%rax; jb 8f; cmp $113,%rax; jbe 9f
+8:  ret
+9:  xor %eax,%eax; ret
 acceptkw: # rdi=id -> rax 1 consumed / 0
     push %rbx; mov %rdi,%rbx; call peekident; test %rdx,%rdx; jz 9f
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx

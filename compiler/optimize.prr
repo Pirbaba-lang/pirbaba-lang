@@ -573,7 +573,13 @@ unsafe fn prescan(g: i64, start: i64, end: i64) -> i64 {
         let off: i64 = i;
         let ln: i64 = ps_ident_len(g, i, end);
         i = off + ln;
-        let kw: i64 = ps_kw(g, off, ln);
+        let mut kw: i64 = ps_kw(g, off, ln);
+        if kw == 3 {
+          // R23: contextual keyword used as local/user-fn name.
+          if ps_is_local(g, off, ln) == 1 { kw = 0; }
+          if find_fn(g, off, ln) >= 0 { kw = 0; }
+          if find_idx(g, off, ln) >= 0 { kw = 0; }
+        }
         if kw == 1 {
           let mut j: i64 = ps_skip(g, i, end);
           let ln0: i64 = ps_ident_len(g, j, end);
@@ -661,7 +667,11 @@ unsafe fn prescan(g: i64, start: i64, end: i64) -> i64 {
             // builtin, unknown). Safe calls still record &mut-var args
             // as borrows of their targets.
             let mut aux: i64 = 1;
-            let bid: i64 = builtin_id(g, off, ln);
+            let mut bid: i64 = builtin_id(g, off, ln);
+            if bid > 0 {
+              if find_fn(g, off, ln) >= 0 { bid = 0; }
+              if ps_is_local(g, off, ln) == 1 { bid = 0; }
+            }
             if bid > 0 {
               aux = 0;
               if bid == 1 { aux = 1; }

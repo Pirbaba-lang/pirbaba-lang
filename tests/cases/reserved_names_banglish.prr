@@ -1,0 +1,71 @@
+// R23/R24/R25: contextual keywords + arg/argc usable as names;
+// fn_ inside identifiers; load64/store64 WORD index vs _byte.
+kaj talika(x: songkhya) -> songkhya { ferot x + 1; }
+kaj gun(x: songkhya) -> songkhya { ferot x + 1; }
+kaj prokar(x: songkhya) -> songkhya { ferot x + 1; }
+kaj bahir(x: songkhya) -> songkhya { ferot x + 1; }
+kaj shorashori(x: songkhya) -> songkhya { ferot x + 1; }
+kaj choloman(x: songkhya) -> songkhya { ferot x + 1; }
+kaj opekkha(x: songkhya) -> songkhya { ferot x + 1; }
+kaj makro(x: songkhya) -> songkhya { ferot x + 1; }
+kaj bhul(x: songkhya) -> songkhya { ferot x + 1; }
+kaj lekha(x: songkhya) -> songkhya { ferot x + 1; }
+kaj kaj(x: songkhya) -> songkhya { ferot x + 1; }
+kaj kichu(x: songkhya) -> songkhya { ferot x + 1; }
+kaj thik(x: songkhya) -> songkhya { ferot x + 1; }
+kaj nei(x: songkhya) -> songkhya { ferot x + 1; }
+kaj arg(x: songkhya) -> songkhya { ferot x + 1; }
+kaj argc(x: songkhya) -> songkhya { ferot x + 1; }
+kaj st4pa_fn_code(x: songkhya) -> songkhya { ferot x + 1; }
+kaj st4pa_fn_arg_gona(x: songkhya) -> songkhya { ferot st4pa_fn_code(x); }
+kathamo S { talika: songkhya, arg: songkhya, bhul: songkhya }
+kaj mul() -> songkhya {
+  dhoro bodlano total: songkhya = 0;
+  jodi talika(41) == 42 { total = total + 1; }
+  jodi gun(41) == 42 { total = total + 1; }
+  jodi prokar(41) == 42 { total = total + 1; }
+  jodi bahir(41) == 42 { total = total + 1; }
+  jodi shorashori(41) == 42 { total = total + 1; }
+  jodi choloman(41) == 42 { total = total + 1; }
+  jodi opekkha(41) == 42 { total = total + 1; }
+  jodi makro(41) == 42 { total = total + 1; }
+  jodi bhul(41) == 42 { total = total + 1; }
+  jodi lekha(41) == 42 { total = total + 1; }
+  jodi kaj(41) == 42 { total = total + 1; }
+  jodi kichu(41) == 42 { total = total + 1; }
+  jodi thik(41) == 42 { total = total + 1; }
+  jodi nei(41) == 42 { total = total + 1; }
+  jodi arg(41) == 42 { total = total + 1; }
+  jodi argc(41) == 42 { total = total + 1; }
+  jodi sotto { dhoro bodlano talika: songkhya = 40; talika = talika + 2; jodi talika == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano gun: songkhya = 40; gun = gun + 2; jodi gun == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano prokar: songkhya = 40; prokar = prokar + 2; jodi prokar == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano bahir: songkhya = 40; bahir = bahir + 2; jodi bahir == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano shorashori: songkhya = 40; shorashori = shorashori + 2; jodi shorashori == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano choloman: songkhya = 40; choloman = choloman + 2; jodi choloman == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano opekkha: songkhya = 40; opekkha = opekkha + 2; jodi opekkha == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano makro: songkhya = 40; makro = makro + 2; jodi makro == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano bhul: songkhya = 40; bhul = bhul + 2; jodi bhul == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano lekha: songkhya = 40; lekha = lekha + 2; jodi lekha == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano kaj: songkhya = 40; kaj = kaj + 2; jodi kaj == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano kichu: songkhya = 40; kichu = kichu + 2; jodi kichu == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano thik: songkhya = 40; thik = thik + 2; jodi thik == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano nei: songkhya = 40; nei = nei + 2; jodi nei == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano arg: songkhya = 40; arg = arg + 2; jodi arg == 42 { total = total + 1; } }
+  jodi sotto { dhoro bodlano argc: songkhya = 40; argc = argc + 2; jodi argc == 42 { total = total + 1; } }
+  jodi st4pa_fn_arg_gona(41) == 42 { total = total + 1; }
+  dhoro s: S = S { talika: 40, arg: 1, bhul: 1 };
+  jodi s.talika + s.arg + s.bhul == 42 { total = total + 1; }
+  onirapod {
+    dhoro buf: songkhya = systemcall6(9, 0, 4096, 3, 34, 0 - 1, 0);
+    dhoro w1: songkhya = lekho64_byte(buf, 16, 42);
+    jodi poro64(buf, 2) == 42 { total = total + 1; }
+    jodi poro64_byte(buf, 16) == 42 { total = total + 1; }
+    jodi poro64_byte(buf, 8) == 0 { total = total + 1; }
+    dhoro w2: songkhya = lekho64(buf, 3, 9);
+    jodi poro64_byte(buf, 24) == 9 { total = total + 1; }
+    jodi poro64_byte(buf, 3) == 0 { total = total + 1; }
+  }
+  jodi total == 39 { ferot 42; }
+  ferot 1;
+}

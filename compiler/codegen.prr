@@ -2870,19 +2870,31 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     iv_expr_const(g, 0);
     return 0;
   }
+  // R23: a local or user fn named await/opekkha shadows the keyword.
   if kw_is(g, off, ln, str_ptr("await"), str_ptr("opekkha"), str_ptr("অপেক্ষা")) == 1 {
-    store64(g, 0, load64(g, 0) + ln);
-    cl_parse_await(g);
-    return 0;
+    if find_var(g, off, ln) == 0 {
+      if find_fn(g, off, ln) < 0 {
+        store64(g, 0, load64(g, 0) + ln);
+        cl_parse_await(g);
+        return 0;
+      }
+    }
   }
   if cl_has_prefix(g, off, ln) == 1 {
     if load64(g, 471) == 0 { die_kind(g, 12); }
   }
   let mut ctor_type: i64 = 0;
   let mut ctor_tag: i64 = 0;
-  if kw_is(g, off, ln, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { ctor_type = 9; ctor_tag = 0; }
-  if kw_is(g, off, ln, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { ctor_type = 10; ctor_tag = 0; }
-  if kw_is(g, off, ln, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { ctor_type = 10; ctor_tag = 1; }
+  // R23: a local or user fn named Some/Ok/Err (kichu/thik/bhul)
+  // shadows the constructor in expression position; patterns are
+  // unaffected.
+  if find_var(g, off, ln) == 0 {
+    if find_fn(g, off, ln) < 0 {
+      if kw_is(g, off, ln, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { ctor_type = 9; ctor_tag = 0; }
+      if kw_is(g, off, ln, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { ctor_type = 10; ctor_tag = 0; }
+      if kw_is(g, off, ln, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { ctor_type = 10; ctor_tag = 1; }
+    }
+  }
   if ctor_type > 0 {
     store64(g, 0, load64(g, 0) + ln);
     expect_c(g, 40);
@@ -2933,7 +2945,13 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     iv_expr_invalid(g);
     return 0;
   }
+  let mut is_none_kw: i64 = 0;
   if kw_is(g, off, ln, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 {
+    if find_var(g, off, ln) == 0 {
+      if find_fn(g, off, ln) < 0 { is_none_kw = 1; }
+    }
+  }
+  if is_none_kw == 1 {
     store64(g, 0, load64(g, 0) + ln);
     es(g, str_ptr(" xor %eax,%eax\n mov $1,%rdx\n"));
     store64(g, 63, 9);
@@ -3627,7 +3645,14 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     parse_spawn(g);
     return 0;
   }
-  let bid: i64 = builtin_id(g, off, ln);
+  // R23: a local, user fn or generic template with a builtin's
+  // name (arg/argc/load64/...) shadows the builtin at call sites.
+  let mut bid: i64 = builtin_id(g, off, ln);
+  if bid > 0 {
+    if find_var(g, off, ln) > 0 { bid = 0; }
+    if find_fn(g, off, ln) >= 0 { bid = 0; }
+    if find_template(g, off, ln) >= 0 { bid = 0; }
+  }
   if bid > 0 {
     store64(g, 27, 1);
     store64(g, 0, load64(g, 0) + ln);
@@ -7896,11 +7921,15 @@ unsafe fn parse_stmt(g: i64) -> i64 {
     let poff0: i64 = load64(g, 0);
     let pln0: i64 = ident_len(g);
     let mut ispat: i64 = 0;
+    let mut isctor: i64 = 0;
+    let mut isnone: i64 = 0;
     if pln0 > 0 {
-      if kw_is(g, poff0, pln0, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { ispat = 1; }
-      if kw_is(g, poff0, pln0, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 { ispat = 1; }
-      if kw_is(g, poff0, pln0, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { ispat = 1; }
-      if kw_is(g, poff0, pln0, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { ispat = 1; }
+      // R23: let bhul: i64 = .. / let bhul = .. is a binding named
+      // bhul; a ctor pattern needs '(' (None pattern: bare '=').
+      if kw_is(g, poff0, pln0, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { isctor = 1; }
+      if kw_is(g, poff0, pln0, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 { isnone = 1; }
+      if kw_is(g, poff0, pln0, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { isctor = 1; }
+      if kw_is(g, poff0, pln0, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { isctor = 1; }
       let mut scan: i64 = poff0 + pln0;
       let mut scanning: i64 = 1;
       while scanning == 1 {
@@ -7914,6 +7943,13 @@ unsafe fn parse_stmt(g: i64) -> i64 {
       }
       if scan < load64(g, 1) {
         if load8(load64(g, 2), scan) == 40 { ispat = 1; }
+        if isnone == 1 {
+          if load8(load64(g, 2), scan) == 61 {
+            if scan + 1 < load64(g, 1) {
+              if load8(load64(g, 2), scan + 1) != 61 { ispat = 1; }
+            }
+          }
+        }
         if load8(load64(g, 2), scan) == 58 {
           if scan + 1 < load64(g, 1) {
             if load8(load64(g, 2), scan + 1) == 58 { ispat = 1; }

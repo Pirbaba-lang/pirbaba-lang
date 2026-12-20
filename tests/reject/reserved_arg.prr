@@ -1,2 +1,3 @@
-// R10: builtin name cannot be a binding name.
-fn main() -> i64 { let arg: i64 = 42; return arg; }
+// R10/R23: hard-reserved word cannot be a binding name
+// (arg/argc are contextual and legal; let is not).
+fn main() -> i64 { let let: i64 = 42; return let; }

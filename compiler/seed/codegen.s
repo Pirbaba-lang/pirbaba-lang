@@ -1749,6 +1749,8 @@ bi_preserve:
     cmpq $50,-8(%rbp); je 11f; cmpq $56,-8(%rbp); je 11f
     cmpq $111,-8(%rbp); jne 141f; movq $4,-16(%rbp); jmp 2f
 141: cmpq $46,-8(%rbp); je bi_direct; cmpq $52,-8(%rbp); je 2f; cmpq $108,-8(%rbp); je 11f
+    cmpq $112,-8(%rbp); je 2f
+    cmpq $113,-8(%rbp); jne 15f; movq $3,-16(%rbp); jmp 2f
 15: cmpq $38,-8(%rbp); je 11f
     cmpq $26,-8(%rbp); je 11f; cmpq $28,-8(%rbp); jne bi_direct
 11: movq $3,-16(%rbp)
@@ -2105,7 +2107,9 @@ bi_tail_idx:
     push %rax; lea s_bi_memcpy_pops(%rip),%rsi; call emits; pop %rax
     call emit_memcpy_const; jmp 9f
 72: lea s_bi_memcpy(%rip),%rsi; call emits; jmp 9f
-71: lea s_bi_store64(%rip),%rsi; call emits; jmp 9f
+71: cmpq $112,-8(%rbp); jne 711f; lea s_bi_load64_byte(%rip),%rsi; call emits; jmp 9f
+711: cmpq $113,-8(%rbp); jne 712f; lea s_bi_store64_byte(%rip),%rsi; call emits; jmp 9f
+712: lea s_bi_store64(%rip),%rsi; call emits; jmp 9f
 bi_restore:
     cmpq $5,regcount(%rip); jbe 82f
     lea s_pop_r11(%rip),%rsi; call emits

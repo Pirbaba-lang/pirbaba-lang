@@ -528,7 +528,7 @@ parse_gen_params: # rdi base_n, pos at '<'; gp_ptrs[0..base) preset by caller
     call peekident; test %rdx,%rdx; jz die_trait
     mov %rax,-16(%rbp); mov %rdx,-24(%rbp)
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
-    test %rax,%rax; jnz die_trait
+    call kw_name_ok; test %rax,%rax; jnz die_trait
     mov -24(%rbp),%rax; add %rax,pos(%rip)
     xor %rbx,%rbx
 31: mov -8(%rbp),%rax; add gp_tmp_n(%rip),%rax; cmp %rax,%rbx; jae 32f
@@ -820,7 +820,7 @@ pta_tokend:
     call peekident; test %rdx,%rdx; jz die_trait
     mov %rax,-48(%rbp); mov %rdx,-56(%rbp)
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
-    test %rax,%rax; jnz die_trait
+    call kw_name_ok; test %rax,%rax; jnz die_trait
     mov -56(%rbp),%rax; add %rax,pos(%rip)
     lea tr_assoc_n(%rip),%rax; mov -8(%rbp),%rcx; mov (%rax,%rcx,8),%rax
     cmp $4,%rax; jae die_trait; mov %rax,-64(%rbp)
@@ -917,7 +917,7 @@ pia_tokend:
     call peekident; test %rdx,%rdx; jz die_trait
     mov %rax,-48(%rbp); mov %rdx,-56(%rbp)
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
-    test %rax,%rax; jnz die_trait
+    call kw_name_ok; test %rax,%rax; jnz die_trait
     mov -56(%rbp),%rax; add %rax,pos(%rip)
     call gat_parse_decl_param; mov %rax,-120(%rbp)
     # validate param kind against trait decl

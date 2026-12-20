@@ -71,6 +71,54 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | panic | panik | প্যানিক | | catch_unwind | panik_dhoro | প্যানিক_ধরো |
 | move | sorano | সরানো | | | | |
 
+### Reserved vs contextual words (R23)
+
+Most keywords above are **hard-reserved**: using one as a variable,
+parameter, field, function or type name is a located trilingual
+compile error naming the word (`let let: i64 = 1;` never compiles).
+Hard-reserved includes `let`/`dhoro`/`ধরো`, `return`/`ferot`/`ফেরত`,
+`if`/`else`/`while`/`match`/`struct`/`impl`/`for`/`unsafe`/`const`/
+`static`/`pub`/`priv`/`async`/`break`/`continue`/`true`/`false`,
+the scalar type names (`i64`/`bool`/`f64`/`f32`/`char` and spellings),
+`Option`/`Result`/`Future`/`Task`, `Self`/`self`, `len`/`doirgho`/
+`দৈর্ঘ্য` as a field name, and the async/panic builtins
+(`block_on`, `spawn_task`, `panic`, `catch_unwind`, `select2/3/4`
+and spellings).
+
+These words are **contextual** — keyword meaning only where the
+grammar expects it, ordinary identifiers everywhere else, in all
+three spellings: `fn`/`kaj`/`কাজ`, `enum`/`talika`/`তালিকা`,
+`trait`/`gun`/`গুণ`, `type`/`prokar`/`প্রকার`, `extern`/`bahir`/
+`বাহির`, `inline`/`shorashori`/`সরাসরি`, `dyn`/`choloman`/`চলমান`,
+`await`/`opekkha`/`অপেক্ষা`, `macro`/`makro`/`ম্যাক্রো`,
+`str`/`lekha`/`লেখা`, and the constructors `Some`/`kichu`/`কিছু`,
+`None`/`nei`/`নেই`, `Ok`/`thik`/`ঠিক`, `Err`/`bhul`/`ভুল`.
+So `let talika: i64 = 42;`, `fn gun(x: i64) -> i64 { ... }`,
+a field named `lekha`, and a parameter named `bhul` all compile.
+Shadowing rules: a local or user function with a contextual name
+wins in expression position (`let mut await: i64 = 40; await = await
++ 2;` is arithmetic, not an await; `Err(1)` calls your `Err` if you
+defined one, else builds the `Result`). Patterns are unaffected:
+`match r { Err(e) => ... }` and `let Some(v) = o else { ... }`
+still match constructors; `let bhul: i64 = 42;` / `let bhul = 42;`
+bind a variable because a constructor pattern needs `(`.
+`let None = o else { ... }` is the None pattern, so a variable
+named `None`/`nei`/`নেই` needs a type annotation
+(`let nei: songkhya = 42;`). A macro definition is item position
+only (`macro name { ... }` / `macro_rules! name { ... }` at brace
+depth 0); `macro` as a function/variable name elsewhere is legal.
+Builtin names are likewise shadowable: a local, user function or
+generic template named `arg`/`jukti`/`যুক্তি`, `argc`/`jukti_gona`/
+`যুক্তিগণনা`, `load64`, ... wins at call sites; with no such
+definition the builtin is used. Identifiers merely *containing* a
+keyword fragment (`st4pa_fn_code`, `kaj_code_x`) are always plain
+identifiers (R24).
+
+Migration note: v0.11.0 (R10) briefly made every keyword/builtin
+name a binding-name error, breaking pre-0.11 code that used e.g.
+`talika`, `gun`, `arg`, `kaj` as names. Those names work again;
+no rename is needed. Code renamed for 0.11.0 keeps working too.
+
 ## 2. Types
 
 - `i64`, `bool`, `f64`/`doshomik64`/`দশমিক৬৪` (distinct; no implicit
@@ -523,14 +571,26 @@ unsafe code can still forge anything by design.
 `unsafe fn` and `unsafe { }` (all spellings) gate the raw builtins;
 calling an unsafe function or builtin from safe context is a compile
 error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
-`store8`, `load64`, `store64`, `arg`, `argc`, `str_ptr`, `memcpy`,
+`store8`, `load64`, `store64`, `load64_byte`, `store64_byte`,
+`arg`, `argc`, `str_ptr`, `memcpy`,
 `trap`, `atomic_load/store/add/cas/swap`, `fn_addr`, `call_ptr`,
 `call_ptr2`/`thikana_dako2`/`ঠিকানা_ডাকো২` (fat-fn code+env+arg),
 `call_ptr3`/`thikana_dako3`/`ঠিকানা_ডাকো৩` (code+env+2 args),
 `fn_code`/`kaj_code`/`কাজ_কোড` and `fn_env`/`kaj_poribesh`/
 `কাজ_পরিবেশ` (the two words of a fat fn value), `cpu_pause`,
 `fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
-Unsafe code can violate every guarantee in §4; the compiler itself
+**Index semantics (R25, read this before touching raw memory):**
+`load64(base, i)` / `poro64` / `পড়ো৬৪` and `store64(base, i, v)` /
+`lekho64` / `লেখো৬৪` take a **word index**, not a byte offset:
+the address touched is `base + i * 8`. Passing a byte offset
+(`store64(buf, i * 8, v)`) silently writes 8x past the intended
+slot — heap corruption. `load8`/`store8` (`poro8`/`lekho8`) take a
+byte index. When you mean bytes with 64-bit values, use the
+byte-offset variants `load64_byte(base, byte_off)` /
+`poro64_byte` / `পড়ো৬৪_বাইট` and `store64_byte(base, byte_off, v)` /
+`lekho64_byte` / `লেখো৬৪_বাইট`, which touch `base + byte_off`
+exactly. The atomic builtins (`atomic_load` etc.) also take word
+indices. Unsafe code can violate every guarantee in §4; the compiler itself
 is `unsafe fn` internally. Raw pointers (`*mut T`/`*const T`,
 §2) are the typed address surface; deref/arithmetic/cast are
 unsafe-only, and the i64-address builtins above remain.

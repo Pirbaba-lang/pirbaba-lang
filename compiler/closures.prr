@@ -2616,6 +2616,9 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
 unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("load64"), str_ptr("poro64"), str_ptr("পড়ো৬৪")) == 1 { return 4; }
   if kw_is(g, off, ln, str_ptr("store64"), str_ptr("lekho64"), str_ptr("লেখো৬৪")) == 1 { return 5; }
+  // R25: byte-offset variants; load64/store64 index is a WORD index.
+  if kw_is(g, off, ln, str_ptr("load64_byte"), str_ptr("poro64_byte"), str_ptr("পড়ো৬৪_বাইট")) == 1 { return 61; }
+  if kw_is(g, off, ln, str_ptr("store64_byte"), str_ptr("lekho64_byte"), str_ptr("লেখো৬৪_বাইট")) == 1 { return 62; }
   if kw_is(g, off, ln, str_ptr("load8"), str_ptr("poro8"), str_ptr("পড়ো৮")) == 1 { return 2; }
   if kw_is(g, off, ln, str_ptr("store8"), str_ptr("lekho8"), str_ptr("লেখো৮")) == 1 { return 3; }
   if kw_is(g, off, ln, str_ptr("str_ptr"), str_ptr("lekha_thikana"), str_ptr("লেখাঠিকানা")) == 1 { return 8; }
@@ -3148,7 +3151,42 @@ unsafe fn parse_fn_word_builtin(g: i64, id: i64) -> i64 {
   iv_expr_invalid(g);
   return 0;
 }
+// R25: load64_byte(base, byte_off) / store64_byte(base, byte_off, v):
+// byte offset, unlike load64/store64 whose index is a word index
+// (byte address = base + index * 8).
+unsafe fn parse_byte64_builtin(g: i64, is_store: i64) -> i64 {
+  if load64(g, 64) == 0 { die_kind(g, 6); }
+  expect_c(g, 40);
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 1 { die_kind(g, 1); }
+  es(g, str_ptr(" push %rax\n"));
+  expect_c(g, 44);
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 1 { die_kind(g, 1); }
+  es(g, str_ptr(" push %rax\n"));
+  if is_store == 1 {
+    expect_c(g, 44);
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+  }
+  expect_c(g, 41);
+  if is_store == 1 {
+    es(g, str_ptr(" pop %rdx\n pop %rcx\n pop %rax\n mov %rdx,(%rax,%rcx)\n mov %rdx,%rax\n"));
+    iv_kill_all(g);
+  }
+  if is_store == 0 {
+    es(g, str_ptr(" pop %rcx\n pop %rax\n mov (%rax,%rcx),%rax\n"));
+  }
+  store64(g, 63, 1);
+  store64(g, 66, 0 - 1);
+  store64(g, 140, 0);
+  iv_expr_invalid(g);
+  return 0;
+}
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
+  if id == 61 { return parse_byte64_builtin(g, 0); }
+  if id == 62 { return parse_byte64_builtin(g, 1); }
   if id >= 46 { if id <= 54 { return parse_cap_builtin(g, id); } }
   if id == 42 { return parse_panic_builtin(g); }
   if id == 43 { return parse_catch_builtin(g); }

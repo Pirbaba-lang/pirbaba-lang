@@ -98,6 +98,8 @@ s_bi_syscall: .asciz " pop %rdx\n pop %rsi\n pop %rdi\n pop %rax\n syscall\n"
 s_bi_load8: .asciz " pop %rcx\n pop %rax\n movzbq (%rax,%rcx),%rax\n"
 s_bi_store8: .asciz " pop %rdx\n pop %rcx\n pop %rax\n mov %dl,(%rax,%rcx)\n mov %rdx,%rax\n"
 s_bi_load64: .asciz " pop %rcx\n pop %rax\n mov (%rax,%rcx,8),%rax\n"
+s_bi_load64_byte: .asciz " pop %rcx\n pop %rax\n mov (%rax,%rcx),%rax\n"
+s_bi_store64_byte: .asciz " pop %rdx\n pop %rcx\n pop %rax\n mov %rdx,(%rax,%rcx)\n mov %rdx,%rax\n"
 s_bi_store64: .asciz " pop %rdx\n pop %rcx\n pop %rax\n mov %rdx,(%rax,%rcx,8)\n mov %rdx,%rax\n"
 s_bi_memcpy: .asciz " pop %rcx\n pop %rsi\n pop %rdi\n mov %rcx,%rax\n rep movsb\n"
 s_bi_memcpy_pops: .asciz " pop %rcx\n pop %rsi\n pop %rdi\n"
@@ -958,6 +960,12 @@ kw110_2: .byte 224,166,149,224,166,190,224,166,156,95,224,166,170,224,166,176,22
 kw111_0: .byte 99,97,108,108,95,112,116,114,51
 kw111_1: .byte 116,104,105,107,97,110,97,95,100,97,107,111,51
 kw111_2: .byte 224,166,160,224,166,191,224,166,149,224,166,190,224,166,168,224,166,190,95,224,166,161,224,166,190,224,166,149,224,167,139,224,167,169
+kw112_0: .byte 108,111,97,100,54,52,95,98,121,116,101
+kw112_1: .byte 112,111,114,111,54,52,95,98,121,116,101
+kw112_2: .byte 224,166,170,224,166,161,224,166,188,224,167,139,224,167,172,224,167,170,95,224,166,172,224,166,190,224,166,135,224,166,159
+kw113_0: .byte 115,116,111,114,101,54,52,95,98,121,116,101
+kw113_1: .byte 108,101,107,104,111,54,52,95,98,121,116,101
+kw113_2: .byte 224,166,178,224,167,135,224,166,150,224,167,139,224,167,172,224,167,170,95,224,166,172,224,166,190,224,166,135,224,166,159
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1292,6 +1300,12 @@ kwtab:
  .quad kw111_0,9,111
  .quad kw111_1,13,111
  .quad kw111_2,34,111
+ .quad kw112_0,11,112
+ .quad kw112_1,11,112
+ .quad kw112_2,31,112
+ .quad kw113_0,12,113
+ .quad kw113_1,12,113
+ .quad kw113_2,31,113
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0

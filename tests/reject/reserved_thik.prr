@@ -1,3 +1,4 @@
-// R10: Ok/thik constructor cannot be a parameter name.
-kaj f(thik: songkhya) -> songkhya { ferot thik; }
+// R10/R23: hard-reserved word cannot be a parameter name
+// (thik/Ok is contextual and legal; ferot is not).
+kaj f(ferot: songkhya) -> songkhya { ferot ferot; }
 kaj mul() -> songkhya { ferot f(42); }

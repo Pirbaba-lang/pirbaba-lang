@@ -518,8 +518,10 @@ unsafe fn type_compat(g: i64, t: i64, aux: i64, et: i64, eaux: i64) -> i64 {
   }
   return 1;
 }
+// R23: hard-reserved only. Contextual keywords (fn/enum/trait/type/
+// dyn/extern/await/str, Some/None/Ok/Err) and builtin names are
+// legal field/method/param/decl names.
 unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
-  if kw_is(g, off, ln, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("let"), str_ptr("dhoro"), str_ptr("ধরো")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("return"), str_ptr("ferot"), str_ptr("ফেরত")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("if"), str_ptr("jodi"), str_ptr("যদি")) == 1 { return 1; }
@@ -533,31 +535,20 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("f64"), str_ptr("doshomik64"), str_ptr("দশমিক৬৪")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("enum"), str_ptr("talika"), str_ptr("তালিকা")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("match"), str_ptr("milao"), str_ptr("মেলাও")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("str"), str_ptr("lekha"), str_ptr("লেখা")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Option"), str_ptr("bikolpo"), str_ptr("বিকল্প")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("Some"), str_ptr("kichu"), str_ptr("কিছু")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("None"), str_ptr("nei"), str_ptr("নেই")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Result"), str_ptr("folafol"), str_ptr("ফলাফল")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("Ok"), str_ptr("thik"), str_ptr("ঠিক")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("Err"), str_ptr("bhul"), str_ptr("ভুল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("len"), str_ptr("doirgho"), str_ptr("দৈর্ঘ্য")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("trait"), str_ptr("gun"), str_ptr("গুণ")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Self"), str_ptr("nije"), str_ptr("নিজে")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("self"), str_ptr("ami"), str_ptr("আমি")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("thread_spawn"), str_ptr("suta_chalu"), str_ptr("সুতা_চালু")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("dyn"), str_ptr("choloman"), str_ptr("চলমান")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")) == 1 { return 1; }
-  if kw_is(g, off, ln, str_ptr("await"), str_ptr("opekkha"), str_ptr("অপেক্ষা")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Future"), str_ptr("Bhabishyat"), str_ptr("ভবিষ্যৎ")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Task"), str_ptr("KajDol"), str_ptr("কাজদল")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("break"), str_ptr("thamo"), str_ptr("থামো")) == 1 { return 1; }
@@ -566,7 +557,6 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { return 1; }
   if lang_scalar_kw(g, off, ln) > 0 { return 1; }
-  if builtin_id(g, off, ln) > 0 { return 1; }
   return 0;
 }
 unsafe fn check_expr_typed(g: i64, mut t: i64, mut aux: i64) -> i64 {

@@ -2612,11 +2612,11 @@ pp_build_mangle_target: # r13 name start r14 name end, buf -8(rbp)
     mov %r12,%rax; lea pp_mangle_buf(%rip),%rcx; sub %rcx,%rax
     mov %rax,pp_reg_tlen(%rip)
     pop %r12; pop %rbx; ret
-# R10: reserved keyword/builtin/type names cannot be binding names.
+# R10/R23: hard-reserved names cannot be binding names; contextual
+# keywords + arg/argc stay usable as names (see LANGUAGE.md).
 pp_is_reserved: # rdi buf rsi off rdx len -> rax 1/0
     push %rbx; push %r12; push %r13
     mov %rdi,%rbx; mov %rsi,%r12; mov %rdx,%r13
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 fn; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 let; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 return; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 if; test %rax,%rax; jnz pp_res_yes
@@ -2626,45 +2626,30 @@ pp_is_reserved: # rdi buf rsi off rdx len -> rax 1/0
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 false; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 mut; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 struct; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 enum; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 match; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 trait; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 impl; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 for; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 unsafe; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 const; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 type; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 dyn; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 extern; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 break; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 continue; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 async; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 await; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 pub; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 macro; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 macro_rules; test %rax,%rax; jnz pp_res_yes
 
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 use; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 mod; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 inline; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 static; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 i64; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 bool; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 str; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 f64; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 f32; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 char; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 option; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 some; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 none; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 result; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 ok; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 err; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 future; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 task; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 self_t; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 arg; test %rax,%rax; jnz pp_res_yes
-    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 argc; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 panic; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 catch_unwind; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 block_on; test %rax,%rax; jnz pp_res_yes
@@ -3086,7 +3071,18 @@ pp_si_macro_check:
 1:  mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
     PPKW3 macro_rules; test %rax,%rax; jz 2f; movq $2,-24(%rbp)
 2:  cmpq $0,-24(%rbp); je pp_si_static_check
-    cmpq $0,pp_brace(%rip); jne pp_si_macro_die
+    # R23: macro/makro as ordinary name unless item-position def
+    cmpq $0,pp_brace(%rip); jne pp_si_static_check
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r12,%rdx
+    call pp_skip_ws; mov %rax,%r13
+    mov -8(%rbp),%rax; cmpb $33,(%rax,%r13); jne 21f; inc %r13
+21: mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r13,%rdx
+    call pp_skip_ws; mov %rax,%r13
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r13,%rdx
+    call pp_ident_end; cmp %r13,%rax; je pp_si_static_check
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %rax,%rdx
+    call pp_skip_ws; mov -8(%rbp),%rcx; cmpb $123,(%rcx,%rax)
+    jne pp_si_static_check
     cmpq $0,pp_pend_derive(%rip); jne pp_si_der_die
     cmpq $0,pp_pend_inline(%rip); jne pp_si_attr_die
     mov -8(%rbp),%rdi; mov %r12,%rsi; mov -16(%rbp),%rdx
