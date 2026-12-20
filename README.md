@@ -217,3 +217,12 @@ crates.io-compatible. Full ledger: `GATE_1_0.md`.
 - `std/README.md` — standard library reference
 - `SOUNDNESS.md`, `STABILITY.md`, `GATE_1_0.md`, `BENCH.md`
 - `docs/design/` — design papers
+- `docs/LINGUIST.md` — GitHub Linguist eligibility: measured state
+  and the legitimate path to GitHub showing "Pirbaba" for `.prr`
+- Examples: https://github.com/turjaun985123/pirbaba-examples ·
+  Grammar: https://github.com/turjaun985123/language-pirbaba ·
+  Contributing: `CONTRIBUTING.md`
+
+## Licence
+
+MIT — see `LICENSE`.
