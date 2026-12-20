@@ -1,0 +1,8 @@
+# Pirbaba source: not yet in GitHub Linguist (PR pending against
+# github-linguist/linguist). This line takes effect once Linguist
+# recognizes the language; until then .prr is simply not counted.
+*.prr linguist-language=Pirbaba
+# Test/bench harness scripts are tooling, not the project language.
+tests/*.sh linguist-detectable=false
+bench/*.sh linguist-detectable=false
+scripts/*.sh linguist-detectable=false
