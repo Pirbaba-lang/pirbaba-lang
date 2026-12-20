@@ -1,0 +1,15 @@
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro a: doshomik64 = 1.5;
+  jodi a + rupantor::<doshomik64>(2) != 3.5 { ferot 1; }
+  dhoro d: doshomik64 = gonit_porom(gonit_borgomul(16.0) - 4.0);
+  jodi d > 0.000001 { ferot 2; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p: bul = lekha_jog(&bodlano s, "abc");
+  dhoro b: bikolpo<songkhya> = nijlekha_shesh_bait_tolo(&bodlano s);
+  milao b { kichu(v) => { jodi v != 99 { ferot 3; } } nei => { ferot 4; } }
+  jodi nijlekha_doirgho(&s) != 2 { ferot 5; }
+  dhoro t: songkhya = nijlekha_kato(&bodlano s, 1);
+  jodi t != 1 { ferot 6; }
+  ferot 42;
+}

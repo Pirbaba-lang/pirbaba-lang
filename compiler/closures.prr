@@ -3382,25 +3382,12 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       if srct != 54 { lang_emit_trunc(g, 54); }
     }
     if tt == 30 {
-      let fd: i64 = load64(g, 372);
-      let mut odest: i64 = 0;
-      if fd > 0 { odest = load64(load64(g, 373), (fd - 1) * 2); }
+      // C3: never write the outer fdest here. In a binop RHS the
+      // stack-top dest can be the LHS register, so writing it
+      // clobbered the LHS (a + cast::<f64>(2) computed 2+2).
+      // Result stays in rax; the caller finishes rax -> dest.
       if srct != 30 {
-        if odest > 0 {
-          es(g, str_ptr(" cvtsi2sd %rax,"));
-          emit_xmm(g, odest - 1);
-          ec(g, 10);
-          store64(g, 376, 1);
-        }
-        if odest == 0 { es(g, str_ptr(" cvtsi2sd %rax,%xmm0\n movq %xmm0,%rax\n")); }
-      }
-      if srct == 30 {
-        if odest > 0 {
-          es(g, str_ptr(" movq %rax,"));
-          emit_xmm(g, odest - 1);
-          ec(g, 10);
-          store64(g, 376, 1);
-        }
+        es(g, str_ptr(" sub $16,%rsp\n movsd %xmm0,(%rsp)\n cvtsi2sd %rax,%xmm0\n movq %xmm0,%rax\n movsd (%rsp),%xmm0\n add $16,%rsp\n"));
       }
     }
     if tt == 1 {
@@ -3551,17 +3538,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       store64(g, 366, 0);
       store64(g, 367, 0);
     }
-    if id == 34 {
-      let fd2: i64 = load64(g, 372);
-      let mut odest2: i64 = 0;
-      if fd2 > 0 { odest2 = load64(load64(g, 373), (fd2 - 1) * 2); }
-      if odest2 > 0 {
-        es(g, str_ptr(" movq %rax,"));
-        emit_xmm(g, odest2 - 1);
-        ec(g, 10);
-        store64(g, 376, 1);
-      }
-    }
+    // id 34 bits_f64: rax-only, same C3 reason as cast.
     if id == 33 {
       if load64(g, 63) != 30 { die_kind(g, 1); }
       store64(g, 63, 1);

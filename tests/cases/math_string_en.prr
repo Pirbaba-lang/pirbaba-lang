@@ -1,0 +1,21 @@
+use std;
+fn near(a: f64, b: f64) -> bool { let d: f64 = math_abs(a - b); return d < 0.000001; }
+fn main() -> i64 {
+  let a: f64 = 1.5;
+  if a + cast::<f64>(2) != 3.5 { return 1; }
+  if a * cast::<f64>(4) + cast::<f64>(1) != 7.0 { return 2; }
+  if near(math_sqrt(16.0), 4.0) == false { return 3; }
+  if near(math_sin(0.0), 0.0) == false { return 4; }
+  if near(math_cos(0.0), 1.0) == false { return 5; }
+  if near(math_ln(math_e()), 1.0) == false { return 6; }
+  if near(math_pow(2.0, 10.0), 1024.0) == false { return 7; }
+  if near(math_fact(5.0), 120.0) == false { return 8; }
+  let mut s: String = string_new();
+  let p: bool = string_push_str(&mut s, "abc");
+  let b: Option<i64> = string_pop_byte(&mut s);
+  match b { Some(v) => { if v != 99 { return 9; } } None => { return 10; } }
+  if string_len(&s) != 2 { return 11; }
+  let t: i64 = string_truncate(&mut s, 1);
+  if t != 1 { return 12; }
+  return 42;
+}

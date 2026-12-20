@@ -1,0 +1,168 @@
+// Pirbaba std: math (C1, calculator dogfood). EN/BN/Banglish 1:1:1.
+// Domain errors return NaN (0.0/0.0), IEEE style; no trap.
+fn math_nan() -> f64 { return 0.0 / 0.0; }
+fn math_pi() -> f64 { return 3.141592653589793; }
+fn math_e() -> f64 { return 2.718281828459045; }
+fn math_abs(x: f64) -> f64 { if x < 0.0 { return 0.0 - x; } return x; }
+fn math_floor(x: f64) -> f64 {
+  let n: i64 = cast::<i64>(x);
+  let f: f64 = cast::<f64>(n);
+  if x < 0.0 { if f != x { return f - 1.0; } }
+  return f;
+}
+fn math_ceil(x: f64) -> f64 {
+  let n: i64 = cast::<i64>(x);
+  let f: f64 = cast::<f64>(n);
+  if x > 0.0 { if f != x { return f + 1.0; } }
+  return f;
+}
+fn math_sqrt(x: f64) -> f64 {
+  if x < 0.0 { return math_nan(); }
+  if x == 0.0 { return 0.0; }
+  let mut g: f64 = x;
+  if g < 1.0 { g = 1.0; }
+  let mut i: i64 = 0;
+  while i < 80 { g = 0.5 * (g + x / g); i = i + 1; }
+  return g;
+}
+fn math_exp(x: f64) -> f64 {
+  let mut k: i64 = 0;
+  let mut r: f64 = x;
+  while r > 0.5 { r = r - 0.6931471805599453; k = k + 1; }
+  while r < 0.0 - 0.5 { r = r + 0.6931471805599453; k = k - 1; }
+  let mut sum: f64 = 1.0;
+  let mut term: f64 = 1.0;
+  let mut i: i64 = 1;
+  while i <= 24 { let den: f64 = cast::<f64>(i); term = term * r / den; sum = sum + term; i = i + 1; }
+  while k > 0 { sum = sum * 2.0; k = k - 1; }
+  while k < 0 { sum = sum / 2.0; k = k + 1; }
+  return sum;
+}
+fn math_ln(x: f64) -> f64 {
+  if x <= 0.0 { return math_nan(); }
+  let mut k: i64 = 0;
+  let mut r: f64 = x;
+  while r > 1.5 { r = r / 2.0; k = k + 1; }
+  while r < 0.75 { r = r * 2.0; k = k - 1; }
+  let t: f64 = (r - 1.0) / (r + 1.0);
+  let t2: f64 = t * t;
+  let mut sum: f64 = 0.0;
+  let mut term: f64 = t;
+  let mut i: i64 = 1;
+  while i <= 41 { let den: f64 = cast::<f64>(i); sum = sum + term / den; term = term * t2; i = i + 2; }
+  let kf: f64 = cast::<f64>(k);
+  return 2.0 * sum + kf * 0.6931471805599453;
+}
+fn math_log10(x: f64) -> f64 { let l: f64 = math_ln(x); return l / 2.302585092994046; }
+fn math_pow(x: f64, y: f64) -> f64 {
+  if y == 0.0 { return 1.0; }
+  let yi: i64 = cast::<i64>(y);
+  if cast::<f64>(yi) == y {
+    if yi >= 0 - 1000 { if yi <= 1000 {
+      let mut r: f64 = 1.0;
+      let mut n: i64 = yi;
+      let mut b: f64 = x;
+      if n < 0 { b = 1.0 / x; n = 0 - n; }
+      while n > 0 { if n % 2 == 1 { r = r * b; } b = b * b; n = n / 2; }
+      return r;
+    } }
+  }
+  if x < 0.0 { return math_nan(); }
+  if x == 0.0 { return 0.0; }
+  let lx: f64 = math_ln(x);
+  return math_exp(y * lx);
+}
+fn math_reduce(x: f64) -> f64 {
+  let mut r: f64 = x;
+  while r > 3.141592653589793 { r = r - 6.283185307179586; }
+  while r < 0.0 - 3.141592653589793 { r = r + 6.283185307179586; }
+  return r;
+}
+fn math_sin(x: f64) -> f64 {
+  let r: f64 = math_reduce(x);
+  let mut sum: f64 = r;
+  let mut term: f64 = r;
+  let mut i: i64 = 1;
+  while i <= 12 { let den: f64 = cast::<f64>((2 * i) * (2 * i + 1)); term = 0.0 - term * r * r / den; sum = sum + term; i = i + 1; }
+  return sum;
+}
+fn math_cos(x: f64) -> f64 {
+  let r: f64 = math_reduce(x);
+  let mut sum: f64 = 1.0;
+  let mut term: f64 = 1.0;
+  let mut i: i64 = 1;
+  while i <= 12 { let den: f64 = cast::<f64>((2 * i - 1) * (2 * i)); term = 0.0 - term * r * r / den; sum = sum + term; i = i + 1; }
+  return sum;
+}
+fn math_tan(x: f64) -> f64 { let s: f64 = math_sin(x); let c: f64 = math_cos(x); return s / c; }
+fn math_atan(x: f64) -> f64 {
+  if x > 1.0 { let a: f64 = math_atan(1.0 / x); return 1.5707963267948966 - a; }
+  if x < 0.0 - 1.0 { let a: f64 = math_atan(1.0 / x); return 0.0 - 1.5707963267948966 - a; }
+  let sq: f64 = math_sqrt(1.0 + x * x);
+  let t: f64 = x / (1.0 + sq);
+  let t2: f64 = t * t;
+  let mut sum: f64 = 0.0;
+  let mut term: f64 = t;
+  let mut i: i64 = 1;
+  while i <= 31 {
+    let den: f64 = cast::<f64>(i);
+    if (i / 2) % 2 == 0 { sum = sum + term / den; }
+    if (i / 2) % 2 == 1 { sum = sum - term / den; }
+    term = term * t2;
+    i = i + 2;
+  }
+  return 2.0 * sum;
+}
+fn math_asin(x: f64) -> f64 {
+  if x > 1.0 { return math_nan(); }
+  if x < 0.0 - 1.0 { return math_nan(); }
+  if x == 1.0 { return 1.5707963267948966; }
+  if x == 0.0 - 1.0 { return 0.0 - 1.5707963267948966; }
+  let sq: f64 = math_sqrt(1.0 - x * x);
+  return math_atan(x / sq);
+}
+fn math_acos(x: f64) -> f64 { let a: f64 = math_asin(x); return 1.5707963267948966 - a; }
+fn math_fact(x: f64) -> f64 {
+  let n: i64 = cast::<i64>(x);
+  if cast::<f64>(n) != x { return math_nan(); }
+  if n < 0 { return math_nan(); }
+  if n > 170 { return math_nan(); }
+  let mut r: f64 = 1.0;
+  let mut i: i64 = 2;
+  while i <= n { let fi: f64 = cast::<f64>(i); r = r * fi; i = i + 1; }
+  return r;
+}
+কাজ গণিত_পাই() -> দশমিক৬৪ { ফেরত math_pi(); }
+kaj gonit_pai() -> doshomik64 { ferot math_pi(); }
+কাজ গণিত_ই() -> দশমিক৬৪ { ফেরত math_e(); }
+kaj gonit_e() -> doshomik64 { ferot math_e(); }
+কাজ গণিত_পরম(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_abs(x); }
+kaj gonit_porom(x: doshomik64) -> doshomik64 { ferot math_abs(x); }
+কাজ গণিত_মেঝে(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_floor(x); }
+kaj gonit_mojhe(x: doshomik64) -> doshomik64 { ferot math_floor(x); }
+কাজ গণিত_ছাদ(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_ceil(x); }
+kaj gonit_chhad(x: doshomik64) -> doshomik64 { ferot math_ceil(x); }
+কাজ গণিত_বর্গমূল(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_sqrt(x); }
+kaj gonit_borgomul(x: doshomik64) -> doshomik64 { ferot math_sqrt(x); }
+কাজ গণিত_exp(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_exp(x); }
+kaj gonit_exp(x: doshomik64) -> doshomik64 { ferot math_exp(x); }
+কাজ গণিত_ln(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_ln(x); }
+kaj gonit_ln(x: doshomik64) -> doshomik64 { ferot math_ln(x); }
+কাজ গণিত_log10(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_log10(x); }
+kaj gonit_log10(x: doshomik64) -> doshomik64 { ferot math_log10(x); }
+কাজ গণিত_ঘাত(x: দশমিক৬৪, y: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_pow(x, y); }
+kaj gonit_ghat(x: doshomik64, y: doshomik64) -> doshomik64 { ferot math_pow(x, y); }
+কাজ গণিত_sin(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_sin(x); }
+kaj gonit_sin(x: doshomik64) -> doshomik64 { ferot math_sin(x); }
+কাজ গণিত_cos(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_cos(x); }
+kaj gonit_cos(x: doshomik64) -> doshomik64 { ferot math_cos(x); }
+কাজ গণিত_tan(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_tan(x); }
+kaj gonit_tan(x: doshomik64) -> doshomik64 { ferot math_tan(x); }
+কাজ গণিত_atan(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_atan(x); }
+kaj gonit_atan(x: doshomik64) -> doshomik64 { ferot math_atan(x); }
+কাজ গণিত_asin(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_asin(x); }
+kaj gonit_asin(x: doshomik64) -> doshomik64 { ferot math_asin(x); }
+কাজ গণিত_acos(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_acos(x); }
+kaj gonit_acos(x: doshomik64) -> doshomik64 { ferot math_acos(x); }
+কাজ গণিত_fact(x: দশমিক৬৪) -> দশমিক৬৪ { ফেরত math_fact(x); }
+kaj gonit_fact(x: doshomik64) -> doshomik64 { ferot math_fact(x); }
