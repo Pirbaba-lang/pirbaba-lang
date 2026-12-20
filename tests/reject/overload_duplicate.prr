@@ -1,0 +1,7 @@
+// CL12 reject: exact duplicate overload signature.
+struct C { n: i64 }
+impl C {
+  fn f(&self, x: i64) -> i64 { return self.n + x; }
+  fn f(&self, y: i64) -> i64 { return self.n + y; }
+}
+fn main() -> i64 { let c: C = C { n: 0 }; return c.f(1); }

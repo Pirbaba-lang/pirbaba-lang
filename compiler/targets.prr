@@ -19,9 +19,14 @@
 // Mach-O: __DATA,__got + LC_DYLD_INFO_ONLY classic bind opcodes,
 // SysV call. Bare fn name = fn pointer (PE: Win64 thunk label
 // 4000+fidx, Mach-O: internal fn, already SysV). Extern table at
-// slot 19 (64B/entry: name off/len, arity, lib idx, slot offset),
-// count slot 29; lib table slot 31 (64B/entry), count slot 32.
-// Fixup labels 6000+i = extern i import slot. ARM: bl symbol
+// slot 19 (64B/entry: name off/len, arity, lib idx, slot offset;
+// table at base+5350000, cap 512 entries = 32KiB, clear of the
+// lib/string/buffer tables at 5320000/5330000/5340000 and the
+// loop table at 5400000), count slot 29; lib table slot 31
+// (64B/entry, cap 16), count slot 32.
+// Fixup labels 6000+i = extern i import slot (6000..6511, clear
+// of string labels 7000+i). Per-fn vars cap 256 (params+locals,
+// 32B/entry at base+5300000); x86 frame 2112B, ARM frame 2080B. ARM: bl symbol
 // (AAPCS, library name ignored, linker resolves). Wasm: import
 // section, module = library string. Not run-verified on
 // Windows/macOS/ARM hardware.
@@ -43,6 +48,27 @@ unsafe fn be_die(b: i64) -> i64 {
   let e: i64 = cli_eprint(str_ptr("error: target backend subset: unsupported syntax or name\nBN: লক্ষ্য ব্যাকএন্ড উপসেট: অসমর্থিত সিনট্যাক্স বা নাম\nBanglish: lokkho backend subset: osomorthito syntax ba nam\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 1;
+}
+// Limit diagnostics name the exceeded subset cap (trilingual).
+unsafe fn be_die_limit(b: i64, en: i64, bn: i64, bl: i64) -> i64 {
+  let e1: i64 = cli_eprint(str_ptr("error: target backend subset limit exceeded: "));
+  let e2: i64 = cli_eprint(en);
+  let e3: i64 = cli_eprint(str_ptr("\nBN: লক্ষ্য ব্যাকএন্ড উপসেট সীমা ছাড়িয়েছে: "));
+  let e4: i64 = cli_eprint(bn);
+  let e5: i64 = cli_eprint(str_ptr("\nBanglish: lokkho backend subset shima chhariyeche: "));
+  let e6: i64 = cli_eprint(bl);
+  let e7: i64 = cli_eprint(str_ptr("\n"));
+  let x: i64 = syscall(60, 1, 0, 0);
+  return 1;
+}
+unsafe fn be_die_extern_cap(b: i64) -> i64 {
+  return be_die_limit(b, str_ptr("extern declarations (max 512)"), str_ptr("বাহির ঘোষণা (সর্বোচ্চ ৫১২)"), str_ptr("bahir ghoshona (sorbochcho 512)"));
+}
+unsafe fn be_die_local_cap(b: i64) -> i64 {
+  return be_die_limit(b, str_ptr("variables per function, params+locals (max 256)"), str_ptr("প্রতি কাজে চলক, প্যারামিটার+স্থানীয় (সর্বোচ্চ ২৫৬)"), str_ptr("proti kaje cholok, parameter+sthaniyo (sorbochcho 256)"));
+}
+unsafe fn be_die_fn_cap(b: i64) -> i64 {
+  return be_die_limit(b, str_ptr("functions per subset program (max 512)"), str_ptr("প্রতি উপসেট প্রোগ্রামে কাজ (সর্বোচ্চ ৫১২)"), str_ptr("proti subset programe kaj (sorbochcho 512)"));
 }
 unsafe fn be_c(b: i64, c: i64) -> i64 {
   if load64(b, 42) == 1 { if load64(b, 4) >= 32768 { be_die(b); } }
@@ -377,7 +403,7 @@ unsafe fn be_prescan_extern(b: i64) -> i64 {
       if arity > 12 { be_die(b); }
       if be_accept2(b, 45, 62) == 1 { be_extern_type(b); }
       be_expect_c(b, 59);
-      if load64(b, 29) >= 64 { be_die(b); }
+      if load64(b, 29) >= 512 { be_die_extern_cap(b); }
       let e: i64 = load64(b, 19) + load64(b, 29) * 64;
       store64(e, 0, noff);
       store64(e, 1, nln);
@@ -524,6 +550,7 @@ unsafe fn be_str_decode(b: i64, sidx: i64, mode: i64) -> i64 {
       if esc == 92 { cp = 92; }
       if esc == 34 { cp = 34; }
       if esc == 39 { cp = 39; }
+      if esc == 101 { cp = 27; }
       if esc == 120 {
         if i + 1 >= ln { be_die(b); }
         let h1: i64 = be_hex_val(load8(src, off + i));
@@ -787,7 +814,7 @@ unsafe fn be_prescan(b: i64) -> i64 {
       if be_find_extern(b, noff, nln) >= 0 { be_die(b); }
       if be_find_buffer(b, noff, nln) >= 0 { be_die(b); }
       store64(b, 7, load64(b, 7) + 1);
-      if load64(b, 7) > 512 { be_die(b); }
+      if load64(b, 7) > 512 { be_die_fn_cap(b); }
       }
     }
   }
@@ -852,7 +879,7 @@ unsafe fn be_find_var(b: i64, off: i64, ln: i64) -> i64 {
 }
 unsafe fn be_add_var(b: i64, off: i64, ln: i64, m: i64) -> i64 {
   let idx: i64 = load64(b, 9);
-  if idx >= 60 { be_die(b); }
+  if idx >= 256 { be_die_local_cap(b); }
   let e: i64 = load64(b, 10) + idx * 32;
   store64(e, 0, off);
   store64(e, 1, ln);
@@ -1769,7 +1796,7 @@ unsafe fn be_parse_fn(b: i64) -> i64 {
     be_n(b, fidx);
     be_s(b, str_ptr("\nfn_"));
     be_n(b, fidx);
-    be_s(b, str_ptr(":\n stp x29, x30, [sp, #-496]!\n mov x29, sp\n"));
+    be_s(b, str_ptr(":\n stp x29, x30, [sp, #-16]!\n sub sp, sp, #2064\n mov x29, sp\n"));
     let mut i: i64 = 0;
     while i < arity {
       be_s(b, str_ptr(" str x"));
@@ -1788,7 +1815,7 @@ unsafe fn be_parse_fn(b: i64) -> i64 {
   if be_x86(b) == 1 {
     be_xlabel(b, 2000 + fidx);
     be_c(b, 85); be_c(b, 72); be_c(b, 137); be_c(b, 229);
-    be_c(b, 72); be_c(b, 129); be_c(b, 236); be_x32(b, 512);
+    be_c(b, 72); be_c(b, 129); be_c(b, 236); be_x32(b, 2112);
     let mut ai: i64 = 0;
     while ai < arity {
       if ai == 0 { be_c(b, 72); be_c(b, 137); be_c(b, 189); }
@@ -1806,7 +1833,7 @@ unsafe fn be_parse_fn(b: i64) -> i64 {
   if load64(b, 5) == 0 {
     be_s(b, str_ptr(" mov x0, #0\n.Lberet"));
     be_n(b, fidx);
-    be_s(b, str_ptr(":\n ldp x29, x30, [sp], #496\n ret\n"));
+    be_s(b, str_ptr(":\n add sp, sp, #2064\n ldp x29, x30, [sp], #16\n ret\n"));
   }
   if be_x86(b) == 1 {
     be_const(b, 0);
@@ -2043,7 +2070,7 @@ unsafe fn be_resolve(b: i64, import_target: i64) -> i64 {
     let mut target: i64 = load64(load64(b, 26) + lab * 8, 0) - 1;
     if lab == 9998 { target = import_target; }
     if lab >= 6000 {
-      if lab < 6064 {
+      if lab < 6512 {
         target = load64(load64(b, 19) + (lab - 6000) * 64, 4);
       }
     }
@@ -2881,7 +2908,7 @@ unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64
   store64(b, 27, base + 25000000);
   store64(b, 28, 0);
   store64(b, 11, 10000);
-  store64(b, 19, base + 5310000);
+  store64(b, 19, base + 5350000);
   store64(b, 29, 0);
   store64(b, 31, base + 5320000);
   store64(b, 32, 0);

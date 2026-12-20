@@ -13,9 +13,9 @@ fn main() -> i64 {
   let a1: i64 = vec_init(&mut vp);
   let mut pt: Point = Point { x: 30, y: 12 };
   let mut i: i64 = 0;
-  while i < 20 { pt.x = i; let q: i64 = vec_push_ref(&mut vp, &pt); i = i + 1; }
+  while i < 20 { pt.x = i; pt.y = 12; let q: i64 = vec_push_ref(&mut vp, &mut pt); i = i + 1; }
   let mut dst: Point = Point { x: 0, y: 0 };
-  if vec_get_ref(&vp, 19, &mut dst) == true { if dst.x == 19 { if dst.y == 12 { total = total + 1; } } }
+  if vec_get_ref(&mut vp, 18, &mut dst) == true { if dst.x == 18 { if dst.y == 12 { total = total + 1; } } }
   if vec_pop_ref(&mut vp, &mut dst) == true { if dst.x == 19 { total = total + 1; } }
   let mut mb: Map<i64, bool> = map_new::<i64, bool>();
   let a2: i64 = map_init(&mut mb);
@@ -31,8 +31,8 @@ fn main() -> i64 {
   let a4: i64 = map_init(&mut mp);
   pt.x = 40; pt.y = 2;
   i = 0;
-  while i < 30 { pt.x = i; if map_put_ref(&mut mp, i, &pt) == false { return 0; } i = i + 1; }
-  if map_get_ref(&mp, 29, &mut dst) == true { if dst.x == 29 { if dst.y == 2 { total = total + 1; } } }
+  while i < 30 { pt.x = i; pt.y = 2; if map_put_ref(&mut mp, i, &mut pt) == false { return 0; } i = i + 1; }
+  if map_get_ref(&mut mp, 29, &mut dst) == true { if dst.x == 29 { if dst.y == 2 { total = total + 1; } } }
   if total == 9 { return 42; }
   return total;
 }

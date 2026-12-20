@@ -49,8 +49,8 @@ unsafe fn drop_is_droppable(g: i64, aux: i64, depth: i64) -> i64 {
   let e: i64 = decl_ptr(g, 0, aux);
   let mut i: i64 = 0;
   while i < load64(e, 2) {
-    if load64(e, 3 + i * 6 + 2) == 6 {
-      if drop_is_droppable(g, load64(e, 3 + i * 6 + 3), depth + 1) == 1 { return 1; }
+    if load64(e, decl_member_off(i) + 2) == 6 {
+      if drop_is_droppable(g, load64(e, decl_member_off(i) + 3), depth + 1) == 1 { return 1; }
     }
     i = i + 1;
   }
@@ -175,9 +175,9 @@ unsafe fn lang_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64
     let e: i64 = decl_ptr(g, 0, aux);
     let mut i: i64 = 0;
     while i < load64(e, 2) {
-      let mt: i64 = load64(e, 3 + i * 6 + 2);
+      let mt: i64 = load64(e, decl_member_off(i) + 2);
       if mt != 0 {
-        if lang_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
+        if lang_type_auto(g, mt, load64(e, decl_member_off(i) + 3), kind, depth + 1) == 0 { return 0; }
       }
       i = i + 1;
     }
@@ -187,9 +187,9 @@ unsafe fn lang_type_auto(g: i64, t: i64, aux: i64, kind: i64, depth: i64) -> i64
     let e: i64 = decl_ptr(g, 1, aux);
     let mut i: i64 = 0;
     while i < load64(e, 2) {
-      let mt: i64 = load64(e, 3 + i * 6 + 2);
+      let mt: i64 = load64(e, decl_member_off(i) + 2);
       if mt != 0 {
-        if lang_type_auto(g, mt, load64(e, 3 + i * 6 + 3), kind, depth + 1) == 0 { return 0; }
+        if lang_type_auto(g, mt, load64(e, decl_member_off(i) + 3), kind, depth + 1) == 0 { return 0; }
       }
       i = i + 1;
     }
@@ -241,9 +241,9 @@ unsafe fn lang_decl_variance(g: i64, which: i64, idx: i64, mode: i64, depth: i64
   let mut v: i64 = 0;
   let mut i: i64 = 0;
   while i < load64(e, 2) {
-    let mt: i64 = load64(e, 3 + i * 6 + 2);
+    let mt: i64 = load64(e, decl_member_off(i) + 2);
     if mt != 0 {
-      v = lang_var_combine(v, lang_type_variance(g, mt, load64(e, 3 + i * 6 + 3), mode, depth + 1));
+      v = lang_var_combine(v, lang_type_variance(g, mt, load64(e, decl_member_off(i) + 3), mode, depth + 1));
     }
     i = i + 1;
   }
@@ -441,8 +441,8 @@ unsafe fn lang_dc_begin(g: i64, owner: i64, odepth: i64, ot: i64, oaux: i64) -> 
     let e: i64 = decl_ptr(g, 1, oaux);
     let mut i: i64 = 0;
     while i < load64(e, 2) {
-      if load64(e, 3 + i * 6 + 2) == 6 {
-        if cfg_is_droppable(g, load64(e, 3 + i * 6 + 3)) == 1 { droppable = 1; }
+      if load64(e, decl_member_off(i) + 2) == 6 {
+        if cfg_is_droppable(g, load64(e, decl_member_off(i) + 3)) == 1 { droppable = 1; }
       }
       i = i + 1;
     }
@@ -897,6 +897,78 @@ unsafe fn fat_drop_emit(g: i64, slot: i64) -> i64 {
   cl_pop_vregs(g);
   return 0;
 }
+// CL25: compiler-known container element drop. Vec<T>/vektor<T>/
+// ভেক্টর<T> (lang kind 8, fields data/n/cap) and Map<K,V> (kind 9,
+// fields keys/vals/n/cap, key slots stride 2 words with state at
+// +1: 1 = live) own their elements: dropping the container drops
+// each live element exactly once BEFORE the template Drop method
+// frees the buffers (the template impl has no T, so this loop is
+// emitted here per instantiation). Moved-out slots are zeroed by
+// std, so they drop as the zero value. Scalar/non-droppable
+// element types emit nothing. Preserves %rbx/%r12/%r13(/%r14) and
+// %rdi; caller preserves %rax/%rdx as in drop_emit_value.
+unsafe fn drop_emit_elems(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) -> i64 {
+  let kind: i64 = lang_decl_kind(g, 0, aux);
+  if kind != 8 { if kind != 9 { return 0; } }
+  let mut k: i64 = 0;
+  if kind == 9 { k = 1; }
+  let et: i64 = lang_decl_arg(g, aux, 0, k);
+  if et != 6 { return 0; }
+  let eaux: i64 = lang_decl_arg_aux(g, aux, 0, k);
+  if drop_is_droppable(g, eaux, 0) == 0 { return 0; }
+  let w: i64 = type_size(g, 6, eaux);
+  let id: i64 = load64(g, 6);
+  store64(g, 6, id + 1);
+  store64(g, 47, 1);
+  if kind == 8 {
+    es(g, str_ptr(" push %rbx\n push %r12\n push %r13\n push %rdi\n"));
+    if mode == 0 {
+      es(g, str_ptr(" lea "));
+      emit_slot(g, slot);
+      es(g, str_ptr(",%rcx\n"));
+    }
+    if mode == 1 { es(g, str_ptr(" mov %rdi,%rcx\n")); }
+    es(g, str_ptr(" mov (%rcx),%rbx\n mov 8(%rcx),%r12\n xor %r13,%r13\n.Ldropelem"));
+    en(g, id);
+    es(g, str_ptr(":\n cmp %r12,%r13\n jae .Ldropelemend"));
+    en(g, id);
+    es(g, str_ptr("\n mov %r13,%rcx\n imul $"));
+    en(g, w * 8);
+    es(g, str_ptr(",%rcx\n lea (%rbx,%rcx),%rdi\n"));
+    drop_emit_value(g, eaux, 1, 0, depth + 1);
+    es(g, str_ptr(" inc %r13\n jmp .Ldropelem"));
+    en(g, id);
+    es(g, str_ptr("\n.Ldropelemend"));
+    en(g, id);
+    es(g, str_ptr(":\n pop %rdi\n pop %r13\n pop %r12\n pop %rbx\n"));
+    return 0;
+  }
+  es(g, str_ptr(" push %rbx\n push %r12\n push %r13\n push %r14\n push %rdi\n sub $8,%rsp\n"));
+  if mode == 0 {
+    es(g, str_ptr(" lea "));
+    emit_slot(g, slot);
+    es(g, str_ptr(",%rcx\n"));
+  }
+  if mode == 1 { es(g, str_ptr(" mov %rdi,%rcx\n")); }
+  es(g, str_ptr(" mov (%rcx),%rbx\n mov 8(%rcx),%r12\n mov 24(%rcx),%r13\n xor %r14,%r14\n.Ldropelem"));
+  en(g, id);
+  es(g, str_ptr(":\n cmp %r13,%r14\n jae .Ldropelemend"));
+  en(g, id);
+  es(g, str_ptr("\n mov %r14,%rcx\n shl $4,%rcx\n cmpq $1,8(%rbx,%rcx)\n jne .Ldropelemnext"));
+  en(g, id);
+  es(g, str_ptr("\n mov %r14,%rcx\n imul $"));
+  en(g, w * 8);
+  es(g, str_ptr(",%rcx\n lea (%r12,%rcx),%rdi\n"));
+  drop_emit_value(g, eaux, 1, 0, depth + 1);
+  es(g, str_ptr(".Ldropelemnext"));
+  en(g, id);
+  es(g, str_ptr(":\n inc %r14\n jmp .Ldropelem"));
+  en(g, id);
+  es(g, str_ptr("\n.Ldropelemend"));
+  en(g, id);
+  es(g, str_ptr(":\n add $8,%rsp\n pop %rdi\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n"));
+  return 0;
+}
 // Emit drop of the struct value at mode 0: word0 stack slot `slot`
 // (field word0 slot = slot - field offset); mode 1: %rdi = base ptr
 // (field at +offset*8). Own Drop method first, then fields in
@@ -904,6 +976,9 @@ unsafe fn fat_drop_emit(g: i64, slot: i64) -> i64 {
 // caller preserves %rax/%rdx.
 unsafe fn drop_emit_value(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) -> i64 {
   if depth > 32 { return 0; }
+  // CL25: container elements drop before the buffer-freeing
+  // template Drop method below.
+  let de: i64 = drop_emit_elems(g, aux, mode, slot, depth);
   if mode == 1 { es(g, str_ptr(" push %rdi\n")); }
   let fidx: i64 = drop_method_fidx(g, aux);
   if fidx >= 0 {
@@ -929,10 +1004,10 @@ unsafe fn drop_emit_value(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) ->
   let e: i64 = decl_ptr(g, 0, aux);
   let mut i: i64 = 0;
   while i < load64(e, 2) {
-    if load64(e, 3 + i * 6 + 2) == 6 {
-      let faux: i64 = load64(e, 3 + i * 6 + 3);
+    if load64(e, decl_member_off(i) + 2) == 6 {
+      let faux: i64 = load64(e, decl_member_off(i) + 3);
       if drop_is_droppable(g, faux, 0) == 1 {
-        let foff: i64 = load64(e, 3 + i * 6 + 5);
+        let foff: i64 = load64(e, decl_member_off(i) + 5);
         if mode == 0 { drop_emit_value(g, faux, 0, slot - foff, depth + 1); }
         if mode == 1 {
           es(g, str_ptr(" push %rdi\n"));

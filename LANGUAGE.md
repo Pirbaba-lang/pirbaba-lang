@@ -2,7 +2,8 @@
 
 Status: **DRAFT for freeze** (audited, 2026-12-18). This
 document describes the language as implemented by both compilers
-(stage0 assembly seed and stage1 self-hosted) at v0.11.0 (movq literal-to-slot store fix, R1-R22 ripgrep dogfood fixes incl. std env/process/unicode/dl, &&/||, 16384-fn cap; P9 large-frame miscompile fix; registry sparse index/search/info, install UX, macro hygiene, iterator chaining, std JSON+HTTP+WebSocket, speed slice), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
+(stage0 assembly seed and stage1 self-hosted) at v0.12.0-dev
+(development tree after the v0.11.0 release) (movq literal-to-slot store fix, R1-R22 ripgrep dogfood fixes incl. std env/process/unicode/dl, &&/||, 16384-fn cap; P9 large-frame miscompile fix; registry sparse index/search/info, install UX, macro hygiene, iterator chaining, std JSON+HTTP+WebSocket, speed slice), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
 the conformance gate (`tests/conformance.sh`). 1.0 gate ledger:
 `GATE_1_0.md` (verdict NOT_READY until owner ratification). It becomes normative
 when the project owner ratifies it; until then, where this document and
@@ -20,11 +21,14 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 - Files use extension `.prr`, UTF-8. Identifiers may be ASCII or Bangla
  (any codepoint >= 128 is an identifier character; `A-Za-z0-9_` ASCII).
 - Integer literals are decimal digits, ASCII (`42`), Bangla (`৪২`), or
- mixed (`4২`). Range: `0 ..= 9223372036854775807` (i64 max). A literal
- outside the range is a compile error in all three languages
- . Write i64 min as `0 - 9223372036854775807 - 1`.
-- String literals `"..."` with escapes `\n \t \r \0 \\ \" \'`,
- `\xHH` (one byte) and `\u{...}` (UTF-8 encoded scalar);
+ mixed (`4২`). Range: `0 ..= 9223372036854775807` (i64 max), extended
+ to `18446744073709551615` (u64 max) in a `u64`/`usize`-typed position
+ (let/assignment/argument/return/field/element with that expected
+ type, e.g. `let n: u64 = 18446744073709551615;`). A literal outside
+ the range for its position is a compile error in all three
+ languages. Write i64 min as `0 - 9223372036854775807 - 1`.
+- String literals `"..."` with escapes `\n \t \r \0 \\ \" \' \e`
+ (ESC, byte 27), `\xHH` (one byte) and `\u{...}` (UTF-8 encoded scalar);
  unknown/invalid escapes are a compile error; type `&str`
  (fat pointer ptr+len, byte length via `.len()`).
 - Comments: `//` line and `/* ... */` block.
@@ -156,9 +160,12 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  fits coerces at let/argument/return/field/element position
  (`let x: i8 = 42;`); an out-of-range literal or a non-literal
  `i64` expression rejects (use `cast::<i8>(v)`). Arithmetic
- traps on overflow/underflow (exit 101), including `u64`/
- `usize` carry and unsigned multiply/divide; `u64`/`usize`
- compare unsigned. Casts between integer kinds wrap/truncate
+ traps on overflow/underflow (exit 101) for the narrow kinds
+ (`i8`/`i16`/`i32`/`u8`/`u16`/`u32`) and `isize`; `u64`/`usize`
+ `+`, `-`, `*` and unary `-` wrap modulo
+ 2^64 instead (R30 — SWAR/hash/checksum idioms need the borrow),
+ while `u64`/`usize` division/modulo by zero still traps.
+ `u64`/`usize` compare unsigned. Casts between integer kinds wrap/truncate
  to the target width (`cast::<i8>(300) == 44`,
  `cast::<u8>(-1) == 255`); widening sign-extends signed and
  zero-extends unsigned sources. `usize`/`isize` are 64-bit.
@@ -171,8 +178,8 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `f32_bits`/`doshomik32_bit`/`দশমিক৩২_বিট` and
  `bits_f32`/`bit_doshomik32`/`বিট_দশমিক৩২` are bitcasts.
  `char`/`akkhor`/`অক্ষর` is one Unicode scalar value.
- Literals `'a'`, `'অ'`, `'\n'`, `'\u{1F600}'` (escapes
- `\n \t \r \0 \\ \' \" \u{...}`); multi-scalar, surrogate and
+ Literals `'a'`, `'অ'`, `'\n'`, `'\e'`, `'\u{1F600}'` (escapes
+ `\n \t \r \0 \\ \' \" \e \xHH \u{...}`); multi-scalar, surrogate and
  out-of-range literals reject. Comparisons only, no char
  arithmetic. `char_code`/`akkhor_code`/`অক্ষর_কোড` gives the
  codepoint, `char_of`/`akkhor_hote`/`অক্ষর_হতে` traps on an
@@ -296,6 +303,15 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
 - Structs: named fields of i64/bool/composite type, literals
  `P { x: 42 }` (missing/duplicate/unknown field = compile error),
  field access/assignment, nested composites (`o.inner.x`).
+ At most 32 fields per struct and 32 variants per enum (CL26);
+ beyond that is a trilingual compile error naming the cap.
+ Nested field borrows `&o.inner.name` / `&mut o.inner.name`
+ (CL23) borrow the leaf field, locally and through a
+ `&mut Outer` parameter. Bare assignment to a scalar mutable
+ reference parameter writes through (CL27): `fn f(out: &mut i64)
+ { out = 42; }` (also bool/f64; `*out = 42` unchanged);
+ rebinding the reference itself still needs a mutable binding,
+ and compound `out += 1` is not supported.
  A field marked `priv`/`gopon`/`গোপন` may be accessed (literal,
  read, write, borrow) only from the file that defines the struct;
  other files get a trilingual compile error. Inline/generic/
@@ -306,7 +322,16 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  both compilers; `main` may not return a struct; fallthrough
  zero-fills; internal ABI, not C ABI); composite parameters are
  `&Struct`/`&mut Struct` (no struct by-value parameters yet).
-- Enums: variants with optional single payload; `match` is exhaustive
+ Tagged returns wider than 2 words (`Option<String>`,
+ `Result<String, i64>`, enum with a composite payload, nested
+ `Option<Option<String>>`) use the same sret pointer for the
+ payload words only, tag in `%rdx`, `%rax` = payload pointer on
+ return; `None`/`Err(small)`/small variants zero-pad, fallthrough
+ is `None`/`Err(0)`/variant 0. Works through direct, method,
+ associated, generic-instance and `&dyn` calls, `match` directly
+ on a call, forwarding and `?`. Tuple returns are struct returns.
+- Enums: variants with optional single payload (at most 32,
+ CL26); `match` is exhaustive
  (duplicate/unknown/wrong variant = compile error), wildcard `_`.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
  return-type checking.
@@ -339,7 +364,24 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  no GATs, impl+method generic params <= 2 combined, <= 4
  supertraits and <= 4 associated types per trait, supertrait must
  be declared before the subtrait, receiver must be a bare
- variable.
+ variable. Inherent methods may overload by parameter types
+ (CL12): several `impl T` methods share a name when their
+ parameter type lists differ (receiver kind included), e.g.
+ `get(&self, out: &mut String)` beside
+ `get(&self, out: &mut nijlekha)` / `&mut নিজলেখা`, so the three
+ owned-string spellings call one name. Resolution is at the call
+ site by argument types: exact type match wins, `&mut T` also
+ matches a `&T` parameter and an integer literal matches a
+ sized-scalar parameter, each weaker than an exact match.
+ Ambiguous calls, calls with no matching overload and exact
+ duplicate signatures are located trilingual compile errors;
+ the compiler never picks the first candidate silently. Trait
+ implementation methods stay single (the trait declares one),
+ generic methods cannot join an overload set, and free
+ functions do not overload (method-only). Overload arguments
+ are typed without an expected-type hint, so struct literals,
+ `Option`/`Result` constructors and closure literals that need
+ a hint may not resolve inside an overloaded call.
 - `&dyn Trait` / `&mut dyn Trait`: fat pointer (data + vtable),
  coercion from `&T`/`&mut T` at let/assignment/argument/return with
  conformance check. Object-safety rules enforced (no associated or
@@ -347,7 +389,12 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  types in the trait or any supertrait, through dyn). No bare `dyn`, no dyn fields/
  payloads/`Option<dyn>`/generic argument yet.
 - Function values `fn(P..) -> R` (0-3 scalar-or-reference params,
- scalar-or-reference return), closure literals
+ scalar-or-reference return; CL13: `&str` / `&lekha` / `&লেখা`
+ and `&Struct` parameters included, e.g. `fn(&str) -> bool`,
+ `kaj(&lekha) -> bul`, `কাজ(&লেখা) -> বুল`, stored in struct
+ fields, passed as method parameters and called `f("ok")` /
+ `self.f("ok")`; a named function or a capturing closure with
+ an `&str` parameter coerces to the same type), closure literals
  `|x: i64| -> i64 { ... }` and move closures
  `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
  `সরানো |...| -> T { ... }` capturing enclosing locals by copy,
@@ -373,10 +420,19 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  left-shift overflow bits are discarded, signed `>>` arithmetic,
  unsigned `>>` logical, narrow results truncate; bool `& | ^`
  non-short-circuit; float/char/pointer/SIMD bitwise rejected),
- unary `- ! * & &mut`, calls (<= 6 argument words on
- x86-64; `&str`/slice/`dyn` take 2; a declaration over the limit
- is a located trilingual compile error naming the limit — pack
- extras into a struct or array), recursion, method calls on simple-variable
+ unary `- ! * & &mut`, calls (<= 12 argument words on
+ x86-64, CL14: words 1-6 in rdi/rsi/rdx/rcx/r8/r9, words 7-12
+ on the stack SysV-style with `rsp` 16-byte aligned at the
+ call; `&str`/slice/`dyn`/fn values take 2 words and may
+ straddle the register/stack boundary; direct, recursive,
+ method, associated, generic-instance, trait, `dyn` and
+ fn-value calls all use this ABI in both compilers; a
+ declaration over the limit is a located trilingual compile
+ error naming the limit — pack extras into a struct or array;
+ async functions keep <= 6 scalar params, extern imports
+ <= 8 argument words and extern exports <= 6, const-fn and
+ subset-target calls keep their narrower limits in §11),
+ recursion, method calls on simple-variable
  receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
  (i64<->bool), `type_words::<T>()`.
 - Statements: `let [mut] x: T = expr;`, assignment, `if/else` (including `else if` chains and else + single
@@ -393,8 +449,42 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  diverging expression. `catch_unwind(f)` (all spellings) takes a
  `fn() -> i64` value (named fn, closure, fn variable) and returns
  `Result<i64, i64>`: `Ok(value)` or `Err(panic_value)`.
-- Define-before-use for functions/types/traits/impls, except `decl`
- forward declarations. Shadowing is allowed, newest binding wins.
+- Type aliases (CL1): top-level `type Name = Target;` /
+ `prokar Name = Target;` / `প্রকার Name = Target;`, optionally
+ `pub`/`prokashyo`/`প্রকাশ্য`. The target is any type text (struct,
+ enum, primitive, `Option<X>`, `Vec<i64>`, `&T`, `[T; N]`, tuple)
+ and may itself use aliases (chains). An alias is usable wherever
+ the target type is: type position, struct literal `Adesh { .. }`,
+ `impl Adesh`, `Adesh::assoc()`, generic argument `Option<Adesh>`,
+ enum constructor `Dhoron::A(..)`. A plain alias is scoped to its
+ own file (module segment); a `pub` alias is visible in every file
+ spliced after it, and its target resolves in the defining file.
+ An alias may be used before its alias item in the same segment.
+ Duplicate aliases, an alias shadowing a struct/enum/trait/fn/
+ const/macro/static/extern/decl name in the same segment, a
+ self/cyclic alias, and a generic alias `type Pair<T> = ..` are
+ rejected with a located trilingual diagnostic (generic aliases
+ are not supported yet). Trait/impl associated types
+ (`type Out;` / `type Out = i64;` inside braces) are unchanged.
+ Known limit: an alias shadowing a fn defined in an earlier
+ segment may not be detected.
+- Forward references (CL4): within one file segment, top-level
+ items may be used before their definition: functions (including
+ mutual recursion, `unsafe`/`async`/`inline`/`priv` and
+ lifetime-generic fns, and trait default methods calling a later
+ fn), and struct/enum/trait types (including a struct field of a
+ later type and `impl` before the trait/struct it names). Order
+ inside a segment is otherwise preserved for macro/const/static
+ registration and for `impl` vs method callers: an `impl` must
+ still precede a caller of its methods. Limits: a generic
+ (type/const-parameter) fn is still define-before-use (`decl`
+ cannot spell it); items generated by a macro invocation are not
+ pre-scanned, so a macro-generated fn/struct/alias registers at
+ its expansion point; a trait default body calling a fn whose
+ signature mentions a segment type may still need ordering.
+ `decl` forward declarations keep working and are never
+ duplicated by the generated ones. Shadowing is allowed, newest
+ binding wins.
 - `main`/`mul`/`মূল` returns i64; its value is the process exit code
  (x86-64/ARM64) or the exported `main` result (Wasm).
 
@@ -474,8 +564,19 @@ bindings where they already worked:
  drop flag (SOUNDNESS.md §3; parameters/temporaries keep
  compile-time moved behaviour and can still leak); arithmetic/
  bounds traps do not unwind drops, explicit `panic` does (§8c);
- Vec/Map drop frees the buffer, elements
- are not dropped; Thread drop detaches, Channel drop closes but
+ Vec/Map drop drops remaining droppable struct
+ elements/values exactly once (compiler-emitted, recursing into
+ nested containers), then frees the buffer (CL25); the std ref
+ API is move semantics: `vec_push_ref`/`map_put_ref` take
+ `&mut T` and zero the source, `vec_get_ref`/`vec_pop_ref`
+ move out (zeroing the slot, dropping the destination's old
+ value), `map_get_ref` consumes/removes the entry, and
+ clear/free/remove/set/overwrite drop owned elements once.
+ Scalar push/get/at/set/pop stay scalar-only. The unsafe
+ intrinsic `drop_in_place::<T>(ptr)` /
+ `jaygay_fele_dao` / `জায়গায়_ফেলে_দাও` drops a struct value
+ at a raw pointer (no-op for non-droppable/scalar; enum
+ payloads not covered). Thread drop detaches, Channel drop closes but
  does not free the buffer.
 - Lifetimes, variance, auto traits, Pin, drop check:
  references may be stored in struct fields, enum/Option/Result
@@ -534,9 +635,18 @@ bindings where they already worked:
  `&mut [T]` invariant in its lifetime, as are `&[T; N]` /
  `&mut [T; N]`.
 - Bounds: array indexing checked (§2); `vec_at` traps out of bounds.
-- Arithmetic traps, never wraps silently: `+ - *` overflow, negation
- of i64 min, division/modulo by zero and `INT_MIN / -1` all exit 101
- at runtime (constant cases may trap identically). Provably-safe
+- Arithmetic traps, never wraps silently — with one deliberate
+ exception: `u64`/`usize` `+ - *` and unary
+ `-` wrap modulo 2^64 (R30; the SWAR has-zero-byte idiom
+ `(x - 0x0101…) & ~x & 0x8080…` borrows through zero bytes, and
+ hash/checksum accumulation is defined modulo 2^64). Signed
+ (`i64`/`isize`/`i8`/`i16`/`i32`) and narrow unsigned
+ (`u8`/`u16`/`u32`, whose values are canonical zero-extended
+ words where a silent wrap would hide truncation bugs) still
+ trap: `+ - *` overflow, negation of i64 min, division/modulo
+ by zero and `INT_MIN / -1` all exit 101 at runtime (constant
+ cases may trap identically). Unary `-` on narrow unsigned
+ remains a type error. Provably-safe
  checks may be elided by interval analysis; semantics unchanged.
  Guard warning: a guard that computes the overflowing value first
  (`if a + delta > limit`) traps before the guard can run. Pre-check
@@ -544,6 +654,15 @@ bindings where they already worked:
  `jachai_jog`/`jachai_biyog`/`jachai_gun`, Bangla
  `যাচাই_যোগ`/`যাচাই_বিয়োগ`/`যাচাই_গুণ`), which return
  `Option<i64>` — `None` on overflow, `Some(result)` otherwise.
+ When wrapping is the intent, the safe compiler builtins
+ `wrapping_add`/`wrapping_sub`/`wrapping_mul(a, b)` and
+ `wrapping_neg(a)` (Banglish `morano_jog`/`morano_biyog`/
+ `morano_gun`/`morano_rinattok`, Bangla `মোড়ানো_যোগ`/
+ `মোড়ানো_বিয়োগ`/`মোড়ানো_গুণ`/`মোড়ানো_ঋণাত্মক`) compute on i64
+ bit patterns with two's-complement wrap and never trap
+ (`wrapping_add(9223372036854775807, 1)` is i64 min). For
+ `u64`/`usize` no builtin is needed: the operators themselves
+ wrap (above).
 - No null; absence is `Option`. No garbage collector.
 
 Honest limits of the safety proof today (SOUNDNESS.md): state
@@ -776,6 +895,12 @@ in `use std;`, Linux x86-64 only, 1:1:1): `env_get`/`পরিবেশ_না�
 `env_set`/`পরিবেশ_বসাও`/`poribesh_bosao`,
 `env_remove`/`পরিবেশ_মুছো`/`poribesh_muchho` (true = was present),
 `env_has`/`পরিবেশ_আছে_কি`/`poribesh_achhe_ki`,
+`env_get_ptr`/`পরিবেশ_নাও_ঠিকানা`/`poribesh_nao_thikana(name_ptr,
+name_len, &mut String) -> bool` and `env_has_ptr`/
+`পরিবেশ_আছে_কি_ঠিকানা`/`poribesh_achhe_ki_thikana(name_ptr,
+name_len)` (same overlay-first lookup for a name held as raw
+ptr/len bytes; the caller must pass a ptr readable for name_len
+bytes — a null ptr or non-positive length is false),
 `env_count`/`পরিবেশ_গণনা`/`poribesh_gona`,
 `env_vars`/`পরিবেশ_সব`/`poribesh_sob(&mut Vec<String>)` (merged
 `NAME=value` entries), `home_dir`/`বাড়ির_পথ`/`barir_poth` (HOME),
@@ -1128,8 +1253,9 @@ checked at cleanup-generation point, not the panic point.
  (all spellings), `*const T`, `*mut T`, `&T`/`&mut T` to a
  scalar or struct, and `&str`. Imports take at most 8 params
  and 8 argument words (`&str` is 2 words; e.g. `glReadPixels`
- with 7 params); exports and internal Pirbaba functions stay
- at 6 argument words. Rejected with the FFI diagnostic:
+ with 7 params); exports stay at 6 argument words, while
+ internal Pirbaba functions take up to 12 (CL14 stack args).
+ Rejected with the FFI diagnostic:
  struct/enum/Option/Result/dyn/fn/Future/array/tuple/slice by
  value, generic parameters, `Self`, varargs (`...`), any ABI
  other than `"C"`.
@@ -1219,7 +1345,10 @@ checked at cleanup-generation point, not the panic point.
  (`bahir`/`বাহির` spellings; library string names the DLL/dylib,
  `extern "C"` is rejected — the subset has no C runtime).
  i64/bool/pointer params only (<= 12; f64/struct/varargs
- rejected, ASCII symbol names, <= 64 externs / <= 16 libraries).
+ rejected, ASCII symbol names, <= 512 externs / <= 16 libraries;
+ exceeding a subset cap — externs, 512 fns, 256 variables
+ (params+locals) per fn — is a trilingual diagnostic naming
+ the limit, not a generic subset error).
  PE: multi-DLL import directory, Win64 calls (rcx/rdx/r8/r9 +
  32-byte shadow + stack args, 16-byte alignment). Mach-O:
  `__DATA,__got` slots bound by classic `LC_DYLD_INFO_ONLY`
@@ -1512,8 +1641,19 @@ checked at cleanup-generation point, not the panic point.
  fns) compile into OBJ behind internal-ABI `decl` wrappers,
  so composite signatures (struct/enum/Option/Result/tuple
  returns, `&Struct`, `&dyn Trait`) are prebuilt-capable.
- `extern`/`decl`/`mod` items and private helpers referenced
+ `extern`/`decl` items and private helpers referenced
  from templates are ineligible (source-only honest error).
+ Sibling imports (`use helper;`/`mod helper;` ->
+ `src/helper.prr`, `use sub::helper;`, `use helper::item;`)
+ are spliced into the partition source recursively (dedup by
+ path, depth <= 16) so their items partition like entry items;
+ an aliased sibling import (`use helper as h;`) is ineligible
+ (the rename is not applied), and non-sibling `mod` stays
+ ineligible. Partition caps: <= 512 concrete fns/methods,
+ names <= 480 bytes, signature text <= 1000 bytes, params
+ text <= 500 bytes, <= 12 params / 12 argument words (internal
+ ABI stack args); block comments and `//` inside strings are
+ scanned correctly.
  Own ET_REL emitter + linker: publish and consume need no
  `cc`. Lockfile pins native `prebuilt_target/abi/checksum`
  (whole-file SHA-256)`/signature/compiler` plus per-target
@@ -1574,7 +1714,10 @@ Exceeding a limit is a clean compile error, never a crash:
  <= 1024, params/args <= 4, expansion depth <= 32); consts <= 512;
  const fns <= 256 (params <= 6, call depth <= 128); renames
  <= 512; registered structs <= 512; derive fields <= 64.
-- Argument words <= 6 (x86-64), <= 8 (ARM64/Wasm subset).
+- Argument words <= 12 for internal x86-64 functions/methods
+ (CL14; words 7-12 on the stack), <= 8 for extern imports,
+ <= 6 for extern exports, async functions (scalar params),
+ const fns and ARM64/Wasm/Windows/macOS subset calls.
 
 Conformance: `sh tests/conformance.sh` (full suite + deep fuzz +
 release-surface consistency; ) and `sh tests/run.sh` (positive exit-42 cases in all three

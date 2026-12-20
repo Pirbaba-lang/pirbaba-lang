@@ -157,6 +157,10 @@ die_params:
     lea m_par_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_par_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_par_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_overload:
+    lea m_ovl_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_ovl_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_ovl_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_type:
     lea m_typ_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_typ_bn(%rip),%rax; mov %rax,err_bn(%rip)
@@ -237,6 +241,10 @@ die_logic:
     lea m_logic_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_logic_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_logic_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_fields:
+    lea m_fields_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_fields_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_fields_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_limit:
     lea m_limit_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_limit_bn(%rip),%rax; mov %rax,err_bn(%rip)

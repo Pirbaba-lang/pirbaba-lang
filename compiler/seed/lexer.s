@@ -4,7 +4,13 @@ skip:
     mov pos(%rip),%rax; mov endp(%rip),%rcx
 1:  cmp %rcx,%rax; jae 9f; movzbq (%rax),%rdx
     cmp $32,%rdx; je 8f; cmp $9,%rdx; je 8f; cmp $10,%rdx; je 8f; cmp $13,%rdx; je 8f
-    cmp $47,%rdx; jne 9f; cmp %rcx,%rax; jae 9f; cmpb $47,1(%rax); jne 9f
+    cmp $47,%rdx; jne 9f; lea 1(%rax),%rdx; cmp %rcx,%rdx; jae 9f
+    cmpb $47,1(%rax); je 2f; cmpb $42,1(%rax); jne 9f
+    add $2,%rax
+3:  lea 1(%rax),%rdx; cmp %rcx,%rdx; jae 9f
+    cmpb $42,(%rax); jne 4f; cmpb $47,1(%rax); je 5f
+4:  inc %rax; jmp 3b
+5:  add $2,%rax; jmp 1b
 2:  cmp %rcx,%rax; jae 9f; cmpb $10,(%rax); je 1b; inc %rax; jmp 2b
 8:  inc %rax; jmp 1b
 9:  mov %rax,pos(%rip); ret
@@ -54,6 +60,7 @@ kw_name_ok: # rax kwid -> rax kwid if hard-reserved name, else 0
     cmp $91,%rax; jb 8f; cmp $99,%rax; jbe 9f
     cmp $100,%rax; jb 8f; cmp $103,%rax; jbe 9f
     cmp $106,%rax; jb 8f; cmp $114,%rax; jbe 9f
+    cmp $125,%rax; jb 8f; cmp $129,%rax; jbe 9f
 8:  ret
 9:  xor %eax,%eax; ret
 acceptkw: # rdi=id -> rax 1 consumed / 0

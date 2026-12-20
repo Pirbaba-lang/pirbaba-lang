@@ -1,7 +1,7 @@
 #!/bin/sh
 # Pirbaba installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/turjaun985123/pirbaba-lang/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Pirbaba-lang/pirbaba-lang/main/install.sh | sh
 #
 # Downloads the latest release (or $PIRBABA_VERSION), verifies its
 # SHA-256 checksum, installs under ~/.local/share/pirbaba/<version>
@@ -11,7 +11,7 @@
 # uses the standard library from an unrelated directory.
 set -eu
 
-REPO="turjaun985123/pirbaba-lang"
+REPO="Pirbaba-lang/pirbaba-lang"
 INSTALL_ROOT="${PIRBABA_INSTALL_DIR:-$HOME/.local/share/pirbaba}"
 BIN_DIR="${PIRBABA_BIN_DIR:-$HOME/.local/bin}"
 

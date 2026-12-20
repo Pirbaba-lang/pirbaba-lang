@@ -14,23 +14,24 @@
 // FFI-safe signatures only; anything else is source-only (honest).
 // Stats slots: 16 publish-prebuilt flag, 17 policy 0 auto 1 never
 // 2 always. Scratch: env+200000 paths/globals; entry table is a
-// separate mmap (512 entries x 2048B, prl_table) -- the old fixed
+// separate mmap (512 entries x 4096B, prl_table) -- the old fixed
 // env+131072 slot capped packages at 64 concrete fns, which real
 // trilingual libraries (gui: 155 fns) exceed.
 unsafe fn prl_env() -> i64 { return reg_base() + 5574656; }
-// Concrete-fn entry table: 512 x 2048B mmap (+1 scratch entry
+// Concrete-fn entry table: 512 x 4096B mmap (+1 scratch entry
 // for syms sort), cached in runtime_cell(12). Entry layout:
-// name 0 (128B), decl 128 (384B), params 512 (256B), sig 768
-// (640B), args 1408 (128B), recv type 1536 (192B), type name
-// 1728 (128B), trait 1856 (128B), qwords unsafe 248, kind 249,
-// recv 250. The old 1024B layout overlapped decl/params and
-// kind/trait, and its 255B decl cap rejected long Bangla names
-// (escape expands each non-ASCII byte to 4 chars).
+// name 0 (512B), decl 512 (1024B), params 1536 (512B), sig 2048
+// (1024B), args 3072 (256B), recv type 3328 (256B), type name
+// 3584 (128B), trait 3712 (128B), qwords unsafe 480, kind 481,
+// recv 482, ov-hash 483. R31: the 2048B layout capped names at
+// 120B, params text at 255B and signatures at 639B, rejecting
+// real libraries with long descriptive names/signatures; the
+// param/word cap is 12 (internal ABI stack args, CL14).
 unsafe fn prl_table() -> i64 {
   let cell: i64 = runtime_cell(12);
   let cur: i64 = load64(cell, 0);
   if cur != 0 { return cur; }
-  let base: i64 = syscall6(9, 0, 1050624, 3, 34, 0 - 1, 0);
+  let base: i64 = syscall6(9, 0, 2101248, 3, 34, 0 - 1, 0);
   store64(cell, 0, base);
   return base;
 }
@@ -240,10 +241,11 @@ unsafe fn prl_type_ok(buf: i64, len: i64) -> i64 {
 // Parse one fn signature (text between fn keyword and '{') into table
 // entry idx. Returns 1 ok, 0 ineligible.
 unsafe fn prl_parse_sig(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i64) -> i64 {
-  let e: i64 = prl_table() + idx * 2048;
+  if slen > 1000 { return 0; }
+  let e: i64 = prl_table() + idx * 4096;
   let mut i: i64 = 0;
-  while i < 2048 { store8(e, i, 0); i = i + 1; }
-  store64(e, 248, isunsafe);
+  while i < 4096 { store8(e, i, 0); i = i + 1; }
+  store64(e, 480, isunsafe);
   let mut p: i64 = 0;
   let mut go: i64 = 1;
   while go == 1 {
@@ -265,7 +267,7 @@ unsafe fn prl_parse_sig(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i6
   }
   let nlen: i64 = p - nstart;
   if nlen < 1 { return 0; }
-  if nlen > 120 { return 0; }
+  if nlen > 480 { return 0; }
   if prl_word_is(sig + nstart, nlen, str_ptr("main")) == 1 { return 0; }
   if prl_word_is(sig + nstart, nlen, str_ptr("mul")) == 1 { return 0; }
   let nc: i64 = reg_cpyn(e, sig + nstart, nlen);
@@ -294,7 +296,7 @@ unsafe fn prl_parse_sig(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i6
   let pend: i64 = closepos;
   if pend < pstart { return 0; }
   // params text e+832 args names, validate types
-  let args: i64 = e + 1408;
+  let args: i64 = e + 3072;
   let mut apos: i64 = 0;
   let mut q: i64 = pstart;
   let mut npar: i64 = 0;
@@ -321,7 +323,7 @@ unsafe fn prl_parse_sig(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i6
         if load8(sig, s2) == 58 { if colon < 0 { colon = s2; } }
         s2 = s2 + 1;
       }
-      let pname: i64 = prl_env() + 202512;
+      let pname: i64 = prl_env() + 2400000;
       if colon < 0 {
         // receiver segment: &self / &mut self / self / ami variants
         let sn: i64 = prl_trim(sig + q, segend - q, pname);
@@ -354,36 +356,36 @@ unsafe fn prl_parse_sig(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i6
       apos = prl_putn(args, apos, pname, pnlen);
       store8(args, apos, 0);
       npar = npar + 1;
-      if npar > 6 { return 0; }
+      if npar > 12 { return 0; }
       q = segend + 1;
     }
   }
   // return type after ')'
   let rstart: i64 = pend + 1;
-  let rbuf: i64 = prl_env() + 202768;
+  let rbuf: i64 = prl_env() + 2401024;
   let rn: i64 = prl_trim(sig + rstart, slen - rstart, rbuf);
   if rn > 0 {
     if reg_starts(rbuf, str_ptr("->")) == 0 { return 0; }
     if prl_type_ok(rbuf + 2, rn - 2) == 0 { return 0; }
   }
   // mangled e+64, sig text e+320
-  let mut mp: i64 = prl_puts(e + 128, 0, prefix);
-  mp = prl_puts(e + 128, mp, str_ptr("fn_"));
-  mp = prl_escape(e + 128, mp, e, nlen);
-  if mp > 383 { return 0; }
-  let sigt: i64 = e + 768;
+  let mut mp: i64 = prl_puts(e + 512, 0, prefix);
+  mp = prl_puts(e + 512, mp, str_ptr("fn_"));
+  mp = prl_escape(e + 512, mp, e, nlen);
+  if mp > 1000 { return 0; }
+  let sigt: i64 = e + 2048;
   let mut sp: i64 = prl_puts(sigt, 0, str_ptr("fn "));
   sp = prl_putn(sigt, sp, sig, slen);
   store8(sigt, sp, 0);
-  if sp > 639 { return 0; }
+  if sp > 1000 { return 0; }
   // params+ret text for iface: e+128 (up to 192 bytes)
-  let pr: i64 = e + 512;
+  let pr: i64 = e + 1536;
   let mut pp: i64 = prl_puts(pr, 0, str_ptr("("));
   pp = prl_putn(pr, pp, sig + pstart, pend - pstart);
   pp = prl_puts(pr, pp, str_ptr(")"));
   if rn > 0 { pp = prl_puts(pr, pp, str_ptr(" ")); pp = prl_putn(pr, pp, rbuf, rn); }
   store8(pr, pp, 0);
-  if pp > 255 { return 0; }
+  if pp > 500 { return 0; }
   return 1;
 }
 // Extract eligible fn table from lib source. Returns count or -1.
@@ -473,24 +475,24 @@ unsafe fn prl_build_iface(count: i64, out: i64) -> i64 {
   let mut p: i64 = prl_puts(out, 0, str_ptr("// prebuilt interface (generated; bodies in .prlib OBJ)\n"));
   let mut i: i64 = 0;
   while i < count {
-    let e: i64 = prl_table() + i * 2048;
+    let e: i64 = prl_table() + i * 4096;
     p = prl_puts(out, p, str_ptr("decl unsafe fn "));
-    p = prl_puts(out, p, e + 128);
     p = prl_puts(out, p, e + 512);
+    p = prl_puts(out, p, e + 1536);
     p = prl_puts(out, p, str_ptr(";\n"));
     i = i + 1;
   }
   i = 0;
   while i < count {
-    let e2: i64 = prl_table() + i * 2048;
-    if load64(e2, 248) == 1 { p = prl_puts(out, p, str_ptr("unsafe ")); }
+    let e2: i64 = prl_table() + i * 4096;
+    if load64(e2, 480) == 1 { p = prl_puts(out, p, str_ptr("unsafe ")); }
     p = prl_puts(out, p, str_ptr("fn "));
     p = prl_puts(out, p, e2);
-    p = prl_puts(out, p, e2 + 512);
+    p = prl_puts(out, p, e2 + 1536);
     p = prl_puts(out, p, str_ptr(" { unsafe { return "));
-    p = prl_puts(out, p, e2 + 128);
+    p = prl_puts(out, p, e2 + 512);
     p = prl_puts(out, p, str_ptr("("));
-    p = prl_puts(out, p, e2 + 1408);
+    p = prl_puts(out, p, e2 + 3072);
     p = prl_puts(out, p, str_ptr("); } }\n"));
     i = i + 1;
   }
@@ -499,20 +501,20 @@ unsafe fn prl_build_iface(count: i64, out: i64) -> i64 {
 }
 unsafe fn prl_build_syms(count: i64, out: i64) -> i64 {
   // sort table by mangled name
-  let tmp: i64 = prl_table() + 1048576;
+  let tmp: i64 = prl_table() + 2097152;
   let mut i: i64 = 0;
   while i < count {
     let mut j: i64 = 0;
     while j + 1 < count - i {
-      let a: i64 = prl_table() + j * 2048;
-      let b: i64 = a + 2048;
-      if reg_strcmp(a + 128, b + 128) > 0 {
+      let a: i64 = prl_table() + j * 4096;
+      let b: i64 = a + 4096;
+      if reg_strcmp(a + 512, b + 512) > 0 {
         let mut k: i64 = 0;
-        while k < 2048 { store8(tmp, k, load8(a, k)); k = k + 1; }
+        while k < 4096 { store8(tmp, k, load8(a, k)); k = k + 1; }
         k = 0;
-        while k < 2048 { store8(a, k, load8(b, k)); k = k + 1; }
+        while k < 4096 { store8(a, k, load8(b, k)); k = k + 1; }
         k = 0;
-        while k < 2048 { store8(b, k, load8(tmp, k)); k = k + 1; }
+        while k < 4096 { store8(b, k, load8(tmp, k)); k = k + 1; }
       }
       j = j + 1;
     }
@@ -521,22 +523,22 @@ unsafe fn prl_build_syms(count: i64, out: i64) -> i64 {
   let mut p: i64 = prl_put32(out, 0, count);
   i = 0;
   while i < count {
-    let e: i64 = prl_table() + i * 2048;
+    let e: i64 = prl_table() + i * 4096;
     let nl: i64 = cli_len(e);
-    let ml: i64 = cli_len(e + 128);
-    let sl: i64 = cli_len(e + 768);
+    let ml: i64 = cli_len(e + 512);
+    let sl: i64 = cli_len(e + 2048);
     p = prl_put32(out, p, nl);
     p = p - 2;
     p = prl_putn(out, p, e, nl);
     p = prl_put32(out, p, ml + 3);
     p = p - 2;
     p = prl_puts(out, p, str_ptr("fn_"));
-    p = prl_putn(out, p, e + 128, ml);
+    p = prl_putn(out, p, e + 512, ml);
     store8(out, p, 1);
     p = p + 1;
     p = prl_put32(out, p, sl);
     p = p - 2;
-    p = prl_putn(out, p, e + 768, sl);
+    p = prl_putn(out, p, e + 2048, sl);
     p = prl_put64(out, p, 0);
     p = prl_put64(out, p, 16);
     i = i + 1;
@@ -641,11 +643,39 @@ unsafe fn prl_globals(asmbuf: i64, alen: i64, prefix: i64, out: i64) -> i64 {
 //    impl header; bodies link from OBJ, never recompiled.
 //  private fn: OBJ only, no IFACE entry (rejected if a verbatim
 //    template references it, since templates compile consumer-side).
-// extern/decl/mod items are ineligible (source-only publish error).
+// extern/decl items are ineligible (source-only publish error);
+// sibling use/mod imports are spliced before partitioning
+// (prl_expand_lib), non-sibling mod stays ineligible.
 // Scratch: verbatim env+300000, impl wrappers env+1200000,
 // lengths env+299000 (verb) / env+299008 (impl).
 unsafe fn prl_verb() -> i64 { return prl_env() + 300000; }
 unsafe fn prl_implbuf() -> i64 { return prl_env() + 1200000; }
+// If a // or /* */ comment starts at i, return the index just
+// past it; otherwise return i. Block comments do not nest
+// (matching both compilers). Unterminated block comment -> len.
+unsafe fn prl_skip_comment(src: i64, len: i64, i: i64) -> i64 {
+  if i + 1 >= len { return i; }
+  if load8(src, i) != 47 { return i; }
+  if load8(src, i + 1) == 47 {
+    let mut j: i64 = i + 2;
+    while j < len {
+      if load8(src, j) == 10 { return j; }
+      j = j + 1;
+    }
+    return len;
+  }
+  if load8(src, i + 1) == 42 {
+    let mut j2: i64 = i + 2;
+    while j2 + 1 < len {
+      if load8(src, j2) == 42 {
+        if load8(src, j2 + 1) == 47 { return j2 + 2; }
+      }
+      j2 = j2 + 1;
+    }
+    return len;
+  }
+  return i;
+}
 unsafe fn prl_skip_ws(src: i64, len: i64, mut i: i64) -> i64 {
   let mut go: i64 = 1;
   while go == 1 {
@@ -657,19 +687,8 @@ unsafe fn prl_skip_ws(src: i64, len: i64, mut i: i64) -> i64 {
       if c == 10 { i = i + 1; go = 1; }
       if c == 13 { i = i + 1; go = 1; }
       if c == 47 {
-        if i + 1 < len {
-          if load8(src, i + 1) == 47 {
-            // skip to end of comment line (was: i = len, which
-            // silently truncated the rest of the library)
-            let mut cs: i64 = 1;
-            while cs == 1 {
-              if i >= len { cs = 0; }
-              if cs == 1 { if load8(src, i) == 10 { cs = 0; } }
-              if cs == 1 { i = i + 1; }
-            }
-            go = 1;
-          }
-        }
+        let ni: i64 = prl_skip_comment(src, len, i);
+        if ni > i { i = ni; go = 1; }
       }
     }
   }
@@ -738,17 +757,8 @@ unsafe fn prl_item_end(src: i64, len: i64, start: i64) -> i64 {
         if c2 == 34 { instr = 1; i = i + 1; handled = 1; }
         if handled == 0 {
           if c2 == 47 {
-            if i + 1 < len {
-              if load8(src, i + 1) == 47 {
-                let mut cs: i64 = 1;
-                while cs == 1 {
-                  if i >= len { cs = 0; }
-                  if cs == 1 { if load8(src, i) == 10 { cs = 0; } }
-                  if cs == 1 { i = i + 1; }
-                }
-                handled = 1;
-              }
-            }
+            let ni: i64 = prl_skip_comment(src, len, i);
+            if ni > i { i = ni; handled = 1; }
           }
         }
         if handled == 0 {
@@ -828,16 +838,17 @@ unsafe fn prl_impl_puts(s: i64) -> i64 {
 // entry idx. Any Pirbaba type text is allowed (internal ABI).
 // Returns 1 ok, 0 ineligible, 2 generic.
 unsafe fn prl_parse_sig2(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i64) -> i64 {
-  let e: i64 = prl_table() + idx * 2048;
+  if slen > 1000 { return 0; }
+  let e: i64 = prl_table() + idx * 4096;
   let mut i: i64 = 0;
-  while i < 2048 { store8(e, i, 0); i = i + 1; }
-  store64(e, 248, isunsafe);
+  while i < 4096 { store8(e, i, 0); i = i + 1; }
+  store64(e, 480, isunsafe);
   let mut p: i64 = prl_skip_ws(sig, slen, 0);
   let nstart: i64 = p;
   p = prl_ident_end(sig, slen, p);
   let nlen: i64 = p - nstart;
   if nlen < 1 { return 0; }
-  if nlen > 120 { return 0; }
+  if nlen > 480 { return 0; }
   if prl_word_is(sig + nstart, nlen, str_ptr("main")) == 1 { return 0; }
   if prl_word_is(sig + nstart, nlen, str_ptr("mul")) == 1 { return 0; }
   if prl_word_is(sig + nstart, nlen, str_ptr("মূল")) == 1 { return 0; }
@@ -861,7 +872,7 @@ unsafe fn prl_parse_sig2(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i
   }
   if closepos < 0 { return 0; }
   let pend: i64 = closepos;
-  let args: i64 = e + 1408;
+  let args: i64 = e + 3072;
   let mut apos: i64 = 0;
   let mut q: i64 = pstart;
   let mut npar: i64 = 0;
@@ -898,7 +909,7 @@ unsafe fn prl_parse_sig2(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i
         if c3 == 58 { if d3 == 0 { if colon < 0 { colon = s2; } } }
         s2 = s2 + 1;
       }
-      let pname: i64 = prl_env() + 202512;
+      let pname: i64 = prl_env() + 2400000;
       if colon < 0 {
         let sn: i64 = prl_trim(sig + q, segend - q, pname);
         let mut isself: i64 = 0;
@@ -927,7 +938,7 @@ unsafe fn prl_parse_sig2(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i
       if npar > 0 { apos = prl_puts(args, apos, str_ptr(", ")); }
       apos = prl_putn(args, apos, pname, pnlen);
       store8(args, apos, 0);
-      if apos > 127 { return 0; }
+      if apos > 240 { return 0; }
       npar = npar + 1;
       words = words + 1;
       let mut ti: i64 = colon + 1;
@@ -939,33 +950,55 @@ unsafe fn prl_parse_sig2(sig: i64, slen: i64, idx: i64, prefix: i64, isunsafe: i
         }
         if ti < segend { ti = ti + 1; }
       }
-      if npar > 6 { return 0; }
-      if words > 6 { return 0; }
+      if npar > 12 { return 0; }
+      if words > 12 { return 0; }
       q = segend + 1;
     }
   }
-  let rbuf: i64 = prl_env() + 202768;
+  let rbuf: i64 = prl_env() + 2401024;
   let rn: i64 = prl_trim(sig + pend + 1, slen - pend - 1, rbuf);
   if rn > 0 {
     if reg_starts(rbuf, str_ptr("->")) == 0 { return 0; }
   }
-  let mut mp: i64 = prl_puts(e + 128, 0, prefix);
-  mp = prl_puts(e + 128, mp, str_ptr("fn_"));
-  mp = prl_escape(e + 128, mp, e, nlen);
-  if mp > 383 { return 0; }
-  let sigt: i64 = e + 768;
+  let mut mp: i64 = prl_puts(e + 512, 0, prefix);
+  mp = prl_puts(e + 512, mp, str_ptr("fn_"));
+  mp = prl_escape(e + 512, mp, e, nlen);
+  if mp > 1000 { return 0; }
+  let sigt: i64 = e + 2048;
   let mut sp: i64 = prl_puts(sigt, 0, str_ptr("fn "));
   sp = prl_putn(sigt, sp, sig, slen);
   store8(sigt, sp, 0);
-  if sp > 639 { return 0; }
-  let pr: i64 = e + 512;
+  if sp > 1000 { return 0; }
+  let pr: i64 = e + 1536;
   let mut pp: i64 = prl_puts(pr, 0, str_ptr("("));
   pp = prl_putn(pr, pp, sig + pstart, pend - pstart);
   pp = prl_puts(pr, pp, str_ptr(")"));
   if rn > 0 { pp = prl_puts(pr, pp, str_ptr(" ")); pp = prl_putn(pr, pp, rbuf, rn); }
   store8(pr, pp, 0);
-  if pp > 255 { return 0; }
+  if pp > 500 { return 0; }
   return 1;
+}
+// Signature body brace: first '{' at paren depth 0 in
+// [start,end), skipping comments; -2 if a ';' comes first
+// (decl), -1 if neither.
+unsafe fn prl_sig_brace(src: i64, start: i64, end: i64) -> i64 {
+  let mut j: i64 = start;
+  let mut dd: i64 = 0;
+  while j < end {
+    let ni: i64 = prl_skip_comment(src, end, j);
+    if ni > j { j = ni; }
+    if j < end {
+      let c: i64 = load8(src, j);
+      if c == 40 { dd = dd + 1; }
+      if c == 41 { dd = dd - 1; }
+      if dd == 0 {
+        if c == 123 { return j; }
+        if c == 59 { return 0 - 2; }
+      }
+      j = j + 1;
+    }
+  }
+  return 0 - 1;
 }
 // Parse one concrete impl item [start,end): header + methods.
 // type/trait text into scratch env+203024 (type) env+203280 (trait).
@@ -1001,8 +1034,9 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
     }
     if i < hbrace { i = i + 1; }
   }
-  let typbuf: i64 = prl_env() + 203024;
-  let traitbuf: i64 = prl_env() + 203280;
+  if hbrace - p > 1000 { return 0 - 1; }
+  let typbuf: i64 = prl_env() + 2402048;
+  let traitbuf: i64 = prl_env() + 2403072;
   store8(traitbuf, 0, 0);
   let mut tstart: i64 = p;
   if forpos >= 0 {
@@ -1011,7 +1045,7 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
   }
   let tyn: i64 = prl_trim(src + tstart, hbrace - tstart, typbuf);
   if tyn < 1 { return 0 - 1; }
-  if tyn > 120 { return 0 - 1; }
+  if tyn > 240 { return 0 - 1; }
   // wrapper impl header verbatim
   if prl_impl_add(src, start, hbrace) < 0 { return 0 - 1; }
   if prl_impl_puts(str_ptr("{\n")) < 0 { return 0 - 1; }
@@ -1050,20 +1084,7 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
           if prl_impl_add(src, mp, mend) < 0 { return 0 - 1; }
         }
         if isinline == 0 {
-          // signature until '{' or ';'
-          let mut brace: i64 = 0 - 1;
-          let mut j: i64 = fend;
-          let mut dd: i64 = 0;
-          while j < mend {
-            let c3: i64 = load8(src, j);
-            if c3 == 40 { dd = dd + 1; }
-            if c3 == 41 { dd = dd - 1; }
-            if dd == 0 {
-              if c3 == 123 { brace = j; j = mend; }
-              if c3 == 59 { brace = 0 - 2; j = mend; }
-            }
-            if j < mend { j = j + 1; }
-          }
+          let brace: i64 = prl_sig_brace(src, fend, mend);
           if brace < 0 { return 0 - 1; }
           if count >= 512 { return 0 - 1; }
           let r: i64 = prl_parse_sig2(src + fend, brace - fend, count, prefix, isunsafe);
@@ -1073,11 +1094,11 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
           }
           if r == 0 { return 0 - 1; }
           if r == 1 {
-            let e: i64 = prl_table() + count * 2048;
-            store64(e, 249, 1);
+            let e: i64 = prl_table() + count * 4096;
+            store64(e, 481, 1);
             // decl name: prefix + m_<Type>__[<Trait>__]<method>
-            let mut dp: i64 = prl_puts(e + 128, 0, prefix);
-            dp = prl_puts(e + 128, dp, str_ptr("m_"));
+            let mut dp: i64 = prl_puts(e + 512, 0, prefix);
+            dp = prl_puts(e + 512, dp, str_ptr("m_"));
             let mut tname: i64 = typbuf;
             let mut tnlen: i64 = 0;
             while tnlen < tyn {
@@ -1088,10 +1109,10 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
             }
             if tnlen > tyn { tnlen = tyn; }
             let mut tn2: i64 = tnlen;
-            if tn2 > 63 { return 0 - 1; }
-            let tc: i64 = reg_cpyn(e + 1728, typbuf, tn2);
-            dp = prl_escape(e + 128, dp, typbuf, tn2);
-            dp = prl_puts(e + 128, dp, str_ptr("__"));
+            if tn2 > 120 { return 0 - 1; }
+            let tc: i64 = reg_cpyn(e + 3584, typbuf, tn2);
+            dp = prl_escape(e + 512, dp, typbuf, tn2);
+            dp = prl_puts(e + 512, dp, str_ptr("__"));
             if load8(traitbuf, 0) != 0 {
               let mut trlen: i64 = 0;
               while load8(traitbuf, trlen) != 0 {
@@ -1100,15 +1121,56 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
                 if c5 == 32 { trlen = 1000; }
                 if trlen < 1000 { trlen = trlen + 1; }
               }
-              if trlen > 63 { return 0 - 1; }
-              let trc: i64 = reg_cpyn(e + 1856, traitbuf, trlen);
-              dp = prl_escape(e + 128, dp, traitbuf, trlen);
-              dp = prl_puts(e + 128, dp, str_ptr("__"));
+              if trlen > 120 { return 0 - 1; }
+              let trc: i64 = reg_cpyn(e + 3712, traitbuf, trlen);
+              dp = prl_escape(e + 512, dp, traitbuf, trlen);
+              dp = prl_puts(e + 512, dp, str_ptr("__"));
             }
-            dp = prl_escape(e + 128, dp, e, cli_len(e));
-            if dp > 255 { return 0 - 1; }
+            dp = prl_escape(e + 512, dp, e, cli_len(e));
+            // CL12: inherent method decl/OBJ label carries __ov<hash>
+            // of the parameter-list text (same hash as both compilers)
+            store64(e, 483, 0 - 1);
+            if load8(traitbuf, 0) == 0 {
+              let prt: i64 = e + 1536;
+              let mut hh: i64 = 5381;
+              let mut hd: i64 = 0;
+              let mut hi: i64 = 0;
+              let mut hgo: i64 = 1;
+              while hgo == 1 {
+                let hc: i64 = load8(prt, hi);
+                if hc == 0 { hgo = 0; }
+                if hgo == 1 {
+                  if hd == 0 {
+                    if hc == 40 { hd = 1; }
+                  }
+                  if hd > 0 {
+                    if hi > 0 {
+                      if hc == 40 { hd = hd + 1; }
+                      if hc == 41 { hd = hd - 1; }
+                      if hd == 0 { hgo = 0; }
+                      if hgo == 1 {
+                        if hc != 32 {
+                          if hc != 9 {
+                            if hc != 10 {
+                              if hc != 13 { hh = (hh * 31 + hc) % 1000003; }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  hi = hi + 1;
+                }
+              }
+              store64(e, 483, hh);
+              let numbuf: i64 = prl_env() + 203800;
+              let nn: i64 = reg_itoa(hh, numbuf);
+              dp = prl_puts(e + 512, dp, str_ptr("__ov"));
+              dp = prl_puts(e + 512, dp, numbuf);
+            }
+            if dp > 1000 { return 0 - 1; }
             // receiver: first param segment of e+128 params text
-            let pr: i64 = e + 512;
+            let pr: i64 = e + 1536;
             let mut recv: i64 = 0;
             let mut selfname: i64 = str_ptr("self");
             if reg_starts(pr, str_ptr("(&mut self")) == 1 { recv = 2; }
@@ -1121,32 +1183,32 @@ unsafe fn prl_parse_impl(src: i64, len: i64, start: i64, end: i64, prefix: i64, 
             if reg_starts(pr, str_ptr("(&আমি")) == 1 { recv = 1; selfname = str_ptr("আমি"); }
             if reg_starts(pr, str_ptr("(আমি")) == 1 { recv = 3; selfname = str_ptr("আমি"); }
             if reg_starts(pr, str_ptr("(mut self")) == 1 { recv = 3; }
-            store64(e, 250, recv);
+            store64(e, 482, recv);
             // full type text for decl recv param at e+704 (128B)
-            let ftc: i64 = reg_cpyn(e + 1536, typbuf, tyn);
+            let ftc: i64 = reg_cpyn(e + 3328, typbuf, tyn);
             // wrapper method: original signature, body calls decl
             if prl_impl_add(src, mp, brace) < 0 { return 0 - 1; }
             if prl_impl_puts(str_ptr("{ unsafe { return ")) < 0 { return 0 - 1; }
-            if prl_impl_puts(e + 128) < 0 { return 0 - 1; }
+            if prl_impl_puts(e + 512) < 0 { return 0 - 1; }
             if prl_impl_puts(str_ptr("(")) < 0 { return 0 - 1; }
             if recv > 0 {
               if prl_impl_puts(selfname) < 0 { return 0 - 1; }
-              if load8(e + 1408, 0) != 0 {
+              if load8(e + 3072, 0) != 0 {
                 // args list includes self as first name; skip it
                 let mut ai: i64 = 0;
-                while load8(e + 1408, ai) != 0 {
-                  if load8(e + 1408, ai) == 44 { ai = 1000; }
+                while load8(e + 3072, ai) != 0 {
+                  if load8(e + 3072, ai) == 44 { ai = 1000; }
                   if ai < 1000 { ai = ai + 1; }
                 }
                 if ai == 1000 {
                   let mut aj: i64 = 0;
-                  while load8(e + 1408, aj) != 44 { aj = aj + 1; }
-                  if prl_impl_puts(e + 1408 + aj) < 0 { return 0 - 1; }
+                  while load8(e + 3072, aj) != 44 { aj = aj + 1; }
+                  if prl_impl_puts(e + 3072 + aj) < 0 { return 0 - 1; }
                 }
               }
             }
             if recv == 0 {
-              if prl_impl_puts(e + 1408) < 0 { return 0 - 1; }
+              if prl_impl_puts(e + 3072) < 0 { return 0 - 1; }
             }
             if prl_impl_puts(str_ptr("); } }\n")) < 0 { return 0 - 1; }
             count = count + 1;
@@ -1247,19 +1309,7 @@ unsafe fn prl_extract2(src: i64, slen: i64, prefix: i64) -> i64 {
           if prl_verb_add(src, start, end) < 0 { return 0 - 1; }
         }
         if isinline == 0 {
-          let mut brace: i64 = 0 - 1;
-          let mut j: i64 = fend;
-          let mut dd: i64 = 0;
-          while j < end {
-            let c: i64 = load8(src, j);
-            if c == 40 { dd = dd + 1; }
-            if c == 41 { dd = dd - 1; }
-            if dd == 0 {
-              if c == 123 { brace = j; j = end; }
-              if c == 59 { brace = 0 - 2; j = end; }
-            }
-            if j < end { j = j + 1; }
-          }
+          let brace: i64 = prl_sig_brace(src, fend, end);
           if brace < 0 { return 0 - 1; }
           if count >= 512 { return 0 - 1; }
           let r: i64 = prl_parse_sig2(src + fend, brace - fend, count, prefix, isunsafe);
@@ -1268,9 +1318,9 @@ unsafe fn prl_extract2(src: i64, slen: i64, prefix: i64) -> i64 {
           }
           if r == 0 { return 0 - 1; }
           if r == 1 {
-            let e: i64 = prl_table() + count * 2048;
-            store64(e, 249, 0);
-            if ispriv == 1 { store64(e, 249, 2); }
+            let e: i64 = prl_table() + count * 4096;
+            store64(e, 481, 0);
+            if ispriv == 1 { store64(e, 481, 2); }
             count = count + 1;
           }
         }
@@ -1286,8 +1336,8 @@ unsafe fn prl_extract2(src: i64, slen: i64, prefix: i64) -> i64 {
   // private fn referenced from verbatim templates: ineligible
   let mut ci: i64 = 0;
   while ci < count {
-    let e: i64 = prl_table() + ci * 2048;
-    if load64(e, 249) == 2 {
+    let e: i64 = prl_table() + ci * 4096;
+    if load64(e, 481) == 2 {
       let vl: i64 = load64(prl_env() + 299000, 0);
       let mut vi: i64 = 0;
       while vi < vl {
@@ -1309,16 +1359,16 @@ unsafe fn prl_build_iface2(count: i64, out: i64) -> i64 {
   p = prl_putn(out, p, prl_verb(), vl);
   let mut i: i64 = 0;
   while i < count {
-    let e: i64 = prl_table() + i * 2048;
-    if load64(e, 249) != 2 {
+    let e: i64 = prl_table() + i * 4096;
+    if load64(e, 481) != 2 {
       p = prl_puts(out, p, str_ptr("decl unsafe fn "));
-      p = prl_puts(out, p, e + 128);
-      if load64(e, 249) == 0 {
-        p = prl_puts(out, p, e + 512);
+      p = prl_puts(out, p, e + 512);
+      if load64(e, 481) == 0 {
+        p = prl_puts(out, p, e + 1536);
       }
-      if load64(e, 249) == 1 {
+      if load64(e, 481) == 1 {
         // params text "(...) -> ret": split close paren + first param
-        let pr: i64 = e + 512;
+        let pr: i64 = e + 1536;
         let prlen: i64 = cli_len(pr);
         let mut depth: i64 = 0;
         let mut closepos: i64 = 0 - 1;
@@ -1329,7 +1379,7 @@ unsafe fn prl_build_iface2(count: i64, out: i64) -> i64 {
           if j < prlen { j = j + 1; }
         }
         if closepos < 0 { return 0 - 1; }
-        let recv: i64 = load64(e, 250);
+        let recv: i64 = load64(e, 482);
         if recv == 0 {
           p = prl_putn(out, p, pr, closepos + 1);
           p = prl_putn(out, p, pr + closepos + 1, prlen - closepos - 1);
@@ -1340,7 +1390,7 @@ unsafe fn prl_build_iface2(count: i64, out: i64) -> i64 {
         if recv == 1 { p = prl_puts(out, p, str_ptr("&")); }
         if recv == 2 { p = prl_puts(out, p, str_ptr("&mut ")); }
         if recv == 3 { }
-        p = prl_puts(out, p, e + 1536);
+        p = prl_puts(out, p, e + 3328);
         // remaining params after first top-level comma
         let mut comma: i64 = 0 - 1;
         let mut d2: i64 = 0;
@@ -1362,22 +1412,22 @@ unsafe fn prl_build_iface2(count: i64, out: i64) -> i64 {
         p = prl_puts(out, p, str_ptr(";\n"));
         }
       }
-      if load64(e, 249) == 0 { p = prl_puts(out, p, str_ptr(";\n")); }
+      if load64(e, 481) == 0 { p = prl_puts(out, p, str_ptr(";\n")); }
     }
     i = i + 1;
   }
   i = 0;
   while i < count {
-    let e2: i64 = prl_table() + i * 2048;
-    if load64(e2, 249) == 0 {
-      if load64(e2, 248) == 1 { p = prl_puts(out, p, str_ptr("unsafe ")); }
+    let e2: i64 = prl_table() + i * 4096;
+    if load64(e2, 481) == 0 {
+      if load64(e2, 480) == 1 { p = prl_puts(out, p, str_ptr("unsafe ")); }
       p = prl_puts(out, p, str_ptr("fn "));
       p = prl_puts(out, p, e2);
-      p = prl_puts(out, p, e2 + 512);
+      p = prl_puts(out, p, e2 + 1536);
       p = prl_puts(out, p, str_ptr(" { unsafe { return "));
-      p = prl_puts(out, p, e2 + 128);
+      p = prl_puts(out, p, e2 + 512);
       p = prl_puts(out, p, str_ptr("("));
-      p = prl_puts(out, p, e2 + 1408);
+      p = prl_puts(out, p, e2 + 3072);
       p = prl_puts(out, p, str_ptr("); } }\n"));
     }
     i = i + 1;
@@ -1389,20 +1439,20 @@ unsafe fn prl_build_iface2(count: i64, out: i64) -> i64 {
   return p;
 }
 unsafe fn prl_build_syms2(count: i64, out: i64) -> i64 {
-  let tmp: i64 = prl_table() + 1048576;
+  let tmp: i64 = prl_table() + 2097152;
   let mut i: i64 = 0;
   while i < count {
     let mut j: i64 = 0;
     while j + 1 < count - i {
-      let a: i64 = prl_table() + j * 2048;
-      let b: i64 = a + 2048;
-      if reg_strcmp(a + 128, b + 128) > 0 {
+      let a: i64 = prl_table() + j * 4096;
+      let b: i64 = a + 4096;
+      if reg_strcmp(a + 512, b + 512) > 0 {
         let mut k: i64 = 0;
-        while k < 2048 { store8(tmp, k, load8(a, k)); k = k + 1; }
+        while k < 4096 { store8(tmp, k, load8(a, k)); k = k + 1; }
         k = 0;
-        while k < 2048 { store8(a, k, load8(b, k)); k = k + 1; }
+        while k < 4096 { store8(a, k, load8(b, k)); k = k + 1; }
         k = 0;
-        while k < 2048 { store8(b, k, load8(tmp, k)); k = k + 1; }
+        while k < 4096 { store8(b, k, load8(tmp, k)); k = k + 1; }
       }
       j = j + 1;
     }
@@ -1411,30 +1461,30 @@ unsafe fn prl_build_syms2(count: i64, out: i64) -> i64 {
   let mut exported: i64 = 0;
   i = 0;
   while i < count {
-    let e: i64 = prl_table() + i * 2048;
-    if load64(e, 249) != 2 { exported = exported + 1; }
+    let e: i64 = prl_table() + i * 4096;
+    if load64(e, 481) != 2 { exported = exported + 1; }
     i = i + 1;
   }
   let mut p: i64 = prl_put32(out, 0, exported);
   i = 0;
   while i < count {
-    let e2: i64 = prl_table() + i * 2048;
-    if load64(e2, 249) != 2 {
+    let e2: i64 = prl_table() + i * 4096;
+    if load64(e2, 481) != 2 {
       let nl: i64 = cli_len(e2);
-      let ml: i64 = cli_len(e2 + 128);
-      let sl: i64 = cli_len(e2 + 768);
+      let ml: i64 = cli_len(e2 + 512);
+      let sl: i64 = cli_len(e2 + 2048);
       p = prl_put32(out, p, nl);
       p = p - 2;
       p = prl_putn(out, p, e2, nl);
       p = prl_put32(out, p, ml + 3);
       p = p - 2;
       p = prl_puts(out, p, str_ptr("fn_"));
-      p = prl_putn(out, p, e2 + 128, ml);
+      p = prl_putn(out, p, e2 + 512, ml);
       store8(out, p, 1);
       p = p + 1;
       p = prl_put32(out, p, sl);
       p = p - 2;
-      p = prl_putn(out, p, e2 + 768, sl);
+      p = prl_putn(out, p, e2 + 2048, sl);
       p = prl_put64(out, p, 0);
       p = prl_put64(out, p, 16);
     }
@@ -1578,12 +1628,12 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
   let mut p: i64 = 0;
   let mut i: i64 = 0;
   while i < count {
-    let e: i64 = prl_table() + i * 2048;
-    if load64(e, 249) != 2 {
+    let e: i64 = prl_table() + i * 4096;
+    if load64(e, 481) != 2 {
       p = prl_puts(out, p, str_ptr(".globl fn_"));
-      p = prl_puts(out, p, e + 128);
+      p = prl_puts(out, p, e + 512);
       p = prl_puts(out, p, str_ptr("\n"));
-      if load64(e, 249) == 0 {
+      if load64(e, 481) == 0 {
         // Decl names escape non-ASCII bytes (_xNN) but asm labels
         // keep raw UTF-8, so a Bangla fn needs a jmp thunk from
         // the escaped symbol to the transformed raw label.
@@ -1601,7 +1651,7 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
         }
         if needthunk == 1 {
           p = prl_puts(out, p, str_ptr("fn_"));
-          p = prl_puts(out, p, e + 128);
+          p = prl_puts(out, p, e + 512);
           p = prl_puts(out, p, str_ptr(":\n jmp "));
           p = prl_puts(out, p, tprefix);
           p = prl_puts(out, p, str_ptr("fn_"));
@@ -1609,22 +1659,30 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
           p = prl_puts(out, p, str_ptr("\n"));
         }
       }
-      if load64(e, 249) == 1 {
+      if load64(e, 481) == 1 {
         // find target label fn_<Type>__[<Trait>__]<method>[__n...]:
-        let pat: i64 = prl_env() + 203536;
+        let pat: i64 = prl_env() + 2404096;
         let mut pp: i64 = prl_puts(pat, 0, str_ptr("fn_"));
-        pp = prl_puts(pat, pp, e + 1728);
+        pp = prl_puts(pat, pp, e + 3584);
         pp = prl_puts(pat, pp, str_ptr("__"));
-        let mut traitname: i64 = e + 1856;
+        let mut traitname: i64 = e + 3712;
         let mut methodname: i64 = e;
         if cli_eq(traitname, str_ptr("Drop")) == 1 { traitname = str_ptr("Drop"); methodname = str_ptr("drop"); }
         if cli_eq(traitname, str_ptr("FeleDao")) == 1 { traitname = str_ptr("Drop"); methodname = str_ptr("drop"); }
         if cli_eq(traitname, str_ptr("ফেলেদাও")) == 1 { traitname = str_ptr("Drop"); methodname = str_ptr("drop"); }
-        if load8(e + 1856, 0) != 0 {
+        if load8(e + 3712, 0) != 0 {
           pp = prl_puts(pat, pp, traitname);
           pp = prl_puts(pat, pp, str_ptr("__"));
         }
         pp = prl_puts(pat, pp, methodname);
+        if load8(e + 3712, 0) == 0 {
+          if load64(e, 483) >= 0 {
+            let numbuf2: i64 = prl_env() + 203800;
+            let nn2: i64 = reg_itoa(load64(e, 483), numbuf2);
+            pp = prl_puts(pat, pp, str_ptr("__ov"));
+            pp = prl_puts(pat, pp, numbuf2);
+          }
+        }
         store8(pat, pp, 0);
         let patlen: i64 = pp;
         let mut found: i64 = 0 - 1;
@@ -1684,7 +1742,7 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
         }
         if found < 0 { return 0 - 1; }
         p = prl_puts(out, p, str_ptr("fn_"));
-        p = prl_puts(out, p, e + 128);
+        p = prl_puts(out, p, e + 512);
         p = prl_puts(out, p, str_ptr(":\n jmp "));
         p = prl_puts(out, p, tprefix);
         p = prl_putn(out, p, asmbuf + found, foundend - found);
@@ -1697,17 +1755,165 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
   store8(out, p, 0);
   return p;
 }
+
+// ---- sibling-module expansion for the partition (R31) ----
+// A library entry that imports sibling files (`use helper;` /
+// `mod helper;` -> src/helper.prr, `use sub::helper;` ->
+// src/sub/helper.prr, `use helper::item;` -> src/helper.prr)
+// used to publish a broken artifact: the directive went verbatim
+// into IFACE and the consumer hit "module not found", while
+// `mod` was outright ineligible. Now sibling files are spliced
+// into the partition source (recursively, dedup by path, depth
+// <= 16) exactly as the compiler splices them for the OBJ, so
+// their items partition like entry items. Non-sibling directives
+// (`use std;`, dependency `use dep;`) stay verbatim. An aliased
+// sibling import (`use helper as h;`) is ineligible: the rename
+// is not applied here, and a broken artifact is worse.
+// Expanded text: env+2500000 (cap 1900000), length qword at
+// env+2499000; dedup paths env+4400000 (256 x 256B), count at
+// env+4399000; segment scratch env+2410000, path env+2411000.
+unsafe fn prl_expand_buf() -> i64 { return prl_env() + 2500000; }
+unsafe fn prl_expand_add(src: i64, start: i64, end: i64) -> i64 {
+  let cur: i64 = load64(prl_env() + 2499000, 0);
+  if cur + (end - start) + 1 > 1900000 { return 0 - 1; }
+  let np: i64 = prl_putn(prl_expand_buf(), cur, src + start, end - start);
+  store8(prl_expand_buf(), np, 10);
+  store64(prl_env() + 2499000, 0, np + 1);
+  return 0;
+}
+decl unsafe fn prl_expand_text(src: i64, len: i64, depth: i64) -> i64;
+unsafe fn prl_expand_file(path: i64, depth: i64) -> i64 {
+  if depth > 16 { return 0 - 2; }
+  let tab: i64 = prl_env() + 4400000;
+  let cnt: i64 = load64(prl_env() + 4399000, 0);
+  let mut i: i64 = 0;
+  while i < cnt {
+    if cli_eq(tab + i * 256, path) == 1 { return 0; }
+    i = i + 1;
+  }
+  if cnt >= 256 { return 0 - 2; }
+  if cli_len(path) > 250 { return 0 - 2; }
+  let cc: i64 = reg_cpy(tab + cnt * 256, path);
+  store64(prl_env() + 4399000, 0, cnt + 1);
+  let buf: i64 = syscall6(9, 0, 262144, 3, 34, 0 - 1, 0);
+  if buf < 0 { return 0 - 1; }
+  let len: i64 = cli_read(path, buf, 262144);
+  if len < 0 {
+    let u1: i64 = syscall(11, buf, 262144, 0);
+    return 0 - 1;
+  }
+  if len >= 262144 {
+    let u2: i64 = syscall(11, buf, 262144, 0);
+    return 0 - 1;
+  }
+  let r: i64 = prl_expand_text(buf, len, depth);
+  let u3: i64 = syscall(11, buf, 262144, 0);
+  return r;
+}
+// One directive item [start,end): returns 1 if it was a sibling
+// import and got spliced, 0 if not a sibling directive, -2 if
+// aliased sibling (ineligible), -1 on failure.
+unsafe fn prl_expand_directive(src: i64, len: i64, start: i64, end: i64, depth: i64) -> i64 {
+  let q: i64 = prl_skip_ws(src, len, start);
+  let mut kwend: i64 = prl_kw3_at(src, len, q, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার"));
+  if kwend < 0 {
+    kwend = prl_kw3_at(src, len, q, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল"));
+  }
+  if kwend < 0 { return 0; }
+  let segs: i64 = prl_env() + 2410000;
+  let mut nseg: i64 = 0;
+  let mut p: i64 = prl_skip_ws(src, len, kwend);
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    let ie: i64 = prl_ident_end(src, len, p);
+    if ie == p { return 0; }
+    if nseg >= 16 { return 0; }
+    store64(segs, nseg * 2, p);
+    store64(segs, nseg * 2 + 1, ie - p);
+    nseg = nseg + 1;
+    p = prl_skip_ws(src, len, ie);
+    if p + 1 < len {
+      if load8(src, p) == 58 {
+        if load8(src, p + 1) == 58 {
+          p = prl_skip_ws(src, len, p + 2);
+          go = 1;
+        }
+      }
+    }
+  }
+  let mut alias: i64 = 0;
+  let aend: i64 = prl_kw3_at(src, len, p, str_ptr("as"), str_ptr("as"), str_ptr("হিসেবে"));
+  if aend >= 0 {
+    alias = 1;
+    p = prl_skip_ws(src, len, aend);
+    let ie2: i64 = prl_ident_end(src, len, p);
+    if ie2 == p { return 0; }
+    p = prl_skip_ws(src, len, ie2);
+  }
+  if p >= end { return 0; }
+  if load8(src, p) != 59 { return 0; }
+  // longest existing src/<seg>/.../<seg>.prr prefix wins; any
+  // remaining segments are item selectors (whole file splices,
+  // matching compiler semantics).
+  let path: i64 = prl_env() + 2411000;
+  let mut k: i64 = nseg;
+  while k >= 1 {
+    let mut pp: i64 = prl_puts(path, 0, str_ptr("src/"));
+    let mut si: i64 = 0;
+    while si < k {
+      if si > 0 { pp = prl_puts(path, pp, str_ptr("/")); }
+      pp = prl_putn(path, pp, src + load64(segs, si * 2), load64(segs, si * 2 + 1));
+      si = si + 1;
+    }
+    pp = prl_puts(path, pp, str_ptr(".prr"));
+    store8(path, pp, 0);
+    if pp > 250 { return 0 - 2; }
+    let fd: i64 = syscall(2, path, 0, 0);
+    if fd >= 0 {
+      let cl: i64 = syscall(3, fd, 0, 0);
+      if alias == 1 { return 0 - 2; }
+      let r: i64 = prl_expand_file(path, depth + 1);
+      if r < 0 { return r; }
+      return 1;
+    }
+    k = k - 1;
+  }
+  return 0;
+}
+unsafe fn prl_expand_text(src: i64, len: i64, depth: i64) -> i64 {
+  let mut i: i64 = prl_skip_ws(src, len, 0);
+  while i < len {
+    let end: i64 = prl_item_end(src, len, i);
+    if end < 0 { return 0 - 1; }
+    let d: i64 = prl_expand_directive(src, len, i, end, depth);
+    if d < 0 { return d; }
+    if d == 0 {
+      if prl_expand_add(src, i, end) < 0 { return 0 - 1; }
+    }
+    i = prl_skip_ws(src, len, end);
+  }
+  return 0;
+}
+// Expand src/lib.prr with siblings. Returns expanded length,
+// -2 ineligible, -1 other failure.
+unsafe fn prl_expand_lib() -> i64 {
+  store64(prl_env() + 2499000, 0, 0);
+  store64(prl_env() + 4399000, 0, 0);
+  let r: i64 = prl_expand_file(str_ptr("src/lib.prr"), 0);
+  if r < 0 { return r; }
+  return load64(prl_env() + 2499000, 0);
+}
 unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath: i64) -> i64 {
   let base: i64 = reg_base();
   let hash8: i64 = prl_env() + 207120;
   let hc: i64 = reg_cpyn(hash8, srccheck, 8);
   let prefix: i64 = prl_env() + 207152;
   let pl: i64 = prl_prefix(prefix, name, hash8);
-  let srcbuf: i64 = base + 262144;
-  let slen: i64 = cli_read(str_ptr("src/lib.prr"), srcbuf, 262144);
+  let slen: i64 = prl_expand_lib();
+  if slen == 0 - 2 { return 0 - 2; }
   if slen < 0 { return 0 - 1; }
-  if slen >= 262144 { return 0 - 1; }
-  let count: i64 = prl_extract2(srcbuf, slen, prefix);
+  let count: i64 = prl_extract2(prl_expand_buf(), slen, prefix);
   if count < 0 { return 0 - 2; }
   let tmp: i64 = base + 524288;
   let iface_len: i64 = prl_build_iface2(count, tmp);
@@ -1755,7 +1961,7 @@ unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath
   // META
   let meta: i64 = prl_env() + 2320000;
   let hex: i64 = prl_env() + 207408;
-  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.11.0\nname="));
+  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.12.0-dev\nname="));
   mp = prl_puts(meta, mp, name);
   mp = prl_puts(meta, mp, str_ptr("\nobj_format=elf64-rel\nruntime=1\nsection.2.sha256="));
   let h1: i64 = reg_sha256_hex(tmp, iface_len, hex);
@@ -1832,7 +2038,7 @@ unsafe fn prl_pack(name: i64, ver: i64, srccheck: i64, destpath: i64, tidx: i64)
   let tn: i64 = prl_target_name(tidx, tname);
   let ofmt: i64 = prl_env() + 226300;
   let of: i64 = prl_target_objfmt(tidx, ofmt);
-  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.11.0\nname="));
+  let mut mp: i64 = prl_puts(meta, 0, str_ptr("abi=1\ncompiler=0.12.0-dev\nname="));
   mp = prl_puts(meta, mp, name);
   mp = prl_puts(meta, mp, str_ptr("\nobj_format="));
   mp = prl_puts(meta, mp, ofmt);
@@ -1905,11 +2111,10 @@ unsafe fn prl_build_artifact_t(name: i64, ver: i64, srccheck: i64, destpath: i64
   let hc: i64 = reg_cpyn(hash8, srccheck, 8);
   let prefix: i64 = prl_env() + 207152;
   let pl: i64 = prl_prefix(prefix, name, hash8);
-  let srcbuf: i64 = base + 262144;
-  let slen: i64 = cli_read(str_ptr("src/lib.prr"), srcbuf, 262144);
+  let slen: i64 = prl_expand_lib();
+  if slen == 0 - 2 { return 0 - 2; }
   if slen < 0 { return 0 - 1; }
-  if slen >= 262144 { return 0 - 1; }
-  let count: i64 = prl_extract2(srcbuf, slen, prefix);
+  let count: i64 = prl_extract2(prl_expand_buf(), slen, prefix);
   if count < 0 { return 0 - 2; }
   let tmp: i64 = base + 524288;
   let iface_len: i64 = prl_build_iface2(count, tmp);
@@ -2046,7 +2251,7 @@ unsafe fn prl_verify_t(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64, t
     if cli_eq(val, srccheck) == 0 { return 4; }
   }
   if prl_meta_field(buf + moff, mlen, str_ptr("compiler"), val) == 0 { return 5; }
-  if cli_eq(val, str_ptr("0.11.0")) == 0 { return 5; }
+  if cli_eq(val, str_ptr("0.12.0-dev")) == 0 { return 5; }
   if prl_meta_field(buf + moff, mlen, str_ptr("obj_format"), val) == 0 { return 1; }
   let ofmt: i64 = prl_env() + 226300;
   let of: i64 = prl_target_objfmt(tidx, ofmt);
@@ -2340,7 +2545,7 @@ unsafe fn prl_verify_pin(idx: i64, ce: i64, buf: i64, alen: i64, artpath: i64) -
   if cli_len(e) > 0 {
     if cli_eq(e + 152, str_ptr("x86_64-linux-elf")) == 0 { return 3; }
     if cli_eq(e + 248, str_ptr("1")) == 0 { return 2; }
-    if cli_eq(e + 216, str_ptr("0.11.0")) == 0 { return 5; }
+    if cli_eq(e + 216, str_ptr("0.12.0-dev")) == 0 { return 5; }
     let whole: i64 = prl_env() + 219000;
     let h: i64 = reg_sha256_hex(buf, alen, whole);
     let want: i64 = prl_env() + 225000;
@@ -2938,7 +3143,7 @@ unsafe fn prl_build_http_temps(name: i64, ver: i64, srccheck: i64) -> i64 {
     if ba == 0 {
       let e: i64 = reg_prl_entry(0, tidx);
       let tn: i64 = prl_target_name(tidx, e + 336);
-      let c1: i64 = reg_cpy(e + 400, str_ptr("0.11.0"));
+      let c1: i64 = reg_cpy(e + 400, str_ptr("0.12.0-dev"));
       let c2: i64 = reg_cpy(e + 464, str_ptr("1"));
       store64(reg_stats(), 27, tidx);
       let asig: i64 = prl_artifact_sig_t(tpath, name, ver, srccheck, e, e + 80);

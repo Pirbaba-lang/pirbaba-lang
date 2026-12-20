@@ -7,6 +7,11 @@ kaj mul() -> songkhya {
   jodi failtottho_fail_ki(&info) == mittha { ferot 2; }
   jodi failtottho_akar(&info) <= 0 { ferot 3; }
   jodi failtottho_inode(&info) == 0 { ferot 3; }
+  jodi failtottho_bodolsomoy(&info) <= 0 { ferot 3; }
+  jodi failtottho_probeshsomoy(&info) <= 0 { ferot 3; }
+  jodi failtottho_obosthabodolsomoy(&info) <= 0 { ferot 3; }
+  jodi stat_probeshsomoy(&info) != failtottho_probeshsomoy(&info) { ferot 3; }
+  jodi stat_obosthabodolsomoy(&info) != failtottho_obosthabodolsomoy(&info) { ferot 3; }
   jodi poth_dir_ki("std") == mittha { ferot 4; }
   jodi poth_fail_ki("std") { ferot 5; }
   dhoro bodlano names: vektor<nijlekha> = vektor_notun::<nijlekha>();

@@ -1,0 +1,112 @@
+// CL15/CL16/CL17/CL18/CL19/CL21 (EN): \e escape, env ptr/len
+// lookup, arg/jukti/jukti_gona method names, fn_code/fn_env as
+// direct call args, wrapping arithmetic + u64-max literal,
+// static mut. Exit 42 = all checks pass.
+use std;
+static mut CL_COUNT: i64 = 40;
+struct Cmd { n: i64 }
+impl Cmd {
+  fn arg(&self, v: i64) -> i64 { return self.n + v; }
+  fn jukti(&self, v: i64) -> i64 { return self.n + v + 1; }
+  fn jukti_gona(&self) -> i64 { return self.n; }
+  fn argc(&self) -> i64 { return self.n + 2; }
+  // CL18 method context: fn_code/fn_env direct args inside a method
+  fn store_fn(&self, f: fn(i64) -> i64) -> i64 {
+    unsafe {
+      if store3(self.n, 44, fn_code(f)) != 42 { return 30; }
+      if store2(fn_code(f), fn_env(f)) != 42 { return 31; }
+    }
+    return f(41);
+  }
+}
+// Non-inline-sized callees (>64B body): the CL18 move bug only
+// fired on the non-inline call path.
+fn store3(a: i64, b: i64, code: i64) -> i64 {
+  if a != 0 { if a != 1 { if a != 2 { if a != 3 {
+    if b != 0 { if b != 1 { if b != 2 { if b != 3 {
+      if code != 0 { return 42; }
+    } } } }
+  } } } }
+  return 1;
+}
+fn store2(code: i64, env: i64) -> i64 {
+  if code != 0 { if code != 1 { if code != 2 { if code != 3 {
+    if env == 0 - 12345 { return 1; }
+    return 42;
+  } } } }
+  return 1;
+}
+fn add1(x: i64) -> i64 { return x + 1; }
+fn take(f: fn(i64) -> i64) -> i64 {
+  unsafe {
+    if store3(40, 44, fn_code(f)) != 42 { return 20; }
+    if store2(fn_code(f), fn_env(f)) != 42 { return 21; }
+  }
+  if store3(40, 44, f(1)) != 42 { return 22; }
+  return f(41);
+}
+fn main() -> i64 {
+  // CL15: \e in string and char literals, \xHH in char literal
+  let s: &str = "\e[1mX";
+  if s.len() != 5 { return 1; }
+  unsafe { if load8(str_ptr(s), 0) != 27 { return 2; } }
+  let c: char = '\e';
+  if char_code(c) != 27 { return 3; }
+  let d: char = '\x1b';
+  if char_code(d) != 27 { return 4; }
+  // CL17: arg/jukti/jukti_gona/argc as method names
+  let cmd: Cmd = Cmd { n: 40 };
+  if cmd.arg(2) != 42 { return 5; }
+  if cmd.jukti(1) != 42 { return 6; }
+  if cmd.jukti_gona() != 40 { return 7; }
+  if cmd.argc() != 42 { return 8; }
+  // CL21: static mut
+  unsafe {
+    CL_COUNT = CL_COUNT + 2;
+    if CL_COUNT != 42 { return 9; }
+  }
+  // CL19: wrapping arithmetic never traps
+  let mx: i64 = 9223372036854775807;
+  let mn: i64 = 0 - mx - 1;
+  if wrapping_add(mx, 1) != mn { return 10; }
+  if wrapping_sub(mn, 1) != mx { return 11; }
+  if wrapping_mul(mn, 0 - 1) != mn { return 12; }
+  if wrapping_mul(4611686018427387904, 4) != 0 { return 13; }
+  if wrapping_neg(mn) != mn { return 14; }
+  if wrapping_neg(5) != 0 - 5 { return 15; }
+  if wrapping_add(40, 2) != 42 { return 16; }
+  // CL19: u64/usize-max literal in typed position + cast + wrap
+  let n: u64 = 18446744073709551615;
+  if cast::<i64>(n) != 0 - 1 { return 17; }
+  if wrapping_add(cast::<i64>(n), 1) != 0 { return 18; }
+  let m: usize = 18446744073709551615;
+  if cast::<i64>(m) != 0 - 1 { return 19; }
+  let h: u64 = 9223372036854775808;
+  if cast::<i64>(h) != mn { return 23; }
+  // CL18: fn param + capturing closure, direct fn_code/fn_env args
+  if take(add1) != 42 { return 24; }
+  let base: i64 = 41;
+  let g: fn(i64) -> i64 = |x: i64| -> i64 { return x + base; };
+  unsafe {
+    if store3(40, 44, fn_code(g)) != 42 { return 25; }
+    if store2(fn_code(g), fn_env(g)) != 42 { return 26; }
+  }
+  if g(1) != 42 { return 27; }
+  if cmd.store_fn(add1) != 42 { return 28; }
+  // CL16: env ptr/len lookup respects the overlay
+  if env_set("CL_SMALL_X", "hello") == false { return 32; }
+  let mut name_ptr: i64 = 0;
+  unsafe { name_ptr = str_ptr("CL_SMALL_X"); }
+  let mut v: String = string_new();
+  if env_get_ptr(name_ptr, 10, &mut v) == false { return 33; }
+  if string_eq_str(&v, "hello") == false { return 34; }
+  if env_has_ptr(name_ptr, 10) == false { return 35; }
+  let mut nope_ptr: i64 = 0;
+  unsafe { nope_ptr = str_ptr("CL_SMALL_NOPE"); }
+  if env_has_ptr(nope_ptr, 13) { return 36; }
+  if env_get_ptr(nope_ptr, 13, &mut v) { return 37; }
+  if env_get_ptr(0, 10, &mut v) { return 38; }
+  if env_remove("CL_SMALL_X") == false { return 39; }
+  if env_has_ptr(name_ptr, 10) { return 40; }
+  return 42;
+}

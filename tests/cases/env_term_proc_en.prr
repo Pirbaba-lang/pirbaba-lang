@@ -3,7 +3,7 @@ use std;
 fn push_arg(args: &mut Vec<String>, t: &str) -> i64 {
   let mut s: String = string_new();
   let ok: bool = string_push_str(&mut s, t);
-  let p: i64 = vec_push_ref(args, &s);
+  let p: i64 = vec_push_ref(args, &mut s);
   let r: i64 = string_init(&mut s);
   return p;
 }
@@ -29,7 +29,7 @@ fn main() -> i64 {
   let mut i: i64 = 0;
   while i < vec_len(&vars) {
     let mut entry: String = string_new();
-    let got: bool = vec_get_ref(&vars, i, &mut entry);
+    let got: bool = vec_get_ref(&mut vars, i, &mut entry);
     if string_eq_str(&entry, "PIRBABA_R15_TEST=world") { found = 1; }
     let fr: i64 = string_free(&mut entry);
     i = i + 1;

@@ -123,7 +123,9 @@ def verify_pe(path, expected):
             ctypes.memmove(base + vaddr, d[rawptr:rawptr + rawsize], rawsize)
 
     # recording ExitProcess stub: store ecx, unwind entry frame, ret
-    stub_page = mmap_at(None, 0x1000)
+    # (stub page sized for every import stub: 200+ externs overflow
+    # a single page)
+    stub_page = mmap_at(None, 0x1000 + len(other_imports) * 0x40)
     result_off = 0x800
     # mov [rip+disp],ecx ; add rsp,0x30 ; ret
     stub = b"\x89\x0d" + struct.pack("<i", result_off - 6) + \
@@ -290,7 +292,7 @@ def verify_macho_extern(d, segments, dylibs, bind, entryoff, expected):
         "_objc_getClass": 0x1000, "_sel_registerName": 0x2000,
         "_objc_msgSend": 0x3000, "_NSApplicationMain": 0,
     }
-    stub_page = mmap_at(None, 0x1000)
+    stub_page = mmap_at(None, 0x1000 + len(binds) * 0x40)
     stub_off = 0
     for ordinal, symbol, segidx, offset in binds:
         if symbol in const_stubs:

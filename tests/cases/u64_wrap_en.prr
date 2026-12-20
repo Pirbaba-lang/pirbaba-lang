@@ -1,0 +1,42 @@
+// R30 (EN): u64/usize + - * and unary - wrap modulo 2^64
+// (SWAR haszero idiom); narrow unsigned and signed still trap
+// (runtime_fail guards). Exit 42 = all checks pass.
+fn has_zero_byte(x: u64) -> bool {
+  let ones: u64 = 72340172838076673;
+  let highs: u64 = 9259542123273814144;
+  let inv: u64 = x ^ 18446744073709551615;
+  return ((x - ones) & inv & highs) != 0;
+}
+fn main() -> i64 {
+  let max: u64 = 18446744073709551615;
+  let zero: u64 = 0;
+  if max + 1 != 0 { return 1; }
+  if zero - 1 != max { return 2; }
+  if max * 2 != max - 1 { return 3; }
+  if max * max != 1 { return 4; }
+  let five: u64 = 5;
+  if -five != max - 4 { return 5; }
+  if -zero != 0 { return 6; }
+  let mut acc: u64 = max;
+  acc = acc + 2;
+  if acc != 1 { return 7; }
+  acc = acc - 3;
+  if acc != max - 1 { return 8; }
+  acc = acc * 2;
+  if acc != max - 3 { return 9; }
+  let smax: usize = 18446744073709551615;
+  if smax + 1 != 0 { return 10; }
+  let szero: usize = 0;
+  if szero - 1 != smax { return 11; }
+  if smax * 3 != smax - 2 { return 12; }
+  let sfive: usize = 5;
+  if -sfive != smax - 4 { return 13; }
+  // SWAR: "ABCDEFGH" has no zero byte, "ABC\0EFGH" does; the
+  // subtraction borrows through the zero byte (wrap required).
+  let word: u64 = 5208208757389214273;
+  let mask: u64 = 18446744069431361535;
+  if has_zero_byte(word) == true { return 14; }
+  if has_zero_byte(word & mask) == false { return 15; }
+  if has_zero_byte(0) == false { return 16; }
+  return 42;
+}

@@ -1,6 +1,15 @@
 use alloc;
 // Pirbaba std: generic Vec<T> (EN/BN/Banglish 1:1:1). Scalar T=i64/bool via
 // push/get/at/set/pop; struct T via push_ref/get_ref/set_ref/pop_ref.
+// CL25 move semantics: push_ref/set_ref take &mut T and MOVE it in
+// (source zeroed after the copy, so its Drop frees nothing; on
+// allocation failure push_ref returns -1 and the source is intact).
+// get_ref/pop_ref MOVE the element out into dst (dst's old value is
+// dropped first; dst must hold a valid, possibly empty, T) and zero
+// the slot. The Vec owns its elements: clear/free and scope-exit
+// Drop drop each remaining element exactly once (moved-out slots
+// drop as the zero value, so Drop impls must tolerate zeroed
+// fields, as std owners do). vec_init is for a fresh Vec only.
 
 struct Vec<T> { priv data: i64, priv n: i64, priv cap: i64 }
 fn vec_new<T>() -> Vec<T> { return Vec { data: 0, n: 0, cap: 0 }; }
@@ -54,36 +63,75 @@ inline fn vec_pop<T>(v: &mut Vec<T>) -> Option<T> {
   v.n = v.n - 1;
   unsafe { return Some(cast::<T>(load64(v.data, v.n))); }
 }
-fn vec_clear<T>(v: &mut Vec<T>) -> i64 { v.n = 0; return 0; }
-fn vec_free<T>(v: &mut Vec<T>) -> i64 { let a: i64 = std_free(v.data); v.data = 0; v.n = 0; v.cap = 0; return a; }
-fn vec_push_ref<T>(v: &mut Vec<T>, x: &T) -> i64 {
+unsafe fn vec_i_zero<T>(x: &mut T) -> i64 {
+  let w: i64 = type_words::<T>();
+  let mut i: i64 = 0;
+  while i < w { store64(ref_addr(x), i, 0); i = i + 1; }
+  return 0;
+}
+unsafe fn vec_i_zero_at<T>(ptr: i64) -> i64 {
+  let w: i64 = type_words::<T>();
+  let mut i: i64 = 0;
+  while i < w { store64(ptr, i, 0); i = i + 1; }
+  return 0;
+}
+fn vec_clear<T>(v: &mut Vec<T>) -> i64 {
+  unsafe {
+    let mut i: i64 = 0;
+    while i < v.n { let d: i64 = drop_in_place::<T>(v.data + i * type_words::<T>() * 8); i = i + 1; }
+  }
+  v.n = 0;
+  return 0;
+}
+fn vec_free<T>(v: &mut Vec<T>) -> i64 {
+  let c: i64 = vec_clear(v);
+  let a: i64 = std_free(v.data);
+  v.data = 0; v.n = 0; v.cap = 0;
+  return a;
+}
+fn vec_push_ref<T>(v: &mut Vec<T>, x: &mut T) -> i64 {
   if v.n == v.cap { if vec_grow(v) == false { return 0 - 1; } }
-  unsafe { let c: i64 = memcpy(v.data + v.n * type_words::<T>() * 8, ref_addr(x), type_words::<T>() * 8); }
+  unsafe {
+    let c: i64 = memcpy(v.data + v.n * type_words::<T>() * 8, ref_addr(x), type_words::<T>() * 8);
+    let z: i64 = vec_i_zero(x);
+  }
   v.n = v.n + 1;
   return v.n;
 }
-fn vec_get_ref<T>(v: &Vec<T>, i: i64, dst: &mut T) -> bool {
+fn vec_get_ref<T>(v: &mut Vec<T>, i: i64, dst: &mut T) -> bool {
   if i < 0 { return false; }
   if i >= v.n { return false; }
-  unsafe { let c: i64 = memcpy(ref_addr(dst), v.data + i * type_words::<T>() * 8, type_words::<T>() * 8); }
+  unsafe {
+    let d: i64 = drop_in_place::<T>(ref_addr(dst));
+    let c: i64 = memcpy(ref_addr(dst), v.data + i * type_words::<T>() * 8, type_words::<T>() * 8);
+    let z: i64 = vec_i_zero_at::<T>(v.data + i * type_words::<T>() * 8);
+  }
   return true;
 }
-fn vec_set_ref<T>(v: &mut Vec<T>, i: i64, x: &T) -> bool {
+fn vec_set_ref<T>(v: &mut Vec<T>, i: i64, x: &mut T) -> bool {
   if i < 0 { return false; }
   if i >= v.n { return false; }
-  unsafe { let c: i64 = memcpy(v.data + i * type_words::<T>() * 8, ref_addr(x), type_words::<T>() * 8); }
+  unsafe {
+    let d: i64 = drop_in_place::<T>(v.data + i * type_words::<T>() * 8);
+    let c: i64 = memcpy(v.data + i * type_words::<T>() * 8, ref_addr(x), type_words::<T>() * 8);
+    let z: i64 = vec_i_zero(x);
+  }
   return true;
 }
 fn vec_pop_ref<T>(v: &mut Vec<T>, dst: &mut T) -> bool {
   if v.n == 0 { return false; }
   v.n = v.n - 1;
-  unsafe { let c: i64 = memcpy(ref_addr(dst), v.data + v.n * type_words::<T>() * 8, type_words::<T>() * 8); }
+  unsafe {
+    let d: i64 = drop_in_place::<T>(ref_addr(dst));
+    let c: i64 = memcpy(ref_addr(dst), v.data + v.n * type_words::<T>() * 8, type_words::<T>() * 8);
+    let z: i64 = vec_i_zero_at::<T>(v.data + v.n * type_words::<T>() * 8);
+  }
   return true;
 }
 
-// Drop: buffer freed at scope exit (template impl, all T;
-// elements themselves are not dropped). Explicit vec_free first is
-// safe: it zeroes data, drop then frees null.
+// Drop: elements dropped by the compiler (CL25, per instantiation),
+// then this template impl frees the buffer at scope exit. Explicit
+// vec_free first is safe: it zeroes data/n, drop then frees null.
 impl Drop for Vec {
   fn drop(&mut self) -> i64 { let a: i64 = std_free(self.data); self.data = 0; self.n = 0; self.cap = 0; return a; }
 }
@@ -140,34 +188,73 @@ impl Drop for Vec {
   v.পরিমাণ = v.পরিমাণ - 1;
   অনিরাপদ { ফেরত কিছু(রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, v.পরিমাণ))); }
 }
-কাজ ভেক্টর_খালি<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা { v.পরিমাণ = 0; ফেরত 0; }
-কাজ ভেক্টর_মুক্ত<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(v.তথ্য); v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0; ফেরত a; }
-কাজ ভেক্টর_ঢোকাও_ধার<T>(v: &বদলানো ভেক্টর<T>, x: &T) -> সংখ্যা {
+অনিরাপদ কাজ ভেক্টর_ভিতর_শূন্য<T>(x: &বদলানো T) -> সংখ্যা {
+  ধরো w: সংখ্যা = প্রকার_শব্দ::<T>();
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < w { লেখো৬৪(ধারের_ঠিকানা(x), i, 0); i = i + 1; }
+  ফেরত 0;
+}
+অনিরাপদ কাজ ভেক্টর_ভিতর_শূন্য_ঠিকানায়<T>(ptr: সংখ্যা) -> সংখ্যা {
+  ধরো w: সংখ্যা = প্রকার_শব্দ::<T>();
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < w { লেখো৬৪(ptr, i, 0); i = i + 1; }
+  ফেরত 0;
+}
+কাজ ভেক্টর_খালি<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা {
+  অনিরাপদ {
+    ধরো বদলানো i: সংখ্যা = 0;
+    যতক্ষণ i < v.পরিমাণ { ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<T>(v.তথ্য + i * প্রকার_শব্দ::<T>() * 8); i = i + 1; }
+  }
+  v.পরিমাণ = 0;
+  ফেরত 0;
+}
+কাজ ভেক্টর_মুক্ত<T>(v: &বদলানো ভেক্টর<T>) -> সংখ্যা {
+  ধরো c: সংখ্যা = ভেক্টর_খালি(v);
+  ধরো a: সংখ্যা = মুক্ত(v.তথ্য);
+  v.তথ্য = 0; v.পরিমাণ = 0; v.ধারণ = 0;
+  ফেরত a;
+}
+কাজ ভেক্টর_ঢোকাও_ধার<T>(v: &বদলানো ভেক্টর<T>, x: &বদলানো T) -> সংখ্যা {
   যদি v.পরিমাণ == v.ধারণ { যদি ভেক্টর_বাড়াও(v) == মিথ্যা { ফেরত 0 - 1; } }
-  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8, ধারের_ঠিকানা(x), প্রকার_শব্দ::<T>() * 8); }
+  অনিরাপদ {
+    ধরো c: সংখ্যা = মেমকপি(v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8, ধারের_ঠিকানা(x), প্রকার_শব্দ::<T>() * 8);
+    ধরো z: সংখ্যা = ভেক্টর_ভিতর_শূন্য(x);
+  }
   v.পরিমাণ = v.পরিমাণ + 1;
   ফেরত v.পরিমাণ;
 }
-কাজ ভেক্টর_নাও_ধার<T>(v: &ভেক্টর<T>, i: সংখ্যা, dst: &বদলানো T) -> বুল {
+কাজ ভেক্টর_নাও_ধার<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, dst: &বদলানো T) -> বুল {
   যদি i < 0 { ফেরত মিথ্যা; }
   যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
-  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), v.তথ্য + i * প্রকার_শব্দ::<T>() * 8, প্রকার_শব্দ::<T>() * 8); }
+  অনিরাপদ {
+    ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<T>(ধারের_ঠিকানা(dst));
+    ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), v.তথ্য + i * প্রকার_শব্দ::<T>() * 8, প্রকার_শব্দ::<T>() * 8);
+    ধরো z: সংখ্যা = ভেক্টর_ভিতর_শূন্য_ঠিকানায়::<T>(v.তথ্য + i * প্রকার_শব্দ::<T>() * 8);
+  }
   ফেরত সত্য;
 }
-কাজ ভেক্টর_বসাও_ধার<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, x: &T) -> বুল {
+কাজ ভেক্টর_বসাও_ধার<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, x: &বদলানো T) -> বুল {
   যদি i < 0 { ফেরত মিথ্যা; }
   যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
-  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(v.তথ্য + i * প্রকার_শব্দ::<T>() * 8, ধারের_ঠিকানা(x), প্রকার_শব্দ::<T>() * 8); }
+  অনিরাপদ {
+    ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<T>(v.তথ্য + i * প্রকার_শব্দ::<T>() * 8);
+    ধরো c: সংখ্যা = মেমকপি(v.তথ্য + i * প্রকার_শব্দ::<T>() * 8, ধারের_ঠিকানা(x), প্রকার_শব্দ::<T>() * 8);
+    ধরো z: সংখ্যা = ভেক্টর_ভিতর_শূন্য(x);
+  }
   ফেরত সত্য;
 }
 কাজ ভেক্টর_তোলো_ধার<T>(v: &বদলানো ভেক্টর<T>, dst: &বদলানো T) -> বুল {
   যদি v.পরিমাণ == 0 { ফেরত মিথ্যা; }
   v.পরিমাণ = v.পরিমাণ - 1;
-  অনিরাপদ { ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8, প্রকার_শব্দ::<T>() * 8); }
+  অনিরাপদ {
+    ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<T>(ধারের_ঠিকানা(dst));
+    ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8, প্রকার_শব্দ::<T>() * 8);
+    ধরো z: সংখ্যা = ভেক্টর_ভিতর_শূন্য_ঠিকানায়::<T>(v.তথ্য + v.পরিমাণ * প্রকার_শব্দ::<T>() * 8);
+  }
   ফেরত সত্য;
 }
 
-// ফেলেদাও: scope শেষে buffer মুক্ত (template impl, সব T)।
+// ফেলেদাও: উপাদান compiler ফেলে (CL25), তারপর buffer মুক্ত।
 বাস্তবায়ন ফেলেদাও জন্য ভেক্টর {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.তথ্য); আমি.তথ্য = 0; আমি.পরিমাণ = 0; আমি.ধারণ = 0; ফেরত a; }
 }
@@ -224,34 +311,73 @@ shorashori kaj vektor_tolo<T>(v: &bodlano vektor<T>) -> bikolpo<T> {
   v.poriman = v.poriman - 1;
   onirapod { ferot kichu(rupantor::<T>(poro64(v.tottho, v.poriman))); }
 }
-kaj vektor_khali<T>(v: &bodlano vektor<T>) -> songkhya { v.poriman = 0; ferot 0; }
-kaj vektor_mukto<T>(v: &bodlano vektor<T>) -> songkhya { dhoro a: songkhya = mukto(v.tottho); v.tottho = 0; v.poriman = 0; v.dharon = 0; ferot a; }
-kaj vektor_dhokao_dhar<T>(v: &bodlano vektor<T>, x: &T) -> songkhya {
+onirapod kaj vektor_bhitor_shunno<T>(x: &bodlano T) -> songkhya {
+  dhoro w: songkhya = prokar_shobdo::<T>();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < w { lekho64(dhar_thikana(x), i, 0); i = i + 1; }
+  ferot 0;
+}
+onirapod kaj vektor_bhitor_shunno_thikanay<T>(ptr: songkhya) -> songkhya {
+  dhoro w: songkhya = prokar_shobdo::<T>();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < w { lekho64(ptr, i, 0); i = i + 1; }
+  ferot 0;
+}
+kaj vektor_khali<T>(v: &bodlano vektor<T>) -> songkhya {
+  onirapod {
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < v.poriman { dhoro d: songkhya = jaygay_fele_dao::<T>(v.tottho + i * prokar_shobdo::<T>() * 8); i = i + 1; }
+  }
+  v.poriman = 0;
+  ferot 0;
+}
+kaj vektor_mukto<T>(v: &bodlano vektor<T>) -> songkhya {
+  dhoro c: songkhya = vektor_khali(v);
+  dhoro a: songkhya = mukto(v.tottho);
+  v.tottho = 0; v.poriman = 0; v.dharon = 0;
+  ferot a;
+}
+kaj vektor_dhokao_dhar<T>(v: &bodlano vektor<T>, x: &bodlano T) -> songkhya {
   jodi v.poriman == v.dharon { jodi vektor_barao(v) == mittha { ferot 0 - 1; } }
-  onirapod { dhoro c: songkhya = memkopi(v.tottho + v.poriman * prokar_shobdo::<T>() * 8, dhar_thikana(x), prokar_shobdo::<T>() * 8); }
+  onirapod {
+    dhoro c: songkhya = memkopi(v.tottho + v.poriman * prokar_shobdo::<T>() * 8, dhar_thikana(x), prokar_shobdo::<T>() * 8);
+    dhoro z: songkhya = vektor_bhitor_shunno(x);
+  }
   v.poriman = v.poriman + 1;
   ferot v.poriman;
 }
-kaj vektor_nao_dhar<T>(v: &vektor<T>, i: songkhya, dst: &bodlano T) -> bul {
+kaj vektor_nao_dhar<T>(v: &bodlano vektor<T>, i: songkhya, dst: &bodlano T) -> bul {
   jodi i < 0 { ferot mittha; }
   jodi i >= v.poriman { ferot mittha; }
-  onirapod { dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + i * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8); }
+  onirapod {
+    dhoro d: songkhya = jaygay_fele_dao::<T>(dhar_thikana(dst));
+    dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + i * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8);
+    dhoro z: songkhya = vektor_bhitor_shunno_thikanay::<T>(v.tottho + i * prokar_shobdo::<T>() * 8);
+  }
   ferot sotto;
 }
-kaj vektor_boshao_dhar<T>(v: &bodlano vektor<T>, i: songkhya, x: &T) -> bul {
+kaj vektor_boshao_dhar<T>(v: &bodlano vektor<T>, i: songkhya, x: &bodlano T) -> bul {
   jodi i < 0 { ferot mittha; }
   jodi i >= v.poriman { ferot mittha; }
-  onirapod { dhoro c: songkhya = memkopi(v.tottho + i * prokar_shobdo::<T>() * 8, dhar_thikana(x), prokar_shobdo::<T>() * 8); }
+  onirapod {
+    dhoro d: songkhya = jaygay_fele_dao::<T>(v.tottho + i * prokar_shobdo::<T>() * 8);
+    dhoro c: songkhya = memkopi(v.tottho + i * prokar_shobdo::<T>() * 8, dhar_thikana(x), prokar_shobdo::<T>() * 8);
+    dhoro z: songkhya = vektor_bhitor_shunno(x);
+  }
   ferot sotto;
 }
 kaj vektor_tolo_dhar<T>(v: &bodlano vektor<T>, dst: &bodlano T) -> bul {
   jodi v.poriman == 0 { ferot mittha; }
   v.poriman = v.poriman - 1;
-  onirapod { dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + v.poriman * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8); }
+  onirapod {
+    dhoro d: songkhya = jaygay_fele_dao::<T>(dhar_thikana(dst));
+    dhoro c: songkhya = memkopi(dhar_thikana(dst), v.tottho + v.poriman * prokar_shobdo::<T>() * 8, prokar_shobdo::<T>() * 8);
+    dhoro z: songkhya = vektor_bhitor_shunno_thikanay::<T>(v.tottho + v.poriman * prokar_shobdo::<T>() * 8);
+  }
   ferot sotto;
 }
 
-// FeleDao: scope sheshe buffer mukto (template impl, shob T).
+// FeleDao: upadan compiler fele (CL25), tarpor buffer mukto.
 bastobayon FeleDao jonno vektor {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.tottho); ami.tottho = 0; ami.poriman = 0; ami.dharon = 0; ferot a; }
 }

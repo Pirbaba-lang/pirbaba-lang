@@ -13,9 +13,9 @@ kaj mul() -> songkhya {
   dhoro a1: songkhya = vektor_shuru(&bodlano vp);
   dhoro bodlano pt: Bindu = Bindu { ko: 30, kho: 12 };
   dhoro bodlano i: songkhya = 0;
-  jotokkhon i < 20 { pt.ko = i; dhoro q: songkhya = vektor_dhokao_dhar(&bodlano vp, &pt); i = i + 1; }
+  jotokkhon i < 20 { pt.ko = i; pt.kho = 12; dhoro q: songkhya = vektor_dhokao_dhar(&bodlano vp, &bodlano pt); i = i + 1; }
   dhoro bodlano dst: Bindu = Bindu { ko: 0, kho: 0 };
-  jodi vektor_nao_dhar(&vp, 19, &bodlano dst) == sotto { jodi dst.ko == 19 { jodi dst.kho == 12 { mot = mot + 1; } } }
+  jodi vektor_nao_dhar(&bodlano vp, 18, &bodlano dst) == sotto { jodi dst.ko == 18 { jodi dst.kho == 12 { mot = mot + 1; } } }
   jodi vektor_tolo_dhar(&bodlano vp, &bodlano dst) == sotto { jodi dst.ko == 19 { mot = mot + 1; } }
   dhoro bodlano mb: manchitro<songkhya, bul> = manchitro_notun::<songkhya, bul>();
   dhoro a2: songkhya = manchitro_shuru(&bodlano mb);
@@ -31,8 +31,8 @@ kaj mul() -> songkhya {
   dhoro a4: songkhya = manchitro_shuru(&bodlano mp);
   pt.ko = 40; pt.kho = 2;
   i = 0;
-  jotokkhon i < 30 { pt.ko = i; jodi manchitro_rakho_dhar(&bodlano mp, i, &pt) == mittha { ferot 0; } i = i + 1; }
-  jodi manchitro_nao_dhar(&mp, 29, &bodlano dst) == sotto { jodi dst.ko == 29 { jodi dst.kho == 2 { mot = mot + 1; } } }
+  jotokkhon i < 30 { pt.ko = i; pt.kho = 2; jodi manchitro_rakho_dhar(&bodlano mp, i, &bodlano pt) == mittha { ferot 0; } i = i + 1; }
+  jodi manchitro_nao_dhar(&bodlano mp, 29, &bodlano dst) == sotto { jodi dst.ko == 29 { jodi dst.kho == 2 { mot = mot + 1; } } }
   jodi mot == 9 { ferot 42; }
   ferot mot;
 }

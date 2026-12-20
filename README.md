@@ -14,13 +14,16 @@ Design targets, measured at every change (see `BENCH.md`):
 - **Compile-time fast as Go** — a single self-hosted binary with its
   own assembler and ELF writer; no external toolchain at use time.
 
-Current version: **0.11.0** (pre-1.0; the 1.0 gate ledger is
-`GATE_1_0.md`, the language specification draft is `LANGUAGE.md`).
+Current version: **0.12.0-dev** (development tree after the
+0.11.0 release; pre-1.0, the 1.0 gate ledger is `GATE_1_0.md`,
+the language specification draft is `LANGUAGE.md`). The installer
+below fetches the latest published release (0.11.0), not this
+development tree.
 
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/turjaun985123/pirbaba-lang/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Pirbaba-lang/pirbaba-lang/main/install.sh | sh
 ```
 
 Downloads the latest release, verifies its SHA-256 checksum,
@@ -31,7 +34,7 @@ Bangla Fibonacci program that uses the standard library. The
 compiler finds `std` relative to its own install directory (or
 `$PIRBABA_HOME`), so `use std;` works from any directory.
 Pin a version with `PIRBABA_VERSION=0.11.0`, or install manually
-from the [releases page](https://github.com/turjaun985123/pirbaba-lang/releases):
+from the [releases page](https://github.com/Pirbaba-lang/pirbaba-lang/releases):
 extract the tarball and put its `pirbaba` binary on your PATH,
 keeping the `std/` directory beside it.
 
@@ -219,8 +222,8 @@ crates.io-compatible. Full ledger: `GATE_1_0.md`.
 - `docs/design/` — design papers
 - `docs/LINGUIST.md` — GitHub Linguist eligibility: measured state
   and the legitimate path to GitHub showing "Pirbaba" for `.prr`
-- Examples: https://github.com/turjaun985123/pirbaba-examples ·
-  Grammar: https://github.com/turjaun985123/language-pirbaba ·
+- Examples: https://github.com/Pirbaba-lang/pirbaba-examples ·
+  Grammar: https://github.com/Pirbaba-lang/language-pirbaba ·
   Contributing: `CONTRIBUTING.md`
 
 ## Licence

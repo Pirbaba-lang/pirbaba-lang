@@ -1,0 +1,30 @@
+// CL12 (Banglish): jukti prokar diye poddhotti overload.
+// String / nijlekha bahir-jukti, songkhya/&lekha/bul overload,
+// shohojogi overload, chaora overload. Exit 42.
+byabohar std;
+kathamo P { a: songkhya, b: songkhya }
+kathamo C { n: songkhya }
+bastobayon C {
+  kaj nao(&ami, out: &bodlano String) -> songkhya { ferot ami.n + 1; }
+  kaj nao(&ami, out: &bodlano nijlekha) -> songkhya { ferot ami.n + 2; }
+  kaj f(&ami, x: songkhya) -> songkhya { ferot ami.n + x; }
+  kaj f(&ami, s: &lekha) -> songkhya { ferot ami.n + s.doirgho(); }
+  kaj f(&ami, b: bul) -> songkhya { jodi b { ferot ami.n + 3; } ferot ami.n; }
+  kaj banao(x: songkhya) -> P { ferot P { a: x, b: 1 }; }
+  kaj banao(s: &lekha) -> P { ferot P { a: s.doirgho(), b: 2 }; }
+}
+kaj mul() -> songkhya {
+  dhoro c: C = C { n: 40 };
+  dhoro bodlano s: String = string_new();
+  dhoro bodlano t: nijlekha = nijlekha_notun();
+  jodi c.nao(&bodlano s) != 41 { ferot 1; }
+  jodi c.nao(&bodlano t) != 42 { ferot 2; }
+  jodi c.f(2) != 42 { ferot 3; }
+  jodi c.f("ok") != 42 { ferot 4; }
+  jodi c.f(sotto) != 43 { ferot 5; }
+  dhoro p: P = C::banao(41);
+  jodi p.a + p.b != 42 { ferot 6; }
+  dhoro q: P = C::banao("abcd");
+  jodi q.a + q.b != 6 { ferot 7; }
+  ferot 42;
+}

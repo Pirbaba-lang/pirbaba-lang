@@ -1,0 +1,7 @@
+// CL12 reject: integer literal matches both sized-scalar overloads.
+struct C { n: i64 }
+impl C {
+  fn f(&self, x: u8) -> i64 { return self.n + 1; }
+  fn f(&self, x: i32) -> i64 { return self.n + 2; }
+}
+fn main() -> i64 { let c: C = C { n: 0 }; return c.f(1); }

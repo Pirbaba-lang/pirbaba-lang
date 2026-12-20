@@ -1,0 +1,49 @@
+// CL4: forward references within a segment: main first, mutual
+// recursion, unsafe/async/inline/lifetime/priv fns defined later,
+// struct/enum/trait used before definition, struct field of a
+// later type, trait default calling a later fn, impl before trait.
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  if is_even(10) { total = total + 1; }
+  if is_odd(7) { total = total + 1; }
+  unsafe { if raw_add(20, 22) == 42 { total = total + 1; } }
+  if block_on(later_async(41)) == 42 { total = total + 1; }
+  if inl(40) == 42 { total = total + 1; }
+  let v: i64 = 42;
+  let q: &i64 = pick(&v);
+  if *q == 42 { total = total + 1; }
+  if secret() == 42 { total = total + 1; }
+  let s: Shape2 = Shape2 { w: 6, h: 7 };
+  if area(&s) == 42 { total = total + 1; }
+  let o: Outer = Outer { inner: Inner { x: 42 } };
+  if o.inner.x == 42 { total = total + 1; }
+  match make_kind(1) { A(x) => { if x == 42 { total = total + 1; } } B => { return 1; } }
+  if greeter_total() == 42 { total = total + 1; }
+  if label_len("abcd") == 4 { total = total + 1; }
+  if total == 12 { return 42; }
+  return total;
+}
+fn is_even(n: i64) -> bool { if n == 0 { return true; } return is_odd(n - 1); }
+fn is_odd(n: i64) -> bool { if n == 0 { return false; } return is_even(n - 1); }
+unsafe fn raw_add(a: i64, b: i64) -> i64 { return a + b; }
+async fn later_async(x: i64) -> i64 { return x + 1; }
+inline fn inl(x: i64) -> i64 { return x + 2; }
+fn pick<'a>(x: &'a i64) -> &'a i64 { return x; }
+priv fn secret() -> i64 { return 42; }
+fn area(s: &Shape2) -> i64 { return s.w * s.h; }
+struct Shape2 { w: i64, h: i64 }
+struct Outer { inner: Inner }
+struct Inner { x: i64 }
+fn make_kind(n: i64) -> Kind2 { if n == 1 { return Kind2::A(42); } return Kind2::B; }
+enum Kind2 { A(i64), B }
+impl Greeter for GreeterImpl {
+  fn base(&self) -> i64 { return self.v; }
+}
+struct GreeterImpl { v: i64 }
+trait Greeter {
+  fn base(&self) -> i64;
+  fn greet(&self) -> i64 { return bonus() + self.base(); }
+}
+fn bonus() -> i64 { return 41; }
+fn greeter_total() -> i64 { let g: GreeterImpl = GreeterImpl { v: 1 }; return g.greet(); }
+fn label_len(s: &str) -> i64 { return s.len(); }

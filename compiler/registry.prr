@@ -2518,7 +2518,7 @@ unsafe fn reg_prl_append_meta(dst: i64, tidx: i64, e: i64) -> i64 {
   let a11: i64 = reg_cat(dst, str_ptr("\n"));
   let k4: i64 = reg_prl_key(tidx, str_ptr("compiler"), key);
   let a12: i64 = reg_cat(dst, key);
-  let a13: i64 = reg_cat(dst, str_ptr("=0.11.0\n"));
+  let a13: i64 = reg_cat(dst, str_ptr("=0.12.0-dev\n"));
   return cli_len(dst);
 }
 unsafe fn reg_prl_temp_path(tidx: i64, out: i64) -> i64 {

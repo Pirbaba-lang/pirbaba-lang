@@ -60,7 +60,7 @@ for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          examples/dyn_en.prr examples/dyn_bn.prr examples/dyn_banglish.prr \
          examples/generic_en.prr examples/generic_bn.prr examples/generic_banglish.prr \
          examples/async_en.prr examples/async_bn.prr examples/async_banglish.prr tests/cases/closure_capture.prr tests/cases/async_lazy.prr \
-         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/generic_traits_en.prr tests/cases/generic_traits_bn.prr tests/cases/generic_traits_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/borrow_cfg_en.prr tests/cases/borrow_cfg_bn.prr tests/cases/borrow_cfg_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/macros_const_en.prr tests/cases/macros_const_bn.prr tests/cases/macros_const_banglish.prr tests/cases/gat_hrtb_patterns_en.prr tests/cases/gat_hrtb_patterns_bn.prr tests/cases/gat_hrtb_patterns_banglish.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr tests/cases/types_tuple_slice_en.prr tests/cases/types_tuple_slice_bn.prr tests/cases/types_tuple_slice_banglish.prr tests/cases/main_result_en.prr tests/cases/main_result_bn.prr tests/cases/main_result_banglish.prr tests/cases/iterator_en.prr tests/cases/iterator_bn.prr tests/cases/iterator_banglish.prr tests/cases/iterator_chain_en.prr tests/cases/iterator_chain_bn.prr tests/cases/iterator_chain_banglish.prr tests/cases/macro_hygiene_en.prr tests/cases/macro_hygiene_bn.prr tests/cases/macro_hygiene_banglish.prr tests/cases/safety_traits_en.prr tests/cases/safety_traits_bn.prr tests/cases/safety_traits_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr tests/cases/const_cmp_en.prr tests/cases/const_cmp_bn.prr tests/cases/const_cmp_banglish.prr tests/cases/async_cancel_select_en.prr tests/cases/async_cancel_select_bn.prr tests/cases/async_cancel_select_banglish.prr tests/cases/async_deep_cancel_en.prr tests/cases/async_deep_cancel_bn.prr tests/cases/async_deep_cancel_banglish.prr tests/cases/polonius_en.prr tests/cases/polonius_bn.prr tests/cases/polonius_banglish.prr tests/cases/codegen_speed_en.prr tests/cases/codegen_speed_bn.prr tests/cases/codegen_speed_banglish.prr tests/cases/codegen_speed_inline_en.prr tests/cases/codegen_speed_inline_bn.prr tests/cases/codegen_speed_inline_banglish.prr tests/cases/codegen_speed2_en.prr tests/cases/codegen_speed2_bn.prr tests/cases/codegen_speed2_banglish.prr tests/cases/tls_client_en.prr tests/cases/tls_client_bn.prr tests/cases/tls_client_banglish.prr tests/cases/crypto_en.prr tests/cases/x509_en.prr tests/cases/tls12_en.prr tests/cases/tls_options_en.prr tests/cases/tls_options_bn.prr tests/cases/tls_options_banglish.prr tests/cases/prlib_en.prr tests/cases/else_if_en.prr tests/cases/else_if_bn.prr tests/cases/else_if_banglish.prr tests/cases/json_en.prr tests/cases/json_bn.prr tests/cases/json_banglish.prr tests/cases/http_en.prr tests/cases/http_bn.prr tests/cases/http_banglish.prr tests/cases/sqlite_en.prr tests/cases/sqlite_bn.prr tests/cases/sqlite_banglish.prr tests/cases/array_large_en.prr tests/cases/array_large_bn.prr tests/cases/array_large_banglish.prr tests/cases/accum_mul_en.prr tests/cases/accum_mul_bn.prr tests/cases/accum_mul_banglish.prr tests/cases/frame_large_en.prr tests/cases/frame_large_bn.prr tests/cases/frame_large_banglish.prr tests/cases/cond_const_left_en.prr tests/cases/cond_const_left_bn.prr tests/cases/cond_const_left_banglish.prr tests/cases/bitwise_en.prr tests/cases/bitwise_bn.prr tests/cases/bitwise_banglish.prr tests/cases/fs_en.prr tests/cases/fs_bn.prr tests/cases/fs_banglish.prr tests/cases/regex_en.prr tests/cases/regex_bn.prr tests/cases/regex_banglish.prr tests/cases/static_en.prr tests/cases/static_bn.prr tests/cases/static_banglish.prr tests/cases/logic_and_or_en.prr tests/cases/logic_and_or_bn.prr tests/cases/logic_and_or_banglish.prr tests/cases/thread_share_en.prr tests/cases/thread_share_bn.prr tests/cases/thread_share_banglish.prr tests/cases/field_ref.prr tests/cases/env_term_proc_en.prr tests/cases/env_term_proc_bn.prr tests/cases/env_term_proc_banglish.prr tests/cases/unicode_en.prr tests/cases/unicode_bn.prr tests/cases/unicode_banglish.prr tests/cases/movq_slot_en.prr tests/cases/movq_slot_bn.prr tests/cases/movq_slot_banglish.prr tests/cases/reserved_names_en.prr tests/cases/reserved_names_bn.prr tests/cases/reserved_names_banglish.prr tests/cases/string_checked_en.prr tests/cases/string_checked_bn.prr tests/cases/string_checked_banglish.prr tests/cases/math_string_en.prr tests/cases/math_string_bn.prr tests/cases/math_string_banglish.prr tests/cases/string_escape_en.prr tests/cases/string_escape_bn.prr tests/cases/string_escape_banglish.prr tests/cases/cast_truncate_en.prr tests/cases/cast_truncate_bn.prr tests/cases/cast_truncate_banglish.prr; do
+         tests/cases/break_continue_en.prr tests/cases/break_continue_bn.prr tests/cases/break_continue_banglish.prr tests/cases/net_en.prr tests/cases/net_bn.prr tests/cases/net_banglish.prr tests/cases/mutex_owner.prr tests/cases/bool_ref_en.prr tests/cases/bool_ref_bn.prr tests/cases/bool_ref_banglish.prr tests/cases/struct_return_en.prr tests/cases/struct_return_bn.prr tests/cases/struct_return_banglish.prr tests/cases/priv_en.prr tests/cases/priv_bn.prr tests/cases/priv_banglish.prr tests/cases/modtest/priv_main_en.prr tests/cases/drop_en.prr tests/cases/drop_bn.prr tests/cases/drop_banglish.prr tests/cases/alloc_reuse_en.prr tests/cases/cfg_en.prr tests/cases/cfg_bn.prr tests/cases/cfg_banglish.prr tests/cases/float_en.prr tests/cases/float_bn.prr tests/cases/float_banglish.prr tests/cases/generic_traits_en.prr tests/cases/generic_traits_bn.prr tests/cases/generic_traits_banglish.prr tests/cases/float_xmm_en.prr tests/cases/float_xmm_bn.prr tests/cases/float_xmm_banglish.prr tests/cases/raw_ptr_en.prr tests/cases/raw_ptr_bn.prr tests/cases/raw_ptr_banglish.prr tests/cases/async_stackless_en.prr tests/cases/async_stackless_bn.prr tests/cases/async_stackless_banglish.prr tests/cases/borrow_cfg_en.prr tests/cases/borrow_cfg_bn.prr tests/cases/borrow_cfg_banglish.prr tests/cases/ident_len_inline.prr tests/cases/inline_shadow_en.prr tests/cases/inline_shadow_bn.prr tests/cases/inline_shadow_banglish.prr tests/cases/macros_const_en.prr tests/cases/macros_const_bn.prr tests/cases/macros_const_banglish.prr tests/cases/gat_hrtb_patterns_en.prr tests/cases/gat_hrtb_patterns_bn.prr tests/cases/gat_hrtb_patterns_banglish.prr tests/cases/modtest/rename_ns_en.prr tests/cases/modtest/rename_item_en.prr tests/cases/modtest/rename_bare_bn.prr tests/cases/modtest/rename_banglish.prr tests/cases/types_tuple_slice_en.prr tests/cases/types_tuple_slice_bn.prr tests/cases/types_tuple_slice_banglish.prr tests/cases/main_result_en.prr tests/cases/main_result_bn.prr tests/cases/main_result_banglish.prr tests/cases/iterator_en.prr tests/cases/iterator_bn.prr tests/cases/iterator_banglish.prr tests/cases/iterator_chain_en.prr tests/cases/iterator_chain_bn.prr tests/cases/iterator_chain_banglish.prr tests/cases/macro_hygiene_en.prr tests/cases/macro_hygiene_bn.prr tests/cases/macro_hygiene_banglish.prr tests/cases/safety_traits_en.prr tests/cases/safety_traits_bn.prr tests/cases/safety_traits_banglish.prr tests/cases/panic_en.prr tests/cases/panic_bn.prr tests/cases/panic_banglish.prr tests/cases/const_cmp_en.prr tests/cases/const_cmp_bn.prr tests/cases/const_cmp_banglish.prr tests/cases/async_cancel_select_en.prr tests/cases/async_cancel_select_bn.prr tests/cases/async_cancel_select_banglish.prr tests/cases/async_deep_cancel_en.prr tests/cases/async_deep_cancel_bn.prr tests/cases/async_deep_cancel_banglish.prr tests/cases/polonius_en.prr tests/cases/polonius_bn.prr tests/cases/polonius_banglish.prr tests/cases/codegen_speed_en.prr tests/cases/codegen_speed_bn.prr tests/cases/codegen_speed_banglish.prr tests/cases/codegen_speed_inline_en.prr tests/cases/codegen_speed_inline_bn.prr tests/cases/codegen_speed_inline_banglish.prr tests/cases/codegen_speed2_en.prr tests/cases/codegen_speed2_bn.prr tests/cases/codegen_speed2_banglish.prr tests/cases/tls_client_en.prr tests/cases/tls_client_bn.prr tests/cases/tls_client_banglish.prr tests/cases/crypto_en.prr tests/cases/x509_en.prr tests/cases/tls12_en.prr tests/cases/tls_options_en.prr tests/cases/tls_options_bn.prr tests/cases/tls_options_banglish.prr tests/cases/prlib_en.prr tests/cases/else_if_en.prr tests/cases/else_if_bn.prr tests/cases/else_if_banglish.prr tests/cases/json_en.prr tests/cases/json_bn.prr tests/cases/json_banglish.prr tests/cases/http_en.prr tests/cases/http_bn.prr tests/cases/http_banglish.prr tests/cases/sqlite_en.prr tests/cases/sqlite_bn.prr tests/cases/sqlite_banglish.prr tests/cases/array_large_en.prr tests/cases/array_large_bn.prr tests/cases/array_large_banglish.prr tests/cases/accum_mul_en.prr tests/cases/accum_mul_bn.prr tests/cases/accum_mul_banglish.prr tests/cases/frame_large_en.prr tests/cases/frame_large_bn.prr tests/cases/frame_large_banglish.prr tests/cases/cond_const_left_en.prr tests/cases/cond_const_left_bn.prr tests/cases/cond_const_left_banglish.prr tests/cases/bitwise_en.prr tests/cases/bitwise_bn.prr tests/cases/bitwise_banglish.prr tests/cases/fs_en.prr tests/cases/fs_bn.prr tests/cases/fs_banglish.prr tests/cases/regex_en.prr tests/cases/regex_bn.prr tests/cases/regex_banglish.prr tests/cases/static_en.prr tests/cases/static_bn.prr tests/cases/static_banglish.prr tests/cases/logic_and_or_en.prr tests/cases/logic_and_or_bn.prr tests/cases/logic_and_or_banglish.prr tests/cases/thread_share_en.prr tests/cases/thread_share_bn.prr tests/cases/thread_share_banglish.prr tests/cases/field_ref.prr tests/cases/env_term_proc_en.prr tests/cases/env_term_proc_bn.prr tests/cases/env_term_proc_banglish.prr tests/cases/unicode_en.prr tests/cases/unicode_bn.prr tests/cases/unicode_banglish.prr tests/cases/movq_slot_en.prr tests/cases/movq_slot_bn.prr tests/cases/movq_slot_banglish.prr tests/cases/reserved_names_en.prr tests/cases/reserved_names_bn.prr tests/cases/reserved_names_banglish.prr tests/cases/string_checked_en.prr tests/cases/string_checked_bn.prr tests/cases/string_checked_banglish.prr tests/cases/math_string_en.prr tests/cases/math_string_bn.prr tests/cases/math_string_banglish.prr tests/cases/string_escape_en.prr tests/cases/string_escape_bn.prr tests/cases/string_escape_banglish.prr tests/cases/cast_truncate_en.prr tests/cases/cast_truncate_bn.prr tests/cases/cast_truncate_banglish.prr tests/cases/option_string_en.prr tests/cases/option_string_bn.prr tests/cases/option_string_banglish.prr tests/cases/type_alias_en.prr tests/cases/type_alias_bn.prr tests/cases/type_alias_banglish.prr tests/cases/forward_ref_en.prr tests/cases/forward_ref_bn.prr tests/cases/forward_ref_banglish.prr tests/cases/cl_small_en.prr tests/cases/cl_small_bn.prr tests/cases/cl_small_banglish.prr tests/cases/stack_args_en.prr tests/cases/stack_args_bn.prr tests/cases/stack_args_banglish.prr tests/cases/fn_slice_en.prr tests/cases/fn_slice_bn.prr tests/cases/fn_slice_banglish.prr tests/cases/overload_en.prr tests/cases/overload_bn.prr tests/cases/overload_banglish.prr tests/cases/cl22_27_en.prr tests/cases/cl22_27_bn.prr tests/cases/cl22_27_banglish.prr tests/cases/u64_wrap_en.prr tests/cases/u64_wrap_bn.prr tests/cases/u64_wrap_banglish.prr ; do
   if "$TMP/pirbabac1" "$f" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
     set +e; timeout 5 "$TMP/o" >/dev/null; rc=$?; set -e
     if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok stage1 $f"
@@ -510,6 +510,43 @@ printf 'fn main() -> i64 { return 42; }\n' >> "$TMP/toomany.prr"
 set +e; "$TMP/pirbaba" --target windows "$TMP/toomany.prr" "$TMP/toomany.exe" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok subset 513-fn cap rejected"
 else fail=$((fail+1)); echo "FAIL subset 513-fn rc=$rc"; fi
+# ---- subset caps: 512 externs / 256 vars per fn (generated) ----
+{ printf 'extern "kernel32.dll" {\n'; i=0
+  while [ $i -lt 200 ]; do printf '  fn Ext%sOne(a: i64) -> i64;\n' "$i"; i=$((i+1)); done
+  printf '}\nfn main() -> i64 { return 42; }\n'; } > "$TMP/ext200.prr"
+{ printf 'fn main() -> i64 {\n'; i=0
+  while [ $i -lt 200 ]; do printf '  let v%s: i64 = %s;\n' "$i" $((i % 5)); i=$((i+1)); done
+  printf '  return 40 + v0 + v1 + v199 - v198;\n}\n'; } > "$TMP/loc200.prr"
+if command -v python3 >/dev/null 2>&1; then
+  if "$TMP/pirbaba" --target windows "$TMP/ext200.prr" "$TMP/ext200.exe" \
+     && python3 tests/target_verify.py pe "$TMP/ext200.exe" 42 >"$TMP/ext200-pe.out" 2>&1 \
+     && "$TMP/pirbaba" --target windows "$TMP/loc200.prr" "$TMP/loc200.exe" \
+     && python3 tests/target_verify.py pe "$TMP/loc200.exe" 42 >"$TMP/loc200-pe.out" 2>&1; then
+    pass=$((pass+1)); echo "ok windows 200 externs + 200 locals stub-executed exit 42 (not Windows)"
+  else fail=$((fail+1)); echo "FAIL windows subset caps"; cat "$TMP/ext200-pe.out" "$TMP/loc200-pe.out" 2>/dev/null; fi
+  if "$TMP/pirbaba" --target macos "$TMP/ext200.prr" "$TMP/ext200.macho" \
+     && python3 tests/target_verify.py macho "$TMP/ext200.macho" 42 >"$TMP/ext200-mo.out" 2>&1 \
+     && "$TMP/pirbaba" --target macos "$TMP/loc200.prr" "$TMP/loc200.macho" \
+     && python3 tests/target_verify.py macho "$TMP/loc200.macho" 42 >"$TMP/loc200-mo.out" 2>&1; then
+    pass=$((pass+1)); echo "ok macos 200 externs + 200 locals stub-executed exit 42 (not macOS)"
+  else fail=$((fail+1)); echo "FAIL macos subset caps"; cat "$TMP/ext200-mo.out" "$TMP/loc200-mo.out" 2>/dev/null; fi
+else
+  pass=$((pass+2)); echo "ok subset caps pe/macho skipped (no python3)"
+fi
+{ printf 'extern "kernel32.dll" {\n'; i=0
+  while [ $i -lt 513 ]; do printf '  fn Ext%sOne(a: i64) -> i64;\n' "$i"; i=$((i+1)); done
+  printf '}\nfn main() -> i64 { return 42; }\n'; } > "$TMP/ext513.prr"
+set +e; "$TMP/pirbaba" --target windows "$TMP/ext513.prr" "$TMP/ext513.exe" 2>"$TMP/ext513.err"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'extern declarations (max 512)' "$TMP/ext513.err"; then
+  pass=$((pass+1)); echo "ok subset 513-extern cap rejected naming limit (trilingual)"
+else fail=$((fail+1)); echo "FAIL subset 513-extern rc=$rc"; cat "$TMP/ext513.err"; fi
+{ printf 'fn main() -> i64 {\n'; i=0
+  while [ $i -lt 257 ]; do printf '  let v%s: i64 = 1;\n' "$i"; i=$((i+1)); done
+  printf '  return 42;\n}\n'; } > "$TMP/loc257.prr"
+set +e; "$TMP/pirbaba" --target windows "$TMP/loc257.prr" "$TMP/loc257.exe" 2>"$TMP/loc257.err"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'variables per function, params+locals (max 256)' "$TMP/loc257.err"; then
+  pass=$((pass+1)); echo "ok subset 257-var cap rejected naming limit (trilingual)"
+else fail=$((fail+1)); echo "FAIL subset 257-var rc=$rc"; cat "$TMP/loc257.err"; fi
 # ---- package registry: deps/lockfile/local registry trilingual ----
 mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
 printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"
@@ -803,7 +840,7 @@ if (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" a
    && grep -q '^prebuilt_abi = "1"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q '^prebuilt_checksum = "sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q '^prebuilt_signature = "hmac-sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
-   && grep -q '^prebuilt_compiler = "0.11.0"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_compiler = "0.12.0-dev"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q "$(sha256sum "$GEOLIB" | cut -d' ' -f1)" "$TMP/reg/gapp/pirbaba.lock" \
    && (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
   set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
@@ -816,6 +853,46 @@ if (cd "$TMP/reg/gapp" && rm -f gapp && env -i PIRBABA_SIGNING_KEY=testkey123 "$
   if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok mixed prebuilt no-rebuild: broken vendor source builds exit 42 (no cc)"
   else fail=$((fail+1)); echo "FAIL mixed no-rebuild exit=$rc"; fi
 else fail=$((fail+1)); echo "FAIL mixed no-rebuild build"; fi
+# ---- R31: generated big library prebuilt partition (sibling
+# use/mod, >64 concrete fns, long names, block comment, // in
+# string, generic/struct/trait templates, 12-param fn) ----
+mkdir -p "$TMP/reg/biglib/src" "$TMP/reg/bigapp/src"
+printf '[package]\nname = "biglib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/biglib/pirbaba.toml"
+printf 'fn helper_value() -> i64 { return 40; }\n' > "$TMP/reg/biglib/src/helper.prr"
+printf 'fn extra_value() -> i64 { return 1; }\n' > "$TMP/reg/biglib/src/extra.prr"
+{ printf '/* block { } // comment */\nuse helper;\nmod extra;\n'
+  printf 'struct BigBox { v: i64 }\nstruct BigPair<T> { a: T, b: T }\n'
+  printf 'trait BigShow { fn show(&self) -> i64; }\n'
+  printf 'impl BigShow for BigBox { fn show(&self) -> i64 { return self.v; } }\n'
+  printf 'fn big_ident<T>(v: T) -> T { return v; }\n'
+  printf 'fn big_url() -> &str { return "https://example.com//path"; }\n'
+  i=0
+  while [ $i -lt 100 ]; do
+    printf '// compute fn %s with // slashes\nfn compute_value_number_%s_with_a_long_descriptive_name(x: i64) -> i64 { return x + %s; }\n' "$i" "$i" $((i % 7))
+    i=$((i+1))
+  done
+  printf 'fn twelve(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64, l: i64) -> i64 { return a+b+c+d+e+f+g+h+i+j+k+l; }\n'
+  printf 'fn a_very_long_function_name_that_goes_on_and_on_with_many_descriptive_words_to_exceed_the_old_partition_name_cap_of_one_hundred_and_twenty_bytes_for_sure_yes() -> i64 { return 1; }\n'
+  printf 'fn big_selftest() -> i64 { if twelve(1,1,1,1,1,1,1,1,1,1,1,1) != 12 { return 0; } if big_ident::<i64>(3) != 3 { return 0; } return 1; }\n'
+  printf 'fn big_total() -> i64 { return helper_value() + extra_value() + a_very_long_function_name_that_goes_on_and_on_with_many_descriptive_words_to_exceed_the_old_partition_name_cap_of_one_hundred_and_twenty_bytes_for_sure_yes(); }\n'
+} > "$TMP/reg/biglib/src/lib.prr"
+printf '[package]\nname = "bigapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "bigapp"\n' > "$TMP/reg/bigapp/pirbaba.toml"
+printf 'use biglib;\nfn main() -> i64 { if big_selftest() != 1 { return 1; } let b: BigBox = BigBox { v: 5 }; if b.show() != 5 { return 2; } return big_total(); }\n' > "$TMP/reg/bigapp/src/main.prr"
+if (cd "$TMP/reg/biglib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >/dev/null 2>"$TMP/reg/bigpub.err") \
+   && test -f "$TMP/reg/registry/biglib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
+   && (cd "$TMP/reg/bigapp" && "$TMP/pirbaba" add biglib --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/bigapp" && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/bigapp/bigapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok R31 biglib sibling use/mod prebuilt publish+consumer exit 42"
+  else fail=$((fail+1)); echo "FAIL bigapp exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL biglib publish/add/build"; cat "$TMP/reg/bigpub.err" 2>/dev/null; fi
+printf 'fn broken( {\n' > "$TMP/reg/bigapp/vendor/biglib/src/lib.prr"
+printf 'fn broken( {\n' > "$TMP/reg/bigapp/vendor/biglib/src/helper.prr"
+if (cd "$TMP/reg/bigapp" && rm -f bigapp && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/bigapp/bigapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok R31 biglib no-rebuild: broken vendor entry+sibling builds exit 42"
+  else fail=$((fail+1)); echo "FAIL biglib no-rebuild exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL biglib no-rebuild build"; fi
 set +e; (cd "$TMP/reg/gapp" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok wrong signing key fetch rejected (source+prebuilt signature)"
 else fail=$((fail+1)); echo "FAIL wrong key rc=$rc"; fi
@@ -1580,7 +1657,7 @@ if (cd "$TMP/inst/work" && ../install/pirbaba build --no-cache app.prr app >/dev
 else fail=$((fail+1)); echo "FAIL installed std discovery"; fi
 # ---- install.sh: syntax + contract (network install tested manually) ----
 if sh -n install.sh && grep -q 'sha256sum -c' install.sh && grep -q 'completions install' install.sh \
-   && grep -q 'PIRBABA_HOME' install.sh && grep -q 'raw.githubusercontent.com/turjaun985123/pirbaba-lang/main/install.sh' README.md; then
+   && grep -q 'PIRBABA_HOME' install.sh && grep -q 'raw.githubusercontent.com/Pirbaba-lang/pirbaba-lang/main/install.sh' README.md; then
   pass=$((pass+1)); echo "ok install.sh syntax/checksum/completion/verify contract"
 else fail=$((fail+1)); echo "FAIL install.sh contract"; fi
 if "$TMP/pirbaba" help | grep -q 'completions install' && "$TMP/pirbaba" sahajjo | grep -q 'puron bosao' \

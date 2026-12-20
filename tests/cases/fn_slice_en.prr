@@ -1,0 +1,28 @@
+// CL13 (EN): fn(&str) -> bool in struct field and method param,
+// named fn as value, capturing closure with &str param, fn(&Struct).
+// Exit 42 = all checks pass.
+fn ok(s: &str) -> bool { return s.len() == 2; }
+struct C { n: i64 }
+fn get(c: &C) -> i64 { return c.n; }
+struct V { f: fn(&str) -> bool }
+impl V {
+  fn run(&self, g: fn(&str) -> bool) -> i64 {
+    if g("ok") { if self.f("ok") { return 42; } }
+    return 1;
+  }
+}
+fn main() -> i64 {
+  let v: V = V { f: ok };
+  if v.run(ok) != 42 { return 2; }
+  if v.f("ok") == false { return 3; }
+  let f: fn(&str) -> bool = ok;
+  if f("ok") == false { return 4; }
+  if f("nope") { return 5; }
+  let base: i64 = 40;
+  let g: fn(&str) -> i64 = |s: &str| -> i64 { return base + s.len(); };
+  if g("ok") != 42 { return 6; }
+  let c: C = C { n: 42 };
+  let h: fn(&C) -> i64 = get;
+  if h(&c) != 42 { return 7; }
+  return 42;
+}

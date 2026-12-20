@@ -3,7 +3,7 @@ byabohar std;
 kaj jukti_jog(args: &bodlano vektor<nijlekha>, t: &lekha) -> songkhya {
   dhoro bodlano s: nijlekha = nijlekha_notun();
   dhoro ok: bul = lekha_jog(&bodlano s, t);
-  dhoro p: songkhya = vektor_dhokao_dhar(args, &s);
+  dhoro p: songkhya = vektor_dhokao_dhar(args, &bodlano s);
   dhoro r: songkhya = nijlekha_shuru(&bodlano s);
   ferot p;
 }
@@ -29,7 +29,7 @@ kaj mul() -> songkhya {
   dhoro bodlano i: songkhya = 0;
   jotokkhon i < vektor_doirgho(&vars) {
     dhoro bodlano entry: nijlekha = nijlekha_notun();
-    dhoro got: bul = vektor_nao_dhar(&vars, i, &bodlano entry);
+    dhoro got: bul = vektor_nao_dhar(&bodlano vars, i, &bodlano entry);
     jodi lekha_mil(&entry, "PIRBABA_R15_TEST=world") { found = 1; }
     dhoro fr: songkhya = nijlekha_mukto(&bodlano entry);
     i = i + 1;

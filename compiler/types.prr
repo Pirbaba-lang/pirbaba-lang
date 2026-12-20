@@ -12,13 +12,20 @@
 // = 2 slots (tag at base, payload at base+1; value %rdx=tag, %rax=payload).
 // &str is a fat pointer (%rax=ptr, %rdx=len in exprs/returns), 2 stack
 // slots (ptr at base, len at base+1), never a register; as a param it
-// takes two consecutive arg regs (ptr, len), total arg words <= 6.
+// takes two consecutive arg words (ptr, len), total arg words <= 12
+// (CL14: words 6..11 ride the stack, see emit_call_setup).
 unsafe fn var_aux(g: i64, idx: i64) -> i64 {
   return load64(load64(g, 129), idx);
 }
 unsafe fn set_var_aux(g: i64, idx: i64, v: i64) -> i64 {
   store64(load64(g, 129), idx, v);
   return 0;
+}
+// CL26: decl entry stride 1792B = 224 words; members 0..7 at
+// 3+i*6 (legacy), members 8..31 at 64+(i-8)*6; cap 32 fields/variants.
+unsafe fn decl_member_off(i: i64) -> i64 {
+  if i < 8 { return 3 + i * 6; }
+  return 64 + (i - 8) * 6;
 }
 unsafe fn decl_table(g: i64, which: i64) -> i64 {
   if which == 0 { return load64(g, 123); }
@@ -31,7 +38,7 @@ unsafe fn decl_total(g: i64, which: i64) -> i64 {
 unsafe fn find_decl(g: i64, which: i64, off: i64, ln: i64) -> i64 {
   let mut i: i64 = 0;
   while i < decl_total(g, which) {
-    let e: i64 = decl_table(g, which) + i * 512;
+    let e: i64 = decl_table(g, which) + i * 1792;
     if load64(e, 1) == ln {
       if name_eq(g, load64(e, 0), ln, off, ln) == 1 { return i; }
     }
@@ -40,27 +47,27 @@ unsafe fn find_decl(g: i64, which: i64, off: i64, ln: i64) -> i64 {
   return 0 - 1;
 }
 unsafe fn decl_count(g: i64, which: i64, idx: i64) -> i64 {
-  return load64(decl_table(g, which) + idx * 512, 2);
+  return load64(decl_table(g, which) + idx * 1792, 2);
 }
 unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64 {
-  let e: i64 = decl_table(g, which) + idx * 512;
+  let e: i64 = decl_table(g, which) + idx * 1792;
   let mut i: i64 = 0;
   while i < load64(e, 2) {
-    if load64(e, 3 + i * 6 + 1) == ln {
-      if name_eq(g, load64(e, 3 + i * 6), ln, off, ln) == 1 {
+    if load64(e, decl_member_off(i) + 1) == ln {
+      if name_eq(g, load64(e, decl_member_off(i)), ln, off, ln) == 1 {
         if which == 0 {
           let packed: i64 = load64(e, 63);
           let mut bit: i64 = 1;
           let mut bi: i64 = 0;
           while bi < i { bit = bit * 2; bi = bi + 1; }
-          if packed % 256 / bit % 2 == 1 {
-            if origin_at(g, load64(g, 0)) != packed / 256 { die_kind(g, 14); }
+          if packed % 4294967296 / bit % 2 == 1 {
+            if origin_at(g, load64(g, 0)) != packed / 4294967296 % 65536 { die_kind(g, 14); }
           }
         }
-        store64(g, 127, load64(e, 3 + i * 6 + 2));
-        store64(g, 172, load64(e, 3 + i * 6 + 3));
-        store64(g, 173, load64(e, 3 + i * 6 + 4));
-        store64(g, 174, load64(e, 3 + i * 6 + 5));
+        store64(g, 127, load64(e, decl_member_off(i) + 2));
+        store64(g, 172, load64(e, decl_member_off(i) + 3));
+        store64(g, 173, load64(e, decl_member_off(i) + 4));
+        store64(g, 174, load64(e, decl_member_off(i) + 5));
         return i;
       }
     }
@@ -76,7 +83,7 @@ unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64 {
 // stride 8: kind, arg0 type/aux, arg1 type/aux, extra0, extra1; arg
 // type 0 = unknown for None/Ok/Err partial inference). Decl entry
 // stride 512B: 0 name_off 1 name_len 2 count, 8 members x (off, len,
-// type, aux, size, offset) at 3+i*6, 51 total_size 52 kind (0 concrete
+// type, aux, size, offset) at decl_member_off(i), 51 total_size 52 kind (0 concrete
 // 1 template 2 instantiation) 53 template idx 54 nparams 55..58 param
 // names 59..62 instantiation args. Last find_member aux/size/offset in
 // g172/173/174, expr payload size g141, substitution g177..185,
@@ -85,7 +92,7 @@ unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64 {
 // (struct); enum/Option/Result %rdx=tag, %rax=payload scalar/ptr.
 // Var region base slot b size s: word j at slot b+s-1-j.
 unsafe fn decl_ptr(g: i64, which: i64, idx: i64) -> i64 {
-  return decl_table(g, which) + idx * 512;
+  return decl_table(g, which) + idx * 1792;
 }
 unsafe fn intern_type(g: i64, kind: i64, a0t: i64, a0aux: i64, a1t: i64) -> i64 {
   let a1aux: i64 = load64(g, 196);
@@ -373,10 +380,10 @@ unsafe fn compute_layout(g: i64, which: i64, idx: i64) -> i64 {
   let mut i: i64 = 0;
   if which == 0 {
     while i < n {
-      let mt: i64 = load64(e, 3 + i * 6 + 2);
-      let ms: i64 = type_size(g, mt, load64(e, 3 + i * 6 + 3));
-      store64(e, 3 + i * 6 + 4, ms);
-      store64(e, 3 + i * 6 + 5, total);
+      let mt: i64 = load64(e, decl_member_off(i) + 2);
+      let ms: i64 = type_size(g, mt, load64(e, decl_member_off(i) + 3));
+      store64(e, decl_member_off(i) + 4, ms);
+      store64(e, decl_member_off(i) + 5, total);
       total = total + ms;
       i = i + 1;
     }
@@ -385,11 +392,11 @@ unsafe fn compute_layout(g: i64, which: i64, idx: i64) -> i64 {
   if which == 1 {
     let mut mx: i64 = 0;
     while i < n {
-      let mt: i64 = load64(e, 3 + i * 6 + 2);
+      let mt: i64 = load64(e, decl_member_off(i) + 2);
       let mut ms: i64 = 0;
-      if mt != 0 { ms = type_size(g, mt, load64(e, 3 + i * 6 + 3)); }
-      store64(e, 3 + i * 6 + 4, ms);
-      store64(e, 3 + i * 6 + 5, 1);
+      if mt != 0 { ms = type_size(g, mt, load64(e, decl_member_off(i) + 3)); }
+      store64(e, decl_member_off(i) + 4, ms);
+      store64(e, decl_member_off(i) + 5, 1);
       if ms > mx { mx = ms; }
       i = i + 1;
     }
@@ -425,7 +432,7 @@ unsafe fn instantiate_decl(g: i64, which: i64, tmpl: i64) -> i64 {
   if which == 1 { store64(g, 126, idx + 1); }
   let e: i64 = decl_ptr(g, which, idx);
   let mut q: i64 = 0;
-  while q < 64 { store64(e, q, load64(te, q)); q = q + 1; }
+  while q < 224 { store64(e, q, load64(te, q)); q = q + 1; }
   store64(e, 52, 2);
   store64(e, 53, tmpl);
   store64(e, 59, load64(g, 192));
@@ -447,11 +454,11 @@ unsafe fn instantiate_decl(g: i64, which: i64, tmpl: i64) -> i64 {
   let n: i64 = load64(e, 2);
   let mut m: i64 = 0;
   while m < n {
-    let mt: i64 = load64(e, 3 + m * 6 + 2);
+    let mt: i64 = load64(e, decl_member_off(m) + 2);
     if mt != 0 {
-      let rt: i64 = resolve_type(g, mt, load64(e, 3 + m * 6 + 3));
-      store64(e, 3 + m * 6 + 2, rt);
-      store64(e, 3 + m * 6 + 3, load64(g, 191));
+      let rt: i64 = resolve_type(g, mt, load64(e, decl_member_off(m) + 3));
+      store64(e, decl_member_off(m) + 2, rt);
+      store64(e, decl_member_off(m) + 3, load64(g, 191));
     }
     m = m + 1;
   }
@@ -784,7 +791,13 @@ unsafe fn emit_store_typed(g: i64, slot: i64, t: i64, aux: i64) -> i64 {
   }
   return 0;
 }
-// ---- struct return (sret in %r10, unified with stage0) ----
+// ---- composite return (sret in %r10, unified with stage0) ----
+// Struct (any size): sret holds all words, rax = sret ptr.
+// Tagged enum/Option/Result with size > 2 (CL3): sret holds only
+// the payload words (size - 1), tag stays in %rdx, rax = sret ptr
+// (payload ptr) — the same rax/rdx/g141 expression convention as a
+// size <= 2 tagged value, so let/match/?/store consumers are
+// unchanged. Tagged size <= 2 keeps the register-pair ABI, no sret.
 // g489 = current fn sret slot (0 = none; slots start at 1). Caller
 // temps come from the monotonic g8 allocator, like struct literals,
 // never reused inside a function, so live temps cannot alias. The
@@ -792,12 +805,178 @@ unsafe fn emit_store_typed(g: i64, slot: i64, t: i64, aux: i64) -> i64 {
 // the call, so argument evaluation cannot clobber it; %r10/%r11 var
 // regs are already push/pop preserved around every call path. The
 // callee spills %r10 before param spill (a scalar param may occupy
-// %r10 as varreg 4).
+// %r10 as varreg 4). Inline expansion never carries an sret return
+// (eligibility excludes tagged size > 2 and struct), so g489 inside
+// an inline body is always the outer fn's.
+
+// ---- CL14 stack arguments: up to 12 argument words ----
+// Words 0..5 in rdi/rsi/rdx/rcx/r8/r9, words 6..11 on the stack
+// (SysV order: word 6 at (%rsp) at the call, rsp 16-aligned;
+// callee reads word w>=6 at 16+(w-6)*8(%rbp)). Fat types take
+// 2 words and may straddle the reg/stack boundary. The fn entry
+// holds params 0..5 inline; params 6..11 live in the g99 overflow
+// region (16384 fns x 6 params x 7 fields, then template and
+// trait-method overflow). Field: 0 name_off 1 name_len 2 type
+// 3 mut 4 aux 5 lt_off 6 lt_len.
+unsafe fn fn_pget(g: i64, fe: i64, i: i64, field: i64) -> i64 {
+  if i < 6 {
+    if field == 0 { return load64(fe, 6 + i); }
+    if field == 1 { return load64(fe, 12 + i); }
+    if field == 2 { return load64(fe, 20 + i); }
+    if field == 3 { return load64(fe, 26 + i); }
+    if field == 4 { return load64(fe, 35 + i); }
+    if field == 5 { return load64(fe, 49 + i); }
+    return load64(fe, 55 + i);
+  }
+  let fidx: i64 = (fe - load64(g, 20)) / 512;
+  let x: i64 = load64(g, 99) + (fidx * 6 + (i - 6)) * 56;
+  return load64(x, field);
+}
+unsafe fn fn_pset(g: i64, fe: i64, i: i64, field: i64, v: i64) -> i64 {
+  if i < 6 {
+    if field == 0 { store64(fe, 6 + i, v); }
+    if field == 1 { store64(fe, 12 + i, v); }
+    if field == 2 { store64(fe, 20 + i, v); }
+    if field == 3 { store64(fe, 26 + i, v); }
+    if field == 4 { store64(fe, 35 + i, v); }
+    if field == 5 { store64(fe, 49 + i, v); }
+    if field == 6 { store64(fe, 55 + i, v); }
+    return 0;
+  }
+  let fidx: i64 = (fe - load64(g, 20)) / 512;
+  let x: i64 = load64(g, 99) + (fidx * 6 + (i - 6)) * 56;
+  store64(x, field, v);
+  return 0;
+}
+// Generic template params 6..11 overflow. Field: 0 type 1 aux
+// 2 name_off 3 name_len 4 mut.
+unsafe fn tmpl_pget(g: i64, te: i64, i: i64, field: i64) -> i64 {
+  if i < 6 {
+    if field == 0 { return load64(te, 13 + i); }
+    if field == 1 { return load64(te, 19 + i); }
+    if field == 2 { return load64(te, 26 + i * 2); }
+    if field == 3 { return load64(te, 27 + i * 2); }
+    return load64(te, 38 + i);
+  }
+  let tidx: i64 = (te - load64(g, 189)) / 512;
+  let x: i64 = load64(g, 99) + 700000 * 8 + (tidx * 6 + (i - 6)) * 40;
+  return load64(x, field);
+}
+unsafe fn tmpl_pset(g: i64, te: i64, i: i64, field: i64, v: i64) -> i64 {
+  if i < 6 {
+    if field == 0 { store64(te, 13 + i, v); }
+    if field == 1 { store64(te, 19 + i, v); }
+    if field == 2 { store64(te, 26 + i * 2, v); }
+    if field == 3 { store64(te, 27 + i * 2, v); }
+    if field == 4 { store64(te, 38 + i, v); }
+    return 0;
+  }
+  let tidx: i64 = (te - load64(g, 189)) / 512;
+  let x: i64 = load64(g, 99) + 700000 * 8 + (tidx * 6 + (i - 6)) * 40;
+  store64(x, field, v);
+  return 0;
+}
+// Trait method params 6..11 overflow. Field: 0 type 1 aux.
+unsafe fn trm_pget(g: i64, tidx: i64, mi: i64, i: i64, field: i64) -> i64 {
+  if i < 6 {
+    let me: i64 = load64(g, 431) + tidx * 2048 + (3 + mi * 32) * 8;
+    if field == 0 { return load64(me, 4 + i); }
+    return load64(me, 10 + i);
+  }
+  let x: i64 = load64(g, 99) + 710000 * 8 + ((tidx * 8 + mi) * 6 + (i - 6)) * 16;
+  return load64(x, field);
+}
+unsafe fn trm_pset(g: i64, tidx: i64, mi: i64, i: i64, field: i64, v: i64) -> i64 {
+  if i < 6 {
+    let me: i64 = load64(g, 431) + tidx * 2048 + (3 + mi * 32) * 8;
+    if field == 0 { store64(me, 4 + i, v); }
+    if field == 1 { store64(me, 10 + i, v); }
+    return 0;
+  }
+  let x: i64 = load64(g, 99) + 710000 * 8 + ((tidx * 8 + mi) * 6 + (i - 6)) * 16;
+  store64(x, field, v);
+  return 0;
+}
+// Argument words were pushed left-to-right (word 0 deepest).
+// words <= 6: pop into arg regs, return 0 (caller then does the
+// sret lea, xmm spill, call, xmm restore as before). words > 6:
+// park stack words in frame temp slots, pop reg words, xmm spill
+// (if xmm=1), then build the aligned stack-arg area: rsp is
+// 16-aligned at the call, word 6 at (%rsp), and the pre-align rsp
+// is saved in the top slot of the area for teardown. The caller
+// emits the sret lea (%r10) after setup, calls, then teardown.
+// %r10/%r11 var regs were already preserved by the caller.
+
+// Emit the source operand for argument word w in a callee prologue:
+// arg reg for w<6, stack slot 16+(w-6)*8(%rbp) for w>=6 (CL14).
+unsafe fn emit_arg_word(g: i64, w: i64) -> i64 {
+  if w < 6 { emit_reg(g, w); return 0; }
+  en(g, 16 + (w - 6) * 8);
+  es(g, str_ptr("(%rbp)"));
+  return 0;
+}
+unsafe fn emit_call_setup(g: i64, words: i64, xmm: i64) -> i64 {
+  if words <= 6 {
+    let mut i: i64 = words;
+    while i > 0 {
+      i = i - 1;
+      es(g, str_ptr(" pop "));
+      emit_reg(g, i);
+      ec(g, 10);
+    }
+    return 0;
+  }
+  let wide: i64 = words - 6;
+  let base: i64 = load64(g, 8);
+  store64(g, 8, base + wide);
+  if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+  store64(g, 47, 1);
+  let mut k: i64 = wide;
+  while k > 0 {
+    k = k - 1;
+    es(g, str_ptr(" pop %rax\n mov %rax,"));
+    emit_slot(g, base + k);
+    ec(g, 10);
+  }
+  let mut i: i64 = 6;
+  while i > 0 {
+    i = i - 1;
+    es(g, str_ptr(" pop "));
+    emit_reg(g, i);
+    ec(g, 10);
+  }
+  if xmm == 1 { emit_xmm_spill(g); }
+  let alloc: i64 = ((wide + 1) * 8 + 15) / 16 * 16;
+  es(g, str_ptr(" mov %rsp,%r10\n and $-16,%rsp\n sub $"));
+  en(g, alloc);
+  es(g, str_ptr(",%rsp\n mov %r10,"));
+  en(g, alloc - 8);
+  es(g, str_ptr("(%rsp)\n"));
+  k = 0;
+  while k < wide {
+    es(g, str_ptr(" mov "));
+    emit_slot(g, base + k);
+    es(g, str_ptr(",%r10\n mov %r10,"));
+    en(g, k * 8);
+    es(g, str_ptr("(%rsp)\n"));
+    k = k + 1;
+  }
+  return wide;
+}
+unsafe fn emit_call_teardown(g: i64, wide: i64, xmm: i64) -> i64 {
+  if wide == 0 { return 0; }
+  let alloc: i64 = ((wide + 1) * 8 + 15) / 16 * 16;
+  es(g, str_ptr(" mov "));
+  en(g, alloc - 8);
+  es(g, str_ptr("(%rsp),%rsp\n"));
+  if xmm == 1 { emit_xmm_restore(g); }
+  return 0;
+}
 unsafe fn fn_arg_words(g: i64, fe: i64) -> i64 {
   let mut words: i64 = 0;
   let mut i: i64 = 0;
   while i < load64(fe, 4) {
-    let pt: i64 = load64(fe, 20 + i);
+    let pt: i64 = fn_pget(g, fe, i, 2);
     words = words + 1;
     if pt == 8 { words = words + 1; }
     if pt == 21 { words = words + 1; }
@@ -807,8 +986,35 @@ unsafe fn fn_arg_words(g: i64, fe: i64) -> i64 {
   }
   return words;
 }
-unsafe fn sret_temp(g: i64, aux: i64) -> i64 {
-  let mut size: i64 = type_size(g, 6, aux);
+// Words the caller must provide via %r10 for a return of (t, aux);
+// 0 = register return.
+unsafe fn sret_words(g: i64, t: i64, aux: i64) -> i64 {
+  if t == 6 {
+    let size: i64 = type_size(g, 6, aux);
+    if size < 1 { return 1; }
+    return size;
+  }
+  if t == 7 {
+    if type_size(g, t, aux) > 2 { return type_size(g, t, aux) - 1; }
+  }
+  if t == 9 {
+    if type_size(g, t, aux) > 2 { return type_size(g, t, aux) - 1; }
+  }
+  if t == 10 {
+    if type_size(g, t, aux) > 2 { return type_size(g, t, aux) - 1; }
+  }
+  return 0;
+}
+// g141 payload-word count for an expression of type (t, aux):
+// struct 0 (rax = ptr), scalar 0, pair/tagged size - 1.
+unsafe fn expr_payload_words(g: i64, t: i64, aux: i64) -> i64 {
+  if t == 6 { return 0; }
+  let size: i64 = type_size(g, t, aux);
+  if size <= 1 { return 0; }
+  return size - 1;
+}
+unsafe fn sret_temp(g: i64, t: i64, aux: i64) -> i64 {
+  let mut size: i64 = sret_words(g, t, aux);
   if size < 1 { size = 1; }
   let base: i64 = load64(g, 8);
   store64(g, 8, base + size);
@@ -816,33 +1022,66 @@ unsafe fn sret_temp(g: i64, aux: i64) -> i64 {
   store64(g, 47, 1);
   return base;
 }
-unsafe fn emit_sret_lea(g: i64, base: i64, aux: i64) -> i64 {
+unsafe fn emit_sret_lea(g: i64, base: i64, t: i64, aux: i64) -> i64 {
   es(g, str_ptr(" lea "));
-  emit_slot(g, base + type_size(g, 6, aux) - 1);
+  emit_slot(g, base + sret_words(g, t, aux) - 1);
   es(g, str_ptr(",%r10\n"));
   return 0;
 }
-// rax = source struct ptr; copy words to *g489; rax = sret ptr.
+// Copy the return value into *g489; rax = sret ptr, %rdx (tag)
+// preserved. Struct: rax = source ptr, all words. Tagged: g141 is
+// the payload words actually present — <= 1 means rax is the value
+// word itself (None / Err(7) / small variant), > 1 means rax is a
+// payload ptr with g141 words; the rest of the sret payload is
+// zero-filled so a smaller variant never leaks stale words.
 // Word-forward copy is safe even if source == sret (forwarding).
-unsafe fn emit_sret_copy(g: i64, aux: i64) -> i64 {
-  let size: i64 = type_size(g, 6, aux);
+unsafe fn emit_sret_copy(g: i64, t: i64, aux: i64) -> i64 {
+  let size: i64 = sret_words(g, t, aux);
+  if size == 0 { return 0; }
   es(g, str_ptr(" mov "));
   emit_slot(g, load64(g, 489));
   es(g, str_ptr(",%rcx\n"));
+  let mut copy_n: i64 = size;
+  if t != 6 {
+    if load64(g, 141) <= 1 {
+      es(g, str_ptr(" mov %rax,(%rcx)\n"));
+      copy_n = 0;
+      let mut z: i64 = 1;
+      while z < size {
+        es(g, str_ptr(" movq $0,"));
+        en(g, z * 8);
+        es(g, str_ptr("(%rcx)\n"));
+        z = z + 1;
+      }
+    }
+    if load64(g, 141) > 1 {
+      if load64(g, 141) < size { copy_n = load64(g, 141); }
+    }
+  }
   let mut i: i64 = 0;
-  while i < size {
+  while i < copy_n {
     es(g, str_ptr(" mov "));
     en(g, i * 8);
-    es(g, str_ptr("(%rax),%rdx\n mov %rdx,"));
+    es(g, str_ptr("(%rax),%r8\n mov %r8,"));
     en(g, i * 8);
     es(g, str_ptr("(%rcx)\n"));
     i = i + 1;
   }
+  if t != 6 {
+    let mut z2: i64 = copy_n;
+    if load64(g, 141) <= 1 { z2 = size; }
+    while z2 < size {
+      es(g, str_ptr(" movq $0,"));
+      en(g, z2 * 8);
+      es(g, str_ptr("(%rcx)\n"));
+      z2 = z2 + 1;
+    }
+  }
   es(g, str_ptr(" mov %rcx,%rax\n"));
   return 0;
 }
-unsafe fn emit_sret_zero(g: i64, aux: i64) -> i64 {
-  let size: i64 = type_size(g, 6, aux);
+unsafe fn emit_sret_zero(g: i64, t: i64, aux: i64) -> i64 {
+  let size: i64 = sret_words(g, t, aux);
   es(g, str_ptr(" mov "));
   emit_slot(g, load64(g, 489));
   es(g, str_ptr(",%rcx\n"));

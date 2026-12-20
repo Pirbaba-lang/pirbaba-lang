@@ -309,6 +309,91 @@ emit_xmm_restore:
     mov $64,%rax; call emitnum; lea s_rsp_nl2(%rip),%rsi; call emits
     pop %rbx
 9:  ret
+# CL14 stack-arg ABI helpers. Internal calls: words 0..5 in
+# rdi,rsi,rdx,rcx,r8,r9; words 6..11 on the stack at (%rsp),
+# 8(%rsp), ... with %rsp 16-aligned at the call instruction.
+# Callee reads word w>=6 at 16+(w-6)*8(%rbp).
+emit_arg_src: # rdi word idx -> emit source operand text
+    cmp $6,%rdi; jae 1f
+    lea argregs(%rip),%rsi; mov (%rsi,%rdi,8),%rsi; jmp emits
+1:  push %rdi; mov %rdi,%rax; sub $6,%rax; imul $8,%rax; add $16,%rax
+    call emitnum; lea s_rbp(%rip),%rsi; call emits; pop %rdi; ret
+emit_call_setup: # rdi words (all pushed L-to-R), rsi xmm-in-wide flag
+    # -> rax wide (words-6 or 0). Pops reg words into arg regs.
+    # Wide: parks stack words in temp slots, optional xmm spill,
+    # then aligned stack-arg area; caller emits sret lea + call,
+    # then emit_call_teardown. %r10/%r11 scratch: live var regs
+    # must already be preserved by the caller.
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp; push %rbx; push %r12
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
+    cmp $6,%rdi; ja ecs_wide
+    mov %rdi,%rbx
+ecs_popreg:
+    test %rbx,%rbx; jz ecs_done0
+    dec %rbx
+    lea s_pop(%rip),%rsi; call emits
+    lea argregs(%rip),%rsi; mov (%rsi,%rbx,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; call emits; jmp ecs_popreg
+ecs_done0:
+    xor %eax,%eax; pop %r12; pop %rbx; leave; ret
+ecs_wide:
+    mov -8(%rbp),%rax; sub $6,%rax; mov %rax,-24(%rbp) # wide
+    mov %rax,%rdi; call alloc_temp; mov %rax,-32(%rbp) # base slot
+    mov -24(%rbp),%rbx # park: top of stack is last word
+ecs_park:
+    test %rbx,%rbx; jz ecs_regs
+    dec %rbx
+    lea s_pop_rax(%rip),%rsi; call emits
+    lea s_movstore2(%rip),%rsi; call emits
+    mov -32(%rbp),%rax; add -24(%rbp),%rax; dec %rax; sub %rbx,%rax
+    call emit_slot_stack; lea s_nl(%rip),%rsi; call emits
+    jmp ecs_park
+ecs_regs:
+    mov $6,%rbx
+ecs_reg_loop:
+    test %rbx,%rbx; jz ecs_xmm
+    dec %rbx
+    lea s_pop(%rip),%rsi; call emits
+    lea argregs(%rip),%rsi; mov (%rsi,%rbx,8),%rsi; call emits
+    lea s_nl(%rip),%rsi; call emits; jmp ecs_reg_loop
+ecs_xmm:
+    cmpq $0,-16(%rbp); je ecs_alloc
+    call emit_xmm_spill
+ecs_alloc:
+    mov -24(%rbp),%rax; inc %rax; imul $8,%rax; add $15,%rax
+    and $-16,%rax; mov %rax,-40(%rbp) # alloc bytes
+    lea s_cs_mov_rsp_r10(%rip),%rsi; call emits
+    lea s_sub_rsp(%rip),%rsi; call emits
+    mov -40(%rbp),%rax; call emitnum
+    lea s_rsp_nl2(%rip),%rsi; call emits
+    lea s_cs_mov_r10_off(%rip),%rsi; call emits
+    mov -40(%rbp),%rax; sub $8,%rax; call emitnum
+    lea s_cs_rsp_mem_nl(%rip),%rsi; call emits
+    xor %rbx,%rbx
+ecs_copy:
+    cmp -24(%rbp),%rbx; jae ecs_done
+    lea s_mov(%rip),%rsi; call emits
+    mov -32(%rbp),%rax; add -24(%rbp),%rax; dec %rax; sub %rbx,%rax
+    call emit_slot_stack
+    lea s_cs_comma_rax_nl(%rip),%rsi; call emits
+    lea s_cs_mov_rax_comma(%rip),%rsi; call emits
+    test %rbx,%rbx; jz ecs_copy0
+    mov %rbx,%rax; imul $8,%rax; call emitnum
+ecs_copy0:
+    lea s_cs_rsp_mem_nl(%rip),%rsi; call emits
+    inc %rbx; jmp ecs_copy
+ecs_done:
+    mov -24(%rbp),%rax; pop %r12; pop %rbx; leave; ret
+emit_call_teardown: # rdi wide, rsi xmm flag; after call
+    test %rdi,%rdi; jz 9f
+    push %rbx; push %r12; mov %rsi,%rbx; mov %rdi,%r12
+    lea s_mov(%rip),%rsi; call emits
+    mov %r12,%rax; inc %rax; imul $8,%rax; add $15,%rax; and $-16,%rax
+    sub $8,%rax; call emitnum
+    lea s_cs_mov_off_rsp_rsp(%rip),%rsi; call emits
+    test %rbx,%rbx; jz 8f; call emit_xmm_restore
+8:  pop %r12; pop %rbx
+9:  ret
 fborrow_has: # rax ptr rdx len -> rax 1/0
     push %rbx; push %r12; push %r13
     mov %rax,%r12; mov %rdx,%r13; xor %rbx,%rbx

@@ -222,6 +222,22 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
                   if e == 92 { cp = 92; }
                   if e == 39 { cp = 39; }
                   if e == 34 { cp = 34; }
+                  if e == 101 { cp = 27; }
+                  if e == 120 {
+                    if j + 1 < end {
+                      let h1: i64 = load8(buf, j);
+                      let h2: i64 = load8(buf, j + 1);
+                      let mut d1: i64 = 0 - 1;
+                      let mut d2: i64 = 0 - 1;
+                      if h1 >= 48 { if h1 <= 57 { d1 = h1 - 48; } }
+                      if h1 >= 97 { if h1 <= 102 { d1 = h1 - 87; } }
+                      if h1 >= 65 { if h1 <= 70 { d1 = h1 - 55; } }
+                      if h2 >= 48 { if h2 <= 57 { d2 = h2 - 48; } }
+                      if h2 >= 97 { if h2 <= 102 { d2 = h2 - 87; } }
+                      if h2 >= 65 { if h2 <= 70 { d2 = h2 - 55; } }
+                      if d1 >= 0 { if d2 >= 0 { cp = d1 * 16 + d2; j = j + 2; } }
+                    }
+                  }
                   if e == 117 {
                     if j < end {
                       if load8(buf, j) == 123 {

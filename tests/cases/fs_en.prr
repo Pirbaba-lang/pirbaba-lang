@@ -7,6 +7,11 @@ fn main() -> i64 {
   if file_info_is_file(&info) == false { return 2; }
   if file_info_size(&info) <= 0 { return 3; }
   if file_info_ino(&info) == 0 { return 3; }
+  if file_info_mtime(&info) <= 0 { return 3; }
+  if file_info_atime(&info) <= 0 { return 3; }
+  if file_info_ctime(&info) <= 0 { return 3; }
+  if stat_atime(&info) != file_info_atime(&info) { return 3; }
+  if stat_ctime(&info) != file_info_ctime(&info) { return 3; }
   if path_is_dir("std") == false { return 4; }
   if path_is_file("std") { return 5; }
   let mut names: Vec<String> = vec_new::<String>();

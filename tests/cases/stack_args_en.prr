@@ -1,0 +1,29 @@
+// CL14 (EN): internal calls beyond 6 argument words via stack args.
+// 7 and 12 scalar params, fat &str straddling reg/stack and fully on
+// stack, recursion, wide method, wide generic, wide trait + dyn.
+// Exit 42 = all checks pass.
+fn sum7(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 { return a+b+c+d+e+f+g; }
+fn sum12(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64, l: i64) -> i64 { return a+b+c+d+e+f+g+h+i+j+k+l; }
+fn straddle(a: i64, b: i64, c: i64, d: i64, e: i64, s: &str) -> i64 { return a+b+c+d+e+s.len(); }
+fn fatstack(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, s: &str, t: &str) -> i64 { return a+b+c+d+e+f+s.len()+t.len(); }
+fn rec(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 { if n == 0 { return a+b+c+d+e+f; } return rec(n-1, a+1, b, c, d, e, f); }
+fn idg<T>(x: T, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 { return a+b+c+d+e+f; }
+trait W { fn w(&self, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64; }
+struct C { n: i64 }
+impl C { fn m(&self, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 { return self.n+a+b+c+d+e+f+g; } }
+impl W for C { fn w(&self, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 { return self.n+a+b+c+d+e+f+g; } }
+fn main() -> i64 {
+  let c: C = C { n: 1 };
+  let d: &dyn W = &c;
+  if sum7(1,2,3,4,5,6,7) != 28 { return 1; }
+  if sum12(1,1,1,1,1,1,1,1,1,1,1,1) != 12 { return 2; }
+  if straddle(1,1,1,1,1,"abcd") != 9 { return 3; }
+  if fatstack(0,0,0,0,0,0,"ab","cde") != 5 { return 4; }
+  if rec(3,1,1,1,1,1,1) != 9 { return 5; }
+  if c.m(1,1,1,1,1,1,1) != 8 { return 6; }
+  if idg(9,1,1,1,1,1,1) != 6 { return 7; }
+  if c.w(1,1,1,1,1,1,1) != 8 { return 8; }
+  if d.w(1,1,1,1,1,1,1) != 8 { return 9; }
+  if sum7(sum7(1,1,1,1,1,1,1), 1, 2, 3, 4, 5, 6) != 28 { return 10; }
+  return 42;
+}

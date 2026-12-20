@@ -1,5 +1,15 @@
 // Pirbaba compiler module: decls (spliced by compiler/main.prr, in order).
 decl unsafe fn die(g: i64) -> i64;
+decl unsafe fn fn_pget(g: i64, fe: i64, i: i64, field: i64) -> i64;
+decl unsafe fn fn_pset(g: i64, fe: i64, i: i64, field: i64, v: i64) -> i64;
+decl unsafe fn tmpl_pget(g: i64, te: i64, i: i64, field: i64) -> i64;
+decl unsafe fn tmpl_pset(g: i64, te: i64, i: i64, field: i64, v: i64) -> i64;
+decl unsafe fn trm_pget(g: i64, tidx: i64, mi: i64, i: i64, field: i64) -> i64;
+decl unsafe fn trm_pset(g: i64, tidx: i64, mi: i64, i: i64, field: i64, v: i64) -> i64;
+decl unsafe fn emit_reg(g: i64, i: i64) -> i64;
+decl unsafe fn emit_arg_word(g: i64, w: i64) -> i64;
+decl unsafe fn emit_call_setup(g: i64, words: i64, xmm: i64) -> i64;
+decl unsafe fn emit_call_teardown(g: i64, wide: i64, xmm: i64) -> i64;
 decl unsafe fn drop_flag_emit(g: i64, idx: i64, val: i64) -> i64;
 decl unsafe fn drop_flag_slot(g: i64, idx: i64) -> i64;
 decl unsafe fn die_kind(g: i64, kind: i64) -> i64;
@@ -102,6 +112,7 @@ decl unsafe fn resolve_type(g: i64, t: i64, aux: i64) -> i64;
 decl unsafe fn instantiate_decl(g: i64, which: i64, tmpl: i64) -> i64;
 decl unsafe fn compute_layout(g: i64, which: i64, idx: i64) -> i64;
 decl unsafe fn decl_ptr(g: i64, which: i64, idx: i64) -> i64;
+decl unsafe fn decl_member_off(i: i64) -> i64;
 decl unsafe fn type_compat(g: i64, t: i64, aux: i64, et: i64, eaux: i64) -> i64;
 decl unsafe fn find_template(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64;
@@ -116,6 +127,7 @@ decl unsafe fn tr_impl_exists(g: i64, tidx: i64, tk: i64, taux: i64) -> i64;
 decl unsafe fn tr_find_method(g: i64, tk: i64, taux: i64, moff: i64, mln: i64, assoc: i64) -> i64;
 decl unsafe fn tr_method_call(g: i64, vidx: i64, off: i64, ln: i64, midx: i64) -> i64;
 decl unsafe fn tr_assoc_call(g: i64, midx: i64) -> i64;
+decl unsafe fn tr_overload_call(g: i64, vidx: i64, off: i64, ln: i64, assoc: i64) -> i64;
 decl unsafe fn tr_mangle(g: i64, moff: i64, mln: i64) -> i64;
 decl unsafe fn tr_is_self(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn tr_is_self_type(g: i64, off: i64, ln: i64) -> i64;
@@ -198,6 +210,7 @@ decl unsafe fn cl_cap(g: i64, i: i64, f: i64) -> i64;
 decl unsafe fn cl_parse_await(g: i64) -> i64;
 decl unsafe fn cl_parse_fn_value(g: i64, off: i64, ln: i64, fidx: i64) -> i64;
 decl unsafe fn cl_parse_indirect(g: i64, off: i64, ln: i64, vidx: i64) -> i64;
+decl unsafe fn cl_indirect_call(g: i64, aux: i64, slot: i64, vidx: i64) -> i64;
 decl unsafe fn cl_emit_runtime(g: i64) -> i64;
 decl unsafe fn cl_bare_arg_ahead(g: i64) -> i64;
 decl unsafe fn cl_move_arg(g: i64, src: i64) -> i64;
@@ -281,6 +294,8 @@ decl unsafe fn infer_fn_sig(g: i64, paux: i64, aaux: i64) -> i64;
 decl unsafe fn cl_sig_ret(g: i64, aux: i64) -> i64;
 decl unsafe fn emit_vreg(g: i64, r: i64) -> i64;
 decl unsafe fn emit_drop_thunks(g: i64) -> i64;
+decl unsafe fn drop_emit_value(g: i64, aux: i64, mode: i64, slot: i64, depth: i64) -> i64;
+decl unsafe fn drop_is_droppable(g: i64, aux: i64, depth: i64) -> i64;
 decl unsafe fn iv_snapshot(g: i64) -> i64;
 decl unsafe fn iv_restore(g: i64, d: i64) -> i64;
 decl unsafe fn miri_cmd(lang: i64) -> i64;
@@ -417,10 +432,12 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 16 { wr2(g, str_ptr("Send/Sync error: type is not Send/Sync for this thread or bound")); }
   if kind == 17 { wr2(g, str_ptr("Pin error: cannot move out of Pin or get_mut a non-Unpin value")); }
   if kind == 18 { wr2(g, str_ptr("drop-check error: borrow stored in a droppable value may outlive its referent")); }
-  if kind == 20 { wr2(g, str_ptr("too many parameters: at most 6 argument words (fat types like &str, slice, dyn count as 2); pack extras into a struct or array")); }
+  if kind == 20 { wr2(g, str_ptr("too many parameters: at most 12 argument words (fat types like &str, slice, dyn count as 2); pack extras into a struct or array")); }
   if kind == 19 { wr2(g, str_ptr("FFI error: extern \"C\" needs a C identifier name and scalar/pointer/&str types (no struct-by-value, varargs, generics or other ABI)")); }
   if kind == 21 { wr2(g, str_ptr("logical operator error: && and || need bool operands on both sides")); }
   if kind == 22 { wr2(g, str_ptr("program too large: implementation limit exceeded (at most 16384 functions including generic instances, extern and synthesized fns; split the program or reduce generated code)")); }
+  if kind == 23 { wr2(g, str_ptr("method overload error: no exact match, ambiguous call, or duplicate signature (overloads differ by parameter types)")); }
+  if kind == 24 { wr2(g, str_ptr("too many fields/variants: at most 32 per struct/enum")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -441,10 +458,12 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 16 { wr2(g, str_ptr("Send/Sync ভুল: এই সুতা বা বাঁধনের জন্য টাইপটি Send/Sync নয়")); }
   if kind == 17 { wr2(g, str_ptr("পিন ভুল: Pin থেকে মান সরানো বা non-Unpin মানের get_mut করা যাবে না")); }
   if kind == 18 { wr2(g, str_ptr("ড্রপ-চেক ভুল: ফেলেদাও মানের ভেতরের ধার তার লক্ষ্যের চেয়ে বেশি বাঁচতে পারে")); }
-  if kind == 20 { wr2(g, str_ptr("অনেক বেশি প্যারামিটার: সর্বোচ্চ ৬টি আর্গুমেন্ট শব্দ (&লেখা, স্লাইস, চলমান-এর মতো মোটা টাইপ ২টি করে গণনা হয়); বাড়তিগুলো কাঠামো বা অ্যারেতে রাখুন")); }
+  if kind == 20 { wr2(g, str_ptr("অনেক বেশি প্যারামিটার: সর্বোচ্চ ১২টি আর্গুমেন্ট শব্দ (&লেখা, স্লাইস, চলমান-এর মতো মোটা টাইপ ২টি করে গণনা হয়); বাড়তিগুলো কাঠামো বা অ্যারেতে রাখুন")); }
   if kind == 19 { wr2(g, str_ptr("FFI ভুল: বাহির \"C\"-তে C নাম ও স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান, varargs, জেনেরিক বা অন্য ABI নয়)")); }
   if kind == 21 { wr2(g, str_ptr("যুক্তি অপারেটর ভুল: && ও ||-এর দুই পাশেই বুল মান লাগবে")); }
   if kind == 22 { wr2(g, str_ptr("প্রোগ্রাম খুব বড়: বাস্তবায়নের সীমা ছাড়িয়ে গেছে (জেনেরিক ইনস্ট্যান্স, বাহির ও তৈরি কাজসহ সর্বোচ্চ ১৬৩৮৪টি কাজ; প্রোগ্রাম ভাগ করুন বা তৈরি কোড কমান)")); }
+  if kind == 23 { wr2(g, str_ptr("পদ্ধতি ওভারলোড ভুল: হুবহু মিল নেই, অস্পষ্ট ডাক, অথবা একই স্বাক্ষর দুবার (ওভারলোড প্যারামিটার টাইপে আলাদা হয়)")); }
+  if kind == 24 { wr2(g, str_ptr("অনেক বেশি ফিল্ড/ভ্যারিয়ান্ট: প্রতি কাঠামো/এনামে সর্বোচ্চ ৩২টি")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -465,10 +484,12 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 16 { wr2(g, str_ptr("Send/Sync bhul: ei suta ba bandhoner jonno type-ti Send/Sync noy")); }
   if kind == 17 { wr2(g, str_ptr("pin bhul: Pin theke man sorano ba non-Unpin maner get_mut kora jabe na")); }
   if kind == 18 { wr2(g, str_ptr("drop-check bhul: feledao maner bhitorer dhar tar lokkher cheye beshi banchte pare")); }
-  if kind == 20 { wr2(g, str_ptr("onek beshi parameter: sorbochcho 6-ti argument shobdo (&lekha, slice, choloman-er moto mota type 2-ti kore gonona hoy); bartigulo kathamo ba array-te rakhun")); }
+  if kind == 20 { wr2(g, str_ptr("onek beshi parameter: sorbochcho 12-ti argument shobdo (&lekha, slice, choloman-er moto mota type 2-ti kore gonona hoy); bartigulo kathamo ba array-te rakhun")); }
   if kind == 19 { wr2(g, str_ptr("FFI bhul: bahir \"C\"-te C nam o scalar/pointer/&lekha type lagbe (kathamo-man, varargs, generic ba onno ABI noy)")); }
   if kind == 21 { wr2(g, str_ptr("jukti operator bhul: && o ||-er dui pashei bul man lagbe")); }
   if kind == 22 { wr2(g, str_ptr("program khub boro: bastobayoner shima chhariye geche (generic instance, bahir o toiri kaj shoho sorbochcho 16384-ti kaj; program bhag korun ba toiri code koman)")); }
+  if kind == 23 { wr2(g, str_ptr("poddhoti overload bhul: hubuhu mil nei, osposhto dak, othoba eki signature dubar (overload parameter type-e alada hoy)")); }
+  if kind == 24 { wr2(g, str_ptr("onek beshi field/variant: proti kathamo/enum-e sorbochcho 32-ti")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
@@ -1032,6 +1053,20 @@ unsafe fn skip(g: i64) -> i64 {
               if go2 == 1 {
                 if load8(src, pos) == 10 { go2 = 0; }
                 if go2 == 1 { pos = pos + 1; }
+              }
+            }
+            go = 1;
+          }
+          if load8(src, pos + 1) == 42 {
+            pos = pos + 2;
+            let mut go3: i64 = 1;
+            while go3 == 1 {
+              if pos + 1 >= len { pos = len; go3 = 0; }
+              if go3 == 1 {
+                if load8(src, pos) == 42 {
+                  if load8(src, pos + 1) == 47 { pos = pos + 2; go3 = 0; }
+                }
+                if go3 == 1 { pos = pos + 1; }
               }
             }
             go = 1;

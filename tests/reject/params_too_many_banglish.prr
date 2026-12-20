@@ -1,2 +1,2 @@
-kaj jog(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, g: songkhya, h: songkhya) -> songkhya { ferot a + h; }
+kaj jog(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, g: songkhya, h: songkhya, i: songkhya, j: songkhya, k: songkhya, l: songkhya, m: songkhya, n: songkhya) -> songkhya { ferot a + h; }
 kaj mul() -> songkhya { ferot 42; }

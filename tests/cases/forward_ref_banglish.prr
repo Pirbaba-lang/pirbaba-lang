@@ -1,0 +1,50 @@
+// CL4: eki segment-e samner reference: mul age, parasparik
+// recursion, onirapod/ekshathe/shorashori/lifetime/gopon kaj pore
+// sangyayito, kathamo/talika/gun sangyar age byabohar, porer
+// prokarer kathamo khettro, gun default porer kaj dake,
+// bastobayon gun-er age.
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  jodi jor(10) { mot = mot + 1; }
+  jodi bijor(7) { mot = mot + 1; }
+  onirapod { jodi kancha_jog(20, 22) == 42 { mot = mot + 1; } }
+  jodi chaliye_dao(pore_ekshathe(41)) == 42 { mot = mot + 1; }
+  jodi inl(40) == 42 { mot = mot + 1; }
+  dhoro v: songkhya = 42;
+  dhoro q: &songkhya = bachai(&v);
+  jodi *q == 42 { mot = mot + 1; }
+  jodi gopon_kaj() == 42 { mot = mot + 1; }
+  dhoro s: Akriti2 = Akriti2 { w: 6, h: 7 };
+  jodi khettrofol(&s) == 42 { mot = mot + 1; }
+  dhoro o: Bairer = Bairer { bhitor: Bhitor { x: 42 } };
+  jodi o.bhitor.x == 42 { mot = mot + 1; }
+  milao dhoron_banao(1) { A(x) => { jodi x == 42 { mot = mot + 1; } } B => { ferot 1; } }
+  jodi obhibadon_mot() == 42 { mot = mot + 1; }
+  jodi lebel_doirgho("abcd") == 4 { mot = mot + 1; }
+  jodi mot == 12 { ferot 42; }
+  ferot mot;
+}
+kaj jor(n: songkhya) -> bul { jodi n == 0 { ferot sotto; } ferot bijor(n - 1); }
+kaj bijor(n: songkhya) -> bul { jodi n == 0 { ferot mittha; } ferot jor(n - 1); }
+onirapod kaj kancha_jog(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
+ekshathe kaj pore_ekshathe(x: songkhya) -> songkhya { ferot x + 1; }
+shorashori kaj inl(x: songkhya) -> songkhya { ferot x + 2; }
+kaj bachai<'a>(x: &'a songkhya) -> &'a songkhya { ferot x; }
+gopon kaj gopon_kaj() -> songkhya { ferot 42; }
+kaj khettrofol(s: &Akriti2) -> songkhya { ferot s.w * s.h; }
+kathamo Akriti2 { w: songkhya, h: songkhya }
+kathamo Bairer { bhitor: Bhitor }
+kathamo Bhitor { x: songkhya }
+kaj dhoron_banao(n: songkhya) -> Dhoron2 { jodi n == 1 { ferot Dhoron2::A(42); } ferot Dhoron2::B; }
+talika Dhoron2 { A(songkhya), B }
+bastobayon Obhibadok jonno ObhibadokBastob {
+  kaj bhitti(&ami) -> songkhya { ferot ami.v; }
+}
+kathamo ObhibadokBastob { v: songkhya }
+gun Obhibadok {
+  kaj bhitti(&ami) -> songkhya;
+  kaj obhibadon(&ami) -> songkhya { ferot bonus() + ami.bhitti(); }
+}
+kaj bonus() -> songkhya { ferot 41; }
+kaj obhibadon_mot() -> songkhya { dhoro g: ObhibadokBastob = ObhibadokBastob { v: 1 }; ferot g.obhibadon(); }
+kaj lebel_doirgho(s: &lekha) -> songkhya { ferot s.doirgho(); }

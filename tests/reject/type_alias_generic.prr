@@ -1,0 +1,4 @@
+// CL1: generic type aliases are not supported yet; both compilers
+// reject with the located trilingual type-alias diagnostic.
+type Pair<T> = Option<T>;
+fn main() -> i64 { return 42; }

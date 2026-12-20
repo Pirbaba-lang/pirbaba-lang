@@ -1,0 +1,125 @@
+// CL3: jougik tagjukto ferot (bikolpo<nijlekha>, folafol<nijlekha,songkhya>,
+// nijlekha payloadshoho talika, nested bikolpo) %r10-e payload sret diye,
+// tag %rdx-e. Shorashori/method/choloman/generic/shohojogi call, call-er
+// uporei milao, dhoro+milao, forwarding, ? agam ferot, fallthrough nei,
+// bhul(chhoto) padding, payload-er drop thik ekbar.
+byabohar std;
+talika E { A(nijlekha), B(songkhya), C }
+gun AnoGun { kaj ano(&ami, n: songkhya) -> bikolpo<nijlekha>; }
+kathamo Dharok { v: songkhya }
+bastobayon Dharok {
+  kaj pao(&ami, n: songkhya) -> bikolpo<nijlekha> {
+    jodi n == 0 { ferot nei; }
+    dhoro bodlano s: nijlekha = nijlekha_notun();
+    dhoro p: bul = lekha_jog(&bodlano s, "method");
+    ferot kichu(s);
+  }
+  kaj shohojogi(n: songkhya) -> bikolpo<nijlekha> {
+    jodi n == 0 { ferot nei; }
+    dhoro bodlano s: nijlekha = nijlekha_notun();
+    dhoro p: bul = lekha_jog(&bodlano s, "assoc");
+    ferot kichu(s);
+  }
+}
+bastobayon AnoGun jonno Dharok {
+  kaj ano(&ami, n: songkhya) -> bikolpo<nijlekha> { ferot ami.pao(n); }
+}
+ghoshona kaj mk(n: songkhya) -> bikolpo<nijlekha>;
+kaj fwd(n: songkhya) -> bikolpo<nijlekha> { ferot mk(n); }
+kaj res(n: songkhya) -> folafol<nijlekha, songkhya> {
+  jodi n == 0 { ferot bhul(7); }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p: bul = lekha_jog(&bodlano s, "result");
+  ferot thik(s);
+}
+kaj q1(n: songkhya) -> bikolpo<nijlekha> { dhoro s: nijlekha = mk(n)?; ferot kichu(s); }
+kaj q2(n: songkhya) -> folafol<nijlekha, songkhya> { dhoro s: nijlekha = res(n)?; ferot thik(s); }
+kaj nest(n: songkhya) -> bikolpo<bikolpo<nijlekha>> {
+  jodi n == 0 { ferot kichu(nei); }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p: bul = lekha_jog(&bodlano s, "nest");
+  ferot kichu(kichu(s));
+}
+kaj en(n: songkhya) -> E {
+  jodi n == 0 { ferot E::B(9); }
+  jodi n == 2 { ferot E::C; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p: bul = lekha_jog(&bodlano s, "enum");
+  ferot E::A(s);
+}
+kaj fall(n: songkhya) -> bikolpo<nijlekha> { jodi n > 100 { ferot mk(n); } }
+shorashori kaj inl(n: songkhya) -> bikolpo<nijlekha> {
+  jodi n == 1 {
+    dhoro bodlano s: nijlekha = nijlekha_notun();
+    dhoro p: bul = lekha_jog(&bodlano s, "inl");
+    ferot kichu(s);
+  }
+}
+kaj pick<T>(v: &T, n: songkhya) -> bikolpo<nijlekha> {
+  jodi n == 0 { ferot nei; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p: bul = lekha_jog(&bodlano s, "gen");
+  ferot kichu(s);
+}
+kaj tup(n: songkhya) -> (songkhya, songkhya, songkhya) { ferot (n, n + 1, n + 2); }
+kathamo Pahara { a: songkhya, b: songkhya, c: songkhya }
+bastobayon FeleDao jonno Pahara {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod {
+      dhoro c: songkhya = runtime_ghor(7);
+      lekho64(c, 0, poro64(c, 0) + 1);
+    }
+    ferot 0;
+  }
+}
+kaj pahara_bikolpo(n: songkhya) -> bikolpo<Pahara> {
+  jodi n == 0 { ferot nei; }
+  ferot kichu(Pahara { a: 1, b: 2, c: 3 });
+}
+kaj seq() -> songkhya { onirapod { ferot poro64(runtime_ghor(7), 0); } }
+kaj mul() -> songkhya {
+  dhoro bodlano mot: songkhya = 0;
+  milao mk(1) { kichu(s) => { jodi lekha_mil(&s, "direct") { mot = mot + 1; } } nei => { ferot 1; } }
+  milao mk(0) { kichu(s) => { ferot 2; } nei => { mot = mot + 1; } }
+  dhoro o: bikolpo<nijlekha> = mk(1);
+  milao o { kichu(s) => { jodi nijlekha_doirgho(&s) == 6 { mot = mot + 1; } } nei => { ferot 3; } }
+  milao fwd(1) { kichu(s) => { jodi nijlekha_doirgho(&s) == 6 { mot = mot + 1; } } nei => { ferot 4; } }
+  dhoro h: Dharok = Dharok { v: 5 };
+  milao h.pao(1) { kichu(s) => { jodi lekha_mil(&s, "method") { mot = mot + 1; } } nei => { ferot 5; } }
+  milao Dharok::shohojogi(1) { kichu(s) => { jodi nijlekha_doirgho(&s) == 5 { mot = mot + 1; } } nei => { ferot 6; } }
+  dhoro d: &choloman AnoGun = &h;
+  milao d.ano(1) { kichu(s) => { jodi nijlekha_doirgho(&s) == 6 { mot = mot + 1; } } nei => { ferot 7; } }
+  milao d.ano(0) { kichu(s) => { ferot 8; } nei => { mot = mot + 1; } }
+  dhoro x: songkhya = 3;
+  milao pick(&x, 1) { kichu(s) => { jodi lekha_mil(&s, "gen") { mot = mot + 1; } } nei => { ferot 9; } }
+  milao res(1) { thik(s) => { jodi lekha_mil(&s, "result") { mot = mot + 1; } } bhul(e) => { ferot 10; } }
+  milao res(0) { thik(s) => { ferot 11; } bhul(e) => { jodi e == 7 { mot = mot + 1; } } }
+  milao q1(1) { kichu(s) => { jodi nijlekha_doirgho(&s) == 6 { mot = mot + 1; } } nei => { ferot 12; } }
+  milao q1(0) { kichu(s) => { ferot 13; } nei => { mot = mot + 1; } }
+  milao q2(0) { thik(s) => { ferot 14; } bhul(e) => { jodi e == 7 { mot = mot + 1; } } }
+  milao nest(1) { kichu(bhitor) => { milao bhitor { kichu(s) => { jodi lekha_mil(&s, "nest") { mot = mot + 1; } } nei => { ferot 15; } } } nei => { ferot 16; } }
+  milao nest(0) { kichu(bhitor) => { milao bhitor { kichu(s) => { ferot 17; } nei => { mot = mot + 1; } } } nei => { ferot 18; } }
+  milao en(1) { A(s) => { jodi lekha_mil(&s, "enum") { mot = mot + 1; } } B(v) => { ferot 19; } C => { ferot 20; } }
+  milao en(0) { A(s) => { ferot 21; } B(v) => { jodi v == 9 { mot = mot + 1; } } C => { ferot 22; } }
+  milao en(2) { A(s) => { ferot 23; } B(v) => { ferot 24; } C => { mot = mot + 1; } }
+  milao fall(0) { kichu(s) => { ferot 25; } nei => { mot = mot + 1; } }
+  milao inl(1) { kichu(s) => { jodi lekha_mil(&s, "inl") { mot = mot + 1; } } nei => { ferot 26; } }
+  milao inl(0) { kichu(s) => { ferot 27; } nei => { mot = mot + 1; } }
+  dhoro t: (songkhya, songkhya, songkhya) = tup(10);
+  jodi t.0 + t.1 + t.2 == 33 { mot = mot + 1; }
+  onirapod { lekho64(runtime_ghor(7), 0, 0); }
+  dhoro go: bikolpo<Pahara> = pahara_bikolpo(1);
+  milao go { kichu(g) => { jodi g.a + g.b + g.c == 6 { mot = mot + 1; } } nei => { ferot 28; } }
+  jodi seq() == 1 { mot = mot + 1; }
+  dhoro go0: bikolpo<Pahara> = pahara_bikolpo(0);
+  milao go0 { kichu(g) => { ferot 29; } nei => { mot = mot + 1; } }
+  jodi seq() == 1 { mot = mot + 1; }
+  jodi mot == 27 { ferot 42; }
+  ferot mot;
+}
+kaj mk(n: songkhya) -> bikolpo<nijlekha> {
+  jodi n == 0 { ferot nei; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p: bul = lekha_jog(&bodlano s, "direct");
+  ferot kichu(s);
+}

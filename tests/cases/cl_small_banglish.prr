@@ -1,0 +1,102 @@
+// CL15/CL16/CL17/CL18/CL19/CL21 (Banglish): \e escape, poribesh
+// thikana/doirgho khoj, arg/jukti/jukti_gona poddhotir nam,
+// kaj_code/kaj_poribesh sorasori jukti hishebe, morano patiganit
+// + osongkhya64 sorbochcho akkhorik, sthayi bodlano. Exit 42.
+byabohar std;
+sthayi bodlano GONA: songkhya = 40;
+kathamo Nirdesh { n: songkhya }
+bastobayon Nirdesh {
+  kaj arg(&ami, v: songkhya) -> songkhya { ferot ami.n + v; }
+  kaj jukti(&ami, v: songkhya) -> songkhya { ferot ami.n + v + 1; }
+  kaj jukti_gona(&ami) -> songkhya { ferot ami.n; }
+  kaj argc(&ami) -> songkhya { ferot ami.n + 2; }
+  kaj kaj_rakho(&ami, f: kaj(songkhya) -> songkhya) -> songkhya {
+    onirapod {
+      jodi rakho3(ami.n, 44, kaj_code(f)) != 42 { ferot 30; }
+      jodi rakho2(kaj_code(f), kaj_poribesh(f)) != 42 { ferot 31; }
+    }
+    ferot f(41);
+  }
+}
+kaj rakho3(a: songkhya, b: songkhya, code: songkhya) -> songkhya {
+  jodi a != 0 { jodi a != 1 { jodi a != 2 { jodi a != 3 {
+    jodi b != 0 { jodi b != 1 { jodi b != 2 { jodi b != 3 {
+      jodi code != 0 { ferot 42; }
+    } } } }
+  } } } }
+  ferot 1;
+}
+kaj rakho2(code: songkhya, env: songkhya) -> songkhya {
+  jodi code != 0 { jodi code != 1 { jodi code != 2 { jodi code != 3 {
+    jodi env == 0 - 12345 { ferot 1; }
+    ferot 42;
+  } } } }
+  ferot 1;
+}
+kaj ek_jog(x: songkhya) -> songkhya { ferot x + 1; }
+kaj nao(f: kaj(songkhya) -> songkhya) -> songkhya {
+  onirapod {
+    jodi rakho3(40, 44, kaj_code(f)) != 42 { ferot 20; }
+    jodi rakho2(kaj_code(f), kaj_poribesh(f)) != 42 { ferot 21; }
+  }
+  jodi rakho3(40, 44, f(1)) != 42 { ferot 22; }
+  ferot f(41);
+}
+kaj mul() -> songkhya {
+  dhoro s: &lekha = "\e[1mX";
+  jodi s.doirgho() != 5 { ferot 1; }
+  onirapod { jodi poro8(lekha_thikana(s), 0) != 27 { ferot 2; } }
+  dhoro c: akkhor = '\e';
+  jodi akkhor_code(c) != 27 { ferot 3; }
+  dhoro d: akkhor = '\x1b';
+  jodi akkhor_code(d) != 27 { ferot 4; }
+  dhoro cmd: Nirdesh = Nirdesh { n: 40 };
+  jodi cmd.arg(2) != 42 { ferot 5; }
+  jodi cmd.jukti(1) != 42 { ferot 6; }
+  jodi cmd.jukti_gona() != 40 { ferot 7; }
+  jodi cmd.argc() != 42 { ferot 8; }
+  onirapod {
+    GONA = GONA + 2;
+    jodi GONA != 42 { ferot 9; }
+  }
+  dhoro mx: songkhya = 9223372036854775807;
+  dhoro mn: songkhya = 0 - mx - 1;
+  jodi morano_jog(mx, 1) != mn { ferot 10; }
+  jodi morano_biyog(mn, 1) != mx { ferot 11; }
+  jodi morano_gun(mn, 0 - 1) != mn { ferot 12; }
+  jodi morano_gun(4611686018427387904, 4) != 0 { ferot 13; }
+  jodi morano_rinattok(mn) != mn { ferot 14; }
+  jodi morano_rinattok(5) != 0 - 5 { ferot 15; }
+  jodi morano_jog(40, 2) != 42 { ferot 16; }
+  dhoro n: osongkhya64 = 18446744073709551615;
+  jodi rupantor::<songkhya>(n) != 0 - 1 { ferot 17; }
+  jodi morano_jog(rupantor::<songkhya>(n), 1) != 0 { ferot 18; }
+  dhoro m: akarsongkhya = 18446744073709551615;
+  jodi rupantor::<songkhya>(m) != 0 - 1 { ferot 19; }
+  dhoro h: osongkhya64 = 9223372036854775808;
+  jodi rupantor::<songkhya>(h) != mn { ferot 23; }
+  jodi nao(ek_jog) != 42 { ferot 24; }
+  dhoro bhitti: songkhya = 41;
+  dhoro g: kaj(songkhya) -> songkhya = |x: songkhya| -> songkhya { ferot x + bhitti; };
+  onirapod {
+    jodi rakho3(40, 44, kaj_code(g)) != 42 { ferot 25; }
+    jodi rakho2(kaj_code(g), kaj_poribesh(g)) != 42 { ferot 26; }
+  }
+  jodi g(1) != 42 { ferot 27; }
+  jodi cmd.kaj_rakho(ek_jog) != 42 { ferot 28; }
+  jodi poribesh_bosao("CL_SMALL_X", "hello") == mittha { ferot 32; }
+  dhoro bodlano name_ptr: songkhya = 0;
+  onirapod { name_ptr = lekha_thikana("CL_SMALL_X"); }
+  dhoro bodlano v: nijlekha = nijlekha_notun();
+  jodi poribesh_nao_thikana(name_ptr, 10, &bodlano v) == mittha { ferot 33; }
+  jodi lekha_mil(&v, "hello") == mittha { ferot 34; }
+  jodi poribesh_achhe_ki_thikana(name_ptr, 10) == mittha { ferot 35; }
+  dhoro bodlano nope_ptr: songkhya = 0;
+  onirapod { nope_ptr = lekha_thikana("CL_SMALL_NOPE"); }
+  jodi poribesh_achhe_ki_thikana(nope_ptr, 13) { ferot 36; }
+  jodi poribesh_nao_thikana(nope_ptr, 13, &bodlano v) { ferot 37; }
+  jodi poribesh_nao_thikana(0, 10, &bodlano v) { ferot 38; }
+  jodi poribesh_muchho("CL_SMALL_X") == mittha { ferot 39; }
+  jodi poribesh_achhe_ki_thikana(name_ptr, 10) { ferot 40; }
+  ferot 42;
+}

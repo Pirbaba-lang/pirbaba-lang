@@ -4,7 +4,7 @@
 // 0 none 1 import 2 export. ffi_no_start flag at g501+899999
 // (was 822000, inside the kind array: fn idx 2000 collided).
 // Wide imports (compiler-unblock): extern "C" imports may take
-// up to 8 argument words (internal Pirbaba fns stay <= 6).
+// up to 8 argument words (internal Pirbaba fns up to 12, CL14).
 // Param 7/8 types do not fit the fe layout (slots 20..25), so
 // they pack one byte each (type + aux) at g501+840000+fidx. Caller leaves
 // words 7/8 on the stack at the thunk call (word 7 at 8(%rsp)
@@ -72,6 +72,8 @@ unsafe fn ffi_extend_reg(g: i64, t: i64, r: i64) -> i64 {
 unsafe fn ffi_ptype(g: i64, fidx: i64, i: i64) -> i64 {
   let fe: i64 = load64(g, 20) + fidx * 512;
   if i < 6 { return load64(fe, 20 + i); }
+  let xt: i64 = fn_pget(g, fe, i, 2);
+  if xt != 0 { return xt; }
   let packed: i64 = load64(load64(g, 501), 840000 + fidx);
   if i == 6 { return packed % 256; }
   return packed / 256 % 256;
@@ -79,6 +81,7 @@ unsafe fn ffi_ptype(g: i64, fidx: i64, i: i64) -> i64 {
 unsafe fn ffi_paux(g: i64, fidx: i64, i: i64) -> i64 {
   let fe: i64 = load64(g, 20) + fidx * 512;
   if i < 6 { return load64(fe, 35 + i); }
+  if fn_pget(g, fe, i, 2) != 0 { return fn_pget(g, fe, i, 4); }
   let packed: i64 = load64(load64(g, 501), 840000 + fidx);
   if i == 6 { return packed / 65536 % 256; }
   return packed / 16777216 % 256;
@@ -415,7 +418,11 @@ unsafe fn parse_extern(g: i64) -> i64 {
   return 0;
 }
 unsafe fn parse_decl_skip(g: i64) -> i64 {
+  // decl [async] [unsafe] fn ... ; (seed parity: async decls
+  // register the async flag so forward callers see a Future)
+  let mut isasync: i64 = accept_kw(g, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে"));
   let isunsafe: i64 = accept_kw(g, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ"));
+  if isasync == 0 { isasync = accept_kw(g, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")); }
   if accept_kw(g, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { die(g); }
   skip(g);
   let off: i64 = load64(g, 0);
@@ -431,9 +438,11 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
   store64(fe, 18, 0);
   store64(fe, 32, isunsafe);
   store64(fe, 33, 0);
-  store64(fe, 46, 0);
+  store64(fe, 46, isasync);
   store64(fe, 48, 0 - 1);
   store64(g, 313, 0);
+  store64(load64(g, 501), 910000, 0);
+  if isasync == 1 { if peek(g) == 60 { die_kind(g, 12); } }
   if peek(g) == 60 {
     expect_c(g, 60);
     let mut ltgo: i64 = 1;
@@ -446,6 +455,13 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
       if load64(g, 313) == 0 { store64(g, 309, ltoff2); store64(g, 310, ltln2); }
       if load64(g, 313) == 1 { store64(g, 311, ltoff2); store64(g, 312, ltln2); }
       store64(g, 313, load64(g, 313) + 1);
+      if accept_c(g, 58) == 1 {
+        expect_c(g, 39);
+        skip(g);
+        let boff2: i64 = load64(g, 0);
+        let bln2: i64 = expect_ident(g);
+        lang_lt_add(g, ltoff2, ltln2, boff2, bln2);
+      }
       if accept_c(g, 44) == 0 { ltgo = 0; }
     }
     expect_c(g, 62);
@@ -461,35 +477,42 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
       let poff: i64 = load64(g, 0);
       let pln: i64 = expect_ident(g);
       expect_c(g, 58);
-      let ptype: i64 = parse_type(g);
-      let paux: i64 = load64(g, 122);
-      if n < 6 {
-        store64(fe, 49 + n, load64(g, 307));
-        store64(fe, 55 + n, load64(g, 308));
-      }
+      let mut ptype: i64 = parse_type(g);
+      let mut paux: i64 = load64(g, 122);
+      if ptype == 34 { ptype = resolve_type(g, 34, paux); paux = load64(g, 191); }
+      if ptype == 41 { ptype = resolve_type(g, 41, paux); paux = load64(g, 191); }
+      if ptype == 42 { ptype = resolve_type(g, 42, paux); paux = load64(g, 191); }
+      fn_pset(g, fe, n, 5, load64(g, 307));
+      fn_pset(g, fe, n, 6, load64(g, 308));
       if ptype == 3 { die_kind(g, 1); }
       if ptype >= 6 {
-        if ptype <= 10 { if ptype != 8 { die_kind(g, 1); } }
+        if ptype <= 10 {
+          if ptype != 8 {
+            if lang_cat(g, ptype, paux) == 0 { die_kind(g, 1); }
+          }
+        }
+      }
+      if isasync == 1 {
+        if ptype > 2 { if ptype != 30 { die_kind(g, 12); } }
       }
       words = words + 1;
       if ptype == 8 { words = words + 1; }
       if ptype == 21 { words = words + 1; }
       if ptype == 22 { words = words + 1; }
       if cl_is_newfat(ptype) == 1 { words = words + 1; }
-      if words > 6 { store64(g, 0, poff); die_kind(g, 20); }
-      if n < 6 {
-        store64(fe, 6 + n, poff);
-        store64(fe, 12 + n, pln);
-        store64(fe, 20 + n, ptype);
-        store64(fe, 26 + n, m);
-        store64(fe, 35 + n, paux);
-      }
+      if words > 12 { store64(g, 0, poff); die_kind(g, 20); }
+      fn_pset(g, fe, n, 0, poff);
+      fn_pset(g, fe, n, 1, pln);
+      fn_pset(g, fe, n, 2, ptype);
+      fn_pset(g, fe, n, 3, m);
+      fn_pset(g, fe, n, 4, paux);
       n = n + 1;
       if accept_c(g, 44) == 0 { go = 0; }
     }
     expect_c(g, 41);
   }
-  if n > 6 { die_kind(g, 20); }
+  if n > 12 { die_kind(g, 20); }
+  if isasync == 1 { if n > 3 { die_kind(g, 12); } }
   store64(fe, 4, n);
   let mut rtype: i64 = 1;
   let mut raux: i64 = 0;
@@ -514,17 +537,19 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
       let mut matches: i64 = 0;
       let mut pi: i64 = 0;
       while pi < n {
-        if pi < 6 {
-          if load64(fe, 55 + pi) > 0 {
-            if name_eq(g, load64(fe, 49 + pi), load64(fe, 55 + pi), rltoff, rltln) == 1 {
-              matches = matches + 1;
-            }
+        if fn_pget(g, fe, pi, 6) > 0 {
+          if name_eq(g, fn_pget(g, fe, pi, 5), fn_pget(g, fe, pi, 6), rltoff, rltln) == 1 {
+            matches = matches + 1;
           }
         }
         pi = pi + 1;
       }
       if matches != 1 { die_kind(g, 3); }
     }
+  }
+  lang_parse_where(g, 0 - 1);
+  if isasync == 1 {
+    if rtype != 1 { if rtype != 2 { if rtype != 30 { die_kind(g, 12); } } }
   }
   let mut risref: i64 = 0;
   if rtype == 4 { risref = 1; }
@@ -544,8 +569,8 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
     let mut retref: i64 = 0 - 1;
     let mut pi: i64 = 0;
     while pi < n {
-      if pi < 6 {
-        let pt: i64 = load64(fe, 20 + pi);
+      if pi < 12 {
+        let pt: i64 = fn_pget(g, fe, pi, 2);
         let mut isref: i64 = 0;
         if pt == 4 { isref = 1; }
         if pt == 5 { isref = 1; }
@@ -568,8 +593,8 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
         if isref == 1 {
           if rltln == 0 { matches = matches + 1; retref = pi; }
           if rltln > 0 {
-            if load64(fe, 55 + pi) > 0 {
-              if name_eq(g, load64(fe, 49 + pi), load64(fe, 55 + pi), rltoff, rltln) == 1 {
+            if fn_pget(g, fe, pi, 6) > 0 {
+              if name_eq(g, fn_pget(g, fe, pi, 5), fn_pget(g, fe, pi, 6), rltoff, rltln) == 1 {
                 matches = matches + 1;
                 retref = pi;
               }
@@ -584,6 +609,10 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
   }
   store64(fe, 19, rtype);
   store64(fe, 34, raux);
+  if isasync == 1 {
+    store64(fe, 19, 26);
+    store64(fe, 34, cl_fut_aux(g, 26, rtype));
+  }
   expect_c(g, 59);
   return 0;
 }

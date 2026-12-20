@@ -1,0 +1,40 @@
+// R30 (Banglish): osongkhya64/akarsongkhya + - * ar ekok -
+// 2^64 modulo moray (SWAR haszero); soru osongkhya ar chinho
+// ekhono trap kore. Exit 42 = sob jachai pass.
+kaj shunno_byte_ache(x: osongkhya64) -> bul {
+  dhoro ones: osongkhya64 = 72340172838076673;
+  dhoro highs: osongkhya64 = 9259542123273814144;
+  dhoro inv: osongkhya64 = x ^ 18446744073709551615;
+  ferot ((x - ones) & inv & highs) != 0;
+}
+kaj mul() -> songkhya {
+  dhoro max: osongkhya64 = 18446744073709551615;
+  dhoro zero: osongkhya64 = 0;
+  jodi max + 1 != 0 { ferot 1; }
+  jodi zero - 1 != max { ferot 2; }
+  jodi max * 2 != max - 1 { ferot 3; }
+  jodi max * max != 1 { ferot 4; }
+  dhoro five: osongkhya64 = 5;
+  jodi -five != max - 4 { ferot 5; }
+  jodi -zero != 0 { ferot 6; }
+  dhoro bodlano acc: osongkhya64 = max;
+  acc = acc + 2;
+  jodi acc != 1 { ferot 7; }
+  acc = acc - 3;
+  jodi acc != max - 1 { ferot 8; }
+  acc = acc * 2;
+  jodi acc != max - 3 { ferot 9; }
+  dhoro smax: akarsongkhya = 18446744073709551615;
+  jodi smax + 1 != 0 { ferot 10; }
+  dhoro szero: akarsongkhya = 0;
+  jodi szero - 1 != smax { ferot 11; }
+  jodi smax * 3 != smax - 2 { ferot 12; }
+  dhoro sfive: akarsongkhya = 5;
+  jodi -sfive != smax - 4 { ferot 13; }
+  dhoro word: osongkhya64 = 5208208757389214273;
+  dhoro mask: osongkhya64 = 18446744069431361535;
+  jodi shunno_byte_ache(word) == sotto { ferot 14; }
+  jodi shunno_byte_ache(word & mask) == mittha { ferot 15; }
+  jodi shunno_byte_ache(0) == mittha { ferot 16; }
+  ferot 42;
+}

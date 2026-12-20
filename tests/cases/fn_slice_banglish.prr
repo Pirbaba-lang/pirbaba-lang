@@ -1,0 +1,28 @@
+// CL13 (Banglish): kaj(&lekha) -> bul kathamo khettre o poddhotti
+// juktite, nam-kora kaj man hishebe, dhora closure, kaj(&Kathamo).
+// Exit 42 = sob porikkha pass.
+kaj thik(s: &lekha) -> bul { ferot s.doirgho() == 2; }
+kathamo C { n: songkhya }
+kaj nao(c: &C) -> songkhya { ferot c.n; }
+kathamo V { f: kaj(&lekha) -> bul }
+bastobayon V {
+  kaj chalao(&ami, g: kaj(&lekha) -> bul) -> songkhya {
+    jodi g("ok") { jodi ami.f("ok") { ferot 42; } }
+    ferot 1;
+  }
+}
+kaj mul() -> songkhya {
+  dhoro v: V = V { f: thik };
+  jodi v.chalao(thik) != 42 { ferot 2; }
+  jodi v.f("ok") == mittha { ferot 3; }
+  dhoro f: kaj(&lekha) -> bul = thik;
+  jodi f("ok") == mittha { ferot 4; }
+  jodi f("nope") { ferot 5; }
+  dhoro bhitti: songkhya = 40;
+  dhoro g: kaj(&lekha) -> songkhya = |s: &lekha| -> songkhya { ferot bhitti + s.doirgho(); };
+  jodi g("ok") != 42 { ferot 6; }
+  dhoro c: C = C { n: 42 };
+  dhoro h: kaj(&C) -> songkhya = nao;
+  jodi h(&c) != 42 { ferot 7; }
+  ferot 42;
+}

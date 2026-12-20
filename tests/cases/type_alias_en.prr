@@ -1,0 +1,54 @@
+// CL1: top-level type aliases (struct/enum/primitive/Option/Vec/
+// array/tuple/reference targets, chain, pub, use before the alias
+// item in the same segment, impl/assoc/struct-literal through the
+// alias, associated types unchanged).
+use std;
+fn score(c: &Adesh) -> i64 { return c.st + c.n; }
+struct Command { st: i64, n: i64 }
+type Adesh = Command;
+pub type PublicCmd = Command;
+type Songkhya = i64;
+type MaybeCmd = Option<Adesh>;
+type CmdList = Vec<i64>;
+type Trio = [i64; 3];
+type Jora = (i64, i64);
+type CmdRef = &Adesh;
+enum Kind { A(i64), B }
+type Dhoron = Kind;
+impl Adesh {
+  fn new(st: i64, n: i64) -> Adesh { return Adesh { st: st, n: n }; }
+  fn total(&self) -> i64 { return self.st * 10 + self.n; }
+}
+trait Has { type Out; fn get(&self) -> Self::Out; }
+impl Has for Command {
+  type Out = i64;
+  fn get(&self) -> i64 { return self.n; }
+}
+fn main() -> i64 {
+  let mut total: Songkhya = 0;
+  let a: Adesh = Adesh { st: 2, n: 3 };
+  if score(&a) == 5 { total = total + 1; }
+  let b: PublicCmd = Adesh::new(4, 5);
+  if b.total() == 45 { total = total + 1; }
+  let r: CmdRef = &a;
+  if r.n == 3 { total = total + 1; }
+  let m: MaybeCmd = Some(a);
+  match m { Some(c) => { if c.st == 2 { total = total + 1; } } None => { return 1; } }
+  let o: Option<Adesh> = Some(b);
+  match o { Some(c) => { if c.n == 5 { total = total + 1; } } None => { return 2; } }
+  let mut v: CmdList = vec_new::<i64>();
+  let v0: i64 = vec_init(&mut v);
+  let p1: i64 = vec_push(&mut v, 20);
+  let p2: i64 = vec_push(&mut v, 22);
+  if vec_len(&v) == 2 { if vec_at(&v, 0) + vec_at(&v, 1) == 42 { total = total + 1; } }
+  let t: Trio = [10, 20, 12];
+  if t[0] + t[1] + t[2] == 42 { total = total + 1; }
+  let j: Jora = (30, 12);
+  if j.0 + j.1 == 42 { total = total + 1; }
+  let k: Dhoron = Dhoron::A(7);
+  match k { A(x) => { if x == 7 { total = total + 1; } } B => { return 3; } }
+  let h: Command = Command { st: 1, n: 9 };
+  if h.get() == 9 { total = total + 1; }
+  if total == 10 { return 42; }
+  return total;
+}

@@ -13,6 +13,20 @@ fn file_write(path: &str, content: &str) -> Result<i64, i64> {
     return Ok(w);
   }
 }
+// CL24: write len raw bytes at ptr (e.g. str_ptr(string_as_str(&s))
+// with string_len(&s)); len < 0, or ptr == 0 with len > 0, is Err(-1).
+fn file_write_bytes(path: &str, ptr: i64, len: i64) -> Result<i64, i64> {
+  if len < 0 { return Err(0 - 1); }
+  if len > 0 { if ptr == 0 { return Err(0 - 1); } }
+  unsafe {
+    let fd: i64 = syscall(2, str_ptr(path), 577, 420);
+    if fd < 0 { return Err(fd); }
+    let w: i64 = std_write_all(fd, ptr, len);
+    let c: i64 = syscall(3, fd, 0, 0);
+    if w != len { return Err(0 - 1); }
+    return Ok(w);
+  }
+}
 fn file_read(path: &str, out: &mut String) -> Result<i64, i64> {
   unsafe {
     let fd: i64 = syscall(2, str_ptr(path), 0, 0);
@@ -62,6 +76,18 @@ fn file_remove(path: &str) -> bool {
     ফেরত ঠিক(w);
   }
 }
+কাজ ফাইল_লেখো_বাইট(path: &লেখা, ptr: সংখ্যা, len: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  যদি len < 0 { ফেরত ভুল(0 - 1); }
+  যদি len > 0 { যদি ptr == 0 { ফেরত ভুল(0 - 1); } }
+  অনিরাপদ {
+    ধরো fd: সংখ্যা = সিস্টেমকল(2, লেখাঠিকানা(path), 577, 420);
+    যদি fd < 0 { ফেরত ভুল(fd); }
+    ধরো w: সংখ্যা = std_write_all_bn(fd, ptr, len);
+    ধরো c: সংখ্যা = সিস্টেমকল(3, fd, 0, 0);
+    যদি w != len { ফেরত ভুল(0 - 1); }
+    ফেরত ঠিক(w);
+  }
+}
 কাজ ফাইল_পড়ো(path: &লেখা, out: &বদলানো নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
   অনিরাপদ {
     ধরো fd: সংখ্যা = সিস্টেমকল(2, লেখাঠিকানা(path), 0, 0);
@@ -108,6 +134,18 @@ kaj fail_lekho(path: &lekha, content: &lekha) -> folafol<songkhya, songkhya> {
     dhoro w: songkhya = std_write_all_bl(fd, lekha_thikana(content), content.doirgho());
     dhoro c: songkhya = systemcall(3, fd, 0, 0);
     jodi w != content.doirgho() { ferot bhul(0 - 1); }
+    ferot thik(w);
+  }
+}
+kaj fail_lekho_bait(path: &lekha, ptr: songkhya, len: songkhya) -> folafol<songkhya, songkhya> {
+  jodi len < 0 { ferot bhul(0 - 1); }
+  jodi len > 0 { jodi ptr == 0 { ferot bhul(0 - 1); } }
+  onirapod {
+    dhoro fd: songkhya = systemcall(2, lekha_thikana(path), 577, 420);
+    jodi fd < 0 { ferot bhul(fd); }
+    dhoro w: songkhya = std_write_all_bl(fd, ptr, len);
+    dhoro c: songkhya = systemcall(3, fd, 0, 0);
+    jodi w != len { ferot bhul(0 - 1); }
     ferot thik(w);
   }
 }

@@ -1,0 +1,54 @@
+// CL1: uporer storer prokar uponam (kathamo/talika/moulik/bikolpo/
+// Vec/sari/jora/reference lokkho, shringkhol, prokashyo, uponam
+// item-er agei byabohar eki segment-e, bastobayon/shohojogi/kathamo-
+// akkhorik uponam diye, shohojogi prokar oporibortito).
+byabohar std;
+kaj score(c: &Adesh) -> songkhya { ferot c.st + c.n; }
+kathamo Command { st: songkhya, n: songkhya }
+prokar Adesh = Command;
+prokashyo prokar PublicCmd = Command;
+prokar Songkhya = songkhya;
+prokar MaybeCmd = bikolpo<Adesh>;
+prokar CmdList = Vec<songkhya>;
+prokar Trio = [songkhya; 3];
+prokar Jora = (songkhya, songkhya);
+prokar CmdRef = &Adesh;
+talika Kind { A(songkhya), B }
+prokar Dhoron = Kind;
+bastobayon Adesh {
+  kaj notun(st: songkhya, n: songkhya) -> Adesh { ferot Adesh { st: st, n: n }; }
+  kaj mot(&ami) -> songkhya { ferot ami.st * 10 + ami.n; }
+}
+gun Has { prokar Out; kaj pao(&ami) -> nije::Out; }
+bastobayon Has jonno Command {
+  prokar Out = songkhya;
+  kaj pao(&ami) -> songkhya { ferot ami.n; }
+}
+kaj mul() -> songkhya {
+  dhoro bodlano mot: Songkhya = 0;
+  dhoro a: Adesh = Adesh { st: 2, n: 3 };
+  jodi score(&a) == 5 { mot = mot + 1; }
+  dhoro b: PublicCmd = Adesh::notun(4, 5);
+  jodi b.mot() == 45 { mot = mot + 1; }
+  dhoro r: CmdRef = &a;
+  jodi r.n == 3 { mot = mot + 1; }
+  dhoro m: MaybeCmd = kichu(a);
+  milao m { kichu(c) => { jodi c.st == 2 { mot = mot + 1; } } nei => { ferot 1; } }
+  dhoro o: bikolpo<Adesh> = kichu(b);
+  milao o { kichu(c) => { jodi c.n == 5 { mot = mot + 1; } } nei => { ferot 2; } }
+  dhoro bodlano v: CmdList = vec_new::<songkhya>();
+  dhoro v0: songkhya = vec_init(&bodlano v);
+  dhoro p1: songkhya = vec_push(&bodlano v, 20);
+  dhoro p2: songkhya = vec_push(&bodlano v, 22);
+  jodi vec_len(&v) == 2 { jodi vec_at(&v, 0) + vec_at(&v, 1) == 42 { mot = mot + 1; } }
+  dhoro t: Trio = [10, 20, 12];
+  jodi t[0] + t[1] + t[2] == 42 { mot = mot + 1; }
+  dhoro j: Jora = (30, 12);
+  jodi j.0 + j.1 == 42 { mot = mot + 1; }
+  dhoro k: Dhoron = Dhoron::A(7);
+  milao k { A(x) => { jodi x == 7 { mot = mot + 1; } } B => { ferot 3; } }
+  dhoro h: Command = Command { st: 1, n: 9 };
+  jodi h.pao() == 9 { mot = mot + 1; }
+  jodi mot == 10 { ferot 42; }
+  ferot mot;
+}

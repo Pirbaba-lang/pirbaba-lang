@@ -885,14 +885,14 @@ fn prlib_spec_new() -> i64 {
   let mut tp: i64 = 0;
   let mut op: i64 = 0;
   unsafe {
-    cp = str_ptr("0.11.0");
+    cp = str_ptr("0.12.0-dev");
     tp = str_ptr("x86_64-linux-elf");
     op = str_ptr("elf64-rel");
   }
   let a1: i64 = prl_put(h, 0, 1);
   let a2: i64 = prl_put(h, 2, 1);
   let a3: i64 = prl_put(h, 7, cp);
-  let a4: i64 = prl_put(h, 8, 6);
+  let a4: i64 = prl_put(h, 8, 10);
   let a5: i64 = prl_put(h, 9, tp);
   let a6: i64 = prl_put(h, 10, 16);
   let a7: i64 = prl_put(h, 13, op);

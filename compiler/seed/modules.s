@@ -147,7 +147,13 @@ mod_skip: # rdi buf rsi len rdx i -> rax i past ws/comments
 1:  cmp %rsi,%rax; jae 9f; movzbq (%rdi,%rax),%rcx
     cmp $32,%rcx; je 8f; cmp $9,%rcx; je 8f; cmp $10,%rcx; je 8f; cmp $13,%rcx; je 8f
     cmp $47,%rcx; jne 9f
-    lea 1(%rax),%r8; cmp %rsi,%r8; jae 9f; cmpb $47,(%rdi,%r8); jne 9f
+    lea 1(%rax),%r8; cmp %rsi,%r8; jae 9f
+    cmpb $47,(%rdi,%r8); je 2f; cmpb $42,(%rdi,%r8); jne 9f
+    add $2,%rax
+3:  lea 1(%rax),%r8; cmp %rsi,%r8; jae 9f
+    cmpb $42,(%rdi,%rax); jne 4f; cmpb $47,(%rdi,%r8); je 5f
+4:  inc %rax; jmp 3b
+5:  add $2,%rax; jmp 1b
 2:  cmp %rsi,%rax; jae 9f; cmpb $10,(%rdi,%rax); je 1b; inc %rax; jmp 2b
 8:  inc %rax; jmp 1b
 9:  ret

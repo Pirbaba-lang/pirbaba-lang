@@ -6,7 +6,7 @@ of the three surfaces are welcome — code, examples, docs, bug reports.
 ## Quick start
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/turjaun985123/pirbaba-lang/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Pirbaba-lang/pirbaba-lang/main/install.sh | sh
 pirbaba --help        # or: pirbaba sahajjo / pirbaba সাহায্য
 ```
 
@@ -18,7 +18,7 @@ pirbaba build hello.prr hello && ./hello; echo $?
 
 Guides: `docs/guide/en.md`, `docs/guide/bn.md`,
 `docs/guide/banglish.md`. Runnable programs:
-[pirbaba-examples](https://github.com/turjaun985123/pirbaba-examples).
+[pirbaba-examples](https://github.com/Pirbaba-lang/pirbaba-examples).
 
 ## Reporting bugs
 
@@ -44,7 +44,7 @@ title.
 
 Small, real, runnable programs are the most valuable contribution
 right now — especially in Bangla or Banglish. Add them to
-[pirbaba-examples](https://github.com/turjaun985123/pirbaba-examples)
+[pirbaba-examples](https://github.com/Pirbaba-lang/pirbaba-examples)
 with a one-line description; CI builds every example against the
 released compiler.
 

@@ -15,7 +15,8 @@ fn fs_i_load32(ptr: i64, off: i64) -> i64 {
       + load8(ptr, off + 2) * 65536 + load8(ptr, off + 3) * 16777216;
   }
 }
-// out words: mode, size, mtime, ino, dev (x86-64 struct stat)
+// out words: mode, size, mtime, ino, dev, atime, ctime
+// (x86-64 struct stat: atime word 9, mtime word 11, ctime word 13)
 fn fs_i_stat(pathptr: i64, follow: i64, outptr: i64) -> i64 {
   unsafe {
     let buf: i64 = std_alloc(144);
@@ -30,6 +31,8 @@ fn fs_i_stat(pathptr: i64, follow: i64, outptr: i64) -> i64 {
     store64(outptr, 2, load64(buf, 11));
     store64(outptr, 3, load64(buf, 1));
     store64(outptr, 4, load64(buf, 0));
+    store64(outptr, 5, load64(buf, 9));
+    store64(outptr, 6, load64(buf, 13));
     let f2: i64 = std_free(buf);
     return 0;
   }
@@ -251,8 +254,8 @@ fn fs_i_arg_copy(i: i64, strptr: i64) -> i64 {
 }
 
 
-struct FileInfo { priv mode: i64, priv size: i64, priv mtime: i64, priv ino: i64, priv dev: i64 }
-fn file_info_new() -> FileInfo { return FileInfo { mode: 0, size: 0, mtime: 0, ino: 0, dev: 0 }; }
+struct FileInfo { priv mode: i64, priv size: i64, priv mtime: i64, priv ino: i64, priv dev: i64, priv atime: i64, priv ctime: i64 }
+fn file_info_new() -> FileInfo { return FileInfo { mode: 0, size: 0, mtime: 0, ino: 0, dev: 0, atime: 0, ctime: 0 }; }
 fn file_info(path: &str, info: &mut FileInfo) -> Result<i64, i64> {
   unsafe {
     let r: i64 = fs_i_stat(str_ptr(path), 1, ref_addr(info));
@@ -272,6 +275,10 @@ fn file_info_size(info: &FileInfo) -> i64 { return info.size; }
 fn file_info_mtime(info: &FileInfo) -> i64 { return info.mtime; }
 fn file_info_ino(info: &FileInfo) -> i64 { return info.ino; }
 fn file_info_dev(info: &FileInfo) -> i64 { return info.dev; }
+fn file_info_atime(info: &FileInfo) -> i64 { return info.atime; }
+fn file_info_ctime(info: &FileInfo) -> i64 { return info.ctime; }
+fn stat_atime(info: &FileInfo) -> i64 { return info.atime; }
+fn stat_ctime(info: &FileInfo) -> i64 { return info.ctime; }
 fn file_info_is_dir(info: &FileInfo) -> bool { return (info.mode & 61440) == 16384; }
 fn file_info_is_file(info: &FileInfo) -> bool { return (info.mode & 61440) == 32768; }
 fn file_info_is_link(info: &FileInfo) -> bool { return (info.mode & 61440) == 40960; }
@@ -344,7 +351,7 @@ fn dir_list(path: &str, names: &mut Vec<String>) -> Result<i64, i64> {
     match step { Ok(v) => { if v { more = 1; } } Err(e) => { let closed2: i64 = dir_close(&mut d); return Err(e); } }
     if more == 0 { go = 0; }
     if more == 1 {
-      let pushed: i64 = vec_push_ref(names, &name);
+      let pushed: i64 = vec_push_ref(names, &mut name);
       let reset: i64 = string_init(&mut name);
       count = count + 1;
     }
@@ -439,15 +446,15 @@ fn args_all(names: &mut Vec<String>) -> i64 {
   while i < total {
     let mut name: String = string_new();
     let copied: bool = arg_copy(i, &mut name);
-    let pushed: i64 = vec_push_ref(names, &name);
+    let pushed: i64 = vec_push_ref(names, &mut name);
     let reset: i64 = string_init(&mut name);
     i = i + 1;
   }
   return total;
 }
 
-কাঠামো ফাইলতথ্য { গোপন ধরন: সংখ্যা, গোপন আকার: সংখ্যা, গোপন বদলসময়: সংখ্যা, গোপন ইনোড: সংখ্যা, গোপন যন্ত্র: সংখ্যা }
-কাজ ফাইলতথ্য_নতুন() -> ফাইলতথ্য { ফেরত ফাইলতথ্য { ধরন: 0, আকার: 0, বদলসময়: 0, ইনোড: 0, যন্ত্র: 0 }; }
+কাঠামো ফাইলতথ্য { গোপন ধরন: সংখ্যা, গোপন আকার: সংখ্যা, গোপন বদলসময়: সংখ্যা, গোপন ইনোড: সংখ্যা, গোপন যন্ত্র: সংখ্যা, গোপন প্রবেশসময়: সংখ্যা, গোপন অবস্থাবদলসময়: সংখ্যা }
+কাজ ফাইলতথ্য_নতুন() -> ফাইলতথ্য { ফেরত ফাইলতথ্য { ধরন: 0, আকার: 0, বদলসময়: 0, ইনোড: 0, যন্ত্র: 0, প্রবেশসময়: 0, অবস্থাবদলসময়: 0 }; }
 কাজ ফাইল_তথ্য(path: &লেখা, info: &বদলানো ফাইলতথ্য) -> ফলাফল<সংখ্যা, সংখ্যা> {
   অনিরাপদ {
     ধরো r: সংখ্যা = fs_i_stat(লেখাঠিকানা(path), 1, ধারের_ঠিকানা(info));
@@ -467,6 +474,10 @@ fn args_all(names: &mut Vec<String>) -> i64 {
 কাজ ফাইলতথ্য_বদলসময়(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.বদলসময়; }
 কাজ ফাইলতথ্য_ইনোড(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.ইনোড; }
 কাজ ফাইলতথ্য_যন্ত্র(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.যন্ত্র; }
+কাজ ফাইলতথ্য_প্রবেশসময়(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.প্রবেশসময়; }
+কাজ ফাইলতথ্য_অবস্থাবদলসময়(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.অবস্থাবদলসময়; }
+কাজ স্ট্যাট_প্রবেশসময়(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.প্রবেশসময়; }
+কাজ স্ট্যাট_অবস্থাবদলসময়(info: &ফাইলতথ্য) -> সংখ্যা { ফেরত info.অবস্থাবদলসময়; }
 কাজ ফাইলতথ্য_ডির_কি(info: &ফাইলতথ্য) -> বুল { ফেরত (info.ধরন & 61440) == 16384; }
 কাজ ফাইলতথ্য_ফাইল_কি(info: &ফাইলতথ্য) -> বুল { ফেরত (info.ধরন & 61440) == 32768; }
 কাজ ফাইলতথ্য_লিংক_কি(info: &ফাইলতথ্য) -> বুল { ফেরত (info.ধরন & 61440) == 40960; }
@@ -539,7 +550,7 @@ fn args_all(names: &mut Vec<String>) -> i64 {
     মেলাও step { ঠিক(v) => { যদি v { more = 1; } } ভুল(e) => { ধরো closed2: সংখ্যা = ডির_বন্ধ(&বদলানো d); ফেরত ভুল(e); } }
     যদি more == 0 { go = 0; }
     যদি more == 1 {
-      ধরো pushed: সংখ্যা = ভেক্টর_ঢোকাও_ধার(names, &name);
+      ধরো pushed: সংখ্যা = ভেক্টর_ঢোকাও_ধার(names, &বদলানো name);
       ধরো reset: সংখ্যা = নিজলেখা_শুরু(&বদলানো name);
       count = count + 1;
     }
@@ -634,15 +645,15 @@ fn args_all(names: &mut Vec<String>) -> i64 {
   যতক্ষণ i < total {
     ধরো বদলানো name: নিজলেখা = নিজলেখা_নতুন();
     ধরো copied: বুল = যুক্তি_নকল(i, &বদলানো name);
-    ধরো pushed: সংখ্যা = ভেক্টর_ঢোকাও_ধার(names, &name);
+    ধরো pushed: সংখ্যা = ভেক্টর_ঢোকাও_ধার(names, &বদলানো name);
     ধরো reset: সংখ্যা = নিজলেখা_শুরু(&বদলানো name);
     i = i + 1;
   }
   ফেরত total;
 }
 
-kathamo failtottho { gopon dhoron: songkhya, gopon akar: songkhya, gopon bodolsomoy: songkhya, gopon inode: songkhya, gopon jontro: songkhya }
-kaj failtottho_notun() -> failtottho { ferot failtottho { dhoron: 0, akar: 0, bodolsomoy: 0, inode: 0, jontro: 0 }; }
+kathamo failtottho { gopon dhoron: songkhya, gopon akar: songkhya, gopon bodolsomoy: songkhya, gopon inode: songkhya, gopon jontro: songkhya, gopon probeshsomoy: songkhya, gopon obosthabodolsomoy: songkhya }
+kaj failtottho_notun() -> failtottho { ferot failtottho { dhoron: 0, akar: 0, bodolsomoy: 0, inode: 0, jontro: 0, probeshsomoy: 0, obosthabodolsomoy: 0 }; }
 kaj fail_tottho(path: &lekha, info: &bodlano failtottho) -> folafol<songkhya, songkhya> {
   onirapod {
     dhoro r: songkhya = fs_i_stat(lekha_thikana(path), 1, dhar_thikana(info));
@@ -662,6 +673,10 @@ kaj failtottho_akar(info: &failtottho) -> songkhya { ferot info.akar; }
 kaj failtottho_bodolsomoy(info: &failtottho) -> songkhya { ferot info.bodolsomoy; }
 kaj failtottho_inode(info: &failtottho) -> songkhya { ferot info.inode; }
 kaj failtottho_jontro(info: &failtottho) -> songkhya { ferot info.jontro; }
+kaj failtottho_probeshsomoy(info: &failtottho) -> songkhya { ferot info.probeshsomoy; }
+kaj failtottho_obosthabodolsomoy(info: &failtottho) -> songkhya { ferot info.obosthabodolsomoy; }
+kaj stat_probeshsomoy(info: &failtottho) -> songkhya { ferot info.probeshsomoy; }
+kaj stat_obosthabodolsomoy(info: &failtottho) -> songkhya { ferot info.obosthabodolsomoy; }
 kaj failtottho_dir_ki(info: &failtottho) -> bul { ferot (info.dhoron & 61440) == 16384; }
 kaj failtottho_fail_ki(info: &failtottho) -> bul { ferot (info.dhoron & 61440) == 32768; }
 kaj failtottho_link_ki(info: &failtottho) -> bul { ferot (info.dhoron & 61440) == 40960; }
@@ -734,7 +749,7 @@ kaj dir_talika(path: &lekha, names: &bodlano vektor<nijlekha>) -> folafol<songkh
     milao step { thik(v) => { jodi v { more = 1; } } bhul(e) => { dhoro closed2: songkhya = dir_bondho(&bodlano d); ferot bhul(e); } }
     jodi more == 0 { go = 0; }
     jodi more == 1 {
-      dhoro pushed: songkhya = vektor_dhokao_dhar(names, &name);
+      dhoro pushed: songkhya = vektor_dhokao_dhar(names, &bodlano name);
       dhoro reset: songkhya = nijlekha_shuru(&bodlano name);
       count = count + 1;
     }
@@ -829,7 +844,7 @@ kaj juktisomuho_sob(names: &bodlano vektor<nijlekha>) -> songkhya {
   jotokkhon i < total {
     dhoro bodlano name: nijlekha = nijlekha_notun();
     dhoro copied: bul = jukti_nokol(i, &bodlano name);
-    dhoro pushed: songkhya = vektor_dhokao_dhar(names, &name);
+    dhoro pushed: songkhya = vektor_dhokao_dhar(names, &bodlano name);
     dhoro reset: songkhya = nijlekha_shuru(&bodlano name);
     i = i + 1;
   }

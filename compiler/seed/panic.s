@@ -206,10 +206,86 @@ emit_drop_call: # rdi fn idx; receiver already in %rdi at runtime
     imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax
     mov 8(%rax),%rdx; mov (%rax),%rax; call emitfnlabel
     lea s_nl(%rip),%rsi; call emits; jmp emit_xmm_restore
-emit_drop_rec_slot: # rdi word0 slot rsi aux; own drop, then fields decl order
+
+emit_drop_elems: # rdi mode(0 slot,1 ptr) rsi arg rdx aux; CL25 Vec/Map elems
+    push %rbp; mov %rsp,%rbp; sub $96,%rsp
+    mov %rdi,-8(%rbp); mov %rsi,-16(%rbp); mov %rdx,-24(%rbp)
+    xor %edi,%edi; mov -24(%rbp),%rsi; call lang_decl_kind
+    mov %rax,-32(%rbp); cmp $8,%rax; je 1f; cmp $9,%rax; jne 99f
+1:  xor %edx,%edx; cmpq $9,-32(%rbp); jne 2f; mov $1,%rdx
+2:  mov -24(%rbp),%rdi; xor %esi,%esi; call lang_decl_arg
+    mov %rdx,-40(%rbp); cmp $6,%rax; jne 99f
+    mov -40(%rbp),%rdi; call droppable_aux; test %rax,%rax; jz 99f
+    mov $6,%rax; mov -40(%rbp),%rdi; call type_size; imul $8,%rax
+    mov %rax,-48(%rbp)
+    incq labelctr(%rip); mov labelctr(%rip),%rax; mov %rax,-56(%rbp)
+    movq $1,temp_used(%rip)
+    cmpq $9,-32(%rbp); je 10f
+    lea s_cl25_vec_push(%rip),%rsi; call emits; jmp 11f
+10: lea s_cl25_map_push(%rip),%rsi; call emits
+11: cmpq $0,-8(%rbp); jne 12f
+    lea s_cl25_lea_minus_rcx(%rip),%rsi; call emits
+    mov -16(%rbp),%rax; inc %rax; imul $8,%rax; call emitnum
+    lea s_cl25_rbp_rcx(%rip),%rsi; call emits; jmp 13f
+12: lea s_cl25_mov_sp_rcx(%rip),%rsi; call emits
+    mov drop_stack_off(%rip),%rax
+    cmpq $9,-32(%rbp); je 121f; add $32,%rax; jmp 122f
+121: add $48,%rax
+122: call emitnum
+    lea s_cl25_rsp_rcx(%rip),%rsi; call emits
+    cmpq $0,-16(%rbp); je 13f
+    lea s_cl25_lea_rcx(%rip),%rsi; call emits
+    mov -16(%rbp),%rax; imul $8,%rax; call emitnum
+    lea s_cl25_rcx_rcx(%rip),%rsi; call emits
+13: cmpq $9,-32(%rbp); je 14f
+    lea s_cl25_vec_load(%rip),%rsi; call emits; jmp 15f
+14: lea s_cl25_map_load(%rip),%rsi; call emits
+15: mov -56(%rbp),%rax; lea s_cl25_L(%rip),%rsi; call emitlabel
+    lea s_cl25_colon(%rip),%rsi; call emits
+    cmpq $9,-32(%rbp); je 16f
+    lea s_cl25_vec_cmp(%rip),%rsi; call emits; jmp 17f
+16: lea s_cl25_map_cmp(%rip),%rsi; call emits
+17: mov -56(%rbp),%rax; call emitnum
+    lea s_cl25_nl(%rip),%rsi; call emits
+    cmpq $9,-32(%rbp); jne 18f
+    lea s_cl25_map_state(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; call emitnum
+    lea s_cl25_nl(%rip),%rsi; call emits
+18: cmpq $9,-32(%rbp); je 19f
+    lea s_cl25_vec_idx(%rip),%rsi; call emits; jmp 20f
+19: lea s_cl25_map_idx(%rip),%rsi; call emits
+20: mov -48(%rbp),%rax; call emitnum
+    cmpq $9,-32(%rbp); je 21f
+    lea s_cl25_rcx_rdi(%rip),%rsi; call emits; jmp 22f
+21: lea s_cl25_rcx_rdi_map(%rip),%rsi; call emits
+22: lea s_cl25_push_rdi(%rip),%rsi; call emits
+    mov drop_stack_off(%rip),%rax; mov %rax,-64(%rbp)
+    movq $0,drop_stack_off(%rip)
+    xor %edi,%edi; mov -40(%rbp),%rsi; call emit_drop_rec_ptr
+    mov -64(%rbp),%rax; mov %rax,drop_stack_off(%rip)
+    lea s_cl25_pop_rcx(%rip),%rsi; call emits
+    cmpq $9,-32(%rbp); je 23f
+    lea s_cl25_vec_next(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; call emitnum
+    lea s_cl25_nl(%rip),%rsi; call emits; jmp 24f
+23: lea s_cl25_map_next_label(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; call emitnum
+    lea s_cl25_colon(%rip),%rsi; call emits
+    lea s_cl25_map_next(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; call emitnum
+    lea s_cl25_nl(%rip),%rsi; call emits
+24: lea s_cl25_end_label(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; call emitnum
+    lea s_cl25_colon(%rip),%rsi; call emits
+    cmpq $9,-32(%rbp); je 25f
+    lea s_cl25_vec_pop(%rip),%rsi; call emits; jmp 99f
+25: lea s_cl25_map_pop(%rip),%rsi; call emits
+99: leave; ret
+emit_drop_rec_slot: # rdi word0 slot rsi aux; elems, own drop, then fields
     push %rbp; mov %rsp,%rbp; sub $96,%rsp; push %rbx
     mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
-    mov %rsi,%rdi; call find_drop_method; cmp $0,%rax; jl 1f
+    xor %edi,%edi; mov -8(%rbp),%rsi; mov -16(%rbp),%rdx; call emit_drop_elems
+    mov -16(%rbp),%rdi; call find_drop_method; cmp $0,%rax; jl 1f
     mov %rax,-24(%rbp)
     lea s_lea_minus(%rip),%rsi; call emits
     mov -8(%rbp),%rax; inc %rax; imul $8,%rax; call emitnum
@@ -237,7 +313,8 @@ emit_drop_at_slot: # rdi word0 slot rsi aux; preserves rax/rdx/r10/r11
 emit_drop_rec_ptr: # rdi off words rsi aux; base ptr at drop_stack_off(%rsp)
     push %rbp; mov %rsp,%rbp; sub $96,%rsp; push %rbx
     mov %rdi,-8(%rbp); mov %rsi,-16(%rbp)
-    mov %rsi,%rdi; call find_drop_method; cmp $0,%rax; jl 1f
+    mov $1,%rdi; mov -8(%rbp),%rsi; mov -16(%rbp),%rdx; call emit_drop_elems
+    mov -16(%rbp),%rdi; call find_drop_method; cmp $0,%rax; jl 1f
     mov %rax,-24(%rbp)
     lea s_mov_sp(%rip),%rsi; call emits
     mov drop_stack_off(%rip),%rax; call emitnum
@@ -693,7 +770,7 @@ count_param_word: # rax param type -> param_words += 1 (2 for &str/dyn)
     cmp $8,%rax; je 2f; cmp $21,%rax; je 2f; cmp $22,%rax; je 2f
     cmp $23,%rax; je 2f; cmp $24,%rax; je 2f; cmp $25,%rax; jne 1f
 2:  incq param_words(%rip)
-1:  cmpq $6,param_words(%rip); ja die_params; ret
+1:  cmpq $12,param_words(%rip); ja die_params; ret
 
 acc_proven: # rdi op -> rax 1 if trip-count bound proves accumulator add safe
     push %rbp; mov %rsp,%rbp; sub $96,%rsp

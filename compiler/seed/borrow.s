@@ -2050,7 +2050,7 @@ droppable_aux: # rdi struct aux -> rax 1/0 (Drop impl or droppable field)
     mov -8(%rbp),%rdi; call has_drop_impl; test %rax,%rax; jnz 8f
     mov -8(%rbp),%rax; call struct_entry; mov %rax,-16(%rbp); xor %rbx,%rbx
 1:  mov -16(%rbp),%rax; cmp 16(%rax),%rbx; jae 9f
-    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx; cmp $8,%rbx; jb .Lcl26m101; add $232,%rcx; .Lcl26m101:
     cmpq $6,16(%rcx); jne 2f
     mov 24(%rcx),%rdi; push %rbx; call droppable_aux; pop %rbx
     test %rax,%rax; jnz 8f
@@ -2196,7 +2196,7 @@ lang_type_auto:
     mov -32(%rbp),%rcx; inc %rcx; call lang_type_auto; jmp 99f
 62: mov -16(%rbp),%rax; call struct_entry; mov %rax,-48(%rbp); xor %rbx,%rbx
 621: mov -48(%rbp),%rax; cmp 16(%rax),%rbx; jae 91f
-    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx; cmp $8,%rbx; jb .Lcl26m102; add $232,%rcx; .Lcl26m102:
     cmpq $0,16(%rcx); je 622f
     mov 16(%rcx),%rdi; mov 24(%rcx),%rsi; mov -24(%rbp),%rdx
     mov -32(%rbp),%rcx; inc %rcx
@@ -2206,7 +2206,7 @@ lang_type_auto:
 70: cmpq $7,-8(%rbp); jne 90f
     mov -16(%rbp),%rax; call enum_entry; mov %rax,-48(%rbp); xor %rbx,%rbx
 701: mov -48(%rbp),%rax; cmp 16(%rax),%rbx; jae 91f
-    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx; cmp $8,%rbx; jb .Lcl26m103; add $232,%rcx; .Lcl26m103:
     cmpq $0,16(%rcx); je 702f
     mov 16(%rcx),%rdi; mov 24(%rcx),%rsi; mov -24(%rbp),%rdx
     mov -32(%rbp),%rcx; inc %rcx
@@ -2255,7 +2255,7 @@ lang_decl_variance:
     cmpq $9,-48(%rbp); je 91f
 4:  movq $0,-56(%rbp); xor %rbx,%rbx
 41: mov -40(%rbp),%rax; cmp 16(%rax),%rbx; jae 42f
-    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx; cmp $8,%rbx; jb .Lcl26m104; add $232,%rcx; .Lcl26m104:
     cmpq $0,16(%rcx); je 411f
     mov 16(%rcx),%rdi; mov 24(%rcx),%rsi; mov -24(%rbp),%rdx
     mov -32(%rbp),%rcx; inc %rcx
@@ -2479,7 +2479,7 @@ lang_dc_begin:
 1:  cmpq $7,-24(%rbp); jne 3f
     mov -32(%rbp),%rax; call enum_entry; mov %rax,-48(%rbp); xor %rbx,%rbx
 11: mov -48(%rbp),%rax; cmp 16(%rax),%rbx; jae 3f
-    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx; cmp $8,%rbx; jb .Lcl26m105; add $232,%rcx; .Lcl26m105:
     cmpq $6,16(%rcx); jne 12f
     mov 24(%rcx),%rdi; push %rbx; call droppable_aux; pop %rbx
     test %rax,%rax; jz 12f; movq $1,-40(%rbp)

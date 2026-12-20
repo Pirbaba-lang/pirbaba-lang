@@ -1,7 +1,13 @@
 use alloc;
 // Pirbaba std: generic Map<K,V>, open-addressing hash, tombstone remove
 // (EN/BN/Banglish 1:1:1). K=i64/bool; V=i64/bool via put/get, struct V
-// via put_ref/get_ref.
+// via put_ref/get_ref. CL25 move semantics: put_ref takes &mut V and
+// MOVES it in (source zeroed; allocation failure leaves it intact;
+// overwriting drops the old value). get_ref MOVES the value out into
+// dst (dst's old value dropped first; dst must hold a valid, possibly
+// empty, V) and removes the entry. The Map owns its values: remove,
+// clear, free and scope-exit Drop drop each live value exactly once.
+// map_init is for a fresh Map only.
 
 struct Map<K, V> { priv keys: i64, priv vals: i64, priv n: i64, priv cap: i64 }
 fn map_new<K, V>() -> Map<K, V> { return Map { keys: 0, vals: 0, n: 0, cap: 0 }; }
@@ -101,7 +107,19 @@ inline fn map_put<K, V>(m: &mut Map<K, V>, k: K, v: V) -> bool {
   }
   return false;
 }
-fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &V) -> bool {
+unsafe fn map_i_zero<V>(x: &mut V) -> i64 {
+  let w: i64 = type_words::<V>();
+  let mut i: i64 = 0;
+  while i < w { store64(ref_addr(x), i, 0); i = i + 1; }
+  return 0;
+}
+unsafe fn map_i_zero_at<V>(ptr: i64) -> i64 {
+  let w: i64 = type_words::<V>();
+  let mut i: i64 = 0;
+  while i < w { store64(ptr, i, 0); i = i + 1; }
+  return 0;
+}
+fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &mut V) -> bool {
   if m.cap == 0 { if map_grow(m) == false { return false; } }
   if m.n >= m.cap - m.cap / 4 { if map_grow(m) == false { return false; } }
   let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
@@ -110,7 +128,12 @@ fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &V) -> bool {
     while true {
       let state: i64 = load64(m.keys, i * 2 + 1);
       if state == 1 {
-        if load64(m.keys, i * 2) == cast::<i64>(k) { let c: i64 = memcpy(m.vals + i * type_words::<V>() * 8, ref_addr(v), type_words::<V>() * 8); return true; }
+        if load64(m.keys, i * 2) == cast::<i64>(k) {
+          let d: i64 = drop_in_place::<V>(m.vals + i * type_words::<V>() * 8);
+          let c: i64 = memcpy(m.vals + i * type_words::<V>() * 8, ref_addr(v), type_words::<V>() * 8);
+          let z: i64 = map_i_zero(v);
+          return true;
+        }
       }
       if state == 2 { if tomb < 0 { tomb = i; } }
       if state == 0 {
@@ -119,6 +142,7 @@ fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &V) -> bool {
         store64(m.keys, slot * 2, cast::<i64>(k));
         store64(m.keys, slot * 2 + 1, 1);
         let c: i64 = memcpy(m.vals + slot * type_words::<V>() * 8, ref_addr(v), type_words::<V>() * 8);
+        let z: i64 = map_i_zero(v);
         m.n = m.n + 1;
         return true;
       }
@@ -128,7 +152,7 @@ fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &V) -> bool {
   }
   return false;
 }
-fn map_get_ref<K, V>(m: &Map<K, V>, k: K, dst: &mut V) -> bool {
+fn map_get_ref<K, V>(m: &mut Map<K, V>, k: K, dst: &mut V) -> bool {
   if m.cap == 0 { return false; }
   let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
   let mut tries: i64 = 0;
@@ -137,7 +161,14 @@ fn map_get_ref<K, V>(m: &Map<K, V>, k: K, dst: &mut V) -> bool {
       let state: i64 = load64(m.keys, i * 2 + 1);
       if state == 0 { return false; }
       if state == 1 {
-        if load64(m.keys, i * 2) == cast::<i64>(k) { let c: i64 = memcpy(ref_addr(dst), m.vals + i * type_words::<V>() * 8, type_words::<V>() * 8); return true; }
+        if load64(m.keys, i * 2) == cast::<i64>(k) {
+          let d: i64 = drop_in_place::<V>(ref_addr(dst));
+          let c: i64 = memcpy(ref_addr(dst), m.vals + i * type_words::<V>() * 8, type_words::<V>() * 8);
+          let z: i64 = map_i_zero_at::<V>(m.vals + i * type_words::<V>() * 8);
+          store64(m.keys, i * 2 + 1, 2);
+          m.n = m.n - 1;
+          return true;
+        }
       }
       i = i + 1;
       if i == m.cap { i = 0; }
@@ -156,6 +187,8 @@ fn map_remove<K, V>(m: &mut Map<K, V>, k: K) -> bool {
       if state == 0 { return false; }
       if state == 1 {
         if load64(m.keys, i * 2) == cast::<i64>(k) {
+          let d: i64 = drop_in_place::<V>(m.vals + i * type_words::<V>() * 8);
+          let z: i64 = map_i_zero_at::<V>(m.vals + i * type_words::<V>() * 8);
           store64(m.keys, i * 2 + 1, 2);
           m.n = m.n - 1;
           return true;
@@ -168,9 +201,31 @@ fn map_remove<K, V>(m: &mut Map<K, V>, k: K) -> bool {
   }
   return false;
 }
-fn map_free<K, V>(m: &mut Map<K, V>) -> i64 { let a: i64 = std_free(m.keys); let b: i64 = std_free(m.vals); m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0; return a + b; }
+fn map_clear<K, V>(m: &mut Map<K, V>) -> i64 {
+  unsafe {
+    let mut i: i64 = 0;
+    while i < m.cap {
+      if load64(m.keys, i * 2 + 1) == 1 {
+        let d: i64 = drop_in_place::<V>(m.vals + i * type_words::<V>() * 8);
+        let z: i64 = map_i_zero_at::<V>(m.vals + i * type_words::<V>() * 8);
+        store64(m.keys, i * 2 + 1, 0);
+      }
+      i = i + 1;
+    }
+  }
+  m.n = 0;
+  return 0;
+}
+fn map_free<K, V>(m: &mut Map<K, V>) -> i64 {
+  let c: i64 = map_clear(m);
+  let a: i64 = std_free(m.keys);
+  let b: i64 = std_free(m.vals);
+  m.keys = 0; m.vals = 0; m.n = 0; m.cap = 0;
+  return a + b;
+}
 
-// Drop: keys/vals buffers freed at scope exit (template impl).
+// Drop: live values dropped by the compiler (CL25, per instantiation),
+// then this template impl frees the keys/vals buffers at scope exit.
 impl Drop for Map {
   fn drop(&mut self) -> i64 { let a: i64 = std_free(self.keys); let b: i64 = std_free(self.vals); self.keys = 0; self.vals = 0; self.n = 0; self.cap = 0; return a + b; }
 }
@@ -271,7 +326,19 @@ impl Drop for Map {
   }
   ফেরত মিথ্যা;
 }
-কাজ মানচিত্র_রাখো_ধার<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, v: &V) -> বুল {
+অনিরাপদ কাজ মানচিত্র_ভিতর_শূন্য<V>(x: &বদলানো V) -> সংখ্যা {
+  ধরো w: সংখ্যা = প্রকার_শব্দ::<V>();
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < w { লেখো৬৪(ধারের_ঠিকানা(x), i, 0); i = i + 1; }
+  ফেরত 0;
+}
+অনিরাপদ কাজ মানচিত্র_ভিতর_শূন্য_ঠিকানায়<V>(ptr: সংখ্যা) -> সংখ্যা {
+  ধরো w: সংখ্যা = প্রকার_শব্দ::<V>();
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < w { লেখো৬৪(ptr, i, 0); i = i + 1; }
+  ফেরত 0;
+}
+কাজ মানচিত্র_রাখো_ধার<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, v: &বদলানো V) -> বুল {
   যদি m.ধারণ == 0 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
   যদি m.পরিমাণ >= m.ধারণ - m.ধারণ / 4 { যদি map_grow_bn(m) == মিথ্যা { ফেরত মিথ্যা; } }
   ধরো বদলানো i: সংখ্যা = map_hash_bn(রূপান্তর::<সংখ্যা>(k), m.ধারণ);
@@ -280,7 +347,12 @@ impl Drop for Map {
     যতক্ষণ সত্য {
       ধরো state: সংখ্যা = পড়ো৬৪(m.চাবি, i * 2 + 1);
       যদি state == 1 {
-        যদি পড়ো৬৪(m.চাবি, i * 2) == রূপান্তর::<সংখ্যা>(k) { ধরো c: সংখ্যা = মেমকপি(m.মান + i * প্রকার_শব্দ::<V>() * 8, ধারের_ঠিকানা(v), প্রকার_শব্দ::<V>() * 8); ফেরত সত্য; }
+        যদি পড়ো৬৪(m.চাবি, i * 2) == রূপান্তর::<সংখ্যা>(k) {
+          ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<V>(m.মান + i * প্রকার_শব্দ::<V>() * 8);
+          ধরো c: সংখ্যা = মেমকপি(m.মান + i * প্রকার_শব্দ::<V>() * 8, ধারের_ঠিকানা(v), প্রকার_শব্দ::<V>() * 8);
+          ধরো z: সংখ্যা = মানচিত্র_ভিতর_শূন্য(v);
+          ফেরত সত্য;
+        }
       }
       যদি state == 2 { যদি tomb < 0 { tomb = i; } }
       যদি state == 0 {
@@ -289,6 +361,7 @@ impl Drop for Map {
         লেখো৬৪(m.চাবি, slot * 2, রূপান্তর::<সংখ্যা>(k));
         লেখো৬৪(m.চাবি, slot * 2 + 1, 1);
         ধরো c: সংখ্যা = মেমকপি(m.মান + slot * প্রকার_শব্দ::<V>() * 8, ধারের_ঠিকানা(v), প্রকার_শব্দ::<V>() * 8);
+        ধরো z: সংখ্যা = মানচিত্র_ভিতর_শূন্য(v);
         m.পরিমাণ = m.পরিমাণ + 1;
         ফেরত সত্য;
       }
@@ -298,7 +371,7 @@ impl Drop for Map {
   }
   ফেরত মিথ্যা;
 }
-কাজ মানচিত্র_নাও_ধার<K, V>(m: &মানচিত্র<K, V>, k: K, dst: &বদলানো V) -> বুল {
+কাজ মানচিত্র_নাও_ধার<K, V>(m: &বদলানো মানচিত্র<K, V>, k: K, dst: &বদলানো V) -> বুল {
   যদি m.ধারণ == 0 { ফেরত মিথ্যা; }
   ধরো বদলানো i: সংখ্যা = map_hash_bn(রূপান্তর::<সংখ্যা>(k), m.ধারণ);
   ধরো বদলানো tries: সংখ্যা = 0;
@@ -307,7 +380,14 @@ impl Drop for Map {
       ধরো state: সংখ্যা = পড়ো৬৪(m.চাবি, i * 2 + 1);
       যদি state == 0 { ফেরত মিথ্যা; }
       যদি state == 1 {
-        যদি পড়ো৬৪(m.চাবি, i * 2) == রূপান্তর::<সংখ্যা>(k) { ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), m.মান + i * প্রকার_শব্দ::<V>() * 8, প্রকার_শব্দ::<V>() * 8); ফেরত সত্য; }
+        যদি পড়ো৬৪(m.চাবি, i * 2) == রূপান্তর::<সংখ্যা>(k) {
+          ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<V>(ধারের_ঠিকানা(dst));
+          ধরো c: সংখ্যা = মেমকপি(ধারের_ঠিকানা(dst), m.মান + i * প্রকার_শব্দ::<V>() * 8, প্রকার_শব্দ::<V>() * 8);
+          ধরো z: সংখ্যা = মানচিত্র_ভিতর_শূন্য_ঠিকানায়::<V>(m.মান + i * প্রকার_শব্দ::<V>() * 8);
+          লেখো৬৪(m.চাবি, i * 2 + 1, 2);
+          m.পরিমাণ = m.পরিমাণ - 1;
+          ফেরত সত্য;
+        }
       }
       i = i + 1;
       যদি i == m.ধারণ { i = 0; }
@@ -326,6 +406,8 @@ impl Drop for Map {
       যদি state == 0 { ফেরত মিথ্যা; }
       যদি state == 1 {
         যদি পড়ো৬৪(m.চাবি, i * 2) == রূপান্তর::<সংখ্যা>(k) {
+          ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<V>(m.মান + i * প্রকার_শব্দ::<V>() * 8);
+          ধরো z: সংখ্যা = মানচিত্র_ভিতর_শূন্য_ঠিকানায়::<V>(m.মান + i * প্রকার_শব্দ::<V>() * 8);
           লেখো৬৪(m.চাবি, i * 2 + 1, 2);
           m.পরিমাণ = m.পরিমাণ - 1;
           ফেরত সত্য;
@@ -338,9 +420,30 @@ impl Drop for Map {
   }
   ফেরত মিথ্যা;
 }
-কাজ মানচিত্র_মুক্ত<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(m.চাবি); ধরো b: সংখ্যা = মুক্ত(m.মান); m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0; ফেরত a + b; }
+কাজ মানচিত্র_খালি<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা {
+  অনিরাপদ {
+    ধরো বদলানো i: সংখ্যা = 0;
+    যতক্ষণ i < m.ধারণ {
+      যদি পড়ো৬৪(m.চাবি, i * 2 + 1) == 1 {
+        ধরো d: সংখ্যা = জায়গায়_ফেলে_দাও::<V>(m.মান + i * প্রকার_শব্দ::<V>() * 8);
+        ধরো z: সংখ্যা = মানচিত্র_ভিতর_শূন্য_ঠিকানায়::<V>(m.মান + i * প্রকার_শব্দ::<V>() * 8);
+        লেখো৬৪(m.চাবি, i * 2 + 1, 0);
+      }
+      i = i + 1;
+    }
+  }
+  m.পরিমাণ = 0;
+  ফেরত 0;
+}
+কাজ মানচিত্র_মুক্ত<K, V>(m: &বদলানো মানচিত্র<K, V>) -> সংখ্যা {
+  ধরো c: সংখ্যা = মানচিত্র_খালি(m);
+  ধরো a: সংখ্যা = মুক্ত(m.চাবি);
+  ধরো b: সংখ্যা = মুক্ত(m.মান);
+  m.চাবি = 0; m.মান = 0; m.পরিমাণ = 0; m.ধারণ = 0;
+  ফেরত a + b;
+}
 
-// ফেলেদাও: scope শেষে চাবি/মান buffer মুক্ত।
+// ফেলেদাও: জীবিত মান compiler ফেলে (CL25), তারপর buffer মুক্ত।
 বাস্তবায়ন ফেলেদাও জন্য মানচিত্র {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো a: সংখ্যা = মুক্ত(আমি.চাবি); ধরো b: সংখ্যা = মুক্ত(আমি.মান); আমি.চাবি = 0; আমি.মান = 0; আমি.পরিমাণ = 0; আমি.ধারণ = 0; ফেরত a + b; }
 }
@@ -441,7 +544,19 @@ shorashori kaj manchitro_rakho<K, V>(m: &bodlano manchitro<K, V>, k: K, v: V) ->
   }
   ferot mittha;
 }
-kaj manchitro_rakho_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, v: &V) -> bul {
+onirapod kaj manchitro_bhitor_shunno<V>(x: &bodlano V) -> songkhya {
+  dhoro w: songkhya = prokar_shobdo::<V>();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < w { lekho64(dhar_thikana(x), i, 0); i = i + 1; }
+  ferot 0;
+}
+onirapod kaj manchitro_bhitor_shunno_thikanay<V>(ptr: songkhya) -> songkhya {
+  dhoro w: songkhya = prokar_shobdo::<V>();
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < w { lekho64(ptr, i, 0); i = i + 1; }
+  ferot 0;
+}
+kaj manchitro_rakho_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, v: &bodlano V) -> bul {
   jodi m.dharon == 0 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
   jodi m.poriman >= m.dharon - m.dharon / 4 { jodi map_grow_bl(m) == mittha { ferot mittha; } }
   dhoro bodlano i: songkhya = map_hash_bl(rupantor::<songkhya>(k), m.dharon);
@@ -450,7 +565,12 @@ kaj manchitro_rakho_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, v: &V) -> bul 
     jotokkhon sotto {
       dhoro state: songkhya = poro64(m.chabi, i * 2 + 1);
       jodi state == 1 {
-        jodi poro64(m.chabi, i * 2) == rupantor::<songkhya>(k) { dhoro c: songkhya = memkopi(m.man + i * prokar_shobdo::<V>() * 8, dhar_thikana(v), prokar_shobdo::<V>() * 8); ferot sotto; }
+        jodi poro64(m.chabi, i * 2) == rupantor::<songkhya>(k) {
+          dhoro d: songkhya = jaygay_fele_dao::<V>(m.man + i * prokar_shobdo::<V>() * 8);
+          dhoro c: songkhya = memkopi(m.man + i * prokar_shobdo::<V>() * 8, dhar_thikana(v), prokar_shobdo::<V>() * 8);
+          dhoro z: songkhya = manchitro_bhitor_shunno(v);
+          ferot sotto;
+        }
       }
       jodi state == 2 { jodi tomb < 0 { tomb = i; } }
       jodi state == 0 {
@@ -459,6 +579,7 @@ kaj manchitro_rakho_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, v: &V) -> bul 
         lekho64(m.chabi, slot * 2, rupantor::<songkhya>(k));
         lekho64(m.chabi, slot * 2 + 1, 1);
         dhoro c: songkhya = memkopi(m.man + slot * prokar_shobdo::<V>() * 8, dhar_thikana(v), prokar_shobdo::<V>() * 8);
+        dhoro z: songkhya = manchitro_bhitor_shunno(v);
         m.poriman = m.poriman + 1;
         ferot sotto;
       }
@@ -468,7 +589,7 @@ kaj manchitro_rakho_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, v: &V) -> bul 
   }
   ferot mittha;
 }
-kaj manchitro_nao_dhar<K, V>(m: &manchitro<K, V>, k: K, dst: &bodlano V) -> bul {
+kaj manchitro_nao_dhar<K, V>(m: &bodlano manchitro<K, V>, k: K, dst: &bodlano V) -> bul {
   jodi m.dharon == 0 { ferot mittha; }
   dhoro bodlano i: songkhya = map_hash_bl(rupantor::<songkhya>(k), m.dharon);
   dhoro bodlano tries: songkhya = 0;
@@ -477,7 +598,14 @@ kaj manchitro_nao_dhar<K, V>(m: &manchitro<K, V>, k: K, dst: &bodlano V) -> bul 
       dhoro state: songkhya = poro64(m.chabi, i * 2 + 1);
       jodi state == 0 { ferot mittha; }
       jodi state == 1 {
-        jodi poro64(m.chabi, i * 2) == rupantor::<songkhya>(k) { dhoro c: songkhya = memkopi(dhar_thikana(dst), m.man + i * prokar_shobdo::<V>() * 8, prokar_shobdo::<V>() * 8); ferot sotto; }
+        jodi poro64(m.chabi, i * 2) == rupantor::<songkhya>(k) {
+          dhoro d: songkhya = jaygay_fele_dao::<V>(dhar_thikana(dst));
+          dhoro c: songkhya = memkopi(dhar_thikana(dst), m.man + i * prokar_shobdo::<V>() * 8, prokar_shobdo::<V>() * 8);
+          dhoro z: songkhya = manchitro_bhitor_shunno_thikanay::<V>(m.man + i * prokar_shobdo::<V>() * 8);
+          lekho64(m.chabi, i * 2 + 1, 2);
+          m.poriman = m.poriman - 1;
+          ferot sotto;
+        }
       }
       i = i + 1;
       jodi i == m.dharon { i = 0; }
@@ -496,6 +624,8 @@ kaj manchitro_sorao<K, V>(m: &bodlano manchitro<K, V>, k: K) -> bul {
       jodi state == 0 { ferot mittha; }
       jodi state == 1 {
         jodi poro64(m.chabi, i * 2) == rupantor::<songkhya>(k) {
+          dhoro d: songkhya = jaygay_fele_dao::<V>(m.man + i * prokar_shobdo::<V>() * 8);
+          dhoro z: songkhya = manchitro_bhitor_shunno_thikanay::<V>(m.man + i * prokar_shobdo::<V>() * 8);
           lekho64(m.chabi, i * 2 + 1, 2);
           m.poriman = m.poriman - 1;
           ferot sotto;
@@ -508,9 +638,30 @@ kaj manchitro_sorao<K, V>(m: &bodlano manchitro<K, V>, k: K) -> bul {
   }
   ferot mittha;
 }
-kaj manchitro_mukto<K, V>(m: &bodlano manchitro<K, V>) -> songkhya { dhoro a: songkhya = mukto(m.chabi); dhoro b: songkhya = mukto(m.man); m.chabi = 0; m.man = 0; m.poriman = 0; m.dharon = 0; ferot a + b; }
+kaj manchitro_khali<K, V>(m: &bodlano manchitro<K, V>) -> songkhya {
+  onirapod {
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < m.dharon {
+      jodi poro64(m.chabi, i * 2 + 1) == 1 {
+        dhoro d: songkhya = jaygay_fele_dao::<V>(m.man + i * prokar_shobdo::<V>() * 8);
+        dhoro z: songkhya = manchitro_bhitor_shunno_thikanay::<V>(m.man + i * prokar_shobdo::<V>() * 8);
+        lekho64(m.chabi, i * 2 + 1, 0);
+      }
+      i = i + 1;
+    }
+  }
+  m.poriman = 0;
+  ferot 0;
+}
+kaj manchitro_mukto<K, V>(m: &bodlano manchitro<K, V>) -> songkhya {
+  dhoro c: songkhya = manchitro_khali(m);
+  dhoro a: songkhya = mukto(m.chabi);
+  dhoro b: songkhya = mukto(m.man);
+  m.chabi = 0; m.man = 0; m.poriman = 0; m.dharon = 0;
+  ferot a + b;
+}
 
-// FeleDao: scope sheshe chabi/man buffer mukto.
+// FeleDao: jibito man compiler fele (CL25), tarpor buffer mukto.
 bastobayon FeleDao jonno manchitro {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro a: songkhya = mukto(ami.chabi); dhoro b: songkhya = mukto(ami.man); ami.chabi = 0; ami.man = 0; ami.poriman = 0; ami.dharon = 0; ferot a + b; }
 }

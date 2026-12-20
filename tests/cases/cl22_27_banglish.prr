@@ -1,0 +1,147 @@
+// CL22-27: owned Result payload, nested field borrow, string view +
+// file_write_bytes, Vec/Map move semantics + element drop exactly
+// once, 32-field struct / >8-variant enum, scalar &mut out-param.
+byabohar std;
+kathamo Guard { id: songkhya }
+bastobayon FeleDao jonno Guard {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod {
+      dhoro c: songkhya = runtime_ghor(7);
+      lekho64(c, 0, poro64(c, 0) * 10 + ami.id);
+    }
+    ferot 0;
+  }
+}
+kaj seq() -> songkhya { onirapod { ferot poro64(runtime_ghor(7), 0); } }
+kaj reset() -> songkhya { onirapod { lekho64(runtime_ghor(7), 0, 0); } ferot 0; }
+kathamo Args { name: nijlekha, n: songkhya }
+kaj make_args(ok: bul) -> folafol<Args, songkhya> {
+  jodi ok == mittha { ferot bhul(7); }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro a: bul = lekha_jog(&bodlano s, "hello-cl22");
+  ferot thik(Args { name: s, n: 5 });
+}
+kathamo Inner { name: nijlekha, x: songkhya }
+kathamo Outer { inner: Inner, tag: songkhya }
+kaj bump(o: &bodlano Outer) -> songkhya {
+  dhoro a: bul = lekha_jog(&bodlano o.inner.name, "!");
+  o.inner.x = o.inner.x + 1;
+  ferot nijlekha_doirgho(&o.inner.name);
+}
+kathamo Wide { f0: songkhya, f1: songkhya, f2: songkhya, f3: songkhya, f4: songkhya, f5: songkhya, f6: songkhya, f7: songkhya, f8: songkhya, f9: songkhya, f10: songkhya, f11: songkhya, f12: songkhya, f13: songkhya, f14: songkhya, f15: songkhya, f16: songkhya, f17: songkhya, f18: songkhya, f19: songkhya, f20: songkhya, f21: songkhya, f22: songkhya, f23: songkhya, f24: songkhya, f25: songkhya, f26: songkhya, f27: songkhya, f28: songkhya, f29: songkhya, f30: songkhya, f31: songkhya }
+kathamo Gen<T> { a0: T, a1: T, a2: T, a3: T, a4: T, a5: T, a6: T, a7: T, a8: T, a9: T }
+talika Many { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9(songkhya), V10 }
+kaj out_i(out: &bodlano songkhya) -> songkhya { out = 42; ferot 0; }
+kaj out_b(out: &bodlano bul) -> songkhya { out = sotto; ferot 0; }
+kaj out_f(out: &bodlano doshomik64) -> songkhya { out = 2.5; ferot 0; }
+kaj mul() -> songkhya {
+  // CL22: Result<owned struct, E> Ok + Err
+  dhoro r: folafol<Args, songkhya> = make_args(sotto);
+  milao r {
+    thik(a) => {
+      jodi a.n != 5 { ferot 1; }
+      jodi lekha_mil(&a.name, "hello-cl22") == mittha { ferot 2; }
+    }
+    bhul(e) => { ferot 3; }
+  }
+  dhoro r2: folafol<Args, songkhya> = make_args(mittha);
+  milao r2 { thik(a) => { ferot 4; } bhul(e) => { jodi e != 7 { ferot 5; } } }
+  // CL23: nested owned-field borrow, local + through &mut param
+  dhoro bodlano o: Outer = Outer { inner: Inner { name: nijlekha_notun(), x: 1 }, tag: 9 };
+  dhoro p1: bul = lekha_jog(&bodlano o.inner.name, "abc");
+  jodi nijlekha_doirgho(&o.inner.name) != 3 { ferot 6; }
+  jodi bump(&bodlano o) != 4 { ferot 7; }
+  jodi o.inner.x != 2 { ferot 8; }
+  // CL24: owned String -> &str view + file_write_bytes round trip
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro p2: bul = lekha_jog(&bodlano s, "bytes-cl24");
+  dhoro view: &lekha = nijlekha_lekha(&s);
+  jodi view.doirgho() != 10 { ferot 9; }
+  onirapod {
+    dhoro w: folafol<songkhya, songkhya> = fail_lekho_bait("/tmp/pirbaba_cl24_en.txt", lekha_thikana(view), nijlekha_doirgho(&s));
+    milao w { thik(n) => { jodi n != 10 { ferot 10; } } bhul(e) => { ferot 11; } }
+  }
+  dhoro bodlano back: nijlekha = nijlekha_notun();
+  dhoro rd: folafol<songkhya, songkhya> = fail_poro("/tmp/pirbaba_cl24_en.txt", &bodlano back);
+  milao rd { thik(n) => { jodi n != 10 { ferot 12; } } bhul(e) => { ferot 13; } }
+  jodi lekha_mil(&back, "bytes-cl24") == mittha { ferot 14; }
+  dhoro rm: bul = fail_muchho("/tmp/pirbaba_cl24_en.txt");
+  // CL25: Vec<String> move-in survives source scope + alloc reuse
+  dhoro bodlano v: vektor<nijlekha> = vektor_notun::<nijlekha>();
+  dhoro vi: songkhya = vektor_shuru(&bodlano v);
+  jodi sotto {
+    dhoro bodlano t: nijlekha = nijlekha_notun();
+    dhoro p3: bul = lekha_jog(&bodlano t, "hello-cl25-world");
+    dhoro p4: songkhya = vektor_dhokao_dhar(&bodlano v, &bodlano t);
+    jodi nijlekha_doirgho(&t) != 0 { ferot 15; }
+  }
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 50 {
+    dhoro bodlano u: nijlekha = nijlekha_notun();
+    dhoro p5: bul = lekha_jog(&bodlano u, "scribble-scribble-scribble");
+    i = i + 1;
+  }
+  dhoro bodlano dst: nijlekha = nijlekha_notun();
+  jodi vektor_nao_dhar(&bodlano v, 0, &bodlano dst) == mittha { ferot 16; }
+  jodi lekha_mil(&dst, "hello-cl25-world") == mittha { ferot 17; }
+  // CL25: element drop exactly once (Guard sequence log)
+  dhoro q0: songkhya = reset();
+  jodi sotto {
+    dhoro bodlano gv: vektor<Guard> = vektor_notun::<Guard>();
+    dhoro gi: songkhya = vektor_shuru(&bodlano gv);
+    dhoro bodlano g1: Guard = Guard { id: 1 };
+    dhoro bodlano g2: Guard = Guard { id: 2 };
+    dhoro gp1: songkhya = vektor_dhokao_dhar(&bodlano gv, &bodlano g1);
+    dhoro gp2: songkhya = vektor_dhokao_dhar(&bodlano gv, &bodlano g2);
+    jodi seq() != 0 { ferot 18; }
+  }
+  jodi seq() != 12 { ferot 19; }
+  dhoro q1: songkhya = reset();
+  dhoro bodlano gv2: vektor<Guard> = vektor_notun::<Guard>();
+  dhoro gi2: songkhya = vektor_shuru(&bodlano gv2);
+  dhoro bodlano g3: Guard = Guard { id: 3 };
+  dhoro bodlano g4: Guard = Guard { id: 4 };
+  dhoro gp3: songkhya = vektor_dhokao_dhar(&bodlano gv2, &bodlano g3);
+  jodi vektor_boshao_dhar(&bodlano gv2, 0, &bodlano g4) == mittha { ferot 20; }
+  jodi seq() != 3 { ferot 21; }
+  dhoro q2: songkhya = vektor_khali(&bodlano gv2);
+  jodi seq() != 34 { ferot 22; }
+  dhoro q3: songkhya = vektor_mukto(&bodlano gv2);
+  jodi seq() != 34 { ferot 23; }
+  // CL25: Map value move/drop exactly once, get_ref consumes
+  dhoro q4: songkhya = reset();
+  dhoro bodlano m: manchitro<songkhya, Guard> = manchitro_notun::<songkhya, Guard>();
+  dhoro mi: songkhya = manchitro_shuru(&bodlano m);
+  dhoro bodlano g5: Guard = Guard { id: 5 };
+  dhoro bodlano g6: Guard = Guard { id: 6 };
+  jodi manchitro_rakho_dhar(&bodlano m, 1, &bodlano g5) == mittha { ferot 24; }
+  jodi manchitro_rakho_dhar(&bodlano m, 1, &bodlano g6) == mittha { ferot 25; }
+  jodi seq() != 5 { ferot 26; }
+  dhoro bodlano gd: Guard = Guard { id: 0 };
+  jodi manchitro_nao_dhar(&bodlano m, 1, &bodlano gd) == mittha { ferot 27; }
+  jodi gd.id != 6 { ferot 28; }
+  jodi manchitro_nao_dhar(&bodlano m, 1, &bodlano gd) == sotto { ferot 29; }
+  dhoro q5: songkhya = manchitro_mukto(&bodlano m);
+  jodi seq() != 50 { ferot 30; } // dst old Guard(0) dropped by get_ref
+  // CL26: 32 fields, generic >8 fields, >8 variants
+  dhoro bodlano w: Wide = Wide { f0: 1, f1: 0, f2: 0, f3: 0, f4: 0, f5: 0, f6: 0, f7: 0, f8: 2, f9: 0, f10: 0, f11: 0, f12: 0, f13: 0, f14: 0, f15: 0, f16: 0, f17: 0, f18: 0, f19: 0, f20: 0, f21: 0, f22: 0, f23: 0, f24: 0, f25: 0, f26: 0, f27: 0, f28: 0, f29: 0, f30: 0, f31: 3 };
+  w.f31 = 4;
+  jodi w.f0 + w.f8 + w.f31 != 7 { ferot 31; }
+  dhoro g: Gen<songkhya> = Gen { a0: 1, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0, a6: 0, a7: 0, a8: 2, a9: 3 };
+  jodi g.a0 + g.a8 + g.a9 != 6 { ferot 32; }
+  dhoro mv: Many = Many::V9(9);
+  milao mv { V9(v) => { jodi v != 9 { ferot 33; } } _ => { ferot 33; } }
+  dhoro mv2: Many = Many::V10;
+  milao mv2 { V10 => { } _ => { ferot 34; } }
+  // CL27: bare scalar &mut write-through (immutable param binding)
+  dhoro bodlano x: songkhya = 0;
+  dhoro o1: songkhya = out_i(&bodlano x);
+  jodi x != 42 { ferot 35; }
+  dhoro bodlano b: bul = mittha;
+  dhoro o2: songkhya = out_b(&bodlano b);
+  jodi b == mittha { ferot 36; }
+  dhoro bodlano f: doshomik64 = 0.0;
+  dhoro o3: songkhya = out_f(&bodlano f);
+  jodi f != 2.5 { ferot 37; }
+  ferot 42;
+}

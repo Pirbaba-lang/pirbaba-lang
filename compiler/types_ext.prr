@@ -68,8 +68,8 @@ unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
           if cat == 3 { if load64(e, 60) != eaux { ok = 0; } }
           let mut j: i64 = 0;
           while j < n {
-            if load64(e, 5 + j * 6) != load64(sc, j * 2) { ok = 0; }
-            if load64(e, 6 + j * 6) != load64(sc, j * 2 + 1) { ok = 0; }
+            if load64(e, decl_member_off(j) + 2) != load64(sc, j * 2) { ok = 0; }
+            if load64(e, decl_member_off(j) + 3) != load64(sc, j * 2 + 1) { ok = 0; }
             j = j + 1;
           }
           if ok == 1 { return i; }
@@ -87,8 +87,8 @@ unsafe fn lang_synth(g: i64, cat: i64, n: i64, et: i64, eaux: i64) -> i64 {
   store64(e2, 2, n);
   let mut j2: i64 = 0;
   while j2 < n {
-    store64(e2, 5 + j2 * 6, load64(sc, j2 * 2));
-    store64(e2, 6 + j2 * 6, load64(sc, j2 * 2 + 1));
+    store64(e2, decl_member_off(j2) + 2, load64(sc, j2 * 2));
+    store64(e2, decl_member_off(j2) + 3, load64(sc, j2 * 2 + 1));
     j2 = j2 + 1;
   }
   store64(e2, 52, 3);
@@ -336,7 +336,7 @@ unsafe fn parse_decl_type(g: i64, which: i64, idx: i64) -> i64 {
     return 7;
   }
   expect_c(g, 60);
-  let cmask: i64 = (load64(e, 63) / 1048576) % 4;
+  let cmask: i64 = (load64(e, 63) / 281474976710656) % 4;
   let mut a0t: i64 = 0;
   let mut a0aux: i64 = 0;
   let mut a1t: i64 = 0;

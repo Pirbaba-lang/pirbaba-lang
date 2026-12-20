@@ -1,2 +1,2 @@
-fn f(a: &str, b: &str, c: &str, d: i64) -> i64 { return d; }
-fn main() -> i64 { return f("x", "y", "z", 42); }
+fn f(a: &str, b: &str, c: &str, d: &str, e: &str, g: &str, h: i64) -> i64 { return h; }
+fn main() -> i64 { return f("x", "y", "z", "x", "y", "z", 42); }

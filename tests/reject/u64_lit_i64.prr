@@ -1,0 +1,6 @@
+// CL19: a literal over i64 max is only allowed in a u64/usize
+// position; in an i64 position it stays a compile error.
+fn main() -> i64 {
+  let n: i64 = 18446744073709551615;
+  return 42;
+}

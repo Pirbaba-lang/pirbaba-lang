@@ -1,0 +1,27 @@
+// CL14 (Banglish): 6 jukti-shobder beshi dak stack jukti diye.
+// 7 o 12 songkhya, &lekha reg/stack straddle o puropuri stack-e,
+// recursion, chaora poddhotti, generic, gun + dyn. Exit 42.
+kaj jog7(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya { ferot a+b+c+d+e+f+g; }
+kaj jog12(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya, h: songkhya, i: songkhya, j: songkhya, k: songkhya, l: songkhya) -> songkhya { ferot a+b+c+d+e+f+g+h+i+j+k+l; }
+kaj straddle(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, s: &lekha) -> songkhya { ferot a+b+c+d+e+s.doirgho(); }
+kaj fatstack(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, s: &lekha, t: &lekha) -> songkhya { ferot a+b+c+d+e+f+s.doirgho()+t.doirgho(); }
+kaj rec(n: songkhya, a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya) -> songkhya { jodi n == 0 { ferot a+b+c+d+e+f; } ferot rec(n-1, a+1, b, c, d, e, f); }
+kaj idg<T>(x: T, a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya) -> songkhya { ferot a+b+c+d+e+f; }
+gun W { kaj w(&ami, a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya; }
+kathamo C { n: songkhya }
+bastobayon C { kaj m(&ami, a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya { ferot ami.n+a+b+c+d+e+f+g; } }
+bastobayon W jonno C { kaj w(&ami, a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya { ferot ami.n+a+b+c+d+e+f+g; } }
+kaj mul() -> songkhya {
+  dhoro c: C = C { n: 1 };
+  dhoro d: &choloman W = &c;
+  jodi jog7(1,2,3,4,5,6,7) != 28 { ferot 1; }
+  jodi jog12(1,1,1,1,1,1,1,1,1,1,1,1) != 12 { ferot 2; }
+  jodi straddle(1,1,1,1,1,"abcd") != 9 { ferot 3; }
+  jodi fatstack(0,0,0,0,0,0,"ab","cde") != 5 { ferot 4; }
+  jodi rec(3,1,1,1,1,1,1) != 9 { ferot 5; }
+  jodi c.m(1,1,1,1,1,1,1) != 8 { ferot 6; }
+  jodi idg(9,1,1,1,1,1,1) != 6 { ferot 7; }
+  jodi c.w(1,1,1,1,1,1,1) != 8 { ferot 8; }
+  jodi d.w(1,1,1,1,1,1,1) != 8 { ferot 9; }
+  ferot 42;
+}

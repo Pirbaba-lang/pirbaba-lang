@@ -1,0 +1,147 @@
+// CL22-27: owned Result payload, nested field borrow, string view +
+// file_write_bytes, Vec/Map move semantics + element drop exactly
+// once, 32-field struct / >8-variant enum, scalar &mut out-param.
+use std;
+struct Guard { id: i64 }
+impl Drop for Guard {
+  fn drop(&mut self) -> i64 {
+    unsafe {
+      let c: i64 = runtime_cell(7);
+      store64(c, 0, load64(c, 0) * 10 + self.id);
+    }
+    return 0;
+  }
+}
+fn seq() -> i64 { unsafe { return load64(runtime_cell(7), 0); } }
+fn reset() -> i64 { unsafe { store64(runtime_cell(7), 0, 0); } return 0; }
+struct Args { name: String, n: i64 }
+fn make_args(ok: bool) -> Result<Args, i64> {
+  if ok == false { return Err(7); }
+  let mut s: String = string_new();
+  let a: bool = string_push_str(&mut s, "hello-cl22");
+  return Ok(Args { name: s, n: 5 });
+}
+struct Inner { name: String, x: i64 }
+struct Outer { inner: Inner, tag: i64 }
+fn bump(o: &mut Outer) -> i64 {
+  let a: bool = string_push_str(&mut o.inner.name, "!");
+  o.inner.x = o.inner.x + 1;
+  return string_len(&o.inner.name);
+}
+struct Wide { f0: i64, f1: i64, f2: i64, f3: i64, f4: i64, f5: i64, f6: i64, f7: i64, f8: i64, f9: i64, f10: i64, f11: i64, f12: i64, f13: i64, f14: i64, f15: i64, f16: i64, f17: i64, f18: i64, f19: i64, f20: i64, f21: i64, f22: i64, f23: i64, f24: i64, f25: i64, f26: i64, f27: i64, f28: i64, f29: i64, f30: i64, f31: i64 }
+struct Gen<T> { a0: T, a1: T, a2: T, a3: T, a4: T, a5: T, a6: T, a7: T, a8: T, a9: T }
+enum Many { V0, V1, V2, V3, V4, V5, V6, V7, V8, V9(i64), V10 }
+fn out_i(out: &mut i64) -> i64 { out = 42; return 0; }
+fn out_b(out: &mut bool) -> i64 { out = true; return 0; }
+fn out_f(out: &mut f64) -> i64 { out = 2.5; return 0; }
+fn main() -> i64 {
+  // CL22: Result<owned struct, E> Ok + Err
+  let r: Result<Args, i64> = make_args(true);
+  match r {
+    Ok(a) => {
+      if a.n != 5 { return 1; }
+      if string_eq_str(&a.name, "hello-cl22") == false { return 2; }
+    }
+    Err(e) => { return 3; }
+  }
+  let r2: Result<Args, i64> = make_args(false);
+  match r2 { Ok(a) => { return 4; } Err(e) => { if e != 7 { return 5; } } }
+  // CL23: nested owned-field borrow, local + through &mut param
+  let mut o: Outer = Outer { inner: Inner { name: string_new(), x: 1 }, tag: 9 };
+  let p1: bool = string_push_str(&mut o.inner.name, "abc");
+  if string_len(&o.inner.name) != 3 { return 6; }
+  if bump(&mut o) != 4 { return 7; }
+  if o.inner.x != 2 { return 8; }
+  // CL24: owned String -> &str view + file_write_bytes round trip
+  let mut s: String = string_new();
+  let p2: bool = string_push_str(&mut s, "bytes-cl24");
+  let view: &str = string_as_str(&s);
+  if view.len() != 10 { return 9; }
+  unsafe {
+    let w: Result<i64, i64> = file_write_bytes("/tmp/pirbaba_cl24_en.txt", str_ptr(view), string_len(&s));
+    match w { Ok(n) => { if n != 10 { return 10; } } Err(e) => { return 11; } }
+  }
+  let mut back: String = string_new();
+  let rd: Result<i64, i64> = file_read("/tmp/pirbaba_cl24_en.txt", &mut back);
+  match rd { Ok(n) => { if n != 10 { return 12; } } Err(e) => { return 13; } }
+  if string_eq_str(&back, "bytes-cl24") == false { return 14; }
+  let rm: bool = file_remove("/tmp/pirbaba_cl24_en.txt");
+  // CL25: Vec<String> move-in survives source scope + alloc reuse
+  let mut v: Vec<String> = vec_new::<String>();
+  let vi: i64 = vec_init(&mut v);
+  if true {
+    let mut t: String = string_new();
+    let p3: bool = string_push_str(&mut t, "hello-cl25-world");
+    let p4: i64 = vec_push_ref(&mut v, &mut t);
+    if string_len(&t) != 0 { return 15; }
+  }
+  let mut i: i64 = 0;
+  while i < 50 {
+    let mut u: String = string_new();
+    let p5: bool = string_push_str(&mut u, "scribble-scribble-scribble");
+    i = i + 1;
+  }
+  let mut dst: String = string_new();
+  if vec_get_ref(&mut v, 0, &mut dst) == false { return 16; }
+  if string_eq_str(&dst, "hello-cl25-world") == false { return 17; }
+  // CL25: element drop exactly once (Guard sequence log)
+  let q0: i64 = reset();
+  if true {
+    let mut gv: Vec<Guard> = vec_new::<Guard>();
+    let gi: i64 = vec_init(&mut gv);
+    let mut g1: Guard = Guard { id: 1 };
+    let mut g2: Guard = Guard { id: 2 };
+    let gp1: i64 = vec_push_ref(&mut gv, &mut g1);
+    let gp2: i64 = vec_push_ref(&mut gv, &mut g2);
+    if seq() != 0 { return 18; }
+  }
+  if seq() != 12 { return 19; }
+  let q1: i64 = reset();
+  let mut gv2: Vec<Guard> = vec_new::<Guard>();
+  let gi2: i64 = vec_init(&mut gv2);
+  let mut g3: Guard = Guard { id: 3 };
+  let mut g4: Guard = Guard { id: 4 };
+  let gp3: i64 = vec_push_ref(&mut gv2, &mut g3);
+  if vec_set_ref(&mut gv2, 0, &mut g4) == false { return 20; }
+  if seq() != 3 { return 21; }
+  let q2: i64 = vec_clear(&mut gv2);
+  if seq() != 34 { return 22; }
+  let q3: i64 = vec_free(&mut gv2);
+  if seq() != 34 { return 23; }
+  // CL25: Map value move/drop exactly once, get_ref consumes
+  let q4: i64 = reset();
+  let mut m: Map<i64, Guard> = map_new::<i64, Guard>();
+  let mi: i64 = map_init(&mut m);
+  let mut g5: Guard = Guard { id: 5 };
+  let mut g6: Guard = Guard { id: 6 };
+  if map_put_ref(&mut m, 1, &mut g5) == false { return 24; }
+  if map_put_ref(&mut m, 1, &mut g6) == false { return 25; }
+  if seq() != 5 { return 26; }
+  let mut gd: Guard = Guard { id: 0 };
+  if map_get_ref(&mut m, 1, &mut gd) == false { return 27; }
+  if gd.id != 6 { return 28; }
+  if map_get_ref(&mut m, 1, &mut gd) == true { return 29; }
+  let q5: i64 = map_free(&mut m);
+  if seq() != 50 { return 30; } // dst old Guard(0) dropped by get_ref
+  // CL26: 32 fields, generic >8 fields, >8 variants
+  let mut w: Wide = Wide { f0: 1, f1: 0, f2: 0, f3: 0, f4: 0, f5: 0, f6: 0, f7: 0, f8: 2, f9: 0, f10: 0, f11: 0, f12: 0, f13: 0, f14: 0, f15: 0, f16: 0, f17: 0, f18: 0, f19: 0, f20: 0, f21: 0, f22: 0, f23: 0, f24: 0, f25: 0, f26: 0, f27: 0, f28: 0, f29: 0, f30: 0, f31: 3 };
+  w.f31 = 4;
+  if w.f0 + w.f8 + w.f31 != 7 { return 31; }
+  let g: Gen<i64> = Gen { a0: 1, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0, a6: 0, a7: 0, a8: 2, a9: 3 };
+  if g.a0 + g.a8 + g.a9 != 6 { return 32; }
+  let mv: Many = Many::V9(9);
+  match mv { V9(v) => { if v != 9 { return 33; } } _ => { return 33; } }
+  let mv2: Many = Many::V10;
+  match mv2 { V10 => { } _ => { return 34; } }
+  // CL27: bare scalar &mut write-through (immutable param binding)
+  let mut x: i64 = 0;
+  let o1: i64 = out_i(&mut x);
+  if x != 42 { return 35; }
+  let mut b: bool = false;
+  let o2: i64 = out_b(&mut b);
+  if b == false { return 36; }
+  let mut f: f64 = 0.0;
+  let o3: i64 = out_f(&mut f);
+  if f != 2.5 { return 37; }
+  return 42;
+}
