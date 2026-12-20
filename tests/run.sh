@@ -1620,5 +1620,21 @@ else fail=$((fail+1)); echo "FAIL constant-time source audit"; cat "$TMP/constan
 if sh tests/sqlite_interop.sh "$TMP/pirbabac" >"$TMP/sqlite_interop.log" 2>&1; then
   pass=$((pass+1)); echo "ok sqlite interop (real sqlite3, both directions)"
 else fail=$((fail+1)); echo "FAIL sqlite interop"; cat "$TMP/sqlite_interop.log"; fi
+# ---- output-open diagnostic: ETXTBSY / bad dir, never "assembler error" ----
+printf 'fn main() -> i64 { return 42; }\n' > "$TMP/outdiag.prr"
+set +e; "$TMP/pirbaba" "$TMP/outdiag.prr" "$TMP/no_such_dir/out" 2>"$TMP/outdiag.err"; rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q "cannot write output" "$TMP/outdiag.err" && grep -q "errno 2" "$TMP/outdiag.err" && ! grep -q "assembler error" "$TMP/outdiag.err"; then
+  pass=$((pass+1)); echo "ok output-open bad-dir diagnostic (path+errno, not assembler)"
+else fail=$((fail+1)); echo "FAIL output-open bad-dir rc=$rc"; cat "$TMP/outdiag.err"; fi
+printf 'fn main() -> i64 { let mut i: i64 = 0; while i < 2000000000 { i = i + 1; } return 42; }\n' > "$TMP/outloop.prr"
+if "$TMP/pirbaba" "$TMP/outloop.prr" "$TMP/outloop_bin" 2>/dev/null; then
+  "$TMP/outloop_bin" & outloop_pid=$!
+  sleep 1
+  set +e; "$TMP/pirbaba" "$TMP/outdiag.prr" "$TMP/outloop_bin" 2>"$TMP/outbusy.err"; rc=$?; set -e
+  kill "$outloop_pid" 2>/dev/null; wait "$outloop_pid" 2>/dev/null || true
+  if [ "$rc" = 1 ] && grep -q "text file busy" "$TMP/outbusy.err" && grep -q "errno 26" "$TMP/outbusy.err" && ! grep -q "assembler error" "$TMP/outbusy.err"; then
+    pass=$((pass+1)); echo "ok output-open ETXTBSY diagnostic (running program named)"
+  else fail=$((fail+1)); echo "FAIL output-open ETXTBSY rc=$rc"; cat "$TMP/outbusy.err"; fi
+else fail=$((fail+1)); echo "FAIL output-open ETXTBSY loop build"; fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" = 0 ]

@@ -41,6 +41,35 @@ unsafe fn asm_die(g: i64) -> i64 {
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
 }
+// Output-open failure is not an assembler error: name the path and
+// errno. ETXTBSY (26) means the output program is running right now.
+unsafe fn a_out_die(g: i64, outpath: i64, fd: i64) -> i64 {
+  let errno: i64 = 0 - fd;
+  wr2(g, str_ptr("EN: cannot write output '"));
+  wr2(g, outpath);
+  wr2(g, str_ptr("' (errno "));
+  wr2num(g, errno);
+  if errno == 26 {
+    wr2(g, str_ptr("): text file busy - that program is running; stop it or choose another output\nBN: আউটপুট '"));
+    wr2(g, outpath);
+    wr2(g, str_ptr("' লেখা যাচ্ছে না (errno 26): প্রোগ্রামটি চলছে; বন্ধ করো অথবা অন্য আউটপুট বেছে নাও\nBanglish: output '"));
+    wr2(g, outpath);
+    wr2(g, str_ptr("' lekha jacche na (errno 26): program-ti cholche; bondho koro othoba onno output beche nao\n"));
+  }
+  if errno != 26 {
+    wr2(g, str_ptr(")\nBN: আউটপুট '"));
+    wr2(g, outpath);
+    wr2(g, str_ptr("' লেখা যাচ্ছে না (errno "));
+    wr2num(g, errno);
+    wr2(g, str_ptr(")\nBanglish: output '"));
+    wr2(g, outpath);
+    wr2(g, str_ptr("' lekha jacche na (errno "));
+    wr2num(g, errno);
+    wr2(g, str_ptr(")\n"));
+  }
+  let x: i64 = syscall(60, 1, 0, 0);
+  return 0;
+}
 unsafe fn a_ch(g: i64, i: i64) -> i64 {
   if i >= load64(g, 151) { return 0; }
   return load8(load64(g, 150), i);
@@ -1298,7 +1327,7 @@ unsafe fn a_elf(g: i64, outpath: i64) -> i64 {
     i = i + 1;
   }
   let fd: i64 = syscall(2, outpath, 577, 493);
-  if fd < 0 { asm_die(g); }
+  if fd < 0 { a_out_die(g, outpath, fd); }
   if tool_debug_on() == 1 {
     let dw: i64 = tool_debug_write(g, fd, buf, rxf, rwoff);
   }
@@ -1970,7 +1999,7 @@ unsafe fn lk_write_exec(g: i64, outpath: i64) -> i64 {
   q = lk_put(hdr, 160, lk_align(datasize, 16) + bsssize, 8);
   q = lk_put(hdr, 168, 4096, 8);
   let fd: i64 = syscall(2, outpath, 577, 493);
-  if fd < 0 { lk_die(g); }
+  if fd < 0 { a_out_die(g, outpath, fd); }
   a_write_all(g, fd, hdr, 176);
   a_write_all(g, fd, load64(g, 252), textsize);
   a_write_all(g, fd, load64(g, 253), rodsize);
@@ -2387,7 +2416,7 @@ unsafe fn a_rel(g: i64, outpath: i64) -> i64 {
   q6 = lk_put(out, 60, shnum, 2);
   q6 = lk_put(out, 62, 8, 2);
   let fd: i64 = syscall(2, outpath, 577, 420);
-  if fd < 0 { lk_die(g); }
+  if fd < 0 { a_out_die(g, outpath, fd); }
   a_write_all(g, fd, out, pos);
   let cl: i64 = syscall(3, fd, 0, 0);
   return 0;
