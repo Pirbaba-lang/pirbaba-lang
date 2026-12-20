@@ -14,7 +14,7 @@ Design targets, measured at every change (see `BENCH.md`):
 - **Compile-time fast as Go** — a single self-hosted binary with its
   own assembler and ELF writer; no external toolchain at use time.
 
-Current version: **0.10.1** (pre-1.0; the 1.0 gate ledger is
+Current version: **0.11.0** (pre-1.0; the 1.0 gate ledger is
 `GATE_1_0.md`, the language specification draft is `LANGUAGE.md`).
 
 ## Install
@@ -30,7 +30,7 @@ completion, and verifies the install by building and running a
 Bangla Fibonacci program that uses the standard library. The
 compiler finds `std` relative to its own install directory (or
 `$PIRBABA_HOME`), so `use std;` works from any directory.
-Pin a version with `PIRBABA_VERSION=0.10.1`, or install manually
+Pin a version with `PIRBABA_VERSION=0.11.0`, or install manually
 from the [releases page](https://github.com/turjaun985123/pirbaba-lang/releases):
 extract the tarball and put its `pirbaba` binary on your PATH,
 keeping the `std/` directory beside it.

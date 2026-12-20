@@ -12,7 +12,7 @@ from LANGUAGE.md §9 / README, those describe the shipped
 behaviour (notably: signature is external metadata, not a
 SIG section; templates travel in IFACE, no GENERIC_SRC).
 Every "today" claim below was read from `compiler/main.prr`
-(compiler version 0.10.1, `VERSION`) and `LANGUAGE.md` §9. Function
+(compiler version 0.11.0, `VERSION`) and `LANGUAGE.md` §9. Function
 names are the real ones, so an implementer can go straight to the code.
 
 Goal: a published package may ship a **prebuilt, reusable library
@@ -178,7 +178,7 @@ load-bearing).
 - **META** — UTF-8 `key=value\n` lines, sorted by key, the same
  idiom as registry `meta` (`reg_meta_field`):
  `name`, `version`, `target` (triple, §3), `abi`, `compiler`
- (exact version string, e.g. `0.10.1`), `source_checksum`
+ (exact version string, e.g. `0.11.0`), `source_checksum`
  (`sha256:<hex>`, the `reg_tree_checksum` of the source tree this
  was built from — binds binary to the published source),
  `obj_format` (`elf64-rel` in v1), `section.<kind>.sha256` per
@@ -445,7 +445,7 @@ prebuilt_checksum = "sha256:<whole-.prlib checksum>"
 prebuilt_signature = "ed25519:<pubhex>:<sighex>"
 prebuilt_wasm32_checksum = "sha256:<whole-.prlib checksum>"
 prebuilt_wasm32_signature = "ed25519:<pubhex>:<sighex>"
-prebuilt_compiler = "0.10.1"
+prebuilt_compiler = "0.11.0"
 dependencies = ["bar 1.0.0"]
 ```
 

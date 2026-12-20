@@ -885,7 +885,7 @@ fn prlib_spec_new() -> i64 {
   let mut tp: i64 = 0;
   let mut op: i64 = 0;
   unsafe {
-    cp = str_ptr("0.10.1");
+    cp = str_ptr("0.11.0");
     tp = str_ptr("x86_64-linux-elf");
     op = str_ptr("elf64-rel");
   }

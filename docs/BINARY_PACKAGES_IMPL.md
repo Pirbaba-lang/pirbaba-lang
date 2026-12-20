@@ -108,7 +108,7 @@ parameters (≤ 6 words counting `&str` as two).
  `prlib_escape_name(out,cap,name)`, `prlib_syms_new/add/ptr/len/
  count/free`, `prlib_syms_validate(ptr,len)`.
 - Pack: `prlib_spec_new()` (defaults abi=1, runtime=1,
- compiler="0.10.1", target="x86_64-linux-elf",
+ compiler="0.11.0", target="x86_64-linux-elf",
  obj_format="elf64-rel"), `prlib_spec_name/version/compiler/
  target/source_checksum/obj_format(spec,&str)`,
  `prlib_spec_set_abi/set_runtime`, `prlib_spec_section(spec,kind,
@@ -239,7 +239,7 @@ prebuilt_target = "x86_64-linux-elf"
 prebuilt_abi = "1"
 prebuilt_checksum = "sha256:<whole-.prlib checksum>"
 prebuilt_signature = "hmac-sha256:<prlib signature>"
-prebuilt_compiler = "0.10.1"
+prebuilt_compiler = "0.11.0"
 ```
 
 Lock `version = 1` stays; old compilers ignore unknown keys and

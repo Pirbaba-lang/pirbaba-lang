@@ -1362,3 +1362,9 @@ v0.10.1 release tree (P9 large-frame miscompile fix 3c3edb3f,
 version bump): full suite 1312/1312, stage2==stage3 asm+ELF
 byte-identical in suite. No new bench run for the bump; numbers
 above stand, per-bench <=1.00 still NOT reliably proven.
+
+v0.11.0 release tree (R1-R22 fixes e59f3c83..3404e801, movq
+literal-to-slot store fix 5da9b084, version bump): full suite
+1415/1415, stage2==stage3 asm+ELF byte-identical in suite. No
+new bench run for the bump; numbers above stand, per-bench
+<=1.00 still NOT reliably proven.
