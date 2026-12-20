@@ -1,6 +1,8 @@
 // Pirbaba compiler module: ffi (spliced by compiler/main.prr, in order).
 // ---- FFI C interop (mirror stage0) ----
-// ffi kind per fn idx at g501+820000+idx: 0 none 1 import 2 export.
+// ffi kind per fn idx at g501+820000+idx (idx < 16384):
+// 0 none 1 import 2 export. ffi_no_start flag at g501+899999
+// (was 822000, inside the kind array: fn idx 2000 collided).
 unsafe fn ffi_type_ok(t: i64) -> i64 {
   if t == 1 { return 1; }
   if t == 2 { return 1; }

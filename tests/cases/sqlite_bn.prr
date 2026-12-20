@@ -1,0 +1,213 @@
+ব্যবহার std;
+// SQLite std: create/insert/select/where/order/limit/update/
+// delete/drop, types+affinity, defaults, NOT NULL/UNIQUE
+// errors, transactions, persistence across reopen, overflow
+// text, malformed SQL rejection. Exit 42 = pass.
+কাজ ex(db: &বদলানো এসকিউলাইট_ডিবি, sql: &লেখা) -> সংখ্যা {
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_চালাও(db, sql);
+  মেলাও r { ঠিক(v) => { ফেরত v; } ভুল(e) => { ফেরত 0 - 1; } }
+}
+কাজ ex_err(db: &বদলানো এসকিউলাইট_ডিবি, sql: &লেখা) -> বুল {
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_চালাও(db, sql);
+  মেলাও r { ঠিক(v) => { ফেরত মিথ্যা; } ভুল(e) => { ফেরত সত্য; } }
+}
+কাজ q1(db: &বদলানো এসকিউলাইট_ডিবি, sql: &লেখা) -> সংখ্যা {
+  ধরো বদলানো rows: এসকিউলাইট_সারি = এসকিউলাইট_সারি_নতুন();
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোঁজো(db, sql, &বদলানো rows);
+  মেলাও r {
+    ঠিক(v) => {
+      যদি v < 1 { ফেরত 0 - 999999; }
+      ধরো o: বিকল্প<সংখ্যা> = এসকিউলাইট_সারি_সংখ্যা(&rows, 0, 0);
+      মেলাও o {
+        কিছু(x) => { ফেরত x; }
+        নেই => { ফেরত 0 - 999998; }
+      }
+    }
+    ভুল(e) => { ফেরত 0 - 999997; }
+  }
+}
+কাজ মূল() -> সংখ্যা {
+  ধরো rm: বুল = ফাইল_মুছো("/tmp/pirbaba_sqlite_bn.db");
+  ধরো বদলানো db: এসকিউলাইট_ডিবি = এসকিউলাইট_নতুন();
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোলো(&বদলানো db, "/tmp/pirbaba_sqlite_bn.db");
+  মেলাও r { ঠিক(v) => { } ভুল(e) => { ফেরত 1; } }
+  যদি ex(&বদলানো db, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL DEFAULT 0.0, data BLOB, note TEXT)") < 0 { ফেরত 2; }
+  যদি ex(&বদলানো db, "CREATE TABLE users(id INTEGER)") >= 0 { ফেরত 3; }
+  যদি এসকিউলাইট_ভুল_কোড(&db) != 1 { ফেরত 4; }
+  যদি ex(&বদলানো db, "INSERT INTO users(name, score, data, note) VALUES('alice', 9.5, X'00ff', 'it''s'), ('bob', 7.25, NULL, NULL), ('carol', 9.5, X'', 'x')") != 3 { ফেরত 5; }
+  যদি এসকিউলাইট_শেষ_সারি_আইডি(&db) != 3 { ফেরত 6; }
+  যদি এসকিউলাইট_বদল_সংখ্যা(&db) != 3 { ফেরত 7; }
+  যদি q1(&বদলানো db, "SELECT count(*) FROM users") != 0 - 999997 { ফেরত 8; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE name = 'bob'") != 2 { ফেরত 9; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE score >= 9.5 AND name != 'alice'") != 3 { ফেরত 10; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE note IS NULL") != 2 { ফেরত 11; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE name LIKE 'A%'") != 1 { ফেরত 12; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE id IN (3, 1) ORDER BY id DESC LIMIT 1") != 3 { ফেরত 13; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE score BETWEEN 8.0 AND 10.0 ORDER BY name") != 1 { ফেরত 14; }
+  যদি q1(&বদলানো db, "SELECT id FROM users ORDER BY score DESC, name ASC LIMIT 1 OFFSET 1") != 3 { ফেরত 15; }
+  যদি q1(&বদলানো db, "SELECT rowid FROM users WHERE id = 2") != 2 { ফেরত 16; }
+  // kinds + text/blob/null values
+  ধরো বদলানো rows: এসকিউলাইট_সারি = এসকিউলাইট_সারি_নতুন();
+  ধরো qr: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোঁজো(&বদলানো db, "SELECT id, name, score, data, note FROM users WHERE id = 1", &বদলানো rows);
+  মেলাও qr { ঠিক(v) => { যদি v != 1 { ফেরত 17; } } ভুল(e) => { ফেরত 18; } }
+  যদি এসকিউলাইট_সারি_কলাম_সংখ্যা(&rows) != 5 { ফেরত 19; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 0) != 1 { ফেরত 20; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 1) != 3 { ফেরত 21; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 2) != 2 { ফেরত 22; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 3) != 4 { ফেরত 23; }
+  ধরো বদলানো s: নিজলেখা = নিজলেখা_নতুন();
+  যদি এসকিউলাইট_সারি_লেখা(&rows, 0, 4, &বদলানো s) == মিথ্যা { ফেরত 24; }
+  যদি লেখা_মিল(&s, "it's") == মিথ্যা { ফেরত 25; }
+  ধরো c1: সংখ্যা = নিজলেখা_খালি(&বদলানো s);
+  যদি এসকিউলাইট_সারি_কলামের_নাম(&rows, 1, &বদলানো s) == মিথ্যা { ফেরত 26; }
+  যদি লেখা_মিল(&s, "name") == মিথ্যা { ফেরত 27; }
+  ধরো of: বিকল্প<দশমিক৬৪> = এসকিউলাইট_সারি_দশমিক(&rows, 0, 2);
+  মেলাও of { কিছু(v) => { যদি v != 9.5 { ফেরত 28; } } নেই => { ফেরত 29; } }
+  // affinity: text into INTEGER converts, int into TEXT converts
+  যদি ex(&বদলানো db, "CREATE TABLE aff(a INTEGER, b TEXT, c REAL, d NUMERIC, e)") < 0 { ফেরত 30; }
+  যদি ex(&বদলানো db, "INSERT INTO aff VALUES('42', 42, 1, '4.0', 1.0)") != 1 { ফেরত 31; }
+  ধরো qr2: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোঁজো(&বদলানো db, "SELECT a, b, c, d, e FROM aff", &বদলানো rows);
+  মেলাও qr2 { ঠিক(v) => { যদি v != 1 { ফেরত 32; } } ভুল(e) => { ফেরত 33; } }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 0) != 1 { ফেরত 34; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 1) != 3 { ফেরত 35; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 2) != 2 { ফেরত 36; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 3) != 1 { ফেরত 37; }
+  যদি এসকিউলাইট_সারি_ধরন(&rows, 0, 4) != 2 { ফেরত 38; }
+  // defaults + explicit rowid + autoincrement
+  যদি ex(&বদলানো db, "INSERT INTO users(id, name) VALUES(100, 'dave')") != 1 { ফেরত 39; }
+  যদি q1(&বদলানো db, "SELECT score FROM users WHERE id = 100") != 0 { ফেরত 40; }
+  যদি ex_err(&বদলানো db, "INSERT INTO users(id, name) VALUES(100, 'eve')") == মিথ্যা { ফেরত 41; }
+  যদি এসকিউলাইট_ভুল_কোড(&db) != 19 { ফেরত 43; }
+  যদি ex_err(&বদলানো db, "INSERT INTO users(name) VALUES(NULL)") == মিথ্যা { ফেরত 44; }
+  যদি ex(&বদলানো db, "CREATE TABLE seq(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)") < 0 { ফেরত 45; }
+  যদি ex(&বদলানো db, "INSERT INTO seq(v) VALUES('a'), ('b')") != 2 { ফেরত 46; }
+  যদি ex(&বদলানো db, "DELETE FROM seq WHERE id = 2") != 1 { ফেরত 47; }
+  যদি ex(&বদলানো db, "INSERT INTO seq(v) VALUES('c')") != 1 { ফেরত 48; }
+  যদি এসকিউলাইট_শেষ_সারি_আইডি(&db) != 3 { ফেরত 49; }
+  // update + delete
+  যদি ex(&বদলানো db, "UPDATE users SET score = 10.0 WHERE name = 'bob'") != 1 { ফেরত 50; }
+  যদি q1(&বদলানো db, "SELECT id FROM users ORDER BY score DESC LIMIT 1") != 2 { ফেরত 51; }
+  যদি ex(&বদলানো db, "UPDATE users SET id = 101 WHERE id = 100") != 1 { ফেরত 52; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE name = 'dave'") != 101 { ফেরত 53; }
+  যদি ex(&বদলানো db, "DELETE FROM users WHERE score < 0.0") != 0 { ফেরত 54; }
+  যদি ex(&বদলানো db, "DELETE FROM users WHERE id = 101") != 1 { ফেরত 55; }
+  // transactions: rollback discards, commit persists
+  যদি ex(&বদলানো db, "BEGIN") < 0 { ফেরত 56; }
+  যদি ex(&বদলানো db, "INSERT INTO users(name) VALUES('temp')") != 1 { ফেরত 57; }
+  যদি ex(&বদলানো db, "ROLLBACK") < 0 { ফেরত 58; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE name = 'temp'") != 0 - 999999 { ফেরত 59; }
+  যদি ex(&বদলানো db, "BEGIN TRANSACTION") < 0 { ফেরত 60; }
+  যদি ex(&বদলানো db, "INSERT INTO users(name) VALUES('frank')") != 1 { ফেরত 61; }
+  যদি ex(&বদলানো db, "COMMIT") < 0 { ফেরত 62; }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE name = 'frank'") < 0 { ফেরত 63; }
+  যদি ex_err(&বদলানো db, "COMMIT") == মিথ্যা { ফেরত 64; }
+  যদি ex(&বদলানো db, "BEGIN") < 0 { ফেরত 65; }
+  যদি ex_err(&বদলানো db, "BEGIN") == মিথ্যা { ফেরত 66; }
+  যদি ex(&বদলানো db, "ROLLBACK") < 0 { ফেরত 67; }
+  // multiple statements in one exec
+  যদি ex(&বদলানো db, "INSERT INTO seq(v) VALUES('d'); INSERT INTO seq(v) VALUES('e');") != 2 { ফেরত 68; }
+  // big text value (overflow pages): 20000 bytes
+  ধরো বদলানো sql: নিজলেখা = নিজলেখা_নতুন();
+  ধরো p1: বুল = লেখা_যোগ(&বদলানো sql, "INSERT INTO users(name, note) VALUES('big', '");
+  ধরো বদলানো i: সংখ্যা = 0;
+  যতক্ষণ i < 20000 {
+    ধরো pb: বুল = বাইট_যোগ(&বদলানো sql, 120);
+    i = i + 1;
+  }
+  ধরো p2: বুল = লেখা_যোগ(&বদলানো sql, "')");
+  ধরো er: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_নিজলেখা_চালাও(&বদলানো db, &sql);
+  মেলাও er { ঠিক(v) => { যদি v != 1 { ফেরত 69; } } ভুল(e) => { ফেরত 70; } }
+  ধরো qr3: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোঁজো(&বদলানো db, "SELECT note FROM users WHERE name = 'big'", &বদলানো rows);
+  মেলাও qr3 { ঠিক(v) => { যদি v != 1 { ফেরত 71; } } ভুল(e) => { ফেরত 72; } }
+  ধরো c2: সংখ্যা = নিজলেখা_খালি(&বদলানো s);
+  যদি এসকিউলাইট_সারি_লেখা(&rows, 0, 0, &বদলানো s) == মিথ্যা { ফেরত 73; }
+  যদি নিজলেখা_দৈর্ঘ্য(&s) != 20000 { ফেরত 74; }
+  // many rows: multi-page b-tree in one transaction
+  যদি ex(&বদলানো db, "CREATE TABLE many(id INTEGER PRIMARY KEY, v INTEGER)") < 0 { ফেরত 75; }
+  যদি ex(&বদলানো db, "BEGIN") < 0 { ফেরত 76; }
+  i = 1;
+  যতক্ষণ i <= 2000 {
+    ধরো c3: সংখ্যা = নিজলেখা_খালি(&বদলানো sql);
+    ধরো p3: বুল = লেখা_যোগ(&বদলানো sql, "INSERT INTO many(id, v) VALUES(");
+    ধরো বদলানো num: নিজলেখা = নিজলেখা_নতুন();
+    ধরো বদলানো n: সংখ্যা = i;
+    ধরো বদলানো digits: সংখ্যা = 0;
+    ধরো বদলানো rev: সংখ্যা = 0;
+    যতক্ষণ n > 0 { rev = rev * 10 + n % 10; digits = digits + 1; n = n / 10; }
+    ধরো বদলানো dcount: সংখ্যা = 0;
+    যতক্ষণ dcount < digits {
+      ধরো pb2: বুল = বাইট_যোগ(&বদলানো num, 48 + rev % 10);
+      rev = rev / 10;
+      dcount = dcount + 1;
+    }
+    ধরো বদলানো j: সংখ্যা = 0;
+    যতক্ষণ j < নিজলেখা_দৈর্ঘ্য(&num) {
+      ধরো ob: বিকল্প<সংখ্যা> = নিজলেখা_বাইট(&num, j);
+      মেলাও ob {
+        কিছু(b) => { ধরো pb3: বুল = বাইট_যোগ(&বদলানো sql, b); }
+        নেই => { ফেরত 77; }
+      }
+      j = j + 1;
+    }
+    ধরো p4: বুল = লেখা_যোগ(&বদলানো sql, ", ");
+    j = 0;
+    যতক্ষণ j < নিজলেখা_দৈর্ঘ্য(&num) {
+      ধরো ob: বিকল্প<সংখ্যা> = নিজলেখা_বাইট(&num, j);
+      মেলাও ob {
+        কিছু(b) => { ধরো pb3: বুল = বাইট_যোগ(&বদলানো sql, b); }
+        নেই => { ফেরত 78; }
+      }
+      j = j + 1;
+    }
+    ধরো p5: বুল = লেখা_যোগ(&বদলানো sql, ")");
+    ধরো er2: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_নিজলেখা_চালাও(&বদলানো db, &sql);
+    মেলাও er2 { ঠিক(v) => { } ভুল(e) => { ফেরত 79; } }
+    i = i + 1;
+  }
+  যদি ex(&বদলানো db, "COMMIT") < 0 { ফেরত 80; }
+  যদি q1(&বদলানো db, "SELECT v FROM many WHERE id = 1999") != 1999 { ফেরত 81; }
+  যদি q1(&বদলানো db, "SELECT id FROM many ORDER BY v DESC LIMIT 1") != 2000 { ফেরত 82; }
+  যদি ex(&বদলানো db, "DELETE FROM many WHERE id > 1000") != 1000 { ফেরত 83; }
+  // malformed SQL / unknown objects: Err, never crash
+  যদি ex_err(&বদলানো db, "") { ফেরত 84; }
+  যদি ex_err(&বদলানো db, "SELEC * FROM users") == মিথ্যা { ফেরত 85; }
+  যদি ex_err(&বদলানো db, "SELECT * FROM nosuch") == মিথ্যা { ফেরত 86; }
+  যদি ex_err(&বদলানো db, "SELECT nosuch FROM users") == মিথ্যা { ফেরত 87; }
+  যদি ex_err(&বদলানো db, "INSERT INTO users(name) VALUES('x'") == মিথ্যা { ফেরত 88; }
+  যদি ex_err(&বদলানো db, "INSERT INTO users(name, name) VALUES('x', 'y')") == মিথ্যা { ফেরত 89; }
+  যদি ex_err(&বদলানো db, "CREATE TABLE bad(a INTEGER, b TEXT, PRIMARY KEY(a, b))") == মিথ্যা { ফেরত 90; }
+  যদি ex_err(&বদলানো db, "CREATE TABLE bad2(a TEXT UNIQUE)") == মিথ্যা { ফেরত 91; }
+  যদি ex_err(&বদলানো db, "SELECT * FROM users WHERE") == মিথ্যা { ফেরত 92; }
+  যদি ex_err(&বদলানো db, "SELECT * FROM users WHERE id =") == মিথ্যা { ফেরত 93; }
+  যদি ex_err(&বদলানো db, "DROP TABLE nosuch") == মিথ্যা { ফেরত 94; }
+  যদি ex(&বদলানো db, "DROP TABLE IF EXISTS nosuch") < 0 { ফেরত 95; }
+  যদি ex_err(&বদলানো db, "PRAGMA user_version") == মিথ্যা { ফেরত 96; }
+  যদি ex_err(&বদলানো db, "SELECT * FROM users JOIN seq ON 1 = 1") == মিথ্যা { ফেরত 97; }
+  যদি ex_err(&বদলানো db, "INSERT INTO users(name) VALUES(1, 2)") == মিথ্যা { ফেরত 98; }
+  ধরো c4: সংখ্যা = নিজলেখা_খালি(&বদলানো s);
+  যদি এসকিউলাইট_ভুল_লেখো(&db, &বদলানো s) == মিথ্যা { ফেরত 99; }
+  যদি নিজলেখা_দৈর্ঘ্য(&s) == 0 { ফেরত 100; }
+  // drop + persistence across close/reopen
+  যদি ex(&বদলানো db, "DROP TABLE aff") < 0 { ফেরত 101; }
+  ধরো cl: সংখ্যা = এসকিউলাইট_বন্ধ(&বদলানো db);
+  ধরো r2: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোলো(&বদলানো db, "/tmp/pirbaba_sqlite_bn.db");
+  মেলাও r2 { ঠিক(v) => { } ভুল(e) => { ফেরত 102; } }
+  যদি q1(&বদলানো db, "SELECT id FROM users WHERE name = 'alice'") != 1 { ফেরত 103; }
+  যদি q1(&বদলানো db, "SELECT v FROM many WHERE id = 1000") != 1000 { ফেরত 104; }
+  যদি q1(&বদলানো db, "SELECT id FROM seq WHERE v = 'e'") != 5 { ফেরত 105; }
+  যদি ex_err(&বদলানো db, "SELECT * FROM aff") == মিথ্যা { ফেরত 106; }
+  ধরো qr4: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোঁজো(&বদলানো db, "SELECT note FROM users WHERE name = 'big'", &বদলানো rows);
+  মেলাও qr4 { ঠিক(v) => { যদি v != 1 { ফেরত 107; } } ভুল(e) => { ফেরত 108; } }
+  ধরো c5: সংখ্যা = নিজলেখা_খালি(&বদলানো s);
+  যদি এসকিউলাইট_সারি_লেখা(&rows, 0, 0, &বদলানো s) == মিথ্যা { ফেরত 109; }
+  যদি নিজলেখা_দৈর্ঘ্য(&s) != 20000 { ফেরত 110; }
+  ধরো cl2: সংখ্যা = এসকিউলাইট_বন্ধ(&বদলানো db);
+  // :memory: database
+  ধরো r3: ফলাফল<সংখ্যা, সংখ্যা> = এসকিউলাইট_খোলো(&বদলানো db, ":memory:");
+  মেলাও r3 { ঠিক(v) => { } ভুল(e) => { ফেরত 111; } }
+  যদি ex(&বদলানো db, "CREATE TABLE m(a INTEGER); INSERT INTO m VALUES(7)") != 1 { ফেরত 112; }
+  যদি q1(&বদলানো db, "SELECT a FROM m") != 7 { ফেরত 113; }
+  ধরো cl3: সংখ্যা = এসকিউলাইট_বন্ধ(&বদলানো db);
+  ধরো rm2: বুল = ফাইল_মুছো("/tmp/pirbaba_sqlite_bn.db");
+  ফেরত 42;
+}

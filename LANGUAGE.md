@@ -644,6 +644,59 @@ no plain-HTTP IPv6, 16 MiB response / 64 KiB header caps.
 `tcp_send_bytes`/`টিসিপি_বাইট_পাঠাও`/`tcp_bait_pathao` added
 to net for binary-safe TCP send.
 
+SQLite (`std/sqlite.prr`, in `use std;`): native database
+engine in Pirbaba itself — no libsqlite3, no extern, `use std;`
+stays static. Real SQLite file format: databases written here
+open in real sqlite3 (`PRAGMA integrity_check` ok) and
+sqlite3-created databases open/query/update here; proven both
+directions by `tests/sqlite_interop.sh` when sqlite3 exists.
+Types: `SqliteDb`/`এসকিউলাইট_ডিবি`/`sqlite_dibi`,
+`SqliteRows`/`এসকিউলাইট_সারি`/`sqlite_sari`;
+`sqlite_open`/`এসকিউলাইট_খোলো`/`sqlite_kholo` (+
+`sqlite_open_string` for an owned `String` path, `":memory:"`
+supported), `sqlite_exec`/`এসকিউলাইট_চালাও`/`sqlite_chalao`
+(+ `sqlite_exec_string`; multiple statements, Ok = total
+affected/selected rows), `sqlite_query`/`এসকিউলাইট_খোঁজো`/
+`sqlite_khojo` (exactly one SELECT into `SqliteRows`),
+`sqlite_close`, `sqlite_error_code`, `sqlite_error` (append),
+`sqlite_last_insert_rowid`, `sqlite_changes`, row accessors
+`sqlite_rows_count/cols/col_name/kind/is_null/int/float/text`
+(kinds 0 NULL / 1 INTEGER / 2 REAL / 3 TEXT / 4 BLOB; text
+appends). Errors are `Result<i64, i64>` with SQLite-style
+codes (1 SQL, 8 readonly/unsupported schema, 10 I/O,
+11 corrupt, 14 cannot open, 19 constraint, 20 datatype,
+21 misuse); malformed SQL/files return errors, never trap.
+SQL subset: CREATE TABLE [IF NOT EXISTS] (column types +
+affinity, single-column INTEGER PRIMARY KEY [AUTOINCREMENT],
+NOT NULL, DEFAULT literal), DROP TABLE [IF EXISTS],
+INSERT [INTO] ... VALUES (...), (...) / DEFAULT VALUES,
+SELECT *|cols|rowid [AS alias] FROM t [WHERE expr]
+[ORDER BY col|ordinal|alias ASC|DESC NULLS FIRST|LAST]
+[LIMIT n [OFFSET m] | LIMIT m, n], UPDATE ... SET col =
+literal|DEFAULT [WHERE], DELETE FROM t [WHERE],
+BEGIN/COMMIT/END/ROLLBACK. WHERE: comparisons (=, ==, !=, <>,
+<, <=, >, >=), IS [NOT] NULL, IS [NOT], [NOT] BETWEEN,
+[NOT] IN (literals), [NOT] LIKE (%/_ , ASCII case-fold),
+NOT/AND/OR/parentheses, three-valued NULL logic, SQLite type
+ordering and affinity coercion. Literals: decimal/0x
+integers (overflow -> REAL), reals, 'text' ('' escape),
+X'blob', NULL/TRUE/FALSE. Model: whole database in memory;
+each autocommit mutation rewrites the whole file atomically
+(temp + fsync + rename), BEGIN..COMMIT persists once — batch
+writes in a transaction. No journal/WAL/locking: single
+process only, WAL-mode files refused. NOT supported:
+indexes/triggers/views/virtual tables (SELECT on plain tables
+still works, all writes refused so nothing is silently
+dropped), WITHOUT ROWID, STRICT, composite/non-INTEGER
+PRIMARY KEY, UNIQUE, CHECK, foreign keys, generated columns,
+non-BINARY collation, JOIN, GROUP BY, aggregates, subqueries,
+DISTINCT, arithmetic/functions/CAST in expressions, ALTER,
+PRAGMA, VACUUM, ATTACH, savepoints, UTF-16, auto-vacuum or
+reserved-space writes. Caps: 256 MiB file, 1,000,000
+rows/table, 2,000 columns, 10,000 tables, 16 MiB per
+text/blob value, 1 MiB SQL. Float text is 15 significant
+digits, may differ from sqlite3 in last digits.
+
 Environment, terminal, processes (`std/env.prr`, `std/process.prr`,
 in `use std;`, Linux x86-64 only, 1:1:1): `env_get`/`পরিবেশ_নাও`/
 `poribesh_nao(name, &mut String) -> bool` (replaces out),

@@ -1,0 +1,213 @@
+byabohar std;
+// SQLite std: create/insert/select/where/order/limit/update/
+// delete/drop, types+affinity, defaults, NOT NULL/UNIQUE
+// errors, transactions, persistence across reopen, overflow
+// text, malformed SQL rejection. Exit 42 = pass.
+kaj ex(db: &bodlano sqlite_dibi, sql: &lekha) -> songkhya {
+  dhoro r: folafol<songkhya, songkhya> = sqlite_chalao(db, sql);
+  milao r { thik(v) => { ferot v; } bhul(e) => { ferot 0 - 1; } }
+}
+kaj ex_err(db: &bodlano sqlite_dibi, sql: &lekha) -> bul {
+  dhoro r: folafol<songkhya, songkhya> = sqlite_chalao(db, sql);
+  milao r { thik(v) => { ferot mittha; } bhul(e) => { ferot sotto; } }
+}
+kaj q1(db: &bodlano sqlite_dibi, sql: &lekha) -> songkhya {
+  dhoro bodlano rows: sqlite_sari = sqlite_sari_notun();
+  dhoro r: folafol<songkhya, songkhya> = sqlite_khojo(db, sql, &bodlano rows);
+  milao r {
+    thik(v) => {
+      jodi v < 1 { ferot 0 - 999999; }
+      dhoro o: bikolpo<songkhya> = sqlite_sari_songkhya(&rows, 0, 0);
+      milao o {
+        kichu(x) => { ferot x; }
+        nei => { ferot 0 - 999998; }
+      }
+    }
+    bhul(e) => { ferot 0 - 999997; }
+  }
+}
+kaj mul() -> songkhya {
+  dhoro rm: bul = fail_muchho("/tmp/pirbaba_sqlite_banglish.db");
+  dhoro bodlano db: sqlite_dibi = sqlite_notun();
+  dhoro r: folafol<songkhya, songkhya> = sqlite_kholo(&bodlano db, "/tmp/pirbaba_sqlite_banglish.db");
+  milao r { thik(v) => { } bhul(e) => { ferot 1; } }
+  jodi ex(&bodlano db, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL DEFAULT 0.0, data BLOB, note TEXT)") < 0 { ferot 2; }
+  jodi ex(&bodlano db, "CREATE TABLE users(id INTEGER)") >= 0 { ferot 3; }
+  jodi sqlite_bhul_code(&db) != 1 { ferot 4; }
+  jodi ex(&bodlano db, "INSERT INTO users(name, score, data, note) VALUES('alice', 9.5, X'00ff', 'it''s'), ('bob', 7.25, NULL, NULL), ('carol', 9.5, X'', 'x')") != 3 { ferot 5; }
+  jodi sqlite_shesh_sari_id(&db) != 3 { ferot 6; }
+  jodi sqlite_bodol_songkhya(&db) != 3 { ferot 7; }
+  jodi q1(&bodlano db, "SELECT count(*) FROM users") != 0 - 999997 { ferot 8; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE name = 'bob'") != 2 { ferot 9; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE score >= 9.5 AND name != 'alice'") != 3 { ferot 10; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE note IS NULL") != 2 { ferot 11; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE name LIKE 'A%'") != 1 { ferot 12; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE id IN (3, 1) ORDER BY id DESC LIMIT 1") != 3 { ferot 13; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE score BETWEEN 8.0 AND 10.0 ORDER BY name") != 1 { ferot 14; }
+  jodi q1(&bodlano db, "SELECT id FROM users ORDER BY score DESC, name ASC LIMIT 1 OFFSET 1") != 3 { ferot 15; }
+  jodi q1(&bodlano db, "SELECT rowid FROM users WHERE id = 2") != 2 { ferot 16; }
+  // kinds + text/blob/null values
+  dhoro bodlano rows: sqlite_sari = sqlite_sari_notun();
+  dhoro qr: folafol<songkhya, songkhya> = sqlite_khojo(&bodlano db, "SELECT id, name, score, data, note FROM users WHERE id = 1", &bodlano rows);
+  milao qr { thik(v) => { jodi v != 1 { ferot 17; } } bhul(e) => { ferot 18; } }
+  jodi sqlite_sari_kolam_songkhya(&rows) != 5 { ferot 19; }
+  jodi sqlite_sari_dhoron(&rows, 0, 0) != 1 { ferot 20; }
+  jodi sqlite_sari_dhoron(&rows, 0, 1) != 3 { ferot 21; }
+  jodi sqlite_sari_dhoron(&rows, 0, 2) != 2 { ferot 22; }
+  jodi sqlite_sari_dhoron(&rows, 0, 3) != 4 { ferot 23; }
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  jodi sqlite_sari_lekha(&rows, 0, 4, &bodlano s) == mittha { ferot 24; }
+  jodi lekha_mil(&s, "it's") == mittha { ferot 25; }
+  dhoro c1: songkhya = nijlekha_khali(&bodlano s);
+  jodi sqlite_sari_kolamer_nam(&rows, 1, &bodlano s) == mittha { ferot 26; }
+  jodi lekha_mil(&s, "name") == mittha { ferot 27; }
+  dhoro of: bikolpo<doshomik64> = sqlite_sari_doshomik(&rows, 0, 2);
+  milao of { kichu(v) => { jodi v != 9.5 { ferot 28; } } nei => { ferot 29; } }
+  // affinity: text into INTEGER converts, int into TEXT converts
+  jodi ex(&bodlano db, "CREATE TABLE aff(a INTEGER, b TEXT, c REAL, d NUMERIC, e)") < 0 { ferot 30; }
+  jodi ex(&bodlano db, "INSERT INTO aff VALUES('42', 42, 1, '4.0', 1.0)") != 1 { ferot 31; }
+  dhoro qr2: folafol<songkhya, songkhya> = sqlite_khojo(&bodlano db, "SELECT a, b, c, d, e FROM aff", &bodlano rows);
+  milao qr2 { thik(v) => { jodi v != 1 { ferot 32; } } bhul(e) => { ferot 33; } }
+  jodi sqlite_sari_dhoron(&rows, 0, 0) != 1 { ferot 34; }
+  jodi sqlite_sari_dhoron(&rows, 0, 1) != 3 { ferot 35; }
+  jodi sqlite_sari_dhoron(&rows, 0, 2) != 2 { ferot 36; }
+  jodi sqlite_sari_dhoron(&rows, 0, 3) != 1 { ferot 37; }
+  jodi sqlite_sari_dhoron(&rows, 0, 4) != 2 { ferot 38; }
+  // defaults + explicit rowid + autoincrement
+  jodi ex(&bodlano db, "INSERT INTO users(id, name) VALUES(100, 'dave')") != 1 { ferot 39; }
+  jodi q1(&bodlano db, "SELECT score FROM users WHERE id = 100") != 0 { ferot 40; }
+  jodi ex_err(&bodlano db, "INSERT INTO users(id, name) VALUES(100, 'eve')") == mittha { ferot 41; }
+  jodi sqlite_bhul_code(&db) != 19 { ferot 43; }
+  jodi ex_err(&bodlano db, "INSERT INTO users(name) VALUES(NULL)") == mittha { ferot 44; }
+  jodi ex(&bodlano db, "CREATE TABLE seq(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)") < 0 { ferot 45; }
+  jodi ex(&bodlano db, "INSERT INTO seq(v) VALUES('a'), ('b')") != 2 { ferot 46; }
+  jodi ex(&bodlano db, "DELETE FROM seq WHERE id = 2") != 1 { ferot 47; }
+  jodi ex(&bodlano db, "INSERT INTO seq(v) VALUES('c')") != 1 { ferot 48; }
+  jodi sqlite_shesh_sari_id(&db) != 3 { ferot 49; }
+  // update + delete
+  jodi ex(&bodlano db, "UPDATE users SET score = 10.0 WHERE name = 'bob'") != 1 { ferot 50; }
+  jodi q1(&bodlano db, "SELECT id FROM users ORDER BY score DESC LIMIT 1") != 2 { ferot 51; }
+  jodi ex(&bodlano db, "UPDATE users SET id = 101 WHERE id = 100") != 1 { ferot 52; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE name = 'dave'") != 101 { ferot 53; }
+  jodi ex(&bodlano db, "DELETE FROM users WHERE score < 0.0") != 0 { ferot 54; }
+  jodi ex(&bodlano db, "DELETE FROM users WHERE id = 101") != 1 { ferot 55; }
+  // transactions: rollback discards, commit persists
+  jodi ex(&bodlano db, "BEGIN") < 0 { ferot 56; }
+  jodi ex(&bodlano db, "INSERT INTO users(name) VALUES('temp')") != 1 { ferot 57; }
+  jodi ex(&bodlano db, "ROLLBACK") < 0 { ferot 58; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE name = 'temp'") != 0 - 999999 { ferot 59; }
+  jodi ex(&bodlano db, "BEGIN TRANSACTION") < 0 { ferot 60; }
+  jodi ex(&bodlano db, "INSERT INTO users(name) VALUES('frank')") != 1 { ferot 61; }
+  jodi ex(&bodlano db, "COMMIT") < 0 { ferot 62; }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE name = 'frank'") < 0 { ferot 63; }
+  jodi ex_err(&bodlano db, "COMMIT") == mittha { ferot 64; }
+  jodi ex(&bodlano db, "BEGIN") < 0 { ferot 65; }
+  jodi ex_err(&bodlano db, "BEGIN") == mittha { ferot 66; }
+  jodi ex(&bodlano db, "ROLLBACK") < 0 { ferot 67; }
+  // multiple statements in one exec
+  jodi ex(&bodlano db, "INSERT INTO seq(v) VALUES('d'); INSERT INTO seq(v) VALUES('e');") != 2 { ferot 68; }
+  // big text value (overflow pages): 20000 bytes
+  dhoro bodlano sql: nijlekha = nijlekha_notun();
+  dhoro p1: bul = lekha_jog(&bodlano sql, "INSERT INTO users(name, note) VALUES('big', '");
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 20000 {
+    dhoro pb: bul = bait_jog(&bodlano sql, 120);
+    i = i + 1;
+  }
+  dhoro p2: bul = lekha_jog(&bodlano sql, "')");
+  dhoro er: folafol<songkhya, songkhya> = sqlite_nijlekha_chalao(&bodlano db, &sql);
+  milao er { thik(v) => { jodi v != 1 { ferot 69; } } bhul(e) => { ferot 70; } }
+  dhoro qr3: folafol<songkhya, songkhya> = sqlite_khojo(&bodlano db, "SELECT note FROM users WHERE name = 'big'", &bodlano rows);
+  milao qr3 { thik(v) => { jodi v != 1 { ferot 71; } } bhul(e) => { ferot 72; } }
+  dhoro c2: songkhya = nijlekha_khali(&bodlano s);
+  jodi sqlite_sari_lekha(&rows, 0, 0, &bodlano s) == mittha { ferot 73; }
+  jodi nijlekha_doirgho(&s) != 20000 { ferot 74; }
+  // many rows: multi-page b-tree in one transaction
+  jodi ex(&bodlano db, "CREATE TABLE many(id INTEGER PRIMARY KEY, v INTEGER)") < 0 { ferot 75; }
+  jodi ex(&bodlano db, "BEGIN") < 0 { ferot 76; }
+  i = 1;
+  jotokkhon i <= 2000 {
+    dhoro c3: songkhya = nijlekha_khali(&bodlano sql);
+    dhoro p3: bul = lekha_jog(&bodlano sql, "INSERT INTO many(id, v) VALUES(");
+    dhoro bodlano num: nijlekha = nijlekha_notun();
+    dhoro bodlano n: songkhya = i;
+    dhoro bodlano digits: songkhya = 0;
+    dhoro bodlano rev: songkhya = 0;
+    jotokkhon n > 0 { rev = rev * 10 + n % 10; digits = digits + 1; n = n / 10; }
+    dhoro bodlano dcount: songkhya = 0;
+    jotokkhon dcount < digits {
+      dhoro pb2: bul = bait_jog(&bodlano num, 48 + rev % 10);
+      rev = rev / 10;
+      dcount = dcount + 1;
+    }
+    dhoro bodlano j: songkhya = 0;
+    jotokkhon j < nijlekha_doirgho(&num) {
+      dhoro ob: bikolpo<songkhya> = nijlekha_bait(&num, j);
+      milao ob {
+        kichu(b) => { dhoro pb3: bul = bait_jog(&bodlano sql, b); }
+        nei => { ferot 77; }
+      }
+      j = j + 1;
+    }
+    dhoro p4: bul = lekha_jog(&bodlano sql, ", ");
+    j = 0;
+    jotokkhon j < nijlekha_doirgho(&num) {
+      dhoro ob: bikolpo<songkhya> = nijlekha_bait(&num, j);
+      milao ob {
+        kichu(b) => { dhoro pb3: bul = bait_jog(&bodlano sql, b); }
+        nei => { ferot 78; }
+      }
+      j = j + 1;
+    }
+    dhoro p5: bul = lekha_jog(&bodlano sql, ")");
+    dhoro er2: folafol<songkhya, songkhya> = sqlite_nijlekha_chalao(&bodlano db, &sql);
+    milao er2 { thik(v) => { } bhul(e) => { ferot 79; } }
+    i = i + 1;
+  }
+  jodi ex(&bodlano db, "COMMIT") < 0 { ferot 80; }
+  jodi q1(&bodlano db, "SELECT v FROM many WHERE id = 1999") != 1999 { ferot 81; }
+  jodi q1(&bodlano db, "SELECT id FROM many ORDER BY v DESC LIMIT 1") != 2000 { ferot 82; }
+  jodi ex(&bodlano db, "DELETE FROM many WHERE id > 1000") != 1000 { ferot 83; }
+  // malformed SQL / unknown objects: Err, never crash
+  jodi ex_err(&bodlano db, "") { ferot 84; }
+  jodi ex_err(&bodlano db, "SELEC * FROM users") == mittha { ferot 85; }
+  jodi ex_err(&bodlano db, "SELECT * FROM nosuch") == mittha { ferot 86; }
+  jodi ex_err(&bodlano db, "SELECT nosuch FROM users") == mittha { ferot 87; }
+  jodi ex_err(&bodlano db, "INSERT INTO users(name) VALUES('x'") == mittha { ferot 88; }
+  jodi ex_err(&bodlano db, "INSERT INTO users(name, name) VALUES('x', 'y')") == mittha { ferot 89; }
+  jodi ex_err(&bodlano db, "CREATE TABLE bad(a INTEGER, b TEXT, PRIMARY KEY(a, b))") == mittha { ferot 90; }
+  jodi ex_err(&bodlano db, "CREATE TABLE bad2(a TEXT UNIQUE)") == mittha { ferot 91; }
+  jodi ex_err(&bodlano db, "SELECT * FROM users WHERE") == mittha { ferot 92; }
+  jodi ex_err(&bodlano db, "SELECT * FROM users WHERE id =") == mittha { ferot 93; }
+  jodi ex_err(&bodlano db, "DROP TABLE nosuch") == mittha { ferot 94; }
+  jodi ex(&bodlano db, "DROP TABLE IF EXISTS nosuch") < 0 { ferot 95; }
+  jodi ex_err(&bodlano db, "PRAGMA user_version") == mittha { ferot 96; }
+  jodi ex_err(&bodlano db, "SELECT * FROM users JOIN seq ON 1 = 1") == mittha { ferot 97; }
+  jodi ex_err(&bodlano db, "INSERT INTO users(name) VALUES(1, 2)") == mittha { ferot 98; }
+  dhoro c4: songkhya = nijlekha_khali(&bodlano s);
+  jodi sqlite_bhul_lekho(&db, &bodlano s) == mittha { ferot 99; }
+  jodi nijlekha_doirgho(&s) == 0 { ferot 100; }
+  // drop + persistence across close/reopen
+  jodi ex(&bodlano db, "DROP TABLE aff") < 0 { ferot 101; }
+  dhoro cl: songkhya = sqlite_bondho(&bodlano db);
+  dhoro r2: folafol<songkhya, songkhya> = sqlite_kholo(&bodlano db, "/tmp/pirbaba_sqlite_banglish.db");
+  milao r2 { thik(v) => { } bhul(e) => { ferot 102; } }
+  jodi q1(&bodlano db, "SELECT id FROM users WHERE name = 'alice'") != 1 { ferot 103; }
+  jodi q1(&bodlano db, "SELECT v FROM many WHERE id = 1000") != 1000 { ferot 104; }
+  jodi q1(&bodlano db, "SELECT id FROM seq WHERE v = 'e'") != 5 { ferot 105; }
+  jodi ex_err(&bodlano db, "SELECT * FROM aff") == mittha { ferot 106; }
+  dhoro qr4: folafol<songkhya, songkhya> = sqlite_khojo(&bodlano db, "SELECT note FROM users WHERE name = 'big'", &bodlano rows);
+  milao qr4 { thik(v) => { jodi v != 1 { ferot 107; } } bhul(e) => { ferot 108; } }
+  dhoro c5: songkhya = nijlekha_khali(&bodlano s);
+  jodi sqlite_sari_lekha(&rows, 0, 0, &bodlano s) == mittha { ferot 109; }
+  jodi nijlekha_doirgho(&s) != 20000 { ferot 110; }
+  dhoro cl2: songkhya = sqlite_bondho(&bodlano db);
+  // :memory: database
+  dhoro r3: folafol<songkhya, songkhya> = sqlite_kholo(&bodlano db, ":memory:");
+  milao r3 { thik(v) => { } bhul(e) => { ferot 111; } }
+  jodi ex(&bodlano db, "CREATE TABLE m(a INTEGER); INSERT INTO m VALUES(7)") != 1 { ferot 112; }
+  jodi q1(&bodlano db, "SELECT a FROM m") != 7 { ferot 113; }
+  dhoro cl3: songkhya = sqlite_bondho(&bodlano db);
+  dhoro rm2: bul = fail_muchho("/tmp/pirbaba_sqlite_banglish.db");
+  ferot 42;
+}

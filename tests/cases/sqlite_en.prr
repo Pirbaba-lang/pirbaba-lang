@@ -1,0 +1,213 @@
+use std;
+// SQLite std: create/insert/select/where/order/limit/update/
+// delete/drop, types+affinity, defaults, NOT NULL/UNIQUE
+// errors, transactions, persistence across reopen, overflow
+// text, malformed SQL rejection. Exit 42 = pass.
+fn ex(db: &mut SqliteDb, sql: &str) -> i64 {
+  let r: Result<i64, i64> = sqlite_exec(db, sql);
+  match r { Ok(v) => { return v; } Err(e) => { return 0 - 1; } }
+}
+fn ex_err(db: &mut SqliteDb, sql: &str) -> bool {
+  let r: Result<i64, i64> = sqlite_exec(db, sql);
+  match r { Ok(v) => { return false; } Err(e) => { return true; } }
+}
+fn q1(db: &mut SqliteDb, sql: &str) -> i64 {
+  let mut rows: SqliteRows = sqlite_rows_new();
+  let r: Result<i64, i64> = sqlite_query(db, sql, &mut rows);
+  match r {
+    Ok(v) => {
+      if v < 1 { return 0 - 999999; }
+      let o: Option<i64> = sqlite_rows_int(&rows, 0, 0);
+      match o {
+        Some(x) => { return x; }
+        None => { return 0 - 999998; }
+      }
+    }
+    Err(e) => { return 0 - 999997; }
+  }
+}
+fn main() -> i64 {
+  let rm: bool = file_remove("/tmp/pirbaba_sqlite_en.db");
+  let mut db: SqliteDb = sqlite_new();
+  let r: Result<i64, i64> = sqlite_open(&mut db, "/tmp/pirbaba_sqlite_en.db");
+  match r { Ok(v) => { } Err(e) => { return 1; } }
+  if ex(&mut db, "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL DEFAULT 0.0, data BLOB, note TEXT)") < 0 { return 2; }
+  if ex(&mut db, "CREATE TABLE users(id INTEGER)") >= 0 { return 3; }
+  if sqlite_error_code(&db) != 1 { return 4; }
+  if ex(&mut db, "INSERT INTO users(name, score, data, note) VALUES('alice', 9.5, X'00ff', 'it''s'), ('bob', 7.25, NULL, NULL), ('carol', 9.5, X'', 'x')") != 3 { return 5; }
+  if sqlite_last_insert_rowid(&db) != 3 { return 6; }
+  if sqlite_changes(&db) != 3 { return 7; }
+  if q1(&mut db, "SELECT count(*) FROM users") != 0 - 999997 { return 8; }
+  if q1(&mut db, "SELECT id FROM users WHERE name = 'bob'") != 2 { return 9; }
+  if q1(&mut db, "SELECT id FROM users WHERE score >= 9.5 AND name != 'alice'") != 3 { return 10; }
+  if q1(&mut db, "SELECT id FROM users WHERE note IS NULL") != 2 { return 11; }
+  if q1(&mut db, "SELECT id FROM users WHERE name LIKE 'A%'") != 1 { return 12; }
+  if q1(&mut db, "SELECT id FROM users WHERE id IN (3, 1) ORDER BY id DESC LIMIT 1") != 3 { return 13; }
+  if q1(&mut db, "SELECT id FROM users WHERE score BETWEEN 8.0 AND 10.0 ORDER BY name") != 1 { return 14; }
+  if q1(&mut db, "SELECT id FROM users ORDER BY score DESC, name ASC LIMIT 1 OFFSET 1") != 3 { return 15; }
+  if q1(&mut db, "SELECT rowid FROM users WHERE id = 2") != 2 { return 16; }
+  // kinds + text/blob/null values
+  let mut rows: SqliteRows = sqlite_rows_new();
+  let qr: Result<i64, i64> = sqlite_query(&mut db, "SELECT id, name, score, data, note FROM users WHERE id = 1", &mut rows);
+  match qr { Ok(v) => { if v != 1 { return 17; } } Err(e) => { return 18; } }
+  if sqlite_rows_cols(&rows) != 5 { return 19; }
+  if sqlite_rows_kind(&rows, 0, 0) != 1 { return 20; }
+  if sqlite_rows_kind(&rows, 0, 1) != 3 { return 21; }
+  if sqlite_rows_kind(&rows, 0, 2) != 2 { return 22; }
+  if sqlite_rows_kind(&rows, 0, 3) != 4 { return 23; }
+  let mut s: String = string_new();
+  if sqlite_rows_text(&rows, 0, 4, &mut s) == false { return 24; }
+  if string_eq_str(&s, "it's") == false { return 25; }
+  let c1: i64 = string_clear(&mut s);
+  if sqlite_rows_col_name(&rows, 1, &mut s) == false { return 26; }
+  if string_eq_str(&s, "name") == false { return 27; }
+  let of: Option<f64> = sqlite_rows_float(&rows, 0, 2);
+  match of { Some(v) => { if v != 9.5 { return 28; } } None => { return 29; } }
+  // affinity: text into INTEGER converts, int into TEXT converts
+  if ex(&mut db, "CREATE TABLE aff(a INTEGER, b TEXT, c REAL, d NUMERIC, e)") < 0 { return 30; }
+  if ex(&mut db, "INSERT INTO aff VALUES('42', 42, 1, '4.0', 1.0)") != 1 { return 31; }
+  let qr2: Result<i64, i64> = sqlite_query(&mut db, "SELECT a, b, c, d, e FROM aff", &mut rows);
+  match qr2 { Ok(v) => { if v != 1 { return 32; } } Err(e) => { return 33; } }
+  if sqlite_rows_kind(&rows, 0, 0) != 1 { return 34; }
+  if sqlite_rows_kind(&rows, 0, 1) != 3 { return 35; }
+  if sqlite_rows_kind(&rows, 0, 2) != 2 { return 36; }
+  if sqlite_rows_kind(&rows, 0, 3) != 1 { return 37; }
+  if sqlite_rows_kind(&rows, 0, 4) != 2 { return 38; }
+  // defaults + explicit rowid + autoincrement
+  if ex(&mut db, "INSERT INTO users(id, name) VALUES(100, 'dave')") != 1 { return 39; }
+  if q1(&mut db, "SELECT score FROM users WHERE id = 100") != 0 { return 40; }
+  if ex_err(&mut db, "INSERT INTO users(id, name) VALUES(100, 'eve')") == false { return 41; }
+  if sqlite_error_code(&db) != 19 { return 43; }
+  if ex_err(&mut db, "INSERT INTO users(name) VALUES(NULL)") == false { return 44; }
+  if ex(&mut db, "CREATE TABLE seq(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)") < 0 { return 45; }
+  if ex(&mut db, "INSERT INTO seq(v) VALUES('a'), ('b')") != 2 { return 46; }
+  if ex(&mut db, "DELETE FROM seq WHERE id = 2") != 1 { return 47; }
+  if ex(&mut db, "INSERT INTO seq(v) VALUES('c')") != 1 { return 48; }
+  if sqlite_last_insert_rowid(&db) != 3 { return 49; }
+  // update + delete
+  if ex(&mut db, "UPDATE users SET score = 10.0 WHERE name = 'bob'") != 1 { return 50; }
+  if q1(&mut db, "SELECT id FROM users ORDER BY score DESC LIMIT 1") != 2 { return 51; }
+  if ex(&mut db, "UPDATE users SET id = 101 WHERE id = 100") != 1 { return 52; }
+  if q1(&mut db, "SELECT id FROM users WHERE name = 'dave'") != 101 { return 53; }
+  if ex(&mut db, "DELETE FROM users WHERE score < 0.0") != 0 { return 54; }
+  if ex(&mut db, "DELETE FROM users WHERE id = 101") != 1 { return 55; }
+  // transactions: rollback discards, commit persists
+  if ex(&mut db, "BEGIN") < 0 { return 56; }
+  if ex(&mut db, "INSERT INTO users(name) VALUES('temp')") != 1 { return 57; }
+  if ex(&mut db, "ROLLBACK") < 0 { return 58; }
+  if q1(&mut db, "SELECT id FROM users WHERE name = 'temp'") != 0 - 999999 { return 59; }
+  if ex(&mut db, "BEGIN TRANSACTION") < 0 { return 60; }
+  if ex(&mut db, "INSERT INTO users(name) VALUES('frank')") != 1 { return 61; }
+  if ex(&mut db, "COMMIT") < 0 { return 62; }
+  if q1(&mut db, "SELECT id FROM users WHERE name = 'frank'") < 0 { return 63; }
+  if ex_err(&mut db, "COMMIT") == false { return 64; }
+  if ex(&mut db, "BEGIN") < 0 { return 65; }
+  if ex_err(&mut db, "BEGIN") == false { return 66; }
+  if ex(&mut db, "ROLLBACK") < 0 { return 67; }
+  // multiple statements in one exec
+  if ex(&mut db, "INSERT INTO seq(v) VALUES('d'); INSERT INTO seq(v) VALUES('e');") != 2 { return 68; }
+  // big text value (overflow pages): 20000 bytes
+  let mut sql: String = string_new();
+  let p1: bool = string_push_str(&mut sql, "INSERT INTO users(name, note) VALUES('big', '");
+  let mut i: i64 = 0;
+  while i < 20000 {
+    let pb: bool = string_push_byte(&mut sql, 120);
+    i = i + 1;
+  }
+  let p2: bool = string_push_str(&mut sql, "')");
+  let er: Result<i64, i64> = sqlite_exec_string(&mut db, &sql);
+  match er { Ok(v) => { if v != 1 { return 69; } } Err(e) => { return 70; } }
+  let qr3: Result<i64, i64> = sqlite_query(&mut db, "SELECT note FROM users WHERE name = 'big'", &mut rows);
+  match qr3 { Ok(v) => { if v != 1 { return 71; } } Err(e) => { return 72; } }
+  let c2: i64 = string_clear(&mut s);
+  if sqlite_rows_text(&rows, 0, 0, &mut s) == false { return 73; }
+  if string_len(&s) != 20000 { return 74; }
+  // many rows: multi-page b-tree in one transaction
+  if ex(&mut db, "CREATE TABLE many(id INTEGER PRIMARY KEY, v INTEGER)") < 0 { return 75; }
+  if ex(&mut db, "BEGIN") < 0 { return 76; }
+  i = 1;
+  while i <= 2000 {
+    let c3: i64 = string_clear(&mut sql);
+    let p3: bool = string_push_str(&mut sql, "INSERT INTO many(id, v) VALUES(");
+    let mut num: String = string_new();
+    let mut n: i64 = i;
+    let mut digits: i64 = 0;
+    let mut rev: i64 = 0;
+    while n > 0 { rev = rev * 10 + n % 10; digits = digits + 1; n = n / 10; }
+    let mut dcount: i64 = 0;
+    while dcount < digits {
+      let pb2: bool = string_push_byte(&mut num, 48 + rev % 10);
+      rev = rev / 10;
+      dcount = dcount + 1;
+    }
+    let mut j: i64 = 0;
+    while j < string_len(&num) {
+      let ob: Option<i64> = string_byte(&num, j);
+      match ob {
+        Some(b) => { let pb3: bool = string_push_byte(&mut sql, b); }
+        None => { return 77; }
+      }
+      j = j + 1;
+    }
+    let p4: bool = string_push_str(&mut sql, ", ");
+    j = 0;
+    while j < string_len(&num) {
+      let ob: Option<i64> = string_byte(&num, j);
+      match ob {
+        Some(b) => { let pb3: bool = string_push_byte(&mut sql, b); }
+        None => { return 78; }
+      }
+      j = j + 1;
+    }
+    let p5: bool = string_push_str(&mut sql, ")");
+    let er2: Result<i64, i64> = sqlite_exec_string(&mut db, &sql);
+    match er2 { Ok(v) => { } Err(e) => { return 79; } }
+    i = i + 1;
+  }
+  if ex(&mut db, "COMMIT") < 0 { return 80; }
+  if q1(&mut db, "SELECT v FROM many WHERE id = 1999") != 1999 { return 81; }
+  if q1(&mut db, "SELECT id FROM many ORDER BY v DESC LIMIT 1") != 2000 { return 82; }
+  if ex(&mut db, "DELETE FROM many WHERE id > 1000") != 1000 { return 83; }
+  // malformed SQL / unknown objects: Err, never crash
+  if ex_err(&mut db, "") { return 84; }
+  if ex_err(&mut db, "SELEC * FROM users") == false { return 85; }
+  if ex_err(&mut db, "SELECT * FROM nosuch") == false { return 86; }
+  if ex_err(&mut db, "SELECT nosuch FROM users") == false { return 87; }
+  if ex_err(&mut db, "INSERT INTO users(name) VALUES('x'") == false { return 88; }
+  if ex_err(&mut db, "INSERT INTO users(name, name) VALUES('x', 'y')") == false { return 89; }
+  if ex_err(&mut db, "CREATE TABLE bad(a INTEGER, b TEXT, PRIMARY KEY(a, b))") == false { return 90; }
+  if ex_err(&mut db, "CREATE TABLE bad2(a TEXT UNIQUE)") == false { return 91; }
+  if ex_err(&mut db, "SELECT * FROM users WHERE") == false { return 92; }
+  if ex_err(&mut db, "SELECT * FROM users WHERE id =") == false { return 93; }
+  if ex_err(&mut db, "DROP TABLE nosuch") == false { return 94; }
+  if ex(&mut db, "DROP TABLE IF EXISTS nosuch") < 0 { return 95; }
+  if ex_err(&mut db, "PRAGMA user_version") == false { return 96; }
+  if ex_err(&mut db, "SELECT * FROM users JOIN seq ON 1 = 1") == false { return 97; }
+  if ex_err(&mut db, "INSERT INTO users(name) VALUES(1, 2)") == false { return 98; }
+  let c4: i64 = string_clear(&mut s);
+  if sqlite_error(&db, &mut s) == false { return 99; }
+  if string_len(&s) == 0 { return 100; }
+  // drop + persistence across close/reopen
+  if ex(&mut db, "DROP TABLE aff") < 0 { return 101; }
+  let cl: i64 = sqlite_close(&mut db);
+  let r2: Result<i64, i64> = sqlite_open(&mut db, "/tmp/pirbaba_sqlite_en.db");
+  match r2 { Ok(v) => { } Err(e) => { return 102; } }
+  if q1(&mut db, "SELECT id FROM users WHERE name = 'alice'") != 1 { return 103; }
+  if q1(&mut db, "SELECT v FROM many WHERE id = 1000") != 1000 { return 104; }
+  if q1(&mut db, "SELECT id FROM seq WHERE v = 'e'") != 5 { return 105; }
+  if ex_err(&mut db, "SELECT * FROM aff") == false { return 106; }
+  let qr4: Result<i64, i64> = sqlite_query(&mut db, "SELECT note FROM users WHERE name = 'big'", &mut rows);
+  match qr4 { Ok(v) => { if v != 1 { return 107; } } Err(e) => { return 108; } }
+  let c5: i64 = string_clear(&mut s);
+  if sqlite_rows_text(&rows, 0, 0, &mut s) == false { return 109; }
+  if string_len(&s) != 20000 { return 110; }
+  let cl2: i64 = sqlite_close(&mut db);
+  // :memory: database
+  let r3: Result<i64, i64> = sqlite_open(&mut db, ":memory:");
+  match r3 { Ok(v) => { } Err(e) => { return 111; } }
+  if ex(&mut db, "CREATE TABLE m(a INTEGER); INSERT INTO m VALUES(7)") != 1 { return 112; }
+  if q1(&mut db, "SELECT a FROM m") != 7 { return 113; }
+  let cl3: i64 = sqlite_close(&mut db);
+  let rm2: bool = file_remove("/tmp/pirbaba_sqlite_en.db");
+  return 42;
+}

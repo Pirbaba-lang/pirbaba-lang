@@ -16,3 +16,4 @@ use http;
 use websocket;
 use env;
 use process;
+use sqlite;

@@ -761,7 +761,7 @@ unsafe fn main() -> i64 {
   if obj_flag == 1 { ffi_no_start = 1; }
   if own_link == 1 { ffi_no_start = 1; }
   if cli_mode == 3 { if ffi_extern == 1 { ffi_no_start = 1; } }
-  if ffi_no_start == 1 { store64(load64(g, 501), 822000, 1); }
+  if ffi_no_start == 1 { store64(load64(g, 501), 899999, 1); }
   let mut ffi_tmp: i64 = 0;
   if ffi_cc == 1 {
     store64(g, 170, 0);

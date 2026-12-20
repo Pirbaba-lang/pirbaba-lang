@@ -1,0 +1,138 @@
+use std;
+// Interop fixture driver for tests/sqlite_interop.sh.
+// Usage: sqlite_interop <write|read|update|readindex|expectfail> <path>
+// Exit 42 = pass.
+fn ex(db: &mut SqliteDb, sql: &str) -> i64 {
+  let r: Result<i64, i64> = sqlite_exec(db, sql);
+  match r { Ok(v) => { return v; } Err(e) => { return 0 - 1; } }
+}
+fn q1(db: &mut SqliteDb, sql: &str) -> i64 {
+  let mut rows: SqliteRows = sqlite_rows_new();
+  let r: Result<i64, i64> = sqlite_query(db, sql, &mut rows);
+  match r {
+    Ok(v) => {
+      if v < 1 { return 0 - 999999; }
+      let o: Option<i64> = sqlite_rows_int(&rows, 0, 0);
+      match o {
+        Some(x) => { return x; }
+        None => { return 0 - 999998; }
+      }
+    }
+    Err(e) => { return 0 - 999997; }
+  }
+}
+fn main() -> i64 {
+  if args_count() < 3 { return 1; }
+  let mut mode: String = string_new();
+  if arg_copy(1, &mut mode) == false { return 2; }
+  let mut path: String = string_new();
+  if arg_copy(2, &mut path) == false { return 3; }
+  let mut db: SqliteDb = sqlite_new();
+  let mut opened: i64 = 0;
+  let r: Result<i64, i64> = sqlite_open_string(&mut db, &path);
+  match r { Ok(v) => { opened = 1; } Err(e) => { opened = 0 - 1; } }
+  if string_eq_str(&mode, "expectfail") {
+    if opened < 0 { return 42; }
+    return 5;
+  }
+  if opened < 0 { return 6; }
+  if string_eq_str(&mode, "write") {
+    if ex(&mut db, "CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, score REAL, data BLOB, note TEXT)") < 0 { return 10; }
+    if ex(&mut db, "INSERT INTO users(name, score, data, note) VALUES('alice', 9.5, X'deadbeef', 'hello'), ('bob', -0.25, NULL, NULL), ('carol', 1.0, X'', 'x')") != 3 { return 11; }
+    if ex(&mut db, "CREATE TABLE extremes(a INTEGER, b INTEGER, c REAL)") < 0 { return 12; }
+    if ex(&mut db, "INSERT INTO extremes VALUES(9223372036854775807, -9223372036854775808, 1.5e300)") != 1 { return 13; }
+    if ex(&mut db, "CREATE TABLE many(id INTEGER PRIMARY KEY, v TEXT)") < 0 { return 14; }
+    if ex(&mut db, "BEGIN") < 0 { return 15; }
+    let mut sql: String = string_new();
+    let mut i: i64 = 1;
+    while i <= 500 {
+      let c: i64 = string_clear(&mut sql);
+      let p1: bool = string_push_str(&mut sql, "INSERT INTO many(id, v) VALUES(");
+      let mut num: String = string_new();
+      let mut n: i64 = i;
+      let mut rev: i64 = 0;
+      let mut digits: i64 = 0;
+      while n > 0 { rev = rev * 10 + n % 10; digits = digits + 1; n = n / 10; }
+      let mut dc: i64 = 0;
+      while dc < digits {
+        let pb: bool = string_push_byte(&mut num, 48 + rev % 10);
+        rev = rev / 10;
+        dc = dc + 1;
+      }
+      let mut j: i64 = 0;
+      while j < string_len(&num) {
+        let ob: Option<i64> = string_byte(&num, j);
+        match ob {
+          Some(b) => { let pb2: bool = string_push_byte(&mut sql, b); }
+          None => { return 16; }
+        }
+        j = j + 1;
+      }
+      let p2: bool = string_push_str(&mut sql, ", 'row-");
+      j = 0;
+      while j < string_len(&num) {
+        let ob: Option<i64> = string_byte(&num, j);
+        match ob {
+          Some(b) => { let pb2: bool = string_push_byte(&mut sql, b); }
+          None => { return 17; }
+        }
+        j = j + 1;
+      }
+      let p3: bool = string_push_str(&mut sql, "')");
+      let er: Result<i64, i64> = sqlite_exec_string(&mut db, &sql);
+      match er { Ok(v) => { } Err(e) => { return 18; } }
+      i = i + 1;
+    }
+    if ex(&mut db, "COMMIT") < 0 { return 19; }
+    // overflow text 20000 bytes in users.note
+    let c2: i64 = string_clear(&mut sql);
+    let p4: bool = string_push_str(&mut sql, "INSERT INTO users(name, note) VALUES('big', '");
+    i = 0;
+    while i < 20000 {
+      let pb: bool = string_push_byte(&mut sql, 121);
+      i = i + 1;
+    }
+    let p5: bool = string_push_str(&mut sql, "')");
+    let er2: Result<i64, i64> = sqlite_exec_string(&mut db, &sql);
+    match er2 { Ok(v) => { if v != 1 { return 20; } } Err(e) => { return 21; } }
+    let cl: i64 = sqlite_close(&mut db);
+    return 42;
+  }
+  if string_eq_str(&mode, "read") {
+    // fixture created by real sqlite3 (see script)
+    if q1(&mut db, "SELECT id FROM users WHERE name = 'alice'") != 1 { return 30; }
+    if q1(&mut db, "SELECT v FROM many WHERE id = 499") != 499 { return 31; }
+    if q1(&mut db, "SELECT id FROM many ORDER BY v DESC LIMIT 1") != 500 { return 32; }
+    let mut rows: SqliteRows = sqlite_rows_new();
+    let qr: Result<i64, i64> = sqlite_query(&mut db, "SELECT name, score, data, note FROM users WHERE id = 2", &mut rows);
+    match qr { Ok(v) => { if v != 1 { return 33; } } Err(e) => { return 34; } }
+    let mut s: String = string_new();
+    if sqlite_rows_text(&rows, 0, 0, &mut s) == false { return 35; }
+    if string_eq_str(&s, "bob") == false { return 36; }
+    if sqlite_rows_kind(&rows, 0, 2) != 4 { return 37; }
+    if sqlite_rows_is_null(&rows, 0, 3) == false { return 38; }
+    let qr2: Result<i64, i64> = sqlite_query(&mut db, "SELECT note FROM users WHERE name = 'big'", &mut rows);
+    match qr2 { Ok(v) => { if v != 1 { return 39; } } Err(e) => { return 40; } }
+    let c: i64 = string_clear(&mut s);
+    if sqlite_rows_text(&rows, 0, 0, &mut s) == false { return 41; }
+    if string_len(&s) != 20000 { return 43; }
+    if q1(&mut db, "SELECT a FROM extremes") != 9223372036854775807 { return 44; }
+    let cl: i64 = sqlite_close(&mut db);
+    return 42;
+  }
+  if string_eq_str(&mode, "update") {
+    if ex(&mut db, "UPDATE users SET score = 10.5 WHERE name = 'alice'") != 1 { return 50; }
+    if ex(&mut db, "INSERT INTO users(name, score) VALUES('dave', 3.5)") != 1 { return 51; }
+    if ex(&mut db, "DELETE FROM many WHERE id > 250") != 250 { return 52; }
+    let cl: i64 = sqlite_close(&mut db);
+    return 42;
+  }
+  if string_eq_str(&mode, "readindex") {
+    if q1(&mut db, "SELECT id FROM t WHERE v = 20") != 2 { return 60; }
+    if ex(&mut db, "INSERT INTO t(v) VALUES(40)") >= 0 { return 61; }
+    if sqlite_error_code(&db) != 8 { return 62; }
+    let cl: i64 = sqlite_close(&mut db);
+    return 42;
+  }
+  return 7;
+}

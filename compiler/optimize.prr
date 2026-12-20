@@ -1729,7 +1729,7 @@ unsafe fn emit_reg(g: i64, i: i64) -> i64 {
 }
 unsafe fn emit_fn_label(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("main"), str_ptr("mul"), str_ptr("মূল")) == 1 {
-    if load64(load64(g, 501), 822000) == 1 { es(g, str_ptr("__pir_main")); return 0; }
+    if load64(load64(g, 501), 899999) == 1 { es(g, str_ptr("__pir_main")); return 0; }
     es(g, str_ptr("main"));
     return 0;
   }
