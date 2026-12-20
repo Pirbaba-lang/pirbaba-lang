@@ -326,6 +326,39 @@ if command -v clang >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
     pass=$((pass+1)); echo "ok target-verify arm64 clang+lld link ELF e_machine=183 disasm _start/svc (NOT executed, no qemu)"
   else fail=$((fail+1)); echo "FAIL target-verify arm64"; cat "$TMP/tv-arm.out" 2>/dev/null; fi
 else pass=$((pass+1)); echo "ok target-verify arm64 skipped (no clang/lld/python3)"; fi
+# ---- PE/Mach-O extern imports (compiler-unblock): multi-DLL PE
+# imports + Mach-O bind opcodes, host-stub executed (not Win/Mac) ----
+if command -v python3 >/dev/null 2>&1; then
+  for f in en bn banglish; do
+    if "$TMP/pirbaba" --target windows "tests/target_extern_$f.prr" "$TMP/te_$f.exe" \
+       && python3 tests/target_verify.py pe "$TMP/te_$f.exe" 42 >"$TMP/te-pe-$f.out" 2>&1 \
+       && grep -q 'user32.dll!FakeSeven' "$TMP/te-pe-$f.out"; then
+      pass=$((pass+1)); echo "ok windows extern imports $f multi-DLL Win64 stack-arg stub-executed (not Windows)"
+    else fail=$((fail+1)); echo "FAIL windows extern $f"; cat "$TMP/te-pe-$f.out" 2>/dev/null; fi
+    if "$TMP/pirbaba" --target macos "tests/target_extern_$f.prr" "$TMP/te_$f.macho" \
+       && python3 tests/target_verify.py macho "$TMP/te_$f.macho" 42 >"$TMP/te-mo-$f.out" 2>&1 \
+       && grep -q '_FakeSeven' "$TMP/te-mo-$f.out"; then
+      pass=$((pass+1)); echo "ok macos extern imports $f bind-opcode GOT stub-executed (not macOS)"
+    else fail=$((fail+1)); echo "FAIL macos extern $f"; cat "$TMP/te-mo-$f.out" 2>/dev/null; fi
+  done
+else
+  pass=$((pass+6)); echo "ok target extern imports skipped (no python3)"
+fi
+printf 'extern "x.dll" { fn F(a: f64) -> i64; }\nfn main() -> i64 { return 0; }\n' > "$TMP/te_rej1.prr"
+printf 'extern "x.dll" { fn F(a: i64) -> i64; fn F(a: i64) -> i64; }\nfn main() -> i64 { return 0; }\n' > "$TMP/te_rej2.prr"
+printf 'extern "C" { fn F(a: i64) -> i64; }\nfn main() -> i64 { return 0; }\n' > "$TMP/te_rej3.prr"
+printf 'extern "x.dll" { fn F(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, a8: i64, a9: i64, a10: i64, a11: i64, a12: i64) -> i64; }\nfn main() -> i64 { return 0; }\n' > "$TMP/te_rej4.prr"
+te_rej_ok=1
+for t in windows macos; do
+  for r in 1 2 3 4; do
+    if "$TMP/pirbaba" --target $t "$TMP/te_rej$r.prr" "$TMP/te_rej.out" >/dev/null 2>&1; then te_rej_ok=0; fi
+  done
+done
+if "$TMP/pirbaba" --target wasm tests/target_extern_en.prr "$TMP/te.wasm" >/dev/null 2>&1; then te_rej_ok=0; fi
+if "$TMP/pirbaba" --target arm64 tests/target_extern_en.prr "$TMP/te.s" >/dev/null 2>&1; then te_rej_ok=0; fi
+if [ "$te_rej_ok" = 1 ]; then
+  pass=$((pass+1)); echo "ok target extern rejects f64/duplicate/C/arity13/wasm/arm64"
+else fail=$((fail+1)); echo "FAIL target extern rejects"; fi
 # ---- package registry: deps/lockfile/local registry trilingual ----
 mkdir -p "$TMP/reg/foo/src" "$TMP/reg/bar/src" "$TMP/reg/app"
 printf '[package]\nname = "bar"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bar/pirbaba.toml"

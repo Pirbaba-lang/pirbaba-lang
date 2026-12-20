@@ -475,7 +475,7 @@ s_div_r15: .asciz " mov %rax,%rcx\n mov %r15,%rax\ntest %rcx,%rcx;je .Ltrap101;c
 s_mod_r15: .asciz " mov %rax,%rcx\n mov %r15,%rax\ntest %rcx,%rcx;je .Ltrap101;cmp $-1,%rcx;jne 9f;movabs $-9223372036854775808,%rdx;cmp %rdx,%rax;je .Ltrap101;9:movslq %eax,%rdx;cmp %rdx,%rax;jne 2f;movslq %ecx,%rdx;cmp %rdx,%rcx;jne 2f;cltd;idiv %ecx;movslq %edx,%rax;jmp 3f;2:cqo;idiv %rcx;mov %rdx,%rax;3:\n"
 s_cmp_r15: .asciz " cmp %rax,%r15\n"
 s_lea: .asciz " lea "; s_lparen: .asciz "("; s_rparen_rax: .asciz "),%rax\n"; s_rparen: .asciz "),"; s_rparen_only: .asciz ")"
-s_add8_rsp: .asciz " add $8,%rsp\n"; s_sub8_rsp: .asciz " sub $8,%rsp\n"
+s_add8_rsp: .asciz " add $8,%rsp\n"; s_add16_rsp: .asciz " add $16,%rsp\n"; s_sub8_rsp: .asciz " sub $8,%rsp\n"
 s_pop_r15: .asciz " pop %r15\n"; s_popsp: .asciz " pop "; s_ret_only: .asciz " ret\n"
 s_push_r10: .asciz " push %r10\n"; s_push_r11: .asciz " push %r11\n"
 s_pop_r10: .asciz " pop %r10\n"; s_pop_r11: .asciz " pop %r11\n"
@@ -1412,11 +1412,11 @@ fborrow_count: .quad 0; fborrow_overflow: .quad 0
 fborrow_ptrs: .skip 64*8; fborrow_lens: .skip 64*8
 fdest_depth: .quad 0; fdest_stack: .skip 64*8
 let_type: .quad 0; let_arrlen: .quad 0; fn_ret_type: .quad 0
-param_count: .quad 0; param_types: .skip 6*8; fncount: .quad 0; param_words: .quad 0
+param_count: .quad 0; param_types: .skip 8*8; fncount: .quad 0; param_words: .quad 0
 unsafe_depth: .quad 0; fn_unsafe: .quad 0; fn_inline_mark: .quad 0; borrow_mode: .quad 0; borrow_target: .quad 0; callborrow_count: .quad 0
 callborrows: .skip 64*8; callborrow_mut: .skip 64*8
 expr_aux: .quad 0; parsed_aux: .quad 0; let_aux: .quad 0; fn_ret_aux: .quad 0
-param_auxs: .skip 6*8; new_size: .quad 0; decl_base: .quad 0; decl_count: .quad 0
+param_auxs: .skip 8*8; new_size: .quad 0; decl_base: .quad 0; decl_count: .quad 0
 structcount: .quad 0; enumcount: .quad 0; member_type: .quad 0; strctr: .quad 0
 member_aux: .quad 0; member_off: .quad 0; member_size: .quad 0
 ctor_type: .quad 0; ctor_tag: .quad 0
@@ -1439,6 +1439,7 @@ size_depth: .quad 0
 fn_is_decl: .quad 0
 ffi_name_ptr: .quad 0; ffi_name_len: .quad 0
 ffi_kind_arr: .skip 16384*8 # per-fn kind, indexed *8 (was 16384 bytes = 2048 entries)
+ffi_wide_arr: .skip 16384*8 # packed param 7/8 types for wide extern imports
 ret_label: .quad 0; ret_prefix: .quad 0; inline_active: .quad 0
 hot_depth: .quad 0 # >0 inside inline-marked expansion
 cp_llo: .quad 0; cp_lhi: .quad 0; cp_lf: .quad 0
@@ -1446,7 +1447,7 @@ cp_rlo: .quad 0; cp_rhi: .quad 0; cp_rf: .quad 0
 cp_trunc_out: .quad 0; cp_trunc_flush: .quad 0
 ret_jmp_start: .quad 0; ret_jmp_end: .quad 0; ret_jmp_flush: .quad 0
 inline_body_ptr: .quad 0; inline_body_len: .quad 0; inline_elig: .quad 0
-param_name_ptrs: .skip 6*8; param_name_lens: .skip 6*8
+param_name_ptrs: .skip 8*8; param_name_lens: .skip 8*8
 fns: .skip 16384*384
 vars: .skip 256*64
 loop_idx: .quad 0; loop_bound: .quad 0; loop_dirty: .quad 0
@@ -1506,7 +1507,7 @@ expr_target: .quad 0; expr_origin: .quad 0; expr_pending: .quad 0
 bare_src: .quad 0; ret_ref_param: .quad 0; cur_ret_ref: .quad 0
 parsed_lt_ptr: .quad 0; parsed_lt_len: .quad 0
 lt_decl_ptrs: .skip 2*8; lt_decl_lens: .skip 2*8; lt_decl_count: .quad 0
-param_lt_ids: .skip 6*8; arg_targets: .skip 6*8
+param_lt_ids: .skip 8*8; arg_targets: .skip 8*8
 inpath: .quad 0; srclen: .quad 0; srcbase: .quad 0; explen: .quad 0
 sp_buf: .quad 0; sp_off: .quad 0; sp_dir: .quad 0; sp_dirlen: .quad 0
 dedup_count: .quad 0; dedup_pairs: .skip 256*16; statbuf: .skip 144

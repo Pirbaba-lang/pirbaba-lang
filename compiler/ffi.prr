@@ -3,6 +3,13 @@
 // ffi kind per fn idx at g501+820000+idx (idx < 16384):
 // 0 none 1 import 2 export. ffi_no_start flag at g501+899999
 // (was 822000, inside the kind array: fn idx 2000 collided).
+// Wide imports (compiler-unblock): extern "C" imports may take
+// up to 8 argument words (internal Pirbaba fns stay <= 6).
+// Param 7/8 types do not fit the fe layout (slots 20..25), so
+// they pack one byte each (type + aux) at g501+840000+fidx. Caller leaves
+// words 7/8 on the stack at the thunk call (word 7 at 8(%rsp)
+// on thunk entry, word 8 at 16(%rsp)); the thunk places them
+// per SysV classification (int reg / xmm / stack slot).
 unsafe fn ffi_type_ok(t: i64) -> i64 {
   if t == 1 { return 1; }
   if t == 2 { return 1; }
@@ -62,27 +69,60 @@ unsafe fn ffi_extend_reg(g: i64, t: i64, r: i64) -> i64 {
   if t == 54 { es(g, str_ptr(" shl $32,")); emit_reg(g, r); es(g, str_ptr("\n shr $32,")); emit_reg(g, r); ec(g, 10); }
   return 0;
 }
-unsafe fn ffi_validate_sig(g: i64, fe: i64) -> i64 {
+unsafe fn ffi_ptype(g: i64, fidx: i64, i: i64) -> i64 {
+  let fe: i64 = load64(g, 20) + fidx * 512;
+  if i < 6 { return load64(fe, 20 + i); }
+  let packed: i64 = load64(load64(g, 501), 840000 + fidx);
+  if i == 6 { return packed % 256; }
+  return packed / 256 % 256;
+}
+unsafe fn ffi_paux(g: i64, fidx: i64, i: i64) -> i64 {
+  let fe: i64 = load64(g, 20) + fidx * 512;
+  if i < 6 { return load64(fe, 35 + i); }
+  let packed: i64 = load64(load64(g, 501), 840000 + fidx);
+  if i == 6 { return packed / 65536 % 256; }
+  return packed / 16777216 % 256;
+}
+unsafe fn ffi_words(g: i64, fidx: i64) -> i64 {
+  let fe: i64 = load64(g, 20) + fidx * 512;
   let mut words: i64 = 0;
   let mut i: i64 = 0;
   while i < load64(fe, 4) {
-    let t: i64 = load64(fe, 20 + i);
+    words = words + 1;
+    if ffi_ptype(g, fidx, i) == 8 { words = words + 1; }
+    i = i + 1;
+  }
+  return words;
+}
+// dir 0 import: up to 8 words. dir 1 export: internal fn, <= 6.
+unsafe fn ffi_validate_sig(g: i64, fidx: i64, dir: i64) -> i64 {
+  let fe: i64 = load64(g, 20) + fidx * 512;
+  let mut words: i64 = 0;
+  let mut i: i64 = 0;
+  while i < load64(fe, 4) {
+    let t: i64 = ffi_ptype(g, fidx, i);
     if ffi_type_ok(t) == 0 { die_kind(g, 19); }
     words = words + 1;
     if t == 8 { words = words + 1; }
-    if words > 6 { die_kind(g, 19); }
     i = i + 1;
   }
+  if dir == 0 { if words > 8 { die_kind(g, 19); } }
+  if dir == 1 { if words > 6 { die_kind(g, 19); } }
   if ffi_type_ok(load64(fe, 19)) == 0 { die_kind(g, 19); }
   return 0;
 }
-// dir 0 import: internal regs -> SysV -> call raw symbol.
-// dir 1 export: SysV -> internal regs -> call fn_<name>.
+// dir 0 import: internal regs (+ stack words 7/8) -> SysV -> call
+// raw symbol. dir 1 export: SysV -> internal regs -> call fn_<name>.
+// Import thunk frame: push rdi..r9, push rbp, mov rsp,rbp,
+// and $-16,rsp, sub $stackbytes. Internal word w<6 saved at
+// 48-8w(%rbp); caller stack word 6 at 64(%rbp), word 7 at
+// 72(%rbp). SysV stack args go at 0(%rsp), 8(%rsp), ... with
+// rsp 16-aligned before call.
 unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
   let fidx: i64 = find_fn(g, off, ln);
   if fidx < 0 { die_kind(g, 19); }
   let fe: i64 = load64(g, 20) + fidx * 512;
-  ffi_validate_sig(g, fe);
+  ffi_validate_sig(g, fidx, dir);
   if dir == 0 {
     es(g, str_ptr(".p2align 4\n"));
     emit_fn_label(g, off, ln);
@@ -97,22 +137,72 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
   }
   es(g, str_ptr(" push %rdi\n push %rsi\n push %rdx\n push %rcx\n push %r8\n push %r9\n"));
   if dir == 1 { es(g, str_ptr(" sub $56,%rsp\n movq %xmm0,8(%rsp)\n movq %xmm1,16(%rsp)\n movq %xmm2,24(%rsp)\n movq %xmm3,32(%rsp)\n movq %xmm4,40(%rsp)\n movq %xmm5,48(%rsp)\n")); }
+  if dir == 0 {
+    // Count SysV stack slots first (int words past 6, float
+    // words past 8 xmm) to size the aligned stack area.
+    let mut cint: i64 = 0;
+    let mut cxmm: i64 = 0;
+    let mut cstack: i64 = 0;
+    let mut ci: i64 = 0;
+    while ci < load64(fe, 4) {
+      let ct: i64 = ffi_ptype(g, fidx, ci);
+      let mut cfloat: i64 = 0;
+      if ct == 30 { cfloat = 1; }
+      if ct == 55 { cfloat = 1; }
+      if cfloat == 1 {
+        if cxmm >= 8 { cstack = cstack + 1; }
+        cxmm = cxmm + 1;
+      }
+      if cfloat == 0 {
+        let mut cnw: i64 = 1;
+        if ct == 8 { cnw = 2; }
+        let mut ck: i64 = 0;
+        while ck < cnw {
+          if cint >= 6 { cstack = cstack + 1; }
+          cint = cint + 1;
+          ck = ck + 1;
+        }
+      }
+      ci = ci + 1;
+    }
+    // SysV: rsp % 16 == 0 before call. Internal frames do not
+    // guarantee it (dlsym segfaulted on aligned SSE), so align.
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n"));
+    if cstack > 0 {
+      es(g, str_ptr(" sub $"));
+      en(g, (cstack * 8 + 15) / 16 * 16);
+      es(g, str_ptr(",%rsp\n"));
+    }
+  }
   let mut word: i64 = 0;
   let mut intidx: i64 = 0;
   let mut xmmidx: i64 = 0;
+  let mut stackidx: i64 = 0;
   let mut i: i64 = 0;
   while i < load64(fe, 4) {
-    let t: i64 = load64(fe, 20 + i);
+    let t: i64 = ffi_ptype(g, fidx, i);
     let mut isfloat: i64 = 0;
     if t == 30 { isfloat = 1; }
     if t == 55 { isfloat = 1; }
     if isfloat == 1 {
       if dir == 0 {
-        es(g, str_ptr(" movq "));
-        en(g, (5 - word) * 8);
-        es(g, str_ptr("(%rsp),%xmm"));
-        en(g, xmmidx);
-        ec(g, 10);
+        let mut srcoff: i64 = 48 - word * 8;
+        if word >= 6 { srcoff = 64 + (word - 6) * 8; }
+        if xmmidx < 8 {
+          es(g, str_ptr(" movq "));
+          en(g, srcoff);
+          es(g, str_ptr("(%rbp),%xmm"));
+          en(g, xmmidx);
+          ec(g, 10);
+        }
+        if xmmidx >= 8 {
+          es(g, str_ptr(" mov "));
+          en(g, srcoff);
+          es(g, str_ptr("(%rbp),%r10\n mov %r10,"));
+          en(g, stackidx * 8);
+          es(g, str_ptr("(%rsp)\n"));
+          stackidx = stackidx + 1;
+        }
       }
       if dir == 1 {
         es(g, str_ptr(" movq "));
@@ -130,11 +220,23 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
       let mut k: i64 = 0;
       while k < nwords {
         if dir == 0 {
-          es(g, str_ptr(" mov "));
-          en(g, (5 - word) * 8);
-          es(g, str_ptr("(%rsp),"));
-          emit_reg(g, intidx);
-          ec(g, 10);
+          let mut srcoff2: i64 = 48 - word * 8;
+          if word >= 6 { srcoff2 = 64 + (word - 6) * 8; }
+          if intidx < 6 {
+            es(g, str_ptr(" mov "));
+            en(g, srcoff2);
+            es(g, str_ptr("(%rbp),"));
+            emit_reg(g, intidx);
+            ec(g, 10);
+          }
+          if intidx >= 6 {
+            es(g, str_ptr(" mov "));
+            en(g, srcoff2);
+            es(g, str_ptr("(%rbp),%r10\n mov %r10,"));
+            en(g, stackidx * 8);
+            es(g, str_ptr("(%rsp)\n"));
+            stackidx = stackidx + 1;
+          }
         }
         if dir == 1 {
           es(g, str_ptr(" mov "));
@@ -154,9 +256,11 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     i = i + 1;
   }
   if dir == 0 {
-    // SysV: rsp % 16 == 0 before call. Internal frames do not
-    // guarantee it (dlsym segfaulted on aligned SSE), so align.
-    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n xor %eax,%eax\n call "));
+    es(g, str_ptr(" mov $"));
+    let mut nal: i64 = xmmidx;
+    if nal > 8 { nal = 8; }
+    en(g, nal);
+    es(g, str_ptr(",%eax\n call "));
     emit_src(g, off, ln);
     ec(g, 10);
     let rt: i64 = load64(fe, 19);
@@ -207,7 +311,7 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
   if accept_c(g, 41) == 0 {
     let mut go: i64 = 1;
     while go == 1 {
-      if n >= 6 { die_kind(g, 19); }
+      if n >= 8 { die_kind(g, 19); }
       if peek(g) == 46 { die_kind(g, 19); }
       let m: i64 = accept_kw(g, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো"));
       skip(g);
@@ -219,14 +323,21 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
       if ffi_type_ok(ptype) == 0 { die_kind(g, 19); }
       words = words + 1;
       if ptype == 8 { words = words + 1; }
-      if words > 6 { die_kind(g, 19); }
-      store64(fe, 6 + n, poff);
-      store64(fe, 12 + n, pln);
-      store64(fe, 20 + n, ptype);
-      store64(fe, 26 + n, m);
-      store64(fe, 35 + n, paux);
-      store64(fe, 49 + n, 0);
-      store64(fe, 55 + n, 0);
+      if words > 8 { die_kind(g, 19); }
+      if n < 6 {
+        store64(fe, 6 + n, poff);
+        store64(fe, 12 + n, pln);
+        store64(fe, 20 + n, ptype);
+        store64(fe, 26 + n, m);
+        store64(fe, 35 + n, paux);
+        store64(fe, 49 + n, 0);
+        store64(fe, 55 + n, 0);
+      }
+      if n >= 6 {
+        let packed: i64 = load64(load64(g, 501), 840000 + fidx);
+        if n == 6 { store64(load64(g, 501), 840000 + fidx, ptype + packed / 256 % 256 * 256 + paux % 256 * 65536 + packed / 16777216 % 256 * 16777216); }
+        if n == 7 { store64(load64(g, 501), 840000 + fidx, packed % 65536 + ptype * 256 + packed / 65536 % 256 * 65536 + paux % 256 * 16777216); }
+      }
       n = n + 1;
       if accept_c(g, 44) == 0 { go = 0; }
     }

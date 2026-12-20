@@ -9,6 +9,11 @@ bahir "C" {
   kaj c_ptr_sum(p: *sthir songkhya) -> songkhya;
   kaj c_bool_not(b: bul) -> bul;
   kaj c_i32_add(a: songkhya32, b: songkhya32) -> songkhya32;
+  kaj c_sum7(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya;
+  kaj c_sum8(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya, h: songkhya) -> songkhya;
+  kaj c_fsum7(a: doshomik64, b: doshomik64, c: doshomik64, d: doshomik64, e: doshomik64, f: doshomik64, g: doshomik64) -> doshomik64;
+  kaj c_mix7(a: songkhya, b: doshomik64, c: songkhya, d: doshomik64, e: songkhya, f: songkhya, g: songkhya) -> songkhya;
+  kaj c_pixels(x: songkhya32, y: songkhya32, w: songkhya32, h: songkhya32, fmt: osongkhya32, ty: osongkhya32, p: *bodlano songkhya) -> songkhya;
 }
 prokashyo bahir "C" kaj pir_add(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
 prokashyo bahir "C" kaj pir_fadd(x: doshomik64, y: doshomik64) -> doshomik64 { ferot x + y; }
@@ -25,6 +30,12 @@ kaj mul() -> songkhya {
     jodi c_bool_not(mittha) != sotto { ferot 7; }
     jodi c_i32_add(20, 22) != 42 { ferot 8; }
     jodi pir_add(1, 2) != 3 { ferot 9; }
+    jodi c_sum7(1, 2, 3, 4, 5, 6, 7) != 140 { ferot 10; }
+    jodi c_sum8(1, 2, 3, 4, 5, 6, 7, 8) != 204 { ferot 11; }
+    jodi c_fsum7(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 21.0) != 42.0 { ferot 12; }
+    jodi c_mix7(1, 2.5, 3, 4.5, 5, 6, 20) != 42 { ferot 13; }
+    dhoro bodlano buf: songkhya = 0;
+    jodi c_pixels(1, 2, 3, 4, 16, 16, rupantor::<*bodlano songkhya>(dhar_thikana(&bodlano buf))) != 42 { ferot 14; }
   }
   ferot 42;
 }

@@ -3736,14 +3736,14 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         }
         if direct == 0 {
           store64(g, 481, cl_bare_arg_ahead(g));
-          store64(g, 464, load64(fe, 20 + n));
-          store64(g, 465, load64(fe, 35 + n));
+          store64(g, 464, ffi_ptype(g, fidx, n));
+          store64(g, 465, ffi_paux(g, fidx, n));
           store64(g, 315, 0);
           store64(g, 503, 0);
           cfg_result_extras_clear(g);
           parse_expr(g, 0 - 2);
           store64(g, 464, 0);
-          check_expr_typed(g, load64(fe, 20 + n), load64(fe, 35 + n));
+          check_expr_typed(g, ffi_ptype(g, fidx, n), ffi_paux(g, fidx, n));
           cl_move_arg(g, load64(g, 481));
           cfg_pin_arg(g, load64(g, 481));
           cfg_arg_record(g, load64(g, 481), load64(g, 63), load64(g, 66), n);
@@ -3801,14 +3801,21 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       n = 0;
       while i < load64(fe, 4) {
         n = n + 1;
-        if load64(fe, 20 + i) == 8 { n = n + 1; }
-        if load64(fe, 20 + i) == 21 { n = n + 1; }
-        if load64(fe, 20 + i) == 22 { n = n + 1; }
-        if cl_is_newfat(load64(fe, 20 + i)) == 1 { n = n + 1; }
+        if ffi_ptype(g, fidx, i) == 8 { n = n + 1; }
+        if ffi_ptype(g, fidx, i) == 21 { n = n + 1; }
+        if ffi_ptype(g, fidx, i) == 22 { n = n + 1; }
+        if cl_is_newfat(ffi_ptype(g, fidx, i)) == 1 { n = n + 1; }
         i = i + 1;
       }
     }
-    i = n;
+    // Wide extern import (>6 words): words 7/8 ride the stack
+    // at the thunk call; park them in r10/r11 while popping
+    // words 1..6 into the argument registers.
+    let mut wide: i64 = 0;
+    if n > 6 { wide = n - 6; }
+    if wide == 2 { es(g, str_ptr(" pop %r11\n")); }
+    if wide >= 1 { es(g, str_ptr(" pop %r10\n")); }
+    i = n - wide;
     while i > 0 {
       i = i - 1;
       es(g, str_ptr(" pop "));
@@ -3817,6 +3824,8 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     }
     if load64(fe, 19) == 6 { emit_sret_lea(g, sret_temp(g, load64(fe, 34)), load64(fe, 34)); }
     emit_xmm_spill(g);
+    if wide == 2 { es(g, str_ptr(" push %r11\n")); }
+    if wide >= 1 { es(g, str_ptr(" push %r10\n")); }
     es(g, str_ptr(" call "));
     if load64(fe, 46) == 1 {
       es(g, str_ptr(".Lastub_"));
@@ -3824,6 +3833,8 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     }
     if load64(fe, 46) == 0 { emit_call_label(g, fidx); }
     ec(g, 10);
+    if wide == 1 { es(g, str_ptr(" add $8,%rsp\n")); }
+    if wide == 2 { es(g, str_ptr(" add $16,%rsp\n")); }
     emit_xmm_restore(g);
     if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); }
     if load64(g, 12) == 5 { es(g, str_ptr(" add $8,%rsp\n")); }

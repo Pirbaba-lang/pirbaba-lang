@@ -1126,15 +1126,18 @@ checked at cleanup-generation point, not the panic point.
 - Types (params and return): `i64`, `bool`, `f64`, narrow
  scalars `i8/i16/i32/u8/u16/u32/u64/usize/isize/char/f32`
  (all spellings), `*const T`, `*mut T`, `&T`/`&mut T` to a
- scalar or struct, and `&str`. At most 6 params and 6 argument
- words (`&str` is 2 words). Rejected with the FFI diagnostic:
+ scalar or struct, and `&str`. Imports take at most 8 params
+ and 8 argument words (`&str` is 2 words; e.g. `glReadPixels`
+ with 7 params); exports and internal Pirbaba functions stay
+ at 6 argument words. Rejected with the FFI diagnostic:
  struct/enum/Option/Result/dyn/fn/Future/array/tuple/slice by
  value, generic parameters, `Self`, varargs (`...`), any ABI
  other than `"C"`.
 - ABI: SysV AMD64 through a generated thunk per import/export.
- Integer/pointer/`bool`/narrow args use rdi/rsi/rdx/rcx/r8/r9,
- `f64`/`f32` use xmm0..xmm5 with independent counters (mixed
- signatures work), AL=0. Narrow ints and `bool` are extended
+ Integer/pointer/`bool`/narrow args use rdi/rsi/rdx/rcx/r8/r9
+ with further integer words on the stack (SysV stack args),
+ `f64`/`f32` use xmm0..xmm7 with independent counters (mixed
+ signatures work), AL = number of xmm args (capped at 8). Narrow ints and `bool` are extended
  to 64 bits at the boundary (sign for signed, zero for
  unsigned/`bool`/`char`). `&str` crosses as ptr+len in two
  consecutive integer registers, i.e. C
@@ -1211,14 +1214,34 @@ checked at cleanup-generation point, not the panic point.
  (alias `darwin`/`mach-o`) emits a Mach-O 64 x86_64 executable
  (LC_MAIN, dyld/libSystem load commands, exit syscall). Entry
  calls `main` and exits with its value; trap exits 101.
+- Windows/macOS extern imports (compiler-unblock, subset only):
+ `extern "<library>" { fn Name(a: i64, ...) -> i64; }`
+ (`bahir`/`বাহির` spellings; library string names the DLL/dylib,
+ `extern "C"` is rejected — the subset has no C runtime).
+ i64/bool/pointer params only (<= 12; f64/struct/varargs
+ rejected, ASCII symbol names, <= 64 externs / <= 16 libraries).
+ PE: multi-DLL import directory, Win64 calls (rcx/rdx/r8/r9 +
+ 32-byte shadow + stack args, 16-byte alignment). Mach-O:
+ `__DATA,__got` slots bound by classic `LC_DYLD_INFO_ONLY`
+ bind opcodes (two-level namespace, `_`-prefixed symbols),
+ SysV calls. A bare fn name is a fn pointer (PE: Win64 thunk
+ preserving rdi/rsi; Mach-O: internal SysV fn). ARM64/Wasm
+ reject extern blocks. Still missing for a GUI backend:
+ string literals (UTF-8/UTF-16), writable buffers/globals,
+ address-of-local. Examples:
+ `tests/target_extern_{en,bn,banglish}.prr`.
  Verification (suite, `tests/target_verify.py`): PE/Mach-O
  structure parsed, and the generated x86-64 code bytes executed
- on the Linux host (PE entry with the `ExitProcess` IAT slot
- stubbed; Mach-O code copy with only the macOS exit-syscall
- sequence patched to return). ARM64 asm is clang-assembled,
- ld.lld-linked and disassembled. None of this is a run on
- Windows, macOS or ARM hardware (no wine/qemu on the dev VM);
- real-OS/hardware runs remain unverified.
+ on the Linux host (PE entry with `ExitProcess` and every
+ extern IAT slot stubbed by arity-shaped Win64 sum stubs that
+ check entry alignment; Mach-O bind opcodes decoded, GOT
+ slots stubbed simulating dyld, exit-syscall sequence patched
+ in the mapped image; without imports, code copy with only
+ that sequence patched to return). ARM64 asm is
+ clang-assembled, ld.lld-linked and disassembled. None of
+ this is a run on Windows, macOS or ARM hardware (no
+ wine/qemu on the dev VM); real-OS/hardware runs, the real
+ Windows loader/user32 and dyld/AppKit remain unverified.
 - CLI (all commands trilingual): `build|run|test|check [file]`,
  `fmt [--check|--write] file`, `version`, `help`, legacy
  `pirbaba input.prr [output]`.

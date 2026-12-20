@@ -64,16 +64,34 @@ ffi_ext_reg_go:
     push %rdi; call emits; pop %rdi
     lea argregs(%rip),%rcx; mov (%rcx,%rdi,8),%rsi; call emits
     lea s_nl(%rip),%rsi; jmp emits
-ffi_validate_sig: # rdi entry; die_ffi on bad type/words
+ffi_ptype: # rdi entry, rsi param idx -> rax type (wide imports: 7/8 packed)
+    cmp $6,%rsi; jae 1f; mov 32(%rdi,%rsi,8),%rax; ret
+1:  lea fns(%rip),%rcx; mov %rdi,%rax; sub %rcx,%rax
+    xor %rdx,%rdx; mov $384,%rcx; div %rcx
+    lea ffi_wide_arr(%rip),%rcx; mov (%rcx,%rax,8),%rax
+    cmp $6,%rsi; je 2f; shr $8,%rax
+2:  and $255,%rax; ret
+ffi_paux: # rdi entry, rsi param idx -> rax aux (wide: packed byte)
+    cmp $6,%rsi; jae 1f; mov 88(%rdi,%rsi,8),%rax; ret
+1:  lea fns(%rip),%rcx; mov %rdi,%rax; sub %rcx,%rax
+    xor %rdx,%rdx; mov $384,%rcx; div %rcx
+    lea ffi_wide_arr(%rip),%rcx; mov (%rcx,%rax,8),%rax
+    cmp $6,%rsi; je 2f; shr $8,%rax
+2:  shr $16,%rax; and $255,%rax; ret
+ffi_validate_sig: # rdi entry, rsi dir; die_ffi on bad type/words
     push %rbp; mov %rsp,%rbp; sub $32,%rsp; push %rbx
-    mov %rdi,-8(%rbp); movq $0,-16(%rbp); xor %rbx,%rbx
+    mov %rdi,-8(%rbp); mov %rsi,-24(%rbp); movq $0,-16(%rbp); xor %rbx,%rbx
 1:  mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae 2f
-    mov 32(%rax,%rbx,8),%rax; push %rbx; call ffi_type_ok; pop %rbx
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call ffi_ptype
+    push %rbx; call ffi_type_ok; pop %rbx
     test %rax,%rax; jz die_ffi
     incq -16(%rbp)
-    mov -8(%rbp),%rax; cmpq $8,32(%rax,%rbx,8); jne 11f; incq -16(%rbp)
-11: cmpq $6,-16(%rbp); ja die_ffi
-    inc %rbx; jmp 1b
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call ffi_ptype
+    cmp $8,%rax; jne 11f; incq -16(%rbp)
+11: cmpq $0,-24(%rbp); jne 12f
+    cmpq $8,-16(%rbp); ja die_ffi; jmp 13f
+12: cmpq $6,-16(%rbp); ja die_ffi
+13: inc %rbx; jmp 1b
 2:  mov -8(%rbp),%rax; mov 16(%rax),%rax; call ffi_type_ok
     test %rax,%rax; jz die_ffi
     pop %rbx; leave; ret
@@ -83,39 +101,90 @@ ffi_emit_thunk: # rdi dir 0 import 1 export; ffi_name_* set, fn registered
     mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx; call find_fn
     cmp $0,%rax; jl die_ffi
     imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-8(%rbp)
-    mov %rax,%rdi; call ffi_validate_sig
+    mov %rax,%rdi; mov -16(%rbp),%rsi; call ffi_validate_sig
     cmpq $0,-16(%rbp); jne ffi_th_export
     lea s_align(%rip),%rsi; call emits
     mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx
     call emitfnlabel; lea s_colon(%rip),%rsi; call emits
     lea s_ffi_pushall(%rip),%rsi; call emits
-    lea s_ffi_sub8(%rip),%rsi; call emits
-    movq $0,-24(%rbp); movq $0,-32(%rbp); movq $0,-40(%rbp); xor %rbx,%rbx
+    # count SysV stack slots: int words past 6, float past 8 xmm
+    movq $0,-32(%rbp); movq $0,-40(%rbp); movq $0,-56(%rbp); xor %rbx,%rbx
+ffi_th_count_loop:
+    mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae ffi_th_count_done
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call ffi_ptype; mov %rax,-48(%rbp)
+    cmp $28,%rax; je ffi_th_count_float; cmp $48,%rax; je ffi_th_count_float
+    cmp $8,%rax; je ffi_th_count_str
+    call ffi_th_count_int; jmp ffi_th_count_next
+ffi_th_count_str:
+    call ffi_th_count_int; call ffi_th_count_int; jmp ffi_th_count_next
+ffi_th_count_float:
+    cmpq $8,-40(%rbp); jb 1f; incq -56(%rbp)
+1:  incq -40(%rbp)
+ffi_th_count_next:
+    inc %rbx; jmp ffi_th_count_loop
+ffi_th_count_int:
+    cmpq $6,-32(%rbp); jb 1f; incq -56(%rbp)
+1:  incq -32(%rbp); ret
+ffi_th_count_done:
+    lea s_ffi_align(%rip),%rsi; call emits
+    cmpq $0,-56(%rbp); je ffi_th_imp_setup
+    lea s_ffi_sub(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; imul $8,%rax; add $15,%rax; and $-16,%rax; call emitnum
+    lea s_ffi_rsp_nl(%rip),%rsi; call emits
+ffi_th_imp_setup:
+    movq $0,-24(%rbp); movq $0,-32(%rbp); movq $0,-40(%rbp); movq $0,-56(%rbp); xor %rbx,%rbx
 ffi_th_imp_loop:
     mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae ffi_th_imp_call
-    mov 32(%rax,%rbx,8),%rax; mov %rax,-48(%rbp)
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call ffi_ptype; mov %rax,-48(%rbp)
     cmp $28,%rax; je ffi_th_imp_float; cmp $48,%rax; je ffi_th_imp_float
     cmp $8,%rax; je ffi_th_imp_str
     call ffi_th_imp_int; jmp ffi_th_imp_next
 ffi_th_imp_str:
     call ffi_th_imp_int; call ffi_th_imp_int; jmp ffi_th_imp_next
 ffi_th_imp_float:
+    cmpq $8,-40(%rbp); jae ffi_th_imp_float_stack
     lea s_ffi_movq(%rip),%rsi; call emits
-    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; call emitnum
-    lea s_ffi_rsp_xmm(%rip),%rsi; call emits
+    call ffi_th_src_off; call emitnum
+    lea s_ffi_rbp_xmm(%rip),%rsi; call emits
     mov -40(%rbp),%rax; call emitnum; lea s_nl(%rip),%rsi; call emits
+    jmp ffi_th_imp_float_done
+ffi_th_imp_float_stack:
+    lea s_ffi_mov(%rip),%rsi; call emits
+    call ffi_th_src_off; call emitnum
+    lea s_ffi_rbp_r10(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; imul $8,%rax; call emitnum
+    lea s_ffi_rsp_store(%rip),%rsi; call emits
+    incq -56(%rbp)
+ffi_th_imp_float_done:
     incq -24(%rbp); incq -40(%rbp)
 ffi_th_imp_next:
     inc %rbx; jmp ffi_th_imp_loop
-ffi_th_imp_int: # one int word: saved internal -> SysV int reg
+ffi_th_src_off: # internal word -24 -> rax rbp offset in thunk frame
+    cmpq $6,-24(%rbp); jae 1f
+    mov $48,%rax; mov -24(%rbp),%rcx; imul $8,%rcx; sub %rcx,%rax; ret
+1:  mov -24(%rbp),%rax; sub $6,%rax; imul $8,%rax; add $64,%rax; ret
+ffi_th_imp_int: # one int word: saved internal -> SysV int reg or stack slot
+    cmpq $6,-32(%rbp); jae ffi_th_imp_int_stack
     lea s_ffi_mov(%rip),%rsi; call emits
-    mov $5,%rax; sub -24(%rbp),%rax; imul $8,%rax; call emitnum
-    lea s_ffi_rsp_comma(%rip),%rsi; call emits
+    call ffi_th_src_off; call emitnum
+    lea s_ffi_rbp_comma(%rip),%rsi; call emits
     mov -32(%rbp),%rcx; lea argregs(%rip),%rsi; mov (%rsi,%rcx,8),%rsi
     call emits; lea s_nl(%rip),%rsi; call emits
+    jmp ffi_th_imp_int_done
+ffi_th_imp_int_stack:
+    lea s_ffi_mov(%rip),%rsi; call emits
+    call ffi_th_src_off; call emitnum
+    lea s_ffi_rbp_r10(%rip),%rsi; call emits
+    mov -56(%rbp),%rax; imul $8,%rax; call emitnum
+    lea s_ffi_rsp_store(%rip),%rsi; call emits
+    incq -56(%rbp)
+ffi_th_imp_int_done:
     incq -24(%rbp); incq -32(%rbp); ret
 ffi_th_imp_call:
-    lea s_ffi_xor_call(%rip),%rsi; call emits
+    lea s_ffi_mov_eax(%rip),%rsi; call emits
+    mov -40(%rbp),%rax; cmp $8,%rax; jbe 1f; mov $8,%rax
+1:  call emitnum
+    lea s_ffi_eax_call(%rip),%rsi; call emits
     mov ffi_name_ptr(%rip),%rsi; mov ffi_name_len(%rip),%rdx; call emit
     lea s_nl(%rip),%rsi; call emits
     mov -8(%rbp),%rax; mov 16(%rax),%rax
@@ -197,7 +266,7 @@ parse_extern_decl: # [unsafe] fn name(params) [-> T] ;
     cmp $0,%rax; jge die_ffi
     mov $40,%rdi; call expectc; xor %rbx,%rbx; movq $0,-8(%rbp)
 1:  mov $41,%rdi; call acceptc; test %rax,%rax; jnz 3f
-    cmp $6,%rbx; jae die_ffi
+    cmp $8,%rbx; jae die_ffi
     call peekc; cmp $46,%rax; je die_ffi
     mov $9,%rdi; call acceptkw; mov %rax,-16(%rbp)
     call peekident; test %rdx,%rdx; jz die_ffi
@@ -207,7 +276,7 @@ parse_extern_decl: # [unsafe] fn name(params) [-> T] ;
     mov $58,%rdi; call expectc; push %rbx; call parse_type; pop %rbx
     mov %rax,-24(%rbp); call ffi_type_ok; test %rax,%rax; jz die_ffi
     incq -8(%rbp); cmpq $8,-24(%rbp); jne 11f; incq -8(%rbp)
-11: cmpq $6,-8(%rbp); ja die_ffi
+11: cmpq $8,-8(%rbp); ja die_ffi
     lea param_types(%rip),%rcx; mov -24(%rbp),%rax; mov %rax,(%rcx,%rbx,8)
     lea param_auxs(%rip),%rcx; mov parsed_aux(%rip),%rax; mov %rax,(%rcx,%rbx,8)
     lea param_lt_ids(%rip),%rcx; movq $0,(%rcx,%rbx,8)
@@ -228,6 +297,12 @@ parse_extern_decl: # [unsafe] fn name(params) [-> T] ;
     movq $0,fn_is_decl(%rip)
     mov ffi_name_ptr(%rip),%rax; mov ffi_name_len(%rip),%rdx; call find_fn
     lea ffi_kind_arr(%rip),%rcx; movq $1,(%rcx,%rax,8)
+    lea param_types(%rip),%rcx; mov 48(%rcx),%rdx; mov 56(%rcx),%rsi
+    imul $256,%rsi; add %rsi,%rdx
+    lea param_auxs(%rip),%rcx; mov 48(%rcx),%rsi; and $255,%rsi
+    imul $65536,%rsi; add %rsi,%rdx
+    mov 56(%rcx),%rsi; and $255,%rsi; imul $16777216,%rsi; add %rsi,%rdx
+    lea ffi_wide_arr(%rip),%rcx; mov %rdx,(%rcx,%rax,8)
     xor %rdi,%rdi; call ffi_emit_thunk
     pop %rbx; leave; ret
 parse_extern:

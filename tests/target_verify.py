@@ -6,14 +6,21 @@ hardware, and does not emulate those OSes.
 
   pe     Parse the PE32+ image (headers, sections, imports), map it
          at its ImageBase in this Linux process, point the
-         ExitProcess IAT slot at a recording stub, and execute the
-         generated entry code. Verifies the x86-64 code bytes and
-         the import wiring; the Windows loader/kernel are absent.
-  macho  Parse the Mach-O 64 image (load commands, LC_MAIN entry),
-         copy the code to executable memory with only the macOS
-         exit-syscall sequence replaced by `mov rax,rdi; ret`, and
-         execute it. Verifies the generated code bytes; dyld and
-         the macOS kernel are absent.
+         ExitProcess IAT slot at a recording stub, stub every
+         other import with an arity-shaped Win64 sum stub (checks
+         rsp%16==8 at entry, sums rcx,rdx,r8,r9,stack args), and
+         execute the generated entry code. Verifies the x86-64
+         code bytes and multi-DLL import wiring; the Windows
+         loader/kernel are absent.
+  macho  Parse the Mach-O 64 image (load commands, LC_MAIN entry).
+         Without imports: copy the code to executable memory with
+         only the macOS exit-syscall sequence replaced by
+         `mov rax,rdi; ret`, and execute it. With imports: decode
+         the LC_DYLD_INFO_ONLY bind opcodes, map the image at its
+         vmaddr, write SysV sum stubs into the __got slots the
+         bind stream names (simulating dyld), patch the exit
+         syscall in memory, and execute the entry. dyld and the
+         macOS kernel are absent either way.
   arm64  Parse the linked ELF (e_machine, entry, program headers)
          produced by clang+ld.lld from the generated assembly.
          Disassembly checks live in run.sh (llvm-objdump). The code
@@ -80,8 +87,10 @@ def verify_pe(path, expected):
         end = d.index(b"\0", off)
         return d[off:end].decode()
 
-    # walk import descriptors, find ExitProcess IAT slot
+    # walk import descriptors, find ExitProcess IAT slot and
+    # collect every other import for stubbing
     iat_slot_rva = None
+    other_imports = []  # (dll, name, iat_rva)
     desc = rva2off(imp_rva)
     while True:
         oft, _ts, _fwd, name_rva, ft = struct.unpack_from("<IIIII", d, desc)
@@ -98,6 +107,8 @@ def verify_pe(path, expected):
                 fname = cstr(rva2off(val & 0x7FFFFFFF) + 2)
                 if dll.lower() == "kernel32.dll" and fname == "ExitProcess":
                     iat_slot_rva = ft + i * 8
+                else:
+                    other_imports.append((dll, fname, ft + i * 8))
             i += 1
         desc += 20
     check(iat_slot_rva is not None, "kernel32!ExitProcess import found")
@@ -121,6 +132,45 @@ def verify_pe(path, expected):
     ctypes.memmove(stub_page + result_off, struct.pack("<i", -1), 4)
     ctypes.memmove(base + iat_slot_rva, struct.pack("<Q", stub_page), 8)
 
+    # Win64 sum stubs for extern imports, arity from the test
+    # symbol name suffix (FakeZero/FakeTwo/FakeSeven/...). Each
+    # verifies rsp%16==8 at entry (return -999 if misaligned).
+    def win64_sum_stub(nargs):
+        body = b"\x48\x89\xe0\x48\x83\xe0\x0f\x48\x83\xf8\x08"  # rsp&15==8?
+        regs = [b"\x48\x89\xc8", b"\x48\x01\xd0",
+                b"\x4c\x01\xc0", b"\x4c\x01\xc8"]
+        if nargs == 0:
+            summ = b"\x31\xc0"
+        else:
+            summ = regs[0]
+            for r in regs[1:min(nargs, 4)]:
+                summ += r
+            for k in range(4, nargs):
+                summ += b"\x48\x03\x44\x24" + bytes([40 + (k - 4) * 8])
+        summ += b"\xc3"
+        bad = b"\x48\xc7\xc0\x19\xfc\xff\xff\xc3"  # mov rax,-999; ret
+        return body + b"\x75" + bytes([len(summ)]) + summ + bad
+
+    arity_words = {"Zero": 0, "One": 1, "Two": 2, "Three": 3,
+                   "Four": 4, "Five": 5, "Six": 6, "Seven": 7,
+                   "Eight": 8, "Twelve": 12}
+    stub_off = 0x100
+    for dll, fname, slot_rva in other_imports:
+        nargs = None
+        for word, n in arity_words.items():
+            if fname.endswith(word):
+                nargs = n
+        check(nargs is not None,
+              "no stub arity for import %s!%s" % (dll, fname))
+        code = win64_sum_stub(nargs)
+        ctypes.memmove(stub_page + stub_off, code, len(code))
+        ctypes.memmove(base + slot_rva,
+                       struct.pack("<Q", stub_page + stub_off), 8)
+        stub_off += 0x40
+    if other_imports:
+        print("ok pe imports stubbed: " +
+              ", ".join("%s!%s" % (d_, f_) for d_, f_, _ in other_imports))
+
     entry = ctypes.CFUNCTYPE(None)(base + entry_rva)
     entry()
     got = struct.unpack_from(
@@ -131,6 +181,123 @@ def verify_pe(path, expected):
           "ExitProcess(%d) via stubbed IAT (not a Windows run)" % got)
 
 
+def verify_macho_extern(d, segments, dylibs, bind, entryoff, expected):
+    """Decode classic bind opcodes, simulate dyld GOT binding with
+    SysV sum stubs, map image at vmaddr, execute entry."""
+    bind_off, bind_size = bind
+    stream = d[bind_off:bind_off + bind_size]
+    binds = []  # (ordinal, symbol, segidx, offset)
+    ordinal = None
+    symbol = None
+    segidx = None
+    offset = None
+
+    def uleb(i):
+        result = 0
+        shift = 0
+        while True:
+            byte = stream[i]
+            i += 1
+            result |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                return result, i
+
+    i = 0
+    while i < len(stream):
+        op = stream[i] & 0xF0
+        imm = stream[i] & 0x0F
+        i += 1
+        if op == 0x00:  # DONE
+            break
+        elif op == 0x10:  # SET_DYLIB_ORDINAL_IMM
+            ordinal = imm
+        elif op == 0x20:  # SET_DYLIB_ORDINAL_ULEB
+            ordinal, i = uleb(i)
+        elif op == 0x40:  # SET_SYMBOL_TRAILING_FLAGS_IMM
+            end = stream.index(b"\0", i)
+            symbol = stream[i:end].decode()
+            i = end + 1
+        elif op == 0x50:  # SET_TYPE_IMM
+            check(imm == 1, "bind type pointer")
+        elif op == 0x70:  # SET_SEGMENT_AND_OFFSET_ULEB
+            segidx = imm
+            offset, i = uleb(i)
+        elif op == 0x90:  # DO_BIND
+            binds.append((ordinal, symbol, segidx, offset))
+            offset += 8
+        else:
+            raise SystemExit("FAIL: unknown bind opcode %#x" % op)
+    check(binds, "bind stream non-empty")
+    for ordinal, symbol, segidx, offset in binds:
+        check(1 <= ordinal <= len(dylibs),
+              "bind ordinal %d within dylibs" % ordinal)
+        check(symbol.startswith("_"), "bind symbol %s" % symbol)
+        check(segments[segidx][0] == b"__DATA",
+              "bind segment is __DATA")
+    print("ok macho bind opcodes: " + ", ".join(
+        "%s#%d %s @%s+%d" % (dylibs[o - 1], o, s,
+                             segments[g][0].decode(), off_)
+        for o, s, g, off_ in binds))
+
+    # map whole image at __TEXT vmaddr, copy segment file ranges
+    base_vm = segments[0][1]
+    total = max(vm + vs for _n, vm, vs, _fo, _fs in segments) - base_vm
+    base = mmap_at(base_vm, (total + 0xFFF) & ~0xFFF)
+    check(base == base_vm, "mapped at vmaddr")
+    for _name, vmaddr, _vmsize, foff, fsize in segments:
+        if fsize:
+            ctypes.memmove(vmaddr, d[foff:foff + fsize], fsize)
+
+    # SysV sum stubs, arity from symbol suffix; rsp%16==8 check
+    def sysv_sum_stub(nargs):
+        body = b"\x48\x89\xe0\x48\x83\xe0\x0f\x48\x83\xf8\x08"
+        regs = [b"\x48\x89\xf8", b"\x48\x01\xf0", b"\x48\x01\xd0",
+                b"\x48\x01\xc8", b"\x4c\x01\xc0", b"\x4c\x01\xc8"]
+        if nargs == 0:
+            summ = b"\x31\xc0"
+        else:
+            summ = regs[0]
+            for r in regs[1:min(nargs, 6)]:
+                summ += r
+            for k in range(6, nargs):
+                summ += b"\x48\x03\x44\x24" + bytes([8 + (k - 6) * 8])
+        summ += b"\xc3"
+        bad = b"\x48\xc7\xc0\x19\xfc\xff\xff\xc3"
+        return body + b"\x75" + bytes([len(summ)]) + summ + bad
+
+    arity_words = {"Zero": 0, "One": 1, "Two": 2, "Three": 3,
+                   "Four": 4, "Five": 5, "Six": 6, "Seven": 7,
+                   "Eight": 8, "Twelve": 12}
+    stub_page = mmap_at(None, 0x1000)
+    stub_off = 0
+    for ordinal, symbol, segidx, offset in binds:
+        nargs = None
+        for word, n in arity_words.items():
+            if symbol.endswith(word):
+                nargs = n
+        check(nargs is not None, "no stub arity for %s" % symbol)
+        code = sysv_sum_stub(nargs)
+        ctypes.memmove(stub_page + stub_off, code, len(code))
+        slot = segments[segidx][1] + offset
+        ctypes.memmove(slot, struct.pack("<Q", stub_page + stub_off), 8)
+        stub_off += 0x40
+
+    # patch exit syscall at entry in mapped memory, call entry
+    entry = base_vm + entryoff
+    code = ctypes.string_at(entry, 64)
+    check(code[0] == 0xE8, "entry starts with call main")
+    exit_seq = b"\x48\xc7\xc0\x01\x00\x00\x02\x0f\x05"
+    idx = code.find(exit_seq)
+    check(0 < idx < 32, "macOS exit syscall sequence at entry")
+    patch = b"\x48\x89\xf8\xc3" + b"\x90" * (len(exit_seq) - 4)
+    ctypes.memmove(entry + idx, patch, len(patch))
+    fn = ctypes.CFUNCTYPE(ctypes.c_longlong)(entry)
+    got = fn()
+    check(got == expected, "main returned %d expected %d" % (got, expected))
+    print("ok macho structural + bind-simulated GOT + entry executed, "
+          "main=%d (dyld simulated; not a macOS run)" % got)
+
 def verify_macho(path, expected):
     d = open(path, "rb").read()
     magic, cputype, _sub, filetype, ncmds, _sizeofcmds = \
@@ -140,7 +307,9 @@ def verify_macho(path, expected):
     check(filetype == 2, "MH_EXECUTE")
     entryoff = None
     text = None
+    segments = []  # (name, vmaddr, vmsize, fileoff, filesize)
     dylibs = []
+    bind = None  # (off, size)
     off = 32
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", d, off)
@@ -148,12 +317,15 @@ def verify_macho(path, expected):
             segname = d[off + 8:off + 24].rstrip(b"\0")
             vmaddr, vmsize, fileoff, filesize = struct.unpack_from(
                 "<QQQQ", d, off + 24)
+            segments.append((segname, vmaddr, vmsize, fileoff, filesize))
             if segname == b"__TEXT":
                 text = (vmaddr, vmsize, fileoff, filesize)
         elif cmd == 0x0C:  # LC_LOAD_DYLIB
             nameoff = struct.unpack_from("<I", d, off + 8)[0]
             end = d.index(b"\0", off + nameoff)
             dylibs.append(d[off + nameoff:end].decode())
+        elif cmd == 0x80000022:  # LC_DYLD_INFO_ONLY
+            bind = struct.unpack_from("<II", d, off + 16)
         elif cmd == 0x80000028:  # LC_MAIN
             entryoff = struct.unpack_from("<Q", d, off + 8)[0]
         off += size
@@ -162,6 +334,9 @@ def verify_macho(path, expected):
     check("/usr/lib/libSystem.B.dylib" in dylibs, "libSystem load command")
     _vmaddr, _vmsize, fileoff, filesize = text
     check(fileoff <= entryoff < fileoff + filesize, "entry inside __TEXT")
+    if bind is not None and bind[1] > 0:
+        verify_macho_extern(d, segments, dylibs, bind, entryoff, expected)
+        return
     code = bytearray(d[entryoff:fileoff + filesize])
     # entry: call main; mov rdi,rax; mov rax,0x2000001; syscall
     check(code[0] == 0xE8, "entry starts with call main")

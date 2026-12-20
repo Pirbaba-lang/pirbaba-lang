@@ -1,0 +1,17 @@
+// PE/Mach-O subset bahir import: bohu library, 7-argument dak,
+// khali kajer nam = callback thikana. Host-stub jachai, Windows/macOS noy.
+bahir "user32.dll" {
+  kaj FakeSeven(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya, g: songkhya) -> songkhya;
+  kaj FakeTwo(a: songkhya, b: songkhya) -> songkhya;
+}
+bahir "gdi32.dll" {
+  kaj FakeZero() -> songkhya;
+}
+kaj cb(a: songkhya, b: songkhya, c: songkhya, d: songkhya, e: songkhya, f: songkhya) -> songkhya {
+  ferot a + b + c + d + e + f;
+}
+kaj mul() -> songkhya {
+  dhoro p: songkhya = cb;
+  jodi p == 0 { ferot 1; }
+  ferot FakeSeven(1, 2, 3, 4, 5, 6, 7) + FakeTwo(10, 4) + FakeZero();
+}
