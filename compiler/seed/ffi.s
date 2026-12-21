@@ -520,6 +520,7 @@ pf_ok:
     push %rax; push %rdx; lea s_align(%rip),%rsi; call emits; pop %rdx; pop %rax; call emitfnlabel
     lea s_colon(%rip),%rsi; call emits
     incq curfnid(%rip); mov curfnid(%rip),%rax; mov %rax,ret_label(%rip); lea s_Lret(%rip),%rax; mov %rax,ret_prefix(%rip); movq $0,temp_used(%rip)
+    call flush # prologue must stay in outbuf for backpatch (see .prr parse_fn)
     mov outpos(%rip),%rax; mov %rax,prolog_pos(%rip)
     mov flushctr(%rip),%rax; mov %rax,prolog_flush(%rip)
     lea s_prolog(%rip),%rsi; call emits

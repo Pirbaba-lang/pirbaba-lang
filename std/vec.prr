@@ -404,6 +404,8 @@ bastobayon FeleDao jonno vektor {
 // pointer/length: do not mutate or free the Vec while iterating
 // (borrow is not tracked). Vec<f64> bits ARE preserved by push (CL32).
 trait Iterator { type Item; fn next(&mut self) -> Option<Self::Item>; }
+// Assoc-item word views inline the tuple trick: seed cannot
+// instantiate vec_i_word::<I::Item> (CL32).
 fn iter_from_word<U>(w: i64) -> U { unsafe { let mut p: (U, i64) = (cast::<U>(0), 0); store64(ref_addr(&p), 0, w); return p.0; } }
 fn iter_push_word(addr: i64, w: i64) -> i64 { unsafe { let mut data: i64 = load64(addr, 0); let n: i64 = load64(addr, 1); let mut cap: i64 = load64(addr, 2); if n == cap { let mut ncap: i64 = cap * 2; if ncap < 8 { ncap = 8; } let nd: i64 = std_alloc(ncap * 8); if nd == 0 { return 0 - 1; } let c: i64 = memcpy(nd, data, n * 8); let fr: i64 = std_free(data); data = nd; cap = ncap; store64(addr, 0, data); store64(addr, 2, cap); } store64(data, n, w); store64(addr, 1, n + 1); return n + 1; } }
 struct RangeIter { cur: i64, end: i64 }
@@ -442,7 +444,7 @@ impl<I: Iterator, U> Iterator for MapIter<I, U> {
     let mut inner: I = self.it;
     let o: Option<I::Item> = inner.next();
     self.it = inner;
-    match o { Some(v) => { let w: i64 = vec_i_word(v); unsafe { return Some(iter_from_word::<U>(call_ptr2(self.fa, self.fb, w))); } } None => { return None; } }
+    match o { Some(v) => { let mut pw: (I::Item, i64) = (v, 0); let mut w: i64 = 0; unsafe { w = load64(ref_addr(&pw), 0); } unsafe { return Some(iter_from_word::<U>(call_ptr2(self.fa, self.fb, w))); } } None => { return None; } }
   }
 }
 struct FilterIter<I, T> { it: I, fa: i64, fb: i64 }
@@ -454,7 +456,7 @@ impl<I: Iterator, T> Iterator for FilterIter<I, T> {
     let mut done: bool = false;
     while !done {
       let o: Option<I::Item> = inner.next();
-      match o { Some(v) => { let w: i64 = vec_i_word(v); let tv: T = iter_from_word::<T>(w); unsafe { if call_ptr2(self.fa, self.fb, w) != 0 { out = Some(tv); done = true; } } } None => { done = true; } }
+      match o { Some(v) => { let mut pw: (I::Item, i64) = (v, 0); let mut w: i64 = 0; unsafe { w = load64(ref_addr(&pw), 0); } let tv: T = iter_from_word::<T>(w); unsafe { if call_ptr2(self.fa, self.fb, w) != 0 { out = Some(tv); done = true; } } } None => { done = true; } }
     }
     self.it = inner;
     return out;
@@ -471,7 +473,7 @@ fn iter_map<I: Iterator, U>(it: &mut I, f: fn(I::Item) -> U) -> Vec<U> {
   unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f);
   while !done {
     let o: Option<I::Item> = it.next();
-    match o { Some(v) => { let w: i64 = vec_i_word(v); let rw: i64 = call_ptr2(fa, fb, w); let p: i64 = iter_push_word(ref_addr(&out), rw); } None => { done = true; } }
+    match o { Some(v) => { let mut pw: (I::Item, i64) = (v, 0); let mut w: i64 = 0; unsafe { w = load64(ref_addr(&pw), 0); } let rw: i64 = call_ptr2(fa, fb, w); let p: i64 = iter_push_word(ref_addr(&out), rw); } None => { done = true; } }
   } }
   return out;
 }
@@ -481,7 +483,7 @@ fn iter_filter<I: Iterator>(it: &mut I, f: fn(I::Item) -> bool) -> Vec<I::Item> 
   unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f);
   while !done {
     let o: Option<I::Item> = it.next();
-    match o { Some(v) => { let w: i64 = vec_i_word(v); if call_ptr2(fa, fb, w) != 0 { let p: i64 = iter_push_word(ref_addr(&out), w); } } None => { done = true; } }
+    match o { Some(v) => { let mut pw: (I::Item, i64) = (v, 0); let mut w: i64 = 0; unsafe { w = load64(ref_addr(&pw), 0); } if call_ptr2(fa, fb, w) != 0 { let p: i64 = iter_push_word(ref_addr(&out), w); } } None => { done = true; } }
   } }
   return out;
 }
@@ -491,7 +493,7 @@ fn iter_fold<I: Iterator, A>(it: &mut I, init: A, f: fn(A, I::Item) -> A) -> A {
   unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f);
   while !done {
     let o: Option<I::Item> = it.next();
-    match o { Some(v) => { let w: i64 = vec_i_word(v); let aw: i64 = vec_i_word(acc); acc = iter_from_word::<A>(call_ptr3(fa, fb, aw, w)); } None => { done = true; } }
+    match o { Some(v) => { let mut pw: (I::Item, i64) = (v, 0); let mut w: i64 = 0; unsafe { w = load64(ref_addr(&pw), 0); } let aw: i64 = vec_i_word::<A>(acc); acc = iter_from_word::<A>(call_ptr3(fa, fb, aw, w)); } None => { done = true; } }
   } }
   return acc;
 }
@@ -509,7 +511,7 @@ fn iter_collect<I: Iterator>(it: &mut I) -> Vec<I::Item> {
   let mut done: bool = false;
   unsafe { while !done {
     let o: Option<I::Item> = it.next();
-    match o { Some(v) => { let w: i64 = vec_i_word(v); let p: i64 = iter_push_word(ref_addr(&out), w); } None => { done = true; } }
+    match o { Some(v) => { let mut pw: (I::Item, i64) = (v, 0); let mut w: i64 = 0; unsafe { w = load64(ref_addr(&pw), 0); } let p: i64 = iter_push_word(ref_addr(&out), w); } None => { done = true; } }
   } }
   return out;
 }
@@ -537,14 +539,14 @@ impl<T> VecIterOf<T> {
 impl<I: Iterator, U> MapIter<I, U> {
   fn map(&mut self, f: fn(U) -> U) -> MapIter<MapIter<I, U>, U> { unsafe { return MapIter { it: MapIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
   fn filter(&mut self, f: fn(U) -> bool) -> FilterIter<MapIter<I, U>, U> { unsafe { return FilterIter { it: MapIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
-  fn fold(&mut self, init: i64, f: fn(i64, U) -> i64) -> i64 { let mut acc: i64 = init; let mut done: bool = false; unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f); while !done { let o: Option<U> = self.next(); match o { Some(v) => { let w: i64 = vec_i_word(v); acc = call_ptr3(fa, fb, acc, w); } None => { done = true; } } } } return acc; }
+  fn fold(&mut self, init: i64, f: fn(i64, U) -> i64) -> i64 { let mut acc: i64 = init; let mut done: bool = false; unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f); while !done { let o: Option<U> = self.next(); match o { Some(v) => { let w: i64 = vec_i_word::<U>(v); acc = call_ptr3(fa, fb, acc, w); } None => { done = true; } } } } return acc; }
   fn count(&mut self) -> i64 { return iter_count::<MapIter<I, U>>(self); }
   fn collect(&mut self) -> Vec<U> { return iter_collect::<MapIter<I, U>>(self); }
 }
 impl<I: Iterator, T> FilterIter<I, T> {
   fn map(&mut self, f: fn(T) -> T) -> MapIter<FilterIter<I, T>, T> { unsafe { return MapIter { it: FilterIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
   fn filter(&mut self, f: fn(T) -> bool) -> FilterIter<FilterIter<I, T>, T> { unsafe { return FilterIter { it: FilterIter { it: self.it, fa: self.fa, fb: self.fb }, fa: fn_code(f), fb: fn_env(f) }; } }
-  fn fold(&mut self, init: i64, f: fn(i64, T) -> i64) -> i64 { let mut acc: i64 = init; let mut done: bool = false; unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f); while !done { let o: Option<T> = self.next(); match o { Some(v) => { let w: i64 = vec_i_word(v); acc = call_ptr3(fa, fb, acc, w); } None => { done = true; } } } } return acc; }
+  fn fold(&mut self, init: i64, f: fn(i64, T) -> i64) -> i64 { let mut acc: i64 = init; let mut done: bool = false; unsafe { let fa: i64 = fn_code(f); let fb: i64 = fn_env(f); while !done { let o: Option<T> = self.next(); match o { Some(v) => { let w: i64 = vec_i_word::<T>(v); acc = call_ptr3(fa, fb, acc, w); } None => { done = true; } } } } return acc; }
   fn count(&mut self) -> i64 { return iter_count::<FilterIter<I, T>>(self); }
   fn collect(&mut self) -> Vec<T> { return iter_collect::<FilterIter<I, T>>(self); }
 }

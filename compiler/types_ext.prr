@@ -282,7 +282,7 @@ unsafe fn lang_slice_index(g: i64, et: i64, ea: i64) -> i64 {
   iv_expr_invalid(g);
   return 0;
 }
-// const generic argument: integer literal 1..256 (EN/BN digits)
+// const generic argument: integer literal 1..8192 (CL38) (EN/BN digits)
 unsafe fn cg_const_arg(g: i64) -> i64 {
   skip(g);
   let mut n: i64 = 0;
@@ -305,7 +305,7 @@ unsafe fn cg_const_arg(g: i64) -> i64 {
   }
   if any == 0 { die_kind(g, 1); }
   if n < 1 { die_kind(g, 5); }
-  if n > 256 { die_kind(g, 5); }
+  if n > 8192 { die_kind(g, 25); }
   return n;
 }
 unsafe fn parse_decl_type(g: i64, which: i64, idx: i64) -> i64 {

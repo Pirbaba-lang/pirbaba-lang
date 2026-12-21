@@ -2758,7 +2758,7 @@ do_struct_lit: # name ptr/len on stack, '{' next
     call peekc; cmp $91,%rax; jne sl_field_go
     incq pos(%rip); xor %rbx,%rbx
 sl_arr1: mov $93,%rdi; call acceptc; test %rax,%rax; jnz sl_arr9
-    cmp $256,%rbx; jae die_bounds
+    cmp $8192,%rbx; jae die_arrbig
     push %rbx; call parse_expr; pop %rbx
     mov -104(%rbp),%rdi; xor %rsi,%rsi; push %rbx; call pool_arg; pop %rbx
     cmp $13,%rax; je sl_arr2; cmp expr_type(%rip),%rax; jne die_type

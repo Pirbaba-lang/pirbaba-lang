@@ -2433,7 +2433,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     expect_c(g, 93);
     if n > 0 {
       if n < 1 { die_kind(g, 5); }
-      if n > 256 { die_kind(g, 5); }
+      if n > 8192 { die_kind(g, 25); }
     }
     if n == 0 { die_kind(g, 5); }
     store64(g, 74, n);

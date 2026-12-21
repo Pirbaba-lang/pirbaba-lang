@@ -1017,7 +1017,7 @@ unsafe fn drop_impl_dup(g: i64, taux: i64) -> i64 {
 }
 unsafe fn tr_register_method(g: i64, moff: i64, mln: i64, fidx: i64) -> i64 {
   let i: i64 = load64(g, 434);
-  if i >= 4096 { die(g); }
+  if i >= 4096 { die_kind(g, 26); }
   store64(g, 434, i + 1);
   let e: i64 = load64(g, 435) + i * 128;
   store64(e, 0, load64(g, 437));
@@ -1628,7 +1628,7 @@ unsafe fn parse_impl(g: i64) -> i64 {
       if tr_impl_exists(g, tidx, tk, taux) == 1 { die_kind(g, 8); }
     }
     let ii: i64 = load64(g, 432);
-    if ii >= 512 { die(g); }
+    if ii >= 512 { die_kind(g, 26); }
     store64(g, 432, ii + 1);
     implidx = ii;
     let e: i64 = load64(g, 433) + ii * 128;
@@ -3711,6 +3711,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
     store64(g, 47, 1);
   }
+  flush_out(g);
   es(g, str_ptr(".p2align 5\n"));
   emit_call_label(g, fidx);
   store64(g, 17, load64(g, 4));
@@ -3921,6 +3922,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
   }
   if patched == 0 {
+  if load64(g, 48) == load64(g, 49) {
   if load64(g, 4) > load64(g, 17) {
     let mut i: i64 = load64(g, 16);
     while i < 4 {
@@ -3954,6 +3956,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       fdiv = fdiv / 10;
       fpos = fpos + 1;
     }
+  }
   }
   }
   }

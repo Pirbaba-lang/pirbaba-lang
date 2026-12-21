@@ -1,0 +1,26 @@
+// CL39: base environment is read once and cached; repeated
+// env_get/env_has must stay correct and overlay set/remove
+// semantics must win over the cached base snapshot.
+use std;
+fn main() -> i64 {
+  if env_set("PIRBABA_CL39", "yes") == false { return 1; }
+  let mut s: String = string_new();
+  let mut i: i64 = 0;
+  let mut ok: i64 = 0;
+  while i < 5000 {
+    if env_get("PIRBABA_CL39", &mut s) { if string_eq_str(&s, "yes") { ok = ok + 1; } }
+    if env_has("PATH") { ok = ok + 1; }
+    i = i + 1;
+  }
+  if ok != 10000 { return 2; }
+  if env_set("PIRBABA_CL39", "changed") == false { return 3; }
+  if env_get("PIRBABA_CL39", &mut s) == false { return 4; }
+  if string_eq_str(&s, "changed") == false { return 5; }
+  if env_remove("PIRBABA_CL39") == false { return 6; }
+  if env_has("PIRBABA_CL39") { return 7; }
+  if env_set("PIRBABA_CL39_NEW", "n") == false { return 8; }
+  if env_get("PIRBABA_CL39_NEW", &mut s) == false { return 9; }
+  if string_eq_str(&s, "n") == false { return 10; }
+  if env_count() <= 0 { return 11; }
+  return 42;
+}

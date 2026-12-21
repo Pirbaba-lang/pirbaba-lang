@@ -193,6 +193,14 @@ die_bounds:
     lea m_bnd_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_bnd_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_bnd_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_implcap:
+    lea m_implcap_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_implcap_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_implcap_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_arrbig:
+    lea m_arrbig_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_arrbig_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_arrbig_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_thread:
     lea m_thr_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_thr_bn(%rip),%rax; mov %rax,err_bn(%rip)

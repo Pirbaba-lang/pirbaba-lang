@@ -3472,11 +3472,11 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
             let eaux4: i64 = intern_arg_aux(g, faux, 0);
             let mut alen4: i64 = intern_arg_type(g, faux, 1);
             let mut cnt: i64 = 0;
-            let mut elems: i64 = load64(g, 175) + 460000;
+            let mut elems: i64 = load64(g, 175) + 700000; // CL38: 8192 elems x 24B
             if accept_c(g, 93) == 0 {
               let mut ago: i64 = 1;
               while ago == 1 {
-                if cnt >= 256 { die_kind(g, 5); }
+                if cnt >= 8192 { die_kind(g, 25); }
                 parse_expr(g, 0 - 2);
                 if load64(g, 63) != ek4 {
                   if ek4 != 13 { if ek4 != 14 { die_kind(g, 1); } }

@@ -505,9 +505,9 @@ tr_object_safe: # rdi tidx; die_trait if generic method/assoc in hierarchy
     mov (%rax,%rcx,8),%rdi; push %rbx; call tr_object_safe; pop %rbx
     inc %rbx; jmp 21b
 9:  pop %rbx; leave; ret
-cg_const_arg: # -> rax value 1..256
+cg_const_arg: # -> rax value 1..8192 (CL38)
     call scan_number; test %rdx,%rdx; jz die_type
-    test %rax,%rax; jz die_bounds; cmp $256,%rax; ja die_bounds; ret
+    test %rax,%rax; jz die_bounds; cmp $8192,%rax; ja die_arrbig; ret
 parse_gen_params: # rdi base_n, pos at '<'; gp_ptrs[0..base) preset by caller
     # -> gp_tmp_* ; gp_n=base+tmp_n, gp_concrete=0
     push %rbp; mov %rsp,%rbp; sub $80,%rsp; push %rbx; push %r12
@@ -1357,7 +1357,7 @@ tr_parse_impl_type: # rdi ptr rsi len -> rax tk, tr_aux_out taux
     mov parsed_aux(%rip),%rax; mov %rax,tr_aux_out(%rip); mov $7,%rax
     leave; ret
 tr_register_method: # rdi mptr rsi mlen rdx fidx (ctx globals)
-    mov tr_method_count(%rip),%rcx; cmp $4096,%rcx; jae die
+    mov tr_method_count(%rip),%rcx; cmp $4096,%rcx; jae die_implcap
     incq tr_method_count(%rip)
     lea tr_methods(%rip),%rax; shl $7,%rcx; add %rcx,%rax
     mov tr_ctx_kind(%rip),%rcx; mov %rcx,(%rax)
@@ -1835,7 +1835,7 @@ pi_ov_newtmpl:
     mov 288(%rax),%rax; cmp -56(%rbp),%rax; je die_drop
 pi_ov_next: inc %rbx; jmp pi_ov_loop
 pi_register:
-    mov tr_impl_count(%rip),%rcx; cmp $512,%rcx; jae die
+    mov tr_impl_count(%rip),%rcx; cmp $512,%rcx; jae die_implcap
     incq tr_impl_count(%rip)
     lea tr_impls(%rip),%rax; shl $7,%rcx; add %rcx,%rax
     mov -24(%rbp),%rcx; mov %rcx,(%rax)

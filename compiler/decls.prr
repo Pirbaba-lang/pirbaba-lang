@@ -87,7 +87,7 @@ decl unsafe fn try_simple(g: i64, prec: i64) -> i64;
 decl unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64;
 decl unsafe fn a_elf(g: i64, outpath: i64) -> i64;
 decl unsafe fn a_reloc_record(g: i64, sec: i64, off: i64, typ: i64, noff: i64, nlen: i64) -> i64;
-decl unsafe fn a_global_add(g: i64, off: i64, len: i64) -> i64;
+decl unsafe fn a_global_add(g: i64, off: i64, len: i64, bind: i64) -> i64;
 decl unsafe fn a_rel(g: i64, outpath: i64) -> i64;
 decl unsafe fn lk_link_inputs(g: i64, outpath: i64) -> i64;
 decl unsafe fn tool_debug_on() -> i64;
@@ -438,6 +438,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 22 { wr2(g, str_ptr("program too large: implementation limit exceeded (at most 16384 functions including generic instances, extern and synthesized fns; split the program or reduce generated code)")); }
   if kind == 23 { wr2(g, str_ptr("method overload error: no exact match, ambiguous call, or duplicate signature (overloads differ by parameter types)")); }
   if kind == 24 { wr2(g, str_ptr("too many fields/variants: at most 32 per struct/enum")); }
+  if kind == 26 { wr2(g, str_ptr("too many impls/methods: at most 512 impl blocks and 4096 impl methods including std; split the program or reduce generated impls")); }
+  if kind == 25 { wr2(g, str_ptr("array too large: at most 8192 elements in an array type, literal or const-generic argument; split the table or load it from a file")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -464,6 +466,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 22 { wr2(g, str_ptr("প্রোগ্রাম খুব বড়: বাস্তবায়নের সীমা ছাড়িয়ে গেছে (জেনেরিক ইনস্ট্যান্স, বাহির ও তৈরি কাজসহ সর্বোচ্চ ১৬৩৮৪টি কাজ; প্রোগ্রাম ভাগ করুন বা তৈরি কোড কমান)")); }
   if kind == 23 { wr2(g, str_ptr("পদ্ধতি ওভারলোড ভুল: হুবহু মিল নেই, অস্পষ্ট ডাক, অথবা একই স্বাক্ষর দুবার (ওভারলোড প্যারামিটার টাইপে আলাদা হয়)")); }
   if kind == 24 { wr2(g, str_ptr("অনেক বেশি ফিল্ড/ভ্যারিয়ান্ট: প্রতি কাঠামো/এনামে সর্বোচ্চ ৩২টি")); }
+  if kind == 26 { wr2(g, str_ptr("অনেক বেশি ইমপ্ল/পদ্ধতি: std-সহ সর্বোচ্চ ৫১২টি ইমপ্ল ব্লক ও ৪০৯৬টি ইমপ্ল পদ্ধতি; প্রোগ্রাম ভাগ করুন বা তৈরি ইমপ্ল কমান")); }
+  if kind == 25 { wr2(g, str_ptr("অ্যারে খুব বড়: অ্যারে টাইপ, লিটারাল বা ধ্রুব-জেনেরিক যুক্তিতে সর্বোচ্চ ৮১৯২টি উপাদান; টেবিল ভাগ করুন বা ফাইল থেকে পড়ুন")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -490,6 +494,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 22 { wr2(g, str_ptr("program khub boro: bastobayoner shima chhariye geche (generic instance, bahir o toiri kaj shoho sorbochcho 16384-ti kaj; program bhag korun ba toiri code koman)")); }
   if kind == 23 { wr2(g, str_ptr("poddhoti overload bhul: hubuhu mil nei, osposhto dak, othoba eki signature dubar (overload parameter type-e alada hoy)")); }
   if kind == 24 { wr2(g, str_ptr("onek beshi field/variant: proti kathamo/enum-e sorbochcho 32-ti")); }
+  if kind == 26 { wr2(g, str_ptr("onek beshi impl/method: std-shoho sorbochcho 512-ti impl block o 4096-ti impl method; program bhag korun ba toiri impl koman")); }
+  if kind == 25 { wr2(g, str_ptr("array khub boro: array type, literal ba const-generic juktite sorbochcho 8192-ti upadan; table bhag korun ba file theke porun")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
@@ -523,6 +529,11 @@ unsafe fn depth_leave(g: i64) -> i64 {
   return 0;
 }
 
+// Output buffer is base+31M..base+46M; streaming flushes only at
+// 14M or at fn boundaries (parse_fn), so a fn prologue is still in
+// the buffer when its frame size is backpatched. Flushing mid-fn
+// used to leave the sub $1048576 placeholder in recursive fns
+// (parse_stmt) and stack-overflow stage2 (0.13 bootstrap segfault).
 unsafe fn flush_out(g: i64) -> i64 {
   if load64(g, 170) == 1 { return 0; }
   if load64(g, 4) > 0 {
@@ -536,7 +547,7 @@ unsafe fn ec(g: i64, c: i64) -> i64 {
   if load64(g, 170) == 1 {
     if load64(g, 4) > 14000000 { die(g); }
   }
-  if load64(g, 4) > 1900000 { flush_out(g); }
+  if load64(g, 4) > 14000000 { flush_out(g); }
   store8(load64(g, 3), load64(g, 4), c);
   store64(g, 4, load64(g, 4) + 1);
   if c == 10 { let q: i64 = es_peep_line(g); }
@@ -978,7 +989,7 @@ unsafe fn es(g: i64, p: i64) -> i64 {
     return 0;
   }
   while load8(p, i) != 0 {
-    if pos > 1900000 { store64(g, 4, pos); flush_out(g); pos = 0; }
+    if pos > 14000000 { store64(g, 4, pos); flush_out(g); pos = 0; }
     store8(out, pos, load8(p, i));
     pos = pos + 1;
     i = i + 1;
@@ -1013,7 +1024,7 @@ unsafe fn emit_src(g: i64, off: i64, ln: i64) -> i64 {
     return 0;
   }
   while i < ln {
-    if pos > 1900000 { store64(g, 4, pos); flush_out(g); pos = 0; }
+    if pos > 14000000 { store64(g, 4, pos); flush_out(g); pos = 0; }
     store8(out, pos, load8(src, off + i));
     pos = pos + 1;
     i = i + 1;
