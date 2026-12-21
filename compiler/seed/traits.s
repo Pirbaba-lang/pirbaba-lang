@@ -1357,7 +1357,7 @@ tr_parse_impl_type: # rdi ptr rsi len -> rax tk, tr_aux_out taux
     mov parsed_aux(%rip),%rax; mov %rax,tr_aux_out(%rip); mov $7,%rax
     leave; ret
 tr_register_method: # rdi mptr rsi mlen rdx fidx (ctx globals)
-    mov tr_method_count(%rip),%rcx; cmp $512,%rcx; jae die
+    mov tr_method_count(%rip),%rcx; cmp $4096,%rcx; jae die
     incq tr_method_count(%rip)
     lea tr_methods(%rip),%rax; shl $7,%rcx; add %rcx,%rax
     mov tr_ctx_kind(%rip),%rcx; mov %rcx,(%rax)
@@ -1835,7 +1835,7 @@ pi_ov_newtmpl:
     mov 288(%rax),%rax; cmp -56(%rbp),%rax; je die_drop
 pi_ov_next: inc %rbx; jmp pi_ov_loop
 pi_register:
-    mov tr_impl_count(%rip),%rcx; cmp $128,%rcx; jae die
+    mov tr_impl_count(%rip),%rcx; cmp $512,%rcx; jae die
     incq tr_impl_count(%rip)
     lea tr_impls(%rip),%rax; shl $7,%rcx; add %rcx,%rax
     mov -24(%rbp),%rcx; mov %rcx,(%rax)

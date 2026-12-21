@@ -61,8 +61,10 @@ decl unsafe fn x509_ipv6_parse(ctx: i64, text: i64, text_len: i64, out: i64) -> 
 // nameConstraints (2.5.29.30) is rejected whenever present:
 // it must be enforced and this slice does not enforce it.
 //
-// Limits / honest gaps: chain <= 8 certs, CA bundle <= 32
-// certs, PEM-decoded CA total <= 3000 bytes, cert <= 16MB.
+// Limits / honest gaps: chain <= 8 certs, CA bundle scanned
+// streaming (<= 1024 certs, only anchor candidates kept, so a
+// full system bundle works), single PEM CA cert <= 3000 bytes,
+// cert <= 16MB.
 // Times must be UTCTime/GeneralizedTime ending in Z (numeric
 // offsets rejected; pre-1970 times rejected). IPv6 literal hosts unsupported (reject).
 // No revocation (CRL/OCSP), no policy processing (non-critical
@@ -1372,30 +1374,76 @@ unsafe fn x509_b64_val(c: i64) -> i64 {
   if c == 47 { return 63; }
   return 0 - 1;
 }
-// Parses CA bundle into records 8..; returns count or -1.
-unsafe fn x509_parse_ca(ctx: i64, ca: i64, ca_len: i64) -> i64 {
+// C6: a system bundle has ~140 roots; records hold only the
+// anchor candidates for the presented chain's final cert
+// (subject == final issuer, or byte-identical to final).
+// Every bundle cert is parsed into scratch record 39 and
+// discarded unless it can anchor this chain, so bundle size
+// is not capped at 32 certs / 3000 PEM bytes any more.
+unsafe fn x509_ca_want(ctx: i64, final: i64) -> i64 {
+  if x509_rg(ctx, final, 1) == x509_rg(ctx, 39, 1) {
+    if x509_mem_eq(x509_rg(ctx, final, 0), x509_rg(ctx, 39, 0),
+                   x509_rg(ctx, final, 1)) == 1 { return 1; }
+  }
+  if x509_rg(ctx, final, 13) == x509_rg(ctx, 39, 15) {
+    if x509_mem_eq(x509_rg(ctx, final, 12), x509_rg(ctx, 39, 14),
+                   x509_rg(ctx, final, 13)) == 1 { return 1; }
+  }
+  return 0;
+}
+unsafe fn x509_ca_keep(ctx: i64, count: i64, delta: i64) -> i64 {
+  let m: i64 = memcpy(x509_rec(ctx, 8 + count), x509_rec(ctx, 39), 320);
+  if delta != 0 {
+    let fields: [i64; 12] = [0, 2, 4, 6, 8, 10, 12, 14, 18, 21, 23, 34];
+    let mut i: i64 = 0;
+    while i < 12 {
+      let f: i64 = fields[i];
+      let v: i64 = x509_rg(ctx, 8 + count, f);
+      if v != 0 {
+        let s2: i64 = x509_rs(ctx, 8 + count, f, v + delta);
+      }
+      i = i + 1;
+    }
+  }
+  return count + 1;
+}
+// Parses CA bundle, keeping anchor candidates in records 8..;
+// returns kept count or -1 on malformed bundle.
+unsafe fn x509_parse_ca(ctx: i64, ca: i64, ca_len: i64,
+                        final: i64) -> i64 {
   if ca_len < 1 { return 0 - 1; }
   if load8(ca, 0) == 48 {
     let mut pos: i64 = 0;
     let mut count: i64 = 0;
+    let mut seen: i64 = 0;
     while pos < ca_len {
-      if count >= 32 { return 0 - 1; }
+      if seen >= 1024 { return 0 - 1; }
       let t: i64 = x509_tlv(ctx, ca + pos, ca + ca_len);
       if t < 0 { return 0 - 1; }
       if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
-      if x509_parse_cert(ctx, 8 + count, ca + pos, t) == 0 {
-        return 0 - 1;
+      // An unparseable bundle cert simply cannot anchor; skip
+      // it instead of failing the whole system bundle (C6).
+      let parsed: i64 = x509_parse_cert(ctx, 39, ca + pos, t);
+      seen = seen + 1;
+      if parsed == 1 {
+      if count < 8 {
+        if x509_ca_want(ctx, final) == 1 {
+          count = x509_ca_keep(ctx, count, 0);
+        }
       }
-      count = count + 1;
+      }
       pos = pos + t;
     }
     if pos != ca_len { return 0 - 1; }
-    if count < 1 { return 0 - 1; }
+    if seen < 1 { return 0 - 1; }
     return count;
   }
   let pem_buf: i64 = ctx + 259072;
+  let anchor_buf: i64 = ctx + 263168;
+  let mut anchor_used: i64 = 0;
   let mut decoded_total: i64 = 0;
   let mut count: i64 = 0;
+  let mut seen: i64 = 0;
   let mut pos: i64 = 0;
   let mut scanning: i64 = 1;
   while scanning == 1 {
@@ -1419,8 +1467,10 @@ unsafe fn x509_parse_ca(ctx: i64, ca: i64, ca_len: i64) -> i64 {
                                        "-----END ");
       if endmark < 0 { return 0 - 1; }
       if is_cert == 1 {
-        if count >= 32 { return 0 - 1; }
-        let cert_start: i64 = decoded_total;
+        if seen >= 1024 { return 0 - 1; }
+        seen = seen + 1;
+        decoded_total = 0;
+        let cert_start: i64 = 0;
         let mut acc: i64 = 0;
         let mut bits: i64 = 0;
         let mut pads: i64 = 0;
@@ -1490,9 +1540,22 @@ unsafe fn x509_parse_ca(ctx: i64, ca: i64, ca_len: i64) -> i64 {
                               pem_buf + decoded_total);
         if t != cert_len { return 0 - 1; }
         if x509_hdr_get(ctx, 2) != 48 { return 0 - 1; }
-        if x509_parse_cert(ctx, 8 + count, pem_buf + cert_start,
-                           cert_len) == 0 { return 0 - 1; }
-        count = count + 1;
+        let parsed: i64 = x509_parse_cert(ctx, 39,
+                                          pem_buf + cert_start,
+                                          cert_len);
+        if parsed == 1 {
+        if count < 8 {
+          if x509_ca_want(ctx, final) == 1 {
+            if anchor_used + cert_len > 12288 { return 0 - 1; }
+            let m: i64 = memcpy(anchor_buf + anchor_used,
+                                pem_buf + cert_start, cert_len);
+            count = x509_ca_keep(ctx, count,
+                                 anchor_buf + anchor_used
+                                   - (pem_buf + cert_start));
+            anchor_used = anchor_used + cert_len;
+          }
+        }
+        }
       }
       let mut after: i64 = endmark + 9;
       while after < ca_len {
@@ -1504,7 +1567,7 @@ unsafe fn x509_parse_ca(ctx: i64, ca: i64, ca_len: i64) -> i64 {
       if pos >= ca_len { scanning = 0; }
     }
   }
-  if count < 1 { return 0 - 1; }
+  if seen < 1 { return 0 - 1; }
   return count;
 }
 
@@ -1573,7 +1636,7 @@ unsafe fn x509_verify_chain(ctx: i64, certs: i64, certs_len: i64, ca: i64, ca_le
   }
   if pos != certs_len { return 0; }
   if n < 1 { return 0; }
-  let ca_count: i64 = x509_parse_ca(ctx, ca, ca_len);
+  let ca_count: i64 = x509_parse_ca(ctx, ca, ca_len, n - 1);
   if ca_count < 1 { return 0; }
   let mut i: i64 = 0;
   while i < n {

@@ -338,6 +338,144 @@ fn dir_close(d: &mut DirReader) -> i64 {
 impl Drop for DirReader {
 fn drop(&mut self) -> i64 { let r: i64 = fs_i_dir_close(self.state); self.state = 0; return r; }
 }
+
+fn fs_i_path_syscall(nr: i64, path: &str, mode: i64) -> i64 {
+  if path.len() < 1 { return 0 - 1; }
+  if path.len() > 4095 { return 0 - 1; }
+  let buf: i64 = std_alloc(path.len() + 1);
+  if buf == 0 { return 0 - 1; }
+  unsafe {
+    let c: i64 = memcpy(buf, str_ptr(path), path.len());
+    let z: i64 = store8(buf, path.len(), 0);
+    let r: i64 = syscall(nr, buf, mode, 0);
+    let f: i64 = std_free(buf);
+    return r;
+  }
+}
+// mkdir(path) -> Result: create one directory (mode 0o777 & umask).
+fn mkdir(path: &str) -> Result<i64, i64> {
+  let r: i64 = fs_i_path_syscall(83, path, 511);
+  if r != 0 { return Err(r); }
+  return Ok(0);
+}
+fn rmdir(path: &str) -> Result<i64, i64> {
+  let r: i64 = fs_i_path_syscall(84, path, 0);
+  if r != 0 { return Err(r); }
+  return Ok(0);
+}
+
+// CL37: dynamic-path surface. String paths are NUL-copied, so
+// paths built at runtime work (plain &str APIs need literals).
+fn fs_i_cstr(path: &String) -> i64 {
+  let buf: i64 = std_alloc(string_len(path) + 1);
+  if buf == 0 { return 0; }
+  unsafe {
+    let c: i64 = memcpy(buf, load64(ref_addr(path), 0), string_len(path));
+    let z: i64 = store8(buf, string_len(path), 0);
+    return buf;
+  }
+}
+fn fs_i_file_info_owner(owner: i64, info: i64) -> i64 {
+  unsafe {
+    let n: i64 = load64(owner, 1);
+    let buf: i64 = std_alloc(n + 1);
+    if buf == 0 { return 0 - 12; }
+    let c: i64 = memcpy(buf, load64(owner, 0), n);
+    let z: i64 = store8(buf, n, 0);
+    let r: i64 = fs_i_stat(buf, 1, info);
+    let f: i64 = std_free(buf);
+    return r;
+  }
+}
+fn fs_i_cwd_owner(owner: i64) -> i64 {
+  let buf: i64 = std_alloc(4096);
+  if buf == 0 { return 0; }
+  unsafe {
+    let r: i64 = syscall(79, buf, 4096, 0);
+    if r < 0 { let f: i64 = std_free(buf); return 0; }
+    let mut n: i64 = 0;
+    while load8(buf, n) != 0 { n = n + 1; }
+    store64(owner, 1, 0);
+    let ok: i64 = fs_i_str_append(owner, buf, n);
+    let f2: i64 = std_free(buf);
+    return ok;
+  }
+}
+fn fs_i_chdir_owner(owner: i64) -> i64 {
+  unsafe {
+    let n: i64 = load64(owner, 1);
+    let buf: i64 = std_alloc(n + 1);
+    if buf == 0 { return 0 - 12; }
+    let c: i64 = memcpy(buf, load64(owner, 0), n);
+    let z: i64 = store8(buf, n, 0);
+    let r: i64 = syscall(80, buf, 0, 0);
+    let f: i64 = std_free(buf);
+    return r;
+  }
+}
+fn file_info_string(path: &String, info: &mut FileInfo) -> Result<i64, i64> {
+  let buf: i64 = fs_i_cstr(path);
+  if buf == 0 { return Err(0 - 12); }
+  unsafe {
+    let r: i64 = fs_i_stat(buf, 1, ref_addr(info));
+    let f: i64 = std_free(buf);
+    if r < 0 { return Err(r); }
+    return Ok(0);
+  }
+}
+fn dir_list_string(path: &String, names: &mut Vec<String>) -> Result<i64, i64> {
+  let buf: i64 = fs_i_cstr(path);
+  if buf == 0 { return Err(0 - 12); }
+  let mut d: DirReader = dir_reader_new();
+  unsafe {
+    let st: i64 = fs_i_dir_open(buf);
+    let f: i64 = std_free(buf);
+    if st < 0 { return Err(st); }
+    d.state = st;
+  }
+  let mut count: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let mut name: String = string_new();
+    let step: Result<bool, i64> = dir_next(&mut d, &mut name);
+    let mut more: i64 = 0;
+    match step { Ok(v) => { if v { more = 1; } } Err(e) => { let closed2: i64 = dir_close(&mut d); return Err(e); } }
+    if more == 0 { go = 0; }
+    if more == 1 {
+      let pushed: i64 = vec_push_ref(names, &mut name);
+      let reset: i64 = string_init(&mut name);
+      count = count + 1;
+    }
+  }
+  let closed: i64 = dir_close(&mut d);
+  return Ok(count);
+}
+// cwd(out) -> bool: current working directory into out.
+fn cwd(out: &mut String) -> bool {
+  let buf: i64 = std_alloc(4096);
+  if buf == 0 { return false; }
+  unsafe {
+    let r: i64 = syscall(79, buf, 4096, 0);
+    if r < 0 { let f: i64 = std_free(buf); return false; }
+    let mut n: i64 = 0;
+    while load8(buf, n) != 0 { n = n + 1; }
+    store64(ref_addr(out), 1, 0);
+    let ok: i64 = fs_i_str_append(ref_addr(out), buf, n);
+    let f2: i64 = std_free(buf);
+    if ok == 1 { return true; }
+    return false;
+  }
+}
+fn chdir(path: &String) -> Result<i64, i64> {
+  let buf: i64 = fs_i_cstr(path);
+  if buf == 0 { return Err(0 - 12); }
+  unsafe {
+    let r: i64 = syscall(80, buf, 0, 0);
+    let f: i64 = std_free(buf);
+    if r != 0 { return Err(r); }
+    return Ok(0);
+  }
+}
 fn dir_list(path: &str, names: &mut Vec<String>) -> Result<i64, i64> {
   let mut d: DirReader = dir_reader_new();
   let opened: Result<i64, i64> = dir_open(path, &mut d);
@@ -537,6 +675,28 @@ fn args_all(names: &mut Vec<String>) -> i64 {
 বাস্তবায়ন ফেলেদাও জন্য ডিরপাঠক {
 কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: সংখ্যা = fs_i_dir_close(আমি.অবস্থা); আমি.অবস্থা = 0; ফেরত r; }
 }
+কাজ ডির_বানাও(path: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> { ফেরত mkdir(path); }
+কাজ ডির_মুছো(path: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> { ফেরত rmdir(path); }
+কাজ ফাইলতথ্য_নিজলেখা(path: &নিজলেখা, info: &বদলানো ফাইলতথ্য) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = fs_i_file_info_owner(ধারের_ঠিকানা(path), ধারের_ঠিকানা(info));
+    যদি r < 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(0);
+  }
+}
+কাজ বর্তমান_ডির(out: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ {
+    যদি fs_i_cwd_owner(ধারের_ঠিকানা(out)) == 1 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+কাজ ডির_বদলাও(path: &নিজলেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  অনিরাপদ {
+    ধরো r: সংখ্যা = fs_i_chdir_owner(ধারের_ঠিকানা(path));
+    যদি r != 0 { ফেরত ভুল(r); }
+    ফেরত ঠিক(0);
+  }
+}
 কাজ ডির_তালিকা(path: &লেখা, names: &বদলানো ভেক্টর<নিজলেখা>) -> ফলাফল<সংখ্যা, সংখ্যা> {
   ধরো বদলানো d: ডিরপাঠক = ডিরপাঠক_নতুন();
   ধরো opened: ফলাফল<সংখ্যা, সংখ্যা> = ডির_খোলো(path, &বদলানো d);
@@ -735,6 +895,28 @@ kaj dir_bondho(d: &bodlano dirpathok) -> songkhya {
 }
 bastobayon FeleDao jonno dirpathok {
 kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: songkhya = fs_i_dir_close(ami.obostha); ami.obostha = 0; ferot r; }
+}
+kaj dir_banao(path: &lekha) -> folafol<songkhya, songkhya> { ferot mkdir(path); }
+kaj dir_muchho(path: &lekha) -> folafol<songkhya, songkhya> { ferot rmdir(path); }
+kaj failtottho_nijlekha(path: &nijlekha, info: &bodlano failtottho) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = fs_i_file_info_owner(dhar_thikana(path), dhar_thikana(info));
+    jodi r < 0 { ferot bhul(r); }
+    ferot thik(0);
+  }
+}
+kaj bortoman_dir(out: &bodlano nijlekha) -> bul {
+  onirapod {
+    jodi fs_i_cwd_owner(dhar_thikana(out)) == 1 { ferot sotto; }
+    ferot mittha;
+  }
+}
+kaj dir_bodlao(path: &nijlekha) -> folafol<songkhya, songkhya> {
+  onirapod {
+    dhoro r: songkhya = fs_i_chdir_owner(dhar_thikana(path));
+    jodi r != 0 { ferot bhul(r); }
+    ferot thik(0);
+  }
 }
 kaj dir_talika(path: &lekha, names: &bodlano vektor<nijlekha>) -> folafol<songkhya, songkhya> {
   dhoro bodlano d: dirpathok = dirpathok_notun();

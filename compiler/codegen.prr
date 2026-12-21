@@ -134,6 +134,20 @@ unsafe fn find_inline(g: i64, off: i64, ln: i64) -> i64 {
           j = j + 1;
         }
         if ok == 1 {
+          // CL32: never inline a generic fn: param/return type
+          // params (kind 13 etc.) are unresolved in the caller's
+          // context, so check_expr_typed rejects f64 literals
+          // (and body types would be wrong). Normal call instead.
+          let mut gi: i64 = 0;
+          while gi < load64(e, 4) {
+            let gk: i64 = load64(e, 20 + gi);
+            if gk == 13 { return 0 - 1; }
+            if gk == 14 { return 0 - 1; }
+            if gk == 16 { return 0 - 1; }
+            if gk == 17 { return 0 - 1; }
+            gi = gi + 1;
+          }
+          if load64(e, 19) == 13 { return 0 - 1; }
           // depth 3-5 only for small self-recursive fns; budget bounds blowup
           if load64(g, 22) >= 2 {
             if load64(e, 18) == 0 { return 0 - 1; }
@@ -1883,6 +1897,7 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
     if ai != n { store64(g, 0, savepos); return 0 - 1; }
   }
   let mut i: i64 = 0;
+  let mut infer_conflict: i64 = 0;
   while i < n {
     let mut st: i64 = st0;
     let mut en: i64 = en0;
@@ -1919,7 +1934,15 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
       skip(g);
       let c0: i64 = peek(g);
       if c0 >= 48 {
-        if c0 <= 57 { at = 1; aaux = 0; }
+        if c0 <= 57 {
+          at = 1; aaux = 0;
+          // CL32: float literal infers f64, not i64
+          let mut fp: i64 = load64(g, 0);
+          while fp < en {
+            if load8(load64(g, 2), fp) == 46 { at = 30; }
+            fp = fp + 1;
+          }
+        }
       }
       if at == 0 {
         let off2: i64 = load64(g, 0);
@@ -1940,12 +1963,24 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
     }
     if at > 0 {
       if pt == 13 {
-        store64(g, 192, at);
-        store64(g, 193, aaux);
+        if load64(g, 192) != 0 {
+          if load64(g, 192) != at { infer_conflict = 1; }
+          if load64(g, 193) != aaux { infer_conflict = 1; }
+        }
+        if load64(g, 192) == 0 {
+          store64(g, 192, at);
+          store64(g, 193, aaux);
+        }
       }
       if pt == 14 {
-        store64(g, 194, at);
-        store64(g, 195, aaux);
+        if load64(g, 194) != 0 {
+          if load64(g, 194) != at { infer_conflict = 1; }
+          if load64(g, 195) != aaux { infer_conflict = 1; }
+        }
+        if load64(g, 194) == 0 {
+          store64(g, 194, at);
+          store64(g, 195, aaux);
+        }
       }
       let mut pend_ok: i64 = 0;
       if pt == 6 { pend_ok = 1; }
@@ -1967,10 +2002,10 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
             let pe: i64 = load64(g, 175) + pend * 64;
             if load64(pe, 5) == 0 {
               if load64(pe, 6) == load64(de, 53) {
-                if load64(pe, 1) == 13 { store64(g, 192, load64(de, 59)); store64(g, 193, load64(de, 60)); }
-                if load64(pe, 1) == 14 { store64(g, 194, load64(de, 59)); store64(g, 195, load64(de, 60)); }
-                if load64(pe, 3) == 13 { store64(g, 192, load64(de, 61)); store64(g, 193, load64(de, 62)); }
-                if load64(pe, 3) == 14 { store64(g, 194, load64(de, 61)); store64(g, 195, load64(de, 62)); }
+                if load64(pe, 1) == 13 { if load64(g, 192) == 0 { store64(g, 192, load64(de, 59)); store64(g, 193, load64(de, 60)); } if load64(g, 192) != load64(de, 59) { infer_conflict = 1; } }
+                if load64(pe, 1) == 14 { if load64(g, 194) == 0 { store64(g, 194, load64(de, 59)); store64(g, 195, load64(de, 60)); } if load64(g, 194) != load64(de, 59) { infer_conflict = 1; } }
+                if load64(pe, 3) == 13 { if load64(g, 192) == 0 { store64(g, 192, load64(de, 61)); store64(g, 193, load64(de, 62)); } if load64(g, 192) != load64(de, 61) { infer_conflict = 1; } }
+                if load64(pe, 3) == 14 { if load64(g, 194) == 0 { store64(g, 194, load64(de, 61)); store64(g, 195, load64(de, 62)); } if load64(g, 194) != load64(de, 61) { infer_conflict = 1; } }
               }
             }
           }
@@ -1978,6 +2013,12 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
       }
     }
     i = i + 1;
+  }
+  if infer_conflict == 1 {
+    store64(g, 0, savepos);
+    store64(g, 192, 0); store64(g, 193, 0);
+    store64(g, 194, 0); store64(g, 195, 0);
+    return 0 - 1;
   }
   if load64(g, 192) == 0 {
     store64(g, 0, savepos);

@@ -1,0 +1,17 @@
+use std;
+fn main() -> i64 {
+  let mut v: Vec<f64> = vec_new::<f64>();
+  vec_push(&mut v, 1.5);
+  vec_push(&mut v, 2.5);
+  if vec_at(&v, 0) != 1.5 { return 1; }
+  if vec_at(&v, 1) != 2.5 { return 2; }
+  match vec_pop(&mut v) {
+    Some(x) => { if x != 2.5 { return 3; } },
+    None => { return 4; }
+  }
+  if str_utf8_valid("বাংলা") == false { return 5; }
+  let mut req: HttpRequest = http_request_new();
+  if http_request_set_proxy(&mut req, "http://user:pass@127.0.0.1:18080") == false { return 6; }
+  if http_request_set_proxy(&mut req, "http://:8080") == true { return 7; }
+  return 42;
+}

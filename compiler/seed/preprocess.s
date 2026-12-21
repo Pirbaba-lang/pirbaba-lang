@@ -3169,12 +3169,12 @@ pp_rc_ret:
     pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx
     leave; ret
 
-# R6 static mut: table pp_region+3604480, 64 x 32B (name,len,type,val)
+# R6 static mut: table pp_region+3735552, 512 x 32B (name,len,type,val)
 pp_find_static: # rdi buf rsi off rdx len -> rax idx or -1
     push %rbx; push %r12; push %r13; push %r14; push %r15
     mov %rdi,%rbx; mov %rsi,%r12; mov %rdx,%r13; xor %r14,%r14
 1:  cmp pp_static_n(%rip),%r14; jae 9f
-    lea pp_region+3604480(%rip),%r15; mov %r14,%rax; shl $5,%rax; add %rax,%r15
+    lea pp_region+3735552(%rip),%r15; mov %r14,%rax; shl $5,%rax; add %rax,%r15
     cmp %r13,8(%r15); jne 3f
     xor %rcx,%rcx
 2:  cmp %r13,%rcx; jae 8f
@@ -3234,9 +3234,9 @@ pp_static_item: # rdi buf rsi i(after static kw) rdx end -> rax ni
     mov -32(%rbp),%rax; cmp pp_ce_type(%rip),%rax; jne pp_static_die
     call ce_peek; cmp $59,%rax; jne pp_static_die
     incq pp_ce_pos(%rip)
-    cmpq $64,pp_static_n(%rip); jae pp_static_die
+    cmpq $512,pp_static_n(%rip); jae pp_static_die
     mov pp_static_n(%rip),%rax; mov %rax,-40(%rbp)
-    lea pp_region+3604480(%rip),%r13; shl $5,%rax; add %rax,%r13
+    lea pp_region+3735552(%rip),%r13; shl $5,%rax; add %rax,%r13
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
     call pp_arena_put; mov %rax,(%r13)
     mov %r12,%rax; sub %rbx,%rax; mov %rax,8(%r13)

@@ -586,7 +586,7 @@ fn http_i_req_set(req: &HttpRequest, slot: i64, v: i64) -> i64 {
   unsafe { return store64(req.state, slot, v); }
 }
 fn http_request_new() -> HttpRequest {
-  let st: i64 = std_alloc(96);
+  let st: i64 = std_alloc(192);
   let req: HttpRequest = HttpRequest { state: st };
   if st != 0 {
     let a: i64 = http_i_req_set(&req, 9, 80);
@@ -608,9 +608,12 @@ fn http_request_clear(req: &mut HttpRequest) -> i64 {
   let a: i64 = http_i_triple_free(req, 0);
   let b: i64 = http_i_triple_free(req, 3);
   let c: i64 = http_i_triple_free(req, 6);
+  let c2: i64 = http_i_triple_free(req, 12);
+  let c3: i64 = http_i_triple_free(req, 15);
   let d: i64 = http_i_req_set(req, 9, 80);
   let e: i64 = http_i_req_set(req, 10, 0);
   let f: i64 = http_i_req_set(req, 11, 0);
+  let f2: i64 = http_i_req_set(req, 18, 8080);
   return 0;
 }
 fn http_request_free(req: &mut HttpRequest) -> i64 {
@@ -653,17 +656,164 @@ fn http_request_set_body(req: &mut HttpRequest, body: &str) -> bool {
   return http_i_triple_set(req, 6, body);
 }
 fn http_request_set_port(req: &mut HttpRequest, port: i64) -> bool {
-  return http_i_req_set(req, 9, port) == 0;
+  let a: i64 = http_i_req_set(req, 9, port);
+  return req.state != 0;
 }
 fn http_request_set_post(req: &mut HttpRequest, post: bool) -> bool {
   let mut v: i64 = 0;
   if post == true { v = 1; }
-  return http_i_req_set(req, 10, v) == 0;
+  let a: i64 = http_i_req_set(req, 10, v);
+  return req.state != 0;
 }
 fn http_request_set_tls(req: &mut HttpRequest, use_tls: bool) -> bool {
   let mut v: i64 = 0;
   if use_tls == true { v = 1; }
-  return http_i_req_set(req, 11, v) == 0;
+  let a: i64 = http_i_req_set(req, 11, v);
+  return req.state != 0;
+}
+
+// Proxy: http_request_set_proxy(req, "http://user:pass@host:8080")
+// (scheme optional, auth optional, port default 8080). HTTPS uses
+// CONNECT + Proxy-Authorization Basic; plain HTTP uses absolute-form
+// to the proxy. Empty string clears. When unset, execute falls back
+// to https_proxy/HTTPS_PROXY (tls) or http_proxy/HTTP_PROXY (plain).
+fn http_i_proxy_parse(req: &HttpRequest, url: &str) -> bool {
+  if url.len() == 0 {
+    let a: i64 = http_i_triple_free(req, 12);
+    let b: i64 = http_i_triple_free(req, 15);
+    return true;
+  }
+  let mut start: i64 = 0;
+  // skip scheme://
+  let mut i: i64 = 0;
+  while i + 2 < url.len() {
+    let mut c0: i64 = 0; let mut c1: i64 = 0; let mut c2: i64 = 0;
+    unsafe {
+      c0 = load8(str_ptr(url), i);
+      c1 = load8(str_ptr(url), i + 1);
+      c2 = load8(str_ptr(url), i + 2);
+    }
+    if c0 == 58 {
+      if c1 == 47 {
+        if c2 == 47 { start = i + 3; i = url.len(); }
+      }
+    }
+    i = i + 1;
+  }
+  // end at first '/'
+  let mut end: i64 = url.len();
+  i = start;
+  while i < url.len() {
+    let mut c: i64 = 0;
+    unsafe { c = load8(str_ptr(url), i); }
+    if c == 47 { end = i; i = url.len(); }
+    if c == 13 { return false; }
+    if c == 10 { return false; }
+    if c == 32 { return false; }
+    i = i + 1;
+  }
+  // auth@ split (last '@')
+  let mut at: i64 = 0 - 1;
+  i = start;
+  while i < end {
+    let mut c: i64 = 0;
+    unsafe { c = load8(str_ptr(url), i); }
+    if c == 64 { at = i; }
+    i = i + 1;
+  }
+  let mut host_start: i64 = start;
+  if at >= 0 {
+    host_start = at + 1;
+    let mut auth: String = string_new();
+    i = start;
+    while i < at {
+      let mut c: i64 = 0;
+      unsafe { c = load8(str_ptr(url), i); }
+      if string_push_byte(&mut auth, c) == false { return false; }
+      i = i + 1;
+    }
+    if http_i_triple_set(req, 15, string_slice(&auth)) == false { return false; }
+  }
+  if at < 0 {
+    let a: i64 = http_i_triple_free(req, 15);
+  }
+  // host[:port] (IPv6 literal [..]:port supported)
+  let mut host_end: i64 = end;
+  let mut port: i64 = 8080;
+  let mut first: i64 = 0;
+  if host_start < end { unsafe { first = load8(str_ptr(url), host_start); } }
+  if first == 91 {
+    let mut close: i64 = 0 - 1;
+    i = host_start;
+    while i < end {
+      let mut c: i64 = 0;
+      unsafe { c = load8(str_ptr(url), i); }
+      if c == 93 { close = i; }
+      i = i + 1;
+    }
+    if close < 0 { return false; }
+    host_start = host_start + 1;
+    host_end = close;
+    if close + 1 < end {
+      let mut c: i64 = 0;
+      unsafe { c = load8(str_ptr(url), close + 1); }
+      if c != 58 { return false; }
+      port = 0;
+      i = close + 2;
+      while i < end {
+        unsafe { c = load8(str_ptr(url), i); }
+        if c < 48 { return false; }
+        if c > 57 { return false; }
+        port = port * 10 + c - 48;
+        i = i + 1;
+      }
+    }
+  }
+  if first != 91 {
+    let mut colon: i64 = 0 - 1;
+    i = host_start;
+    while i < end {
+      let mut c: i64 = 0;
+      unsafe { c = load8(str_ptr(url), i); }
+      if c == 58 { colon = i; }
+      i = i + 1;
+    }
+    if colon >= 0 {
+      host_end = colon;
+      port = 0;
+      i = colon + 1;
+      if i >= end { return false; }
+      while i < end {
+        let mut c: i64 = 0;
+        unsafe { c = load8(str_ptr(url), i); }
+        if c < 48 { return false; }
+        if c > 57 { return false; }
+        port = port * 10 + c - 48;
+        i = i + 1;
+      }
+    }
+  }
+  if host_end <= host_start { return false; }
+  if port < 1 { return false; }
+  if port > 65535 { return false; }
+  let mut phost: String = string_new();
+  i = host_start;
+  while i < host_end {
+    let mut c: i64 = 0;
+    unsafe { c = load8(str_ptr(url), i); }
+    if string_push_byte(&mut phost, c) == false { return false; }
+    i = i + 1;
+  }
+  if http_i_triple_set(req, 12, string_slice(&phost)) == false { return false; }
+  let a: i64 = http_i_req_set(req, 18, port);
+  return req.state != 0;
+}
+fn http_request_set_proxy(req: &HttpRequest, url: &str) -> bool {
+  return http_i_proxy_parse(req, url);
+}
+fn http_i_triple_string(req: &HttpRequest, slot: i64,
+                        out: &mut String) -> bool {
+  return http_i_push_triple(req, slot, out);
 }
 fn http_i_no_crlf_str(t: &str) -> bool {
   let mut i: i64 = 0;
@@ -719,6 +869,76 @@ fn http_i_push_i64(out: &mut String, v: i64) -> bool {
   let f: i64 = std_free(buf);
   return ok;
 }
+
+fn http_i_no_proxy(host: &str) -> bool {
+  let mut list: String = string_new();
+  let mut have: bool = env_get("no_proxy", &mut list);
+  if have == false { have = env_get("NO_PROXY", &mut list); }
+  if have == false { return false; }
+  unsafe {
+    let base: i64 = load64(ref_addr(&list), 0);
+    let n: i64 = string_len(&list);
+    if n == 1 {
+      if load8(base, 0) == 42 { return true; }
+    }
+    let mut i: i64 = 0;
+    while i < n {
+      let mut end: i64 = i;
+      let mut scanning: i64 = 1;
+      while scanning == 1 {
+        if end >= n { scanning = 0; }
+        if end < n {
+          if load8(base, end) == 44 { scanning = 0; }
+          if load8(base, end) != 44 { end = end + 1; }
+        }
+      }
+      let mut a: i64 = i;
+      let mut trim: i64 = 1;
+      while trim == 1 {
+        if a >= end { trim = 0; }
+        if a < end {
+          if load8(base, a) == 32 { a = a + 1; }
+          if a < end {
+            if load8(base, a) != 32 { trim = 0; }
+          }
+        }
+      }
+      let mut b: i64 = end;
+      trim = 1;
+      while trim == 1 {
+        if b <= a { trim = 0; }
+        if b > a {
+          if load8(base, b - 1) == 32 { b = b - 1; }
+          if b > a {
+            if load8(base, b - 1) != 32 { trim = 0; }
+          }
+        }
+      }
+      let mut off: i64 = a;
+      if off < b {
+        if load8(base, off) == 46 { off = off + 1; }
+      }
+      let elen: i64 = b - off;
+      if elen > 0 {
+        if elen <= host.len() {
+          let hs: i64 = host.len() - elen;
+          let mut ok: i64 = 1;
+          if hs > 0 {
+            if load8(str_ptr(host), hs - 1) != 46 { ok = 0; }
+          }
+          let mut k: i64 = 0;
+          while k < elen {
+            if load8(base, off + k) != load8(str_ptr(host), hs + k) { ok = 0; }
+            k = k + 1;
+          }
+          if ok == 1 { return true; }
+        }
+      }
+      i = end + 1;
+    }
+  }
+  return false;
+}
 // Executes the request against host (dotted-quad or DNS name).
 // Fills resp; true even for HTTP error statuses.
 fn http_execute(req: &HttpRequest, host: &str,
@@ -768,6 +988,28 @@ fn http_execute(req: &HttpRequest, host: &str,
       i = i + 1;
     }
   }
+  // proxy: explicit setter, else env fallback
+  if http_i_req_get(req, 13) == 0 {
+    if http_i_no_proxy(host) == false {
+    let mut penv: String = string_new();
+    let mut have_env: bool = false;
+    if use_tls == 1 {
+      have_env = env_get("https_proxy", &mut penv);
+      if have_env == false { have_env = env_get("HTTPS_PROXY", &mut penv); }
+    }
+    if use_tls != 1 {
+      have_env = env_get("http_proxy", &mut penv);
+      if have_env == false { have_env = env_get("HTTP_PROXY", &mut penv); }
+    }
+    if have_env == true {
+      if string_len(&penv) > 0 {
+        let pp: bool = http_i_proxy_parse(req, string_slice(&penv));
+      }
+    }
+    }
+  }
+  let proxy_len: i64 = http_i_req_get(req, 13);
+  let proxy_port: i64 = http_i_req_get(req, 18);
   // build request text
   let mut text: String = string_new();
   let mut built: bool = true;
@@ -776,6 +1018,16 @@ fn http_execute(req: &HttpRequest, host: &str,
   }
   if post != 1 {
     if string_push_str(&mut text, "GET ") == false { built = false; }
+  }
+  if proxy_len > 0 {
+    if use_tls != 1 {
+      if string_push_str(&mut text, "http://") == false { built = false; }
+      if string_push_str(&mut text, host) == false { built = false; }
+      if port != 80 {
+        if string_push_byte(&mut text, 58) == false { built = false; }
+        if http_i_push_i64(&mut text, port) == false { built = false; }
+      }
+    }
   }
   if path_len == 0 {
     if string_push_str(&mut text, "/") == false { built = false; }
@@ -798,6 +1050,17 @@ fn http_execute(req: &HttpRequest, host: &str,
   if http_i_push_crlf(&mut text) == false { built = false; }
   if string_push_str(&mut text, "Accept: */*") == false { built = false; }
   if http_i_push_crlf(&mut text) == false { built = false; }
+  if proxy_len > 0 {
+    if use_tls != 1 {
+      if http_i_req_get(req, 16) > 0 {
+        let mut auths: String = string_new();
+        if http_i_triple_string(req, 15, &mut auths) == false { built = false; }
+        if string_push_str(&mut text, "Proxy-Authorization: Basic ") == false { built = false; }
+        if net_b64_push(&mut text, string_slice(&auths)) == false { built = false; }
+        if http_i_push_crlf(&mut text) == false { built = false; }
+      }
+    }
+  }
   if hdr_len > 0 {
     if http_i_push_triple(req, 3, &mut text) == false { built = false; }
     let mut last: i64 = 0;
@@ -821,7 +1084,20 @@ fn http_execute(req: &HttpRequest, host: &str,
   let mut transport_ok: bool = false;
   if use_tls == 1 {
     let mut client: TlsClient = tls_client_new();
-    if tls_connect_host(&mut client, host, port) == true {
+    let mut tls_ok: bool = false;
+    if proxy_len > 0 {
+      let mut phost: String = string_new();
+      let mut pauth: String = string_new();
+      let a1: bool = http_i_triple_string(req, 12, &mut phost);
+      let a2: bool = http_i_triple_string(req, 15, &mut pauth);
+      tls_ok = tls_connect_proxy(&mut client, host, port,
+                                 string_slice(&phost), proxy_port,
+                                 string_slice(&pauth));
+    }
+    if proxy_len == 0 {
+      tls_ok = tls_connect_host(&mut client, host, port);
+    }
+    if tls_ok == true {
       let sent: Result<i64, i64> = tls_send_bytes(&client, &text);
       let mut send_ok: bool = false;
       match sent {
@@ -851,12 +1127,30 @@ fn http_execute(req: &HttpRequest, host: &str,
   }
   if use_tls != 1 {
     let mut addr: Ipv4Addr = ipv4_new(0, 0, 0, 0);
-    let mut resolved: bool = dns_parse_ipv4(host, &mut addr);
-    if resolved == false { resolved = dns_resolve_a(host, &mut addr); }
+    let mut conn_port: i64 = port;
+    let mut resolved: bool = false;
+    if proxy_len > 0 {
+      let mut phost: String = string_new();
+      let a1: bool = http_i_triple_string(req, 12, &mut phost);
+      resolved = dns_parse_ipv4(string_slice(&phost), &mut addr);
+      if resolved == false {
+        if net_is_localhost(string_slice(&phost)) == true {
+          addr = ipv4_new(127, 0, 0, 1); resolved = true;
+        }
+      }
+      if resolved == false {
+        resolved = dns_resolve_a(string_slice(&phost), &mut addr);
+      }
+      conn_port = proxy_port;
+    }
+    if proxy_len == 0 {
+      resolved = dns_parse_ipv4(host, &mut addr);
+      if resolved == false { resolved = dns_resolve_a(host, &mut addr); }
+    }
     if resolved == true {
       let mut stream: TcpStream = tcp_stream_new();
       if tcp_connect(&mut stream, addr.a, addr.b, addr.c, addr.d,
-                     port) == true {
+                     conn_port) == true {
         let sent: Result<i64, i64> = tcp_send_bytes(&stream, &text);
         let mut send_ok: bool = false;
         match sent {
@@ -1050,6 +1344,13 @@ fn https_get(host: &str, port: i64, path: &str,
   ভুলে_যাও(tmp);
   ফেরত ok;
 }
+কাজ এইচটিটিপি_প্রক্সি_বসাও(req: &বদলানো এইচটিটিপি_অনুরোধ, v: &লেখা) -> বুল {
+  ধরো বদলানো tmp: HttpRequest = HttpRequest { state: req.state };
+  ধরো ok: বুল = http_request_set_proxy(&বদলানো tmp, v);
+  req.state = tmp.state;
+  ভুলে_যাও(tmp);
+  ফেরত ok;
+}
 কাজ এইচটিটিপি_চালাও(req: &এইচটিটিপি_অনুরোধ, host: &লেখা, resp: &বদলানো এইচটিটিপি_উত্তর) -> বুল {
   ধরো tmp: HttpRequest = HttpRequest { state: req.state };
   ধরো বদলানো rtmp: HttpResponse = http_bn_resp_tmp(resp);
@@ -1221,6 +1522,13 @@ kaj http_post_boshao(req: &bodlano http_onurodh, v: bul) -> bul {
 kaj http_tls_boshao(req: &bodlano http_onurodh, v: bul) -> bul {
   dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
   dhoro ok: bul = http_request_set_tls(&bodlano tmp, v);
+  req.state = tmp.state;
+  bhule_jao(tmp);
+  ferot ok;
+}
+kaj http_proksi_boshao(req: &bodlano http_onurodh, v: &lekha) -> bul {
+  dhoro bodlano tmp: HttpRequest = HttpRequest { state: req.state };
+  dhoro ok: bul = http_request_set_proxy(&bodlano tmp, v);
   req.state = tmp.state;
   bhule_jao(tmp);
   ferot ok;

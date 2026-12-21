@@ -31,6 +31,21 @@ fn print_i64(x: i64) -> i64 {
   }
 }
 fn println_i64(x: i64) -> i64 { let a: i64 = print_i64(x); let b: i64 = print("\n"); return a + b; }
+fn eprint_i64(x: i64) -> i64 {
+  let buf: i64 = std_alloc(32);
+  if buf == 0 { return 0; }
+  let mut n: i64 = x;
+  let mut neg: i64 = 0;
+  if n < 0 { neg = 1; n = 0 - n; }
+  let mut pos: i64 = 32;
+  unsafe {
+    if n == 0 { pos = 31; store8(buf, pos, 48); }
+    while n > 0 { pos = pos - 1; store8(buf, pos, 48 + n % 10); n = n / 10; }
+    if neg == 1 { pos = pos - 1; store8(buf, pos, 45); }
+    return std_write_all(2, buf + pos, 32 - pos);
+  }
+}
+fn eprintln_i64(x: i64) -> i64 { let a: i64 = eprint_i64(x); let b: i64 = eprint("\n"); return a + b; }
 
 কাজ std_write_all_bn(fd: সংখ্যা, ptr: সংখ্যা, n: সংখ্যা) -> সংখ্যা {
   ধরো বদলানো done: সংখ্যা = 0;
@@ -62,6 +77,8 @@ fn println_i64(x: i64) -> i64 { let a: i64 = print_i64(x); let b: i64 = print("\
   }
 }
 কাজ সংখ্যা_ছাপাও_লাইন(x: সংখ্যা) -> সংখ্যা { ধরো a: সংখ্যা = সংখ্যা_ছাপাও(x); ধরো b: সংখ্যা = ছাপাও("\n"); ফেরত a + b; }
+কাজ ভুল_সংখ্যা_ছাপাও(x: সংখ্যা) -> সংখ্যা { ফেরত eprint_i64(x); }
+কাজ ভুল_সংখ্যা_ছাপাও_লাইন(x: সংখ্যা) -> সংখ্যা { ফেরত eprintln_i64(x); }
 
 kaj std_write_all_bl(fd: songkhya, ptr: songkhya, n: songkhya) -> songkhya {
   dhoro bodlano done: songkhya = 0;
@@ -93,6 +110,8 @@ kaj songkhya_chhapao(x: songkhya) -> songkhya {
   }
 }
 kaj songkhya_chhapao_line(x: songkhya) -> songkhya { dhoro a: songkhya = songkhya_chhapao(x); dhoro b: songkhya = chhapao("\n"); ferot a + b; }
+kaj bhul_songkhya_chhapao(x: songkhya) -> songkhya { ferot eprint_i64(x); }
+kaj bhul_songkhya_chhapao_line(x: songkhya) -> songkhya { ferot eprintln_i64(x); }
 
 // f64 print/parse: fixed 6 decimals for 0.0001 <= |x| < 1e12,
 // scientific (6 decimals) outside, NaN/inf/-inf specials. Not

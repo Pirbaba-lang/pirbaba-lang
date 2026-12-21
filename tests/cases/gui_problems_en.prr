@@ -1,0 +1,19 @@
+use std;
+fn answer() -> i64 { return 42; }
+fn main() -> i64 {
+  let mut v: Vec<String> = vec_new::<String>();
+  let mut a: String = string_new();
+  let p: bool = string_push_str(&mut a, "hello");
+  let q: i64 = vec_push_ref(&mut v, &mut a);
+  let mut out: String = string_new();
+  if vec_get_ref(&mut v, 0, &mut out) == false { return 1; }
+  if string_len(&out) != 5 { return 2; }
+  unsafe {
+    if call_ptr0(fn_addr(answer)) != 42 { return 3; }
+  }
+  match mkdir("/tmp/pirbaba-gui-test-dir2") { Ok(x) => { } Err(e) => { return 4; } }
+  match rmdir("/tmp/pirbaba-gui-test-dir2") { Ok(x) => { } Err(e) => { return 5; } }
+  let e1: i64 = eprintln("err");
+  let e2: i64 = eprintln_i64(7);
+  return 42;
+}

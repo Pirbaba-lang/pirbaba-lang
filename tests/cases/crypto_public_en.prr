@@ -1,0 +1,22 @@
+use std;
+use crypto;
+use ed25519;
+fn main() -> i64 {
+  let mut data: String = string_new();
+  let p: bool = string_push_str(&mut data, "abc");
+  let mut hex: String = string_new();
+  if sha256_hex(&data, &mut hex) == false { return 1; }
+  if string_eq_str(&hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == false { return 2; }
+  let mut seed: String = string_new();
+  let mut i: i64 = 0;
+  while i < 32 { let q: bool = string_push_byte(&mut seed, i + 1); i = i + 1; }
+  let mut pubk: String = string_new();
+  if ed25519_public_key(&seed, &mut pubk) == false { return 3; }
+  if string_len(&pubk) != 32 { return 4; }
+  let mut sig: String = string_new();
+  if ed25519_sign_msg(&seed, &data, &mut sig) == false { return 5; }
+  if ed25519_verify_msg(&pubk, &data, &sig) == false { return 6; }
+  let q2: bool = string_push_str(&mut data, "x");
+  if ed25519_verify_msg(&pubk, &data, &sig) { return 7; }
+  return 42;
+}
