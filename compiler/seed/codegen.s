@@ -1191,7 +1191,9 @@ do_wrapping: # CL19 kw125..128 wrapping_add/sub/mul/neg(i64): two's-
     mov $41,%rdi; call expectc
     cmpq $125,-8(%rbp); jne 1f; lea s_wrap_add(%rip),%rsi; call emits; jmp 9f
 1:  cmpq $126,-8(%rbp); jne 2f; lea s_wrap_sub(%rip),%rsi; call emits; jmp 9f
-2:  lea s_wrap_mul(%rip),%rsi; call emits; jmp 9f
+2:  cmpq $127,-8(%rbp); jne 3f; lea s_wrap_mul(%rip),%rsi; call emits; jmp 9f
+3:  cmpq $136,-8(%rbp); jne 4f; lea s_wrap_shl(%rip),%rsi; call emits; jmp 9f
+4:  lea s_wrap_shr(%rip),%rsi; call emits; jmp 9f
 wrap_neg:
     mov $41,%rdi; call expectc
     lea s_wrap_neg(%rip),%rsi; call emits

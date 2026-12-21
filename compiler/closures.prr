@@ -2726,6 +2726,9 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   // (cleanup list + thread-local slots); only valid when our
   // _start set FS up (runtime cell 544), std checks first.
   if kw_is(g, off, ln, str_ptr("tls_base"), str_ptr("suta_bhitti"), str_ptr("সুতা_ভিত্তি")) == 1 { return 83; }
+  // CL47: wrapping shifts (count masked to 6 bits by hardware).
+  if kw_is(g, off, ln, str_ptr("wrapping_shl"), str_ptr("morano_bame"), str_ptr("মোড়ানো_বামে")) == 1 { return 84; }
+  if kw_is(g, off, ln, str_ptr("wrapping_shr"), str_ptr("morano_dane"), str_ptr("মোড়ানো_ডানে")) == 1 { return 85; }
   return 0;
 }
 // generated-only capture builtins (ids 46..50). Only the
@@ -3281,6 +3284,8 @@ unsafe fn parse_wrapping_builtin(g: i64, id: i64) -> i64 {
     if id == 74 { es(g, str_ptr(" pop %rcx\n add %rcx,%rax\n")); }
     if id == 75 { es(g, str_ptr(" pop %rcx\n sub %rax,%rcx\n mov %rcx,%rax\n")); }
     if id == 76 { es(g, str_ptr(" pop %rcx\n imul %rcx,%rax\n")); }
+    if id == 84 { es(g, str_ptr(" mov %rax,%rcx\n pop %rax\n shl %cl,%rax\n")); }
+    if id == 85 { es(g, str_ptr(" mov %rax,%rcx\n pop %rax\n sar %cl,%rax\n")); }
   }
   store64(g, 63, 1);
   store64(g, 66, 0 - 1);
@@ -3372,6 +3377,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 80 { return parse_bitcnt_builtin(g, 0); }
   if id == 81 { return parse_bitcnt_builtin(g, 1); }
   if id >= 74 { if id <= 77 { return parse_wrapping_builtin(g, id); } }
+  if id >= 84 { if id <= 85 { return parse_wrapping_builtin(g, id); } }
   if id == 63 { return parse_string_slice_builtin(g); }
   if id == 61 { return parse_byte64_builtin(g, 0); }
   if id == 62 { return parse_byte64_builtin(g, 1); }

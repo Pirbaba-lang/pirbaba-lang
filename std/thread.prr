@@ -282,7 +282,20 @@ fn atomic_free(a: &mut Atomic) -> i64 { let r: i64 = std_free(a.ptr); a.ptr = 0;
 // word1 owner tid, 0 = none; unlock by a non-owner and relock by
 // the owner return false instead of corrupting/deadlocking) ----
 fn mutex_tid() -> i64 {
-  unsafe { return syscall(186, 0, 0, 0); }
+  // CL46: cached in this thread's TLS block (word 1, same slot the
+  // cleanup runtime uses) instead of a gettid syscall per lock /
+  // unlock. Foreign libc start (no FS setup) falls back to the
+  // syscall, as before.
+  unsafe {
+    if load64(runtime_cell(544), 0) == 1 {
+      let cached: i64 = load64(tls_base(), 1);
+      if cached != 0 { return cached; }
+      let tid: i64 = syscall(186, 0, 0, 0);
+      store64(tls_base(), 1, tid);
+      return tid;
+    }
+    return syscall(186, 0, 0, 0);
+  }
 }
 fn mutex_init(m: &mut Mutex) -> bool {
   m.ptr = std_alloc(16);

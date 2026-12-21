@@ -662,12 +662,19 @@ bindings where they already worked:
  `যাচাই_যোগ`/`যাচাই_বিয়োগ`/`যাচাই_গুণ`), which return
  `Option<i64>` — `None` on overflow, `Some(result)` otherwise.
  When wrapping is the intent, the safe compiler builtins
- `wrapping_add`/`wrapping_sub`/`wrapping_mul(a, b)` and
- `wrapping_neg(a)` (Banglish `morano_jog`/`morano_biyog`/
- `morano_gun`/`morano_rinattok`, Bangla `মোড়ানো_যোগ`/
- `মোড়ানো_বিয়োগ`/`মোড়ানো_গুণ`/`মোড়ানো_ঋণাত্মক`) compute on i64
+ `wrapping_add`/`wrapping_sub`/`wrapping_mul(a, b)`,
+ `wrapping_neg(a)` and `wrapping_shl`/`wrapping_shr(a, n)`
+ (Banglish `morano_jog`/`morano_biyog`/
+ `morano_gun`/`morano_rinattok`/`morano_bame`/`morano_dane`,
+ Bangla `মোড়ানো_যোগ`/
+ `মোড়ানো_বিয়োগ`/`মোড়ানো_গুণ`/`মোড়ানো_ঋণাত্মক`/
+ `মোড়ানো_বামে`/`মোড়ানো_ডানে`) compute on i64
  bit patterns with two's-complement wrap and never trap
- (`wrapping_add(9223372036854775807, 1)` is i64 min). For
+ (`wrapping_add(9223372036854775807, 1)` is i64 min; shift
+ counts are masked to 6 bits, `wrapping_shr` is arithmetic).
+ The exit-101 trap itself prints a trilingual diagnostic
+ naming arithmetic overflow / division by zero / bounds
+ failure before exiting. For
  `u64`/`usize` no builtin is needed: the operators themselves
  wrap (above).
 - No null; absence is `Option`. No garbage collector.

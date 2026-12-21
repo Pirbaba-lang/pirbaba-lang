@@ -2420,6 +2420,8 @@ pa_no_wrap:
     cmp $133,%rax; je do_builtin
     cmp $134,%rax; je do_builtin
     cmp $135,%rax; je do_spawn_sized
+    cmp $136,%rax; je do_wrapping
+    cmp $137,%rax; je do_wrapping
     cmp $93,%rax; jb pa_no_langb; cmp $99,%rax; jbe do_lang_builtin
 pa_no_langb:
     cmp $63,%rax; je do_await_prefix

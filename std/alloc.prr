@@ -143,8 +143,13 @@ fn std_alloc(bytes: i64) -> i64 {
     }
   }
   let un: i64 = alloc_unlock();
-  if reused == 1 {
-    // reused blocks are not kernel-zeroed; restore the zeroed contract
+  if out != 0 {
+    // CL45: zero unconditionally, every path (bin/free-list reuse,
+    // chunk bump, direct brk). Fresh brk pages are kernel-zeroed
+    // only until brk shrinks and regrows over old contents, and a
+    // reused block's header size can exceed `rounded`; trusting
+    // either silently corrupted consumers. The contract is simply:
+    // std_alloc memory is zeroed, always.
     unsafe {
       let words: i64 = rounded / 8;
       let mut i: i64 = 0;
@@ -207,17 +212,34 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   let rounded: i64 = (newbytes + 15) / 16 * 16;
   let lk: i64 = alloc_lock();
   let mut out: i64 = 0;
+  let mut oldsz: i64 = 0;
   unsafe {
     if load64(ptr, 0 - 1) == 5785245640850293041 {
       let sz: i64 = load64(ptr, 0 - 2);
-      let top: i64 = syscall(12, 0, 0, 0);
-      if ptr + sz == top {
-        let r: i64 = syscall(12, ptr + rounded, 0, 0);
-        if r == ptr + rounded { store64(ptr, 0 - 2, rounded); out = ptr; }
+      oldsz = sz;
+      if rounded <= sz { out = ptr; }
+      if rounded > sz {
+        let top: i64 = syscall(12, 0, 0, 0);
+        if ptr + sz == top {
+          let r: i64 = syscall(12, ptr + rounded, 0, 0);
+          if r == ptr + rounded { store64(ptr, 0 - 2, rounded); out = ptr; }
+        }
       }
     }
   }
   let un: i64 = alloc_unlock();
+  if out != 0 {
+    // CL45: the grown region is zeroed like a fresh allocation
+    // (it may regrow over previously shrunk brk contents); a
+    // no-grow extend never shrinks brk under live neighbours.
+    unsafe {
+      let mut i: i64 = oldbytes;
+      while i < rounded {
+        if i % 8 == 0 { if i + 8 <= rounded { store64(out, i / 8, 0); i = i + 8; } }
+        if i < rounded { if i % 8 != 0 { store8(out, i, 0); i = i + 1; } }
+      }
+    }
+  }
   return out;
 }
 
@@ -315,7 +337,7 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
     }
   }
   ধরো un: সংখ্যা = alloc_unlock();
-  যদি reused == 1 {
+  যদি out != 0 {
     অনিরাপদ {
       ধরো বদলানো i: সংখ্যা = 0;
       যতক্ষণ i * 8 < rounded { লেখো৬৪(out, i, 0); i = i + 1; }
@@ -364,17 +386,31 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   ধরো rounded: সংখ্যা = (newbytes + 15) / 16 * 16;
   ধরো lk: সংখ্যা = alloc_lock();
   ধরো বদলানো out: সংখ্যা = 0;
+  ধরো বদলানো oldsz: সংখ্যা = 0;
   অনিরাপদ {
     যদি পড়ো৬৪(ptr, 0 - 1) == 5785245640850293041 {
       ধরো sz: সংখ্যা = পড়ো৬৪(ptr, 0 - 2);
-      ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
-      যদি ptr + sz == top {
-        ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + rounded, 0, 0);
-        যদি r == ptr + rounded { লেখো৬৪(ptr, 0 - 2, rounded); out = ptr; }
+      oldsz = sz;
+      যদি rounded <= sz { out = ptr; }
+      যদি rounded > sz {
+        ধরো top: সংখ্যা = সিস্টেমকল(12, 0, 0, 0);
+        যদি ptr + sz == top {
+          ধরো r: সংখ্যা = সিস্টেমকল(12, ptr + rounded, 0, 0);
+          যদি r == ptr + rounded { লেখো৬৪(ptr, 0 - 2, rounded); out = ptr; }
+        }
       }
     }
   }
   ধরো un: সংখ্যা = alloc_unlock();
+  যদি out != 0 {
+    অনিরাপদ {
+      ধরো বদলানো i: সংখ্যা = oldbytes;
+      যতক্ষণ i < rounded {
+        যদি i % 8 == 0 { যদি i + 8 <= rounded { লেখো৬৪(out, i / 8, 0); i = i + 8; } }
+        যদি i < rounded { যদি i % 8 != 0 { লেখো৮(out, i, 0); i = i + 1; } }
+      }
+    }
+  }
   ফেরত out;
 }
 
@@ -473,7 +509,7 @@ kaj boraddo(bytes: songkhya) -> songkhya {
     }
   }
   dhoro un: songkhya = alloc_unlock();
-  jodi reused == 1 {
+  jodi out != 0 {
     onirapod {
       dhoro bodlano i: songkhya = 0;
       jotokkhon i * 8 < rounded { lekho64(out, i, 0); i = i + 1; }
@@ -522,16 +558,30 @@ kaj boraddo_prosar(ptr: songkhya, oldbytes: songkhya, newbytes: songkhya) -> son
   dhoro rounded: songkhya = (newbytes + 15) / 16 * 16;
   dhoro lk: songkhya = alloc_lock();
   dhoro bodlano out: songkhya = 0;
+  dhoro bodlano oldsz: songkhya = 0;
   onirapod {
     jodi poro64(ptr, 0 - 1) == 5785245640850293041 {
       dhoro sz: songkhya = poro64(ptr, 0 - 2);
-      dhoro top: songkhya = systemcall(12, 0, 0, 0);
-      jodi ptr + sz == top {
-        dhoro r: songkhya = systemcall(12, ptr + rounded, 0, 0);
-        jodi r == ptr + rounded { lekho64(ptr, 0 - 2, rounded); out = ptr; }
+      oldsz = sz;
+      jodi rounded <= sz { out = ptr; }
+      jodi rounded > sz {
+        dhoro top: songkhya = systemcall(12, 0, 0, 0);
+        jodi ptr + sz == top {
+          dhoro r: songkhya = systemcall(12, ptr + rounded, 0, 0);
+          jodi r == ptr + rounded { lekho64(ptr, 0 - 2, rounded); out = ptr; }
+        }
       }
     }
   }
   dhoro un: songkhya = alloc_unlock();
+  jodi out != 0 {
+    onirapod {
+      dhoro bodlano i: songkhya = oldbytes;
+      jotokkhon i < rounded {
+        jodi i % 8 == 0 { jodi i + 8 <= rounded { lekho64(out, i / 8, 0); i = i + 8; } }
+        jodi i < rounded { jodi i % 8 != 0 { lekho8(out, i, 0); i = i + 1; } }
+      }
+    }
+  }
   ferot out;
 }

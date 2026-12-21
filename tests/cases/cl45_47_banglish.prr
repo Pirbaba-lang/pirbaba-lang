@@ -1,0 +1,42 @@
+// CL45/CL46/CL47 (Banglish): boraddo shunno chukti sob path-e,
+// morano shift hash code-er jonno. Exit 42 = pass.
+byabohar std;
+kaj bhoro(p: songkhya, words: songkhya) -> songkhya {
+  onirapod { dhoro bodlano i: songkhya = 0; jotokkhon i < words { lekho64(p, i, 123456789); i = i + 1; } }
+  ferot 0;
+}
+kaj jachai(p: songkhya, words: songkhya) -> songkhya {
+  onirapod { dhoro bodlano i: songkhya = 0; jotokkhon i < words { jodi poro64(p, i) != 0 { ferot 1; } i = i + 1; } }
+  ferot 0;
+}
+kaj mul() -> songkhya {
+  dhoro a: songkhya = boraddo(512);
+  jodi a == 0 { ferot 1; }
+  dhoro f1: songkhya = bhoro(a, 64);
+  dhoro r1: songkhya = mukto(a);
+  dhoro b: songkhya = boraddo(256);
+  jodi jachai(b, 32) != 0 { ferot 2; }
+  dhoro e: songkhya = boraddo_prosar(b, 256, 512);
+  jodi e != 0 { jodi jachai(e, 64) != 0 { ferot 3; } }
+  dhoro big: songkhya = boraddo(300000);
+  dhoro f2: songkhya = bhoro(big, 37500);
+  dhoro r2: songkhya = mukto(big);
+  dhoro big2: songkhya = boraddo(300000);
+  jodi jachai(big2, 37500) != 0 { ferot 4; }
+  dhoro r3: songkhya = mukto(big2);
+  dhoro bodlano h: songkhya = 1469598103934665603;
+  dhoro bodlano i: songkhya = 0;
+  jotokkhon i < 10000 {
+    h = morano_gun(h, 1099511628211);
+    h = morano_jog(h, i);
+    h = morano_bame(h, 7);
+    h = morano_dane(h, 3);
+    i = i + 1;
+  }
+  jodi morano_bame(1, 63) != 0 - 9223372036854775807 - 1 { ferot 5; }
+  jodi morano_bame(1, 64) != 1 { ferot 6; }
+  jodi morano_dane(0 - 16, 2) != 0 - 4 { ferot 7; }
+  jodi morano_dane(256, 68) != 16 { ferot 8; }
+  jodi h == 0 { ferot 9; }
+  ferot 42;
+}
