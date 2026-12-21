@@ -1,0 +1,45 @@
+// Allocator exact-size bins: interleaved sizes reuse their own
+// bin block (LIFO per size), zeroed, double-free still rejected,
+// non-class sizes keep global best-fit reuse.
+use std;
+fn main() -> i64 {
+  let a: i64 = std_alloc(64);
+  let b: i64 = std_alloc(128);
+  let c: i64 = std_alloc(64);
+  if a == 0 { return 1; }
+  if b == 0 { return 2; }
+  if c == 0 { return 3; }
+  unsafe { store64(a, 0, 111); store64(b, 0, 222); store64(c, 0, 333); }
+  if std_free(a) != 0 { return 4; }
+  if std_free(b) != 0 { return 5; }
+  if std_free(c) != 0 { return 6; }
+  if std_free(c) != 0 - 1 { return 7; }
+  // 64-bin LIFO: c first, then a; 128-bin: b
+  let c2: i64 = std_alloc(64);
+  if c2 != c { return 8; }
+  unsafe { if load64(c2, 0) != 0 { return 9; } }
+  let a2: i64 = std_alloc(64);
+  if a2 != a { return 10; }
+  let b2: i64 = std_alloc(128);
+  if b2 != b { return 11; }
+  let f1: i64 = std_free(a2);
+  let f2: i64 = std_free(b2);
+  let f3: i64 = std_free(c2);
+  // non-class size (80 -> rounded 80) global list reuse
+  let d: i64 = std_alloc(80);
+  if d == 0 { return 12; }
+  if std_free(d) != 0 { return 13; }
+  let d2: i64 = std_alloc(80);
+  if d2 != d { return 14; }
+  let f4: i64 = std_free(d2);
+  // many sizes churn: no corruption, bounded reuse
+  let mut i: i64 = 0;
+  while i < 500 {
+    let p: i64 = std_alloc(16 + (i % 8) * 16);
+    if p == 0 { return 15; }
+    unsafe { store64(p, 0, i); }
+    if std_free(p) != 0 { return 16; }
+    i = i + 1;
+  }
+  return 42;
+}

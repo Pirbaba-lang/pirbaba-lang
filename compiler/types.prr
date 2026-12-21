@@ -555,6 +555,7 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("Self"), str_ptr("nije"), str_ptr("নিজে")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("self"), str_ptr("ami"), str_ptr("আমি")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("thread_spawn"), str_ptr("suta_chalu"), str_ptr("সুতা_চালু")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("thread_spawn_sized"), str_ptr("suta_chalu_akar"), str_ptr("সুতা_চালু_আকার")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Future"), str_ptr("Bhabishyat"), str_ptr("ভবিষ্যৎ")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("Task"), str_ptr("KajDol"), str_ptr("কাজদল")) == 1 { return 1; }

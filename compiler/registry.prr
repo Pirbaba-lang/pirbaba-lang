@@ -441,6 +441,7 @@ unsafe fn reg_skip_name(name: i64) -> i64 {
   if cli_eq(name, str_ptr(".")) == 1 { return 1; }
   if cli_eq(name, str_ptr("..")) == 1 { return 1; }
   if cli_eq(name, str_ptr("vendor")) == 1 { return 1; }
+  if cli_eq(name, str_ptr("prebuilt")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".git")) == 1 { return 1; }
   if cli_eq(name, str_ptr("dist")) == 1 { return 1; }
   if cli_eq(name, str_ptr("pirbaba.lock")) == 1 { return 1; }
@@ -468,15 +469,54 @@ unsafe fn reg_want_file(name: i64) -> i64 {
   }
   return 0;
 }
+// CL41: tree-walk failures record reason (stats 41) + offending
+// path (arena 10605000) so fetch/publish diagnostics name the
+// cause instead of a bare "cannot read dependency files".
+// 1 depth/recursive, 2 open dir, 3 too many files, 4 path too
+// long, 5 no package files, 6 read file, 7 file too large, 8 copy.
+unsafe fn reg_tree_err(reason: i64, path: i64) -> i64 {
+  store64(reg_stats(), 41, reason);
+  let dst: i64 = reg_base() + 10605000;
+  let mut i: i64 = 0;
+  while i < 500 {
+    if load8(path, i) == 0 { i = 500; }
+    if i < 500 { store8(dst, i, load8(path, i)); i = i + 1; }
+  }
+  store8(dst, 500, 0);
+  if cli_len(path) < 500 { store8(dst, cli_len(path), 0); }
+  return 0 - 1;
+}
+unsafe fn reg_tree_err_print(name: i64) -> i64 {
+  let reason: i64 = load64(reg_stats(), 41);
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: cannot read dependency files: "), str_ptr("bhul: dependency file pora jay na: "), str_ptr("ভুল: ডিপেন্ডেন্সি ফাইল পড়া যায় না: ")));
+  let e2: i64 = reg_eprint(name);
+  let e3: i64 = reg_eprint(str_ptr(" ("));
+  let mut en: i64 = str_ptr("unreadable tree");
+  let mut bl: i64 = str_ptr("tree pora jay na");
+  let mut bn: i64 = str_ptr("ট্রি পড়া যায় না");
+  if reason == 1 { en = str_ptr("tree deeper than 8 levels: recursive or stale vendor copy? remove vendor/ and pirbaba.lock, then fetch again"); bl = str_ptr("tree 8 level-er beshi govir: recursive ba purono vendor copy? vendor/ ar pirbaba.lock muche abar fetch koro"); bn = str_ptr("ট্রি ৮ স্তরের বেশি গভীর: রিকার্সিভ বা পুরনো vendor কপি? vendor/ ও pirbaba.lock মুছে আবার fetch করো"); }
+  if reason == 2 { en = str_ptr("cannot open directory"); bl = str_ptr("directory khola jay na"); bn = str_ptr("ডিরেক্টরি খোলা যায় না"); }
+  if reason == 3 { en = str_ptr("more than 1024 package files: recursive or stale vendor copy? remove vendor/ and pirbaba.lock, then fetch again"); bl = str_ptr("1024-er beshi package file: recursive ba purono vendor copy? vendor/ ar pirbaba.lock muche abar fetch koro"); bn = str_ptr("১০২৪-এর বেশি প্যাকেজ ফাইল: রিকার্সিভ বা পুরনো vendor কপি? vendor/ ও pirbaba.lock মুছে আবার fetch করো"); }
+  if reason == 4 { en = str_ptr("path too long: recursive or stale vendor copy? remove vendor/ and pirbaba.lock, then fetch again"); bl = str_ptr("path onek lomba: recursive ba purono vendor copy? vendor/ ar pirbaba.lock muche abar fetch koro"); bn = str_ptr("পাথ অনেক লম্বা: রিকার্সিভ বা পুরনো vendor কপি? vendor/ ও pirbaba.lock মুছে আবার fetch করো"); }
+  if reason == 5 { en = str_ptr("no package files (.prr/.toml/.md/.txt/LICENSE)"); bl = str_ptr("package file nai (.prr/.toml/.md/.txt/LICENSE)"); bn = str_ptr("প্যাকেজ ফাইল নেই (.prr/.toml/.md/.txt/LICENSE)"); }
+  if reason == 6 { en = str_ptr("cannot read file"); bl = str_ptr("file pora jay na"); bn = str_ptr("ফাইল পড়া যায় না"); }
+  if reason == 7 { en = str_ptr("file larger than 4 MiB"); bl = str_ptr("file 4 MiB-er boro"); bn = str_ptr("ফাইল ৪ MiB-এর বড়"); }
+  if reason == 8 { en = str_ptr("cannot copy file"); bl = str_ptr("file copy kora jay na"); bn = str_ptr("ফাইল কপি করা যায় না"); }
+  let e4: i64 = reg_eprint(cli_msg(reg_lang(), en, bl, bn));
+  let e5: i64 = reg_eprint(str_ptr(" at "));
+  let e6: i64 = reg_eprint(reg_base() + 10605000);
+  let e7: i64 = reg_eprint(str_ptr(")\n"));
+  return 1;
+}
 // collect relative paths under root into filelist; rel is prefix ("" or "src")
 unsafe fn reg_collect(root: i64, rel: i64, depth: i64) -> i64 {
-  if depth > 8 { return 0 - 1; }
+  if depth > 8 { return reg_tree_err(1, rel); }
   let base: i64 = reg_base();
   let dirpath: i64 = base + 5046272;
   if cli_len(rel) == 0 { let c: i64 = reg_cpy(dirpath, root); }
   if cli_len(rel) > 0 { let c2: i64 = reg_join(dirpath, root, rel); }
   let fd: i64 = syscall(2, dirpath, 65536, 0);
-  if fd < 0 { return 0 - 1; }
+  if fd < 0 { return reg_tree_err(2, dirpath); }
   let dents: i64 = base + 4980736 + depth * 8192;
   let mut go: i64 = 1;
   while go == 1 {
@@ -494,6 +534,8 @@ unsafe fn reg_collect(root: i64, rel: i64, depth: i64) -> i64 {
           if cli_len(rel) > 0 { let c4: i64 = reg_join(childrel, rel, name); }
           let childpath: i64 = base + 5046272 + 8192 + depth * 512;
           let c5: i64 = reg_join(childpath, root, childrel);
+          if cli_len(childrel) >= 240 { let cl9: i64 = syscall(3, fd, 0, 0); return reg_tree_err(4, childpath); }
+          if cli_len(childpath) >= 500 { let cl10: i64 = syscall(3, fd, 0, 0); return reg_tree_err(4, childpath); }
           let mut isdir: i64 = 0;
           if dtype == 4 { isdir = 1; }
           if dtype == 0 { isdir = reg_is_dir(childpath); }
@@ -506,7 +548,7 @@ unsafe fn reg_collect(root: i64, rel: i64, depth: i64) -> i64 {
           if isdir == 0 {
             if reg_want_file(name) == 1 {
               let cnt: i64 = load64(reg_stats(), 0);
-              if cnt >= 1024 { let cl2: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
+              if cnt >= 1024 { let cl2: i64 = syscall(3, fd, 0, 0); return reg_tree_err(3, childpath); }
               let dst: i64 = base + 5169152 + cnt * 256;
               let c7: i64 = reg_cpy(dst, childrel);
               store64(reg_stats(), 0, cnt + 1);
@@ -544,9 +586,10 @@ unsafe fn reg_sort_files() -> i64 {
 unsafe fn reg_tree_checksum(root: i64, out: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 0, 0);
+  store64(reg_stats(), 41, 0);
   let r: i64 = reg_collect(root, str_ptr(""), 0);
   if r < 0 { return 0 - 1; }
-  if load64(reg_stats(), 0) == 0 { return 0 - 1; }
+  if load64(reg_stats(), 0) == 0 { return reg_tree_err(5, root); }
   let s: i64 = reg_sort_files();
   let ctx: i64 = base + 5562368;
   let i0: i64 = reg_sha_init(ctx);
@@ -560,8 +603,8 @@ unsafe fn reg_tree_checksum(root: i64, out: i64) -> i64 {
     let j: i64 = reg_join(path, root, rel);
     let buf: i64 = base + 786432;
     let len: i64 = cli_read(path, buf, 4194304);
-    if len < 0 { return 0 - 1; }
-    if len >= 4194304 { return 0 - 1; }
+    if len < 0 { return reg_tree_err(6, path); }
+    if len >= 4194304 { return reg_tree_err(7, path); }
     let u3: i64 = reg_sha_update(ctx, buf, len);
     let u4: i64 = reg_sha_update(ctx, str_ptr("\n"), 1);
     i = i + 1;
@@ -572,9 +615,10 @@ unsafe fn reg_tree_checksum(root: i64, out: i64) -> i64 {
 unsafe fn reg_copy_tree(srcroot: i64, dstroot: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 0, 0);
+  store64(reg_stats(), 41, 0);
   let r: i64 = reg_collect(srcroot, str_ptr(""), 0);
   if r < 0 { return 0 - 1; }
-  if load64(reg_stats(), 0) == 0 { return 0 - 1; }
+  if load64(reg_stats(), 0) == 0 { return reg_tree_err(5, srcroot); }
   let s: i64 = reg_sort_files();
   let cnt: i64 = load64(reg_stats(), 0);
   let mut i: i64 = 0;
@@ -585,7 +629,7 @@ unsafe fn reg_copy_tree(srcroot: i64, dstroot: i64) -> i64 {
     let j: i64 = reg_join(sp, srcroot, rel);
     let j2: i64 = reg_join(dp, dstroot, rel);
     let c: i64 = reg_copy_file(sp, dp);
-    if c < 0 { return 0 - 1; }
+    if c < 0 { return reg_tree_err(8, sp); }
     i = i + 1;
   }
   return 0;
@@ -3781,12 +3825,7 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
     let ce3: i64 = base + 8600000 + k * 1024;
     let hex: i64 = base + 5566464 + 512;
     let tc: i64 = reg_tree_checksum(ce3 + 176, hex);
-    if tc < 0 {
-      let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: cannot read dependency files: "), str_ptr("bhul: dependency file pora jay na: "), str_ptr("ভুল: ডিপেন্ডেন্সি ফাইল পড়া যায় না: ")));
-      let e2: i64 = reg_eprint(ce3);
-      let e3: i64 = reg_eprint(str_ptr("\n"));
-      return 1;
-    }
+    if tc < 0 { return reg_tree_err_print(ce3); }
     let cc: i64 = reg_cpy(ce3 + 96, str_ptr("sha256:"));
     let cc2: i64 = reg_cat(ce3 + 96, hex);
     if load64(ce3, 54) == 0 {
@@ -4157,6 +4196,19 @@ unsafe fn reg_lock_satisfies() -> i64 {
     let ce: i64 = base + 8600000 + ci * 1024;
     if reg_starts(e + 64, str_ptr("path:")) == 1 {
       if load64(ce, 54) != 1 { return 0; }
+      // stale path dependency: lock satisfies only if the path
+      // in the manifest is the locked path AND its current tree
+      // checksum still matches the lock; otherwise re-resolve
+      // (rewrites lock, refetches vendor) instead of silently
+      // building against a stale vendor copy.
+      if cli_eq(e + 64 + 5, ce + 176) == 0 { return 0; }
+      let hex: i64 = base + 5566464 + 512;
+      let tc: i64 = reg_tree_checksum(ce + 176, hex);
+      if tc < 0 { return 0; }
+      let want: i64 = base + 5566464 + 640;
+      let cw: i64 = reg_cpy(want, str_ptr("sha256:"));
+      let cw2: i64 = reg_cat(want, hex);
+      if cli_eq(want, ce + 96) == 0 { return 0; }
     }
     if reg_starts(e + 64, str_ptr("path:")) == 0 {
       if reg_satisfies(e + 64, ce + 64) == 0 { return 0; }

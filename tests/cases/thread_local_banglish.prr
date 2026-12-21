@@ -1,0 +1,26 @@
+byabohar std;
+kaj gobhir(n: songkhya) -> songkhya {
+  jodi n <= 0 { ferot 0; }
+  ferot gobhir(n - 1) + 1;
+}
+kaj kormi(x: songkhya) -> songkhya {
+  jodi suta_sthanio_nao(0) != 0 { ferot 1; }
+  dhoro old: songkhya = suta_sthanio_bosao(0, x);
+  jodi old != 0 { ferot 2; }
+  jodi suta_sthanio_nao(0) != x { ferot 3; }
+  jodi gobhir(3000) != 3000 { ferot 4; }
+  jodi suta_sthanio_nao(0) != x { ferot 5; }
+  ferot x + 1;
+}
+kaj mul() -> songkhya {
+  dhoro old: songkhya = suta_sthanio_bosao(0, 100);
+  jodi old != 0 { ferot 1; }
+  dhoro bodlano t1: suta = suta_moro(suta_chalu_akar(kormi, 10, 4194304));
+  dhoro bodlano t2: suta = suta_moro(suta_chalu(kormi, 20));
+  dhoro r1: bikolpo<songkhya> = suta_jogdan(&bodlano t1);
+  dhoro r2: bikolpo<songkhya> = suta_jogdan(&bodlano t2);
+  milao r1 { kichu(v) => { jodi v != 11 { ferot 2; } } nei => { ferot 3; } }
+  milao r2 { kichu(v) => { jodi v != 21 { ferot 4; } } nei => { ferot 5; } }
+  jodi suta_sthanio_nao(0) != 100 { ferot 6; }
+  ferot 42;
+}

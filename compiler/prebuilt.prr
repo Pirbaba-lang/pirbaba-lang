@@ -3100,6 +3100,37 @@ unsafe fn reg_fetch_all() -> i64 {
       store8(cur, n, 0);
       if cli_eq(cur, ce + 96) == 1 { fresh = 1; }
     }
+    if fresh == 1 {
+      // stale/tampered vendor: stamp alone is not proof. Verify
+      // the actual vendor tree checksum, and reject a nested
+      // vendor/ inside the package (recursive copy, CL41).
+      let nested: i64 = base + 10606000;
+      let nj: i64 = reg_join(nested, dst, str_ptr("vendor"));
+      if reg_is_dir(nested) == 1 { fresh = 0; }
+      if fresh == 1 {
+        let vhex: i64 = base + 5566464 + 512;
+        let vtc: i64 = reg_tree_checksum(dst, vhex);
+        if vtc < 0 { fresh = 0; }
+        if vtc == 0 {
+          let vwant: i64 = base + 5566464 + 640;
+          let vcw: i64 = reg_cpy(vwant, str_ptr("sha256:"));
+          let vcw2: i64 = reg_cat(vwant, vhex);
+          if cli_eq(vwant, ce + 96) == 0 { fresh = 0; }
+        }
+      }
+    }
+    if fresh == 0 {
+      if reg_is_dir(ce + 176) == 0 {
+        // Vendor differs from the lock but the source/registry
+        // copy is not reachable from here (e.g. build without
+        // --registry): never delete the only copy. Keep it,
+        // name the staleness and the refresh command (CL43).
+        let w1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("warning: vendor/"), str_ptr("sabdhan: vendor/"), str_ptr("সাবধান: vendor/")));
+        let w2: i64 = reg_eprint(ce);
+        let w3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" differs from pirbaba.lock but its source is unavailable; using the existing vendor copy (refresh: pirbaba fetch --registry <path>)\n"), str_ptr(" pirbaba.lock theke alada kintu source paoa jachhe na; ekhonkar vendor copy-i cholbe (refresh: pirbaba fetch --registry <path>)\n"), str_ptr(" pirbaba.lock থেকে আলাদা কিন্তু source পাওয়া যাচ্ছে না; এখনকার vendor কপিই চলবে (refresh: pirbaba fetch --registry <path>)\n")));
+        fresh = 1;
+      }
+    }
     let mut checksumhex: i64 = ce + 96;
     if reg_starts(ce + 96, str_ptr("sha256:")) == 1 { checksumhex = ce + 96 + 7; }
     let vs2: i64 = reg_verify_sig(ce, ce + 64, checksumhex, ce + 176, ce + 440, fresh);
@@ -3107,18 +3138,13 @@ unsafe fn reg_fetch_all() -> i64 {
     if fresh == 0 {
       let rm: i64 = reg_remove_tree(dst, 0);
       let cp: i64 = reg_copy_tree(ce + 176, dst);
-      if cp < 0 {
-        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-        let e2: i64 = reg_eprint(ce);
-        let e3: i64 = reg_eprint(str_ptr("\n"));
-        return 1;
-      }
+      if cp < 0 { return reg_tree_err_print(ce); }
       let hex: i64 = base + 5566464 + 640;
       let tc: i64 = reg_tree_checksum(dst, hex);
       let want: i64 = base + 5566464 + 768;
       let cw: i64 = reg_cpy(want, str_ptr("sha256:"));
       let cw2: i64 = reg_cat(want, hex);
-      if tc < 0 { return reg_err(str_ptr("error: checksum verification failed\n"), str_ptr("bhul: checksum mileni\n"), str_ptr("ভুল: চেকসাম মেলেনি\n")); }
+      if tc < 0 { return reg_tree_err_print(ce); }
       if cli_eq(want, ce + 96) == 0 {
         let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: checksum mismatch for "), str_ptr("bhul: checksum mileni: "), str_ptr("ভুল: চেকসাম মেলেনি: ")));
         let e2: i64 = reg_eprint(ce);
@@ -3335,9 +3361,7 @@ unsafe fn reg_publish(flag: i64) -> i64 {
   if az3 != 0 { return az3; }
   let hex0: i64 = base + 5566464 + 512;
   let tc0: i64 = reg_tree_checksum(str_ptr("."), hex0);
-  if tc0 < 0 {
-    return reg_err(str_ptr("error: checksum failed\n"), str_ptr("bhul: checksum hoy ni\n"), str_ptr("ভুল: চেকসাম হয়নি\n"));
-  }
+  if tc0 < 0 { return reg_tree_err_print(out); }
   let sighex: i64 = base + 8907000; // arena gap: Ed25519 sig is 201 chars, env+56600 collides with HTTP ip scratch
   store8(sighex, 0, 0);
   let msg2: i64 = base + 5574656 + 55800;

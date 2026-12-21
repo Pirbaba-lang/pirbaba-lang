@@ -764,7 +764,9 @@ construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
 1:1:1; generic constructors need turbofish — return-type inference
 from the `let` annotation does not exist yet). Allocator:
 16-byte header per block, `std_free` validates magic (double-free/
-foreign pointer returns -1), free-list reuse with zeroing (best fit
+foreign pointer returns -1), exact-size free bins for common rounded
+sizes (16..16384, cells 528..543, O(1) pop/push) plus free-list
+reuse with zeroing for other sizes (best fit
 within 2x+64, scan bounded at 32), small blocks bump inside a
 256 KiB brk chunk, large blocks (>= 64 KiB) direct brk so
 `std_extend` can grow in place, large top blocks (>= 256 KiB)
@@ -908,6 +910,12 @@ name_len, &mut String) -> bool` and `env_has_ptr`/
 name_len)` (same overlay-first lookup for a name held as raw
 ptr/len bytes; the caller must pass a ptr readable for name_len
 bytes — a null ptr or non-positive length is false),
+`env_overlay_state`/`পরিবেশ_স্তর_অবস্থা`/`poribesh_stor_obostha(name)
+-> i64` and its `_ptr`/`_ঠিকানা`/`_thikana` form (0 = base decides,
+1 = set override, 2 = removed tombstone), and `env_generation`/
+`পরিবেশ_প্রজন্ম`/`poribesh_projonmo() -> i64`, bumped on every
+successful set/remove so a library can validate its own cached
+`env_vars` snapshot without std internals (CL16/CL37),
 `env_count`/`পরিবেশ_গণনা`/`poribesh_gona`,
 `env_vars`/`পরিবেশ_সব`/`poribesh_sob(&mut Vec<String>)` (merged
 `NAME=value` entries), `home_dir`/`বাড়ির_পথ`/`barir_poth` (HOME),
@@ -937,7 +945,12 @@ stdio, `process_spawn`/`প্রক্রিয়া_শুরু`/`prokriya_s
 fill a `Child`/`সন্তান`/`shontan` for `child_pid`/`সন্তান_পিড`/
 `shontan_pid`, `child_read`/`সন্তান_পড়ো`/`shontan_poro`
 (chunked append, Ok(0) = EOF), `child_kill`/`সন্তান_মারো`/
-`shontan_maro`, `child_wait`/`সন্তান_অপেক্ষা`/`shontan_opekkha`.
+`shontan_maro`, `child_wait`/`সন্তান_অপেক্ষা`/`shontan_opekkha`,
+`process_exit`/`প্রক্রিয়া_বের_হও`/`prokriya_ber_hao(code)` terminates
+the whole process via exit_group (231) with the exact code a
+parent/timeout observes, even with live worker threads; raw
+`syscall(60, ...)` is thread-exit only and must not be used as a
+process exit (CL42). Drops do not run on process_exit.
 All return `Result<i64, i64>`: Ok is the exit code 0..255 or
 128+signal; Err is -errno (exec failure reported via a
 close-on-exec error pipe, child reaped). A prog without `/` is
@@ -957,6 +970,16 @@ use whose single parameter is a scalar (i64/bool/f64), `&T` where
 `&SyncStruct` accept; `&Cell<T>` and structs holding raw pointers
 or Cells reject), returning i64. `&mut T` and raw-pointer
 parameters reject (no scoped threads).
+`thread_spawn_sized(worker, arg, stack_bytes)`/
+`সুতা_চালু_আকার`/`suta_chalu_akar` is the same form with an
+explicit stack size (clamped 64 KiB..64 MiB, page-rounded).
+Every thread stack sits above a PROT_NONE guard page (default
+1 MiB): overflow traps with SIGSEGV instead of corrupting the
+control block or hanging (CL44; no diagnostic handler yet).
+`thread_local_get`/`সুতা_স্থানীয়_নাও`/`suta_sthanio_nao(slot)` and
+`thread_local_set`/`সুতা_স্থানীয়_বসাও`/`suta_sthanio_bosao(slot, v)
+-> old` give 8 zero-initialized per-thread i64 slots (main thread
+included; process-global fallback under a foreign libc start).
 `std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex,
 1 MiB stack), Atomic (seq-cst intent on x86-64), futex Mutex,
 bounded MPMC i64 Channel (blocks full/empty, close wakes both,
@@ -1217,7 +1240,12 @@ skipping remaining cleanup; a panic inside cleanup that is caught
 by an inner `catch_unwind` inside the deferred/drop function is
 allowed and the outer unwind then continues. Both compilers
 implement this identically; programs that never name
-panic/catch_unwind pay no cleanup-registration cost.
+panic/catch_unwind pay no cleanup-registration cost. When they do,
+cleanup nodes live on a per-thread FS-TLS stack (main block in bss,
+worker block in the thread control page; tid cached in TLS, no
+gettid syscall, lock, or allocator traffic per registration);
+under a foreign (libc) start, where FS is libc TLS, the runtime
+falls back to the global locked cleanup list.
 `panic!(...)` is the builtin, not a macro invocation (§8b
 preprocessor passes it through; a macro body may expand to it);
 `panic`/`catch_unwind` (all spellings) are reserved names —
@@ -1597,7 +1625,15 @@ checked at cleanup-generation point, not the panic point.
  there. Immutable versions,
  highest-satisfying resolution (transitive, one version per
  name), `pirbaba.lock` with sha256 tree checksums, fetch into
- `vendor/<name>/`, checksum-verified. Signing: publish with an
+ `vendor/<name>/`, checksum-verified. Build/add/fetch detect a
+ changed path dependency or a tampered/stale `vendor/` tree
+ (actual tree checksum, not just the stamp; a nested `vendor/`
+ inside a package is rejected as a recursive copy) and re-vendor
+ automatically when the source is reachable; when it is not
+ (e.g. build without `--registry`), the existing vendor copy is
+ kept with a warning naming the refresh command — never silently
+ deleted or silently trusted (CL41/CL43). Unreadable dependency
+ trees fail with the reason and offending path. Signing: publish with an
  Ed25519 seed (preferred) or HMAC key writes signature
  metadata over name/version/tree-checksum
  (`.pirbaba-signature` locally, `signature=` in HTTP meta,

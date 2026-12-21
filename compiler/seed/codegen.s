@@ -1816,6 +1816,8 @@ sync_name: # rax ptr rdx len -> rax 1/0
 # thread_spawn(worker, arg): safe form, Send/Sync checked .
 # Worker: safe fn(i64|bool|&SyncStruct) -> i64, defined before use.
 # Emits call to std thread_spawn_raw(fn_addr, arg) -> ctl i64.
+do_spawn_sized: # name ptr/len on stack
+    movq $1,spawn_sized(%rip); jmp do_spawn
 do_spawn: # name ptr/len on stack
     call fdest_push_clear
     push %rbp; mov %rsp,%rbp; sub $64,%rsp; push %rbx
@@ -1849,20 +1851,33 @@ do_spawn: # name ptr/len on stack
     call parse_expr
     mov expr_type(%rip),%rax; cmp -32(%rbp),%rax; jne die_thread
     cmpq $11,-32(%rbp); je 12f
-    cmpq $31,-32(%rbp); jne 2f
+    cmpq $31,-32(%rbp); jne 13f
 12: mov expr_aux(%rip),%rax; cmp -40(%rbp),%rax; jne die_thread
+13: cmpq $0,spawn_sized(%rip); je 2f
+    lea s_push(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc
+    call parse_expr
+    cmpq $1,expr_type(%rip); jne die_thread
+    lea s_push(%rip),%rsi; call emits
 2:  mov $41,%rdi; call expectc
-    lea s_raw_spawn(%rip),%rax; mov $16,%rdx; call find_fn; cmp $0,%rax; jl die_thread
+    cmpq $0,spawn_sized(%rip); jne 14f
+    lea s_raw_spawn(%rip),%rax; mov $16,%rdx; jmp 15f
+14: lea s_raw_spawn_sized(%rip),%rax; mov $22,%rdx
+15: call find_fn; cmp $0,%rax; jl die_thread
     imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-48(%rbp)
     cmpq $4,regcount(%rip); jbe 3f
     lea s_push_r10(%rip),%rsi; call emits
 3:  cmpq $5,regcount(%rip); jbe 4f
     lea s_push_r11(%rip),%rsi; call emits
-4:  lea s_push(%rip),%rsi; call emits
-    lea s_lea_str(%rip),%rsi; call emits
+4:  cmpq $0,spawn_sized(%rip); jne 16f
+    lea s_push(%rip),%rsi; call emits
+16: lea s_lea_str(%rip),%rsi; call emits
     mov -8(%rbp),%rax; mov -16(%rbp),%rdx; call emitfnlabel
+    cmpq $0,spawn_sized(%rip); jne 17f
     lea s_rip_rdi(%rip),%rsi; call emits
-    lea s_pop_rsi(%rip),%rsi; call emits
+    lea s_pop_rsi(%rip),%rsi; call emits; jmp 18f
+17: lea s_pop_rdx_rsi(%rip),%rsi; call emits
+18: movq $0,spawn_sized(%rip)
     call emit_xmm_spill; lea s_call(%rip),%rsi; call emits
     mov -48(%rbp),%rax; mov (%rax),%rax; mov -48(%rbp),%rcx; mov 8(%rcx),%rdx; call emitfnlabel
     lea s_nl(%rip),%rsi; call emits; call emit_xmm_restore
@@ -1908,6 +1923,7 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     cmpq $110,-8(%rbp); je bi_fnword
     cmpq $51,-8(%rbp); je bi_fnaddr
     cmpq $53,-8(%rbp); je bi_pause
+    cmpq $134,-8(%rbp); je bi_tls
     cmpq $54,-8(%rbp); je bi_fence
     cmpq $45,-8(%rbp); je bi_preserve
     cmpq $52,-8(%rbp); je bi_preserve
@@ -2330,6 +2346,9 @@ bi_fnword: # fn_code(f) / fn_env(f): fat fn value words
     mov $41,%rdi; call expectc
     cmpq $110,-8(%rbp); jne 9f
     lea s_mov_rdx_rax(%rip),%rsi; call emits; jmp 9f
+bi_tls:
+    mov $41,%rdi; call expectc
+    lea s_bi_tls(%rip),%rsi; call emits; jmp 9f
 bi_pause:
     mov $41,%rdi; call expectc
     lea s_bi_pause(%rip),%rsi; call emits; jmp 9f

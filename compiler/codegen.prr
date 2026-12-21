@@ -3758,7 +3758,13 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("thread_spawn"), str_ptr("suta_chalu"), str_ptr("সুতা_চালু")) == 1 {
     store64(g, 27, 1);
     store64(g, 0, load64(g, 0) + ln);
-    parse_spawn(g);
+    parse_spawn(g, 0);
+    return 0;
+  }
+  if kw_is(g, off, ln, str_ptr("thread_spawn_sized"), str_ptr("suta_chalu_akar"), str_ptr("সুতা_চালু_আকার")) == 1 {
+    store64(g, 27, 1);
+    store64(g, 0, load64(g, 0) + ln);
+    parse_spawn(g, 1);
     return 0;
   }
   // R23: a local, user fn or generic template with a builtin's

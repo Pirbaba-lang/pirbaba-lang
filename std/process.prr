@@ -477,6 +477,14 @@ fn process_spawn_capture(prog: &str, args: &Vec<String>, child: &mut Child) -> R
   }
 }
 fn child_pid(child: &Child) -> i64 { return child.pid; }
+// process_exit: terminate the whole process with `code` (exit_group,
+// syscall 231) -- the exit-code contract a parent/timeout observes.
+// Raw syscall(60) is thread-exit only: with other threads alive the
+// process lingers and the observed status is the killer's, not
+// `code` (CL42 family). Never returns; drops do not run.
+fn process_exit(code: i64) -> i64 {
+  unsafe { let e: i64 = syscall(231, code, 0, 0); return trap(); }
+}
 // Append up to cap captured bytes; Ok(0) = EOF. Read to EOF before
 // child_wait or a chatty child blocks on a full pipe.
 fn child_read(child: &mut Child, out: &mut String, cap: i64) -> Result<i64, i64> {
@@ -558,6 +566,11 @@ fn drop(&mut self) -> i64 {
   }
 }
 কাজ সন্তান_পিড(child: &সন্তান) -> সংখ্যা { ফেরত child.পিড; }
+// প্রক্রিয়া_বের_হও: পুরো প্রক্রিয়া code দিয়ে শেষ (exit_group 231);
+// কাঁচা syscall(60) শুধু সুতা শেষ করে (CL42)। ফেরত আসে না।
+কাজ প্রক্রিয়া_বের_হও(code: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ধরো e: সংখ্যা = সিস্টেমকল(231, code, 0, 0); ফেরত ফাঁদ(); }
+}
 কাজ সন্তান_পড়ো(child: &বদলানো সন্তান, out: &বদলানো নিজলেখা, cap: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
   অনিরাপদ {
     ধরো r: সংখ্যা = proc_i_read_chunk(child.আউট_ফড, ধারের_ঠিকানা(out), cap);
@@ -637,6 +650,11 @@ kaj prokriya_dhore_shuru(prog: &lekha, args: &vektor<nijlekha>, child: &bodlano 
   }
 }
 kaj shontan_pid(child: &shontan) -> songkhya { ferot child.pid; }
+// prokriya_ber_hao: puro prokriya code diye shesh (exit_group 231);
+// kancha syscall(60) shudhu suta shesh kore (CL42). Ferot ashe na.
+kaj prokriya_ber_hao(code: songkhya) -> songkhya {
+  onirapod { dhoro e: songkhya = systemcall(231, code, 0, 0); ferot phand(); }
+}
 kaj shontan_poro(child: &bodlano shontan, out: &bodlano nijlekha, cap: songkhya) -> folafol<songkhya, songkhya> {
   onirapod {
     dhoro r: songkhya = proc_i_read_chunk(child.aut_fd, dhar_thikana(out), cap);

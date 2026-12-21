@@ -1,0 +1,21 @@
+use std;
+fn main() -> i64 {
+  if env_overlay_state("PIRBABA_ENV_PUBLIC_X") != 0 { return 1; }
+  let g0: i64 = env_generation();
+  if env_set("PIRBABA_ENV_PUBLIC_X", "v1") == false { return 2; }
+  if env_overlay_state("PIRBABA_ENV_PUBLIC_X") != 1 { return 3; }
+  if env_generation() != g0 + 1 { return 4; }
+  let mut out: String = string_new();
+  let mut ok5: bool = false;
+  unsafe { ok5 = env_get_ptr(str_ptr("PIRBABA_ENV_PUBLIC_X"), 20, &mut out); }
+  if ok5 == false { return 5; }
+  if string_eq_str(&out, "v1") == false { return 6; }
+  let mut st7: i64 = 0;
+  unsafe { st7 = env_overlay_state_ptr(str_ptr("PIRBABA_ENV_PUBLIC_X"), 20); }
+  if st7 != 1 { return 7; }
+  if env_remove("PIRBABA_ENV_PUBLIC_X") == false { return 8; }
+  if env_overlay_state("PIRBABA_ENV_PUBLIC_X") != 2 { return 9; }
+  if env_generation() != g0 + 2 { return 10; }
+  if env_has("PIRBABA_ENV_PUBLIC_X") { return 11; }
+  return 42;
+}

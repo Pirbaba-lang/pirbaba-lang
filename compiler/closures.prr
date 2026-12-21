@@ -2722,6 +2722,10 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   // R32: tzcnt/popcnt bit builtins (safe, pure).
   if kw_is(g, off, ln, str_ptr("tzcnt"), str_ptr("pichoner_shunno"), str_ptr("পেছনের_শূন্য")) == 1 { return 80; }
   if kw_is(g, off, ln, str_ptr("popcnt"), str_ptr("bit_gonona"), str_ptr("বিট_গণনা")) == 1 { return 81; }
+  // CL44: tls_base() unsafe: FS base of this thread TLS block
+  // (cleanup list + thread-local slots); only valid when our
+  // _start set FS up (runtime cell 544), std checks first.
+  if kw_is(g, off, ln, str_ptr("tls_base"), str_ptr("suta_bhitti"), str_ptr("সুতা_ভিত্তি")) == 1 { return 83; }
   return 0;
 }
 // generated-only capture builtins (ids 46..50). Only the
@@ -3868,6 +3872,13 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     iv_expr_invalid(g);
     return 0;
   }
+  if id == 83 {
+    expect_c(g, 41);
+    es(g, str_ptr(" .byte 100,72,139,4,37,0,0,0,0\n"));
+    store64(g, 63, 1);
+    iv_expr_invalid(g);
+    return 0;
+  }
   if id == 20 {
     expect_c(g, 41);
     es(g, str_ptr(" mfence\n"));
@@ -4460,7 +4471,7 @@ unsafe fn parse_builtin(g: i64, id: i64) -> i64 {
 // thread_spawn(worker, arg): safe form, Send/Sync checked.
 // Worker safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64 defined
 // before use; emits call to std thread_spawn_raw(fn_addr, arg).
-unsafe fn parse_spawn_inner(g: i64) -> i64 {
+unsafe fn parse_spawn_inner(g: i64, sized: i64) -> i64 {
   expect_c(g, 40);
   skip(g);
   let woff: i64 = load64(g, 0);
@@ -4503,20 +4514,35 @@ unsafe fn parse_spawn_inner(g: i64) -> i64 {
   parse_expr(g, 0 - 2);
   if load64(g, 63) != ptype { die_kind(g, 9); }
   if ptype == 11 { if load64(g, 140) != paux { die_kind(g, 9); } }
+  if sized == 1 {
+    // arg stays in rax; push it, parse stack-size expr, push it
+    es(g, str_ptr(" push %rax\n"));
+    expect_c(g, 44);
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 1 { die_kind(g, 9); }
+    es(g, str_ptr(" push %rax\n"));
+  }
   expect_c(g, 41);
   let mut raw: i64 = 0 - 1;
   let mut i: i64 = 0;
   while i < load64(g, 21) {
     let e2: i64 = load64(g, 20) + i * 512;
-    if kw_is(g, load64(e2, 0), load64(e2, 1), str_ptr("thread_spawn_raw"), str_ptr("thread_spawn_raw"), str_ptr("thread_spawn_raw")) == 1 { raw = i; }
+    if sized == 0 {
+      if kw_is(g, load64(e2, 0), load64(e2, 1), str_ptr("thread_spawn_raw"), str_ptr("thread_spawn_raw"), str_ptr("thread_spawn_raw")) == 1 { raw = i; }
+    }
+    if sized == 1 {
+      if kw_is(g, load64(e2, 0), load64(e2, 1), str_ptr("thread_spawn_sized_raw"), str_ptr("thread_spawn_sized_raw"), str_ptr("thread_spawn_sized_raw")) == 1 { raw = i; }
+    }
     i = i + 1;
   }
   if raw < 0 { die_kind(g, 9); }
   if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); }
   if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); }
-  es(g, str_ptr(" push %rax\n lea "));
+  if sized == 0 { es(g, str_ptr(" push %rax\n")); }
+  es(g, str_ptr(" lea "));
   emit_fn_label(g, woff, wln);
-  es(g, str_ptr("(%rip),%rdi\n pop %rsi\n"));
+  if sized == 0 { es(g, str_ptr("(%rip),%rdi\n pop %rsi\n")); }
+  if sized == 1 { es(g, str_ptr("(%rip),%rdi\n pop %rdx\n pop %rsi\n")); }
   emit_xmm_spill(g);
   es(g, str_ptr(" call "));
   emit_call_label(g, raw);
@@ -4532,9 +4558,9 @@ unsafe fn parse_spawn_inner(g: i64) -> i64 {
   chk_invalidate(g);
   return 0;
 }
-unsafe fn parse_spawn(g: i64) -> i64 {
+unsafe fn parse_spawn(g: i64, sized: i64) -> i64 {
   fdest_push_clear(g);
-  let r: i64 = parse_spawn_inner(g);
+  let r: i64 = parse_spawn_inner(g, sized);
   fdest_pop_restore(g);
   store64(g, 367, 0);
   return r;

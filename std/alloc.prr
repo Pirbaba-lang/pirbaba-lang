@@ -26,6 +26,30 @@ fn alloc_lock() -> i64 {
 fn alloc_unlock() -> i64 {
   unsafe { return atomic_store(runtime_cell(0), 0, 0); }
 }
+// Exact-size free bins (runtime cells 528..543): the common rounded
+// sizes pop/push in O(1) instead of scanning the global free list
+// (bounded 32) on every alloc. Non-class sizes keep the global
+// best-fit list (cell 1). Bin blocks are exactly `rounded` bytes,
+// so the zeroed-reuse contract is unchanged.
+fn alloc_bin(sz: i64) -> i64 {
+  if sz == 16 { return 0; }
+  if sz == 32 { return 1; }
+  if sz == 48 { return 2; }
+  if sz == 64 { return 3; }
+  if sz == 96 { return 4; }
+  if sz == 128 { return 5; }
+  if sz == 192 { return 6; }
+  if sz == 256 { return 7; }
+  if sz == 384 { return 8; }
+  if sz == 512 { return 9; }
+  if sz == 768 { return 10; }
+  if sz == 1024 { return 11; }
+  if sz == 2048 { return 12; }
+  if sz == 4096 { return 13; }
+  if sz == 8192 { return 14; }
+  if sz == 16384 { return 15; }
+  return 0 - 1;
+}
 fn std_alloc(bytes: i64) -> i64 {
   if bytes <= 0 { return 0; }
   if bytes > 4611686018427387904 { return 0; }
@@ -35,6 +59,17 @@ fn std_alloc(bytes: i64) -> i64 {
   let mut out: i64 = 0;
   let mut reused: i64 = 0;
   unsafe {
+    let bin: i64 = alloc_bin(rounded);
+    if bin >= 0 {
+      let bcell: i64 = runtime_cell(528 + bin);
+      let bhead: i64 = load64(bcell, 0);
+      if bhead != 0 {
+        store64(bcell, 0, load64(bhead, 0));
+        store64(bhead, 0 - 1, 5785245640850293041);
+        out = bhead;
+        reused = 1;
+      }
+    }
     // free-list scan: best fit, bounded
     let head_cell: i64 = runtime_cell(1);
     let mut prev: i64 = 0;
@@ -44,6 +79,7 @@ fn std_alloc(bytes: i64) -> i64 {
     let mut best_size: i64 = 0;
     let mut scanned: i64 = 0;
     while cur != 0 {
+      if out != 0 { cur = 0; }
       if scanned >= 32 { cur = 0; }
       if cur != 0 {
         let sz: i64 = load64(cur, 0 - 2);
@@ -145,7 +181,9 @@ fn std_free(ptr: i64) -> i64 {
           }
           if rc != 0 {
             store64(ptr, 0 - 1, 0);
-            let head_cell: i64 = runtime_cell(1);
+            let bin: i64 = alloc_bin(sz);
+            let mut head_cell: i64 = runtime_cell(1);
+            if bin >= 0 { head_cell = runtime_cell(528 + bin); }
             store64(ptr, 0, load64(head_cell, 0));
             store64(head_cell, 0, ptr);
             rc = 0;
@@ -197,6 +235,17 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   ধরো বদলানো out: সংখ্যা = 0;
   ধরো বদলানো reused: সংখ্যা = 0;
   অনিরাপদ {
+    ধরো bin: সংখ্যা = alloc_bin(rounded);
+    যদি bin >= 0 {
+      ধরো bcell: সংখ্যা = রানটাইম_ঘর(528 + bin);
+      ধরো bhead: সংখ্যা = পড়ো৬৪(bcell, 0);
+      যদি bhead != 0 {
+        লেখো৬৪(bcell, 0, পড়ো৬৪(bhead, 0));
+        লেখো৬৪(bhead, 0 - 1, 5785245640850293041);
+        out = bhead;
+        reused = 1;
+      }
+    }
     ধরো head_cell: সংখ্যা = রানটাইম_ঘর(1);
     ধরো বদলানো prev: সংখ্যা = 0;
     ধরো বদলানো cur: সংখ্যা = পড়ো৬৪(head_cell, 0);
@@ -205,6 +254,7 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
     ধরো বদলানো best_size: সংখ্যা = 0;
     ধরো বদলানো scanned: সংখ্যা = 0;
     যতক্ষণ cur != 0 {
+      যদি out != 0 { cur = 0; }
       যদি scanned >= 32 { cur = 0; }
       যদি cur != 0 {
         ধরো sz: সংখ্যা = পড়ো৬৪(cur, 0 - 2);
@@ -292,7 +342,9 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
           }
           যদি rc != 0 {
             লেখো৬৪(ptr, 0 - 1, 0);
-            ধরো head_cell: সংখ্যা = রানটাইম_ঘর(1);
+            ধরো bin: সংখ্যা = alloc_bin(sz);
+            ধরো বদলানো head_cell: সংখ্যা = রানটাইম_ঘর(1);
+            যদি bin >= 0 { head_cell = রানটাইম_ঘর(528 + bin); }
             লেখো৬৪(ptr, 0, পড়ো৬৪(head_cell, 0));
             লেখো৬৪(head_cell, 0, ptr);
             rc = 0;
@@ -341,6 +393,17 @@ kaj boraddo(bytes: songkhya) -> songkhya {
   dhoro bodlano out: songkhya = 0;
   dhoro bodlano reused: songkhya = 0;
   onirapod {
+    dhoro bin: songkhya = alloc_bin(rounded);
+    jodi bin >= 0 {
+      dhoro bcell: songkhya = runtime_ghor(528 + bin);
+      dhoro bhead: songkhya = poro64(bcell, 0);
+      jodi bhead != 0 {
+        lekho64(bcell, 0, poro64(bhead, 0));
+        lekho64(bhead, 0 - 1, 5785245640850293041);
+        out = bhead;
+        reused = 1;
+      }
+    }
     dhoro head_cell: songkhya = runtime_ghor(1);
     dhoro bodlano prev: songkhya = 0;
     dhoro bodlano cur: songkhya = poro64(head_cell, 0);
@@ -349,6 +412,7 @@ kaj boraddo(bytes: songkhya) -> songkhya {
     dhoro bodlano best_size: songkhya = 0;
     dhoro bodlano scanned: songkhya = 0;
     jotokkhon cur != 0 {
+      jodi out != 0 { cur = 0; }
       jodi scanned >= 32 { cur = 0; }
       jodi cur != 0 {
         dhoro sz: songkhya = poro64(cur, 0 - 2);
@@ -436,7 +500,9 @@ kaj mukto(ptr: songkhya) -> songkhya {
           }
           jodi rc != 0 {
             lekho64(ptr, 0 - 1, 0);
-            dhoro head_cell: songkhya = runtime_ghor(1);
+            dhoro bin: songkhya = alloc_bin(sz);
+            dhoro bodlano head_cell: songkhya = runtime_ghor(1);
+            jodi bin >= 0 { head_cell = runtime_ghor(528 + bin); }
             lekho64(ptr, 0, poro64(head_cell, 0));
             lekho64(head_cell, 0, ptr);
             rc = 0;

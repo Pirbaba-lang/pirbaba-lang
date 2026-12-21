@@ -651,6 +651,8 @@ unsafe fn a_operand(g: i64, ob: i64) -> i64 {
 }
 // encode rex+opcode(s)+modrm/sib/disp; op2 < 0 means single opcode
 unsafe fn a_enc(g: i64, rexw: i64, op1: i64, op2: i64, regfield: i64, ob: i64) -> i64 {
+  let trail: i64 = load64(g, 425);
+  store64(g, 425, 0);
   let kind: i64 = load64(g, ob + 0);
   let mut rmreg: i64 = 0 - 1;
   if kind == 2 { rmreg = load64(g, ob + 1); }
@@ -676,12 +678,14 @@ unsafe fn a_enc(g: i64, rexw: i64, op1: i64, op2: i64, regfield: i64, ob: i64) -
   if load64(g, ob + 11) == 1 {
     a_emit(g, rf * 8 + 5);
     if load64(g, 247) == 1 {
+      store64(g, 425, trail);
       let rr: i64 = a_reloc_record(g, load64(g, 154), a_sec_off(g), 2, load64(g, ob + 9), load64(g, ob + 10));
+      store64(g, 425, 0);
       a_emit_n(g, 0, 4);
       return 0;
     }
     let target: i64 = a_label_addr(g, load64(g, ob + 9), load64(g, ob + 10));
-    let disp: i64 = target - (load64(g, 165) + a_sec_off(g) + 4);
+    let disp: i64 = target - (load64(g, 165) + a_sec_off(g) + 4 + trail);
     a_emit_n(g, disp, 4);
     return 0;
   }
@@ -823,6 +827,7 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
         a_emit_n(g, load64(g, 203), 1);
         return 0;
       }
+      store64(g, 425, 1);
       a_enc(g, 0, 198, 0 - 1, 0, 220);
       a_emit_n(g, load64(g, 203), 1);
       return 0;
@@ -862,10 +867,12 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
         }
         let mut rexw: i64 = 0;
         if load64(g, 222) == 8 { rexw = 1; }
+        store64(g, 425, 4);
         a_enc(g, rexw, 199, 0 - 1, 0, 220);
         a_emit_imm32(g, 200);
         return 0;
       }
+      store64(g, 425, 4);
       a_enc(g, 1, 199, 0 - 1, 0, 220);
       a_emit_imm32(g, 200);
       return 0;
@@ -1033,11 +1040,13 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
     if load64(g, 220) == 2 { if load64(g, 222) == 8 { rexw = 1; } }
     if load64(g, 200) == 1 {
       if a_imm_i8(g, 200) == 1 {
+        store64(g, 425, 1);
         a_enc(g, rexw, 131, 0 - 1, digit, 220);
         let mut lo: i64 = load64(g, 203);
         a_emit(g, lo % 256);
         return 0;
       }
+      store64(g, 425, 4);
       a_enc(g, rexw, 129, 0 - 1, digit, 220);
       a_emit_imm32(g, 200);
       return 0;
@@ -1053,6 +1062,7 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
     let mut rexw: i64 = 0;
     if load64(g, 202) == 8 { rexw = 1; }
     if load64(g, 200) == 1 {
+      store64(g, 425, 4);
       a_enc(g, rexw, 247, 0 - 1, 0, 220);
       a_emit_imm32(g, 200);
       return 0;
@@ -1063,10 +1073,12 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
   if mkey == 288230377971346793 {
     if load64(g, 200) == 1 {
       if a_imm_i8(g, 200) == 1 {
+        store64(g, 425, 1);
         a_enc(g, 1, 107, 0 - 1, load64(g, 221), 220);
         a_emit(g, load64(g, 203) % 256);
         return 0;
       }
+      store64(g, 425, 4);
       a_enc(g, 1, 105, 0 - 1, load64(g, 221), 220);
       a_emit_imm32(g, 200);
       return 0;
@@ -1099,6 +1111,7 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
   if mkey == 216172782121279859 { shdigit = 7; }
   if shdigit >= 0 {
     if load64(g, 200) == 1 {
+      store64(g, 425, 1);
       a_enc(g, 1, 193, 0 - 1, shdigit, 220);
       a_emit(g, load64(g, 203) % 256);
       return 0;
@@ -1216,6 +1229,7 @@ unsafe fn a_directive(g: i64, moff: i64, mln: i64) -> i64 {
   return 0;
 }
 unsafe fn a_pass(g: i64, pass: i64) -> i64 {
+  store64(g, 425, 0);
   store64(g, 153, pass);
   store64(g, 152, 0);
   store64(g, 154, 0);
@@ -1526,7 +1540,7 @@ unsafe fn a_reloc_record(g: i64, sec: i64, off: i64, typ: i64, noff: i64, nlen: 
   if load64(g, 247) == 0 { return 0; }
   if load64(g, 153) != 2 { return 0; }
   let mut addend: i64 = 0;
-  if typ == 2 { addend = 0 - 4; }
+  if typ == 2 { addend = 0 - 4 - load64(g, 425); }
   store64(g, 275, addend);
   store64(g, 276, 0);
   let e: i64 = a_label_find(g, noff, nlen);

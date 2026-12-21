@@ -44,9 +44,19 @@ fn munmap_ptr(ptr: i64, bytes: i64) -> i64 {
   unsafe { return syscall(11, ptr, bytes, 0); }
 }
 // control block qwords: 0 self, 1 state (0 run, 1 done), 2 fn, 3 arg,
-// 4 result, 5 stack base, 6 stack size, 7 tid (cleartid), 8 detached
+// 4 result, 5 stack base, 6 stack size, 7 tid (cleartid), 8 detached,
+// 9 cache next, 10..15 cleanup TLS block (self/tid/head/freelist/
+// node-arena cur/end; cur/end survive block reuse, the rest reset
+// per spawn). Clone inherits the parent FS base, so the child must
+// point FS at its own block before any droppable/defer runs, or it
+// would share the parent cleanup list. Only when our _start set FS
+// up (runtime cell 544); under a foreign libc start FS is libc TLS
+// and the runtime keeps the global locked cleanup path.
 fn thread_entry(ctl: i64) -> i64 {
   unsafe {
+    if load64(runtime_cell(544), 0) == 1 {
+      let fs: i64 = syscall6(158, 4098, ctl + 80, 0, 0, 0, 0);
+    }
     store64(ctl, 7, syscall(186, 0, 0, 0));
     let f: i64 = load64(ctl, 2);
     let a: i64 = load64(ctl, 3);
@@ -58,10 +68,15 @@ fn thread_entry(ctl: i64) -> i64 {
     return trap();
   }
 }
-// joined thread blocks (control page + 256KiB stack) are
-// cached for reuse (head in runtime cell 4, next ptr in ctl word 9,
-// alloc lock guards the list, cap 8 blocks ~2.1MiB retained) instead
-// of mmap+munmap per spawn/join, like pthread stack caching.
+// Stack layout (CL44): [guard page PROT_NONE][control page]
+// [stack]. Overflow hits the guard page and traps (SIGSEGV)
+// instead of corrupting the control block or spinning. Default
+// stack is 1MiB (virtual; untouched pages cost nothing);
+// thread_spawn_sized(worker, arg, bytes) picks 64KiB..64MiB.
+// Joined default blocks are cached for reuse (head in runtime
+// cell 4, next ptr in ctl word 9, alloc lock guards the list,
+// cap 8 blocks) instead of mmap+munmap per spawn/join, like
+// pthread stack caching. ctl = mapping base + 4096.
 fn thread_block_get() -> i64 {
   let lk: i64 = alloc_lock();
   let mut ctl: i64 = 0;
@@ -72,7 +87,16 @@ fn thread_block_get() -> i64 {
   }
   let un: i64 = alloc_unlock();
   if ctl != 0 { return ctl; }
-  return mmap_anon(266240);
+  let base: i64 = mmap_anon(1056768);
+  if base == 0 { return 0; }
+  unsafe {
+    let mp: i64 = syscall(10, base, 4096, 0);
+    if mp != 0 {
+      let u: i64 = munmap_ptr(base, 1056768);
+      return 0;
+    }
+  }
+  return base + 4096;
 }
 fn thread_block_put(ctl: i64) -> i64 {
   let lk: i64 = alloc_lock();
@@ -90,11 +114,27 @@ fn thread_block_put(ctl: i64) -> i64 {
   }
   let un: i64 = alloc_unlock();
   if cached == 1 { return 0; }
-  return munmap_ptr(ctl, 266240);
+  return munmap_ptr(ctl - 4096, 1056768);
 }
-fn thread_spawn_raw(f: i64, a: i64) -> i64 {
-  // one mapping: control page + 256KiB stack above it
-  let ctl: i64 = thread_block_get();
+fn thread_spawn_sized_raw(f: i64, a: i64, bytes: i64) -> i64 {
+  let mut size: i64 = bytes;
+  if size < 65536 { size = 65536; }
+  if size > 67108864 { size = 67108864; }
+  size = (size + 4095) / 4096 * 4096;
+  let mut ctl: i64 = 0;
+  if size == 1048576 { ctl = thread_block_get(); }
+  if size != 1048576 {
+    let base: i64 = mmap_anon(size + 8192);
+    if base == 0 { return 0; }
+    unsafe {
+      let mp: i64 = syscall(10, base, 4096, 0);
+      if mp != 0 {
+        let u: i64 = munmap_ptr(base, size + 8192);
+        return 0;
+      }
+    }
+    ctl = base + 4096;
+  }
   if ctl == 0 { return 0; }
   let stack: i64 = ctl + 4096;
   unsafe {
@@ -104,15 +144,54 @@ fn thread_spawn_raw(f: i64, a: i64) -> i64 {
     store64(ctl, 3, a);
     store64(ctl, 4, 0);
     store64(ctl, 5, stack);
-    store64(ctl, 6, 262144);
+    store64(ctl, 6, size);
     store64(ctl, 7, 0);
     store64(ctl, 8, 0);
-    let tid: i64 = clone_thread(ctl, stack + 262144, fn_addr(thread_entry));
+    store64(ctl, 10, ctl + 80);
+    store64(ctl, 11, 0);
+    store64(ctl, 12, 0);
+    store64(ctl, 13, 0);
+    let mut s: i64 = 0;
+    while s < 8 { store64(ctl, 16 + s, 0); s = s + 1; }
+    let tid: i64 = clone_thread(ctl, stack + size, fn_addr(thread_entry));
     if tid < 0 {
-      let u1: i64 = thread_block_put(ctl);
+      let mut u1: i64 = 0;
+      if size == 1048576 { u1 = thread_block_put(ctl); }
+      if size != 1048576 { u1 = munmap_ptr(ctl - 4096, size + 8192); }
       return 0;
     }
     return ctl;
+  }
+}
+fn thread_spawn_raw(f: i64, a: i64) -> i64 {
+  return thread_spawn_sized_raw(f, a, 1048576);
+}
+// Thread-local i64 slots 0..7 (CL44): stored in this thread's
+// TLS block (words 6..13), zero at spawn/main start, never
+// shared. Under a foreign libc start (no FS setup) they fall
+// back to process-global runtime cells 545..552.
+fn thread_local_get(slot: i64) -> i64 {
+  if slot < 0 { return 0; }
+  if slot > 7 { return 0; }
+  unsafe {
+    if load64(runtime_cell(544), 0) == 1 {
+      return load64(tls_base(), 6 + slot);
+    }
+    return load64(runtime_cell(545 + slot), 0);
+  }
+}
+fn thread_local_set(slot: i64, v: i64) -> i64 {
+  if slot < 0 { return 0; }
+  if slot > 7 { return 0; }
+  unsafe {
+    if load64(runtime_cell(544), 0) == 1 {
+      let old: i64 = load64(tls_base(), 6 + slot);
+      store64(tls_base(), 6 + slot, v);
+      return old;
+    }
+    let old2: i64 = load64(runtime_cell(545 + slot), 0);
+    store64(runtime_cell(545 + slot), 0, v);
+    return old2;
   }
 }
 fn chan_lock(ptr: i64) -> i64 {
@@ -147,8 +226,8 @@ fn thread_join(t: &mut Thread) -> Option<i64> {
     let ssize: i64 = load64(ctl, 6);
     t.ctl = 0;
     let mut u1: i64 = 0;
-    if ssize == 262144 { u1 = thread_block_put(ctl); }
-    if ssize != 262144 { u1 = munmap_ptr(ctl, ssize + 4096); }
+    if ssize == 1048576 { u1 = thread_block_put(ctl); }
+    if ssize != 1048576 { u1 = munmap_ptr(ctl - 4096, ssize + 8192); }
     return Some(r);
   }
 }
@@ -402,6 +481,8 @@ impl Drop for Channel {
 }
 কাজ সুতা_ছাড়() -> সংখ্যা { ফেরত thread_yield(); }
 কাজ সুতা_ঘুম_মিলি(ms: সংখ্যা) -> সংখ্যা { ফেরত thread_sleep_ms(ms); }
+কাজ সুতা_স্থানীয়_নাও(slot: সংখ্যা) -> সংখ্যা { ফেরত thread_local_get(slot); }
+কাজ সুতা_স্থানীয়_বসাও(slot: সংখ্যা, v: সংখ্যা) -> সংখ্যা { ফেরত thread_local_set(slot, v); }
 কাজ পরমাণু_শুরু(a: &বদলানো পরমাণু, x: সংখ্যা) -> বুল {
   ধরো বদলানো tmp: Atomic = Atomic { ptr: 0 };
   যদি atomic_init(&বদলানো tmp, x) == মিথ্যা { ফেরত মিথ্যা; }
@@ -576,6 +657,8 @@ kaj suta_chere_dao(t: &bodlano suta) -> bul {
 }
 kaj suta_chhar() -> songkhya { ferot thread_yield(); }
 kaj suta_ghum_ms(ms: songkhya) -> songkhya { ferot thread_sleep_ms(ms); }
+kaj suta_sthanio_nao(slot: songkhya) -> songkhya { ferot thread_local_get(slot); }
+kaj suta_sthanio_bosao(slot: songkhya, v: songkhya) -> songkhya { ferot thread_local_set(slot, v); }
 kaj paromanu_shuru(a: &bodlano paromanu, x: songkhya) -> bul {
   dhoro bodlano tmp: Atomic = Atomic { ptr: 0 };
   jodi atomic_init(&bodlano tmp, x) == mittha { ferot mittha; }

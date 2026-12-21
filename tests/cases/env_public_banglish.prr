@@ -1,0 +1,21 @@
+byabohar std;
+kaj mul() -> songkhya {
+  jodi poribesh_stor_obostha("PIRBABA_ENV_PUBLIC_X") != 0 { ferot 1; }
+  dhoro g0: songkhya = poribesh_projonmo();
+  jodi poribesh_bosao("PIRBABA_ENV_PUBLIC_X", "v1") == mittha { ferot 2; }
+  jodi poribesh_stor_obostha("PIRBABA_ENV_PUBLIC_X") != 1 { ferot 3; }
+  jodi poribesh_projonmo() != g0 + 1 { ferot 4; }
+  dhoro bodlano out: nijlekha = nijlekha_notun();
+  dhoro bodlano ok5: bul = mittha;
+  onirapod { ok5 = poribesh_nao_thikana(lekha_thikana("PIRBABA_ENV_PUBLIC_X"), 20, &bodlano out); }
+  jodi ok5 == mittha { ferot 5; }
+  jodi lekha_mil(&out, "v1") == mittha { ferot 6; }
+  dhoro bodlano st7: songkhya = 0;
+  onirapod { st7 = poribesh_stor_obostha_thikana(lekha_thikana("PIRBABA_ENV_PUBLIC_X"), 20); }
+  jodi st7 != 1 { ferot 7; }
+  jodi poribesh_muchho("PIRBABA_ENV_PUBLIC_X") == mittha { ferot 8; }
+  jodi poribesh_stor_obostha("PIRBABA_ENV_PUBLIC_X") != 2 { ferot 9; }
+  jodi poribesh_projonmo() != g0 + 2 { ferot 10; }
+  jodi poribesh_achhe_ki("PIRBABA_ENV_PUBLIC_X") { ferot 11; }
+  ferot 42;
+}

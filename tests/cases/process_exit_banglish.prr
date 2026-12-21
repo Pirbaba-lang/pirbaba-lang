@@ -1,0 +1,6 @@
+// CL42: prokriya_ber_hao exit_group (231), puro prokriya.
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro e: songkhya = prokriya_ber_hao(42);
+  ferot 0;
+}

@@ -1,0 +1,13 @@
+// CL42: process_exit is exit_group (231), whole process, exact
+// code observed by parent/timeout even with a live worker thread.
+use std;
+fn worker(n: i64) -> i64 {
+  let mut i: i64 = 0;
+  while i < 100000000 { i = i + 1; }
+  return n;
+}
+fn main() -> i64 {
+  let t: Thread = thread_wrap(thread_spawn(worker, 1));
+  let e: i64 = process_exit(42);
+  return 0;
+}

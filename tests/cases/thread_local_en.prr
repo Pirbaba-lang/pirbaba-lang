@@ -1,0 +1,29 @@
+use std;
+// CL44: thread-local slots + sized stack + deep recursion.
+fn deep(n: i64) -> i64 {
+  if n <= 0 { return 0; }
+  return deep(n - 1) + 1;
+}
+fn worker(x: i64) -> i64 {
+  if thread_local_get(0) != 0 { return 1; }
+  let old: i64 = thread_local_set(0, x);
+  if old != 0 { return 2; }
+  if thread_local_get(0) != x { return 3; }
+  if deep(3000) != 3000 { return 4; }
+  if thread_local_get(0) != x { return 5; }
+  return x + 1;
+}
+fn main() -> i64 {
+  let old: i64 = thread_local_set(0, 100);
+  if old != 0 { return 1; }
+  let mut t1: Thread = thread_wrap(thread_spawn_sized(worker, 10, 4194304));
+  let mut t2: Thread = thread_wrap(thread_spawn(worker, 20));
+  let r1: Option<i64> = thread_join(&mut t1);
+  let r2: Option<i64> = thread_join(&mut t2);
+  match r1 { Some(v) => { if v != 11 { return 2; } } None => { return 3; } }
+  match r2 { Some(v) => { if v != 21 { return 4; } } None => { return 5; } }
+  if thread_local_get(0) != 100 { return 6; }
+  if thread_local_get(7) != 0 { return 7; }
+  if thread_local_get(8) != 0 { return 8; }
+  return 42;
+}
