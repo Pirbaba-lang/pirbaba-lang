@@ -20,6 +20,11 @@ unsafe fn cli_buf() -> i64 {
   let r: i64 = syscall(12, base + 4194304, 0, 0);
   return base;
 }
+// Read up to cap bytes into buf. Returns byte count, cap when the
+// file is at least cap bytes (callers reject len >= cap as too
+// big), or -1 on error. The NUL terminator is only written when
+// total < cap: writing buf[cap] segfaulted publish --prebuilt on
+// a >256KiB library whose buffer was an exact-size mmap.
 unsafe fn cli_read(path: i64, buf: i64, cap: i64) -> i64 {
   let fd: i64 = syscall(2, path, 0, 0);
   if fd < 0 { return 0 - 1; }
@@ -29,13 +34,13 @@ unsafe fn cli_read(path: i64, buf: i64, cap: i64) -> i64 {
     if total >= cap { go = 0; }
     if go == 1 {
       let got: i64 = syscall(0, fd, buf + total, cap - total);
-      if got < 0 { return 0 - 1; }
+      if got < 0 { let c0: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
       if got == 0 { go = 0; }
       total = total + got;
     }
   }
   let c: i64 = syscall(3, fd, 0, 0);
-  store8(buf, total, 0);
+  if total < cap { store8(buf, total, 0); }
   return total;
 }
 // find key = "value" in toml text; copy value to dst, return 1 if found
@@ -125,7 +130,7 @@ unsafe fn cli_exec(path: i64, first_arg: i64) -> i64 {
   if pid < 0 { return 1; }
   let status: i64 = buf + 16384;
   store64(status, 0, 0);
-  let w: i64 = syscall(61, pid, status, 0);
+  let w: i64 = syscall6(61, pid, status, 0, 0, 0, 0);
   let st: i64 = load64(status, 0);
   if st % 128 != 0 { return 128 + st % 128; }
   return st / 256 % 256;
@@ -441,7 +446,7 @@ unsafe fn cli_cc(tmp: i64, out: i64, objmode: i64, manifest_link: i64) -> i64 {
   if pid < 0 { return 1; }
   let status: i64 = buf + 203000;
   store64(status, 0, 0);
-  let w: i64 = syscall(61, pid, status, 0);
+  let w: i64 = syscall6(61, pid, status, 0, 0, 0, 0);
   let st: i64 = load64(status, 0);
   if st % 128 != 0 { return 128 + st % 128; }
   return st / 256 % 256;

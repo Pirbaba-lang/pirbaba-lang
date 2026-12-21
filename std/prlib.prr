@@ -28,7 +28,7 @@ use alloc;
 //   u16 sig_len, sig, u64 size, u64 align }, sorted by mangled.
 // Caps: file <=16MiB, OBJ <=8MiB, IFACE/GENERIC_SRC <=1MiB,
 // SYMS <=256KiB, META <=64KiB, LICENSE <=256KiB, SIG <=4KiB,
-// symbols <=1024, name <=256B, mangled <=768B, sig <=512B.
+// symbols <=2048, name <=256B, mangled <=768B, sig <=512B.
 // OBJ with obj_format=elf64-rel must carry an ELF64 ET_REL
 // x86-64 header (magic/class/data/type/machine checked; the
 // object is otherwise opaque bytes here).
@@ -774,7 +774,7 @@ fn prl_sym_fields_ok(s: i64) -> bool {
 // rejects unsorted tables. Returns false on bad fields/capacity.
 fn prlib_syms_add(s: i64, sym: i64) -> bool {
   if prl_get(s, 0) == 0 { return false; }
-  if prl_get(s, 3) >= 1024 { return false; }
+  if prl_get(s, 3) >= 2048 { return false; }
   if prl_sym_fields_ok(sym) == false { return false; }
   let rec: i64 = 2 + prl_get(sym, 1) + 2 + prl_get(sym, 3) + 1
     + 2 + prl_get(sym, 6) + 8 + 8;
@@ -820,7 +820,7 @@ fn prlib_syms_validate(ptr: i64, len: i64) -> i64 {
   if len < 4 { return 0 - 8; }
   if len > 262144 { return 0 - 8; }
   let count: i64 = prl_get32(ptr, 0);
-  if count > 1024 { return 0 - 8; }
+  if count > 2048 { return 0 - 8; }
   let mut pos: i64 = 4;
   let mut prev_off: i64 = 0;
   let mut prev_len: i64 = 0;
@@ -885,14 +885,14 @@ fn prlib_spec_new() -> i64 {
   let mut tp: i64 = 0;
   let mut op: i64 = 0;
   unsafe {
-    cp = str_ptr("0.12.0-dev");
+    cp = str_ptr("0.12.0");
     tp = str_ptr("x86_64-linux-elf");
     op = str_ptr("elf64-rel");
   }
   let a1: i64 = prl_put(h, 0, 1);
   let a2: i64 = prl_put(h, 2, 1);
   let a3: i64 = prl_put(h, 7, cp);
-  let a4: i64 = prl_put(h, 8, 10);
+  let a4: i64 = prl_put(h, 8, 6);
   let a5: i64 = prl_put(h, 9, tp);
   let a6: i64 = prl_put(h, 10, 16);
   let a7: i64 = prl_put(h, 13, op);

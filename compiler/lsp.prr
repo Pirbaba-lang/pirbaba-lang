@@ -361,7 +361,7 @@ unsafe fn lsp_diagnose(st: i64, uri: i64, urilen: i64, doc: i64, doclen: i64) ->
   }
   let status: i64 = load64(st, 7) + 8192;
   store64(status, 0, 0);
-  let wp: i64 = syscall(61, child, status, 0);
+  let wp: i64 = syscall6(61, child, status, 0, 0, 0, 0);
   let elen: i64 = cli_read(load64(st, 6), errp, 60000);
   lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""));
   lsp_put_esc(st, uri, urilen);
@@ -499,7 +499,7 @@ unsafe fn lsp_server() -> i64 {
     if lsp_word_eq(method, mlen, str_ptr("initialize")) == 1 {
       lsp_put(st, str_ptr("{\"jsonrpc\":\"2.0\",\"id\":"));
       lsp_putn(st, id);
-      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.12.0-dev\"}}}"));
+      lsp_put(st, str_ptr(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"pirbaba-lsp\",\"version\":\"0.12.0\"}}}"));
       lsp_send(st);
     }
     if lsp_word_eq(method, mlen, str_ptr("textDocument/didOpen")) == 1 {

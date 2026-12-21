@@ -2,8 +2,8 @@
 
 Status: **DRAFT for freeze** (audited, 2026-12-18). This
 document describes the language as implemented by both compilers
-(stage0 assembly seed and stage1 self-hosted) at v0.12.0-dev
-(development tree after the v0.11.0 release) (movq literal-to-slot store fix, R1-R22 ripgrep dogfood fixes incl. std env/process/unicode/dl, &&/||, 16384-fn cap; P9 large-frame miscompile fix; registry sparse index/search/info, install UX, macro hygiene, iterator chaining, std JSON+HTTP+WebSocket, speed slice), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
+(stage0 assembly seed and stage1 self-hosted) at v0.12.0
+(movq literal-to-slot store fix, R1-R22 ripgrep dogfood fixes incl. std env/process/unicode/dl, &&/||, 16384-fn cap; P9 large-frame miscompile fix; registry sparse index/search/info, install UX, macro hygiene, iterator chaining, std JSON+HTTP+WebSocket, speed slice), verified by `tests/run.sh`, the fuzz gate (`tests/fuzz.sh`) and
 the conformance gate (`tests/conformance.sh`). 1.0 gate ledger:
 `GATE_1_0.md` (verdict NOT_READY until owner ratification). It becomes normative
 when the project owner ratifies it; until then, where this document and
@@ -1641,15 +1641,24 @@ checked at cleanup-generation point, not the panic point.
  fns) compile into OBJ behind internal-ABI `decl` wrappers,
  so composite signatures (struct/enum/Option/Result/tuple
  returns, `&Struct`, `&dyn Trait`) are prebuilt-capable.
- `extern`/`decl` items and private helpers referenced
- from templates are ineligible (source-only honest error).
+ `extern` items are ineligible for the native target but
+ kept verbatim in IFACE for subset targets, so a
+ subset-only package (e.g. a Win32 backend) publishes its
+ windows/macos artifacts and skips native with a note;
+ publish fails only when no target is eligible. `decl`
+ forward declarations are kept verbatim in IFACE (the
+ generated wrapper definition follows them); private
+ helpers referenced from templates stay ineligible. Registry fetches verify the published
+ `.pirbaba-checksum` stamp against the fetched tree on
+ first resolve (tampered unsigned content is rejected,
+ not just lock-pinned re-fetch).
  Sibling imports (`use helper;`/`mod helper;` ->
  `src/helper.prr`, `use sub::helper;`, `use helper::item;`)
  are spliced into the partition source recursively (dedup by
  path, depth <= 16) so their items partition like entry items;
  an aliased sibling import (`use helper as h;`) is ineligible
  (the rename is not applied), and non-sibling `mod` stays
- ineligible. Partition caps: <= 512 concrete fns/methods,
+ ineligible. Partition caps: <= 2048 concrete fns/methods,
  names <= 480 bytes, signature text <= 1000 bytes, params
  text <= 500 bytes, <= 12 params / 12 argument words (internal
  ABI stack args); block comments and `//` inside strings are

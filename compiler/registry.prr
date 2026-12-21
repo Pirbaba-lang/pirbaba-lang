@@ -2518,7 +2518,7 @@ unsafe fn reg_prl_append_meta(dst: i64, tidx: i64, e: i64) -> i64 {
   let a11: i64 = reg_cat(dst, str_ptr("\n"));
   let k4: i64 = reg_prl_key(tidx, str_ptr("compiler"), key);
   let a12: i64 = reg_cat(dst, key);
-  let a13: i64 = reg_cat(dst, str_ptr("=0.12.0-dev\n"));
+  let a13: i64 = reg_cat(dst, str_ptr("=0.12.0\n"));
   return cli_len(dst);
 }
 unsafe fn reg_prl_temp_path(tidx: i64, out: i64) -> i64 {
@@ -3789,6 +3789,33 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
     }
     let cc: i64 = reg_cpy(ce3 + 96, str_ptr("sha256:"));
     let cc2: i64 = reg_cat(ce3 + 96, hex);
+    if load64(ce3, 54) == 0 {
+      // Registry package: the published .pirbaba-checksum stamp
+      // must match the tree as fetched. Previously the checksum
+      // was computed from the (possibly tampered) tree itself and
+      // only lock-pinned re-fetch compared anything, so a tampered
+      // unsigned package passed first `add`. Path deps have no
+      // stamp and skip this. (Stamp+content both rewritten is a
+      // trusted-registry/signature problem, not detectable here.)
+      let stamppath: i64 = base + 10604096;
+      let sj: i64 = reg_join(stamppath, ce3 + 176, str_ptr(".pirbaba-checksum"));
+      let stampval: i64 = base + 10604512;
+      let srn: i64 = reg_read_trim(stamppath, stampval, 95);
+      if srn == 0 {
+        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: registry package has no checksum stamp: "), str_ptr("bhul: registry package-e checksum stamp nai: "), str_ptr("ভুল: রেজিস্ট্রি প্যাকেজে চেকসাম স্ট্যাম্প নেই: ")));
+        let e2: i64 = reg_eprint(ce3);
+        let e3: i64 = reg_eprint(str_ptr("\n"));
+        return 1;
+      }
+      if cli_eq(stampval, ce3 + 96) == 0 {
+        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: checksum mismatch (tampered registry content?): "), str_ptr("bhul: checksum mileni (registry content bodlano?): "), str_ptr("ভুল: চেকসাম মেলেনি (রেজিস্ট্রি কনটেন্ট বদলানো?): ")));
+        let e2: i64 = reg_eprint(ce3);
+        let e3: i64 = reg_eprint(str_ptr(" "));
+        let e4: i64 = reg_eprint(ce3 + 64);
+        let e5: i64 = reg_eprint(str_ptr("\n"));
+        return 1;
+      }
+    }
     let rs: i64 = reg_read_sig(ce3 + 176, ce3 + 440);
     let vs: i64 = reg_verify_sig(ce3, ce3 + 64, hex, ce3 + 176, str_ptr(""), 2);
     if vs != 0 { return 1; }

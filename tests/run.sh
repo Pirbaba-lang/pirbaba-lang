@@ -767,11 +767,12 @@ else fail=$((fail+1)); echo "FAIL prebuilt banglish republish"; fi
 mkdir -p "$TMP/reg/badlib/src"
 printf '[package]\nname = "badlib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/badlib/pirbaba.toml"
 printf 'decl unsafe fn ext_value() -> i64;\nfn bad_value() -> i64 { unsafe { return ext_value(); } }\n' > "$TMP/reg/badlib/src/lib.prr"
-set +e; (cd "$TMP/reg/badlib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >/dev/null 2>&1); rc=$?; set -e
-if [ "$rc" = 1 ] && test -f "$TMP/reg/registry/badlib/1.0.0/src/lib.prr" \
-   && test ! -f "$TMP/reg/registry/badlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib"; then
-  pass=$((pass+1)); echo "ok prebuilt ineligible surface (decl) source-only honest fail"
-else fail=$((fail+1)); echo "FAIL prebuilt ineligible rc=$rc"; fi
+set +e; (cd "$TMP/reg/badlib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/badlib.out" 2>/dev/null); rc=$?; set -e
+if [ "$rc" = 0 ] && test -f "$TMP/reg/registry/badlib/1.0.0/src/lib.prr" \
+   && test -f "$TMP/reg/registry/badlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
+   && grep -q 'note: prebuilt skipped badlib 1.0.0 (wasm32, ineligible for this target)' "$TMP/reg/badlib.out"; then
+  pass=$((pass+1)); echo "ok prebuilt decl surface native artifact + subset skip notes"
+else fail=$((fail+1)); echo "FAIL prebuilt decl rc=$rc"; cat "$TMP/reg/badlib.out" 2>/dev/null; fi
 # ---- binary Phase B: own ET_REL linker, generics/struct/enum/
 # trait prebuilt, lockfile pin + artifact signature, HTTP prebuilt ----
 mkdir -p "$TMP/reg/geolib/src" "$TMP/reg/gapp/src"
@@ -840,7 +841,7 @@ if (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" a
    && grep -q '^prebuilt_abi = "1"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q '^prebuilt_checksum = "sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q '^prebuilt_signature = "hmac-sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
-   && grep -q '^prebuilt_compiler = "0.12.0-dev"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_compiler = "0.12.0"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q "$(sha256sum "$GEOLIB" | cut -d' ' -f1)" "$TMP/reg/gapp/pirbaba.lock" \
    && (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
   set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e
@@ -1096,13 +1097,63 @@ mkdir -p "$TMP/reg/skiplib/src"
 printf '[package]\nname = "skiplib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/skiplib/pirbaba.toml"
 printf 'fn greet(s: &str) -> i64 { return s.len(); }\nfn half(x: f64) -> f64 { return x / 2.0; }\n' > "$TMP/reg/skiplib/src/lib.prr"
 if (cd "$TMP/reg/skiplib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/skip.out") \
-   && grep -q 'note: prebuilt skipped skiplib 1.0.0 (wasm32, subset-ineligible)' "$TMP/reg/skip.out" \
-   && grep -q 'note: prebuilt skipped skiplib 1.0.0 (aarch64-linux, subset-ineligible)' "$TMP/reg/skip.out" \
+   && grep -q 'note: prebuilt skipped skiplib 1.0.0 (wasm32, ineligible for this target)' "$TMP/reg/skip.out" \
+   && grep -q 'note: prebuilt skipped skiplib 1.0.0 (aarch64-linux, ineligible for this target)' "$TMP/reg/skip.out" \
    && test -f "$TMP/reg/registry/skiplib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
    && test ! -f "$TMP/reg/registry/skiplib/1.0.0/prebuilt/wasm32-abi1.prlib" \
    && test ! -f "$TMP/reg/registry/skiplib/1.0.0/prebuilt/aarch64-linux-abi1.prlib"; then
   pass=$((pass+1)); echo "ok subset-ineligible publish native only with honest skip notes"
 else fail=$((fail+1)); echo "FAIL subset skip"; cat "$TMP/reg/skip.out" 2>/dev/null; fi
+# subset-only package (extern block): native skipped, windows
+# artifact published, publish still succeeds (gui_win32 shape)
+mkdir -p "$TMP/reg/winlib/src"
+printf '[package]\nname = "winlib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/winlib/pirbaba.toml"
+printf 'extern "kernel32.dll" { fn GetTickCount() -> i64; }\nfn win_answer() -> i64 { return 42; }\n' > "$TMP/reg/winlib/src/lib.prr"
+if (cd "$TMP/reg/winlib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/winlib.out" 2>/dev/null) \
+   && grep -q 'note: prebuilt skipped winlib 1.0.0 (x86_64-linux-elf, ineligible for this target)' "$TMP/reg/winlib.out" \
+   && test -f "$TMP/reg/registry/winlib/1.0.0/prebuilt/x86_64-windows-abi1.prlib" \
+   && test ! -f "$TMP/reg/registry/winlib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib"; then
+  pass=$((pass+1)); echo "ok subset-only prebuilt publish windows artifact, native skipped rc 0"
+else fail=$((fail+1)); echo "FAIL subset-only winlib"; cat "$TMP/reg/winlib.out" 2>/dev/null; fi
+# big library: >256KiB source + >512 concrete fns prebuilt
+# publish/consumer/no-rebuild (gui-sized; was segfault 139)
+mkdir -p "$TMP/reg/hugelib/src" "$TMP/reg/hugeapp/src"
+printf '[package]\nname = "hugelib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/hugelib/pirbaba.toml"
+{ printf '//'; head -c 300000 /dev/zero | tr '\0' 'x'; printf '\n'
+  i=0; while [ $i -lt 600 ]; do
+    printf 'fn huge_f%s() -> i64 { return %s; }\n' "$i" "$((i % 100))"
+    i=$((i+1))
+  done
+  printf 'fn huge_answer() -> i64 { return 42; }\n'
+} > "$TMP/reg/hugelib/src/lib.prr"
+printf '[package]\nname = "hugeapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "hugeapp"\n' > "$TMP/reg/hugeapp/pirbaba.toml"
+printf 'use hugelib;\nfn main() -> i64 { return huge_answer() + huge_f0(); }\n' > "$TMP/reg/hugeapp/src/main.prr"
+if (cd "$TMP/reg/hugelib" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >/dev/null 2>&1) \
+   && test -f "$TMP/reg/registry/hugelib/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
+   && (cd "$TMP/reg/hugeapp" && "$TMP/pirbaba" add hugelib --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/hugeapp" && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/hugeapp/hugeapp"; rc=$?; set -e
+  printf 'fn broken( {\n' > "$TMP/reg/hugeapp/vendor/hugelib/src/lib.prr"
+  if [ "$rc" = 42 ] && (cd "$TMP/reg/hugeapp" && rm -f hugeapp && "$TMP/pirbaba" build >/dev/null); then
+    set +e; "$TMP/reg/hugeapp/hugeapp"; rc=$?; set -e
+  else rc=1; fi
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok hugelib >256KiB +600fn prebuilt publish/consumer/no-rebuild exit 42"
+  else fail=$((fail+1)); echo "FAIL hugelib exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL hugelib publish/add/build"; fi
+# tampered unsigned registry content: first add must reject
+# against the published checksum stamp (was rc 0)
+mkdir -p "$TMP/reg/cklib/src" "$TMP/reg/ckapp/src"
+printf '[package]\nname = "cklib"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/cklib/pirbaba.toml"
+printf 'fn ck_answer() -> i64 { return 42; }\n' > "$TMP/reg/cklib/src/lib.prr"
+printf '[package]\nname = "ckapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "ckapp"\n' > "$TMP/reg/ckapp/pirbaba.toml"
+printf 'use cklib;\nfn main() -> i64 { return ck_answer(); }\n' > "$TMP/reg/ckapp/src/main.prr"
+(cd "$TMP/reg/cklib" && "$TMP/pirbaba" publish --registry ../registry >/dev/null)
+printf 'fn ck_answer() -> i64 { return 7; }\n' > "$TMP/reg/registry/cklib/1.0.0/src/lib.prr"
+set +e; (cd "$TMP/reg/ckapp" && "$TMP/pirbaba" add cklib --registry ../registry >"$TMP/reg/ck.out" 2>&1); rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'checksum mismatch' "$TMP/reg/ck.out"; then
+  pass=$((pass+1)); echo "ok tampered unsigned registry first add rejected (checksum stamp)"
+else fail=$((fail+1)); echo "FAIL tampered first add rc=$rc"; cat "$TMP/reg/ck.out" 2>/dev/null; fi
+printf 'fn ck_answer() -> i64 { return 42; }\n' > "$TMP/reg/registry/cklib/1.0.0/src/lib.prr"
 # HTTP registry prebuilt: signed publish, add/build, add-to-existing
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/reg/hgeolib/src" "$TMP/reg/hgapp/src" "$TMP/reg/hmath/src" "$TMP/reg/hmapp/src"
