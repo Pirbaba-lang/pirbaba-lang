@@ -1,0 +1,13 @@
+// SIMD memchr banglish.
+byabohar std;
+kaj mul() -> songkhya {
+  dhoro bodlano s: nijlekha = nijlekha_notun();
+  dhoro a: bul = lekha_jog(&bodlano s, "0123456789abcdef0123456789abcdefXYZ");
+  jodi memchr_nijlekha(&s, 88) != 32 { ferot 1; }
+  jodi memchr_nijlekha_theke(&s, 48, 1) != 16 { ferot 2; }
+  jodi memchr_lekha("hello", 122) != 0 - 1 { ferot 3; }
+  onirapod {
+    jodi simd_memchr(lekha_thikana("abc"), 3, 99, 0) != 2 { ferot 4; }
+  }
+  ferot 42;
+}

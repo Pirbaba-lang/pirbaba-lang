@@ -895,28 +895,11 @@ kaj sigpipe_upekkha() -> bul { ferot signal_upekkha(13); }
 }
 কাজ সিগপাইপ_উপেক্ষা() -> বুল { ফেরত সিগন্যাল_উপেক্ষা(১৩); }
 
-// ---- R13: memchr byte scan ----
-// Word-at-a-time: one 8-byte load, bytes extracted with shifts.
-// Not SIMD (no byte-compare/shuffle in the language yet) and not
-// SWAR haszero (checked arithmetic would trap on the subtraction).
+// ---- R13: memchr byte scan (SIMD) ----
+// SSE2 pcmpeqb/pmovmskb intrinsic, 32 bytes per iteration.
+// Loads never cross len; scalar tail. See LANGUAGE.md.
 unsafe fn fs_i_memchr(ptr: i64, len: i64, byte: i64, from: i64) -> i64 {
-  let b: i64 = byte & 255;
-  let mut i: i64 = from;
-  if i < 0 { i = 0; }
-  while i + 8 <= len {
-    let w: i64 = load64(ptr, i);
-    let mut k: i64 = 0;
-    while k < 8 {
-      if ((w >> (k * 8)) & 255) == b { return i + k; }
-      k = k + 1;
-    }
-    i = i + 8;
-  }
-  while i < len {
-    if load8(ptr, i) == b { return i; }
-    i = i + 1;
-  }
-  return 0 - 1;
+  return memchr_simd(ptr, len, byte, from);
 }
 fn memchr_str(text: &str, byte: i64) -> i64 {
   unsafe { return fs_i_memchr(str_ptr(text), text.len(), byte, 0); }

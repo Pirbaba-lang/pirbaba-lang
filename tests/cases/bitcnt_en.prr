@@ -1,0 +1,9 @@
+fn main() -> i64 {
+  if tzcnt(0) != 64 { return 1; }
+  if tzcnt(1) != 0 { return 2; }
+  if tzcnt(40) != 3 { return 3; }
+  if popcnt(0) != 0 { return 4; }
+  if popcnt(255) != 8 { return 5; }
+  if popcnt(0 - 1) != 64 { return 6; }
+  return 42;
+}
