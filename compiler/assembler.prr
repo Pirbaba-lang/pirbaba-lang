@@ -282,6 +282,28 @@ unsafe fn a_numlab_addr(g: i64, digit: i64) -> i64 {
   if load64(g, 154) == 1 { return load64(g, 166) + best; }
   return load64(g, 167) + best;
 }
+unsafe fn a_numlab_back_addr(g: i64, digit: i64) -> i64 {
+  let mut best: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < load64(g, 169) {
+    let e: i64 = load64(g, 168) + i * 24;
+    if load64(e, 0) == digit {
+      if load64(e, 1) == load64(g, 154) {
+        if load64(e, 2) <= a_sec_off(g) {
+          if load64(e, 2) > best { best = load64(e, 2); }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  if best < 0 {
+    if load64(g, 153) == 2 { asm_die(g); }
+    return 0;
+  }
+  if load64(g, 154) == 0 { return load64(g, 165) + best; }
+  if load64(g, 154) == 1 { return load64(g, 166) + best; }
+  return load64(g, 167) + best;
+}
 unsafe fn a_parse_num(g: i64) -> i64 {
   a_skip_ws(g);
   let mut neg: i64 = 0;
@@ -488,6 +510,20 @@ unsafe fn a_operand(g: i64, ob: i64) -> i64 {
   }
   if c >= 48 {
     if c <= 57 {
+      if a_ch(g, start + 1) == 98 {
+        let d: i64 = a_ch(g, start + 2);
+        let mut sep: i64 = 0;
+        if d == 10 { sep = 1; }
+        if d == 59 { sep = 1; }
+        if d == 32 { sep = 1; }
+        if d == 0 { sep = 1; }
+        if sep == 1 {
+          store64(g, ob + 0, 6);
+          store64(g, ob + 8, c - 48);
+          store64(g, 152, start + 2);
+          return 0;
+        }
+      }
       if a_ch(g, start + 1) == 102 {
         let d: i64 = a_ch(g, start + 2);
         let mut sep: i64 = 0;
@@ -713,6 +749,7 @@ unsafe fn a_cc(g: i64, off: i64, ln: i64) -> i64 {
 unsafe fn a_target(g: i64, ob: i64) -> i64 {
   if load64(g, ob + 0) == 4 { return a_label_addr(g, load64(g, ob + 9), load64(g, ob + 10)); }
   if load64(g, ob + 0) == 5 { return a_numlab_addr(g, load64(g, ob + 8)); }
+  if load64(g, ob + 0) == 6 { return a_numlab_back_addr(g, load64(g, ob + 8)); }
   asm_die(g);
   return 0;
 }
@@ -875,6 +912,21 @@ unsafe fn a_instr(g: i64, moff: i64, mln: i64) -> i64 {
   if mkey == 608885781640279651 { a_emit(g, 242); a_enc(g, 0, 15, 90, load64(g, 221), 200); return 0; }
   if mkey == 608885846064789091 { a_emit(g, 243); a_enc(g, 0, 15, 90, load64(g, 221), 200); return 0; }
   if a_eq(g, moff, mln, str_ptr("cvtsi2ss")) == 1 { a_emit(g, 243); a_enc(g, 1, 15, 42, load64(g, 221), 200); return 0; }
+  // SIMD memchr (SSE2): movd/punpck*/pcmpeqb/pmovmskb/bsf
+  if a_eq(g, moff, mln, str_ptr("movd")) == 1 {
+    a_emit(g, 102);
+    if load64(g, 222) == 16 { a_enc(g, 0, 15, 110, load64(g, 221), 200); return 0; }
+    a_enc(g, 0, 15, 126, load64(g, 201), 220); return 0;
+  }
+  if a_eq(g, moff, mln, str_ptr("punpcklbw")) == 1 { a_emit(g, 102); a_enc(g, 0, 15, 96, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("punpcklwd")) == 1 { a_emit(g, 102); a_enc(g, 0, 15, 97, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("punpckldq")) == 1 { a_emit(g, 102); a_enc(g, 0, 15, 98, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("punpcklqdq")) == 1 { a_emit(g, 102); a_enc(g, 0, 15, 108, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("pcmpeqb")) == 1 { a_emit(g, 102); a_enc(g, 0, 15, 116, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("pmovmskb")) == 1 { a_emit(g, 102); a_enc(g, 0, 15, 215, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("bsf")) == 1 { a_enc(g, 0, 15, 188, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("tzcnt")) == 1 { a_emit(g, 243); a_enc(g, 1, 15, 188, load64(g, 221), 200); return 0; }
+  if a_eq(g, moff, mln, str_ptr("popcnt")) == 1 { a_emit(g, 243); a_enc(g, 1, 15, 184, load64(g, 221), 200); return 0; }
   if mkey == 360288401571996769 { a_emit(g, 102); a_enc(g, 0, 15, 88, load64(g, 221), 200); return 0; }
   if mkey == 360288401571870067 { a_emit(g, 102); a_enc(g, 0, 15, 92, load64(g, 221), 200); return 0; }
   if mkey == 360288401572525421 { a_emit(g, 102); a_enc(g, 0, 15, 89, load64(g, 221), 200); return 0; }

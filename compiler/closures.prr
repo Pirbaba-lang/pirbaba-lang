@@ -2716,6 +2716,11 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("wrapping_neg"), str_ptr("morano_rinattok"), str_ptr("মোড়ানো_ঋণাত্মক")) == 1 { return 77; }
   // CL25: drop_in_place::<T>(ptr) unsafe intrinsic (element drop).
   if kw_is(g, off, ln, str_ptr("drop_in_place"), str_ptr("jaygay_fele_dao"), str_ptr("জায়গায়_ফেলে_দাও")) == 1 { return 78; }
+  // SIMD memchr: memchr_simd(ptr,len,byte,from) unsafe SSE2 scan.
+  if kw_is(g, off, ln, str_ptr("memchr_simd"), str_ptr("simd_memchr"), str_ptr("সিমড_মেমচর")) == 1 { return 79; }
+  // R32: tzcnt/popcnt bit builtins (safe, pure).
+  if kw_is(g, off, ln, str_ptr("tzcnt"), str_ptr("pichoner_shunno"), str_ptr("পেছনের_শূন্য")) == 1 { return 80; }
+  if kw_is(g, off, ln, str_ptr("popcnt"), str_ptr("bit_gonona"), str_ptr("বিট_গণনা")) == 1 { return 81; }
   return 0;
 }
 // generated-only capture builtins (ids 46..50). Only the
@@ -3315,8 +3320,52 @@ unsafe fn parse_drop_in_place_builtin(g: i64) -> i64 {
   iv_kill_all(g);
   return 0;
 }
+// memchr_simd(ptr, len, byte, from) -> i64 (unsafe): SSE2
+// pcmpeqb/pmovmskb scan, 32 bytes per iteration (2x16B unroll),
+// 16B step, scalar tail. Returns first index >= max(from,0)
+// with byte (low 8 bits), or -1. Caller guarantees ptr[0..len]
+// readable; loads never cross len (full chunks only).
+unsafe fn parse_memchr_simd_builtin(g: i64) -> i64 {
+  if load64(g, 64) == 0 { die_kind(g, 6); }
+  expect_c(g, 40);
+  let mut k: i64 = 0;
+  while k < 4 {
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    if k < 3 { expect_c(g, 44); }
+    k = k + 1;
+  }
+  expect_c(g, 41);
+  es(g, str_ptr(" pop %r9\n pop %rdx\n pop %rcx\n pop %rsi\n mov %r9,%r8\n cmp $0,%r8\n jge 1f\n xor %r8,%r8\n1: and $255,%rdx\n mov %rdx,%r9\n movd %edx,%xmm0\n punpcklbw %xmm0,%xmm0\n punpcklwd %xmm0,%xmm0\n punpckldq %xmm0,%xmm0\n punpcklqdq %xmm0,%xmm0\n2: mov %r8,%rax\n add $32,%rax\n cmp %rcx,%rax\n ja 3f\n movdqu (%rsi,%r8),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n movdqu 16(%rsi,%r8),%xmm2\n pcmpeqb %xmm0,%xmm2\n pmovmskb %xmm2,%edx\n mov %eax,%r11d\n or %edx,%eax\n jne 4f\n add $32,%r8\n jmp 2b\n4: test %r11d,%r11d\n je 5f\n bsf %r11d,%eax\n add %r8,%rax\n jmp 9f\n5: bsf %edx,%eax\n lea 16(%r8,%rax),%rax\n jmp 9f\n3: mov %r8,%rax\n add $16,%rax\n cmp %rcx,%rax\n ja 6f\n movdqu (%rsi,%r8),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n test %eax,%eax\n je 7f\n bsf %eax,%eax\n add %r8,%rax\n jmp 9f\n7: add $16,%r8\n6: cmp %rcx,%r8\n jae 8f\n movzbq (%rsi,%r8),%rax\n cmp %r9,%rax\n je 1f\n inc %r8\n jmp 6b\n1: mov %r8,%rax\n jmp 9f\n8: mov $-1,%rax\n9:\n"));
+  store64(g, 63, 1);
+  store64(g, 66, 0 - 1);
+  store64(g, 140, 0);
+  store64(g, 141, 0);
+  iv_kill_all(g);
+  return 0;
+}
+
+// tzcnt(x)/popcnt(x) -> i64: hardware bit count; tzcnt(0)=64.
+unsafe fn parse_bitcnt_builtin(g: i64, which: i64) -> i64 {
+  expect_c(g, 40);
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 1 { die_kind(g, 1); }
+  expect_c(g, 41);
+  if which == 0 { es(g, str_ptr(" tzcnt %rax,%rax\n")); }
+  if which == 1 { es(g, str_ptr(" popcnt %rax,%rax\n")); }
+  store64(g, 63, 1);
+  store64(g, 66, 0 - 1);
+  store64(g, 140, 0);
+  store64(g, 141, 0);
+  iv_kill_all(g);
+  return 0;
+}
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 78 { return parse_drop_in_place_builtin(g); }
+  if id == 79 { return parse_memchr_simd_builtin(g); }
+  if id == 80 { return parse_bitcnt_builtin(g, 0); }
+  if id == 81 { return parse_bitcnt_builtin(g, 1); }
   if id >= 74 { if id <= 77 { return parse_wrapping_builtin(g, id); } }
   if id == 63 { return parse_string_slice_builtin(g); }
   if id == 61 { return parse_byte64_builtin(g, 0); }

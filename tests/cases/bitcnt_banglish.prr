@@ -1,0 +1,6 @@
+kaj mul() -> songkhya {
+  jodi pichoner_shunno(0) != 64 { ferot 1; }
+  jodi pichoner_shunno(40) != 3 { ferot 2; }
+  jodi bit_gonona(255) != 8 { ferot 3; }
+  ferot 42;
+}

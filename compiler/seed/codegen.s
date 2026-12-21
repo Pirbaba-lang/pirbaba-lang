@@ -1200,6 +1200,61 @@ wrap_neg:
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     call clear_const; leave; add $16,%rsp; ret
 
+do_tzcnt: # kw131 tzcnt(x)->i64; name on stack
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    mov fdest(%rip),%rax; mov %rax,-48(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    mov 8(%rbp),%rax; add %rax,pos(%rip)
+    movq $0,hint_kind(%rip)
+    mov $40,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    mov $41,%rdi; call expectc
+    lea s_tzcnt(%rip),%rsi; call emits
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+    movq $0,expr_flags(%rip); movq $0,lang_lit(%rip)
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    call clear_const; leave; add $16,%rsp; ret
+do_popcnt: # kw132 popcnt(x)->i64; name on stack
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    mov fdest(%rip),%rax; mov %rax,-48(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    mov 8(%rbp),%rax; add %rax,pos(%rip)
+    movq $0,hint_kind(%rip)
+    mov $40,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    mov $41,%rdi; call expectc
+    lea s_popcnt(%rip),%rsi; call emits
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+    movq $0,expr_flags(%rip); movq $0,lang_lit(%rip)
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    call clear_const; leave; add $16,%rsp; ret
+
+do_memchr_simd: # kw130 memchr_simd(ptr,len,byte,from)->i64 unsafe SSE2; name on stack
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    mov fdest(%rip),%rax; mov %rax,-48(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    mov 8(%rbp),%rax; add %rax,pos(%rip)
+    movq $0,hint_kind(%rip)
+    mov $40,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    lea s_wrap_push(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    lea s_wrap_push(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    lea s_wrap_push(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    lea s_wrap_push(%rip),%rsi; call emits
+    mov $41,%rdi; call expectc
+    lea s_memchr_simd(%rip),%rsi; call emits
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+    movq $0,expr_flags(%rip); movq $0,lang_lit(%rip)
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    call chk_invalidate; call clear_const
+    leave; add $16,%rsp; ret
 do_drop_in_place: # kw129 drop_in_place::<T>(ptr:i64)->i64 unsafe; name on stack
     push %rbp; mov %rsp,%rbp; sub $80,%rsp
     cmpq $0,unsafe_depth(%rip); je die_unsafe

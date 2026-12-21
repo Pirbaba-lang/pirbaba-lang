@@ -202,6 +202,9 @@ s_wrap_add: .asciz " pop %rcx\n add %rcx,%rax\n"
 s_wrap_sub: .asciz " pop %rcx\n sub %rax,%rcx\n mov %rcx,%rax\n"
 s_wrap_mul: .asciz " pop %rcx\n imul %rcx,%rax\n"
 s_wrap_neg: .asciz " neg %rax\n"
+s_tzcnt: .asciz " tzcnt %rax,%rax\n"
+s_popcnt: .asciz " popcnt %rax,%rax\n"
+s_memchr_simd: .asciz " pop %r9\n pop %rdx\n pop %rcx\n pop %rsi\n mov %r9,%r8\n cmp $0,%r8\n jge 1f\n xor %r8,%r8\n1: and $255,%rdx\n mov %rdx,%r9\n movd %edx,%xmm0\n punpcklbw %xmm0,%xmm0\n punpcklwd %xmm0,%xmm0\n punpckldq %xmm0,%xmm0\n punpcklqdq %xmm0,%xmm0\n2: mov %r8,%rax\n add $32,%rax\n cmp %rcx,%rax\n ja 3f\n movdqu (%rsi,%r8),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n movdqu 16(%rsi,%r8),%xmm2\n pcmpeqb %xmm0,%xmm2\n pmovmskb %xmm2,%edx\n mov %eax,%r11d\n or %edx,%eax\n jne 4f\n add $32,%r8\n jmp 2b\n4: test %r11d,%r11d\n je 5f\n bsf %r11d,%eax\n add %r8,%rax\n jmp 9f\n5: bsf %edx,%eax\n lea 16(%r8,%rax),%rax\n jmp 9f\n3: mov %r8,%rax\n add $16,%rax\n cmp %rcx,%rax\n ja 6f\n movdqu (%rsi,%r8),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n test %eax,%eax\n je 7f\n bsf %eax,%eax\n add %r8,%rax\n jmp 9f\n7: add $16,%r8\n6: cmp %rcx,%r8\n jae 8f\n movzbq (%rsi,%r8),%rax\n cmp %r9,%rax\n je 1f\n inc %r8\n jmp 6b\n1: mov %r8,%rax\n jmp 9f\n8: mov $-1,%rax\n9:\n"
 s_cl25_vec_push: .asciz " push %rbx\n push %r12\n push %r13\n push %rdi\n"
 s_cl25_map_push: .asciz " push %rbx\n push %r12\n push %r13\n push %r14\n push %rdi\n sub $8,%rsp\n"
 s_cl25_lea_minus_rcx: .asciz " lea -"
@@ -1068,6 +1071,15 @@ kw128_2: .byte 224,166,174,224,167,139,224,166,161,224,166,188,224,166,190,224,1
 kw129_0: .byte 100,114,111,112,95,105,110,95,112,108,97,99,101
 kw129_1: .byte 106,97,121,103,97,121,95,102,101,108,101,95,100,97,111
 kw129_2: .byte 224,166,156,224,166,190,224,166,175,224,166,188,224,166,151,224,166,190,224,166,175,224,166,188,95,224,166,171,224,167,135,224,166,178,224,167,135,95,224,166,166,224,166,190,224,166,147
+kw130_0: .byte 109,101,109,99,104,114,95,115,105,109,100
+kw130_1: .byte 115,105,109,100,95,109,101,109,99,104,114
+kw130_2: .byte 224,166,184,224,166,191,224,166,174,224,166,161,95,224,166,174,224,167,135,224,166,174,224,166,154,224,166,176
+kw131_0: .byte 116,122,99,110,116
+kw131_1: .byte 112,105,99,104,111,110,101,114,95,115,104,117,110,110,111
+kw131_2: .byte 224,166,170,224,167,135,224,166,155,224,166,168,224,167,135,224,166,176,95,224,166,182,224,167,130,224,166,168,224,167,141,224,166,175
+kw132_0: .byte 112,111,112,99,110,116
+kw132_1: .byte 98,105,116,95,103,111,110,111,110,97
+kw132_2: .byte 224,166,172,224,166,191,224,166,159,95,224,166,151,224,166,163,224,166,168,224,166,190
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1456,6 +1468,15 @@ kwtab:
  .quad kw129_0,13,129
  .quad kw129_1,15,129
  .quad kw129_2,47,129
+ .quad kw130_0,11,130
+ .quad kw130_1,11,130
+ .quad kw130_2,28,130
+ .quad kw131_0,5,131
+ .quad kw131_1,15,131
+ .quad kw131_2,34,131
+ .quad kw132_0,6,132
+ .quad kw132_1,10,132
+ .quad kw132_2,22,132
 kwtab_end:
     .bss
 pos: .quad 0; endp: .quad 0; outfd: .quad 0; outpos: .quad 0

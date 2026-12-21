@@ -1368,3 +1368,10 @@ literal-to-slot store fix 5da9b084, version bump): full suite
 1415/1415, stage2==stage3 asm+ELF byte-identical in suite. No
 new bench run for the bump; numbers above stand, per-bench
 <=1.00 still NOT reliably proven.
+
+SIMD memchr (dogfood speed, post-0.12 tree): 16MiB buffer,
+needle at last byte, 200 reps (3.2GiB scanned), same binary
+A/B vs the old word-extract loop (load64_byte corrected):
+SIMD user 0.125s vs old 5.0s, about 40x. VM noise large;
+single-machine indicative, not a parity claim vs libc/rg
+(AVX2 memchr and regex-engine costs remain).

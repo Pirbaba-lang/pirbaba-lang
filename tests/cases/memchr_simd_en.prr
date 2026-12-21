@@ -1,0 +1,19 @@
+// SIMD memchr intrinsic + std memchr boundary cases.
+use std;
+fn main() -> i64 {
+  let mut s: String = string_new();
+  let a: bool = string_push_str(&mut s, "0123456789abcdef0123456789abcdefXYZ");
+  if memchr_string(&s, 88) != 32 { return 1; }
+  if memchr_string(&s, 48) != 0 { return 2; }
+  if memchr_string_from(&s, 48, 1) != 16 { return 3; }
+  if memchr_string(&s, 113) != 0 - 1 { return 4; }
+  if memchr_str("hello", 108) != 2 { return 5; }
+  if memchr_str("", 108) != 0 - 1 { return 6; }
+  if memchr_string_from(&s, 90, 0 - 5) != 34 { return 7; }
+  if memchr_string_from(&s, 88, 33) != 0 - 1 { return 8; }
+  unsafe {
+    if memchr_simd(str_ptr("abc"), 3, 99, 0) != 2 { return 9; }
+    if memchr_simd(str_ptr("0123456789abcdefg"), 17, 103, 0) != 16 { return 10; }
+  }
+  return 42;
+}

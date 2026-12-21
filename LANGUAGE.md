@@ -258,7 +258,14 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `addpd/subpd/mulpd/divpd` for f64x2, `movdqu` load/store;
  i64x4 multiply is scalar lane `imul` with overflow trap
  (SSE2 has no 64-bit lane multiply). No SIMD comparisons,
- shuffle or horizontal ops. Limits: no `&i8`/`&char`/`&f32`
+ shuffle or horizontal ops. Byte scan intrinsic (unsafe):
+ `memchr_simd(ptr, len, byte, from)` / `simd_memchr(...)` /
+ `সিমড_মেমচর(...)` -> first index >= max(from,0) equal to
+ byte&255, or -1; SSE2 `pcmpeqb`/`pmovmskb`, 32 bytes per
+ iteration, loads never cross len. std `memchr_*` uses it.
+ Bit-count builtins (safe): `tzcnt(x)`/`pichoner_shunno(x)`/
+ `পেছনের_শূন্য(x)` -> trailing zero bits (64 for 0);
+ `popcnt(x)`/`bit_gonona(x)`/`বিট_গণনা(x)` -> set-bit count. Limits: no `&i8`/`&char`/`&f32`
  references yet (raw pointers to them work), no generic
  element type inside tuple/slice (`(T, bool)`, `&[T]` in a
  generic fn), no subslice syntax, tuple/slice/SIMD are
