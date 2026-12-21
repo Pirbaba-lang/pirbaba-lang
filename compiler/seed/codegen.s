@@ -1911,6 +1911,7 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     cmpq $54,-8(%rbp); je bi_fence
     cmpq $45,-8(%rbp); je bi_preserve
     cmpq $52,-8(%rbp); je bi_preserve
+    cmpq $133,-8(%rbp); je bi_preserve
     cmpq $108,-8(%rbp); je bi_preserve
     cmpq $111,-8(%rbp); je bi_preserve
     cmpq $115,-8(%rbp); jb 203f; cmpq $124,-8(%rbp); jbe bi_preserve
@@ -1941,7 +1942,8 @@ bi_preserve:
 14: cmpq $47,-8(%rbp); je 11f; cmpq $48,-8(%rbp); je 11f
     cmpq $50,-8(%rbp); je 11f; cmpq $56,-8(%rbp); je 11f
     cmpq $111,-8(%rbp); jne 141f; movq $4,-16(%rbp); jmp 2f
-141: cmpq $46,-8(%rbp); je bi_direct; cmpq $52,-8(%rbp); je 2f; cmpq $108,-8(%rbp); je 11f
+141: cmpq $133,-8(%rbp); jne 142f; movq $1,-16(%rbp); jmp 2f
+142: cmpq $46,-8(%rbp); je bi_direct; cmpq $52,-8(%rbp); je 2f; cmpq $108,-8(%rbp); je 11f
     cmpq $112,-8(%rbp); je 2f
     cmpq $113,-8(%rbp); jne 15f; movq $3,-16(%rbp); jmp 2f
 15: cmpq $38,-8(%rbp); je 11f
@@ -2276,7 +2278,11 @@ bi_tail_idx:
 75: lea s_bi_atomic_store(%rip),%rsi; call emits; jmp 9f
 76: cmpq $48,-8(%rbp); jne 77f; lea s_bi_atomic_add(%rip),%rsi; call emits; jmp 9f
 77: cmpq $49,-8(%rbp); jne 78f; lea s_bi_atomic_cas(%rip),%rsi; call emits; jmp 9f
-78: cmpq $52,-8(%rbp); jne 79f
+78: cmpq $133,-8(%rbp); jne 781f
+    lea s_bi_call_ptr0_pops(%rip),%rsi; call emits
+    call emit_xmm_spill; lea s_call_rcx(%rip),%rsi; call emits; call emit_xmm_restore
+    jmp bi_restore
+781: cmpq $52,-8(%rbp); jne 79f
     lea s_bi_call_ptr_pops(%rip),%rsi; call emits
     call emit_xmm_spill; lea s_call_rcx(%rip),%rsi; call emits; call emit_xmm_restore
     jmp bi_restore

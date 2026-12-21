@@ -1,0 +1,15 @@
+use std;
+fn main() -> i64 {
+  let mut d: String = string_new();
+  if cwd(&mut d) == false { return 1; }
+  if string_len(&d) < 1 { return 2; }
+  let mut info: FileInfo = file_info_new();
+  match file_info_string(&d, &mut info) { Ok(v) => { } Err(e) => { return 3; } }
+  if file_info_is_dir(&info) == false { return 4; }
+  let mut names: Vec<String> = vec_new::<String>();
+  match dir_list_string(&d, &mut names) { Ok(v) => { if v < 1 { return 5; } } Err(e) => { return 6; } }
+  let s1: bool = env_set("PIRBABA_CL37", "x");
+  let s2: bool = env_remove("PIRBABA_CL37");
+  if env_has("PIRBABA_CL37") { return 7; }
+  return 42;
+}

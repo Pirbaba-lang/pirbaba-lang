@@ -3087,13 +3087,13 @@ unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64 {
 
 // R6: static mut NAME: i64|bool = const-expr; (sthayi bodlano /
 // স্থায়ী বদলানো). Desugars to generated unsafe get/set over a
-// runtime cell (16+idx, max 64 statics), lazily mmap-initialized
+// runtime cell (16+idx, max 512 statics), lazily mmap-initialized
 // with the const value. Reads/writes rewrite to get()/set(..), so
 // access outside unsafe is the normal unsafe diagnostic. The name
 // is reserved after declaration (no shadowing), like const.
 unsafe fn pp_find_static(g: i64, buf: i64, off: i64, len: i64) -> i64 {
   let st: i64 = load64(g, 407);
-  let tab: i64 = st + 3604480;
+  let tab: i64 = st + 3735552;
   let mut i: i64 = 0;
   while i < load64(st, 57) {
     if load64(tab, i * 4 + 1) == len {
@@ -3158,9 +3158,9 @@ unsafe fn pp_static_item(g: i64, buf: i64, i0: i64, end: i64) -> i64 {
   ce_skip(g);
   if load64(st, 24) != semi { pp_die(g, 22); }
   if load64(st, 34) != decl_t { pp_die(g, 22); }
-  if load64(st, 57) >= 64 { pp_die(g, 22); }
+  if load64(st, 57) >= 512 { pp_die(g, 22); }
   let idx: i64 = load64(st, 57);
-  let tab: i64 = st + 3604480;
+  let tab: i64 = st + 3735552;
   store64(tab, idx * 4, pp_arena_put(g, buf, ns, ne - ns));
   store64(tab, idx * 4 + 1, ne - ns);
   store64(tab, idx * 4 + 2, decl_t);

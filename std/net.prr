@@ -1537,6 +1537,12 @@ fn net_system_ca() -> (i64, i64) {
   if l2 > 0 { return (b2, l2); }
   let (b3, l3) = net_read_file("/etc/ssl/cert.pem", 1048576);
   if l3 > 0 { return (b3, l3); }
+  let (b4, l4) = net_read_file("/etc/ssl/certs/ca-bundle.crt", 1048576);
+  if l4 > 0 { return (b4, l4); }
+  let (b5, l5) = net_read_file("/etc/pki/tls/cacert.pem", 1048576);
+  if l5 > 0 { return (b5, l5); }
+  let (b6, l6) = net_read_file("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", 1048576);
+  if l6 > 0 { return (b6, l6); }
   return (0, 0 - 1);
 }
 fn net_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
@@ -3637,6 +3643,288 @@ fn tls_connect_host_ca(client: &mut TlsClient, host: &str,
   let f0: i64 = std_free(ca);
   return ok;
 }
+
+// ---- HTTPS proxy CONNECT (with Basic auth) ----
+// tls_connect_proxy tunnels through an HTTP proxy: TCP to the
+// proxy, CONNECT host:port, optional Proxy-Authorization: Basic
+// base64(auth) where auth is "user:pass" (empty = no auth), then
+// the verified TLS handshake over the tunnel with SNI = host.
+// The proxy response head is read byte-by-byte so no tunnel
+// bytes are over-read. Only status 200 is accepted (407 = fail;
+// credentials are sent preemptively when given).
+fn net_b64_push(out: &mut String, data: &str) -> bool {
+  let alpha: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let mut i: i64 = 0;
+  while i < data.len() {
+    let mut b0: i64 = 0; let mut b1: i64 = 0; let mut b2: i64 = 0;
+    unsafe { b0 = load8(str_ptr(data), i); }
+    if i + 1 < data.len() { unsafe { b1 = load8(str_ptr(data), i + 1); } }
+    if i + 2 < data.len() { unsafe { b2 = load8(str_ptr(data), i + 2); } }
+    let v: i64 = b0 * 65536 + b1 * 256 + b2;
+    let idx: [i64; 4] = [v / 262144 % 64, v / 4096 % 64, v / 64 % 64, v % 64];
+    let mut k: i64 = 0;
+    while k < 4 {
+      let mut ch: i64 = 61;
+      if i + k < data.len() + 1 {
+        if k < 2 { unsafe { ch = load8(str_ptr(alpha), idx[k]); } }
+        if k >= 2 {
+          if i + k - 1 < data.len() { unsafe { ch = load8(str_ptr(alpha), idx[k]); } }
+        }
+      }
+      if string_push_byte(out, ch) == false { return false; }
+      k = k + 1;
+    }
+    i = i + 3;
+  }
+  return true;
+}
+fn net_proxy_fd_send(fd: i64, data: &String) -> bool {
+  let (buf, len) = net_string_buf(data);
+  if buf == 0 { return false; }
+  unsafe {
+    let mut sent: i64 = 0;
+    while sent < len {
+      let mut n: i64 = syscall6(44, fd, buf + sent, len - sent, 16384, 0, 0);
+      while n == 0 - 4 { n = syscall6(44, fd, buf + sent, len - sent, 16384, 0, 0); }
+      if n <= 0 { let f: i64 = std_free(buf); return false; }
+      sent = sent + n;
+    }
+    let f: i64 = std_free(buf);
+    return true;
+  }
+}
+
+// /etc/hosts lookup (proxy hosts often only exist there).
+// Returns 4 (addr4 set), 6 (addr6 set), or 0.
+fn net_hosts_lookup(name: &str, addr4: &mut Ipv4Addr,
+                    addr6: &mut Ipv6Addr) -> i64 {
+  let (buf, len) = net_read_file("/etc/hosts", 262144);
+  if len < 1 { return 0; }
+  let mut result: i64 = 0;
+  let mut i: i64 = 0;
+  while i < len {
+    // line start..end
+    let mut e: i64 = i;
+    unsafe {
+      while e < len {
+        if load8(buf, e) == 10 { break; }
+        e = e + 1;
+      }
+    }
+    // tokenize: first token addr, rest names; '#' comments
+    let mut pos: i64 = i;
+    let mut tok: i64 = 0;
+    let mut astart: i64 = 0;
+    let mut aend: i64 = 0;
+    let mut matched: bool = false;
+    while pos < e {
+      unsafe {
+        while pos < e {
+          let c: i64 = load8(buf, pos);
+          if c == 32 { pos = pos + 1; }
+          if c == 9 { pos = pos + 1; }
+          if c != 32 {
+            if c != 9 { break; }
+          }
+        }
+      }
+      if pos >= e { break; }
+      let mut c0: i64 = 0;
+      unsafe { c0 = load8(buf, pos); }
+      if c0 == 35 { pos = e; }
+      if c0 != 35 {
+        let tstart: i64 = pos;
+        unsafe {
+          while pos < e {
+            let c: i64 = load8(buf, pos);
+            if c == 32 { break; }
+            if c == 9 { break; }
+            if c == 35 { break; }
+            pos = pos + 1;
+          }
+        }
+        if tok == 0 { astart = tstart; aend = pos; }
+        if tok > 0 {
+          if pos - tstart == name.len() {
+            let mut eq: bool = true;
+            let mut k: i64 = 0;
+            while k < name.len() {
+              unsafe {
+                if load8(buf, tstart + k) != load8(str_ptr(name), k) {
+                  eq = false;
+                }
+              }
+              k = k + 1;
+            }
+            if eq == true { matched = true; }
+          }
+        }
+        tok = tok + 1;
+      }
+    }
+    if matched == true {
+      if aend > astart {
+        let mut astr: String = string_new();
+        let mut k: i64 = astart;
+        while k < aend {
+          unsafe {
+            let c: i64 = load8(buf, k);
+            let p2: bool = string_push_byte(&mut astr, c);
+          }
+          k = k + 1;
+        }
+        if dns_parse_ipv4(string_slice(&astr), addr4) == true {
+          result = 4;
+        }
+        if result == 0 {
+          if ipv6_parse(string_slice(&astr), addr6) == true {
+            result = 6;
+          }
+        }
+        if result != 0 { i = len; }
+      }
+    }
+    i = e + 1;
+  }
+  let f: i64 = std_free(buf);
+  return result;
+}
+fn net_proxy_connect_fd(proxy_host: &str, proxy_port: i64,
+                        host: &str, port: i64, auth: &str) -> i64 {
+  if net_port_ok(proxy_port) == false { return 0 - 1; }
+  if net_port_ok(port) == false { return 0 - 1; }
+  if host.len() == 0 { return 0 - 1; }
+  let mut fd: i64 = 0 - 1;
+  let mut addr6: Ipv6Addr = ipv6_zero();
+  if ipv6_parse(proxy_host, &mut addr6) == true {
+    fd = net_tcp6_connect_fd(&addr6, proxy_port);
+  }
+  if fd < 0 {
+    let mut h4: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+    let mut h6: Ipv6Addr = ipv6_zero();
+    let hk: i64 = net_hosts_lookup(proxy_host, &mut h4, &mut h6);
+    if hk == 4 { fd = net_tcp4_connect_fd(&h4, proxy_port); }
+    if hk == 6 { fd = net_tcp6_connect_fd(&h6, proxy_port); }
+  }
+  if fd < 0 {
+    let mut addr4: Ipv4Addr = ipv4_new(0, 0, 0, 0);
+    let mut have: bool = dns_parse_ipv4(proxy_host, &mut addr4);
+    if have == false {
+      if net_is_localhost(proxy_host) == true {
+        addr4 = ipv4_new(127, 0, 0, 1); have = true;
+      }
+    }
+    if have == false { have = dns_resolve_a(proxy_host, &mut addr4); }
+    if have == true { fd = net_tcp4_connect_fd(&addr4, proxy_port); }
+    if fd < 0 {
+      // IPv6-only proxy host (AAAA)
+      let mut addr6b: Ipv6Addr = ipv6_zero();
+      if dns_resolve_aaaa(proxy_host, &mut addr6b) == true {
+        fd = net_tcp6_connect_fd(&addr6b, proxy_port);
+      }
+    }
+  }
+  if fd < 0 { return 0 - 1; }
+  let mut req: String = string_new();
+  let mut ok: bool = string_push_str(&mut req, "CONNECT ");
+  if ok == true { ok = string_push_str(&mut req, host); }
+  if ok == true { ok = string_push_byte(&mut req, 58); }
+  if ok == true {
+    let mut tmp: String = string_new();
+    let mut x: i64 = port;
+    if x == 0 { ok = string_push_byte(&mut tmp, 48); }
+    while x > 0 {
+      if string_push_byte(&mut tmp, 48 + x % 10) == false { ok = false; }
+      x = x / 10;
+    }
+    let mut j: i64 = string_len(&tmp) - 1;
+    while j >= 0 {
+      match string_byte(&tmp, j) {
+        Some(b) => { if string_push_byte(&mut req, b) == false { ok = false; } },
+        None => { ok = false; }
+      }
+      j = j - 1;
+    }
+  }
+  if ok == true { ok = string_push_str(&mut req, " HTTP/1.1\r\nHost: "); }
+  if ok == true { ok = string_push_str(&mut req, host); }
+  if ok == true { ok = string_push_str(&mut req, "\r\n"); }
+  if auth.len() > 0 {
+    if ok == true { ok = string_push_str(&mut req, "Proxy-Authorization: Basic "); }
+    if ok == true { ok = net_b64_push(&mut req, auth); }
+    if ok == true { ok = string_push_str(&mut req, "\r\n"); }
+  }
+  if ok == true { ok = string_push_str(&mut req, "Proxy-Connection: keep-alive\r\n\r\n"); }
+  if ok == false {
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return 0 - 1;
+  }
+  if net_proxy_fd_send(fd, &req) == false {
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return 0 - 1;
+  }
+  // read head byte-by-byte until CRLFCRLF (cap 16KiB)
+  let buf: i64 = std_alloc(16384);
+  if buf == 0 {
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return 0 - 1;
+  }
+  let mut n: i64 = 0;
+  let mut done: bool = false;
+  while done == false {
+    if n >= 16384 { done = true; }
+    if done == false {
+      unsafe {
+        let mut got: i64 = syscall6(45, fd, buf + n, 1, 0, 0, 0);
+        while got == 0 - 4 { got = syscall6(45, fd, buf + n, 1, 0, 0, 0); }
+        if got <= 0 { done = true; }
+        if got == 1 {
+          n = n + 1;
+          if n >= 4 {
+            if load8(buf, n - 4) == 13 {
+              if load8(buf, n - 3) == 10 {
+                if load8(buf, n - 2) == 13 {
+                  if load8(buf, n - 1) == 10 { done = true; }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // status line: HTTP/1.x 200 ...
+  let mut status: i64 = 0;
+  unsafe {
+    if n >= 12 {
+      if load8(buf, 0) == 72 {
+        status = (load8(buf, 9) - 48) * 100 + (load8(buf, 10) - 48) * 10
+          + (load8(buf, 11) - 48);
+      }
+    }
+  }
+  let f: i64 = std_free(buf);
+  if status != 200 {
+    unsafe { let c: i64 = syscall(3, fd, 0, 0); }
+    return 0 - 1;
+  }
+  return fd;
+}
+fn tls_connect_proxy(client: &mut TlsClient, host: &str, port: i64,
+                     proxy_host: &str, proxy_port: i64,
+                     auth: &str) -> bool {
+  if client.state == 1 { return false; }
+  let (ca, calen) = net_system_ca();
+  if calen < 1 { return false; }
+  let fd: i64 = net_proxy_connect_fd(proxy_host, proxy_port, host, port, auth);
+  if fd < 0 { let f0: i64 = std_free(ca); return false; }
+  unsafe {
+    let ok: bool = net_tls_connect_fd(client, fd, str_ptr(host),
+                                      host.len(), ca, calen);
+    let f1: i64 = std_free(ca);
+    return ok;
+  }
+}
 fn tls_send(client: &TlsClient, data: &str) -> Result<i64, i64> {
   if client.state != 1 { return Err(0 - 1); }
   unsafe {
@@ -4095,6 +4383,14 @@ impl Drop for TlsClient {
   ভুলে_যাও(tmp);
   ফেরত r;
 }
+কাজ টিএলএস_যোগ_প্রক্সি(client: &বদলানো টিএলএস_ক্লায়েন্ট, host: &লেখা, port: সংখ্যা, proxy_host: &লেখা, proxy_port: সংখ্যা, auth: &লেখা) -> বুল {
+  ধরো বদলানো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  ধরো r: বুল = tls_connect_proxy(&বদলানো tmp, host, port, proxy_host, proxy_port, auth);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
 কাজ টিএলএস_পাঠাও(client: &টিএলএস_ক্লায়েন্ট, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
   ধরো tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tls_send(&tmp, data);
@@ -4500,6 +4796,14 @@ kaj tls_jog_host(client: &bodlano tls_klayent, host: &lekha, port: songkhya) -> 
 kaj tls_jog_host_ca(client: &bodlano tls_klayent, host: &lekha, port: songkhya, ca_path: &lekha) -> bul {
   dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
   dhoro r: bul = tls_connect_host_ca(&bodlano tmp, host, port, ca_path);
+  client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
+  client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj tls_jog_proksi(client: &bodlano tls_klayent, host: &lekha, port: songkhya, proxy_host: &lekha, proxy_port: songkhya, auth: &lekha) -> bul {
+  dhoro bodlano tmp: TlsClient = TlsClient { fd: client.fd, state: client.state, ctx: client.ctx, certbuf: client.certbuf, keybuf: client.keybuf };
+  dhoro r: bul = tls_connect_proxy(&bodlano tmp, host, port, proxy_host, proxy_port, auth);
   client.fd = tmp.fd; client.state = tmp.state; client.ctx = tmp.ctx;
   client.certbuf = tmp.certbuf; client.keybuf = tmp.keybuf;
   bhule_jao(tmp);

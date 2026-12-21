@@ -2387,7 +2387,7 @@ parse_atom:
     cmp $21,%rax; je pa_shadow; cmp $22,%rax; je pa_shadow
     cmp $63,%rax; je pa_shadow; cmp $29,%rax; je pa_shadow
     cmp $30,%rax; je pa_shadow
-    cmp $125,%rax; jb pa_noshadow; cmp $132,%rax; jbe pa_shadow
+    cmp $125,%rax; jb pa_noshadow; cmp $133,%rax; jbe pa_shadow
     jmp pa_noshadow
 pa_shadow:
     mov 8(%rsp),%rax; mov (%rsp),%rdx; call findvaridx
@@ -2417,6 +2417,7 @@ pa_no_wrap:
     cmp $130,%rax; je do_memchr_simd
     cmp $131,%rax; je do_tzcnt
     cmp $132,%rax; je do_popcnt
+    cmp $133,%rax; je do_builtin
     cmp $93,%rax; jb pa_no_langb; cmp $99,%rax; jbe do_lang_builtin
 pa_no_langb:
     cmp $63,%rax; je do_await_prefix

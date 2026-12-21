@@ -10,11 +10,13 @@ use fs;
 use regex;
 use thread;
 use net;
+// crypto/ed25519 are opt-in (use crypto; use ed25519;) to keep
+// use std; compile time down.
 use safety;
 use json;
+use env;
 use http;
 use websocket;
-use env;
 use process;
 use sqlite;
 use math;

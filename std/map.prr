@@ -20,12 +20,19 @@ inline fn map_hash(k: i64, cap: i64) -> i64 {
   if h < 0 { h = 0 - h; }
   return h % cap;
 }
+// CL32: bit-preserving word view (cast truncates f64).
+fn map_i_word<T>(x: T) -> i64 {
+  unsafe { let mut p: (T, i64) = (x, 0); return load64(ref_addr(&p), 0); }
+}
+fn map_i_from_word<T>(w: i64) -> T {
+  unsafe { let mut p: (T, i64) = (cast::<T>(0), 0); store64(ref_addr(&p), 0, w); return p.0; }
+}
 inline fn map_get<K, V>(m: &Map<K, V>, k: K) -> Option<V> {
   let cap: i64 = m.cap;
   if cap == 0 { return None; }
   let keys: i64 = m.keys;
   let vals: i64 = m.vals;
-  let kk: i64 = cast::<i64>(k);
+  let kk: i64 = map_i_word(k);
   let mut i: i64 = map_hash(kk, cap);
   let mut tries: i64 = 0;
   unsafe {
@@ -33,7 +40,7 @@ inline fn map_get<K, V>(m: &Map<K, V>, k: K) -> Option<V> {
       let state: i64 = load64(keys, i * 2 + 1);
       if state == 0 { return None; }
       if state == 1 {
-        if load64(keys, i * 2) == kk { return Some(cast::<V>(load64(vals, i))); }
+        if load64(keys, i * 2) == kk { return Some(map_i_from_word::<V>(load64(vals, i))); }
       }
       i = i + 1;
       if i == cap { i = 0; }
@@ -81,8 +88,8 @@ inline fn map_put<K, V>(m: &mut Map<K, V>, k: K, v: V) -> bool {
   let cap: i64 = m.cap;
   let keys: i64 = m.keys;
   let vals: i64 = m.vals;
-  let kk: i64 = cast::<i64>(k);
-  let vv: i64 = cast::<i64>(v);
+  let kk: i64 = map_i_word(k);
+  let vv: i64 = map_i_word(v);
   let mut i: i64 = map_hash(kk, cap);
   let mut tomb: i64 = 0 - 1;
   unsafe {
@@ -122,13 +129,13 @@ unsafe fn map_i_zero_at<V>(ptr: i64) -> i64 {
 fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &mut V) -> bool {
   if m.cap == 0 { if map_grow(m) == false { return false; } }
   if m.n >= m.cap - m.cap / 4 { if map_grow(m) == false { return false; } }
-  let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
+  let mut i: i64 = map_hash(map_i_word(k), m.cap);
   let mut tomb: i64 = 0 - 1;
   unsafe {
     while true {
       let state: i64 = load64(m.keys, i * 2 + 1);
       if state == 1 {
-        if load64(m.keys, i * 2) == cast::<i64>(k) {
+        if load64(m.keys, i * 2) == map_i_word(k) {
           let d: i64 = drop_in_place::<V>(m.vals + i * type_words::<V>() * 8);
           let c: i64 = memcpy(m.vals + i * type_words::<V>() * 8, ref_addr(v), type_words::<V>() * 8);
           let z: i64 = map_i_zero(v);
@@ -139,7 +146,7 @@ fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &mut V) -> bool {
       if state == 0 {
         let mut slot: i64 = i;
         if tomb >= 0 { slot = tomb; }
-        store64(m.keys, slot * 2, cast::<i64>(k));
+        store64(m.keys, slot * 2, map_i_word(k));
         store64(m.keys, slot * 2 + 1, 1);
         let c: i64 = memcpy(m.vals + slot * type_words::<V>() * 8, ref_addr(v), type_words::<V>() * 8);
         let z: i64 = map_i_zero(v);
@@ -154,14 +161,14 @@ fn map_put_ref<K, V>(m: &mut Map<K, V>, k: K, v: &mut V) -> bool {
 }
 fn map_get_ref<K, V>(m: &mut Map<K, V>, k: K, dst: &mut V) -> bool {
   if m.cap == 0 { return false; }
-  let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
+  let mut i: i64 = map_hash(map_i_word(k), m.cap);
   let mut tries: i64 = 0;
   unsafe {
     while tries < m.cap {
       let state: i64 = load64(m.keys, i * 2 + 1);
       if state == 0 { return false; }
       if state == 1 {
-        if load64(m.keys, i * 2) == cast::<i64>(k) {
+        if load64(m.keys, i * 2) == map_i_word(k) {
           let d: i64 = drop_in_place::<V>(ref_addr(dst));
           let c: i64 = memcpy(ref_addr(dst), m.vals + i * type_words::<V>() * 8, type_words::<V>() * 8);
           let z: i64 = map_i_zero_at::<V>(m.vals + i * type_words::<V>() * 8);
@@ -179,14 +186,14 @@ fn map_get_ref<K, V>(m: &mut Map<K, V>, k: K, dst: &mut V) -> bool {
 }
 fn map_remove<K, V>(m: &mut Map<K, V>, k: K) -> bool {
   if m.cap == 0 { return false; }
-  let mut i: i64 = map_hash(cast::<i64>(k), m.cap);
+  let mut i: i64 = map_hash(map_i_word(k), m.cap);
   let mut tries: i64 = 0;
   unsafe {
     while tries < m.cap {
       let state: i64 = load64(m.keys, i * 2 + 1);
       if state == 0 { return false; }
       if state == 1 {
-        if load64(m.keys, i * 2) == cast::<i64>(k) {
+        if load64(m.keys, i * 2) == map_i_word(k) {
           let d: i64 = drop_in_place::<V>(m.vals + i * type_words::<V>() * 8);
           let z: i64 = map_i_zero_at::<V>(m.vals + i * type_words::<V>() * 8);
           store64(m.keys, i * 2 + 1, 2);

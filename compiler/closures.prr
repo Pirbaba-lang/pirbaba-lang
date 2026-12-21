@@ -2651,6 +2651,7 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("atomic_swap"), str_ptr("paromanu_bodlabodli"), str_ptr("পরমাণু_অদলবদল")) == 1 { return 16; }
   if kw_is(g, off, ln, str_ptr("fn_addr"), str_ptr("kaj_thikana"), str_ptr("কাজের_ঠিকানা")) == 1 { return 17; }
   if kw_is(g, off, ln, str_ptr("call_ptr"), str_ptr("thikana_dako"), str_ptr("ঠিকানা_ডাকো")) == 1 { return 18; }
+  if kw_is(g, off, ln, str_ptr("call_ptr0"), str_ptr("thikana_dako0"), str_ptr("ঠিকানা_ডাকো০")) == 1 { return 82; }
   if kw_is(g, off, ln, str_ptr("call_ptr2"), str_ptr("thikana_dako2"), str_ptr("ঠিকানা_ডাকো২")) == 1 { return 57; }
   if kw_is(g, off, ln, str_ptr("call_ptr3"), str_ptr("thikana_dako3"), str_ptr("ঠিকানা_ডাকো৩")) == 1 { return 60; }
   // R28: wide indirect calls. call_ptr4..8 take sym + 4..8 i64
@@ -3896,6 +3897,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 60 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id >= 64 { if id <= 73 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } } }
   if id == 18 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
+  if id == 82 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id == 22 { if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); } if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); } }
   if id == 10 {
     expect_c(g, 41);
@@ -3941,6 +3943,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 21 { n = 1; }
   if id == 22 { n = 3; }
   if id == 57 { n = 3; }
+  if id == 82 { n = 1; }
   if id == 60 { n = 4; }
   if id >= 64 { if id <= 68 { n = id - 59; } }
   if id >= 69 { if id <= 71 { n = id - 62; } }
@@ -4373,6 +4376,12 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n call *%rcx\n mov %rbp,%rsp\n pop %rbp\n"));
     emit_xmm_restore(g);
   }
+  if id == 82 {
+    es(g, str_ptr(" pop %rcx\n"));
+    emit_xmm_spill(g);
+    es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n call *%rcx\n mov %rbp,%rsp\n pop %rbp\n"));
+    emit_xmm_restore(g);
+  }
   if id == 57 {
     es(g, str_ptr(" pop %rsi\n pop %rdi\n pop %rcx\n"));
     emit_xmm_spill(g);
@@ -4408,6 +4417,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 22 { es(g, str_ptr(" pop %r9\n pop %rsi\n pop %r8\n mov $2952960,%rdi\n lea 56(%r8),%r10\n xor %rdx,%rdx\n mov $56,%rax\n syscall\n test %rax,%rax\n jne 1f\n mov %r8,%rdi\n call *%r9\n mov $60,%rax\n xor %rdi,%rdi\n syscall\n1:\n")); }
   if id == 11 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 18 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
+  if id == 82 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 57 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id == 60 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } }
   if id >= 64 { if id <= 73 { if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); } if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); } } }

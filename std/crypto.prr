@@ -1,3 +1,8 @@
+use alloc;
+use io;
+use vec;
+use string;
+use fs;
 // Pirbaba std: TLS 1.3 crypto slice -- crypto_*
 //
 // Raw-pointer, allocation-free primitives for a TLS 1.3 client:
@@ -2898,4 +2903,73 @@ unsafe fn crypto_rsa_pkcs1_sign(ctx: i64, msg: i64, mlen: i64, out: i64) -> i64 
   let r: i64 = crypto_rsa_private(ctx, out);
   let w: i64 = crypto_ct_wipe(em, k);
   return r;
+}
+
+// ---- public std API (EN/BN/Banglish 1:1:1) ----
+fn crypto_i_hash_owner(alg: i64, data_owner: i64, out_owner: i64) -> i64 {
+  let ctx: i64 = std_alloc(262144);
+  if ctx == 0 { return 0; }
+  let buf: i64 = std_alloc(64);
+  if buf == 0 { let f: i64 = std_free(ctx); return 0; }
+  unsafe {
+    let init: i64 = crypto_init(ctx);
+    let n: i64 = crypto_hash(ctx, alg, load64(data_owner, 0), load64(data_owner, 1), buf);
+    store64(out_owner, 1, 0);
+    let ok: i64 = fs_i_str_append(out_owner, buf, n);
+    let f1: i64 = std_free(buf);
+    let f2: i64 = std_free(ctx);
+    return ok;
+  }
+}
+fn crypto_i_hash_public(alg: i64, data: &String, out: &mut String) -> bool {
+  let ctx: i64 = std_alloc(262144);
+  if ctx == 0 { return false; }
+  let buf: i64 = std_alloc(64);
+  if buf == 0 { let f: i64 = std_free(ctx); return false; }
+  unsafe {
+    let init: i64 = crypto_init(ctx);
+    let n: i64 = crypto_hash(ctx, alg, load64(ref_addr(data), 0), string_len(data), buf);
+    store64(ref_addr(out), 1, 0);
+    let ok: i64 = fs_i_str_append(ref_addr(out), buf, n);
+    let f1: i64 = std_free(buf);
+    let f2: i64 = std_free(ctx);
+    if ok == 1 { return true; }
+    return false;
+  }
+}
+// sha256(data, out): 32 raw digest bytes into out (replaced).
+fn sha256(data: &String, out: &mut String) -> bool { return crypto_i_hash_public(256, data, out); }
+fn sha384(data: &String, out: &mut String) -> bool { return crypto_i_hash_public(384, data, out); }
+fn sha512(data: &String, out: &mut String) -> bool { return crypto_i_hash_public(512, data, out); }
+fn sha256_hex(data: &String, out: &mut String) -> bool {
+  let mut raw: String = string_new();
+  if sha256(data, &mut raw) == false { return false; }
+  let c: i64 = string_clear(out);
+  let mut i: i64 = 0;
+  while i < 32 {
+    let mut byte: i64 = 0;
+    unsafe { byte = load8(load64(ref_addr(&raw), 0), i); }
+    let hi: i64 = byte / 16;
+    let lo: i64 = byte % 16;
+    let mut h1: i64 = 48 + hi;
+    if hi > 9 { h1 = 87 + hi; }
+    let mut h2: i64 = 48 + lo;
+    if lo > 9 { h2 = 87 + lo; }
+    let p1: bool = string_push_byte(out, h1);
+    let p2: bool = string_push_byte(out, h2);
+    i = i + 1;
+  }
+  return true;
+}
+কাজ শা২৫৬(data: &নিজলেখা, out: &বদলানো নিজলেখা) -> বুল {
+  অনিরাপদ {
+    যদি crypto_i_hash_owner(256, ধারের_ঠিকানা(data), ধারের_ঠিকানা(out)) == 1 { ফেরত সত্য; }
+    ফেরত মিথ্যা;
+  }
+}
+kaj sha256_bl(data: &nijlekha, out: &bodlano nijlekha) -> bul {
+  onirapod {
+    jodi crypto_i_hash_owner(256, dhar_thikana(data), dhar_thikana(out)) == 1 { ferot sotto; }
+    ferot mittha;
+  }
 }

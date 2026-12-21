@@ -313,17 +313,18 @@ unsafe fn tr_skip_body(g: i64) -> i64 {
 }
 // ---- helpers ----
 // g319 arena layout (base+47.5M, next arena base+47.8M): traitx
-// 32x256, implx 128x256, methx 512x128, tmplx 256x128, gimplx
-// 128x256 = 172032 bytes. Offsets must cover the count limits
-// enforced at registration (impl 128, method 512, gimpl 128);
+// 32x256, implx 512x256, tmplx 256x128, gimplx 128x256 =
+// 204800 bytes; methx 4096x128 lives with the method table at
+// base+100M (CL36). Count limits: impl 512, method 4096,
+// gimpl 128;
 // the old layout gave implx only 64 slots, so impls 64..127
 // overwrote methx and corrupted generic method lookup (hit by
 // std+json+http, which pushes the impl count past 64).
 unsafe fn tr_traitx(g: i64, tidx: i64) -> i64 { return load64(g, 319) + tidx * 256; }
 unsafe fn tr_implx(g: i64, iidx: i64) -> i64 { return load64(g, 319) + 8192 + iidx * 256; }
-unsafe fn tr_methx(g: i64, midx: i64) -> i64 { return load64(g, 319) + 40960 + midx * 128; }
-unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64 { return load64(g, 319) + 106496 + tmpl * 128; }
-unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 319) + 139264 + idx * 256; }
+unsafe fn tr_methx(g: i64, midx: i64) -> i64 { return load64(g, 435) + 1048576 + midx * 128; }
+unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64 { return load64(g, 319) + 139264 + tmpl * 128; }
+unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 319) + 172032 + idx * 256; }
 unsafe fn tr_is_type_kw(g: i64, off: i64, ln: i64) -> i64 {
   return kw_is(g, off, ln, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার"));
 }
@@ -1016,7 +1017,7 @@ unsafe fn drop_impl_dup(g: i64, taux: i64) -> i64 {
 }
 unsafe fn tr_register_method(g: i64, moff: i64, mln: i64, fidx: i64) -> i64 {
   let i: i64 = load64(g, 434);
-  if i >= 512 { die(g); }
+  if i >= 4096 { die(g); }
   store64(g, 434, i + 1);
   let e: i64 = load64(g, 435) + i * 128;
   store64(e, 0, load64(g, 437));
@@ -1627,7 +1628,7 @@ unsafe fn parse_impl(g: i64) -> i64 {
       if tr_impl_exists(g, tidx, tk, taux) == 1 { die_kind(g, 8); }
     }
     let ii: i64 = load64(g, 432);
-    if ii >= 128 { die(g); }
+    if ii >= 512 { die(g); }
     store64(g, 432, ii + 1);
     implidx = ii;
     let e: i64 = load64(g, 433) + ii * 128;
