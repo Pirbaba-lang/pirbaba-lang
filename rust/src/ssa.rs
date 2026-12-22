@@ -4027,8 +4027,8 @@ fn licm(f: &mut SFunction) -> bool {
 /// and unary `-` in an arm speculate as `SpecChecked`: the
 /// wrapping result plus a side-exit overflow trap that
 /// fires only when that arm was taken. The earlier flag
-/// representation (wrapping op + materialized overflow flag
-/// + flag select + conditional trap) measured slower than
+/// representation (wrapping op plus materialized overflow
+/// flag, flag select and conditional trap) measured slower than
 /// the branch it replaced (CI run 51021707492, where
 /// nested_loop and collatz both regressed); the side-exit
 /// form keeps the hot path to the op and a never-taken
