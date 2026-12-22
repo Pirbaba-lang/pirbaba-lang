@@ -8131,8 +8131,8 @@ impl<'a> Codegen<'a> {
                     self.load_f64(*rhs, "xmm1");
                     if is_comparison(op) {
                         // ucomisd lhs, rhs; unordered (NaN)
-                        // sets ZF=PF=CF=1. IR compare treats
-                        // NaN as greater, mapped per operator.
+                        // sets ZF=PF=CF=1. NaN is unordered:
+                        // only != holds, as in the IR compare.
                         self.line("ucomisd %xmm1, %xmm0");
                         let work: &'static str = match &dest_loc {
                             Loc::Reg(r) => r,
@@ -8144,8 +8144,8 @@ impl<'a> Codegen<'a> {
                             "!=" => ("ne", Some("p"), "or"),
                             "<" => ("b", Some("np"), "and"),
                             "<=" => ("be", Some("np"), "and"),
-                            ">" => ("a", Some("p"), "or"),
-                            _ => ("ae", Some("p"), "or"),
+                            ">" => ("a", Some("np"), "and"),
+                            _ => ("ae", Some("np"), "and"),
                         };
                         self.line(&format!("set{cc1} %{}", byte_reg(work)));
                         if let Some(cc2) = cc2 {

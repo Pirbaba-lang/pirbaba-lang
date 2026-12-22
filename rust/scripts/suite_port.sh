@@ -16,7 +16,7 @@ pass=0; total=0; shown=0
 # layer first diverges from the assembly oracle (exit 42)?
 # interp = AST interpreter, ir = IR interpreter, c/ssa = backends.
 probe() {
-  (cd "$ROOT" && timeout 5 "$BIN" run --interp "$1") >"$TMP/p.out" 2>"$TMP/p.err"; pi=$?
+  (cd "$ROOT" && timeout 5 "$BIN" run --interp "$1") >"$TMP/p.out" 2>"$TMP/p1.err"; pi=$?
   (cd "$ROOT" && timeout 5 "$BIN" run-ir "$1") >"$TMP/p.out" 2>"$TMP/p2.err"; pr=$?
   pc=buildfail; ps=buildfail
   if timeout 20 "$BIN" build --backend c "$1" -o "$TMP/prog-c" >"$TMP/p.out" 2>"$TMP/p.err"; then
@@ -25,7 +25,7 @@ probe() {
   if timeout 20 "$BIN" build --backend ssa "$1" -o "$TMP/prog-s" >"$TMP/p.out" 2>"$TMP/p.err"; then
     (cd "$ROOT" && timeout 5 "$TMP/prog-s") >"$TMP/p.out" 2>"$TMP/p.err"; ps=$?
   fi
-  echo "  probe interp=$pi ir=$pr c=$pc ssa=$ps ir_err=$(head -1 "$TMP/p2.err")"
+  echo "  probe interp=$pi ir=$pr c=$pc ssa=$ps interp_err=$(head -1 "$TMP/p1.err") ir_err=$(head -1 "$TMP/p2.err")"
 }
 for f in "$ROOT"/tests/cases/*.prr; do
   case "$f" in *ffi_*|*dl_*) continue;; esac

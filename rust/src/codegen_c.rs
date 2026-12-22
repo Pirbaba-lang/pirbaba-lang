@@ -540,6 +540,15 @@ impl Emitter {
                     IrType::F64 => "PR_CAST_FLOAT",
                     IrType::Bool => "PR_CAST_BOOL",
                     IrType::Char => "PR_CAST_CHAR",
+                    IrType::Named(name) => match name.as_str() {
+                        "i8" => "PR_CAST_I8",
+                        "i16" => "PR_CAST_I16",
+                        "i32" => "PR_CAST_I32",
+                        "u8" => "PR_CAST_U8",
+                        "u16" => "PR_CAST_U16",
+                        "u32" => "PR_CAST_U32",
+                        _ => "PR_CAST_INT",
+                    },
                     _ => "PR_CAST_INT",
                 };
                 format!("pr_cast({kind}, {})", operand_expr(arg))
@@ -1190,7 +1199,9 @@ enum {
     PR_OP_OR, PR_OP_XOR, PR_OP_SHL, PR_OP_SHR, PR_OP_EQ, PR_OP_NE,
     PR_OP_LT, PR_OP_LE, PR_OP_GT, PR_OP_GE
 };
-enum { PR_CAST_INT, PR_CAST_FLOAT, PR_CAST_BOOL, PR_CAST_CHAR };
+enum { PR_CAST_INT, PR_CAST_FLOAT, PR_CAST_BOOL, PR_CAST_CHAR,
+       PR_CAST_I8, PR_CAST_I16, PR_CAST_I32,
+       PR_CAST_U8, PR_CAST_U16, PR_CAST_U32 };
 
 typedef struct PrCell PrCell;
 typedef struct PrValue PrValue;
@@ -1741,6 +1752,10 @@ static const char *pr_type_name(PrValue recv) {
         case PR_ARRAY: return "Vec";
         case PR_MAP: return "Map";
         case PR_BOX: return "Box";
+        case PR_INT: return "i64";
+        case PR_FLOAT: return "f64";
+        case PR_BOOL: return "bool";
+        case PR_CHAR: return "char";
         default: return "";
     }
 }
@@ -1989,6 +2004,12 @@ static PrValue pr_cast(int kind, PrValue value) {
             if (!pr_char_valid(c)) pr_trap("invalid char cast trap");
             return pr_char((int64_t)c);
         }
+        case PR_CAST_I8: return pr_int((int64_t)(int8_t)pr_as_int(v));
+        case PR_CAST_I16: return pr_int((int64_t)(int16_t)pr_as_int(v));
+        case PR_CAST_I32: return pr_int((int64_t)(int32_t)pr_as_int(v));
+        case PR_CAST_U8: return pr_int((int64_t)(uint8_t)pr_as_int(v));
+        case PR_CAST_U16: return pr_int((int64_t)(uint16_t)pr_as_int(v));
+        case PR_CAST_U32: return pr_int((int64_t)(uint32_t)pr_as_int(v));
         default: /* PR_CAST_INT */
             if (v.tag == PR_FLOAT) {
                 if (isnan(v.u.f)) return pr_int(0);
@@ -3333,6 +3354,20 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_STD_EXTEND:
             return pr_int(pr_std_extend(x, y, pr_as_int(a2)));
         case PR_B_SYSCALL: case PR_B_SYSCALL6: {
+            if (x == 12) {
+                /* brk: model over a static arena. A real brk
+                   move would corrupt glibc malloc's top chunk
+                   (the assembly oracle has no malloc arena). */
+                static _Alignas(16) char pr_brk_arena[1 << 24];
+                static int64_t pr_brk_cur = 65536;
+                int64_t base = (int64_t)(uintptr_t)pr_brk_arena;
+                if (y == 0) return pr_int(base + pr_brk_cur);
+                if (y < base || y > base + (int64_t)sizeof(pr_brk_arena)) {
+                    return pr_int(base + pr_brk_cur);
+                }
+                pr_brk_cur = y - base;
+                return pr_int(y);
+            }
             int64_t r = (int64_t)syscall(
                 (long)x, (long)y, (long)pr_as_int(a2),
                 (long)pr_as_int(pr_arg(args, nargs, 3)),
@@ -3691,7 +3726,9 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             if (d.tag == PR_CELL) d.u.ref->v = a1;
             return pr_int(0);
         }
-        case PR_B_PIN_MUT: case PR_B_PIN_GET_MUT: case PR_B_PIN_AS_REF:
+        case PR_B_PIN_MUT:
+            return a0;
+        case PR_B_PIN_GET_MUT: case PR_B_PIN_AS_REF:
             return pr_deref(a0);
         case PR_B_PIN_BOX_NEW:
             return pr_box_value(1, x);

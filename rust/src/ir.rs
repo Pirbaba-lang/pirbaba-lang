@@ -63,8 +63,12 @@ impl IrType {
     pub fn from_ast(ty: &Type) -> IrType {
         match ty {
             Type::Named(name, _) => match name.as_str() {
-                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" => {
-                    IrType::I64
+                "i64" | "isize" => IrType::I64,
+                // Sized integers keep their name so stores/casts
+                // can truncate to width (assembly oracle). The SSA
+                // backend rejects these types and falls back to C.
+                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    IrType::Named(name.clone())
                 }
                 "f64" | "f32" => IrType::F64,
                 "bool" => IrType::Bool,
@@ -561,6 +565,8 @@ struct ModuleInfo {
     /// (type, method) -> mangled name; last impl wins, as in interp.
     methods: HashMap<(String, String), String>,
     enum_variants: Vec<(String, Vec<String>)>,
+    structs: Vec<(String, Vec<(String, Type)>)>,
+    enums: Vec<(String, Vec<(String, Option<Type>)>)>,
     const_names: HashSet<String>,
 }
 
@@ -929,6 +935,16 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             })
             .collect(),
         const_names: prog.consts.iter().map(|(n, _, _)| n.clone()).collect(),
+        structs: prog
+            .structs
+            .iter()
+            .map(|st| (st.name.clone(), st.fields.clone()))
+            .collect(),
+        enums: prog
+            .enums
+            .iter()
+            .map(|e| (e.name.clone(), e.variants.clone()))
+            .collect(),
     };
     let mut method_decls: Vec<(String, String, &FnDecl)> = Vec::new();
     for im in &prog.impls {
@@ -1189,12 +1205,13 @@ fn lower_fn(
             ty: IrType::Ref(Box::new(param_ty.clone()), true),
             kind: InstrKind::Copy(cell),
         });
+        let arg_value = fl.coerce_sized(Operand::Local(arg), param_ty);
         fl.emit(Instr {
             dest: None,
             ty: IrType::Unit,
             kind: InstrKind::Store {
                 place: Operand::Local(slot),
-                value: Operand::Local(arg),
+                value: arg_value,
                 through_ref: false,
             },
         });
@@ -1204,7 +1221,10 @@ fn lower_fn(
     fl.lower_stmts(ctx, body);
     fl.exit_block_scope(ctx);
     if fl.cur_open {
-        fl.terminate(Terminator::Return(None));
+        // Fallthrough in a non-unit fn yields the zero value of
+        // the return type (zero-initialised sret buffer).
+        let zero = fl.zero_operand(ctx, &ret.clone(), 0);
+        fl.terminate(Terminator::Return(zero));
     }
     IrFunction {
         name: fl.name.clone(),
@@ -1323,6 +1343,122 @@ impl FnLower {
         }
     }
 
+    /// Truncate to a sized-integer type at a typed boundary
+    /// (let/assign/param/return/field), as the assembly does.
+    fn coerce_sized(&mut self, value: Operand, ty: &IrType) -> Operand {
+        if let IrType::Named(name) = ty {
+            if crate::interp::truncate_sized(name, 0).is_some() {
+                return self.emit_dest(
+                    InstrKind::Cast {
+                        ty: ty.clone(),
+                        arg: value,
+                    },
+                    ty.clone(),
+                );
+            }
+        }
+        value
+    }
+
+    /// Zero value operand for fallthrough/bare returns.
+    fn zero_operand(
+        &mut self,
+        ctx: &mut LowerCtx,
+        ty: &IrType,
+        depth: usize,
+    ) -> Option<Operand> {
+        if depth > 32 {
+            return None;
+        }
+        Some(match ty {
+            IrType::I64 => Operand::Const(IrConst::Int(0)),
+            IrType::F64 => Operand::Const(IrConst::Float(0.0)),
+            IrType::Bool => Operand::Const(IrConst::Bool(false)),
+            IrType::Char => Operand::Const(IrConst::Char('\0')),
+            IrType::Str => Operand::Const(IrConst::Str(String::new())),
+            IrType::Named(name) => {
+                if crate::interp::truncate_sized(name, 0).is_some() {
+                    Operand::Const(IrConst::Int(0))
+                } else if let Some((_, fields)) =
+                    ctx.info.structs.iter().find(|(n, _)| n == name).cloned()
+                {
+                    let mut lowered = Vec::new();
+                    for (fname, fty) in &fields {
+                        let ir_ty = IrType::from_ast(fty);
+                        let operand = self
+                            .zero_operand(ctx, &ir_ty, depth + 1)
+                            .unwrap_or_else(Operand::unit);
+                        lowered.push((fname.clone(), operand));
+                    }
+                    self.emit_dest(
+                        InstrKind::MakeStruct {
+                            name: name.clone(),
+                            fields: lowered,
+                        },
+                        ty.clone(),
+                    )
+                } else if let Some((_, variants)) =
+                    ctx.info.enums.iter().find(|(n, _)| n == name).cloned()
+                {
+                    let (variant, payload) = variants.first()?;
+                    let payload = match payload {
+                        Some(pty) => {
+                            let ir_ty = IrType::from_ast(pty);
+                            self.zero_operand(ctx, &ir_ty, depth + 1)
+                        }
+                        None => None,
+                    };
+                    self.emit_dest(
+                        InstrKind::MakeEnum {
+                            enum_name: name.clone(),
+                            variant: variant.clone(),
+                            payload,
+                        },
+                        ty.clone(),
+                    )
+                } else {
+                    return None;
+                }
+            }
+            IrType::Array(inner, len) => {
+                let value = self.zero_operand(ctx, inner, depth + 1)?;
+                self.emit_dest(
+                    InstrKind::ArrayRepeat {
+                        value,
+                        count: len.unwrap_or(0).max(0),
+                    },
+                    ty.clone(),
+                )
+            }
+            IrType::Tuple(elems) => {
+                let mut operands = Vec::new();
+                for elem in elems.clone() {
+                    operands.push(
+                        self.zero_operand(ctx, &elem, depth + 1)
+                            .unwrap_or_else(Operand::unit),
+                    );
+                }
+                self.emit_dest(InstrKind::MakeTuple(operands), ty.clone())
+            }
+            IrType::Ref(inner, _) => {
+                let cell = self.alloc_unit();
+                if let Some(zero) = self.zero_operand(ctx, inner, depth + 1) {
+                    self.emit(Instr {
+                        dest: None,
+                        ty: IrType::Unit,
+                        kind: InstrKind::Store {
+                            place: cell.clone(),
+                            value: zero,
+                            through_ref: false,
+                        },
+                    });
+                }
+                cell
+            }
+            IrType::Unit | IrType::Unknown | IrType::Fn(..) => return None,
+        })
+    }
+
     fn lower_stmts(&mut self, ctx: &mut LowerCtx, stmts: &[Stmt]) {
         for stmt in stmts {
             self.lower_stmt(ctx, stmt);
@@ -1360,6 +1496,16 @@ impl FnLower {
                         IrType::Unknown,
                     )
                 };
+                let rhs = match target {
+                    Expr::Name(name) => match self.lookup(name) {
+                        Some(slot) => {
+                            let ty = self.locals[slot as usize].1.clone();
+                            self.coerce_sized(rhs, &ty)
+                        }
+                        None => rhs,
+                    },
+                    _ => rhs,
+                };
                 let (place, through_ref) = self.lower_place(ctx, target);
                 self.emit(Instr {
                     dest: None,
@@ -1375,7 +1521,13 @@ impl FnLower {
                 self.lower_expr(ctx, expr);
             }
             Stmt::Return(value, _) => {
-                let operand = value.as_ref().map(|expr| self.lower_expr(ctx, expr));
+                let operand = match value {
+                    Some(expr) => {
+                        let operand = self.lower_expr(ctx, expr);
+                        Some(self.coerce_sized(operand, &self.ret.clone()))
+                    }
+                    None => self.zero_operand(ctx, &self.ret.clone(), 0),
+                };
                 self.emit_defers(ctx, 0);
                 self.terminate(Terminator::Return(operand));
             }
@@ -1433,6 +1585,7 @@ impl FnLower {
             Pattern::Wildcard | Pattern::Literal(_) => {}
             Pattern::Binding(name, _) => {
                 let ty = declared.unwrap_or(IrType::Unknown);
+                let value = self.coerce_sized(value, &ty.clone());
                 let slot = self.new_local(name, ty.clone());
                 let cell = self.emit_dest(
                     InstrKind::Alloc(ty.clone()),
@@ -1625,6 +1778,19 @@ impl FnLower {
                 let mut lowered = Vec::new();
                 for (field_name, value) in fields {
                     let operand = self.lower_expr(ctx, value);
+                    let operand = match ctx
+                        .info
+                        .structs
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .and_then(|(_, fs)| fs.iter().find(|(n, _)| n == field_name))
+                    {
+                        Some((_, fty)) => {
+                            let ir_ty = IrType::from_ast(fty);
+                            self.coerce_sized(operand, &ir_ty)
+                        }
+                        None => operand,
+                    };
                     lowered.push((field_name.clone(), operand));
                 }
                 self.emit_dest(
@@ -3304,6 +3470,10 @@ impl<'m> Exec<'m> {
             IrValue::Array(_) => "Vec".to_string(),
             IrValue::Map(_) => "Map".to_string(),
             IrValue::Boxed(_) => "Box".to_string(),
+            IrValue::Int(_) => "i64".to_string(),
+            IrValue::Float(_) => "f64".to_string(),
+            IrValue::Bool(_) => "bool".to_string(),
+            IrValue::Char(_) => "char".to_string(),
             _ => String::new(),
         };
         let mangled = self
@@ -4194,9 +4364,12 @@ impl<'m> Exec<'m> {
                 }
                 Ok(IrValue::Int(0))
             }
-            "pin_mut" | "pin_get_mut" | "pin_as_ref" => {
-                // Identity model: Pin<P> wraps the reference unchanged.
-                // Unpin checking is the checker's job (not modelled).
+            "pin_mut" => {
+                // Pin<&mut T> wraps the reference unchanged.
+                Ok(arg(0))
+            }
+            "pin_get_mut" | "pin_as_ref" => {
+                // &mut Pin<&mut T> -> &mut T: unwrap one level.
                 let v = arg(0);
                 Ok(match v {
                     IrValue::Ref(cell) => cell.borrow().clone(),
@@ -5650,6 +5823,11 @@ fn fill_ir_file_info(exec: &Exec, cell: &IrCell, md: &std::fs::Metadata) {
     exec.set_field(cell, "ctime", IrValue::Int(ctime));
 }
 fn cast(ty: &IrType, value: &IrValue) -> Result<IrValue, String> {
+    if let IrType::Named(name) = ty {
+        if let Some(truncated) = crate::interp::truncate_sized(name, value.as_int()) {
+            return Ok(IrValue::Int(truncated));
+        }
+    }
     Ok(match ty {
         IrType::F64 => IrValue::Float(value.as_float()),
         IrType::Bool => IrValue::Bool(value.as_int() != 0 || value.as_float() != 0.0),
@@ -5839,6 +6017,34 @@ mod tests {
                if nan > 1.0 { return 5; } \
                if nan >= 1.0 { return 6; } \
                return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn sized_int_truncation_and_zero_return_match_oracle() {
+        let r = assert_same_behaviour(
+            "struct P { x: i64, y: i64 } \
+             fn maybe(n: i64) -> P { if n > 100 { return P { x: n, y: 2 }; } } \
+             fn main() -> i64 { \
+               let n: i8 = 127; \
+               let m: i8 = n << 1; \
+               if m > 0 { return 1; } \
+               let z: u8 = 200; \
+               if z + 100 != 300 { return 2; } \
+               let q: P = maybe(1); \
+               if q.x + q.y != 0 { return 3; } \
+               return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn scalar_receiver_method_dispatch() {
+        let r = assert_same_behaviour(
+            "trait Double { fn doubled(&self) -> i64; } \
+             impl Double for i64 { fn doubled(&self) -> i64 { return *self * 2; } } \
+             fn main() -> i64 { let n: i64 = 21; return n.doubled(); }",
         );
         assert_eq!(r.exit_code, 42);
     }

@@ -472,6 +472,82 @@ impl<'a> Interp<'a> {
         self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
 
+    /// Zero value of a type, for fallthrough returns. None for
+    /// unit/unknown/reference shapes with no zero model.
+    fn zero_value(&self, ty: &Type, depth: usize) -> Option<Value> {
+        if depth > 32 {
+            return None;
+        }
+        Some(match ty {
+            Type::Named(name, _) => match name.as_str() {
+                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize"
+                | "isize" => Value::Int(0),
+                "f64" | "f32" => Value::Float(0.0),
+                "bool" => Value::Bool(false),
+                "char" => Value::Char('\0'),
+                "str" | "String" => Value::Str(Vec::new()),
+                _ => {
+                    if let Some(st) = self.prog.structs.iter().find(|s| &s.name == name) {
+                        let fields = st
+                            .fields
+                            .iter()
+                            .map(|(fname, fty)| {
+                                (
+                                    fname.clone(),
+                                    Rc::new(RefCell::new(
+                                        self.zero_value(fty, depth + 1)
+                                            .unwrap_or(Value::Unit),
+                                    )),
+                                )
+                            })
+                            .collect();
+                        Value::Struct(name.clone(), fields)
+                    } else if let Some(en) = self.prog.enums.iter().find(|e| &e.name == name) {
+                        let (variant, payload) = en.variants.first()?;
+                        Value::Enum(
+                            name.clone(),
+                            variant.clone(),
+                            payload
+                                .as_ref()
+                                .map(|pty| {
+                                    Box::new(
+                                        self.zero_value(pty, depth + 1)
+                                            .unwrap_or(Value::Unit),
+                                    )
+                                }),
+                        )
+                    } else if let Some((_, target)) =
+                        self.prog.aliases.iter().find(|(n, _)| n == name)
+                    {
+                        return self.zero_value(&target.clone(), depth + 1);
+                    } else {
+                        return None;
+                    }
+                }
+            },
+            Type::Array(inner, len) => Value::Array(
+                (0..len.unwrap_or(0).max(0))
+                    .map(|_| {
+                        Rc::new(RefCell::new(
+                            self.zero_value(inner, depth + 1).unwrap_or(Value::Unit),
+                        ))
+                    })
+                    .collect(),
+            ),
+            Type::Tuple(elems) => Value::Tuple(
+                elems
+                    .iter()
+                    .map(|t| self.zero_value(t, depth + 1).unwrap_or(Value::Unit))
+                    .collect(),
+            ),
+            Type::Ref(inner, _) => {
+                Value::Ref(Rc::new(RefCell::new(self.zero_value(inner, depth + 1)?)))
+            }
+            Type::Unit | Type::Unknown | Type::Dyn(_) | Type::Slice(..) | Type::Fn(..)
+            | Type::Ptr(..) => return None,
+        })
+    }
+
     /// Dyn coercion at a typed boundary (let/assignment/argument/
     /// return): wrap a concrete `&T`/`&mut T` (or rewrap an existing
     /// dyn value for a supertrait) as `&dyn Trait`.
@@ -501,6 +577,9 @@ impl<'a> Interp<'a> {
                 _ => value,
             },
             Type::Named(name, args) if args.is_empty() => {
+                if let Some(truncated) = truncate_sized(name, value.as_int()) {
+                    return Value::Int(truncated);
+                }
                 if let Some((_, target)) = self.prog.aliases.iter().find(|(n, _)| n == name) {
                     let target = target.clone();
                     return self.coerce_value_depth(value, &target, depth + 1);
@@ -578,7 +657,17 @@ impl<'a> Interp<'a> {
         }
         self.scopes = saved_scopes;
         self.depth -= 1;
-        result.map(|v| self.coerce_value(v, &f.ret))
+        result.map(|v| {
+            // Fallthrough / bare return in a non-unit fn yields the
+            // zero value of the return type (assembly sret buffer
+            // is zero-initialised; struct_return maybe()).
+            let v = if matches!(v, Value::Unit) {
+                self.zero_value(&f.ret, 0).unwrap_or(v)
+            } else {
+                v
+            };
+            self.coerce_value(v, &f.ret)
+        })
     }
 
     fn exec_block(&mut self, stmts: &[Stmt]) -> Flow {
@@ -1397,6 +1486,9 @@ impl<'a> Interp<'a> {
                     Type::Named(n, _) if n == "bool" => {
                         Value::Bool(v.as_int() != 0 || v.as_float() != 0.0)
                     }
+                    Type::Named(n, _) if truncate_sized(n, 0).is_some() => {
+                        Value::Int(truncate_sized(n, v.as_int()).unwrap_or(0))
+                    }
                     Type::Named(n, _) if n == "char" => {
                         let c = char::from_u32(v.as_int() as u32)
                             .ok_or_else(|| "invalid char cast trap".to_string())?;
@@ -2130,6 +2222,10 @@ impl<'a> Interp<'a> {
             Value::Array(_) => "Vec".to_string(),
             Value::Map(_) => "Map".to_string(),
             Value::Boxed(_) => "Box".to_string(),
+            Value::Int(_) => "i64".to_string(),
+            Value::Float(_) => "f64".to_string(),
+            Value::Bool(_) => "bool".to_string(),
+            Value::Char(_) => "char".to_string(),
             _ => String::new(),
         };
         let method = self
@@ -2855,9 +2951,12 @@ impl<'a> Interp<'a> {
                 }
                 Ok(Value::Int(0))
             }
-            "pin_mut" | "pin_get_mut" | "pin_as_ref" => {
-                // Identity model: Pin<P> wraps the reference unchanged.
-                // Unpin checking is the checker's job (not modelled).
+            "pin_mut" => {
+                // Pin<&mut T> wraps the reference unchanged.
+                self.eval(&args[0])
+            }
+            "pin_get_mut" | "pin_as_ref" => {
+                // &mut Pin<&mut T> -> &mut T: unwrap one level.
                 let v = self.eval(&args[0])?;
                 Ok(match v {
                     Value::Ref(cell) => cell.borrow().clone(),
@@ -4515,6 +4614,22 @@ fn same_future_handle(a: &Value, b: &Value) -> bool {
         },
         _ => false,
     }
+}
+
+/// Sized-integer truncation (assembly oracle): storing into an
+/// i8/i16/i32/u8/u16/u32 slot wraps to that width, sign-extended
+/// for signed types. u64/usize wrap is the identity on i64 bits.
+pub fn truncate_sized(name: &str, v: i64) -> Option<i64> {
+    Some(match name {
+        "i8" => v as i8 as i64,
+        "i16" => v as i16 as i64,
+        "i32" => v as i32 as i64,
+        "u8" => v as u8 as i64,
+        "u16" => v as u16 as i64,
+        "u32" => v as u32 as i64,
+        "u64" | "usize" => v,
+        _ => return None,
+    })
 }
 
 fn compare(l: &Value, r: &Value) -> i32 {
