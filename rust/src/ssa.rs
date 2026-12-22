@@ -4153,10 +4153,7 @@ fn if_convert(f: &mut SFunction) -> bool {
                 // update (nested_loop shape) measured slower
                 // speculated: the branch is predictable and
                 // the select lands on the loop-carried chain.
-                if !ok
-                    || total > 16
-                    || (has_checked && (total > 8 || arm_ids.len() < 2))
-                {
+                if !ok || total > 16 || (has_checked && (total > 8 || arm_ids.len() < 2)) {
                     continue;
                 }
                 // Join phis must carry both sides.
