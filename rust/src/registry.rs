@@ -1160,7 +1160,9 @@ fn ed_base_point(d: &Fe) -> EdPoint {
 }
 
 /// Reduce a 512-bit hash modulo L, returning 32 little-endian
-/// bytes. Bit-serial double-and-subtract; the hash is public.
+/// bytes. The hash is interpreted as a little-endian integer
+/// (RFC 8032 `Hint`). Bit-serial double-and-subtract; the
+/// hash is public.
 fn ed_reduce_mod_l(hash: &[u8; 64]) -> [u8; 32] {
     // Accumulator < 2L fits in five limbs.
     let mut acc = [0u64; 5];
@@ -1172,7 +1174,7 @@ fn ed_reduce_mod_l(hash: &[u8; 64]) -> [u8; 32] {
             *limb = (*limb << 1) | carry;
             carry = next;
         }
-        if (hash[63 - bit / 8] >> (bit % 8)) & 1 == 1 {
+        if (hash[bit / 8] >> (bit % 8)) & 1 == 1 {
             acc[0] |= 1;
         }
         // if acc >= L { acc -= L }

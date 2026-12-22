@@ -54,7 +54,7 @@ fn hmac_rfc4231() {
     // Case 2
     assert_eq!(
         hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
-        "5bdcc146bf60754e6a042426089575c75a003f0896d2739839dec58b964ec3843"
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
     // Case 6: key longer than the block size is hashed first.
     assert_eq!(
