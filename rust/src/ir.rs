@@ -1035,7 +1035,11 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
                 // definition later in the program: the definition
                 // is the function; the decl contributes nothing.
                 // A decl with no definition anywhere is extern/FFI.
-                if !prog.fns.iter().any(|g| g.name == f.name && g.body.is_some()) {
+                if !prog
+                    .fns
+                    .iter()
+                    .any(|g| g.name == f.name && g.body.is_some())
+                {
                     ctx.error(format!(
                         "function `{}` has no body (extern/FFI is outside the IR subset)",
                         f.name
