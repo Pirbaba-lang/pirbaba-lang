@@ -1310,17 +1310,25 @@ fn receiver_type_name(ty: &IrType) -> Option<String> {
 /// exact receiver type first, then the trait-default `*`.
 fn resolve_method(module: &IrModule, recv_ty: &IrType, name: &str) -> Option<String> {
     let type_name = receiver_type_name(recv_ty)?;
-    module
-        .methods
-        .iter()
-        .find(|((t, m), _)| t == &type_name && m == name)
-        .or_else(|| {
-            module
-                .methods
-                .iter()
-                .find(|((t, m), _)| t == "*" && m == name)
-        })
-        .map(|(_, mangled)| mangled.clone())
+    // Overloaded methods need argument-typed dispatch, which the
+    // SSA backend does not model: report ineligible so the module
+    // falls back to the C backend instead of miscompiling.
+    let pick = |want: &str| -> Option<Option<String>> {
+        let mut found: Option<String> = None;
+        for ((t, m), mangled, _) in &module.methods {
+            if t == want && m == name {
+                if found.is_some() {
+                    return Some(None);
+                }
+                found = Some(mangled.clone());
+            }
+        }
+        found.map(Some)
+    };
+    match pick(&type_name) {
+        Some(found) => found,
+        None => pick("*").flatten(),
+    }
 }
 
 /// Float/aggregate shape inference over locals and cells.
@@ -4454,9 +4462,9 @@ fn simplify(f: &mut SFunction) -> bool {
                                 "!=" => Some(i64::from(a != b)),
                                 "<" => Some(i64::from(a < b)),
                                 "<=" => Some(i64::from(a <= b)),
-                                // IR compare: NaN is "greater".
-                                ">" => Some(i64::from(a > b || a.is_nan() || b.is_nan())),
-                                ">=" => Some(i64::from(a >= b || a.is_nan() || b.is_nan())),
+                                // NaN is unordered: only != holds.
+                                ">" => Some(i64::from(a > b)),
+                                ">=" => Some(i64::from(a >= b)),
                                 _ => None,
                             };
                             value.map(SOp::Const)

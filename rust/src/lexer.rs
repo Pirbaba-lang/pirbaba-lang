@@ -537,6 +537,43 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     '\'' => '\'',
                     '"' => '"',
                     'e' => '\u{1b}',
+                    'x' => {
+                        let mut v = 0u32;
+                        for _ in 0..2 {
+                            if i >= chars.len() {
+                                return Err(Diag::new(tl, tc, "bad \\x escape"));
+                            }
+                            let d = chars[i]
+                                .to_digit(16)
+                                .ok_or_else(|| Diag::new(tl, tc, "bad \\x escape"))?;
+                            v = v * 16 + d;
+                            adv(&mut i, &mut line, &mut col);
+                        }
+                        char::from_u32(v)
+                            .ok_or_else(|| Diag::new(tl, tc, "invalid unicode scalar"))?
+                    }
+                    'u' => {
+                        if i >= chars.len() || chars[i] != '{' {
+                            return Err(Diag::new(tl, tc, "bad \\u escape"));
+                        }
+                        adv(&mut i, &mut line, &mut col);
+                        let mut v = 0u32;
+                        let mut any = false;
+                        while i < chars.len() && chars[i] != '}' {
+                            let d = chars[i]
+                                .to_digit(16)
+                                .ok_or_else(|| Diag::new(tl, tc, "bad \\u escape"))?;
+                            v = v.saturating_mul(16).saturating_add(d);
+                            any = true;
+                            adv(&mut i, &mut line, &mut col);
+                        }
+                        if i >= chars.len() || !any {
+                            return Err(Diag::new(tl, tc, "bad \\u escape"));
+                        }
+                        adv(&mut i, &mut line, &mut col);
+                        char::from_u32(v)
+                            .ok_or_else(|| Diag::new(tl, tc, "invalid unicode scalar"))?
+                    }
                     other => {
                         return Err(Diag::new(tl, tc, format!("unknown escape \\{other}")));
                     }

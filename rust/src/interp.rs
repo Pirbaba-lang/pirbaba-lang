@@ -205,7 +205,7 @@ pub enum Flow {
 pub struct Interp<'a> {
     prog: &'a Program,
     fns: HashMap<String, &'a FnDecl>,
-    methods: HashMap<(String, String), &'a FnDecl>,
+    methods: HashMap<(String, String), Vec<&'a FnDecl>>,
     /// (trait, concrete type, method) -> impl, for dyn dispatch.
     trait_methods: HashMap<(String, String, String), &'a FnDecl>,
     scopes: Vec<HashMap<String, Cell>>,
@@ -330,7 +330,10 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
     let mut trait_methods = HashMap::new();
     for im in &prog.impls {
         for m in &im.methods {
-            methods.insert((im.type_name.clone(), m.name.clone()), m);
+            methods
+                .entry((im.type_name.clone(), m.name.clone()))
+                .or_default()
+                .push(m);
             if let Some(trait_name) = &im.trait_name {
                 trait_methods.insert(
                     (trait_name.clone(), im.type_name.clone(), m.name.clone()),
@@ -344,7 +347,8 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
             if m.body.is_some() {
                 methods
                     .entry(("*".to_string(), m.name.clone()))
-                    .or_insert(m);
+                    .or_default()
+                    .push(m);
             }
         }
     }
@@ -2080,15 +2084,17 @@ impl<'a> Interp<'a> {
                         };
                         return Ok(Value::Enum(parts[0].clone(), parts[1].clone(), payload));
                     }
-                    if let Some(m) = self
+                    if let Some(candidates) = self
                         .methods
                         .get(&(parts[0].clone(), parts[1].clone()))
-                        .copied()
+                        .cloned()
                     {
+                        let vs = self.eval_args(args)?;
+                        let m = Self::pick_method(&candidates, &vs)
+                            .ok_or_else(|| format!("unknown path {}", parts.join("::")))?;
                         if m.is_async {
                             return Err(format!("async method `{}` is not supported", parts[1]));
                         }
-                        let vs = self.eval_args(args)?;
                         let vs = self.coerce_args(&m.params, vs);
                         return self.call_fn(m, vs, None);
                     }
@@ -2181,6 +2187,35 @@ impl<'a> Interp<'a> {
         default_method
     }
 
+    /// Choose among overload candidates by argument values.
+    fn pick_method<'b>(
+        candidates: &[&'b FnDecl],
+        args: &[Value],
+    ) -> Option<&'b FnDecl> {
+        let mut best: Option<(&FnDecl, i64)> = None;
+        for cand in candidates {
+            let params: Vec<&Type> = cand
+                .params
+                .iter()
+                .filter(|p| !p.is_self)
+                .map(|p| &p.ty)
+                .collect();
+            if params.len() != args.len() {
+                continue;
+            }
+            let score: i64 = args
+                .iter()
+                .zip(params.iter())
+                .map(|(v, ty)| value_type_score(v, ty))
+                .sum();
+            if best.map(|(_, bs)| score > bs).unwrap_or(true) {
+                best = Some((cand, score));
+            }
+        }
+        best.map(|(cand, _)| cand)
+            .or_else(|| candidates.first().copied())
+    }
+
     fn eval_method(&mut self, recv: &Expr, name: &str, args: &[Expr]) -> Result<Value, String> {
         if name == "len" {
             let v = deref(&self.eval(recv)?);
@@ -2227,21 +2262,39 @@ impl<'a> Interp<'a> {
             Value::Char(_) => "char".to_string(),
             _ => String::new(),
         };
-        let method = self
+        let candidates = self
             .methods
             .get(&(type_name.clone(), name.to_string()))
-            .copied()
+            .cloned()
             .or_else(|| {
                 self.methods
                     .get(&("*".to_string(), name.to_string()))
-                    .copied()
+                    .cloned()
             });
-        if let Some(m) = method {
+        if let Some(candidates) = candidates {
+            let vs = self.eval_args(args)?;
+            let m = Self::pick_method(&candidates, &vs)
+                .ok_or_else(|| format!("no method `{name}` on `{type_name}`"))?;
             if m.is_async {
                 return Err(format!("async method `{name}` is not supported"));
             }
-            let vs = self.eval_args(args)?;
             let vs = self.coerce_args(&m.params, vs);
+            // Ref-to-ref receiver (`self.m()` where self is a
+            // reference): alias the concrete receiver cell.
+            let recv_cell = recv_cell.map(|cell| {
+                let mut cell = cell;
+                loop {
+                    let inner = match &*cell.borrow() {
+                        Value::Ref(inner) => Some(inner.clone()),
+                        _ => None,
+                    };
+                    match inner {
+                        Some(inner) => cell = inner,
+                        None => break,
+                    }
+                }
+                cell
+            });
             return self.call_fn(m, vs, recv_cell);
         }
         // Documented std is free functions, not methods; these few
@@ -4530,6 +4583,61 @@ fn path_from_bytes(bytes: &[u8]) -> std::path::PathBuf {
         std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
     }
 }
+/// Score a runtime value against a parameter type for overload
+/// resolution (mirrors `ir::overload_score`).
+fn value_type_score(v: &Value, ty: &Type) -> i64 {
+    match ty {
+        Type::Named(name, _) => match (name.as_str(), v) {
+            ("i64" | "isize", Value::Int(_)) => 3,
+            (
+                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize",
+                Value::Int(_),
+            ) => 2,
+            ("bool", Value::Bool(_)) => 3,
+            ("f64" | "f32", Value::Float(_)) => 3,
+            ("char", Value::Char(_)) => 3,
+            ("String" | "str", Value::Str(_)) => 3,
+            ("Vec", Value::Array(_)) => 3,
+            ("Map", Value::Map(_)) => 3,
+            ("Box", Value::Boxed(_)) => 3,
+            _ => match v {
+                Value::Struct(n, _) | Value::Enum(n, _, _) if n == name => 3,
+                Value::Ref(cell) => {
+                    value_type_score(&cell.borrow().clone(), ty).min(2)
+                }
+                _ if name.len() == 1
+                    && name.chars().all(|c| c.is_ascii_uppercase()) =>
+                {
+                    1
+                }
+                _ => 0,
+            },
+        },
+        Type::Ref(inner, _) | Type::Ptr(inner, _) => match v {
+            Value::Ref(cell) => value_type_score(&cell.borrow().clone(), inner),
+            _ => value_type_score(v, inner).min(2),
+        },
+        Type::Slice(_, _) => match v {
+            Value::Array(_) | Value::Str(_) => 2,
+            _ => 0,
+        },
+        Type::Array(_, _) => match v {
+            Value::Array(_) => 3,
+            _ => 0,
+        },
+        Type::Tuple(_) => match v {
+            Value::Tuple(_) => 3,
+            _ => 0,
+        },
+        Type::Unit => match v {
+            Value::Unit => 3,
+            _ => 0,
+        },
+        Type::Unknown => 1,
+        _ => 0,
+    }
+}
+
 pub fn deref(v: &Value) -> Value {
     match v {
         Value::Ref(cell) => cell.borrow().clone(),

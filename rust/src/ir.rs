@@ -342,9 +342,64 @@ pub struct IrFunction {
 pub type StructTable = Vec<(String, Vec<(String, IrType)>)>;
 /// (enum name, variants) table.
 pub type EnumTable = Vec<(String, Vec<(String, Option<IrType>)>)>;
-/// ((type name, method name), mangled function name) table. Trait
-/// default methods use type name `"*"` as the fallback key.
-pub type MethodTable = Vec<((String, String), String)>;
+/// ((type name, method name), mangled function name, non-receiver
+/// parameter types) table. Overloaded methods appear once per
+/// signature; dispatch picks by argument types. Trait default
+/// methods use type name `"*"` as the fallback key.
+pub type MethodTable = Vec<((String, String), String, Vec<IrType>)>;
+
+/// Score an argument type against a parameter type for overload
+/// resolution: exact 3, coercible (sized int, &str, auto-ref) 2,
+/// generic/unknown parameter 1, mismatch 0.
+pub fn overload_score(arg: &IrType, param: &IrType) -> i64 {
+    if arg == param {
+        return 3;
+    }
+    match (arg, param) {
+        (IrType::I64, IrType::Named(n))
+            if matches!(
+                n.as_str(),
+                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize"
+            ) =>
+        {
+            2
+        }
+        (IrType::Str, IrType::Ref(inner, _)) if **inner == IrType::Str => 2,
+        (IrType::Named(n), IrType::Ref(inner, _))
+            if matches!(&**inner, IrType::Named(m) if m == n) =>
+        {
+            2
+        }
+        (IrType::Ref(a, _), IrType::Ref(b, _)) => overload_score(a, b),
+        (IrType::Ref(a, _), b) => overload_score(a, b).min(2),
+        (_, IrType::Unknown) => 1,
+        (_, IrType::Named(n)) if n.len() == 1 && n.chars().all(|c| c.is_ascii_uppercase()) => 1,
+        _ => 0,
+    }
+}
+
+/// Pick the best overload candidate for `args` (parameter types per
+/// candidate); arity must match. First candidate wins ties.
+pub fn pick_overload<'a, T>(
+    candidates: &[(&'a T, &[IrType])],
+    args: &[IrType],
+) -> Option<&'a T> {
+    let mut best: Option<(&T, i64)> = None;
+    for (cand, params) in candidates {
+        if params.len() != args.len() {
+            continue;
+        }
+        let score: i64 = args
+            .iter()
+            .zip(params.iter())
+            .map(|(a, p)| overload_score(a, p))
+            .sum();
+        if best.map(|(_, bs)| score > bs).unwrap_or(true) {
+            best = Some((cand, score));
+        }
+    }
+    best.map(|(cand, _)| cand)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct IrModule {
@@ -566,7 +621,7 @@ struct ModuleInfo {
     fn_names: HashSet<String>,
     async_fns: HashSet<String>,
     /// (type, method) -> mangled name; last impl wins, as in interp.
-    methods: HashMap<(String, String), String>,
+    methods: MethodTable,
     enum_variants: Vec<(String, Vec<String>)>,
     structs: StructFields,
     enums: EnumVariants,
@@ -926,7 +981,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             .filter(|f| f.is_async)
             .map(|f| f.name.clone())
             .collect(),
-        methods: HashMap::new(),
+        methods: Vec::new(),
         enum_variants: prog
             .enums
             .iter()
@@ -949,25 +1004,61 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             .map(|e| (e.name.clone(), e.variants.clone()))
             .collect(),
     };
-    let mut method_decls: Vec<(String, String, &FnDecl)> = Vec::new();
+    // Overloads: every impl method is kept; duplicates of the
+    // same (type, name) get a signature-mangled function name and
+    // dispatch resolves by argument types (assembly oracle).
+    let mut raw_methods: Vec<(String, String, &FnDecl)> = Vec::new();
     for im in &prog.impls {
         for m in &im.methods {
-            let mangled = format!("{}::{}", im.type_name, m.name);
-            info.methods
-                .insert((im.type_name.clone(), m.name.clone()), mangled);
-            method_decls.push((im.type_name.clone(), m.name.clone(), m));
+            raw_methods.push((im.type_name.clone(), m.name.clone(), m));
         }
     }
     for tr in &prog.traits {
         for m in &tr.methods {
-            if m.body.is_some() {
-                let mangled = format!("*::{}", m.name);
-                info.methods
-                    .entry(("*".to_string(), m.name.clone()))
-                    .or_insert(mangled);
-                method_decls.push(("*".to_string(), m.name.clone(), m));
+            if m.body.is_some()
+                && !raw_methods
+                    .iter()
+                    .any(|(t, n, _)| t == "*" && n == &m.name)
+            {
+                raw_methods.push(("*".to_string(), m.name.clone(), m));
             }
         }
+    }
+    let mut method_decls: Vec<(String, String, String, &FnDecl)> = Vec::new();
+    for (type_name, method_name, decl) in &raw_methods {
+        let dup = raw_methods
+            .iter()
+            .filter(|(t, n, _)| t == type_name && n == method_name)
+            .count()
+            > 1;
+        let params: Vec<IrType> = decl
+            .params
+            .iter()
+            .filter(|p| !p.is_self)
+            .map(|p| IrType::from_ast(&p.ty))
+            .collect();
+        let mangled = if dup {
+            let sig: Vec<String> = decl
+                .params
+                .iter()
+                .filter(|p| !p.is_self)
+                .map(|p| p.ty.name())
+                .collect();
+            format!("{type_name}::{method_name}({})", sig.join(","))
+        } else {
+            format!("{type_name}::{method_name}")
+        };
+        info.methods.push((
+            (type_name.clone(), method_name.clone()),
+            mangled.clone(),
+            params,
+        ));
+        method_decls.push((
+            type_name.clone(),
+            method_name.clone(),
+            mangled,
+            decl,
+        ));
     }
 
     let mut ctx = LowerCtx {
@@ -1067,21 +1158,8 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             }
         }
     }
-    for (type_name, method_name, decl) in &method_decls {
-        let mangled = format!("{type_name}::{method_name}");
-        // Skip impls shadowed by a later impl of the same method,
-        // mirroring the interpreter's last-wins method table. The
-        // surviving declaration is the last one in source order.
-        let shadowed = match method_decls
-            .iter()
-            .rposition(|(t, m, _)| t == type_name && m == method_name)
-        {
-            Some(last) => !std::ptr::eq(*decl, method_decls[last].2),
-            None => false,
-        };
-        if shadowed {
-            continue;
-        }
+    for (_type_name, _method_name, mangled, decl) in &method_decls {
+        let mangled = mangled.clone();
         match &decl.body {
             Some(body) => {
                 let params: Vec<(String, IrType)> = decl
@@ -1121,12 +1199,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             )),
         }
     }
-    module.methods = ctx
-        .info
-        .methods
-        .iter()
-        .map(|(key, mangled)| (key.clone(), mangled.clone()))
-        .collect();
+    module.methods = ctx.info.methods.clone();
     module.methods.sort();
     module.functions.append(&mut ctx.closures);
 
@@ -2098,8 +2171,19 @@ impl FnLower {
                     if is_enum {
                         return self.make_enum_call(ctx, &parts[0], &parts[1], args);
                     }
-                    let key = (parts[0].clone(), parts[1].clone());
-                    if let Some(mangled) = ctx.info.methods.get(&key).cloned() {
+                    let candidates: Vec<(&String, &[IrType])> = ctx
+                        .info
+                        .methods
+                        .iter()
+                        .filter(|((t, m), _, _)| t == &parts[0] && m == &parts[1])
+                        .map(|(_, mangled, params)| (mangled, params.as_slice()))
+                        .collect();
+                    if !candidates.is_empty() {
+                        let arg_tys: Vec<IrType> =
+                            args.iter().map(|a| self.infer_expr_type(a)).collect();
+                        let mangled = pick_overload(&candidates, &arg_tys)
+                            .cloned()
+                            .unwrap_or_else(|| candidates[0].0.clone());
                         let operands = self.lower_args(ctx, args);
                         return self.emit_dest(
                             InstrKind::CallDirect {
@@ -2124,6 +2208,33 @@ impl FnLower {
                     IrType::Unknown,
                 )
             }
+        }
+    }
+
+    /// Best-effort static type of an argument expression, for
+    /// associated-function overload resolution.
+    fn infer_expr_type(&self, e: &Expr) -> IrType {
+        match e {
+            Expr::Int(_) => IrType::I64,
+            Expr::Bool(_) => IrType::Bool,
+            Expr::Float(_) => IrType::F64,
+            Expr::Char(_) => IrType::Char,
+            Expr::Str(_) => IrType::Str,
+            Expr::StructLit(name, _) => IrType::Named(name.clone()),
+            Expr::Name(name) => self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name))
+                .map(|id| self.locals[*id as usize].1.clone())
+                .map(|ty| match ty {
+                    IrType::Ref(inner, _) => *inner,
+                    other => other,
+                })
+                .unwrap_or(IrType::Unknown),
+            Expr::Ref(inner, _) => IrType::Ref(Box::new(self.infer_expr_type(inner)), true),
+            Expr::Cast(ty, _) => IrType::from_ast(ty),
+            _ => IrType::Unknown,
         }
     }
 
@@ -2862,6 +2973,26 @@ impl IrValue {
     }
 }
 
+/// Pseudo type of a runtime value, for overload resolution.
+fn value_ir_type(v: &IrValue) -> IrType {
+    match v {
+        IrValue::Int(_) => IrType::I64,
+        IrValue::Float(_) => IrType::F64,
+        IrValue::Bool(_) => IrType::Bool,
+        IrValue::Char(_) => IrType::Char,
+        IrValue::Str(_) => IrType::Str,
+        IrValue::Struct(n, _) | IrValue::Enum(n, _, _) => IrType::Named(n.clone()),
+        IrValue::Array(_) => IrType::Array(Box::new(IrType::Unknown), None),
+        IrValue::Map(_) => IrType::Named("Map".to_string()),
+        IrValue::Boxed(_) => IrType::Named("Box".to_string()),
+        IrValue::Ref(cell) => {
+            IrType::Ref(Box::new(value_ir_type(&cell.borrow().clone())), true)
+        }
+        IrValue::Unit => IrType::Unit,
+        _ => IrType::Unknown,
+    }
+}
+
 fn deref(value: &IrValue) -> IrValue {
     match value {
         IrValue::Ref(cell) => cell.borrow().clone(),
@@ -3474,18 +3605,20 @@ impl<'m> Exec<'m> {
             IrValue::Char(_) => "char".to_string(),
             _ => String::new(),
         };
-        let mangled = self
-            .module
-            .methods
-            .iter()
-            .find(|((t, m), _)| t == &type_name && m == name)
-            .or_else(|| {
-                self.module
-                    .methods
-                    .iter()
-                    .find(|((t, m), _)| t == "*" && m == name)
+        let arg_tys: Vec<IrType> = args.iter().map(value_ir_type).collect();
+        let pick = |want: &str| -> Option<String> {
+            let candidates: Vec<(&String, &[IrType])> = self
+                .module
+                .methods
+                .iter()
+                .filter(|((t, m), _, _)| t == want && m == name)
+                .map(|(_, mangled, params)| (mangled, params.as_slice()))
+                .collect();
+            pick_overload(&candidates, &arg_tys).cloned().or_else(|| {
+                candidates.first().map(|(mangled, _)| (*mangled).clone())
             })
-            .map(|(_, mangled)| mangled.clone());
+        };
+        let mangled = pick(&type_name).or_else(|| pick("*"));
         if let Some(mangled) = mangled {
             let func = self
                 .module
@@ -6037,6 +6170,13 @@ mod tests {
                return 42; }",
         );
         assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn method_overloads_resolve_by_argument_type() {
+        assert_same_behaviour(
+            "struct O { v: i64 } impl O { fn go(&self) -> i64 { return self.pick(1) + self.pick(true); } fn pick(&self, x: i64) -> i64 { return x + self.v; } fn pick(&self, b: bool) -> i64 { if b { return 10; } return 0; } } fn main() -> i64 { let o: O = O { v: 2 }; if o.go() != 13 { return 1; } let d: char = '\\x1b'; if d != '\\e' { return 2; } return 42; }",
+        );
     }
 
     #[test]

@@ -415,6 +415,29 @@ fn diag(msg: String) -> Diag {
 /// (and `?`, to stay clear of trigraphs) become 3-digit octal
 /// escapes, so Bangla names/messages survive byte-exactly and an
 /// escape can never swallow a following digit.
+/// Overload signature token for one parameter type; the C
+/// dispatcher scores argument values against these tokens.
+fn sig_token(ty: &IrType) -> String {
+    match ty {
+        IrType::I64 => "i64".to_string(),
+        IrType::F64 => "f64".to_string(),
+        IrType::Bool => "bool".to_string(),
+        IrType::Char => "char".to_string(),
+        IrType::Str => "String".to_string(),
+        IrType::Unit => "unit".to_string(),
+        IrType::Named(name) => name
+            .split('<')
+            .next()
+            .unwrap_or(name)
+            .to_string(),
+        IrType::Ref(inner, _) => format!("&{}", sig_token(inner)),
+        IrType::Array(..) => "Vec".to_string(),
+        IrType::Tuple(_) => "tuple".to_string(),
+        IrType::Fn(..) => "fn".to_string(),
+        IrType::Unknown => "?".to_string(),
+    }
+}
+
 fn c_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 2);
     out.push('"');
@@ -780,7 +803,7 @@ fn validate(module: &IrModule, emitter: &Emitter, errors: &mut Vec<Diag>) {
             )));
         }
     }
-    for ((type_name, method), mangled) in &module.methods {
+    for ((type_name, method), mangled, _) in &module.methods {
         if !emitter.fn_index.contains_key(mangled) {
             errors.push(diag(format!(
                 "codegen_c: method `{type_name}::{method}` target `{mangled}` is not a function in the module"
@@ -1084,9 +1107,9 @@ pub fn emit_c(module: &IrModule) -> Result<String, Vec<Diag>> {
 
     out.push_str("static const PrMethod pr_methods[] = {\n");
     if module.methods.is_empty() {
-        out.push_str("    { NULL, NULL, 0, 0 },\n");
+        out.push_str("    { NULL, NULL, 0, 0, NULL },\n");
     }
-    for ((type_name, method), mangled) in &module.methods {
+    for ((type_name, method), mangled, params) in &module.methods {
         let idx = emitter.fn_index.get(mangled).copied().unwrap_or(0);
         let receiver = match module
             .functions
@@ -1098,10 +1121,16 @@ pub fn emit_c(module: &IrModule) -> Result<String, Vec<Diag>> {
             ReceiverKind::Ref => 1,
             ReceiverKind::Value => 2,
         };
+        let sig = params
+            .iter()
+            .map(sig_token)
+            .collect::<Vec<_>>()
+            .join(",");
         out.push_str(&format!(
-            "    {{ {}, {}, {idx}, {receiver} }},\n",
+            "    {{ {}, {}, {idx}, {receiver}, {} }},\n",
             c_str(type_name),
-            c_str(method)
+            c_str(method),
+            c_str(&sig)
         ));
     }
     out.push_str("};\n");
@@ -1259,6 +1288,7 @@ typedef struct PrClosure { int64_t fn; PrCell **caps; int64_t ncaps; } PrClosure
 typedef PrValue (*PrFn)(PrValue *args, int64_t nargs, PrCell **caps, int64_t ncaps);
 typedef struct {
     const char *type_name; const char *method; int64_t fn; int receiver;
+    const char *sig;
 } PrMethod;
 
 
@@ -4693,6 +4723,52 @@ static PrValue pr_global_ref(int64_t idx, const char *name) {
     }
     return pr_ref(pr_globals[idx]);
 }
+/* Overload scoring: exact type 3, coercible 2, generic 1. */
+static int pr_token_score(const char *tok, int64_t tok_len, PrValue arg) {
+    const char *arg_type = pr_type_name(arg);
+    int is_ref = arg.tag == PR_REF;
+    if (tok_len > 0 && tok[0] == '&') {
+        int inner = pr_token_score(tok + 1, tok_len - 1, pr_deref(arg));
+        if (inner == 3) return is_ref ? 3 : 2;
+        return inner > 2 ? 2 : inner;
+    }
+    if (tok_len == 1 && tok[0] == '?') return 1;
+    if (tok_len == 1 && tok[0] >= 'A' && tok[0] <= 'Z') return 1;
+    if ((int64_t)strlen(arg_type) == tok_len &&
+        strncmp(arg_type, tok, (size_t)tok_len) == 0) return 3;
+    if (strcmp(arg_type, "i64") == 0 &&
+        ((tok_len == 2 && (strncmp(tok, "i8", 2) == 0 || strncmp(tok, "u8", 2) == 0)) ||
+         (tok_len == 3 && (strncmp(tok, "i16", 3) == 0 || strncmp(tok, "i32", 3) == 0 ||
+                           strncmp(tok, "u16", 3) == 0 || strncmp(tok, "u32", 3) == 0 ||
+                           strncmp(tok, "u64", 3) == 0)) ||
+         (tok_len == 5 && strncmp(tok, "usize", 5) == 0))) return 2;
+    if (is_ref) {
+        int inner = pr_token_score(tok, tok_len, pr_deref(arg));
+        return inner > 2 ? 2 : inner;
+    }
+    return 0;
+}
+static int pr_sig_score(const char *sig, PrValue *args, int64_t nargs) {
+    int64_t count = 0;
+    const char *p;
+    int score = 0;
+    int64_t idx = 0;
+    if (sig == NULL || sig[0] == '\0') return nargs == 0 ? 0 : -1;
+    for (p = sig; *p != '\0'; p++) {
+        if (*p == ',') count += 1;
+    }
+    count += 1;
+    if (count != nargs) return -1;
+    p = sig;
+    while (idx < nargs) {
+        const char *comma = strchr(p, ',');
+        int64_t tok_len = comma != NULL ? (int64_t)(comma - p) : (int64_t)strlen(p);
+        score += pr_token_score(p, tok_len, args[idx]);
+        idx += 1;
+        p = comma != NULL ? comma + 1 : p + tok_len;
+    }
+    return score;
+}
 static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs) {
     const char *type_name = pr_type_name(recv);
@@ -4704,12 +4780,26 @@ static PrValue pr_call_method(const char *name, PrValue recv_place,
     int pass;
     int64_t i;
     for (pass = 0; pass < 2; pass++) {
+        /* Overload resolution: best argument-type score wins;
+           first candidate wins ties, arity must match. */
+        const PrMethod *best = NULL;
+        int best_score = -1;
         for (i = 0; i < PR_NMETHODS; i++) {
             const PrMethod *m = &pr_methods[i];
             int type_matches = pass == 0
                 ? strcmp(m->type_name, type_name) == 0
                 : strcmp(m->type_name, "*") == 0;
             if (type_matches && strcmp(m->method, name) == 0) {
+                int score = pr_sig_score(m->sig, args, nargs);
+                if (score > best_score) {
+                    best_score = score;
+                    best = m;
+                }
+            }
+        }
+        if (best != NULL) {
+            const PrMethod *m = best;
+            {
                 PrValue *call_args =
                     (PrValue *)pr_alloc(sizeof(PrValue) * (size_t)(nargs + 1));
                 int64_t n = 0;
