@@ -168,6 +168,15 @@ fn is_cloneable_type(ty: &IrType) -> bool {
     }
 }
 
+fn is_string_type(ty: &IrType) -> bool {
+    match ty {
+        IrType::Str => true,
+        IrType::Named(n) => n == "String",
+        IrType::Ref(inner, _) => is_string_type(inner),
+        _ => false,
+    }
+}
+
 /// Builtins with a scalar word implementation in this backend.
 /// Everything else (string/vec/map/box/math/parse/...) makes
 /// the module ineligible and the C backend handles it.
@@ -2716,10 +2725,7 @@ fn translate_instr(
         InstrKind::Binary { op, lhs, rhs } => {
             let lt = b.operand_ty(lhs);
             let rt = b.operand_ty(rhs);
-            let is_string = |ty: &IrType| {
-                matches!(ty, IrType::Str | IrType::Named(n) if n == "String")
-                    || matches!(ty, IrType::Ref(inner, _) if matches!(&**inner, IrType::Str | IrType::Named(n) if n == "String"))
-            };
+            let is_string = |ty: &IrType| is_string_type(ty);
             if is_comparison(op) && (is_string(&lt) || is_string(&rt)) {
                 let lhs = b.agg_operand(block_id, lhs);
                 let rhs = b.agg_operand(block_id, rhs);
@@ -3196,7 +3202,7 @@ fn translate_instr(
                 IrType::Ref(inner, _) => (**inner).clone(),
                 other => other.clone(),
             };
-            if matches!(&base_inner, IrType::Str | IrType::Named(n) if n == "String") {
+            if is_string_type(&base_inner) {
                 let base_word = b.agg_operand(block_id, base);
                 let index = b.int_operand(block_id, index);
                 let dest = b.fresh();
@@ -3549,8 +3555,7 @@ fn translate_builtin(
                 .first()
                 .map(|op| b.operand_ty(op))
                 .unwrap_or(IrType::Unit);
-            let is_string = matches!(&arg_ty, IrType::Str | IrType::Named(n) if n == "String")
-                || matches!(&arg_ty, IrType::Ref(inner, _) if matches!(&**inner, IrType::Str | IrType::Named(n) if n == "String"));
+            let is_string = is_string_type(&arg_ty);
             if is_string {
                 let object = match args.first() {
                     Some(op) => b.agg_operand(block_id, op),
