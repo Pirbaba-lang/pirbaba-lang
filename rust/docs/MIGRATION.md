@@ -333,3 +333,59 @@ Geomean 0.836 -> 0.862, collatz 0.575 -> 0.691, fib
 0.340 -> 0.399. Honest verdict unchanged: **still not faster
 than C overall**; fib recursion is the largest remaining
 crossing.
+
+## Fib recursion + parser class (2026-12-22, branch rust-speed-fib, CI 51058011334 green)
+
+Overflow elision: interval analysis (branch guards whose edge
+dominates the use, non-negativity, defining ops) rewrites a
+checked `+`/`-`/`*` to a proven-safe `s+`/`s-`/`s*` when the
+result cannot leave i64 range. In fib the `n >= 2` guard makes
+`n-1`/`n-2` single `lea` call arguments with no `jo`; the
+additions keep their checks (fib(93) still traps, exit 101).
+Shrink-wrapped leaf exit: a function whose entry is one
+comparison branching to an immediate parameter/constant return
+splits into a frameless wrapper (compare, return or tail-jump
+to the body), so base-case calls push no callee-saved
+registers; tail calls no longer force callee-saved allocation.
+Function and loop-header alignment. Collatz shape: `x % 2^k
+== 0` rewrites to a mask test, const div/mod is non-trapping
+for DCE, and non-negativity accepts a phi base defined
+strictly outside the loop, dropping the `x / 2` sign
+correction. Bench script now interleaves Pirbaba/C runs
+round by round (still median of 5).
+
+Suite-port parser-expected class (33, tied largest) attacked:
+empty closure `||` (lexed as logical-or), lowercase Banglish
+struct literals with a struct-literal ban in if/while/match/
+for headers (still allowing `if Point { x: 42 }.x == 42 {}`),
+single-statement else, nested generics `>>` splitting,
+`&[T; N]` ref-to-array and const-generic array sizes, GAT
+associated types, `for<>` binders, macro-call statements,
+const generic type arguments (`Buf<3>`), and Drop trilingual
+names (`FeleDao`/`ফেলেদাও`, `fele_dao`/`ফেলে_দাও`).
+
+Measured, same denominator (322 legacy cases): suite-port
+**169/322 → 175/322** (baseline main CI 51054152297 vs branch
+CI 51058011334); parser-expected **33 → 3**, checker-unknown-
+trait 8 → 0, while wrong-exit 33 → 40 and other-build 18 → 29
+as formerly unparseable cases reach later stages. Tests
+94 + 13 CLI, native differential 30/30, corpus 56/7/2
+unchanged, differential fuzz 300/300, parser fuzz 5000,
+zero-unsafe gate green.
+
+SSA bench (median of 5, interleaved): final branch run
+geomean **0.838** (loop_mod 1.039, fib 0.328, collatz 1.275,
+prime_count 0.990, xorshift 1.004, nested_loop 0.713,
+gcd_loop 0.983, tak 0.800); compile prime_count 9 ms vs
+cc -O2 48 ms. Honest verdict unchanged: **still not faster
+than C overall**, and runner variance across the four branch
+runs (geomean 0.730–0.838; baseline main same-day 0.865) is
+large enough that no geomean improvement is claimed from
+these runs. fib remains the largest crossing: gcc -O2
+transforms the tree recursion into a loop with an accumulator
+stack, which we do not match; our per-call overhead is now
+compare/return for leaves and `lea` arguments plus the two
+checked additions per internal node. Collatz crossed to
+faster-than-C in the final run (1.275) after the mask +
+non-negativity work, but that too needs a repeat run before
+it is a claim.

@@ -57,8 +57,30 @@ for name in $BENCHES; do
   if ! cc -O2 -o "$TMP/$name.c" "$SSA/$name.c" >"$TMP/out.txt" 2>"$TMP/err.txt"; then
     echo "FAIL: cc -O2 $name.c" >&2; cat "$TMP/err.txt" >&2; exit 1
   fi
-  run_median "$TMP/$name.pirbaba.out" "$TMP/$name.pirbaba"; p_ms=$MEDIAN
-  run_median "$TMP/$name.c.out" "$TMP/$name.c"; c_ms=$MEDIAN
+  # Interleave pirbaba/C runs round by round (alternating
+  # order) so runner drift hits both sides equally; the
+  # reported numbers are still medians of 5.
+  p_times=""; c_times=""; round=0
+  while [ $round -lt 5 ]; do
+    if [ $((round % 2)) -eq 0 ]; then
+      t0=$(now_ms); "$TMP/$name.pirbaba" >"$TMP/$name.pirbaba.out" 2>"$TMP/err.txt"; rc=$?; t1=$(now_ms)
+      [ $rc -eq 0 ] || { echo "FAIL: pirbaba $name exit $rc" >&2; cat "$TMP/err.txt" >&2; exit 1; }
+      p_times="$p_times $((t1 - t0))"
+      t0=$(now_ms); "$TMP/$name.c" >"$TMP/$name.c.out" 2>"$TMP/err.txt"; rc=$?; t1=$(now_ms)
+      [ $rc -eq 0 ] || { echo "FAIL: c $name exit $rc" >&2; cat "$TMP/err.txt" >&2; exit 1; }
+      c_times="$c_times $((t1 - t0))"
+    else
+      t0=$(now_ms); "$TMP/$name.c" >"$TMP/$name.c.out" 2>"$TMP/err.txt"; rc=$?; t1=$(now_ms)
+      [ $rc -eq 0 ] || { echo "FAIL: c $name exit $rc" >&2; cat "$TMP/err.txt" >&2; exit 1; }
+      c_times="$c_times $((t1 - t0))"
+      t0=$(now_ms); "$TMP/$name.pirbaba" >"$TMP/$name.pirbaba.out" 2>"$TMP/err.txt"; rc=$?; t1=$(now_ms)
+      [ $rc -eq 0 ] || { echo "FAIL: pirbaba $name exit $rc" >&2; cat "$TMP/err.txt" >&2; exit 1; }
+      p_times="$p_times $((t1 - t0))"
+    fi
+    round=$((round + 1))
+  done
+  p_ms=$(echo $p_times | tr ' ' '\n' | sort -n | sed -n 3p)
+  c_ms=$(echo $c_times | tr ' ' '\n' | sort -n | sed -n 3p)
   if ! cmp -s "$TMP/$name.pirbaba.out" "$TMP/$name.c.out"; then
     echo "FAIL: stdout mismatch on $name" >&2
     echo "  pirbaba: $(cat "$TMP/$name.pirbaba.out")" >&2

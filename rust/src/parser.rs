@@ -8,6 +8,11 @@ pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
     depth: usize,
+    /// Struct literals are banned in if/while/match/for
+    /// header expressions (the `{` there opens the body),
+    /// as in Rust; without this `if a | b { }` eats the
+    /// block as an empty struct literal `b { }`.
+    no_struct_lit: bool,
 }
 
 const MAX_DEPTH: usize = 400;
@@ -18,6 +23,7 @@ impl Parser {
             toks,
             pos: 0,
             depth: 0,
+            no_struct_lit: false,
         }
     }
 
@@ -73,6 +79,19 @@ impl Parser {
             Ok(())
         } else {
             Err(self.err(format!("expected `{s}`, found `{}`", self.peek().raw)))
+        }
+    }
+
+    /// Eat a generic-closing `>`, splitting a lexed `>>`
+    /// (nested generics `Option<Option<String>>`) into two.
+    fn eat_gt(&mut self) -> bool {
+        if self.at_sym(">>") {
+            let idx = usize::min(self.pos, self.toks.len() - 1);
+            self.toks[idx].tok = Tok::Sym(">".to_string());
+            self.toks[idx].raw = ">".to_string();
+            true
+        } else {
+            self.eat_sym(">")
         }
     }
 
@@ -321,6 +340,11 @@ impl Parser {
                 self.skip_attributes()?;
                 if self.eat_kw("type") {
                     assoc_types.push(self.ident()?);
+                    // GAT: `type Item<'a>;` / `type Out<T>;`
+                    let _ = self.parse_generics()?;
+                    if self.eat_sym(":") {
+                        let _ = self.parse_type()?;
+                    }
                     if self.eat_sym("=") {
                         let _ = self.parse_type()?;
                     }
@@ -355,6 +379,7 @@ impl Parser {
                 self.eat_kw("pub");
                 if self.eat_kw("type") {
                     let _ = self.ident()?;
+                    let _ = self.parse_generics()?;
                     if self.eat_sym("=") {
                         let _ = self.parse_type()?;
                     }
@@ -514,7 +539,7 @@ impl Parser {
             }
             break;
         }
-        if !self.eat_sym(">") {
+        if !self.eat_gt() {
             self.pos = save;
             return Ok(Vec::new());
         }
@@ -658,6 +683,11 @@ impl Parser {
     }
 
     fn parse_type_inner(&mut self) -> Result<Type, Diag> {
+        if self.eat_kw("for") {
+            // HRTB binder `for<'a> fn(&'a i64) -> i64`.
+            let _ = self.parse_generics()?;
+            return self.parse_type();
+        }
         if self.eat_sym("&") {
             if matches!(&self.peek().tok, Tok::Sym(s) if s.starts_with('\'')) {
                 self.bump();
@@ -665,6 +695,15 @@ impl Parser {
             let mutable = self.eat_kw("mut");
             if self.eat_sym("[") {
                 let elem = self.parse_type()?;
+                if self.eat_sym(";") {
+                    // `&[i64; 60]` / `&[i64; N]`: ref to array.
+                    let n = match self.bump().tok {
+                        Tok::Int(v) => Some(v),
+                        _ => None,
+                    };
+                    self.expect_sym("]")?;
+                    return Ok(Type::Ref(Box::new(Type::Array(Box::new(elem), n)), mutable));
+                }
                 self.expect_sym("]")?;
                 return Ok(Type::Slice(Box::new(elem), mutable));
             }
@@ -685,6 +724,8 @@ impl Parser {
         if self.eat_sym("[") {
             let elem = self.parse_type()?;
             let n = if self.eat_sym(";") {
+                // `[i64; 60]` or const-generic `[i64; N]`
+                // (size unknown to this phase: None).
                 match self.bump().tok {
                     Tok::Int(v) => Some(v),
                     _ => None,
@@ -753,6 +794,11 @@ impl Parser {
             loop {
                 if matches!(&self.peek().tok, Tok::Sym(s) if s.starts_with('\'')) {
                     self.bump();
+                } else if matches!(self.peek().tok, Tok::Int(_)) {
+                    // Const generic argument `Buf<3>`: the
+                    // size is not modelled as a type here.
+                    self.bump();
+                    args.push(Type::Named("i64".to_string(), Vec::new()));
                 } else {
                     match self.parse_type() {
                         Ok(t) => args.push(t),
@@ -767,7 +813,7 @@ impl Parser {
                 }
                 break;
             }
-            if ok && self.eat_sym(">") {
+            if ok && self.eat_gt() {
                 // generic args parsed
             } else {
                 self.pos = save;
@@ -778,6 +824,13 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, Diag> {
+        let saved = std::mem::replace(&mut self.no_struct_lit, false);
+        let result = self.parse_block_inner();
+        self.no_struct_lit = saved;
+        result
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Vec<Stmt>, Diag> {
         self.expect_sym("{")?;
         let mut stmts = Vec::new();
         while !self.at_sym("}") {
@@ -898,6 +951,7 @@ impl Parser {
                 | Expr::Match { .. }
                 | Expr::Block(_)
                 | Expr::Unsafe(_)
+                | Expr::MacroCall(_, _)
         );
         if block_like {
             self.eat_sym(";");
@@ -989,6 +1043,15 @@ impl Parser {
         }
         let result = self.parse_range();
         self.depth -= 1;
+        result
+    }
+
+    /// Header expression (if/while/match/for): struct
+    /// literals banned so the body block is not eaten.
+    fn parse_expr_no_struct(&mut self) -> Result<Expr, Diag> {
+        let saved = std::mem::replace(&mut self.no_struct_lit, true);
+        let result = self.parse_expr();
+        self.no_struct_lit = saved;
         result
     }
 
@@ -1097,6 +1160,7 @@ impl Parser {
         loop {
             if self.at_sym("(") {
                 self.bump();
+                let saved = std::mem::replace(&mut self.no_struct_lit, false);
                 let mut args = Vec::new();
                 while !self.at_sym(")") {
                     args.push(self.parse_expr()?);
@@ -1104,6 +1168,7 @@ impl Parser {
                         break;
                     }
                 }
+                self.no_struct_lit = saved;
                 self.expect_sym(")")?;
                 e = Expr::Call(Box::new(e), args);
                 continue;
@@ -1143,6 +1208,7 @@ impl Parser {
                 }
                 if self.at_sym("(") {
                     self.bump();
+                    let saved = std::mem::replace(&mut self.no_struct_lit, false);
                     let mut args = Vec::new();
                     while !self.at_sym(")") {
                         args.push(self.parse_expr()?);
@@ -1150,6 +1216,7 @@ impl Parser {
                             break;
                         }
                     }
+                    self.no_struct_lit = saved;
                     self.expect_sym(")")?;
                     e = Expr::Method(Box::new(e), name, args);
                 } else {
@@ -1198,23 +1265,31 @@ impl Parser {
             }
             Tok::Sym(s) if s == "(" => {
                 self.bump();
-                if self.eat_sym(")") {
-                    return Ok(Expr::Unit);
-                }
-                let first = self.parse_expr()?;
-                if self.eat_sym(",") {
-                    let mut es = vec![first];
-                    while !self.at_sym(")") {
-                        es.push(self.parse_expr()?);
-                        if !self.eat_sym(",") {
-                            break;
+                // Parentheses delimit: struct literals are
+                // allowed inside even in a header expression,
+                // and the ban resumes after the close paren.
+                let saved = std::mem::replace(&mut self.no_struct_lit, false);
+                let result = (|| {
+                    if self.eat_sym(")") {
+                        return Ok(Expr::Unit);
+                    }
+                    let first = self.parse_expr()?;
+                    if self.eat_sym(",") {
+                        let mut es = vec![first];
+                        while !self.at_sym(")") {
+                            es.push(self.parse_expr()?);
+                            if !self.eat_sym(",") {
+                                break;
+                            }
                         }
+                        self.expect_sym(")")?;
+                        return Ok(Expr::TupleLit(es));
                     }
                     self.expect_sym(")")?;
-                    return Ok(Expr::TupleLit(es));
-                }
-                self.expect_sym(")")?;
-                Ok(first)
+                    Ok(first)
+                })();
+                self.no_struct_lit = saved;
+                result
             }
             Tok::Sym(s) if s == "[" => {
                 self.bump();
@@ -1241,7 +1316,7 @@ impl Parser {
                 Ok(Expr::ArrayLit(es))
             }
             Tok::Sym(s) if s == "{" => Ok(Expr::Block(self.parse_block()?)),
-            Tok::Sym(s) if s == "|" => self.parse_closure(),
+            Tok::Sym(s) if s == "|" || s == "||" => self.parse_closure(),
             Tok::Ident(name) => {
                 let name = name.clone();
                 match name.as_str() {
@@ -1256,7 +1331,7 @@ impl Parser {
                     "if" => self.parse_if(),
                     "while" => {
                         self.bump();
-                        let cond = self.parse_expr()?;
+                        let cond = self.parse_expr_no_struct()?;
                         let body = self.parse_block()?;
                         Ok(Expr::While {
                             cond: Box::new(cond),
@@ -1277,7 +1352,7 @@ impl Parser {
                         if !self.eat_kw("in") {
                             return Err(self.err("expected `in` in for loop"));
                         }
-                        let iter = self.parse_expr()?;
+                        let iter = self.parse_expr_no_struct()?;
                         let body = self.parse_block()?;
                         Ok(Expr::For {
                             var,
@@ -1292,7 +1367,7 @@ impl Parser {
                     }
                     "move" => {
                         // move closure
-                        if matches!(&self.peek2().tok, Tok::Sym(s) if s == "|") {
+                        if matches!(&self.peek2().tok, Tok::Sym(s) if s == "|" || s == "||") {
                             self.bump();
                             self.parse_closure()
                         } else {
@@ -1342,15 +1417,16 @@ impl Parser {
                             self.bump();
                             path.push(self.ident()?);
                         }
-                        // struct literal Name { f: v } / alias::Name { f: v }
-                        // — capitalised last segment and `{ ident :`
-                        // lookahead, to avoid eating blocks
-                        if path
-                            .last()
-                            .and_then(|n| n.chars().next())
-                            .is_some_and(|c| c.is_uppercase() || (c as u32) >= 128)
-                            && self.at_sym("{")
+                        // Struct literal Name { f: v } /
+                        // alias::Name { f: v } with `{ ident :`
+                        // lookahead. Banglish struct names are
+                        // lowercase (`pahara { ... }`), so
+                        // no case restriction; header contexts
+                        // ban struct literals instead so a body
+                        // block is never eaten.
+                        if self.at_sym("{")
                             && self.struct_lit_ahead()
+                            && (!self.no_struct_lit || self.struct_lit_in_header())
                         {
                             self.bump();
                             let mut fields = Vec::new();
@@ -1387,6 +1463,44 @@ impl Parser {
             || matches!(&a.tok, Tok::Sym(s) if s == "}")
     }
 
+    /// In a header expression a struct literal is still
+    /// allowed when it cannot be the body block: non-empty
+    /// fields (`if Point { x: 42 }.x == 42 { }` — a body
+    /// block cannot start `x:`), or an empty literal whose
+    /// closing brace is followed by an operator continuing
+    /// the expression. `if a | b { } else { }` fails both:
+    /// `{ }` is the empty body.
+    fn struct_lit_in_header(&self) -> bool {
+        let next = &self.toks[usize::min(self.pos + 1, self.toks.len() - 1)];
+        if matches!(&next.tok, Tok::Ident(_)) {
+            return true;
+        }
+        // Empty literal: find the token after the matching }.
+        let mut depth = 0i32;
+        let mut i = self.pos;
+        while i < self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Sym(s) if s == "{" => depth += 1,
+                Tok::Sym(s) if s == "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let after = &self.toks[usize::min(i + 1, self.toks.len() - 1)];
+                        return matches!(&after.tok, Tok::Sym(s) if matches!(
+                            s.as_str(),
+                            "." | "(" | "[" | "?" | "==" | "!=" | "<" | "<=" | ">"
+                                | ">=" | "&&" | "||" | "&" | "|" | "^" | "+" | "-"
+                                | "*" | "/" | "%" | "<<" | ">>" | ".." | "..="
+                        ));
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
     fn parse_if(&mut self) -> Result<Expr, Diag> {
         self.bump(); // if
                      // if let pat = expr
@@ -1394,7 +1508,7 @@ impl Parser {
             self.bump();
             let pat = self.parse_pattern()?;
             self.expect_sym("=")?;
-            let scrut = self.parse_expr()?;
+            let scrut = self.parse_expr_no_struct()?;
             // desugar: match scrut { pat => true, _ => false } is wrong for
             // bindings; Phase 1 treats if-let as match with binding support
             // via a synthetic Match in checker/interp is complex, so encode
@@ -1408,14 +1522,21 @@ impl Parser {
                 ],
             }
         } else {
-            self.parse_expr()?
+            self.parse_expr_no_struct()?
         };
-        let then = self.parse_block()?;
+        let then = if self.at_sym("{") {
+            self.parse_block()?
+        } else {
+            vec![self.parse_stmt()?]
+        };
         let els = if self.eat_kw("else") {
             if self.at_kw("if") {
                 Some(vec![Stmt::Expr(self.parse_if()?)])
-            } else {
+            } else if self.at_sym("{") {
                 Some(self.parse_block()?)
+            } else {
+                // `else z = 42;` single-statement else.
+                Some(vec![self.parse_stmt()?])
             }
         } else {
             None
@@ -1429,7 +1550,7 @@ impl Parser {
 
     fn parse_match(&mut self) -> Result<Expr, Diag> {
         self.bump(); // match
-        let scrut = self.parse_expr()?;
+        let scrut = self.parse_expr_no_struct()?;
         self.expect_sym("{")?;
         let mut arms = Vec::new();
         while !self.at_sym("}") {
@@ -1460,6 +1581,25 @@ impl Parser {
     }
 
     fn parse_closure(&mut self) -> Result<Expr, Diag> {
+        // `||` lexes as one logical-or token; in primary
+        // position it can only be an empty parameter list.
+        if self.eat_sym("||") {
+            let ret = if self.eat_sym("->") {
+                self.parse_type()?
+            } else {
+                Type::Unknown
+            };
+            let body = if self.at_sym("{") {
+                self.parse_block()?
+            } else {
+                vec![Stmt::Expr(self.parse_expr()?)]
+            };
+            return Ok(Expr::Closure {
+                params: Vec::new(),
+                ret,
+                body,
+            });
+        }
         self.expect_sym("|")?;
         let mut params = Vec::new();
         while !self.at_sym("|") {
@@ -1624,6 +1764,32 @@ mod tests {
         let bl = "kaj mul() -> songkhya { dhoro bodlano s: songkhya = 0; jotokkhon s < 3 { s = s + 1; } ferot s; }";
         let prog = parse_source(bl).unwrap();
         assert_eq!(prog.fns[0].name, "main");
+    }
+
+    #[test]
+    fn parses_empty_closure_banglish_struct_and_headers() {
+        // `||` empty closure with return type, lowercase
+        // Banglish struct literal, struct literal banned in
+        // an if header (`a | b { }` is bitwise-or + block),
+        // single-statement else, nested generics `>>`,
+        // ref-to-array type, GAT assoc type.
+        let src = "struct pahara { man: i64 }\n\
+                   trait Lend { type Item<'a>; fn get<'a>(&'a self, x: &'a i64) -> Self::Item<'a>; }\n\
+                   fn at(a: &[i64; 3], i: i64) -> i64 { return a[i]; }\n\
+                   fn nest() -> Option<Option<i64>> { return Some(Some(42)); }\n\
+                   fn main() -> i64 {\n\
+                     let g: pahara = pahara { man: 40 };\n\
+                     let f: fn() -> i64 = || -> i64 { return g.man; };\n\
+                     let h: fn() -> i64 = move || -> i64 { return 2; };\n\
+                     let a: bool = true; let b: bool = false;\n\
+                     let mut z: i64 = 0;\n\
+                     if a | b { z = f() + h(); } else z = 1;
+                     if pahara { man: 42 }.man == 42 { z = z + 0; }\n\
+                     return z;\n\
+                   }\n";
+        let prog = parse_source(src).expect("parse");
+        assert_eq!(prog.fns.len(), 3);
+        assert_eq!(prog.traits[0].assoc_types, vec!["Item".to_string()]);
     }
 
     #[test]
