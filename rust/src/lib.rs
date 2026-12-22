@@ -21,6 +21,7 @@ pub mod lexer;
 pub mod lsp;
 pub mod modules;
 pub mod parser;
+pub mod registry;
 pub mod ssa;
 pub mod stdmodel;
 pub mod stdrt;
