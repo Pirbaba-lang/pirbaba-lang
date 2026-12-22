@@ -1164,7 +1164,18 @@ fn check_instr_eligible(
             args.iter().collect()
         }
         InstrKind::CallBuiltin { name, args } => {
-            if !SCALAR_BUILTINS.contains(&name.as_str()) {
+            if let Some(ty) = name.strip_prefix("cleanup_push_drop:") {
+                // Std-owner drop registration is a no-op in the
+                // scalar subset; user Drop/defer cleanup falls
+                // back to the C backend for panic-unwind order.
+                if !matches!(ty, "Vec" | "String" | "Map" | "Box") {
+                    return Err(unsupported("drop cleanup"));
+                }
+            } else if name.starts_with("cleanup_push_defer:") {
+                return Err(unsupported("defer cleanup"));
+            } else if name != "cleanup_pop"
+                && !SCALAR_BUILTINS.contains(&name.as_str())
+            {
                 return Err(unsupported(&format!("builtin `{name}`")));
             }
             args.iter().collect()
@@ -3573,6 +3584,10 @@ fn translate_builtin(
         b.emit(block_id, Some(dest), SKind::RtCall { name, args: sargs });
         SOp::Val(dest)
     };
+    if name.starts_with("cleanup_push_drop:") || name == "cleanup_pop" {
+        // Std-owner cleanup registration: no-op in scalar subset.
+        return Ok(SOp::Const(0));
+    }
     Ok(match name {
         "print" | "eprint" | "println" | "eprintln"
             if matches!(args.first(), Some(Operand::Const(IrConst::Str(_)))) =>

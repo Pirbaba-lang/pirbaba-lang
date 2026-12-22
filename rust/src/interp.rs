@@ -808,9 +808,7 @@ impl<'a> Interp<'a> {
                 }
                 Ok(())
             }
-            Value::Enum(_, _, Some(payload)) => {
-                self.drop_value(*payload, None, depth + 1)
-            }
+            Value::Enum(_, _, Some(payload)) => self.drop_value(*payload, None, depth + 1),
             Value::Enum(_, _, None) => Ok(()),
             Value::Array(elems) => {
                 for elem in &elems {

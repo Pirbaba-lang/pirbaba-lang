@@ -598,6 +598,26 @@ impl Emitter {
                     let idx = self.fn_index.get(func).copied().unwrap_or(0);
                     return format!("pr_make_future({idx}, {argv}, {argc})");
                 }
+                if name.starts_with("cleanup_push_drop:") {
+                    let place = args
+                        .first()
+                        .map(operand_expr)
+                        .unwrap_or_else(|| "pr_unit()".to_string());
+                    return format!("pr_int(pr_cleanup_push_drop({place}))");
+                }
+                if let Some(func) = name.strip_prefix("cleanup_push_defer:") {
+                    let idx = self.fn_index.get(func).copied().unwrap_or(0);
+                    return format!(
+                        "pr_int(pr_cleanup_push_defer({idx}, {argv}, {argc}))"
+                    );
+                }
+                if name == "cleanup_pop" {
+                    let token = args
+                        .first()
+                        .map(operand_expr)
+                        .unwrap_or_else(|| "pr_int(0)".to_string());
+                    return format!("pr_cleanup_pop(pr_as_int({token}))");
+                }
                 format!(
                     "pr_builtin(PR_B_{}, {argv}, {argc})",
                     name.to_ascii_uppercase()
@@ -960,6 +980,12 @@ fn validate_instr(
         InstrKind::CallBuiltin { name, args } => {
             if let Some(func) = name.strip_prefix("make_future:") {
                 check_fn(func, "makes a future of", errors);
+            } else if let Some(func) = name.strip_prefix("cleanup_push_defer:") {
+                check_fn(func, "defers", errors);
+            } else if name.starts_with("cleanup_push_drop:")
+                || name == "cleanup_pop"
+            {
+                // Dynamic cleanup-stack registration (panic unwind).
             } else if !BUILTINS.contains(&name.as_str()) {
                 errors.push(diag(format!(
                     "codegen_c: @{} calls builtin `{name}` outside the modelled std subset",
@@ -1319,6 +1345,11 @@ static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs);
 static PrValue pr_global_ref(int64_t idx, const char *name);
 static PrValue pr_drop_value(PrValue place);
+static int64_t pr_cleanup_push_drop(PrValue place);
+static int64_t pr_cleanup_push_defer(int64_t fn, PrValue *caps, int64_t ncaps);
+static PrValue pr_cleanup_pop(int64_t token);
+static int64_t pr_cleanup_depth(void);
+static void pr_cleanup_unwind(int64_t depth);
 
 static PrValue pr_int(int64_t v) { PrValue r; r.tag = PR_INT; r.u.i = v; return r; }
 static PrValue pr_bool(int v) { PrValue r; r.tag = PR_BOOL; r.u.i = v ? 1 : 0; return r; }
@@ -2187,11 +2218,15 @@ static PrValue pr_struct2(const char *name, const char *f0, int64_t v0,
 /* panic/catch_unwind: panic longjmps to the innermost
    catch_unwind; other traps still exit 101. */
 static jmp_buf pr_catch_bufs[64];
+static int64_t pr_catch_cleanup_depth[64];
 static int pr_catch_depth = 0;
 static int64_t pr_panic_code = 0;
 static void pr_panic(int64_t code) {
     if (pr_catch_depth > 0) {
         pr_panic_code = code;
+        /* Run defer/drop cleanups registered since the innermost
+           catch_unwind, LIFO, before longjmp. */
+        pr_cleanup_unwind(pr_catch_cleanup_depth[pr_catch_depth - 1]);
         longjmp(pr_catch_bufs[pr_catch_depth - 1], 1);
     }
     pr_trapf("panic(%lld)", (long long)code);
@@ -4748,6 +4783,7 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_CATCH_UNWIND: {
             PrValue result;
             if (pr_catch_depth >= 64) pr_trap("catch_unwind nesting");
+            pr_catch_cleanup_depth[pr_catch_depth] = pr_cleanup_depth();
             if (setjmp(pr_catch_bufs[pr_catch_depth]) == 0) {
                 pr_catch_depth++;
                 result = pr_call_value(pr_deref(a0), NULL, 0);
@@ -4833,6 +4869,84 @@ static int pr_sig_score(const char *sig, PrValue *args, int64_t nargs) {
         p = comma != NULL ? comma + 1 : p + tok_len;
     }
     return score;
+}
+/* Dynamic panic-unwind cleanup stack: defer thunks + drops
+   registered at runtime, popped on normal scope exit, run LIFO
+   by pr_panic down to the innermost catch_unwind depth. */
+typedef struct {
+    int64_t token;
+    int kind; /* 0 = drop place, 1 = defer thunk */
+    PrValue place;
+    int64_t fn;
+    PrCell **caps;
+    int64_t ncaps;
+} PrCleanup;
+static PrCleanup *pr_cleanups = NULL;
+static int64_t pr_cleanups_n = 0;
+static int64_t pr_cleanups_cap = 0;
+static int64_t pr_cleanup_next_token = 1;
+static int pr_cleanup_running = 0;
+static int64_t pr_cleanup_depth(void) { return pr_cleanups_n; }
+static int64_t pr_cleanup_push_entry(PrCleanup entry) {
+    entry.token = pr_cleanup_next_token++;
+    if (pr_cleanups_n == pr_cleanups_cap) {
+        pr_cleanups_cap = pr_cleanups_cap == 0 ? 16 : pr_cleanups_cap * 2;
+        pr_cleanups = (PrCleanup *)pr_realloc(
+            pr_cleanups, sizeof(PrCleanup) * (size_t)pr_cleanups_cap);
+    }
+    pr_cleanups[pr_cleanups_n++] = entry;
+    return entry.token;
+}
+static int64_t pr_cleanup_push_drop(PrValue place) {
+    PrCleanup entry;
+    entry.kind = 0;
+    entry.place = place;
+    entry.fn = 0;
+    entry.caps = NULL;
+    entry.ncaps = 0;
+    return pr_cleanup_push_entry(entry);
+}
+static int64_t pr_cleanup_push_defer(int64_t fn, PrValue *caps,
+                                     int64_t ncaps) {
+    PrCleanup entry;
+    int64_t i;
+    entry.kind = 1;
+    entry.place = pr_unit();
+    entry.fn = fn;
+    entry.ncaps = ncaps;
+    entry.caps = ncaps > 0
+        ? (PrCell **)pr_alloc(sizeof(PrCell *) * (size_t)ncaps)
+        : NULL;
+    for (i = 0; i < ncaps; i++) {
+        entry.caps[i] = caps[i].tag == PR_REF ? caps[i].u.ref
+                                              : pr_cell_new(caps[i]);
+    }
+    return pr_cleanup_push_entry(entry);
+}
+static PrValue pr_cleanup_pop(int64_t token) {
+    int64_t i;
+    for (i = pr_cleanups_n - 1; i >= 0; i--) {
+        if (pr_cleanups[i].token == token) {
+            memmove(&pr_cleanups[i], &pr_cleanups[i + 1],
+                    sizeof(PrCleanup) * (size_t)(pr_cleanups_n - i - 1));
+            pr_cleanups_n -= 1;
+            break;
+        }
+    }
+    return pr_unit();
+}
+static void pr_cleanup_unwind(int64_t depth) {
+    if (pr_cleanup_running) return;
+    pr_cleanup_running = 1;
+    while (pr_cleanups_n > depth) {
+        PrCleanup entry = pr_cleanups[--pr_cleanups_n];
+        if (entry.kind == 0) {
+            (void)pr_drop_value(entry.place);
+        } else {
+            (void)pr_call_fn(entry.fn, NULL, 0, entry.caps, entry.ncaps);
+        }
+    }
+    pr_cleanup_running = 0;
 }
 /* Drop the owned value in the referenced cell: Drop impl
    first, then fields/elements/payload, free std-owner buffers,

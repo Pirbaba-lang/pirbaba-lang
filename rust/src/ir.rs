@@ -1235,8 +1235,10 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
 /// as registered (assembly oracle).
 #[derive(Clone)]
 enum Cleanup {
-    Defer(Expr),
-    Drop(LocalId, IrType),
+    /// Deferred expression plus its panic-unwind token local
+    /// (registration on the dynamic cleanup stack).
+    Defer(Expr, Option<LocalId>),
+    Drop(LocalId, IrType, Option<LocalId>),
 }
 
 struct LoopCtx {
@@ -1454,10 +1456,16 @@ impl FnLower {
         for frame in frames.iter().rev() {
             for cleanup in frame.iter().rev() {
                 match cleanup {
-                    Cleanup::Defer(expr) => {
+                    Cleanup::Defer(expr, token) => {
+                        if let Some(token) = token {
+                            self.emit_cleanup_pop(*token);
+                        }
                         self.lower_expr(ctx, expr);
                     }
-                    Cleanup::Drop(slot, ty) => {
+                    Cleanup::Drop(slot, ty, token) => {
+                        if let Some(token) = token {
+                            self.emit_cleanup_pop(*token);
+                        }
                         self.emit(Instr {
                             dest: None,
                             ty: IrType::Unit,
@@ -1512,10 +1520,34 @@ impl FnLower {
 
     fn register_drop(&mut self, ctx: &LowerCtx, slot: LocalId, ty: &IrType) {
         if self.droppable(ctx, ty) {
+            // Dynamic cleanup-stack registration so a panic
+            // unwinds this drop; popped on the normal exit edge.
+            let token = self.emit_dest(
+                InstrKind::CallBuiltin {
+                    name: format!("cleanup_push_drop:{}", ty.name()),
+                    args: vec![Operand::Local(slot)],
+                },
+                IrType::I64,
+            );
+            let token = match token {
+                Operand::Local(id) => Some(id),
+                _ => None,
+            };
             if let Some(frame) = self.cleanup_scopes.last_mut() {
-                frame.push(Cleanup::Drop(slot, ty.clone()));
+                frame.push(Cleanup::Drop(slot, ty.clone(), token));
             }
         }
+    }
+
+    fn emit_cleanup_pop(&mut self, token: LocalId) {
+        self.emit(Instr {
+            dest: None,
+            ty: IrType::Unit,
+            kind: InstrKind::CallBuiltin {
+                name: "cleanup_pop".to_string(),
+                args: vec![Operand::Local(token)],
+            },
+        });
     }
 
     /// Slot of a droppable named variable being moved out of.
@@ -1818,10 +1850,52 @@ impl FnLower {
             Stmt::Break => self.lower_loop_exit(ctx, true),
             Stmt::Continue => self.lower_loop_exit(ctx, false),
             Stmt::Defer(expr) => {
-                if let Some(frame) = self.cleanup_scopes.last_mut() {
-                    frame.push(Cleanup::Defer(expr.clone()));
-                } else {
+                if self.cleanup_scopes.is_empty() {
                     ctx.error("defer outside a block scope".to_string());
+                } else {
+                    // Panic-unwind thunk: the deferred expression
+                    // as a closure over its free variables, so it
+                    // reads current frame values at unwind time.
+                    let body = vec![Stmt::Expr(expr.clone())];
+                    let mut free = Vec::new();
+                    collect_free_stmts(&body, &mut Vec::new(), &mut free);
+                    let mut capture_names: Vec<String> = Vec::new();
+                    let mut capture_operands: Vec<Operand> = Vec::new();
+                    for name in free {
+                        if capture_names.contains(&name) {
+                            continue;
+                        }
+                        if let Some(slot) = self.lookup(&name) {
+                            capture_names.push(name);
+                            capture_operands.push(Operand::Local(slot));
+                        }
+                    }
+                    let thunk = format!("defer${}", ctx.next_closure);
+                    ctx.next_closure += 1;
+                    let func = lower_fn(
+                        ctx,
+                        &thunk,
+                        &[],
+                        &capture_names,
+                        IrType::Unit,
+                        &body,
+                        ReceiverKind::None,
+                    );
+                    ctx.closures.push(func);
+                    let token = self.emit_dest(
+                        InstrKind::CallBuiltin {
+                            name: format!("cleanup_push_defer:{thunk}"),
+                            args: capture_operands,
+                        },
+                        IrType::I64,
+                    );
+                    let token = match token {
+                        Operand::Local(id) => Some(id),
+                        _ => None,
+                    };
+                    if let Some(frame) = self.cleanup_scopes.last_mut() {
+                        frame.push(Cleanup::Defer(expr.clone(), token));
+                    }
                 }
             }
             Stmt::Block(stmts) => {
@@ -3348,6 +3422,8 @@ pub fn run_module(module: &IrModule) -> RunResult {
         tasks: Vec::new(),
         ready_queue: std::collections::VecDeque::new(),
         detached: Vec::new(),
+        cleanup_stack: Vec::new(),
+        next_cleanup_token: 1,
     };
     for (name, init) in &module.consts {
         match exec.call_named(init, Vec::new(), Vec::new()) {
@@ -3438,6 +3514,15 @@ struct Exec<'m> {
     tasks: Vec<IrTask>,
     ready_queue: std::collections::VecDeque<usize>,
     detached: Vec<usize>,
+    /// Dynamic panic-unwind cleanup stack (defer thunks + drops
+    /// registered at runtime, popped on normal scope exit).
+    cleanup_stack: Vec<(i64, CleanupEntry)>,
+    next_cleanup_token: i64,
+}
+
+enum CleanupEntry {
+    Drop(IrCell),
+    Defer(String, Vec<IrCell>),
 }
 
 struct IrChild {
@@ -3495,9 +3580,30 @@ impl<'m> Exec<'m> {
             return Err("call depth limit exceeded (stack overflow guard)".to_string());
         }
         self.depth += 1;
+        let cleanup_depth = self.cleanup_stack.len();
         let result = self.call_inner(func, args, captures);
         self.depth -= 1;
+        if let Err(msg) = &result {
+            if msg.starts_with("panic(") {
+                // Unwind this frame's cleanups LIFO before the
+                // panic reaches catch_unwind in a caller frame.
+                while self.cleanup_stack.len() > cleanup_depth {
+                    if let Some((_, entry)) = self.cleanup_stack.pop() {
+                        let _ = self.run_cleanup(entry);
+                    }
+                }
+            }
+        }
         result
+    }
+
+    fn run_cleanup(&mut self, entry: CleanupEntry) -> Result<(), String> {
+        match entry {
+            CleanupEntry::Drop(cell) => self.drop_cell(&cell, 0),
+            CleanupEntry::Defer(func, captures) => {
+                self.call_named(&func, Vec::new(), captures).map(|_| ())
+            }
+        }
     }
 
     fn call_inner(
@@ -3921,9 +4027,7 @@ impl<'m> Exec<'m> {
                 }
                 Ok(())
             }
-            IrValue::Enum(_, _, Some(payload)) => {
-                self.drop_value(*payload, None, depth + 1)
-            }
+            IrValue::Enum(_, _, Some(payload)) => self.drop_value(*payload, None, depth + 1),
             IrValue::Enum(_, _, None) => Ok(()),
             IrValue::Array(elems) => {
                 for elem in &elems {
@@ -4321,6 +4425,38 @@ impl<'m> Exec<'m> {
     }
 
     fn call_builtin(&mut self, name: &str, args: &[IrValue]) -> Result<IrValue, String> {
+        if let Some(_ty) = name.strip_prefix("cleanup_push_drop:") {
+            let token = self.next_cleanup_token;
+            self.next_cleanup_token += 1;
+            if let Some(IrValue::Ref(cell)) = args.first() {
+                self.cleanup_stack
+                    .push((token, CleanupEntry::Drop(cell.clone())));
+            }
+            return Ok(IrValue::Int(token));
+        }
+        if let Some(thunk) = name.strip_prefix("cleanup_push_defer:") {
+            let token = self.next_cleanup_token;
+            self.next_cleanup_token += 1;
+            let captures = args
+                .iter()
+                .map(|a| match a {
+                    IrValue::Ref(cell) => cell.clone(),
+                    other => Rc::new(RefCell::new(other.clone())),
+                })
+                .collect();
+            self.cleanup_stack
+                .push((token, CleanupEntry::Defer(thunk.to_string(), captures)));
+            return Ok(IrValue::Int(token));
+        }
+        if name == "cleanup_pop" {
+            let token = args.first().map(|a| a.as_int()).unwrap_or(0);
+            if let Some(pos) =
+                self.cleanup_stack.iter().rposition(|(t, _)| *t == token)
+            {
+                self.cleanup_stack.remove(pos);
+            }
+            return Ok(IrValue::Unit);
+        }
         let arg = |index: usize| args.get(index).cloned().unwrap_or(IrValue::Unit);
         if let Some(func) = name.strip_prefix("make_future:") {
             return Ok(IrValue::Future(Box::new(IrFuture::AsyncCall {
@@ -6603,6 +6739,13 @@ mod tests {
     fn drop_runs_lifo_with_defer_move_and_overwrite() {
         assert_same_behaviour(
             "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn mark9() -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + 9); } return 0; } fn main() -> i64 { if true { let a: Guard = Guard { id: 1 }; let b: Guard = Guard { id: 2 }; } if seq() != 21 { return 1; } if true { let a: Guard = Guard { id: 3 }; defer mark9(); } if seq() != 2193 { return 2; } if true { let p: Guard = Guard { id: 4 }; let q: Guard = p; } if seq() != 21934 { return 3; } if true { let mut p: Guard = Guard { id: 6 }; p = Guard { id: 7 }; if seq() != 219346 { return 4; } } if seq() != 2193467 { return 5; } return 42; }",
+        );
+    }
+
+    #[test]
+    fn panic_unwinds_defer_and_drop_lifo_across_frames() {
+        assert_same_behaviour(
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn mark(id: i64) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + id); } return 0; } fn boom() -> i64 { let g: Guard = Guard { id: 3 }; defer mark(4); panic(7); return 0; } fn mid() -> i64 { let g: Guard = Guard { id: 2 }; defer mark(5); return boom(); } fn main() -> i64 { let r: Result<i64, i64> = catch_unwind(|| mid()); if seq() != 4352 { return 1; } match r { Ok(v) => { return 2; } Err(e) => { if e != 7 { return 3; } } } let r2: Result<i64, i64> = catch_unwind(|| 42); match r2 { Ok(v) => { if v != 42 { return 4; } } Err(e) => { return 5; } } return 42; }",
         );
     }
 
