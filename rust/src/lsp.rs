@@ -21,7 +21,7 @@
 //! [`run_stdio`]. See `rust/docs/LSP.md`.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 
 use crate::ast::{FnDecl, Program};
 use crate::lexer::{self, Tok};
