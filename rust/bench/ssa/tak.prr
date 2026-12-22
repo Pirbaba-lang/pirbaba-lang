@@ -1,0 +1,14 @@
+// SSA bench: tak -- Takeuchi function tak(30, 20, 10), deep mutual
+// recursion through nested calls.
+// Expected output: 11
+use std;
+fn tak(x: i64, y: i64, z: i64) -> i64 {
+  if y < x {
+    return tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y));
+  }
+  return z;
+}
+fn main() -> i64 {
+  let w: i64 = println_i64(tak(30, 20, 10));
+  return 0;
+}

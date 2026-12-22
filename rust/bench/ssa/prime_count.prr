@@ -1,0 +1,21 @@
+// SSA bench: prime_count -- primes <= 2000000 by odd-only trial division.
+// Expected output: 148933
+use std;
+fn is_prime(n: i64) -> bool {
+  let mut d: i64 = 3;
+  while d * d <= n {
+    if n % d == 0 { return false; }
+    d = d + 2;
+  }
+  return true;
+}
+fn main() -> i64 {
+  let mut count: i64 = 1;
+  let mut n: i64 = 3;
+  while n <= 2000000 {
+    if is_prime(n) { count = count + 1; }
+    n = n + 2;
+  }
+  let w: i64 = println_i64(count);
+  return 0;
+}

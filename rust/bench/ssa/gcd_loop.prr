@@ -1,0 +1,26 @@
+// SSA bench: gcd_loop -- Euclid gcd of 5000000 deterministic pairs,
+// summed. Pair generation stays well inside i64 (i * 2654435761 < 2^54).
+// Expected output: 42585715
+use std;
+fn gcd(a0: i64, b0: i64) -> i64 {
+  let mut a: i64 = a0;
+  let mut b: i64 = b0;
+  while b != 0 {
+    let t: i64 = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+fn main() -> i64 {
+  let mut s: i64 = 0;
+  let mut i: i64 = 1;
+  while i <= 5000000 {
+    let a: i64 = (i * 2654435761) % 1000003 + 1;
+    let b: i64 = (i * 40503) % 999983 + 1;
+    s = s + gcd(a, b);
+    i = i + 1;
+  }
+  let w: i64 = println_i64(s);
+  return 0;
+}

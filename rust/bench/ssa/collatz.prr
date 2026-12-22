@@ -1,0 +1,21 @@
+// SSA bench: collatz -- total Collatz steps for n in [1, 1000000].
+// Expected output: 131434424
+use std;
+fn main() -> i64 {
+  let mut total: i64 = 0;
+  let mut n: i64 = 1;
+  while n <= 1000000 {
+    let mut x: i64 = n;
+    while x > 1 {
+      if x % 2 == 0 {
+        x = x / 2;
+      } else {
+        x = 3 * x + 1;
+      }
+      total = total + 1;
+    }
+    n = n + 1;
+  }
+  let w: i64 = println_i64(total);
+  return 0;
+}

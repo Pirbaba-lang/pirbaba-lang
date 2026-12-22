@@ -36,7 +36,8 @@ fn print_help() {
          \x20 run <file.prr>          run with the interpreter\n\
          \x20 run-ir <file.prr>       lower to IR and run the IR\n\
          \x20 ast <file.prr>          print the parsed AST\n\
-         \x20 ir <file.prr>           print the lowered IR\n\
+         \x20 ir <file.prr>           print the lowered IR
+         \x20 ssa <file.prr>          print optimized SSA form\n\
          \x20 compare <dir> --pirbaba <path>\n\
          \x20     differential-compare a corpus against another pirbaba\n\
          \x20 cert-verify <file.borrow-cert>\n\
@@ -81,52 +82,75 @@ fn real_main(args: &[String]) -> i32 {
     let cmd = args[1].as_str();
     let target = &args[2];
     match cmd {
-        "check" | "run" | "run-ir" | "ast" | "ir" => match pirbaba::check_file(Path::new(target)) {
-            Ok(prog) => {
-                if cmd == "ast" {
-                    print!("{}", pirbaba::ast::pretty(&prog));
-                    0
-                } else if cmd == "check" {
-                    println!("accept: {target}");
-                    0
-                } else if cmd == "ir" || cmd == "run-ir" {
-                    match pirbaba::ir::lower(&prog) {
-                        Ok(module) => {
-                            if cmd == "ir" {
-                                print!("{}", pirbaba::ir::pretty(&module));
-                                0
-                            } else {
-                                let result = pirbaba::ir::run_module(&module);
-                                print!("{}", result.stdout);
-                                if let Some(trap) = result.trap {
-                                    eprintln!("trap: {trap}");
+        "check" | "run" | "run-ir" | "ast" | "ir" | "ssa" => {
+            match pirbaba::check_file(Path::new(target)) {
+                Ok(prog) => {
+                    if cmd == "ast" {
+                        print!("{}", pirbaba::ast::pretty(&prog));
+                        0
+                    } else if cmd == "check" {
+                        println!("accept: {target}");
+                        0
+                    } else if cmd == "ssa" {
+                        match pirbaba::ir::lower(&prog) {
+                            Ok(module) => match pirbaba::ssa::pretty_ssa(&module) {
+                                Ok(text) => {
+                                    print!("{text}");
+                                    0
                                 }
-                                result.exit_code as i32
+                                Err(diags) => {
+                                    for d in &diags {
+                                        eprintln!("{target}: {d}");
+                                    }
+                                    1
+                                }
+                            },
+                            Err(diags) => {
+                                for d in &diags {
+                                    eprintln!("{target}: {d}");
+                                }
+                                1
                             }
                         }
-                        Err(diags) => {
-                            for d in &diags {
-                                eprintln!("{target}: {d}");
+                    } else if cmd == "ir" || cmd == "run-ir" {
+                        match pirbaba::ir::lower(&prog) {
+                            Ok(module) => {
+                                if cmd == "ir" {
+                                    print!("{}", pirbaba::ir::pretty(&module));
+                                    0
+                                } else {
+                                    let result = pirbaba::ir::run_module(&module);
+                                    print!("{}", result.stdout);
+                                    if let Some(trap) = result.trap {
+                                        eprintln!("trap: {trap}");
+                                    }
+                                    result.exit_code as i32
+                                }
                             }
-                            1
+                            Err(diags) => {
+                                for d in &diags {
+                                    eprintln!("{target}: {d}");
+                                }
+                                1
+                            }
                         }
+                    } else {
+                        let result = pirbaba::interp::run(&prog);
+                        print!("{}", result.stdout);
+                        if let Some(trap) = result.trap {
+                            eprintln!("trap: {trap}");
+                        }
+                        result.exit_code as i32
                     }
-                } else {
-                    let result = pirbaba::interp::run(&prog);
-                    print!("{}", result.stdout);
-                    if let Some(trap) = result.trap {
-                        eprintln!("trap: {trap}");
+                }
+                Err(diags) => {
+                    for d in &diags {
+                        eprintln!("{target}: {d}");
                     }
-                    result.exit_code as i32
+                    1
                 }
             }
-            Err(diags) => {
-                for d in &diags {
-                    eprintln!("{target}: {d}");
-                }
-                1
-            }
-        },
+        }
         "cert-verify" => {
             // Exit codes mirror the product checker
             // (tools/borrow_cert_check.prr): 42 = valid,
@@ -198,12 +222,96 @@ fn real_main(args: &[String]) -> i32 {
     }
 }
 
-/// `pirbaba build <file.prr> [-o <out>] [--emit-c <path>]`
+/// Assemble + link SSA-backend output with GNU `as`/`ld`.
+/// They only encode/link; all optimization is ours (ssa.rs).
+fn assemble_and_link(input: &str, out_path: &Path, asm: &str, emit_asm: Option<&str>) -> i32 {
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stem = format!(".pirbaba-ssa-{}-{}", std::process::id(), nanos);
+    let asm_path = match emit_asm {
+        Some(p) => PathBuf::from(p),
+        None => parent.join(format!("{stem}.s")),
+    };
+    let obj_path = parent.join(format!("{stem}.o"));
+    let cleanup = |keep_asm: bool| {
+        if !keep_asm {
+            let _ = std::fs::remove_file(&asm_path);
+        }
+        let _ = std::fs::remove_file(&obj_path);
+    };
+    if let Err(e) = std::fs::write(&asm_path, asm) {
+        eprintln!("build: cannot write assembly {}: {e}", asm_path.display());
+        return 1;
+    }
+    for (tool, args) in [
+        (
+            "as",
+            vec![
+                "-o".to_string(),
+                obj_path.display().to_string(),
+                asm_path.display().to_string(),
+            ],
+        ),
+        (
+            "ld",
+            vec![
+                "-o".to_string(),
+                out_path.display().to_string(),
+                obj_path.display().to_string(),
+            ],
+        ),
+    ] {
+        match Command::new(tool).args(&args).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if !stderr.trim().is_empty() {
+                    eprint!("{stderr}");
+                }
+                cleanup(emit_asm.is_some());
+                eprintln!(
+                    "build: `{tool}` failed ({}) assembling SSA output for {input}",
+                    output.status
+                );
+                return 1;
+            }
+            Err(e) => {
+                cleanup(emit_asm.is_some());
+                eprintln!(
+                    "build: cannot run `{tool}` ({e}); GNU as/ld on PATH                      are required for the SSA backend"
+                );
+                return 1;
+            }
+        }
+    }
+    cleanup(emit_asm.is_some());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(out_path, std::fs::Permissions::from_mode(0o755)) {
+            eprintln!("build: cannot mark {} executable: {e}", out_path.display());
+            return 1;
+        }
+    }
+    0
+}
+
+/// `pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c]`
+/// `[--emit-c <path>] [--emit-asm <path>]`
 /// (aliases banao/বানাও; a positional output after the input file
 /// is also accepted, matching the legacy CLI).
 ///
-/// Pipeline: check_file -> ir::lower -> codegen_c::emit_c ->
-/// write C source -> `cc -std=c11 -O2 -o <out> <c> -lm`.
+/// Pipeline: check_file -> ir::lower -> backend. Default
+/// `auto`: own SSA backend (ssa.rs, x86-64 asm via as/ld, no
+/// LLVM, no C compiler) for the scalar subset, falling back
+/// to codegen_c::emit_c + `cc -std=c11 -O2 -lm` outside it.
 /// Default output is `a.out` in the current directory, matching
 /// the legacy product. Without --emit-c the C source goes to a
 /// uniquely named temp file beside the output and is removed
@@ -213,25 +321,34 @@ fn build_cmd(args: &[String]) -> i32 {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut emit_c: Option<String> = None;
+    let mut emit_asm: Option<String> = None;
+    let mut backend = "auto".to_string();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
         if a == "-h" || a == "--help" {
             print_help();
             return 0;
-        } else if a == "-o" || a == "--emit-c" {
+        } else if a == "-o" || a == "--emit-c" || a == "--emit-asm" || a == "--backend" {
             if i + 1 >= args.len() {
                 eprintln!("build: {a} needs a value");
                 return 2;
             }
-            if a == "-o" {
-                output = Some(args[i + 1].clone());
-            } else {
-                emit_c = Some(args[i + 1].clone());
+            match a.as_str() {
+                "-o" => output = Some(args[i + 1].clone()),
+                "--emit-c" => emit_c = Some(args[i + 1].clone()),
+                "--emit-asm" => emit_asm = Some(args[i + 1].clone()),
+                _ => backend = args[i + 1].clone(),
             }
             i += 2;
         } else if let Some(v) = a.strip_prefix("--emit-c=") {
             emit_c = Some(v.to_string());
+            i += 1;
+        } else if let Some(v) = a.strip_prefix("--emit-asm=") {
+            emit_asm = Some(v.to_string());
+            i += 1;
+        } else if let Some(v) = a.strip_prefix("--backend=") {
+            backend = v.to_string();
             i += 1;
         } else if let Some(v) = a.strip_prefix("-o") {
             if v.is_empty() {
@@ -242,7 +359,7 @@ fn build_cmd(args: &[String]) -> i32 {
             i += 1;
         } else if a.starts_with('-') && a.len() > 1 {
             eprintln!("build: unknown argument `{a}`");
-            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--emit-c <path>]");
+            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c] [--emit-c <path>] [--emit-asm <path>]");
             return 2;
         } else if input.is_none() {
             input = Some(a.clone());
@@ -253,14 +370,14 @@ fn build_cmd(args: &[String]) -> i32 {
             i += 1;
         } else {
             eprintln!("build: unexpected extra argument `{a}`");
-            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--emit-c <path>]");
+            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c] [--emit-c <path>] [--emit-asm <path>]");
             return 2;
         }
     }
     let input = match input {
         Some(f) => f,
         None => {
-            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--emit-c <path>]");
+            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c] [--emit-c <path>] [--emit-asm <path>]");
             return 2;
         }
     };
@@ -286,6 +403,27 @@ fn build_cmd(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if !matches!(backend.as_str(), "auto" | "ssa" | "c") {
+        eprintln!("build: unknown backend `{backend}` (expected auto, ssa or c)");
+        return 2;
+    }
+    if backend != "c" {
+        match pirbaba::ssa::emit_asm(&module) {
+            Ok(asm) => {
+                return assemble_and_link(&input, &out_path, &asm, emit_asm.as_deref());
+            }
+            Err(diags) => {
+                if backend == "ssa" {
+                    for d in &diags {
+                        eprintln!("{input}: {d}");
+                    }
+                    return 1;
+                }
+                // auto: outside the scalar subset, fall through
+                // to the C backend below.
+            }
+        }
+    }
     let c_source = match pirbaba::codegen_c::emit_c(&module) {
         Ok(s) => s,
         Err(diags) => {

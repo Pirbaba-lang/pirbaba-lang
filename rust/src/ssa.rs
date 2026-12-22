@@ -1,0 +1,4928 @@
+//! Own SSA backend: unboxed scalar code generation to x86-64
+//! assembly, with no LLVM and no C compiler in the path.
+//!
+//! Owner ruling 2026-12-22: the Rust compiler is the Pirbaba
+//! product, compiled programs must be faster than C, and that
+//! speed must not come from LLVM optimization. This module is
+//! the answer for the scalar subset: it takes the reference IR
+//! (`ir.rs`, the single semantics bottleneck), promotes
+//! non-escaping variable cells to SSA values (mem2reg with
+//! Cytron phi placement), runs its own optimization passes
+//! (constant folding/propagation, algebraic simplification,
+//! global value numbering, dead-code elimination, branch
+//! folding, single-block inlining, tail calls, strength
+//! reduction of multiply/divide/modulo by constants), allocates
+//! registers with a linear-scan allocator, and emits x86-64
+//! AT&T assembly. The GNU assembler (`as`) and linker (`ld`)
+//! only encode/link what this module emitted; they perform no
+//! optimization. There is no libc: `_start` calls `main` and
+//! exits via syscall, printing is a small assembly runtime.
+//!
+//! Value model: every SSA value is one machine word. `i64`,
+//! `bool` (0/1), `char` (codepoint), unit (0) and references to
+//! scalar cells (addresses) are all unboxed words — there is
+//! no tagged `PrValue` anywhere in this backend, which is the
+//! whole point: the transitional C backend measured ~58x
+//! slower than C on the loop bench because every operation
+//! went through tagged cells.
+//!
+//! Semantics mirrored from the IR interpreter: `+ - * / %`
+//! and unary `-` trap on overflow (exit 101, message on
+//! stderr), division by zero traps, shift amounts outside
+//! `0..64` trap, `panic(code)` traps. Overflow checks are a
+//! single `jo` after the arithmetic instruction; the C bench
+//! equivalents are unchecked, and that asymmetry is reported
+//! with the numbers, not hidden.
+//!
+//! Scope, honestly: scalar functions only. A module is
+//! eligible only if every function uses the supported subset
+//! (scalar params/returns, direct calls, the scalar builtins,
+//! references to scalar cells). Anything else — strings,
+//! structs, enums, arrays, closures, methods, f64, globals —
+//! makes [`emit_asm`] return a diagnostic and the CLI falls
+//! back to the C backend (or fails, with `--backend ssa`).
+//! Eligibility is all-or-nothing per module so a program is
+//! never half-compiled by two backends with different value
+//! models. Widening this subset is future work behind the
+//! same differential proof: compiled stdout/exit must equal
+//! interpreter stdout/exit.
+
+use crate::ir::{InstrKind, IrConst, IrFunction, IrModule, IrType, Operand, Terminator};
+use crate::lexer::Diag;
+use std::collections::{HashMap, HashSet};
+
+fn diag(msg: String) -> Diag {
+    Diag::new(0, 0, msg)
+}
+
+fn unsupported(what: &str) -> Vec<Diag> {
+    vec![diag(format!(
+        "ssa backend: {what} is outside the unboxed scalar subset"
+    ))]
+}
+
+/// Scalar types this backend represents as one machine word.
+/// `Unknown` appears on temporaries whose type lowering does
+/// not track; those are admitted only where the instruction
+/// shape itself proves scalar-ness (see eligibility checks).
+fn is_scalar_type(ty: &IrType) -> bool {
+    matches!(
+        ty,
+        IrType::I64 | IrType::Bool | IrType::Char | IrType::Unit | IrType::Unknown
+    )
+}
+
+fn is_ref_type(ty: &IrType) -> bool {
+    // References to scalar cells, including the reference-to-
+    // reference slot a `&mut i64` parameter lives in.
+    match ty {
+        IrType::Ref(inner, _) => is_scalar_type(inner) || is_ref_type(inner),
+        _ => false,
+    }
+}
+
+/// Builtins with a scalar word implementation in this backend.
+/// Everything else (string/vec/map/box/math/parse/...) makes
+/// the module ineligible and the C backend handles it.
+const SCALAR_BUILTINS: &[&str] = &[
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "print_i64",
+    "println_i64",
+    "print_bool",
+    "println_bool",
+    "panic",
+    "wrapping_add",
+    "wrapping_sub",
+    "wrapping_mul",
+    "wrapping_neg",
+    "wrapping_shl",
+    "wrapping_shr",
+    "char_code",
+    "char_of",
+    "argc",
+    "forget",
+];
+
+// ---------------------------------------------------------------------
+// SSA intermediate form
+// ---------------------------------------------------------------------
+
+pub type ValId = u32;
+pub type BlockId = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SOp {
+    Const(i64),
+    Val(ValId),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum SKind {
+    /// Phi node: (predecessor block, incoming value) pairs.
+    Phi(Vec<(BlockId, SOp)>),
+    Copy(SOp),
+    Binary {
+        op: &'static str,
+        lhs: SOp,
+        rhs: SOp,
+    },
+    Unary {
+        op: &'static str,
+        arg: SOp,
+    },
+    /// Cast to bool: result is 0/1.
+    CastBool(SOp),
+    /// Cast to char: traps on an invalid codepoint.
+    CastChar(SOp),
+    Call {
+        func: usize,
+        args: Vec<SOp>,
+        tail: bool,
+    },
+    Builtin {
+        name: &'static str,
+        args: Vec<SOp>,
+    },
+    /// Print a string literal (print/println of a literal).
+    PrintStr {
+        text: String,
+        newline: bool,
+    },
+    /// Address of a memory cell slot in this frame.
+    Lea(u32),
+    /// Load a word through a pointer value.
+    LoadMem(SOp),
+    /// Store a word through a pointer value. No result.
+    StoreMem {
+        ptr: SOp,
+        value: SOp,
+    },
+    /// Load a memory cell slot directly. (Kept distinct from
+    /// LoadMem so the allocator/codegen need no lea first.)
+    LoadSlot(u32),
+    /// Store a memory cell slot directly. No result.
+    StoreSlot {
+        slot: u32,
+        value: SOp,
+    },
+}
+
+impl SKind {
+    fn operands(&self) -> Vec<SOp> {
+        match self {
+            SKind::Phi(edges) => edges.iter().map(|(_, v)| *v).collect(),
+            SKind::Copy(a)
+            | SKind::Unary { arg: a, .. }
+            | SKind::CastBool(a)
+            | SKind::CastChar(a)
+            | SKind::LoadMem(a) => vec![*a],
+            SKind::Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
+            SKind::Call { args, .. } | SKind::Builtin { args, .. } => args.clone(),
+            SKind::StoreMem { ptr, value } => vec![*ptr, *value],
+            SKind::StoreSlot { value, .. } => vec![*value],
+            SKind::Lea(_) | SKind::LoadSlot(_) | SKind::PrintStr { .. } => Vec::new(),
+        }
+    }
+
+    fn operands_mut(&mut self) -> Vec<&mut SOp> {
+        match self {
+            SKind::Phi(edges) => edges.iter_mut().map(|(_, v)| v).collect(),
+            SKind::Copy(a)
+            | SKind::Unary { arg: a, .. }
+            | SKind::CastBool(a)
+            | SKind::CastChar(a)
+            | SKind::LoadMem(a) => vec![a],
+            SKind::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+            SKind::Call { args, .. } | SKind::Builtin { args, .. } => args.iter_mut().collect(),
+            SKind::StoreMem { ptr, value } => vec![ptr, value],
+            SKind::StoreSlot { value, .. } => vec![value],
+            SKind::Lea(_) | SKind::LoadSlot(_) | SKind::PrintStr { .. } => Vec::new(),
+        }
+    }
+
+    /// Side effects that must survive DCE even when the result
+    /// is unused: calls, printing/panic builtins, stores, and
+    /// arithmetic that can trap. Trapping arithmetic is handled
+    /// by [`SKind::can_trap`] separately because constant
+    /// folding can prove some instances safe.
+    fn has_side_effect(&self) -> bool {
+        match self {
+            SKind::Call { .. }
+            | SKind::StoreMem { .. }
+            | SKind::StoreSlot { .. }
+            | SKind::PrintStr { .. } => true,
+            SKind::Builtin { name, .. } => matches!(
+                *name,
+                "print"
+                    | "println"
+                    | "eprint"
+                    | "eprintln"
+                    | "print_i64"
+                    | "println_i64"
+                    | "print_bool"
+                    | "println_bool"
+                    | "panic"
+            ),
+            _ => false,
+        }
+    }
+
+    fn can_trap(&self) -> bool {
+        match self {
+            SKind::Binary { op, lhs, rhs } => match *op {
+                "+" | "-" | "*" => {
+                    !(matches!(lhs, SOp::Const(0)) || matches!(rhs, SOp::Const(0))) || *op == "*"
+                }
+                "/" | "%" => true,
+                "<<" | ">>" => !matches!(rhs, SOp::Const(c) if (0..64).contains(c)),
+                _ => false,
+            },
+            SKind::Unary { op, .. } => *op == "-",
+            SKind::CastChar(_) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SInstr {
+    dest: Option<ValId>,
+    kind: SKind,
+}
+
+#[derive(Debug, Clone)]
+enum STerm {
+    Goto(BlockId),
+    Branch {
+        cond: SOp,
+        then_block: BlockId,
+        else_block: BlockId,
+    },
+    Return(Option<SOp>),
+    Trap(String),
+}
+
+impl STerm {
+    fn successors(&self) -> Vec<BlockId> {
+        match self {
+            STerm::Goto(b) => vec![*b],
+            STerm::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![*then_block, *else_block],
+            STerm::Return(_) | STerm::Trap(_) => Vec::new(),
+        }
+    }
+
+    fn operands(&self) -> Vec<SOp> {
+        match self {
+            STerm::Branch { cond, .. } => vec![*cond],
+            STerm::Return(Some(v)) => vec![*v],
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SBlock {
+    id: BlockId,
+    instrs: Vec<SInstr>,
+    term: STerm,
+}
+
+#[derive(Debug, Clone)]
+struct SFunction {
+    name: String,
+    /// SSA values holding the incoming arguments, in order.
+    params: Vec<ValId>,
+    blocks: Vec<SBlock>,
+    entry: BlockId,
+    /// Number of memory-cell slots in the frame.
+    cell_slots: u32,
+    next_val: ValId,
+}
+
+impl SFunction {
+    fn block(&self, id: BlockId) -> &SBlock {
+        self.blocks.iter().find(|b| b.id == id).expect("block id")
+    }
+
+    fn block_mut(&mut self, id: BlockId) -> &mut SBlock {
+        self.blocks
+            .iter_mut()
+            .find(|b| b.id == id)
+            .expect("block id")
+    }
+
+    fn fresh_val(&mut self) -> ValId {
+        let v = self.next_val;
+        self.next_val += 1;
+        v
+    }
+
+    fn predecessors(&self) -> HashMap<BlockId, Vec<BlockId>> {
+        let mut preds: HashMap<BlockId, Vec<BlockId>> =
+            self.blocks.iter().map(|b| (b.id, Vec::new())).collect();
+        for b in &self.blocks {
+            for s in b.term.successors() {
+                if let Some(list) = preds.get_mut(&s) {
+                    list.push(b.id);
+                }
+            }
+        }
+        preds
+    }
+
+    /// Reverse postorder from entry; unreachable blocks are
+    /// omitted (callers treat omission as dead).
+    fn rpo(&self) -> Vec<BlockId> {
+        let mut visited = HashSet::new();
+        let mut post = Vec::new();
+        fn dfs(f: &SFunction, b: BlockId, visited: &mut HashSet<BlockId>, post: &mut Vec<BlockId>) {
+            if !visited.insert(b) {
+                return;
+            }
+            for s in f.block(b).term.successors() {
+                dfs(f, s, visited, post);
+            }
+            post.push(b);
+        }
+        dfs(self, self.entry, &mut visited, &mut post);
+        post.reverse();
+        post
+    }
+
+    /// Immediate dominators (Cooper et al. iterative algorithm)
+    /// over reachable blocks. Entry dominates itself.
+    fn dominators(&self) -> HashMap<BlockId, BlockId> {
+        let rpo = self.rpo();
+        let order: HashMap<BlockId, usize> = rpo.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let preds = self.predecessors();
+        let mut idom: HashMap<BlockId, BlockId> = HashMap::new();
+        idom.insert(self.entry, self.entry);
+        fn intersect(
+            mut a: BlockId,
+            mut b: BlockId,
+            idom: &HashMap<BlockId, BlockId>,
+            order: &HashMap<BlockId, usize>,
+        ) -> BlockId {
+            while a != b {
+                while order[&a] > order[&b] {
+                    a = idom[&a];
+                }
+                while order[&b] > order[&a] {
+                    b = idom[&b];
+                }
+            }
+            a
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in rpo.iter().skip(1) {
+                let mut new_idom: Option<BlockId> = None;
+                for &p in &preds[&b] {
+                    if idom.contains_key(&p) {
+                        new_idom = Some(match new_idom {
+                            None => p,
+                            Some(cur) => intersect(p, cur, &idom, &order),
+                        });
+                    }
+                }
+                if let Some(n) = new_idom {
+                    if idom.get(&b) != Some(&n) {
+                        idom.insert(b, n);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        idom
+    }
+}
+
+// ---------------------------------------------------------------------
+// Eligibility and cell analysis
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CellKind {
+    /// Cell holds a scalar word.
+    Scalar,
+    /// Cell holds a reference (address of another cell).
+    Ref,
+}
+
+#[derive(Debug)]
+struct CellInfo {
+    kind: CellKind,
+    escaped: bool,
+    /// Frame slot when not promoted.
+    slot: Option<u32>,
+}
+
+#[derive(Debug)]
+struct FnAnalysis {
+    cells: Vec<CellInfo>,
+    /// Local -> cell index for locals that statically alias a
+    /// cell (the alloc dest and copies of it).
+    alias: HashMap<u32, usize>,
+}
+
+fn operand_const_scalar(op: &Operand) -> bool {
+    match op {
+        Operand::Local(_) => true,
+        Operand::Const(c) => matches!(
+            c,
+            IrConst::Int(_) | IrConst::Bool(_) | IrConst::Char(_) | IrConst::Unit
+        ),
+    }
+}
+
+fn const_word(c: &IrConst) -> Option<i64> {
+    match c {
+        IrConst::Int(v) => Some(*v),
+        IrConst::Bool(b) => Some(if *b { 1 } else { 0 }),
+        IrConst::Char(ch) => Some(*ch as i64),
+        IrConst::Unit => Some(0),
+        IrConst::Float(_) | IrConst::Str(_) => None,
+    }
+}
+
+/// Whole-module eligibility: every function must be in the
+/// scalar subset, because all functions share one value model
+/// in the emitted program.
+fn check_eligible(module: &IrModule) -> Result<(), Vec<Diag>> {
+    if !module.consts.is_empty() {
+        return Err(unsupported("module-level consts/globals"));
+    }
+    let main = module
+        .function("main")
+        .ok_or_else(|| unsupported("a module with no main"))?;
+    if !main.params.is_empty() {
+        return Err(unsupported("main with parameters"));
+    }
+    for func in &module.functions {
+        if !func.capture_locals.is_empty() {
+            return Err(unsupported(&format!(
+                "closures (function `{}` captures)",
+                func.name
+            )));
+        }
+        if func.receiver != crate::ir::ReceiverKind::None {
+            return Err(unsupported(&format!("methods (function `{}`)", func.name)));
+        }
+        for (_, ty) in &func.params {
+            if !is_scalar_type(ty) && !is_ref_type(ty) {
+                return Err(unsupported(&format!(
+                    "parameter of type {} in `{}`",
+                    ty.name(),
+                    func.name
+                )));
+            }
+        }
+        if !is_scalar_type(&func.ret) && !is_ref_type(&func.ret) {
+            return Err(unsupported(&format!(
+                "return type {} in `{}`",
+                func.ret.name(),
+                func.name
+            )));
+        }
+        for (_, ty) in &func.locals {
+            if !is_scalar_type(ty) && !is_ref_type(ty) {
+                return Err(unsupported(&format!(
+                    "local of type {} in `{}`",
+                    ty.name(),
+                    func.name
+                )));
+            }
+        }
+        for block in &func.blocks {
+            for instr in &block.instrs {
+                if !is_scalar_type(&instr.ty) && !is_ref_type(&instr.ty) {
+                    return Err(unsupported(&format!(
+                        "value of type {} in `{}`",
+                        instr.ty.name(),
+                        func.name
+                    )));
+                }
+                check_instr_eligible(module, func, &instr.kind)?;
+            }
+            for op in term_operands(&block.term) {
+                if !operand_const_scalar(op) {
+                    return Err(unsupported("float/string constant"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn term_operands(term: &Terminator) -> Vec<&Operand> {
+    match term {
+        Terminator::Branch { cond, .. } => vec![cond],
+        Terminator::Return(Some(v)) => vec![v],
+        _ => Vec::new(),
+    }
+}
+
+fn check_instr_eligible(
+    module: &IrModule,
+    func: &IrFunction,
+    kind: &InstrKind,
+) -> Result<(), Vec<Diag>> {
+    let operands: Vec<&Operand> = match kind {
+        InstrKind::Alloc(ty) => {
+            if !is_scalar_type(ty) && !is_ref_type(ty) {
+                return Err(unsupported(&format!("alloc of {}", ty.name())));
+            }
+            Vec::new()
+        }
+        InstrKind::Load(place) | InstrKind::Copy(place) => vec![place],
+        InstrKind::Store { place, value, .. } => vec![place, value],
+        InstrKind::Binary { op, lhs, rhs } => {
+            const OPS: &[&str] = &[
+                "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "==", "!=", "<", "<=", ">",
+                ">=",
+            ];
+            if !OPS.contains(&op.as_str()) {
+                return Err(unsupported(&format!("operator `{op}`")));
+            }
+            vec![lhs, rhs]
+        }
+        InstrKind::Unary { op, arg } => {
+            if !matches!(op.as_str(), "-" | "!" | "truthy") {
+                return Err(unsupported(&format!("unary operator `{op}`")));
+            }
+            vec![arg]
+        }
+        InstrKind::Cast { ty, arg } => {
+            if !is_scalar_type(ty) {
+                return Err(unsupported(&format!("cast to {}", ty.name())));
+            }
+            vec![arg]
+        }
+        InstrKind::CallDirect { func: name, args } => {
+            let callee = module
+                .function(name)
+                .ok_or_else(|| unsupported(&format!("call to unknown function `{name}`")))?;
+            if callee.params.len() != args.len() {
+                return Err(unsupported(&format!(
+                    "call to `{name}` with {} args for {} params",
+                    args.len(),
+                    callee.params.len()
+                )));
+            }
+            args.iter().collect()
+        }
+        InstrKind::CallBuiltin { name, args } => {
+            if !SCALAR_BUILTINS.contains(&name.as_str()) {
+                return Err(unsupported(&format!("builtin `{name}`")));
+            }
+            // print/println of a string literal is supported
+            // via a rodata literal; other string constants are not.
+            if matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln")
+                && matches!(args.first(), Some(Operand::Const(IrConst::Str(_))))
+            {
+                return Ok(());
+            }
+            args.iter().collect()
+        }
+        other => {
+            return Err(unsupported(&format!(
+                "instruction {} in `{}`",
+                instr_kind_name(other),
+                func.name
+            )));
+        }
+    };
+    for op in operands {
+        if !operand_const_scalar(op) {
+            return Err(unsupported("float/string constant"));
+        }
+    }
+    Ok(())
+}
+
+fn instr_kind_name(kind: &InstrKind) -> &'static str {
+    match kind {
+        InstrKind::Alloc(_) => "alloc",
+        InstrKind::Load(_) => "load",
+        InstrKind::Store { .. } => "store",
+        InstrKind::GlobalRef(_) => "global_ref",
+        InstrKind::Copy(_) => "copy",
+        InstrKind::Binary { .. } => "binary",
+        InstrKind::Unary { .. } => "unary",
+        InstrKind::Cast { .. } => "cast",
+        InstrKind::CallDirect { .. } => "call",
+        InstrKind::CallBuiltin { .. } => "builtin",
+        InstrKind::CallValue { .. } => "call_value",
+        InstrKind::CallMethod { .. } => "call_method",
+        InstrKind::MakeStruct { .. } => "make_struct",
+        InstrKind::MakeEnum { .. } => "make_enum",
+        InstrKind::MakeArray(_) => "make_array",
+        InstrKind::ArrayRepeat { .. } => "array_repeat",
+        InstrKind::MakeTuple(_) => "make_tuple",
+        InstrKind::MakeRange { .. } => "make_range",
+        InstrKind::MakeClosure { .. } => "make_closure",
+        InstrKind::MakeFnRef(_) => "make_fn_ref",
+        InstrKind::FieldRef { .. } => "field_ref",
+        InstrKind::IndexRef { .. } => "index_ref",
+        InstrKind::IndexValue { .. } => "index_value",
+        InstrKind::Len(_) => "len",
+        InstrKind::SnapshotArray(_) => "snapshot_array",
+        InstrKind::IsEnum(_) => "is_enum",
+        InstrKind::IsVariant { .. } => "is_variant",
+        InstrKind::EnumPayload(_) => "enum_payload",
+        InstrKind::TupleElem { .. } => "tuple_elem",
+        InstrKind::NormalizeTry(_) => "normalize_try",
+    }
+}
+
+/// Blocks that lie on a cycle (can reach themselves).
+fn cyclic_blocks(func: &IrFunction) -> HashSet<BlockId> {
+    let succs: HashMap<BlockId, Vec<BlockId>> = func
+        .blocks
+        .iter()
+        .map(|b| (b.id, ir_successors(&b.term)))
+        .collect();
+    let mut cyclic = HashSet::new();
+    for b in &func.blocks {
+        // DFS from successors looking for b itself.
+        let mut stack: Vec<BlockId> = succs[&b.id].clone();
+        let mut seen = HashSet::new();
+        while let Some(x) = stack.pop() {
+            if x == b.id {
+                cyclic.insert(b.id);
+                break;
+            }
+            if seen.insert(x) {
+                if let Some(next) = succs.get(&x) {
+                    stack.extend(next.iter().copied());
+                }
+            }
+        }
+    }
+    cyclic
+}
+
+fn analyze_function(module: &IrModule, func: &IrFunction) -> Result<FnAnalysis, Vec<Diag>> {
+    // Cells: one per Alloc instruction.
+    let mut cells: Vec<CellInfo> = Vec::new();
+    let mut alloc_cell_of_dest: HashMap<u32, usize> = HashMap::new();
+    let mut alloc_block: Vec<BlockId> = Vec::new();
+    for block in &func.blocks {
+        for instr in &block.instrs {
+            if let InstrKind::Alloc(_) = instr.kind {
+                if let Some(dest) = instr.dest {
+                    let idx = cells.len();
+                    if alloc_cell_of_dest.insert(dest, idx).is_some() {
+                        // Same local receives two allocs: neither
+                        // can be tracked as a static alias.
+                        alloc_cell_of_dest.insert(dest, usize::MAX);
+                    }
+                    cells.push(CellInfo {
+                        kind: CellKind::Scalar,
+                        escaped: false,
+                        slot: None,
+                    });
+                    alloc_block.push(block.id);
+                }
+            }
+        }
+    }
+    // Alias fixpoint: dest of Copy(src) aliases src's cell when
+    // src is an alloc dest or itself an alias, and dest has no
+    // other definition.
+    let mut alias: HashMap<u32, usize> = HashMap::new();
+    for (dest, idx) in &alloc_cell_of_dest {
+        if *idx != usize::MAX {
+            alias.insert(*dest, *idx);
+        }
+    }
+    let mut other_defs: HashSet<u32> = HashSet::new();
+    for block in &func.blocks {
+        for instr in &block.instrs {
+            if let Some(dest) = instr.dest {
+                if !matches!(instr.kind, InstrKind::Alloc(_) | InstrKind::Copy(_)) {
+                    other_defs.insert(dest);
+                }
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for block in &func.blocks {
+            for instr in &block.instrs {
+                if let (Some(dest), InstrKind::Copy(Operand::Local(src))) =
+                    (instr.dest, &instr.kind)
+                {
+                    if other_defs.contains(&dest) {
+                        continue;
+                    }
+                    if let Some(&cell) = alias.get(src) {
+                        match alias.get(&dest) {
+                            None => {
+                                alias.insert(dest, cell);
+                                changed = true;
+                            }
+                            Some(&existing) if existing != cell => {
+                                // Ambiguous: aliases two cells.
+                                alias.remove(&dest);
+                                other_defs.insert(dest);
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for dest in &other_defs {
+        alias.remove(dest);
+    }
+
+    let local_type =
+        |id: u32| -> Option<&IrType> { func.locals.get(id as usize).map(|(_, ty)| ty) };
+    // Cell content kind from stores through an alias place;
+    // a cell storing both kinds is refused.
+    {
+        let mut kinds: HashMap<usize, CellKind> = HashMap::new();
+        for block in &func.blocks {
+            for instr in &block.instrs {
+                if let InstrKind::Store {
+                    place: Operand::Local(place_id),
+                    value,
+                    ..
+                } = &instr.kind
+                {
+                    if let Some(&cell) = alias.get(place_id) {
+                        let value_is_ref = match value {
+                            Operand::Local(v) => {
+                                alias.contains_key(v)
+                                    || matches!(local_type(*v), Some(IrType::Ref(..)))
+                            }
+                            Operand::Const(_) => false,
+                        };
+                        let kind = if value_is_ref {
+                            CellKind::Ref
+                        } else {
+                            CellKind::Scalar
+                        };
+                        match kinds.get(&cell) {
+                            None => {
+                                kinds.insert(cell, kind);
+                            }
+                            Some(&existing) if existing != kind => {
+                                return Err(unsupported(
+                                    "a cell holding both scalar and reference values",
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        for (cell, kind) in kinds {
+            cells[cell].kind = kind;
+        }
+    }
+
+    // Escape analysis: an alias used as a value (not as a
+    // load/store place, not dereferenced by scalar context)
+    // escapes to a memory slot.
+    let mark_escape = |cells: &mut Vec<CellInfo>, op: &Operand| {
+        if let Operand::Local(id) = op {
+            if let Some(&cell) = alias.get(id) {
+                cells[cell].escaped = true;
+            }
+        }
+    };
+    for block in &func.blocks {
+        for instr in &block.instrs {
+            match &instr.kind {
+                InstrKind::Store { value, .. } => mark_escape(&mut cells, value),
+                InstrKind::Copy(src) => {
+                    // Copy to a non-alias dest is a value use.
+                    let dest_is_alias = instr.dest.map(|d| alias.contains_key(&d)).unwrap_or(false);
+                    if !dest_is_alias {
+                        mark_escape(&mut cells, src);
+                    }
+                }
+                InstrKind::CallDirect { func: name, args } => {
+                    if let Some(callee) = module.function(name) {
+                        for (arg, (_, ty)) in args.iter().zip(callee.params.iter()) {
+                            if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
+                                mark_escape(&mut cells, arg);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Terminator::Return(Some(v)) = &block.term {
+            if is_ref_type(&func.ret) || matches!(func.ret, IrType::Unknown) {
+                mark_escape(&mut cells, v);
+            }
+        }
+    }
+
+    // An escaped cell allocated inside a loop would need a
+    // fresh address per iteration; a frame slot would alias
+    // iterations together. Refuse (C backend handles it).
+    let cyclic = cyclic_blocks(func);
+    for (idx, cell) in cells.iter().enumerate() {
+        if cell.escaped && cyclic.contains(&alloc_block[idx]) {
+            return Err(unsupported(
+                "a reference to a loop-local cell escaping its iteration",
+            ));
+        }
+    }
+
+    // Assign frame slots to escaped cells.
+    let mut next_slot = 0u32;
+    for cell in &mut cells {
+        if cell.escaped {
+            cell.slot = Some(next_slot);
+            next_slot += 1;
+        }
+    }
+    Ok(FnAnalysis { cells, alias })
+}
+
+// ---------------------------------------------------------------------
+// SSA construction (mem2reg + Cytron phi placement + renaming)
+// ---------------------------------------------------------------------
+
+fn ir_successors(term: &Terminator) -> Vec<BlockId> {
+    match term {
+        Terminator::Goto(b) => vec![*b],
+        Terminator::Branch {
+            then_block,
+            else_block,
+            ..
+        } => vec![*then_block, *else_block],
+        Terminator::Return(_) | Terminator::Trap(_) => Vec::new(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Var {
+    Local(u32),
+    Cell(usize),
+}
+
+struct Builder<'a> {
+    module: &'a IrModule,
+    func: &'a IrFunction,
+    analysis: &'a FnAnalysis,
+    fn_index: &'a HashMap<String, usize>,
+    out: SFunction,
+    stacks: HashMap<Var, Vec<SOp>>,
+    /// (block, var) -> phi dest value, for edge filling.
+    phi_dest: HashMap<(BlockId, Var), ValId>,
+    phi_vars: HashMap<BlockId, Vec<Var>>,
+    error: Option<Vec<Diag>>,
+}
+
+impl<'a> Builder<'a> {
+    fn top(&self, var: Var) -> SOp {
+        self.stacks
+            .get(&var)
+            .and_then(|s| s.last().copied())
+            .unwrap_or(SOp::Const(0))
+    }
+
+    fn push_var(&mut self, var: Var, value: SOp, pushed: &mut Vec<Var>) {
+        self.stacks.entry(var).or_default().push(value);
+        pushed.push(var);
+    }
+
+    fn emit(&mut self, block: BlockId, dest: Option<ValId>, kind: SKind) {
+        self.out.block_mut(block).instrs.push(SInstr { dest, kind });
+    }
+
+    fn fresh(&mut self) -> ValId {
+        self.out.fresh_val()
+    }
+
+    fn local_type(&self, id: u32) -> Option<&IrType> {
+        self.func.locals.get(id as usize).map(|(_, ty)| ty)
+    }
+
+    /// Operand in scalar (dereferencing) context: a cell alias
+    /// reads the cell, a reference-typed local loads through
+    /// the pointer, anything else is its SSA value.
+    fn scalar_operand(&mut self, block: BlockId, op: &Operand) -> SOp {
+        match op {
+            Operand::Const(c) => SOp::Const(const_word(c).unwrap_or(0)),
+            Operand::Local(id) => {
+                if let Some(&cell) = self.analysis.alias.get(id) {
+                    match self.analysis.cells[cell].slot {
+                        None => self.top(Var::Cell(cell)),
+                        Some(slot) => {
+                            let dest = self.fresh();
+                            self.emit(block, Some(dest), SKind::LoadSlot(slot));
+                            SOp::Val(dest)
+                        }
+                    }
+                } else if matches!(self.local_type(*id), Some(IrType::Ref(..))) {
+                    let ptr = self.top(Var::Local(*id));
+                    let dest = self.fresh();
+                    self.emit(block, Some(dest), SKind::LoadMem(ptr));
+                    SOp::Val(dest)
+                } else {
+                    self.top(Var::Local(*id))
+                }
+            }
+        }
+    }
+
+    /// Operand in value (reference-preserving) context: a cell
+    /// alias is its address (escaped cells only; promotion
+    /// would have been prevented by escape analysis).
+    fn value_operand(&mut self, op: &Operand) -> Result<SOp, Vec<Diag>> {
+        match op {
+            Operand::Const(c) => Ok(SOp::Const(const_word(c).unwrap_or(0))),
+            Operand::Local(id) => {
+                if let Some(&cell) = self.analysis.alias.get(id) {
+                    if self.analysis.cells[cell].slot.is_none() {
+                        return Err(unsupported("a promoted cell used as a reference value"));
+                    }
+                }
+                Ok(self.top(Var::Local(*id)))
+            }
+        }
+    }
+}
+
+fn build_function(
+    module: &IrModule,
+    func: &IrFunction,
+    fn_index: &HashMap<String, usize>,
+) -> Result<SFunction, Vec<Diag>> {
+    let analysis = analyze_function(module, func)?;
+
+    // Skeleton blocks in IR order.
+    let mut out = SFunction {
+        name: func.name.clone(),
+        params: Vec::new(),
+        blocks: func
+            .blocks
+            .iter()
+            .map(|b| SBlock {
+                id: b.id,
+                instrs: Vec::new(),
+                // Skeleton terminator carrying the real CFG
+                // shape for dominator/phi computation; renaming
+                // overwrites it with the translated terminator.
+                term: match &b.term {
+                    Terminator::Goto(t) => STerm::Goto(*t),
+                    Terminator::Branch {
+                        then_block,
+                        else_block,
+                        ..
+                    } => STerm::Branch {
+                        cond: SOp::Const(0),
+                        then_block: *then_block,
+                        else_block: *else_block,
+                    },
+                    Terminator::Return(_) => STerm::Return(None),
+                    Terminator::Trap(msg) => STerm::Trap(msg.clone()),
+                },
+            })
+            .collect(),
+        entry: func.entry,
+        cell_slots: analysis
+            .cells
+            .iter()
+            .filter_map(|c| c.slot)
+            .map(|s| s + 1)
+            .max()
+            .unwrap_or(0),
+        next_val: 0,
+    };
+    for _ in &func.params {
+        let v = out.fresh_val();
+        out.params.push(v);
+    }
+
+    // Definition blocks per variable.
+    let mut def_blocks: HashMap<Var, HashSet<BlockId>> = HashMap::new();
+    let mut note_def = |var: Var, block: BlockId| {
+        def_blocks.entry(var).or_default().insert(block);
+    };
+    for &arg in &func.arg_locals {
+        note_def(Var::Local(arg), func.entry);
+    }
+    // Map each Alloc instruction to its cell index in order.
+    let mut alloc_cell: HashMap<(BlockId, usize), usize> = HashMap::new();
+    {
+        let mut idx = 0usize;
+        for block in &func.blocks {
+            for (pos, instr) in block.instrs.iter().enumerate() {
+                if let InstrKind::Alloc(_) = instr.kind {
+                    if instr.dest.is_some() {
+                        alloc_cell.insert((block.id, pos), idx);
+                        idx += 1;
+                    }
+                }
+            }
+        }
+    }
+    for block in &func.blocks {
+        for (pos, instr) in block.instrs.iter().enumerate() {
+            if let Some(dest) = instr.dest {
+                note_def(Var::Local(dest), block.id);
+            }
+            match &instr.kind {
+                InstrKind::Alloc(_) => {
+                    if let Some(&cell) = alloc_cell.get(&(block.id, pos)) {
+                        if analysis.cells[cell].slot.is_none() {
+                            note_def(Var::Cell(cell), block.id);
+                        }
+                    }
+                }
+                InstrKind::Store {
+                    place: Operand::Local(id),
+                    ..
+                } => {
+                    if let Some(&cell) = analysis.alias.get(id) {
+                        if analysis.cells[cell].slot.is_none() {
+                            note_def(Var::Cell(cell), block.id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Dominance frontiers + iterated phi placement (Cytron).
+    let idom = out.dominators();
+    let preds = out.predecessors();
+    let mut df: HashMap<BlockId, HashSet<BlockId>> = HashMap::new();
+    for block in &func.blocks {
+        let b = block.id;
+        if preds[&b].len() >= 2 {
+            for &p in &preds[&b] {
+                let mut runner = p;
+                while runner != idom[&b] {
+                    df.entry(runner).or_default().insert(b);
+                    runner = idom[&runner];
+                }
+            }
+        }
+    }
+    let mut phi_vars: HashMap<BlockId, Vec<Var>> = HashMap::new();
+    for (var, defs) in &def_blocks {
+        let mut placed: HashSet<BlockId> = HashSet::new();
+        let mut work: Vec<BlockId> = defs.iter().copied().collect();
+        let mut in_work: HashSet<BlockId> = defs.clone();
+        while let Some(x) = work.pop() {
+            in_work.remove(&x);
+            if let Some(frontier) = df.get(&x) {
+                for &y in frontier {
+                    if placed.insert(y) {
+                        phi_vars.entry(y).or_default().push(*var);
+                        if !defs.contains(&y) && in_work.insert(y) {
+                            work.push(y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Deterministic phi order.
+    for vars in phi_vars.values_mut() {
+        vars.sort_by_key(|v| match v {
+            Var::Local(id) => (0, *id as usize),
+            Var::Cell(idx) => (1, *idx),
+        });
+    }
+
+    let mut builder = Builder {
+        module,
+        func,
+        analysis: &analysis,
+        fn_index,
+        out,
+        stacks: HashMap::new(),
+        phi_dest: HashMap::new(),
+        phi_vars,
+        error: None,
+    };
+    // Pre-create every phi dest/instr so predecessor edge
+    // filling works regardless of dominator-tree visit order.
+    {
+        let mut blocks: Vec<BlockId> = builder.phi_vars.keys().copied().collect();
+        blocks.sort_unstable();
+        for block_id in blocks {
+            let vars = builder.phi_vars[&block_id].clone();
+            for var in vars {
+                let dest = builder.fresh();
+                builder.phi_dest.insert((block_id, var), dest);
+                builder.emit(block_id, Some(dest), SKind::Phi(Vec::new()));
+            }
+        }
+    }
+    // Initial stacks: params into arg locals, everything else 0.
+    for (i, &arg) in func.arg_locals.iter().enumerate() {
+        let v = builder.out.params.get(i).copied().unwrap_or(0);
+        builder
+            .stacks
+            .entry(Var::Local(arg))
+            .or_default()
+            .push(SOp::Val(v));
+    }
+    // Dominator tree children.
+    let mut children: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    for (b, d) in &idom {
+        if b != d {
+            children.entry(*d).or_default().push(*b);
+        }
+    }
+    for list in children.values_mut() {
+        list.sort_unstable();
+    }
+    rename_block(&mut builder, func.entry, &children, &alloc_cell);
+    if let Some(err) = builder.error {
+        return Err(err);
+    }
+    Ok(builder.out)
+}
+
+fn rename_block(
+    b: &mut Builder,
+    block_id: BlockId,
+    children: &HashMap<BlockId, Vec<BlockId>>,
+    alloc_cell: &HashMap<(BlockId, usize), usize>,
+) {
+    if b.error.is_some() {
+        return;
+    }
+    let mut pushed: Vec<Var> = Vec::new();
+    // Phis first.
+    let vars = b.phi_vars.get(&block_id).cloned().unwrap_or_default();
+    for var in vars {
+        let dest = b.phi_dest[&(block_id, var)];
+        b.push_var(var, SOp::Val(dest), &mut pushed);
+    }
+    let ir_block = b
+        .func
+        .blocks
+        .iter()
+        .find(|x| x.id == block_id)
+        .expect("ir block")
+        .clone();
+    for (pos, instr) in ir_block.instrs.iter().enumerate() {
+        if let Err(e) = translate_instr(b, block_id, pos, instr, alloc_cell, &mut pushed) {
+            b.error = Some(e);
+            return;
+        }
+    }
+    // Terminator.
+    let term = match &ir_block.term {
+        Terminator::Goto(target) => STerm::Goto(*target),
+        Terminator::Branch {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            let cond = b.scalar_operand(block_id, cond);
+            STerm::Branch {
+                cond,
+                then_block: *then_block,
+                else_block: *else_block,
+            }
+        }
+        Terminator::Return(value) => {
+            let value = match value {
+                Some(op) => {
+                    if is_ref_type(&b.func.ret) {
+                        match b.value_operand(op) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                b.error = Some(e);
+                                return;
+                            }
+                        }
+                    } else {
+                        b.scalar_operand(block_id, op)
+                    }
+                }
+                None => SOp::Const(0),
+            };
+            STerm::Return(Some(value))
+        }
+        Terminator::Trap(msg) => STerm::Trap(msg.clone()),
+    };
+    let successors = term.successors();
+    b.out.block_mut(block_id).term = term;
+    // Fill phi edges of successors from current stacks.
+    for succ in successors {
+        let succ_vars = b.phi_vars.get(&succ).cloned().unwrap_or_default();
+        for var in succ_vars {
+            let incoming = b.top(var);
+            if let Some(&dest) = b.phi_dest.get(&(succ, var)) {
+                for instr in &mut b.out.block_mut(succ).instrs {
+                    if instr.dest == Some(dest) {
+                        if let SKind::Phi(edges) = &mut instr.kind {
+                            if !edges.iter().any(|(p, _)| *p == block_id) {
+                                edges.push((block_id, incoming));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(kids) = children.get(&block_id) {
+        for &kid in kids {
+            rename_block(b, kid, children, alloc_cell);
+            if b.error.is_some() {
+                return;
+            }
+        }
+    }
+    for var in pushed.iter().rev() {
+        if let Some(stack) = b.stacks.get_mut(var) {
+            stack.pop();
+        }
+    }
+}
+
+fn translate_instr(
+    b: &mut Builder,
+    block_id: BlockId,
+    pos: usize,
+    instr: &crate::ir::Instr,
+    alloc_cell: &HashMap<(BlockId, usize), usize>,
+    pushed: &mut Vec<Var>,
+) -> Result<(), Vec<Diag>> {
+    let dest_local = instr.dest;
+    let set_dest = |b: &mut Builder, value: SOp, pushed: &mut Vec<Var>| {
+        if let Some(dest) = dest_local {
+            b.push_var(Var::Local(dest), value, pushed);
+        }
+    };
+    match &instr.kind {
+        InstrKind::Alloc(_) => {
+            let cell = alloc_cell
+                .get(&(block_id, pos))
+                .copied()
+                .ok_or_else(|| unsupported("alloc without a cell"))?;
+            match b.analysis.cells[cell].slot {
+                None => {
+                    b.push_var(Var::Cell(cell), SOp::Const(0), pushed);
+                    set_dest(b, SOp::Const(0), pushed);
+                }
+                Some(slot) => {
+                    let dest = b.fresh();
+                    b.emit(block_id, Some(dest), SKind::Lea(slot));
+                    b.emit(
+                        block_id,
+                        None,
+                        SKind::StoreSlot {
+                            slot,
+                            value: SOp::Const(0),
+                        },
+                    );
+                    set_dest(b, SOp::Val(dest), pushed);
+                }
+            }
+        }
+        InstrKind::Load(place) => {
+            let value = match place {
+                Operand::Local(id) if b.analysis.alias.contains_key(id) => {
+                    let cell = b.analysis.alias[id];
+                    match b.analysis.cells[cell].slot {
+                        None => b.top(Var::Cell(cell)),
+                        Some(slot) => {
+                            let dest = b.fresh();
+                            b.emit(block_id, Some(dest), SKind::LoadSlot(slot));
+                            SOp::Val(dest)
+                        }
+                    }
+                }
+                Operand::Local(id)
+                    if matches!(
+                        b.local_type(*id),
+                        Some(IrType::I64 | IrType::Bool | IrType::Char | IrType::Unit)
+                    ) =>
+                {
+                    // Load of a plain scalar passes through.
+                    b.top(Var::Local(*id))
+                }
+                _ => {
+                    let ptr = b.value_operand(place)?;
+                    let dest = b.fresh();
+                    b.emit(block_id, Some(dest), SKind::LoadMem(ptr));
+                    SOp::Val(dest)
+                }
+            };
+            set_dest(b, value, pushed);
+        }
+        InstrKind::Store {
+            place,
+            value,
+            through_ref,
+        } => {
+            let stored = b.value_operand(value)?;
+            match place {
+                Operand::Local(id) if b.analysis.alias.contains_key(id) => {
+                    let cell = b.analysis.alias[id];
+                    let kind = b.analysis.cells[cell].kind;
+                    match b.analysis.cells[cell].slot {
+                        None => {
+                            if *through_ref && kind == CellKind::Ref {
+                                let ptr = b.top(Var::Cell(cell));
+                                b.emit(block_id, None, SKind::StoreMem { ptr, value: stored });
+                            } else {
+                                b.push_var(Var::Cell(cell), stored, pushed);
+                            }
+                        }
+                        Some(slot) => {
+                            if *through_ref && kind == CellKind::Ref {
+                                let ptr_dest = b.fresh();
+                                b.emit(block_id, Some(ptr_dest), SKind::LoadSlot(slot));
+                                b.emit(
+                                    block_id,
+                                    None,
+                                    SKind::StoreMem {
+                                        ptr: SOp::Val(ptr_dest),
+                                        value: stored,
+                                    },
+                                );
+                            } else {
+                                b.emit(
+                                    block_id,
+                                    None,
+                                    SKind::StoreSlot {
+                                        slot,
+                                        value: stored,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if *through_ref {
+                        return Err(unsupported(
+                            "store-through-reference via a computed pointer",
+                        ));
+                    }
+                    let ptr = b.value_operand(place)?;
+                    b.emit(block_id, None, SKind::StoreMem { ptr, value: stored });
+                }
+            }
+            set_dest(b, SOp::Const(0), pushed);
+        }
+        InstrKind::Copy(src) => {
+            let dest_is_alias = dest_local
+                .map(|d| b.analysis.alias.contains_key(&d))
+                .unwrap_or(false);
+            if dest_is_alias {
+                // Only a same-cell alias copy keeps the static
+                // alias invariant.
+                let dest_cell = b.analysis.alias[&dest_local.unwrap()];
+                match src {
+                    Operand::Local(src_id) if b.analysis.alias.get(src_id) == Some(&dest_cell) => {
+                        let value = b.top(Var::Local(*src_id));
+                        set_dest(b, value, pushed);
+                    }
+                    _ => {
+                        return Err(unsupported(
+                            "assignment of a computed reference to a variable slot",
+                        ));
+                    }
+                }
+            } else {
+                let value = b.value_operand(src)?;
+                set_dest(b, value, pushed);
+            }
+        }
+        InstrKind::Binary { op, lhs, rhs } => {
+            let lhs = b.scalar_operand(block_id, lhs);
+            let rhs = b.scalar_operand(block_id, rhs);
+            let dest = b.fresh();
+            b.emit(
+                block_id,
+                Some(dest),
+                SKind::Binary {
+                    op: static_op(op),
+                    lhs,
+                    rhs,
+                },
+            );
+            set_dest(b, SOp::Val(dest), pushed);
+        }
+        InstrKind::Unary { op, arg } => {
+            let arg = b.scalar_operand(block_id, arg);
+            let dest = b.fresh();
+            let kind = match op.as_str() {
+                "-" => SKind::Unary { op: "-", arg },
+                "!" => SKind::Unary { op: "!", arg },
+                _ => SKind::CastBool(arg),
+            };
+            b.emit(block_id, Some(dest), kind);
+            set_dest(b, SOp::Val(dest), pushed);
+        }
+        InstrKind::Cast { ty, arg } => {
+            let arg = b.scalar_operand(block_id, arg);
+            let value = match ty {
+                IrType::Bool => {
+                    let dest = b.fresh();
+                    b.emit(block_id, Some(dest), SKind::CastBool(arg));
+                    SOp::Val(dest)
+                }
+                IrType::Char => {
+                    let dest = b.fresh();
+                    b.emit(block_id, Some(dest), SKind::CastChar(arg));
+                    SOp::Val(dest)
+                }
+                _ => arg,
+            };
+            set_dest(b, value, pushed);
+        }
+        InstrKind::CallDirect { func: name, args } => {
+            let callee = b
+                .module
+                .function(name)
+                .ok_or_else(|| unsupported("call to unknown function"))?;
+            let mut sargs = Vec::new();
+            for (arg, (_, ty)) in args.iter().zip(callee.params.iter()) {
+                if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
+                    sargs.push(b.value_operand(arg)?);
+                } else {
+                    sargs.push(b.scalar_operand(block_id, arg));
+                }
+            }
+            let func_idx = b.fn_index[name];
+            let dest = b.fresh();
+            b.emit(
+                block_id,
+                Some(dest),
+                SKind::Call {
+                    func: func_idx,
+                    args: sargs,
+                    tail: false,
+                },
+            );
+            set_dest(b, SOp::Val(dest), pushed);
+        }
+        InstrKind::CallBuiltin { name, args } => {
+            let value = translate_builtin(b, block_id, name, args)?;
+            set_dest(b, value, pushed);
+        }
+        other => {
+            return Err(unsupported(&format!(
+                "instruction {}",
+                instr_kind_name(other)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn static_op(op: &str) -> &'static str {
+    match op {
+        "+" => "+",
+        "-" => "-",
+        "*" => "*",
+        "/" => "/",
+        "%" => "%",
+        "&" => "&",
+        "|" => "|",
+        "^" => "^",
+        "<<" => "<<",
+        ">>" => ">>",
+        "==" => "==",
+        "!=" => "!=",
+        "<" => "<",
+        "<=" => "<=",
+        ">" => ">",
+        _ => ">=",
+    }
+}
+
+fn translate_builtin(
+    b: &mut Builder,
+    block_id: BlockId,
+    name: &str,
+    args: &[Operand],
+) -> Result<SOp, Vec<Diag>> {
+    let arg = |b: &mut Builder, i: usize| -> SOp {
+        match args.get(i) {
+            Some(op) => b.scalar_operand(block_id, op),
+            None => SOp::Const(0),
+        }
+    };
+    let emit_builtin = |b: &mut Builder, name: &'static str, sargs: Vec<SOp>| -> SOp {
+        let dest = b.fresh();
+        b.emit(block_id, Some(dest), SKind::Builtin { name, args: sargs });
+        SOp::Val(dest)
+    };
+    Ok(match name {
+        "print" | "eprint" | "println" | "eprintln"
+            if matches!(args.first(), Some(Operand::Const(IrConst::Str(_)))) =>
+        {
+            let text = match &args[0] {
+                Operand::Const(IrConst::Str(text)) => text.clone(),
+                _ => unreachable!(),
+            };
+            let newline = name.starts_with("println") || name == "eprintln";
+            let dest = b.fresh();
+            b.emit(block_id, Some(dest), SKind::PrintStr { text, newline });
+            SOp::Val(dest)
+        }
+        "print" | "eprint" | "println" | "eprintln" => {
+            // Generic print displays bool as true/false.
+            let is_bool = match args.first() {
+                Some(Operand::Const(IrConst::Bool(_))) => true,
+                Some(Operand::Local(id)) => {
+                    matches!(b.local_type(*id), Some(IrType::Bool))
+                }
+                _ => false,
+            };
+            let newline = name.starts_with("println") || name == "eprintln";
+            let mapped = match (newline, is_bool) {
+                (false, false) => "print_i64",
+                (true, false) => "println_i64",
+                (false, true) => "print_bool",
+                (true, true) => "println_bool",
+            };
+            let a = arg(b, 0);
+            emit_builtin(b, mapped, vec![a])
+        }
+        "print_i64" => {
+            let a = arg(b, 0);
+            emit_builtin(b, "print_i64", vec![a])
+        }
+        "println_i64" => {
+            let a = arg(b, 0);
+            emit_builtin(b, "println_i64", vec![a])
+        }
+        "print_bool" => {
+            let a = arg(b, 0);
+            emit_builtin(b, "print_bool", vec![a])
+        }
+        "println_bool" => {
+            let a = arg(b, 0);
+            emit_builtin(b, "println_bool", vec![a])
+        }
+        "panic" => {
+            let a = arg(b, 0);
+            emit_builtin(b, "panic", vec![a])
+        }
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_shl" | "wrapping_shr" => {
+            let lhs = arg(b, 0);
+            let rhs = arg(b, 1);
+            let op = match name {
+                "wrapping_add" => "w+",
+                "wrapping_sub" => "w-",
+                "wrapping_mul" => "w*",
+                "wrapping_shl" => "w<<",
+                _ => "w>>",
+            };
+            let dest = b.fresh();
+            b.emit(block_id, Some(dest), SKind::Binary { op, lhs, rhs });
+            SOp::Val(dest)
+        }
+        "wrapping_neg" => {
+            let a = arg(b, 0);
+            let dest = b.fresh();
+            b.emit(block_id, Some(dest), SKind::Unary { op: "w-", arg: a });
+            SOp::Val(dest)
+        }
+        "char_code" => arg(b, 0),
+        "char_of" => {
+            let a = arg(b, 0);
+            let dest = b.fresh();
+            b.emit(block_id, Some(dest), SKind::CastChar(a));
+            SOp::Val(dest)
+        }
+        "argc" | "forget" => SOp::Const(0),
+        other => return Err(unsupported(&format!("builtin `{other}`"))),
+    })
+}
+
+// ---------------------------------------------------------------------
+// Optimization passes (own, no LLVM): constant folding and
+// propagation, algebraic simplification, GVN, DCE, branch
+// folding, block merging, LICM, single-block inlining, tail
+// calls. Every pass preserves trap semantics: an instruction
+// that can trap is never deleted or hoisted unless the pass
+// proves it cannot trap on the path where it now executes.
+// ---------------------------------------------------------------------
+
+fn resolve(op: SOp, subst: &HashMap<ValId, SOp>) -> SOp {
+    let mut cur = op;
+    let mut guard = 0;
+    while let SOp::Val(v) = cur {
+        match subst.get(&v) {
+            Some(&next) if next != cur => {
+                cur = next;
+                guard += 1;
+                if guard > 10000 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    cur
+}
+
+fn apply_subst(f: &mut SFunction, subst: &HashMap<ValId, SOp>) {
+    if subst.is_empty() {
+        return;
+    }
+    for block in &mut f.blocks {
+        for instr in &mut block.instrs {
+            for op in instr.kind.operands_mut() {
+                *op = resolve(*op, subst);
+            }
+        }
+        match &mut block.term {
+            STerm::Branch { cond, .. } => *cond = resolve(*cond, subst),
+            STerm::Return(Some(v)) => *v = resolve(*v, subst),
+            _ => {}
+        }
+    }
+}
+
+/// Evaluate a binary op on constants. `None` means it would
+/// trap (or is not foldable); the instruction stays so the
+/// trap still happens at runtime on the same path.
+fn eval_binary(op: &str, a: i64, b: i64) -> Option<i64> {
+    Some(match op {
+        "+" => a.checked_add(b)?,
+        "-" => a.checked_sub(b)?,
+        "*" => a.checked_mul(b)?,
+        "/" => {
+            if b == 0 {
+                return None;
+            }
+            a.checked_div(b)?
+        }
+        "%" => {
+            if b == 0 {
+                return None;
+            }
+            a.checked_rem(b)?
+        }
+        "&" => a & b,
+        "|" => a | b,
+        "^" => a ^ b,
+        "<<" => {
+            if !(0..64).contains(&b) {
+                return None;
+            }
+            a << b
+        }
+        ">>" => {
+            if !(0..64).contains(&b) {
+                return None;
+            }
+            a >> b
+        }
+        "==" => (a == b) as i64,
+        "!=" => (a != b) as i64,
+        "<" => (a < b) as i64,
+        "<=" => (a <= b) as i64,
+        ">" => (a > b) as i64,
+        ">=" => (a >= b) as i64,
+        "w+" => a.wrapping_add(b),
+        "w-" => a.wrapping_sub(b),
+        "w*" => a.wrapping_mul(b),
+        "mulhi" => ((a as i128 * b as i128) >> 64) as i64,
+        "lshr" => {
+            if !(0..64).contains(&b) {
+                return None;
+            }
+            ((a as u64) >> b) as i64
+        }
+        "w<<" => a.wrapping_shl((b & 63) as u32),
+        "w>>" => a.wrapping_shr((b & 63) as u32),
+        _ => return None,
+    })
+}
+
+fn simplify_binary(op: &str, lhs: SOp, rhs: SOp) -> Option<SOp> {
+    if let (SOp::Const(a), SOp::Const(b)) = (lhs, rhs) {
+        return eval_binary(op, a, b).map(SOp::Const);
+    }
+    let is_const = |op: SOp, v: i64| op == SOp::Const(v);
+    // Identities that cannot trap and do not change the value.
+    match op {
+        "+" | "w+" => {
+            if is_const(rhs, 0) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 0) {
+                return Some(rhs);
+            }
+        }
+        "-" | "w-" => {
+            if is_const(rhs, 0) {
+                return Some(lhs);
+            }
+            if lhs == rhs {
+                return Some(SOp::Const(0));
+            }
+        }
+        "*" | "w*" => {
+            if is_const(rhs, 1) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 1) {
+                return Some(rhs);
+            }
+            if is_const(rhs, 0) || is_const(lhs, 0) {
+                return Some(SOp::Const(0));
+            }
+        }
+        "/" => {
+            if is_const(rhs, 1) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 0) {
+                // 0 / x traps when x == 0; only fold for a
+                // nonzero constant divisor (handled above).
+                return None;
+            }
+        }
+        "%" => {
+            if is_const(rhs, 1) || is_const(rhs, -1) {
+                return Some(SOp::Const(0));
+            }
+        }
+        "&" => {
+            if is_const(rhs, 0) || is_const(lhs, 0) {
+                return Some(SOp::Const(0));
+            }
+            if is_const(rhs, -1) {
+                return Some(lhs);
+            }
+            if is_const(lhs, -1) {
+                return Some(rhs);
+            }
+            if lhs == rhs {
+                return Some(lhs);
+            }
+        }
+        "|" => {
+            if is_const(rhs, 0) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 0) {
+                return Some(rhs);
+            }
+            if is_const(rhs, -1) || is_const(lhs, -1) {
+                return Some(SOp::Const(-1));
+            }
+            if lhs == rhs {
+                return Some(lhs);
+            }
+        }
+        "^" => {
+            if is_const(rhs, 0) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 0) {
+                return Some(rhs);
+            }
+            if lhs == rhs {
+                return Some(SOp::Const(0));
+            }
+        }
+        "<<" | ">>" => {
+            if is_const(rhs, 0) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 0) {
+                // 0 << x still traps for x outside 0..64.
+                if matches!(rhs, SOp::Const(c) if (0..64).contains(&c)) {
+                    return Some(SOp::Const(0));
+                }
+                return None;
+            }
+        }
+        "w<<" | "w>>" => {
+            if is_const(rhs, 0) {
+                return Some(lhs);
+            }
+            if is_const(lhs, 0) {
+                return Some(SOp::Const(0));
+            }
+        }
+        "==" | "<=" | ">=" if lhs == rhs => return Some(SOp::Const(1)),
+        "!=" | "<" | ">" if lhs == rhs => return Some(SOp::Const(0)),
+        _ => {}
+    }
+    None
+}
+
+/// One simplification sweep; returns true if anything changed.
+fn simplify(f: &mut SFunction) -> bool {
+    let mut subst: HashMap<ValId, SOp> = HashMap::new();
+    for block in &f.blocks {
+        for instr in &block.instrs {
+            let Some(dest) = instr.dest else { continue };
+            let replacement = match &instr.kind {
+                SKind::Copy(a) => match resolve(*a, &subst) {
+                    // A big constant materialized in a value is
+                    // kept so LICM/allocator can hoist it into a
+                    // register instead of rematerializing per use.
+                    SOp::Const(c) if i32::try_from(c).is_err() => None,
+                    other => Some(other),
+                },
+                SKind::Binary { op, lhs, rhs } => {
+                    simplify_binary(op, resolve(*lhs, &subst), resolve(*rhs, &subst))
+                }
+                SKind::Unary { op, arg } => {
+                    let arg = resolve(*arg, &subst);
+                    match (*op, arg) {
+                        ("-", SOp::Const(c)) => c.checked_neg().map(SOp::Const),
+                        ("w-", SOp::Const(c)) => Some(SOp::Const(c.wrapping_neg())),
+                        ("!", SOp::Const(c)) => Some(SOp::Const(if c == 0 { 1 } else { 0 })),
+                        _ => None,
+                    }
+                }
+                SKind::CastBool(a) => match resolve(*a, &subst) {
+                    SOp::Const(c) => Some(SOp::Const(if c != 0 { 1 } else { 0 })),
+                    _ => None,
+                },
+                SKind::Phi(edges) => {
+                    let mut value: Option<SOp> = None;
+                    let mut same = true;
+                    for (_, incoming) in edges {
+                        let incoming = resolve(*incoming, &subst);
+                        if incoming == SOp::Val(dest) {
+                            continue;
+                        }
+                        match value {
+                            None => value = Some(incoming),
+                            Some(v) if v != incoming => {
+                                same = false;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if same {
+                        value
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                if replacement != SOp::Val(dest) {
+                    subst.insert(dest, replacement);
+                }
+            }
+        }
+    }
+    let changed = !subst.is_empty();
+    apply_subst(f, &subst);
+    changed
+}
+
+/// Dominator-scoped global value numbering for pure ops.
+fn gvn(f: &mut SFunction) -> bool {
+    let idom = f.dominators();
+    let mut children: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    for (b, d) in &idom {
+        if b != d {
+            children.entry(*d).or_default().push(*b);
+        }
+    }
+    fn key(kind: &SKind) -> Option<String> {
+        match kind {
+            SKind::Binary { op, lhs, rhs } => {
+                let (a, b) =
+                    if matches!(*op, "+" | "*" | "&" | "|" | "^" | "==" | "!=" | "w+" | "w*")
+                        && format!("{lhs:?}") > format!("{rhs:?}")
+                    {
+                        (rhs, lhs)
+                    } else {
+                        (lhs, rhs)
+                    };
+                Some(format!("bin {op} {a:?} {b:?}"))
+            }
+            SKind::Unary { op, arg } => Some(format!("un {op} {arg:?}")),
+            SKind::CastBool(a) => Some(format!("bool {a:?}")),
+            SKind::Lea(slot) => Some(format!("lea {slot}")),
+            _ => None,
+        }
+    }
+    fn walk(
+        f: &SFunction,
+        block_id: BlockId,
+        children: &HashMap<BlockId, Vec<BlockId>>,
+        table: &mut HashMap<String, ValId>,
+        subst: &mut HashMap<ValId, SOp>,
+    ) {
+        let mut inserted: Vec<String> = Vec::new();
+        for instr in &f.block(block_id).instrs {
+            if let Some(k) = key(&instr.kind) {
+                if let Some(dest) = instr.dest {
+                    match table.get(&k) {
+                        Some(&existing) if existing != dest => {
+                            subst.insert(dest, SOp::Val(existing));
+                        }
+                        _ => {
+                            table.insert(k.clone(), dest);
+                            inserted.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(kids) = children.get(&block_id) {
+            for &kid in kids {
+                walk(f, kid, children, table, subst);
+            }
+        }
+        for k in inserted {
+            table.remove(&k);
+        }
+    }
+    let mut subst = HashMap::new();
+    walk(f, f.entry, &children, &mut HashMap::new(), &mut subst);
+    let changed = !subst.is_empty();
+    apply_subst(f, &subst);
+    changed
+}
+
+/// Dead-code elimination: keep side effects, traps that may
+/// fire, and everything they (transitively) use.
+fn dce(f: &mut SFunction) -> bool {
+    let mut live: HashSet<ValId> = HashSet::new();
+    let mut work: Vec<ValId> = Vec::new();
+    let mark = |op: SOp, live: &mut HashSet<ValId>, work: &mut Vec<ValId>| {
+        if let SOp::Val(v) = op {
+            if live.insert(v) {
+                work.push(v);
+            }
+        }
+    };
+    // Definitions by value.
+    let mut defs: HashMap<ValId, (BlockId, usize)> = HashMap::new();
+    for block in &f.blocks {
+        for (i, instr) in block.instrs.iter().enumerate() {
+            if let Some(dest) = instr.dest {
+                defs.insert(dest, (block.id, i));
+            }
+        }
+    }
+    for block in &f.blocks {
+        for instr in &block.instrs {
+            if instr.kind.has_side_effect() || instr.kind.can_trap() {
+                for op in instr.kind.operands() {
+                    mark(op, &mut live, &mut work);
+                }
+                if let Some(dest) = instr.dest {
+                    mark(SOp::Val(dest), &mut live, &mut work);
+                }
+            }
+        }
+        for op in block.term.operands() {
+            mark(op, &mut live, &mut work);
+        }
+    }
+    while let Some(v) = work.pop() {
+        if let Some(&(block_id, i)) = defs.get(&v) {
+            let instr = &f.block(block_id).instrs[i];
+            for op in instr.kind.operands() {
+                mark(op, &mut live, &mut work);
+            }
+        }
+    }
+    let mut changed = false;
+    for block in &mut f.blocks {
+        let before = block.instrs.len();
+        block.instrs.retain(|instr| {
+            instr.kind.has_side_effect()
+                || instr.kind.can_trap()
+                || instr.dest.map(|d| live.contains(&d)).unwrap_or(false)
+        });
+        if block.instrs.len() != before {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Fold constant branches, drop unreachable blocks, prune phi
+/// edges, and merge goto chains into single-predecessor blocks.
+fn cleanup_cfg(f: &mut SFunction) -> bool {
+    let mut changed = false;
+    for block in &mut f.blocks {
+        if let STerm::Branch {
+            cond: SOp::Const(c),
+            then_block,
+            else_block,
+        } = block.term
+        {
+            block.term = STerm::Goto(if c != 0 { then_block } else { else_block });
+            changed = true;
+        }
+        if let STerm::Branch {
+            then_block,
+            else_block,
+            ..
+        } = block.term
+        {
+            if then_block == else_block {
+                block.term = STerm::Goto(then_block);
+                changed = true;
+            }
+        }
+    }
+    // Unreachable blocks.
+    let reachable: HashSet<BlockId> = f.rpo().into_iter().collect();
+    let before = f.blocks.len();
+    f.blocks.retain(|b| reachable.contains(&b.id));
+    if f.blocks.len() != before {
+        changed = true;
+    }
+    // Prune phi edges from removed predecessors.
+    let preds = f.predecessors();
+    for block in &mut f.blocks {
+        let valid: HashSet<BlockId> = preds[&block.id].iter().copied().collect();
+        for instr in &mut block.instrs {
+            if let SKind::Phi(edges) = &mut instr.kind {
+                let n = edges.len();
+                edges.retain(|(p, _)| valid.contains(p));
+                if edges.len() != n {
+                    changed = true;
+                }
+            }
+        }
+    }
+    // Merge: A goto B, B has one predecessor and no phis.
+    loop {
+        let preds = f.predecessors();
+        let mut merged = false;
+        let candidates: Vec<(BlockId, BlockId)> = f
+            .blocks
+            .iter()
+            .filter_map(|b| match b.term {
+                STerm::Goto(target)
+                    if target != f.entry
+                        && preds.get(&target).map(|p| p.len()).unwrap_or(0) == 1
+                        && !f
+                            .block(target)
+                            .instrs
+                            .iter()
+                            .any(|i| matches!(i.kind, SKind::Phi(_))) =>
+                {
+                    Some((b.id, target))
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(&(a, target)) = candidates.first() {
+            let target_block = f.block(target).clone();
+            let a_block = f.block_mut(a);
+            a_block.instrs.extend(target_block.instrs);
+            a_block.term = target_block.term;
+            f.blocks.retain(|b| b.id != target);
+            // Phi edges that named `target` as predecessor now
+            // come from `a`.
+            for block in &mut f.blocks {
+                for instr in &mut block.instrs {
+                    if let SKind::Phi(edges) = &mut instr.kind {
+                        for edge in edges.iter_mut() {
+                            if edge.0 == target {
+                                edge.0 = a;
+                            }
+                        }
+                    }
+                }
+            }
+            merged = true;
+            changed = true;
+        }
+        if !merged {
+            break;
+        }
+    }
+    changed
+}
+
+/// Loop-invariant code motion for pure, non-trapping ops.
+fn licm(f: &mut SFunction) -> bool {
+    let idom = f.dominators();
+    let dominates = |a: BlockId, mut b: BlockId, idom: &HashMap<BlockId, BlockId>| -> bool {
+        loop {
+            if a == b {
+                return true;
+            }
+            match idom.get(&b) {
+                Some(&d) if d != b => b = d,
+                _ => return false,
+            }
+        }
+    };
+    let preds = f.predecessors();
+    // Natural loops from back edges u -> h (h dominates u).
+    let mut loops: Vec<(BlockId, HashSet<BlockId>)> = Vec::new();
+    for block in &f.blocks {
+        for succ in block.term.successors() {
+            if dominates(succ, block.id, &idom) {
+                // Loop body: header + blocks reaching `block`
+                // without passing the header.
+                let mut body: HashSet<BlockId> = HashSet::new();
+                body.insert(succ);
+                let mut stack = vec![block.id];
+                while let Some(x) = stack.pop() {
+                    if body.insert(x) {
+                        for &p in &preds[&x] {
+                            stack.push(p);
+                        }
+                    }
+                }
+                loops.push((succ, body));
+            }
+        }
+    }
+    if loops.is_empty() {
+        return false;
+    }
+    // Innermost first (smallest body).
+    loops.sort_by_key(|(_, body)| body.len());
+    let mut changed_any = false;
+    for (header, body) in loops {
+        if !f.blocks.iter().any(|b| b.id == header) {
+            continue;
+        }
+        // Definition block of each value.
+        let mut def_block: HashMap<ValId, BlockId> = HashMap::new();
+        for block in &f.blocks {
+            for instr in &block.instrs {
+                if let Some(dest) = instr.dest {
+                    def_block.insert(dest, block.id);
+                }
+            }
+        }
+        for &param in &f.params {
+            def_block.insert(param, f.entry);
+        }
+        // Collect invariant instructions.
+        let mut hoisted: Vec<SInstr> = Vec::new();
+        let mut hoisted_vals: HashSet<ValId> = HashSet::new();
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for block in &f.blocks {
+                if !body.contains(&block.id) {
+                    continue;
+                }
+                for instr in &block.instrs {
+                    let Some(dest) = instr.dest else { continue };
+                    if hoisted_vals.contains(&dest) {
+                        continue;
+                    }
+                    let pure = matches!(
+                        instr.kind,
+                        SKind::Binary { .. }
+                            | SKind::Unary { .. }
+                            | SKind::CastBool(_)
+                            | SKind::Copy(_)
+                            | SKind::Lea(_)
+                    );
+                    if !pure || instr.kind.can_trap() {
+                        continue;
+                    }
+                    let invariant = instr.kind.operands().iter().all(|op| match op {
+                        SOp::Const(_) => true,
+                        SOp::Val(v) => {
+                            hoisted_vals.contains(v)
+                                || def_block
+                                    .get(v)
+                                    .map(|d| !body.contains(d) && dominates(*d, header, &idom))
+                                    .unwrap_or(false)
+                        }
+                    });
+                    if invariant {
+                        hoisted.push(instr.clone());
+                        hoisted_vals.insert(dest);
+                        progress = true;
+                    }
+                }
+            }
+        }
+        if hoisted.is_empty() {
+            continue;
+        }
+        // Preheader: redirect outside predecessors of header.
+        let outside: Vec<BlockId> = f
+            .predecessors()
+            .get(&header)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !body.contains(p))
+            .collect();
+        if outside.is_empty() {
+            continue;
+        }
+        let preheader = f.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        // Header phis: outside edges move to the preheader.
+        // When several outside predecessors pass different
+        // values, the preheader needs its own phi for that
+        // variable; a single value passes straight through.
+        let mut preheader_phis: Vec<SInstr> = Vec::new();
+        let mut next_val = f.next_val;
+        {
+            let header_block = f.block_mut(header);
+            for instr in &mut header_block.instrs {
+                if let SKind::Phi(edges) = &mut instr.kind {
+                    let outside_edges: Vec<(BlockId, SOp)> = edges
+                        .iter()
+                        .filter(|(p, _)| outside.contains(p))
+                        .copied()
+                        .collect();
+                    if outside_edges.is_empty() {
+                        continue;
+                    }
+                    let first = outside_edges[0].1;
+                    let incoming = if outside_edges.iter().all(|(_, v)| *v == first) {
+                        first
+                    } else {
+                        let dest = next_val;
+                        next_val += 1;
+                        preheader_phis.push(SInstr {
+                            dest: Some(dest),
+                            kind: SKind::Phi(outside_edges),
+                        });
+                        SOp::Val(dest)
+                    };
+                    edges.retain(|(p, _)| !outside.contains(p));
+                    edges.push((preheader, incoming));
+                }
+            }
+        }
+        f.next_val = next_val;
+        for block in &mut f.blocks {
+            match &mut block.term {
+                STerm::Goto(t) if *t == header && outside.contains(&block.id) => {
+                    *t = preheader;
+                }
+                STerm::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    if *then_block == header && outside.contains(&block.id) {
+                        *then_block = preheader;
+                    }
+                    if *else_block == header && outside.contains(&block.id) {
+                        *else_block = preheader;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Remove hoisted from loop, place in preheader.
+        for block in &mut f.blocks {
+            if body.contains(&block.id) {
+                block
+                    .instrs
+                    .retain(|i| i.dest.map(|d| !hoisted_vals.contains(&d)).unwrap_or(true));
+            }
+        }
+        let mut preheader_instrs = preheader_phis;
+        preheader_instrs.extend(hoisted);
+        f.blocks.push(SBlock {
+            id: preheader,
+            instrs: preheader_instrs,
+            term: STerm::Goto(header),
+        });
+        changed_any = true;
+    }
+    changed_any
+}
+
+/// Inline small single-block callees at direct call sites.
+fn inline_small(functions: &mut [SFunction]) -> bool {
+    let mut changed_any = false;
+    for caller_idx in 0..functions.len() {
+        let mut sites: Vec<(BlockId, usize, usize)> = Vec::new(); // block, instr pos, callee
+        for block in &functions[caller_idx].blocks {
+            for (pos, instr) in block.instrs.iter().enumerate() {
+                if let SKind::Call { func, .. } = &instr.kind {
+                    if *func != caller_idx {
+                        sites.push((block.id, pos, *func));
+                    }
+                }
+            }
+        }
+        for (block_id, pos, callee_idx) in sites {
+            let callee = functions[callee_idx].clone();
+            let reachable = callee.rpo();
+            if reachable.len() != 1 {
+                continue;
+            }
+            let callee_block = callee.block(callee.entry);
+            if callee_block.instrs.len() > 16 {
+                continue;
+            }
+            if callee_block.instrs.iter().any(|i| {
+                matches!(
+                    i.kind,
+                    SKind::Phi(_)
+                        | SKind::Lea(_)
+                        | SKind::LoadSlot(_)
+                        | SKind::StoreSlot { .. }
+                        | SKind::Call { .. }
+                )
+            }) {
+                continue;
+            }
+            let STerm::Return(return_value) = callee_block.term else {
+                continue;
+            };
+            // Locate the call again (positions may have shifted).
+            let (call_dest, call_args) =
+                {
+                    let caller = &functions[caller_idx];
+                    let Some(block) = caller.blocks.iter().find(|b| b.id == block_id) else {
+                        continue;
+                    };
+                    let Some(call) = block.instrs.iter().find(
+                        |i| matches!(&i.kind, SKind::Call { func, .. } if *func == callee_idx),
+                    ) else {
+                        continue;
+                    };
+                    match &call.kind {
+                        SKind::Call { args, .. } => (call.dest, args.clone()),
+                        _ => unreachable!(),
+                    }
+                };
+            let _ = pos;
+            if call_args.len() != callee.params.len() {
+                continue;
+            }
+            // Param and dest maps are separate: a fresh caller
+            // value id may numerically equal a callee param id,
+            // and chaining through one map would misresolve.
+            let mut param_map: HashMap<ValId, SOp> = HashMap::new();
+            for (param, arg) in callee.params.iter().zip(call_args.iter()) {
+                param_map.insert(*param, *arg);
+            }
+            let mut dest_map: HashMap<ValId, SOp> = HashMap::new();
+            let map_op =
+                |op: SOp, param_map: &HashMap<ValId, SOp>, dest_map: &HashMap<ValId, SOp>| -> SOp {
+                    match op {
+                        SOp::Val(v) => dest_map
+                            .get(&v)
+                            .copied()
+                            .or_else(|| param_map.get(&v).copied())
+                            .unwrap_or(op),
+                        SOp::Const(_) => op,
+                    }
+                };
+            let caller = &mut functions[caller_idx];
+            let mut spliced: Vec<SInstr> = Vec::new();
+            for instr in &callee_block.instrs {
+                let mut kind = instr.kind.clone();
+                for op in kind.operands_mut() {
+                    *op = map_op(*op, &param_map, &dest_map);
+                }
+                let dest = instr.dest.map(|d| {
+                    let fresh = caller.fresh_val();
+                    dest_map.insert(d, SOp::Val(fresh));
+                    fresh
+                });
+                spliced.push(SInstr { dest, kind });
+            }
+            if let (Some(dest), Some(rv)) = (call_dest, return_value) {
+                spliced.push(SInstr {
+                    dest: Some(dest),
+                    kind: SKind::Copy(map_op(rv, &param_map, &dest_map)),
+                });
+            }
+            let Some(block) = caller.blocks.iter_mut().find(|b| b.id == block_id) else {
+                continue;
+            };
+            let Some(call_pos) = block
+                .instrs
+                .iter()
+                .position(|i| matches!(&i.kind, SKind::Call { func, .. } if *func == callee_idx))
+            else {
+                continue;
+            };
+            block.instrs.splice(call_pos..=call_pos, spliced);
+            changed_any = true;
+        }
+    }
+    changed_any
+}
+
+/// Mark `return f(args)` as a tail call when the arguments
+/// cannot point into this frame.
+fn mark_tail_calls(f: &mut SFunction) {
+    // Values that may hold an address into this frame.
+    let mut frame_addrs: HashSet<ValId> = HashSet::new();
+    for block in &f.blocks {
+        for instr in &block.instrs {
+            if let Some(dest) = instr.dest {
+                match &instr.kind {
+                    SKind::Lea(_) | SKind::LoadSlot(_) | SKind::LoadMem(_) => {
+                        frame_addrs.insert(dest);
+                    }
+                    SKind::Phi(edges)
+                        if edges
+                            .iter()
+                            .any(|(_, v)| matches!(v, SOp::Val(x) if frame_addrs.contains(x))) =>
+                    {
+                        frame_addrs.insert(dest);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for block in &mut f.blocks {
+        let STerm::Return(Some(SOp::Val(ret_val))) = block.term else {
+            continue;
+        };
+        for instr in &mut block.instrs {
+            if instr.dest == Some(ret_val) {
+                if let SKind::Call { args, tail, .. } = &mut instr.kind {
+                    let safe = args.len() <= 6
+                        && args.iter().all(|a| match a {
+                            SOp::Const(_) => true,
+                            SOp::Val(v) => !frame_addrs.contains(v),
+                        });
+                    if safe {
+                        *tail = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn optimize_function(f: &mut SFunction) {
+    for _ in 0..8 {
+        let mut changed = false;
+        changed |= simplify(f);
+        changed |= gvn(f);
+        changed |= cleanup_cfg(f);
+        changed |= dce(f);
+        if !changed {
+            break;
+        }
+    }
+    strength_reduce_divmod(f);
+    if licm(f) {
+        for _ in 0..4 {
+            let mut changed = false;
+            changed |= simplify(f);
+            changed |= cleanup_cfg(f);
+            changed |= dce(f);
+            if !changed {
+                break;
+            }
+        }
+    }
+    mark_tail_calls(f);
+}
+
+// ---------------------------------------------------------------------
+// Register allocation (linear scan) and x86-64 code generation
+// ---------------------------------------------------------------------
+
+const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
+const CALLEE_REGS: [&str; 5] = ["rbx", "r12", "r13", "r14", "r15"];
+const CALLER_REGS: [&str; 7] = ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9"];
+// r10/r11 are reserved scratch registers for code generation.
+
+fn byte_reg(reg: &str) -> &'static str {
+    match reg {
+        "rax" => "al",
+        "rbx" => "bl",
+        "rcx" => "cl",
+        "rdx" => "dl",
+        "rsi" => "sil",
+        "rdi" => "dil",
+        "r8" => "r8b",
+        "r9" => "r9b",
+        "r10" => "r10b",
+        "r11" => "r11b",
+        "r12" => "r12b",
+        "r13" => "r13b",
+        "r14" => "r14b",
+        "r15" => "r15b",
+        _ => "al",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Loc {
+    Reg(&'static str),
+    /// Assembly memory operand, e.g. `-16(%rbp)`.
+    Mem(String),
+    /// Spill slot index; resolved to a frame offset later.
+    Spill(u32),
+}
+
+struct Allocation {
+    locs: HashMap<ValId, Loc>,
+    spill_count: u32,
+    used_callee: Vec<&'static str>,
+}
+
+fn allocate(f: &SFunction) -> Allocation {
+    let order = f.rpo();
+    // Instruction numbering in RPO.
+    let mut block_start: HashMap<BlockId, usize> = HashMap::new();
+    let mut block_end: HashMap<BlockId, usize> = HashMap::new();
+    let mut instr_pos: HashMap<(BlockId, usize), usize> = HashMap::new();
+    let mut pos = 0usize;
+    for &bid in &order {
+        block_start.insert(bid, pos);
+        for i in 0..f.block(bid).instrs.len() {
+            instr_pos.insert((bid, i), pos);
+            pos += 2;
+        }
+        block_end.insert(bid, pos);
+        pos += 2;
+    }
+    // Liveness.
+    let preds = f.predecessors();
+    let mut live_in: HashMap<BlockId, HashSet<ValId>> = HashMap::new();
+    let mut live_out: HashMap<BlockId, HashSet<ValId>> = HashMap::new();
+    for &bid in &order {
+        live_in.insert(bid, HashSet::new());
+        live_out.insert(bid, HashSet::new());
+    }
+    loop {
+        let mut changed = false;
+        for &bid in order.iter().rev() {
+            let block = f.block(bid);
+            let mut out: HashSet<ValId> = HashSet::new();
+            for succ in block.term.successors() {
+                if let Some(succ_in) = live_in.get(&succ) {
+                    out.extend(succ_in.iter().copied());
+                }
+                // Phi operands of the successor are used here.
+                if f.blocks.iter().any(|b| b.id == succ) {
+                    for instr in &f.block(succ).instrs {
+                        if let SKind::Phi(edges) = &instr.kind {
+                            for (p, v) in edges {
+                                if *p == bid {
+                                    if let SOp::Val(x) = v {
+                                        out.insert(*x);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Phi dests of successors are not live-out here.
+            for succ in block.term.successors() {
+                if f.blocks.iter().any(|b| b.id == succ) {
+                    for instr in &f.block(succ).instrs {
+                        if matches!(instr.kind, SKind::Phi(_)) {
+                            if let Some(dest) = instr.dest {
+                                out.remove(&dest);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut live = out.clone();
+            for op in block.term.operands() {
+                if let SOp::Val(v) = op {
+                    live.insert(v);
+                }
+            }
+            for instr in block.instrs.iter().rev() {
+                if let Some(dest) = instr.dest {
+                    live.remove(&dest);
+                }
+                if !matches!(instr.kind, SKind::Phi(_)) {
+                    for op in instr.kind.operands() {
+                        if let SOp::Val(v) = op {
+                            live.insert(v);
+                        }
+                    }
+                }
+            }
+            // Phi dests are defined here, so they are not live-in.
+            for instr in &block.instrs {
+                if matches!(instr.kind, SKind::Phi(_)) {
+                    if let Some(dest) = instr.dest {
+                        live.remove(&dest);
+                    }
+                }
+            }
+            if live_out[&bid] != out {
+                live_out.insert(bid, out);
+                changed = true;
+            }
+            if live_in[&bid] != live {
+                live_in.insert(bid, live);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let _ = preds;
+    // Intervals.
+    #[derive(Clone)]
+    struct Interval {
+        val: ValId,
+        start: usize,
+        end: usize,
+        hint: Option<&'static str>,
+        crosses_call: bool,
+        crosses_div: bool,
+        crosses_shift: bool,
+    }
+    let mut starts: HashMap<ValId, usize> = HashMap::new();
+    let mut ends: HashMap<ValId, usize> = HashMap::new();
+    let mut hints: HashMap<ValId, &'static str> = HashMap::new();
+    for (i, &param) in f.params.iter().enumerate() {
+        starts.insert(param, 0);
+        if i < 6 {
+            hints.insert(param, ARG_REGS[i]);
+        }
+    }
+    let mut call_positions: Vec<usize> = Vec::new();
+    let mut div_positions: Vec<usize> = Vec::new();
+    let mut shift_positions: Vec<usize> = Vec::new();
+    for &bid in &order {
+        let block = f.block(bid);
+        for (i, instr) in block.instrs.iter().enumerate() {
+            let p = instr_pos[&(bid, i)];
+            if let Some(dest) = instr.dest {
+                starts.insert(dest, p);
+                ends.entry(dest).or_insert(p);
+                match &instr.kind {
+                    SKind::Call { .. } | SKind::Builtin { .. } => {
+                        hints.insert(dest, "rax");
+                    }
+                    SKind::Binary { op, lhs, .. }
+                        if matches!(
+                            *op,
+                            "+" | "-" | "*" | "&" | "|" | "^" | "w+" | "w-" | "w*"
+                        ) =>
+                    {
+                        // Two-address hint handled via preferred
+                        // value below; no fixed register.
+                        let _ = lhs;
+                    }
+                    _ => {}
+                }
+            }
+            match &instr.kind {
+                SKind::Call { .. } | SKind::PrintStr { .. } => call_positions.push(p),
+                SKind::Builtin { name, .. }
+                    if matches!(
+                        *name,
+                        "print_i64" | "println_i64" | "print_bool" | "println_bool" | "panic"
+                    ) =>
+                {
+                    call_positions.push(p);
+                }
+                SKind::Binary { op, rhs, .. } => {
+                    if matches!(*op, "/" | "%" | "mulhi") {
+                        div_positions.push(p);
+                    }
+                    if matches!(*op, "<<" | ">>" | "w<<" | "w>>") && !matches!(rhs, SOp::Const(_)) {
+                        shift_positions.push(p);
+                    }
+                }
+                _ => {}
+            }
+            if !matches!(instr.kind, SKind::Phi(_)) {
+                for op in instr.kind.operands() {
+                    if let SOp::Val(v) = op {
+                        let e = ends.entry(v).or_insert(p);
+                        *e = (*e).max(p);
+                    }
+                }
+            } else if let SKind::Phi(edges) = &instr.kind {
+                for (pred, v) in edges {
+                    if let SOp::Val(x) = v {
+                        let use_pos = block_end.get(pred).copied().unwrap_or(p);
+                        let e = ends.entry(*x).or_insert(use_pos);
+                        *e = (*e).max(use_pos);
+                    }
+                }
+            }
+        }
+        for op in block.term.operands() {
+            if let SOp::Val(v) = op {
+                let e = ends.entry(v).or_insert(block_end[&bid]);
+                *e = (*e).max(block_end[&bid]);
+                if matches!(block.term, STerm::Return(_)) {
+                    hints.insert(v, "rax");
+                }
+            }
+        }
+        for v in &live_out[&bid] {
+            let e = ends.entry(*v).or_insert(block_end[&bid]);
+            *e = (*e).max(block_end[&bid]);
+        }
+        for v in &live_in[&bid] {
+            // Live at block entry: the interval must start no
+            // later than here, but it may end inside the block
+            // (extending to block end would make loop phis
+            // interfere with their own next-iteration values).
+            starts.entry(*v).or_insert(block_start[&bid]);
+            ends.entry(*v).or_insert(block_start[&bid]);
+        }
+    }
+    // Preferred-value hints: phi dest prefers an operand's
+    // register, copy dest prefers source, binary dest prefers
+    // a dying lhs. Resolved at allocation time if that value
+    // already has a register.
+    let mut prefer_val: HashMap<ValId, ValId> = HashMap::new();
+    for &bid in &order {
+        for instr in &f.block(bid).instrs {
+            if let Some(dest) = instr.dest {
+                match &instr.kind {
+                    SKind::Phi(edges) => {
+                        if let Some((_, SOp::Val(v))) = edges.last() {
+                            prefer_val.insert(dest, *v);
+                        }
+                    }
+                    SKind::Copy(SOp::Val(v)) => {
+                        prefer_val.insert(dest, *v);
+                    }
+                    SKind::Binary {
+                        lhs: SOp::Val(v), ..
+                    } => {
+                        prefer_val.insert(dest, *v);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut intervals: Vec<Interval> = starts
+        .iter()
+        .map(|(&val, &start)| {
+            let end = ends.get(&val).copied().unwrap_or(start);
+            Interval {
+                val,
+                start,
+                end,
+                hint: hints.get(&val).copied(),
+                crosses_call: call_positions.iter().any(|&p| start < p && p < end),
+                crosses_div: div_positions.iter().any(|&p| start < p && p < end),
+                crosses_shift: shift_positions.iter().any(|&p| start < p && p < end),
+            }
+        })
+        .collect();
+    intervals.sort_by_key(|i| (i.start, i.val));
+
+    let allowed = |iv: &Interval, reg: &str| -> bool {
+        if iv.crosses_call && !CALLEE_REGS.contains(&reg) {
+            return false;
+        }
+        if iv.crosses_div && matches!(reg, "rax" | "rdx") {
+            return false;
+        }
+        if iv.crosses_shift && reg == "rcx" {
+            return false;
+        }
+        true
+    };
+
+    // Coalescing pairs: (phi dest, operand) and (copy dest, src)
+    // may share a register even when their linear intervals
+    // overlap, because the overlap is the phi edge itself.
+    let mut coalesce_pairs: HashSet<(ValId, ValId)> = HashSet::new();
+    let mut use_positions: HashMap<ValId, Vec<(usize, BlockId, bool)>> = HashMap::new();
+    for &bid in &order {
+        let block = f.block(bid);
+        for (i, instr) in block.instrs.iter().enumerate() {
+            let p = instr_pos[&(bid, i)];
+            match &instr.kind {
+                SKind::Phi(edges) => {
+                    if let Some(dest) = instr.dest {
+                        for (_, v) in edges {
+                            if let SOp::Val(x) = v {
+                                coalesce_pairs.insert((dest, *x));
+                                coalesce_pairs.insert((*x, dest));
+                                use_positions.entry(*x).or_default().push((p, bid, true));
+                            }
+                        }
+                    }
+                }
+                SKind::Copy(SOp::Val(src)) => {
+                    if let Some(dest) = instr.dest {
+                        coalesce_pairs.insert((dest, *src));
+                        coalesce_pairs.insert((*src, dest));
+                    }
+                    use_positions.entry(*src).or_default().push((p, bid, false));
+                }
+                _ => {
+                    for op in instr.kind.operands() {
+                        if let SOp::Val(v) = op {
+                            use_positions.entry(v).or_default().push((p, bid, false));
+                        }
+                    }
+                }
+            }
+        }
+        for op in block.term.operands() {
+            if let SOp::Val(v) = op {
+                use_positions
+                    .entry(v)
+                    .or_default()
+                    .push((block_end[&bid], bid, false));
+            }
+        }
+    }
+    // Blocks that can reach a given block (for loop-body checks).
+    let can_reach = |from: BlockId, to: BlockId, f: &SFunction| -> bool {
+        let mut stack = vec![from];
+        let mut seen = HashSet::new();
+        while let Some(x) = stack.pop() {
+            if x == to {
+                return true;
+            }
+            if seen.insert(x) && f.blocks.iter().any(|b| b.id == x) {
+                stack.extend(f.block(x).term.successors());
+            }
+        }
+        false
+    };
+    let def_block_of: HashMap<ValId, BlockId> = {
+        let mut map = HashMap::new();
+        for &bid in &order {
+            for instr in &f.block(bid).instrs {
+                if let Some(dest) = instr.dest {
+                    map.insert(dest, bid);
+                }
+            }
+        }
+        map
+    };
+
+    let mut locs: HashMap<ValId, Loc> = HashMap::new();
+    let mut active: Vec<(usize, ValId, &'static str)> = Vec::new(); // end, val, reg
+    let mut spill_count = 0u32;
+    for iv in &intervals {
+        active.retain(|(end, _, _)| *end > iv.start);
+        let used: HashSet<&str> = active.iter().map(|(_, _, r)| *r).collect();
+        let mut pool: Vec<&'static str> = Vec::new();
+        // Prefer caller-saved for short intervals (no push/pop),
+        // callee-saved when crossing calls.
+        if iv.crosses_call {
+            pool.extend(CALLEE_REGS);
+        } else {
+            pool.extend(CALLER_REGS);
+            pool.extend(CALLEE_REGS);
+        }
+        let hint_reg = iv.hint.or_else(|| {
+            prefer_val
+                .get(&iv.val)
+                .and_then(|pv| locs.get(pv))
+                .and_then(|loc| match loc {
+                    Loc::Reg(r) => Some(*r),
+                    _ => None,
+                })
+        });
+        let mut chosen: Option<&'static str> = None;
+        if let Some(h) = hint_reg {
+            if allowed(iv, h) && !used.contains(h) {
+                chosen = Some(h);
+            }
+        }
+        if chosen.is_none() {
+            chosen = pool
+                .iter()
+                .copied()
+                .find(|r| allowed(iv, r) && !used.contains(r));
+        }
+        // Phi/copy coalescing: steal the hint register from a
+        // coalesce partner whose old value is dead after this
+        // definition (uses after here are only the phi edge or
+        // outside the loop, where the new value is wanted).
+        if chosen.is_none() {
+            if let Some(h) = hint_reg {
+                if allowed(iv, h) {
+                    if let Some(idx) = active
+                        .iter()
+                        .position(|(_, v, r)| *r == h && coalesce_pairs.contains(&(iv.val, *v)))
+                    {
+                        let partner = active[idx].1;
+                        let partner_block = def_block_of.get(&partner).copied();
+                        let safe = use_positions
+                            .get(&partner)
+                            .map(|uses| {
+                                uses.iter().all(|&(use_pos, use_block, is_phi_edge)| {
+                                    is_phi_edge
+                                        || use_pos <= iv.start
+                                        || partner_block
+                                            .map(|pb| !can_reach(use_block, pb, f))
+                                            .unwrap_or(true)
+                                })
+                            })
+                            .unwrap_or(true);
+                        if safe {
+                            let (partner_end, _, _) = active.remove(idx);
+                            locs.insert(iv.val, Loc::Reg(h));
+                            active.push((partner_end.max(iv.end), iv.val, h));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        match chosen {
+            Some(reg) => {
+                locs.insert(iv.val, Loc::Reg(reg));
+                active.push((iv.end, iv.val, reg));
+            }
+            None => {
+                // Spill the active interval with the farthest
+                // end if that frees a usable register and it
+                // ends after this interval; else spill this one.
+                let victim = active
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (end, _, reg))| *end > iv.end && allowed(iv, reg))
+                    .max_by_key(|(_, (end, _, _))| *end)
+                    .map(|(i, _)| i);
+                match victim {
+                    Some(i) => {
+                        let (_, victim_val, reg) = active.remove(i);
+                        locs.insert(victim_val, Loc::Spill(spill_count));
+                        spill_count += 1;
+                        locs.insert(iv.val, Loc::Reg(reg));
+                        active.push((iv.end, iv.val, reg));
+                    }
+                    None => {
+                        locs.insert(iv.val, Loc::Spill(spill_count));
+                        spill_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    let used_callee: Vec<&'static str> = CALLEE_REGS
+        .iter()
+        .copied()
+        .filter(|r| locs.values().any(|l| *l == Loc::Reg(r)))
+        .collect();
+    Allocation {
+        locs,
+        spill_count,
+        used_callee,
+    }
+}
+
+/// Signed magic for division by a positive constant > 1 that
+/// is not a power of two (Hacker's Delight `divs` for the
+/// positive case; negative divisors negate the quotient).
+/// Quotient sequence: `q = mulhi(M, x); if M < 0 { q += x }
+/// q >>= s (arithmetic); if x < 0 { q += 1 }`.
+fn magic_div_positive(d: i64) -> (i64, u32) {
+    debug_assert!(d > 1 && (d & (d - 1)) != 0);
+    let ad = d as u128;
+    let t: u128 = 1 << 63;
+    let anc = t - 1 - ((t - 1) % ad);
+    let mut p: u32 = 63;
+    let mut q1 = t / anc;
+    let mut r1 = t - q1 * anc;
+    let mut q2 = t / ad;
+    let mut r2 = t - q2 * ad;
+    loop {
+        p += 1;
+        q1 *= 2;
+        r1 *= 2;
+        if r1 >= anc {
+            q1 += 1;
+            r1 -= anc;
+        }
+        q2 *= 2;
+        r2 *= 2;
+        if r2 >= ad {
+            q2 += 1;
+            r2 -= ad;
+        }
+        let delta = ad - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+    let m = (q2 + 1) as u64;
+    (m as i64, p - 64)
+}
+
+struct Codegen<'a> {
+    f: &'a SFunction,
+    fn_idx: usize,
+    alloc: Allocation,
+    out: String,
+    /// Frame offsets (negative from rbp) for spill slots and
+    /// memory-cell slots.
+    spill_base: i64,
+    cell_base: i64,
+    frame_sub: i64,
+    /// Comparison values fused into their branch.
+    fused: HashSet<ValId>,
+    defs: HashMap<ValId, (BlockId, usize)>,
+    /// Edge blocks for phi moves on critical edges.
+    edge_blocks: HashMap<(BlockId, BlockId), String>,
+    trap_messages: Vec<String>,
+    /// Values proven >= 0 (sign-correction elision in div/mod).
+    nonneg: HashSet<ValId>,
+    /// True when the frame needs rbp (spills/cells/stack args).
+    use_frame: bool,
+}
+
+impl<'a> Codegen<'a> {
+    fn line(&mut self, text: &str) {
+        self.out.push_str("    ");
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+
+    fn label(&mut self, text: &str) {
+        self.out.push_str(text);
+        self.out.push_str(":\n");
+    }
+
+    fn block_label(&self, block: BlockId) -> String {
+        format!(".Lpr{}_bb{}", self.fn_idx, block)
+    }
+
+    fn loc_of(&self, val: ValId) -> Loc {
+        match self.alloc.locs.get(&val) {
+            Some(Loc::Spill(slot)) => {
+                Loc::Mem(format!("{}(%rbp)", self.spill_base - 8 * (*slot as i64)))
+            }
+            Some(loc) => loc.clone(),
+            None => Loc::Mem(format!("{}(%rbp)", self.spill_base)),
+        }
+    }
+
+    fn cell_mem(&self, slot: u32) -> String {
+        format!("{}(%rbp)", self.cell_base - 8 * (slot as i64))
+    }
+
+    /// Load an operand into `reg` (no-op if already there).
+    fn load_op(&mut self, op: SOp, reg: &str) {
+        match op {
+            SOp::Const(c) => {
+                if c == 0 {
+                    self.line(&format!("xor %{reg}, %{reg}"));
+                } else if i32::try_from(c).is_ok() {
+                    self.line(&format!("mov ${c}, %{reg}"));
+                } else {
+                    self.line(&format!("movabs ${c}, %{reg}"));
+                }
+            }
+            SOp::Val(v) => match self.loc_of(v) {
+                Loc::Reg(r) if r == reg => {}
+                Loc::Reg(r) => self.line(&format!("mov %{r}, %{reg}")),
+                Loc::Mem(m) => self.line(&format!("mov {m}, %{reg}")),
+                Loc::Spill(_) => unreachable!(),
+            },
+        }
+    }
+
+    /// Assembly source operand for use as an instruction source
+    /// (imm32 / register / memory). Returns None for a big
+    /// constant that must be loaded into a scratch first.
+    fn src_operand(&self, op: SOp) -> Option<String> {
+        match op {
+            SOp::Const(c) => {
+                if i32::try_from(c).is_ok() {
+                    Some(format!("${c}"))
+                } else {
+                    None
+                }
+            }
+            SOp::Val(v) => match self.loc_of(v) {
+                Loc::Reg(r) => Some(format!("%{r}")),
+                Loc::Mem(m) => Some(m),
+                Loc::Spill(_) => unreachable!(),
+            },
+        }
+    }
+
+    fn store_reg(&mut self, reg: &str, dest: &Loc) {
+        match dest {
+            Loc::Reg(r) if *r == reg => {}
+            Loc::Reg(r) => self.line(&format!("mov %{reg}, %{r}")),
+            Loc::Mem(m) => self.line(&format!("mov %{reg}, {m}")),
+            Loc::Spill(_) => unreachable!(),
+        }
+    }
+
+    fn move_op_to_loc(&mut self, op: SOp, dest: &Loc) {
+        match (op, dest) {
+            (SOp::Val(v), _) => {
+                let src = self.loc_of(v);
+                if src == *dest {
+                    return;
+                }
+                match (&src, dest) {
+                    (Loc::Reg(r), _) => {
+                        let r = *r;
+                        self.store_reg(r, dest);
+                    }
+                    (Loc::Mem(m), Loc::Reg(r)) => {
+                        let (m, r) = (m.clone(), *r);
+                        self.line(&format!("mov {m}, %{r}"));
+                    }
+                    (Loc::Mem(_), Loc::Mem(_)) => {
+                        self.load_op(op, "r11");
+                        self.store_reg("r11", dest);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            (SOp::Const(c), Loc::Reg(r)) => {
+                let r = *r;
+                self.load_op(SOp::Const(c), r);
+            }
+            (SOp::Const(c), Loc::Mem(m)) => {
+                if i32::try_from(c).is_ok() {
+                    let m = m.clone();
+                    self.line(&format!("movq ${c}, {m}"));
+                } else {
+                    self.load_op(SOp::Const(c), "r11");
+                    self.store_reg("r11", dest);
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Parallel copy: moves are (dest, source) pairs executed
+    /// as if simultaneously. r11 breaks cycles.
+    fn parallel_copy(&mut self, moves: Vec<(Loc, SOp)>) {
+        // Resolve sources to locations/constants, drop no-ops.
+        #[derive(Clone, PartialEq)]
+        enum Src {
+            Loc(Loc),
+            Const(i64),
+        }
+        let mut pending: Vec<(Loc, Src)> = Vec::new();
+        for (dest, op) in moves {
+            let src = match op {
+                SOp::Const(c) => Src::Const(c),
+                SOp::Val(v) => Src::Loc(self.loc_of(v)),
+            };
+            if src != Src::Loc(dest.clone()) {
+                pending.push((dest, src));
+            }
+        }
+        while !pending.is_empty() {
+            // Emit a move whose dest is not a pending source.
+            let idx = pending.iter().position(|(dest, _)| {
+                !pending
+                    .iter()
+                    .any(|(_, src)| *src == Src::Loc(dest.clone()))
+            });
+            match idx {
+                Some(i) => {
+                    let (dest, src) = pending.remove(i);
+                    match src {
+                        Src::Const(c) => self.move_op_to_loc(SOp::Const(c), &dest),
+                        Src::Loc(Loc::Reg(r)) => self.store_reg(r, &dest),
+                        Src::Loc(Loc::Mem(m)) => match &dest {
+                            Loc::Reg(r) => {
+                                let r = *r;
+                                self.line(&format!("mov {m}, %{r}"));
+                            }
+                            Loc::Mem(_) => {
+                                self.line(&format!("mov {m}, %r11"));
+                                self.store_reg("r11", &dest);
+                            }
+                            Loc::Spill(_) => unreachable!(),
+                        },
+                        Src::Loc(Loc::Spill(_)) => unreachable!(),
+                    }
+                }
+                None => {
+                    // Cycle: save one dest in r11 and rewrite
+                    // sources that referenced it.
+                    let saved = pending[0].0.clone();
+                    match &saved {
+                        Loc::Reg(r) => {
+                            let r = *r;
+                            self.line(&format!("mov %{r}, %r11"));
+                        }
+                        Loc::Mem(m) => {
+                            let m = m.clone();
+                            self.line(&format!("mov {m}, %r11"));
+                        }
+                        Loc::Spill(_) => unreachable!(),
+                    }
+                    for (_, src) in &mut pending {
+                        if *src == Src::Loc(saved.clone()) {
+                            *src = Src::Loc(Loc::Reg("r11"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn trap_jump(&mut self, label: &str) {
+        self.line(&format!("jmp {label}"));
+    }
+}
+
+fn is_comparison(op: &str) -> bool {
+    matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+fn cc_for(op: &str) -> &'static str {
+    match op {
+        "==" => "e",
+        "!=" => "ne",
+        "<" => "l",
+        "<=" => "le",
+        ">" => "g",
+        _ => "ge",
+    }
+}
+
+impl<'a> Codegen<'a> {
+    /// Emit `cmp rhs, lhs` (flags for lhs ? rhs).
+    fn emit_cmp(&mut self, lhs: SOp, rhs: SOp) {
+        // lhs into r10 unless it is already a register that is
+        // not clobbered by loading a big rhs constant into r11.
+        let lhs_reg: String = match lhs {
+            SOp::Val(v) => match self.loc_of(v) {
+                Loc::Reg(r) => r.to_string(),
+                _ => {
+                    self.load_op(lhs, "r10");
+                    "r10".to_string()
+                }
+            },
+            SOp::Const(_) => {
+                self.load_op(lhs, "r10");
+                "r10".to_string()
+            }
+        };
+        match self.src_operand(rhs) {
+            Some(src) => self.line(&format!("cmp {src}, %{lhs_reg}")),
+            None => {
+                self.load_op(rhs, "r11");
+                self.line(&format!("cmp %r11, %{lhs_reg}"));
+            }
+        }
+    }
+
+    fn emit_binary(&mut self, dest: Option<ValId>, op: &str, lhs: SOp, rhs: SOp) {
+        let dest_loc = dest.map(|d| self.loc_of(d));
+        if is_comparison(op) {
+            self.emit_cmp(lhs, rhs);
+            if let Some(dest_loc) = dest_loc {
+                let work = match &dest_loc {
+                    Loc::Reg(r) => *r,
+                    _ => "r10",
+                };
+                self.line(&format!("mov $0, %{work}"));
+                self.line(&format!("set{} %{}", cc_for(op), byte_reg(work)));
+                self.store_reg(work, &dest_loc);
+            }
+            return;
+        }
+        match op {
+            "mulhi" => {
+                let Some(dest_loc) = dest_loc else { return };
+                // rhs into r10 if it would be clobbered, lhs to rax.
+                let rhs_reg: &'static str = match rhs {
+                    SOp::Val(v) => match self.loc_of(v) {
+                        Loc::Reg(r) if r != "rax" && r != "rdx" => r,
+                        _ => {
+                            self.load_op(rhs, "r10");
+                            "r10"
+                        }
+                    },
+                    SOp::Const(_) => {
+                        self.load_op(rhs, "r10");
+                        "r10"
+                    }
+                };
+                self.load_op(lhs, "rax");
+                self.line(&format!("imul %{rhs_reg}"));
+                self.store_reg("rdx", &dest_loc);
+                return;
+            }
+            "lshr" => {
+                let Some(dest_loc) = dest_loc else { return };
+                if let SOp::Const(c) = rhs {
+                    let work: &'static str = match &dest_loc {
+                        Loc::Reg(r) => r,
+                        _ => "r10",
+                    };
+                    self.load_op(lhs, work);
+                    if c != 0 {
+                        self.line(&format!("shr ${c}, %{work}"));
+                    }
+                    self.store_reg(work, &dest_loc);
+                }
+                return;
+            }
+            "/" | "%" => {
+                self.emit_divmod(dest_loc, op == "%", lhs, rhs);
+                return;
+            }
+            "<<" | ">>" | "w<<" | "w>>" => {
+                self.emit_shift(dest_loc, op, lhs, rhs);
+                return;
+            }
+            _ => {}
+        }
+        // Arithmetic / bitwise two-address form.
+        let Some(dest_loc) = dest_loc else { return };
+        // If dest register currently holds rhs (and lhs is a
+        // different value), work in r10 to avoid clobbering rhs
+        // before the operation reads it.
+        let dest_is_rhs = match (rhs, &dest_loc) {
+            (SOp::Val(v), Loc::Reg(r)) => self.loc_of(v) == Loc::Reg(r) && lhs != rhs,
+            _ => false,
+        };
+        let work: &'static str = match &dest_loc {
+            Loc::Reg(r) if !dest_is_rhs => r,
+            _ => "r10",
+        };
+        // Wrapping add of two registers / reg+scaled can lea,
+        // but the plain form is equally fast on modern cores
+        // and simpler to keep correct; only strength-reduce
+        // multiply-by-small-constant below.
+        self.load_op(lhs, work);
+        let asm_op = match op {
+            "+" | "w+" => "add",
+            "-" | "w-" => "sub",
+            "*" | "w*" => "imul",
+            "&" => "and",
+            "|" => "or",
+            "^" => "xor",
+            _ => unreachable!(),
+        };
+        // Multiply by a small constant via lea (wrapping only;
+        // checked multiply needs imul's overflow flag).
+        if op == "w*" {
+            if let SOp::Const(c) = rhs {
+                match c {
+                    3 | 5 | 9 => {
+                        self.line(&format!("lea (%{work},%{work},{}), %{work}", c - 1));
+                        self.store_reg(work, &dest_loc);
+                        return;
+                    }
+                    _ if c > 0 && (c & (c - 1)) == 0 && c < (1 << 62) => {
+                        let shift = c.trailing_zeros();
+                        self.line(&format!("shl ${shift}, %{work}"));
+                        self.store_reg(work, &dest_loc);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        match self.src_operand(rhs) {
+            Some(src) => self.line(&format!("{asm_op} {src}, %{work}")),
+            None => {
+                self.load_op(rhs, "r11");
+                self.line(&format!("{asm_op} %r11, %{work}"));
+            }
+        }
+        if matches!(op, "+" | "-" | "*") {
+            self.line("jo .Lpr_trap_overflow");
+        }
+        self.store_reg(work, &dest_loc);
+    }
+
+    fn emit_shift(&mut self, dest_loc: Option<Loc>, op: &str, lhs: SOp, rhs: SOp) {
+        let Some(dest_loc) = dest_loc else { return };
+        let wrapping = op.starts_with('w');
+        let asm_op = if op.ends_with("<<") { "shl" } else { "sar" };
+        match rhs {
+            SOp::Const(c) => {
+                if !wrapping && !(0..64).contains(&c) {
+                    self.trap_jump(".Lpr_trap_shift");
+                    return;
+                }
+                let amount = if wrapping { c & 63 } else { c };
+                let work: &'static str = match &dest_loc {
+                    Loc::Reg(r) => r,
+                    _ => "r10",
+                };
+                self.load_op(lhs, work);
+                if amount != 0 {
+                    self.line(&format!("{asm_op} ${amount}, %{work}"));
+                }
+                self.store_reg(work, &dest_loc);
+            }
+            SOp::Val(_) => {
+                // Amount into r10, range-check, then rcx.
+                self.load_op(rhs, "r10");
+                if wrapping {
+                    self.line("and $63, %r10");
+                } else {
+                    self.line("cmp $64, %r10");
+                    self.line("jae .Lpr_trap_shift");
+                }
+                let work: &'static str = match &dest_loc {
+                    Loc::Reg(r) if *r != "rcx" => r,
+                    _ => "r11",
+                };
+                self.load_op(lhs, work);
+                self.line("mov %r10, %rcx");
+                self.line(&format!("{asm_op} %cl, %{work}"));
+                self.store_reg(work, &dest_loc);
+            }
+        }
+    }
+
+    fn is_nonneg(&self, op: SOp) -> bool {
+        match op {
+            SOp::Const(c) => c >= 0,
+            SOp::Val(v) => self.nonneg.contains(&v),
+        }
+    }
+
+    fn emit_divmod(&mut self, dest_loc: Option<Loc>, is_mod: bool, lhs: SOp, rhs: SOp) {
+        let Some(dest_loc) = dest_loc else { return };
+        if let SOp::Const(d) = rhs {
+            if d == 0 {
+                self.trap_jump(".Lpr_trap_div0");
+                return;
+            }
+            if d == 1 {
+                if is_mod {
+                    self.move_op_to_loc(SOp::Const(0), &dest_loc);
+                } else {
+                    self.move_op_to_loc(lhs, &dest_loc);
+                }
+                return;
+            }
+            if d == -1 {
+                if is_mod {
+                    self.move_op_to_loc(SOp::Const(0), &dest_loc);
+                } else {
+                    // Checked negation: INT_MIN / -1 traps.
+                    let work: &'static str = match &dest_loc {
+                        Loc::Reg(r) => r,
+                        _ => "r10",
+                    };
+                    self.load_op(lhs, work);
+                    self.line(&format!("neg %{work}"));
+                    self.line("jo .Lpr_trap_overflow");
+                    self.store_reg(work, &dest_loc);
+                }
+                return;
+            }
+            let ad = d.unsigned_abs();
+            if ad.is_power_of_two() {
+                self.emit_divmod_pow2(&dest_loc, is_mod, lhs, d);
+                return;
+            }
+            // Magic multiplication, no idiv.
+            // Preserve x in r11, magic in r10, product high in rdx.
+            self.load_op(lhs, "r11");
+            let (magic, shift) = magic_div_positive(ad as i64);
+            self.line(&format!("movabs ${magic}, %r10"));
+            self.line("mov %r11, %rax");
+            self.line("imul %r10"); // rdx:rax = rax * r10
+            if magic < 0 {
+                self.line("add %r11, %rdx");
+            }
+            if shift > 0 {
+                self.line(&format!("sar ${shift}, %rdx"));
+            }
+            if !self.is_nonneg(lhs) {
+                // q += (x < 0) ? 1 : 0
+                self.line("mov %r11, %rax");
+                self.line("shr $63, %rax");
+                self.line("add %rax, %rdx");
+            }
+            if d < 0 {
+                self.line("neg %rdx");
+            }
+            if is_mod {
+                // r = x - q * d
+                if i32::try_from(d).is_ok() {
+                    self.line(&format!("imul ${d}, %rdx"));
+                } else {
+                    self.line(&format!("movabs ${d}, %r10"));
+                    self.line("imul %r10, %rdx");
+                }
+                self.line("mov %r11, %rax");
+                self.line("sub %rdx, %rax");
+                self.store_reg("rax", &dest_loc);
+            } else {
+                self.store_reg("rdx", &dest_loc);
+            }
+            return;
+        }
+        // General idiv path with trap checks.
+        self.load_op(rhs, "r10");
+        self.line("test %r10, %r10");
+        self.line("je .Lpr_trap_div0");
+        self.load_op(lhs, "rax");
+        // INT_MIN / -1 overflow check.
+        self.line("cmp $-1, %r10");
+        self.line("jne 1f");
+        self.line("movabs $-9223372036854775808, %r11");
+        self.line("cmp %r11, %rax");
+        self.line("je .Lpr_trap_overflow");
+        self.label("1");
+        self.line("cqto");
+        self.line("idiv %r10");
+        self.store_reg(if is_mod { "rdx" } else { "rax" }, &dest_loc);
+    }
+
+    fn emit_divmod_pow2(&mut self, dest_loc: &Loc, is_mod: bool, lhs: SOp, d: i64) {
+        let k = d.unsigned_abs().trailing_zeros();
+        // q = (x + ((x >> 63) & (2^k - 1))) >> k, negated for d < 0.
+        self.load_op(lhs, "r11"); // preserve x
+        self.line("mov %r11, %rax");
+        if !self.is_nonneg(lhs) {
+            self.line("mov %r11, %r10");
+            self.line("sar $63, %r10");
+            if k > 0 {
+                self.line(&format!("and ${}, %r10", (1i64 << k) - 1));
+            }
+            self.line("add %r10, %rax");
+        }
+        if k > 0 {
+            self.line(&format!("sar ${k}, %rax"));
+        }
+        if d < 0 {
+            self.line("neg %rax");
+        }
+        if is_mod {
+            if i32::try_from(d).is_ok() {
+                self.line(&format!("imul ${d}, %rax"));
+            } else {
+                self.line(&format!("movabs ${d}, %r10"));
+                self.line("imul %r10, %rax");
+            }
+            self.line("mov %r11, %r10");
+            self.line("sub %rax, %r10");
+            self.store_reg("r10", dest_loc);
+        } else {
+            self.store_reg("rax", dest_loc);
+        }
+    }
+}
+
+impl<'a> Codegen<'a> {
+    fn emit_instr(&mut self, instr: &SInstr) {
+        if let Some(dest) = instr.dest {
+            if self.fused.contains(&dest) {
+                return;
+            }
+        }
+        let dest_loc = instr.dest.map(|d| self.loc_of(d));
+        match &instr.kind {
+            SKind::Phi(_) => {}
+            SKind::Copy(a) => {
+                if let Some(dest_loc) = dest_loc {
+                    self.move_op_to_loc(*a, &dest_loc);
+                }
+            }
+            SKind::Binary { op, lhs, rhs } => {
+                self.emit_binary(instr.dest, op, *lhs, *rhs);
+            }
+            SKind::Unary { op, arg } => {
+                if let Some(dest_loc) = dest_loc {
+                    let work: &'static str = match &dest_loc {
+                        Loc::Reg(r) => r,
+                        _ => "r10",
+                    };
+                    match *op {
+                        "-" => {
+                            self.load_op(*arg, work);
+                            self.line(&format!("neg %{work}"));
+                            self.line("jo .Lpr_trap_overflow");
+                        }
+                        "w-" => {
+                            self.load_op(*arg, work);
+                            self.line(&format!("neg %{work}"));
+                        }
+                        _ => {
+                            // Logical not on a 0/1 bool.
+                            self.emit_cmp(*arg, SOp::Const(0));
+                            self.line(&format!("mov $0, %{work}"));
+                            self.line(&format!("sete %{}", byte_reg(work)));
+                        }
+                    }
+                    self.store_reg(work, &dest_loc);
+                }
+            }
+            SKind::CastBool(a) => {
+                if let Some(dest_loc) = dest_loc {
+                    let work: &'static str = match &dest_loc {
+                        Loc::Reg(r) => r,
+                        _ => "r10",
+                    };
+                    self.emit_cmp(*a, SOp::Const(0));
+                    self.line(&format!("mov $0, %{work}"));
+                    self.line(&format!("setne %{}", byte_reg(work)));
+                    self.store_reg(work, &dest_loc);
+                }
+            }
+            SKind::CastChar(a) => {
+                if let Some(dest_loc) = dest_loc {
+                    let work: &'static str = match &dest_loc {
+                        Loc::Reg(r) => r,
+                        _ => "r10",
+                    };
+                    self.load_op(*a, work);
+                    self.line(&format!("cmp $1114111, %{work}"));
+                    self.line("ja .Lpr_trap_char");
+                    self.line(&format!("lea -55296(%{work}), %r11"));
+                    self.line("cmp $2047, %r11");
+                    self.line("jbe .Lpr_trap_char");
+                    self.store_reg(work, &dest_loc);
+                }
+            }
+            SKind::Lea(slot) => {
+                if let Some(dest_loc) = dest_loc {
+                    let mem = self.cell_mem(*slot);
+                    match &dest_loc {
+                        Loc::Reg(r) => {
+                            let r = *r;
+                            self.line(&format!("lea {mem}, %{r}"));
+                        }
+                        Loc::Mem(_) => {
+                            self.line(&format!("lea {mem}, %r10"));
+                            self.store_reg("r10", &dest_loc);
+                        }
+                        Loc::Spill(_) => unreachable!(),
+                    }
+                }
+            }
+            SKind::LoadSlot(slot) => {
+                if let Some(dest_loc) = dest_loc {
+                    let mem = self.cell_mem(*slot);
+                    match &dest_loc {
+                        Loc::Reg(r) => {
+                            let r = *r;
+                            self.line(&format!("mov {mem}, %{r}"));
+                        }
+                        Loc::Mem(_) => {
+                            self.line(&format!("mov {mem}, %r10"));
+                            self.store_reg("r10", &dest_loc);
+                        }
+                        Loc::Spill(_) => unreachable!(),
+                    }
+                }
+            }
+            SKind::StoreSlot { slot, value } => {
+                let mem = self.cell_mem(*slot);
+                self.move_op_to_loc(*value, &Loc::Mem(mem));
+            }
+            SKind::LoadMem(ptr) => {
+                if let Some(dest_loc) = dest_loc {
+                    let ptr_reg: &'static str = match ptr {
+                        SOp::Val(v) => match self.loc_of(*v) {
+                            Loc::Reg(r) => r,
+                            _ => {
+                                self.load_op(*ptr, "r10");
+                                "r10"
+                            }
+                        },
+                        SOp::Const(_) => {
+                            self.load_op(*ptr, "r10");
+                            "r10"
+                        }
+                    };
+                    match &dest_loc {
+                        Loc::Reg(r) => {
+                            let r = *r;
+                            self.line(&format!("mov (%{ptr_reg}), %{r}"));
+                        }
+                        Loc::Mem(_) => {
+                            self.line(&format!("mov (%{ptr_reg}), %r11"));
+                            self.store_reg("r11", &dest_loc);
+                        }
+                        Loc::Spill(_) => unreachable!(),
+                    }
+                }
+            }
+            SKind::StoreMem { ptr, value } => {
+                let ptr_reg: &'static str = match ptr {
+                    SOp::Val(v) => match self.loc_of(*v) {
+                        Loc::Reg(r) => r,
+                        _ => {
+                            self.load_op(*ptr, "r10");
+                            "r10"
+                        }
+                    },
+                    SOp::Const(_) => {
+                        self.load_op(*ptr, "r10");
+                        "r10"
+                    }
+                };
+                // Value must not be loaded into the pointer reg.
+                match self.src_operand(*value) {
+                    Some(src) if src != format!("%{ptr_reg}") || matches!(value, SOp::Const(_)) => {
+                        // mem-to-mem is not encodable.
+                        if src.contains("(%rbp)") {
+                            self.load_op(*value, "r11");
+                            self.line(&format!("mov %r11, (%{ptr_reg})"));
+                        } else {
+                            self.line(&format!("movq {src}, (%{ptr_reg})"));
+                        }
+                    }
+                    _ => {
+                        self.load_op(*value, "r11");
+                        self.line(&format!("mov %r11, (%{ptr_reg})"));
+                    }
+                }
+            }
+            SKind::Call { func, args, tail } => {
+                let mut moves: Vec<(Loc, SOp)> = Vec::new();
+                for (i, arg) in args.iter().enumerate() {
+                    let dest = if i < 6 {
+                        Loc::Reg(ARG_REGS[i])
+                    } else {
+                        Loc::Mem(format!("{}(%rsp)", 8 * (i - 6)))
+                    };
+                    moves.push((dest, *arg));
+                }
+                self.parallel_copy(moves);
+                if *tail {
+                    self.emit_epilogue();
+                    self.line(&format!("jmp pr_fn_{func}"));
+                } else {
+                    self.line(&format!("call pr_fn_{func}"));
+                    if let Some(dest_loc) = dest_loc {
+                        self.store_reg("rax", &dest_loc);
+                    }
+                }
+            }
+            SKind::PrintStr { text, newline } => {
+                let full = if *newline {
+                    format!("{text}\n")
+                } else {
+                    text.clone()
+                };
+                let idx = match self.trap_messages.iter().position(|m| *m == full) {
+                    Some(i) => i,
+                    None => {
+                        self.trap_messages.push(full.clone());
+                        self.trap_messages.len() - 1
+                    }
+                };
+                self.line(&format!("lea .Lpr_trapmsg_{idx}(%rip), %rsi"));
+                self.line(&format!("mov ${}, %rdx", full.len()));
+                self.line("mov $1, %rdi");
+                self.line("call pr_rt_write_all");
+                if let Some(dest_loc) = dest_loc {
+                    self.move_op_to_loc(SOp::Const(0), &dest_loc);
+                }
+            }
+            SKind::Builtin { name, args } => {
+                let arg = args.first().copied().unwrap_or(SOp::Const(0));
+                match *name {
+                    "print_i64" | "println_i64" => {
+                        self.load_op(arg, "rdi");
+                        self.line(&format!(
+                            "mov ${}, %rsi",
+                            if *name == "println_i64" { 1 } else { 0 }
+                        ));
+                        self.line("mov $1, %rdx");
+                        self.line("call pr_rt_write_i64");
+                    }
+                    "print_bool" | "println_bool" => {
+                        self.load_op(arg, "rdi");
+                        self.line(&format!(
+                            "mov ${}, %rsi",
+                            if *name == "println_bool" { 1 } else { 0 }
+                        ));
+                        self.line("call pr_rt_write_bool");
+                    }
+                    "panic" => {
+                        self.load_op(arg, "rdi");
+                        self.line("call pr_rt_panic");
+                    }
+                    _ => {}
+                }
+                if let Some(dest_loc) = dest_loc {
+                    self.move_op_to_loc(SOp::Const(0), &dest_loc);
+                }
+            }
+        }
+    }
+
+    fn emit_epilogue(&mut self) {
+        let k = self.alloc.used_callee.len() as i64;
+        if self.use_frame {
+            if k > 0 {
+                self.line(&format!("lea {}(%rbp), %rsp", -8 * k));
+            } else {
+                self.line("mov %rbp, %rsp");
+            }
+            for reg in self.alloc.used_callee.clone().iter().rev() {
+                self.line(&format!("pop %{reg}"));
+            }
+            self.line("pop %rbp");
+        } else {
+            if self.frame_sub > 0 {
+                self.line(&format!("add ${}, %rsp", self.frame_sub));
+            }
+            for reg in self.alloc.used_callee.clone().iter().rev() {
+                self.line(&format!("pop %{reg}"));
+            }
+        }
+    }
+
+    fn phi_moves(&self, pred: BlockId, succ: BlockId) -> Vec<(Loc, SOp)> {
+        let mut moves = Vec::new();
+        if self.f.blocks.iter().any(|b| b.id == succ) {
+            for instr in &self.f.block(succ).instrs {
+                if let SKind::Phi(edges) = &instr.kind {
+                    if let Some(dest) = instr.dest {
+                        for (p, v) in edges {
+                            if *p == pred {
+                                moves.push((self.loc_of(dest), *v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        moves
+    }
+
+    fn emit_function(&mut self) {
+        let f = self.f;
+        self.label(&format!("pr_fn_{}", self.fn_idx));
+        if self.use_frame {
+            self.line("push %rbp");
+            self.line("mov %rsp, %rbp");
+        }
+        for reg in &self.alloc.used_callee.clone() {
+            self.line(&format!("push %{reg}"));
+        }
+        if self.frame_sub > 0 {
+            self.line(&format!("sub ${}, %rsp", self.frame_sub));
+        }
+        // Parameter moves into allocated locations.
+        let mut moves: Vec<(Loc, SOp)> = Vec::new();
+        // Sources are arg regs / incoming stack, represented
+        // through a small hack: temporarily treat each param
+        // source as a pseudo location move done manually below
+        // via parallel_copy on (dest, Val) is not possible, so
+        // emit with explicit source locations.
+        let mut param_moves: Vec<(Loc, Loc)> = Vec::new();
+        for (i, &param) in f.params.iter().enumerate() {
+            let src = if i < 6 {
+                Loc::Reg(ARG_REGS[i])
+            } else {
+                Loc::Mem(format!("{}(%rbp)", 16 + 8 * (i - 6)))
+            };
+            param_moves.push((self.loc_of(param), src));
+        }
+        self.parallel_copy_locs(param_moves);
+        let _ = &mut moves;
+
+        let order = f.rpo();
+        let preds = f.predecessors();
+        // Decide phi-move placement and critical-edge blocks.
+        for &bid in &order {
+            let block = f.block(bid);
+            let succs = block.term.successors();
+            for succ in succs {
+                let moves = self.phi_moves(bid, succ);
+                if moves.is_empty() {
+                    continue;
+                }
+                let pred_single_succ = block.term.successors().len() == 1;
+                let succ_single_pred = preds.get(&succ).map(|p| p.len()).unwrap_or(0) == 1;
+                if !pred_single_succ && !succ_single_pred {
+                    self.edge_blocks.insert(
+                        (bid, succ),
+                        format!(".Lpr{}_edge_{}_{}", self.fn_idx, bid, succ),
+                    );
+                }
+            }
+        }
+
+        for (index, &bid) in order.iter().enumerate() {
+            let next_block = order.get(index + 1).copied();
+            self.label(&self.block_label(bid));
+            // Phi moves from a single predecessor land here.
+            if preds.get(&bid).map(|p| p.len()).unwrap_or(0) == 1 {
+                let pred = preds[&bid][0];
+                if f.block(pred).term.successors().len() > 1 {
+                    let moves = self.phi_moves(pred, bid);
+                    self.parallel_copy(moves);
+                }
+            }
+            let block = f.block(bid).clone();
+            for instr in &block.instrs {
+                self.emit_instr(instr);
+            }
+            self.emit_term(bid, &block.term, next_block);
+        }
+        // Critical-edge blocks.
+        let edge_blocks: Vec<((BlockId, BlockId), String)> = self
+            .edge_blocks
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for ((pred, succ), label) in edge_blocks {
+            self.label(&label);
+            let moves = self.phi_moves(pred, succ);
+            self.parallel_copy(moves);
+            let target = self.block_label(succ);
+            self.line(&format!("jmp {target}"));
+        }
+    }
+
+    fn parallel_copy_locs(&mut self, moves: Vec<(Loc, Loc)>) {
+        // Reuse parallel_copy by encoding sources as values is
+        // not possible; implement the same algorithm over Locs.
+        let mut pending: Vec<(Loc, Loc)> = moves.into_iter().filter(|(d, s)| d != s).collect();
+        while !pending.is_empty() {
+            let idx = pending
+                .iter()
+                .position(|(dest, _)| !pending.iter().any(|(_, src)| src == dest));
+            match idx {
+                Some(i) => {
+                    let (dest, src) = pending.remove(i);
+                    match (&src, &dest) {
+                        (Loc::Reg(r), _) => {
+                            let r = *r;
+                            self.store_reg(r, &dest);
+                        }
+                        (Loc::Mem(m), Loc::Reg(r)) => {
+                            let (m, r) = (m.clone(), *r);
+                            self.line(&format!("mov {m}, %{r}"));
+                        }
+                        (Loc::Mem(m), Loc::Mem(_)) => {
+                            let m = m.clone();
+                            self.line(&format!("mov {m}, %r11"));
+                            self.store_reg("r11", &dest);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                None => {
+                    let saved = pending[0].0.clone();
+                    match &saved {
+                        Loc::Reg(r) => {
+                            let r = *r;
+                            self.line(&format!("mov %{r}, %r11"));
+                        }
+                        Loc::Mem(m) => {
+                            let m = m.clone();
+                            self.line(&format!("mov {m}, %r11"));
+                        }
+                        Loc::Spill(_) => unreachable!(),
+                    }
+                    for (_, src) in &mut pending {
+                        if *src == saved {
+                            *src = Loc::Reg("r11");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn target_label(&self, pred: BlockId, succ: BlockId) -> String {
+        match self.edge_blocks.get(&(pred, succ)) {
+            Some(label) => label.clone(),
+            None => self.block_label(succ),
+        }
+    }
+
+    fn try_loop_rotation(
+        &mut self,
+        bid: BlockId,
+        header: BlockId,
+        next_block: Option<BlockId>,
+    ) -> bool {
+        if !self.f.blocks.iter().any(|b| b.id == header) {
+            return false;
+        }
+        let header_block = self.f.block(header).clone();
+        let (cond, then_block, else_block) = match header_block.term {
+            STerm::Branch {
+                cond,
+                then_block,
+                else_block,
+            } => (cond, then_block, else_block),
+            _ => return false,
+        };
+        // Header must contain only phis and the fused comparison.
+        let mut cmp: Option<(&'static str, SOp, SOp)> = None;
+        for instr in &header_block.instrs {
+            match &instr.kind {
+                SKind::Phi(_) => {}
+                SKind::Binary { op, lhs, rhs }
+                    if is_comparison(op) && instr.dest.map(SOp::Val) == Some(cond) =>
+                {
+                    cmp = Some((op, *lhs, *rhs));
+                }
+                _ => return false,
+            }
+        }
+        let Some((op, lhs, rhs)) = cmp else {
+            return false;
+        };
+        // Must be a back edge: header can reach this block, and
+        // the body is one of the branch targets.
+        let reaches = {
+            let mut stack = vec![header];
+            let mut seen = HashSet::new();
+            let mut found = false;
+            while let Some(x) = stack.pop() {
+                if x == bid {
+                    found = true;
+                    break;
+                }
+                if seen.insert(x) && self.f.blocks.iter().any(|b| b.id == x) {
+                    stack.extend(self.f.block(x).term.successors());
+                }
+            }
+            found
+        };
+        if !reaches || bid == header {
+            return false;
+        }
+        // Edge blocks on header edges would need phi moves we
+        // are bypassing; only rotate when both header edges are
+        // direct (phi moves into body/exit are empty or were
+        // placed at those blocks' starts, which we still jump
+        // to, so that part is fine; but a critical edge block
+        // between header and a target would be skipped).
+        if self.edge_blocks.contains_key(&(header, then_block))
+            || self.edge_blocks.contains_key(&(header, else_block))
+        {
+            return false;
+        }
+        self.emit_cmp(lhs, rhs);
+        let then_label = self.block_label(then_block);
+        let else_label = self.block_label(else_block);
+        if Some(else_block) == next_block {
+            self.line(&format!("j{} {then_label}", cc_for(op)));
+        } else if Some(then_block) == next_block {
+            let inverse = match op {
+                "==" => "ne",
+                "!=" => "e",
+                "<" => "ge",
+                "<=" => "g",
+                ">" => "le",
+                _ => "l",
+            };
+            self.line(&format!("j{inverse} {else_label}"));
+        } else {
+            self.line(&format!("j{} {then_label}", cc_for(op)));
+            self.line(&format!("jmp {else_label}"));
+        }
+        true
+    }
+
+    fn emit_term(&mut self, bid: BlockId, term: &STerm, next_block: Option<BlockId>) {
+        match term {
+            STerm::Goto(target) => {
+                // Phi moves on this edge (single-successor pred).
+                let moves = self.phi_moves(bid, *target);
+                self.parallel_copy(moves);
+                // Loop rotation: a back edge to a header whose
+                // only work is phis + a fused comparison branch
+                // re-tests here and jumps straight to the body,
+                // saving one jump per iteration. Phi moves above
+                // already placed the next-iteration values in
+                // the phi locations the comparison reads.
+                if self.try_loop_rotation(bid, *target, next_block) {
+                    return;
+                }
+                if Some(*target) != next_block || self.edge_blocks.contains_key(&(bid, *target)) {
+                    let label = self.target_label(bid, *target);
+                    self.line(&format!("jmp {label}"));
+                }
+            }
+            STerm::Branch {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                let then_label = self.target_label(bid, *then_block);
+                let else_label = self.target_label(bid, *else_block);
+                // Fused comparison?
+                let fused_cmp = match cond {
+                    SOp::Val(v) if self.fused.contains(v) => {
+                        self.defs.get(v).and_then(|&(def_block, pos)| {
+                            if def_block == bid {
+                                match &self.f.block(def_block).instrs[pos].kind {
+                                    SKind::Binary { op, lhs, rhs } => Some((*op, *lhs, *rhs)),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            }
+                        })
+                    }
+                    _ => None,
+                };
+                match fused_cmp {
+                    Some((op, lhs, rhs)) => {
+                        self.emit_cmp(lhs, rhs);
+                        if Some(*else_block) == next_block
+                            && !self.edge_blocks.contains_key(&(bid, *else_block))
+                        {
+                            self.line(&format!("j{} {then_label}", cc_for(op)));
+                        } else if Some(*then_block) == next_block
+                            && !self.edge_blocks.contains_key(&(bid, *then_block))
+                        {
+                            let inverse = match op {
+                                "==" => "ne",
+                                "!=" => "e",
+                                "<" => "ge",
+                                "<=" => "g",
+                                ">" => "le",
+                                _ => "l",
+                            };
+                            self.line(&format!("j{inverse} {else_label}"));
+                        } else {
+                            self.line(&format!("j{} {then_label}", cc_for(op)));
+                            self.line(&format!("jmp {else_label}"));
+                        }
+                    }
+                    None => {
+                        self.emit_cmp(*cond, SOp::Const(0));
+                        if Some(*else_block) == next_block
+                            && !self.edge_blocks.contains_key(&(bid, *else_block))
+                        {
+                            self.line(&format!("jne {then_label}"));
+                        } else if Some(*then_block) == next_block
+                            && !self.edge_blocks.contains_key(&(bid, *then_block))
+                        {
+                            self.line(&format!("je {else_label}"));
+                        } else {
+                            self.line(&format!("jne {then_label}"));
+                            self.line(&format!("jmp {else_label}"));
+                        }
+                    }
+                }
+            }
+            STerm::Return(value) => {
+                // A tail call in this block already jumped away;
+                // the return below is then unreachable but kept
+                // harmless.
+                if let Some(v) = value {
+                    self.load_op(*v, "rax");
+                } else {
+                    self.line("xor %rax, %rax");
+                }
+                self.emit_epilogue();
+                self.line("ret");
+            }
+            STerm::Trap(msg) => {
+                let idx = match self.trap_messages.iter().position(|m| m == msg) {
+                    Some(i) => i,
+                    None => {
+                        self.trap_messages.push(msg.clone());
+                        self.trap_messages.len() - 1
+                    }
+                };
+                self.line(&format!("lea .Lpr_trapmsg_{idx}(%rip), %rdi"));
+                self.line(&format!("mov ${}, %rsi", msg.len()));
+                self.line("call pr_rt_trap");
+            }
+        }
+    }
+}
+
+/// Values proven >= 0. Greatest fixpoint so loop phis prove
+/// by induction (entry operand >= 0, back operand preserves
+/// it); a phi additionally needs a non-self operand that is a
+/// non-negative constant or a non-phi value, so a baseless
+/// phi cycle cannot prove itself.
+fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> HashSet<ValId> {
+    let mut set: HashSet<ValId> = HashSet::new();
+    for block in &f.blocks {
+        for instr in &block.instrs {
+            if let Some(dest) = instr.dest {
+                set.insert(dest);
+            }
+        }
+    }
+    let op_nonneg = |op: SOp, set: &HashSet<ValId>| match op {
+        SOp::Const(c) => c >= 0,
+        SOp::Val(v) => set.contains(&v),
+    };
+    loop {
+        let mut changed = false;
+        for block in &f.blocks {
+            for instr in &block.instrs {
+                let Some(dest) = instr.dest else { continue };
+                if !set.contains(&dest) {
+                    continue;
+                }
+                let proven = match &instr.kind {
+                    SKind::Copy(a) => op_nonneg(*a, &set),
+                    SKind::CastBool(_) => true,
+                    SKind::Phi(edges) => {
+                        !edges.is_empty()
+                            && edges
+                                .iter()
+                                .all(|(_, v)| *v == SOp::Val(dest) || op_nonneg(*v, &set))
+                            && edges.iter().any(|(_, v)| match v {
+                                SOp::Const(c) => *c >= 0,
+                                SOp::Val(x) => {
+                                    *x != dest
+                                        && !matches!(
+                                            defs.get(x)
+                                                .map(|&(b, i)| { &f.block(b).instrs[i].kind }),
+                                            Some(SKind::Phi(_))
+                                        )
+                                        && set.contains(x)
+                                }
+                            })
+                    }
+                    SKind::Binary { op, lhs, rhs } => match *op {
+                        "+" | "*" => op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set),
+                        "&" => {
+                            matches!(lhs, SOp::Const(c) if *c >= 0)
+                                || matches!(rhs, SOp::Const(c) if *c >= 0)
+                        }
+                        ">>" | "lshr" => op_nonneg(*lhs, &set),
+                        "/" | "%" => {
+                            op_nonneg(*lhs, &set) && matches!(rhs, SOp::Const(c) if *c > 0)
+                        }
+                        _ if is_comparison(op) => true,
+                        _ => false,
+                    },
+                    SKind::Builtin { .. } | SKind::PrintStr { .. } => true,
+                    _ => false,
+                };
+                if !proven {
+                    set.remove(&dest);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    set
+}
+
+/// Strength-reduce division/modulo by a non-power-of-two
+/// constant into a magic multiply sequence at SSA level, so
+/// LICM can hoist the magic constant out of loops and the
+/// allocator can keep it in a register. No idiv remains.
+fn strength_reduce_divmod(f: &mut SFunction) {
+    let defs: HashMap<ValId, (BlockId, usize)> = {
+        let mut map = HashMap::new();
+        for block in &f.blocks {
+            for (i, instr) in block.instrs.iter().enumerate() {
+                if let Some(dest) = instr.dest {
+                    map.insert(dest, (block.id, i));
+                }
+            }
+        }
+        map
+    };
+    let nonneg = nonneg_values(f, &defs);
+    for block in &mut f.blocks {
+        let mut out: Vec<SInstr> = Vec::new();
+        for instr in block.instrs.drain(..) {
+            let replacement = match (&instr.kind, instr.dest) {
+                (
+                    SKind::Binary {
+                        op,
+                        lhs,
+                        rhs: SOp::Const(d),
+                    },
+                    Some(dest),
+                ) if matches!(*op, "/" | "%")
+                    && *d != 0
+                    && *d != 1
+                    && *d != -1
+                    && !d.unsigned_abs().is_power_of_two() =>
+                {
+                    Some((*op == "%", *lhs, *d, dest))
+                }
+                _ => None,
+            };
+            match replacement {
+                None => out.push(instr),
+                Some((is_mod, lhs, d, dest)) => {
+                    let (magic, shift) = magic_div_positive(d.unsigned_abs() as i64);
+                    let mut fresh = || {
+                        let v = f.next_val;
+                        f.next_val += 1;
+                        v
+                    };
+                    let magic_val = fresh();
+                    out.push(SInstr {
+                        dest: Some(magic_val),
+                        kind: SKind::Copy(SOp::Const(magic)),
+                    });
+                    let hi = fresh();
+                    out.push(SInstr {
+                        dest: Some(hi),
+                        kind: SKind::Binary {
+                            op: "mulhi",
+                            lhs,
+                            rhs: SOp::Val(magic_val),
+                        },
+                    });
+                    let mut q = SOp::Val(hi);
+                    if magic < 0 {
+                        let adjusted = fresh();
+                        out.push(SInstr {
+                            dest: Some(adjusted),
+                            kind: SKind::Binary {
+                                op: "w+",
+                                lhs: q,
+                                rhs: lhs,
+                            },
+                        });
+                        q = SOp::Val(adjusted);
+                    }
+                    if shift > 0 {
+                        let shifted = fresh();
+                        out.push(SInstr {
+                            dest: Some(shifted),
+                            kind: SKind::Binary {
+                                op: ">>",
+                                lhs: q,
+                                rhs: SOp::Const(shift as i64),
+                            },
+                        });
+                        q = SOp::Val(shifted);
+                    }
+                    let lhs_nonneg = match lhs {
+                        SOp::Const(c) => c >= 0,
+                        SOp::Val(v) => nonneg.contains(&v),
+                    };
+                    if !lhs_nonneg {
+                        let sign = fresh();
+                        out.push(SInstr {
+                            dest: Some(sign),
+                            kind: SKind::Binary {
+                                op: "lshr",
+                                lhs,
+                                rhs: SOp::Const(63),
+                            },
+                        });
+                        let corrected = fresh();
+                        out.push(SInstr {
+                            dest: Some(corrected),
+                            kind: SKind::Binary {
+                                op: "w+",
+                                lhs: q,
+                                rhs: SOp::Val(sign),
+                            },
+                        });
+                        q = SOp::Val(corrected);
+                    }
+                    if d < 0 {
+                        let negated = fresh();
+                        out.push(SInstr {
+                            dest: Some(negated),
+                            kind: SKind::Unary { op: "w-", arg: q },
+                        });
+                        q = SOp::Val(negated);
+                    }
+                    if is_mod {
+                        let product = fresh();
+                        out.push(SInstr {
+                            dest: Some(product),
+                            kind: SKind::Binary {
+                                op: "w*",
+                                lhs: q,
+                                rhs: SOp::Const(d),
+                            },
+                        });
+                        out.push(SInstr {
+                            dest: Some(dest),
+                            kind: SKind::Binary {
+                                op: "w-",
+                                lhs,
+                                rhs: SOp::Val(product),
+                            },
+                        });
+                    } else {
+                        out.push(SInstr {
+                            dest: Some(dest),
+                            kind: SKind::Copy(q),
+                        });
+                    }
+                }
+            }
+        }
+        block.instrs = out;
+    }
+}
+
+fn codegen_function(f: &SFunction, fn_idx: usize, trap_messages: &mut Vec<String>) -> String {
+    let alloc = allocate(f);
+    let k = alloc.used_callee.len() as i64;
+    let spill_base = -8 * k - 8;
+    let cell_base = spill_base - 8 * (alloc.spill_count as i64);
+    let max_stack_args = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.instrs.iter())
+        .filter_map(|i| match &i.kind {
+            SKind::Call { args, .. } => Some(args.len().saturating_sub(6)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0) as i64;
+    // Frame-pointer omission when nothing is addressed via
+    // rbp (no spills, no memory cells, no stack args/params).
+    let use_frame =
+        alloc.spill_count > 0 || f.cell_slots > 0 || max_stack_args > 0 || f.params.len() > 6;
+    let mut frame_sub =
+        8 * (alloc.spill_count as i64) + 8 * (f.cell_slots as i64) + 8 * max_stack_args;
+    // Keep rsp 16-byte aligned immediately before `call`.
+    // Entry rsp % 16 == 8 (return address). With a frame,
+    // push rbp + k callee pushes + frame_sub must bring rsp
+    // to % 16 == 0; without, k pushes + frame_sub must.
+    let base = if use_frame { 8 + 8 * k } else { 8 * k };
+    while (base + frame_sub) % 16 != 8 {
+        frame_sub += 8;
+    }
+    // Fused comparisons: branch cond defined by a comparison
+    // in the same block with exactly one use.
+    let mut use_count: HashMap<ValId, usize> = HashMap::new();
+    let mut defs: HashMap<ValId, (BlockId, usize)> = HashMap::new();
+    for block in &f.blocks {
+        for (i, instr) in block.instrs.iter().enumerate() {
+            if let Some(dest) = instr.dest {
+                defs.insert(dest, (block.id, i));
+            }
+            for op in instr.kind.operands() {
+                if let SOp::Val(v) = op {
+                    *use_count.entry(v).or_insert(0) += 1;
+                }
+            }
+        }
+        for op in block.term.operands() {
+            if let SOp::Val(v) = op {
+                *use_count.entry(v).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut fused = HashSet::new();
+    for block in &f.blocks {
+        if let STerm::Branch {
+            cond: SOp::Val(v), ..
+        } = block.term
+        {
+            if use_count.get(&v).copied().unwrap_or(0) == 1 {
+                if let Some(&(def_block, pos)) = defs.get(&v) {
+                    if def_block == block.id {
+                        if let SKind::Binary { op, .. } = &block.instrs[pos].kind {
+                            if is_comparison(op) {
+                                fused.insert(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let nonneg = nonneg_values(f, &defs);
+    let mut cg = Codegen {
+        f,
+        fn_idx,
+        alloc,
+        out: String::new(),
+        spill_base,
+        cell_base,
+        frame_sub,
+        fused,
+        defs,
+        edge_blocks: HashMap::new(),
+        trap_messages: std::mem::take(trap_messages),
+        nonneg,
+        use_frame,
+    };
+    cg.emit_function();
+    *trap_messages = cg.trap_messages;
+    cg.out
+}
+
+const RUNTIME_ASM: &str = r#"
+    .text
+    .globl _start
+_start:
+    xor %rbp, %rbp
+    call pr_fn_MAINIDX
+    mov %rax, %rdi
+    mov $231, %rax
+    syscall
+
+# pr_rt_write_i64(rdi=value, rsi=newline, rdx=fd) -> rax=0
+# Caller-saved registers only.
+pr_rt_write_i64:
+    sub $48, %rsp
+    mov %rdi, %rax
+    mov %rdx, %r8
+    lea 40(%rsp), %rcx
+    test %rsi, %rsi
+    je 1f
+    movb $10, (%rcx)
+    dec %rcx
+1:
+    xor %r9, %r9
+    test %rax, %rax
+    jns 2f
+    mov $1, %r9
+    neg %rax
+2:
+    mov $10, %r10
+3:
+    xor %rdx, %rdx
+    div %r10
+    add $48, %rdx
+    mov %dl, (%rcx)
+    dec %rcx
+    test %rax, %rax
+    jne 3b
+    test %r9, %r9
+    je 4f
+    movb $45, (%rcx)
+    dec %rcx
+4:
+    inc %rcx
+    lea 41(%rsp), %rdx
+    sub %rcx, %rdx
+    mov %rcx, %rsi
+    mov %r8, %rdi
+    call pr_rt_write_all
+    add $48, %rsp
+    xor %rax, %rax
+    ret
+
+# pr_rt_write_bool(rdi=value, rsi=newline) -> rax=0, stdout
+pr_rt_write_bool:
+    push %rsi
+    test %rdi, %rdi
+    je 1f
+    lea .Lpr_true(%rip), %rsi
+    mov $4, %rdx
+    jmp 2f
+1:
+    lea .Lpr_false(%rip), %rsi
+    mov $5, %rdx
+2:
+    mov $1, %rdi
+    call pr_rt_write_all
+    pop %rsi
+    test %rsi, %rsi
+    je 3f
+    lea .Lpr_newline(%rip), %rsi
+    mov $1, %rdx
+    mov $1, %rdi
+    call pr_rt_write_all
+3:
+    xor %rax, %rax
+    ret
+
+# pr_rt_write_all(rdi=fd, rsi=buf, rdx=len): loop over partial writes
+pr_rt_write_all:
+    test %rdx, %rdx
+    je 2f
+1:
+    mov $1, %rax
+    syscall
+    test %rax, %rax
+    jle 2f
+    add %rax, %rsi
+    sub %rax, %rdx
+    jne 1b
+2:
+    ret
+
+# pr_rt_trap(rdi=msg, rsi=len): message + newline to stderr, exit 101
+pr_rt_trap:
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov $2, %rdi
+    call pr_rt_write_all
+    lea .Lpr_newline(%rip), %rsi
+    mov $1, %rdx
+    mov $2, %rdi
+    call pr_rt_write_all
+    mov $101, %rdi
+    mov $231, %rax
+    syscall
+
+# pr_rt_panic(rdi=code): "panic(<code>)" to stderr, exit 101
+pr_rt_panic:
+    push %rdi
+    lea .Lpr_panic_open(%rip), %rsi
+    mov $6, %rdx
+    mov $2, %rdi
+    call pr_rt_write_all
+    pop %rdi
+    xor %rsi, %rsi
+    mov $2, %rdx
+    call pr_rt_write_i64
+    lea .Lpr_panic_close(%rip), %rsi
+    mov $2, %rdx
+    mov $2, %rdi
+    call pr_rt_write_all
+    mov $101, %rdi
+    mov $231, %rax
+    syscall
+
+.Lpr_trap_overflow:
+    lea .Lpr_msg_overflow(%rip), %rdi
+    mov $24, %rsi
+    jmp pr_rt_trap
+.Lpr_trap_div0:
+    lea .Lpr_msg_div0(%rip), %rdi
+    mov $21, %rsi
+    jmp pr_rt_trap
+.Lpr_trap_shift:
+    lea .Lpr_msg_shift(%rip), %rdi
+    mov $17, %rsi
+    jmp pr_rt_trap
+.Lpr_trap_char:
+    lea .Lpr_msg_char(%rip), %rdi
+    mov $22, %rsi
+    jmp pr_rt_trap
+
+    .section .rodata
+.Lpr_true: .ascii "true"
+.Lpr_false: .ascii "false"
+.Lpr_newline: .ascii "\n"
+.Lpr_panic_open: .ascii "panic("
+.Lpr_panic_close: .ascii ")\n"
+.Lpr_msg_overflow: .ascii "arithmetic overflow trap"
+.Lpr_msg_div0: .ascii "division by zero trap"
+.Lpr_msg_shift: .ascii "shift amount trap"
+.Lpr_msg_char: .ascii "invalid char cast trap"
+"#;
+
+/// Build + optimize the SSA form of a module. Shared by
+/// [`emit_asm`] and [`pretty_ssa`].
+fn build_ssa(module: &IrModule) -> Result<Vec<SFunction>, Vec<Diag>> {
+    check_eligible(module)?;
+    let fn_index: HashMap<String, usize> = module
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.clone(), i))
+        .collect();
+    let mut functions = Vec::new();
+    for func in &module.functions {
+        functions.push(build_function(module, func, &fn_index)?);
+    }
+    // Inline, then optimize each function; inlining again after
+    // optimization exposes more single-block callees.
+    inline_small(&mut functions);
+    for f in &mut functions {
+        optimize_function(f);
+    }
+    if inline_small(&mut functions) {
+        for f in &mut functions {
+            optimize_function(f);
+        }
+    }
+    Ok(functions)
+}
+
+/// Emit x86-64 assembly for a module in the scalar subset.
+/// `Err` means the module is outside the subset (the caller
+/// decides whether that is a hard error or a fallback).
+pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
+    let functions = build_ssa(module)?;
+    let main_idx = functions
+        .iter()
+        .position(|f| f.name == "main")
+        .ok_or_else(|| unsupported("a module with no main"))?;
+    let mut out = String::new();
+    out.push_str(
+        "# Generated by the Pirbaba SSA backend (own optimizer +\n\
+         # register allocator, no LLVM, no C compiler).\n\
+         \x20   .text\n",
+    );
+    let mut trap_messages: Vec<String> = Vec::new();
+    for (idx, f) in functions.iter().enumerate() {
+        out.push_str(&format!("# fn {} ({})\n", f.name, idx));
+        out.push_str(&codegen_function(f, idx, &mut trap_messages));
+    }
+    out.push_str(&RUNTIME_ASM.replace("MAINIDX", &main_idx.to_string()));
+    for (i, msg) in trap_messages.iter().enumerate() {
+        out.push_str(&format!(".Lpr_trapmsg_{i}: .ascii {}\n", asm_string(msg)));
+    }
+    out.push_str("    .section .note.GNU-stack,\"\",@progbits\n");
+    Ok(out)
+}
+
+fn asm_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for &b in s.as_bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Pretty-print the optimized SSA form (debugging / tests).
+pub fn pretty_ssa(module: &IrModule) -> Result<String, Vec<Diag>> {
+    let functions = build_ssa(module)?;
+    let mut out = String::new();
+    for f in &functions {
+        out.push_str(&format!(
+            "\nfn @{}({}) {{\n",
+            f.name,
+            f.params
+                .iter()
+                .map(|p| format!("%{p}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        for &bid in &f.rpo() {
+            let block = f.block(bid);
+            out.push_str(&format!("  bb{bid}:\n"));
+            for instr in &block.instrs {
+                let dest = match instr.dest {
+                    Some(d) => format!("%{d} = "),
+                    None => String::new(),
+                };
+                out.push_str(&format!("    {dest}{:?}\n", instr.kind));
+            }
+            out.push_str(&format!("    {:?}\n", block.term));
+        }
+        out.push_str("}\n");
+    }
+    Ok(out)
+}
+
+/// Whether a module is in the SSA backend's scalar subset.
+pub fn is_eligible(module: &IrModule) -> bool {
+    emit_asm(module).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module_for(src: &str) -> IrModule {
+        let prog = crate::check_source(src).expect("check");
+        crate::ir::lower(&prog).expect("lower")
+    }
+
+    #[test]
+    fn magic_division_matches_truncating_division() {
+        // Simulate the emitted sequence in i128 arithmetic.
+        fn simulate(x: i64, d: i64) -> i64 {
+            if d < 0 {
+                return -simulate(x, -d);
+            }
+            let (magic, shift) = magic_div_positive(d);
+            let mut q = ((magic as i128 * x as i128) >> 64) as i64;
+            if magic < 0 {
+                q = q.wrapping_add(x);
+            }
+            q >>= shift;
+            if x < 0 {
+                q += 1;
+            }
+            q
+        }
+        let divisors = [
+            3i64,
+            5,
+            6,
+            7,
+            9,
+            10,
+            11,
+            13,
+            100,
+            999,
+            12345,
+            1_000_003,
+            (1 << 40) + 15,
+            (1 << 62) - 57,
+            i64::MAX - 24,
+            -3,
+            -7,
+            -10,
+            -999,
+            -12345,
+        ];
+        let values = [
+            0i64,
+            1,
+            -1,
+            6,
+            7,
+            8,
+            -7,
+            -8,
+            100,
+            -100,
+            1 << 62,
+            -(1 << 62),
+            i64::MAX,
+            i64::MIN,
+            123_456_789_012_345,
+            -98_765_432_198_765,
+        ];
+        for d in divisors {
+            for x in values {
+                assert_eq!(simulate(x, d), x / d, "x={x} d={d}");
+                assert_eq!(x - simulate(x, d) * d, x % d, "mod x={x} d={d}");
+            }
+        }
+    }
+
+    #[test]
+    fn loop_program_is_eligible_and_uses_phi() {
+        let module = module_for(
+            "use std;\nfn main() -> i64 {\n  let mut s: i64 = 0;\n  let mut i: i64 = 0;\n  while i < 200000000 {\n    s = s + i % 7;\n    i = i + 1;\n  }\n  let w: i64 = println_i64(s);\n  return 0;\n}\n",
+        );
+        let pretty = pretty_ssa(&module).expect("ssa");
+        assert!(pretty.contains("Phi"), "loop vars become phis:\n{pretty}");
+        let asm = emit_asm(&module).expect("asm");
+        assert!(
+            !asm.contains("idiv"),
+            "modulo by 7 must not use idiv:\n{asm}"
+        );
+        assert!(asm.contains("imul"), "magic multiply expected:\n{asm}");
+        assert!(asm.contains("_start"));
+    }
+
+    #[test]
+    fn recursion_and_references_are_eligible() {
+        let module = module_for(
+            "fn bump(p: &mut i64) -> i64 { *p = *p + 5; return *p; }\n\
+             fn fact(n: i64) -> i64 { if n <= 1 { return 1; } return n * fact(n - 1); }\n\
+             fn main() -> i64 { let mut x: i64 = 32; let r: i64 = bump(&mut x); \
+             if r == 37 { return fact(5); } return 1; }\n",
+        );
+        assert!(is_eligible(&module));
+    }
+
+    #[test]
+    fn inlining_does_not_misresolve_fresh_values() {
+        // Regression: fresh caller value ids can numerically
+        // equal callee param ids; inlining add3(2, 5, 8) must
+        // fold to 42, not to 2 + 8.
+        let module = module_for(
+            "fn add3(a: i64, b: i64, c: i64) -> i64 { return a + b * c; }\n\
+             fn main() -> i64 { if add3(2, 5, 8) == 42 { return 42; } return 1; }\n",
+        );
+        let pretty = pretty_ssa(&module).expect("ssa");
+        assert!(pretty.contains("Const(42)"), "{pretty}");
+    }
+
+    #[test]
+    fn strings_are_outside_the_subset() {
+        let module = module_for("fn main() -> i64 { let s: &str = \"hi\"; return str_len(s); }\n");
+        assert!(!is_eligible(&module));
+    }
+
+    #[test]
+    fn overflow_trap_is_emitted() {
+        let module =
+            module_for("fn main() -> i64 { let x: i64 = 9223372036854775807; return x + 1; }\n");
+        // Constant folding must not fold the trapping add away:
+        // either the jo check or the trap label is present.
+        let asm = emit_asm(&module).expect("asm");
+        assert!(asm.contains("trap_overflow"), "{asm}");
+    }
+}

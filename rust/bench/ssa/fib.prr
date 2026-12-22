@@ -1,0 +1,11 @@
+// SSA bench: fib -- naive recursive fib(40).
+// Expected output: 102334155
+use std;
+fn fib(n: i64) -> i64 {
+  if n < 2 { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+fn main() -> i64 {
+  let w: i64 = println_i64(fib(40));
+  return 0;
+}

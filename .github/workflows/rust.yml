@@ -79,3 +79,5 @@ jobs:
         run: sh scripts/suite_port.sh ./target/release/pirbaba "$GITHUB_WORKSPACE"
       - name: Three bars measured (fast as C / safe as Rust / compile fast as Go)
         run: sh bench/three_bars.sh ./target/release/pirbaba "$PIRBABA_BIN"
+      - name: SSA backend bench vs gcc -O2 (own optimizer, no LLVM)
+        run: sh bench/ssa_bench.sh ./target/release/pirbaba

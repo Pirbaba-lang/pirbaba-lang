@@ -41,7 +41,7 @@ echo "reject corpus: $rej_pass/$rej_total rejected at compile time"
 "$TMP/trap" >/dev/null 2>&1; echo "overflow trap exit=$? (expect 101, no UB, no segfault)"
 echo "compiler itself: Rust, unsafe blocks in src: $(grep -rc 'unsafe {' "$DIR"/../src/*.rs | awk -F: '{s+=$2} END {print s+0}') grep hits (audit in docs/MIGRATION.md)"
 echo "== bar 3: compile time (same loop program, median of 5) =="
-median5 "compile pirbaba-rust (incl cc -O2)" "$BIN" build "$DIR/loop.prr" -o "$TMP/loop_rust2"
+median5 "compile pirbaba-rust (SSA backend)" "$BIN" build "$DIR/loop.prr" -o "$TMP/loop_rust2"
 median5 "compile gcc -O2                    " cc -O2 -o "$TMP/loop_c2" "$DIR/loop.c"
 if command -v go >/dev/null 2>&1; then
   cp "$DIR/loop.go" "$TMP/loop.go"

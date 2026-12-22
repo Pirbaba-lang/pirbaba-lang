@@ -1,0 +1,25 @@
+// SSA bench: xorshift -- 200000000 xorshift62 steps (state kept in
+// [0, 2^62) by masking, so >> is logical on both sides), summed with
+// wrapping_add. Step takes the state cell by &mut reference.
+// Expected output: -3581226236596379897
+use std;
+fn xorshift_step(state: &mut i64) -> i64 {
+  let mut x: i64 = *state;
+  x = (x ^ wrapping_shl(x, 13)) & 4611686018427387903;
+  x = x ^ (x >> 7);
+  x = (x ^ wrapping_shl(x, 17)) & 4611686018427387903;
+  *state = x;
+  return x;
+}
+fn main() -> i64 {
+  let mut x: i64 = 88172645463325252 & 4611686018427387903;
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 200000000 {
+    let v: i64 = xorshift_step(&mut x);
+    s = wrapping_add(s, v);
+    i = i + 1;
+  }
+  let w: i64 = println_i64(s);
+  return 0;
+}
