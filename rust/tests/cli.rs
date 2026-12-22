@@ -773,7 +773,12 @@ impl T {
 ";
     std::fs::write(dir.join("main.prr"), src).unwrap();
     let out = run(&dir, &["run", "--interp", "main.prr"]);
-    assert_eq!(out.status.code(), Some(42), "interp stderr: {}", stderr(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
     let out = run(&dir, &["build", "main.prr", "-o", "sy2-bin"]);
     assert_eq!(out.status.code(), Some(0), "build stderr: {}", stderr(&out));
     let ran = Command::new(dir.join("sy2-bin")).output().unwrap();
