@@ -5756,9 +5756,7 @@ impl<'a> Codegen<'a> {
         };
         let lea_form = match (op, rhs) {
             ("*", SOp::Const(c)) if matches!(c, 3 | 5 | 9) => Some(c),
-            ("+" | "-", SOp::Const(c))
-                if i32::try_from(c).is_ok() && c != i64::from(i32::MIN) =>
-            {
+            ("+" | "-", SOp::Const(c)) if i32::try_from(c).is_ok() && c != i64::from(i32::MIN) => {
                 Some(c)
             }
             _ => None,
@@ -7125,9 +7123,7 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
                     // so sign-correction elision based on this
                     // proof only affects the discarded value.
                     SKind::SpecChecked { op, lhs, rhs, .. } => {
-                        matches!(*op, "+" | "*")
-                            && op_nonneg(*lhs, &set)
-                            && op_nonneg(*rhs, &set)
+                        matches!(*op, "+" | "*") && op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set)
                     }
                     SKind::Builtin { .. } | SKind::PrintStr { .. } => true,
                     SKind::Select { then, els, .. } => {
