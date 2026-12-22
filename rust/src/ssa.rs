@@ -114,9 +114,17 @@ fn is_word_type(ty: &IrType) -> bool {
     }
 }
 
-/// Aggregate (heap object pointer) types.
+/// Aggregate (heap object pointer) types. A single uppercase
+/// letter named type is a generic type parameter (the
+/// checker's own convention), erased to a plain word.
 fn is_agg_type(ty: &IrType) -> bool {
-    matches!(ty, IrType::Named(_) | IrType::Array(..) | IrType::Tuple(_))
+    match ty {
+        IrType::Named(name) => {
+            !(name.len() == 1 && name.chars().next().is_some_and(|c| c.is_uppercase()))
+        }
+        IrType::Array(..) | IrType::Tuple(_) => true,
+        _ => false,
+    }
 }
 
 /// Builtins with a scalar word implementation in this backend.
@@ -8360,6 +8368,15 @@ mod tests {
                 "fn fib(n: i64) -> i64 { if n < 2 { return n; } \
                  return fib(n - 1) + fib(n - 2); }\n\
                  fn main() -> i64 { return fib(20) % 100; }\n",
+            ),
+            (
+                "generics_erased_word",
+                "fn id<T>(x: T) -> T { return x; }\n\
+                 fn pick_first<T>(a: T, b: T) -> T { return a; }\n\
+                 fn main() -> i64 { let mut total: i64 = id::<i64>(40); \
+                 if id(true) == true { total = total + 1; } \
+                 if pick_first(1, 99) == 1 { total = total + 1; } \
+                 return total; }\n",
             ),
             (
                 "enum_payload_struct",
