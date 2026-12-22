@@ -1026,10 +1026,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             .map(|f| {
                 (
                     f.name.clone(),
-                    f.params
-                        .iter()
-                        .map(|p| IrType::from_ast(&p.ty))
-                        .collect(),
+                    f.params.iter().map(|p| IrType::from_ast(&p.ty)).collect(),
                 )
             })
             .collect(),
@@ -1448,8 +1445,12 @@ impl FnLower {
     /// pop them. Emitting on several exit edges duplicates the
     /// code per edge, which is exactly the CFG shape of defer.
     fn emit_cleanups(&mut self, ctx: &mut LowerCtx, from_depth: usize) {
-        let frames: Vec<Vec<Cleanup>> =
-            self.cleanup_scopes.iter().skip(from_depth).cloned().collect();
+        let frames: Vec<Vec<Cleanup>> = self
+            .cleanup_scopes
+            .iter()
+            .skip(from_depth)
+            .cloned()
+            .collect();
         for frame in frames.iter().rev() {
             for cleanup in frame.iter().rev() {
                 match cleanup {
@@ -1487,32 +1488,24 @@ impl FnLower {
                 {
                     return true;
                 }
-                if let Some((_, fields)) =
-                    ctx.info.structs.iter().find(|(n, _)| n == name)
-                {
+                if let Some((_, fields)) = ctx.info.structs.iter().find(|(n, _)| n == name) {
                     return fields.iter().any(|(_, fty)| {
                         self.droppable_depth(ctx, &IrType::from_ast(fty), depth + 1)
                     });
                 }
-                if let Some((_, variants)) =
-                    ctx.info.enums.iter().find(|(n, _)| n == name)
-                {
+                if let Some((_, variants)) = ctx.info.enums.iter().find(|(n, _)| n == name) {
                     return variants.iter().any(|(_, payload)| {
                         payload.as_ref().is_some_and(|pty| {
-                            self.droppable_depth(
-                                ctx,
-                                &IrType::from_ast(pty),
-                                depth + 1,
-                            )
+                            self.droppable_depth(ctx, &IrType::from_ast(pty), depth + 1)
                         })
                     });
                 }
                 false
             }
             IrType::Array(elem, _) => self.droppable_depth(ctx, elem, depth + 1),
-            IrType::Tuple(elems) => {
-                elems.iter().any(|e| self.droppable_depth(ctx, e, depth + 1))
-            }
+            IrType::Tuple(elems) => elems
+                .iter()
+                .any(|e| self.droppable_depth(ctx, e, depth + 1)),
             _ => false,
         }
     }
@@ -1561,17 +1554,10 @@ impl FnLower {
     /// Clear droppable named arguments passed by value to a
     /// callee whose parameter types are known (ownership moves
     /// into the callee, which drops them).
-    fn clear_call_args(
-        &mut self,
-        ctx: &LowerCtx,
-        args: &[Expr],
-        param_tys: Option<&[IrType]>,
-    ) {
+    fn clear_call_args(&mut self, ctx: &LowerCtx, args: &[Expr], param_tys: Option<&[IrType]>) {
         for (i, arg) in args.iter().enumerate() {
             let moves = match param_tys {
-                Some(params) => params
-                    .get(i)
-                    .is_some_and(|ty| self.droppable(ctx, ty)),
+                Some(params) => params.get(i).is_some_and(|ty| self.droppable(ctx, ty)),
                 None => true,
             };
             if moves {
@@ -1763,22 +1749,18 @@ impl FnLower {
                         Expr::Name(name) => self
                             .lookup(name)
                             .map(|slot| self.locals[slot as usize].1.clone()),
-                        Expr::Field(base, field) => {
-                            match self.infer_expr_type(base) {
-                                IrType::Named(owner) => Some(owner),
-                                _ => None,
-                            }
-                            .and_then(|owner| {
-                                ctx.info
-                                    .structs
-                                    .iter()
-                                    .find(|(n, _)| n == owner)
-                                    .and_then(|(_, fs)| {
-                                        fs.iter().find(|(n, _)| n == field)
-                                    })
-                                    .map(|(_, fty)| IrType::from_ast(fty))
-                            })
+                        Expr::Field(base, field) => match self.infer_expr_type(base) {
+                            IrType::Named(owner) => Some(owner),
+                            _ => None,
                         }
+                        .and_then(|owner| {
+                            ctx.info
+                                .structs
+                                .iter()
+                                .find(|(n, _)| n == owner)
+                                .and_then(|(_, fs)| fs.iter().find(|(n, _)| n == field))
+                                .map(|(_, fty)| IrType::from_ast(fty))
+                        }),
                         _ => None,
                     };
                     if let Some(ty) = target_ty {
@@ -1914,12 +1896,7 @@ impl FnLower {
             Pattern::Ctor(_, subs) => {
                 let payload = self.emit_dest(InstrKind::EnumPayload(value), IrType::Unknown);
                 for sub in subs {
-                    bound.extend(self.bind_pattern(
-                        ctx,
-                        sub,
-                        payload.clone(),
-                        declared.clone(),
-                    ));
+                    bound.extend(self.bind_pattern(ctx, sub, payload.clone(), declared.clone()));
                 }
             }
             Pattern::Tuple(subs) => {
@@ -2817,8 +2794,7 @@ impl FnLower {
             self.switch_to(arm_block);
             self.enter_name_scope();
             self.cleanup_scopes.push(Vec::new());
-            let bound =
-                self.bind_pattern(ctx, pat, Operand::Local(scrut_local), scrut_ty.clone());
+            let bound = self.bind_pattern(ctx, pat, Operand::Local(scrut_local), scrut_ty.clone());
             if let Some(guard_expr) = guard {
                 let guard_value = self.lower_expr(ctx, guard_expr);
                 let body_block = self.new_block("match_guard_ok");
@@ -3932,15 +3908,10 @@ impl<'m> Exec<'m> {
                 if has_drop {
                     if let Some(cell) = cell {
                         // Restore so `self.field` reads in drop().
-                        *cell.borrow_mut() =
-                            IrValue::Struct(name.clone(), fields.clone());
+                        *cell.borrow_mut() = IrValue::Struct(name.clone(), fields.clone());
                         let recv = IrValue::Struct(name.clone(), fields.clone());
-                        let result = self.call_method(
-                            "drop",
-                            IrValue::Ref(cell.clone()),
-                            recv,
-                            Vec::new(),
-                        );
+                        let result =
+                            self.call_method("drop", IrValue::Ref(cell.clone()), recv, Vec::new());
                         *cell.borrow_mut() = IrValue::Unit;
                         result?;
                     }
@@ -5207,9 +5178,7 @@ impl<'m> Exec<'m> {
                 let p = arg(0).as_int();
                 let id = (p - crate::stdrt::ARENA_BASE) / 16;
                 if (p - crate::stdrt::ARENA_BASE) % 16 == 0 {
-                    if let Some(pos) =
-                        self.vec_data_alloc.iter().position(|x| *x == id)
-                    {
+                    if let Some(pos) = self.vec_data_alloc.iter().position(|x| *x == id) {
                         self.vec_data_alloc.remove(pos);
                         self.vec_data_free.push(id);
                         return Ok(IrValue::Int(0));

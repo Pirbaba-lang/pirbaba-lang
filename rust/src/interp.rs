@@ -709,18 +709,18 @@ impl<'a> Interp<'a> {
         match ty {
             Type::Named(name, args) => {
                 if matches!(name.as_str(), "Vec" | "String" | "Map" | "Box")
-                    || self.prog.impls.iter().any(|im| {
-                        im.trait_name.as_deref() == Some("Drop")
-                            && &im.type_name == name
-                    })
+                    || self
+                        .prog
+                        .impls
+                        .iter()
+                        .any(|im| im.trait_name.as_deref() == Some("Drop") && &im.type_name == name)
                 {
                     return true;
                 }
                 if args.iter().any(|a| self.droppable_type(a, depth + 1)) {
                     return true;
                 }
-                if let Some(st) = self.prog.structs.iter().find(|st| &st.name == name)
-                {
+                if let Some(st) = self.prog.structs.iter().find(|st| &st.name == name) {
                     return st
                         .fields
                         .iter()
@@ -736,9 +736,7 @@ impl<'a> Interp<'a> {
                 false
             }
             Type::Array(elem, _) => self.droppable_type(elem, depth + 1),
-            Type::Tuple(elems) => {
-                elems.iter().any(|e| self.droppable_type(e, depth + 1))
-            }
+            Type::Tuple(elems) => elems.iter().any(|e| self.droppable_type(e, depth + 1)),
             _ => false,
         }
     }
@@ -748,16 +746,15 @@ impl<'a> Interp<'a> {
     fn value_droppable(&self, v: &Value) -> bool {
         match v {
             Value::Struct(name, fields) => {
-                self.prog.impls.iter().any(|im| {
-                    im.trait_name.as_deref() == Some("Drop")
-                        && &im.type_name == name
-                }) || fields
+                self.prog
+                    .impls
                     .iter()
-                    .any(|(_, c)| self.value_droppable(&c.borrow().clone()))
+                    .any(|im| im.trait_name.as_deref() == Some("Drop") && &im.type_name == name)
+                    || fields
+                        .iter()
+                        .any(|(_, c)| self.value_droppable(&c.borrow().clone()))
             }
-            Value::Enum(_, _, payload) => payload
-                .as_ref()
-                .is_some_and(|p| self.value_droppable(p)),
+            Value::Enum(_, _, payload) => payload.as_ref().is_some_and(|p| self.value_droppable(p)),
             Value::Array(_) | Value::Map(_) | Value::Boxed(_) => true,
             Value::Tuple(elems) => elems.iter().any(|e| self.value_droppable(e)),
             _ => false,
@@ -801,8 +798,7 @@ impl<'a> Interp<'a> {
                     .get(&(name.clone(), "drop".to_string()))
                     .and_then(|c| c.first().copied());
                 if let (Some(m), Some(cell)) = (method, cell) {
-                    *cell.borrow_mut() =
-                        Value::Struct(name.clone(), fields.clone());
+                    *cell.borrow_mut() = Value::Struct(name.clone(), fields.clone());
                     let result = self.call_fn(m, Vec::new(), Some(cell.clone()));
                     *cell.borrow_mut() = Value::Unit;
                     result?;
@@ -1645,9 +1641,7 @@ impl<'a> Interp<'a> {
                                 // bindings, which drop at arm end.
                                 self.clear_move_name(scrut);
                                 for cell in bound {
-                                    if self
-                                        .value_droppable(&cell.borrow().clone())
-                                    {
+                                    if self.value_droppable(&cell.borrow().clone()) {
                                         self.register_drop(cell);
                                     }
                                 }
@@ -1687,8 +1681,7 @@ impl<'a> Interp<'a> {
                                     Err(_) => Vec::new(),
                                 };
                                 self.drop_cancel_scope(&protected);
-                                let frame =
-                                    self.defers.pop().unwrap_or_default();
+                                let frame = self.defers.pop().unwrap_or_default();
                                 if let Some(msg) = self.run_cleanups(frame) {
                                     if result.is_ok() {
                                         result = Err(msg);
@@ -3581,9 +3574,7 @@ impl<'a> Interp<'a> {
                 let p = self.eval(&args[0])?.as_int();
                 let id = (p - crate::stdrt::ARENA_BASE) / 16;
                 if (p - crate::stdrt::ARENA_BASE) % 16 == 0 {
-                    if let Some(pos) =
-                        self.vec_data_alloc.iter().position(|x| *x == id)
-                    {
+                    if let Some(pos) = self.vec_data_alloc.iter().position(|x| *x == id) {
                         self.vec_data_alloc.remove(pos);
                         self.vec_data_free.push(id);
                         return Ok(Value::Int(0));
