@@ -2528,7 +2528,7 @@ fn rename_block(
 /// reference value, plain word otherwise.
 fn stored_word(b: &mut Builder, block: BlockId, value: &Operand) -> Result<SOp, Vec<Diag>> {
     let ty = b.operand_ty(value);
-    if is_agg_type(&ty) {
+    if is_agg_type(&ty) || is_string_type(&ty) {
         Ok(b.clone_operand(block, value))
     } else if ty == IrType::F64 {
         Ok(b.float_operand(block, value))
@@ -2872,7 +2872,10 @@ fn translate_instr(
                 .ok_or_else(|| unsupported("call to unknown function"))?;
             let mut sargs = Vec::new();
             for (arg, (_, ty)) in args.iter().zip(callee.params.iter()) {
-                if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
+                if is_string_type(ty) {
+                    // &str/String word is the object itself.
+                    sargs.push(b.clone_operand(block_id, arg));
+                } else if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
                     sargs.push(b.value_operand(block_id, arg)?);
                 } else if is_agg_type(ty) {
                     sargs.push(b.clone_operand(block_id, arg));
@@ -2988,7 +2991,10 @@ fn translate_instr(
                 crate::ir::ReceiverKind::None => 0,
             };
             for (arg, (_, ty)) in args.iter().zip(callee.params.iter().skip(skip)) {
-                if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
+                if is_string_type(ty) {
+                    // &str/String word is the object itself.
+                    sargs.push(b.clone_operand(block_id, arg));
+                } else if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
                     sargs.push(b.value_operand(block_id, arg)?);
                 } else if is_agg_type(ty) {
                     sargs.push(b.clone_operand(block_id, arg));
