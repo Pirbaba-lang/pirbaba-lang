@@ -7122,7 +7122,7 @@ mod tests {
         // `self.b()` call nor `a()` returning may drop/clear
         // the borrowed Guard; only the owner's scope exit does.
         let r = assert_same_behaviour(
-            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } impl Guard { fn a(&self) -> i64 { return self.b() + 1; } fn b(&self) -> i64 { return self.id; } } fn seq() -> i64 { uns\\x61fe { return load64(runtime_cell(7), 0); } } fn main() -> i64 { if true { let g: Guard = Guard { id: 5 }; if g.a() != 6 { return 1; } if seq() != 0 { return 2; } if g.id != 5 { return 3; } } if seq() != 5 { return 4; } return 42; }",
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } impl Guard { fn a(&self) -> i64 { return self.b() + 1; } fn b(&self) -> i64 { return self.id; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn main() -> i64 { if true { let g: Guard = Guard { id: 5 }; if g.a() != 6 { return 1; } if seq() != 0 { return 2; } if g.id != 5 { return 3; } } if seq() != 5 { return 4; } return 42; }",
         );
         assert_eq!(r.exit_code, 42);
     }
