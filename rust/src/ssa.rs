@@ -42,13 +42,25 @@
 //! id in the high bits), mirroring the IR interpreter's
 //! cell-sharing semantics: struct fields and array elements
 //! are slots inside the object, so mutation through one alias
-//! is visible through another. Methods on struct/enum
+//! is visible through another. Strings, Vec, Map, Box and
+//! Cell are growable buffer objects (`[tag, len, cap, data]`,
+//! Box/Cell smaller) manipulated by small assembly runtime
+//! routines; copying one clones the buffer, mirroring the
+//! interpreter's snapshot-on-clone semantics for those types
+//! (struct/array element cells stay shared). Closures and
+//! function references are objects (`[tag|fn index,
+//! captures...]`) called through a compare-chain dispatch to
+//! the module's closure/fn-ref targets, captures passed as
+//! hidden trailing arguments. Methods on struct/enum
 //! receivers resolve statically through the module method
-//! table. A module is eligible only if every function uses
-//! the supported subset; anything else — strings, Vec/Map/
-//! Box, closures, dyn, globals, printing an aggregate —
-//! makes [`emit_asm`] return a diagnostic and the CLI falls
-//! back to the C backend (or fails, with `--backend ssa`).
+//! table; the std method stubs (String/Vec push/pop) map to
+//! the same runtime routines as their builtin forms. A
+//! module is eligible only if every function uses the
+//! supported subset; anything else — dyn, globals, printing
+//! a non-string aggregate, most std builtins beyond the
+//! modelled surface — makes [`emit_asm`] return a diagnostic
+//! and the CLI falls back to the C backend (or fails, with
+//! `--backend ssa`).
 //! Eligibility is all-or-nothing per module so a program is
 //! never half-compiled by two backends with different value
 //! models. The differential proof is the same as before:
@@ -105,14 +117,11 @@ fn is_word_type(ty: &IrType) -> bool {
         | IrType::Unknown => true,
         IrType::Named(name) => {
             // Sized integers have truncation semantics this
-            // word model does not implement yet.
+            // word model does not implement yet. String/Vec/
+            // Map/Box are buffer-object pointers (one word).
             !matches!(
                 name.as_str(),
-                "String"
-                    | "str"
-                    | "Vec"
-                    | "Map"
-                    | "Box"
+                "str"
                     | "i8"
                     | "i16"
                     | "i32"
@@ -128,7 +137,8 @@ fn is_word_type(ty: &IrType) -> bool {
         IrType::Array(inner, _) => is_word_type(inner),
         IrType::Tuple(elems) => elems.iter().all(is_word_type),
         IrType::Ref(inner, _) => is_word_type(inner),
-        IrType::Str | IrType::Fn(..) => false,
+        // String and closure/fn-ref values are object pointers.
+        IrType::Str | IrType::Fn(..) => true,
     }
 }
 
@@ -140,7 +150,29 @@ fn is_agg_type(ty: &IrType) -> bool {
         IrType::Named(name) => {
             !(name.len() == 1 && name.chars().next().is_some_and(|c| c.is_uppercase()))
         }
-        IrType::Array(..) | IrType::Tuple(_) => true,
+        IrType::Array(..) | IrType::Tuple(_) | IrType::Str | IrType::Fn(..) => true,
+        _ => false,
+    }
+}
+
+/// Types whose interpreter clone is a snapshot copy, so a
+/// copy in this backend must clone the buffer object:
+/// String/str, Vec, Map, Box. (Structs, arrays, enums and
+/// closures share their cells on clone, like the
+/// interpreter, and are not cloned.)
+fn is_cloneable_type(ty: &IrType) -> bool {
+    match ty {
+        IrType::Str => true,
+        IrType::Named(name) => matches!(name.as_str(), "String" | "Vec" | "Map" | "Box"),
+        _ => false,
+    }
+}
+
+fn is_string_type(ty: &IrType) -> bool {
+    match ty {
+        IrType::Str => true,
+        IrType::Named(n) => n == "String" || n == "str",
+        IrType::Ref(inner, _) => is_string_type(inner),
         _ => false,
     }
 }
@@ -185,6 +217,70 @@ const SCALAR_BUILTINS: &[&str] = &[
     "math_e",
     "argc",
     "forget",
+    "tzcnt",
+    "popcnt",
+    "print_string",
+    "println_string",
+    "str_len",
+    "string_new",
+    "string_init",
+    "string_len",
+    "string_as_str",
+    "string_slice",
+    "string_push",
+    "string_push_str",
+    "string_push_byte",
+    "string_push_char",
+    "string_byte",
+    "string_byte_at",
+    "string_eq_str",
+    "string_clear",
+    "string_free",
+    "string_pop_byte",
+    "string_truncate",
+    "string_char_count",
+    "str_char_count",
+    "string_char_at",
+    "str_char_at",
+    "string_utf8_valid",
+    "str_utf8_valid",
+    "vec_new",
+    "vec_init",
+    "vec_len",
+    "vec_push",
+    "vec_get",
+    "vec_at",
+    "vec_set",
+    "vec_pop",
+    "vec_clear",
+    "vec_free",
+    "vec_slice",
+    "vec_slice_mut",
+    "vec_push_ref",
+    "vec_get_ref",
+    "vec_set_ref",
+    "vec_pop_ref",
+    "map_new",
+    "map_init",
+    "map_len",
+    "map_get",
+    "map_contains",
+    "map_put",
+    "map_remove",
+    "map_clear",
+    "map_free",
+    "map_put_ref",
+    "map_get_ref",
+    "box_new",
+    "box_init",
+    "box_get",
+    "box_set",
+    "box_free",
+    "pin_box_new",
+    "pin_box_get",
+    "cell_new",
+    "cell_get",
+    "cell_set",
 ];
 
 // ---------------------------------------------------------------------
@@ -283,6 +379,19 @@ enum SKind {
         taken: SOp,
         invert: bool,
     },
+    /// Fused speculated checked affine `mul * arg + add`
+    /// (the collatz `3 * x + 1` arm shape): one `lea`
+    /// result plus one scratch overflow check with two
+    /// side-exit branches, instead of two `SpecChecked`
+    /// sequences. Trap fires only when the arm was taken
+    /// and either the multiply or the add overflows.
+    SpecAffine {
+        mul: i64,
+        add: i64,
+        arg: SOp,
+        taken: SOp,
+        invert: bool,
+    },
     /// f64 arithmetic/comparison on bit-pattern words.
     /// Comparisons produce a 0/1 bool with IR NaN semantics.
     FBinary {
@@ -344,6 +453,21 @@ enum SKind {
         name: &'static str,
         args: Vec<SOp>,
     },
+    /// Address of a static string object for a literal
+    /// (`[TAG_STRING, len, len, bytes]` in rodata). Read-only:
+    /// copies clone it into the arena before any mutation.
+    StrLit(String),
+    /// Call a closure/fn-ref object: dispatch on the header
+    /// function index to one of `candidates`
+    /// (function index, capture count), passing the regular
+    /// arguments then the object's capture words. A callee
+    /// that is not a closure object traps, mirroring the
+    /// interpreter's call-of-non-function error.
+    CallIndirect {
+        callee: SOp,
+        args: Vec<SOp>,
+        candidates: Vec<(usize, u32)>,
+    },
 }
 
 impl SKind {
@@ -368,9 +492,15 @@ impl SKind {
             SKind::SpecChecked {
                 lhs, rhs, taken, ..
             } => vec![*lhs, *rhs, *taken],
+            SKind::SpecAffine { arg, taken, .. } => vec![*arg, *taken],
             SKind::Select { cond, then, els } => vec![*cond, *then, *els],
             SKind::Call { args, .. } | SKind::Builtin { args, .. } | SKind::RtCall { args, .. } => {
                 args.clone()
+            }
+            SKind::CallIndirect { callee, args, .. } => {
+                let mut ops = vec![*callee];
+                ops.extend(args.iter().copied());
+                ops
             }
             SKind::StoreMem { ptr, value } => vec![*ptr, *value],
             SKind::StoreSlot { value, .. } => vec![*value],
@@ -378,9 +508,11 @@ impl SKind {
             SKind::StoreMemOff { ptr, value, .. } => vec![*ptr, *value],
             SKind::IndexPtr { base, index } => vec![*base, *index],
             SKind::IsVariant { value, .. } | SKind::TupleElem { value, .. } => vec![*value],
-            SKind::Lea(_) | SKind::LoadSlot(_) | SKind::PrintStr { .. } | SKind::AllocAgg(_) => {
-                Vec::new()
-            }
+            SKind::Lea(_)
+            | SKind::LoadSlot(_)
+            | SKind::PrintStr { .. }
+            | SKind::AllocAgg(_)
+            | SKind::StrLit(_) => Vec::new(),
         }
     }
 
@@ -405,9 +537,15 @@ impl SKind {
             SKind::SpecChecked {
                 lhs, rhs, taken, ..
             } => vec![lhs, rhs, taken],
+            SKind::SpecAffine { arg, taken, .. } => vec![arg, taken],
             SKind::Select { cond, then, els } => vec![cond, then, els],
             SKind::Call { args, .. } | SKind::Builtin { args, .. } | SKind::RtCall { args, .. } => {
                 args.iter_mut().collect()
+            }
+            SKind::CallIndirect { callee, args, .. } => {
+                let mut ops = vec![callee];
+                ops.extend(args.iter_mut());
+                ops
             }
             SKind::StoreMem { ptr, value } => vec![ptr, value],
             SKind::StoreSlot { value, .. } => vec![value],
@@ -415,9 +553,11 @@ impl SKind {
             SKind::StoreMemOff { ptr, value, .. } => vec![ptr, value],
             SKind::IndexPtr { base, index } => vec![base, index],
             SKind::IsVariant { value, .. } | SKind::TupleElem { value, .. } => vec![value],
-            SKind::Lea(_) | SKind::LoadSlot(_) | SKind::PrintStr { .. } | SKind::AllocAgg(_) => {
-                Vec::new()
-            }
+            SKind::Lea(_)
+            | SKind::LoadSlot(_)
+            | SKind::PrintStr { .. }
+            | SKind::AllocAgg(_)
+            | SKind::StrLit(_) => Vec::new(),
         }
     }
 
@@ -429,6 +569,7 @@ impl SKind {
     fn has_side_effect(&self) -> bool {
         match self {
             SKind::Call { .. }
+            | SKind::CallIndirect { .. }
             | SKind::StoreMem { .. }
             | SKind::StoreSlot { .. }
             | SKind::StoreMemOff { .. }
@@ -475,7 +616,7 @@ impl SKind {
             },
             SKind::Unary { op, .. } => *op == "-",
             SKind::CastChar(_) => true,
-            SKind::SpecChecked { .. } => true,
+            SKind::SpecChecked { .. } | SKind::SpecAffine { .. } => true,
             SKind::IndexPtr { .. } => true,
             _ => false,
         }
@@ -679,14 +820,8 @@ struct FnAnalysis {
 fn operand_const_scalar(op: &Operand) -> bool {
     match op {
         Operand::Local(_) => true,
-        Operand::Const(c) => matches!(
-            c,
-            IrConst::Int(_)
-                | IrConst::Bool(_)
-                | IrConst::Char(_)
-                | IrConst::Unit
-                | IrConst::Float(_)
-        ),
+        // String constants are static string objects.
+        Operand::Const(_) => true,
     }
 }
 
@@ -710,6 +845,12 @@ const TAG_ARRAY: i64 = 1 << 60;
 const TAG_STRUCT: i64 = 2 << 60;
 const TAG_ENUM: i64 = 3 << 60;
 const TAG_TUPLE: i64 = 4 << 60;
+const TAG_CLOSURE: i64 = 5 << 60;
+const TAG_VEC: i64 = 6 << 60;
+const TAG_MAP: i64 = 7 << 60;
+const TAG_STRING: i64 = 8 << 60;
+// TAG_BOX = 9 << 60 and TAG_CELL = 10 << 60 live in the
+// runtime asm (box_make/cell_make headers).
 
 /// Per-module aggregate layout tables: struct field order,
 /// variant-name ids (IR `IsVariant` matches by name only, so
@@ -771,9 +912,25 @@ impl Layouts {
                         InstrKind::CallBuiltin { name, .. }
                             if matches!(
                                 name.as_str(),
-                                "checked_add" | "checked_sub" | "checked_mul" | "char_from_code"
+                                "checked_add"
+                                    | "checked_sub"
+                                    | "checked_mul"
+                                    | "char_from_code"
+                                    | "vec_get"
+                                    | "vec_pop"
+                                    | "map_get"
+                                    | "box_get"
+                                    | "pin_box_get"
+                                    | "string_byte"
+                                    | "string_pop_byte"
+                                    | "string_char_at"
+                                    | "str_char_at"
                             ) =>
                         {
+                            layouts.variant_id("Some");
+                            layouts.variant_id("None");
+                        }
+                        InstrKind::CallMethod { name, .. } if name == "pop" => {
                             layouts.variant_id("Some");
                             layouts.variant_id("None");
                         }
@@ -827,13 +984,29 @@ fn check_eligible(module: &IrModule) -> Result<(), Vec<Diag>> {
     if is_agg_type(&main.ret) || main.ret == IrType::F64 {
         return Err(unsupported("main returning aggregate/f64"));
     }
+    // Closure/fn-ref targets are called through a dispatch
+    // that passes captures as hidden trailing arguments in
+    // registers; a target needing stack arguments there is
+    // outside the subset.
     for func in &module.functions {
-        if !func.capture_locals.is_empty() {
+        let is_target = module.functions.iter().any(|f| {
+            f.blocks
+                .iter()
+                .flat_map(|b| b.instrs.iter())
+                .any(|i| match &i.kind {
+                    InstrKind::MakeClosure { func: name, .. } => name == &func.name,
+                    InstrKind::MakeFnRef(name) => name == &func.name,
+                    _ => false,
+                })
+        });
+        if is_target && func.params.len() + func.capture_locals.len() > 6 {
             return Err(unsupported(&format!(
-                "closures (function `{}` captures)",
+                "closure target `{}` with more than 6 params+captures",
                 func.name
             )));
         }
+    }
+    for func in &module.functions {
         for (_, ty) in &func.params {
             if !is_word_type(ty) {
                 return Err(unsupported(&format!(
@@ -872,7 +1045,7 @@ fn check_eligible(module: &IrModule) -> Result<(), Vec<Diag>> {
             }
             for op in term_operands(&block.term) {
                 if !operand_const_scalar(op) {
-                    return Err(unsupported("float/string constant"));
+                    return Err(unsupported("unsupported constant"));
                 }
             }
         }
@@ -956,6 +1129,11 @@ fn check_instr_eligible(
             let callee = module
                 .function(name)
                 .ok_or_else(|| unsupported(&format!("call to unknown function `{name}`")))?;
+            if !callee.capture_locals.is_empty() {
+                return Err(unsupported(
+                    "direct call to a closure function (captures are hidden arguments)",
+                ));
+            }
             if callee.params.len() != args.len() {
                 return Err(unsupported(&format!(
                     "call to `{name}` with {} args for {} params",
@@ -969,14 +1147,30 @@ fn check_instr_eligible(
             if !SCALAR_BUILTINS.contains(&name.as_str()) {
                 return Err(unsupported(&format!("builtin `{name}`")));
             }
-            // print/println of a string literal is supported
-            // via a rodata literal; other string constants are not.
-            if matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln")
-                && matches!(args.first(), Some(Operand::Const(IrConst::Str(_))))
-            {
-                return Ok(());
-            }
             args.iter().collect()
+        }
+        InstrKind::MakeClosure {
+            func: name,
+            captures,
+        } => {
+            let callee = module
+                .function(name)
+                .ok_or_else(|| unsupported(&format!("closure of unknown function `{name}`")))?;
+            if callee.capture_locals.len() != captures.len() {
+                return Err(unsupported("closure capture count mismatch"));
+            }
+            captures.iter().collect()
+        }
+        InstrKind::MakeFnRef(name) => {
+            module
+                .function(name)
+                .ok_or_else(|| unsupported(&format!("fn ref of unknown function `{name}`")))?;
+            Vec::new()
+        }
+        InstrKind::CallValue { callee, args } => {
+            let mut ops = vec![callee];
+            ops.extend(args.iter());
+            ops
         }
         other => {
             return Err(unsupported(&format!(
@@ -988,7 +1182,7 @@ fn check_instr_eligible(
     };
     for op in operands {
         if !operand_const_scalar(op) {
-            return Err(unsupported("float/string constant"));
+            return Err(unsupported("unsupported constant"));
         }
     }
     Ok(())
@@ -1254,13 +1448,30 @@ fn infer_types(
                     InstrKind::CallBuiltin { name, .. } => match name.as_str() {
                         "math_abs" | "math_floor" | "math_ceil" | "math_sqrt" | "math_nan"
                         | "math_pi" | "math_e" | "bits_f64" => IrType::F64,
-                        "checked_add" | "checked_sub" | "checked_mul" | "char_from_code" => {
+                        "checked_add" | "checked_sub" | "checked_mul" | "char_from_code"
+                        | "vec_get" | "vec_pop" | "map_get" | "box_get" | "pin_box_get"
+                        | "string_byte" | "string_pop_byte" | "string_char_at" | "str_char_at" => {
                             IrType::Named("Option".to_string())
                         }
                         "char_of" => IrType::Char,
-                        "forget" => IrType::Unit,
+                        "forget" | "string_push" => IrType::Unit,
+                        "vec_new" | "vec_slice" | "vec_slice_mut" => {
+                            IrType::Named("Vec".to_string())
+                        }
+                        "map_new" => IrType::Named("Map".to_string()),
+                        "box_new" | "pin_box_new" => IrType::Named("Box".to_string()),
+                        "cell_new" => IrType::Named("Cell".to_string()),
+                        "string_new" | "string_as_str" | "string_slice" => IrType::Str,
+                        "string_push_str" | "string_push_byte" | "string_push_char"
+                        | "string_eq_str" | "string_utf8_valid" | "str_utf8_valid" | "vec_set"
+                        | "vec_get_ref" | "vec_set_ref" | "vec_pop_ref" | "map_contains"
+                        | "map_put" | "map_remove" | "map_put_ref" | "map_get_ref" | "box_init"
+                        | "box_set" => IrType::Bool,
                         _ => IrType::I64,
                     },
+                    InstrKind::MakeClosure { .. } | InstrKind::MakeFnRef(_) => {
+                        IrType::Fn(Vec::new(), Box::new(IrType::Unknown))
+                    }
                     InstrKind::CallMethod { name, recv, .. } => {
                         let recv_ty = operand_ty(recv, &local_ty, &cell_ty);
                         match resolve_method(module, &recv_ty, name) {
@@ -1651,6 +1862,17 @@ fn analyze_function(module: &IrModule, func: &IrFunction) -> Result<FnAnalysis, 
                     ..
                 } => mark_escape(&mut cells, value),
                 InstrKind::ArrayRepeat { value, .. } => mark_escape(&mut cells, value),
+                InstrKind::MakeClosure { captures, .. } => {
+                    for capture in captures {
+                        mark_escape(&mut cells, capture);
+                    }
+                }
+                InstrKind::CallValue { callee, args } => {
+                    mark_escape(&mut cells, callee);
+                    for arg in args {
+                        mark_escape(&mut cells, arg);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1857,6 +2079,11 @@ impl<'a> Builder<'a> {
     /// the pointer, anything else is its SSA value.
     fn scalar_operand(&mut self, block: BlockId, op: &Operand) -> SOp {
         match op {
+            Operand::Const(IrConst::Str(text)) => {
+                let dest = self.fresh();
+                self.emit(block, Some(dest), SKind::StrLit(text.clone()));
+                SOp::Val(dest)
+            }
             Operand::Const(c) => SOp::Const(const_word(c).unwrap_or(0)),
             Operand::Local(id) => {
                 if let Some(&cell) = self.analysis.alias.get(id) {
@@ -1868,7 +2095,11 @@ impl<'a> Builder<'a> {
                             SOp::Val(dest)
                         }
                     }
-                } else if matches!(self.local_type(*id), Some(IrType::Ref(..))) {
+                } else if matches!(self.local_type(*id), Some(IrType::Ref(inner, _)) if !is_string_type(inner))
+                {
+                    // Reference local holds a cell address;
+                    // load through it. A &str/String word is
+                    // the string object itself.
                     let ptr = self.top(Var::Local(*id));
                     let dest = self.fresh();
                     self.emit(block, Some(dest), SKind::LoadMem(ptr));
@@ -1882,9 +2113,16 @@ impl<'a> Builder<'a> {
 
     /// Operand in value (reference-preserving) context: a cell
     /// alias is its address (escaped cells only; promotion
-    /// would have been prevented by escape analysis).
-    fn value_operand(&mut self, op: &Operand) -> Result<SOp, Vec<Diag>> {
+    /// would have been prevented by escape analysis). A
+    /// string literal in reference context (`&str` argument)
+    /// materialises a fresh cell holding a cloned literal
+    /// object, mirroring the interpreter's Ref-to-Str value.
+    fn value_operand(&mut self, block: BlockId, op: &Operand) -> Result<SOp, Vec<Diag>> {
         match op {
+            Operand::Const(IrConst::Str(_)) => {
+                let object = self.clone_operand(block, op);
+                Ok(self.fresh_cell(block, object))
+            }
             Operand::Const(c) => Ok(SOp::Const(const_word(c).unwrap_or(0))),
             Operand::Local(id) => {
                 if let Some(&cell) = self.analysis.alias.get(id) {
@@ -1893,6 +2131,69 @@ impl<'a> Builder<'a> {
                     }
                 }
                 Ok(self.top(Var::Local(*id)))
+            }
+        }
+    }
+
+    /// A fresh arena cell holding `value`; its address is a
+    /// reference to that value.
+    fn fresh_cell(&mut self, block: BlockId, value: SOp) -> SOp {
+        let cell = self.fresh();
+        self.emit(block, Some(cell), SKind::AllocAgg(1));
+        self.emit(
+            block,
+            None,
+            SKind::StoreMemOff {
+                ptr: SOp::Val(cell),
+                offset: 0,
+                value,
+            },
+        );
+        SOp::Val(cell)
+    }
+
+    /// Operand as a copied value: String/Vec/Map/Box clone
+    /// their buffer (interpreter snapshot semantics), every
+    /// other aggregate passes its object pointer through.
+    fn clone_operand(&mut self, block: BlockId, op: &Operand) -> SOp {
+        let word = self.agg_operand(block, op);
+        if is_cloneable_type(&self.operand_ty(op)) {
+            let dest = self.fresh();
+            self.emit(
+                block,
+                Some(dest),
+                SKind::RtCall {
+                    name: "clone_value",
+                    args: vec![word],
+                },
+            );
+            SOp::Val(dest)
+        } else {
+            word
+        }
+    }
+
+    /// Operand as the address of the cell a `&mut` builtin
+    /// argument references. A by-value argument gets a fresh
+    /// cell holding a clone, so the mutation is unobservable
+    /// exactly as in the interpreter (where a non-reference
+    /// argument mutates a throwaway cell).
+    fn cell_operand(&mut self, block: BlockId, op: &Operand) -> Result<SOp, Vec<Diag>> {
+        match op {
+            Operand::Local(id) if self.analysis.alias.contains_key(id) => {
+                self.value_operand(block, op)
+            }
+            _ => {
+                let ty = self.operand_ty(op);
+                if matches!(ty, IrType::Ref(..)) || ty == IrType::Unknown {
+                    self.value_operand(block, op)
+                } else if is_cloneable_type(&ty) {
+                    let object = self.clone_operand(block, op);
+                    Ok(self.fresh_cell(block, object))
+                } else {
+                    let word = self.scalar_operand(block, op);
+                    Ok(self.fresh_cell(block, word))
+                }
             }
         }
     }
@@ -1949,6 +2250,12 @@ fn build_function(
         let v = out.fresh_val();
         out.params.push(v);
     }
+    // Closure captures arrive as hidden trailing arguments:
+    // the addresses of the captured variable cells.
+    for _ in &func.capture_locals {
+        let v = out.fresh_val();
+        out.params.push(v);
+    }
 
     // Definition blocks per variable.
     let mut def_blocks: HashMap<Var, HashSet<BlockId>> = HashMap::new();
@@ -1957,6 +2264,9 @@ fn build_function(
     };
     for &arg in &func.arg_locals {
         note_def(Var::Local(arg), func.entry);
+    }
+    for &capture in &func.capture_locals {
+        note_def(Var::Local(capture), func.entry);
     }
     // Map each Alloc instruction to its cell index in order.
     let mut alloc_cell: HashMap<(BlockId, usize), usize> = HashMap::new();
@@ -2079,6 +2389,19 @@ fn build_function(
             .or_default()
             .push(SOp::Val(v));
     }
+    for (i, &capture) in func.capture_locals.iter().enumerate() {
+        let v = builder
+            .out
+            .params
+            .get(func.arg_locals.len() + i)
+            .copied()
+            .unwrap_or(0);
+        builder
+            .stacks
+            .entry(Var::Local(capture))
+            .or_default()
+            .push(SOp::Val(v));
+    }
     // Dominator tree children.
     let mut children: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
     for (b, d) in &idom {
@@ -2144,7 +2467,7 @@ fn rename_block(
             let value = match value {
                 Some(op) => {
                     if is_ref_type(&b.func.ret) {
-                        match b.value_operand(op) {
+                        match b.value_operand(block_id, op) {
                             Ok(v) => v,
                             Err(e) => {
                                 b.error = Some(e);
@@ -2152,7 +2475,7 @@ fn rename_block(
                             }
                         }
                     } else if is_agg_type(&b.func.ret) {
-                        b.agg_operand(block_id, op)
+                        b.clone_operand(block_id, op)
                     } else if b.func.ret == IrType::F64 {
                         b.float_operand(block_id, op)
                     } else {
@@ -2205,12 +2528,12 @@ fn rename_block(
 /// reference value, plain word otherwise.
 fn stored_word(b: &mut Builder, block: BlockId, value: &Operand) -> Result<SOp, Vec<Diag>> {
     let ty = b.operand_ty(value);
-    if is_agg_type(&ty) {
-        Ok(b.agg_operand(block, value))
+    if is_agg_type(&ty) || is_string_type(&ty) {
+        Ok(b.clone_operand(block, value))
     } else if ty == IrType::F64 {
         Ok(b.float_operand(block, value))
     } else {
-        b.value_operand(value)
+        b.value_operand(block, value)
     }
 }
 
@@ -2273,14 +2596,18 @@ fn translate_instr(
                         Some(
                             IrType::I64 | IrType::Bool | IrType::Char | IrType::Unit | IrType::F64
                         )
-                    ) || matches!(b.local_type(*id), Some(ty) if is_agg_type(ty)) =>
+                    ) || matches!(b.local_type(*id), Some(ty) if is_agg_type(ty))
+                        || matches!(b.local_type(*id), Some(IrType::Ref(inner, _)) if is_string_type(inner))
+                        || is_string_type(&b.operand_ty(&Operand::Local(*id))) =>
                 {
                     // Load of a plain word value passes through
                     // (IR deref of a non-reference is identity).
+                    // A &str/String reference word is the string
+                    // object itself, not a cell address.
                     b.top(Var::Local(*id))
                 }
                 _ => {
-                    let ptr = b.value_operand(place)?;
+                    let ptr = b.value_operand(block_id, place)?;
                     let dest = b.fresh();
                     b.emit(block_id, Some(dest), SKind::LoadMem(ptr));
                     SOp::Val(dest)
@@ -2320,11 +2647,11 @@ fn translate_instr(
                 },
             };
             let stored = if is_agg_type(&target_ty) {
-                b.agg_operand(block_id, value)
+                b.clone_operand(block_id, value)
             } else if target_ty == IrType::F64 {
                 b.float_operand(block_id, value)
             } else {
-                b.value_operand(value)?
+                b.value_operand(block_id, value)?
             };
             match place {
                 Operand::Local(id) if b.analysis.alias.contains_key(id) => {
@@ -2365,12 +2692,16 @@ fn translate_instr(
                     }
                 }
                 _ => {
-                    if *through_ref {
+                    // A non-alias local holding a reference
+                    // (closure capture slot, &mut parameter
+                    // temp) stores through its cell address;
+                    // a computed place stays outside.
+                    if *through_ref && !matches!(place, Operand::Local(_)) {
                         return Err(unsupported(
                             "store-through-reference via a computed pointer",
                         ));
                     }
-                    let ptr = b.value_operand(place)?;
+                    let ptr = b.value_operand(block_id, place)?;
                     b.emit(block_id, None, SKind::StoreMem { ptr, value: stored });
                 }
             }
@@ -2395,16 +2726,42 @@ fn translate_instr(
                         ));
                     }
                 }
+            } else if is_cloneable_type(&b.operand_ty(src)) {
+                let value = b.clone_operand(block_id, src);
+                set_dest(b, value, pushed);
             } else {
-                let value = b.value_operand(src)?;
+                let value = b.value_operand(block_id, src)?;
                 set_dest(b, value, pushed);
             }
         }
         InstrKind::Binary { op, lhs, rhs } => {
             let lt = b.operand_ty(lhs);
             let rt = b.operand_ty(rhs);
-            let is_float = lt == IrType::F64 || rt == IrType::F64;
-            if is_float {
+            let is_string = |ty: &IrType| is_string_type(ty);
+            if is_comparison(op) && (is_string(&lt) || is_string(&rt)) {
+                let lhs = b.agg_operand(block_id, lhs);
+                let rhs = b.agg_operand(block_id, rhs);
+                let cmp = b.fresh();
+                b.emit(
+                    block_id,
+                    Some(cmp),
+                    SKind::RtCall {
+                        name: "string_cmp",
+                        args: vec![lhs, rhs],
+                    },
+                );
+                let dest = b.fresh();
+                b.emit(
+                    block_id,
+                    Some(dest),
+                    SKind::Binary {
+                        op: static_op(op),
+                        lhs: SOp::Val(cmp),
+                        rhs: SOp::Const(0),
+                    },
+                );
+                set_dest(b, SOp::Val(dest), pushed);
+            } else if lt == IrType::F64 || rt == IrType::F64 {
                 if !matches!(
                     op.as_str(),
                     "+" | "-" | "*" | "/" | "==" | "!=" | "<" | "<=" | ">" | ">="
@@ -2515,10 +2872,13 @@ fn translate_instr(
                 .ok_or_else(|| unsupported("call to unknown function"))?;
             let mut sargs = Vec::new();
             for (arg, (_, ty)) in args.iter().zip(callee.params.iter()) {
-                if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
-                    sargs.push(b.value_operand(arg)?);
+                if is_string_type(ty) || is_string_type(&b.operand_ty(arg)) {
+                    // &str/String word is the object itself.
+                    sargs.push(b.clone_operand(block_id, arg));
+                } else if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
+                    sargs.push(b.value_operand(block_id, arg)?);
                 } else if is_agg_type(ty) {
-                    sargs.push(b.agg_operand(block_id, arg));
+                    sargs.push(b.clone_operand(block_id, arg));
                 } else if *ty == IrType::F64 {
                     sargs.push(b.float_operand(block_id, arg));
                 } else {
@@ -2544,14 +2904,68 @@ fn translate_instr(
             recv,
             args,
         } => {
-            let mangled = b
-                .analysis
-                .method_callees
-                .get(&(block_id, pos))
-                .cloned()
-                .ok_or_else(|| {
-                    unsupported(&format!("method `{name}` with unresolvable receiver type"))
-                })?;
+            let mangled = match b.analysis.method_callees.get(&(block_id, pos)).cloned() {
+                Some(mangled) => mangled,
+                None => {
+                    // Std method stubs, mirroring the IR
+                    // interpreter: String push_str/push, Vec
+                    // push/pop. Anything else stays outside.
+                    let recv_ty = b.operand_ty(recv);
+                    let type_name = receiver_type_name(&recv_ty).unwrap_or_default();
+                    let cell = b.cell_operand(block_id, recv_place)?;
+                    let value = match (type_name.as_str(), name.as_str()) {
+                        ("String", "push_str") | ("String", "push") => {
+                            let src = obj_arg(b, block_id, args, 0);
+                            let dest = b.fresh();
+                            b.emit(
+                                block_id,
+                                Some(dest),
+                                SKind::RtCall {
+                                    name: "string_push_str",
+                                    args: vec![cell, src, SOp::Const(0)],
+                                },
+                            );
+                            SOp::Val(dest)
+                        }
+                        ("Vec", "push") => {
+                            let value = word_arg(b, block_id, args, 0)?;
+                            let dest = b.fresh();
+                            b.emit(
+                                block_id,
+                                Some(dest),
+                                SKind::RtCall {
+                                    name: "vec_push",
+                                    args: vec![cell, value],
+                                },
+                            );
+                            SOp::Val(dest)
+                        }
+                        ("Vec", "pop") => {
+                            let dest = b.fresh();
+                            b.emit(
+                                block_id,
+                                Some(dest),
+                                SKind::RtCall {
+                                    name: "vec_pop",
+                                    args: vec![
+                                        cell,
+                                        SOp::Const(b.layouts.enum_header("Some")),
+                                        SOp::Const(b.layouts.enum_header("None")),
+                                    ],
+                                },
+                            );
+                            SOp::Val(dest)
+                        }
+                        _ => {
+                            return Err(unsupported(&format!(
+                                "method `{name}` with unresolvable receiver type"
+                            )));
+                        }
+                    };
+                    set_dest(b, value, pushed);
+                    return Ok(());
+                }
+            };
             let callee = b
                 .module
                 .function(&mangled)
@@ -2560,7 +2974,7 @@ fn translate_instr(
             let mut sargs = Vec::new();
             let skip = match callee.receiver {
                 crate::ir::ReceiverKind::Ref => {
-                    sargs.push(b.value_operand(recv_place)?);
+                    sargs.push(b.value_operand(block_id, recv_place)?);
                     1
                 }
                 crate::ir::ReceiverKind::Value => {
@@ -2577,10 +2991,13 @@ fn translate_instr(
                 crate::ir::ReceiverKind::None => 0,
             };
             for (arg, (_, ty)) in args.iter().zip(callee.params.iter().skip(skip)) {
-                if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
-                    sargs.push(b.value_operand(arg)?);
+                if is_string_type(ty) || is_string_type(&b.operand_ty(arg)) {
+                    // &str/String word is the object itself.
+                    sargs.push(b.clone_operand(block_id, arg));
+                } else if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
+                    sargs.push(b.value_operand(block_id, arg)?);
                 } else if is_agg_type(ty) {
-                    sargs.push(b.agg_operand(block_id, arg));
+                    sargs.push(b.clone_operand(block_id, arg));
                 } else if *ty == IrType::F64 {
                     sargs.push(b.float_operand(block_id, arg));
                 } else {
@@ -2798,6 +3215,26 @@ fn translate_instr(
             set_dest(b, SOp::Val(dest), pushed);
         }
         InstrKind::IndexValue { base, index } => {
+            let base_ty = b.operand_ty(base);
+            let base_inner = match &base_ty {
+                IrType::Ref(inner, _) => (**inner).clone(),
+                other => other.clone(),
+            };
+            if is_string_type(&base_inner) {
+                let base_word = b.agg_operand(block_id, base);
+                let index = b.int_operand(block_id, index);
+                let dest = b.fresh();
+                b.emit(
+                    block_id,
+                    Some(dest),
+                    SKind::RtCall {
+                        name: "string_byte_at",
+                        args: vec![base_word, index],
+                    },
+                );
+                set_dest(b, SOp::Val(dest), pushed);
+                return Ok(());
+            }
             let base_word = b.agg_operand(block_id, base);
             let index = b.int_operand(block_id, index);
             let ptr = b.fresh();
@@ -2875,6 +3312,106 @@ fn translate_instr(
             // no-op in this representation.
             let word = b.agg_operand(block_id, value);
             set_dest(b, word, pushed);
+        }
+        InstrKind::MakeClosure {
+            func: name,
+            captures,
+        } => {
+            let func_idx = b.fn_index[name];
+            let mut capture_words = Vec::new();
+            for capture in captures {
+                capture_words.push(b.value_operand(block_id, capture)?);
+            }
+            let obj = b.fresh();
+            b.emit(
+                block_id,
+                Some(obj),
+                SKind::AllocAgg(captures.len() as u32 + 1),
+            );
+            b.emit(
+                block_id,
+                None,
+                SKind::StoreMemOff {
+                    ptr: SOp::Val(obj),
+                    offset: 0,
+                    value: SOp::Const(TAG_CLOSURE | func_idx as i64),
+                },
+            );
+            for (i, word) in capture_words.into_iter().enumerate() {
+                b.emit(
+                    block_id,
+                    None,
+                    SKind::StoreMemOff {
+                        ptr: SOp::Val(obj),
+                        offset: i as u32 + 1,
+                        value: word,
+                    },
+                );
+            }
+            set_dest(b, SOp::Val(obj), pushed);
+        }
+        InstrKind::MakeFnRef(name) => {
+            let func_idx = b.fn_index[name];
+            let obj = b.fresh();
+            b.emit(block_id, Some(obj), SKind::AllocAgg(1));
+            b.emit(
+                block_id,
+                None,
+                SKind::StoreMemOff {
+                    ptr: SOp::Val(obj),
+                    offset: 0,
+                    value: SOp::Const(TAG_CLOSURE | func_idx as i64),
+                },
+            );
+            set_dest(b, SOp::Val(obj), pushed);
+        }
+        InstrKind::CallValue { callee, args } => {
+            let mut candidates: Vec<(usize, u32)> = Vec::new();
+            for func in &b.module.functions {
+                if func.params.len() != args.len() {
+                    continue;
+                }
+                let is_target = b.module.functions.iter().any(|f| {
+                    f.blocks.iter().flat_map(|blk| blk.instrs.iter()).any(|i| {
+                        matches!(&i.kind, InstrKind::MakeClosure { func: n, .. } | InstrKind::MakeFnRef(n) if n == &func.name)
+                    })
+                });
+                if is_target {
+                    candidates.push((b.fn_index[&func.name], func.capture_locals.len() as u32));
+                }
+            }
+            if candidates.is_empty() {
+                return Err(unsupported(
+                    "call of a function value with no closure/fn-ref target in the module",
+                ));
+            }
+            let callee_word = b.agg_operand(block_id, callee);
+            let mut sargs = Vec::new();
+            for arg in args {
+                let ty = b.operand_ty(arg);
+                if is_cloneable_type(&ty) {
+                    sargs.push(b.clone_operand(block_id, arg));
+                } else if is_agg_type(&ty) {
+                    sargs.push(b.agg_operand(block_id, arg));
+                } else if ty == IrType::F64 {
+                    sargs.push(b.float_operand(block_id, arg));
+                } else if matches!(ty, IrType::Ref(..)) {
+                    sargs.push(b.value_operand(block_id, arg)?);
+                } else {
+                    sargs.push(b.scalar_operand(block_id, arg));
+                }
+            }
+            let dest = b.fresh();
+            b.emit(
+                block_id,
+                Some(dest),
+                SKind::CallIndirect {
+                    callee: callee_word,
+                    args: sargs,
+                    candidates,
+                },
+            );
+            set_dest(b, SOp::Val(dest), pushed);
         }
         InstrKind::CallBuiltin { name, args } => {
             let value = translate_builtin(b, block_id, name, args)?;
@@ -2957,6 +3494,29 @@ fn make_option(b: &mut Builder, block: BlockId, bad: SOp, payload: SOp) -> SOp {
     SOp::Val(obj)
 }
 
+fn cell_arg(b: &mut Builder, block: BlockId, args: &[Operand], i: usize) -> Result<SOp, Vec<Diag>> {
+    match args.get(i) {
+        Some(op) => b.cell_operand(block, op),
+        None => Ok(b.fresh_cell(block, SOp::Const(0))),
+    }
+}
+
+fn obj_arg(b: &mut Builder, block: BlockId, args: &[Operand], i: usize) -> SOp {
+    match args.get(i) {
+        Some(op) => b.agg_operand(block, op),
+        None => SOp::Const(0),
+    }
+}
+
+/// A stored element/value word: cloneable buffers clone,
+/// aggregates pass their pointer, f64 passes bits.
+fn word_arg(b: &mut Builder, block: BlockId, args: &[Operand], i: usize) -> Result<SOp, Vec<Diag>> {
+    match args.get(i) {
+        Some(op) => stored_word(b, block, op),
+        None => Ok(SOp::Const(0)),
+    }
+}
+
 fn translate_builtin(
     b: &mut Builder,
     block_id: BlockId,
@@ -2972,6 +3532,11 @@ fn translate_builtin(
     let emit_builtin = |b: &mut Builder, name: &'static str, sargs: Vec<SOp>| -> SOp {
         let dest = b.fresh();
         b.emit(block_id, Some(dest), SKind::Builtin { name, args: sargs });
+        SOp::Val(dest)
+    };
+    let emit_rt = |b: &mut Builder, name: &'static str, sargs: Vec<SOp>| -> SOp {
+        let dest = b.fresh();
+        b.emit(block_id, Some(dest), SKind::RtCall { name, args: sargs });
         SOp::Val(dest)
     };
     Ok(match name {
@@ -3008,6 +3573,22 @@ fn translate_builtin(
                 .first()
                 .map(|op| b.operand_ty(op))
                 .unwrap_or(IrType::Unit);
+            let is_string = is_string_type(&arg_ty);
+            if is_string {
+                let object = match args.first() {
+                    Some(op) => b.agg_operand(block_id, op),
+                    None => SOp::Const(0),
+                };
+                return Ok(emit_rt(
+                    b,
+                    "print_string",
+                    vec![
+                        object,
+                        SOp::Const(i64::from(newline)),
+                        SOp::Const(if stderr { 2 } else { 1 }),
+                    ],
+                ));
+            }
             if is_agg_type(&arg_ty) {
                 return Err(unsupported("printing an aggregate value"));
             }
@@ -3209,7 +3790,302 @@ fn translate_builtin(
         "math_nan" => SOp::Const(f64::NAN.to_bits() as i64),
         "math_pi" => SOp::Const(std::f64::consts::PI.to_bits() as i64),
         "math_e" => SOp::Const(std::f64::consts::E.to_bits() as i64),
-        "argc" | "forget" => SOp::Const(0),
+        "forget" => SOp::Const(0),
+        "argc" => emit_builtin(b, "argc", Vec::new()),
+        "tzcnt" | "popcnt" => {
+            let a = arg(b, 0);
+            let dest = b.fresh();
+            b.emit(
+                block_id,
+                Some(dest),
+                SKind::Unary {
+                    op: if name == "tzcnt" { "tzcnt" } else { "popcnt" },
+                    arg: a,
+                },
+            );
+            SOp::Val(dest)
+        }
+        "print_string" | "println_string" => {
+            let object = match args.first() {
+                Some(op) => b.agg_operand(block_id, op),
+                None => SOp::Const(0),
+            };
+            emit_rt(
+                b,
+                "print_string",
+                vec![
+                    object,
+                    SOp::Const(i64::from(name == "println_string")),
+                    SOp::Const(1),
+                ],
+            )
+        }
+        // ---- Vec / Map / String / Box / Cell buffers ----
+        // Runtime routines take the cell address for &mut
+        // shapes and the object pointer (or a cell holding
+        // it) for read shapes; see RUNTIME_ASM.
+        "vec_new" => emit_rt(b, "buf_new", vec![SOp::Const(TAG_VEC)]),
+        "map_new" => emit_rt(b, "buf_new", vec![SOp::Const(TAG_MAP)]),
+        "string_new" => emit_rt(b, "buf_new", vec![SOp::Const(TAG_STRING)]),
+        "box_new" => emit_rt(b, "box_make", vec![SOp::Const(0), SOp::Const(0)]),
+        "pin_box_new" => {
+            let a = arg(b, 0);
+            emit_rt(b, "box_make", vec![SOp::Const(1), a])
+        }
+        "cell_new" => {
+            let a = word_arg(b, block_id, args, 0)?;
+            emit_rt(b, "cell_make", vec![a])
+        }
+        "vec_init" | "vec_clear" | "vec_free" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            emit_rt(b, "buf_reset", vec![cell, SOp::Const(TAG_VEC)])
+        }
+        "map_init" | "map_clear" | "map_free" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            emit_rt(b, "buf_reset", vec![cell, SOp::Const(TAG_MAP)])
+        }
+        "string_init" | "string_clear" | "string_free" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            emit_rt(b, "buf_reset", vec![cell, SOp::Const(TAG_STRING)])
+        }
+        "box_free" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            emit_rt(b, "box_reset", vec![cell])
+        }
+        "vec_len" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "vec_len", vec![object])
+        }
+        "map_len" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "map_len", vec![object])
+        }
+        "string_len" | "str_len" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "string_len", vec![object])
+        }
+        "vec_push" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let value = word_arg(b, block_id, args, 1)?;
+            emit_rt(b, "vec_push", vec![cell, value])
+        }
+        "vec_push_ref" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let src = cell_arg(b, block_id, args, 1)?;
+            emit_rt(b, "vec_push_ref", vec![cell, src])
+        }
+        "vec_get" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let index = arg(b, 1);
+            emit_rt(
+                b,
+                "vec_get",
+                vec![
+                    object,
+                    index,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "vec_at" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let index = arg(b, 1);
+            emit_rt(b, "vec_at", vec![object, index])
+        }
+        "vec_set" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let index = arg(b, 1);
+            let value = word_arg(b, block_id, args, 2)?;
+            emit_rt(b, "vec_set", vec![cell, index, value])
+        }
+        "vec_pop" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            emit_rt(
+                b,
+                "vec_pop",
+                vec![
+                    cell,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "vec_get_ref" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let index = arg(b, 1);
+            let dst = cell_arg(b, block_id, args, 2)?;
+            emit_rt(b, "vec_get_ref", vec![cell, index, dst])
+        }
+        "vec_set_ref" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let index = arg(b, 1);
+            let src = cell_arg(b, block_id, args, 2)?;
+            emit_rt(b, "vec_set_ref", vec![cell, index, src])
+        }
+        "vec_pop_ref" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let dst = cell_arg(b, block_id, args, 1)?;
+            emit_rt(b, "vec_pop_ref", vec![cell, dst])
+        }
+        "vec_slice" | "vec_slice_mut" | "string_as_str" | "string_slice" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "clone_value", vec![object])
+        }
+        "map_get" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let key = arg(b, 1);
+            emit_rt(
+                b,
+                "map_get",
+                vec![
+                    object,
+                    key,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "map_contains" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let key = arg(b, 1);
+            emit_rt(b, "map_contains", vec![object, key])
+        }
+        "map_put" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let key = arg(b, 1);
+            let value = word_arg(b, block_id, args, 2)?;
+            emit_rt(b, "map_put", vec![cell, key, value])
+        }
+        "map_put_ref" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let key = arg(b, 1);
+            let src = cell_arg(b, block_id, args, 2)?;
+            emit_rt(b, "map_put_ref", vec![cell, key, src])
+        }
+        "map_remove" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let key = arg(b, 1);
+            emit_rt(b, "map_remove", vec![cell, key])
+        }
+        "map_get_ref" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let key = arg(b, 1);
+            let dst = cell_arg(b, block_id, args, 2)?;
+            emit_rt(b, "map_get_ref", vec![cell, key, dst])
+        }
+        "box_init" | "box_set" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let value = arg(b, 1);
+            emit_rt(
+                b,
+                "box_init",
+                vec![cell, value, SOp::Const(i64::from(name == "box_set"))],
+            )
+        }
+        "box_get" | "pin_box_get" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(
+                b,
+                "box_get",
+                vec![
+                    object,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "cell_get" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "cell_get", vec![object])
+        }
+        "cell_set" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let value = word_arg(b, block_id, args, 1)?;
+            emit_rt(b, "cell_set", vec![object, value])
+        }
+        "string_push_str" | "string_push" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let src = obj_arg(b, block_id, args, 1);
+            emit_rt(
+                b,
+                "string_push_str",
+                vec![cell, src, SOp::Const(i64::from(name == "string_push_str"))],
+            )
+        }
+        "string_push_byte" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let byte = arg(b, 1);
+            emit_rt(b, "string_push_byte", vec![cell, byte])
+        }
+        "string_push_char" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let cp = arg(b, 1);
+            emit_rt(b, "string_push_char", vec![cell, cp])
+        }
+        "string_byte" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let index = arg(b, 1);
+            emit_rt(
+                b,
+                "string_byte",
+                vec![
+                    object,
+                    index,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "string_byte_at" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let index = arg(b, 1);
+            emit_rt(b, "string_byte_at", vec![object, index])
+        }
+        "string_eq_str" => {
+            let a = obj_arg(b, block_id, args, 0);
+            let other = obj_arg(b, block_id, args, 1);
+            emit_rt(b, "string_eq", vec![a, other])
+        }
+        "string_pop_byte" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            emit_rt(
+                b,
+                "string_pop_byte",
+                vec![
+                    cell,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "string_truncate" => {
+            let cell = cell_arg(b, block_id, args, 0)?;
+            let n = arg(b, 1);
+            emit_rt(b, "string_truncate", vec![cell, n])
+        }
+        "string_char_count" | "str_char_count" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "string_char_count", vec![object])
+        }
+        "string_char_at" | "str_char_at" => {
+            let object = obj_arg(b, block_id, args, 0);
+            let index = arg(b, 1);
+            emit_rt(
+                b,
+                "string_char_at",
+                vec![
+                    object,
+                    index,
+                    SOp::Const(b.layouts.enum_header("Some")),
+                    SOp::Const(b.layouts.enum_header("None")),
+                ],
+            )
+        }
+        "string_utf8_valid" | "str_utf8_valid" => {
+            let object = obj_arg(b, block_id, args, 0);
+            emit_rt(b, "string_utf8_valid", vec![object])
+        }
         other => return Err(unsupported(&format!("builtin `{other}`"))),
     })
 }
@@ -3546,6 +4422,25 @@ fn simplify(f: &mut SFunction) -> bool {
                         _ => None,
                     }
                 }
+                SKind::SpecAffine {
+                    mul,
+                    add,
+                    arg,
+                    taken,
+                    invert,
+                } => match (resolve(*arg, &subst), resolve(*taken, &subst)) {
+                    (SOp::Const(a), SOp::Const(t)) => {
+                        let arm_taken = (t != 0) != *invert;
+                        match a.checked_mul(*mul).and_then(|v| v.checked_add(*add)) {
+                            Some(v) => Some(SOp::Const(v)),
+                            None if !arm_taken => {
+                                Some(SOp::Const(a.wrapping_mul(*mul).wrapping_add(*add)))
+                            }
+                            None => None,
+                        }
+                    }
+                    _ => None,
+                },
                 SKind::FBinary { op, lhs, rhs } => {
                     match (resolve(*lhs, &subst), resolve(*rhs, &subst)) {
                         (SOp::Const(a), SOp::Const(b)) => {
@@ -5121,7 +6016,22 @@ fn elide_checked_overflow(f: &mut SFunction) -> bool {
 /// is reachable solely through the wrapper's non-exit edge,
 /// so dropping its entry test is sound; the wrapper's tail
 /// jump keeps stack depth and alignment identical.
-fn shrink_wrap_leaf_exits(functions: &mut Vec<SFunction>) {
+/// A shrink-wrapped leaf exit, recorded so call sites can
+/// test the leaf condition inline (see
+/// [`inline_leaf_exits`]).
+struct LeafExit {
+    wrapper: usize,
+    body: usize,
+    op: &'static str,
+    lhs: SOp,
+    rhs: SOp,
+    leaf_is_then: bool,
+    leaf_value: SOp,
+    params: Vec<ValId>,
+}
+
+fn shrink_wrap_leaf_exits(functions: &mut Vec<SFunction>) -> Vec<LeafExit> {
+    let mut exits = Vec::new();
     let original = functions.len();
     for idx in 0..original {
         let f = &functions[idx];
@@ -5280,6 +6190,16 @@ fn shrink_wrap_leaf_exits(functions: &mut Vec<SFunction>) {
             next_val: fresh_base + 2,
         };
         functions.push(wrapper);
+        exits.push(LeafExit {
+            wrapper: wrapper_idx,
+            body: idx,
+            op,
+            lhs,
+            rhs,
+            leaf_is_then,
+            leaf_value,
+            params: params.clone(),
+        });
         // Retarget every pre-existing call site (recursive
         // ones in the body included) to the wrapper. The
         // wrapper's own tail call keeps pointing at the body.
@@ -5298,6 +6218,251 @@ fn shrink_wrap_leaf_exits(functions: &mut Vec<SFunction>) {
             }
         }
     }
+    exits
+}
+
+/// Inline the leaf test at call sites of a shrink-wrapped
+/// function: `call f(arg)` becomes
+/// `if leaf_cond(arg) { leaf_value(arg) } else { call
+/// f$body(arg) }` joined by a phi. In a recursion tree
+/// most calls are leaves (fib: about half of all calls),
+/// and a leaf then costs one compare and a predicted
+/// branch instead of call + wrapper compare + return.
+/// Internal calls pay the same compare the wrapper would
+/// have done, plus the branch, and call the body
+/// directly. Tail calls keep the wrapper jump. The
+/// transform is semantics-exact: the leaf value and the
+/// body are the wrapper's own two arms, with call
+/// arguments substituted for parameters.
+fn inline_leaf_exits(functions: &mut [SFunction], exits: &[LeafExit]) -> bool {
+    let mut changed_any = false;
+    for _ in 0..1024 {
+        let mut site: Option<(usize, BlockId, usize, usize)> = None;
+        'search: for (caller_idx, caller) in functions.iter().enumerate() {
+            for block in &caller.blocks {
+                for (pos, instr) in block.instrs.iter().enumerate() {
+                    let SKind::Call {
+                        func: callee,
+                        args,
+                        tail,
+                    } = &instr.kind
+                    else {
+                        continue;
+                    };
+                    if *tail {
+                        continue;
+                    }
+                    let Some(exit_idx) = exits
+                        .iter()
+                        .position(|e| e.wrapper == *callee && e.params.len() == args.len())
+                    else {
+                        continue;
+                    };
+                    site = Some((caller_idx, block.id, pos, exit_idx));
+                    break 'search;
+                }
+            }
+        }
+        let Some((caller_idx, block_id, pos, exit_idx)) = site else {
+            break;
+        };
+        let exit = &exits[exit_idx];
+        let (call_dest, call_args) = {
+            let block = functions[caller_idx].block(block_id);
+            match &block.instrs[pos].kind {
+                SKind::Call { args, .. } => (block.instrs[pos].dest, args.clone()),
+                _ => unreachable!(),
+            }
+        };
+        let subst = |op: SOp| -> SOp {
+            match op {
+                SOp::Val(v) => exit
+                    .params
+                    .iter()
+                    .position(|p| *p == v)
+                    .map(|i| call_args[i])
+                    .unwrap_or(op),
+                SOp::Const(_) => op,
+            }
+        };
+        let cmp_lhs = subst(exit.lhs);
+        let cmp_rhs = subst(exit.rhs);
+        let leaf_value = subst(exit.leaf_value);
+        let body_idx = exit.body;
+        let leaf_is_then = exit.leaf_is_then;
+        let op = exit.op;
+        let caller = &mut functions[caller_idx];
+        let call_block = caller.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        let join_id = call_block + 1;
+        let cond_dest = caller.fresh_val();
+        let inner_dest = caller.fresh_val();
+        let (tail_instrs, original_term) = {
+            let block = caller.block_mut(block_id);
+            let tail: Vec<SInstr> = block.instrs.drain(pos..).skip(1).collect();
+            block.instrs.push(SInstr {
+                dest: Some(cond_dest),
+                kind: SKind::Binary {
+                    op,
+                    lhs: cmp_lhs,
+                    rhs: cmp_rhs,
+                },
+            });
+            let term = std::mem::replace(
+                &mut block.term,
+                STerm::Branch {
+                    cond: SOp::Val(cond_dest),
+                    then_block: if leaf_is_then { join_id } else { call_block },
+                    else_block: if leaf_is_then { call_block } else { join_id },
+                },
+            );
+            (tail, term)
+        };
+        let successors = original_term.successors();
+        let mut join_instrs: Vec<SInstr> = Vec::new();
+        if let Some(dest) = call_dest {
+            join_instrs.push(SInstr {
+                dest: Some(dest),
+                kind: SKind::Phi(vec![
+                    (block_id, leaf_value),
+                    (call_block, SOp::Val(inner_dest)),
+                ]),
+            });
+        }
+        join_instrs.extend(tail_instrs);
+        caller.blocks.push(SBlock {
+            id: call_block,
+            instrs: vec![SInstr {
+                dest: Some(inner_dest),
+                kind: SKind::Call {
+                    func: body_idx,
+                    args: call_args,
+                    tail: false,
+                },
+            }],
+            term: STerm::Goto(join_id),
+        });
+        caller.blocks.push(SBlock {
+            id: join_id,
+            instrs: join_instrs,
+            term: original_term,
+        });
+        for succ in successors {
+            if caller.blocks.iter().any(|b| b.id == succ) {
+                for instr in &mut caller.block_mut(succ).instrs {
+                    if let SKind::Phi(edges) = &mut instr.kind {
+                        for edge in edges.iter_mut() {
+                            if edge.0 == block_id {
+                                edge.0 = join_id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        changed_any = true;
+    }
+    changed_any
+}
+
+/// Fuse an adjacent speculated checked `mul * x` then
+/// checked `+ add` (same taken test, intermediate used
+/// once, mul in {1,3,5,9}, imm32 add) into one
+/// `SpecAffine`. This is the collatz odd arm `3 * x + 1`:
+/// two scratch checks and two `lea`s become one scratch
+/// check and one `lea`.
+fn fuse_spec_affine(f: &mut SFunction) -> bool {
+    let mut uses: HashMap<ValId, usize> = HashMap::new();
+    for block in &f.blocks {
+        for instr in &block.instrs {
+            for op in instr.kind.operands() {
+                if let SOp::Val(v) = op {
+                    *uses.entry(v).or_insert(0) += 1;
+                }
+            }
+        }
+        for op in block.term.operands() {
+            if let SOp::Val(v) = op {
+                *uses.entry(v).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut changed = false;
+    for block in &mut f.blocks {
+        let mut out: Vec<SInstr> = Vec::with_capacity(block.instrs.len());
+        let mut i = 0;
+        while i < block.instrs.len() {
+            let fused = if i + 1 < block.instrs.len() {
+                let a = &block.instrs[i];
+                let b = &block.instrs[i + 1];
+                match (&a.kind, a.dest, &b.kind) {
+                    (
+                        SKind::SpecChecked {
+                            op: "*",
+                            lhs,
+                            rhs,
+                            taken,
+                            invert,
+                        },
+                        Some(mid),
+                        SKind::SpecChecked {
+                            op: "+",
+                            lhs: blhs,
+                            rhs: brhs,
+                            taken: btaken,
+                            invert: binvert,
+                        },
+                    ) if taken == btaken
+                        && invert == binvert
+                        && uses.get(&mid).copied().unwrap_or(0) == 1 =>
+                    {
+                        let mul_arg = match (lhs, rhs) {
+                            (arg, SOp::Const(m)) => Some((*m, *arg)),
+                            (SOp::Const(m), arg) => Some((*m, *arg)),
+                            _ => None,
+                        };
+                        let add = match (blhs, brhs) {
+                            (SOp::Val(v), SOp::Const(c)) if *v == mid => Some(*c),
+                            (SOp::Const(c), SOp::Val(v)) if *v == mid => Some(*c),
+                            _ => None,
+                        };
+                        match (mul_arg, add) {
+                            (Some((mul, arg)), Some(add))
+                                if matches!(mul, 1 | 3 | 5 | 9) && i32::try_from(add).is_ok() =>
+                            {
+                                Some(SInstr {
+                                    dest: b.dest,
+                                    kind: SKind::SpecAffine {
+                                        mul,
+                                        add,
+                                        arg,
+                                        taken: *taken,
+                                        invert: *invert,
+                                    },
+                                })
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            match fused {
+                Some(instr) => {
+                    out.push(instr);
+                    i += 2;
+                    changed = true;
+                }
+                None => {
+                    out.push(block.instrs[i].clone());
+                    i += 1;
+                }
+            }
+        }
+        block.instrs = out;
+    }
+    changed
 }
 
 fn optimize_function(f: &mut SFunction) {
@@ -5307,6 +6472,7 @@ fn optimize_function(f: &mut SFunction) {
         changed |= gvn(f);
         changed |= elide_checked_overflow(f);
         changed |= if_convert(f);
+        changed |= fuse_spec_affine(f);
         changed |= cleanup_cfg(f);
         changed |= dce(f);
         if !changed {
@@ -5522,6 +6688,7 @@ fn allocate(f: &SFunction) -> Allocation {
                 ends.entry(dest).or_insert(p);
                 match &instr.kind {
                     SKind::Call { .. }
+                    | SKind::CallIndirect { .. }
                     | SKind::Builtin { .. }
                     | SKind::RtCall { .. }
                     | SKind::CastF64I64(_) => {
@@ -5553,6 +6720,7 @@ fn allocate(f: &SFunction) -> Allocation {
             match &instr.kind {
                 SKind::Call { tail: true, .. } => {}
                 SKind::Call { .. }
+                | SKind::CallIndirect { .. }
                 | SKind::PrintStr { .. }
                 | SKind::RtCall { .. }
                 | SKind::CastF64I64(_) => call_positions.push(p),
@@ -5569,7 +6737,10 @@ fn allocate(f: &SFunction) -> Allocation {
                 }
                 _ => {}
             }
-            if let SKind::Call { args, .. } | SKind::RtCall { args, .. } = &instr.kind {
+            if let SKind::Call { args, .. }
+            | SKind::RtCall { args, .. }
+            | SKind::CallIndirect { args, .. } = &instr.kind
+            {
                 for (i, arg) in args.iter().enumerate() {
                     if i < 6 {
                         if let SOp::Val(v) = arg {
@@ -5592,6 +6763,9 @@ fn allocate(f: &SFunction) -> Allocation {
                 // must extend past the dest definition or the
                 // allocator could reuse its register for dest.
                 if let SKind::SpecChecked {
+                    taken: SOp::Val(v), ..
+                }
+                | SKind::SpecAffine {
                     taken: SOp::Val(v), ..
                 } = &instr.kind
                 {
@@ -5654,6 +6828,9 @@ fn allocate(f: &SFunction) -> Allocation {
                     }
                     SKind::SpecChecked {
                         lhs: SOp::Val(v), ..
+                    }
+                    | SKind::SpecAffine {
+                        arg: SOp::Val(v), ..
                     } => {
                         prefer_val.insert(dest, *v);
                     }
@@ -5942,6 +7119,8 @@ struct Codegen<'a> {
     /// Edge blocks for phi moves on critical edges.
     edge_blocks: HashMap<(BlockId, BlockId), String>,
     trap_messages: Vec<String>,
+    /// String literal objects referenced by this function.
+    str_lits: Vec<String>,
     /// Values proven >= 0 (sign-correction elision in div/mod).
     nonneg: HashSet<ValId>,
     /// True when the frame needs rbp (spills/cells/stack args).
@@ -6450,6 +7629,60 @@ impl<'a> Codegen<'a> {
         self.store_reg(work, &dest_loc);
     }
 
+    /// Fused speculated checked `mul * arg + add` for
+    /// mul in {1, 3, 5, 9} and an imm32 add (the fusion
+    /// pass only produces that shape): the result is one
+    /// flag-preserving `lea` computed before the side-exit
+    /// branches, the overflow check runs on a scratch copy
+    /// (imul, then add). Hot path: mov, imul, lea, jo
+    /// (never taken), add, jno.
+    fn emit_spec_affine(
+        &mut self,
+        dest: Option<ValId>,
+        mul: i64,
+        add: i64,
+        arg: SOp,
+        taken: SOp,
+        invert: bool,
+    ) {
+        let Some(dest_loc) = dest.map(|d| self.loc_of(d)) else {
+            return;
+        };
+        let work: &'static str = match &dest_loc {
+            Loc::Reg(r) => r,
+            _ => "r10",
+        };
+        self.load_op(arg, work);
+        let done = self.fresh_label("affdone");
+        let side = self.fresh_label("affside");
+        if work != "r11" {
+            self.line(&format!("mov %{work}, %r11"));
+        }
+        self.line(&format!("imul ${mul}, %r11"));
+        if mul == 1 {
+            self.line(&format!("lea {add}(%{work}), %{work}"));
+        } else {
+            self.line(&format!("lea {add}(%{work},%{work},{}), %{work}", mul - 1));
+        }
+        self.line(&format!("jo {side}"));
+        if add != 0 {
+            self.line(&format!("add ${add}, %r11"));
+            self.line(&format!("jno {done}"));
+        } else {
+            self.line(&format!("jmp {done}"));
+        }
+        self.label(&side);
+        self.emit_cmp(taken, SOp::Const(0));
+        if invert {
+            self.line(&format!("jne {done}"));
+        } else {
+            self.line(&format!("je {done}"));
+        }
+        self.line("jmp .Lpr_trap_overflow");
+        self.label(&done);
+        self.store_reg(work, &dest_loc);
+    }
+
     fn emit_shift(&mut self, dest_loc: Option<Loc>, op: &str, lhs: SOp, rhs: SOp) {
         let Some(dest_loc) = dest_loc else { return };
         let wrapping = op.starts_with('w');
@@ -6682,6 +7915,15 @@ impl<'a> Codegen<'a> {
             } => {
                 self.emit_spec_checked(instr.dest, op, *lhs, *rhs, *taken, *invert);
             }
+            SKind::SpecAffine {
+                mul,
+                add,
+                arg,
+                taken,
+                invert,
+            } => {
+                self.emit_spec_affine(instr.dest, *mul, *add, *arg, *taken, *invert);
+            }
             SKind::Unary { op, arg } => {
                 if let Some(dest_loc) = dest_loc {
                     let work: &'static str = match &dest_loc {
@@ -6697,6 +7939,19 @@ impl<'a> Codegen<'a> {
                         "w-" | "s-" => {
                             self.load_op(*arg, work);
                             self.line(&format!("neg %{work}"));
+                        }
+                        "tzcnt" => {
+                            self.load_op(*arg, "r11");
+                            self.line(&format!("bsf %r11, %{work}"));
+                            self.line("test %r11, %r11");
+                            let done = self.fresh_label("tzcnt");
+                            self.line(&format!("jne {done}"));
+                            self.line(&format!("mov $64, %{work}"));
+                            self.label(&done);
+                        }
+                        "popcnt" => {
+                            self.load_op(*arg, "r11");
+                            self.line(&format!("popcnt %r11, %{work}"));
                         }
                         _ => {
                             // Logical not on a 0/1 bool.
@@ -7088,7 +8343,20 @@ impl<'a> Codegen<'a> {
                     self.line("mov (%r10), %r11");
                     self.line("shr $60, %r11");
                     self.line("cmp $1, %r11");
+                    let array = self.fresh_label("idxarray");
+                    self.line(&format!("je {array}"));
+                    // Vec buffer object: len word 1, data word 3.
+                    self.line("cmp $6, %r11");
                     self.line("jne .Lpr_trap_index");
+                    self.line("mov 8(%r10), %r11");
+                    self.line("cmp %r11, (%rsp)");
+                    self.line("jae .Lpr_trap_index");
+                    self.line("pop %r11");
+                    self.line("mov 24(%r10), %r10");
+                    self.line("lea (%r10,%r11,8), %r10");
+                    let done = self.fresh_label("idxdone");
+                    self.line(&format!("jmp {done}"));
+                    self.label(&array);
                     self.line("mov (%r10), %r11");
                     self.line("shl $4, %r11");
                     self.line("shr $4, %r11");
@@ -7096,6 +8364,7 @@ impl<'a> Codegen<'a> {
                     self.line("jae .Lpr_trap_index");
                     self.line("pop %r11");
                     self.line("lea 8(%r10,%r11,8), %r10");
+                    self.label(&done);
                     self.store_reg("r10", &dest_loc);
                 }
             }
@@ -7104,11 +8373,44 @@ impl<'a> Codegen<'a> {
                     let bad = self.fresh_label("len0");
                     let done = self.fresh_label("lendone");
                     self.load_op(*value, "r10");
-                    self.emit_arena_guard(&bad);
+                    // Static string literals are not in the
+                    // arena, so guard on a plausible pointer
+                    // instead of the arena range.
+                    self.line("cmp $65536, %r10");
+                    self.line(&format!("jb {bad}"));
                     self.line("mov (%r10), %r11");
                     self.line("shr $60, %r11");
                     self.line("cmp $1, %r11");
+                    let array = self.fresh_label("lenarray");
+                    self.line(&format!("je {array}"));
+                    // Vec/String buffer objects carry len in
+                    // word 1 (IR Len is 0 for Map/Box).
+                    self.line("cmp $6, %r11");
+                    let buf = self.fresh_label("lenbuf");
+                    self.line(&format!("je {buf}"));
+                    self.line("cmp $8, %r11");
+                    self.line(&format!("je {buf}"));
+                    // A reference word may be a cell holding
+                    // the object (e.g. &str argument cell):
+                    // deref once and retry the tag checks.
+                    let deref = self.fresh_label("lenderef");
+                    self.line(&format!("jmp {deref}"));
+                    self.label(&deref);
+                    self.line("mov (%r10), %r10");
+                    self.line("cmp $65536, %r10");
+                    self.line(&format!("jb {bad}"));
+                    self.line("mov (%r10), %r11");
+                    self.line("shr $60, %r11");
+                    self.line("cmp $1, %r11");
+                    self.line(&format!("je {array}"));
+                    self.line("cmp $6, %r11");
+                    self.line(&format!("je {buf}"));
+                    self.line("cmp $8, %r11");
                     self.line(&format!("jne {bad}"));
+                    self.label(&buf);
+                    self.line("mov 8(%r10), %r10");
+                    self.line(&format!("jmp {done}"));
+                    self.label(&array);
                     self.line("mov (%r10), %r10");
                     self.line("shl $4, %r10");
                     self.line("shr $4, %r10");
@@ -7206,6 +8508,79 @@ impl<'a> Codegen<'a> {
                     self.store_reg("rax", &dest_loc);
                 }
             }
+            SKind::StrLit(text) => {
+                if let Some(dest_loc) = dest_loc {
+                    let idx = match self.str_lits.iter().position(|t| t == text) {
+                        Some(i) => i,
+                        None => {
+                            self.str_lits.push(text.clone());
+                            self.str_lits.len() - 1
+                        }
+                    };
+                    match &dest_loc {
+                        Loc::Reg(r) => {
+                            let r = *r;
+                            self.line(&format!("lea .Lpr_strlit_{idx}(%rip), %{r}"));
+                        }
+                        Loc::Mem(_) => {
+                            self.line(&format!("lea .Lpr_strlit_{idx}(%rip), %r10"));
+                            self.store_reg("r10", &dest_loc);
+                        }
+                        Loc::Spill(_) => unreachable!(),
+                    }
+                }
+            }
+            SKind::CallIndirect {
+                callee,
+                args,
+                candidates,
+            } => {
+                // Dispatch on the closure header. The callee
+                // pointer is saved across the argument moves
+                // (which may clobber its register) with a
+                // double push to keep call alignment.
+                let done = self.fresh_label("inddone");
+                self.load_op(*callee, "r10");
+                self.line("cmp $65536, %r10");
+                self.line("jb .Lpr_trap_call");
+                self.line("mov (%r10), %r11");
+                self.line("shr $60, %r11");
+                self.line("cmp $5, %r11");
+                self.line("jne .Lpr_trap_call");
+                self.line("mov (%r10), %r11");
+                self.line("shl $4, %r11");
+                self.line("shr $4, %r11");
+                let mut targets = Vec::new();
+                for (func, captures) in candidates {
+                    let label = self.fresh_label("indtarget");
+                    self.line(&format!("cmp ${func}, %r11"));
+                    self.line(&format!("je {label}"));
+                    targets.push((label, *func, *captures));
+                }
+                self.line("jmp .Lpr_trap_call");
+                for (label, func, captures) in targets {
+                    self.label(&label);
+                    self.line("push %r10");
+                    self.line("push %r10");
+                    let mut moves: Vec<(Loc, SOp)> = Vec::new();
+                    for (i, arg) in args.iter().enumerate() {
+                        moves.push((Loc::Reg(ARG_REGS[i]), *arg));
+                    }
+                    self.parallel_copy(moves);
+                    self.line("pop %r11");
+                    self.line("pop %r11");
+                    for j in 0..captures {
+                        let reg = ARG_REGS[args.len() + j as usize];
+                        self.line(&format!("mov {}(%r11), %{reg}", 8 * (j + 1)));
+                    }
+                    self.line(&format!("call pr_fn_{func}"));
+                    self.line(&format!("jmp {done}"));
+                }
+                self.label(&done);
+                if let Some(dest_loc) = dest_loc {
+                    self.store_reg("rax", &dest_loc);
+                }
+            }
             SKind::Call { func, args, tail } => {
                 let mut moves: Vec<(Loc, SOp)> = Vec::new();
                 for (i, arg) in args.iter().enumerate() {
@@ -7284,6 +8659,13 @@ impl<'a> Codegen<'a> {
                     "panic" => {
                         self.load_op(arg, "rdi");
                         self.line("call pr_rt_panic");
+                    }
+                    "argc" => {
+                        self.line("mov pr_argc(%rip), %rax");
+                        if let Some(dest_loc) = dest_loc {
+                            self.store_reg("rax", &dest_loc);
+                        }
+                        return;
                     }
                     _ => {}
                 }
@@ -7810,6 +9192,9 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
                     SKind::SpecChecked { op, lhs, rhs, .. } => {
                         matches!(*op, "+" | "*") && op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set)
                     }
+                    SKind::SpecAffine { mul, add, arg, .. } => {
+                        *mul >= 0 && *add >= 0 && op_nonneg(*arg, &set)
+                    }
                     SKind::Builtin { .. } | SKind::PrintStr { .. } => true,
                     SKind::Select { then, els, .. } => {
                         op_nonneg(*then, &set) && op_nonneg(*els, &set)
@@ -8052,7 +9437,12 @@ fn strength_reduce_divmod(f: &mut SFunction) {
     }
 }
 
-fn codegen_function(f: &SFunction, fn_idx: usize, trap_messages: &mut Vec<String>) -> String {
+fn codegen_function(
+    f: &SFunction,
+    fn_idx: usize,
+    trap_messages: &mut Vec<String>,
+    str_lits: &mut Vec<String>,
+) -> String {
     let alloc = allocate(f);
     let k = alloc.used_callee.len() as i64;
     let spill_base = -8 * k - 8;
@@ -8134,12 +9524,14 @@ fn codegen_function(f: &SFunction, fn_idx: usize, trap_messages: &mut Vec<String
         defs,
         edge_blocks: HashMap::new(),
         trap_messages: std::mem::take(trap_messages),
+        str_lits: std::mem::take(str_lits),
         nonneg,
         use_frame,
         next_label: 0,
     };
     cg.emit_function();
     *trap_messages = cg.trap_messages;
+    *str_lits = cg.str_lits;
     cg.out
 }
 
@@ -8148,6 +9540,8 @@ const RUNTIME_ASM: &str = r#"
     .globl _start
 _start:
     xor %rbp, %rbp
+    mov (%rsp), %rax
+    mov %rax, pr_argc(%rip)
     # Bump arena for aggregate objects: 4 GiB virtual,
     # MAP_NORESERVE so untouched pages cost nothing. Bump
     # allocation never reuses memory, so fresh objects are
@@ -8250,7 +9644,26 @@ pr_rt_snapshot:
     mov (%rbx), %rax
     shr $60, %rax
     cmp $1, %rax
+    je .Lpr_snapshot_array
+    cmp $6, %rax
     jne .Lpr_trap_snapshot
+    # Vec object: snapshot into a fixed array object.
+    mov 8(%rbx), %r12
+    lea 8(,%r12,8), %rdi
+    call pr_rt_alloc
+    movabs $1152921504606846976, %rcx
+    or %r12, %rcx
+    mov %rcx, (%rax)
+    xor %rcx, %rcx
+    mov 24(%rbx), %rdx
+.Lpr_snapshot_vec_loop:
+    cmp %r12, %rcx
+    jae .Lpr_snapshot_done
+    mov (%rdx,%rcx,8), %rsi
+    mov %rsi, 8(%rax,%rcx,8)
+    inc %rcx
+    jmp .Lpr_snapshot_vec_loop
+.Lpr_snapshot_array:
     mov (%rbx), %r12
     shl $4, %r12
     shr $4, %r12
@@ -8263,6 +9676,7 @@ pr_rt_snapshot:
     inc %rcx
     cmp %r12, %rcx
     jbe .Lpr_snapshot_loop
+.Lpr_snapshot_done:
     pop %r12
     pop %rbx
     ret
@@ -8333,6 +9747,1636 @@ pr_rt_array_repeat:
     inc %r13
     jmp .Lpr_repeat_loop
 .Lpr_repeat_done:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# ---- Buffer objects: Vec/Map/String [tag,len,cap,data],
+# Box [tag,has,value], Cell [tag,value], closure [tag|idx,..]
+# Tags in header top 4 bits: vec 6, map 7, string 8, box 9,
+# cell 10, closure 5, array 1. Runtime routines preserve
+# rbx/r12-r15 and return in rax.
+
+# pr_rt_deref_obj(rdi=ptr, rsi=tag) -> rax=obj or 0.
+# Accepts the object itself or a cell holding it.
+pr_rt_deref_obj:
+    cmp $65536, %rdi
+    jb .Lpr_deref_none
+    mov (%rdi), %rax
+    shr $60, %rax
+    cmp %rsi, %rax
+    je .Lpr_deref_self
+    mov (%rdi), %rax
+    cmp $65536, %rax
+    jb .Lpr_deref_none
+    mov (%rax), %rcx
+    shr $60, %rcx
+    cmp %rsi, %rcx
+    jne .Lpr_deref_none
+    ret
+.Lpr_deref_self:
+    mov %rdi, %rax
+    ret
+.Lpr_deref_none:
+    xor %rax, %rax
+    ret
+
+# pr_rt_deref_vec(rdi=ptr) -> rax=vec/array obj or 0.
+# A Vec value is an Array in the interpreter, so both the
+# growable vec object (tag 6) and a fixed array (tag 1)
+# are accepted, directly or through a cell.
+pr_rt_deref_vec:
+    cmp $65536, %rdi
+    jb .Lpr_deref_none
+    mov (%rdi), %rax
+    shr $60, %rax
+    cmp $6, %rax
+    je .Lpr_deref_self
+    cmp $1, %rax
+    je .Lpr_deref_self
+    mov (%rdi), %rax
+    cmp $65536, %rax
+    jb .Lpr_deref_none
+    mov (%rax), %rcx
+    shr $60, %rcx
+    cmp $6, %rcx
+    je .Lpr_deref_ret
+    cmp $1, %rcx
+    je .Lpr_deref_ret
+    xor %rax, %rax
+.Lpr_deref_ret:
+    ret
+
+# pr_rt_cell_obj(rdi=cell, rsi=tag) -> rax=obj or 0.
+# Only the cell content counts: a by-value object argument
+# is a no-op mutation in the interpreter.
+pr_rt_cell_obj:
+    cmp $65536, %rdi
+    jb .Lpr_deref_none
+    mov (%rdi), %rax
+    cmp $65536, %rax
+    jb .Lpr_deref_none
+    mov (%rax), %rcx
+    shr $60, %rcx
+    cmp %rsi, %rcx
+    jne .Lpr_deref_none
+    ret
+
+# pr_rt_grow(rdi=obj, rsi=needed, rdx=elem_bytes) -> rax=obj
+pr_rt_grow:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rdi, %rbx
+    mov %rsi, %r12
+    mov %rdx, %r13
+    cmp 16(%rbx), %r12
+    jbe .Lpr_grow_done
+    mov 16(%rbx), %r14
+    add %r14, %r14
+    cmp $8, %r14
+    jae 1f
+    mov $8, %r14
+1:
+    cmp %r12, %r14
+    jae 2f
+    mov %r12, %r14
+2:
+    mov %r14, %rdi
+    imul %r13, %rdi
+    call pr_rt_alloc
+    mov 8(%rbx), %rcx
+    imul %r13, %rcx
+    mov 24(%rbx), %rsi
+    mov %rax, %rdi
+    push %rax
+    rep movsb
+    pop %rax
+    mov %rax, 24(%rbx)
+    mov %r14, 16(%rbx)
+.Lpr_grow_done:
+    mov %rbx, %rax
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_buf_new(rdi=tag) -> rax=empty buffer object
+pr_rt_buf_new:
+    push %rbx
+    mov %rdi, %rbx
+    mov $32, %rdi
+    call pr_rt_alloc
+    mov %rbx, (%rax)
+    pop %rbx
+    ret
+
+# pr_rt_buf_reset(rdi=cell, rsi=tag) -> rax=0
+pr_rt_buf_reset:
+    push %rbx
+    push %r12
+    mov %rdi, %rbx
+    mov %rsi, %r12
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_reset_new
+    movq $0, 8(%rax)
+    jmp .Lpr_reset_done
+.Lpr_reset_new:
+    cmp $65536, %rbx
+    jb .Lpr_reset_done
+    mov %r12, %rdi
+    call pr_rt_buf_new
+    mov %rax, (%rbx)
+.Lpr_reset_done:
+    xor %rax, %rax
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_box_make(rdi=has, rsi=value) -> rax=box object
+pr_rt_box_make:
+    push %rbx
+    push %r12
+    mov %rdi, %rbx
+    mov %rsi, %r12
+    mov $24, %rdi
+    call pr_rt_alloc
+    movabs $10376293541461622784, %rcx
+    mov %rcx, (%rax)
+    mov %rbx, 8(%rax)
+    mov %r12, 16(%rax)
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_box_reset(rdi=cell) -> rax=0
+pr_rt_box_reset:
+    push %rbx
+    mov %rdi, %rbx
+    mov $9, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_box_reset_new
+    movq $0, 8(%rax)
+    jmp .Lpr_box_reset_done
+.Lpr_box_reset_new:
+    cmp $65536, %rbx
+    jb .Lpr_box_reset_done
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    call pr_rt_box_make
+    mov %rax, (%rbx)
+.Lpr_box_reset_done:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# pr_rt_cell_make(rdi=value) -> rax=cell object
+pr_rt_cell_make:
+    push %rbx
+    mov %rdi, %rbx
+    mov $16, %rdi
+    call pr_rt_alloc
+    movabs $11529215046068469760, %rcx
+    mov %rcx, (%rax)
+    mov %rbx, 8(%rax)
+    pop %rbx
+    ret
+
+# pr_rt_clone_value(rdi=obj) -> rax=obj or snapshot clone
+# for Vec/Map/String/Box; everything else passes through.
+pr_rt_clone_value:
+    cmp $65536, %rdi
+    jb .Lpr_clone_self
+    mov (%rdi), %rax
+    shr $60, %rax
+    cmp $6, %rax
+    je .Lpr_clone_buf
+    cmp $7, %rax
+    je .Lpr_clone_buf
+    cmp $8, %rax
+    je .Lpr_clone_buf
+    cmp $9, %rax
+    je .Lpr_clone_box
+.Lpr_clone_self:
+    mov %rdi, %rax
+    ret
+.Lpr_clone_box:
+    push %rbx
+    push %r12
+    mov %rdi, %rbx
+    mov $24, %rdi
+    call pr_rt_alloc
+    mov %rax, %r12
+    mov (%rbx), %rcx
+    mov %rcx, (%r12)
+    mov 8(%rbx), %rcx
+    mov %rcx, 8(%r12)
+    mov 16(%rbx), %rcx
+    mov %rcx, 16(%r12)
+    mov %r12, %rax
+    pop %r12
+    pop %rbx
+    ret
+.Lpr_clone_buf:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rdi, %rbx
+    mov $32, %rdi
+    call pr_rt_alloc
+    mov %rax, %r12
+    mov (%rbx), %rcx
+    mov %rcx, (%r12)
+    mov 8(%rbx), %rcx
+    mov %rcx, 8(%r12)
+    mov %rcx, 16(%r12)
+    # elem bytes by tag: vec 8, map 16, string 1
+    mov (%rbx), %rax
+    shr $60, %rax
+    mov $1, %r13
+    cmp $8, %rax
+    je .Lpr_clone_alloc
+    mov $8, %r13
+    cmp $6, %rax
+    je .Lpr_clone_alloc
+    mov $16, %r13
+.Lpr_clone_alloc:
+    mov 8(%rbx), %rdi
+    cmp $1, %rdi
+    jae 1f
+    mov $1, %rdi
+1:
+    imul %r13, %rdi
+    call pr_rt_alloc
+    mov %rax, 24(%r12)
+    mov 8(%rbx), %rcx
+    imul %r13, %rcx
+    mov 24(%rbx), %rsi
+    mov %rax, %rdi
+    rep movsb
+    mov %r12, %rax
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_option(rdi=found, rsi=payload, rdx=some, rcx=none)
+pr_rt_option:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rdi, %rbx
+    mov %rsi, %r12
+    mov %rcx, %r13
+    test %rbx, %rbx
+    cmovne %rdx, %r13
+    mov $16, %rdi
+    call pr_rt_alloc
+    mov %r13, (%rax)
+    test %rbx, %rbx
+    jne 1f
+    xor %r12, %r12
+1:
+    mov %r12, 8(%rax)
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_len(rdi=obj-or-cell) -> rax
+pr_rt_vec_len:
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_ret_zero
+    mov (%rax), %rcx
+    shr $60, %rcx
+    cmp $1, %rcx
+    je .Lpr_vec_len_array
+    mov 8(%rax), %rax
+    ret
+.Lpr_vec_len_array:
+    mov (%rax), %rax
+    shl $4, %rax
+    shr $4, %rax
+    ret
+.Lpr_ret_zero:
+    xor %rax, %rax
+    ret
+
+# pr_rt_vec_elem(rdi=obj, rsi=index) -> rax=payload or trap
+# Caller bounds-checks; obj is vec (tag 6) or array (tag 1).
+pr_rt_vec_elem:
+    mov (%rdi), %rax
+    shr $60, %rax
+    cmp $1, %rax
+    je .Lpr_elem_array
+    mov 24(%rdi), %rax
+    mov (%rax,%rsi,8), %rax
+    ret
+.Lpr_elem_array:
+    mov 8(%rdi,%rsi,8), %rax
+    ret
+
+# pr_rt_vec_get(rdi=obj, rsi=index, rdx=some, rcx=none)
+pr_rt_vec_get:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rsi, %rbx
+    mov %rdx, %r13
+    mov %rcx, %r14
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_trap_vec
+    mov %rax, %r12
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    cmp %rax, %rbx
+    jae .Lpr_vec_get_none
+    mov %r12, %rdi
+    mov %rbx, %rsi
+    call pr_rt_vec_elem
+    mov %rax, %rdi
+    call pr_rt_clone_value
+    mov %rax, %rsi
+    mov $1, %rdi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+    jmp .Lpr_vec_get_done
+.Lpr_vec_get_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+.Lpr_vec_get_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_at(rdi=obj, rsi=index) -> rax=payload (cloned)
+pr_rt_vec_at:
+    push %rbx
+    push %r12
+    mov %rsi, %rbx
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_trap_vec
+    mov %rax, %r12
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    cmp %rax, %rbx
+    jae .Lpr_trap_index
+    mov %r12, %rdi
+    mov %rbx, %rsi
+    call pr_rt_vec_elem
+    mov %rax, %rdi
+    call pr_rt_clone_value
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_push(rdi=cell, rsi=value) -> rax=0
+pr_rt_vec_push:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rdi, %rbx
+    mov %rsi, %r12
+    cmp $65536, %rbx
+    jb .Lpr_push_done
+    mov (%rbx), %rax
+    cmp $65536, %rax
+    jb .Lpr_push_done
+    mov (%rax), %rcx
+    shr $60, %rcx
+    cmp $6, %rcx
+    je .Lpr_push_have
+    cmp $1, %rcx
+    jne .Lpr_push_done
+    # Convert a fixed array in the cell to a vec object.
+    mov %rax, %r13
+    movabs $6917529027641081856, %rdi
+    call pr_rt_buf_new
+    mov %rax, (%rbx)
+    mov (%r13), %rcx
+    shl $4, %rcx
+    shr $4, %rcx
+    push %rcx
+    mov %rax, %rdi
+    lea 1(%rcx), %rsi
+    mov $8, %rdx
+    call pr_rt_grow
+    pop %rcx
+    mov %rcx, 8(%rax)
+    mov 24(%rax), %rdi
+    lea 8(%r13), %rsi
+    rep movsq
+.Lpr_push_have:
+    mov (%rbx), %r13
+    mov 8(%r13), %rsi
+    inc %rsi
+    mov %r13, %rdi
+    mov $8, %rdx
+    call pr_rt_grow
+    mov 8(%r13), %rcx
+    mov 24(%r13), %rax
+    mov %r12, (%rax,%rcx,8)
+    incq 8(%r13)
+.Lpr_push_done:
+    xor %rax, %rax
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_push_ref(rdi=cell, rsi=src-cell) -> rax=0
+pr_rt_vec_push_ref:
+    xor %rax, %rax
+    cmp $65536, %rsi
+    jb 1f
+    mov (%rsi), %rax
+    movq $0, (%rsi)
+1:
+    mov %rax, %rsi
+    jmp pr_rt_vec_push
+
+# pr_rt_vec_set(rdi=cell, rsi=index, rdx=value) -> rax=bool
+pr_rt_vec_set:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_set_no
+    mov %rax, %r13
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    cmp %rax, %rbx
+    jae .Lpr_set_no
+    mov (%r13), %rax
+    shr $60, %rax
+    cmp $1, %rax
+    je .Lpr_set_array
+    mov 24(%r13), %rax
+    mov %r12, (%rax,%rbx,8)
+    jmp .Lpr_set_yes
+.Lpr_set_array:
+    mov %r12, 8(%r13,%rbx,8)
+.Lpr_set_yes:
+    mov $1, %rax
+    jmp .Lpr_set_done
+.Lpr_set_no:
+    xor %rax, %rax
+.Lpr_set_done:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_pop(rdi=cell, rsi=some, rdx=none) -> rax=option
+pr_rt_vec_pop:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rsi, %r13
+    mov %rdx, %r14
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_pop_none
+    mov %rax, %r12
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    test %rax, %rax
+    je .Lpr_pop_none
+    dec %rax
+    mov %rax, %rbx
+    mov (%r12), %rcx
+    shr $60, %rcx
+    cmp $1, %rcx
+    je .Lpr_pop_array
+    mov %rbx, 8(%r12)
+    jmp .Lpr_pop_elem
+.Lpr_pop_array:
+    decq (%r12)
+.Lpr_pop_elem:
+    mov %r12, %rdi
+    mov %rbx, %rsi
+    call pr_rt_vec_elem
+    mov %rax, %rdi
+    call pr_rt_clone_value
+    mov %rax, %rsi
+    mov $1, %rdi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+    jmp .Lpr_pop_done
+.Lpr_pop_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+.Lpr_pop_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_get_ref(rdi=cell, rsi=index, rdx=dst) -> rax=bool
+pr_rt_vec_get_ref:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_set_no2
+    mov %rax, %r13
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    cmp %rax, %rbx
+    jae .Lpr_set_no2
+    mov %r13, %rdi
+    mov %rbx, %rsi
+    call pr_rt_vec_elem
+    cmp $65536, %r12
+    jb 1f
+    mov %rax, (%r12)
+1:
+    mov (%r13), %rax
+    shr $60, %rax
+    cmp $1, %rax
+    je 2f
+    mov 24(%r13), %rax
+    movq $0, (%rax,%rbx,8)
+    jmp 3f
+2:
+    movq $0, 8(%r13,%rbx,8)
+3:
+    mov $1, %rax
+    jmp .Lpr_set_done2
+.Lpr_set_no2:
+    xor %rax, %rax
+.Lpr_set_done2:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_set_ref(rdi=cell, rsi=index, rdx=src) -> rax=bool
+pr_rt_vec_set_ref:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_set_no3
+    mov %rax, %r13
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    cmp %rax, %rbx
+    jae .Lpr_set_no3
+    xor %rax, %rax
+    cmp $65536, %r12
+    jb 1f
+    mov (%r12), %rax
+    movq $0, (%r12)
+1:
+    mov (%r13), %rcx
+    shr $60, %rcx
+    cmp $1, %rcx
+    je 2f
+    mov 24(%r13), %rcx
+    mov %rax, (%rcx,%rbx,8)
+    jmp 3f
+2:
+    mov %rax, 8(%r13,%rbx,8)
+3:
+    mov $1, %rax
+    jmp .Lpr_set_done3
+.Lpr_set_no3:
+    xor %rax, %rax
+.Lpr_set_done3:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_vec_pop_ref(rdi=cell, rsi=dst) -> rax=bool
+pr_rt_vec_pop_ref:
+    push %rbx
+    push %r12
+    mov %rsi, %rbx
+    call pr_rt_deref_vec
+    test %rax, %rax
+    je .Lpr_popref_no
+    mov %rax, %r12
+    mov %rax, %rdi
+    call pr_rt_vec_len
+    test %rax, %rax
+    je .Lpr_popref_no
+    dec %rax
+    mov (%r12), %rcx
+    shr $60, %rcx
+    cmp $1, %rcx
+    je 1f
+    mov %rax, 8(%r12)
+    jmp 2f
+1:
+    decq (%r12)
+2:
+    mov %r12, %rdi
+    mov %rax, %rsi
+    call pr_rt_vec_elem
+    cmp $65536, %rbx
+    jb 3f
+    mov %rax, (%rbx)
+3:
+    mov $1, %rax
+    jmp .Lpr_popref_done
+.Lpr_popref_no:
+    xor %rax, %rax
+.Lpr_popref_done:
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_map_len(rdi=obj) -> rax
+pr_rt_map_len:
+    mov $7, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_ret_zero
+    mov 8(%rax), %rax
+    ret
+
+# pr_rt_map_find(rdi=map obj, rsi=key) -> rax=index or -1
+pr_rt_map_find:
+    xor %rax, %rax
+    mov 24(%rdi), %rcx
+1:
+    cmp 8(%rdi), %rax
+    jae 2f
+    mov %rax, %rdx
+    shl $4, %rdx
+    cmp %rsi, (%rcx,%rdx)
+    je 3f
+    inc %rax
+    jmp 1b
+2:
+    mov $-1, %rax
+3:
+    ret
+
+# pr_rt_map_get(rdi=obj, rsi=key, rdx=some, rcx=none)
+pr_rt_map_get:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rsi, %rbx
+    mov %rdx, %r13
+    mov %rcx, %r14
+    mov $7, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_map_get_none
+    mov %rax, %r12
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_map_find
+    cmp $-1, %rax
+    je .Lpr_map_get_none
+    shl $4, %rax
+    mov 24(%r12), %rcx
+    mov 8(%rcx,%rax), %rdi
+    call pr_rt_clone_value
+    mov %rax, %rsi
+    mov $1, %rdi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+    jmp .Lpr_map_get_done
+.Lpr_map_get_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+.Lpr_map_get_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_map_contains(rdi=obj, rsi=key) -> rax=bool
+pr_rt_map_contains:
+    push %rbx
+    mov %rsi, %rbx
+    mov $7, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_contains_no
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_map_find
+    cmp $-1, %rax
+    je .Lpr_contains_no
+    mov $1, %rax
+    pop %rbx
+    ret
+.Lpr_contains_no:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# pr_rt_map_put(rdi=cell, rsi=key, rdx=value) -> rax=bool
+pr_rt_map_put:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    mov $7, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_put_no
+    mov %rax, %r13
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_map_find
+    cmp $-1, %rax
+    jne .Lpr_put_replace
+    mov 8(%r13), %rsi
+    inc %rsi
+    mov %r13, %rdi
+    mov $16, %rdx
+    call pr_rt_grow
+    mov 8(%r13), %rax
+    shl $4, %rax
+    mov 24(%r13), %rcx
+    mov %rbx, (%rcx,%rax)
+    mov %r12, 8(%rcx,%rax)
+    incq 8(%r13)
+    jmp .Lpr_put_yes
+.Lpr_put_replace:
+    shl $4, %rax
+    mov 24(%r13), %rcx
+    mov %r12, 8(%rcx,%rax)
+.Lpr_put_yes:
+    mov $1, %rax
+    jmp .Lpr_put_done
+.Lpr_put_no:
+    xor %rax, %rax
+.Lpr_put_done:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_map_put_ref(rdi=cell, rsi=key, rdx=src) -> rax=bool
+pr_rt_map_put_ref:
+    xor %rax, %rax
+    cmp $65536, %rdx
+    jb 1f
+    mov (%rdx), %rax
+    movq $0, (%rdx)
+1:
+    mov %rax, %rdx
+    jmp pr_rt_map_put
+
+# pr_rt_map_remove(rdi=cell, rsi=key) -> rax=bool
+pr_rt_map_remove:
+    push %rbx
+    push %r12
+    mov %rsi, %rbx
+    mov $7, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_remove_no
+    mov %rax, %r12
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_map_find
+    cmp $-1, %rax
+    je .Lpr_remove_no
+    # shift entries after rax left by one pair
+    mov 24(%r12), %rcx
+    mov %rax, %rdx
+1:
+    lea 1(%rdx), %rax
+    cmp 8(%r12), %rax
+    jae 2f
+    mov %rdx, %rsi
+    shl $4, %rsi
+    mov 16(%rcx,%rsi), %rax
+    mov %rax, (%rcx,%rsi)
+    mov 24(%rcx,%rsi), %rax
+    mov %rax, 8(%rcx,%rsi)
+    inc %rdx
+    jmp 1b
+2:
+    decq 8(%r12)
+    mov $1, %rax
+    jmp .Lpr_remove_done
+.Lpr_remove_no:
+    xor %rax, %rax
+.Lpr_remove_done:
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_map_get_ref(rdi=cell, rsi=key, rdx=dst) -> rax=bool
+pr_rt_map_get_ref:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    mov $7, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_getref_no
+    mov %rax, %r13
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_map_find
+    cmp $-1, %rax
+    je .Lpr_getref_no
+    shl $4, %rax
+    mov 24(%r13), %rcx
+    mov 8(%rcx,%rax), %rdi
+    call pr_rt_clone_value
+    cmp $65536, %r12
+    jb 1f
+    mov %rax, (%r12)
+1:
+    mov %r13, %rdi
+    mov %rbx, %rsi
+    call pr_rt_map_remove_obj
+    mov $1, %rax
+    jmp .Lpr_getref_done
+.Lpr_getref_no:
+    xor %rax, %rax
+.Lpr_getref_done:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_map_remove_obj(rdi=map obj, rsi=key): remove if present
+pr_rt_map_remove_obj:
+    push %rbx
+    push %r12
+    mov %rdi, %r12
+    call pr_rt_map_find
+    cmp $-1, %rax
+    je 2f
+    mov 24(%r12), %rcx
+    mov %rax, %rdx
+1:
+    lea 1(%rdx), %rax
+    cmp 8(%r12), %rax
+    jae 2f
+    mov %rdx, %rsi
+    shl $4, %rsi
+    mov 16(%rcx,%rsi), %rax
+    mov %rax, (%rcx,%rsi)
+    mov 24(%rcx,%rsi), %rax
+    mov %rax, 8(%rcx,%rsi)
+    inc %rdx
+    jmp 1b
+2:
+    cmp $-1, %rax
+    je 3f
+    decq 8(%r12)
+3:
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_box_init(rdi=cell, rsi=value, rdx=only_if_has) -> bool
+pr_rt_box_init:
+    push %rbx
+    push %r12
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    mov $9, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_boxinit_no
+    test %r12, %r12
+    je 1f
+    cmpq $0, 8(%rax)
+    je .Lpr_boxinit_no
+1:
+    movq $1, 8(%rax)
+    mov %rbx, 16(%rax)
+    mov $1, %rax
+    jmp .Lpr_boxinit_done
+.Lpr_boxinit_no:
+    xor %rax, %rax
+.Lpr_boxinit_done:
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_box_get(rdi=obj, rsi=some, rdx=none) -> option
+pr_rt_box_get:
+    push %rbx
+    push %r12
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    mov $9, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_boxget_none
+    mov 8(%rax), %rdi
+    mov 16(%rax), %rsi
+    mov %rbx, %rdx
+    mov %r12, %rcx
+    call pr_rt_option
+    jmp .Lpr_boxget_done
+.Lpr_boxget_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %rbx, %rdx
+    mov %r12, %rcx
+    call pr_rt_option
+.Lpr_boxget_done:
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_cell_get(rdi=obj) -> rax
+pr_rt_cell_get:
+    push %rbx
+    mov %rdi, %rbx
+    mov $10, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je 1f
+    mov 8(%rax), %rax
+    pop %rbx
+    ret
+1:
+    mov %rbx, %rax
+    pop %rbx
+    ret
+
+# pr_rt_cell_set(rdi=obj, rsi=value) -> rax=0
+pr_rt_cell_set:
+    push %rbx
+    mov %rsi, %rbx
+    mov $10, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je 1f
+    mov %rbx, 8(%rax)
+1:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# pr_rt_string_len(rdi=obj) -> rax
+pr_rt_string_len:
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_ret_zero
+    mov 8(%rax), %rax
+    ret
+
+# pr_rt_string_push_str(rdi=cell, rsi=src, rdx=ret_bool)
+pr_rt_string_push_str:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rsi, %rbx
+    mov %rdx, %r14
+    mov $8, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_pushstr_no
+    mov %rax, %r12
+    mov %rbx, %rdi
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_pushstr_no
+    mov 8(%rax), %r13
+    mov 24(%rax), %rbx
+    mov 8(%r12), %rsi
+    add %r13, %rsi
+    mov %r12, %rdi
+    mov $1, %rdx
+    call pr_rt_grow
+    mov 24(%r12), %rdi
+    add 8(%r12), %rdi
+    mov %rbx, %rsi
+    mov %r13, %rcx
+    rep movsb
+    add %r13, 8(%r12)
+    mov %r14, %rax
+    jmp .Lpr_pushstr_done
+.Lpr_pushstr_no:
+    xor %rax, %rax
+.Lpr_pushstr_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_append_cp(rdi=string obj, rsi=codepoint) -> 1
+# Caller validated the codepoint.
+pr_rt_string_append_cp:
+    push %rbx
+    push %r12
+    mov %rdi, %rbx
+    mov %rsi, %r12
+    mov 8(%rbx), %rsi
+    add $4, %rsi
+    mov $1, %rdx
+    call pr_rt_grow
+    mov 24(%rbx), %rcx
+    add 8(%rbx), %rcx
+    cmp $128, %r12
+    jb .Lpr_cp1
+    cmp $2048, %r12
+    jb .Lpr_cp2
+    cmp $65536, %r12
+    jb .Lpr_cp3
+    mov %r12, %rax
+    shr $18, %rax
+    or $240, %rax
+    mov %al, (%rcx)
+    mov %r12, %rax
+    shr $12, %rax
+    and $63, %rax
+    or $128, %rax
+    mov %al, 1(%rcx)
+    mov %r12, %rax
+    shr $6, %rax
+    and $63, %rax
+    or $128, %rax
+    mov %al, 2(%rcx)
+    mov %r12, %rax
+    and $63, %rax
+    or $128, %rax
+    mov %al, 3(%rcx)
+    addq $4, 8(%rbx)
+    jmp .Lpr_cp_done
+.Lpr_cp3:
+    mov %r12, %rax
+    shr $12, %rax
+    or $224, %rax
+    mov %al, (%rcx)
+    mov %r12, %rax
+    shr $6, %rax
+    and $63, %rax
+    or $128, %rax
+    mov %al, 1(%rcx)
+    mov %r12, %rax
+    and $63, %rax
+    or $128, %rax
+    mov %al, 2(%rcx)
+    addq $3, 8(%rbx)
+    jmp .Lpr_cp_done
+.Lpr_cp2:
+    mov %r12, %rax
+    shr $6, %rax
+    or $192, %rax
+    mov %al, (%rcx)
+    mov %r12, %rax
+    and $63, %rax
+    or $128, %rax
+    mov %al, 1(%rcx)
+    addq $2, 8(%rbx)
+    jmp .Lpr_cp_done
+.Lpr_cp1:
+    mov %r12b, (%rcx)
+    incq 8(%rbx)
+.Lpr_cp_done:
+    mov $1, %rax
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_push_byte(rdi=cell, rsi=byte) -> rax=bool
+# Interpreter pushes (byte as u8 as char), UTF-8 encoded.
+pr_rt_string_push_byte:
+    push %rbx
+    mov %rsi, %rbx
+    and $255, %rbx
+    mov $8, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_pushbyte_no
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_string_append_cp
+    pop %rbx
+    ret
+.Lpr_pushbyte_no:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# pr_rt_string_push_char(rdi=cell, rsi=codepoint) -> rax=bool
+pr_rt_string_push_char:
+    push %rbx
+    mov %rsi, %rbx
+    cmp $1114111, %rbx
+    ja .Lpr_pushchar_no
+    cmp $55296, %rbx
+    jb 1f
+    cmp $57343, %rbx
+    jbe .Lpr_pushchar_no
+1:
+    mov $8, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_pushchar_no
+    mov %rax, %rdi
+    mov %rbx, %rsi
+    call pr_rt_string_append_cp
+    pop %rbx
+    ret
+.Lpr_pushchar_no:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# pr_rt_string_byte(rdi=obj, rsi=index, rdx=some, rcx=none)
+pr_rt_string_byte:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    mov %rcx, %r13
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_byte_none
+    cmp 8(%rax), %rbx
+    jae .Lpr_byte_none
+    mov 24(%rax), %rcx
+    movzbq (%rcx,%rbx), %rsi
+    mov $1, %rdi
+    mov %r12, %rdx
+    mov %r13, %rcx
+    call pr_rt_option
+    jmp .Lpr_byte_done
+.Lpr_byte_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %r12, %rdx
+    mov %r13, %rcx
+    call pr_rt_option
+.Lpr_byte_done:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_byte_at(rdi=obj, rsi=index) -> rax=byte/trap
+pr_rt_string_byte_at:
+    push %rbx
+    mov %rsi, %rbx
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_trap_index
+    cmp 8(%rax), %rbx
+    jae .Lpr_trap_index
+    mov 24(%rax), %rcx
+    movzbq (%rcx,%rbx), %rax
+    pop %rbx
+    ret
+
+# pr_rt_string_eq(rdi=a, rsi=b) -> rax=bool
+pr_rt_string_eq:
+    push %rbx
+    push %r12
+    mov %rsi, %rbx
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    mov %rax, %r12
+    mov %rbx, %rdi
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %r12, %r12
+    je .Lpr_eq_a_none
+    test %rax, %rax
+    je .Lpr_eq_no
+    mov 8(%r12), %rcx
+    cmp 8(%rax), %rcx
+    jne .Lpr_eq_no
+    mov 24(%r12), %rsi
+    mov 24(%rax), %rdi
+    repe cmpsb
+    jne .Lpr_eq_no
+    mov $1, %rax
+    jmp .Lpr_eq_done
+.Lpr_eq_a_none:
+    test %rax, %rax
+    jne .Lpr_eq_no
+    mov $1, %rax
+    jmp .Lpr_eq_done
+.Lpr_eq_no:
+    xor %rax, %rax
+.Lpr_eq_done:
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_cmp(rdi=a, rsi=b) -> rax=-1/0/1
+pr_rt_string_cmp:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rsi, %rbx
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    mov %rax, %r12
+    mov %rbx, %rdi
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    mov %rax, %r13
+    xor %r14, %r14
+    test %r12, %r12
+    je 1f
+    mov 8(%r12), %r14
+1:
+    xor %rbx, %rbx
+    test %r13, %r13
+    je 2f
+    mov 8(%r13), %rbx
+2:
+    mov %r14, %rcx
+    cmp %rbx, %rcx
+    jbe 3f
+    mov %rbx, %rcx
+3:
+    test %rcx, %rcx
+    je .Lpr_cmp_len
+    mov 24(%r12), %rsi
+    mov 24(%r13), %rdi
+    repe cmpsb
+    je .Lpr_cmp_len
+    ja .Lpr_cmp_gt
+    mov $-1, %rax
+    jmp .Lpr_cmp_done
+.Lpr_cmp_gt:
+    mov $1, %rax
+    jmp .Lpr_cmp_done
+.Lpr_cmp_len:
+    cmp %rbx, %r14
+    je .Lpr_cmp_eq
+    ja .Lpr_cmp_gt
+    mov $-1, %rax
+    jmp .Lpr_cmp_done
+.Lpr_cmp_eq:
+    xor %rax, %rax
+.Lpr_cmp_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_pop_byte(rdi=cell, rsi=some, rdx=none)
+# Interpreter pops the last char; payload is its codepoint.
+pr_rt_string_pop_byte:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov %rsi, %r13
+    mov %rdx, %r14
+    mov $8, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je .Lpr_strpop_none
+    mov %rax, %r12
+    mov 8(%rax), %rbx
+    test %rbx, %rbx
+    je .Lpr_strpop_none
+    # scan back over continuation bytes
+    mov 24(%r12), %rcx
+    lea -1(%rbx), %rdx
+1:
+    test %rdx, %rdx
+    je 2f
+    movzbq (%rcx,%rdx), %rax
+    and $192, %rax
+    cmp $128, %rax
+    jne 2f
+    dec %rdx
+    jmp 1b
+2:
+    mov %rdx, 8(%r12)
+    mov 24(%r12), %rdi
+    mov %rbx, %rsi
+    call pr_rt_utf8_decode
+    mov %rax, %rsi
+    mov $1, %rdi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+    jmp .Lpr_strpop_done
+.Lpr_strpop_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %r13, %rdx
+    mov %r14, %rcx
+    call pr_rt_option
+.Lpr_strpop_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_truncate(rdi=cell, rsi=n) -> rax=0
+pr_rt_string_truncate:
+    push %rbx
+    mov %rsi, %rbx
+    mov $8, %rsi
+    call pr_rt_cell_obj
+    test %rax, %rax
+    je 1f
+    test %rbx, %rbx
+    js 1f
+    cmp 8(%rax), %rbx
+    jae 1f
+    mov %rbx, 8(%rax)
+1:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# pr_rt_utf8_decode(rdi=data, rsi=len, rdx=i)
+#   -> rax=codepoint (FFFD on invalid), rdx=advance
+# Mirrors stdrt::utf8_decode_at.
+pr_rt_utf8_decode:
+    movzbq (%rdi,%rdx), %rax
+    cmp $128, %rax
+    jb .Lpr_dec_1
+    cmp $240, %rax
+    jae .Lpr_dec_4
+    cmp $224, %rax
+    jae .Lpr_dec_3
+    cmp $192, %rax
+    jae .Lpr_dec_2
+    jmp .Lpr_dec_bad
+.Lpr_dec_1:
+    mov $1, %rdx
+    ret
+.Lpr_dec_2:
+    sub $192, %rax
+    mov $2, %rcx
+    jmp .Lpr_dec_body
+.Lpr_dec_3:
+    sub $224, %rax
+    mov $3, %rcx
+    jmp .Lpr_dec_body
+.Lpr_dec_4:
+    sub $240, %rax
+    mov $4, %rcx
+.Lpr_dec_body:
+    lea (%rdx,%rcx), %r8
+    cmp %rsi, %r8
+    ja .Lpr_dec_bad
+    mov $1, %r8
+1:
+    cmp %rcx, %r8
+    jae 2f
+    lea (%rdx,%r8), %r9
+    movzbq (%rdi,%r9), %r9
+    cmp $128, %r9
+    jb .Lpr_dec_bad
+    cmp $192, %r9
+    jae .Lpr_dec_bad
+    shl $6, %rax
+    lea -128(%r9), %r9
+    add %r9, %rax
+    inc %r8
+    jmp 1b
+2:
+    cmp $1114111, %rax
+    ja .Lpr_dec_bad
+    cmp $55296, %rax
+    jb 3f
+    cmp $57343, %rax
+    jbe .Lpr_dec_bad
+3:
+    cmp $2, %rcx
+    jne 4f
+    cmp $128, %rax
+    jb .Lpr_dec_bad
+4:
+    cmp $3, %rcx
+    jne 5f
+    cmp $2048, %rax
+    jb .Lpr_dec_bad
+5:
+    cmp $4, %rcx
+    jne 6f
+    cmp $65536, %rax
+    jb .Lpr_dec_bad
+6:
+    mov %rcx, %rdx
+    ret
+.Lpr_dec_bad:
+    mov $65533, %rax
+    mov $1, %rdx
+    ret
+
+# pr_rt_string_char_count(rdi=obj) -> rax
+pr_rt_string_char_count:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_cc_zero
+    mov 24(%rax), %rbx
+    mov 8(%rax), %r12
+    xor %r13, %r13
+    xor %r14, %r14
+1:
+    cmp %r12, %r13
+    jae 2f
+    mov %rbx, %rdi
+    mov %r12, %rsi
+    mov %r13, %rdx
+    call pr_rt_utf8_decode
+    add %rdx, %r13
+    inc %r14
+    jmp 1b
+2:
+    mov %r14, %rax
+    jmp .Lpr_cc_done
+.Lpr_cc_zero:
+    xor %rax, %rax
+.Lpr_cc_done:
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_char_at(rdi=obj, rsi=index, rdx=some, rcx=none)
+pr_rt_string_char_at:
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsi, %rbx
+    mov %rdx, %r14
+    mov %rcx, %r15
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_ca_none
+    test %rbx, %rbx
+    js .Lpr_ca_none
+    mov 24(%rax), %r12
+    mov 8(%rax), %r13
+    xor %rcx, %rcx
+    xor %r8, %r8
+1:
+    cmp %r13, %rcx
+    jae .Lpr_ca_none
+    push %rcx
+    push %r8
+    mov %r12, %rdi
+    mov %r13, %rsi
+    mov %rcx, %rdx
+    call pr_rt_utf8_decode
+    pop %r8
+    pop %rcx
+    cmp %rbx, %r8
+    je .Lpr_ca_found
+    add %rdx, %rcx
+    inc %r8
+    jmp 1b
+.Lpr_ca_found:
+    mov %rax, %rsi
+    mov $1, %rdi
+    mov %r14, %rdx
+    mov %r15, %rcx
+    call pr_rt_option
+    jmp .Lpr_ca_done
+.Lpr_ca_none:
+    xor %rdi, %rdi
+    xor %rsi, %rsi
+    mov %r14, %rdx
+    mov %r15, %rcx
+    call pr_rt_option
+.Lpr_ca_done:
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_string_utf8_valid(rdi=obj) -> rax=bool
+pr_rt_string_utf8_valid:
+    push %rbx
+    push %r12
+    push %r13
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    test %rax, %rax
+    je .Lpr_uv_yes
+    mov 24(%rax), %rbx
+    mov 8(%rax), %r12
+    xor %r13, %r13
+1:
+    cmp %r12, %r13
+    jae .Lpr_uv_yes
+    mov %rbx, %rdi
+    mov %r12, %rsi
+    mov %r13, %rdx
+    call pr_rt_utf8_decode
+    cmp $65533, %rax
+    jne 2f
+    movzbq (%rbx,%r13), %rax
+    cmp $128, %rax
+    jb 2f
+    cmp $3, %rdx
+    jne .Lpr_uv_no
+    cmp $239, %rax
+    jne .Lpr_uv_no
+2:
+    add %rdx, %r13
+    jmp 1b
+.Lpr_uv_yes:
+    mov $1, %rax
+    jmp .Lpr_uv_done
+.Lpr_uv_no:
+    xor %rax, %rax
+.Lpr_uv_done:
+    pop %r13
+    pop %r12
+    pop %rbx
+    ret
+
+# pr_rt_print_string(rdi=obj, rsi=newline, rdx=fd) -> rax=n
+pr_rt_print_string:
+    push %rbx
+    push %r12
+    push %r13
+    mov %rsi, %rbx
+    mov %rdx, %r12
+    mov $8, %rsi
+    call pr_rt_deref_obj
+    xor %r13, %r13
+    test %rax, %rax
+    je .Lpr_ps_newline
+    mov 8(%rax), %r13
+    mov 24(%rax), %rsi
+    mov %r13, %rdx
+    mov %r12, %rdi
+    call pr_rt_write_all
+.Lpr_ps_newline:
+    test %rbx, %rbx
+    je .Lpr_ps_done
+    lea .Lpr_newline(%rip), %rsi
+    mov $1, %rdx
+    mov %r12, %rdi
+    call pr_rt_write_all
+    inc %r13
+.Lpr_ps_done:
+    mov %r13, %rax
     pop %r13
     pop %r12
     pop %rbx
@@ -8753,6 +11797,14 @@ pr_rt_panic:
     lea .Lpr_msg_range(%rip), %rdi
     mov $20, %rsi
     jmp pr_rt_trap
+.Lpr_trap_call:
+    lea .Lpr_msg_call(%rip), %rdi
+    mov $28, %rsi
+    jmp pr_rt_trap
+.Lpr_trap_vec:
+    lea .Lpr_msg_vec(%rip), %rdi
+    mov $21, %rsi
+    jmp pr_rt_trap
 
     .section .rodata
 .Lpr_true: .ascii "true"
@@ -8775,6 +11827,8 @@ pr_rt_panic:
 .Lpr_msg_field: .ascii "no such field trap"
 .Lpr_msg_snapshot: .ascii "for loop over non-iterable trap"
 .Lpr_msg_range: .ascii "range too large trap"
+.Lpr_msg_call: .ascii "call of non-function value trap"
+.Lpr_msg_vec: .ascii "vec_get on non-vec trap"
     .align 8
 .Lpr_f64_1e6: .double 1000000.0
 .Lpr_f64_half: .double 0.5
@@ -8790,6 +11844,7 @@ pr_rt_panic:
 pr_arena_base: .quad 0
 pr_arena_cur: .quad 0
 pr_arena_end: .quad 0
+pr_argc: .quad 0
 
     .section .rodata
 "#;
@@ -8824,7 +11879,17 @@ fn build_ssa(module: &IrModule) -> Result<(Vec<SFunction>, Layouts), Vec<Diag>> 
             optimize_function(f);
         }
     }
-    shrink_wrap_leaf_exits(&mut functions);
+    let exits = shrink_wrap_leaf_exits(&mut functions);
+    if inline_leaf_exits(&mut functions, &exits) {
+        // Fold constant leaf tests (fib(40) in main) and
+        // clean up the diamonds; wrappers keep their shape.
+        let wrappers: HashSet<usize> = exits.iter().map(|e| e.wrapper).collect();
+        for (i, f) in functions.iter_mut().enumerate() {
+            if !wrappers.contains(&i) {
+                optimize_function(f);
+            }
+        }
+    }
     Ok((functions, layouts))
 }
 
@@ -8844,13 +11909,26 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
          \x20   .text\n",
     );
     let mut trap_messages: Vec<String> = Vec::new();
+    let mut str_lits: Vec<String> = Vec::new();
     for (idx, f) in functions.iter().enumerate() {
         out.push_str(&format!("# fn {} ({})\n", f.name, idx));
-        out.push_str(&codegen_function(f, idx, &mut trap_messages));
+        out.push_str(&codegen_function(f, idx, &mut trap_messages, &mut str_lits));
     }
     out.push_str(&RUNTIME_ASM.replace("MAINIDX", &main_idx.to_string()));
     for (i, msg) in trap_messages.iter().enumerate() {
         out.push_str(&format!(".Lpr_trapmsg_{i}: .ascii {}\n", asm_string(msg)));
+    }
+    // Static string literal objects: [TAG_STRING, len, len, data].
+    for (i, text) in str_lits.iter().enumerate() {
+        out.push_str(&format!(
+            ".Lpr_strlit_{i}: .quad {TAG_STRING}, {}, {}, .Lpr_strlit_{i}_data\n",
+            text.len(),
+            text.len()
+        ));
+        out.push_str(&format!(
+            ".Lpr_strlit_{i}_data: .ascii {}\n",
+            asm_string(text)
+        ));
     }
     // Struct field tables for the runtime field lookup:
     // pr_struct_offsets[id] -> {count, (field_id, word_offset)*}
@@ -9043,9 +12121,15 @@ mod tests {
     }
 
     #[test]
-    fn strings_are_outside_the_subset() {
+    fn strings_and_buffers_are_inside_the_subset() {
         let module = module_for("fn main() -> i64 { let s: &str = \"hi\"; return str_len(s); }\n");
-        assert!(!is_eligible(&module));
+        assert!(is_eligible(&module));
+        let module = module_for(
+            "use std;\nfn main() -> i64 { let mut v: Vec<i64> = vec_new::<i64>(); \
+             let a: i64 = vec_init(&mut v); let p: i64 = vec_push(&mut v, 42); \
+             return vec_at(&v, 0); }\n",
+        );
+        assert!(is_eligible(&module));
     }
 
     #[test]
@@ -9389,6 +12473,109 @@ mod tests {
     }
 
     #[test]
+    fn buffer_and_closure_differential() {
+        // String/Vec/Map/Box/Cell buffers and closures:
+        // SSA-native stdout/exit must equal the interpreter.
+        let cases: &[(&str, &str)] = &[
+            (
+                "closure_capture_counter",
+                "fn main() -> i64 { let mut n: i64 = 40; \
+                 let f: fn() -> i64 = || -> i64 { n = n + 1; return n; }; \
+                 let c1: i64 = f(); let c2: i64 = f(); \
+                 if c1 == 41 { if c2 == 42 { return n; } } return 1; }\n",
+            ),
+            (
+                "closure_applied_as_argument",
+                "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n\
+                 fn main() -> i64 { let mut base: i64 = 40; \
+                 let h: fn(i64) -> i64 = |x: i64| -> i64 { return x + base; }; \
+                 base = 41; \
+                 if apply(h, 1) == 42 { return 42; } return 1; }\n",
+            ),
+            (
+                "string_build_compare_print",
+                "use std;\nfn main() -> i64 { \
+                 let mut s: String = string_new(); \
+                 let a: i64 = string_init(&mut s); \
+                 let p1: bool = string_push_str(&mut s, \"pir\"); \
+                 let p2: bool = string_push_str(&mut s, \"baba\"); \
+                 if s == \"pirbaba\" { if s < \"q\" { \
+                 if string_len(&s) == 7 { let w: i64 = println(s); \
+                 if w == 8 { return 42; } } } } return 1; }\n",
+            ),
+            (
+                "string_snapshot_as_str",
+                "use std;\nfn main() -> i64 { \
+                 let mut s: String = string_new(); \
+                 let a: i64 = string_init(&mut s); \
+                 let p1: bool = string_push_str(&mut s, \"pir\"); \
+                 let t: &str = string_as_str(&s); \
+                 let p2: bool = string_push_str(&mut s, \"baba\"); \
+                 if str_len(t) == 3 { if string_len(&s) == 7 { return 42; } } \
+                 return 1; }\n",
+            ),
+            (
+                "vec_ops_and_slice_snapshot",
+                "use std;\nfn main() -> i64 { \
+                 let mut v: Vec<i64> = vec_new::<i64>(); \
+                 let a: i64 = vec_init(&mut v); \
+                 let p1: i64 = vec_push(&mut v, 10); \
+                 let p2: i64 = vec_push(&mut v, 20); \
+                 let p3: i64 = vec_push(&mut v, 12); \
+                 let w: &[i64] = vec_slice(&v); \
+                 let p4: i64 = vec_push(&mut v, 99); \
+                 let mut total: i64 = v[0] + v[1] + v[2]; \
+                 match vec_pop(&mut v) { Some(x) => { total = total + x - 99; } \
+                 None => { total = 1; } } \
+                 if vec_len(&v) == 3 { return total; } return 1; }\n",
+            ),
+            (
+                "map_box_cell_pin",
+                "use std;\nfn main() -> i64 { let mut total: i64 = 0; \
+                 let mut m: Map<i64, i64> = map_new::<i64, i64>(); \
+                 let a: i64 = map_init(&mut m); \
+                 if map_put(&mut m, 7, 40) == true { total = total + 1; } \
+                 match map_get(&m, 7) { Some(x) => { total = total + x; } \
+                 None => { total = 1; } } \
+                 let mut b: Box = box_new(); \
+                 if box_init(&mut b, 1) == true { total = total + 1; } \
+                 let c: Cell<i64> = cell_new::<i64>(0); \
+                 let cs: i64 = cell_set::<i64>(&c, 0); \
+                 total = total + cell_get::<i64>(&c); \
+                 let pb: Pin<Box> = pin_box_new(0); \
+                 match pin_box_get(&pb) { Some(x) => { total = total + x; } \
+                 None => { total = 1; } } \
+                 return total; }\n",
+            ),
+            (
+                "bit_counts",
+                "fn main() -> i64 { \
+                 if tzcnt(0) != 64 { return 1; } \
+                 if tzcnt(40) != 3 { return 2; } \
+                 if popcnt(255) != 8 { return 3; } \
+                 if popcnt(0 - 1) != 64 { return 4; } \
+                 return 42; }\n",
+            ),
+            (
+                "vec_method_stubs",
+                "use std;\nfn main() -> i64 { \
+                 let mut v: Vec<i64> = vec_new::<i64>(); \
+                 let a: i64 = vec_init(&mut v); \
+                 v.push(40); v.push(2); \
+                 let mut total: i64 = 0; \
+                 match v.pop() { Some(x) => { total = total + x; } \
+                 None => { total = 1; } } \
+                 match v.pop() { Some(x) => { total = total + x; } \
+                 None => { total = 1; } } \
+                 return total; }\n",
+            ),
+        ];
+        for (name, src) in cases {
+            assert_differential(name, src);
+        }
+    }
+
+    #[test]
     fn corpus_widened_cases_are_ssa_eligible() {
         let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
         for name in [
@@ -9397,9 +12584,16 @@ mod tests {
             "09_enums_match",
             "10_option_question",
             "11_result_question",
+            "06_strings_print",
             "16_f64_arithmetic",
+            "19_closures_basic",
+            "21_str_len",
             "22_tuples",
             "24_nested_loops",
+            "25_vec_std",
+            "39_vec_depth",
+            "40_map_box",
+            "41_string_depth",
         ] {
             let src =
                 std::fs::read_to_string(corpus.join(format!("{name}.prr"))).expect("corpus file");
@@ -9410,7 +12604,12 @@ mod tests {
             let interp = crate::interp::run(&prog);
             let (exit, stdout) = run_native(&src);
             assert_eq!(stdout, interp.stdout, "{name} stdout");
-            assert_eq!(exit as i64, interp.exit_code, "{name} exit");
+            assert_eq!(
+                exit as i64,
+                interp.exit_code,
+                "{name} exit\n{}",
+                pretty_ssa(&module).unwrap_or_default()
+            );
         }
     }
 
@@ -9446,8 +12645,8 @@ mod tests {
     #[test]
     fn checked_diamond_if_converts_to_spec_checked() {
         // Collatz shape: checked 3*x+1 arm must if-convert
-        // to SpecChecked + Select, not stay a branch and not
-        // materialize an overflow flag.
+        // and fuse to SpecAffine + Select, not stay a branch
+        // and not materialize an overflow flag.
         let module = module_for(
             "fn step(x: i64) -> i64 { let mut r: i64 = 0; \
              if x % 2 == 0 { r = x / 2; } else { r = 3 * x + 1; } \
@@ -9457,7 +12656,7 @@ mod tests {
              i = i + 1; } return x % 100; }\n",
         );
         let pretty = pretty_ssa(&module).expect("ssa");
-        assert!(pretty.contains("SpecChecked"), "spec-checked: {pretty}");
+        assert!(pretty.contains("SpecAffine"), "spec-affine: {pretty}");
         assert!(pretty.contains("Select"), "select: {pretty}");
         assert!(
             !pretty.contains("OverflowCheck"),
