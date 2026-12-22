@@ -142,7 +142,7 @@ fn match_targets(code: &[u8]) -> std::collections::HashMap<usize, (usize, Option
         let op = code[pc];
         pc += 1;
         match op {
-            0x02 | 0x03 | 0x04 => {
+            0x02..=0x04 => {
                 pc += 1; // block type
                 stack.push((at, None));
             }
@@ -529,7 +529,7 @@ fn windows_pe32plus_shape() {
     let raw_ptr = u32_at(&pe, section + 20) as usize;
     assert_eq!(u32_at(&pe, section + 36), 0x6000_0020, "code|exec|read");
     assert_eq!(pe.len(), raw_ptr + raw_size);
-    assert!(vsize <= raw_size && raw_size % 0x200 == 0);
+    assert!(vsize <= raw_size && raw_size.is_multiple_of(0x200));
     // Entry wrapper: call main; ret. The call target is a
     // function prologue (push rbp; mov rbp, rsp).
     let code = &pe[raw_ptr..raw_ptr + vsize];
