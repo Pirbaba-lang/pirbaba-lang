@@ -116,10 +116,7 @@ fn is_word_type(ty: &IrType) -> bool {
 
 /// Aggregate (heap object pointer) types.
 fn is_agg_type(ty: &IrType) -> bool {
-    matches!(
-        ty,
-        IrType::Named(_) | IrType::Array(..) | IrType::Tuple(_)
-    )
+    matches!(ty, IrType::Named(_) | IrType::Array(..) | IrType::Tuple(_))
 }
 
 /// Builtins with a scalar word implementation in this backend.
@@ -337,19 +334,18 @@ impl SKind {
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![*lhs, *rhs],
             SKind::Select { cond, then, els } => vec![*cond, *then, *els],
-            SKind::Call { args, .. }
-            | SKind::Builtin { args, .. }
-            | SKind::RtCall { args, .. } => args.clone(),
+            SKind::Call { args, .. } | SKind::Builtin { args, .. } | SKind::RtCall { args, .. } => {
+                args.clone()
+            }
             SKind::StoreMem { ptr, value } => vec![*ptr, *value],
             SKind::StoreSlot { value, .. } => vec![*value],
             SKind::LoadMemOff { ptr, .. } | SKind::PtrOff { ptr, .. } => vec![*ptr],
             SKind::StoreMemOff { ptr, value, .. } => vec![*ptr, *value],
             SKind::IndexPtr { base, index } => vec![*base, *index],
             SKind::IsVariant { value, .. } | SKind::TupleElem { value, .. } => vec![*value],
-            SKind::Lea(_)
-            | SKind::LoadSlot(_)
-            | SKind::PrintStr { .. }
-            | SKind::AllocAgg(_) => Vec::new(),
+            SKind::Lea(_) | SKind::LoadSlot(_) | SKind::PrintStr { .. } | SKind::AllocAgg(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -373,19 +369,18 @@ impl SKind {
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![lhs, rhs],
             SKind::Select { cond, then, els } => vec![cond, then, els],
-            SKind::Call { args, .. }
-            | SKind::Builtin { args, .. }
-            | SKind::RtCall { args, .. } => args.iter_mut().collect(),
+            SKind::Call { args, .. } | SKind::Builtin { args, .. } | SKind::RtCall { args, .. } => {
+                args.iter_mut().collect()
+            }
             SKind::StoreMem { ptr, value } => vec![ptr, value],
             SKind::StoreSlot { value, .. } => vec![value],
             SKind::LoadMemOff { ptr, .. } | SKind::PtrOff { ptr, .. } => vec![ptr],
             SKind::StoreMemOff { ptr, value, .. } => vec![ptr, value],
             SKind::IndexPtr { base, index } => vec![base, index],
             SKind::IsVariant { value, .. } | SKind::TupleElem { value, .. } => vec![value],
-            SKind::Lea(_)
-            | SKind::LoadSlot(_)
-            | SKind::PrintStr { .. }
-            | SKind::AllocAgg(_) => Vec::new(),
+            SKind::Lea(_) | SKind::LoadSlot(_) | SKind::PrintStr { .. } | SKind::AllocAgg(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -700,10 +695,7 @@ impl Layouts {
             field_ids: HashMap::new(),
         };
         for (name, fields) in &module.structs {
-            layouts.add_struct(
-                name,
-                fields.iter().map(|(n, _)| n.clone()).collect(),
-            );
+            layouts.add_struct(name, fields.iter().map(|(n, _)| n.clone()).collect());
         }
         for (_, variants) in &module.enums {
             for (variant, _) in variants {
@@ -742,10 +734,7 @@ impl Layouts {
                         InstrKind::CallBuiltin { name, .. }
                             if matches!(
                                 name.as_str(),
-                                "checked_add"
-                                    | "checked_sub"
-                                    | "checked_mul"
-                                    | "char_from_code"
+                                "checked_add" | "checked_sub" | "checked_mul" | "char_from_code"
                             ) =>
                         {
                             layouts.variant_id("Some");
@@ -1261,9 +1250,7 @@ fn infer_types(
                             .map(|e| operand_ty(e, &local_ty, &cell_ty))
                             .collect(),
                     ),
-                    InstrKind::MakeRange { .. } => {
-                        IrType::Array(Box::new(IrType::I64), None)
-                    }
+                    InstrKind::MakeRange { .. } => IrType::Array(Box::new(IrType::I64), None),
                     InstrKind::FieldRef { base, field } => {
                         let base_ty = operand_ty(base, &local_ty, &cell_ty);
                         let inner = match &base_ty {
@@ -1275,9 +1262,7 @@ fn infer_types(
                                 .structs
                                 .iter()
                                 .find(|(n, _)| n == name)
-                                .and_then(|(_, fields)| {
-                                    fields.iter().find(|(n, _)| n == field)
-                                })
+                                .and_then(|(_, fields)| fields.iter().find(|(n, _)| n == field))
                                 .map(|(_, ty)| IrType::Ref(Box::new(ty.clone()), true))
                                 .unwrap_or(IrType::Unknown),
                             IrType::Tuple(elems) => field
@@ -1328,10 +1313,7 @@ fn infer_types(
                                     .iter()
                                     .find(|(n, _)| n == name)
                                     .map(|(_, variants)| {
-                                        variants
-                                            .iter()
-                                            .filter_map(|(_, p)| p.clone())
-                                            .collect()
+                                        variants.iter().filter_map(|(_, p)| p.clone()).collect()
                                     })
                                     .unwrap_or_default();
                                 if !payloads.is_empty()
@@ -1379,9 +1361,7 @@ fn infer_types(
                             for opnd in [lhs, rhs] {
                                 if let Operand::Local(id) = opnd {
                                     if !alias.contains_key(id) {
-                                        if let Some(slot) =
-                                            local_ty.get_mut(*id as usize)
-                                        {
+                                        if let Some(slot) = local_ty.get_mut(*id as usize) {
                                             changed |= merge_into(slot, IrType::F64);
                                         }
                                     }
@@ -1395,8 +1375,7 @@ fn infer_types(
                         through_ref,
                     } => {
                         if let Some(&cell) = alias.get(place_id) {
-                            let cell_is_ref =
-                                matches!(cell_ty.get(cell), Some(IrType::Ref(..)));
+                            let cell_is_ref = matches!(cell_ty.get(cell), Some(IrType::Ref(..)));
                             if !(*through_ref && cell_is_ref) {
                                 let value_ty = operand_ty(value, &local_ty, &cell_ty);
                                 if let Some(slot) = cell_ty.get_mut(cell) {
@@ -1500,8 +1479,7 @@ fn analyze_function(module: &IrModule, func: &IrFunction) -> Result<FnAnalysis, 
         alias.remove(dest);
     }
 
-    let (local_ty, cell_ty, method_callees) =
-        infer_types(module, func, &alias, cells.len());
+    let (local_ty, cell_ty, method_callees) = infer_types(module, func, &alias, cells.len());
     // Cell content kind from stores through an alias place;
     // a cell storing both kinds is refused. A through-ref
     // store into a reference-holding cell writes the pointee,
@@ -1517,18 +1495,13 @@ fn analyze_function(module: &IrModule, func: &IrFunction) -> Result<FnAnalysis, 
                 } = &instr.kind
                 {
                     if let Some(&cell) = alias.get(place_id) {
-                        if *through_ref
-                            && matches!(cell_ty.get(cell), Some(IrType::Ref(..)))
-                        {
+                        if *through_ref && matches!(cell_ty.get(cell), Some(IrType::Ref(..))) {
                             continue;
                         }
                         let value_is_ref = match value {
                             Operand::Local(v) => {
                                 alias.contains_key(v)
-                                    || matches!(
-                                        local_ty.get(*v as usize),
-                                        Some(IrType::Ref(..))
-                                    )
+                                    || matches!(local_ty.get(*v as usize), Some(IrType::Ref(..)))
                             }
                             Operand::Const(_) => false,
                         };
@@ -1598,12 +1571,9 @@ fn analyze_function(module: &IrModule, func: &IrFunction) -> Result<FnAnalysis, 
                             if callee.receiver == crate::ir::ReceiverKind::Ref {
                                 mark_escape(&mut cells, recv_place);
                             }
-                            let skip = usize::from(
-                                callee.receiver != crate::ir::ReceiverKind::None,
-                            );
-                            for (arg, (_, ty)) in
-                                args.iter().zip(callee.params.iter().skip(skip))
-                            {
+                            let skip =
+                                usize::from(callee.receiver != crate::ir::ReceiverKind::None);
+                            for (arg, (_, ty)) in args.iter().zip(callee.params.iter().skip(skip)) {
                                 if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
                                     mark_escape(&mut cells, arg);
                                 }
@@ -1810,16 +1780,10 @@ impl<'a> Builder<'a> {
         let ty = self.operand_ty(op);
         match ty {
             IrType::F64 => self.scalar_operand(block, op),
-            IrType::Ref(inner, _) if *inner == IrType::F64 => {
-                self.scalar_operand(block, op)
-            }
-            IrType::Bool | IrType::Char | IrType::Unit => {
-                SOp::Const(0.0f64.to_bits() as i64)
-            }
+            IrType::Ref(inner, _) if *inner == IrType::F64 => self.scalar_operand(block, op),
+            IrType::Bool | IrType::Char | IrType::Unit => SOp::Const(0.0f64.to_bits() as i64),
             t if is_agg_type(&t) => SOp::Const(0.0f64.to_bits() as i64),
-            IrType::Ref(inner, _) if is_agg_type(&inner) => {
-                SOp::Const(0.0f64.to_bits() as i64)
-            }
+            IrType::Ref(inner, _) if is_agg_type(&inner) => SOp::Const(0.0f64.to_bits() as i64),
             _ => {
                 let word = self.scalar_operand(block, op);
                 match word {
@@ -2264,11 +2228,7 @@ fn translate_instr(
                     if matches!(
                         b.local_type(*id),
                         Some(
-                            IrType::I64
-                                | IrType::Bool
-                                | IrType::Char
-                                | IrType::Unit
-                                | IrType::F64
+                            IrType::I64 | IrType::Bool | IrType::Char | IrType::Unit | IrType::F64
                         )
                     ) || matches!(b.local_type(*id), Some(ty) if is_agg_type(ty)) =>
                 {
@@ -2445,11 +2405,7 @@ fn translate_instr(
             if op == "-" && arg_ty == IrType::F64 {
                 let arg = b.float_operand(block_id, arg);
                 let dest = b.fresh();
-                b.emit(
-                    block_id,
-                    Some(dest),
-                    SKind::FUnary { op: "-", arg },
-                );
+                b.emit(block_id, Some(dest), SKind::FUnary { op: "-", arg });
                 set_dest(b, SOp::Val(dest), pushed);
             } else if op != "-" && (arg_ty == IrType::F64 || is_agg_type(&arg_ty)) {
                 // truthy() is false for floats/aggregates.
@@ -2551,9 +2507,7 @@ fn translate_instr(
                 .get(&(block_id, pos))
                 .cloned()
                 .ok_or_else(|| {
-                    unsupported(&format!(
-                        "method `{name}` with unresolvable receiver type"
-                    ))
+                    unsupported(&format!("method `{name}` with unresolvable receiver type"))
                 })?;
             let callee = b
                 .module
@@ -2677,11 +2631,7 @@ fn translate_instr(
         InstrKind::MakeArray(elems) | InstrKind::MakeTuple(elems) => {
             let is_tuple = matches!(instr.kind, InstrKind::MakeTuple(_));
             let obj = b.fresh();
-            b.emit(
-                block_id,
-                Some(obj),
-                SKind::AllocAgg(elems.len() as u32 + 1),
-            );
+            b.emit(block_id, Some(obj), SKind::AllocAgg(elems.len() as u32 + 1));
             let tag = if is_tuple { TAG_TUPLE } else { TAG_ARRAY };
             b.emit(
                 block_id,
@@ -2776,12 +2726,7 @@ fn translate_instr(
                         },
                     ),
                     None => {
-                        let field_id = b
-                            .layouts
-                            .field_ids
-                            .get(field)
-                            .copied()
-                            .unwrap_or(-1);
+                        let field_id = b.layouts.field_ids.get(field).copied().unwrap_or(-1);
                         b.emit(
                             block_id,
                             Some(dest),
@@ -3627,12 +3572,8 @@ fn gvn(f: &mut SFunction) -> bool {
             SKind::Lea(slot) => Some(format!("lea {slot}")),
             SKind::FBinary { op, lhs, rhs } => Some(format!("fbin {op} {lhs:?} {rhs:?}")),
             SKind::FUnary { op, arg } => Some(format!("fun {op} {arg:?}")),
-            SKind::Select { cond, then, els } => {
-                Some(format!("sel {cond:?} {then:?} {els:?}"))
-            }
-            SKind::OverflowCheck { op, lhs, rhs } => {
-                Some(format!("ovf {op} {lhs:?} {rhs:?}"))
-            }
+            SKind::Select { cond, then, els } => Some(format!("sel {cond:?} {then:?} {els:?}")),
+            SKind::OverflowCheck { op, lhs, rhs } => Some(format!("ovf {op} {lhs:?} {rhs:?}")),
             SKind::PtrOff { ptr, offset } => Some(format!("ptroff {ptr:?} {offset}")),
             SKind::CastI64F64(a) => Some(format!("i2f {a:?}")),
             SKind::CastF64I64(a) => Some(format!("f2i {a:?}")),
@@ -4076,7 +4017,7 @@ fn if_convert(f: &mut SFunction) -> bool {
             cond: SOp,
             join: BlockId,
             arms: Vec<(BlockId, bool, Vec<SInstr>)>, // block, is_then, instrs
-            phis: Vec<(ValId, SOp, SOp)>,           // dest, then value, else value
+            phis: Vec<(ValId, SOp, SOp)>,            // dest, then value, else value
         }
         let mut candidate: Option<Candidate> = None;
         'search: for block in &f.blocks {
@@ -4132,11 +4073,7 @@ fn if_convert(f: &mut SFunction) -> bool {
                 for (arm, is_then) in &arm_ids {
                     let arm_block = f.block(*arm);
                     total += arm_block.instrs.len();
-                    if arm_block
-                        .instrs
-                        .iter()
-                        .any(|i| !speculatable(&i.kind))
-                    {
+                    if arm_block.instrs.iter().any(|i| !speculatable(&i.kind)) {
                         ok = false;
                         break;
                     }
@@ -4153,9 +4090,8 @@ fn if_convert(f: &mut SFunction) -> bool {
                             ok = false;
                             break;
                         };
-                        let edge_from = |pred: BlockId| {
-                            edges.iter().find(|(p, _)| *p == pred).map(|(_, v)| *v)
-                        };
+                        let edge_from =
+                            |pred: BlockId| edges.iter().find(|(p, _)| *p == pred).map(|(_, v)| *v);
                         let then_value = if arm_ids.iter().any(|(_, t)| *t) {
                             edge_from(then_block)
                         } else {
@@ -4184,8 +4120,7 @@ fn if_convert(f: &mut SFunction) -> bool {
                     .iter()
                     .flat_map(|(_, _, instrs)| instrs.iter().filter_map(|i| i.dest))
                     .collect();
-                let arm_ids_set: HashSet<BlockId> =
-                    arm_ids.iter().map(|(id, _)| *id).collect();
+                let arm_ids_set: HashSet<BlockId> = arm_ids.iter().map(|(id, _)| *id).collect();
                 for other in &f.blocks {
                     if arm_ids_set.contains(&other.id) {
                         continue;
@@ -4237,9 +4172,7 @@ fn if_convert(f: &mut SFunction) -> bool {
             for instr in instrs {
                 let mut kind = instr.kind.clone();
                 let checked = match &kind {
-                    SKind::Binary { op, lhs, rhs }
-                        if matches!(*op, "+" | "-" | "*") =>
-                    {
+                    SKind::Binary { op, lhs, rhs } if matches!(*op, "+" | "-" | "*") => {
                         Some((*op, *lhs, *rhs))
                     }
                     SKind::Unary { op: "-", arg } => Some(("neg", *arg, SOp::Const(0))),
@@ -4337,8 +4270,7 @@ fn if_convert(f: &mut SFunction) -> bool {
             });
             select_of_phi.insert(*dest, selected);
         }
-        let arm_ids_set: HashSet<BlockId> =
-            candidate.arms.iter().map(|(id, _, _)| *id).collect();
+        let arm_ids_set: HashSet<BlockId> = candidate.arms.iter().map(|(id, _, _)| *id).collect();
         let branch_block = f.block_mut(candidate.branch);
         branch_block.instrs.extend(hoisted);
         branch_block.term = STerm::Goto(candidate.join);
@@ -4349,9 +4281,7 @@ fn if_convert(f: &mut SFunction) -> bool {
             if let SKind::Phi(edges) = &mut instr.kind {
                 if let Some(dest) = instr.dest {
                     if let Some(&selected) = select_of_phi.get(&dest) {
-                        edges.retain(|(p, _)| {
-                            *p != candidate.branch && !arm_ids_set.contains(p)
-                        });
+                        edges.retain(|(p, _)| *p != candidate.branch && !arm_ids_set.contains(p));
                         edges.push((candidate.branch, SOp::Val(selected)));
                     }
                 }
@@ -4513,8 +4443,7 @@ fn inline_general(functions: &mut [SFunction]) -> bool {
                         continue;
                     }
                     let callee = &functions[*callee_idx];
-                    let callee_instrs: usize =
-                        callee.blocks.iter().map(|b| b.instrs.len()).sum();
+                    let callee_instrs: usize = callee.blocks.iter().map(|b| b.instrs.len()).sum();
                     if callee.name == "main"
                         || callee.cell_slots > 0
                         || callee.blocks.len() > 16
@@ -4524,9 +4453,7 @@ fn inline_general(functions: &mut [SFunction]) -> bool {
                         || callee.blocks.iter().flat_map(|b| b.instrs.iter()).any(|i| {
                             matches!(
                                 i.kind,
-                                SKind::Lea(_)
-                                    | SKind::LoadSlot(_)
-                                    | SKind::StoreSlot { .. }
+                                SKind::Lea(_) | SKind::LoadSlot(_) | SKind::StoreSlot { .. }
                             )
                         })
                     {
@@ -4601,12 +4528,10 @@ fn inline_general(functions: &mut [SFunction]) -> bool {
                 if let SKind::Call { tail, .. } = &mut kind {
                     *tail = false;
                 }
-                let dest = instr
-                    .dest
-                    .map(|d| match dest_map[&d] {
-                        SOp::Val(v) => v,
-                        SOp::Const(_) => unreachable!(),
-                    });
+                let dest = instr.dest.map(|d| match dest_map[&d] {
+                    SOp::Val(v) => v,
+                    SOp::Const(_) => unreachable!(),
+                });
                 instrs.push(SInstr { dest, kind });
             }
             let term = match &block.term {
@@ -4621,10 +4546,7 @@ fn inline_general(functions: &mut [SFunction]) -> bool {
                     else_block: block_map[else_block],
                 },
                 STerm::Return(value) => {
-                    return_edges.push((
-                        new_id,
-                        value.map(map_op).unwrap_or(SOp::Const(0)),
-                    ));
+                    return_edges.push((new_id, value.map(map_op).unwrap_or(SOp::Const(0))));
                     STerm::Goto(join_id)
                 }
                 STerm::Trap(msg) => STerm::Trap(msg.clone()),
@@ -4639,10 +4561,7 @@ fn inline_general(functions: &mut [SFunction]) -> bool {
         let (tail_instrs, original_term) = {
             let block = caller.block_mut(block_id);
             let tail: Vec<SInstr> = block.instrs.drain(pos..).skip(1).collect();
-            let term = std::mem::replace(
-                &mut block.term,
-                STerm::Goto(block_map[&callee.entry]),
-            );
+            let term = std::mem::replace(&mut block.term, STerm::Goto(block_map[&callee.entry]));
             (tail, term)
         };
         let successors = original_term.successors();
@@ -4976,9 +4895,7 @@ fn allocate(f: &SFunction) -> Allocation {
                 | SKind::PrintStr { .. }
                 | SKind::RtCall { .. }
                 | SKind::CastF64I64(_) => call_positions.push(p),
-                SKind::Builtin { name, .. }
-                    if name.contains("print") || *name == "panic" =>
-                {
+                SKind::Builtin { name, .. } if name.contains("print") || *name == "panic" => {
                     call_positions.push(p);
                 }
                 SKind::Binary { op, rhs, .. } => {
@@ -6113,9 +6030,7 @@ impl<'a> Codegen<'a> {
                                 _ => "imul",
                             };
                             match self.src_operand(*rhs) {
-                                Some(src) => {
-                                    self.line(&format!("{asm_op} {src}, %r10"))
-                                }
+                                Some(src) => self.line(&format!("{asm_op} {src}, %r10")),
                                 None => {
                                     self.load_op(*rhs, "r11");
                                     self.line(&format!("{asm_op} %r11, %r10"));
@@ -6132,11 +6047,7 @@ impl<'a> Codegen<'a> {
                 let skip = self.fresh_label("trapif");
                 self.emit_cmp(*cond, SOp::Const(0));
                 self.line(&format!("je {skip}"));
-                let idx = match self
-                    .trap_messages
-                    .iter()
-                    .position(|m| m.as_str() == *msg)
-                {
+                let idx = match self.trap_messages.iter().position(|m| m.as_str() == *msg) {
                     Some(i) => i,
                     None => {
                         self.trap_messages.push(msg.to_string());
@@ -8088,7 +7999,10 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
     // Struct field tables for the runtime field lookup:
     // pr_struct_offsets[id] -> {count, (field_id, word_offset)*}
     out.push_str("    .section .rodata\n");
-    out.push_str(&format!("pr_struct_count: .quad {}\n", layouts.structs.len()));
+    out.push_str(&format!(
+        "pr_struct_count: .quad {}\n",
+        layouts.structs.len()
+    ));
     out.push_str("pr_struct_offsets:");
     for i in 0..layouts.structs.len() {
         out.push_str(&format!(" .quad .Lpr_struct_{i}\n"));
@@ -8295,10 +8209,8 @@ mod tests {
         let module = module_for(src);
         let asm = emit_asm(&module).expect("ssa eligible");
         let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "pirbaba-ssa-test-{}-{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("pirbaba-ssa-test-{}-{id}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let asm_path = dir.join("prog.s");
         let obj_path = dir.join("prog.o");
@@ -8505,8 +8417,8 @@ mod tests {
             "22_tuples",
             "24_nested_loops",
         ] {
-            let src = std::fs::read_to_string(corpus.join(format!("{name}.prr")))
-                .expect("corpus file");
+            let src =
+                std::fs::read_to_string(corpus.join(format!("{name}.prr"))).expect("corpus file");
             let prog = crate::check_source(&src).expect("check");
             let module = crate::ir::lower(&prog).expect("lower");
             assert!(is_eligible(&module), "{name} must be SSA-eligible");
