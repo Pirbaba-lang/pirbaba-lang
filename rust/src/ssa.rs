@@ -8280,7 +8280,9 @@ mod tests {
         let (exit, stdout) = run_native(src);
         let dump = || {
             let module = crate::ir::lower(&prog).expect("lower");
-            pretty_ssa(&module).unwrap_or_else(|e| format!("{e:?}"))
+            let pretty = pretty_ssa(&module).unwrap_or_else(|e| format!("{e:?}"));
+            let asm = emit_asm(&module).unwrap_or_else(|e| format!("{e:?}"));
+            format!("{pretty}\n{asm}")
         };
         assert_eq!(stdout, interp.stdout, "{name}: stdout\n{}", dump());
         if interp.trap.is_some() {
