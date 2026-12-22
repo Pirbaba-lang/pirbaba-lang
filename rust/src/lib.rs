@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Pirbaba compiler, Rust implementation.
 //!
 //! Owner ruling 2026-12-22: the Rust compiler is the product and

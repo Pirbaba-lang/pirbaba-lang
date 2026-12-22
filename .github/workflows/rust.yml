@@ -29,6 +29,26 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
+      - name: Zero unsafe gate (owner hard rule 2026-12-22)
+        # Belt-and-braces beside #![forbid(unsafe_code)] in
+        # src/lib.rs and src/main.rs: fail if an unsafe block,
+        # fn, impl, trait or extern appears in compiler source.
+        # The pattern is word-boundary `unsafe` followed by
+        # `{`, `fn`, `impl`, `trait` or `extern`. Lines where
+        # the match is inside a string literal naming the
+        # Pirbaba-language keyword (e.g. "unsafe { ... }") or
+        # a // comment are excluded; the compiler rejecting
+        # real unsafe via forbid(unsafe_code) is the primary
+        # gate, this grep catches attribute-level tampering.
+        run: |
+          hits=$(grep -rnE '\bunsafe[[:space:]]*(\{|fn[[:space:]]|impl[[:space:]]|trait[[:space:]]|extern[[:space:]])' src --include='*.rs' | grep -v '"unsafe' | grep -vE ':[[:space:]]*//' || true)
+          if [ -n "$hits" ]; then
+            echo "ZERO-UNSAFE GATE FAILED:"
+            echo "$hits"
+            exit 1
+          fi
+          echo "zero unsafe gate: no unsafe block/fn/impl/trait/extern in rust/src"
+          grep -rn 'forbid(unsafe_code)' src/lib.rs src/main.rs
       - name: Format check
         run: cargo fmt --check
       - name: Clippy (warnings are errors)
