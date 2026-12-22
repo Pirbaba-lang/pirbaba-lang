@@ -166,11 +166,19 @@ impl Drop for Vec {
   v.তথ্য = nd; v.ধারণ = ncap;
   ফেরত সত্য;
 }
+// CL50: EN vec_i_word-এর BN রূপ — রূপান্তর::<সংখ্যা>(x) f64/f32
+// কেটে ফেলে, tuple slot-এ exact bits থাকে।
+কাজ ভেক্টর_ভিতর_শব্দ<T>(x: T) -> সংখ্যা {
+  অনিরাপদ { ধরো বদলানো p: (T, সংখ্যা) = (x, 0); ফেরত পড়ো৬৪(ধারের_ঠিকানা(&p), 0); }
+}
+কাজ ভেক্টর_ভিতর_শব্দ_থেকে<T>(w: সংখ্যা) -> T {
+  অনিরাপদ { ধরো বদলানো p: (T, সংখ্যা) = (রূপান্তর::<T>(0), 0); লেখো৬৪(ধারের_ঠিকানা(&p), 0, w); ফেরত p.0; }
+}
 সরাসরি কাজ ভেক্টর_ঢোকাও<T>(v: &বদলানো ভেক্টর<T>, x: T) -> সংখ্যা {
   ধরো বদলানো n: সংখ্যা = v.পরিমাণ;
   যদি n == v.ধারণ { যদি ভেক্টর_বাড়াও(v) == মিথ্যা { ফেরত 0 - 1; } }
   ধরো data: সংখ্যা = v.তথ্য;
-  অনিরাপদ { লেখো৬৪(data, n, রূপান্তর::<সংখ্যা>(x)); }
+  অনিরাপদ { লেখো৬৪(data, n, ভেক্টর_ভিতর_শব্দ::<T>(x)); }
   n = n + 1;
   v.পরিমাণ = n;
   ফেরত n;
@@ -178,25 +186,25 @@ impl Drop for Vec {
 সরাসরি কাজ ভেক্টর_নাও<T>(v: &ভেক্টর<T>, i: সংখ্যা) -> বিকল্প<T> {
   যদি i < 0 { ফেরত নেই; }
   যদি i >= v.পরিমাণ { ফেরত নেই; }
-  অনিরাপদ { ফেরত কিছু(রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, i))); }
+  অনিরাপদ { ফেরত কিছু(ভেক্টর_ভিতর_শব্দ_থেকে::<T>(পড়ো৬৪(v.তথ্য, i))); }
 }
 সরাসরি কাজ ভেক্টর_অ্যাট<T>(v: &ভেক্টর<T>, i: সংখ্যা) -> T {
   যদি i < 0 { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
   ধরো n: সংখ্যা = v.পরিমাণ;
   যদি i >= n { অনিরাপদ { ধরো e: সংখ্যা = ফাঁদ(); } }
   ধরো data: সংখ্যা = v.তথ্য;
-  অনিরাপদ { ফেরত রূপান্তর::<T>(পড়ো৬৪(data, i)); }
+  অনিরাপদ { ফেরত ভেক্টর_ভিতর_শব্দ_থেকে::<T>(পড়ো৬৪(data, i)); }
 }
 সরাসরি কাজ ভেক্টর_বসাও<T>(v: &বদলানো ভেক্টর<T>, i: সংখ্যা, x: T) -> বুল {
   যদি i < 0 { ফেরত মিথ্যা; }
   যদি i >= v.পরিমাণ { ফেরত মিথ্যা; }
-  অনিরাপদ { লেখো৬৪(v.তথ্য, i, রূপান্তর::<সংখ্যা>(x)); }
+  অনিরাপদ { লেখো৬৪(v.তথ্য, i, ভেক্টর_ভিতর_শব্দ::<T>(x)); }
   ফেরত সত্য;
 }
 সরাসরি কাজ ভেক্টর_তোলো<T>(v: &বদলানো ভেক্টর<T>) -> বিকল্প<T> {
   যদি v.পরিমাণ == 0 { ফেরত নেই; }
   v.পরিমাণ = v.পরিমাণ - 1;
-  অনিরাপদ { ফেরত কিছু(রূপান্তর::<T>(পড়ো৬৪(v.তথ্য, v.পরিমাণ))); }
+  অনিরাপদ { ফেরত কিছু(ভেক্টর_ভিতর_শব্দ_থেকে::<T>(পড়ো৬৪(v.তথ্য, v.পরিমাণ))); }
 }
 অনিরাপদ কাজ ভেক্টর_ভিতর_শূন্য<T>(x: &বদলানো T) -> সংখ্যা {
   ধরো w: সংখ্যা = প্রকার_শব্দ::<T>();
@@ -289,11 +297,19 @@ kaj vektor_barao<T>(v: &bodlano vektor<T>) -> bul {
   v.tottho = nd; v.dharon = ncap;
   ferot sotto;
 }
+// CL50: EN vec_i_word-er Banglish rup — rupantor::<songkhya>(x)
+// f64/f32 kete fele, tuple slot-e exact bits thake.
+kaj vektor_bhitor_shobdo<T>(x: T) -> songkhya {
+  onirapod { dhoro bodlano p: (T, songkhya) = (x, 0); ferot poro64(dhar_thikana(&p), 0); }
+}
+kaj vektor_bhitor_shobdo_theke<T>(w: songkhya) -> T {
+  onirapod { dhoro bodlano p: (T, songkhya) = (rupantor::<T>(0), 0); lekho64(dhar_thikana(&p), 0, w); ferot p.0; }
+}
 shorashori kaj vektor_dhokao<T>(v: &bodlano vektor<T>, x: T) -> songkhya {
   dhoro bodlano n: songkhya = v.poriman;
   jodi n == v.dharon { jodi vektor_barao(v) == mittha { ferot 0 - 1; } }
   dhoro data: songkhya = v.tottho;
-  onirapod { lekho64(data, n, rupantor::<songkhya>(x)); }
+  onirapod { lekho64(data, n, vektor_bhitor_shobdo::<T>(x)); }
   n = n + 1;
   v.poriman = n;
   ferot n;
@@ -301,25 +317,25 @@ shorashori kaj vektor_dhokao<T>(v: &bodlano vektor<T>, x: T) -> songkhya {
 shorashori kaj vektor_nao<T>(v: &vektor<T>, i: songkhya) -> bikolpo<T> {
   jodi i < 0 { ferot nei; }
   jodi i >= v.poriman { ferot nei; }
-  onirapod { ferot kichu(rupantor::<T>(poro64(v.tottho, i))); }
+  onirapod { ferot kichu(vektor_bhitor_shobdo_theke::<T>(poro64(v.tottho, i))); }
 }
 shorashori kaj vektor_at<T>(v: &vektor<T>, i: songkhya) -> T {
   jodi i < 0 { onirapod { dhoro e: songkhya = phand(); } }
   dhoro n: songkhya = v.poriman;
   jodi i >= n { onirapod { dhoro e: songkhya = phand(); } }
   dhoro data: songkhya = v.tottho;
-  onirapod { ferot rupantor::<T>(poro64(data, i)); }
+  onirapod { ferot vektor_bhitor_shobdo_theke::<T>(poro64(data, i)); }
 }
 shorashori kaj vektor_boshao<T>(v: &bodlano vektor<T>, i: songkhya, x: T) -> bul {
   jodi i < 0 { ferot mittha; }
   jodi i >= v.poriman { ferot mittha; }
-  onirapod { lekho64(v.tottho, i, rupantor::<songkhya>(x)); }
+  onirapod { lekho64(v.tottho, i, vektor_bhitor_shobdo::<T>(x)); }
   ferot sotto;
 }
 shorashori kaj vektor_tolo<T>(v: &bodlano vektor<T>) -> bikolpo<T> {
   jodi v.poriman == 0 { ferot nei; }
   v.poriman = v.poriman - 1;
-  onirapod { ferot kichu(rupantor::<T>(poro64(v.tottho, v.poriman))); }
+  onirapod { ferot kichu(vektor_bhitor_shobdo_theke::<T>(poro64(v.tottho, v.poriman))); }
 }
 onirapod kaj vektor_bhitor_shunno<T>(x: &bodlano T) -> songkhya {
   dhoro w: songkhya = prokar_shobdo::<T>();

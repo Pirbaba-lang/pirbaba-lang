@@ -17,6 +17,8 @@
 //!
 //! Memory model: every named variable is a heap cell (`Alloc`);
 //! reading a variable is `Load` of its slot, assigning is `Store`.
+//! Reference parameters (and `&self`) instead alias the argument's
+//! pointee cell directly: their slot operand is the reference.
 //! References are cell pointers, so `&x`, `*p = v`, field/index places
 //! (`FieldRef`/`IndexRef`) and closure captures (cells, shared) all
 //! have the same aliasing behaviour as the AST interpreter. Structs
@@ -1338,6 +1340,11 @@ struct FnLower {
     /// Declared AST type per named slot (generic arguments that
     /// IrType erases, e.g. Option<Guard> payload droppability).
     slot_ast_ty: HashMap<LocalId, Type>,
+    /// Slot locals that alias a reference argument's pointee cell
+    /// directly (reference parameters, `&self`): reading such a
+    /// name yields the reference itself (the slot operand), not a
+    /// load of the pointee. See the prologue in `lower_fn`.
+    ref_slots: HashSet<LocalId>,
 }
 
 fn lower_fn(
@@ -1363,6 +1370,7 @@ fn lower_fn(
         capture_locals: Vec::new(),
         arg_locals: Vec::new(),
         slot_ast_ty: HashMap::new(),
+        ref_slots: HashSet::new(),
     };
     let entry = fl.new_block("entry");
     fl.switch_to(entry);
@@ -1377,35 +1385,58 @@ fn lower_fn(
     // Parameters: caller fills arg locals; prologue allocs a slot
     // cell per parameter and stores the argument into it, so reads,
     // assignment and `&param` behave like any other variable.
-    for (param_name, param_ty) in params {
+    // Reference parameters (and a `&self` receiver) are the
+    // exception: their slot aliases the argument's pointee cell
+    // directly. Wrapping the reference in a fresh cell made
+    // nested `self.other()` bind self = Ref(Ref(struct)), so
+    // field access trapped / read the wrong object (SY2); with
+    // the alias, the slot operand is the reference itself and
+    // `lower_name` returns it without a load.
+    for (index, (param_name, param_ty)) in params.iter().enumerate() {
         let arg = fl.new_local(&format!("arg${param_name}"), param_ty.clone());
         fl.arg_locals.push(arg);
         let slot = fl.new_local(param_name, param_ty.clone());
-        let cell = fl.emit_dest(
-            InstrKind::Alloc(param_ty.clone()),
-            IrType::Ref(Box::new(param_ty.clone()), true),
-        );
-        fl.emit(Instr {
-            dest: Some(slot),
-            ty: IrType::Ref(Box::new(param_ty.clone()), true),
-            kind: InstrKind::Copy(cell),
-        });
-        let arg_value = fl.coerce_sized(Operand::Local(arg), param_ty);
-        fl.emit(Instr {
-            dest: None,
-            ty: IrType::Unit,
-            kind: InstrKind::Store {
-                place: Operand::Local(slot),
-                value: arg_value,
-                through_ref: false,
-            },
-        });
+        let is_ref_param = matches!(param_ty, IrType::Ref(..))
+            || (index == 0 && param_name == "self" && receiver == ReceiverKind::Ref);
+        if is_ref_param {
+            fl.emit(Instr {
+                dest: Some(slot),
+                ty: param_ty.clone(),
+                kind: InstrKind::Copy(Operand::Local(arg)),
+            });
+            fl.ref_slots.insert(slot);
+        } else {
+            let cell = fl.emit_dest(
+                InstrKind::Alloc(param_ty.clone()),
+                IrType::Ref(Box::new(param_ty.clone()), true),
+            );
+            fl.emit(Instr {
+                dest: Some(slot),
+                ty: IrType::Ref(Box::new(param_ty.clone()), true),
+                kind: InstrKind::Copy(cell),
+            });
+            let arg_value = fl.coerce_sized(Operand::Local(arg), param_ty);
+            fl.emit(Instr {
+                dest: None,
+                ty: IrType::Unit,
+                kind: InstrKind::Store {
+                    place: Operand::Local(slot),
+                    value: arg_value,
+                    through_ref: false,
+                },
+            });
+        }
         fl.declare(param_name, slot);
         param_slots.push((slot, param_ty.clone()));
     }
     fl.enter_block_scope();
     for (slot, ty) in &param_slots {
-        fl.register_drop(ctx, *slot, ty);
+        // Borrowed slots (reference params, `&self`) alias the
+        // caller's pointee cell: dropping one at scope exit
+        // would drop and clear the borrowed value itself.
+        if !fl.ref_slots.contains(slot) {
+            fl.register_drop(ctx, *slot, ty);
+        }
     }
     fl.lower_stmts(ctx, body);
     fl.exit_block_scope(ctx);
@@ -1680,6 +1711,11 @@ impl FnLower {
     fn move_source_slot(&self, ctx: &LowerCtx, expr: &Expr) -> Option<LocalId> {
         if let Expr::Name(name) = expr {
             if let Some(slot) = self.lookup(name) {
+                // A borrowed slot aliases the caller's pointee:
+                // moving out of it must not clear that cell.
+                if self.ref_slots.contains(&slot) {
+                    return None;
+                }
                 let ty = self.locals[slot as usize].1.clone();
                 if self.droppable(ctx, &ty) {
                     return Some(slot);
@@ -2462,6 +2498,13 @@ impl FnLower {
 
     fn lower_name(&mut self, ctx: &mut LowerCtx, name: &str) -> Operand {
         if let Some(slot) = self.lookup(name) {
+            if self.ref_slots.contains(&slot) {
+                // Reference parameter: the slot aliases the
+                // pointee cell, so the name's value is the
+                // reference itself (reborrow, field/method
+                // receiver and `*p` all go through it).
+                return Operand::Local(slot);
+            }
             self.emit_dest(InstrKind::Load(Operand::Local(slot)), IrType::Unknown)
         } else if name == "None" {
             self.emit_dest(
@@ -7068,6 +7111,18 @@ mod tests {
                let q: P = maybe(1); \
                if q.x + q.y != 0 { return 3; } \
                return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn borrowed_self_nested_call_does_not_drop_pointee() {
+        // SY2 x drop interaction: a `&self` slot aliases the
+        // caller's pointee cell, so neither the nested
+        // `self.b()` call nor `a()` returning may drop/clear
+        // the borrowed Guard; only the owner's scope exit does.
+        let r = assert_same_behaviour(
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } impl Guard { fn a(&self) -> i64 { return self.b() + 1; } fn b(&self) -> i64 { return self.id; } } fn seq() -> i64 { uns\\x61fe { return load64(runtime_cell(7), 0); } } fn main() -> i64 { if true { let g: Guard = Guard { id: 5 }; if g.a() != 6 { return 1; } if seq() != 0 { return 2; } if g.id != 5 { return 3; } } if seq() != 5 { return 4; } return 42; }",
         );
         assert_eq!(r.exit_code, 42);
     }

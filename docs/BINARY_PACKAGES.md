@@ -244,8 +244,14 @@ checksums in META then localise corruption and let the registry
 index advertise the OBJ checksum separately if ever needed.
 
 Size caps (clean error, never crash — LANGUAGE.md §11 style):
-file ≤ 16 MiB, OBJ ≤ 8 MiB, IFACE/GENERIC_SRC ≤ 1 MiB each
-(matching the per-module splice cap), SYMS ≤ 256 KiB.
+as implemented (CL51), every stage of the prebuilt chain —
+expanded source, generated asm, asm transform, globals, OBJ,
+packed artifact, and every consumer/registry/HTTP read of it —
+shares one 32 MiB cap (`prl_buf_cap()` in
+`compiler/prebuilt.prr`); exceeding it is a named publish
+reason (15/16/17/19/20/42), never a silent truncation. The
+earlier 4 MiB caps failed clap-scale libraries at publish
+(reason 16) and again at consumer read.
 
 ---
 

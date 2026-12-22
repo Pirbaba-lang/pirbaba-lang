@@ -943,6 +943,45 @@ if (cd "$TMP/reg/bigapp" && rm -f bigapp && "$TMP/pirbaba" build >/dev/null); th
   if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok R31 biglib no-rebuild: broken vendor entry+sibling builds exit 42"
   else fail=$((fail+1)); echo "FAIL biglib no-rebuild exit=$rc"; fi
 else fail=$((fail+1)); echo "FAIL biglib no-rebuild build"; fi
+# ---- CL51: clap-scale prebuilt (asm transform/artifact past the
+# old 4MiB caps, reason 16) publishes, consumer uses it with
+# broken vendor source, retry does not claim corrupt artifact ----
+mkdir -p "$TMP/reg/hugelib2/src" "$TMP/reg/hugeapp/src"
+printf '[package]\nname = "hugelib2"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/hugelib2/pirbaba.toml"
+{ i=0
+  while [ $i -lt 180 ]; do
+    printf 'fn g_%s(x: i64) -> i64 { let mut s: i64 = x;\n' $i
+    j=0
+    while [ $j -lt 120 ]; do
+      printf 'if s > %s { s = s - %s; } else { s = s + %s; }\n' $((1000+j)) $((j%13+1)) $((j%7+1))
+      j=$((j+1))
+    done
+    printf 'return s; }\n'
+    i=$((i+1))
+  done
+  printf 'fn huge_answer() -> i64 { if g_0(1) < 0 { return 0; } return 42; }\n'
+} > "$TMP/reg/hugelib2/src/lib.prr"
+printf '[package]\nname = "hugeapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "hugeapp"\n' > "$TMP/reg/hugeapp/pirbaba.toml"
+printf 'use hugelib2;\nfn main() -> i64 { return huge_answer(); }\n' > "$TMP/reg/hugeapp/src/main.prr"
+if (cd "$TMP/reg/hugelib2" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/hugepub.out" 2>"$TMP/reg/hugepub.err") \
+   && test -f "$TMP/reg/registry/hugelib2/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
+   && [ "$(wc -c < "$TMP/reg/registry/hugelib2/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib")" -gt 4194304 ] \
+   && (cd "$TMP/reg/hugeapp" && "$TMP/pirbaba" add hugelib2 --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/hugeapp" && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/hugeapp/hugeapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok CL51 hugelib2 >4MiB prebuilt publish+consumer exit 42"
+  else fail=$((fail+1)); echo "FAIL CL51 hugeapp exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL CL51 hugelib2 publish/add/build"; cat "$TMP/reg/hugepub.err" 2>/dev/null; fi
+printf 'fn broken( {\n' > "$TMP/reg/hugeapp/vendor/hugelib2/src/lib.prr"
+if (cd "$TMP/reg/hugeapp" && rm -f hugeapp && "$TMP/pirbaba" build >/dev/null 2>&1); then
+  set +e; "$TMP/reg/hugeapp/hugeapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok CL51 hugelib2 no-rebuild: broken vendor source builds exit 42"
+  else fail=$((fail+1)); echo "FAIL CL51 hugeapp no-rebuild exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL CL51 hugeapp no-rebuild build"; fi
+set +e; (cd "$TMP/reg/hugelib2" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/hugeretry.out" 2>"$TMP/reg/hugeretry.err"); rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'already published' "$TMP/reg/hugeretry.err" && ! grep -q 'corrupt' "$TMP/reg/hugeretry.err"; then
+  pass=$((pass+1)); echo "ok CL51 retry names already-published, not corrupt artifact"
+else fail=$((fail+1)); echo "FAIL CL51 retry rc=$rc"; cat "$TMP/reg/hugeretry.err" 2>/dev/null; fi
 set +e; (cd "$TMP/reg/gapp" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok wrong signing key fetch rejected (source+prebuilt signature)"
 else fail=$((fail+1)); echo "FAIL wrong key rc=$rc"; fi
@@ -1369,9 +1408,11 @@ if command -v node >/dev/null 2>&1; then
   set +e; (cd "$TMP/reg/happ" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch >/dev/null 2>&1); rc=$?; set -e
   if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok http registry wrong signing key rejected"
   else fail=$((fail+1)); echo "FAIL http registry wrong key rc=$rc"; fi
-  set +e; (cd "$TMP/reg/happ" && "$TMP/pirbaba" fetch --registry https://127.0.0.1:9/reg >/dev/null 2>&1); rc=$?; set -e
-  if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok https registry unreachable fails honestly (curl TLS transport)"
-  else fail=$((fail+1)); echo "FAIL https registry rc=$rc"; fi
+  set +e; (cd "$TMP/reg/happ" && "$TMP/pirbaba" fetch --registry https://127.0.0.1:9/reg >/dev/null 2>"$TMP/reg/unreach.err"); rc=$?; set -e
+  if [ "$rc" = 1 ] && grep -q 'TCP connect to the registry failed' "$TMP/reg/unreach.err" \
+     && grep -q 'registry: https://127.0.0.1:9/reg' "$TMP/reg/unreach.err"; then
+    pass=$((pass+1)); echo "ok https registry unreachable named connect diagnostic (C7)"
+  else fail=$((fail+1)); echo "FAIL https registry rc=$rc"; cat "$TMP/reg/unreach.err"; fi
   if "$TMP/pirbaba" search math --registry "$HURL" >"$TMP/reg/hsearch.out" \
      && grep -q '^httppkg 1.1.0 Http math package$' "$TMP/reg/hsearch.out" \
      && "$TMP/pirbaba" info httppkg --registry "$HURL" >"$TMP/reg/hinfo.out" \
@@ -1478,7 +1519,7 @@ bob" ] \
     printf '[package]\nname = "tlspkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/tlspkg/pirbaba.toml"
     printf 'fn tls_value() -> i64 { return 42; }\n' > "$TMP/reg/tlspkg/src/lib.prr"
     openssl req -x509 -newkey rsa:2048 -keyout "$TMP/reg/tls-key.pem" -out "$TMP/reg/tls-cert.pem" \
-      -days 2 -nodes -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost' >/dev/null 2>&1
+      -days 2 -nodes -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:registry.test' >/dev/null 2>&1
     PIRBABA_TEST_TOKENS='alice:tok-a-secret,bob:tok-b-secret' \
     PIRBABA_TEST_TLS_CERT="$TMP/reg/tls-cert.pem" PIRBABA_TEST_TLS_KEY="$TMP/reg/tls-key.pem" \
       node tests/registry_http_server.js "$TMP/reg/tlsreg" "$TMP/reg/tls.port" /reg >"$TMP/reg/tls.log" 2>&1 &
@@ -1509,6 +1550,135 @@ bob" ] \
     if [ "$rc" = 1 ] && grep -q 'CA bundle not readable' "$TMP/reg/tls3.err"; then
       pass=$((pass+1)); echo "ok https unreadable CA bundle honest error"
     else fail=$((fail+1)); echo "FAIL https CA unreadable rc=$rc"; cat "$TMP/reg/tls3.err"; fi
+    # ---- C7: proxy CONNECT + auth, chunked, large file, named diagnostics ----
+    cat > "$TMP/reg/proxy.js" <<'EOF'
+const net = require('net'), fs = require('fs');
+const targetPort = parseInt(process.argv[2], 10);
+const wantAuth = 'Basic ' + Buffer.from('proxyuser:proxypass').toString('base64');
+const s = net.createServer((c) => {
+  c.on('error', () => {});
+  let buf = Buffer.alloc(0);
+  c.on('data', function onData(d) {
+    buf = Buffer.concat([buf, d]);
+    const end = buf.indexOf('\r\n\r\n');
+    if (end < 0) return;
+    c.removeListener('data', onData);
+    const head = buf.slice(0, end).toString('latin1');
+    if (!/^CONNECT \S+ HTTP\/1\.1/.test(head) || !head.includes('Proxy-Authorization: ' + wantAuth)) {
+      c.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    c.pause();
+    const up = net.connect(targetPort, '127.0.0.1', () => {
+      c.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      const rest = buf.slice(end + 4);
+      if (rest.length) up.write(rest);
+      c.pipe(up); up.pipe(c);
+      c.resume();
+    });
+    up.on('error', () => c.destroy());
+  });
+});
+s.listen(0, '127.0.0.1', () => fs.writeFileSync(process.argv[3], String(s.address().port)));
+EOF
+    TLSPORT=$(cat "$TMP/reg/tls.port")
+    node "$TMP/reg/proxy.js" "$TLSPORT" "$TMP/reg/proxy.port" >"$TMP/reg/proxy.log" 2>&1 &
+    PROXYPID=$!
+    i=0; while [ ! -f "$TMP/reg/proxy.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    PPORT=$(cat "$TMP/reg/proxy.port")
+    mkdir -p "$TMP/reg/proxyapp"
+    printf '[package]\nname = "proxyapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "proxyapp"\n' > "$TMP/reg/proxyapp/pirbaba.toml"
+    printf 'use tlspkg;\nfn main() -> i64 { return tls_value(); }\n' > "$TMP/reg/proxyapp/main.prr"
+    if (cd "$TMP/reg/proxyapp" && https_proxy="http://proxyuser:proxypass@127.0.0.1:$PPORT" no_proxy= PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" PIRBABA_REGISTRY_TOKEN=tok-b-secret timeout 60 "$TMP/pirbaba" add tlspkg --registry "https://registry.test:$TLSPORT/reg" >/dev/null 2>"$TMP/reg/proxy.err") \
+       && (cd "$TMP/reg/proxyapp" && "$TMP/pirbaba" build >/dev/null); then
+      set +e; "$TMP/reg/proxyapp/proxyapp"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok https registry via proxy CONNECT + basic auth add/build 42 (C7)"
+      else fail=$((fail+1)); echo "FAIL proxy app exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL https proxy add"; cat "$TMP/reg/proxy.err" "$TMP/reg/proxy.log"; fi
+    set +e; (cd "$TMP/reg/proxyapp" && https_proxy="http://proxyuser:wrongpass@127.0.0.1:$PPORT" no_proxy= PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" timeout 30 "$TMP/pirbaba" info tlspkg --registry "https://registry.test:$TLSPORT/reg" >/dev/null 2>"$TMP/reg/proxy2.err"); rc=$?; set -e
+    if [ "$rc" = 1 ] && grep -q 'proxy refused the CONNECT tunnel (proxy answered HTTP 407)' "$TMP/reg/proxy2.err" \
+       && grep -q 'request: /reg/index/tlspkg' "$TMP/reg/proxy2.err"; then
+      pass=$((pass+1)); echo "ok https proxy auth refused named diagnostic + request path (C7)"
+    else fail=$((fail+1)); echo "FAIL proxy auth diagnostic rc=$rc"; cat "$TMP/reg/proxy2.err"; fi
+    kill "$PROXYPID" 2>/dev/null || true
+    set +e; (cd "$TMP/reg/proxyapp" && https_proxy='socks5://127.0.0.1:1080' no_proxy= timeout 30 "$TMP/pirbaba" info tlspkg --registry "https://registry.test:$TLSPORT/reg" >/dev/null 2>"$TMP/reg/proxy3.err"); rc=$?; set -e
+    if [ "$rc" = 1 ] && grep -q 'proxy configuration invalid or unsupported' "$TMP/reg/proxy3.err"; then
+      pass=$((pass+1)); echo "ok socks proxy named config diagnostic (C7)"
+    else fail=$((fail+1)); echo "FAIL socks proxy diagnostic rc=$rc"; cat "$TMP/reg/proxy3.err"; fi
+    set +e; (cd "$TMP/reg/proxyapp" && https_proxy='socks5://127.0.0.1:1080' no_proxy= timeout 30 "$TMP/pirbaba" তথ্য tlspkg --ভাণ্ডার "https://registry.test:$TLSPORT/reg" >/dev/null 2>"$TMP/reg/proxy4.err"); rc=$?; set -e
+    if [ "$rc" = 1 ] && grep -q 'প্রক্সি সাজানো ঠিক না' "$TMP/reg/proxy4.err"; then
+      pass=$((pass+1)); echo "ok proxy diagnostic bangla (C7 trilingual)"
+    else fail=$((fail+1)); echo "FAIL proxy bangla diagnostic rc=$rc"; cat "$TMP/reg/proxy4.err"; fi
+    set +e; (cd "$TMP/reg/proxyapp" && https_proxy='http://127.0.0.1:9' no_proxy= timeout 30 "$TMP/pirbaba" info tlspkg --registry "https://registry.test:$TLSPORT/reg" >/dev/null 2>"$TMP/reg/proxy5.err"); rc=$?; set -e
+    if [ "$rc" = 1 ] && grep -q 'proxy unreachable' "$TMP/reg/proxy5.err"; then
+      pass=$((pass+1)); echo "ok dead proxy named diagnostic (C7)"
+    else fail=$((fail+1)); echo "FAIL dead proxy diagnostic rc=$rc"; cat "$TMP/reg/proxy5.err"; fi
+    # chunked transfer-encoding registry (no Content-Length):
+    # forwarder re-chunks an HTTP registry server's responses
+    PIRBABA_TEST_TOKENS='alice:tok-a-secret,bob:tok-b-secret' \
+      node tests/registry_http_server.js "$TMP/reg/tlsreg" "$TMP/reg/chunkup.port" /reg >"$TMP/reg/chunkup.log" 2>&1 &
+    CHUNKUPPID=$!
+    i=0; while [ ! -f "$TMP/reg/chunkup.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    cat > "$TMP/reg/chunked.js" <<'EOF'
+const http = require('http'), fs = require('fs');
+const upstream = parseInt(process.argv[2], 10);
+const s = http.createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (d) => chunks.push(d));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks);
+    const up = http.request({host: '127.0.0.1', port: upstream, path: req.url, method: req.method,
+      headers: {'Content-Length': body.length,
+        'Authorization': req.headers['authorization'] || '',
+        'X-Pirbaba-User': req.headers['x-pirbaba-user'] || ''}}, (ur) => {
+      const parts = [];
+      ur.on('data', (d) => parts.push(d));
+      ur.on('end', () => {
+        const data = Buffer.concat(parts);
+        res.writeHead(ur.statusCode, {'Transfer-Encoding': 'chunked',
+          'Content-Type': 'application/octet-stream'});
+        let off = 0;
+        const step = () => {
+          if (off >= data.length) { res.end(); return; }
+          const n = Math.min(997, data.length - off);
+          res.write(data.slice(off, off + n));
+          off += n;
+          setImmediate(step);
+        };
+        step();
+      });
+    });
+    up.on('error', () => { res.writeHead(502, {'Transfer-Encoding': 'chunked'}); res.end('bad gateway'); });
+    up.end(body);
+  });
+});
+s.listen(0, '127.0.0.1', () => fs.writeFileSync(process.argv[3], String(s.address().port)));
+EOF
+    node "$TMP/reg/chunked.js" "$(cat "$TMP/reg/chunkup.port")" "$TMP/reg/chunked.port" >"$TMP/reg/chunked.log" 2>&1 &
+    CHUNKPID=$!
+    i=0; while [ ! -f "$TMP/reg/chunked.port" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    CPORT=$(cat "$TMP/reg/chunked.port")
+    mkdir -p "$TMP/reg/chunkapp"
+    printf '[package]\nname = "chunkapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "chunkapp"\n' > "$TMP/reg/chunkapp/pirbaba.toml"
+    printf 'use tlspkg;\nfn main() -> i64 { return tls_value(); }\n' > "$TMP/reg/chunkapp/main.prr"
+    if (cd "$TMP/reg/chunkapp" && PIRBABA_REGISTRY_TOKEN=tok-b-secret timeout 60 "$TMP/pirbaba" add tlspkg --registry "http://127.0.0.1:$CPORT/reg" >/dev/null 2>"$TMP/reg/chunked.err") \
+       && (cd "$TMP/reg/chunkapp" && "$TMP/pirbaba" build >/dev/null); then
+      set +e; "$TMP/reg/chunkapp/chunkapp"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok chunked registry add/build 42 (C7)"
+      else fail=$((fail+1)); echo "FAIL chunked app exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL chunked add"; cat "$TMP/reg/chunked.err" "$TMP/reg/chunked.log"; fi
+    kill "$CHUNKPID" "$CHUNKUPPID" 2>/dev/null || true
+    # large file over https: 600 KiB lib.prr must fetch fast + intact
+    mkdir -p "$TMP/reg/bigpkg/src" "$TMP/reg/bigapp"
+    printf '[package]\nname = "bigpkg"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/bigpkg/pirbaba.toml"
+    node -e 'const fs=require("fs");let s="fn big_value() -> i64 { return 42; }\n";while(s.length<614400){s+="// padding padding padding padding padding padding padding\n";}fs.writeFileSync(process.argv[1],s);' "$TMP/reg/bigpkg/src/lib.prr"
+    printf '[package]\nname = "bigapp"\nversion = "0.1.0"\nentry = "main.prr"\noutput = "bigapp"\n' > "$TMP/reg/bigapp/pirbaba.toml"
+    printf 'use bigpkg;\nfn main() -> i64 { return big_value(); }\n' > "$TMP/reg/bigapp/main.prr"
+    if (cd "$TMP/reg/bigpkg" && PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" timeout 60 "$TMP/pirbaba" publish --registry "$TURL" --user alice --token tok-a-secret >/dev/null 2>"$TMP/reg/big1.err") \
+       && (cd "$TMP/reg/bigapp" && PIRBABA_REGISTRY_CA="$TMP/reg/tls-cert.pem" PIRBABA_REGISTRY_TOKEN=tok-a-secret timeout 60 "$TMP/pirbaba" add bigpkg --registry "$TURL" >/dev/null 2>"$TMP/reg/big2.err") \
+       && [ "$(wc -c < "$TMP/reg/bigapp/vendor/bigpkg/src/lib.prr")" -ge 614400 ]; then
+      pass=$((pass+1)); echo "ok https large file (600 KiB) publish+add intact (C7 AEAD speed)"
+    else fail=$((fail+1)); echo "FAIL https large file"; cat "$TMP/reg/big1.err" "$TMP/reg/big2.err" 2>/dev/null; fi
     kill "$SRV" 2>/dev/null || true
     # ---- std TLS 1.3 handshake: RSA chain + EC leaf, trilingual ----
     mkdir -p "$TMP/tls"
