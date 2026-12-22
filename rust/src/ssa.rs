@@ -12456,9 +12456,11 @@ mod tests {
             (
                 "closure_returned_and_applied",
                 "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n\
-                 fn maker() -> fn() -> i64 { let mut n: i64 = 40; \
-                 let f: fn() -> i64 = move || -> i64 { n = n + 1; return n; }; \
-                 return f; }\n\
+                 fn maker() -> fn() -> i64 {\n\
+                 let mut n: i64 = 40;\n\
+                 let f: fn() -> i64 = move || -> i64 { n = n + 1; return n; };\n\
+                 return f;\n\
+                 }\n\
                  fn main() -> i64 { let g: fn() -> i64 = maker(); \
                  let a: i64 = g(); \
                  let h: fn(i64) -> i64 = |x: i64| -> i64 { return x + 1; }; \
