@@ -849,8 +849,8 @@ const TAG_CLOSURE: i64 = 5 << 60;
 const TAG_VEC: i64 = 6 << 60;
 const TAG_MAP: i64 = 7 << 60;
 const TAG_STRING: i64 = 8 << 60;
-const TAG_BOX: i64 = 9 << 60;
-const TAG_CELL: i64 = 10 << 60;
+// TAG_BOX = 9 << 60 and TAG_CELL = 10 << 60 live in the
+// runtime asm (box_make/cell_make headers).
 
 /// Per-module aggregate layout tables: struct field order,
 /// variant-name ids (IR `IsVariant` matches by name only, so
@@ -6220,8 +6220,8 @@ fn inline_leaf_exits(functions: &mut [SFunction], exits: &[LeafExit]) -> bool {
     let mut changed_any = false;
     for _ in 0..1024 {
         let mut site: Option<(usize, BlockId, usize, usize)> = None;
-        'search: for caller_idx in 0..functions.len() {
-            for block in &functions[caller_idx].blocks {
+        'search: for (caller_idx, caller) in functions.iter().enumerate() {
+            for block in &caller.blocks {
                 for (pos, instr) in block.instrs.iter().enumerate() {
                     let SKind::Call {
                         func: callee,
