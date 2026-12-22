@@ -1599,10 +1599,17 @@ impl<'a> Checker<'a> {
                         if ed.variants.iter().any(|(v, _)| v == &parts[1]) {
                             return Ty::Named(parts[0].clone());
                         }
-                        self.err(
-                            0,
-                            format!("enum `{}` has no variant `{}`", parts[0], parts[1]),
-                        );
+                        // An associated function on the enum
+                        // (Sign::make) is not a missing variant.
+                        let has_assoc = self
+                            .methods
+                            .contains_key(&(parts[0].clone(), parts[1].clone()));
+                        if !has_assoc {
+                            self.err(
+                                0,
+                                format!("enum `{}` has no variant `{}`", parts[0], parts[1]),
+                            );
+                        }
                         return Ty::Any;
                     }
                 }
