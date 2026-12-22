@@ -249,11 +249,11 @@ fn std_ret_ty(ret: crate::stdmodel::Ret) -> Ty {
     }
 }
 
-#[derive(Clone)]
 /// (name, shared count, mut borrowed, field borrows) per variable,
 /// for releasing transient call-argument borrows.
 type BorrowSnapshot = Vec<(String, usize, bool, HashMap<String, (usize, bool)>)>;
 
+#[derive(Clone)]
 struct Var {
     ty: Ty,
     mutable: bool,
