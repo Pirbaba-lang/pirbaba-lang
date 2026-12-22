@@ -305,3 +305,31 @@ fib recursion/call overhead, collatz branch/select + checked
 arithmetic cost, parser-expected + wrong-exit suite classes
 (33 each), unmodelled-std (25), then consumer re-pin (gate 8)
 and fresh-install (gate 9) before any release claim.
+
+## SSA speculated checked arithmetic (2026-12-22, CI 51044934948 green)
+
+Checked `+ - *` / unary `-` arms now if-convert in two-arm
+diamonds via `SpecChecked`: wrapping result via `lea` where
+possible, overflow trap (exit 101) side-exit only when the arm
+was taken; no materialized flag/select. Single-arm checked
+updates stay branched (nested_loop measured slower speculated).
+Zero unsafe, no LLVM; tests 90+13, differential 30/30, corpus
+56/7/2 unchanged, suite-port **166/319**.
+
+| bench | pirbaba ms | gcc -O2 ms | ratio |
+|---|---|---|---|
+| loop_mod | 215 | 323 | 1.502 |
+| fib | 456 | 182 | 0.399 |
+| collatz | 230 | 159 | 0.691 |
+| prime_count | 209 | 205 | 0.981 |
+| xorshift | 503 | 503 | 1.000 |
+| nested_loop | 426 | 378 | 0.887 |
+| gcd_loop | 269 | 270 | 1.004 |
+| tak | 178 | 150 | 0.843 |
+| **geomean** | | | **0.862** |
+
+Compile prime_count: pirbaba 10 ms vs cc -O2 54 ms.
+Geomean 0.836 -> 0.862, collatz 0.575 -> 0.691, fib
+0.340 -> 0.399. Honest verdict unchanged: **still not faster
+than C overall**; fib recursion is the largest remaining
+crossing.
