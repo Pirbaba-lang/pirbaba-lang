@@ -389,3 +389,38 @@ checked additions per internal node. Collatz crossed to
 faster-than-C in the final run (1.275) after the mask +
 non-negativity work, but that too needs a repeat run before
 it is a claim.
+
+IR/interp parity seat (branch rust-ir-parity, PR #10): suite-port
+**178/328 → 220/328** (baseline main CI 51100409965 vs branch CI
+51117337817, green); ir-subset **8 → 0**, wrong-exit **43 → 9**.
+Closed, each with differential tests and interp/IR/C agreement
+(SSA falls back to C where its scalar subset cannot model the
+semantics): decl forward-definition, dyn dispatch, NaN unordered
+comparisons (incl. SSA materialized + constant-fold), scalar
+receiver methods, pin identity, C brk arena model, sized-integer
+truncation, zero return, byte strings (`\xHH` raw byte end to
+end), char hex escapes, method overload resolution by argument
+type, Drop semantics (scope-exit LIFO, defer interleave, move /
+overwrite / match-binding / parameter drops, container element
+drop exactly once, Vec buffer-reuse model), panic unwind via a
+dynamic cleanup stack (defer thunks + drops LIFO across frames),
+and raw pointers (cell-identity model, field/element arithmetic,
+int<->ptr cast recovery). Checked-overflow trap exit 101, zero
+unsafe, and no-LLVM gates stayed green throughout.
+
+Remaining wrong-exit 9 are exactly the async cases
+(async_stackless / async_cancel_select / async_deep_cancel x3
+languages): the executor is still depth-first at drive points,
+not the oracle's stackless ready-queue round-robin with virtual
+sleep deadlines, so yield interleaving, sleep-vs-fast ordering,
+select winner choice, and deep-cancel timing diverge. Closing
+them needs a cooperative scheduler (state-machine lowering or
+token-passed task threads) in interp, IR exec, and the C
+runtime together; that is the named next slice, not claimed
+here. Other stated limits: SSA leaks std-owner drop buffers and
+falls back to C for user Drop/defer cleanup, overloads, dyn,
+sized integers, and raw pointers; interpreter assignment to a
+sized variable does not truncate (IR/C do); checker-side
+overload resolution (overload_en) is still blocked in the
+checker. CI differential oracle is the pinned released Pirbaba
+0.12.0, not 0.13.1.
