@@ -3412,7 +3412,8 @@ unsafe fn reg_publish(flag: i64) -> i64 {
       if ce9 == 60 { return reg_auth_error(); }
       if ce9 == 77 { return reg_auth_error(); }
       if ce9 == 127 { return reg_auth_error(); }
-      return reg_err(str_ptr("error: publish failed (registry unreachable?)\n"), str_ptr("bhul: prokash byartho (registry paoa jay ni?)\n"), str_ptr("ভুল: প্রকাশ ব্যর্থ (রেজিস্ট্রি পাওয়া যায়নি?)\n"));
+      if reg_transport_failed() == 1 { return reg_auth_error(); }
+      return reg_err(str_ptr("error: publish failed (local registry write failed?)\n"), str_ptr("bhul: prokash byartho (sthanio registry lekha byartho?)\n"), str_ptr("ভুল: প্রকাশ ব্যর্থ (স্থানীয় রেজিস্ট্রি লেখা ব্যর্থ?)\n"));
     }
     let claim9: i64 = reg_owners_claim(regpath, out);
     if claim9 != 0 { return claim9; }
@@ -3609,9 +3610,7 @@ unsafe fn reg_add(spec: i64, flag: i64) -> i64 {
     let ver: i64 = base + 5574656 + 45248;
     let best: i64 = reg_best_version(regpath, name, ver);
     if best == 0 {
-      if load64(reg_stats(), 10) == 401 { return reg_auth_error(); }
-      if load64(reg_stats(), 10) == 403 { return reg_auth_error(); }
-      if load64(reg_stats(), 11) == 60 { return reg_auth_error(); }
+      if reg_transport_failed() == 1 { return reg_auth_error(); }
       let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: package not found in registry: "), str_ptr("bhul: registry-te package nai: "), str_ptr("ভুল: রেজিস্ট্রিতে প্যাকেজ নেই: ")));
       let e2: i64 = reg_eprint(name);
       let e3: i64 = reg_eprint(str_ptr("\n"));

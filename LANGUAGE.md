@@ -1607,14 +1607,34 @@ checked at cleanup-generation point, not the panic point.
  `PIRBABA_REGISTRY_TOKEN`) and `--user|--byaboharkari|
  --ব্যবহারকারী <user>` (else `PIRBABA_REGISTRY_USER`).
  Registry is a local directory `<registry>/<name>/<version>/`,
- plain HTTP `http://<ipv4|localhost>[:port][/prefix]`
+ plain HTTP `http://<host>[:port][/prefix]`
  (raw TCP in the stage1 CLI), or HTTPS
- `https://<host>[:port][/prefix]` via the native TLS 1.3
+ `https://<host>[:port][/prefix]` via the native TLS
  client (certificate + hostname verification
- always on, no redirects followed, DNS A resolution;
+ always on, no redirects followed;
  `PIRBABA_REGISTRY_CA` overrides the system CA bundle for
  private CAs, still verified; verification failure is an
- honest error, never a plaintext fallback). Endpoints under the prefix:
+ honest error, never a plaintext fallback). Hosts resolve
+ via `/etc/hosts`, then DNS AAAA/A over UDP with
+ DNS-over-TCP fallback (UDP-blocked networks still work).
+ `https_proxy`/`http_proxy` (else `all_proxy`,
+ `http://[user:pass@]host[:port]`, Basic auth) are honoured:
+ CONNECT tunnel for HTTPS (TLS stays end-to-end), absolute-form
+ for HTTP; `no_proxy` suffix rules apply and
+ localhost/127.0.0.0/8/::1 always bypass. https/socks proxy
+ URLs are a named configuration error. Responses may use
+ `Content-Length`, chunked transfer-encoding, or
+ close-delimited bodies (32 MiB cap). Transport failures name
+ the stage, registry URL and request path plus a remedy,
+ trilingually (DNS, connect, proxy config/unreachable/refused,
+ TLS handshake/alert, certificate, dropped/truncated,
+ checksum, signature, local write) — never a generic
+ "unreachable or checksum mismatch"; a real 404 still
+ reports package-not-found. Requests are keep-alive (no
+`Connection: close`, which some CDN/proxy paths answer by
+dropping the body), and idempotent GETs retry a dropped or
+truncated transport up to 3 attempts before reporting.
+Endpoints under the prefix:
  `GET /index/<name>` sparse-index lines
  `version yanked checksum signature description...`,
  `GET /search/<query>` `name version yanked description...`
@@ -1627,7 +1647,6 @@ checked at cleanup-generation point, not the panic point.
  `PUT .../complete` publish commit marker,
  `PUT .../yank` body `1`/`0`,
  `GET|PUT /owners/<name>` owner usernames one per line;
- servers must send `Content-Length`, no chunked encoding;
  HTTP(S) packages stage into `.pirbaba-http-cache/`).
  Manifest `[package] description`/`license` are publish
  metadata (local `.pirbaba-description`/`.pirbaba-license`

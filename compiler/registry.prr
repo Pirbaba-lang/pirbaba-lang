@@ -188,36 +188,10 @@ unsafe fn reg_copy_file(src: i64, dst: i64) -> i64 {
 }
 // ---- sha256 (byte-table xor/and, arithmetic rotr) ----
 unsafe fn reg_xor32(a: i64, b: i64) -> i64 {
-  let xt: i64 = reg_base() + 5431296;
-  let mut r: i64 = 0;
-  let mut mul: i64 = 1;
-  let mut aa: i64 = a;
-  let mut bb: i64 = b;
-  let mut k: i64 = 0;
-  while k < 4 {
-    r = r + load8(xt, (aa % 256) * 256 + (bb % 256)) * mul;
-    aa = aa / 256;
-    bb = bb / 256;
-    mul = mul * 256;
-    k = k + 1;
-  }
-  return r;
+  return (a ^ b) & 4294967295;
 }
 unsafe fn reg_and32(a: i64, b: i64) -> i64 {
-  let at: i64 = reg_base() + 5496832;
-  let mut r: i64 = 0;
-  let mut mul: i64 = 1;
-  let mut aa: i64 = a;
-  let mut bb: i64 = b;
-  let mut k: i64 = 0;
-  while k < 4 {
-    r = r + load8(at, (aa % 256) * 256 + (bb % 256)) * mul;
-    aa = aa / 256;
-    bb = bb / 256;
-    mul = mul * 256;
-    k = k + 1;
-  }
-  return r;
+  return a & b & 4294967295;
 }
 unsafe fn reg_rotr(x: i64, n: i64) -> i64 {
   // constant divisors for the rotations sha256 actually uses
@@ -1018,10 +992,12 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
   return reg_cpy(dst, str_ptr(".pirbaba-registry"));
 }
 // ---- registry network/signing/yank, https/auth/owners ----
-// Registry may be http://<ipv4|localhost>[:port][/prefix] (plain HTTP,
-// raw TCP, no DNS) or https://<host>[:port][/prefix] (native
-// TLS 1.3 client in std/tls.prr, certificate + hostname
-// verification always on, DNS A via resolv.conf; token only in the
+// Registry may be http://<host>[:port][/prefix] (plain HTTP) or
+// https://<host>[:port][/prefix] (native TLS client in
+// std/tls.prr, certificate + hostname verification always on;
+// /etc/hosts then DNS A/AAAA via resolv.conf, UDP with
+// DNS-over-TCP fallback; https_proxy/http_proxy honoured with
+// CONNECT tunnel / absolute-form and no_proxy bypass; token only in the
 // Authorization header inside TLS, never argv/logs;
 // PIRBABA_REGISTRY_CA overrides the system CA bundle for private
 // CAs, still verified). Not crates.io. Endpoints under prefix:
@@ -1048,7 +1024,7 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 // the server (401/403 surfaced). Local-directory enforcement is
 // cooperative only (filesystem access is the real boundary there).
 // No user + no owners recorded = legacy unauthenticated behaviour.
-// Servers must send Content-Length (no chunked encoding). HTTP
+// Servers may send Content-Length or chunked encoding. HTTP
 // packages download into .pirbaba-http-cache/<name>/<ver>/ staging,
 // then the resolve/lock/fetch/checksum path runs unchanged.
 // Signing: HMAC-SHA256(key, "pirbaba-package-v1\n<name>\n<ver>\n
@@ -1059,7 +1035,11 @@ unsafe fn reg_registry_path(flag: i64, manifest_reg: i64, dst: i64) -> i64 {
 // new resolution; an existing lock still fetches them.
 // stats: 4 http body off, 5 http body len, 7 registry ptr,
 // 8 sign-key flag ptr, 9 token flag ptr, 10 last http status,
-// 11 last tls error class (60 cert verify, 77 CA unreadable),
+// 11 last transport stage (40..48 DNS, 49 connect, 50 proxy
+// config, 51 proxy unreachable, 52 CONNECT refused, 53 TLS
+// handshake, 54 transfer dropped, 55 malformed response,
+// 56 checksum, 57 meta/signature, 58 local write, 60 cert
+// verify, 77 CA unreadable), 17 stage detail, 19 proxy is-v6,
 // 14 add-owner ptr, 15 remove-owner ptr.
 unsafe fn reg_env(pat: i64, dst: i64) -> i64 {
   let base: i64 = reg_base();
@@ -1603,76 +1583,85 @@ unsafe fn reg_safe_rel(p: i64) -> i64 {
   }
   return 1;
 }
-// parse http://host[:port][/prefix]; ip bytes at misc+7000, prefix
-// copied to prefixdst; returns port or -1 (no DNS: localhost/dotted)
+// parse http://host[:port][/prefix]; host (name, dotted IPv4,
+// or [IPv6]) to env+57000, prefix to prefixdst; port or -1.
+// Resolution happens in reg_http_req (hosts/DNS/proxy), so a
+// hostname registry works direct and through a proxy (C7:
+// previously dotted/localhost only, everything else failed
+// with no reason named).
 unsafe fn reg_http_parse(url: i64, prefixdst: i64) -> i64 {
   let base: i64 = reg_base();
-  let ip: i64 = base + 5574656 + 56800;
   if reg_is_http(url) == 0 { return 0 - 1; }
   let p: i64 = url + 7;
-  let mut hend: i64 = 0;
-  let mut go: i64 = 1;
-  while go == 1 {
-    let c: i64 = load8(p, hend);
-    if c == 0 { go = 0; }
-    if c == 58 { go = 0; }
-    if c == 47 { go = 0; }
-    if go == 1 { hend = hend + 1; }
-  }
-  if hend == 0 { return 0 - 1; }
   let host: i64 = base + 5574656 + 57000;
-  let hc: i64 = reg_cpyn(host, p, hend);
-  if cli_eq(host, str_ptr("localhost")) == 1 {
-    store8(ip, 0, 127); store8(ip, 1, 0); store8(ip, 2, 0); store8(ip, 3, 1);
-  }
-  if cli_eq(host, str_ptr("localhost")) == 0 {
-    let mut part: i64 = 0;
-    let mut val: i64 = 0;
-    let mut digits: i64 = 0;
-    let mut i: i64 = 0;
-    let mut bad: i64 = 0;
-    while i <= hend {
-      let c: i64 = load8(host, i);
-      if c >= 48 { if c <= 57 { val = val * 10 + c - 48; digits = digits + 1; } }
-      if c == 46 {
-        if digits == 0 { bad = 1; }
-        if val > 255 { bad = 1; }
-        if part > 3 { bad = 1; }
-        if bad == 0 { store8(ip, part, val); }
-        part = part + 1; val = 0; digits = 0;
-      }
-      if c == 0 {
-        if digits == 0 { bad = 1; }
-        if val > 255 { bad = 1; }
-        if part != 3 { bad = 1; }
-        if bad == 0 { store8(ip, part, val); }
-      }
-      if c != 46 {
-        if c != 0 {
-          if c < 48 { bad = 1; }
-          if c > 57 { bad = 1; }
-        }
-      }
-      i = i + 1;
-    }
-    if bad == 1 { return 0 - 1; }
-  }
   let mut port: i64 = 80;
-  let mut rest: i64 = p + hend;
+  let mut rest: i64 = p;
+  if load8(p, 0) == 91 {
+    let mut closepos: i64 = 0 - 1;
+    let mut i: i64 = 0;
+    let mut go: i64 = 1;
+    while go == 1 {
+      let c: i64 = load8(p, i);
+      if c == 0 { go = 0; }
+      if c == 93 { closepos = i; go = 0; }
+      if go == 1 { i = i + 1; }
+    }
+    if closepos < 2 { return 0 - 1; }
+    if closepos - 1 >= 512 { return 0 - 1; }
+    let hc: i64 = reg_cpyn(host, p + 1, closepos - 1);
+    rest = p + closepos + 1;
+  }
+  if load8(p, 0) != 91 {
+    let mut hend: i64 = 0;
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      let c: i64 = load8(p, hend);
+      if c == 0 { go2 = 0; }
+      if c == 58 { go2 = 0; }
+      if c == 47 { go2 = 0; }
+      if go2 == 1 { hend = hend + 1; }
+    }
+    if hend == 0 { return 0 - 1; }
+    if hend >= 512 { return 0 - 1; }
+    let mut i2: i64 = 0;
+    while i2 < hend {
+      let c2: i64 = load8(p, i2);
+      let mut ok: i64 = 0;
+      if c2 >= 97 { if c2 <= 122 { ok = 1; } }
+      if c2 >= 65 { if c2 <= 90 { ok = 1; } }
+      if c2 >= 48 { if c2 <= 57 { ok = 1; } }
+      if c2 == 46 { ok = 1; }
+      if c2 == 45 { ok = 1; }
+      if c2 == 95 { ok = 1; }
+      if ok == 0 { return 0 - 1; }
+      i2 = i2 + 1;
+    }
+    let hc2: i64 = reg_cpyn(host, p, hend);
+    rest = p + hend;
+  }
   if load8(rest, 0) == 58 {
     rest = rest + 1;
     port = 0;
-    let mut digits2: i64 = 0;
-    let mut go2: i64 = 1;
-    while go2 == 1 {
-      let c: i64 = load8(rest, 0);
-      if c >= 48 { if c <= 57 { port = port * 10 + c - 48; digits2 = digits2 + 1; rest = rest + 1; } }
-      if c < 48 { go2 = 0; }
-      if c > 57 { go2 = 0; }
+    let mut digits: i64 = 0;
+    let mut go3: i64 = 1;
+    while go3 == 1 {
+      let c3: i64 = load8(rest, 0);
+      if c3 >= 48 {
+        if c3 <= 57 {
+          port = port * 10 + c3 - 48;
+          digits = digits + 1;
+          rest = rest + 1;
+        }
+      }
+      if c3 < 48 { go3 = 0; }
+      if c3 > 57 { go3 = 0; }
     }
-    if digits2 == 0 { return 0 - 1; }
+    if digits == 0 { return 0 - 1; }
     if port <= 0 { return 0 - 1; }
     if port > 65535 { return 0 - 1; }
+  }
+  if load8(rest, 0) != 0 {
+    if load8(rest, 0) != 47 { return 0 - 1; }
   }
   let pc: i64 = reg_cpy(prefixdst, rest);
   let plen: i64 = cli_len(prefixdst);
@@ -1690,12 +1679,558 @@ unsafe fn reg_cat_crlf(dst: i64) -> i64 {
   store8(dst, n + 2, 0);
   return n + 2;
 }
-// https transport via native TLS 1.3 (std/tls.prr):
+// ---- proxy support (C7) ----
+// The registry transport used to ignore https_proxy/http_proxy
+// entirely and resolve the registry host with raw UDP DNS, so
+// hosted fetch failed on any network where UDP DNS or direct
+// egress is blocked but a proxy is provided (the VM case:
+// sendto DNS = EPERM, proxy env set, error said only
+// "package not found"). Now: https_proxy/HTTPS_PROXY (https)
+// or http_proxy/HTTP_PROXY (http), all_proxy/ALL_PROXY as
+// fallback, no_proxy/NO_PROXY bypass (localhost/127.* /::1
+// always bypass, matching curl). Proxy form:
+// [http://][user[:pass]@]host[:port] (default port 8080,
+// percent-decoded auth, Basic Proxy-Authorization). HTTPS
+// tunnels with CONNECT so TLS + certificate verification stay
+// end-to-end with the registry; plain HTTP uses absolute-form.
+// https:// or socks*:// proxies are rejected by name (stats
+// 11 = 50), never silently ignored.
+// Buffers (env offsets): purl 84000 (2048), phost 86048 (512),
+// pauth 86560 (1024), pb64 87584 (1536), lastpath 89120 (2048),
+// creq 91168 (4096), presp 95264 (8192), noproxy 103456 (4096),
+// proxy ip 107552 (16). stats: 17 detail code, 19 proxy is-v6.
+unsafe fn reg_b64_encode(src: i64, dst: i64) -> i64 {
+  let tab: i64 = str_ptr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+  let n: i64 = cli_len(src);
+  let mut i: i64 = 0;
+  let mut o: i64 = 0;
+  while i < n {
+    let a: i64 = load8(src, i);
+    let mut b: i64 = 0;
+    let mut c: i64 = 0;
+    if i + 1 < n { b = load8(src, i + 1); }
+    if i + 2 < n { c = load8(src, i + 2); }
+    store8(dst, o, load8(tab, a / 4));
+    store8(dst, o + 1, load8(tab, (a % 4) * 16 + b / 16));
+    if i + 1 < n { store8(dst, o + 2, load8(tab, (b % 16) * 4 + c / 64)); }
+    if i + 1 >= n { store8(dst, o + 2, 61); }
+    if i + 2 < n { store8(dst, o + 3, load8(tab, c % 64)); }
+    if i + 2 >= n { store8(dst, o + 3, 61); }
+    o = o + 4;
+    i = i + 3;
+  }
+  store8(dst, o, 0);
+  return o;
+}
+unsafe fn reg_proxy_url(is_https: i64, dst: i64) -> i64 {
+  let mut n: i64 = 0;
+  if is_https == 1 {
+    n = reg_env(str_ptr("https_proxy="), dst);
+    if n == 0 { n = reg_env(str_ptr("HTTPS_PROXY="), dst); }
+  }
+  if is_https == 0 {
+    n = reg_env(str_ptr("http_proxy="), dst);
+    if n == 0 { n = reg_env(str_ptr("HTTP_PROXY="), dst); }
+  }
+  if n == 0 { n = reg_env(str_ptr("all_proxy="), dst); }
+  if n == 0 { n = reg_env(str_ptr("ALL_PROXY="), dst); }
+  if n >= 2048 { return 0 - 1; }
+  return n;
+}
+// 1 = host bypasses the proxy.
+unsafe fn reg_no_proxy(host: i64) -> i64 {
+  let base: i64 = reg_base();
+  if cli_eq(host, str_ptr("localhost")) == 1 { return 1; }
+  if reg_starts(host, str_ptr("127.")) == 1 { return 1; }
+  if cli_eq(host, str_ptr("::1")) == 1 { return 1; }
+  let list: i64 = base + 5574656 + 103456;
+  let mut n: i64 = reg_env(str_ptr("no_proxy="), list);
+  if n == 0 { n = reg_env(str_ptr("NO_PROXY="), list); }
+  if n == 0 { return 0; }
+  if n >= 4096 { n = 4095; store8(list, n, 0); }
+  let hlen: i64 = cli_len(host);
+  let mut i: i64 = 0;
+  while i <= n {
+    let mut e: i64 = i;
+    let mut go: i64 = 1;
+    while go == 1 {
+      if e >= n { go = 0; }
+      if go == 1 {
+        if load8(list, e) == 44 { go = 0; }
+        if go == 1 { e = e + 1; }
+      }
+    }
+    let mut a: i64 = i;
+    let mut b: i64 = e;
+    let mut trim: i64 = 1;
+    while trim == 1 {
+      if a >= b { trim = 0; }
+      if a < b {
+        if load8(list, a) == 32 { a = a + 1; }
+        if a < b { if load8(list, a) != 32 { trim = 0; } }
+      }
+    }
+    trim = 1;
+    while trim == 1 {
+      if b <= a { trim = 0; }
+      if b > a {
+        if load8(list, b - 1) == 32 { b = b - 1; }
+        if b > a { if load8(list, b - 1) != 32 { trim = 0; } }
+      }
+    }
+    if b - a == 1 {
+      if load8(list, a) == 42 { return 1; }
+    }
+    if a < b {
+      if load8(list, a) == 46 { a = a + 1; }
+    }
+    // strip :port from the entry (not for IPv6 entries)
+    let mut colon: i64 = 0 - 1;
+    let mut k: i64 = a;
+    while k < b {
+      if load8(list, k) == 58 { colon = k; }
+      k = k + 1;
+    }
+    if colon > a {
+      let mut digits: i64 = 1;
+      k = colon + 1;
+      if k >= b { digits = 0; }
+      while k < b {
+        if load8(list, k) < 48 { digits = 0; }
+        if load8(list, k) > 57 { digits = 0; }
+        k = k + 1;
+      }
+      if digits == 1 { b = colon; }
+    }
+    let elen: i64 = b - a;
+    if elen > 0 {
+      if elen <= hlen {
+        let hs: i64 = hlen - elen;
+        let mut ok: i64 = 1;
+        if hs > 0 {
+          if load8(host, hs - 1) != 46 { ok = 0; }
+        }
+        let mut k2: i64 = 0;
+        while k2 < elen {
+          if reg_lower(load8(list, a + k2)) != reg_lower(load8(host, hs + k2)) { ok = 0; }
+          k2 = k2 + 1;
+        }
+        if ok == 1 { return 1; }
+      }
+    }
+    i = e + 1;
+  }
+  return 0;
+}
+// Parse purl into phost/pauth; returns proxy port or -1 with
+// stats 11 = 50 (invalid/unsupported proxy configuration).
+unsafe fn reg_proxy_parse() -> i64 {
+  let base: i64 = reg_base();
+  let url: i64 = base + 5574656 + 84000;
+  let phost: i64 = base + 5574656 + 86048;
+  let pauth: i64 = base + 5574656 + 86560;
+  store8(phost, 0, 0);
+  store8(pauth, 0, 0);
+  store64(reg_stats(), 19, 0);
+  let n: i64 = cli_len(url);
+  if n == 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+  let mut start: i64 = 0;
+  if reg_starts(url, str_ptr("http://")) == 1 { start = 7; }
+  if start == 0 {
+    // any other scheme:// is unsupported, named not ignored
+    let mut i: i64 = 0;
+    while i + 2 < n {
+      if load8(url, i) == 58 {
+        if load8(url, i + 1) == 47 {
+          if load8(url, i + 2) == 47 {
+            store64(reg_stats(), 11, 50);
+            return 0 - 1;
+          }
+        }
+      }
+      i = i + 1;
+    }
+  }
+  let mut end: i64 = start;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if end >= n { go = 0; }
+    if go == 1 {
+      let c: i64 = load8(url, end);
+      if c == 47 { go = 0; }
+      if c == 32 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      if c == 13 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      if c == 10 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      if go == 1 { end = end + 1; }
+    }
+  }
+  if end <= start { store64(reg_stats(), 11, 50); return 0 - 1; }
+  let mut at: i64 = 0 - 1;
+  let mut i2: i64 = start;
+  while i2 < end {
+    if load8(url, i2) == 64 { at = i2; }
+    i2 = i2 + 1;
+  }
+  let mut hstart: i64 = start;
+  if at >= 0 {
+    if at == start { store64(reg_stats(), 11, 50); return 0 - 1; }
+    // percent-decode user[:pass] into pauth
+    let mut o: i64 = 0;
+    let mut i3: i64 = start;
+    while i3 < at {
+      let mut c: i64 = load8(url, i3);
+      if c == 37 {
+        if i3 + 2 >= at { store64(reg_stats(), 11, 50); return 0 - 1; }
+        let hi: i64 = reg_hexval(load8(url, i3 + 1));
+        let lo: i64 = reg_hexval(load8(url, i3 + 2));
+        if hi < 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+        if lo < 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+        c = hi * 16 + lo;
+        i3 = i3 + 2;
+      }
+      if c < 33 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      if c == 127 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      if o >= 1023 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      store8(pauth, o, c);
+      o = o + 1;
+      i3 = i3 + 1;
+    }
+    store8(pauth, o, 0);
+    hstart = at + 1;
+  }
+  let mut port: i64 = 8080;
+  let mut hend: i64 = end;
+  if load8(url, hstart) == 91 {
+    let mut closepos: i64 = 0 - 1;
+    let mut i4: i64 = hstart;
+    while i4 < end {
+      if load8(url, i4) == 93 { closepos = i4; }
+      i4 = i4 + 1;
+    }
+    if closepos < 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+    store64(reg_stats(), 19, 6);
+    if closepos - hstart - 1 >= 512 { store64(reg_stats(), 11, 50); return 0 - 1; }
+    let hc: i64 = reg_cpyn(phost, url + hstart + 1, closepos - hstart - 1);
+    if closepos + 1 < end {
+      if load8(url, closepos + 1) != 58 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      port = 0;
+      let mut i5: i64 = closepos + 2;
+      if i5 >= end { store64(reg_stats(), 11, 50); return 0 - 1; }
+      while i5 < end {
+        let c: i64 = load8(url, i5);
+        if c < 48 { store64(reg_stats(), 11, 50); return 0 - 1; }
+        if c > 57 { store64(reg_stats(), 11, 50); return 0 - 1; }
+        port = port * 10 + c - 48;
+        i5 = i5 + 1;
+      }
+    }
+  }
+  if load8(url, hstart) != 91 {
+    let mut colon: i64 = 0 - 1;
+    let mut i6: i64 = hstart;
+    while i6 < end {
+      if load8(url, i6) == 58 { colon = i6; }
+      i6 = i6 + 1;
+    }
+    if colon >= 0 {
+      hend = colon;
+      port = 0;
+      let mut i7: i64 = colon + 1;
+      if i7 >= end { store64(reg_stats(), 11, 50); return 0 - 1; }
+      while i7 < end {
+        let c: i64 = load8(url, i7);
+        if c < 48 { store64(reg_stats(), 11, 50); return 0 - 1; }
+        if c > 57 { store64(reg_stats(), 11, 50); return 0 - 1; }
+        port = port * 10 + c - 48;
+        i7 = i7 + 1;
+      }
+    }
+    if hend - hstart < 1 { store64(reg_stats(), 11, 50); return 0 - 1; }
+    if hend - hstart >= 512 { store64(reg_stats(), 11, 50); return 0 - 1; }
+    let mut i8: i64 = hstart;
+    while i8 < hend {
+      let c: i64 = load8(url, i8);
+      let mut ok: i64 = 0;
+      if c >= 97 { if c <= 122 { ok = 1; } }
+      if c >= 65 { if c <= 90 { ok = 1; } }
+      if c >= 48 { if c <= 57 { ok = 1; } }
+      if c == 46 { ok = 1; }
+      if c == 45 { ok = 1; }
+      if c == 95 { ok = 1; }
+      if ok == 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+      i8 = i8 + 1;
+    }
+    let hc2: i64 = reg_cpyn(phost, url + hstart, hend - hstart);
+  }
+  if port < 1 { store64(reg_stats(), 11, 50); return 0 - 1; }
+  if port > 65535 { store64(reg_stats(), 11, 50); return 0 - 1; }
+  if cli_len(phost) == 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+  return port;
+}
+unsafe fn reg_tcp_connect4(ip: i64, port: i64) -> i64 {
+  let base: i64 = reg_base();
+  let fd: i64 = syscall(41, 2, 1, 0);
+  if fd < 0 { return 0 - 1; }
+  let tv: i64 = base + 5574656 + 54064;
+  store64(tv, 0, 10);
+  store64(tv, 1, 0);
+  let so1: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+  let so2: i64 = syscall6(54, fd, 1, 21, tv, 16, 0);
+  let addr: i64 = base + 5574656 + 54000;
+  let mut ai: i64 = 0;
+  while ai < 16 { store8(addr, ai, 0); ai = ai + 1; }
+  store8(addr, 0, 2);
+  store8(addr, 2, port / 256);
+  store8(addr, 3, port % 256);
+  store8(addr, 4, load8(ip, 0));
+  store8(addr, 5, load8(ip, 1));
+  store8(addr, 6, load8(ip, 2));
+  store8(addr, 7, load8(ip, 3));
+  if syscall(42, fd, addr, 16) != 0 {
+    let c: i64 = syscall(3, fd, 0, 0);
+    return 0 - 1;
+  }
+  return fd;
+}
+unsafe fn reg_tcp_connect6(ip16: i64, port: i64) -> i64 {
+  let base: i64 = reg_base();
+  let fd: i64 = syscall(41, 10, 1, 0);
+  if fd < 0 { return 0 - 1; }
+  let tv: i64 = base + 5574656 + 54064;
+  store64(tv, 0, 10);
+  store64(tv, 1, 0);
+  let so1: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+  let so2: i64 = syscall6(54, fd, 1, 21, tv, 16, 0);
+  let addr: i64 = base + 5574656 + 54000;
+  let mut ai: i64 = 0;
+  while ai < 28 { store8(addr, ai, 0); ai = ai + 1; }
+  store8(addr, 0, 10);
+  store8(addr, 2, port / 256);
+  store8(addr, 3, port % 256);
+  let m: i64 = memcpy(addr + 8, ip16, 16);
+  if syscall(42, fd, addr, 28) != 0 {
+    let c: i64 = syscall(3, fd, 0, 0);
+    return 0 - 1;
+  }
+  return fd;
+}
+// Connect to the configured proxy for target_host: fd, or -2
+// when no proxy applies (unset/bypassed: caller goes direct),
+// or -1 with stats 11 = 50/51 naming the proxy failure.
+unsafe fn reg_proxy_fd(is_https: i64, target_host: i64, ctx: i64) -> i64 {
+  let base: i64 = reg_base();
+  let purl: i64 = base + 5574656 + 84000;
+  let n: i64 = reg_proxy_url(is_https, purl);
+  if n == 0 { return 0 - 2; }
+  if n < 0 { store64(reg_stats(), 11, 50); return 0 - 1; }
+  if reg_no_proxy(target_host) == 1 { return 0 - 2; }
+  let port: i64 = reg_proxy_parse();
+  if port < 0 { return 0 - 1; }
+  let phost: i64 = base + 5574656 + 86048;
+  let ip: i64 = base + 5574656 + 107552;
+  let mut fd: i64 = 0 - 1;
+  if load64(reg_stats(), 19) == 6 {
+    if x509_ipv6_parse(ctx, phost, cli_len(phost), ip) == 1 {
+      fd = reg_tcp_connect6(ip, port);
+    }
+  }
+  if load64(reg_stats(), 19) != 6 {
+    store64(tls_core_opt(ctx), 29, 0);
+    if tls_core_resolve(ctx, phost, cli_len(phost), ip) == 1 {
+      fd = reg_tcp_connect4(ip, port);
+    }
+  }
+  if fd < 0 {
+    store64(reg_stats(), 11, 51);
+    store64(reg_stats(), 17, port);
+    return 0 - 1;
+  }
+  return fd;
+}
+// Append "Proxy-Authorization: Basic ..." to hdr when the
+// proxy URL carried credentials. The credential itself is
+// never printed.
+unsafe fn reg_proxy_auth_cat(hdr: i64) -> i64 {
+  let base: i64 = reg_base();
+  let pauth: i64 = base + 5574656 + 86560;
+  if cli_len(pauth) == 0 { return 0; }
+  let pb64: i64 = base + 5574656 + 87584;
+  let enc: i64 = reg_b64_encode(pauth, pb64);
+  let a1: i64 = reg_cat(hdr, str_ptr("Proxy-Authorization: Basic "));
+  let a2: i64 = reg_cat(hdr, pb64);
+  let a3: i64 = reg_cat_crlf(hdr);
+  return 1;
+}
+// CONNECT tunnel to target_host:target_port through the
+// proxy: fd ready for TLS, -2 no proxy, -1 failed (stats
+// 11 = 50 config / 51 proxy unreachable / 52 CONNECT refused
+// with stats 17 = proxy HTTP status).
+unsafe fn reg_proxy_tunnel(target_host: i64, target_port: i64, ctx: i64) -> i64 {
+  let base: i64 = reg_base();
+  let fd: i64 = reg_proxy_fd(1, target_host, ctx);
+  if fd == 0 - 2 { return 0 - 2; }
+  if fd < 0 { return 0 - 1; }
+  let req: i64 = base + 5574656 + 91168;
+  let r1: i64 = reg_cpy(req, str_ptr("CONNECT "));
+  let mut v6: i64 = 0;
+  let mut i: i64 = 0;
+  while load8(target_host, i) != 0 {
+    if load8(target_host, i) == 58 { v6 = 1; }
+    i = i + 1;
+  }
+  if v6 == 1 { let rb: i64 = reg_cat(req, str_ptr("[")); }
+  let r2: i64 = reg_cat(req, target_host);
+  if v6 == 1 { let rb2: i64 = reg_cat(req, str_ptr("]")); }
+  let r3: i64 = reg_cat(req, str_ptr(":"));
+  let pnum: i64 = base + 5574656 + 57200;
+  let pn: i64 = reg_itoa(target_port, pnum);
+  let r4: i64 = reg_cat(req, pnum);
+  let r5: i64 = reg_cat(req, str_ptr(" HTTP/1.1"));
+  let r6: i64 = reg_cat_crlf(req);
+  let r7: i64 = reg_cat(req, str_ptr("Host: "));
+  if v6 == 1 { let rb3: i64 = reg_cat(req, str_ptr("[")); }
+  let r8: i64 = reg_cat(req, target_host);
+  if v6 == 1 { let rb4: i64 = reg_cat(req, str_ptr("]")); }
+  let r9: i64 = reg_cat(req, str_ptr(":"));
+  let r10: i64 = reg_cat(req, pnum);
+  let r11: i64 = reg_cat_crlf(req);
+  let ra: i64 = reg_proxy_auth_cat(req);
+  let r12: i64 = reg_cat(req, str_ptr("Proxy-Connection: keep-alive"));
+  let r13: i64 = reg_cat_crlf(req);
+  let r14: i64 = reg_cat_crlf(req);
+  if tls_core_write_all(fd, req, cli_len(req)) == 0 {
+    let c0: i64 = syscall(3, fd, 0, 0);
+    store64(reg_stats(), 11, 51);
+    return 0 - 1;
+  }
+  // Read the response head byte-by-byte so no tunnel bytes
+  // (the TLS ServerHello) are consumed past the blank line.
+  let resp: i64 = base + 5574656 + 95264;
+  let mut total: i64 = 0;
+  let mut done: i64 = 0;
+  while done == 0 {
+    if total >= 8191 { done = 2; }
+    if done == 0 {
+      let n: i64 = syscall(0, fd, resp + total, 1);
+      if n <= 0 {
+        if n != 0 - 4 { done = 2; }
+      }
+      if n > 0 {
+        total = total + 1;
+        if total >= 4 {
+          if load8(resp, total - 4) == 13 {
+            if load8(resp, total - 3) == 10 {
+              if load8(resp, total - 2) == 13 {
+                if load8(resp, total - 1) == 10 { done = 1; }
+              }
+            }
+          }
+        }
+        if total >= 2 {
+          if load8(resp, total - 2) == 10 {
+            if load8(resp, total - 1) == 10 { done = 1; }
+          }
+        }
+      }
+    }
+  }
+  store8(resp, total, 0);
+  if done != 1 {
+    let c1: i64 = syscall(3, fd, 0, 0);
+    store64(reg_stats(), 11, 52);
+    store64(reg_stats(), 17, 0);
+    return 0 - 1;
+  }
+  if reg_starts(resp, str_ptr("HTTP/")) == 0 {
+    let c2: i64 = syscall(3, fd, 0, 0);
+    store64(reg_stats(), 11, 52);
+    store64(reg_stats(), 17, 0);
+    return 0 - 1;
+  }
+  let mut sp: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if sp >= total { go = 0; }
+    if go == 1 {
+      if load8(resp, sp) == 32 { go = 0; }
+      if go == 1 { sp = sp + 1; }
+    }
+  }
+  let mut status: i64 = 0;
+  let mut digits: i64 = 0;
+  let mut k: i64 = sp + 1;
+  let mut go2: i64 = 1;
+  while go2 == 1 {
+    if k >= total { go2 = 0; }
+    if go2 == 1 {
+      let c: i64 = load8(resp, k);
+      if c >= 48 {
+        if c <= 57 { status = status * 10 + c - 48; digits = digits + 1; k = k + 1; }
+      }
+      if c < 48 { go2 = 0; }
+      if c > 57 { go2 = 0; }
+    }
+  }
+  if digits == 0 {
+    let c3: i64 = syscall(3, fd, 0, 0);
+    store64(reg_stats(), 11, 52);
+    store64(reg_stats(), 17, 0);
+    return 0 - 1;
+  }
+  if status < 200 {
+    let c4: i64 = syscall(3, fd, 0, 0);
+    store64(reg_stats(), 11, 52);
+    store64(reg_stats(), 17, status);
+    return 0 - 1;
+  }
+  if status > 299 {
+    let c5: i64 = syscall(3, fd, 0, 0);
+    store64(reg_stats(), 11, 52);
+    store64(reg_stats(), 17, status);
+    return 0 - 1;
+  }
+  return fd;
+}
+// Map a TLS-core error into stats 11/17 for diagnostics:
+// 40..49 keep their DNS/connect meaning, 16/17/18 are
+// certificate verification (60), anything else is a
+// handshake failure (53) with the core code as detail.
+unsafe fn reg_tls_map_err(ctx: i64) -> i64 {
+  let te: i64 = tls_core_error(ctx);
+  store64(reg_stats(), 17, te);
+  if te == 63 { store64(reg_stats(), 17, load64(tls_core_opt(ctx), 30) % 256); }
+  if te == 16 { store64(reg_stats(), 11, 60); return 60; }
+  if te == 17 { store64(reg_stats(), 11, 60); return 60; }
+  if te == 18 { store64(reg_stats(), 11, 60); return 60; }
+  if te >= 40 {
+    if te <= 49 { store64(reg_stats(), 11, te); return te; }
+  }
+  store64(reg_stats(), 11, 53);
+  return 53;
+}
+// 1 when the last remote request failed in transport (as
+// opposed to a clean HTTP 404 / empty index): callers must
+// report the transport reason, never "package not found".
+unsafe fn reg_transport_failed() -> i64 {
+  if load64(reg_stats(), 11) != 0 { return 1; }
+  let st: i64 = load64(reg_stats(), 10);
+  if st != 0 {
+    if st != 404 { return 1; }
+  }
+  return 0;
+}
+
+// https transport via native TLS (std/tls.prr):
 // certificate + hostname verification always on (system CA bundle
-// or PIRBABA_REGISTRY_CA), DNS A via resolv.conf, no redirects.
-// Token/user only in headers inside TLS. Returns HTTP status, or
-// -1 with stats 11 = 60 (certificate verification failed) / 77
-// (CA bundle unreadable) / 0 (other transport failure).
+// or PIRBABA_REGISTRY_CA), /etc/hosts then DNS (UDP with TCP
+// fallback), https_proxy CONNECT tunnel when configured, no
+// redirects. Token/user only in headers inside TLS. Returns HTTP
+// status, or -1 with stats 11 naming the stage that failed:
+// 40..48 DNS, 49 connect, 50 proxy config, 51 proxy
+// unreachable, 52 proxy CONNECT refused (17 = proxy status),
+// 53 TLS handshake (17 = core code), 54 transfer dropped,
+// 55 malformed/truncated response, 60 certificate verification,
+// 77 CA bundle unreadable.
 decl unsafe fn reg_parse_response(total: i64) -> i64;
 unsafe fn reg_tls_arena() -> i64 {
   let cell: i64 = runtime_cell(13);
@@ -1756,16 +2291,40 @@ unsafe fn reg_https_parse(url: i64, prefixdst: i64) -> i64 {
   }
   return port;
 }
+unsafe fn reg_record_lastpath(prefix: i64, suffix: i64) -> i64 {
+  let lastpath: i64 = reg_base() + 5574656 + 89120;
+  let c1: i64 = reg_cpy(lastpath, prefix);
+  let c2: i64 = reg_cat(lastpath, suffix);
+  return cli_len(lastpath);
+}
+decl unsafe fn reg_resp_complete(resp: i64, total: i64) -> i64;
 unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
   let base: i64 = reg_base();
-  store64(reg_stats(), 11, 0);
   let prefix: i64 = base + 5574656 + 50720;
   let port: i64 = reg_https_parse(regpath, prefix);
-  if port < 0 { return 0 - 1; }
+  if port < 0 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 7);
+    return 0 - 1;
+  }
+  let lp: i64 = reg_record_lastpath(prefix, suffix);
   let host: i64 = base + 5574656 + 82000;
   let arena: i64 = reg_tls_arena();
-  if arena == 0 { return 0 - 1; }
+  if arena == 0 {
+    store64(reg_stats(), 11, 54);
+    return 0 - 1;
+  }
   let ctx: i64 = arena;
+  // No PSK resumption across registry requests: the ctx arena
+  // is reused for every request in the command, and offering
+  // the previous connection's ticket made hosted add/fetch
+  // fail with a TLS decrypt_error alert on server nodes that
+  // did not issue the ticket (info/search, with fewer
+  // connections, usually slipped through). Full handshake per
+  // request, like curl; also never offer one host's ticket
+  // to another.
+  store64(tls_core_opt(ctx), 24, 0);
+  store64(tls_core_opt(ctx), 20, 0);
   let ca: i64 = arena + 1343488;
   let capath: i64 = base + 5574656 + 74752;
   let calen_env: i64 = reg_env(str_ptr("PIRBABA_REGISTRY_CA="), capath);
@@ -1786,13 +2345,26 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
       return 0 - 1;
     }
   }
-  let fd: i64 = tls_core_https_connect(ctx, host, cli_len(host), port, ca, calen);
-  if fd < 0 {
-    let te: i64 = tls_core_error(ctx);
-    if te == 16 { store64(reg_stats(), 11, 60); }
-    if te == 17 { store64(reg_stats(), 11, 60); }
-    if te == 18 { store64(reg_stats(), 11, 60); }
-    return 0 - 1;
+  let mut fd: i64 = reg_proxy_tunnel(host, port, ctx);
+  if fd == 0 - 1 { return 0 - 1; }
+  let mut tunneled: i64 = 0;
+  if fd >= 0 { tunneled = 1; }
+  if fd == 0 - 2 {
+    fd = tls_core_https_connect(ctx, host, cli_len(host), port, ca, calen);
+    if fd < 0 {
+      let me: i64 = reg_tls_map_err(ctx);
+      return 0 - 1;
+    }
+  }
+  if tunneled == 1 {
+    // tunnel fd: TLS handshake end-to-end with the registry
+    if tunneled == 1 {
+      if tls_core_connect(ctx, fd, host, cli_len(host), ca, calen) == 0 {
+        let me2: i64 = reg_tls_map_err(ctx);
+        let c0: i64 = syscall(3, fd, 0, 0);
+        return 0 - 1;
+      }
+    }
   }
   let hdr: i64 = base + 524288;
   let h1: i64 = reg_cpy(hdr, method);
@@ -1827,18 +2399,25 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
   let hn: i64 = reg_itoa(bodylen, num);
   let h6: i64 = reg_cat(hdr, num);
   let h7: i64 = reg_cat_crlf(hdr);
-  let h8: i64 = reg_cat(hdr, str_ptr("Connection: close"));
-  let h9: i64 = reg_cat_crlf(hdr);
+  // No "Connection: close": some CDN/proxy paths (GitHub
+  // Pages via Fastly, measured C7) intermittently drop the
+  // body of a close-delimited response; keep-alive plus
+  // reg_resp_complete (Content-Length/chunked) is reliable,
+  // and a truly close-delimited server still ends by EOF.
   let h10: i64 = reg_cat_crlf(hdr);
   if tls_core_send(ctx, fd, hdr, cli_len(hdr)) < 0 {
+    store64(reg_stats(), 11, 54);
+    store64(reg_stats(), 17, tls_core_error(ctx));
     let cl0: i64 = tls_core_close(ctx, fd);
-    let c0: i64 = syscall(3, fd, 0, 0);
+    let c1: i64 = syscall(3, fd, 0, 0);
     return 0 - 1;
   }
   if bodylen > 0 {
     if tls_core_send(ctx, fd, body, bodylen) < 0 {
+      store64(reg_stats(), 11, 54);
+      store64(reg_stats(), 17, tls_core_error(ctx));
       let cl1: i64 = tls_core_close(ctx, fd);
-      let c1: i64 = syscall(3, fd, 0, 0);
+      let c2: i64 = syscall(3, fd, 0, 0);
       return 0 - 1;
     }
   }
@@ -1850,31 +2429,124 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
     if go == 1 {
       let n: i64 = tls_core_recv(ctx, fd, resp + total, prl_buf_cap() - 1 - total);
       if n <= 0 { go = 0; }
-      if n > 0 { total = total + n; }
+      if n > 0 {
+        total = total + n;
+        if reg_resp_complete(resp, total) == 1 { go = 0; }
+      }
     }
   }
   let cl2: i64 = tls_core_close(ctx, fd);
-  let c2: i64 = syscall(3, fd, 0, 0);
+  let c3: i64 = syscall(3, fd, 0, 0);
+  if total == 0 {
+    store64(reg_stats(), 11, 54);
+    store64(reg_stats(), 17, tls_core_error(ctx));
+    return 0 - 1;
+  }
   return reg_parse_response(total);
 }
-unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
+unsafe fn reg_http_req_once(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 10, 0);
+  store64(reg_stats(), 11, 0);
+  store64(reg_stats(), 17, 0);
   if reg_is_https(regpath) == 1 {
     return reg_https_req(method, regpath, suffix, body, bodylen);
   }
   let prefix: i64 = base + 5574656 + 50720;
   let port: i64 = reg_http_parse(regpath, prefix);
-  if port < 0 { return 0 - 1; }
+  if port < 0 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 7);
+    return 0 - 1;
+  }
+  let lp: i64 = reg_record_lastpath(prefix, suffix);
+  let host: i64 = base + 5574656 + 57000;
+  let arena: i64 = reg_tls_arena();
+  if arena == 0 {
+    store64(reg_stats(), 11, 54);
+    return 0 - 1;
+  }
+  let ctx: i64 = arena;
+  let mut fd: i64 = reg_proxy_fd(0, host, ctx);
+  if fd == 0 - 1 { return 0 - 1; }
+  let mut via_proxy: i64 = 0;
+  if fd >= 0 { via_proxy = 1; }
+  if fd == 0 - 2 {
+    let mut v6: i64 = 0;
+    let mut i: i64 = 0;
+    while load8(host, i) != 0 {
+      if load8(host, i) == 58 { v6 = 1; }
+      i = i + 1;
+    }
+    let ip: i64 = base + 5574656 + 56800;
+    if v6 == 1 {
+      if x509_ipv6_parse(ctx, host, cli_len(host), ip) == 1 {
+        fd = reg_tcp_connect6(ip, port);
+      }
+      if fd < 0 {
+        store64(reg_stats(), 11, 49);
+        return 0 - 1;
+      }
+    }
+    if v6 == 0 {
+      store64(tls_core_opt(ctx), 29, 0);
+      if tls_core_resolve(ctx, host, cli_len(host), ip) == 0 {
+        let me: i64 = reg_tls_map_err(ctx);
+        return 0 - 1;
+      }
+      fd = reg_tcp_connect4(ip, port);
+      if fd < 0 {
+        store64(reg_stats(), 11, 49);
+        return 0 - 1;
+      }
+    }
+  }
   let hdr: i64 = base + 524288;
   let h1: i64 = reg_cpy(hdr, method);
   let h2: i64 = reg_cat(hdr, str_ptr(" "));
+  if via_proxy == 1 {
+    // absolute-form for the proxy
+    let pa1: i64 = reg_cat(hdr, str_ptr("http://"));
+    let mut v6b: i64 = 0;
+    let mut i2: i64 = 0;
+    while load8(host, i2) != 0 {
+      if load8(host, i2) == 58 { v6b = 1; }
+      i2 = i2 + 1;
+    }
+    if v6b == 1 { let pb1: i64 = reg_cat(hdr, str_ptr("[")); }
+    let pa2: i64 = reg_cat(hdr, host);
+    if v6b == 1 { let pb2: i64 = reg_cat(hdr, str_ptr("]")); }
+    if port != 80 {
+      let pa3: i64 = reg_cat(hdr, str_ptr(":"));
+      let pnum: i64 = base + 5574656 + 57200;
+      let pn: i64 = reg_itoa(port, pnum);
+      let pa4: i64 = reg_cat(hdr, pnum);
+    }
+  }
   let h3: i64 = reg_cat(hdr, prefix);
   let h4: i64 = reg_cat(hdr, suffix);
   let h5: i64 = reg_cat(hdr, str_ptr(" HTTP/1.1"));
   let h5b: i64 = reg_cat_crlf(hdr);
-  let h5c: i64 = reg_cat(hdr, str_ptr("Host: registry"));
-  let h5d: i64 = reg_cat_crlf(hdr);
+  let h5c: i64 = reg_cat(hdr, str_ptr("Host: "));
+  let mut v6c: i64 = 0;
+  let mut i3: i64 = 0;
+  while load8(host, i3) != 0 {
+    if load8(host, i3) == 58 { v6c = 1; }
+    i3 = i3 + 1;
+  }
+  if v6c == 1 { let pb3: i64 = reg_cat(hdr, str_ptr("[")); }
+  let h5d: i64 = reg_cat(hdr, host);
+  if v6c == 1 { let pb4: i64 = reg_cat(hdr, str_ptr("]")); }
+  if port != 80 {
+    let h5e: i64 = reg_cat(hdr, str_ptr(":"));
+    let pnum2: i64 = base + 5574656 + 57200;
+    let pn2: i64 = reg_itoa(port, pnum2);
+    let h5f: i64 = reg_cat(hdr, pnum2);
+  }
+  let h5g: i64 = reg_cat_crlf(hdr);
+  if via_proxy == 1 {
+    let pra: i64 = reg_proxy_auth_cat(hdr);
+  }
   let tok2: i64 = base + 5574656 + 60000;
   if reg_token(tok2) > 0 {
     let ha1: i64 = reg_cat(hdr, str_ptr("Authorization: Bearer "));
@@ -1887,48 +2559,28 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
     let hb2: i64 = reg_cat(hdr, usr2);
     let hb3: i64 = reg_cat_crlf(hdr);
   }
-  let h5e: i64 = reg_cat(hdr, str_ptr("Content-Length: "));
+  let h5h: i64 = reg_cat(hdr, str_ptr("Content-Length: "));
   let num: i64 = base + 5574656 + 57200;
   let hn: i64 = reg_itoa(bodylen, num);
   let h6: i64 = reg_cat(hdr, num);
   let h7: i64 = reg_cat_crlf(hdr);
-  let h8: i64 = reg_cat(hdr, str_ptr("Connection: close"));
-  let h9: i64 = reg_cat_crlf(hdr);
+  // No "Connection: close": some CDN/proxy paths (GitHub
+  // Pages via Fastly, measured C7) intermittently drop the
+  // body of a close-delimited response; keep-alive plus
+  // reg_resp_complete (Content-Length/chunked) is reliable,
+  // and a truly close-delimited server still ends by EOF.
   let h10: i64 = reg_cat_crlf(hdr);
-  let fd: i64 = syscall(41, 2, 1, 0);
-  if fd < 0 { return 0 - 1; }
-  let tv: i64 = base + 5574656 + 54064;
-  store64(tv, 0, 10);
-  store64(tv, 1, 0);
-  let so1: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
-  let so2: i64 = syscall6(54, fd, 1, 21, tv, 16, 0);
-  let addr: i64 = base + 5574656 + 54000;
-  let ip: i64 = base + 5574656 + 56800;
-  let mut ai: i64 = 0;
-  while ai < 16 { store8(addr, ai, 0); ai = ai + 1; }
-  store8(addr, 0, 2);
-  store8(addr, 2, port / 256);
-  store8(addr, 3, port % 256);
-  store8(addr, 4, load8(ip, 0));
-  store8(addr, 5, load8(ip, 1));
-  store8(addr, 6, load8(ip, 2));
-  store8(addr, 7, load8(ip, 3));
-  if syscall(42, fd, addr, 16) != 0 {
+  if tls_core_write_all(fd, hdr, cli_len(hdr)) == 0 {
+    store64(reg_stats(), 11, 54);
     let c0: i64 = syscall(3, fd, 0, 0);
     return 0 - 1;
   }
-  let mut sent: i64 = 0;
-  let hlen: i64 = cli_len(hdr);
-  while sent < hlen {
-    let n: i64 = syscall6(44, fd, hdr + sent, hlen - sent, 16384, 0, 0);
-    if n <= 0 { let c1: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
-    sent = sent + n;
-  }
-  sent = 0;
-  while sent < bodylen {
-    let n2: i64 = syscall6(44, fd, body + sent, bodylen - sent, 16384, 0, 0);
-    if n2 <= 0 { let c2: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
-    sent = sent + n2;
+  if bodylen > 0 {
+    if tls_core_write_all(fd, body, bodylen) == 0 {
+      store64(reg_stats(), 11, 54);
+      let c1: i64 = syscall(3, fd, 0, 0);
+      return 0 - 1;
+    }
   }
   let resp: i64 = prl_content_buf();
   let mut total: i64 = 0;
@@ -1939,20 +2591,61 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
       let mut got: i64 = syscall(0, fd, resp + total, prl_buf_cap() - 1 - total);
       while got == 0 - 4 { got = syscall(0, fd, resp + total, prl_buf_cap() - 1 - total); }
       if got <= 0 { go = 0; }
-      if got > 0 { total = total + got; }
+      if got > 0 {
+        total = total + got;
+        if reg_resp_complete(resp, total) == 1 { go = 0; }
+      }
     }
   }
   let c3: i64 = syscall(3, fd, 0, 0);
+  if total == 0 {
+    store64(reg_stats(), 11, 54);
+    return 0 - 1;
+  }
   return reg_parse_response(total);
 }
-unsafe fn reg_parse_response(total: i64) -> i64 {
-  let base: i64 = reg_base();
-  let resp: i64 = prl_content_buf();
-  if total < 12 { return 0 - 1; }
-  if reg_starts(resp, str_ptr("HTTP/")) == 0 { return 0 - 1; }
-  let status: i64 = (load8(resp, 9) - 48) * 100 + (load8(resp, 10) - 48) * 10 + load8(resp, 11) - 48;
-  if status < 100 { return 0 - 1; }
-  if status > 599 { return 0 - 1; }
+// GETs are idempotent: retry a transport-level drop or
+// truncated response up to 3 attempts (CDN/proxy paths drop
+// whole bodies intermittently -- C7 hosted fetch; OpenSSL
+// through the same proxy reproduced the truncation, so this
+// is path flakiness, not a parse bug). Deterministic
+// failures (proxy config/refused, certificate, CA, URL
+// parse, 4 MiB cap, any HTTP status) and all PUTs are
+// never retried; the final attempt's named diagnostic is
+// what the caller reports.
+unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodylen: i64) -> i64 {
+  let mut attempt: i64 = 0;
+  let mut st: i64 = 0 - 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    attempt = attempt + 1;
+    st = reg_http_req_once(method, regpath, suffix, body, bodylen);
+    go = 0;
+    if st < 0 {
+      if attempt < 3 {
+        if reg_strcmp(method, str_ptr("GET")) == 0 {
+          let ce: i64 = load64(reg_stats(), 11);
+          let detail: i64 = load64(reg_stats(), 17);
+          if ce == 49 { go = 1; }
+          if ce == 53 { go = 1; }
+          if ce == 54 { go = 1; }
+          if ce == 55 {
+            if detail != 6 {
+              if detail != 7 { go = 1; }
+            }
+          }
+        }
+      }
+    }
+  }
+  return st;
+}
+// 1 when the buffered response is already complete
+// (Content-Length satisfied, or chunked terminator seen), so
+// the recv loops need not wait for connection close -- a
+// keep-alive server/proxy otherwise stalls every request
+// until the socket timeout.
+unsafe fn reg_resp_complete(resp: i64, total: i64) -> i64 {
   let mut hoff: i64 = 0 - 1;
   let mut i: i64 = 0;
   while i + 3 < total {
@@ -1965,7 +2658,114 @@ unsafe fn reg_parse_response(total: i64) -> i64 {
     }
     i = i + 1;
   }
-  if hoff < 0 { return 0 - 1; }
+  if hoff < 0 { return 0; }
+  let pat: i64 = str_ptr("content-length:");
+  let mut k: i64 = 0;
+  while k + 15 < hoff {
+    let mut ok: i64 = 1;
+    let mut j: i64 = 0;
+    while j < 15 {
+      if reg_lower(load8(resp, k + j)) != load8(pat, j) { ok = 0; }
+      j = j + 1;
+    }
+    if ok == 1 {
+      let mut q: i64 = k + 15;
+      while load8(resp, q) == 32 { q = q + 1; }
+      let mut clen: i64 = 0;
+      let mut digits: i64 = 0;
+      let mut go2: i64 = 1;
+      while go2 == 1 {
+        let c2: i64 = load8(resp, q);
+        if c2 >= 48 { if c2 <= 57 { clen = clen * 10 + c2 - 48; digits = digits + 1; q = q + 1; } }
+        if c2 < 48 { go2 = 0; }
+        if c2 > 57 { go2 = 0; }
+      }
+      if digits > 0 {
+        if total - hoff >= clen { return 1; }
+        return 0;
+      }
+      k = hoff;
+    }
+    k = k + 1;
+  }
+  // chunked: complete when the 0-chunk + trailer end arrived
+  // (only when the header says chunked -- a Content-Length
+  // body can contain the same byte sequence)
+  let tpat: i64 = str_ptr("transfer-encoding:");
+  let mut chunked: i64 = 0;
+  let mut k2: i64 = 0;
+  while k2 + 18 < hoff {
+    let mut ok2: i64 = 1;
+    let mut j2: i64 = 0;
+    while j2 < 18 {
+      if reg_lower(load8(resp, k2 + j2)) != load8(tpat, j2) { ok2 = 0; }
+      j2 = j2 + 1;
+    }
+    if ok2 == 1 { chunked = 1; k2 = hoff; }
+    k2 = k2 + 1;
+  }
+  if chunked == 0 { return 0; }
+  if total >= hoff + 5 {
+    if load8(resp, total - 5) == 48 {
+      if load8(resp, total - 4) == 13 {
+        if load8(resp, total - 3) == 10 {
+          if load8(resp, total - 2) == 13 {
+            if load8(resp, total - 1) == 10 { return 1; }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+// Parse the response in the content buffer: status line,
+// headers, then Content-Length, chunked (decoded in place;
+// many proxies/registries chunk HTTP/1.1 and the old parser
+// fed chunk framing to the checksum), or close-delimited
+// body. Failure: -1 with stats 11 = 55, 17 = detail
+// (1 short, 2 status line, 3 no header end, 4 truncated,
+// 5 bad chunk, 6 over the 32 MiB response cap).
+unsafe fn reg_parse_response(total: i64) -> i64 {
+  let base: i64 = reg_base();
+  let resp: i64 = prl_content_buf();
+  if total < 12 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 1);
+    return 0 - 1;
+  }
+  if reg_starts(resp, str_ptr("HTTP/")) == 0 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 2);
+    return 0 - 1;
+  }
+  let status: i64 = (load8(resp, 9) - 48) * 100 + (load8(resp, 10) - 48) * 10 + load8(resp, 11) - 48;
+  if status < 100 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 2);
+    return 0 - 1;
+  }
+  if status > 599 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 2);
+    return 0 - 1;
+  }
+  let mut hoff: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i + 3 < total {
+    if load8(resp, i) == 13 {
+      if load8(resp, i + 1) == 10 {
+        if load8(resp, i + 2) == 13 {
+          if load8(resp, i + 3) == 10 { hoff = i + 4; i = total; }
+        }
+      }
+    }
+    i = i + 1;
+  }
+  if hoff < 0 {
+    store64(reg_stats(), 11, 55);
+    store64(reg_stats(), 17, 3);
+    return 0 - 1;
+  }
   let mut clen: i64 = 0 - 1;
   let pat: i64 = str_ptr("content-length:");
   let mut k: i64 = 0;
@@ -1973,9 +2773,7 @@ unsafe fn reg_parse_response(total: i64) -> i64 {
     let mut ok: i64 = 1;
     let mut j: i64 = 0;
     while j < 15 {
-      let mut c: i64 = load8(resp, k + j);
-      if c >= 65 { if c <= 90 { c = c + 32; } }
-      if c != load8(pat, j) { ok = 0; }
+      if reg_lower(load8(resp, k + j)) != load8(pat, j) { ok = 0; }
       j = j + 1;
     }
     if ok == 1 {
@@ -1993,10 +2791,126 @@ unsafe fn reg_parse_response(total: i64) -> i64 {
     }
     k = k + 1;
   }
+  let mut chunked: i64 = 0;
+  let tpat: i64 = str_ptr("transfer-encoding:");
+  let mut k2: i64 = 0;
+  while k2 + 18 < hoff {
+    let mut ok2: i64 = 1;
+    let mut j2: i64 = 0;
+    while j2 < 18 {
+      if reg_lower(load8(resp, k2 + j2)) != load8(tpat, j2) { ok2 = 0; }
+      j2 = j2 + 1;
+    }
+    if ok2 == 1 {
+      let cpat: i64 = str_ptr("chunked");
+      let mut q2: i64 = k2 + 18;
+      let mut go3: i64 = 1;
+      while go3 == 1 {
+        if q2 + 7 > hoff { go3 = 0; }
+        if go3 == 1 {
+          if load8(resp, q2) == 10 { go3 = 0; }
+          if go3 == 1 {
+            let mut ok3: i64 = 1;
+            let mut j3: i64 = 0;
+            while j3 < 7 {
+              if reg_lower(load8(resp, q2 + j3)) != load8(cpat, j3) { ok3 = 0; }
+              j3 = j3 + 1;
+            }
+            if ok3 == 1 { chunked = 1; go3 = 0; }
+            q2 = q2 + 1;
+          }
+        }
+      }
+      k2 = hoff;
+    }
+    k2 = k2 + 1;
+  }
   let mut blen: i64 = total - hoff;
-  if clen >= 0 {
-    if blen < clen { return 0 - 1; }
-    blen = clen;
+  if chunked == 1 {
+    let mut src: i64 = hoff;
+    let mut dst: i64 = hoff;
+    let mut done: i64 = 0;
+    while done == 0 {
+      // chunk-size line: hex [;ext] CRLF
+      let mut size: i64 = 0;
+      let mut digits: i64 = 0;
+      let mut go4: i64 = 1;
+      while go4 == 1 {
+        if src >= total { go4 = 0; }
+        if go4 == 1 {
+          let hv: i64 = reg_hexval(load8(resp, src));
+          if hv >= 0 {
+            size = size * 16 + hv;
+            digits = digits + 1;
+            src = src + 1;
+            if size > prl_buf_cap() { go4 = 0; }
+          }
+          if hv < 0 { go4 = 0; }
+        }
+      }
+      if digits == 0 {
+        store64(reg_stats(), 11, 55);
+        store64(reg_stats(), 17, 5);
+        return 0 - 1;
+      }
+      if size > prl_buf_cap() {
+        store64(reg_stats(), 11, 55);
+        store64(reg_stats(), 17, 6);
+        return 0 - 1;
+      }
+      // skip extensions to end of line
+      let mut go5: i64 = 1;
+      while go5 == 1 {
+        if src >= total { go5 = 0; }
+        if go5 == 1 {
+          if load8(resp, src) == 10 { src = src + 1; go5 = 0; }
+          if go5 == 1 {
+            if load8(resp, src) != 10 { src = src + 1; }
+          }
+        }
+      }
+      if size == 0 {
+        done = 1;
+      }
+      if size > 0 {
+        if src + size > total {
+          store64(reg_stats(), 11, 55);
+          store64(reg_stats(), 17, 4);
+          return 0 - 1;
+        }
+        let mut m: i64 = 0;
+        while m < size {
+          store8(resp, dst + m, load8(resp, src + m));
+          m = m + 1;
+        }
+        dst = dst + size;
+        src = src + size;
+        // trailing CRLF (or bare LF) after the chunk data
+        if src < total {
+          if load8(resp, src) == 13 { src = src + 1; }
+        }
+        if src < total {
+          if load8(resp, src) == 10 { src = src + 1; }
+        }
+      }
+    }
+    blen = dst - hoff;
+  }
+  if chunked == 0 {
+    if clen >= 0 {
+      if blen < clen {
+        // Non-200: the status is the answer (404 = not
+        // found, 401/403 = auth); a truncated error page
+        // body must not mask it as a transport failure.
+        if status == 200 {
+          store64(reg_stats(), 11, 55);
+          if total >= 4194303 { store64(reg_stats(), 17, 6); }
+          if total < 4194303 { store64(reg_stats(), 17, 4); }
+          return 0 - 1;
+        }
+      }
+      if blen >= clen { blen = clen; }
+    }
   }
   store64(reg_stats(), 4, hoff);
   store64(reg_stats(), 5, blen);
@@ -2164,53 +3078,129 @@ unsafe fn reg_owners_write(regpath: i64, name: i64, list: i64) -> i64 {
   if wf < 0 { return 1; }
   return 0;
 }
-unsafe fn reg_auth_error() -> i64 {
+// Print the named transport reason + remedy for the last
+// remote request (stats 10 HTTP status, 11 stage, 17 detail),
+// trilingually, no trailing newline. C7: a generic
+// "unreachable or checksum mismatch" hid DNS/proxy/TLS causes
+// for a whole release cycle; every stage now names itself,
+// the request path and the remedy (CL41 style).
+unsafe fn reg_reason_print() -> i64 {
+  let base: i64 = reg_base();
   let st: i64 = load64(reg_stats(), 10);
+  let ce: i64 = load64(reg_stats(), 11);
+  let detail: i64 = load64(reg_stats(), 17);
+  let num: i64 = base + 5574656 + 57200;
   if st == 401 {
-    return reg_err(str_ptr("error: registry authentication failed (401; check --token/PIRBABA_REGISTRY_TOKEN)\n"), str_ptr("bhul: registry proman byartho (401; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)\n"), str_ptr("ভুল: রেজিস্ট্রি প্রমাণ ব্যর্থ (401; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)\n"));
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("registry authentication failed (401; check --token/PIRBABA_REGISTRY_TOKEN)"), str_ptr("registry proman byartho (401; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)"), str_ptr("রেজিস্ট্রি প্রমাণ ব্যর্থ (401; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)")));
   }
   if st == 403 {
-    return reg_err(str_ptr("error: registry refused: not authorized for this package (403; owners only)\n"), str_ptr("bhul: registry mana koreche: ei package-e onumoti nai (403; shudhu malik)\n"), str_ptr("ভুল: রেজিস্ট্রি মানা করেছে: এই প্যাকেজে অনুমতি নেই (403; শুধু মালিক)\n"));
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("registry refused: not authorized for this package (403; owners only)"), str_ptr("registry mana koreche: ei package-e onumoti nai (403; shudhu malik)"), str_ptr("রেজিস্ট্রি মানা করেছে: এই প্যাকেজে অনুমতি নেই (403; শুধু মালিক)")));
   }
-  let ce: i64 = load64(reg_stats(), 11);
   if ce == 60 {
-    return reg_err(str_ptr("error: https certificate verification failed (untrusted CA or wrong host; set PIRBABA_REGISTRY_CA for a private CA)\n"), str_ptr("bhul: https certificate jachai byartho (CA bishwasto na ba host bhul; private CA hole PIRBABA_REGISTRY_CA dao)\n"), str_ptr("ভুল: https সার্টিফিকেট যাচাই ব্যর্থ (CA বিশ্বস্ত না বা হোস্ট ভুল; private CA হলে PIRBABA_REGISTRY_CA দাও)\n"));
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("https certificate verification failed (untrusted CA or wrong host; set PIRBABA_REGISTRY_CA for a private CA)"), str_ptr("https certificate jachai byartho (CA bishwasto na ba host bhul; private CA hole PIRBABA_REGISTRY_CA dao)"), str_ptr("https সার্টিফিকেট যাচাই ব্যর্থ (CA বিশ্বস্ত না বা হোস্ট ভুল; private CA হলে PIRBABA_REGISTRY_CA দাও)")));
   }
   if ce == 77 {
-    return reg_err(str_ptr("error: https CA bundle not readable (PIRBABA_REGISTRY_CA)\n"), str_ptr("bhul: https CA bundle pora jay na (PIRBABA_REGISTRY_CA)\n"), str_ptr("ভুল: https CA বান্ডল পড়া যায় না (PIRBABA_REGISTRY_CA)\n"));
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("https CA bundle not readable (check PIRBABA_REGISTRY_CA / system CA bundle)"), str_ptr("https CA bundle pora jay na (PIRBABA_REGISTRY_CA / system CA bundle dekho)"), str_ptr("https CA বান্ডল পড়া যায় না (PIRBABA_REGISTRY_CA / সিস্টেম CA বান্ডল দেখো)")));
   }
-  return reg_err(str_ptr("error: registry request failed (unreachable?)\n"), str_ptr("bhul: registry request byartho (paoa jay ni?)\n"), str_ptr("ভুল: রেজিস্ট্রি অনুরোধ ব্যর্থ (পাওয়া যায়নি?)\n"));
+  if ce >= 40 {
+    if ce <= 48 {
+      let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("DNS lookup for the registry host failed (code "), str_ptr("registry host-er DNS khonja byartho (code "), str_ptr("রেজিস্ট্রি হোস্টের DNS খোঁজা ব্যর্থ (কোড ")));
+      let dn: i64 = reg_itoa(ce, num);
+      let e2: i64 = reg_eprint(num);
+      let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); check network/DNS (/etc/hosts, /etc/resolv.conf) or set https_proxy=http://host:port"), str_ptr("); network/DNS dekho (/etc/hosts, /etc/resolv.conf) ba https_proxy=http://host:port dao"), str_ptr("); নেটওয়ার্ক/DNS দেখো (/etc/hosts, /etc/resolv.conf) বা https_proxy=http://host:port দাও")));
+      return e3;
+    }
+  }
+  if ce == 49 {
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("TCP connect to the registry failed; check network/firewall, or set https_proxy/http_proxy if direct egress is blocked"), str_ptr("registry-te TCP jog byartho; network/firewall dekho, shorashori poth bondho hole https_proxy/http_proxy dao"), str_ptr("রেজিস্ট্রিতে TCP যোগ ব্যর্থ; নেটওয়ার্ক/ফায়ারওয়াল দেখো, সরাসরি পথ বন্ধ হলে https_proxy/http_proxy দাও")));
+  }
+  if ce == 50 {
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("proxy configuration invalid or unsupported (want https_proxy/http_proxy=http://[user:pass@]host[:port]; https/socks proxies unsupported, unset to go direct)"), str_ptr("proxy sajano thik na ba chole na (chai https_proxy/http_proxy=http://[user:pass@]host[:port]; https/socks proxy chole na, shorashori jete muche dao)"), str_ptr("প্রক্সি সাজানো ঠিক না বা চলে না (চাই https_proxy/http_proxy=http://[user:pass@]host[:port]; https/socks প্রক্সি চলে না, সরাসরি যেতে মুছে দাও)")));
+  }
+  if ce == 51 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("proxy unreachable (cannot resolve/connect to the proxy host, port "), str_ptr("proxy paoa jay ni (proxy host-e jog kora jay ni, port "), str_ptr("প্রক্সি পাওয়া যায়নি (প্রক্সি হোস্টে যোগ করা যায়নি, পোর্ট ")));
+    let dn: i64 = reg_itoa(detail, num);
+    let e2: i64 = reg_eprint(num);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); check the https_proxy/http_proxy value"), str_ptr("); https_proxy/http_proxy-r man dekho"), str_ptr("); https_proxy/http_proxy-র মান দেখো")));
+    return e3;
+  }
+  if ce == 52 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("proxy refused the CONNECT tunnel (proxy answered HTTP "), str_ptr("proxy CONNECT tunnel mana koreche (proxy HTTP "), str_ptr("প্রক্সি CONNECT টানেল মানা করেছে (প্রক্সি HTTP ")));
+    let dn: i64 = reg_itoa(detail, num);
+    let e2: i64 = reg_eprint(num);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); check proxy credentials and that the registry host is allowed"), str_ptr(" diyeche); proxy proman ar registry host onumodito kina dekho"), str_ptr(" দিয়েছে); প্রক্সি প্রমাণ আর রেজিস্ট্রি হোস্ট অনুমোদিত কিনা দেখো")));
+    return e3;
+  }
+  if ce == 53 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("TLS handshake with the registry failed (code "), str_ptr("registry-r shathe TLS handshake byartho (code "), str_ptr("রেজিস্ট্রির সাথে TLS হ্যান্ডশেক ব্যর্থ (কোড ")));
+    let dn: i64 = reg_itoa(detail, num);
+    let e2: i64 = reg_eprint(num);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); the server/proxy may not offer a supported TLS 1.2/1.3 suite"), str_ptr("); server/proxy hoyto somorthito TLS 1.2/1.3 suite dey na"), str_ptr("); সার্ভার/প্রক্সি হয়তো সমর্থিত TLS 1.2/1.3 স্যুট দেয় না")));
+    return e3;
+  }
+  if ce == 54 {
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("connection dropped or timed out during transfer; retry, and check network/proxy stability"), str_ptr("ana-neoar majhe jog chhire geche ba somoy sesh; abar cheshta koro, network/proxy sthir kina dekho"), str_ptr("আনা-নেওয়ার মাঝে যোগ ছিঁড়ে গেছে বা সময় শেষ; আবার চেষ্টা করো, নেটওয়ার্ক/প্রক্সি স্থির কিনা দেখো")));
+  }
+  if ce == 55 {
+    if detail == 6 {
+      return reg_eprint(cli_msg(reg_lang(), str_ptr("registry response exceeds the 32 MiB response cap; split the package or report the registry"), str_ptr("registry uttor 32 MiB simar beshi; package bhag koro ba registry-ke janao"), str_ptr("রেজিস্ট্রি উত্তর 32 MiB সীমার বেশি; প্যাকেজ ভাগ করো বা রেজিস্ট্রিকে জানাও")));
+    }
+    if detail == 7 {
+      return reg_eprint(cli_msg(reg_lang(), str_ptr("registry URL could not be parsed (want http(s)://host[:port][/prefix])"), str_ptr("registry URL pora jay ni (chai http(s)://host[:port][/prefix])"), str_ptr("রেজিস্ট্রি URL পড়া যায়নি (চাই http(s)://host[:port][/prefix])")));
+    }
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("malformed or truncated HTTP response from the registry/proxy (detail "), str_ptr("registry/proxy theke noshto ba adha HTTP uttor (detail "), str_ptr("রেজিস্ট্রি/প্রক্সি থেকে নষ্ট বা আধা HTTP উত্তর (ডিটেইল ")));
+    let dn: i64 = reg_itoa(detail, num);
+    let e2: i64 = reg_eprint(num);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("); retry, then report the registry if it persists"), str_ptr("); abar cheshta koro, thakle registry-ke janao"), str_ptr("); আবার চেষ্টা করো, থাকলে রেজিস্ট্রিকে জানাও")));
+    return e3;
+  }
+  if ce == 56 {
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("checksum mismatch: downloaded content does not match the registry meta (corrupt or tampered; not installed, re-fetch or report the registry)"), str_ptr("checksum mileni: ana content registry meta-r shathe mele na (noshto ba bodlano; bosano hoy ni, abar ano ba registry-ke janao)"), str_ptr("চেকসাম মেলেনি: আনা কনটেন্ট রেজিস্ট্রি মেটার সাথে মেলে না (নষ্ট বা বদলানো; বসানো হয়নি, আবার আনো বা রেজিস্ট্রিকে জানাও)")));
+  }
+  if ce == 57 {
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("registry metadata/signature/file list invalid; the registry content is broken or tampered, report it"), str_ptr("registry metadata/shakkhor/file-talika thik na; registry content noshto ba bodlano, janao"), str_ptr("রেজিস্ট্রি মেটাডেটা/স্বাক্ষর/ফাইল-তালিকা ঠিক না; রেজিস্ট্রি কনটেন্ট নষ্ট বা বদলানো, জানাও")));
+  }
+  if ce == 58 {
+    return reg_eprint(cli_msg(reg_lang(), str_ptr("could not write the downloaded files locally; check disk space and permissions"), str_ptr("ana file sthaniobhabe lekha jay ni; disk-er jayga ar onumoti dekho"), str_ptr("আনা ফাইল স্থানীয়ভাবে লেখা যায়নি; ডিস্কের জায়গা আর অনুমতি দেখো")));
+  }
+  if st != 0 {
+    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("registry answered HTTP "), str_ptr("registry HTTP "), str_ptr("রেজিস্ট্রি HTTP ")));
+    let dn: i64 = reg_itoa(st, num);
+    let e2: i64 = reg_eprint(num);
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" for this request"), str_ptr(" diyeche ei request-e"), str_ptr(" দিয়েছে এই অনুরোধে")));
+    return e3;
+  }
+  return reg_eprint(cli_msg(reg_lang(), str_ptr("registry request failed before any answer; check the --registry URL and network/proxy settings"), str_ptr("kono uttor ashar agei registry request byartho; --registry URL ar network/proxy sajano dekho"), str_ptr("কোনো উত্তর আসার আগেই রেজিস্ট্রি অনুরোধ ব্যর্থ; --registry URL আর নেটওয়ার্ক/প্রক্সি সাজানো দেখো")));
+}
+// " (registry: <url>, request: <path>)\n" suffix naming where
+// the failed request went. Registry ptr is stats 7.
+unsafe fn reg_where_print() -> i64 {
+  let base: i64 = reg_base();
+  let regpath: i64 = load64(reg_stats(), 7);
+  let lastpath: i64 = base + 5574656 + 89120;
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (registry: "), str_ptr(" (registry: "), str_ptr(" (রেজিস্ট্রি: ")));
+  if regpath != 0 {
+    let e2: i64 = reg_eprint(regpath);
+  }
+  if cli_len(lastpath) > 0 {
+    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(", request: "), str_ptr(", request: "), str_ptr(", অনুরোধ: ")));
+    let e4: i64 = reg_eprint(lastpath);
+  }
+  let e5: i64 = reg_eprint(str_ptr(")\n"));
+  return e5;
+}
+unsafe fn reg_auth_error() -> i64 {
+  let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: registry request failed: "), str_ptr("bhul: registry request byartho: "), str_ptr("ভুল: রেজিস্ট্রি অনুরোধ ব্যর্থ: ")));
+  let e2: i64 = reg_reason_print();
+  let e3: i64 = reg_where_print();
+  return 1;
 }
 unsafe fn reg_fetch_fail(name: i64) -> i64 {
-  let st: i64 = load64(reg_stats(), 10);
-  if st == 401 {
-    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-    let e2: i64 = reg_eprint(name);
-    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (401 authentication failed; check --token/PIRBABA_REGISTRY_TOKEN)\n"), str_ptr(" (401 proman byartho; --gopon_chinho/PIRBABA_REGISTRY_TOKEN dekho)\n"), str_ptr(" (401 প্রমাণ ব্যর্থ; --টোকেন/PIRBABA_REGISTRY_TOKEN দেখো)\n")));
-    return 1;
-  }
-  if st == 403 {
-    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-    let e2: i64 = reg_eprint(name);
-    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (403 not authorized)\n"), str_ptr(" (403 onumoti nai)\n"), str_ptr(" (403 অনুমতি নেই)\n")));
-    return 1;
-  }
-  let ce: i64 = load64(reg_stats(), 11);
-  if ce == 60 {
-    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-    let e2: i64 = reg_eprint(name);
-    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https certificate verification failed)\n"), str_ptr(" (https certificate jachai byartho)\n"), str_ptr(" (https সার্টিফিকেট যাচাই ব্যর্থ)\n")));
-    return 1;
-  }
-  if ce == 77 {
-    let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
-    let e2: i64 = reg_eprint(name);
-    let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (https CA bundle not readable; PIRBABA_REGISTRY_CA)\n"), str_ptr(" (https CA bundle pora jay na; PIRBABA_REGISTRY_CA)\n"), str_ptr(" (https CA বান্ডল পড়া যায় না; PIRBABA_REGISTRY_CA)\n")));
-    return 1;
-  }
   let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: fetch failed for "), str_ptr("bhul: ana jay ni: "), str_ptr("ভুল: আনা যায়নি: ")));
   let e2: i64 = reg_eprint(name);
-  let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" (registry unreachable or checksum mismatch)\n"), str_ptr(" (registry paoa jay ni ba checksum mileni)\n"), str_ptr(" (রেজিস্ট্রি পাওয়া যায়নি বা চেকসাম মেলেনি)\n")));
+  let e3: i64 = reg_eprint(str_ptr(": "));
+  let e4: i64 = reg_reason_print();
+  let e5: i64 = reg_where_print();
   return 1;
 }
 // authorize current user against owners of name: 0 ok (owner or
@@ -2604,7 +3594,7 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let st: i64 = reg_http_req(str_ptr("GET"), regpath, suffix, 0, 0);
   if st != 200 { return 0 - 1; }
   let meta: i64 = base + 262144;
-  if load64(reg_stats(), 5) >= 200000 { return 0 - 1; }
+  if load64(reg_stats(), 5) >= 200000 { store64(reg_stats(), 11, 57); return 0 - 1; }
   let mc: i64 = reg_cpyn(meta, reg_http_body(), load64(reg_stats(), 5));
   // package meta scratch in the arena gap: an Ed25519 signature
   // is 201 chars and must never share 100-byte env scratch.
@@ -2618,15 +3608,15 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
   let f4: i64 = reg_meta_field(meta, str_ptr("owners"), metaowners);
   if cli_len(metasig) > 0 {
     if cli_eq(metasig, str_ptr("-")) == 0 {
-      if reg_sig_valid(metasig) == 0 { return 0 - 1; }
+      if reg_sig_valid(metasig) == 0 { store64(reg_stats(), 11, 57); return 0 - 1; }
     }
   }
-  if reg_prl_read_meta(meta, 0) != 0 { return 0 - 1; }
+  if reg_prl_read_meta(meta, 0) != 0 { store64(reg_stats(), 11, 57); return 0 - 1; }
   let suffix2: i64 = reg_suffix_pkg(name, ver, str_ptr("/files"));
   let st2: i64 = reg_http_req(str_ptr("GET"), regpath, suffix2, 0, 0);
   if st2 != 200 { return 0 - 1; }
   let list: i64 = base + 262144;
-  if load64(reg_stats(), 5) >= 262000 { return 0 - 1; }
+  if load64(reg_stats(), 5) >= 262000 { store64(reg_stats(), 11, 57); return 0 - 1; }
   let listlen: i64 = load64(reg_stats(), 5);
   let lc: i64 = reg_cpyn(list, reg_http_body(), listlen);
   let rm: i64 = reg_remove_tree(dst, 0);
@@ -2648,14 +3638,14 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
     if e > i { if load8(list, e - 1) == 13 { e = e - 1; } }
     if e > i {
       let rc: i64 = reg_cpyn(rel, list + i, e - i);
-      if reg_safe_rel(rel) == 0 { return 0 - 1; }
+      if reg_safe_rel(rel) == 0 { store64(reg_stats(), 11, 57); return 0 - 1; }
       let mut want: i64 = reg_want_file(rel);
       let rn: i64 = cli_len(rel);
       if rn > 8 {
         if reg_starts(rel + rn - 8, str_ptr("/LICENSE")) == 1 { want = 1; }
       }
       if reg_prl_is_rel(rel) == 1 { want = 1; }
-      if want == 0 { return 0 - 1; }
+      if want == 0 { store64(reg_stats(), 11, 57); return 0 - 1; }
       let suffix3: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
       let sc: i64 = reg_cat(suffix3, rel);
       let st3: i64 = reg_http_req(str_ptr("GET"), regpath, suffix3, 0, 0);
@@ -2663,23 +3653,23 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
       let dstfile: i64 = base + 5574656 + 51600;
       let dj: i64 = reg_join(dstfile, dst, rel);
       let wf: i64 = reg_write_file(dstfile, reg_http_body(), load64(reg_stats(), 5));
-      if wf < 0 { return 0 - 1; }
+      if wf < 0 { store64(reg_stats(), 11, 58); return 0 - 1; }
       count = count + 1;
     }
     i = lend + 1;
   }
-  if count == 0 { return 0 - 1; }
+  if count == 0 { store64(reg_stats(), 11, 57); return 0 - 1; }
   if cli_len(metacheck) > 0 {
     let stamp: i64 = base + 5574656 + 51600;
     let sj: i64 = reg_join(stamp, dst, str_ptr(".pirbaba-checksum"));
     let sw: i64 = reg_write_file(stamp, metacheck, cli_len(metacheck));
     let hex: i64 = base + 5566464 + 512;
     let tc: i64 = reg_tree_checksum(dst, hex);
-    if tc < 0 { return 0 - 1; }
+    if tc < 0 { store64(reg_stats(), 11, 58); return 0 - 1; }
     let want2: i64 = base + 5566464 + 640;
     let w1: i64 = reg_cpy(want2, str_ptr("sha256:"));
     let w2: i64 = reg_cat(want2, hex);
-    if cli_eq(want2, metacheck) == 0 { return 0 - 1; }
+    if cli_eq(want2, metacheck) == 0 { store64(reg_stats(), 11, 56); return 0 - 1; }
   }
   if cli_len(metasig) > 0 {
     if cli_eq(metasig, str_ptr("-")) == 0 {
@@ -2704,19 +3694,19 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
     let artpath2: i64 = base + 5574656 + 51600;
     let aj3: i64 = reg_join(artpath2, dst, prel);
     if cli_len(pe) == 0 {
-      if reg_exists(artpath2) == 1 { return 0 - 1; }
+      if reg_exists(artpath2) == 1 { store64(reg_stats(), 11, 57); return 0 - 1; }
     }
     if cli_len(pe) > 0 {
       let abuf: i64 = prl_content_buf();
       let alen2: i64 = cli_read(artpath2, abuf, prl_buf_cap());
-      if alen2 < 0 { return 0 - 1; }
-      if alen2 >= prl_buf_cap() { return 0 - 1; }
+      if alen2 < 0 { store64(reg_stats(), 11, 57); return 0 - 1; }
+      if alen2 >= prl_buf_cap() { store64(reg_stats(), 11, 57); return 0 - 1; }
       let whole3: i64 = base + 5566464 + 512;
       let wh3: i64 = reg_sha256_hex(abuf, alen2, whole3);
       let want3: i64 = base + 5566464 + 640;
       let ww1: i64 = reg_cpy(want3, str_ptr("sha256:"));
       let ww2: i64 = reg_cat(want3, whole3);
-      if cli_eq(want3, pe) == 0 { return 0 - 1; }
+      if cli_eq(want3, pe) == 0 { store64(reg_stats(), 11, 56); return 0 - 1; }
       if cli_len(pe + 80) > 0 {
         if cli_eq(pe + 80, str_ptr("-")) == 0 {
           let spath2: i64 = base + 5574656 + 52000;
@@ -3230,6 +4220,9 @@ unsafe fn reg_idx_parse_lines(body: i64, blen: i64) -> i64 {
 // local via version dirs (+ index rewrite). -1 = not found.
 unsafe fn reg_idx_collect(regpath: i64, name: i64) -> i64 {
   let base: i64 = reg_base();
+  store64(reg_stats(), 10, 0);
+  store64(reg_stats(), 11, 0);
+  store64(reg_stats(), 17, 0);
   if reg_is_remote(regpath) == 1 {
     let suffix: i64 = base + 5574656 + 48640;
     let s1: i64 = reg_cpy(suffix, str_ptr("/index/"));
@@ -3433,8 +4426,7 @@ unsafe fn reg_info_cmd(spec: i64, flag: i64) -> i64 {
   if chk != 0 { return chk; }
   let cnt: i64 = reg_idx_collect(regpath, name);
   if cnt <= 0 {
-    if load64(reg_stats(), 10) == 401 { return reg_auth_error(); }
-    if load64(reg_stats(), 10) == 403 { return reg_auth_error(); }
+    if reg_transport_failed() == 1 { return reg_auth_error(); }
     let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: package not found in registry: "), str_ptr("bhul: registry-te package nai: "), str_ptr("ভুল: রেজিস্ট্রিতে প্যাকেজ নেই: ")));
     let e2: i64 = reg_eprint(name);
     let e3: i64 = reg_eprint(str_ptr("\n"));
@@ -3543,9 +4535,7 @@ unsafe fn reg_yank(spec: i64, flag: i64, yanked: i64) -> i64 {
     }
     if st == 401 { return reg_auth_error(); }
     if st == 403 { return reg_auth_error(); }
-    if st != 200 {
-      return reg_err(str_ptr("error: yank request failed (registry unreachable?)\n"), str_ptr("bhul: batil request byartho (registry paoa jay ni?)\n"), str_ptr("ভুল: বাতিল অনুরোধ ব্যর্থ (রেজিস্ট্রি পাওয়া যায়নি?)\n"));
-    }
+    if st != 200 { return reg_auth_error(); }
   }
   if reg_is_remote(regpath) == 0 {
     let dest: i64 = base + 5574656 + 32768;
@@ -3586,6 +4576,9 @@ unsafe fn reg_yank(spec: i64, flag: i64, yanked: i64) -> i64 {
 }
 unsafe fn reg_best_version(regpath: i64, name: i64, dstver: i64) -> i64 {
   let base: i64 = reg_base();
+  store64(reg_stats(), 10, 0);
+  store64(reg_stats(), 11, 0);
+  store64(reg_stats(), 17, 0);
   store8(dstver, 0, 0);
   if reg_is_remote(regpath) == 1 {
     let suffix: i64 = base + 5574656 + 48640;
@@ -3769,9 +4762,7 @@ unsafe fn reg_resolve(regpath: i64) -> i64 {
           if reg_valid_name(name) == 0 { return reg_err(str_ptr("error: invalid package name\n"), str_ptr("bhul: package-er naam thik na\n"), str_ptr("ভুল: প্যাকেজের নাম ঠিক না\n")); }
           let best: i64 = reg_best_version(regpath, name, ver);
           if best == 0 {
-            if load64(reg_stats(), 10) == 401 { return reg_auth_error(); }
-            if load64(reg_stats(), 10) == 403 { return reg_auth_error(); }
-            if load64(reg_stats(), 11) == 60 { return reg_auth_error(); }
+            if reg_transport_failed() == 1 { return reg_auth_error(); }
             let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: no version of "), str_ptr("bhul: "), str_ptr("ভুল: ")));
             let e2: i64 = reg_eprint(name);
             let e3: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr(" satisfies the requirements (registry: "), str_ptr("-er kono version requirement metay na (registry: "), str_ptr("-এর কোনো সংস্করণ রিকোয়ারমেন্ট মেটায় না (রেজিস্ট্রি: ")));
