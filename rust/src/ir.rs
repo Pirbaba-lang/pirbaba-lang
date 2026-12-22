@@ -1860,7 +1860,7 @@ impl FnLower {
     /// Bind a pattern to an already-evaluated value operand.
     fn bind_pattern(
         &mut self,
-        ctx: &mut LowerCtx,
+        _ctx: &mut LowerCtx,
         pat: &Pattern,
         value: Operand,
         declared: Option<IrType>,
@@ -1896,7 +1896,7 @@ impl FnLower {
             Pattern::Ctor(_, subs) => {
                 let payload = self.emit_dest(InstrKind::EnumPayload(value), IrType::Unknown);
                 for sub in subs {
-                    bound.extend(self.bind_pattern(ctx, sub, payload.clone(), declared.clone()));
+                    bound.extend(self.bind_pattern(_ctx, sub, payload.clone(), declared.clone()));
                 }
             }
             Pattern::Tuple(subs) => {
@@ -1912,7 +1912,7 @@ impl FnLower {
                         Some(IrType::Tuple(elems)) => elems.get(index).cloned(),
                         _ => None,
                     };
-                    bound.extend(self.bind_pattern(ctx, sub, elem, sub_ty));
+                    bound.extend(self.bind_pattern(_ctx, sub, elem, sub_ty));
                 }
             }
         }
@@ -3921,10 +3921,10 @@ impl<'m> Exec<'m> {
                 }
                 Ok(())
             }
-            IrValue::Enum(_, _, payload) => match payload {
-                Some(payload) => self.drop_value(*payload, None, depth + 1),
-                None => Ok(()),
-            },
+            IrValue::Enum(_, _, Some(payload)) => {
+                self.drop_value(*payload, None, depth + 1)
+            }
+            IrValue::Enum(_, _, None) => Ok(()),
             IrValue::Array(elems) => {
                 for elem in &elems {
                     self.drop_cell(elem, depth + 1)?;
