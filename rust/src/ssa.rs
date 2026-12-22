@@ -4712,11 +4712,535 @@ fn mark_tail_calls(f: &mut SFunction) {
     }
 }
 
+/// Overflow elision: rewrite a checked `+`/`-`/`*` (or unary
+/// `-`, or an `OverflowCheck`) to its wrapping form when a
+/// sound interval analysis proves the result cannot leave
+/// i64 range, so the trap (exit 101) is unreachable and the
+/// `jo` is dead weight. This is what makes recursion cheap:
+/// in `if n < 2 { return n; } return fib(n-1) + fib(n-2);`
+/// the guard proves n >= 2 on the recursive path, so both
+/// subtractions are wrapping `lea`s; the addition can still
+/// overflow (fib(93)) and keeps its check. Intervals come
+/// from constants, the non-negativity fixpoint, defining
+/// operations, and branch guards whose edge dominates the
+/// use (successor has the branch as its only predecessor
+/// and dominates the block). Refinement starts at the full
+/// i64 interval and only intersects, so stopping after a
+/// bounded number of rounds is still sound (just weaker).
+fn elide_checked_overflow(f: &mut SFunction) -> bool {
+    const LO: i128 = i64::MIN as i128;
+    const HI: i128 = i64::MAX as i128;
+    let defs: HashMap<ValId, (BlockId, usize)> = {
+        let mut map = HashMap::new();
+        for block in &f.blocks {
+            for (i, instr) in block.instrs.iter().enumerate() {
+                if let Some(dest) = instr.dest {
+                    map.insert(dest, (block.id, i));
+                }
+            }
+        }
+        map
+    };
+    let nonneg = nonneg_values(f, &defs);
+    let idom = f.dominators();
+    let preds = f.predecessors();
+    let dominates = |a: BlockId, mut b: BlockId| -> bool {
+        loop {
+            if a == b {
+                return true;
+            }
+            match idom.get(&b) {
+                Some(&parent) if parent != b => b = parent,
+                _ => return false,
+            }
+        }
+    };
+    // Guard facts: (successor block, value, lo, hi). A fact
+    // applies to every block the successor dominates, but
+    // only when the branch edge is the successor's sole
+    // entry, so taking that edge is the only way in.
+    let mut guards: Vec<(BlockId, ValId, i128, i128)> = Vec::new();
+    // Operand bounds are needed to phrase guards; use the
+    // coarse seeds first (const / nonneg / bool), refined
+    // bounds are folded in below via `bound_at` iteration
+    // being unnecessary for the guard shapes that matter
+    // (comparison against a constant or an unknown value,
+    // where the unknown side contributes only i64 extremes).
+    let seed_bound = |op: SOp| -> (i128, i128) {
+        match op {
+            SOp::Const(c) => (c as i128, c as i128),
+            SOp::Val(v) if nonneg.contains(&v) => (0, HI),
+            SOp::Val(_) => (LO, HI),
+        }
+    };
+    for block in &f.blocks {
+        let STerm::Branch {
+            cond: SOp::Val(cond),
+            then_block,
+            else_block,
+        } = block.term
+        else {
+            continue;
+        };
+        if then_block == else_block {
+            continue;
+        }
+        let Some(&(def_block, pos)) = defs.get(&cond) else {
+            continue;
+        };
+        if def_block != block.id {
+            continue;
+        }
+        let SKind::Binary { op, lhs, rhs } = f.block(def_block).instrs[pos].kind else {
+            continue;
+        };
+        if !is_comparison(op) {
+            continue;
+        }
+        for (succ, taken) in [(then_block, true), (else_block, false)] {
+            if preds.get(&succ).map(|p| p.len()).unwrap_or(0) != 1
+                || !f.blocks.iter().any(|b| b.id == succ)
+            {
+                continue;
+            }
+            // Effective relation on this edge.
+            let rel = if taken {
+                op
+            } else {
+                match op {
+                    "<" => ">=",
+                    "<=" => ">",
+                    ">" => "<=",
+                    ">=" => "<",
+                    "==" => "!=",
+                    _ => "==",
+                }
+            };
+            if rel == "!=" {
+                continue;
+            }
+            // Bound each Val side from the other side's seed.
+            for (side, other, flip) in [(lhs, rhs, false), (rhs, lhs, true)] {
+                let SOp::Val(v) = side else { continue };
+                let (olo, ohi) = seed_bound(other);
+                let rel = if flip {
+                    match rel {
+                        "<" => ">",
+                        "<=" => ">=",
+                        ">" => "<",
+                        ">=" => "<=",
+                        other_rel => other_rel,
+                    }
+                } else {
+                    rel
+                };
+                let (lo, hi) = match rel {
+                    "<" => (LO, ohi - 1),
+                    "<=" => (LO, ohi),
+                    ">" => (olo + 1, HI),
+                    ">=" => (olo, HI),
+                    "==" => (olo, ohi),
+                    _ => (LO, HI),
+                };
+                if lo > LO || hi < HI {
+                    guards.push((succ, v, lo.max(LO), hi.min(HI)));
+                }
+            }
+        }
+    }
+    let guard_bound = |block: BlockId, v: ValId, base: (i128, i128)| -> (i128, i128) {
+        let mut bound = base;
+        for &(succ, gv, lo, hi) in &guards {
+            if gv == v && dominates(succ, block) {
+                bound.0 = bound.0.max(lo);
+                bound.1 = bound.1.min(hi);
+            }
+        }
+        bound
+    };
+    // Value intervals, refined from definitions. Operand
+    // bounds at a definition include that block's guards:
+    // the value only exists on paths through its definition.
+    let mut bounds: HashMap<ValId, (i128, i128)> = HashMap::new();
+    for &param in &f.params {
+        bounds.insert(param, (LO, HI));
+    }
+    for block in &f.blocks {
+        for instr in &block.instrs {
+            if let Some(dest) = instr.dest {
+                let seed = if nonneg.contains(&dest) {
+                    (0, HI)
+                } else {
+                    (LO, HI)
+                };
+                bounds.insert(dest, seed);
+            }
+        }
+    }
+    let op_bound =
+        |op: SOp, block: BlockId, bounds: &HashMap<ValId, (i128, i128)>| -> (i128, i128) {
+            match op {
+                SOp::Const(c) => (c as i128, c as i128),
+                SOp::Val(v) => guard_bound(block, v, bounds.get(&v).copied().unwrap_or((LO, HI))),
+            }
+        };
+    for _ in 0..16 {
+        let mut changed = false;
+        for block in &f.blocks {
+            for instr in &block.instrs {
+                let Some(dest) = instr.dest else { continue };
+                let refined = match &instr.kind {
+                    SKind::Copy(a) => Some(op_bound(*a, block.id, &bounds)),
+                    SKind::CastBool(_) | SKind::CastBoolF64(_) | SKind::OverflowCheck { .. } => {
+                        Some((0, 1))
+                    }
+                    SKind::Phi(edges) => {
+                        let mut acc: Option<(i128, i128)> = None;
+                        for (_, v) in edges {
+                            // Include self/back edges at their
+                            // current (sound) bound: dropping
+                            // them would claim the phi equals
+                            // its entry value forever.
+                            let b = match v {
+                                SOp::Const(c) => (*c as i128, *c as i128),
+                                SOp::Val(x) => bounds.get(x).copied().unwrap_or((LO, HI)),
+                            };
+                            acc = Some(match acc {
+                                None => b,
+                                Some((lo, hi)) => (lo.min(b.0), hi.max(b.1)),
+                            });
+                        }
+                        acc
+                    }
+                    SKind::Select { then, els, .. } => {
+                        let a = op_bound(*then, block.id, &bounds);
+                        let b = op_bound(*els, block.id, &bounds);
+                        Some((a.0.min(b.0), a.1.max(b.1)))
+                    }
+                    SKind::Unary { op, arg } => {
+                        let a = op_bound(*arg, block.id, &bounds);
+                        match *op {
+                            "-" | "w-" if a.0 > LO => Some((-a.1, -a.0)),
+                            "!" => Some((0, 1)),
+                            _ => None,
+                        }
+                    }
+                    SKind::Binary { op, lhs, rhs } => {
+                        let a = op_bound(*lhs, block.id, &bounds);
+                        let b = op_bound(*rhs, block.id, &bounds);
+                        match *op {
+                            "+" | "w+" => {
+                                let r = (a.0 + b.0, a.1 + b.1);
+                                if *op == "+" || (r.0 >= LO && r.1 <= HI) {
+                                    Some((r.0.max(LO), r.1.min(HI)))
+                                } else {
+                                    None
+                                }
+                            }
+                            "-" | "w-" => {
+                                let r = (a.0 - b.1, a.1 - b.0);
+                                if *op == "-" || (r.0 >= LO && r.1 <= HI) {
+                                    Some((r.0.max(LO), r.1.min(HI)))
+                                } else {
+                                    None
+                                }
+                            }
+                            "*" | "w*" => {
+                                let ps = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
+                                let r = (
+                                    *ps.iter().min().unwrap_or(&LO),
+                                    *ps.iter().max().unwrap_or(&HI),
+                                );
+                                if *op == "*" || (r.0 >= LO && r.1 <= HI) {
+                                    Some((r.0.max(LO), r.1.min(HI)))
+                                } else {
+                                    None
+                                }
+                            }
+                            "&" => match (lhs, rhs) {
+                                (SOp::Const(c), _) | (_, SOp::Const(c)) if *c >= 0 => {
+                                    Some((0, *c as i128))
+                                }
+                                _ => None,
+                            },
+                            "/" | "%" => match rhs {
+                                SOp::Const(c) if *c > 0 => {
+                                    if *op == "%" {
+                                        Some((-(*c as i128 - 1), *c as i128 - 1))
+                                    } else {
+                                        Some((a.0 / *c as i128 - 1, a.1 / *c as i128 + 1))
+                                    }
+                                }
+                                _ => None,
+                            },
+                            _ if is_comparison(op) => Some((0, 1)),
+                            _ => None,
+                        }
+                    }
+                    SKind::AggLen(_) => Some((0, HI)),
+                    _ => None,
+                };
+                if let Some((lo, hi)) = refined {
+                    let cur = bounds.get(&dest).copied().unwrap_or((LO, HI));
+                    let next = (cur.0.max(lo), cur.1.min(hi));
+                    if next != cur && next.0 <= next.1 {
+                        bounds.insert(dest, next);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let proven_no_overflow = |op: &str, lhs: SOp, rhs: SOp, block: BlockId| -> bool {
+        let a = op_bound(lhs, block, &bounds);
+        let b = op_bound(rhs, block, &bounds);
+        match op {
+            "+" => a.0 + b.0 >= LO && a.1 + b.1 <= HI,
+            "-" => a.0 - b.1 >= LO && a.1 - b.0 <= HI,
+            "*" => {
+                let ps = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
+                ps.iter().all(|p| *p >= LO && *p <= HI)
+            }
+            _ => false,
+        }
+    };
+    let mut changed = false;
+    for block in &mut f.blocks {
+        let bid = block.id;
+        for instr in &mut block.instrs {
+            match &mut instr.kind {
+                SKind::Binary { op, lhs, rhs }
+                    if matches!(*op, "+" | "-" | "*")
+                        && proven_no_overflow(op, *lhs, *rhs, bid) =>
+                {
+                    *op = match *op {
+                        "+" => "w+",
+                        "-" => "w-",
+                        _ => "w*",
+                    };
+                    changed = true;
+                }
+                SKind::Unary { op, arg } if *op == "-" => {
+                    let a = op_bound(*arg, bid, &bounds);
+                    if a.0 > LO {
+                        *op = "w-";
+                        changed = true;
+                    }
+                }
+                SKind::OverflowCheck { op, lhs, rhs }
+                    if proven_no_overflow(op, *lhs, *rhs, bid) =>
+                {
+                    instr.kind = SKind::Copy(SOp::Const(0));
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    changed
+}
+
+/// Shrink-wrapped leaf exit: when a function's entry block
+/// is a single comparison branching to an immediate return
+/// of a parameter/constant (the recursion base case) or to
+/// the real body, split it into a frameless wrapper that
+/// performs only that test and tail-jumps to the body, and
+/// the body with the test removed. Every call site (the
+/// recursive ones included) is retargeted to the wrapper,
+/// so a base-case call costs a compare and a return instead
+/// of pushing every callee-saved register the body needs
+/// (fib: 3 pushes, tak: 5) only to pop them again. The body
+/// is reachable solely through the wrapper's non-exit edge,
+/// so dropping its entry test is sound; the wrapper's tail
+/// jump keeps stack depth and alignment identical.
+fn shrink_wrap_leaf_exits(functions: &mut Vec<SFunction>) {
+    let original = functions.len();
+    for idx in 0..original {
+        let f = &functions[idx];
+        if f.params.len() > 6
+            || !f
+                .blocks
+                .iter()
+                .flat_map(|b| b.instrs.iter())
+                .any(|i| matches!(i.kind, SKind::Call { .. }))
+        {
+            continue;
+        }
+        let entry = f.block(f.entry);
+        if entry.instrs.len() != 1 {
+            continue;
+        }
+        let cmp_instr = entry.instrs[0].clone();
+        let (cond, op, lhs, rhs) = match (cmp_instr.dest, &cmp_instr.kind) {
+            (Some(dest), SKind::Binary { op, lhs, rhs }) if is_comparison(op) => {
+                (dest, *op, *lhs, *rhs)
+            }
+            _ => continue,
+        };
+        let STerm::Branch {
+            cond: branch_cond,
+            then_block,
+            else_block,
+        } = entry.term
+        else {
+            continue;
+        };
+        if branch_cond != SOp::Val(cond) || then_block == else_block {
+            continue;
+        }
+        // The comparison result must feed only the branch:
+        // the body drops the instruction entirely.
+        let cond_uses = f
+            .blocks
+            .iter()
+            .flat_map(|b| b.instrs.iter())
+            .filter(|i| i.kind.operands().contains(&SOp::Val(cond)))
+            .count()
+            + f.blocks
+                .iter()
+                .filter(|b| b.term.operands().contains(&SOp::Val(cond)))
+                .count();
+        if cond_uses != 1 {
+            continue;
+        }
+        let preds = f.predecessors();
+        // Try each successor as the leaf exit.
+        let mut split: Option<(BlockId, BlockId, SOp)> = None;
+        for (leaf, body_succ) in [(then_block, else_block), (else_block, then_block)] {
+            if leaf == f.entry || body_succ == f.entry {
+                continue;
+            }
+            if preds.get(&leaf).map(|p| p.len()).unwrap_or(0) != 1
+                || !f.blocks.iter().any(|b| b.id == leaf)
+            {
+                continue;
+            }
+            let leaf_block = f.block(leaf);
+            if !leaf_block
+                .instrs
+                .iter()
+                .all(|i| matches!(i.kind, SKind::Phi(_) | SKind::Copy(_)))
+            {
+                continue;
+            }
+            let STerm::Return(Some(mut value)) = leaf_block.term else {
+                continue;
+            };
+            // Resolve through leaf phis/copies to a parameter
+            // or constant the wrapper already holds.
+            for _ in 0..8 {
+                let SOp::Val(v) = value else { break };
+                if f.params.contains(&v) {
+                    break;
+                }
+                let Some(def) = leaf_block.instrs.iter().find(|i| i.dest == Some(v)) else {
+                    break;
+                };
+                value = match &def.kind {
+                    SKind::Copy(a) => *a,
+                    SKind::Phi(edges) if edges.len() == 1 && edges[0].0 == f.entry => edges[0].1,
+                    _ => break,
+                };
+            }
+            let resolved = match value {
+                SOp::Const(_) => true,
+                SOp::Val(v) => f.params.contains(&v),
+            };
+            if resolved {
+                split = Some((leaf, body_succ, value));
+                break;
+            }
+        }
+        let Some((leaf, body_succ, leaf_value)) = split else {
+            continue;
+        };
+        let wrapper_idx = functions.len();
+        let params = functions[idx].params.clone();
+        let name = functions[idx].name.clone();
+        // Body: drop the entry test, enter the body successor
+        // directly (the wrapper proved the non-exit edge).
+        {
+            let body = &mut functions[idx];
+            body.name = format!("{name}$body");
+            let entry_id = body.entry;
+            let entry_block = body.block_mut(entry_id);
+            entry_block.instrs.clear();
+            entry_block.term = STerm::Goto(body_succ);
+        }
+        // Wrapper: same parameter ids (separate function),
+        // fresh ids above them for the compare/call results.
+        let fresh_base = params.iter().max().copied().unwrap_or(0) + 1;
+        let wrapper_cond = fresh_base;
+        let call_dest = fresh_base + 1;
+        let leaf_is_then = leaf == then_block;
+        let wrapper = SFunction {
+            name,
+            params: params.clone(),
+            blocks: vec![
+                SBlock {
+                    id: 0,
+                    instrs: vec![SInstr {
+                        dest: Some(wrapper_cond),
+                        kind: SKind::Binary { op, lhs, rhs },
+                    }],
+                    term: STerm::Branch {
+                        cond: SOp::Val(wrapper_cond),
+                        then_block: if leaf_is_then { 1 } else { 2 },
+                        else_block: if leaf_is_then { 2 } else { 1 },
+                    },
+                },
+                SBlock {
+                    id: 1,
+                    instrs: Vec::new(),
+                    term: STerm::Return(Some(leaf_value)),
+                },
+                SBlock {
+                    id: 2,
+                    instrs: vec![SInstr {
+                        dest: Some(call_dest),
+                        kind: SKind::Call {
+                            func: idx,
+                            args: params.iter().map(|p| SOp::Val(*p)).collect(),
+                            tail: true,
+                        },
+                    }],
+                    term: STerm::Return(Some(SOp::Val(call_dest))),
+                },
+            ],
+            entry: 0,
+            cell_slots: 0,
+            next_val: fresh_base + 2,
+        };
+        functions.push(wrapper);
+        // Retarget every pre-existing call site (recursive
+        // ones in the body included) to the wrapper. The
+        // wrapper's own tail call keeps pointing at the body.
+        for (i, func) in functions.iter_mut().enumerate() {
+            if i == wrapper_idx {
+                continue;
+            }
+            for block in &mut func.blocks {
+                for instr in &mut block.instrs {
+                    if let SKind::Call { func: callee, .. } = &mut instr.kind {
+                        if *callee == idx {
+                            *callee = wrapper_idx;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn optimize_function(f: &mut SFunction) {
     for _ in 0..8 {
         let mut changed = false;
         changed |= simplify(f);
         changed |= gvn(f);
+        changed |= elide_checked_overflow(f);
         changed |= if_convert(f);
         changed |= cleanup_cfg(f);
         changed |= dce(f);
@@ -4952,6 +5476,7 @@ fn allocate(f: &SFunction) -> Allocation {
                 }
             }
             match &instr.kind {
+                SKind::Call { tail: true, .. } => {}
                 SKind::Call { .. }
                 | SKind::PrintStr { .. }
                 | SKind::RtCall { .. }
@@ -5673,10 +6198,51 @@ impl<'a> Codegen<'a> {
             Loc::Reg(r) if !dest_is_rhs => r,
             _ => "r10",
         };
-        // Wrapping add of two registers / reg+scaled can lea,
-        // but the plain form is equally fast on modern cores
-        // and simpler to keep correct; only strength-reduce
-        // multiply-by-small-constant below.
+        // Wrapping add/sub by a constant, and wrapping add
+        // of two registers, are single `lea`s straight into
+        // the destination: no separate load of lhs, and lea
+        // reads both operands before writing, so dest may
+        // alias either. This is the recursion-argument shape
+        // (`lea -1(%rbx), %rdi; call`) once overflow elision
+        // has proven the subtraction wrapping.
+        if matches!(op, "w+" | "w-") {
+            if let SOp::Const(c) = rhs {
+                let disp = if op == "w+" {
+                    c
+                } else {
+                    c.checked_neg().unwrap_or(i64::MIN)
+                };
+                if i32::try_from(disp).is_ok() {
+                    if let SOp::Val(v) = lhs {
+                        if let Loc::Reg(src) = self.loc_of(v) {
+                            match &dest_loc {
+                                Loc::Reg(d) => {
+                                    let (src, d) = (src, *d);
+                                    self.line(&format!("lea {disp}(%{src}), %{d}"));
+                                }
+                                Loc::Mem(_) => {
+                                    self.line(&format!("lea {disp}(%{src}), %r10"));
+                                    self.store_reg("r10", &dest_loc);
+                                }
+                                Loc::Spill(_) => unreachable!(),
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            if op == "w+" {
+                if let (SOp::Val(a), SOp::Val(b)) = (lhs, rhs) {
+                    if let (Loc::Reg(ra), Loc::Reg(rb), Loc::Reg(d)) =
+                        (self.loc_of(a), self.loc_of(b), &dest_loc)
+                    {
+                        let (ra, rb, d) = (ra, rb, *d);
+                        self.line(&format!("lea (%{ra},%{rb}), %{d}"));
+                        return;
+                    }
+                }
+            }
+        }
         self.load_op(lhs, work);
         let asm_op = match op {
             "+" | "w+" => "add",
@@ -6695,6 +7261,7 @@ impl<'a> Codegen<'a> {
 
     fn emit_function(&mut self) {
         let f = self.f;
+        self.line(".p2align 4");
         self.label(&format!("pr_fn_{}", self.fn_idx));
         if self.use_frame {
             self.line("push %rbp");
@@ -7009,9 +7576,17 @@ impl<'a> Codegen<'a> {
                 }
             }
             STerm::Return(value) => {
-                // A tail call in this block already jumped away;
-                // the return below is then unreachable but kept
-                // harmless.
+                // A tail call in this block already jumped
+                // away; the return below is unreachable.
+                if self
+                    .f
+                    .block(bid)
+                    .instrs
+                    .iter()
+                    .any(|i| matches!(i.kind, SKind::Call { tail: true, .. }))
+                {
+                    return;
+                }
                 if let Some(v) = value {
                     self.load_op(*v, "rax");
                 } else {
@@ -8121,6 +8696,7 @@ fn build_ssa(module: &IrModule) -> Result<(Vec<SFunction>, Layouts), Vec<Diag>> 
             optimize_function(f);
         }
     }
+    shrink_wrap_leaf_exits(&mut functions);
     Ok((functions, layouts))
 }
 
@@ -8352,6 +8928,56 @@ mod tests {
         // either the jo check or the trap label is present.
         let asm = emit_asm(&module).expect("asm");
         assert!(asm.contains("trap_overflow"), "{asm}");
+    }
+
+    #[test]
+    fn fib_recursion_elides_sub_overflow_and_shrink_wraps_leaf() {
+        // Guard n >= 2 proves n-1/n-2 cannot overflow: they
+        // become lea arguments with no jo. The additions can
+        // overflow (fib(93)) and must keep their checks. The
+        // base case is shrink-wrapped into a frameless
+        // wrapper tail-jumping to the body.
+        let src = "use std;\nfn fib(n: i64) -> i64 {\n  if n < 2 { return n; }\n  return fib(n - 1) + fib(n - 2);\n}\nfn main() -> i64 { let w: i64 = println_i64(fib(20)); return 0; }\n";
+        let module = module_for(src);
+        let asm = emit_asm(&module).expect("asm");
+        assert!(asm.contains("lea -1(%"), "{asm}");
+        assert!(asm.contains("lea -2(%"), "{asm}");
+        // In the fib body exactly the two checked additions
+        // keep jo (the inlined level's and the outer one);
+        // no subtraction remains to guard. (main inlines its
+        // own fib tree and the runtime has its own checks,
+        // so scope the count to the body section.)
+        let body = asm
+            .split("# fn fib$body")
+            .nth(1)
+            .and_then(|rest| rest.split("# fn ").next())
+            .unwrap_or("");
+        assert_eq!(body.matches("jo .Lpr_trap_overflow").count(), 2, "{body}");
+        assert!(!body.contains("sub $"), "{body}");
+        assert!(asm.contains("jmp pr_fn_"), "tail jump to body: {asm}");
+        let (exit, stdout) = run_native(src);
+        assert_eq!((exit, stdout.as_str()), (0, "6765\n"));
+        // A checked addition that can overflow still traps.
+        let big = "fn add2(x: i64) -> i64 { return x + x; } fn main() -> i64 { return add2(9223372036854775807); }\n";
+        let (exit, _) = run_native(big);
+        assert_eq!(exit, 101);
+        // Negative base case still returns the argument.
+        let neg = "fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); } fn main() -> i64 { return fib(0 - 5) + 47; }\n";
+        let (exit, _) = run_native(neg);
+        assert_eq!(exit, 42);
+    }
+
+    #[test]
+    fn overflow_elision_keeps_unproven_checks() {
+        // x - 1 with no guard can overflow at i64::MIN.
+        let src = "fn dec(x: i64) -> i64 { return x - 1; } fn main() -> i64 { return dec(0 - 9223372036854775807 - 1); }\n";
+        let (exit, _) = run_native(src);
+        assert_eq!(exit, 101);
+        // Loop counter bounded by its guard: i + 1 elides,
+        // result unchanged.
+        let src = "fn main() -> i64 { let mut s: i64 = 0; let mut i: i64 = 0; while i < 100 { s = s + i; i = i + 1; } return s - 4908; }\n";
+        let (exit, _) = run_native(src);
+        assert_eq!(exit, 42);
     }
 
     /// Assemble + link + run SSA output; returns (exit, stdout).
