@@ -600,8 +600,6 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "doshomik64_poro" | "দশমিক৬৪_পড়ো" => "parse_f64",
         "doshomik64_bit" | "দশমিক৬৪_বিট" => "f64_bits",
         "bit_doshomik64" | "বিট_দশমিক৬৪" => "bits_f64",
-        "doshomik32_bit" | "দশমিক৩২_বিট" => "f32_bits",
-        "bit_doshomik32" | "বিট_দশমিক৩২" => "bits_f32",
         // builtins
         "bhule_jao" | "ভুলে_যাও" => "forget",
         "morano_jog" | "মোড়ানো_যোগ" => "wrapping_add",
