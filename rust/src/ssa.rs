@@ -266,6 +266,23 @@ enum SKind {
         lhs: SOp,
         rhs: SOp,
     },
+    /// Speculated checked arithmetic from if-conversion:
+    /// result is the wrapping `op` (`+`/`-`/`*`, or `neg`
+    /// with rhs ignored), but the overflow trap (exit 101)
+    /// fires only when the arm this came from was the taken
+    /// one — `taken != 0`, or `taken == 0` when `invert`.
+    /// Codegen emits the op plus a never-taken `jno` over a
+    /// side-exit that tests `taken`, so the hot path carries
+    /// no materialized overflow flag, no flag select, and no
+    /// conditional-trap branch (the flag representation that
+    /// measured slower than the branch it replaced).
+    SpecChecked {
+        op: &'static str,
+        lhs: SOp,
+        rhs: SOp,
+        taken: SOp,
+        invert: bool,
+    },
     /// Trap with `msg` when `cond != 0`. No result.
     TrapIf {
         cond: SOp,
@@ -354,6 +371,9 @@ impl SKind {
             SKind::Binary { lhs, rhs, .. }
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![*lhs, *rhs],
+            SKind::SpecChecked {
+                lhs, rhs, taken, ..
+            } => vec![*lhs, *rhs, *taken],
             SKind::Select { cond, then, els } => vec![*cond, *then, *els],
             SKind::Call { args, .. } | SKind::Builtin { args, .. } | SKind::RtCall { args, .. } => {
                 args.clone()
@@ -389,6 +409,9 @@ impl SKind {
             SKind::Binary { lhs, rhs, .. }
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![lhs, rhs],
+            SKind::SpecChecked {
+                lhs, rhs, taken, ..
+            } => vec![lhs, rhs, taken],
             SKind::Select { cond, then, els } => vec![cond, then, els],
             SKind::Call { args, .. } | SKind::Builtin { args, .. } | SKind::RtCall { args, .. } => {
                 args.iter_mut().collect()
@@ -461,6 +484,7 @@ impl SKind {
             },
             SKind::Unary { op, .. } => *op == "-",
             SKind::CastChar(_) => true,
+            SKind::SpecChecked { .. } => true,
             SKind::IndexPtr { .. } | SKind::TrapIf { .. } => true,
             _ => false,
         }
@@ -4008,31 +4032,41 @@ fn licm(f: &mut SFunction) -> bool {
 
 /// If-conversion: a small pure diamond (branch to two arms
 /// that join, or one arm that joins directly) becomes
-/// branchless selects in the branch block. Profitability gate
-/// (measured, CI run 51021707492): arms containing checked
-/// `+ - *` or unary `-` do NOT convert — speculating them
-/// needs wrapping ops plus overflow flags plus a conditional
-/// trap branch, which measured slower than the original
-/// branch on nested_loop (0.885 -> 0.613) and no better on
-/// collatz (0.455 -> 0.444). Flag-free arms (logic, shifts,
-/// compares, constant div/mod, copies, float ops) convert;
-/// the overflow-flag machinery below stays for a future
-/// cheaper flag representation. No bench-specific pattern:
-/// any small pure flag-free diamond in any program converts.
-/// Arms with calls, stores, loads, or other side effects
-/// never convert.
+/// branchless selects in the branch block. Checked `+ - *`
+/// and unary `-` in an arm speculate as `SpecChecked`: the
+/// wrapping result plus a side-exit overflow trap that
+/// fires only when that arm was taken. The earlier flag
+/// representation (wrapping op + materialized overflow flag
+/// + flag select + conditional trap) measured slower than
+/// the branch it replaced (CI run 51021707492: nested_loop
+/// 0.885 -> 0.613, collatz 0.455 -> 0.444); the side-exit
+/// form keeps the hot path to the op and a never-taken
+/// `jno`. Checked arms convert only when small (<= 8 arm
+/// instructions): each checked op adds a predictable
+/// side-exit branch, and speculating a long arm wastes work
+/// on the untaken side. No bench-specific pattern: any
+/// small pure diamond in any program converts. Arms with
+/// calls, stores, loads, or other side effects never
+/// convert, and an arm already containing `SpecChecked`
+/// never re-speculates (its taken test belongs to the
+/// inner diamond).
 fn if_convert(f: &mut SFunction) -> bool {
+    fn is_checked(kind: &SKind) -> bool {
+        matches!(
+            kind,
+            SKind::Binary {
+                op: "+" | "-" | "*",
+                ..
+            } | SKind::Unary { op: "-", .. }
+        )
+    }
     fn speculatable(kind: &SKind) -> bool {
         match kind {
             SKind::Binary { op, rhs, .. } => match *op {
                 "/" | "%" => matches!(rhs, SOp::Const(d) if *d != 0 && *d != -1),
                 "<<" | ">>" => matches!(rhs, SOp::Const(c) if (0..64).contains(c)),
-                // Checked arithmetic needs an overflow flag +
-                // conditional trap: measured unprofitable.
-                "+" | "-" | "*" => false,
                 _ => true,
             },
-            SKind::Unary { op, .. } if *op == "-" => false,
             SKind::Unary { .. }
             | SKind::CastBool(_)
             | SKind::Copy(_)
@@ -4117,7 +4151,11 @@ fn if_convert(f: &mut SFunction) -> bool {
                     }
                     arms.push((*arm, *is_then, arm_block.instrs.clone()));
                 }
-                if !ok || total > 16 {
+                let has_checked = arms
+                    .iter()
+                    .flat_map(|(_, _, instrs)| instrs.iter())
+                    .any(|i| is_checked(&i.kind));
+                if !ok || total > 16 || (has_checked && total > 8) {
                     continue;
                 }
                 // Join phis must carry both sides.
@@ -4201,109 +4239,83 @@ fn if_convert(f: &mut SFunction) -> bool {
         let Some(candidate) = candidate else {
             break;
         };
-        // Hoist arms into the branch block, checked ops as
-        // wrapping + overflow flags.
-        let mut hoisted: Vec<SInstr> = Vec::new();
-        let mut arm_flags: Vec<(bool, Vec<ValId>)> = Vec::new();
-        for (_, is_then, instrs) in &candidate.arms {
-            let mut flags: Vec<ValId> = Vec::new();
-            for instr in instrs {
-                let mut kind = instr.kind.clone();
-                let checked = match &kind {
-                    SKind::Binary { op, lhs, rhs } if matches!(*op, "+" | "-" | "*") => {
-                        Some((*op, *lhs, *rhs))
+        // Resolve a `x == 0` / `x != 0` condition to the
+        // inner value: selects and taken tests then test the
+        // inner value directly instead of materializing the
+        // comparison with setcc and testing that. `flip` is
+        // true when the branch condition holds exactly when
+        // the inner value is zero.
+        let (test_op, flip) = match candidate.cond {
+            SOp::Val(cond_val) => {
+                let mut resolved = (candidate.cond, false);
+                for block in &f.blocks {
+                    for instr in &block.instrs {
+                        if instr.dest != Some(cond_val) {
+                            continue;
+                        }
+                        if let SKind::Binary { op, lhs, rhs } = &instr.kind {
+                            if matches!(*op, "==" | "!=") {
+                                if *rhs == SOp::Const(0) {
+                                    resolved = (*lhs, *op == "==");
+                                } else if *lhs == SOp::Const(0) {
+                                    resolved = (*rhs, *op == "==");
+                                }
+                            }
+                        }
                     }
-                    SKind::Unary { op: "-", arg } => Some(("neg", *arg, SOp::Const(0))),
-                    _ => None,
-                };
-                if let Some((op, lhs, rhs)) = checked {
-                    let flag = f.fresh_val();
-                    hoisted.push(SInstr {
-                        dest: Some(flag),
-                        kind: SKind::OverflowCheck { op, lhs, rhs },
-                    });
-                    flags.push(flag);
-                    kind = match kind {
-                        SKind::Binary { op, lhs, rhs } => SKind::Binary {
-                            op: match op {
-                                "+" => "w+",
-                                "-" => "w-",
-                                _ => "w*",
-                            },
-                            lhs,
-                            rhs,
-                        },
-                        SKind::Unary { arg, .. } => SKind::Unary { op: "w-", arg },
-                        other => other,
-                    };
                 }
+                resolved
+            }
+            SOp::Const(_) => (candidate.cond, false),
+        };
+        // Hoist arms into the branch block; checked ops
+        // become SpecChecked against the arm's taken test.
+        let mut hoisted: Vec<SInstr> = Vec::new();
+        for (_, is_then, instrs) in &candidate.arms {
+            // Arm taken exactly when test_op == 0 iff
+            // is_then == flip (see resolution above).
+            let invert = *is_then == flip;
+            for instr in instrs {
+                let kind = match &instr.kind {
+                    SKind::Binary { op, lhs, rhs } if matches!(*op, "+" | "-" | "*") => {
+                        SKind::SpecChecked {
+                            op,
+                            lhs: *lhs,
+                            rhs: *rhs,
+                            taken: test_op,
+                            invert,
+                        }
+                    }
+                    SKind::Unary { op: "-", arg } => SKind::SpecChecked {
+                        op: "neg",
+                        lhs: *arg,
+                        rhs: SOp::Const(0),
+                        taken: test_op,
+                        invert,
+                    },
+                    other => other.clone(),
+                };
                 hoisted.push(SInstr {
                     dest: instr.dest,
                     kind,
                 });
             }
-            arm_flags.push((*is_then, flags));
         }
-        // Selected overflow flag -> conditional trap.
-        let flag_of = |f: &mut SFunction, hoisted: &mut Vec<SInstr>, flags: &[ValId]| -> SOp {
-            let mut acc: Option<SOp> = None;
-            for &flag in flags {
-                acc = Some(match acc {
-                    None => SOp::Val(flag),
-                    Some(prev) => {
-                        let dest = f.fresh_val();
-                        hoisted.push(SInstr {
-                            dest: Some(dest),
-                            kind: SKind::Binary {
-                                op: "|",
-                                lhs: prev,
-                                rhs: SOp::Val(flag),
-                            },
-                        });
-                        SOp::Val(dest)
-                    }
-                });
-            }
-            acc.unwrap_or(SOp::Const(0))
-        };
-        let then_flag = arm_flags
-            .iter()
-            .find(|(t, _)| *t)
-            .map(|(_, flags)| flag_of(f, &mut hoisted, flags))
-            .unwrap_or(SOp::Const(0));
-        let else_flag = arm_flags
-            .iter()
-            .find(|(t, _)| !*t)
-            .map(|(_, flags)| flag_of(f, &mut hoisted, flags))
-            .unwrap_or(SOp::Const(0));
-        if then_flag != SOp::Const(0) || else_flag != SOp::Const(0) {
-            let selected = f.fresh_val();
-            hoisted.push(SInstr {
-                dest: Some(selected),
-                kind: SKind::Select {
-                    cond: candidate.cond,
-                    then: then_flag,
-                    els: else_flag,
-                },
-            });
-            hoisted.push(SInstr {
-                dest: None,
-                kind: SKind::TrapIf {
-                    cond: SOp::Val(selected),
-                    msg: "arithmetic overflow trap",
-                },
-            });
-        }
-        // Phi selects.
+        // Phi selects (swapped when the test is flipped).
         let mut select_of_phi: HashMap<ValId, ValId> = HashMap::new();
         for (dest, then_value, else_value) in &candidate.phis {
             let selected = f.fresh_val();
+            let (then, els) = if flip {
+                (*else_value, *then_value)
+            } else {
+                (*then_value, *else_value)
+            };
             hoisted.push(SInstr {
                 dest: Some(selected),
                 kind: SKind::Select {
-                    cond: candidate.cond,
-                    then: *then_value,
-                    els: *else_value,
+                    cond: test_op,
+                    then,
+                    els,
                 },
             });
             select_of_phi.insert(*dest, selected);
@@ -4977,6 +4989,17 @@ fn allocate(f: &SFunction) -> Allocation {
                         *e = (*e).max(p);
                     }
                 }
+                // SpecChecked reads `taken` in its side-exit
+                // after writing the dest, so taken's interval
+                // must extend past the dest definition or the
+                // allocator could reuse its register for dest.
+                if let SKind::SpecChecked {
+                    taken: SOp::Val(v), ..
+                } = &instr.kind
+                {
+                    let e = ends.entry(*v).or_insert(p + 1);
+                    *e = (*e).max(p + 1);
+                }
             } else if let SKind::Phi(edges) = &instr.kind {
                 for (pred, v) in edges {
                     if let SOp::Val(x) = v {
@@ -5027,6 +5050,11 @@ fn allocate(f: &SFunction) -> Allocation {
                         prefer_val.insert(dest, *v);
                     }
                     SKind::Binary {
+                        lhs: SOp::Val(v), ..
+                    } => {
+                        prefer_val.insert(dest, *v);
+                    }
+                    SKind::SpecChecked {
                         lhs: SOp::Val(v), ..
                     } => {
                         prefer_val.insert(dest, *v);
@@ -5694,6 +5722,97 @@ impl<'a> Codegen<'a> {
         self.store_reg(work, &dest_loc);
     }
 
+    /// Speculated checked op: wrapping result, overflow trap
+    /// only when the arm was taken. Hot path is the op plus
+    /// a never-taken `jno` over the side-exit taken test.
+    /// For a small-constant `*`/`+`/`-` the result comes
+    /// from `lea` (1-cycle, flag-preserving) while the
+    /// overflow check runs on a scratch copy off the result
+    /// dependency chain.
+    fn emit_spec_checked(
+        &mut self,
+        dest: Option<ValId>,
+        op: &str,
+        lhs: SOp,
+        rhs: SOp,
+        taken: SOp,
+        invert: bool,
+    ) {
+        let dest_loc = dest.map(|d| self.loc_of(d));
+        let Some(dest_loc) = dest_loc else { return };
+        // Work in r10 when dest currently holds rhs (and lhs
+        // is a different value), mirroring emit_binary. The
+        // allocator keeps `taken` out of the dest register
+        // (its interval extends past this instruction), and
+        // r10/r11 are reserved scratch, so the side-exit
+        // test still reads the original taken value.
+        let dest_is_rhs = match (rhs, &dest_loc) {
+            (SOp::Val(v), Loc::Reg(r)) => self.loc_of(v) == Loc::Reg(r) && lhs != rhs,
+            _ => false,
+        };
+        let work: &'static str = match &dest_loc {
+            Loc::Reg(r) if !dest_is_rhs => r,
+            _ => "r10",
+        };
+        let lea_form = match (op, rhs) {
+            ("*", SOp::Const(c)) if matches!(c, 3 | 5 | 9) => Some(c),
+            ("+" | "-", SOp::Const(c))
+                if i32::try_from(c).is_ok() && c != i64::from(i32::MIN) =>
+            {
+                Some(c)
+            }
+            _ => None,
+        };
+        if let Some(c) = lea_form {
+            self.load_op(lhs, work);
+            // Overflow check on a scratch copy; lea and mov
+            // preserve the flags it sets.
+            if work != "r11" {
+                self.line(&format!("mov %{work}, %r11"));
+            }
+            match op {
+                "*" => self.line(&format!("imul ${c}, %r11")),
+                "+" => self.line(&format!("add ${c}, %r11")),
+                _ => self.line(&format!("sub ${c}, %r11")),
+            }
+            match op {
+                "*" => self.line(&format!("lea (%{work},%{work},{}), %{work}", c - 1)),
+                "+" => self.line(&format!("lea {c}(%{work}), %{work}")),
+                _ => self.line(&format!("lea {}(%{work}), %{work}", -c)),
+            }
+        } else if op == "neg" {
+            self.load_op(lhs, work);
+            self.line(&format!("neg %{work}"));
+        } else {
+            self.load_op(lhs, work);
+            let asm_op = match op {
+                "+" => "add",
+                "-" => "sub",
+                _ => "imul",
+            };
+            match self.src_operand(rhs) {
+                Some(src) => self.line(&format!("{asm_op} {src}, %{work}")),
+                None => {
+                    self.load_op(rhs, "r11");
+                    self.line(&format!("{asm_op} %r11, %{work}"));
+                }
+            }
+        }
+        // Side-exit: overflowed and arm taken -> trap;
+        // overflowed on the untaken arm -> discard result.
+        let done = self.fresh_label("specdone");
+        self.line(&format!("jno {done}"));
+        self.emit_cmp(taken, SOp::Const(0));
+        if invert {
+            self.line(&format!("jne {done}"));
+        } else {
+            self.line(&format!("je {done}"));
+        }
+        self.line("jmp .Lpr_trap_overflow");
+        self.label(&done);
+        self.store_reg(work, &dest_loc);
+    }
+
     fn emit_shift(&mut self, dest_loc: Option<Loc>, op: &str, lhs: SOp, rhs: SOp) {
         let Some(dest_loc) = dest_loc else { return };
         let wrapping = op.starts_with('w');
@@ -5916,6 +6035,15 @@ impl<'a> Codegen<'a> {
             }
             SKind::Binary { op, lhs, rhs } => {
                 self.emit_binary(instr.dest, op, *lhs, *rhs);
+            }
+            SKind::SpecChecked {
+                op,
+                lhs,
+                rhs,
+                taken,
+                invert,
+            } => {
+                self.emit_spec_checked(instr.dest, op, *lhs, *rhs, *taken, *invert);
             }
             SKind::Unary { op, arg } => {
                 if let Some(dest_loc) = dest_loc {
@@ -6988,6 +7116,19 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
                         _ if is_comparison(op) => true,
                         _ => false,
                     },
+                    // Speculated checked +/* of non-negative
+                    // operands: on the taken path the checked
+                    // result is non-negative (or traps); on
+                    // the untaken path the wrapped value is
+                    // discarded by the phi select, and no
+                    // speculatable consumer traps on its sign,
+                    // so sign-correction elision based on this
+                    // proof only affects the discarded value.
+                    SKind::SpecChecked { op, lhs, rhs, .. } => {
+                        matches!(*op, "+" | "*")
+                            && op_nonneg(*lhs, &set)
+                            && op_nonneg(*rhs, &set)
+                    }
                     SKind::Builtin { .. } | SKind::PrintStr { .. } => true,
                     SKind::Select { then, els, .. } => {
                         op_nonneg(*then, &set) && op_nonneg(*els, &set)
@@ -8419,6 +8560,51 @@ mod tests {
                  fn main() -> i64 { return pick(84, false); }\n",
             ),
             (
+                // Speculated 3*x+1 overflows on every iteration
+                // but the arm is never taken: no spurious trap.
+                // x is loop-derived so nothing constant-folds.
+                "spec_checked_no_spurious_trap",
+                "fn main() -> i64 { let mut total: i64 = 0; \
+                 let mut i: i64 = 0; while i < 6 { \
+                 let x: i64 = 9223372036854775807 - i + i; \
+                 let mut r: i64 = 0; \
+                 if i % 2 == 0 { r = x / 2; } else { r = 3 * x + 1; } \
+                 total = total + (r % 100); i = i + 2; } \
+                 return total; }\n",
+            ),
+            (
+                // Same diamond, overflowing arm taken: trap.
+                "spec_checked_trap_when_taken",
+                "fn main() -> i64 { let mut total: i64 = 0; \
+                 let mut i: i64 = 1; while i < 6 { \
+                 let x: i64 = 9223372036854775807 - i + i; \
+                 let mut r: i64 = 0; \
+                 if i % 2 == 0 { r = x / 2; } else { r = 3 * x + 1; } \
+                 total = total + (r % 100); i = i + 2; } \
+                 return total; }\n",
+            ),
+            (
+                // Single-arm checked add at i64::MAX, arm not
+                // taken (nested_loop shape): no spurious trap.
+                "spec_checked_single_arm_no_spurious",
+                "fn main() -> i64 { let mut s: i64 = 9223372036854775807; \
+                 let mut i: i64 = 1; while i < 6 { \
+                 if i % 2 == 0 { s = s + 1; } i = i + 2; } \
+                 return s % 100; }\n",
+            ),
+            (
+                // Speculated unary neg of i64::MIN, arm taken
+                // on the second iteration: trap.
+                "spec_checked_neg_trap_when_taken",
+                "fn main() -> i64 { let mut total: i64 = 0; \
+                 let mut i: i64 = 0; while i < 4 { \
+                 let x: i64 = 0 - 9223372036854775807 - 1 + i - i; \
+                 let mut r: i64 = 0; \
+                 if i % 2 == 0 { r = 7; } else { r = -x; } \
+                 total = total + r; i = i + 1; } \
+                 return total; }\n",
+            ),
+            (
                 "collatz_small",
                 "use std;\nfn main() -> i64 { let mut total: i64 = 0; \
                  let mut n: i64 = 1; while n <= 100 { let mut x: i64 = n; \
@@ -8506,5 +8692,30 @@ mod tests {
         assert!(pretty.contains("Select"), "if-conversion: {pretty}");
         let asm = emit_asm(&module).expect("asm");
         assert!(asm.contains("cmovne"), "cmov expected: {asm}");
+    }
+
+    #[test]
+    fn checked_diamond_if_converts_to_spec_checked() {
+        // Collatz shape: checked 3*x+1 arm must if-convert
+        // to SpecChecked + Select, not stay a branch and not
+        // materialize an overflow flag.
+        let module = module_for(
+            "fn step(x: i64) -> i64 { let mut r: i64 = 0; \
+             if x % 2 == 0 { r = x / 2; } else { r = 3 * x + 1; } \
+             return r; }\n\
+             fn main() -> i64 { let mut x: i64 = 27; \
+             let mut i: i64 = 0; while i < 10 { x = step(x); \
+             i = i + 1; } return x % 100; }\n",
+        );
+        let pretty = pretty_ssa(&module).expect("ssa");
+        assert!(pretty.contains("SpecChecked"), "spec-checked: {pretty}");
+        assert!(pretty.contains("Select"), "select: {pretty}");
+        assert!(
+            !pretty.contains("OverflowCheck"),
+            "no materialized overflow flag: {pretty}"
+        );
+        let asm = emit_asm(&module).expect("asm");
+        assert!(asm.contains("cmovne"), "cmov expected: {asm}");
+        assert!(asm.contains("jno"), "side-exit jno expected: {asm}");
     }
 }
