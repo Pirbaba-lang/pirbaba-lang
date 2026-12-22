@@ -3031,10 +3031,10 @@ mod tests {
             "struct Sq { n: i64 } fn main() -> i64 { let q: Sq = Sq { n: 1 }; return q.nope(); }"
         )
         .is_empty());
-        assert!(errors(
-            "fn main() -> i64 { let mut Err: i64 = 40; Err = Err + 2; return Err; }"
-        )
-        .is_empty());
+        assert!(
+            errors("fn main() -> i64 { let mut Err: i64 = 40; Err = Err + 2; return Err; }")
+                .is_empty()
+        );
         // No impl-method cap in the Rust checker (CL36: the
         // assembly cap was raised 512 -> 4096 in 0.13; syn's
         // 475/~512 report predates that). 600 methods check clean.
