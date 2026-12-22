@@ -4146,7 +4146,17 @@ fn if_convert(f: &mut SFunction) -> bool {
                     .iter()
                     .flat_map(|(_, _, instrs)| instrs.iter())
                     .any(|i| is_checked(&i.kind));
-                if !ok || total > 16 || (has_checked && total > 8) {
+                // Checked speculation only in a two-arm
+                // diamond: one arm always executes there, so
+                // speculation trades a mispredicted branch for
+                // the untaken arm's work. A single-arm checked
+                // update (nested_loop shape) measured slower
+                // speculated: the branch is predictable and
+                // the select lands on the loop-carried chain.
+                if !ok
+                    || total > 16
+                    || (has_checked && (total > 8 || arm_ids.len() < 2))
+                {
                     continue;
                 }
                 // Join phis must carry both sides.
