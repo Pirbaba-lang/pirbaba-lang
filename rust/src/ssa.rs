@@ -2095,7 +2095,11 @@ impl<'a> Builder<'a> {
                             SOp::Val(dest)
                         }
                     }
-                } else if matches!(self.local_type(*id), Some(IrType::Ref(..))) {
+                } else if matches!(self.local_type(*id), Some(IrType::Ref(inner, _)) if !is_string_type(inner))
+                {
+                    // Reference local holds a cell address;
+                    // load through it. A &str/String word is
+                    // the string object itself.
                     let ptr = self.top(Var::Local(*id));
                     let dest = self.fresh();
                     self.emit(block, Some(dest), SKind::LoadMem(ptr));
