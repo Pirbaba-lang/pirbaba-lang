@@ -1,15 +1,15 @@
 #![forbid(unsafe_code)]
-//! pirbaba CLI (Rust product compiler): the full assembly CLI
-//! surface, trilingual 1:1:1 (spellings/messages copied from
-//! compiler/main.prr + compiler/cli.prr + compiler/tooling.prr
-//! + compiler/miri.prr + compiler/completions.prr):
-//! build/run/test/check/fmt/lint/doc/header/miri/completions,
-//! registry commands + lsp + --target/--target-lib dispatched
-//! through `pirbaba::cli_hooks` (other seats' modules; honest
-//! diagnostic while absent), --obj/--borrow-cert/--prebuilt
-//! flags, section-aware pirbaba.toml manifest, bare
-//! `<file.prr> [output]`, plus Rust-only run-ir / ast / ir /
-//! ssa / compare / cert-verify / fuzz / parse-fuzz.
+//! pirbaba CLI (Rust product compiler). The full assembly CLI
+//! surface in English, Banglish and Bangla; spellings and
+//! messages copied from compiler/main.prr, cli.prr,
+//! tooling.prr, miri.prr and completions.prr. Commands are
+//! build, run, test, check, fmt, lint, doc, header, miri and
+//! completions. Registry commands, lsp and the target flags
+//! dispatch through `pirbaba::cli_hooks` (other seats modules;
+//! honest diagnostic while absent). Also obj, borrow-cert and
+//! prebuilt flags, the section-aware pirbaba.toml manifest,
+//! the bare file form, plus Rust-only run-ir, ast, ir, ssa,
+//! compare, cert-verify, fuzz and parse-fuzz.
 
 use pirbaba::cli_hooks::{
     dispatch_lsp, dispatch_registry, dispatch_registry_auto, dispatch_target, Lang as HookLang,
@@ -64,7 +64,7 @@ fn print_help_en(full: bool) {
              \x20      pirbaba help | -h | --help\n"
         );
     } else {
-        print!("\x20      pirbaba version\n");
+        println!("       pirbaba version");
     }
     print!(
         "\x20      pirbaba lsp\n\
@@ -1725,7 +1725,6 @@ fn collect_items(src: &[u8], toks: &[Tok], mode: i64) -> Vec<ToolItem> {
                         }
                         pend_sig = None;
                         pend_flags = 0;
-                        handled = true;
                     }
                 }
             }
