@@ -1173,9 +1173,7 @@ fn check_instr_eligible(
                 }
             } else if name.starts_with("cleanup_push_defer:") {
                 return Err(unsupported("defer cleanup"));
-            } else if name != "cleanup_pop"
-                && !SCALAR_BUILTINS.contains(&name.as_str())
-            {
+            } else if name != "cleanup_pop" && !SCALAR_BUILTINS.contains(&name.as_str()) {
                 return Err(unsupported(&format!("builtin `{name}`")));
             }
             args.iter().collect()

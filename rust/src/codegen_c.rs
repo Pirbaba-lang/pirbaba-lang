@@ -607,9 +607,7 @@ impl Emitter {
                 }
                 if let Some(func) = name.strip_prefix("cleanup_push_defer:") {
                     let idx = self.fn_index.get(func).copied().unwrap_or(0);
-                    return format!(
-                        "pr_int(pr_cleanup_push_defer({idx}, {argv}, {argc}))"
-                    );
+                    return format!("pr_int(pr_cleanup_push_defer({idx}, {argv}, {argc}))");
                 }
                 if name == "cleanup_pop" {
                     let token = args
@@ -982,9 +980,7 @@ fn validate_instr(
                 check_fn(func, "makes a future of", errors);
             } else if let Some(func) = name.strip_prefix("cleanup_push_defer:") {
                 check_fn(func, "defers", errors);
-            } else if name.starts_with("cleanup_push_drop:")
-                || name == "cleanup_pop"
-            {
+            } else if name.starts_with("cleanup_push_drop:") || name == "cleanup_pop" {
                 // Dynamic cleanup-stack registration (panic unwind).
             } else if !BUILTINS.contains(&name.as_str()) {
                 errors.push(diag(format!(

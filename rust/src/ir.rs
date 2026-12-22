@@ -4450,9 +4450,7 @@ impl<'m> Exec<'m> {
         }
         if name == "cleanup_pop" {
             let token = args.first().map(|a| a.as_int()).unwrap_or(0);
-            if let Some(pos) =
-                self.cleanup_stack.iter().rposition(|(t, _)| *t == token)
-            {
+            if let Some(pos) = self.cleanup_stack.iter().rposition(|(t, _)| *t == token) {
                 self.cleanup_stack.remove(pos);
             }
             return Ok(IrValue::Unit);
