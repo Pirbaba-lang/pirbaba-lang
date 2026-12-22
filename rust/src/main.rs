@@ -81,54 +81,52 @@ fn real_main(args: &[String]) -> i32 {
     let cmd = args[1].as_str();
     let target = &args[2];
     match cmd {
-        "check" | "run" | "run-ir" | "ast" | "ir" => {
-            match pirbaba::check_file(Path::new(target)) {
-                Ok(prog) => {
-                    if cmd == "ast" {
-                        print!("{}", pirbaba::ast::pretty(&prog));
-                        0
-                    } else if cmd == "check" {
-                        println!("accept: {target}");
-                        0
-                    } else if cmd == "ir" || cmd == "run-ir" {
-                        match pirbaba::ir::lower(&prog) {
-                            Ok(module) => {
-                                if cmd == "ir" {
-                                    print!("{}", pirbaba::ir::pretty(&module));
-                                    0
-                                } else {
-                                    let result = pirbaba::ir::run_module(&module);
-                                    print!("{}", result.stdout);
-                                    if let Some(trap) = result.trap {
-                                        eprintln!("trap: {trap}");
-                                    }
-                                    result.exit_code as i32
+        "check" | "run" | "run-ir" | "ast" | "ir" => match pirbaba::check_file(Path::new(target)) {
+            Ok(prog) => {
+                if cmd == "ast" {
+                    print!("{}", pirbaba::ast::pretty(&prog));
+                    0
+                } else if cmd == "check" {
+                    println!("accept: {target}");
+                    0
+                } else if cmd == "ir" || cmd == "run-ir" {
+                    match pirbaba::ir::lower(&prog) {
+                        Ok(module) => {
+                            if cmd == "ir" {
+                                print!("{}", pirbaba::ir::pretty(&module));
+                                0
+                            } else {
+                                let result = pirbaba::ir::run_module(&module);
+                                print!("{}", result.stdout);
+                                if let Some(trap) = result.trap {
+                                    eprintln!("trap: {trap}");
                                 }
-                            }
-                            Err(diags) => {
-                                for d in &diags {
-                                    eprintln!("{target}: {d}");
-                                }
-                                1
+                                result.exit_code as i32
                             }
                         }
-                    } else {
-                        let result = pirbaba::interp::run(&prog);
-                        print!("{}", result.stdout);
-                        if let Some(trap) = result.trap {
-                            eprintln!("trap: {trap}");
+                        Err(diags) => {
+                            for d in &diags {
+                                eprintln!("{target}: {d}");
+                            }
+                            1
                         }
-                        result.exit_code as i32
                     }
-                }
-                Err(diags) => {
-                    for d in &diags {
-                        eprintln!("{target}: {d}");
+                } else {
+                    let result = pirbaba::interp::run(&prog);
+                    print!("{}", result.stdout);
+                    if let Some(trap) = result.trap {
+                        eprintln!("trap: {trap}");
                     }
-                    1
+                    result.exit_code as i32
                 }
             }
-        }
+            Err(diags) => {
+                for d in &diags {
+                    eprintln!("{target}: {d}");
+                }
+                1
+            }
+        },
         "cert-verify" => {
             // Exit codes mirror the product checker
             // (tools/borrow_cert_check.prr): 42 = valid,
