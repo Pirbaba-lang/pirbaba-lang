@@ -644,6 +644,76 @@ struct LowerCtx {
     closures: Vec<IrFunction>,
     next_closure: usize,
     errors: Vec<Diag>,
+    /// Program mentions panic/catch_unwind: only then are
+    /// defer/drop cleanups registered on the dynamic unwind
+    /// stack (otherwise SSA eligibility is unchanged).
+    uses_panic: bool,
+}
+
+/// Does any function body mention panic/catch_unwind?
+fn prog_uses_panic(prog: &Program) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::MacroCall(name, _) => name == "panic",
+            Expr::Call(callee, args) => {
+                if let Expr::Name(name) = &**callee {
+                    if name == "panic" || name == "catch_unwind" {
+                        return true;
+                    }
+                }
+                expr(callee) || args.iter().any(expr)
+            }
+            Expr::Method(recv, _, args) => expr(recv) || args.iter().any(expr),
+            Expr::Field(recv, _) | Expr::Unary(_, recv) | Expr::Ref(recv, _)
+            | Expr::Cast(_, recv) | Expr::Try(recv) | Expr::ArrayRepeat(recv, _) => {
+                expr(recv)
+            }
+            Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Range(a, b, _) => {
+                expr(a) || expr(b)
+            }
+            Expr::StructLit(_, fields) => fields.iter().any(|(_, v)| expr(v)),
+            Expr::ArrayLit(items) | Expr::TupleLit(items) => items.iter().any(expr),
+            Expr::If { cond, then, els } => {
+                expr(cond)
+                    || stmts(then)
+                    || els.as_ref().map(|b| stmts(b)).unwrap_or(false)
+            }
+            Expr::While { cond, body } => expr(cond) || stmts(body),
+            Expr::For { iter, body, .. } => expr(iter) || stmts(body),
+            Expr::Match { scrut, arms } => {
+                expr(scrut)
+                    || arms.iter().any(|(_, guard, body)| {
+                        guard.as_ref().map(expr).unwrap_or(false) || stmts(body)
+                    })
+            }
+            Expr::Block(body) | Expr::Unsafe(body) => stmts(body),
+            Expr::Closure { body, .. } => stmts(body),
+            _ => false,
+        }
+    }
+    fn stmts(body: &[Stmt]) -> bool {
+        body.iter().any(|stmt| match stmt {
+            Stmt::Let { init, else_block, .. } => {
+                init.as_ref().map(expr).unwrap_or(false)
+                    || else_block.as_ref().map(|b| stmts(b)).unwrap_or(false)
+            }
+            Stmt::Assign { target, value, .. } => expr(target) || expr(value),
+            Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
+            Stmt::Return(value, _) => value.as_ref().map(expr).unwrap_or(false),
+            Stmt::Block(body) => stmts(body),
+            Stmt::Break | Stmt::Continue => false,
+        })
+    }
+    let in_fn = |f: &FnDecl| f.body.as_ref().map(|b| stmts(b)).unwrap_or(false);
+    prog.fns.iter().any(in_fn)
+        || prog
+            .impls
+            .iter()
+            .any(|im| im.methods.iter().any(in_fn))
+        || prog
+            .traits
+            .iter()
+            .any(|tr| tr.methods.iter().any(in_fn))
 }
 
 impl LowerCtx {
@@ -1084,6 +1154,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         closures: Vec::new(),
         next_closure: 0,
         errors: Vec::new(),
+        uses_panic: prog_uses_panic(prog),
     };
     let mut module = IrModule {
         structs: prog
@@ -1262,6 +1333,9 @@ struct FnLower {
     loops: Vec<LoopCtx>,
     capture_locals: Vec<LocalId>,
     arg_locals: Vec<LocalId>,
+    /// Declared AST type per named slot (generic arguments that
+    /// IrType erases, e.g. Option<Guard> payload droppability).
+    slot_ast_ty: HashMap<LocalId, Type>,
 }
 
 fn lower_fn(
@@ -1286,6 +1360,7 @@ fn lower_fn(
         loops: Vec::new(),
         capture_locals: Vec::new(),
         arg_locals: Vec::new(),
+        slot_ast_ty: HashMap::new(),
     };
     let entry = fl.new_block("entry");
     fl.switch_to(entry);
@@ -1518,20 +1593,76 @@ impl FnLower {
         }
     }
 
+    fn droppable_ast(&self, ctx: &LowerCtx, ty: &Type, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty {
+            Type::Named(name, args) => {
+                if ctx.info.drop_types.contains(name)
+                    || matches!(name.as_str(), "Vec" | "String" | "Map" | "Box")
+                {
+                    return true;
+                }
+                if args.iter().any(|a| self.droppable_ast(ctx, a, depth + 1)) {
+                    return true;
+                }
+                if let Some((_, fields)) =
+                    ctx.info.structs.iter().find(|(n, _)| n == name)
+                {
+                    return fields
+                        .iter()
+                        .any(|(_, fty)| self.droppable_ast(ctx, fty, depth + 1));
+                }
+                if let Some((_, variants)) =
+                    ctx.info.enums.iter().find(|(n, _)| n == name)
+                {
+                    return variants.iter().any(|(_, payload)| {
+                        payload
+                            .as_ref()
+                            .is_some_and(|pty| self.droppable_ast(ctx, pty, depth + 1))
+                    });
+                }
+                false
+            }
+            Type::Array(elem, _) => self.droppable_ast(ctx, elem, depth + 1),
+            Type::Tuple(elems) => {
+                elems.iter().any(|e| self.droppable_ast(ctx, e, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
     fn register_drop(&mut self, ctx: &LowerCtx, slot: LocalId, ty: &IrType) {
-        if self.droppable(ctx, ty) {
+        self.register_drop_ast(ctx, slot, ty, None);
+    }
+
+    fn register_drop_ast(
+        &mut self,
+        ctx: &LowerCtx,
+        slot: LocalId,
+        ty: &IrType,
+        ast_ty: Option<&Type>,
+    ) {
+        if self.droppable(ctx, ty)
+            || ast_ty.is_some_and(|t| self.droppable_ast(ctx, t, 0))
+        {
             // Dynamic cleanup-stack registration so a panic
             // unwinds this drop; popped on the normal exit edge.
-            let token = self.emit_dest(
-                InstrKind::CallBuiltin {
-                    name: format!("cleanup_push_drop:{}", ty.name()),
-                    args: vec![Operand::Local(slot)],
-                },
-                IrType::I64,
-            );
-            let token = match token {
-                Operand::Local(id) => Some(id),
-                _ => None,
+            // Only when the program can panic at all.
+            let token = if ctx.uses_panic {
+                match self.emit_dest(
+                    InstrKind::CallBuiltin {
+                        name: format!("cleanup_push_drop:{}", ty.name()),
+                        args: vec![Operand::Local(slot)],
+                    },
+                    IrType::I64,
+                ) {
+                    Operand::Local(id) => Some(id),
+                    _ => None,
+                }
+            } else {
+                None
             };
             if let Some(frame) = self.cleanup_scopes.last_mut() {
                 frame.push(Cleanup::Drop(slot, ty.clone(), token));
@@ -1729,14 +1860,14 @@ impl FnLower {
                     None => Operand::unit(),
                 };
                 let declared = ty.as_ref().map(IrType::from_ast);
-                let bound = self.bind_pattern(ctx, pat, value, declared);
-                for (slot, slot_ty) in &bound {
+                let bound = self.bind_pattern(ctx, pat, value, declared, ty.clone());
+                for (slot, slot_ty, slot_ast) in &bound {
                     if Some(*slot) != move_src {
-                        self.register_drop(ctx, *slot, slot_ty);
+                        self.register_drop_ast(ctx, *slot, slot_ty, slot_ast.as_ref());
                     }
                 }
                 if let Some(src) = move_src {
-                    if !bound.iter().any(|(slot, _)| *slot == src) {
+                    if !bound.iter().any(|(slot, _, _)| *slot == src) {
                         self.clear_slot(src);
                     }
                 }
@@ -1852,6 +1983,10 @@ impl FnLower {
             Stmt::Defer(expr) => {
                 if self.cleanup_scopes.is_empty() {
                     ctx.error("defer outside a block scope".to_string());
+                } else if !ctx.uses_panic {
+                    if let Some(frame) = self.cleanup_scopes.last_mut() {
+                        frame.push(Cleanup::Defer(expr.clone(), None));
+                    }
                 } else {
                     // Panic-unwind thunk: the deferred expression
                     // as a closure over its free variables, so it
@@ -1934,11 +2069,12 @@ impl FnLower {
     /// Bind a pattern to an already-evaluated value operand.
     fn bind_pattern(
         &mut self,
-        _ctx: &mut LowerCtx,
+        ctx: &mut LowerCtx,
         pat: &Pattern,
         value: Operand,
         declared: Option<IrType>,
-    ) -> Vec<(LocalId, IrType)> {
+        declared_ast: Option<Type>,
+    ) -> Vec<(LocalId, IrType, Option<Type>)> {
         let mut bound = Vec::new();
         match pat {
             Pattern::Wildcard | Pattern::Literal(_) => {}
@@ -1965,12 +2101,63 @@ impl FnLower {
                     },
                 });
                 self.declare(name, slot);
-                bound.push((slot, ty));
+                if let Some(ast_ty) = &declared_ast {
+                    self.slot_ast_ty.insert(slot, ast_ty.clone());
+                }
+                bound.push((slot, ty, declared_ast.clone()));
             }
-            Pattern::Ctor(_, subs) => {
+            Pattern::Ctor(name, subs) => {
                 let payload = self.emit_dest(InstrKind::EnumPayload(value), IrType::Unknown);
+                // Payload declared type: enum shape payload, or
+                // the generic argument for Option/Result. The
+                // binding slot type is the payload type, never
+                // the scrutinee enum type.
+                let variant = name.rsplit("::").next().unwrap_or(name);
+                let payload_ast: Option<Type> = match &declared_ast {
+                    Some(Type::Named(enum_name, args)) => {
+                        if enum_name == "Option" && variant == "Some" {
+                            args.first().cloned()
+                        } else if enum_name == "Result" && variant == "Ok" {
+                            args.first().cloned()
+                        } else if enum_name == "Result" && variant == "Err" {
+                            args.get(1).cloned()
+                        } else {
+                            ctx.info
+                                .enums
+                                .iter()
+                                .find(|(n, _)| n == enum_name)
+                                .and_then(|(_, variants)| {
+                                    variants
+                                        .iter()
+                                        .find(|(v, _)| v == variant)
+                                        .and_then(|(_, p)| p.clone())
+                                })
+                        }
+                    }
+                    _ => match &declared {
+                        Some(IrType::Named(enum_name)) => ctx
+                            .info
+                            .enums
+                            .iter()
+                            .find(|(n, _)| n == enum_name)
+                            .and_then(|(_, variants)| {
+                                variants
+                                    .iter()
+                                    .find(|(v, _)| v == variant)
+                                    .and_then(|(_, p)| p.clone())
+                            }),
+                        _ => None,
+                    },
+                };
+                let payload_ty = payload_ast.as_ref().map(IrType::from_ast);
                 for sub in subs {
-                    bound.extend(self.bind_pattern(_ctx, sub, payload.clone(), declared.clone()));
+                    bound.extend(self.bind_pattern(
+                        ctx,
+                        sub,
+                        payload.clone(),
+                        payload_ty.clone(),
+                        payload_ast.clone(),
+                    ));
                 }
             }
             Pattern::Tuple(subs) => {
@@ -1986,7 +2173,11 @@ impl FnLower {
                         Some(IrType::Tuple(elems)) => elems.get(index).cloned(),
                         _ => None,
                     };
-                    bound.extend(self.bind_pattern(_ctx, sub, elem, sub_ty));
+                    let sub_ast = match &declared_ast {
+                        Some(Type::Tuple(elems)) => elems.get(index).cloned(),
+                        _ => None,
+                    };
+                    bound.extend(self.bind_pattern(ctx, sub, elem, sub_ty, sub_ast));
                 }
             }
         }
@@ -2725,7 +2916,7 @@ impl FnLower {
             IrType::Unknown,
         );
         // Fresh cell per iteration, as in the AST interpreter.
-        self.bind_pattern(ctx, &Pattern::Binding(var.to_string(), false), item, None);
+        self.bind_pattern(ctx, &Pattern::Binding(var.to_string(), false), item, None, None);
         self.enter_block_scope();
         self.lower_stmts(ctx, body);
         self.exit_block_scope(ctx);
@@ -2842,6 +3033,12 @@ impl FnLower {
                 .map(|slot| self.locals[slot as usize].1.clone()),
             _ => None,
         };
+        let scrut_ast_ty = match scrut {
+            Expr::Name(name) => self
+                .lookup(name)
+                .and_then(|slot| self.slot_ast_ty.get(&slot).cloned()),
+            _ => None,
+        };
         let scrut_value = self.lower_expr(ctx, scrut);
         let scrut_local = self.new_local("match_scrut", IrType::Unknown);
         self.emit(Instr {
@@ -2868,7 +3065,13 @@ impl FnLower {
             self.switch_to(arm_block);
             self.enter_name_scope();
             self.cleanup_scopes.push(Vec::new());
-            let bound = self.bind_pattern(ctx, pat, Operand::Local(scrut_local), scrut_ty.clone());
+            let bound = self.bind_pattern(
+                ctx,
+                pat,
+                Operand::Local(scrut_local),
+                scrut_ty.clone(),
+                scrut_ast_ty.clone(),
+            );
             if let Some(guard_expr) = guard {
                 let guard_value = self.lower_expr(ctx, guard_expr);
                 let body_block = self.new_block("match_guard_ok");
@@ -2883,8 +3086,8 @@ impl FnLower {
             if let Some(src) = scrut_move {
                 self.clear_slot(src);
             }
-            for (slot, slot_ty) in &bound {
-                self.register_drop(ctx, *slot, slot_ty);
+            for (slot, slot_ty, slot_ast) in &bound {
+                self.register_drop_ast(ctx, *slot, slot_ty, slot_ast.as_ref());
             }
             // Arm value: a trailing expression statement, as in the
             // AST interpreter; earlier statements run for effect.
