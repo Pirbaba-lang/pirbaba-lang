@@ -5375,6 +5375,16 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Like `load_op` but never clobbers EFLAGS: constant 0
+    /// loads with `mov`, not `xor`. For use between a compare
+    /// and a cmov/setcc consuming its flags.
+    fn load_op_keep_flags(&mut self, op: SOp, reg: &str) {
+        match op {
+            SOp::Const(0) => self.line(&format!("mov $0, %{reg}")),
+            _ => self.load_op(op, reg),
+        }
+    }
+
     /// Assembly source operand for use as an instruction source
     /// (imm32 / register / memory). Returns None for a big
     /// constant that must be loaded into a scratch first.
@@ -6064,7 +6074,8 @@ impl<'a> Codegen<'a> {
                     self.load_op(*then, "r11");
                     self.emit_cmp(*cond, SOp::Const(0));
                     // mov preserves flags; cmovne picks `then`.
-                    self.load_op(*els, work);
+                    // (load_op's xor-zero would clobber ZF.)
+                    self.load_op_keep_flags(*els, work);
                     self.line(&format!("cmovne %r11, %{work}"));
                     self.store_reg(work, &dest_loc);
                 }
