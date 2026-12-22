@@ -361,7 +361,7 @@ impl SKind {
             | SKind::CastBoolF64(a)
             | SKind::AggLen(a)
             | SKind::IsEnum(a)
-            | SKind::EnumPayload(a)
+            | SKind::EnumPayload(a) => vec![*a],
             SKind::Binary { lhs, rhs, .. }
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![*lhs, *rhs],
@@ -398,7 +398,7 @@ impl SKind {
             | SKind::CastBoolF64(a)
             | SKind::AggLen(a)
             | SKind::IsEnum(a)
-            | SKind::EnumPayload(a)
+            | SKind::EnumPayload(a) => vec![a],
             SKind::Binary { lhs, rhs, .. }
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![lhs, rhs],
