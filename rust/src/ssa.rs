@@ -283,11 +283,6 @@ enum SKind {
         taken: SOp,
         invert: bool,
     },
-    /// Trap with `msg` when `cond != 0`. No result.
-    TrapIf {
-        cond: SOp,
-        msg: &'static str,
-    },
     /// f64 arithmetic/comparison on bit-pattern words.
     /// Comparisons produce a 0/1 bool with IR NaN semantics.
     FBinary {
@@ -367,7 +362,6 @@ impl SKind {
             | SKind::AggLen(a)
             | SKind::IsEnum(a)
             | SKind::EnumPayload(a)
-            | SKind::TrapIf { cond: a, .. } => vec![*a],
             SKind::Binary { lhs, rhs, .. }
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![*lhs, *rhs],
@@ -405,7 +399,6 @@ impl SKind {
             | SKind::AggLen(a)
             | SKind::IsEnum(a)
             | SKind::EnumPayload(a)
-            | SKind::TrapIf { cond: a, .. } => vec![a],
             SKind::Binary { lhs, rhs, .. }
             | SKind::FBinary { lhs, rhs, .. }
             | SKind::OverflowCheck { lhs, rhs, .. } => vec![lhs, rhs],
@@ -442,8 +435,6 @@ impl SKind {
             | SKind::AllocAgg(_)
             | SKind::RtCall { .. }
             | SKind::PrintStr { .. } => true,
-            // A TrapIf whose flag folded to 0 can never trap.
-            SKind::TrapIf { cond, .. } => !matches!(cond, SOp::Const(0)),
             SKind::Builtin { name, .. } => matches!(
                 *name,
                 "print"
@@ -485,7 +476,7 @@ impl SKind {
             SKind::Unary { op, .. } => *op == "-",
             SKind::CastChar(_) => true,
             SKind::SpecChecked { .. } => true,
-            SKind::IndexPtr { .. } | SKind::TrapIf { .. } => true,
+            SKind::IndexPtr { .. } => true,
             _ => false,
         }
     }
@@ -4038,8 +4029,8 @@ fn licm(f: &mut SFunction) -> bool {
 /// fires only when that arm was taken. The earlier flag
 /// representation (wrapping op + materialized overflow flag
 /// + flag select + conditional trap) measured slower than
-/// the branch it replaced (CI run 51021707492: nested_loop
-/// 0.885 -> 0.613, collatz 0.455 -> 0.444); the side-exit
+/// the branch it replaced (CI run 51021707492, where
+/// nested_loop and collatz both regressed); the side-exit
 /// form keeps the hot path to the op and a never-taken
 /// `jno`. Checked arms convert only when small (<= 8 arm
 /// instructions): each checked op adds a predictable
@@ -6230,22 +6221,6 @@ impl<'a> Codegen<'a> {
                     self.line("movzbq %r10b, %r10");
                     self.store_reg("r10", &dest_loc);
                 }
-            }
-            SKind::TrapIf { cond, msg } => {
-                let skip = self.fresh_label("trapif");
-                self.emit_cmp(*cond, SOp::Const(0));
-                self.line(&format!("je {skip}"));
-                let idx = match self.trap_messages.iter().position(|m| m.as_str() == *msg) {
-                    Some(i) => i,
-                    None => {
-                        self.trap_messages.push(msg.to_string());
-                        self.trap_messages.len() - 1
-                    }
-                };
-                self.line(&format!("lea .Lpr_trapmsg_{idx}(%rip), %rdi"));
-                self.line(&format!("mov ${}, %rsi", msg.len()));
-                self.line("call pr_rt_trap");
-                self.label(&skip);
             }
             SKind::FBinary { op, lhs, rhs } => {
                 if let Some(dest_loc) = dest_loc {
