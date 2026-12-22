@@ -12455,10 +12455,11 @@ mod tests {
             ),
             (
                 "closure_returned_and_applied",
-                "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n\
+                "struct Counter { n: i64 }\n\
+                 fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n\
                  fn maker() -> fn() -> i64 {\n\
-                 let mut n: i64 = 40;\n\
-                 let f: fn() -> i64 = move || -> i64 { n = n + 1; return n; };\n\
+                 let mut p: Counter = Counter { n: 40 };\n\
+                 let f: fn() -> i64 = move || -> i64 { p.n = p.n + 1; return p.n; };\n\
                  return f;\n\
                  }\n\
                  fn main() -> i64 { let g: fn() -> i64 = maker(); \
