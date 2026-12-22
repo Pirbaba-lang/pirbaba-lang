@@ -1752,6 +1752,7 @@ impl FnLower {
             IrType::Bool => Operand::Const(IrConst::Bool(false)),
             IrType::Char => Operand::Const(IrConst::Char('\0')),
             IrType::Str => Operand::Const(IrConst::Str(Vec::new())),
+            IrType::Ptr(..) => Operand::Const(IrConst::Int(0)),
             IrType::Named(name) => {
                 if crate::interp::truncate_sized(name, 0).is_some() {
                     Operand::Const(IrConst::Int(0))
