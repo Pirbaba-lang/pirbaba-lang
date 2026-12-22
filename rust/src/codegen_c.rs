@@ -1851,6 +1851,7 @@ static int pr_std_map_put(PrValue place, PrValue key, PrValue value) {
     mp = place.u.ref->v.u.mp;
     at = pr_map_find(mp, key);
     if (at >= 0) {
+        (void)pr_drop_value(pr_ref(mp->vals[at]));
         mp->vals[at]->v = value;
         return 1;
     }
@@ -1868,16 +1869,19 @@ static int pr_std_map_put(PrValue place, PrValue key, PrValue value) {
 }
 static int pr_std_map_remove(PrValue place, PrValue key) {
     PrMap *mp;
+    PrCell *removed;
     int64_t at, i;
     if (place.tag != PR_REF || place.u.ref->v.tag != PR_MAP) return 0;
     mp = place.u.ref->v.u.mp;
     at = pr_map_find(mp, key);
     if (at < 0) return 0;
+    removed = mp->vals[at];
     for (i = at + 1; i < mp->len; i++) {
         mp->keys[i - 1] = mp->keys[i];
         mp->vals[i - 1] = mp->vals[i];
     }
     mp->len -= 1;
+    (void)pr_drop_value(pr_ref(removed));
     return 1;
 }
 /* box_init always stores; box_set on an empty box is false and
@@ -3122,6 +3126,13 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
            unobservable and still returns 0. */
         case PR_B_VEC_INIT: case PR_B_VEC_CLEAR: case PR_B_VEC_FREE:
             if (a0.tag == PR_REF) {
+                if (a0.u.ref->v.tag == PR_ARRAY) {
+                    PrArray *ar = a0.u.ref->v.u.ar;
+                    int64_t ei;
+                    for (ei = 0; ei < ar->len; ei++) {
+                        (void)pr_drop_value(pr_ref(ar->elems[ei]));
+                    }
+                }
                 if (code == PR_B_VEC_FREE &&
                     a0.u.ref->v.tag == PR_ARRAY &&
                     a0.u.ref->v.u.ar->data_id != 0) {
@@ -3160,6 +3171,7 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_VEC_SET:
             if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_ARRAY &&
                 y >= 0 && y < a0.u.ref->v.u.ar->len) {
+                (void)pr_drop_value(pr_ref(a0.u.ref->v.u.ar->elems[y]));
                 a0.u.ref->v.u.ar->elems[y]->v = a2;
                 return pr_bool(1);
             }
@@ -3169,7 +3181,16 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_MAP_NEW:
             return pr_map_value(pr_map_new());
         case PR_B_MAP_INIT: case PR_B_MAP_CLEAR: case PR_B_MAP_FREE:
-            if (a0.tag == PR_REF) a0.u.ref->v = pr_map_value(pr_map_new());
+            if (a0.tag == PR_REF) {
+                if (a0.u.ref->v.tag == PR_MAP) {
+                    PrMap *mp = a0.u.ref->v.u.mp;
+                    int64_t mi;
+                    for (mi = 0; mi < mp->len; mi++) {
+                        (void)pr_drop_value(pr_ref(mp->vals[mi]));
+                    }
+                }
+                a0.u.ref->v = pr_map_value(pr_map_new());
+            }
             return pr_int(0);
         case PR_B_MAP_LEN: {
             PrValue v = pr_deref(a0);
@@ -3754,11 +3775,15 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
                 y >= 0 && y < a0.u.ref->v.u.ar->len && a2.tag == PR_REF) {
                 PrCell *slot = a0.u.ref->v.u.ar->elems[y];
                 if (code == PR_B_VEC_GET_REF) {
-                    a2.u.ref->v = slot->v;
+                    PrValue taken = slot->v;
                     slot->v = pr_int(0);
+                    (void)pr_drop_value(a2);
+                    a2.u.ref->v = taken;
                 } else {
-                    slot->v = a2.u.ref->v;
+                    PrValue taken = a2.u.ref->v;
                     a2.u.ref->v = pr_int(0);
+                    (void)pr_drop_value(pr_ref(slot));
+                    slot->v = taken;
                 }
                 return pr_bool(1);
             }
@@ -3767,8 +3792,11 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_ARRAY &&
                 a0.u.ref->v.u.ar->len > 0 && a1.tag == PR_REF) {
                 PrArray *ar = a0.u.ref->v.u.ar;
+                PrValue taken;
                 ar->len--;
-                a1.u.ref->v = ar->elems[ar->len]->v;
+                taken = ar->elems[ar->len]->v;
+                (void)pr_drop_value(a1);
+                a1.u.ref->v = taken;
                 return pr_bool(1);
             }
             return pr_bool(0);
@@ -3784,7 +3812,10 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             int64_t at = d.tag == PR_MAP
                 ? pr_map_find(d.u.mp, pr_deref(a1)) : -1;
             if (at >= 0 && a2.tag == PR_REF) {
-                a2.u.ref->v = d.u.mp->vals[at]->v;
+                PrValue taken = d.u.mp->vals[at]->v;
+                d.u.mp->vals[at]->v = pr_unit();
+                (void)pr_drop_value(a2);
+                a2.u.ref->v = taken;
                 return pr_bool(pr_std_map_remove(a0, pr_deref(a1)));
             }
             return pr_bool(0);

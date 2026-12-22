@@ -1757,7 +1757,7 @@ impl FnLower {
                             ctx.info
                                 .structs
                                 .iter()
-                                .find(|(n, _)| n == owner)
+                                .find(|(n, _)| *n == owner)
                                 .and_then(|(_, fs)| fs.iter().find(|(n, _)| n == field))
                                 .map(|(_, fty)| IrType::from_ast(fty))
                         }),
@@ -1874,7 +1874,7 @@ impl FnLower {
                 let slot = self.new_local(name, ty.clone());
                 let cell = self.emit_dest(
                     InstrKind::Alloc(ty.clone()),
-                    IrType::Ref(Box::new(ty), true),
+                    IrType::Ref(Box::new(ty.clone()), true),
                 );
                 self.emit(Instr {
                     dest: Some(slot),
@@ -2437,12 +2437,12 @@ impl FnLower {
                         let mangled = pick_overload(&candidates, &arg_tys)
                             .cloned()
                             .unwrap_or_else(|| candidates[0].0.clone());
-                        let operands = self.lower_args(ctx, args);
                         let params: Vec<IrType> = candidates
                             .iter()
                             .find(|(m, _)| *m == &mangled)
                             .map(|(_, ps)| ps.to_vec())
                             .unwrap_or_default();
+                        let operands = self.lower_args(ctx, args);
                         self.clear_call_args(ctx, args, Some(&params));
                         return self.emit_dest(
                             InstrKind::CallDirect {
@@ -4413,13 +4413,21 @@ impl<'m> Exec<'m> {
             // unobservable, and still returns 0.
             "vec_init" | "vec_clear" | "vec_free" => {
                 if let IrValue::Ref(cell) = arg(0) {
+                    // Clear/free/init drop owned elements exactly
+                    // once; free also returns the buffer identity.
+                    let old = cell.borrow().clone();
+                    *cell.borrow_mut() = IrValue::Array(Vec::new());
+                    if let IrValue::Array(elems) = old {
+                        for elem in &elems {
+                            self.drop_cell(elem, 0)?;
+                        }
+                    }
                     if name == "vec_free" {
                         let key = Rc::as_ptr(&cell) as usize;
                         if let Some(id) = self.vec_data_ids.remove(&key) {
                             self.vec_data_free.push(id);
                         }
                     }
-                    *cell.borrow_mut() = IrValue::Array(Vec::new());
                 }
                 Ok(IrValue::Int(0))
             }
@@ -4481,15 +4489,16 @@ impl<'m> Exec<'m> {
                 let value = arg(2);
                 let mut done = false;
                 if let IrValue::Ref(cell) = arg(0) {
-                    let mut borrowed = cell.borrow_mut();
-                    if let IrValue::Array(elems) = &mut *borrowed {
-                        let slot = usize::try_from(index)
+                    let slot = match &*cell.borrow() {
+                        IrValue::Array(elems) => usize::try_from(index)
                             .ok()
-                            .and_then(|idx| elems.get(idx).cloned());
-                        if let Some(slot) = slot {
-                            *slot.borrow_mut() = value;
-                            done = true;
-                        }
+                            .and_then(|idx| elems.get(idx).cloned()),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot {
+                        self.drop_cell(&slot, 0)?;
+                        *slot.borrow_mut() = value;
+                        done = true;
                     }
                 }
                 Ok(IrValue::Bool(done))
@@ -4508,7 +4517,13 @@ impl<'m> Exec<'m> {
             "map_new" => Ok(IrValue::Map(Vec::new())),
             "map_init" | "map_clear" | "map_free" => {
                 if let IrValue::Ref(cell) = arg(0) {
+                    let old = cell.borrow().clone();
                     *cell.borrow_mut() = IrValue::Map(Vec::new());
+                    if let IrValue::Map(entries) = old {
+                        for (_, val_cell) in &entries {
+                            self.drop_cell(val_cell, 0)?;
+                        }
+                    }
                 }
                 Ok(IrValue::Int(0))
             }
@@ -4719,32 +4734,42 @@ impl<'m> Exec<'m> {
                 let cell = ir_cell(arg(0));
                 let i = arg(1).as_int();
                 let other = ir_cell(arg(2));
+                let slot = match &*cell.borrow() {
+                    IrValue::Array(elems) => usize::try_from(i)
+                        .ok()
+                        .and_then(|idx| elems.get(idx).cloned()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(slot) = usize::try_from(i).ok().and_then(|idx| elems.get(idx)) {
-                        if name == "vec_get_ref" {
-                            let v = slot.borrow().clone();
-                            *slot.borrow_mut() = IrValue::Int(0);
-                            *other.borrow_mut() = v;
-                        } else {
-                            let v = other.borrow().clone();
-                            *other.borrow_mut() = IrValue::Int(0);
-                            *slot.borrow_mut() = v;
-                        }
-                        done = true;
+                if let Some(slot) = slot {
+                    if name == "vec_get_ref" {
+                        let v = slot.borrow().clone();
+                        *slot.borrow_mut() = IrValue::Int(0);
+                        self.drop_cell(&other, 0)?;
+                        *other.borrow_mut() = v;
+                    } else {
+                        let v = other.borrow().clone();
+                        *other.borrow_mut() = IrValue::Int(0);
+                        self.drop_cell(&slot, 0)?;
+                        *slot.borrow_mut() = v;
                     }
+                    done = true;
                 }
                 Ok(IrValue::Bool(done))
             }
             "vec_pop_ref" => {
                 let cell = ir_cell(arg(0));
                 let dst = ir_cell(arg(1));
+                let popped = match &mut *cell.borrow_mut() {
+                    IrValue::Array(elems) => elems.pop(),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(c) = elems.pop() {
-                        *dst.borrow_mut() = c.borrow().clone();
-                        done = true;
-                    }
+                if let Some(c) = popped {
+                    let v = c.borrow().clone();
+                    self.drop_cell(&dst, 0)?;
+                    *dst.borrow_mut() = v;
+                    done = true;
                 }
                 Ok(IrValue::Bool(done))
             }
@@ -5081,13 +5106,20 @@ impl<'m> Exec<'m> {
                 } else {
                     deref(&arg(2))
                 };
+                let existing = match &*cell.borrow() {
+                    IrValue::Map(entries) => entries
+                        .iter()
+                        .find(|(k, _)| ir_key_eq(k, &key))
+                        .map(|(_, slot)| slot.clone()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| ir_key_eq(k, &key)) {
-                        *slot.borrow_mut() = value;
-                    } else {
-                        entries.push((key, Rc::new(RefCell::new(value))));
-                    }
+                if let Some(slot) = existing {
+                    self.drop_cell(&slot, 0)?;
+                    *slot.borrow_mut() = value;
+                    done = true;
+                } else if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
+                    entries.push((key, Rc::new(RefCell::new(value))));
                     done = true;
                 }
                 Ok(IrValue::Bool(done))
@@ -5100,15 +5132,24 @@ impl<'m> Exec<'m> {
                 } else {
                     None
                 };
+                let removed = match &mut *cell.borrow_mut() {
+                    IrValue::Map(entries) => entries
+                        .iter()
+                        .position(|(k, _)| ir_key_eq(k, &key))
+                        .map(|pos| entries.remove(pos).1),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some(pos) = entries.iter().position(|(k, _)| ir_key_eq(k, &key)) {
-                        let (_, slot) = entries.remove(pos);
-                        if let Some(dst) = dst {
-                            *dst.borrow_mut() = slot.borrow().clone();
+                if let Some(slot) = removed {
+                    match dst {
+                        Some(dst) => {
+                            let v = slot.borrow().clone();
+                            self.drop_cell(&dst, 0)?;
+                            *dst.borrow_mut() = v;
                         }
-                        done = true;
+                        None => self.drop_cell(&slot, 0)?,
                     }
+                    done = true;
                 }
                 Ok(IrValue::Bool(done))
             }
