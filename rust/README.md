@@ -25,17 +25,20 @@ instead of the destination:
    independently re-check `--borrow-cert` sidecars.
 
 Architecture: Rust frontend (lexer/parser/checker) → typed
-reference IR → transitional C11 backend emitted from the IR and
-compiled with the system `cc` → a native backend later, behind
-its own gate. The full ledger — parity gate table with current
+reference IR → own SSA backend (`src/ssa.rs`: mem2reg, own
+optimizer, linear-scan register allocation, x86-64 assembly,
+no LLVM, no C compiler, no libc) for the unboxed scalar subset,
+with the transitional C11 backend + system `cc` as fallback
+outside that subset. The full ledger — parity gate table with current
 state and measurable exit criteria (language corpus, the
 1635-case suite, std surface, CLI, registry/prebuilt, LSP,
 targets, consumer re-pins, fresh install, speed, compile time),
 sequencing, and explicit non-claims — is in
 [docs/MIGRATION.md](docs/MIGRATION.md). Read it before believing
 any completeness claim: **this compiler does not yet have parity
-with released Pirbaba, does not yet cover the full std, and
-building with it currently requires a system C compiler.**
+with released Pirbaba and does not yet cover the full std.**
+Scalar programs build with only GNU as/ld; non-scalar programs
+still require a system C compiler (C fallback).
 
 ## Coverage (honest subset, Phase 2)
 
@@ -47,7 +50,7 @@ building with it currently requires a system C compiler.**
 | Interpreter | Tree-walking, deterministic, step/depth limited; traps mirror exit-101 semantics; std subset stubs (print family, String/Vec basics, wrapping/checked arithmetic, parse helpers); lazy futures + FIFO spawn queue driven at block_on/await/yield/sleep/select points, deep cancellation, drop-cancel, dyn vtable dispatch |
 | Modules | Splice imports relative to the importing file (search: importing dir, dir/std, cwd/std, dir/../std, vendor fallback), dedup by canonical path, cycle-safe, namespace/item rename aliases; `use std;` resolves to the stub surface, not the product std tree |
 | Reference IR (Phase 2) | Typed basic-block IR + AST lowering + IR interpreter (`src/ir.rs`); behaviour equality (stdout/exit/trap) vs the tree-walking interpreter asserted over the corpus in tests; design/limits in [docs/IR.md](docs/IR.md) |
-| Native build (migration slice, CI-verified 2026-12-22) | C11 emission from the IR (`src/codegen_c.rs`, `emit_c`) + system `cc` via the `build` command; subset only — outside it, a diagnostic, never a silent stub. Design background in [docs/CODEGEN_DESIGN.md](docs/CODEGEN_DESIGN.md) (written when codegen was deferred; the deferral's last condition, an owner ruling, is what changed). CI runs a native-build differential: compiled stdout/exit vs interpreter stdout/exit on 30 named corpus cases (arithmetic..banglish_std, incl. vec/map/box/math depth); CI run 50988960739 green |
+| Native build (CI-verified 2026-12-22) | Own SSA backend (`src/ssa.rs`) for the unboxed scalar subset: mem2reg, own optimizer (const fold, GVN, DCE, LICM, inlining, tail calls, magic div/mod, loop rotation, phi coalescing), linear-scan regalloc, x86-64 asm via GNU as/ld, no LLVM/cc/libc. C11 emission (`src/codegen_c.rs`) + system `cc` is the fallback outside the subset; `build --backend auto|ssa|c`, `--emit-asm`. CI native-build differential 30/30 corpus cases; SSA bench vs gcc -O2 geomean 0.782 (loop_mod 1.472 faster, fib 0.295, collatz 0.455 — not yet faster overall), CI run 51016291106 green. Ledger: [docs/MIGRATION.md](docs/MIGRATION.md) |
 | Differential harness | `compare` subcommand vs a released Pirbaba binary: accept/reject, stdout, exit code, signals |
 | Borrow certificate | Full verifier: fact grammar, digest, caps, seq contiguity, contains/outlives closure, error rule, join LUB, tamper tests — semantics from the product checker (de facto spec, REF-4); see [docs/CERT.md](docs/CERT.md). Exit 42 valid / 1 invalid / 2 usage-IO, mirroring the product checker |
 
@@ -67,7 +70,7 @@ Spec extraction notes, including every ambiguity found: [docs/SPEC_NOTES.md](doc
 ## Usage
 
 ```sh
-cargo run -- build corpus/01_arithmetic.prr -o /tmp/prog  # native executable via C11 + cc (subset)
+cargo run -- build corpus/01_arithmetic.prr -o /tmp/prog  # native executable, SSA backend (scalar) / C fallback
 cargo run -- version
 cargo run -- help
 cargo run -- check corpus/01_arithmetic.prr   # accept/reject with diagnostics
@@ -115,9 +118,9 @@ equivalence claim.
 The full parity gate table and sequencing are in
 [docs/MIGRATION.md](docs/MIGRATION.md). Immediate items, in order:
 
-- Native-build slice green in CI: C11 backend + `build` command,
-  compiled-vs-interpreter differential on the named corpus subset;
-  then widen the codegen subset only with differential coverage
+- SSA backend speed: if-conversion/select and recursion/call
+  overhead (fib/collatz crossings), then widen the SSA subset
+  (arrays/structs/enums/f64) only with differential coverage
 - Compare against Pirbaba 0.13 when released: re-check REF-1,
   REF-5/REF-6 (std surface), REF-7, CL30/CL48 shapes
 - Port/drive the full 1635-case pirbaba-lang suite against this
