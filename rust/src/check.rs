@@ -250,6 +250,10 @@ fn std_ret_ty(ret: crate::stdmodel::Ret) -> Ty {
 }
 
 #[derive(Clone)]
+/// (name, shared count, mut borrowed, field borrows) per variable,
+/// for releasing transient call-argument borrows.
+type BorrowSnapshot = Vec<(String, usize, bool, HashMap<String, (usize, bool)>)>;
+
 struct Var {
     ty: Ty,
     mutable: bool,
@@ -2206,7 +2210,7 @@ impl<'a> Checker<'a> {
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
         // snapshot borrow counts to release transient call-argument borrows
-        let snapshot: Vec<(String, usize, bool, HashMap<String, (usize, bool)>)> = self
+        let snapshot: BorrowSnapshot = self
             .scopes
             .iter()
             .flat_map(|s| {

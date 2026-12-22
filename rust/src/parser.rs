@@ -169,27 +169,6 @@ impl Parser {
         Ok(enabled)
     }
 
-    fn skip_balanced(&mut self, open: &str, close: &str) -> Result<(), Diag> {
-        self.expect_sym(open)?;
-        let mut depth = 1usize;
-        while depth > 0 {
-            match &self.peek().tok {
-                Tok::Eof => return Err(self.err("unterminated delimited group")),
-                Tok::Sym(s) if s == open => {
-                    depth += 1;
-                    self.bump();
-                }
-                Tok::Sym(s) if s == close => {
-                    depth -= 1;
-                    self.bump();
-                }
-                _ => {
-                    self.bump();
-                }
-            }
-        }
-        Ok(())
-    }
 
     pub fn parse_program(&mut self) -> Result<Program, Diag> {
         let mut prog = Program::default();
