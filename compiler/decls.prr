@@ -331,7 +331,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   // fall back to expanded line:col.
   let mut pfid: i64 = 0 - 1;
   let mut segstart: i64 = 0;
-  if pos < 4000000 {
+  if pos < 16000000 {
     if load64(g, 490) != 0 {
       let mut si2: i64 = 0;
       while si2 < load64(g, 491) {

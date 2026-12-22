@@ -54,9 +54,35 @@ s_rparen_ch: .asciz ")"
 m_mod_en: .asciz "module not found"
 m_mod_bn: .asciz "মডিউল পাওয়া যায়নি"
 m_mod_bl: .asciz "module paoa jayni"
-m_big_en: .asciz "module too large or nested too deep"
-m_big_bn: .asciz "মডিউল খুব বড় অথবা বেশি গভীরে বাসা বেঁধেছে"
-m_big_bl: .asciz "module khub boro othoba beshi gobhire basha bedheche"
+# CL52 cap diagnostics: sized kinds compose file+size+limit into
+# cl52_msg_* (modules.s msg_puts/putn/putnum); fixed kinds below.
+m_big_en1: .asciz "module too large: "
+m_big_en2: .asciz " is "
+m_big_en3: .asciz " bytes (limit "
+m_big_en4: .asciz " bytes)"
+m_big_bn1: .asciz "মডিউল খুব বড়: "
+m_big_bn3: .asciz " বাইট ("
+m_big_bn4: .asciz " বাইটের বেশি)"
+m_big_bl1: .asciz "module khub boro: "
+m_big_bl3: .asciz " byte ("
+m_big_bl4: .asciz " byte-er beshi)"
+m_exp_en1: .asciz "expanded source too large: "
+m_exp_en2: .asciz " brings it to "
+m_exp_bn2: .asciz " মিলিয়ে "
+m_exp_bl2: .asciz " miliye "
+m_space: .asciz " "
+m_deep_en: .asciz "module nested too deep (limit 16)"
+m_deep_bn: .asciz "মডিউল বেশি গভীরে বাসা বেঁধেছে (16-এর বেশি)"
+m_deep_bl: .asciz "module beshi gobhire basha bedheche (16-er beshi)"
+m_many_en: .asciz "too many module files (limit 256)"
+m_many_bn: .asciz "মডিউল খুব বেশি (256-এর বেশি)"
+m_many_bl: .asciz "module khub beshi (256-er beshi)"
+m_seg_en: .asciz "too many module segments (limit 8192)"
+m_seg_bn: .asciz "মডিউল খুব বেশি (8192-এর বেশি)"
+m_seg_bl: .asciz "module khub beshi (8192-er beshi)"
+m_path_en: .asciz "module path too long (limit 4000 bytes)"
+m_path_bn: .asciz "মডিউলের পথ খুব বড় (4000 বাইটের বেশি)"
+m_path_bl: .asciz "module-er poth khub boro (4000 byte-er beshi)"
 s_slash: .asciz "/"
 s_std_slash: .asciz "std/"
 s_dotdot_std: .asciz "../std/"
@@ -1654,6 +1680,10 @@ lt_decl_ptrs: .skip 2*8; lt_decl_lens: .skip 2*8; lt_decl_count: .quad 0
 param_lt_ids: .skip 12*8; arg_targets: .skip 12*8
 inpath: .quad 0; srclen: .quad 0; srcbase: .quad 0; explen: .quad 0
 sp_buf: .quad 0; sp_off: .quad 0; sp_dir: .quad 0; sp_dirlen: .quad 0
+# CL52 sized-cap diagnostic state + composed message buffers
+mod_err_kind: .quad 0; mod_err_path: .quad 0; mod_err_pathlen: .quad 0
+mod_err_size: .quad 0; mod_err_limit: .quad 0; mod_probe: .quad 0
+cl52_msg_en: .skip 512; cl52_msg_bn: .skip 512; cl52_msg_bl: .skip 512
 dedup_count: .quad 0; dedup_pairs: .skip 256*16; statbuf: .skip 144
 tr_trait_count: .quad 0; tr_impl_count: .quad 0; tr_method_count: .quad 0
 tr_ctx_kind: .quad 0; tr_ctx_aux: .quad 0; tr_ctx_trait: .quad 0; tr_ctx_recv: .quad 0
@@ -1713,9 +1743,9 @@ tr_traits: .skip 64*2048
 tr_impls: .skip 512*128
 tr_methods: .skip 4096*128
 tr_arena: .skip 500000
-srcbuf: .skip 3145728
-expbuf: .skip 4000000
-modbufs: .skip 16000000
+srcbuf: .skip 8065536
+expbuf: .skip 16000000
+modbufs: .skip 128000000
 pathbufs: .skip 139264
 outbuf: .skip 1048576
 # closures+async state
@@ -1741,7 +1771,7 @@ seg_line_tab: .skip 8192*16
 file_path_tab: .skip 256*16; file_path_arena: .skip 262144
 file_path_len: .quad 0; diag_fid: .quad 0; diag_segstart: .quad 0
 # slice A preprocessor state
-ppbuf: .skip 4000000
+ppbuf: .skip 16500000
 pp_region: .skip 3801088
 pp_outlen: .quad 0; pp_macro_n: .quad 0; pp_arm_n: .quad 0
 pp_const_n: .quad 0; pp_cfn_n: .quad 0; pp_rename_n: .quad 0

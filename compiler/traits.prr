@@ -1,7 +1,7 @@
 // Pirbaba compiler module: traits (spliced by compiler/main.prr, in order).
 // ---- traits/impl/methods ----
 // g430 trait count g431 traits g432 impl count g433 impls g434 method
-// count g435 methods g436 name arena next (src offset >= 4000000)
+// count g435 methods g436 name arena next (src offset >= 16000000)
 // g437 ctx type kind (0 none) g438 ctx type aux g439 ctx trait idx
 // (-1 inherent) g440 ctx receiver kind out g441/442 ctx method name
 // g481 SY2 decl-mode: parse_fn registers the signature only and
@@ -16,7 +16,7 @@
 // words: type kind, type aux, name off/ln, trait, recv, fn idx.
 unsafe fn tr_arena_put(g: i64, off: i64, ln: i64) -> i64 {
   let start: i64 = load64(g, 436);
-  if start + ln > 4500000 { die(g); }
+  if start + ln > 16500000 { die(g); }
   let mut i: i64 = 0;
   while i < ln {
     store8(load64(g, 2), start + i, load8(load64(g, 2), off + i));
@@ -29,7 +29,7 @@ unsafe fn tr_arena_puts(g: i64, p: i64) -> i64 {
   let mut n: i64 = 0;
   while load8(p, n) != 0 { n = n + 1; }
   let start: i64 = load64(g, 436);
-  if start + n > 4500000 { die(g); }
+  if start + n > 16500000 { die(g); }
   let mut i: i64 = 0;
   while i < n {
     store8(load64(g, 2), start + i, load8(p, i));

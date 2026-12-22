@@ -16,10 +16,103 @@ mod_die_notfound:
     lea m_mod_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_mod_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_mod_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp mod_die_go
-mod_die_large:
-    lea m_big_en(%rip),%rax; mov %rax,err_en(%rip)
-    lea m_big_bn(%rip),%rax; mov %rax,err_bn(%rip)
-    lea m_big_bl(%rip),%rax; mov %rax,err_bl(%rip)
+# CL52: caps are entry/module file 8000000, expanded 16000000,
+# preprocessed 16000000. Sized diagnostics name file+size+limit;
+# depth/count/segment/path caps are separate fixed kinds.
+msg_puts: # rdi dst rsi cstr -> rax end (NUL-terminated)
+    mov %rdi,%rax
+1:  movzbq (%rsi),%rcx; mov %cl,(%rax); test %rcx,%rcx; jz 2f
+    inc %rax; inc %rsi; jmp 1b
+2:  ret
+msg_putn: # rdi dst rsi ptr rdx len -> rax end
+    mov %rdi,%rax; xor %rcx,%rcx
+1:  cmp %rdx,%rcx; jae 2f
+    movzbq (%rsi,%rcx),%r8; mov %r8b,(%rax,%rcx); inc %rcx; jmp 1b
+2:  add %rdx,%rax; movb $0,(%rax); ret
+msg_putnum: # rdi dst rsi unsigned -> rax end
+    push %rbx; push %r12; mov %rdi,%rbx; mov %rsi,%rax
+    sub $32,%rsp; lea 32(%rsp),%r12; mov $10,%rcx
+1:  xor %rdx,%rdx; div %rcx; add $48,%dl; dec %r12; mov %dl,(%r12)
+    test %rax,%rax; jnz 1b
+    lea 32(%rsp),%rdx; sub %r12,%rdx
+    mov %rbx,%rdi; mov %r12,%rsi; call msg_putn
+    add $32,%rsp; pop %r12; pop %rbx; ret
+# compose one sized line: rdi dst, globals mod_err_*; piece
+# pointers in rsi (head), rdx (mid, after path), rcx (tail1
+# before limit), r8 (tail2). Path omitted when pathlen==0
+# (mid then also omitted by caller passing m_space-free pieces:
+# callers pass mid only when a path is present via mod_err_mid).
+msg_sized: # rdi dst rsi head rdx mid rcx tail1 r8 tail2
+    push %rbp; mov %rsp,%rbp; sub $48,%rsp
+    push %rbx; push %r12; push %r13; push %r14
+    mov %rdx,-8(%rbp); mov %rcx,-16(%rbp); mov %r8,-24(%rbp)
+    call msg_puts; mov %rax,%rbx
+    cmpq $0,mod_err_pathlen(%rip); je 1f
+    mov %rbx,%rdi; mov mod_err_path(%rip),%rsi
+    mov mod_err_pathlen(%rip),%rdx; call msg_putn; mov %rax,%rbx
+    mov %rbx,%rdi; mov -8(%rbp),%rsi; call msg_puts; mov %rax,%rbx
+1:  mov %rbx,%rdi; mov mod_err_size(%rip),%rsi; call msg_putnum
+    mov %rax,%rdi; mov -16(%rbp),%rsi; call msg_puts
+    mov %rax,%rdi; mov mod_err_limit(%rip),%rsi; call msg_putnum
+    mov %rax,%rdi; mov -24(%rbp),%rsi; call msg_puts
+    pop %r14; pop %r13; pop %r12; pop %rbx; leave; ret
+mod_die_sized: # rdi buf rsi off; globals mod_err_kind 2 file / 5 expanded
+    push %rdi; push %rsi
+    cmpq $5,mod_err_kind(%rip); je mod_die_exp_msg
+    lea cl52_msg_en(%rip),%rdi; lea m_big_en1(%rip),%rsi
+    lea m_big_en2(%rip),%rdx; lea m_big_en3(%rip),%rcx
+    lea m_big_en4(%rip),%r8; call msg_sized
+    lea cl52_msg_bn(%rip),%rdi; lea m_big_bn1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_bn3(%rip),%rcx
+    lea m_big_bn4(%rip),%r8; call msg_sized
+    lea cl52_msg_bl(%rip),%rdi; lea m_big_bl1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_bl3(%rip),%rcx
+    lea m_big_bl4(%rip),%r8; call msg_sized
+    jmp mod_die_sized_go
+mod_die_exp_msg:
+    lea cl52_msg_en(%rip),%rdi; lea m_exp_en1(%rip),%rsi
+    lea m_exp_en2(%rip),%rdx; lea m_big_en3(%rip),%rcx
+    lea m_big_en4(%rip),%r8; call msg_sized
+    lea cl52_msg_bn(%rip),%rdi; lea m_big_bn1(%rip),%rsi
+    lea m_exp_bn2(%rip),%rdx; lea m_big_bn3(%rip),%rcx
+    lea m_big_bn4(%rip),%r8; call msg_sized
+    lea cl52_msg_bl(%rip),%rdi; lea m_big_bl1(%rip),%rsi
+    lea m_exp_bl2(%rip),%rdx; lea m_big_bl3(%rip),%rcx
+    lea m_big_bl4(%rip),%r8; call msg_sized
+mod_die_sized_go:
+    lea cl52_msg_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea cl52_msg_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea cl52_msg_bl(%rip),%rax; mov %rax,err_bl(%rip)
+    pop %rsi; pop %rdi; jmp mod_die_go
+mod_die_deep: # rdi buf rsi off
+    lea m_deep_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_deep_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_deep_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp mod_die_go
+mod_die_many:
+    lea m_many_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_many_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_many_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp mod_die_go
+mod_die_seg:
+    lea m_seg_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_seg_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_seg_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp mod_die_go
+mod_die_path:
+    lea m_path_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_path_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_path_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp mod_die_go
+# expanded-source cap from mod_copy/splice: rdi buf rsi off,
+# rdx size; path = cur_file's registered path when known.
+mod_die_exp:
+    movq $5,mod_err_kind(%rip); mov %rdx,mod_err_size(%rip)
+    movq $16000000,mod_err_limit(%rip)
+    movq $0,mod_err_pathlen(%rip)
+    mov cur_file(%rip),%rax; cmp $0,%rax; jl 1f; cmp $256,%rax; jae 1f
+    lea file_path_tab(%rip),%rcx; mov %rax,%rdx; shl $4,%rdx
+    add %rdx,%rcx; cmpq $0,8(%rcx); je 1f
+    lea file_path_arena(%rip),%rax; add (%rcx),%rax
+    mov %rax,mod_err_path(%rip)
+    mov 8(%rcx),%rax; mov %rax,mod_err_pathlen(%rip)
+1:  jmp mod_die_sized
 mod_die_go:
     mov %rdi,srcbase(%rip); lea (%rdi,%rsi),%rax; mov %rax,pos(%rip); jmp diag
 origin_at: # rdi ptr -> rax file id owning that source position, -1 none
@@ -63,9 +156,9 @@ mod_copy: # rdi buf rsi start rdx end -> append to expbuf (char lits
     # caught per-write in mc_putc (old 2x reserve rejected ~2MiB
     # single files and under-reserved dense char literals)
     mov explen(%rip),%rax; lea (%rax,%rcx),%rax; add $64,%rax
-    cmp $4000000,%rax; ja mod_die_large
+    cmp $16000000,%rax; ja mod_copy_big
     test %rcx,%rcx; jz 99f
-    cmpq $8192,seg_count(%rip); jae mod_die_large
+    cmpq $8192,seg_count(%rip); jae mod_copy_seg
     lea seg_tab(%rip),%r8; mov seg_count(%rip),%r9; imul $24,%r9; add %r9,%r8
     mov %r8,-32(%rbp)
     mov explen(%rip),%r9; mov %r9,(%r8)
@@ -129,11 +222,17 @@ mod_copy: # rdi buf rsi start rdx end -> append to expbuf (char lits
 9:  mov -32(%rbp),%rax; mov explen(%rip),%rcx; mov %rcx,8(%rax)
 99: pop %r12; pop %rbx; leave; ret
 mc_putc: # rcx byte -> expbuf[explen++], bounded
-    cmpq $3999900,explen(%rip); jae mc_putc_big
+    cmpq $15999900,explen(%rip); jae mc_putc_big
     lea expbuf(%rip),%rax; add explen(%rip),%rax
     mov %cl,(%rax); incq explen(%rip); ret
 mc_putc_big:
-    lea expbuf(%rip),%rdi; mov explen(%rip),%rsi; jmp mod_die_large
+    lea expbuf(%rip),%rdi; mov explen(%rip),%rsi; mov %rsi,%rdx
+    jmp mod_die_exp
+mod_copy_big: # rax = explen+segment+64, frame slots live
+    lea -64(%rax),%rdx; mov -8(%rbp),%rdi; mov -16(%rbp),%rsi
+    jmp mod_die_exp
+mod_copy_seg:
+    mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; jmp mod_die_seg
 mod_putn: # rdi dst rsi n rdx src rcx len -> rax n+len or -1 (cap 4000)
     cmp $0,%rsi; jl 9f
     lea (%rsi,%rcx),%rax; cmp $4000,%rax; ja 9f
@@ -182,7 +281,7 @@ mod_expand: # rdi buf rsi len rdx dir rcx dirlen r8 depth r9 fileid
     mov cur_file(%rip),%rax; mov %rax,-104(%rbp); mov %r9,cur_file(%rip)
     movq $0,-48(%rbp); movq $0,-56(%rbp); movq $0,-64(%rbp)
     cmp $16,%r8; jbe mod_exp_loop
-    mov -8(%rbp),%rdi; xor %rsi,%rsi; call mod_die_large
+    mov -8(%rbp),%rdi; xor %rsi,%rsi; call mod_die_deep
 mod_exp_loop:
     mov -48(%rbp),%rax; cmp -16(%rbp),%rax; jae mod_exp_done
     mov -8(%rbp),%rdi; movzbq (%rdi,%rax),%rcx
@@ -252,7 +351,7 @@ mod_exp_seg_scan:
 4:  mov -88(%rbp),%rdi; mov -80(%rbp),%rsi
     mov -8(%rbp),%rdx; add -96(%rbp),%rdx
     mov -48(%rbp),%rcx; sub -96(%rbp),%rcx; call mod_putn
-    mov %rax,-80(%rbp); cmp $0,%rax; jl mod_exp_bigerr
+    mov %rax,-80(%rbp); cmp $0,%rax; jl mod_exp_patherr
     incq -112(%rbp)
     mov -96(%rbp),%rax; mov %rax,-120(%rbp)
     mov -48(%rbp),%rax; sub -96(%rbp),%rax; mov %rax,-128(%rbp)
@@ -324,13 +423,16 @@ mod_exp_register_alias: # r8 kind; caller frame slots
 mod_exp_splice_plain:
     mov -80(%rbp),%rdi; mov -40(%rbp),%rsi; call mod_splice
 mod_exp_splice_nl:
-    cmpq $4000000,explen(%rip); jae mod_exp_bigerr
+    cmpq $16000000,explen(%rip); jae mod_exp_bigerr
     lea expbuf(%rip),%rax; add explen(%rip),%rax; movb $10,(%rax); incq explen(%rip)
     mov -48(%rbp),%rax; mov %rax,-56(%rbp); jmp mod_exp_loop
 mod_exp_synerr:
     mov -8(%rbp),%rdi; mov -72(%rbp),%rsi; call mod_die_syntax
 mod_exp_bigerr:
-    mov -8(%rbp),%rdi; mov -72(%rbp),%rsi; call mod_die_large
+    mov -8(%rbp),%rdi; mov -72(%rbp),%rsi; mov explen(%rip),%rdx
+    call mod_die_exp
+mod_exp_patherr:
+    mov -8(%rbp),%rdi; mov -72(%rbp),%rsi; call mod_die_path
 mod_exp_done:
     mov -8(%rbp),%rdi; mov -56(%rbp),%rsi; mov -16(%rbp),%rdx; call mod_copy
     mov -104(%rbp),%rax; mov %rax,cur_file(%rip)
@@ -413,7 +515,8 @@ mod_spl_sfx_done:
     mov -48(%rbp),%rdx; cmp %rdx,(%rax); jne 11f
     mov -56(%rbp),%rdx; cmp %rdx,8(%rax); je mod_spl_seen
 11: inc %rcx; jmp 1b
-2:  cmpq $256,dedup_count(%rip); jae mod_spl_bigerr
+2:  cmpq $256,dedup_count(%rip); jae mod_spl_many
+    lea statbuf(%rip),%rax; cmpq $8000000,48(%rax); ja mod_spl_bigerr
     lea dedup_pairs(%rip),%rax; mov dedup_count(%rip),%rcx; shl $4,%rcx; add %rcx,%rax
     mov -48(%rbp),%rcx; mov %rcx,(%rax)
     mov -56(%rbp),%rcx; mov %rcx,8(%rax)
@@ -422,9 +525,9 @@ mod_spl_sfx_done:
     call mod_register_path
     movq $0,-64(%rbp)
 mod_spl_read:
-    cmpq $1000000,-64(%rbp); jae mod_spl_bigerr
-    mov -16(%rbp),%rax; imul $1000000,%rax; lea modbufs(%rip),%rsi; add %rax,%rsi
-    add -64(%rbp),%rsi; mov $1000000,%rdx; sub -64(%rbp),%rdx
+    cmpq $8000000,-64(%rbp); jae mod_spl_probe
+    mov -16(%rbp),%rax; imul $8000000,%rax; lea modbufs(%rip),%rsi; add %rax,%rsi
+    add -64(%rbp),%rsi; mov $8000000,%rdx; sub -64(%rbp),%rdx
     xor %rax,%rax; mov -40(%rbp),%rdi; syscall
     test %rax,%rax; js mod_spl_notfound2; jz mod_spl_read_done
     add %rax,-64(%rbp); jmp mod_spl_read
@@ -434,7 +537,7 @@ mod_spl_read_done:
 1:  cmp -32(%rbp),%rcx; jae 2f
     mov -72(%rbp),%rax; cmpb $47,(%rax,%rcx); jne 11f; lea 1(%rcx),%rdx
 11: inc %rcx; jmp 1b
-2:  mov -16(%rbp),%rax; imul $1000000,%rax; lea modbufs(%rip),%rdi; add %rax,%rdi
+2:  mov -16(%rbp),%rax; imul $8000000,%rax; lea modbufs(%rip),%rdi; add %rax,%rdi
     mov -64(%rbp),%rsi; mov -72(%rbp),%r8; mov %rdx,%rcx; mov %r8,%rdx
     mov -16(%rbp),%r8; inc %r8; mov -88(%rbp),%r9; call mod_expand
     mov $1,%rax; leave; ret
@@ -451,6 +554,21 @@ mod_spl_notfound:
     cmpq $0,pp_try(%rip); je 1f
     mov $-1,%rax; leave; ret
 1:  mov sp_buf(%rip),%rdi; mov sp_off(%rip),%rsi; call mod_die_notfound
-mod_spl_bigerr:
-    mov sp_buf(%rip),%rdi; mov sp_off(%rip),%rsi; call mod_die_large
+mod_spl_many:
+    mov sp_buf(%rip),%rdi; mov sp_off(%rip),%rsi; call mod_die_many
+mod_spl_probe: # at cap: one more byte means the file grew past it
+    xor %rax,%rax; mov -40(%rbp),%rdi; lea mod_probe(%rip),%rsi
+    mov $1,%rdx; syscall
+    test %rax,%rax; jg mod_spl_grew
+    jmp mod_spl_read_done
+mod_spl_grew:
+    add %rax,-64(%rbp)
+mod_spl_bigerr: # sized: cand path in frame, size from stat or read
+    movq $2,mod_err_kind(%rip); movq $8000000,mod_err_limit(%rip)
+    mov -72(%rbp),%rax; mov %rax,mod_err_path(%rip)
+    mov -32(%rbp),%rax; mov %rax,mod_err_pathlen(%rip)
+    lea statbuf(%rip),%rax; mov 48(%rax),%rax
+    cmp -64(%rbp),%rax; jae 1f; mov -64(%rbp),%rax
+1:  mov %rax,mod_err_size(%rip)
+    mov sp_buf(%rip),%rdi; mov sp_off(%rip),%rsi; call mod_die_sized
 

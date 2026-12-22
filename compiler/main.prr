@@ -457,7 +457,13 @@ unsafe fn main() -> i64 {
   let base: i64 = syscall(12, 0, 0, 0);
   let r: i64 = syscall(12, base + 160000000, 0, 0);
   let g: i64 = base;
-  store64(g, 2, base + 4096);
+  // CL52: source buffers are mmap'd, not carved from the fixed
+  // brk layout, so the caps (entry/module 8MB, expanded and
+  // preprocessed 16MB) cannot overlap neighbouring tables.
+  // Untouched pages cost no RSS; only the bytes read are resident.
+  let srcbuf: i64 = syscall6(9, 0, 8065536, 3, 34, 0 - 1, 0);
+  if srcbuf <= 0 { return 1; }
+  store64(g, 2, srcbuf);
   store64(g, 3, base + 31000000);
   store64(g, 9, base + 3149824);
   store64(g, 20, base + 124000000); // fn table 16384 x 512B (std fs+regex pushed past old 2048)
@@ -632,7 +638,7 @@ unsafe fn main() -> i64 {
   store64(g, 476, 0);
   store64(g, 477, 0);
   store64(g, 478, 0);
-  store64(g, 436, 4000000);
+  store64(g, 436, 16000000);
   store64(g, 437, 0);
   store64(g, 438, 0);
   store64(g, 439, 0 - 1);
@@ -651,26 +657,47 @@ unsafe fn main() -> i64 {
   store64(g, 355, 0);
   store64(g, 362, 0);
   store64(g, 363, 0);
-  store64(g, 400, base + 26000000);
+  let expbuf: i64 = syscall6(9, 0, 16000000, 3, 34, 0 - 1, 0);
+  if expbuf <= 0 { return 1; }
+  store64(g, 400, expbuf);
   store64(g, 401, 0);
   store64(g, 402, base + 46000000);
   store64(g, 403, 0);
-  store64(g, 404, base + 30000000);
+  // per-depth module buffers: 16 depths x 8000000 (CL52)
+  let modbufs: i64 = syscall6(9, 0, 128000000, 3, 34, 0 - 1, 0);
+  if modbufs <= 0 { return 1; }
+  store64(g, 404, modbufs);
   store64(g, 405, base + 46100000);
   store64(g, 406, base + 46300000);
   store64(g, 407, base + 62000000);
   store64(g, 408, 0);
-  pp_init(g, base + 58000000);
+  // preprocessed source 16000000 + synthesized-source arena
+  // 16000000..16500000 above it (g436)
+  let ppbuf: i64 = syscall6(9, 0, 16500000, 3, 34, 0 - 1, 0);
+  if ppbuf <= 0 { return 1; }
+  pp_init(g, ppbuf);
   let fd: i64 = syscall(2, inpath, 0, 0);
   if fd < 0 { return 1; }
-  // Assembler mode reads straight into the asm buffer (g3, room
-  // to the 58M preprocess arena): a big library's transformed asm
-  // (gui: 3.4MB) exceeds the 3MB source buffer cap, which used to
-  // fail publish --prebuilt silently at the assemble spawn.
+  // Assembler mode reads straight into the asm buffer (g3): a
+  // big library's transformed asm (gui: 3.4MB) exceeds the
+  // source cap, which used to fail publish --prebuilt silently
+  // at the assemble spawn. Source mode cap is 8000000 (CL52,
+  // same as one module file) with a named diagnostic.
   let is_asm: i64 = cli_suffix2(inpath, 115);
   let mut readbuf: i64 = load64(g, 2);
-  let mut readcap: i64 = 3000000;
+  let mut readcap: i64 = 8000000;
   if is_asm == 1 { readbuf = load64(g, 3); readcap = 16000000; }
+  if is_asm == 0 {
+    let stpre: i64 = syscall(5, fd, load64(g, 406), 0);
+    if stpre == 0 {
+      let fsize0: i64 = load64(load64(g, 406), 6);
+      if fsize0 > 8000000 {
+        let mut plen0: i64 = 0;
+        while load8(inpath, plen0) != 0 { plen0 = plen0 + 1; }
+        let d0: i64 = mod_die2(g, readbuf, 0, 2, inpath, plen0, fsize0, 8000000);
+      }
+    }
+  }
   let mut total: i64 = 0;
   let mut go: i64 = 1;
   while go == 1 {
@@ -678,7 +705,13 @@ unsafe fn main() -> i64 {
     if got < 0 { return 1; }
     if got == 0 { go = 0; }
     total = total + got;
-    if total > readcap { return 1; }
+    if total > readcap {
+      if is_asm == 1 { return 1; }
+      let mut plen1: i64 = 0;
+      while load8(inpath, plen1) != 0 { plen1 = plen1 + 1; }
+      let d1: i64 = mod_die2(g, readbuf, 0, 2, inpath, plen1, total, 8000000);
+      return 1;
+    }
   }
   store64(g, 1, total);
   if is_asm == 1 {

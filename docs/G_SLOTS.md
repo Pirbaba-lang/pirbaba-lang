@@ -26,13 +26,15 @@ Why this exists — two bugs of exactly this class shipped:
 
 ## Layout facts that constrain allocation
 
-- `g` is the brk base. The input source buffer sits at `base+4096`,
-  i.e. word `g512`. **Slots `g512+` overlap the input buffer** and
-  are only safe because preprocessing switches `g2` (src) to the
-  expanded-source arena (`g400`) before parsing begins
-  (`compiler/main.prr`, `store64(g, 2, load64(g, 400))`). Anything
-  written to `g512+` before that switch corrupts the input. All
-  current `g512+` users run during/after parsing.
+- `g` is the brk base. Since CL52 the source buffers (entry file,
+  expanded source `g400`, per-depth module buffers `g404`,
+  preprocessed source) are `mmap`'d outside the brk layout, so
+  their caps (8,000,000 bytes per file, 16,000,000 expanded /
+  preprocessed) cannot overlap neighbouring tables. Before CL52
+  the input buffer sat at `base+4096` (word `g512`) and slots
+  `g512+` overlapped it; that hazard is gone, but `g512+` users
+  still all run during/after parsing — keep it that way unless
+  audited.
 - `g512` itself has no literal user (comments say "tables at g512",
   the actual slots are `g513..g519`). Treat it as reserved; do not
   allocate it without auditing that comment trail.
