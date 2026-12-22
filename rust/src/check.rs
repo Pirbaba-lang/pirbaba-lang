@@ -238,6 +238,7 @@ fn std_ret_ty(ret: crate::stdmodel::Ret) -> Ty {
         Ret::OptionChar => Ty::Option(Box::new(Ty::Char)),
         Ret::OptionAny => Ty::Option(Box::new(Ty::Any)),
         Ret::ResultII => Ty::Result(Box::new(Ty::I64), Box::new(Ty::I64)),
+        Ret::ResultBoolI => Ty::Result(Box::new(Ty::Bool), Box::new(Ty::I64)),
         Ret::Unit => Ty::Unit,
         Ret::Any => Ty::Any,
         Ret::Named(n) => Ty::Named(n.to_string()),

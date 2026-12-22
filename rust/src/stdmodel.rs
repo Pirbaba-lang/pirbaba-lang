@@ -44,6 +44,7 @@ pub enum Ret {
     OptionChar,
     OptionAny,
     ResultII,
+    ResultBoolI,
     Unit,
     Any,
     /// A modelled std struct type by canonical English name
@@ -73,8 +74,8 @@ const fn f(name: &'static str, args: usize, ret: Ret, fidelity: Fidelity) -> Std
 
 use Fidelity::{Diagnostic, Real, Stub};
 use Ret::{
-    Any, Bool, BoxT, Char, MapT, OptionAny, OptionChar, OptionF64, OptionI64, ResultII, Str,
-    StringT, Unit, VecT, F64, I64,
+    Any, Bool, BoxT, Char, MapT, OptionAny, OptionChar, OptionF64, OptionI64, ResultBoolI,
+    ResultII, Str, StringT, Unit, VecT, F64, I64,
 };
 
 /// Modelled std/builtin functions, canonical English names only.
@@ -275,7 +276,7 @@ pub static STD_FNS: &[StdFn] = &[
     f("file_read", 2, ResultII, Real),
     f("file_exists", 1, Bool, Real),
     f("file_remove", 1, Bool, Real),
-    f("file_write_bytes", 3, ResultII, Diagnostic),
+    f("file_write_bytes", 3, ResultII, Real),
     f("env_get_ptr", 3, Bool, Real),
     f("env_has_ptr", 2, Bool, Real),
     f("env_overlay_state_ptr", 2, I64, Real),
@@ -406,7 +407,7 @@ pub static STD_FNS: &[StdFn] = &[
     f("dir_list_string", 2, ResultII, Real),
     f("dir_reader_new", 0, Ret::Named("DirReader"), Real),
     f("dir_open", 2, ResultII, Real),
-    f("dir_next", 2, ResultII, Real),
+    f("dir_next", 2, ResultBoolI, Real),
     f("dir_entry_ino", 1, I64, Real),
     f("dir_close", 1, I64, Real),
     f("mkdir", 1, ResultII, Real),
@@ -597,6 +598,10 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
             "println_f64"
         }
         "doshomik64_poro" | "দশমিক৬৪_পড়ো" => "parse_f64",
+        "doshomik64_bit" | "দশমিক৬৪_বিট" => "f64_bits",
+        "bit_doshomik64" | "বিট_দশমিক৬৪" => "bits_f64",
+        "doshomik32_bit" | "দশমিক৩২_বিট" => "f32_bits",
+        "bit_doshomik32" | "বিট_দশমিক৩২" => "bits_f32",
         // builtins
         "bhule_jao" | "ভুলে_যাও" => "forget",
         "morano_jog" | "মোড়ানো_যোগ" => "wrapping_add",

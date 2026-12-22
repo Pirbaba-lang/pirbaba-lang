@@ -3021,6 +3021,19 @@ impl<'a> Interp<'a> {
                     .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64));
                 Ok(result_value(r))
             }
+            "file_write_bytes" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let ptr = self.eval(&args[1])?.as_int();
+                let len = self.eval(&args[2])?.as_int();
+                if len < 0 || (len > 0 && ptr == 0) {
+                    return Ok(result_value(Err(-1)));
+                }
+                let content = self.raw.load_bytes(ptr, len as usize)?;
+                let r = std::fs::write(path_from_bytes(&path), &content)
+                    .map(|()| content.len() as i64)
+                    .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64));
+                Ok(result_value(r))
+            }
             "file_read" => {
                 let path = bytes_of(&self.eval(&args[0])?);
                 let out = self.arg_cell(&args[1])?;

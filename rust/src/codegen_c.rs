@@ -3714,6 +3714,18 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             fclose(f);
             return pr_result_i64(1, content.len);
         }
+        case PR_B_FILE_WRITE_BYTES: {
+            char *path = pr_cstr(pr_bytes_of(a0));
+            int64_t ptr = pr_as_int(a1);
+            int64_t len = pr_as_int(a2);
+            FILE *f;
+            if (len < 0 || (len > 0 && ptr == 0)) return pr_result_i64(0, -1);
+            f = fopen(path, "wb");
+            if (f == NULL) return pr_result_i64(0, -errno);
+            if (len > 0) (void)fwrite((const void *)(intptr_t)ptr, 1, (size_t)len, f);
+            fclose(f);
+            return pr_result_i64(1, len);
+        }
         case PR_B_FILE_READ: {
             char *path = pr_cstr(pr_bytes_of(a0));
             FILE *f = fopen(path, "rb");

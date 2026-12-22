@@ -4375,6 +4375,19 @@ impl<'m> Exec<'m> {
                     .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64));
                 Ok(ir_result(r))
             }
+            "file_write_bytes" => {
+                let path = ir_bytes(&arg(0));
+                let ptr = arg(1).as_int();
+                let len = arg(2).as_int();
+                if len < 0 || (len > 0 && ptr == 0) {
+                    return Ok(ir_result(Err(-1)));
+                }
+                let content = self.raw.load_bytes(ptr, len as usize)?;
+                let r = std::fs::write(ir_path(&path), &content)
+                    .map(|()| content.len() as i64)
+                    .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64));
+                Ok(ir_result(r))
+            }
             "file_read" => {
                 let path = ir_bytes(&arg(0));
                 let out = ir_cell(arg(1));
