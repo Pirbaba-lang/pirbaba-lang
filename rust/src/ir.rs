@@ -108,7 +108,11 @@ impl IrType {
                 format!("&{}{}", if *mutable { "mut " } else { "" }, inner.name())
             }
             IrType::Ptr(inner, mutable) => {
-                format!("*{} {}", if *mutable { "mut" } else { "const" }, inner.name())
+                format!(
+                    "*{} {}",
+                    if *mutable { "mut" } else { "const" },
+                    inner.name()
+                )
             }
             IrType::Array(inner, len) => match len {
                 Some(n) => format!("[{}; {n}]", inner.name()),
@@ -3881,8 +3885,7 @@ impl<'m> Exec<'m> {
     fn register_ptr_parent(&mut self, siblings: &[IrCell], index: usize) {
         if let Some(cell) = siblings.get(index) {
             let addr = Rc::as_ptr(cell) as i64;
-            self.ptr_parents
-                .insert(addr, (siblings.to_vec(), index));
+            self.ptr_parents.insert(addr, (siblings.to_vec(), index));
             self.ptr_cells.insert(addr, cell.clone());
         }
     }
@@ -3927,9 +3930,7 @@ impl<'m> Exec<'m> {
                 let pb = self.ptr_parents.get(&bb).cloned();
                 match (pa, pb) {
                     (Some((sa, ia)), Some((sb, ib)))
-                        if !sa.is_empty()
-                            && !sb.is_empty()
-                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
                     {
                         Some(Ok(IrValue::Int(ia as i64 - ib as i64)))
                     }
@@ -3947,9 +3948,7 @@ impl<'m> Exec<'m> {
                     self.ptr_parents.get(&b).cloned(),
                 ) {
                     (Some((sa, ia)), Some((sb, ib)))
-                        if !sa.is_empty()
-                            && !sb.is_empty()
-                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
                     {
                         ia.cmp(&ib)
                     }

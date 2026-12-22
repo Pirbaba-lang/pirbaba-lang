@@ -1228,12 +1228,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn ptr_binary(
-        &mut self,
-        op: &str,
-        lhs: &Value,
-        rhs: &Value,
-    ) -> Option<Result<Value, String>> {
+    fn ptr_binary(&mut self, op: &str, lhs: &Value, rhs: &Value) -> Option<Result<Value, String>> {
         match (lhs, rhs) {
             (Value::Ref(cell), Value::Int(n)) if op == "+" || op == "-" => {
                 let addr = Rc::as_ptr(cell) as i64;
@@ -1260,9 +1255,7 @@ impl<'a> Interp<'a> {
                     self.ptr_parents.get(&bb).cloned(),
                 ) {
                     (Some((sa, ia)), Some((sb, ib)))
-                        if !sa.is_empty()
-                            && !sb.is_empty()
-                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
                     {
                         Some(Ok(Value::Int(ia as i64 - ib as i64)))
                     }
@@ -1286,9 +1279,7 @@ impl<'a> Interp<'a> {
                     self.ptr_parents.get(&b).cloned(),
                 ) {
                     (Some((sa, ia)), Some((sb, ib)))
-                        if !sa.is_empty()
-                            && !sb.is_empty()
-                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
                     {
                         ia.cmp(&ib)
                     }
@@ -1317,8 +1308,7 @@ impl<'a> Interp<'a> {
                 let borrowed = cell.borrow();
                 match &*borrowed {
                     Value::Struct(_, fields) => {
-                        let siblings: Vec<Cell> =
-                            fields.iter().map(|(_, c)| c.clone()).collect();
+                        let siblings: Vec<Cell> = fields.iter().map(|(_, c)| c.clone()).collect();
                         let index = fields.iter().position(|(n, _)| n == field);
                         drop(borrowed);
                         match index {
@@ -1385,9 +1375,7 @@ impl<'a> Interp<'a> {
                         let found = {
                             let b2 = inner.borrow();
                             match &*b2 {
-                                Value::Array(elems)
-                                    if i >= 0 && (i as usize) < elems.len() =>
-                                {
+                                Value::Array(elems) if i >= 0 && (i as usize) < elems.len() => {
                                     Some(elems.clone())
                                 }
                                 _ => None,
