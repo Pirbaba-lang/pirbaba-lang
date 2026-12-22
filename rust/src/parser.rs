@@ -1908,7 +1908,7 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
                 }
                 *pos += 1;
                 let value = match toks.get(*pos).map(|t| &t.tok) {
-                    Some(Tok::Str(v)) => v.clone(),
+                    Some(Tok::Str(v)) => String::from_utf8_lossy(v).into_owned(),
                     _ => return Err(err(toks, *pos, "cfg value must be a string".to_string())),
                 };
                 *pos += 1;

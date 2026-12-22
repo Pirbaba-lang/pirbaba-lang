@@ -74,7 +74,7 @@ impl Ty {
             // Fn values are a code+env word pair with no ownership
             // or drop; copying one is the oracle behaviour
             // (fn_code(f) then f(...) in cl_small).
-            Ty::I64 | Ty::Bool | Ty::F64 | Ty::Char | Ty::Str | Ty::Unit | Ty::Fn(..) => true,
+            Ty::I64 | Ty::Bool | Ty::F64 | Ty::Char | Ty::Str | Ty::Unit | Ty::Fn => true,
             Ty::Ref(_, m) => !*m,
             Ty::Any => true,
             _ => false,
@@ -2104,7 +2104,7 @@ impl<'a> Checker<'a> {
                 let saved_async = self.in_async;
                 let saved_defer = self.in_defer;
                 let saved_unsafe = self.in_unsafe;
-                let closure_ret = ret.as_ref().map(|t| self.resolve_ty(t)).unwrap_or(Ty::Any);
+                let closure_ret = self.resolve_ty(ret);
                 let saved_ret = std::mem::replace(&mut self.ret_ty, closure_ret);
                 self.in_async = false;
                 self.in_defer = false;
