@@ -10,7 +10,7 @@ pub enum Tok {
     Ident(String),
     Int(i64),
     Float(f64),
-    Str(String),
+    Str(Vec<u8>),
     Char(char),
     Sym(String),
     Eof,
@@ -413,7 +413,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
         // string literal
         if c == '"' {
             adv(&mut i, &mut line, &mut col);
-            let mut s = String::new();
+            let mut s: Vec<u8> = Vec::new();
             loop {
                 if i >= chars.len() {
                     return Err(Diag::new(tl, tc, "unterminated string literal"));
@@ -431,14 +431,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                     let e = chars[i];
                     adv(&mut i, &mut line, &mut col);
                     match e {
-                        'n' => s.push('\n'),
-                        't' => s.push('\t'),
-                        'r' => s.push('\r'),
-                        '0' => s.push('\0'),
-                        '\\' => s.push('\\'),
-                        '"' => s.push('"'),
-                        '\'' => s.push('\''),
-                        'e' => s.push('\u{1b}'),
+                        'n' => s.push(b'\n'),
+                        't' => s.push(b'\t'),
+                        'r' => s.push(b'\r'),
+                        '0' => s.push(0),
+                        '\\' => s.push(b'\\'),
+                        '"' => s.push(b'"'),
+                        '\'' => s.push(b'\''),
+                        'e' => s.push(0x1b),
                         'x' => {
                             let mut v = 0u32;
                             for _ in 0..2 {
@@ -451,7 +451,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                                 v = v * 16 + d;
                                 adv(&mut i, &mut line, &mut col);
                             }
-                            s.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                            // \xHH is a raw byte (byte-string semantics).
+                            s.push(v as u8);
                         }
                         'u' => {
                             if i >= chars.len() || chars[i] != '{' {
@@ -474,20 +475,22 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                             adv(&mut i, &mut line, &mut col);
                             let ch = char::from_u32(v)
                                 .ok_or_else(|| Diag::new(tl, tc, "invalid unicode scalar"))?;
-                            s.push(ch);
+                            let mut buf = [0u8; 4];
+                            s.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                         }
                         other => {
                             return Err(Diag::new(tl, tc, format!("unknown escape \\{other}")));
                         }
                     }
                 } else {
-                    s.push(ch);
+                    let mut buf = [0u8; 4];
+                    s.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                     adv(&mut i, &mut line, &mut col);
                 }
             }
             toks.push(Token {
-                tok: Tok::Str(s.clone()),
-                raw: s,
+                raw: String::from_utf8_lossy(&s).into_owned(),
+                tok: Tok::Str(s),
                 line: tl,
                 col: tc,
             });

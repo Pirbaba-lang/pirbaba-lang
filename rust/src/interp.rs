@@ -1130,7 +1130,7 @@ impl<'a> Interp<'a> {
             Expr::Int(v) => Ok(Value::Int(*v)),
             Expr::Float(v) => Ok(Value::Float(*v)),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
-            Expr::Str(s) => Ok(Value::Str(s.clone().into_bytes())),
+            Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Char(c) => Ok(Value::Char(*c)),
             Expr::Unit => Ok(Value::Unit),
             Expr::Name(name) => {
@@ -4675,7 +4675,7 @@ fn pattern_matches(pat: &Pattern, v: &Value) -> bool {
         Pattern::Literal(e) => match e {
             Expr::Int(n) => v.as_int() == *n,
             Expr::Bool(b) => matches!(v, Value::Bool(x) if x == b),
-            Expr::Str(s) => matches!(v, Value::Str(x) if x.as_slice() == s.as_bytes()),
+            Expr::Str(s) => matches!(v, Value::Str(x) if x.as_slice() == s.as_slice()),
             Expr::Char(c) => matches!(v, Value::Char(x) if x == c),
             Expr::Unary(op, inner) if op == "-" => match &**inner {
                 Expr::Int(n) => v.as_int() == -*n,

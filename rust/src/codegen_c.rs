@@ -415,6 +415,21 @@ fn diag(msg: String) -> Diag {
 /// (and `?`, to stay clear of trigraphs) become 3-digit octal
 /// escapes, so Bangla names/messages survive byte-exactly and an
 /// escape can never swallow a following digit.
+fn c_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 2);
+    out.push('"');
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e if b != b'?' => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn c_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -474,7 +489,7 @@ fn operand_expr(operand: &Operand) -> String {
             IrConst::Float(v) => format!("pr_float({})", c_f64(*v)),
             IrConst::Bool(v) => format!("pr_bool({})", if *v { 1 } else { 0 }),
             IrConst::Char(ch) => format!("pr_char({})", *ch as u32),
-            IrConst::Str(s) => format!("pr_str_lit({}, {})", c_str(s), s.len()),
+            IrConst::Str(s) => format!("pr_str_lit({}, {})", c_bytes(s), s.len()),
             IrConst::Unit => "pr_unit()".to_string(),
         },
     }

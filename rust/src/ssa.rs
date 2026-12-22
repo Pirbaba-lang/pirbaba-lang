@@ -325,7 +325,7 @@ enum SKind {
     },
     /// Print a string literal (print/println of a literal).
     PrintStr {
-        text: String,
+        text: Vec<u8>,
         newline: bool,
         stderr: bool,
     },
@@ -456,7 +456,7 @@ enum SKind {
     /// Address of a static string object for a literal
     /// (`[TAG_STRING, len, len, bytes]` in rodata). Read-only:
     /// copies clone it into the arena before any mutation.
-    StrLit(String),
+    StrLit(Vec<u8>),
     /// Call a closure/fn-ref object: dispatch on the header
     /// function index to one of `candidates`
     /// (function index, capture count), passing the regular
@@ -7120,7 +7120,7 @@ struct Codegen<'a> {
     edge_blocks: HashMap<(BlockId, BlockId), String>,
     trap_messages: Vec<String>,
     /// String literal objects referenced by this function.
-    str_lits: Vec<String>,
+    str_lits: Vec<Vec<u8>>,
     /// Values proven >= 0 (sign-correction elision in div/mod).
     nonneg: HashSet<ValId>,
     /// True when the frame needs rbp (spills/cells/stack args).
@@ -8607,19 +8607,18 @@ impl<'a> Codegen<'a> {
                 newline,
                 stderr,
             } => {
-                let full = if *newline {
-                    format!("{text}\n")
-                } else {
-                    text.clone()
-                };
-                let idx = match self.trap_messages.iter().position(|m| *m == full) {
+                let mut full = text.clone();
+                if *newline {
+                    full.push(b'\n');
+                }
+                let idx = match self.str_lits.iter().position(|m| *m == full) {
                     Some(i) => i,
                     None => {
-                        self.trap_messages.push(full.clone());
-                        self.trap_messages.len() - 1
+                        self.str_lits.push(full.clone());
+                        self.str_lits.len() - 1
                     }
                 };
-                self.line(&format!("lea .Lpr_trapmsg_{idx}(%rip), %rsi"));
+                self.line(&format!("lea .Lpr_strlit_{idx}_data(%rip), %rsi"));
                 self.line(&format!("mov ${}, %rdx", full.len()));
                 self.line(&format!("mov ${}, %rdi", if *stderr { 2 } else { 1 }));
                 self.line("call pr_rt_write_all");
@@ -9441,7 +9440,7 @@ fn codegen_function(
     f: &SFunction,
     fn_idx: usize,
     trap_messages: &mut Vec<String>,
-    str_lits: &mut Vec<String>,
+    str_lits: &mut Vec<Vec<u8>>,
 ) -> String {
     let alloc = allocate(f);
     let k = alloc.used_callee.len() as i64;
@@ -11913,14 +11912,14 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
          \x20   .text\n",
     );
     let mut trap_messages: Vec<String> = Vec::new();
-    let mut str_lits: Vec<String> = Vec::new();
+    let mut str_lits: Vec<Vec<u8>> = Vec::new();
     for (idx, f) in functions.iter().enumerate() {
         out.push_str(&format!("# fn {} ({})\n", f.name, idx));
         out.push_str(&codegen_function(f, idx, &mut trap_messages, &mut str_lits));
     }
     out.push_str(&RUNTIME_ASM.replace("MAINIDX", &main_idx.to_string()));
     for (i, msg) in trap_messages.iter().enumerate() {
-        out.push_str(&format!(".Lpr_trapmsg_{i}: .ascii {}\n", asm_string(msg)));
+        out.push_str(&format!(".Lpr_trapmsg_{i}: .ascii {}\n", asm_string(msg.as_bytes())));
     }
     // Static string literal objects: [TAG_STRING, len, len, data].
     for (i, text) in str_lits.iter().enumerate() {
@@ -11959,9 +11958,9 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
     Ok(out)
 }
 
-fn asm_string(s: &str) -> String {
+fn asm_string(s: &[u8]) -> String {
     let mut out = String::from("\"");
-    for &b in s.as_bytes() {
+    for &b in s {
         match b {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),

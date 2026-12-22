@@ -129,7 +129,7 @@ pub enum IrConst {
     Float(f64),
     Bool(bool),
     Char(char),
-    Str(String),
+    Str(Vec<u8>),
     Unit,
 }
 
@@ -140,7 +140,7 @@ impl IrConst {
             IrConst::Float(v) => format!("{v}"),
             IrConst::Bool(v) => v.to_string(),
             IrConst::Char(c) => format!("{c:?}"),
-            IrConst::Str(s) => format!("{s:?}"),
+            IrConst::Str(s) => format!("{:?}", String::from_utf8_lossy(s)),
             IrConst::Unit => "()".to_string(),
         }
     }
@@ -1373,7 +1373,7 @@ impl FnLower {
             IrType::F64 => Operand::Const(IrConst::Float(0.0)),
             IrType::Bool => Operand::Const(IrConst::Bool(false)),
             IrType::Char => Operand::Const(IrConst::Char('\0')),
-            IrType::Str => Operand::Const(IrConst::Str(String::new())),
+            IrType::Str => Operand::Const(IrConst::Str(Vec::new())),
             IrType::Named(name) => {
                 if crate::interp::truncate_sized(name, 0).is_some() {
                     Operand::Const(IrConst::Int(0))
@@ -2751,7 +2751,7 @@ pub enum IrValue {
     Bool(bool),
     Float(f64),
     Char(char),
-    Str(String),
+    Str(Vec<u8>),
     Struct(String, Vec<(String, IrCell)>),
     Enum(String, String, Option<Box<IrValue>>),
     Array(Vec<IrCell>),
@@ -2820,7 +2820,7 @@ impl IrValue {
             IrValue::Int(v) => v.to_string(),
             IrValue::Bool(b) => b.to_string(),
             IrValue::Float(v) => format!("{v:.6}"),
-            IrValue::Str(s) => s.clone(),
+            IrValue::Str(s) => String::from_utf8_lossy(s).into_owned(),
             IrValue::Char(c) => c.to_string(),
             IrValue::Ref(cell) => cell.borrow().display(),
             IrValue::Unit => "()".to_string(),
@@ -3382,7 +3382,7 @@ impl<'m> Exec<'m> {
                         }
                     }
                     IrValue::Str(s) => {
-                        let bytes = s.as_bytes();
+                        let bytes = s.as_slice();
                         if index < 0 || index as usize >= bytes.len() {
                             Err(format!("index {index} out of bounds trap"))
                         } else {
@@ -3520,7 +3520,7 @@ impl<'m> Exec<'m> {
                     let text = arg.display();
                     let mut borrowed = cell.borrow_mut();
                     if let IrValue::Str(cur) = &mut *borrowed {
-                        cur.push_str(&text);
+                        cur.extend_from_slice(text.as_bytes());
                     }
                 }
                 Ok(IrValue::Unit)
@@ -4244,10 +4244,10 @@ impl<'m> Exec<'m> {
                 Ok(IrValue::Bool(done))
             }
             // ---- String ----
-            "string_new" => Ok(IrValue::Str(String::new())),
+            "string_new" => Ok(IrValue::Str(Vec::new())),
             "string_init" | "string_clear" | "string_free" => {
                 let cell = ir_cell(arg(0));
-                *cell.borrow_mut() = IrValue::Str(String::new());
+                *cell.borrow_mut() = IrValue::Str(Vec::new());
                 Ok(IrValue::Int(0))
             }
             "string_as_str" | "string_slice" => {
@@ -4259,7 +4259,7 @@ impl<'m> Exec<'m> {
                 let bytes = ir_bytes(&arg(1));
                 let mut done = false;
                 if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
-                    cur.push_str(&String::from_utf8_lossy(&bytes));
+                    cur.extend_from_slice(&bytes);
                     done = true;
                 }
                 if name == "string_push" {
@@ -4273,7 +4273,7 @@ impl<'m> Exec<'m> {
                 let b = arg(1).as_int();
                 let mut done = false;
                 if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
-                    cur.push(b as u8 as char);
+                    cur.push(b as u8);
                     done = true;
                 }
                 Ok(IrValue::Bool(done))
@@ -4284,7 +4284,8 @@ impl<'m> Exec<'m> {
                 let mut done = false;
                 if let IrValue::Char(c) = v {
                     if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
-                        cur.push(c);
+                        let mut buf = [0u8; 4];
+                        cur.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
                         done = true;
                     }
                 }
@@ -4506,7 +4507,7 @@ impl<'m> Exec<'m> {
                     Ok(bytes) => {
                         let n = bytes.len() as i64;
                         if let IrValue::Str(cur) = &mut *out.borrow_mut() {
-                            cur.push_str(&String::from_utf8_lossy(&bytes));
+                            cur.extend_from_slice(&bytes);
                         } else {
                             *out.borrow_mut() = ir_str(&bytes);
                         }
@@ -4524,7 +4525,7 @@ impl<'m> Exec<'m> {
                 Ok(IrValue::Bool(std::fs::remove_file(ir_path(&path)).is_ok()))
             }
             // ---- unicode ----
-            "unicode_version" => Ok(IrValue::Str("15.0.0".to_string())),
+            "unicode_version" => Ok(IrValue::Str(b"15.0.0".to_vec())),
             "unicode_utf8_len" => {
                 let cp = arg(0).as_int();
                 Ok(IrValue::Int(crate::stdrt::unicode_utf8_len(cp)))
@@ -5088,7 +5089,7 @@ impl<'m> Exec<'m> {
                     None => return Ok(ir_result(Err(-10))),
                 };
                 if let IrValue::Str(cur) = &mut *out.borrow_mut() {
-                    cur.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    cur.extend_from_slice(&buf[..n]);
                 }
                 Ok(ir_result(Ok(n as i64)))
             }
@@ -5312,7 +5313,7 @@ impl<'m> Exec<'m> {
                 let out = ir_cell(arg(0));
                 match std::env::current_dir() {
                     Ok(p) => {
-                        *out.borrow_mut() = IrValue::Str(p.to_string_lossy().into_owned());
+                        *out.borrow_mut() = IrValue::Str(p.to_string_lossy().into_owned().into_bytes());
                         Ok(IrValue::Bool(true))
                     }
                     Err(_) => Ok(IrValue::Bool(false)),
@@ -5415,7 +5416,7 @@ impl<'m> Exec<'m> {
                 let i = arg(0).as_int();
                 let out = ir_cell(arg(1));
                 if i == 0 {
-                    *out.borrow_mut() = IrValue::Str("pirbaba".to_string());
+                    *out.borrow_mut() = IrValue::Str(b"pirbaba".to_vec());
                     Ok(IrValue::Bool(true))
                 } else {
                     Ok(IrValue::Bool(false))
@@ -5429,7 +5430,7 @@ impl<'m> Exec<'m> {
             "args_all" => {
                 let cell = ir_cell(arg(0));
                 if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
-                    elems.push(Rc::new(RefCell::new(IrValue::Str("pirbaba".to_string()))));
+                    elems.push(Rc::new(RefCell::new(IrValue::Str(b"pirbaba".to_vec()))));
                 }
                 Ok(IrValue::Int(1))
             }
@@ -5707,13 +5708,13 @@ impl<'m> Exec<'m> {
 
 fn ir_bytes(v: &IrValue) -> Vec<u8> {
     match deref(v) {
-        IrValue::Str(s) => s.into_bytes(),
+        IrValue::Str(s) => s,
         other => other.display().into_bytes(),
     }
 }
 
 fn ir_str(bytes: &[u8]) -> IrValue {
-    IrValue::Str(String::from_utf8_lossy(bytes).into_owned())
+    IrValue::Str(bytes.to_vec())
 }
 
 fn ir_cell(v: IrValue) -> IrCell {
@@ -6035,6 +6036,14 @@ mod tests {
                return 42; }",
         );
         assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn byte_string_escapes_are_raw_bytes() {
+        // \xHH is one raw byte: "A" + 0xff + "B" + e-acute (2 bytes) = 5.
+        assert_same_behaviour(
+            "fn main() -> i64 { let s = \"A\\xffB\\u{e9}\"; if s.len() != 5 { return 1; } let t = \"\\xff\\xfe\"; if t.len() != 2 { return 2; } 42 }",
+        );
     }
 
     #[test]
