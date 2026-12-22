@@ -8278,11 +8278,15 @@ mod tests {
             crate::check_source(src).unwrap_or_else(|e| panic!("{name}: check failed: {e:?}"));
         let interp = crate::interp::run(&prog);
         let (exit, stdout) = run_native(src);
-        assert_eq!(stdout, interp.stdout, "{name}: stdout");
+        let dump = || {
+            let module = crate::ir::lower(&prog).expect("lower");
+            pretty_ssa(&module).unwrap_or_else(|e| format!("{e:?}"))
+        };
+        assert_eq!(stdout, interp.stdout, "{name}: stdout\n{}", dump());
         if interp.trap.is_some() {
-            assert_eq!(exit, 101, "{name}: trap exit");
+            assert_eq!(exit, 101, "{name}: trap exit\n{}", dump());
         } else {
-            assert_eq!(exit as i64, interp.exit_code, "{name}: exit");
+            assert_eq!(exit as i64, interp.exit_code, "{name}: exit\n{}", dump());
         }
     }
 
