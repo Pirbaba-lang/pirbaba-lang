@@ -93,7 +93,7 @@ not count.
 | # | Gate | Current state (honest) | Exit criterion (measurable) |
 |---|---|---|---|
 | 1 | Language corpus differential vs released Pirbaba | Corpus 65 programs vs v0.12.0: 56 agree, 7 diverge, 2 segfault-contrast (REF-1, REF-5/6, REF-7 in docs/FINDINGS.md); differential fuzz 300/300 agree; parser fuzz 5000, no panic | 0 unexplained divergences on the corpus and on a fuzz deep run (count ≥ 2000); every remaining divergence is a classified, owner-ruled spec decision with the spec updated, or a fixed bug. Reject cases agree on accept/reject, not just accept cases on stdout/exit |
-| 2 | Full pirbaba-lang test suite ported | Suite-port measurement in CI (legacy tests/cases, build+run exit 42): 163/316 at CI 51025401254, up from 96/316; remaining failures classified per run by scripts/suite_port.sh (parser-expected 33, wrong-exit 33, unmodelled-std 25, other-build 18, ir-subset 8, checker 36). Full 1635-case suite not yet driven | All 1635 cases run against the Rust compiler in CI (ported or driven in place), each passing or individually classified as in gate 1; the count is reported per run, and no case is silently skipped |
+| 2 | Full pirbaba-lang test suite ported | Suite-port measurement in CI (legacy tests/cases, build+run exit 42): 163/316 at merged-main CI 51027739614 (std/CLI + SSA branches merged, ac31f300), up from 96/316; remaining 153 failures classified per run by scripts/suite_port.sh (wrong-exit 33, parser-expected 33, unmodelled-std 25, other-build 18, ir-subset 8, checker classes 36). Full 1635-case suite not yet driven | All 1635 cases run against the Rust compiler in CI (ported or driven in place), each passing or individually classified as in gate 1; the count is reported per run, and no case is silently skipped |
 | 3 | Std surface | Subset modelled in checker+interpreter from one shared model (docs/STD_FIDELITY.md): Vec/String/Map/Box/Cell depth, math, env, file IO, unicode basics, trilingual spellings — a mix of real / stub / diagnostic. net/TLS/SQLite/JSON/HTTP/regex/threads are explicit diagnostics. `use std;` resolves to the stub surface, not the product std tree | Every module in the assembly tree's `std/` is implemented for real in the compiled path (not only interpreted), with differential tests: `alloc`, `box`, `crypto`, `dl`, `ed25519`, `env`, `file`, `fs`, `http`, `io`, `json`, `map`, `math`, `net`, `prlib`, `process`, `regex`, `safety`, `sqlite`, `std`, `string`, `thread`, `tls`, `unicode`, `vec`, `websocket`, `x509` (27 modules). No stub/diagnostic entries remain in the shipped surface except exclusions the owner rules explicitly and the docs name |
 | 4 | CLI parity | Present with CI integration tests (tests/cli.rs, 13 tests): bare `<file.prr> [output]`, build/run/test/check/fmt/completions (bash/zsh/fish + install) trilingual 1:1:1, pirbaba.toml manifest (name/version/entry/output/link), --debug/--no-cache/--link; --target/--obj/--borrow-cert diagnosed unsupported, not silent. Missing: lint/doc/header/miri/lsp/registry (gates 5-6), trilingual help text diff | The full product command surface works with trilingual spellings (EN = Banglish = Bangla) and matching exit codes/help: bare `pirbaba <input.prr> [output]`, `build`/`run`/`test`/`check`, `fmt`, `lint`, `doc`, `header`, `miri`, registry commands (gate 5), `version`/`-V`/`--version`, `help`/`-h`/`--help`, `lsp`, `completions` (bash/zsh/fish + install), `pirbaba.toml` manifest (name/version/entry/output/link), and build flags `--debug`, `--no-cache`, `--borrow-cert`, `--link`, `--obj`, `--prebuilt=auto\|always\|never`, `--target`, `--target-lib`. Each command has a CI test; help text in all three languages is diffed against the assembly compiler's |
 | 5 | Package registry + prebuilt libraries | Absent. Only borrow-certificate *verification* exists; no registry client, no `.prlib`, no signing | `add`/`fetch`/`publish [--prebuilt]`/`update`/`yank`/`unyank`/`inspect`/`extract`/`keygen`/`search`/`info`/`owners` work against the hosted registry, including signed packages and prebuilt-library consumption (`build --prebuilt=... <name>@<version>`) where the consumer does not rebuild the library; proven by publishing and consuming a real package in CI, not only against a local fixture |
@@ -101,10 +101,10 @@ not count.
 | 7 | Targets: arm64 / wasm / windows / macos | Host only (Linux x86_64 in CI), and only for the C-backend subset. Note honestly: the assembly compiler's non-native targets are subset and not run-verified on those platforms either | For each target: `build --target arm64\|wasm\|windows\|macos` produces an artifact that is **run-verified** (real hardware, emulator, or the target's runtime in CI), with stdout/exit matching the host build on the corpus subset. Emitting bytes that nobody ran does not pass this gate, for either compiler |
 | 8 | Consumer re-pin proof | No consumer has been built with the Rust compiler. pirbaba-gui, pirbaba-clap, pirbaba-ripgrep, and pirbaba-calculator are all pinned to released assembly Pirbaba (0.12.0) | Each consumer builds and passes its own CI pinned to a Rust-compiler release, with its existing exactness bars intact where they exist (e.g. clap help/completions byte-identity, ripgrep differential vs `rg`). A consumer that needs source changes to build is a parity finding, recorded here, not silently patched around |
 | 9 | Fresh-install gate | Absent. The only way to get this compiler is `cargo build` from a checkout | A release artifact installs into a clean HOME/machine with no repo checkout: `pirbaba -h`, shell completions, std discovery, and build+run of a hello program in English, Banglish, and Bangla all pass; checksums published. (This gate exists because the assembly compiler's own install test once caught what its releases had not.) |
-| 10 | Speed of compiled programs | Measured 2026-12-22 (CI 51016291106): SSA bench vs gcc -O2 geomean ratio **0.782** (loop_mod 1.472 faster than C, xorshift 1.002, prime_count 0.989, gcd_loop 0.971, nested_loop 0.885, tak 0.831, collatz 0.455, fib 0.295); three-bars loop 138 ms vs C 198 ms vs assembly 122 ms. Faster than C on some benches, **not yet faster overall**; fib/collatz are the named crossings (gcc recursion/branch transforms we do not yet match). Pirbaba numbers include checked-overflow traps; C equivalents are unchecked | Published bench suite (same programs, same machine, repeated runs): geomean and per-bench ratios vs gcc -O2 and vs assembly-compiled Pirbaba, no single-run claims. Proposed bar for owner ratification: geomean within 1.10× of assembly-compiled Pirbaba with every per-bench crossing named; until the owner ratifies a number, the gate is "measured and reported", not "fast" |
-| 11 | Compile time | Measured 2026-12-22 (CI 51016291106): SSA build 16 ms median (three-bars loop) / 9 ms (prime_count) vs gcc -O2 47-48 ms, Go 63 ms, assembly pirbaba 789 ms (--no-cache). Compile-fast-as-Go holds on these small programs; consumer-scale compile time unmeasured | Cold and warm build times for the corpus and one consumer (gate 8), reported beside the assembly compiler's on the same machine; proposed bar for owner ratification alongside gate 10. The historical "compile fast as Go" ambition is not claimed until measured |
+| 10 | Speed of compiled programs | Measured 2026-12-22 (merged-main CI 51027739614): SSA bench vs gcc -O2 geomean ratio **0.836** (loop_mod 1.322, gcd_loop 1.093, xorshift 1.003, prime_count 0.994, tak 0.951, nested_loop 0.894, collatz 0.575, fib 0.340), up from 0.782 before if-conversion/select + general inlining; three-bars loop 110 ms vs C 142 ms vs assembly 109 ms. Faster than C on some benches, **not yet faster overall**; fib/collatz are the named crossings (gcc recursion/branch transforms we do not yet match). Pirbaba numbers include checked-overflow traps; C equivalents are unchecked | Published bench suite (same programs, same machine, repeated runs): geomean and per-bench ratios vs gcc -O2 and vs assembly-compiled Pirbaba, no single-run claims. Proposed bar for owner ratification: geomean within 1.10× of assembly-compiled Pirbaba with every per-bench crossing named; until the owner ratifies a number, the gate is "measured and reported", not "fast" |
+| 11 | Compile time | Measured 2026-12-22 (merged-main CI 51027739614): SSA build 13 ms median (three-bars loop) / 8 ms (prime_count) vs gcc -O2 39 ms, Go 43 ms, assembly pirbaba 576 ms (--no-cache). Compile-fast-as-Go holds on these small programs; consumer-scale compile time unmeasured | Cold and warm build times for the corpus and one consumer (gate 8), reported beside the assembly compiler's on the same machine; proposed bar for owner ratification alongside gate 10. The historical "compile fast as Go" ambition is not claimed until measured |
 | 12 | Borrow checker + certificate | Checker subset: move checking, shared-XOR-mut model at statement-granularity last-use liveness; no CFG joins, no lifetime solving, trait bounds unverified. Certificate *verifier* is complete against the de facto format (docs/CERT.md, REF-4); the Rust compiler does not yet *generate* certificates | Checker accepts/rejects agree with the assembly compiler on the ported suite (gate 2) including borrow cases; `--borrow-cert` generation produces sidecars the verifier accepts (exit 42) and tampering rejects (exit 1), differentially against the assembly checker's verdicts; certificate format published as a spec (closes REF-4) |
-| 13 | Native backend (cc removal) | Started 2026-12-22: own SSA backend (src/ssa.rs) compiles the unboxed scalar subset to x86-64 asm with no LLVM, no C compiler, no libc (GNU as/ld encode/link only); C backend remains fallback outside the subset, so `cc` is still required for non-scalar programs | A backend with no system C compiler dependency passes the same native-build differential as the C backend (compiled stdout/exit = interpreter stdout/exit over the corpus, then the ported suite), and gates 7–11 are re-measured on it. Until then every release note states the `cc` requirement plainly |
+| 13 | Native backend (cc removal) | Started 2026-12-22, widened same day: own SSA backend (src/ssa.rs) compiles scalar + array/struct/enum/f64/tuple subset to x86-64 asm with no LLVM, no C compiler, no libc (GNU as/ld encode/link only), with if-conversion/select, multi-block and recursive inlining, pow2 div/mod; C backend remains fallback outside the subset (ir-subset suite failures: 8), so `cc` is still required there. Compiler source is zero-unsafe by hard rule: `#![forbid(unsafe_code)]` in src/lib.rs + src/main.rs and a CI grep gate (0 hits, CI 51027739614) | A backend with no system C compiler dependency passes the same native-build differential as the C backend (compiled stdout/exit = interpreter stdout/exit over the corpus, then the ported suite), and gates 7–11 are re-measured on it. Until then every release note states the `cc` requirement plainly |
 
 ## Sequencing
 
@@ -149,8 +149,8 @@ on it; the owner gates each phase transition.
   everything else still needs a system C compiler until gate 13
   passes.
 - **Faster than C is not yet true overall.** The SSA bench
-  geomean vs gcc -O2 is 0.782 (CI 51016291106) with fib and
-  collatz as named crossings; loop_mod and the three-bars loop
+  geomean vs gcc -O2 is 0.836 (merged-main CI 51027739614)
+  with fib (0.340) and collatz (0.575) as named crossings; loop_mod and the three-bars loop
   are faster than C. No blanket speed claim is made.
 - **Corpus agreement is not equivalence.** 56/65 agreeing and
   300/300 fuzz agreement measure those programs only. The 1635-case
@@ -251,3 +251,57 @@ recursion/call overhead, then widening the subset (arrays,
 structs, enums, f64) so the C fallback shrinks. Compile time
 already beats gcc and Go on these programs because as/ld do no
 optimization work.
+
+## Merged measurement (2026-12-22, CI run 51027739614, green)
+
+`ssa-speed-widen` (32f8a11b) and `std-cli-parity` (6acbaba9),
+both branched from 427444fe, merged into main (88550323,
+ac31f300). Conflicts were only `rust/src/main.rs` (kept
+`#![forbid(unsafe_code)]` above the new trilingual CLI doc) and
+`rust/scripts/suite_port.sh` (std version: all failures +
+failure-class summary, a superset). `BUILTINS`/`IR_BUILTINS`
+verified identical order (322 entries each). No Python added.
+
+CI verdicts on the merged tree, first run green: zero-unsafe
+gate (grep 0 hits; forbid attrs present in lib.rs:1/main.rs:1),
+fmt, clippy `-D warnings`, tests 89 + 13 CLI, native
+differential 30/30, parser fuzz 5000 (0 panics), corpus vs
+v0.12.0 unchanged 56 agree / 7 diverge / 2 contrast,
+differential fuzz 300/300 agree, suite-port **163/316** (held
+from the std branch; SSA widening did not regress it; failure
+classes: wrong-exit 33, parser-expected 33, unmodelled-std 25,
+other-build 18, ir-subset 8, checker classes 36).
+
+Three bars (200M loop, median of 5): runtime pirbaba-rust
+**110 ms** vs C gcc -O2 142 ms, Go 126 ms, assembly pirbaba
+109 ms; compile **13 ms** vs gcc 39 ms, Go 43 ms, assembly
+576 ms; reject corpus 15/15, overflow trap exit 101, unsafe
+hits in compiler src 0.
+
+SSA bench suite (median of 5, ratio = c_ms/pirbaba_ms):
+
+| bench | pirbaba ms | gcc -O2 ms | ratio |
+|---|---|---|---|
+| loop_mod | 152 | 201 | 1.322 |
+| fib | 285 | 97 | 0.340 |
+| collatz | 273 | 157 | 0.575 |
+| prime_count | 163 | 162 | 0.994 |
+| xorshift | 389 | 390 | 1.003 |
+| nested_loop | 330 | 295 | 0.894 |
+| gcd_loop | 227 | 248 | 1.093 |
+| tak | 102 | 97 | 0.951 |
+| **geomean** | | | **0.836** |
+
+Compile prime_count: pirbaba 8 ms vs cc -O2 39 ms.
+
+Honest verdict: **still not faster than C overall** (geomean
+0.836 < 1; fib and collatz remain the large crossings, though
+both improved from 0.295/0.455). Suite-port 163/316 is parity
+progress, not parity: 153 legacy cases still fail, the full
+1635-case suite is not yet driven, corpus divergences
+(REF-1/5/6/7) are unchanged, and `cc` is still required
+outside the SSA subset. Next gates in measured-loss order:
+fib recursion/call overhead, collatz branch/select + checked
+arithmetic cost, parser-expected + wrong-exit suite classes
+(33 each), unmodelled-std (25), then consumer re-pin (gate 8)
+and fresh-install (gate 9) before any release claim.
