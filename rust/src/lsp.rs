@@ -728,6 +728,24 @@ fn offset_of(text: &str, line: usize, utf16_col: usize) -> usize {
 
 // ------------------------------------------------------------ diagnostics
 
+/// Position (0-based line, char index) of the first token matching
+/// the first backticked name in a diagnostic message, if any.
+fn named_token_pos(text: &str, msg: &str) -> Option<(usize, usize)> {
+    let start = msg.find('`')? + 1;
+    let end = msg[start..].find('`')? + start;
+    let name = &msg[start..end];
+    if name.is_empty() || !name.chars().all(is_word_char) {
+        return None;
+    }
+    let toks = lexer::lex(text).ok()?;
+    toks.iter().find_map(|tok| match &tok.tok {
+        Tok::Ident(id) if id == name || tok.raw == name => {
+            Some((tok.line.saturating_sub(1), tok.col.saturating_sub(1)))
+        }
+        _ => None,
+    })
+}
+
 /// Diagnostics for one document from the real checker pipeline.
 pub fn diagnostics_for(text: &str) -> Vec<Json> {
     match crate::check_source(text) {
@@ -735,9 +753,17 @@ pub fn diagnostics_for(text: &str) -> Vec<Json> {
         Err(diags) => diags
             .iter()
             .map(|d| {
-                let line = d.line.saturating_sub(1);
+                // Checker diagnostics carry the enclosing fn line
+                // and column 1; when the message names a backticked
+                // identifier, point at that token in the document
+                // instead of the line start.
+                let (line, char_idx) = if d.col <= 1 {
+                    named_token_pos(text, &d.msg)
+                        .unwrap_or((d.line.saturating_sub(1), d.col.saturating_sub(1)))
+                } else {
+                    (d.line.saturating_sub(1), d.col.saturating_sub(1))
+                };
                 let line_str = line_text(text, line);
-                let char_idx = d.col.saturating_sub(1);
                 let start = char_idx_to_utf16(line_str, char_idx);
                 // Underline the word at the error site when there
                 // is one, else a single character.

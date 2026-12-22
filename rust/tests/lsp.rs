@@ -175,6 +175,9 @@ fn diagnostics_clean_program_and_real_checker_error() {
     );
     let start = first.get("range").and_then(|r| r.get("start")).unwrap();
     assert_eq!(start.get("line"), Some(&Json::num(1)));
+    // "  return nosuchvar;" — the name token starts at character 9,
+    // located from the checker's backticked message.
+    assert_eq!(start.get("character"), Some(&Json::num(9)));
     assert!(first
         .get("message")
         .and_then(|m| m.as_str())

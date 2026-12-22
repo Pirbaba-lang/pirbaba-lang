@@ -58,8 +58,10 @@ ids (number or string) echo back byte-identically.
   re-implementation. Lexer/parser/checker `Diag` line/column
   (1-based, character based) are converted to LSP positions
   (0-based, UTF-16 code units), and the word at the error site is
-  underlined when there is one. Severity is always Error (1),
-  source `pirbaba`.
+  underlined when there is one. Checker diagnostics carry only
+  the enclosing fn line and column 1, so when the message names a
+  backticked identifier the range is pointed at that token in the
+  document. Severity is always Error (1), source `pirbaba`.
 - **Hover / completion / symbols** read `parser::parse_source`
   output for the open document only (no std splicing), so std
   declarations never pollute the outline. Declaration ranges are
