@@ -365,9 +365,7 @@ pub fn overload_score(arg: &IrType, param: &IrType) -> i64 {
             2
         }
         (IrType::Str, IrType::Ref(inner, _)) if **inner == IrType::Str => 2,
-        (IrType::Named(n), IrType::Ref(inner, _))
-            if matches!(&**inner, IrType::Named(m) if m == n) =>
-        {
+        (IrType::Named(n), IrType::Ref(inner, _)) if matches!(&**inner, IrType::Named(m) if m == n) => {
             2
         }
         (IrType::Ref(a, _), IrType::Ref(b, _)) => overload_score(a, b),
@@ -380,10 +378,7 @@ pub fn overload_score(arg: &IrType, param: &IrType) -> i64 {
 
 /// Pick the best overload candidate for `args` (parameter types per
 /// candidate); arity must match. First candidate wins ties.
-pub fn pick_overload<'a, T>(
-    candidates: &[(&'a T, &[IrType])],
-    args: &[IrType],
-) -> Option<&'a T> {
+pub fn pick_overload<'a, T>(candidates: &[(&'a T, &[IrType])], args: &[IrType]) -> Option<&'a T> {
     let mut best: Option<(&T, i64)> = None;
     for (cand, params) in candidates {
         if params.len() != args.len() {
@@ -1015,11 +1010,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
     }
     for tr in &prog.traits {
         for m in &tr.methods {
-            if m.body.is_some()
-                && !raw_methods
-                    .iter()
-                    .any(|(t, n, _)| t == "*" && n == &m.name)
-            {
+            if m.body.is_some() && !raw_methods.iter().any(|(t, n, _)| t == "*" && n == &m.name) {
                 raw_methods.push(("*".to_string(), m.name.clone(), m));
             }
         }
@@ -1053,12 +1044,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             mangled.clone(),
             params,
         ));
-        method_decls.push((
-            type_name.clone(),
-            method_name.clone(),
-            mangled,
-            decl,
-        ));
+        method_decls.push((type_name.clone(), method_name.clone(), mangled, decl));
     }
 
     let mut ctx = LowerCtx {
@@ -2985,9 +2971,7 @@ fn value_ir_type(v: &IrValue) -> IrType {
         IrValue::Array(_) => IrType::Array(Box::new(IrType::Unknown), None),
         IrValue::Map(_) => IrType::Named("Map".to_string()),
         IrValue::Boxed(_) => IrType::Named("Box".to_string()),
-        IrValue::Ref(cell) => {
-            IrType::Ref(Box::new(value_ir_type(&cell.borrow().clone())), true)
-        }
+        IrValue::Ref(cell) => IrType::Ref(Box::new(value_ir_type(&cell.borrow().clone())), true),
         IrValue::Unit => IrType::Unit,
         _ => IrType::Unknown,
     }
@@ -3614,9 +3598,9 @@ impl<'m> Exec<'m> {
                 .filter(|((t, m), _, _)| t == want && m == name)
                 .map(|(_, mangled, params)| (mangled, params.as_slice()))
                 .collect();
-            pick_overload(&candidates, &arg_tys).cloned().or_else(|| {
-                candidates.first().map(|(mangled, _)| (*mangled).clone())
-            })
+            pick_overload(&candidates, &arg_tys)
+                .cloned()
+                .or_else(|| candidates.first().map(|(mangled, _)| (*mangled).clone()))
         };
         let mangled = pick(&type_name).or_else(|| pick("*"));
         if let Some(mangled) = mangled {

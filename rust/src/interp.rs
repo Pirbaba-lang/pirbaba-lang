@@ -2188,10 +2188,7 @@ impl<'a> Interp<'a> {
     }
 
     /// Choose among overload candidates by argument values.
-    fn pick_method<'b>(
-        candidates: &[&'b FnDecl],
-        args: &[Value],
-    ) -> Option<&'b FnDecl> {
+    fn pick_method<'b>(candidates: &[&'b FnDecl], args: &[Value]) -> Option<&'b FnDecl> {
         let mut best: Option<(&FnDecl, i64)> = None;
         for cand in candidates {
             let params: Vec<&Type> = cand
@@ -4589,10 +4586,7 @@ fn value_type_score(v: &Value, ty: &Type) -> i64 {
     match ty {
         Type::Named(name, _) => match (name.as_str(), v) {
             ("i64" | "isize", Value::Int(_)) => 3,
-            (
-                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize",
-                Value::Int(_),
-            ) => 2,
+            ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize", Value::Int(_)) => 2,
             ("bool", Value::Bool(_)) => 3,
             ("f64" | "f32", Value::Float(_)) => 3,
             ("char", Value::Char(_)) => 3,
@@ -4602,14 +4596,8 @@ fn value_type_score(v: &Value, ty: &Type) -> i64 {
             ("Box", Value::Boxed(_)) => 3,
             _ => match v {
                 Value::Struct(n, _) | Value::Enum(n, _, _) if n == name => 3,
-                Value::Ref(cell) => {
-                    value_type_score(&cell.borrow().clone(), ty).min(2)
-                }
-                _ if name.len() == 1
-                    && name.chars().all(|c| c.is_ascii_uppercase()) =>
-                {
-                    1
-                }
+                Value::Ref(cell) => value_type_score(&cell.borrow().clone(), ty).min(2),
+                _ if name.len() == 1 && name.chars().all(|c| c.is_ascii_uppercase()) => 1,
                 _ => 0,
             },
         },

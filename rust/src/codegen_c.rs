@@ -425,11 +425,7 @@ fn sig_token(ty: &IrType) -> String {
         IrType::Char => "char".to_string(),
         IrType::Str => "String".to_string(),
         IrType::Unit => "unit".to_string(),
-        IrType::Named(name) => name
-            .split('<')
-            .next()
-            .unwrap_or(name)
-            .to_string(),
+        IrType::Named(name) => name.split('<').next().unwrap_or(name).to_string(),
         IrType::Ref(inner, _) => format!("&{}", sig_token(inner)),
         IrType::Array(..) => "Vec".to_string(),
         IrType::Tuple(_) => "tuple".to_string(),
@@ -1121,11 +1117,7 @@ pub fn emit_c(module: &IrModule) -> Result<String, Vec<Diag>> {
             ReceiverKind::Ref => 1,
             ReceiverKind::Value => 2,
         };
-        let sig = params
-            .iter()
-            .map(sig_token)
-            .collect::<Vec<_>>()
-            .join(",");
+        let sig = params.iter().map(sig_token).collect::<Vec<_>>().join(",");
         out.push_str(&format!(
             "    {{ {}, {}, {idx}, {receiver}, {} }},\n",
             c_str(type_name),
