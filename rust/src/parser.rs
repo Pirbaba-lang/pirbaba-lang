@@ -169,7 +169,6 @@ impl Parser {
         Ok(enabled)
     }
 
-
     pub fn parse_program(&mut self) -> Result<Program, Diag> {
         let mut prog = Program::default();
         while !matches!(self.peek().tok, Tok::Eof) {
