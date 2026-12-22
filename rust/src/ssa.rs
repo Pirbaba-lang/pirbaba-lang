@@ -137,6 +137,8 @@ fn is_word_type(ty: &IrType) -> bool {
         IrType::Array(inner, _) => is_word_type(inner),
         IrType::Tuple(elems) => elems.iter().all(is_word_type),
         IrType::Ref(inner, _) => is_word_type(inner),
+        // Raw pointers need the cell-identity model: C fallback.
+        IrType::Ptr(..) => false,
         // String and closure/fn-ref values are object pointers.
         IrType::Str | IrType::Fn(..) => true,
     }
@@ -325,7 +327,7 @@ enum SKind {
     },
     /// Print a string literal (print/println of a literal).
     PrintStr {
-        text: String,
+        text: Vec<u8>,
         newline: bool,
         stderr: bool,
     },
@@ -456,7 +458,7 @@ enum SKind {
     /// Address of a static string object for a literal
     /// (`[TAG_STRING, len, len, bytes]` in rodata). Read-only:
     /// copies clone it into the arena before any mutation.
-    StrLit(String),
+    StrLit(Vec<u8>),
     /// Call a closure/fn-ref object: dispatch on the header
     /// function index to one of `candidates`
     /// (function index, capture count), passing the regular
@@ -1111,6 +1113,27 @@ fn check_instr_eligible(
         | InstrKind::IsEnum(value)
         | InstrKind::EnumPayload(value)
         | InstrKind::NormalizeTry(value) => vec![value],
+        InstrKind::DropValue { place, ty } => {
+            // Std-owner drops are buffer frees; the SSA runtime
+            // leaks them (stated limit, allocator reuse is not
+            // observable in the scalar subset). User Drop impls
+            // need real dispatch: fall back to C.
+            match ty {
+                IrType::Str => vec![place],
+                IrType::Named(name)
+                    if matches!(name.as_str(), "Vec" | "String" | "Map" | "Box" | "Pin") =>
+                {
+                    vec![place]
+                }
+                _ => {
+                    return Err(unsupported(&format!(
+                        "drop of {} in `{}`",
+                        ty.name(),
+                        func.name
+                    )))
+                }
+            }
+        }
         InstrKind::IsVariant { value, .. } | InstrKind::TupleElem { value, .. } => vec![value],
         InstrKind::CallMethod {
             recv_place,
@@ -1144,7 +1167,16 @@ fn check_instr_eligible(
             args.iter().collect()
         }
         InstrKind::CallBuiltin { name, args } => {
-            if !SCALAR_BUILTINS.contains(&name.as_str()) {
+            if let Some(ty) = name.strip_prefix("cleanup_push_drop:") {
+                // Std-owner drop registration is a no-op in the
+                // scalar subset; user Drop/defer cleanup falls
+                // back to the C backend for panic-unwind order.
+                if !matches!(ty, "Vec" | "String" | "Map" | "Box" | "Pin" | "str") {
+                    return Err(unsupported("drop cleanup"));
+                }
+            } else if name.starts_with("cleanup_push_defer:") {
+                return Err(unsupported("defer cleanup"));
+            } else if name != "cleanup_pop" && !SCALAR_BUILTINS.contains(&name.as_str()) {
                 return Err(unsupported(&format!("builtin `{name}`")));
             }
             args.iter().collect()
@@ -1220,6 +1252,7 @@ fn instr_kind_name(kind: &InstrKind) -> &'static str {
         InstrKind::EnumPayload(_) => "enum_payload",
         InstrKind::TupleElem { .. } => "tuple_elem",
         InstrKind::NormalizeTry(_) => "normalize_try",
+        InstrKind::DropValue { .. } => "drop_value",
     }
 }
 
@@ -1310,17 +1343,25 @@ fn receiver_type_name(ty: &IrType) -> Option<String> {
 /// exact receiver type first, then the trait-default `*`.
 fn resolve_method(module: &IrModule, recv_ty: &IrType, name: &str) -> Option<String> {
     let type_name = receiver_type_name(recv_ty)?;
-    module
-        .methods
-        .iter()
-        .find(|((t, m), _)| t == &type_name && m == name)
-        .or_else(|| {
-            module
-                .methods
-                .iter()
-                .find(|((t, m), _)| t == "*" && m == name)
-        })
-        .map(|(_, mangled)| mangled.clone())
+    // Overloaded methods need argument-typed dispatch, which the
+    // SSA backend does not model: report ineligible so the module
+    // falls back to the C backend instead of miscompiling.
+    let pick = |want: &str| -> Option<Option<String>> {
+        let mut found: Option<String> = None;
+        for ((t, m), mangled, _) in &module.methods {
+            if t == want && m == name {
+                if found.is_some() {
+                    return Some(None);
+                }
+                found = Some(mangled.clone());
+            }
+        }
+        found.map(Some)
+    };
+    match pick(&type_name) {
+        Some(found) => found,
+        None => pick("*").flatten(),
+    }
 }
 
 /// Float/aggregate shape inference over locals and cells.
@@ -3313,6 +3354,11 @@ fn translate_instr(
             let word = b.agg_operand(block_id, value);
             set_dest(b, word, pushed);
         }
+        InstrKind::DropValue { .. } => {
+            // Std-owner buffer free, leaked in SSA (see
+            // eligibility); user drops never reach here.
+            set_dest(b, SOp::Const(0), pushed);
+        }
         InstrKind::MakeClosure {
             func: name,
             captures,
@@ -3539,6 +3585,10 @@ fn translate_builtin(
         b.emit(block_id, Some(dest), SKind::RtCall { name, args: sargs });
         SOp::Val(dest)
     };
+    if name.starts_with("cleanup_push_drop:") || name == "cleanup_pop" {
+        // Std-owner cleanup registration: no-op in scalar subset.
+        return Ok(SOp::Const(0));
+    }
     Ok(match name {
         "print" | "eprint" | "println" | "eprintln"
             if matches!(args.first(), Some(Operand::Const(IrConst::Str(_)))) =>
@@ -4454,9 +4504,9 @@ fn simplify(f: &mut SFunction) -> bool {
                                 "!=" => Some(i64::from(a != b)),
                                 "<" => Some(i64::from(a < b)),
                                 "<=" => Some(i64::from(a <= b)),
-                                // IR compare: NaN is "greater".
-                                ">" => Some(i64::from(a > b || a.is_nan() || b.is_nan())),
-                                ">=" => Some(i64::from(a >= b || a.is_nan() || b.is_nan())),
+                                // NaN is unordered: only != holds.
+                                ">" => Some(i64::from(a > b)),
+                                ">=" => Some(i64::from(a >= b)),
                                 _ => None,
                             };
                             value.map(SOp::Const)
@@ -7120,7 +7170,7 @@ struct Codegen<'a> {
     edge_blocks: HashMap<(BlockId, BlockId), String>,
     trap_messages: Vec<String>,
     /// String literal objects referenced by this function.
-    str_lits: Vec<String>,
+    str_lits: Vec<Vec<u8>>,
     /// Values proven >= 0 (sign-correction elision in div/mod).
     nonneg: HashSet<ValId>,
     /// True when the frame needs rbp (spills/cells/stack args).
@@ -8131,8 +8181,8 @@ impl<'a> Codegen<'a> {
                     self.load_f64(*rhs, "xmm1");
                     if is_comparison(op) {
                         // ucomisd lhs, rhs; unordered (NaN)
-                        // sets ZF=PF=CF=1. IR compare treats
-                        // NaN as greater, mapped per operator.
+                        // sets ZF=PF=CF=1. NaN is unordered:
+                        // only != holds, as in the IR compare.
                         self.line("ucomisd %xmm1, %xmm0");
                         let work: &'static str = match &dest_loc {
                             Loc::Reg(r) => r,
@@ -8144,8 +8194,8 @@ impl<'a> Codegen<'a> {
                             "!=" => ("ne", Some("p"), "or"),
                             "<" => ("b", Some("np"), "and"),
                             "<=" => ("be", Some("np"), "and"),
-                            ">" => ("a", Some("p"), "or"),
-                            _ => ("ae", Some("p"), "or"),
+                            ">" => ("a", Some("np"), "and"),
+                            _ => ("ae", Some("np"), "and"),
                         };
                         self.line(&format!("set{cc1} %{}", byte_reg(work)));
                         if let Some(cc2) = cc2 {
@@ -8607,19 +8657,18 @@ impl<'a> Codegen<'a> {
                 newline,
                 stderr,
             } => {
-                let full = if *newline {
-                    format!("{text}\n")
-                } else {
-                    text.clone()
-                };
-                let idx = match self.trap_messages.iter().position(|m| *m == full) {
+                let mut full = text.clone();
+                if *newline {
+                    full.push(b'\n');
+                }
+                let idx = match self.str_lits.iter().position(|m| *m == full) {
                     Some(i) => i,
                     None => {
-                        self.trap_messages.push(full.clone());
-                        self.trap_messages.len() - 1
+                        self.str_lits.push(full.clone());
+                        self.str_lits.len() - 1
                     }
                 };
-                self.line(&format!("lea .Lpr_trapmsg_{idx}(%rip), %rsi"));
+                self.line(&format!("lea .Lpr_strlit_{idx}_data(%rip), %rsi"));
                 self.line(&format!("mov ${}, %rdx", full.len()));
                 self.line(&format!("mov ${}, %rdi", if *stderr { 2 } else { 1 }));
                 self.line("call pr_rt_write_all");
@@ -9441,7 +9490,7 @@ fn codegen_function(
     f: &SFunction,
     fn_idx: usize,
     trap_messages: &mut Vec<String>,
-    str_lits: &mut Vec<String>,
+    str_lits: &mut Vec<Vec<u8>>,
 ) -> String {
     let alloc = allocate(f);
     let k = alloc.used_callee.len() as i64;
@@ -11120,7 +11169,7 @@ pr_rt_string_pop_byte:
     pop %rbx
     ret
 
-# pr_rt_string_truncate(rdi=cell, rsi=n) -> rax=0
+# pr_rt_string_truncate(rdi=cell, rsi=n) -> rax=new length
 pr_rt_string_truncate:
     push %rbx
     mov %rsi, %rbx
@@ -11129,10 +11178,14 @@ pr_rt_string_truncate:
     test %rax, %rax
     je 1f
     test %rbx, %rbx
-    js 1f
+    js 2f
     cmp 8(%rax), %rbx
-    jae 1f
+    jae 2f
     mov %rbx, 8(%rax)
+2:
+    mov 8(%rax), %rax
+    pop %rbx
+    ret
 1:
     xor %rax, %rax
     pop %rbx
@@ -11909,14 +11962,17 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
          \x20   .text\n",
     );
     let mut trap_messages: Vec<String> = Vec::new();
-    let mut str_lits: Vec<String> = Vec::new();
+    let mut str_lits: Vec<Vec<u8>> = Vec::new();
     for (idx, f) in functions.iter().enumerate() {
         out.push_str(&format!("# fn {} ({})\n", f.name, idx));
         out.push_str(&codegen_function(f, idx, &mut trap_messages, &mut str_lits));
     }
     out.push_str(&RUNTIME_ASM.replace("MAINIDX", &main_idx.to_string()));
     for (i, msg) in trap_messages.iter().enumerate() {
-        out.push_str(&format!(".Lpr_trapmsg_{i}: .ascii {}\n", asm_string(msg)));
+        out.push_str(&format!(
+            ".Lpr_trapmsg_{i}: .ascii {}\n",
+            asm_string(msg.as_bytes())
+        ));
     }
     // Static string literal objects: [TAG_STRING, len, len, data].
     for (i, text) in str_lits.iter().enumerate() {
@@ -11955,9 +12011,9 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
     Ok(out)
 }
 
-fn asm_string(s: &str) -> String {
+fn asm_string(s: &[u8]) -> String {
     let mut out = String::from("\"");
-    for &b in s.as_bytes() {
+    for &b in s {
         match b {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),

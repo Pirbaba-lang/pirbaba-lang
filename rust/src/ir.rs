@@ -55,6 +55,7 @@ pub enum IrType {
     Unit,
     Named(String),
     Ref(Box<IrType>, bool),
+    Ptr(Box<IrType>, bool),
     Array(Box<IrType>, Option<i64>),
     Tuple(Vec<IrType>),
     Fn(Vec<IrType>, Box<IrType>),
@@ -65,8 +66,12 @@ impl IrType {
     pub fn from_ast(ty: &Type) -> IrType {
         match ty {
             Type::Named(name, _) => match name.as_str() {
-                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" => {
-                    IrType::I64
+                "i64" | "isize" => IrType::I64,
+                // Sized integers keep their name so stores/casts
+                // can truncate to width (assembly oracle). The SSA
+                // backend rejects these types and falls back to C.
+                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    IrType::Named(name.clone())
                 }
                 "f64" | "f32" => IrType::F64,
                 "bool" => IrType::Bool,
@@ -86,7 +91,7 @@ impl IrType {
                 Box::new(IrType::from_ast(ret)),
             ),
             Type::Dyn(name) => IrType::Named(format!("dyn {name}")),
-            Type::Ptr(inner, mutable) => IrType::Ref(Box::new(IrType::from_ast(inner)), *mutable),
+            Type::Ptr(inner, mutable) => IrType::Ptr(Box::new(IrType::from_ast(inner)), *mutable),
             Type::Unit => IrType::Unit,
             Type::Unknown => IrType::Unknown,
         }
@@ -103,6 +108,13 @@ impl IrType {
             IrType::Named(name) => name.clone(),
             IrType::Ref(inner, mutable) => {
                 format!("&{}{}", if *mutable { "mut " } else { "" }, inner.name())
+            }
+            IrType::Ptr(inner, mutable) => {
+                format!(
+                    "*{} {}",
+                    if *mutable { "mut" } else { "const" },
+                    inner.name()
+                )
             }
             IrType::Array(inner, len) => match len {
                 Some(n) => format!("[{}; {n}]", inner.name()),
@@ -127,7 +139,7 @@ pub enum IrConst {
     Float(f64),
     Bool(bool),
     Char(char),
-    Str(String),
+    Str(Vec<u8>),
     Unit,
 }
 
@@ -138,7 +150,7 @@ impl IrConst {
             IrConst::Float(v) => format!("{v}"),
             IrConst::Bool(v) => v.to_string(),
             IrConst::Char(c) => format!("{c:?}"),
-            IrConst::Str(s) => format!("{s:?}"),
+            IrConst::Str(s) => format!("{:?}", String::from_utf8_lossy(s)),
             IrConst::Unit => "()".to_string(),
         }
     }
@@ -280,6 +292,15 @@ pub enum InstrKind {
     /// Rebuild a `?` failure value with the canonical enum name
     /// (`Option` for `None`, `Result` otherwise).
     NormalizeTry(Operand),
+    /// Drop the owned value in the referenced cell: run the
+    /// `Drop` impl (if any), then drop fields/elements/payload,
+    /// free std-owner buffers, and clear the cell to `()`. A
+    /// moved-from (`()`) cell is a no-op. `ty` is the declared
+    /// type, used by the SSA backend to decide eligibility.
+    DropValue {
+        place: Operand,
+        ty: IrType,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -340,9 +361,59 @@ pub struct IrFunction {
 pub type StructTable = Vec<(String, Vec<(String, IrType)>)>;
 /// (enum name, variants) table.
 pub type EnumTable = Vec<(String, Vec<(String, Option<IrType>)>)>;
-/// ((type name, method name), mangled function name) table. Trait
-/// default methods use type name `"*"` as the fallback key.
-pub type MethodTable = Vec<((String, String), String)>;
+/// ((type name, method name), mangled function name, non-receiver
+/// parameter types) table. Overloaded methods appear once per
+/// signature; dispatch picks by argument types. Trait default
+/// methods use type name `"*"` as the fallback key.
+pub type MethodTable = Vec<((String, String), String, Vec<IrType>)>;
+
+/// Score an argument type against a parameter type for overload
+/// resolution: exact 3, coercible (sized int, &str, auto-ref) 2,
+/// generic/unknown parameter 1, mismatch 0.
+pub fn overload_score(arg: &IrType, param: &IrType) -> i64 {
+    if arg == param {
+        return 3;
+    }
+    match (arg, param) {
+        (IrType::I64, IrType::Named(n))
+            if matches!(
+                n.as_str(),
+                "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize"
+            ) =>
+        {
+            2
+        }
+        (IrType::Str, IrType::Ref(inner, _)) if **inner == IrType::Str => 2,
+        (IrType::Named(n), IrType::Ref(inner, _)) if matches!(&**inner, IrType::Named(m) if m == n) => {
+            2
+        }
+        (IrType::Ref(a, _), IrType::Ref(b, _)) => overload_score(a, b),
+        (IrType::Ref(a, _), b) => overload_score(a, b).min(2),
+        (_, IrType::Unknown) => 1,
+        (_, IrType::Named(n)) if n.len() == 1 && n.chars().all(|c| c.is_ascii_uppercase()) => 1,
+        _ => 0,
+    }
+}
+
+/// Pick the best overload candidate for `args` (parameter types per
+/// candidate); arity must match. First candidate wins ties.
+pub fn pick_overload<'a, T>(candidates: &[(&'a T, &[IrType])], args: &[IrType]) -> Option<&'a T> {
+    let mut best: Option<(&T, i64)> = None;
+    for (cand, params) in candidates {
+        if params.len() != args.len() {
+            continue;
+        }
+        let score: i64 = args
+            .iter()
+            .zip(params.iter())
+            .map(|(a, p)| overload_score(a, p))
+            .sum();
+        if best.map(|(_, bs)| score > bs).unwrap_or(true) {
+            best = Some((cand, score));
+        }
+    }
+    best.map(|(cand, _)| cand)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct IrModule {
@@ -533,6 +604,9 @@ fn pretty_kind(kind: &InstrKind) -> String {
             format!("tuple_elem {}.{index}", value.show())
         }
         InstrKind::NormalizeTry(value) => format!("normalize_try {}", value.show()),
+        InstrKind::DropValue { place, ty } => {
+            format!("drop_value {} : {}", place.show(), ty.name())
+        }
     }
 }
 
@@ -557,12 +631,21 @@ fn pretty_term(term: &Terminator) -> String {
 // Lowering
 // ---------------------------------------------------------------------
 
+type StructFields = Vec<(String, Vec<(String, Type)>)>;
+type EnumVariants = Vec<(String, Vec<(String, Option<Type>)>)>;
+
 struct ModuleInfo {
     fn_names: HashSet<String>,
     async_fns: HashSet<String>,
     /// (type, method) -> mangled name; last impl wins, as in interp.
-    methods: HashMap<(String, String), String>,
+    methods: MethodTable,
     enum_variants: Vec<(String, Vec<String>)>,
+    structs: StructFields,
+    /// Types with an `impl Drop` (trait_name == "Drop").
+    drop_types: Vec<String>,
+    /// Free-function parameter types, for move clearing at calls.
+    fn_params: HashMap<String, Vec<IrType>>,
+    enums: EnumVariants,
     const_names: HashSet<String>,
 }
 
@@ -571,6 +654,70 @@ struct LowerCtx {
     closures: Vec<IrFunction>,
     next_closure: usize,
     errors: Vec<Diag>,
+    /// Program mentions panic/catch_unwind: only then are
+    /// defer/drop cleanups registered on the dynamic unwind
+    /// stack (otherwise SSA eligibility is unchanged).
+    uses_panic: bool,
+}
+
+/// Does any function body mention panic/catch_unwind?
+fn prog_uses_panic(prog: &Program) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::MacroCall(name, _) => name == "panic",
+            Expr::Call(callee, args) => {
+                if let Expr::Name(name) = &**callee {
+                    if name == "panic" || name == "catch_unwind" {
+                        return true;
+                    }
+                }
+                expr(callee) || args.iter().any(expr)
+            }
+            Expr::Method(recv, _, args) => expr(recv) || args.iter().any(expr),
+            Expr::Field(recv, _)
+            | Expr::Unary(_, recv)
+            | Expr::Ref(recv, _)
+            | Expr::Cast(_, recv)
+            | Expr::Try(recv)
+            | Expr::ArrayRepeat(recv, _) => expr(recv),
+            Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Range(a, b, _) => expr(a) || expr(b),
+            Expr::StructLit(_, fields) => fields.iter().any(|(_, v)| expr(v)),
+            Expr::ArrayLit(items) | Expr::TupleLit(items) => items.iter().any(expr),
+            Expr::If { cond, then, els } => {
+                expr(cond) || stmts(then) || els.as_ref().map(|b| stmts(b)).unwrap_or(false)
+            }
+            Expr::While { cond, body } => expr(cond) || stmts(body),
+            Expr::For { iter, body, .. } => expr(iter) || stmts(body),
+            Expr::Match { scrut, arms } => {
+                expr(scrut)
+                    || arms.iter().any(|(_, guard, body)| {
+                        guard.as_ref().map(expr).unwrap_or(false) || stmts(body)
+                    })
+            }
+            Expr::Block(body) | Expr::Unsafe(body) => stmts(body),
+            Expr::Closure { body, .. } => stmts(body),
+            _ => false,
+        }
+    }
+    fn stmts(body: &[Stmt]) -> bool {
+        body.iter().any(|stmt| match stmt {
+            Stmt::Let {
+                init, else_block, ..
+            } => {
+                init.as_ref().map(expr).unwrap_or(false)
+                    || else_block.as_ref().map(|b| stmts(b)).unwrap_or(false)
+            }
+            Stmt::Assign { target, value, .. } => expr(target) || expr(value),
+            Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
+            Stmt::Return(value, _) => value.as_ref().map(expr).unwrap_or(false),
+            Stmt::Block(body) => stmts(body),
+            Stmt::Break | Stmt::Continue => false,
+        })
+    }
+    let in_fn = |f: &FnDecl| f.body.as_ref().map(|b| stmts(b)).unwrap_or(false);
+    prog.fns.iter().any(in_fn)
+        || prog.impls.iter().any(|im| im.methods.iter().any(in_fn))
+        || prog.traits.iter().any(|tr| tr.methods.iter().any(in_fn))
 }
 
 impl LowerCtx {
@@ -908,87 +1055,6 @@ const IR_BUILTINS: &[&str] = &[
     "select4",
 ];
 
-fn type_is_dyn(ty: &Type) -> bool {
-    match ty {
-        Type::Dyn(_) => true,
-        Type::Named(_, args) => args.iter().any(type_is_dyn),
-        Type::Ref(inner, _) | Type::Slice(inner, _) | Type::Array(inner, _) => type_is_dyn(inner),
-        Type::Tuple(elems) => elems.iter().any(type_is_dyn),
-        Type::Fn(params, ret) => params.iter().any(type_is_dyn) || type_is_dyn(ret),
-        Type::Ptr(inner, _) => type_is_dyn(inner),
-        Type::Unit | Type::Unknown => false,
-    }
-}
-
-fn expr_uses_dyn(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call(callee, args) => expr_uses_dyn(callee) || args.iter().any(expr_uses_dyn),
-        Expr::Method(recv, _, args) => expr_uses_dyn(recv) || args.iter().any(expr_uses_dyn),
-        Expr::Field(base, _) | Expr::Unary(_, base) | Expr::Ref(base, _) | Expr::Try(base) => {
-            expr_uses_dyn(base)
-        }
-        Expr::Index(base, index) | Expr::Binary(_, base, index) | Expr::Range(base, index, _) => {
-            expr_uses_dyn(base) || expr_uses_dyn(index)
-        }
-        Expr::StructLit(_, fields) => fields.iter().any(|(_, v)| expr_uses_dyn(v)),
-        Expr::ArrayLit(elems) | Expr::TupleLit(elems) => elems.iter().any(expr_uses_dyn),
-        Expr::ArrayRepeat(value, _) => expr_uses_dyn(value),
-        Expr::If { cond, then, els } => {
-            expr_uses_dyn(cond)
-                || stmts_use_dyn(then)
-                || els.as_deref().map(stmts_use_dyn).unwrap_or(false)
-        }
-        Expr::While { cond, body } => expr_uses_dyn(cond) || stmts_use_dyn(body),
-        Expr::For { iter, body, .. } => expr_uses_dyn(iter) || stmts_use_dyn(body),
-        Expr::Match { scrut, arms } => {
-            expr_uses_dyn(scrut)
-                || arms.iter().any(|(_, guard, body)| {
-                    guard.as_ref().map(expr_uses_dyn).unwrap_or(false) || stmts_use_dyn(body)
-                })
-        }
-        Expr::Block(inner) | Expr::Unsafe(inner) => stmts_use_dyn(inner),
-        Expr::Closure { params, ret, body } => {
-            params.iter().any(|p| type_is_dyn(&p.ty)) || type_is_dyn(ret) || stmts_use_dyn(body)
-        }
-        Expr::Cast(ty, inner) => type_is_dyn(ty) || expr_uses_dyn(inner),
-        _ => false,
-    }
-}
-
-fn stmts_use_dyn(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Let {
-            ty,
-            init,
-            else_block,
-            ..
-        } => {
-            ty.as_ref().map(type_is_dyn).unwrap_or(false)
-                || init.as_ref().map(expr_uses_dyn).unwrap_or(false)
-                || else_block.as_deref().map(stmts_use_dyn).unwrap_or(false)
-        }
-        Stmt::Assign { target, value, .. } => expr_uses_dyn(target) || expr_uses_dyn(value),
-        Stmt::Expr(expr) | Stmt::Defer(expr) => expr_uses_dyn(expr),
-        Stmt::Return(value, _) => value.as_ref().map(expr_uses_dyn).unwrap_or(false),
-        Stmt::Block(inner) => stmts_use_dyn(inner),
-        Stmt::Break | Stmt::Continue => false,
-    })
-}
-
-fn prog_uses_dyn(prog: &Program) -> bool {
-    let fn_uses = |f: &FnDecl| {
-        f.params.iter().any(|p| type_is_dyn(&p.ty))
-            || type_is_dyn(&f.ret)
-            || f.body.as_deref().map(stmts_use_dyn).unwrap_or(false)
-    };
-    prog.fns.iter().any(fn_uses)
-        || prog.impls.iter().any(|im| im.methods.iter().any(fn_uses))
-        || prog
-            .structs
-            .iter()
-            .any(|st| st.fields.iter().any(|(_, ty)| type_is_dyn(ty)))
-}
-
 /// Lower a checked program to IR. Unsupported shapes produce
 /// diagnostics, never panics.
 pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
@@ -1000,7 +1066,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             .filter(|f| f.is_async)
             .map(|f| f.name.clone())
             .collect(),
-        methods: HashMap::new(),
+        methods: Vec::new(),
         enum_variants: prog
             .enums
             .iter()
@@ -1012,26 +1078,79 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             })
             .collect(),
         const_names: prog.consts.iter().map(|(n, _, _)| n.clone()).collect(),
+        structs: prog
+            .structs
+            .iter()
+            .map(|st| (st.name.clone(), st.fields.clone()))
+            .collect(),
+        enums: prog
+            .enums
+            .iter()
+            .map(|e| (e.name.clone(), e.variants.clone()))
+            .collect(),
+        drop_types: prog
+            .impls
+            .iter()
+            .filter(|im| im.trait_name.as_deref() == Some("Drop"))
+            .map(|im| im.type_name.clone())
+            .collect(),
+        fn_params: prog
+            .fns
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    f.params.iter().map(|p| IrType::from_ast(&p.ty)).collect(),
+                )
+            })
+            .collect(),
     };
-    let mut method_decls: Vec<(String, String, &FnDecl)> = Vec::new();
+    // Overloads: every impl method is kept; duplicates of the
+    // same (type, name) get a signature-mangled function name and
+    // dispatch resolves by argument types (assembly oracle).
+    let mut raw_methods: Vec<(String, String, &FnDecl)> = Vec::new();
     for im in &prog.impls {
         for m in &im.methods {
-            let mangled = format!("{}::{}", im.type_name, m.name);
-            info.methods
-                .insert((im.type_name.clone(), m.name.clone()), mangled);
-            method_decls.push((im.type_name.clone(), m.name.clone(), m));
+            raw_methods.push((im.type_name.clone(), m.name.clone(), m));
         }
     }
     for tr in &prog.traits {
         for m in &tr.methods {
-            if m.body.is_some() {
-                let mangled = format!("*::{}", m.name);
-                info.methods
-                    .entry(("*".to_string(), m.name.clone()))
-                    .or_insert(mangled);
-                method_decls.push(("*".to_string(), m.name.clone(), m));
+            if m.body.is_some() && !raw_methods.iter().any(|(t, n, _)| t == "*" && n == &m.name) {
+                raw_methods.push(("*".to_string(), m.name.clone(), m));
             }
         }
+    }
+    let mut method_decls: Vec<(String, String, String, &FnDecl)> = Vec::new();
+    for (type_name, method_name, decl) in &raw_methods {
+        let dup = raw_methods
+            .iter()
+            .filter(|(t, n, _)| t == type_name && n == method_name)
+            .count()
+            > 1;
+        let params: Vec<IrType> = decl
+            .params
+            .iter()
+            .filter(|p| !p.is_self)
+            .map(|p| IrType::from_ast(&p.ty))
+            .collect();
+        let mangled = if dup {
+            let sig: Vec<String> = decl
+                .params
+                .iter()
+                .filter(|p| !p.is_self)
+                .map(|p| p.ty.name())
+                .collect();
+            format!("{type_name}::{method_name}({})", sig.join(","))
+        } else {
+            format!("{type_name}::{method_name}")
+        };
+        info.methods.push((
+            (type_name.clone(), method_name.clone()),
+            mangled.clone(),
+            params,
+        ));
+        method_decls.push((type_name.clone(), method_name.clone(), mangled, decl));
     }
 
     let mut ctx = LowerCtx {
@@ -1039,6 +1158,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         closures: Vec::new(),
         next_closure: 0,
         errors: Vec::new(),
+        uses_panic: prog_uses_panic(prog),
     };
     let mut module = IrModule {
         structs: prog
@@ -1070,13 +1190,11 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         ..IrModule::default()
     };
 
-    // Dyn dispatch has no IR value/coercion model yet (Phase 3);
-    // diagnose rather than trap at runtime.
-    if prog_uses_dyn(prog) {
-        ctx.error(
-            "dyn dispatch is outside the IR subset (no dyn value/coercion model)".to_string(),
-        );
-    }
+    // Dyn dispatch: a `&dyn Trait` value is the reference cell of
+    // the concrete receiver (no coercion wrapper in the value
+    // model); CallMethod dispatches on the receiver's tagged
+    // struct type, which is exactly the vtable choice. The SSA
+    // backend still rejects `dyn` types and falls back to C.
     for (name, ty, value) in &prog.consts {
         let init_name = format!("const${name}");
         let body = vec![Stmt::Return(Some(value.clone()), 0)];
@@ -1115,27 +1233,26 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
                 );
                 module.functions.push(func);
             }
-            None => ctx.error(format!(
-                "function `{}` has no body (extern/FFI is outside the IR subset)",
-                f.name
-            )),
+            None => {
+                // `decl fn later(...);` forward declaration with a
+                // definition later in the program: the definition
+                // is the function; the decl contributes nothing.
+                // A decl with no definition anywhere is extern/FFI.
+                if !prog
+                    .fns
+                    .iter()
+                    .any(|g| g.name == f.name && g.body.is_some())
+                {
+                    ctx.error(format!(
+                        "function `{}` has no body (extern/FFI is outside the IR subset)",
+                        f.name
+                    ));
+                }
+            }
         }
     }
-    for (type_name, method_name, decl) in &method_decls {
-        let mangled = format!("{type_name}::{method_name}");
-        // Skip impls shadowed by a later impl of the same method,
-        // mirroring the interpreter's last-wins method table. The
-        // surviving declaration is the last one in source order.
-        let shadowed = match method_decls
-            .iter()
-            .rposition(|(t, m, _)| t == type_name && m == method_name)
-        {
-            Some(last) => !std::ptr::eq(*decl, method_decls[last].2),
-            None => false,
-        };
-        if shadowed {
-            continue;
-        }
+    for (_type_name, _method_name, mangled, decl) in &method_decls {
+        let mangled = mangled.clone();
         match &decl.body {
             Some(body) => {
                 let params: Vec<(String, IrType)> = decl
@@ -1175,13 +1292,10 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             )),
         }
     }
-    module.methods = ctx
-        .info
+    module.methods = ctx.info.methods.clone();
+    module
         .methods
-        .iter()
-        .map(|(key, mangled)| (key.clone(), mangled.clone()))
-        .collect();
-    module.methods.sort();
+        .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     module.functions.append(&mut ctx.closures);
 
     if ctx.errors.is_empty() {
@@ -1189,6 +1303,17 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
     } else {
         Err(ctx.errors)
     }
+}
+
+/// One registered scope-exit cleanup, in registration order:
+/// `defer` expressions and owned-value drops interleave exactly
+/// as registered (assembly oracle).
+#[derive(Clone)]
+enum Cleanup {
+    /// Deferred expression plus its panic-unwind token local
+    /// (registration on the dynamic cleanup stack).
+    Defer(Expr, Option<LocalId>),
+    Drop(LocalId, IrType, Option<LocalId>),
 }
 
 struct LoopCtx {
@@ -1208,10 +1333,13 @@ struct FnLower {
     cur: BlockId,
     cur_open: bool,
     scopes: Vec<HashMap<String, LocalId>>,
-    defer_scopes: Vec<Vec<Expr>>,
+    cleanup_scopes: Vec<Vec<Cleanup>>,
     loops: Vec<LoopCtx>,
     capture_locals: Vec<LocalId>,
     arg_locals: Vec<LocalId>,
+    /// Declared AST type per named slot (generic arguments that
+    /// IrType erases, e.g. Option<Guard> payload droppability).
+    slot_ast_ty: HashMap<LocalId, Type>,
     /// Slot locals that alias a reference argument's pointee cell
     /// directly (reference parameters, `&self`): reading such a
     /// name yields the reference itself (the slot operand), not a
@@ -1237,10 +1365,11 @@ fn lower_fn(
         cur: 0,
         cur_open: false,
         scopes: vec![HashMap::new()],
-        defer_scopes: Vec::new(),
+        cleanup_scopes: Vec::new(),
         loops: Vec::new(),
         capture_locals: Vec::new(),
         arg_locals: Vec::new(),
+        slot_ast_ty: HashMap::new(),
         ref_slots: HashSet::new(),
     };
     let entry = fl.new_block("entry");
@@ -1252,6 +1381,7 @@ fn lower_fn(
         fl.capture_locals.push(local);
         fl.declare(capture, local);
     }
+    let mut param_slots: Vec<(LocalId, IrType)> = Vec::new();
     // Parameters: caller fills arg locals; prologue allocs a slot
     // cell per parameter and stores the argument into it, so reads,
     // assignment and `&param` behave like any other variable.
@@ -1285,23 +1415,36 @@ fn lower_fn(
                 ty: IrType::Ref(Box::new(param_ty.clone()), true),
                 kind: InstrKind::Copy(cell),
             });
+            let arg_value = fl.coerce_sized(Operand::Local(arg), param_ty);
             fl.emit(Instr {
                 dest: None,
                 ty: IrType::Unit,
                 kind: InstrKind::Store {
                     place: Operand::Local(slot),
-                    value: Operand::Local(arg),
+                    value: arg_value,
                     through_ref: false,
                 },
             });
         }
         fl.declare(param_name, slot);
+        param_slots.push((slot, param_ty.clone()));
     }
     fl.enter_block_scope();
+    for (slot, ty) in &param_slots {
+        // Borrowed slots (reference params, `&self`) alias the
+        // caller's pointee cell: dropping one at scope exit
+        // would drop and clear the borrowed value itself.
+        if !fl.ref_slots.contains(slot) {
+            fl.register_drop(ctx, *slot, ty);
+        }
+    }
     fl.lower_stmts(ctx, body);
     fl.exit_block_scope(ctx);
     if fl.cur_open {
-        fl.terminate(Terminator::Return(None));
+        // Fallthrough in a non-unit fn yields the zero value of
+        // the return type (zero-initialised sret buffer).
+        let zero = fl.zero_operand(ctx, &ret.clone(), 0);
+        fl.terminate(Terminator::Return(zero));
     }
     IrFunction {
         name: fl.name.clone(),
@@ -1385,14 +1528,14 @@ impl FnLower {
     /// Block scope: names plus a defer frame (mirrors `exec_block`).
     fn enter_block_scope(&mut self) {
         self.scopes.push(HashMap::new());
-        self.defer_scopes.push(Vec::new());
+        self.cleanup_scopes.push(Vec::new());
     }
 
     fn exit_block_scope(&mut self, ctx: &mut LowerCtx) {
         if self.cur_open {
-            self.emit_defers(ctx, self.defer_scopes.len().saturating_sub(1));
+            self.emit_cleanups(ctx, self.cleanup_scopes.len().saturating_sub(1));
         }
-        self.defer_scopes.pop();
+        self.cleanup_scopes.pop();
         self.scopes.pop();
     }
 
@@ -1406,18 +1549,327 @@ impl FnLower {
         self.scopes.pop();
     }
 
-    /// Emit deferred expressions for defer scopes at depth >=
-    /// `from_depth`, innermost first, each frame in reverse order.
-    /// The frames stay registered; callers pop them. Emitting on
-    /// several exit edges duplicates the code per edge, which is
-    /// exactly the CFG shape of defer.
-    fn emit_defers(&mut self, ctx: &mut LowerCtx, from_depth: usize) {
-        let frames: Vec<Vec<Expr>> = self.defer_scopes.iter().skip(from_depth).cloned().collect();
+    /// Emit cleanups (defers + drops) for scopes at depth >=
+    /// `from_depth`, innermost first, each frame in reverse
+    /// registration order. The frames stay registered; callers
+    /// pop them. Emitting on several exit edges duplicates the
+    /// code per edge, which is exactly the CFG shape of defer.
+    fn emit_cleanups(&mut self, ctx: &mut LowerCtx, from_depth: usize) {
+        let frames: Vec<Vec<Cleanup>> = self
+            .cleanup_scopes
+            .iter()
+            .skip(from_depth)
+            .cloned()
+            .collect();
         for frame in frames.iter().rev() {
-            for expr in frame.iter().rev() {
-                self.lower_expr(ctx, expr);
+            for cleanup in frame.iter().rev() {
+                match cleanup {
+                    Cleanup::Defer(expr, token) => {
+                        if let Some(token) = token {
+                            self.emit_cleanup_pop(*token);
+                        }
+                        self.lower_expr(ctx, expr);
+                    }
+                    Cleanup::Drop(slot, ty, token) => {
+                        if let Some(token) = token {
+                            self.emit_cleanup_pop(*token);
+                        }
+                        self.emit(Instr {
+                            dest: None,
+                            ty: IrType::Unit,
+                            kind: InstrKind::DropValue {
+                                place: Operand::Local(*slot),
+                                ty: ty.clone(),
+                            },
+                        });
+                    }
+                }
             }
         }
+    }
+
+    /// Is a value of this declared type owned/droppable?
+    fn droppable(&self, ctx: &LowerCtx, ty: &IrType) -> bool {
+        self.droppable_depth(ctx, ty, 0)
+    }
+
+    fn droppable_depth(&self, ctx: &LowerCtx, ty: &IrType, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty {
+            IrType::Named(name) => {
+                if ctx.info.drop_types.contains(name)
+                    || matches!(name.as_str(), "Vec" | "String" | "Map" | "Box")
+                {
+                    return true;
+                }
+                if let Some((_, fields)) = ctx.info.structs.iter().find(|(n, _)| n == name) {
+                    return fields.iter().any(|(_, fty)| {
+                        self.droppable_depth(ctx, &IrType::from_ast(fty), depth + 1)
+                    });
+                }
+                if let Some((_, variants)) = ctx.info.enums.iter().find(|(n, _)| n == name) {
+                    return variants.iter().any(|(_, payload)| {
+                        payload.as_ref().is_some_and(|pty| {
+                            self.droppable_depth(ctx, &IrType::from_ast(pty), depth + 1)
+                        })
+                    });
+                }
+                false
+            }
+            IrType::Str => true,
+            IrType::Array(elem, _) => self.droppable_depth(ctx, elem, depth + 1),
+            IrType::Tuple(elems) => elems
+                .iter()
+                .any(|e| self.droppable_depth(ctx, e, depth + 1)),
+            _ => false,
+        }
+    }
+
+    fn droppable_ast(&self, ctx: &LowerCtx, ty: &Type, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty {
+            Type::Named(name, args) => {
+                if ctx.info.drop_types.contains(name)
+                    || matches!(name.as_str(), "Vec" | "String" | "Map" | "Box")
+                {
+                    return true;
+                }
+                if args.iter().any(|a| self.droppable_ast(ctx, a, depth + 1)) {
+                    return true;
+                }
+                if let Some((_, fields)) = ctx.info.structs.iter().find(|(n, _)| n == name) {
+                    return fields
+                        .iter()
+                        .any(|(_, fty)| self.droppable_ast(ctx, fty, depth + 1));
+                }
+                if let Some((_, variants)) = ctx.info.enums.iter().find(|(n, _)| n == name) {
+                    return variants.iter().any(|(_, payload)| {
+                        payload
+                            .as_ref()
+                            .is_some_and(|pty| self.droppable_ast(ctx, pty, depth + 1))
+                    });
+                }
+                false
+            }
+            Type::Array(elem, _) => self.droppable_ast(ctx, elem, depth + 1),
+            Type::Tuple(elems) => elems.iter().any(|e| self.droppable_ast(ctx, e, depth + 1)),
+            _ => false,
+        }
+    }
+
+    fn register_drop(&mut self, ctx: &LowerCtx, slot: LocalId, ty: &IrType) {
+        self.register_drop_ast(ctx, slot, ty, None);
+    }
+
+    fn register_drop_ast(
+        &mut self,
+        ctx: &LowerCtx,
+        slot: LocalId,
+        ty: &IrType,
+        ast_ty: Option<&Type>,
+    ) {
+        if self.droppable(ctx, ty) || ast_ty.is_some_and(|t| self.droppable_ast(ctx, t, 0)) {
+            // Dynamic cleanup-stack registration so a panic
+            // unwinds this drop; popped on the normal exit edge.
+            // Only when the program can panic at all.
+            let token = if ctx.uses_panic {
+                match self.emit_dest(
+                    InstrKind::CallBuiltin {
+                        name: format!("cleanup_push_drop:{}", ty.name()),
+                        args: vec![Operand::Local(slot)],
+                    },
+                    IrType::I64,
+                ) {
+                    Operand::Local(id) => Some(id),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(frame) = self.cleanup_scopes.last_mut() {
+                frame.push(Cleanup::Drop(slot, ty.clone(), token));
+            }
+        }
+    }
+
+    fn emit_cleanup_pop(&mut self, token: LocalId) {
+        self.emit(Instr {
+            dest: None,
+            ty: IrType::Unit,
+            kind: InstrKind::CallBuiltin {
+                name: "cleanup_pop".to_string(),
+                args: vec![Operand::Local(token)],
+            },
+        });
+    }
+
+    /// Slot of a droppable named variable being moved out of.
+    fn move_source_slot(&self, ctx: &LowerCtx, expr: &Expr) -> Option<LocalId> {
+        if let Expr::Name(name) = expr {
+            if let Some(slot) = self.lookup(name) {
+                // A borrowed slot aliases the caller's pointee:
+                // moving out of it must not clear that cell.
+                if self.ref_slots.contains(&slot) {
+                    return None;
+                }
+                let ty = self.locals[slot as usize].1.clone();
+                if self.droppable(ctx, &ty) {
+                    return Some(slot);
+                }
+            }
+        }
+        None
+    }
+
+    /// Mark a moved-from slot empty so its scope-exit drop and
+    /// any later drop are no-ops.
+    fn clear_slot(&mut self, slot: LocalId) {
+        self.emit(Instr {
+            dest: None,
+            ty: IrType::Unit,
+            kind: InstrKind::Store {
+                place: Operand::Local(slot),
+                value: Operand::unit(),
+                through_ref: false,
+            },
+        });
+    }
+
+    fn clear_move(&mut self, ctx: &LowerCtx, expr: &Expr) {
+        if let Some(slot) = self.move_source_slot(ctx, expr) {
+            self.clear_slot(slot);
+        }
+    }
+
+    /// Clear droppable named arguments passed by value to a
+    /// callee whose parameter types are known (ownership moves
+    /// into the callee, which drops them).
+    fn clear_call_args(&mut self, ctx: &LowerCtx, args: &[Expr], param_tys: Option<&[IrType]>) {
+        for (i, arg) in args.iter().enumerate() {
+            let moves = match param_tys {
+                Some(params) => params.get(i).is_some_and(|ty| self.droppable(ctx, ty)),
+                None => true,
+            };
+            if moves {
+                self.clear_move(ctx, arg);
+            }
+        }
+    }
+
+    /// Truncate to a sized-integer type at a typed boundary
+    /// (let/assign/param/return/field), as the assembly does.
+    fn coerce_sized(&mut self, value: Operand, ty: &IrType) -> Operand {
+        if let IrType::Named(name) = ty {
+            if crate::interp::truncate_sized(name, 0).is_some() {
+                return self.emit_dest(
+                    InstrKind::Cast {
+                        ty: ty.clone(),
+                        arg: value,
+                    },
+                    ty.clone(),
+                );
+            }
+        }
+        value
+    }
+
+    /// Zero value operand for fallthrough/bare returns.
+    fn zero_operand(&mut self, ctx: &mut LowerCtx, ty: &IrType, depth: usize) -> Option<Operand> {
+        if depth > 32 {
+            return None;
+        }
+        Some(match ty {
+            IrType::I64 => Operand::Const(IrConst::Int(0)),
+            IrType::F64 => Operand::Const(IrConst::Float(0.0)),
+            IrType::Bool => Operand::Const(IrConst::Bool(false)),
+            IrType::Char => Operand::Const(IrConst::Char('\0')),
+            IrType::Str => Operand::Const(IrConst::Str(Vec::new())),
+            IrType::Ptr(..) => Operand::Const(IrConst::Int(0)),
+            IrType::Named(name) => {
+                if crate::interp::truncate_sized(name, 0).is_some() {
+                    Operand::Const(IrConst::Int(0))
+                } else if let Some((_, fields)) =
+                    ctx.info.structs.iter().find(|(n, _)| n == name).cloned()
+                {
+                    let mut lowered = Vec::new();
+                    for (fname, fty) in &fields {
+                        let ir_ty = IrType::from_ast(fty);
+                        let operand = self
+                            .zero_operand(ctx, &ir_ty, depth + 1)
+                            .unwrap_or_else(Operand::unit);
+                        lowered.push((fname.clone(), operand));
+                    }
+                    self.emit_dest(
+                        InstrKind::MakeStruct {
+                            name: name.clone(),
+                            fields: lowered,
+                        },
+                        ty.clone(),
+                    )
+                } else if let Some((_, variants)) =
+                    ctx.info.enums.iter().find(|(n, _)| n == name).cloned()
+                {
+                    let (variant, payload) = variants.first()?;
+                    let payload = match payload {
+                        Some(pty) => {
+                            let ir_ty = IrType::from_ast(pty);
+                            self.zero_operand(ctx, &ir_ty, depth + 1)
+                        }
+                        None => None,
+                    };
+                    self.emit_dest(
+                        InstrKind::MakeEnum {
+                            enum_name: name.clone(),
+                            variant: variant.clone(),
+                            payload,
+                        },
+                        ty.clone(),
+                    )
+                } else {
+                    return None;
+                }
+            }
+            IrType::Array(inner, len) => {
+                let value = self.zero_operand(ctx, inner, depth + 1)?;
+                self.emit_dest(
+                    InstrKind::ArrayRepeat {
+                        value,
+                        count: len.unwrap_or(0).max(0),
+                    },
+                    ty.clone(),
+                )
+            }
+            IrType::Tuple(elems) => {
+                let mut operands = Vec::new();
+                for elem in elems.clone() {
+                    operands.push(
+                        self.zero_operand(ctx, &elem, depth + 1)
+                            .unwrap_or_else(Operand::unit),
+                    );
+                }
+                self.emit_dest(InstrKind::MakeTuple(operands), ty.clone())
+            }
+            IrType::Ref(inner, _) => {
+                let cell = self.alloc_unit();
+                if let Some(zero) = self.zero_operand(ctx, inner, depth + 1) {
+                    self.emit(Instr {
+                        dest: None,
+                        ty: IrType::Unit,
+                        kind: InstrKind::Store {
+                            place: cell.clone(),
+                            value: zero,
+                            through_ref: false,
+                        },
+                    });
+                }
+                cell
+            }
+            IrType::Unit | IrType::Unknown | IrType::Fn(..) => return None,
+        })
     }
 
     fn lower_stmts(&mut self, ctx: &mut LowerCtx, stmts: &[Stmt]) {
@@ -1432,12 +1884,25 @@ impl FnLower {
                 // `let ... else` blocks are not executed by the AST
                 // interpreter (Phase 1 limit); lowering mirrors it so
                 // the two paths stay comparable. See docs/IR.md.
+                let move_src = init
+                    .as_ref()
+                    .and_then(|expr| self.move_source_slot(ctx, expr));
                 let value = match init {
                     Some(expr) => self.lower_expr(ctx, expr),
                     None => Operand::unit(),
                 };
                 let declared = ty.as_ref().map(IrType::from_ast);
-                self.bind_pattern(ctx, pat, value, declared);
+                let bound = self.bind_pattern(ctx, pat, value, declared, ty.clone());
+                for (slot, slot_ty, slot_ast) in &bound {
+                    if Some(*slot) != move_src {
+                        self.register_drop_ast(ctx, *slot, slot_ty, slot_ast.as_ref());
+                    }
+                }
+                if let Some(src) = move_src {
+                    if !bound.iter().any(|(slot, _, _)| *slot == src) {
+                        self.clear_slot(src);
+                    }
+                }
             }
             Stmt::Assign {
                 target, op, value, ..
@@ -1457,7 +1922,55 @@ impl FnLower {
                         IrType::Unknown,
                     )
                 };
+                let rhs = match target {
+                    Expr::Name(name) => match self.lookup(name) {
+                        Some(slot) => {
+                            let ty = self.locals[slot as usize].1.clone();
+                            self.coerce_sized(rhs, &ty)
+                        }
+                        None => rhs,
+                    },
+                    _ => rhs,
+                };
+                let move_src = if op == "=" {
+                    self.move_source_slot(ctx, value)
+                } else {
+                    None
+                };
                 let (place, through_ref) = self.lower_place(ctx, target);
+                // Overwrite drops the old owned value first.
+                if op == "=" {
+                    let target_ty = match target {
+                        Expr::Name(name) => self
+                            .lookup(name)
+                            .map(|slot| self.locals[slot as usize].1.clone()),
+                        Expr::Field(base, field) => match self.infer_expr_type(base) {
+                            IrType::Named(owner) => Some(owner),
+                            _ => None,
+                        }
+                        .and_then(|owner| {
+                            ctx.info
+                                .structs
+                                .iter()
+                                .find(|(n, _)| *n == owner)
+                                .and_then(|(_, fs)| fs.iter().find(|(n, _)| n == field))
+                                .map(|(_, fty)| IrType::from_ast(fty))
+                        }),
+                        _ => None,
+                    };
+                    if let Some(ty) = target_ty {
+                        if self.droppable(ctx, &ty) {
+                            self.emit(Instr {
+                                dest: None,
+                                ty: IrType::Unit,
+                                kind: InstrKind::DropValue {
+                                    place: place.clone(),
+                                    ty,
+                                },
+                            });
+                        }
+                    }
+                }
                 self.emit(Instr {
                     dest: None,
                     ty: IrType::Unit,
@@ -1467,22 +1980,89 @@ impl FnLower {
                         through_ref,
                     },
                 });
+                if let Some(src) = move_src {
+                    let target_slot = match target {
+                        Expr::Name(name) => self.lookup(name),
+                        _ => None,
+                    };
+                    if Some(src) != target_slot {
+                        self.clear_slot(src);
+                    }
+                }
             }
             Stmt::Expr(expr) => {
                 self.lower_expr(ctx, expr);
             }
             Stmt::Return(value, _) => {
-                let operand = value.as_ref().map(|expr| self.lower_expr(ctx, expr));
-                self.emit_defers(ctx, 0);
+                let move_src = value
+                    .as_ref()
+                    .and_then(|expr| self.move_source_slot(ctx, expr));
+                let operand = match value {
+                    Some(expr) => {
+                        let operand = self.lower_expr(ctx, expr);
+                        Some(self.coerce_sized(operand, &self.ret.clone()))
+                    }
+                    None => self.zero_operand(ctx, &self.ret.clone(), 0),
+                };
+                if let Some(src) = move_src {
+                    self.clear_slot(src);
+                }
+                self.emit_cleanups(ctx, 0);
                 self.terminate(Terminator::Return(operand));
             }
             Stmt::Break => self.lower_loop_exit(ctx, true),
             Stmt::Continue => self.lower_loop_exit(ctx, false),
             Stmt::Defer(expr) => {
-                if let Some(frame) = self.defer_scopes.last_mut() {
-                    frame.push(expr.clone());
-                } else {
+                if self.cleanup_scopes.is_empty() {
                     ctx.error("defer outside a block scope".to_string());
+                } else if !ctx.uses_panic {
+                    if let Some(frame) = self.cleanup_scopes.last_mut() {
+                        frame.push(Cleanup::Defer(expr.clone(), None));
+                    }
+                } else {
+                    // Panic-unwind thunk: the deferred expression
+                    // as a closure over its free variables, so it
+                    // reads current frame values at unwind time.
+                    let body = vec![Stmt::Expr(expr.clone())];
+                    let mut free = Vec::new();
+                    collect_free_stmts(&body, &mut Vec::new(), &mut free);
+                    let mut capture_names: Vec<String> = Vec::new();
+                    let mut capture_operands: Vec<Operand> = Vec::new();
+                    for name in free {
+                        if capture_names.contains(&name) {
+                            continue;
+                        }
+                        if let Some(slot) = self.lookup(&name) {
+                            capture_names.push(name);
+                            capture_operands.push(Operand::Local(slot));
+                        }
+                    }
+                    let thunk = format!("defer${}", ctx.next_closure);
+                    ctx.next_closure += 1;
+                    let func = lower_fn(
+                        ctx,
+                        &thunk,
+                        &[],
+                        &capture_names,
+                        IrType::Unit,
+                        &body,
+                        ReceiverKind::None,
+                    );
+                    ctx.closures.push(func);
+                    let token = self.emit_dest(
+                        InstrKind::CallBuiltin {
+                            name: format!("cleanup_push_defer:{thunk}"),
+                            args: capture_operands,
+                        },
+                        IrType::I64,
+                    );
+                    let token = match token {
+                        Operand::Local(id) => Some(id),
+                        _ => None,
+                    };
+                    if let Some(frame) = self.cleanup_scopes.last_mut() {
+                        frame.push(Cleanup::Defer(expr.clone(), token));
+                    }
                 }
             }
             Stmt::Block(stmts) => {
@@ -1502,7 +2082,7 @@ impl FnLower {
                     loop_ctx.continue_block
                 };
                 let depth = loop_ctx.outer_defer_depth;
-                self.emit_defers(ctx, depth);
+                self.emit_cleanups(ctx, depth);
                 self.terminate(Terminator::Goto(target));
             }
             None => {
@@ -1521,19 +2101,22 @@ impl FnLower {
     /// Bind a pattern to an already-evaluated value operand.
     fn bind_pattern(
         &mut self,
-        _ctx: &mut LowerCtx,
+        ctx: &mut LowerCtx,
         pat: &Pattern,
         value: Operand,
         declared: Option<IrType>,
-    ) {
+        declared_ast: Option<Type>,
+    ) -> Vec<(LocalId, IrType, Option<Type>)> {
+        let mut bound = Vec::new();
         match pat {
             Pattern::Wildcard | Pattern::Literal(_) => {}
             Pattern::Binding(name, _) => {
                 let ty = declared.unwrap_or(IrType::Unknown);
+                let value = self.coerce_sized(value, &ty.clone());
                 let slot = self.new_local(name, ty.clone());
                 let cell = self.emit_dest(
                     InstrKind::Alloc(ty.clone()),
-                    IrType::Ref(Box::new(ty), true),
+                    IrType::Ref(Box::new(ty.clone()), true),
                 );
                 self.emit(Instr {
                     dest: Some(slot),
@@ -1550,11 +2133,63 @@ impl FnLower {
                     },
                 });
                 self.declare(name, slot);
+                if let Some(ast_ty) = &declared_ast {
+                    self.slot_ast_ty.insert(slot, ast_ty.clone());
+                }
+                bound.push((slot, ty, declared_ast.clone()));
             }
-            Pattern::Ctor(_, subs) => {
+            Pattern::Ctor(name, subs) => {
                 let payload = self.emit_dest(InstrKind::EnumPayload(value), IrType::Unknown);
+                // Payload declared type: enum shape payload, or
+                // the generic argument for Option/Result. The
+                // binding slot type is the payload type, never
+                // the scrutinee enum type.
+                let variant = name.rsplit("::").next().unwrap_or(name);
+                let payload_ast: Option<Type> = match &declared_ast {
+                    Some(Type::Named(enum_name, args)) => {
+                        if (enum_name == "Option" && variant == "Some")
+                            || (enum_name == "Result" && variant == "Ok")
+                        {
+                            args.first().cloned()
+                        } else if enum_name == "Result" && variant == "Err" {
+                            args.get(1).cloned()
+                        } else {
+                            ctx.info
+                                .enums
+                                .iter()
+                                .find(|(n, _)| n == enum_name)
+                                .and_then(|(_, variants)| {
+                                    variants
+                                        .iter()
+                                        .find(|(v, _)| v == variant)
+                                        .and_then(|(_, p)| p.clone())
+                                })
+                        }
+                    }
+                    _ => match &declared {
+                        Some(IrType::Named(enum_name)) => ctx
+                            .info
+                            .enums
+                            .iter()
+                            .find(|(n, _)| n == enum_name)
+                            .and_then(|(_, variants)| {
+                                variants
+                                    .iter()
+                                    .find(|(v, _)| v == variant)
+                                    .and_then(|(_, p)| p.clone())
+                            }),
+                        _ => None,
+                    },
+                };
+                let payload_ty = payload_ast.as_ref().map(IrType::from_ast);
                 for sub in subs {
-                    self.bind_pattern(_ctx, sub, payload.clone(), None);
+                    bound.extend(self.bind_pattern(
+                        ctx,
+                        sub,
+                        payload.clone(),
+                        payload_ty.clone(),
+                        payload_ast.clone(),
+                    ));
                 }
             }
             Pattern::Tuple(subs) => {
@@ -1566,10 +2201,19 @@ impl FnLower {
                         },
                         IrType::Unknown,
                     );
-                    self.bind_pattern(_ctx, sub, elem, None);
+                    let sub_ty = match &declared {
+                        Some(IrType::Tuple(elems)) => elems.get(index).cloned(),
+                        _ => None,
+                    };
+                    let sub_ast = match &declared_ast {
+                        Some(Type::Tuple(elems)) => elems.get(index).cloned(),
+                        _ => None,
+                    };
+                    bound.extend(self.bind_pattern(ctx, sub, elem, sub_ty, sub_ast));
                 }
             }
         }
+        bound
     }
 }
 
@@ -1722,20 +2366,41 @@ impl FnLower {
                 let mut lowered = Vec::new();
                 for (field_name, value) in fields {
                     let operand = self.lower_expr(ctx, value);
+                    let operand = match ctx
+                        .info
+                        .structs
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .and_then(|(_, fs)| fs.iter().find(|(n, _)| n == field_name))
+                    {
+                        Some((_, fty)) => {
+                            let ir_ty = IrType::from_ast(fty);
+                            self.coerce_sized(operand, &ir_ty)
+                        }
+                        None => operand,
+                    };
                     lowered.push((field_name.clone(), operand));
                 }
-                self.emit_dest(
+                let result = self.emit_dest(
                     InstrKind::MakeStruct {
                         name: name.clone(),
                         fields: lowered,
                     },
                     IrType::Named(name.clone()),
-                )
+                );
+                for (_, value) in fields {
+                    self.clear_move(ctx, value);
+                }
+                result
             }
             Expr::ArrayLit(elems) => {
                 let operands: Vec<Operand> =
                     elems.iter().map(|e| self.lower_expr(ctx, e)).collect();
-                self.emit_dest(InstrKind::MakeArray(operands), IrType::Unknown)
+                let result = self.emit_dest(InstrKind::MakeArray(operands), IrType::Unknown);
+                for e in elems {
+                    self.clear_move(ctx, e);
+                }
+                result
             }
             Expr::ArrayRepeat(value, count) => {
                 let operand = self.lower_expr(ctx, value);
@@ -1750,7 +2415,11 @@ impl FnLower {
             Expr::TupleLit(elems) => {
                 let operands: Vec<Operand> =
                     elems.iter().map(|e| self.lower_expr(ctx, e)).collect();
-                self.emit_dest(InstrKind::MakeTuple(operands), IrType::Unknown)
+                let result = self.emit_dest(InstrKind::MakeTuple(operands), IrType::Unknown);
+                for e in elems {
+                    self.clear_move(ctx, e);
+                }
+                result
             }
             Expr::Range(start, end, inclusive) => {
                 let start_op = self.lower_expr(ctx, start);
@@ -1937,14 +2606,18 @@ impl FnLower {
         args: &[Expr],
     ) -> Operand {
         let payload = args.first().map(|a| self.lower_expr(ctx, a));
-        self.emit_dest(
+        let result = self.emit_dest(
             InstrKind::MakeEnum {
                 enum_name: enum_name.to_string(),
                 variant: variant.to_string(),
                 payload,
             },
             IrType::Named(enum_name.to_string()),
-        )
+        );
+        if let Some(a) = args.first() {
+            self.clear_move(ctx, a);
+        }
+        result
     }
 
     fn lower_call(&mut self, ctx: &mut LowerCtx, callee: &Expr, args: &[Expr]) -> Operand {
@@ -1970,6 +2643,8 @@ impl FnLower {
                 }
                 if ctx.info.fn_names.contains(name) {
                     let operands = self.lower_args(ctx, args);
+                    let params = ctx.info.fn_params.get(name).cloned();
+                    self.clear_call_args(ctx, args, params.as_deref());
                     if ctx.info.async_fns.contains(name) {
                         return self.emit_dest(
                             InstrKind::CallBuiltin {
@@ -1997,6 +2672,21 @@ impl FnLower {
                         return Operand::unit();
                     }
                     let operands = self.lower_args(ctx, args);
+                    // Ownership-taking builtins move their value arg.
+                    match canon {
+                        "forget" => self.clear_move(ctx, &args[0]),
+                        "vec_push" | "box_init" | "vec_push_ref" => {
+                            if let Some(a) = args.get(1) {
+                                self.clear_move(ctx, a);
+                            }
+                        }
+                        "vec_set" | "map_put" | "map_put_ref" => {
+                            if let Some(a) = args.get(2) {
+                                self.clear_move(ctx, a);
+                            }
+                        }
+                        _ => {}
+                    }
                     return self.emit_dest(
                         InstrKind::CallBuiltin {
                             name: canon.to_string(),
@@ -2038,9 +2728,26 @@ impl FnLower {
                     if is_enum {
                         return self.make_enum_call(ctx, &parts[0], &parts[1], args);
                     }
-                    let key = (parts[0].clone(), parts[1].clone());
-                    if let Some(mangled) = ctx.info.methods.get(&key).cloned() {
+                    let candidates: Vec<(&String, &[IrType])> = ctx
+                        .info
+                        .methods
+                        .iter()
+                        .filter(|((t, m), _, _)| t == &parts[0] && m == &parts[1])
+                        .map(|(_, mangled, params)| (mangled, params.as_slice()))
+                        .collect();
+                    if !candidates.is_empty() {
+                        let arg_tys: Vec<IrType> =
+                            args.iter().map(|a| self.infer_expr_type(a)).collect();
+                        let mangled = pick_overload(&candidates, &arg_tys)
+                            .cloned()
+                            .unwrap_or_else(|| candidates[0].0.clone());
+                        let params: Vec<IrType> = candidates
+                            .iter()
+                            .find(|(m, _)| *m == &mangled)
+                            .map(|(_, ps)| ps.to_vec())
+                            .unwrap_or_default();
                         let operands = self.lower_args(ctx, args);
+                        self.clear_call_args(ctx, args, Some(&params));
                         return self.emit_dest(
                             InstrKind::CallDirect {
                                 func: mangled,
@@ -2064,6 +2771,33 @@ impl FnLower {
                     IrType::Unknown,
                 )
             }
+        }
+    }
+
+    /// Best-effort static type of an argument expression, for
+    /// associated-function overload resolution.
+    fn infer_expr_type(&self, e: &Expr) -> IrType {
+        match e {
+            Expr::Int(_) => IrType::I64,
+            Expr::Bool(_) => IrType::Bool,
+            Expr::Float(_) => IrType::F64,
+            Expr::Char(_) => IrType::Char,
+            Expr::Str(_) => IrType::Str,
+            Expr::StructLit(name, _) => IrType::Named(name.clone()),
+            Expr::Name(name) => self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name))
+                .map(|id| self.locals[*id as usize].1.clone())
+                .map(|ty| match ty {
+                    IrType::Ref(inner, _) => *inner,
+                    other => other,
+                })
+                .unwrap_or(IrType::Unknown),
+            Expr::Ref(inner, _) => IrType::Ref(Box::new(self.infer_expr_type(inner)), true),
+            Expr::Cast(ty, _) => IrType::from_ast(ty),
+            _ => IrType::Unknown,
         }
     }
 
@@ -2159,7 +2893,7 @@ impl FnLower {
         self.loops.push(LoopCtx {
             break_block: exit_block,
             continue_block: cond_block,
-            outer_defer_depth: self.defer_scopes.len(),
+            outer_defer_depth: self.cleanup_scopes.len(),
         });
         self.enter_block_scope();
         self.lower_stmts(ctx, body);
@@ -2210,7 +2944,7 @@ impl FnLower {
         self.loops.push(LoopCtx {
             break_block: exit_block,
             continue_block: step_block,
-            outer_defer_depth: self.defer_scopes.len(),
+            outer_defer_depth: self.cleanup_scopes.len(),
         });
         self.enter_name_scope();
         let item = self.emit_dest(
@@ -2221,7 +2955,13 @@ impl FnLower {
             IrType::Unknown,
         );
         // Fresh cell per iteration, as in the AST interpreter.
-        self.bind_pattern(ctx, &Pattern::Binding(var.to_string(), false), item, None);
+        self.bind_pattern(
+            ctx,
+            &Pattern::Binding(var.to_string(), false),
+            item,
+            None,
+            None,
+        );
         self.enter_block_scope();
         self.lower_stmts(ctx, body);
         self.exit_block_scope(ctx);
@@ -2312,7 +3052,7 @@ impl FnLower {
             InstrKind::NormalizeTry(Operand::Local(value_local)),
             IrType::Unknown,
         );
-        self.emit_defers(ctx, 0);
+        self.emit_cleanups(ctx, 0);
         self.terminate(Terminator::Return(Some(normalised)));
         self.switch_to(passthrough_block);
         self.emit(Instr {
@@ -2331,6 +3071,19 @@ impl FnLower {
         scrut: &Expr,
         arms: &[(Pattern, Option<Expr>, Vec<Stmt>)],
     ) -> Operand {
+        let scrut_move = self.move_source_slot(ctx, scrut);
+        let scrut_ty = match scrut {
+            Expr::Name(name) => self
+                .lookup(name)
+                .map(|slot| self.locals[slot as usize].1.clone()),
+            _ => None,
+        };
+        let scrut_ast_ty = match scrut {
+            Expr::Name(name) => self
+                .lookup(name)
+                .and_then(|slot| self.slot_ast_ty.get(&slot).cloned()),
+            _ => None,
+        };
         let scrut_value = self.lower_expr(ctx, scrut);
         let scrut_local = self.new_local("match_scrut", IrType::Unknown);
         self.emit(Instr {
@@ -2356,7 +3109,14 @@ impl FnLower {
             });
             self.switch_to(arm_block);
             self.enter_name_scope();
-            self.bind_pattern(ctx, pat, Operand::Local(scrut_local), None);
+            self.cleanup_scopes.push(Vec::new());
+            let bound = self.bind_pattern(
+                ctx,
+                pat,
+                Operand::Local(scrut_local),
+                scrut_ty.clone(),
+                scrut_ast_ty.clone(),
+            );
             if let Some(guard_expr) = guard {
                 let guard_value = self.lower_expr(ctx, guard_expr);
                 let body_block = self.new_block("match_guard_ok");
@@ -2367,12 +3127,21 @@ impl FnLower {
                 });
                 self.switch_to(body_block);
             }
+            // Arm taken: scrutinee ownership moves into bindings.
+            if let Some(src) = scrut_move {
+                self.clear_slot(src);
+            }
+            for (slot, slot_ty, slot_ast) in &bound {
+                self.register_drop_ast(ctx, *slot, slot_ty, slot_ast.as_ref());
+            }
             // Arm value: a trailing expression statement, as in the
             // AST interpreter; earlier statements run for effect.
             let mut arm_value = Operand::unit();
+            let mut arm_move: Option<LocalId> = None;
             for (index, stmt) in body.iter().enumerate() {
                 if index + 1 == body.len() {
                     if let Stmt::Expr(expr) = stmt {
+                        arm_move = self.move_source_slot(ctx, expr);
                         arm_value = self.lower_expr(ctx, expr);
                         break;
                     }
@@ -2388,8 +3157,14 @@ impl FnLower {
                     ty: IrType::Unknown,
                     kind: InstrKind::Copy(arm_value),
                 });
+                if let Some(src) = arm_move {
+                    self.clear_slot(src);
+                }
+                let depth = self.cleanup_scopes.len().saturating_sub(1);
+                self.emit_cleanups(ctx, depth);
                 self.terminate(Terminator::Goto(join_block));
             }
+            self.cleanup_scopes.pop();
             self.exit_name_scope();
             self.switch_to(next_block);
         }
@@ -2691,7 +3466,7 @@ pub enum IrValue {
     Bool(bool),
     Float(f64),
     Char(char),
-    Str(String),
+    Str(Vec<u8>),
     Struct(String, Vec<(String, IrCell)>),
     Enum(String, String, Option<Box<IrValue>>),
     Array(Vec<IrCell>),
@@ -2760,7 +3535,7 @@ impl IrValue {
             IrValue::Int(v) => v.to_string(),
             IrValue::Bool(b) => b.to_string(),
             IrValue::Float(v) => format!("{v:.6}"),
-            IrValue::Str(s) => s.clone(),
+            IrValue::Str(s) => String::from_utf8_lossy(s).into_owned(),
             IrValue::Char(c) => c.to_string(),
             IrValue::Ref(cell) => cell.borrow().display(),
             IrValue::Unit => "()".to_string(),
@@ -2799,6 +3574,24 @@ impl IrValue {
             IrValue::Future(_) => "<future>".to_string(),
             IrValue::Task(_) => "<task>".to_string(),
         }
+    }
+}
+
+/// Pseudo type of a runtime value, for overload resolution.
+fn value_ir_type(v: &IrValue) -> IrType {
+    match v {
+        IrValue::Int(_) => IrType::I64,
+        IrValue::Float(_) => IrType::F64,
+        IrValue::Bool(_) => IrType::Bool,
+        IrValue::Char(_) => IrType::Char,
+        IrValue::Str(_) => IrType::Str,
+        IrValue::Struct(n, _) | IrValue::Enum(n, _, _) => IrType::Named(n.clone()),
+        IrValue::Array(_) => IrType::Array(Box::new(IrType::Unknown), None),
+        IrValue::Map(_) => IrType::Named("Map".to_string()),
+        IrValue::Boxed(_) => IrType::Named("Box".to_string()),
+        IrValue::Ref(cell) => IrType::Ref(Box::new(value_ir_type(&cell.borrow().clone())), true),
+        IrValue::Unit => IrType::Unit,
+        _ => IrType::Unknown,
     }
 }
 
@@ -2872,10 +3665,15 @@ pub fn run_module(module: &IrModule) -> RunResult {
         fn_addrs: HashMap::new(),
         vec_data_ids: HashMap::new(),
         vec_data_free: Vec::new(),
+        vec_data_alloc: Vec::new(),
         next_data_id: 1,
         tasks: Vec::new(),
         ready_queue: std::collections::VecDeque::new(),
         detached: Vec::new(),
+        cleanup_stack: Vec::new(),
+        ptr_parents: HashMap::new(),
+        ptr_cells: HashMap::new(),
+        next_cleanup_token: 1,
     };
     for (name, init) in &module.consts {
         match exec.call_named(init, Vec::new(), Vec::new()) {
@@ -2961,10 +3759,27 @@ struct Exec<'m> {
     fn_addrs: HashMap<String, i64>,
     vec_data_ids: HashMap<usize, i64>,
     vec_data_free: Vec<i64>,
+    vec_data_alloc: Vec<i64>,
     next_data_id: i64,
     tasks: Vec<IrTask>,
     ready_queue: std::collections::VecDeque<usize>,
     detached: Vec<usize>,
+    /// Dynamic panic-unwind cleanup stack (defer thunks + drops
+    /// registered at runtime, popped on normal scope exit).
+    cleanup_stack: Vec<(i64, CleanupEntry)>,
+    /// Raw-pointer model: a *mut T value is the Ref cell it
+    /// points at (null is Int 0). Parent registry maps a
+    /// field/element cell address to (sibling cells, index)
+    /// for pointer arithmetic; cell registry maps a fake
+    /// address back to its cell for int->ptr casts.
+    ptr_parents: HashMap<i64, (Vec<IrCell>, usize)>,
+    ptr_cells: HashMap<i64, IrCell>,
+    next_cleanup_token: i64,
+}
+
+enum CleanupEntry {
+    Drop(IrCell),
+    Defer(String, Vec<IrCell>),
 }
 
 struct IrChild {
@@ -3022,9 +3837,30 @@ impl<'m> Exec<'m> {
             return Err("call depth limit exceeded (stack overflow guard)".to_string());
         }
         self.depth += 1;
+        let cleanup_depth = self.cleanup_stack.len();
         let result = self.call_inner(func, args, captures);
         self.depth -= 1;
+        if let Err(msg) = &result {
+            if msg.starts_with("panic(") {
+                // Unwind this frame's cleanups LIFO before the
+                // panic reaches catch_unwind in a caller frame.
+                while self.cleanup_stack.len() > cleanup_depth {
+                    if let Some((_, entry)) = self.cleanup_stack.pop() {
+                        let _ = self.run_cleanup(entry);
+                    }
+                }
+            }
+        }
         result
+    }
+
+    fn run_cleanup(&mut self, entry: CleanupEntry) -> Result<(), String> {
+        match entry {
+            CleanupEntry::Drop(cell) => self.drop_cell(&cell, 0),
+            CleanupEntry::Defer(func, captures) => {
+                self.call_named(&func, Vec::new(), captures).map(|_| ())
+            }
+        }
     }
 
     fn call_inner(
@@ -3084,6 +3920,97 @@ impl<'m> Exec<'m> {
         }
     }
 
+    fn ptr_addr(&mut self, cell: &IrCell) -> i64 {
+        let addr = Rc::as_ptr(cell) as i64;
+        self.ptr_cells.insert(addr, cell.clone());
+        addr
+    }
+
+    fn register_ptr_parent(&mut self, siblings: &[IrCell], index: usize) {
+        if let Some(cell) = siblings.get(index) {
+            let addr = Rc::as_ptr(cell) as i64;
+            self.ptr_parents.insert(addr, (siblings.to_vec(), index));
+            self.ptr_cells.insert(addr, cell.clone());
+        }
+    }
+
+    /// Pointer arithmetic/compare on Ref-cell pointer values.
+    /// Returns None when neither side is a pointer value.
+    fn ptr_binary(
+        &mut self,
+        op: &str,
+        lhs: &IrValue,
+        rhs: &IrValue,
+    ) -> Option<Result<IrValue, String>> {
+        let addr_of = |exec: &mut Self, v: &IrValue| -> Option<i64> {
+            match v {
+                IrValue::Ref(cell) => Some(exec.ptr_addr(cell)),
+                IrValue::Int(0) => Some(0),
+                _ => None,
+            }
+        };
+        match (lhs, rhs) {
+            (IrValue::Ref(cell), IrValue::Int(n)) if op == "+" || op == "-" => {
+                let addr = Rc::as_ptr(cell) as i64;
+                let delta = if op == "+" { *n } else { -*n };
+                match self.ptr_parents.get(&addr).cloned() {
+                    Some((siblings, index)) => {
+                        let next = index as i64 + delta;
+                        if next < 0 || next as usize >= siblings.len() {
+                            Some(Err("pointer arithmetic out of bounds trap".to_string()))
+                        } else {
+                            self.register_ptr_parent(&siblings, next as usize);
+                            Some(Ok(IrValue::Ref(siblings[next as usize].clone())))
+                        }
+                    }
+                    None => Some(Err(
+                        "pointer arithmetic on non-field pointer trap".to_string()
+                    )),
+                }
+            }
+            (IrValue::Ref(a), IrValue::Ref(b)) if op == "-" => {
+                let (aa, bb) = (Rc::as_ptr(a) as i64, Rc::as_ptr(b) as i64);
+                let pa = self.ptr_parents.get(&aa).cloned();
+                let pb = self.ptr_parents.get(&bb).cloned();
+                match (pa, pb) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        Some(Ok(IrValue::Int(ia as i64 - ib as i64)))
+                    }
+                    _ => Some(Ok(IrValue::Int((aa - bb) / 8))),
+                }
+            }
+            _ if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+                && (matches!(lhs, IrValue::Ref(_)) || matches!(rhs, IrValue::Ref(_))) =>
+            {
+                let a = addr_of(self, lhs)?;
+                let b = addr_of(self, rhs)?;
+                // Same-parent field pointers order by field index.
+                let ord = match (
+                    self.ptr_parents.get(&a).cloned(),
+                    self.ptr_parents.get(&b).cloned(),
+                ) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        ia.cmp(&ib)
+                    }
+                    _ => a.cmp(&b),
+                };
+                Some(Ok(IrValue::Bool(match op {
+                    "==" => ord == std::cmp::Ordering::Equal,
+                    "!=" => ord != std::cmp::Ordering::Equal,
+                    "<" => ord == std::cmp::Ordering::Less,
+                    "<=" => ord != std::cmp::Ordering::Greater,
+                    ">" => ord == std::cmp::Ordering::Greater,
+                    _ => ord != std::cmp::Ordering::Less,
+                })))
+            }
+            _ => None,
+        }
+    }
+
     fn operand(&self, slots: &[IrValue], operand: &Operand) -> IrValue {
         match operand {
             Operand::Const(c) => match c {
@@ -3139,16 +4066,19 @@ impl<'m> Exec<'m> {
             InstrKind::Binary { op, lhs, rhs } => {
                 let lhs_value = self.operand(slots, lhs);
                 let rhs_value = self.operand(slots, rhs);
+                if let Some(result) = self.ptr_binary(op, &lhs_value, &rhs_value) {
+                    return result;
+                }
                 match op.as_str() {
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                         let ord = compare(&lhs_value, &rhs_value);
                         Ok(IrValue::Bool(match op.as_str() {
                             "==" => ord == 0,
                             "!=" => ord != 0,
-                            "<" => ord < 0,
-                            "<=" => ord <= 0,
-                            ">" => ord > 0,
-                            _ => ord >= 0,
+                            "<" => ord == -1,
+                            "<=" => ord == -1 || ord == 0,
+                            ">" => ord == 1,
+                            _ => ord == 1 || ord == 0,
                         }))
                     }
                     _ => arith(op, &lhs_value, &rhs_value),
@@ -3175,7 +4105,30 @@ impl<'m> Exec<'m> {
                 }
             }
             InstrKind::Cast { ty, arg } => {
-                let value = deref(&self.operand(slots, arg));
+                let raw = self.operand(slots, arg);
+                // Raw-pointer casts preserve cell identity:
+                // &mut x -> *mut T is the cell, *mut T -> i64 is
+                // its fake address, i64 -> *mut T recovers it.
+                if matches!(ty, IrType::Ptr(..)) {
+                    return Ok(match raw {
+                        IrValue::Ref(cell) => {
+                            self.ptr_addr(&cell);
+                            IrValue::Ref(cell)
+                        }
+                        IrValue::Int(addr) => match self.ptr_cells.get(&addr) {
+                            Some(cell) => IrValue::Ref(cell.clone()),
+                            None => IrValue::Int(addr),
+                        },
+                        other => deref(&other),
+                    });
+                }
+                if let IrValue::Ref(cell) = &raw {
+                    if matches!(ty, IrType::I64) {
+                        let addr = self.ptr_addr(cell);
+                        return Ok(IrValue::Int(addr));
+                    }
+                }
+                let value = deref(&raw);
                 Ok(cast(ty, &value)?)
             }
             InstrKind::CallDirect { func, args } => {
@@ -3280,11 +4233,18 @@ impl<'m> Exec<'m> {
             InstrKind::FieldRef { base, field } => {
                 let base_value = deref(&self.operand(slots, base));
                 match base_value {
-                    IrValue::Struct(_, fields) => fields
-                        .iter()
-                        .find(|(n, _)| n == field)
-                        .map(|(_, cell)| IrValue::Ref(cell.clone()))
-                        .ok_or_else(|| format!("no field `{field}`")),
+                    IrValue::Struct(_, fields) => {
+                        let index = fields.iter().position(|(n, _)| n == field);
+                        match index {
+                            Some(index) => {
+                                let siblings: Vec<IrCell> =
+                                    fields.iter().map(|(_, c)| c.clone()).collect();
+                                self.register_ptr_parent(&siblings, index);
+                                Ok(IrValue::Ref(siblings[index].clone()))
+                            }
+                            None => Err(format!("no field `{field}`")),
+                        }
+                    }
                     IrValue::Tuple(elems) => {
                         let index: usize =
                             field.parse().map_err(|_| "bad tuple lane".to_string())?;
@@ -3304,6 +4264,7 @@ impl<'m> Exec<'m> {
                         if index < 0 || index as usize >= elems.len() {
                             Err(format!("index {index} out of bounds"))
                         } else {
+                            self.register_ptr_parent(&elems, index as usize);
                             Ok(IrValue::Ref(elems[index as usize].clone()))
                         }
                     }
@@ -3322,7 +4283,7 @@ impl<'m> Exec<'m> {
                         }
                     }
                     IrValue::Str(s) => {
-                        let bytes = s.as_bytes();
+                        let bytes = s.as_slice();
                         if index < 0 || index as usize >= bytes.len() {
                             Err(format!("index {index} out of bounds trap"))
                         } else {
@@ -3391,6 +4352,94 @@ impl<'m> Exec<'m> {
                     other => other,
                 })
             }
+            InstrKind::DropValue { place, .. } => {
+                let place = self.operand(slots, place);
+                if let IrValue::Ref(cell) = place {
+                    self.drop_cell(&cell, 0)?;
+                }
+                Ok(IrValue::Unit)
+            }
+        }
+    }
+
+    /// Drop the owned value in `cell`: `Drop` impl first, then
+    /// fields/elements/payload; clear the cell so a second drop
+    /// (moved-from, explicit free, overwrite) is a no-op.
+    fn drop_cell(&mut self, cell: &IrCell, depth: usize) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        let value = cell.borrow().clone();
+        if matches!(value, IrValue::Unit) {
+            return Ok(());
+        }
+        *cell.borrow_mut() = IrValue::Unit;
+        self.drop_value(value, Some(cell), depth)
+    }
+
+    fn drop_value(
+        &mut self,
+        value: IrValue,
+        cell: Option<&IrCell>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        match value {
+            IrValue::Struct(name, fields) => {
+                let has_drop = self
+                    .module
+                    .methods
+                    .iter()
+                    .any(|((t, m), _, _)| t == &name && m == "drop");
+                if has_drop {
+                    if let Some(cell) = cell {
+                        // Restore so `self.field` reads in drop().
+                        *cell.borrow_mut() = IrValue::Struct(name.clone(), fields.clone());
+                        let recv = IrValue::Struct(name.clone(), fields.clone());
+                        let result =
+                            self.call_method("drop", IrValue::Ref(cell.clone()), recv, Vec::new());
+                        *cell.borrow_mut() = IrValue::Unit;
+                        result?;
+                    }
+                }
+                for (_, field_cell) in &fields {
+                    self.drop_cell(field_cell, depth + 1)?;
+                }
+                Ok(())
+            }
+            IrValue::Enum(_, _, Some(payload)) => self.drop_value(*payload, None, depth + 1),
+            IrValue::Enum(_, _, None) => Ok(()),
+            IrValue::Array(elems) => {
+                for elem in &elems {
+                    self.drop_cell(elem, depth + 1)?;
+                }
+                if let Some(cell) = cell {
+                    let key = Rc::as_ptr(cell) as usize;
+                    if let Some(id) = self.vec_data_ids.remove(&key) {
+                        self.vec_data_free.push(id);
+                    }
+                }
+                Ok(())
+            }
+            IrValue::Map(entries) => {
+                for (_, val_cell) in &entries {
+                    self.drop_cell(val_cell, depth + 1)?;
+                }
+                Ok(())
+            }
+            IrValue::Tuple(elems) => {
+                for elem in elems {
+                    self.drop_value(elem, None, depth + 1)?;
+                }
+                Ok(())
+            }
+            IrValue::Task(id) => {
+                self.cancel_task(id);
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -3408,27 +4457,43 @@ impl<'m> Exec<'m> {
             IrValue::Array(_) => "Vec".to_string(),
             IrValue::Map(_) => "Map".to_string(),
             IrValue::Boxed(_) => "Box".to_string(),
+            IrValue::Int(_) => "i64".to_string(),
+            IrValue::Float(_) => "f64".to_string(),
+            IrValue::Bool(_) => "bool".to_string(),
+            IrValue::Char(_) => "char".to_string(),
             _ => String::new(),
         };
-        let mangled = self
-            .module
-            .methods
-            .iter()
-            .find(|((t, m), _)| t == &type_name && m == name)
-            .or_else(|| {
-                self.module
-                    .methods
-                    .iter()
-                    .find(|((t, m), _)| t == "*" && m == name)
-            })
-            .map(|(_, mangled)| mangled.clone());
+        let arg_tys: Vec<IrType> = args.iter().map(value_ir_type).collect();
+        let pick = |want: &str| -> Option<String> {
+            let candidates: Vec<(&String, &[IrType])> = self
+                .module
+                .methods
+                .iter()
+                .filter(|((t, m), _, _)| t == want && m == name)
+                .map(|(_, mangled, params)| (mangled, params.as_slice()))
+                .collect();
+            pick_overload(&candidates, &arg_tys)
+                .cloned()
+                .or_else(|| candidates.first().map(|(mangled, _)| (*mangled).clone()))
+        };
+        let mangled = pick(&type_name).or_else(|| pick("*"));
         if let Some(mangled) = mangled {
             let func = self
                 .module
                 .function(&mangled)
                 .ok_or_else(|| format!("unknown function `{mangled}`"))?;
+            // Dyn / reference receiver: the place cell holds a
+            // reference to the concrete receiver cell; pass that
+            // inner cell so `self.field` aliases the concrete value.
+            let recv_place = match &recv_place {
+                IrValue::Ref(cell) => match &*cell.borrow() {
+                    IrValue::Ref(inner) => IrValue::Ref(inner.clone()),
+                    _ => recv_place.clone(),
+                },
+                _ => recv_place.clone(),
+            };
             let receiver_arg = match func.receiver {
-                ReceiverKind::Ref => Some(recv_place),
+                ReceiverKind::Ref => Some(recv_place.clone()),
                 ReceiverKind::Value => Some(deref(&recv_place)),
                 ReceiverKind::None => None,
             };
@@ -3446,7 +4511,7 @@ impl<'m> Exec<'m> {
                     let text = arg.display();
                     let mut borrowed = cell.borrow_mut();
                     if let IrValue::Str(cur) = &mut *borrowed {
-                        cur.push_str(&text);
+                        cur.extend_from_slice(text.as_bytes());
                     }
                 }
                 Ok(IrValue::Unit)
@@ -3742,6 +4807,36 @@ impl<'m> Exec<'m> {
     }
 
     fn call_builtin(&mut self, name: &str, args: &[IrValue]) -> Result<IrValue, String> {
+        if let Some(_ty) = name.strip_prefix("cleanup_push_drop:") {
+            let token = self.next_cleanup_token;
+            self.next_cleanup_token += 1;
+            if let Some(IrValue::Ref(cell)) = args.first() {
+                self.cleanup_stack
+                    .push((token, CleanupEntry::Drop(cell.clone())));
+            }
+            return Ok(IrValue::Int(token));
+        }
+        if let Some(thunk) = name.strip_prefix("cleanup_push_defer:") {
+            let token = self.next_cleanup_token;
+            self.next_cleanup_token += 1;
+            let captures = args
+                .iter()
+                .map(|a| match a {
+                    IrValue::Ref(cell) => cell.clone(),
+                    other => Rc::new(RefCell::new(other.clone())),
+                })
+                .collect();
+            self.cleanup_stack
+                .push((token, CleanupEntry::Defer(thunk.to_string(), captures)));
+            return Ok(IrValue::Int(token));
+        }
+        if name == "cleanup_pop" {
+            let token = args.first().map(|a| a.as_int()).unwrap_or(0);
+            if let Some(pos) = self.cleanup_stack.iter().rposition(|(t, _)| *t == token) {
+                self.cleanup_stack.remove(pos);
+            }
+            return Ok(IrValue::Unit);
+        }
         let arg = |index: usize| args.get(index).cloned().unwrap_or(IrValue::Unit);
         if let Some(func) = name.strip_prefix("make_future:") {
             return Ok(IrValue::Future(Box::new(IrFuture::AsyncCall {
@@ -3834,13 +4929,21 @@ impl<'m> Exec<'m> {
             // unobservable, and still returns 0.
             "vec_init" | "vec_clear" | "vec_free" => {
                 if let IrValue::Ref(cell) = arg(0) {
+                    // Clear/free/init drop owned elements exactly
+                    // once; free also returns the buffer identity.
+                    let old = cell.borrow().clone();
+                    *cell.borrow_mut() = IrValue::Array(Vec::new());
+                    if let IrValue::Array(elems) = old {
+                        for elem in &elems {
+                            self.drop_cell(elem, 0)?;
+                        }
+                    }
                     if name == "vec_free" {
                         let key = Rc::as_ptr(&cell) as usize;
                         if let Some(id) = self.vec_data_ids.remove(&key) {
                             self.vec_data_free.push(id);
                         }
                     }
-                    *cell.borrow_mut() = IrValue::Array(Vec::new());
                 }
                 Ok(IrValue::Int(0))
             }
@@ -3902,15 +5005,16 @@ impl<'m> Exec<'m> {
                 let value = arg(2);
                 let mut done = false;
                 if let IrValue::Ref(cell) = arg(0) {
-                    let mut borrowed = cell.borrow_mut();
-                    if let IrValue::Array(elems) = &mut *borrowed {
-                        let slot = usize::try_from(index)
+                    let slot = match &*cell.borrow() {
+                        IrValue::Array(elems) => usize::try_from(index)
                             .ok()
-                            .and_then(|idx| elems.get(idx).cloned());
-                        if let Some(slot) = slot {
-                            *slot.borrow_mut() = value;
-                            done = true;
-                        }
+                            .and_then(|idx| elems.get(idx).cloned()),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot {
+                        self.drop_cell(&slot, 0)?;
+                        *slot.borrow_mut() = value;
+                        done = true;
                     }
                 }
                 Ok(IrValue::Bool(done))
@@ -3929,7 +5033,13 @@ impl<'m> Exec<'m> {
             "map_new" => Ok(IrValue::Map(Vec::new())),
             "map_init" | "map_clear" | "map_free" => {
                 if let IrValue::Ref(cell) = arg(0) {
+                    let old = cell.borrow().clone();
                     *cell.borrow_mut() = IrValue::Map(Vec::new());
+                    if let IrValue::Map(entries) = old {
+                        for (_, val_cell) in &entries {
+                            self.drop_cell(val_cell, 0)?;
+                        }
+                    }
                 }
                 Ok(IrValue::Int(0))
             }
@@ -4140,40 +5250,50 @@ impl<'m> Exec<'m> {
                 let cell = ir_cell(arg(0));
                 let i = arg(1).as_int();
                 let other = ir_cell(arg(2));
+                let slot = match &*cell.borrow() {
+                    IrValue::Array(elems) => usize::try_from(i)
+                        .ok()
+                        .and_then(|idx| elems.get(idx).cloned()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(slot) = usize::try_from(i).ok().and_then(|idx| elems.get(idx)) {
-                        if name == "vec_get_ref" {
-                            let v = slot.borrow().clone();
-                            *slot.borrow_mut() = IrValue::Int(0);
-                            *other.borrow_mut() = v;
-                        } else {
-                            let v = other.borrow().clone();
-                            *other.borrow_mut() = IrValue::Int(0);
-                            *slot.borrow_mut() = v;
-                        }
-                        done = true;
+                if let Some(slot) = slot {
+                    if name == "vec_get_ref" {
+                        let v = slot.borrow().clone();
+                        *slot.borrow_mut() = IrValue::Int(0);
+                        self.drop_cell(&other, 0)?;
+                        *other.borrow_mut() = v;
+                    } else {
+                        let v = other.borrow().clone();
+                        *other.borrow_mut() = IrValue::Int(0);
+                        self.drop_cell(&slot, 0)?;
+                        *slot.borrow_mut() = v;
                     }
+                    done = true;
                 }
                 Ok(IrValue::Bool(done))
             }
             "vec_pop_ref" => {
                 let cell = ir_cell(arg(0));
                 let dst = ir_cell(arg(1));
+                let popped = match &mut *cell.borrow_mut() {
+                    IrValue::Array(elems) => elems.pop(),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(c) = elems.pop() {
-                        *dst.borrow_mut() = c.borrow().clone();
-                        done = true;
-                    }
+                if let Some(c) = popped {
+                    let v = c.borrow().clone();
+                    self.drop_cell(&dst, 0)?;
+                    *dst.borrow_mut() = v;
+                    done = true;
                 }
                 Ok(IrValue::Bool(done))
             }
             // ---- String ----
-            "string_new" => Ok(IrValue::Str(String::new())),
+            "string_new" => Ok(IrValue::Str(Vec::new())),
             "string_init" | "string_clear" | "string_free" => {
                 let cell = ir_cell(arg(0));
-                *cell.borrow_mut() = IrValue::Str(String::new());
+                *cell.borrow_mut() = IrValue::Str(Vec::new());
                 Ok(IrValue::Int(0))
             }
             "string_as_str" | "string_slice" => {
@@ -4185,7 +5305,7 @@ impl<'m> Exec<'m> {
                 let bytes = ir_bytes(&arg(1));
                 let mut done = false;
                 if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
-                    cur.push_str(&String::from_utf8_lossy(&bytes));
+                    cur.extend_from_slice(&bytes);
                     done = true;
                 }
                 if name == "string_push" {
@@ -4199,7 +5319,7 @@ impl<'m> Exec<'m> {
                 let b = arg(1).as_int();
                 let mut done = false;
                 if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
-                    cur.push(b as u8 as char);
+                    cur.push(b as u8);
                     done = true;
                 }
                 Ok(IrValue::Bool(done))
@@ -4210,7 +5330,8 @@ impl<'m> Exec<'m> {
                 let mut done = false;
                 if let IrValue::Char(c) = v {
                     if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
-                        cur.push(c);
+                        let mut buf = [0u8; 4];
+                        cur.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
                         done = true;
                     }
                 }
@@ -4245,14 +5366,15 @@ impl<'m> Exec<'m> {
             "string_truncate" => {
                 let cell = ir_cell(arg(0));
                 let n = arg(1).as_int();
+                let mut new_len = 0i64;
                 if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
                     if let Ok(len) = usize::try_from(n) {
                         cur.truncate(len);
                     }
+                    new_len = cur.len() as i64;
                 }
-                // i64 result undocumented (new length assumed 0-safe:
-                // corpus-probes carries the distinguishing case).
-                Ok(IrValue::Int(0))
+                // Assembly oracle: returns the new length.
+                Ok(IrValue::Int(new_len))
             }
             "string_char_count" | "str_char_count" => {
                 let bytes = ir_bytes(&arg(0));
@@ -4287,9 +5409,12 @@ impl<'m> Exec<'m> {
                 }
                 Ok(IrValue::Int(0))
             }
-            "pin_mut" | "pin_get_mut" | "pin_as_ref" => {
-                // Identity model: Pin<P> wraps the reference unchanged.
-                // Unpin checking is the checker's job (not modelled).
+            "pin_mut" => {
+                // Pin<&mut T> wraps the reference unchanged.
+                Ok(arg(0))
+            }
+            "pin_get_mut" | "pin_as_ref" => {
+                // &mut Pin<&mut T> -> &mut T: unwrap one level.
                 let v = arg(0);
                 Ok(match v {
                     IrValue::Ref(cell) => cell.borrow().clone(),
@@ -4428,7 +5553,7 @@ impl<'m> Exec<'m> {
                     Ok(bytes) => {
                         let n = bytes.len() as i64;
                         if let IrValue::Str(cur) = &mut *out.borrow_mut() {
-                            cur.push_str(&String::from_utf8_lossy(&bytes));
+                            cur.extend_from_slice(&bytes);
                         } else {
                             *out.borrow_mut() = ir_str(&bytes);
                         }
@@ -4446,7 +5571,7 @@ impl<'m> Exec<'m> {
                 Ok(IrValue::Bool(std::fs::remove_file(ir_path(&path)).is_ok()))
             }
             // ---- unicode ----
-            "unicode_version" => Ok(IrValue::Str("15.0.0".to_string())),
+            "unicode_version" => Ok(IrValue::Str(b"15.0.0".to_vec())),
             "unicode_utf8_len" => {
                 let cp = arg(0).as_int();
                 Ok(IrValue::Int(crate::stdrt::unicode_utf8_len(cp)))
@@ -4497,13 +5622,20 @@ impl<'m> Exec<'m> {
                 } else {
                     deref(&arg(2))
                 };
+                let existing = match &*cell.borrow() {
+                    IrValue::Map(entries) => entries
+                        .iter()
+                        .find(|(k, _)| ir_key_eq(k, &key))
+                        .map(|(_, slot)| slot.clone()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| ir_key_eq(k, &key)) {
-                        *slot.borrow_mut() = value;
-                    } else {
-                        entries.push((key, Rc::new(RefCell::new(value))));
-                    }
+                if let Some(slot) = existing {
+                    self.drop_cell(&slot, 0)?;
+                    *slot.borrow_mut() = value;
+                    done = true;
+                } else if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
+                    entries.push((key, Rc::new(RefCell::new(value))));
                     done = true;
                 }
                 Ok(IrValue::Bool(done))
@@ -4516,15 +5648,24 @@ impl<'m> Exec<'m> {
                 } else {
                     None
                 };
+                let removed = match &mut *cell.borrow_mut() {
+                    IrValue::Map(entries) => entries
+                        .iter()
+                        .position(|(k, _)| ir_key_eq(k, &key))
+                        .map(|pos| entries.remove(pos).1),
+                    _ => None,
+                };
                 let mut done = false;
-                if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some(pos) = entries.iter().position(|(k, _)| ir_key_eq(k, &key)) {
-                        let (_, slot) = entries.remove(pos);
-                        if let Some(dst) = dst {
-                            *dst.borrow_mut() = slot.borrow().clone();
+                if let Some(slot) = removed {
+                    match dst {
+                        Some(dst) => {
+                            let v = slot.borrow().clone();
+                            self.drop_cell(&dst, 0)?;
+                            *dst.borrow_mut() = v;
                         }
-                        done = true;
+                        None => self.drop_cell(&slot, 0)?,
                     }
+                    done = true;
                 }
                 Ok(IrValue::Bool(done))
             }
@@ -4582,10 +5723,24 @@ impl<'m> Exec<'m> {
             "cpu_pause" | "fence" => Ok(IrValue::Int(0)),
             "std_alloc" => {
                 let n = arg(0).as_int();
+                // A dropped/freed Vec buffer is reused first
+                // (same allocator in the assembly oracle).
+                if let Some(id) = self.vec_data_free.pop() {
+                    self.vec_data_alloc.push(id);
+                    return Ok(IrValue::Int(crate::stdrt::ARENA_BASE + id * 16));
+                }
                 Ok(IrValue::Int(self.raw.std_alloc(n)))
             }
             "std_free" => {
                 let p = arg(0).as_int();
+                let id = (p - crate::stdrt::ARENA_BASE) / 16;
+                if (p - crate::stdrt::ARENA_BASE) % 16 == 0 {
+                    if let Some(pos) = self.vec_data_alloc.iter().position(|x| *x == id) {
+                        self.vec_data_alloc.remove(pos);
+                        self.vec_data_free.push(id);
+                        return Ok(IrValue::Int(0));
+                    }
+                }
                 Ok(IrValue::Int(self.raw.std_free(p)))
             }
             "std_extend" => {
@@ -5010,7 +6165,7 @@ impl<'m> Exec<'m> {
                     None => return Ok(ir_result(Err(-10))),
                 };
                 if let IrValue::Str(cur) = &mut *out.borrow_mut() {
-                    cur.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    cur.extend_from_slice(&buf[..n]);
                 }
                 Ok(ir_result(Ok(n as i64)))
             }
@@ -5234,7 +6389,8 @@ impl<'m> Exec<'m> {
                 let out = ir_cell(arg(0));
                 match std::env::current_dir() {
                     Ok(p) => {
-                        *out.borrow_mut() = IrValue::Str(p.to_string_lossy().into_owned());
+                        *out.borrow_mut() =
+                            IrValue::Str(p.to_string_lossy().into_owned().into_bytes());
                         Ok(IrValue::Bool(true))
                     }
                     Err(_) => Ok(IrValue::Bool(false)),
@@ -5337,7 +6493,7 @@ impl<'m> Exec<'m> {
                 let i = arg(0).as_int();
                 let out = ir_cell(arg(1));
                 if i == 0 {
-                    *out.borrow_mut() = IrValue::Str("pirbaba".to_string());
+                    *out.borrow_mut() = IrValue::Str(b"pirbaba".to_vec());
                     Ok(IrValue::Bool(true))
                 } else {
                     Ok(IrValue::Bool(false))
@@ -5351,7 +6507,7 @@ impl<'m> Exec<'m> {
             "args_all" => {
                 let cell = ir_cell(arg(0));
                 if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
-                    elems.push(Rc::new(RefCell::new(IrValue::Str("pirbaba".to_string()))));
+                    elems.push(Rc::new(RefCell::new(IrValue::Str(b"pirbaba".to_vec()))));
                 }
                 Ok(IrValue::Int(1))
             }
@@ -5629,13 +6785,13 @@ impl<'m> Exec<'m> {
 
 fn ir_bytes(v: &IrValue) -> Vec<u8> {
     match deref(v) {
-        IrValue::Str(s) => s.into_bytes(),
+        IrValue::Str(s) => s,
         other => other.display().into_bytes(),
     }
 }
 
 fn ir_str(bytes: &[u8]) -> IrValue {
-    IrValue::Str(String::from_utf8_lossy(bytes).into_owned())
+    IrValue::Str(bytes.to_vec())
 }
 
 fn ir_cell(v: IrValue) -> IrCell {
@@ -5743,6 +6899,11 @@ fn fill_ir_file_info(exec: &Exec, cell: &IrCell, md: &std::fs::Metadata) {
     exec.set_field(cell, "ctime", IrValue::Int(ctime));
 }
 fn cast(ty: &IrType, value: &IrValue) -> Result<IrValue, String> {
+    if let IrType::Named(name) = ty {
+        if let Some(truncated) = crate::interp::truncate_sized(name, value.as_int()) {
+            return Ok(IrValue::Int(truncated));
+        }
+    }
     Ok(match ty {
         IrType::F64 => IrValue::Float(value.as_float()),
         IrType::Bool => IrValue::Bool(value.as_int() != 0 || value.as_float() != 0.0),
@@ -5848,7 +7009,7 @@ fn compare(lhs: &IrValue, rhs: &IrValue) -> i32 {
         } else if a == b {
             0
         } else {
-            1 // NaN unordered: treat as not-equal
+            2 // NaN unordered: only != holds (assembly oracle)
         }
     } else if let (IrValue::Str(a), IrValue::Str(b)) = (&lhs, &rhs) {
         match a.cmp(b) {
@@ -5897,6 +7058,119 @@ mod tests {
             ir_result.trap
         );
         ir_result
+    }
+
+    #[test]
+    fn decl_forward_and_dyn_dispatch_match_oracle() {
+        // decl with a later definition is not FFI; &dyn dispatch
+        // picks the concrete impl (suite stack_args/struct_return).
+        let r = assert_same_behaviour(
+            "decl fn later(x: i64) -> i64; \
+             trait W { fn w(&self, a: i64) -> i64; } \
+             struct C { n: i64 } \
+             impl W for C { fn w(&self, a: i64) -> i64 { return self.n + a; } } \
+             fn via(d: &dyn W) -> i64 { return d.w(1); } \
+             fn main() -> i64 { \
+               let c: C = C { n: 40 }; \
+               let d: &dyn W = &c; \
+               if d.w(1) != 41 { return 1; } \
+               if via(&c) != 41 { return 2; } \
+               return later(42); } \
+             fn later(x: i64) -> i64 { return x; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn nan_comparisons_are_unordered() {
+        let r = assert_same_behaviour(
+            "fn main() -> i64 { \
+               let nan: f64 = 0.0 / 0.0; \
+               if nan == nan { return 1; } \
+               if nan != nan { } else { return 2; } \
+               if nan < 1.0 { return 3; } \
+               if nan <= 1.0 { return 4; } \
+               if nan > 1.0 { return 5; } \
+               if nan >= 1.0 { return 6; } \
+               return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn sized_int_truncation_and_zero_return_match_oracle() {
+        let r = assert_same_behaviour(
+            "struct P { x: i64, y: i64 } \
+             fn maybe(n: i64) -> P { if n > 100 { return P { x: n, y: 2 }; } } \
+             fn main() -> i64 { \
+               let n: i8 = 127; \
+               let m: i8 = n << 1; \
+               if m > 0 { return 1; } \
+               let z: u8 = 200; \
+               if z + 100 != 300 { return 2; } \
+               let q: P = maybe(1); \
+               if q.x + q.y != 0 { return 3; } \
+               return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn borrowed_self_nested_call_does_not_drop_pointee() {
+        // SY2 x drop interaction: a `&self` slot aliases the
+        // caller's pointee cell, so neither the nested
+        // `self.b()` call nor `a()` returning may drop/clear
+        // the borrowed Guard; only the owner's scope exit does.
+        let r = assert_same_behaviour(
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } impl Guard { fn a(&self) -> i64 { return self.b() + 1; } fn b(&self) -> i64 { return self.id; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn main() -> i64 { if true { let g: Guard = Guard { id: 5 }; if g.a() != 6 { return 1; } if seq() != 0 { return 2; } if g.id != 5 { return 3; } } if seq() != 5 { return 4; } return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn drop_runs_lifo_with_defer_move_and_overwrite() {
+        assert_same_behaviour(
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn mark9() -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + 9); } return 0; } fn main() -> i64 { if true { let a: Guard = Guard { id: 1 }; let b: Guard = Guard { id: 2 }; } if seq() != 21 { return 1; } if true { let a: Guard = Guard { id: 3 }; defer mark9(); } if seq() != 2193 { return 2; } if true { let p: Guard = Guard { id: 4 }; let q: Guard = p; } if seq() != 21934 { return 3; } if true { let mut p: Guard = Guard { id: 6 }; p = Guard { id: 7 }; if seq() != 219346 { return 4; } } if seq() != 2193467 { return 5; } return 42; }",
+        );
+    }
+
+    #[test]
+    fn panic_unwinds_defer_and_drop_lifo_across_frames() {
+        assert_same_behaviour(
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn mark(id: i64) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + id); } return 0; } fn boom() -> i64 { let g: Guard = Guard { id: 3 }; defer mark(4); panic(7); return 0; } fn mid() -> i64 { let g: Guard = Guard { id: 2 }; defer mark(5); return boom(); } fn main() -> i64 { let r: Result<i64, i64> = catch_unwind(|| mid()); if seq() != 4352 { return 1; } match r { Ok(v) => { return 2; } Err(e) => { if e != 7 { return 3; } } } let r2: Result<i64, i64> = catch_unwind(|| 42); match r2 { Ok(v) => { if v != 42 { return 4; } } Err(e) => { return 5; } } return 42; }",
+        );
+    }
+
+    #[test]
+    fn raw_pointer_identity_and_field_arithmetic() {
+        assert_same_behaviour(
+            "struct Pair { a: i64, b: i64 } fn main() -> i64 { let mut x: i64 = 41; let mut p: *mut i64 = cast::<*mut i64>(0); uns\x61fe { p = cast::<*mut i64>(&mut x); *p = *p + 1; } if x != 42 { return 1; } let n: *mut i64 = cast::<*mut i64>(0); if p == n { return 2; } let mut addr: i64 = 0; uns\x61fe { addr = cast::<i64>(p); } if addr == 0 { return 3; } let mut s: Pair = Pair { a: 10, b: 20 }; let mut pa: *mut i64 = cast::<*mut i64>(0); uns\x61fe { pa = cast::<*mut i64>(&mut s.a); } let mut pb: *mut i64 = cast::<*mut i64>(0); uns\x61fe { pb = pa + 1; *pb = 30; } if s.b != 30 { return 4; } let mut diff: i64 = 0; uns\x61fe { diff = pb - pa; } if diff != 1 { return 5; } if pa >= pb { return 6; } return 42; }",
+        );
+    }
+
+    #[test]
+    fn method_overloads_resolve_by_argument_type() {
+        assert_same_behaviour(
+            "struct O { v: i64 } impl O { fn go(&self) -> i64 { return self.pick(1) + self.pick(true); } fn pick(&self, x: i64) -> i64 { return x + self.v; } fn pick(&self, b: bool) -> i64 { if b { return 10; } return 0; } } fn main() -> i64 { let o: O = O { v: 2 }; if o.go() != 13 { return 1; } let d: char = '\\x1b'; if d != '\\e' { return 2; } return 42; }",
+        );
+    }
+
+    #[test]
+    fn byte_string_escapes_are_raw_bytes() {
+        // \xHH is one raw byte: "A" + 0xff + "B" + e-acute (2 bytes) = 5.
+        assert_same_behaviour(
+            "fn main() -> i64 { let s = \"A\\xffB\\u{e9}\"; if s.len() != 5 { return 1; } let t = \"\\xff\\xfe\"; if t.len() != 2 { return 2; } return 42; }",
+        );
+    }
+
+    #[test]
+    fn scalar_receiver_method_dispatch() {
+        let r = assert_same_behaviour(
+            "trait Double { fn doubled(&self) -> i64; } \
+             impl Double for i64 { fn doubled(&self) -> i64 { return *self * 2; } } \
+             fn main() -> i64 { let n: i64 = 21; return n.doubled(); }",
+        );
+        assert_eq!(r.exit_code, 42);
     }
 
     /// The behaviour-comparison bar at corpus scale: every corpus

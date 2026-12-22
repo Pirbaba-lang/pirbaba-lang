@@ -415,6 +415,41 @@ fn diag(msg: String) -> Diag {
 /// (and `?`, to stay clear of trigraphs) become 3-digit octal
 /// escapes, so Bangla names/messages survive byte-exactly and an
 /// escape can never swallow a following digit.
+/// Overload signature token for one parameter type; the C
+/// dispatcher scores argument values against these tokens.
+fn sig_token(ty: &IrType) -> String {
+    match ty {
+        IrType::I64 => "i64".to_string(),
+        IrType::F64 => "f64".to_string(),
+        IrType::Bool => "bool".to_string(),
+        IrType::Char => "char".to_string(),
+        IrType::Str => "String".to_string(),
+        IrType::Unit => "unit".to_string(),
+        IrType::Named(name) => name.split('<').next().unwrap_or(name).to_string(),
+        IrType::Ref(inner, _) => format!("&{}", sig_token(inner)),
+        IrType::Ptr(inner, _) => format!("*{}", sig_token(inner)),
+        IrType::Array(..) => "Vec".to_string(),
+        IrType::Tuple(_) => "tuple".to_string(),
+        IrType::Fn(..) => "fn".to_string(),
+        IrType::Unknown => "?".to_string(),
+    }
+}
+
+fn c_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 2);
+    out.push('"');
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e if b != b'?' => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn c_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -474,7 +509,7 @@ fn operand_expr(operand: &Operand) -> String {
             IrConst::Float(v) => format!("pr_float({})", c_f64(*v)),
             IrConst::Bool(v) => format!("pr_bool({})", if *v { 1 } else { 0 }),
             IrConst::Char(ch) => format!("pr_char({})", *ch as u32),
-            IrConst::Str(s) => format!("pr_str_lit({}, {})", c_str(s), s.len()),
+            IrConst::Str(s) => format!("pr_str_lit({}, {})", c_bytes(s), s.len()),
             IrConst::Unit => "pr_unit()".to_string(),
         },
     }
@@ -537,9 +572,19 @@ impl Emitter {
             },
             InstrKind::Cast { ty, arg } => {
                 let kind = match ty {
+                    IrType::Ptr(..) => "PR_CAST_PTR",
                     IrType::F64 => "PR_CAST_FLOAT",
                     IrType::Bool => "PR_CAST_BOOL",
                     IrType::Char => "PR_CAST_CHAR",
+                    IrType::Named(name) => match name.as_str() {
+                        "i8" => "PR_CAST_I8",
+                        "i16" => "PR_CAST_I16",
+                        "i32" => "PR_CAST_I32",
+                        "u8" => "PR_CAST_U8",
+                        "u16" => "PR_CAST_U16",
+                        "u32" => "PR_CAST_U32",
+                        _ => "PR_CAST_INT",
+                    },
                     _ => "PR_CAST_INT",
                 };
                 format!("pr_cast({kind}, {})", operand_expr(arg))
@@ -554,6 +599,24 @@ impl Emitter {
                 if let Some(func) = name.strip_prefix("make_future:") {
                     let idx = self.fn_index.get(func).copied().unwrap_or(0);
                     return format!("pr_make_future({idx}, {argv}, {argc})");
+                }
+                if name.starts_with("cleanup_push_drop:") {
+                    let place = args
+                        .first()
+                        .map(operand_expr)
+                        .unwrap_or_else(|| "pr_unit()".to_string());
+                    return format!("pr_int(pr_cleanup_push_drop({place}))");
+                }
+                if let Some(func) = name.strip_prefix("cleanup_push_defer:") {
+                    let idx = self.fn_index.get(func).copied().unwrap_or(0);
+                    return format!("pr_int(pr_cleanup_push_defer({idx}, {argv}, {argc}))");
+                }
+                if name == "cleanup_pop" {
+                    let token = args
+                        .first()
+                        .map(operand_expr)
+                        .unwrap_or_else(|| "pr_int(0)".to_string());
+                    return format!("pr_cleanup_pop(pr_as_int({token}))");
                 }
                 format!(
                     "pr_builtin(PR_B_{}, {argv}, {argc})",
@@ -672,6 +735,9 @@ impl Emitter {
             InstrKind::NormalizeTry(value) => {
                 format!("pr_normalize_try({})", operand_expr(value))
             }
+            InstrKind::DropValue { place, .. } => {
+                format!("pr_drop_value({})", operand_expr(place))
+            }
         }
     }
 
@@ -756,7 +822,7 @@ fn validate(module: &IrModule, emitter: &Emitter, errors: &mut Vec<Diag>) {
             )));
         }
     }
-    for ((type_name, method), mangled) in &module.methods {
+    for ((type_name, method), mangled, _) in &module.methods {
         if !emitter.fn_index.contains_key(mangled) {
             errors.push(diag(format!(
                 "codegen_c: method `{type_name}::{method}` target `{mangled}` is not a function in the module"
@@ -914,6 +980,10 @@ fn validate_instr(
         InstrKind::CallBuiltin { name, args } => {
             if let Some(func) = name.strip_prefix("make_future:") {
                 check_fn(func, "makes a future of", errors);
+            } else if let Some(func) = name.strip_prefix("cleanup_push_defer:") {
+                check_fn(func, "defers", errors);
+            } else if name.starts_with("cleanup_push_drop:") || name == "cleanup_pop" {
+                // Dynamic cleanup-stack registration (panic unwind).
             } else if !BUILTINS.contains(&name.as_str()) {
                 errors.push(diag(format!(
                     "codegen_c: @{} calls builtin `{name}` outside the modelled std subset",
@@ -970,6 +1040,7 @@ fn validate_instr(
         | InstrKind::IsEnum(value)
         | InstrKind::EnumPayload(value)
         | InstrKind::NormalizeTry(value) => check_operand(value, errors),
+        InstrKind::DropValue { place, .. } => check_operand(place, errors),
         InstrKind::IsVariant { value, .. } => check_operand(value, errors),
         InstrKind::TupleElem { value, .. } => check_operand(value, errors),
     }
@@ -1060,9 +1131,9 @@ pub fn emit_c(module: &IrModule) -> Result<String, Vec<Diag>> {
 
     out.push_str("static const PrMethod pr_methods[] = {\n");
     if module.methods.is_empty() {
-        out.push_str("    { NULL, NULL, 0, 0 },\n");
+        out.push_str("    { NULL, NULL, 0, 0, NULL },\n");
     }
-    for ((type_name, method), mangled) in &module.methods {
+    for ((type_name, method), mangled, params) in &module.methods {
         let idx = emitter.fn_index.get(mangled).copied().unwrap_or(0);
         let receiver = match module
             .functions
@@ -1074,10 +1145,12 @@ pub fn emit_c(module: &IrModule) -> Result<String, Vec<Diag>> {
             ReceiverKind::Ref => 1,
             ReceiverKind::Value => 2,
         };
+        let sig = params.iter().map(sig_token).collect::<Vec<_>>().join(",");
         out.push_str(&format!(
-            "    {{ {}, {}, {idx}, {receiver} }},\n",
+            "    {{ {}, {}, {idx}, {receiver}, {} }},\n",
             c_str(type_name),
-            c_str(method)
+            c_str(method),
+            c_str(&sig)
         ));
     }
     out.push_str("};\n");
@@ -1190,7 +1263,9 @@ enum {
     PR_OP_OR, PR_OP_XOR, PR_OP_SHL, PR_OP_SHR, PR_OP_EQ, PR_OP_NE,
     PR_OP_LT, PR_OP_LE, PR_OP_GT, PR_OP_GE
 };
-enum { PR_CAST_INT, PR_CAST_FLOAT, PR_CAST_BOOL, PR_CAST_CHAR };
+enum { PR_CAST_INT, PR_CAST_FLOAT, PR_CAST_BOOL, PR_CAST_CHAR,
+       PR_CAST_I8, PR_CAST_I16, PR_CAST_I32,
+       PR_CAST_U8, PR_CAST_U16, PR_CAST_U32, PR_CAST_PTR };
 
 typedef struct PrCell PrCell;
 typedef struct PrValue PrValue;
@@ -1233,6 +1308,7 @@ typedef struct PrClosure { int64_t fn; PrCell **caps; int64_t ncaps; } PrClosure
 typedef PrValue (*PrFn)(PrValue *args, int64_t nargs, PrCell **caps, int64_t ncaps);
 typedef struct {
     const char *type_name; const char *method; int64_t fn; int receiver;
+    const char *sig;
 } PrMethod;
 
 
@@ -1266,6 +1342,12 @@ static PrValue pr_call_fn(int64_t idx, PrValue *args, int64_t nargs,
 static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs);
 static PrValue pr_global_ref(int64_t idx, const char *name);
+static PrValue pr_drop_value(PrValue place);
+static int64_t pr_cleanup_push_drop(PrValue place);
+static int64_t pr_cleanup_push_defer(int64_t fn, PrValue *caps, int64_t ncaps);
+static PrValue pr_cleanup_pop(int64_t token);
+static int64_t pr_cleanup_depth(void);
+static void pr_cleanup_unwind(int64_t depth);
 
 static PrValue pr_int(int64_t v) { PrValue r; r.tag = PR_INT; r.u.i = v; return r; }
 static PrValue pr_bool(int v) { PrValue r; r.tag = PR_BOOL; r.u.i = v ? 1 : 0; return r; }
@@ -1640,12 +1722,76 @@ static int pr_parse_lane(const char *s, int64_t *out) {
     *out = v;
     return 1;
 }
+/* Raw-pointer model: a *mut T value is the PR_REF cell it
+   points at (null is int 0). Parent registry maps a
+   field/element cell to its sibling cells + index for
+   pointer arithmetic; address registry recovers a cell
+   from its fake address on int->ptr casts. */
+typedef struct {
+    PrCell *cell;
+    PrCell **siblings;
+    int64_t n;
+    int64_t index;
+} PrPtrParent;
+static PrPtrParent *pr_ptr_parents = NULL;
+static int64_t pr_ptr_parents_n = 0;
+static int64_t pr_ptr_parents_cap = 0;
+static PrCell **pr_ptr_cells = NULL;
+static int64_t pr_ptr_cells_n = 0;
+static int64_t pr_ptr_cells_cap = 0;
+static void pr_ptr_register_cell(PrCell *cell) {
+    int64_t i;
+    for (i = 0; i < pr_ptr_cells_n; i++) {
+        if (pr_ptr_cells[i] == cell) return;
+    }
+    if (pr_ptr_cells_n == pr_ptr_cells_cap) {
+        pr_ptr_cells_cap = pr_ptr_cells_cap == 0 ? 16 : pr_ptr_cells_cap * 2;
+        pr_ptr_cells = (PrCell **)pr_realloc(
+            pr_ptr_cells, sizeof(PrCell *) * (size_t)pr_ptr_cells_cap);
+    }
+    pr_ptr_cells[pr_ptr_cells_n++] = cell;
+}
+static void pr_ptr_register_parent(PrCell **siblings, int64_t n,
+                                   int64_t index) {
+    int64_t i;
+    PrCell *cell;
+    if (index < 0 || index >= n) return;
+    cell = siblings[index];
+    pr_ptr_register_cell(cell);
+    for (i = 0; i < pr_ptr_parents_n; i++) {
+        if (pr_ptr_parents[i].cell == cell) {
+            pr_ptr_parents[i].siblings = siblings;
+            pr_ptr_parents[i].n = n;
+            pr_ptr_parents[i].index = index;
+            return;
+        }
+    }
+    if (pr_ptr_parents_n == pr_ptr_parents_cap) {
+        pr_ptr_parents_cap =
+            pr_ptr_parents_cap == 0 ? 16 : pr_ptr_parents_cap * 2;
+        pr_ptr_parents = (PrPtrParent *)pr_realloc(
+            pr_ptr_parents, sizeof(PrPtrParent) * (size_t)pr_ptr_parents_cap);
+    }
+    pr_ptr_parents[pr_ptr_parents_n].cell = cell;
+    pr_ptr_parents[pr_ptr_parents_n].siblings = siblings;
+    pr_ptr_parents[pr_ptr_parents_n].n = n;
+    pr_ptr_parents[pr_ptr_parents_n].index = index;
+    pr_ptr_parents_n += 1;
+}
+static PrPtrParent *pr_ptr_parent_of(PrCell *cell) {
+    int64_t i;
+    for (i = 0; i < pr_ptr_parents_n; i++) {
+        if (pr_ptr_parents[i].cell == cell) return &pr_ptr_parents[i];
+    }
+    return NULL;
+}
 static PrValue pr_field_ref(PrValue base, const char *field) {
     PrValue v = pr_deref(base);
     int64_t i;
     if (v.tag == PR_STRUCT) {
         for (i = 0; i < v.u.st->n; i++) {
             if (strcmp(v.u.st->fields[i], field) == 0) {
+                pr_ptr_register_parent(v.u.st->cells, v.u.st->n, i);
                 return pr_ref(v.u.st->cells[i]);
             }
         }
@@ -1667,6 +1813,7 @@ static PrValue pr_index_ref(PrValue base, PrValue index_v) {
     if (index < 0 || index >= v.u.ar->len) {
         pr_trapf("index %lld out of bounds", (long long)index);
     }
+    pr_ptr_register_parent(v.u.ar->elems, v.u.ar->len, index);
     return pr_ref(v.u.ar->elems[index]);
 }
 static PrValue pr_index_value(PrValue base, PrValue index_v) {
@@ -1741,6 +1888,10 @@ static const char *pr_type_name(PrValue recv) {
         case PR_ARRAY: return "Vec";
         case PR_MAP: return "Map";
         case PR_BOX: return "Box";
+        case PR_INT: return "i64";
+        case PR_FLOAT: return "f64";
+        case PR_BOOL: return "bool";
+        case PR_CHAR: return "char";
         default: return "";
     }
 }
@@ -1794,6 +1945,7 @@ static int pr_std_map_put(PrValue place, PrValue key, PrValue value) {
     mp = place.u.ref->v.u.mp;
     at = pr_map_find(mp, key);
     if (at >= 0) {
+        (void)pr_drop_value(pr_ref(mp->vals[at]));
         mp->vals[at]->v = value;
         return 1;
     }
@@ -1811,16 +1963,19 @@ static int pr_std_map_put(PrValue place, PrValue key, PrValue value) {
 }
 static int pr_std_map_remove(PrValue place, PrValue key) {
     PrMap *mp;
+    PrCell *removed;
     int64_t at, i;
     if (place.tag != PR_REF || place.u.ref->v.tag != PR_MAP) return 0;
     mp = place.u.ref->v.u.mp;
     at = pr_map_find(mp, key);
     if (at < 0) return 0;
+    removed = mp->vals[at];
     for (i = at + 1; i < mp->len; i++) {
         mp->keys[i - 1] = mp->keys[i];
         mp->vals[i - 1] = mp->vals[i];
     }
     mp->len -= 1;
+    (void)pr_drop_value(pr_ref(removed));
     return 1;
 }
 /* box_init always stores; box_set on an empty box is false and
@@ -1866,15 +2021,37 @@ static int64_t pr_shr(int64_t a, int64_t b) {
     return -1 - ((-(a + 1)) >> b);
 }
 static int pr_compare(PrValue lhs, PrValue rhs) {
-    PrValue a = pr_deref(lhs);
-    PrValue b = pr_deref(rhs);
+    PrValue a, b;
+    if (lhs.tag == PR_REF || rhs.tag == PR_REF) {
+        int64_t aa = lhs.tag == PR_REF ? (int64_t)(uintptr_t)lhs.u.ref
+                     : (lhs.tag == PR_INT && lhs.u.i == 0) ? 0 : -1;
+        int64_t bb = rhs.tag == PR_REF ? (int64_t)(uintptr_t)rhs.u.ref
+                     : (rhs.tag == PR_INT && rhs.u.i == 0) ? 0 : -1;
+        if (aa >= 0 && bb >= 0) {
+            PrPtrParent *pa = lhs.tag == PR_REF
+                ? pr_ptr_parent_of(lhs.u.ref) : NULL;
+            PrPtrParent *pb = rhs.tag == PR_REF
+                ? pr_ptr_parent_of(rhs.u.ref) : NULL;
+            if (pa != NULL && pb != NULL && pa->n > 0 && pb->n > 0 &&
+                pa->siblings[0] == pb->siblings[0]) {
+                if (pa->index < pb->index) return -1;
+                if (pa->index > pb->index) return 1;
+                return 0;
+            }
+            if (aa < bb) return -1;
+            if (aa > bb) return 1;
+            return 0;
+        }
+    }
+    a = pr_deref(lhs);
+    b = pr_deref(rhs);
     if (a.tag == PR_FLOAT || b.tag == PR_FLOAT) {
         double x = pr_as_float(a);
         double y = pr_as_float(b);
         if (x < y) return -1;
         if (x > y) return 1;
         if (x == y) return 0;
-        return 1; /* NaN unordered: treat as not-equal, as in the IR */
+        return 2; /* NaN unordered: only != holds, as in the IR */
     } else if (a.tag == PR_STR && b.tag == PR_STR) {
         int64_t n = a.u.s.len < b.u.s.len ? a.u.s.len : b.u.s.len;
         int c = n > 0 ? memcmp(a.u.s.data, b.u.s.data, (size_t)n) : 0;
@@ -1895,18 +2072,43 @@ static int pr_compare(PrValue lhs, PrValue rhs) {
     }
 }
 static PrValue pr_binary(int op, PrValue lhs, PrValue rhs) {
-    PrValue a = pr_deref(lhs);
-    PrValue b = pr_deref(rhs);
+    PrValue a, b;
+    if (lhs.tag == PR_REF && rhs.tag == PR_INT &&
+        (op == PR_OP_ADD || op == PR_OP_SUB)) {
+        PrPtrParent *parent = pr_ptr_parent_of(lhs.u.ref);
+        int64_t next;
+        if (parent == NULL) {
+            pr_trap("pointer arithmetic on non-field pointer trap");
+        }
+        next = parent->index + (op == PR_OP_ADD ? rhs.u.i : -rhs.u.i);
+        if (next < 0 || next >= parent->n) {
+            pr_trap("pointer arithmetic out of bounds trap");
+        }
+        pr_ptr_register_parent(parent->siblings, parent->n, next);
+        return pr_ref(parent->siblings[next]);
+    }
+    if (lhs.tag == PR_REF && rhs.tag == PR_REF && op == PR_OP_SUB) {
+        PrPtrParent *pa = pr_ptr_parent_of(lhs.u.ref);
+        PrPtrParent *pb = pr_ptr_parent_of(rhs.u.ref);
+        if (pa != NULL && pb != NULL && pa->n > 0 && pb->n > 0 &&
+            pa->siblings[0] == pb->siblings[0]) {
+            return pr_int(pa->index - pb->index);
+        }
+        return pr_int(((int64_t)(uintptr_t)lhs.u.ref -
+                       (int64_t)(uintptr_t)rhs.u.ref) / 8);
+    }
+    a = pr_deref(lhs);
+    b = pr_deref(rhs);
     int64_t x, y, out;
     if (op >= PR_OP_EQ) {
         int ord = pr_compare(lhs, rhs);
         switch (op) {
             case PR_OP_EQ: return pr_bool(ord == 0);
             case PR_OP_NE: return pr_bool(ord != 0);
-            case PR_OP_LT: return pr_bool(ord < 0);
-            case PR_OP_LE: return pr_bool(ord <= 0);
-            case PR_OP_GT: return pr_bool(ord > 0);
-            default: return pr_bool(ord >= 0);
+            case PR_OP_LT: return pr_bool(ord == -1);
+            case PR_OP_LE: return pr_bool(ord == -1 || ord == 0);
+            case PR_OP_GT: return pr_bool(ord == 1);
+            default: return pr_bool(ord == 1 || ord == 0);
         }
     }
     if (a.tag == PR_BOOL && b.tag == PR_BOOL) {
@@ -1978,7 +2180,29 @@ static int pr_char_valid(uint32_t c) {
     return c <= 0x10FFFFu && !(c >= 0xD800u && c <= 0xDFFFu);
 }
 static PrValue pr_cast(int kind, PrValue value) {
-    PrValue v = pr_deref(value);
+    PrValue v;
+    if (kind == PR_CAST_PTR) {
+        int64_t i;
+        if (value.tag == PR_REF) {
+            pr_ptr_register_cell(value.u.ref);
+            return value;
+        }
+        v = pr_deref(value);
+        if (v.tag == PR_INT) {
+            for (i = 0; i < pr_ptr_cells_n; i++) {
+                if ((int64_t)(uintptr_t)pr_ptr_cells[i] == v.u.i) {
+                    return pr_ref(pr_ptr_cells[i]);
+                }
+            }
+            return pr_int(v.u.i);
+        }
+        return v;
+    }
+    if (kind == PR_CAST_INT && value.tag == PR_REF) {
+        pr_ptr_register_cell(value.u.ref);
+        return pr_int((int64_t)(uintptr_t)value.u.ref);
+    }
+    v = pr_deref(value);
     switch (kind) {
         case PR_CAST_FLOAT:
             return pr_float(pr_as_float(v));
@@ -1989,6 +2213,12 @@ static PrValue pr_cast(int kind, PrValue value) {
             if (!pr_char_valid(c)) pr_trap("invalid char cast trap");
             return pr_char((int64_t)c);
         }
+        case PR_CAST_I8: return pr_int((int64_t)(int8_t)pr_as_int(v));
+        case PR_CAST_I16: return pr_int((int64_t)(int16_t)pr_as_int(v));
+        case PR_CAST_I32: return pr_int((int64_t)(int32_t)pr_as_int(v));
+        case PR_CAST_U8: return pr_int((int64_t)(uint8_t)pr_as_int(v));
+        case PR_CAST_U16: return pr_int((int64_t)(uint16_t)pr_as_int(v));
+        case PR_CAST_U32: return pr_int((int64_t)(uint32_t)pr_as_int(v));
         default: /* PR_CAST_INT */
             if (v.tag == PR_FLOAT) {
                 if (isnan(v.u.f)) return pr_int(0);
@@ -2120,11 +2350,15 @@ static PrValue pr_struct2(const char *name, const char *f0, int64_t v0,
 /* panic/catch_unwind: panic longjmps to the innermost
    catch_unwind; other traps still exit 101. */
 static jmp_buf pr_catch_bufs[64];
+static int64_t pr_catch_cleanup_depth[64];
 static int pr_catch_depth = 0;
 static int64_t pr_panic_code = 0;
 static void pr_panic(int64_t code) {
     if (pr_catch_depth > 0) {
         pr_panic_code = code;
+        /* Run defer/drop cleanups registered since the innermost
+           catch_unwind, LIFO, before longjmp. */
+        pr_cleanup_unwind(pr_catch_cleanup_depth[pr_catch_depth - 1]);
         longjmp(pr_catch_bufs[pr_catch_depth - 1], 1);
     }
     pr_trapf("panic(%lld)", (long long)code);
@@ -2986,6 +3220,8 @@ static int64_t pr_cancel_task(int64_t handle) {
 /* vec_data_ptr identity pool */
 static int64_t *pr_data_pool = NULL;
 static int64_t pr_data_pool_n = 0;
+static int64_t *pr_data_alloc = NULL;
+static int64_t pr_data_alloc_n = 0;
 static int64_t pr_data_next = 1;
 static pthread_mutex_t pr_data_mu = PTHREAD_MUTEX_INITIALIZER;
 static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
@@ -3057,6 +3293,13 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
            unobservable and still returns 0. */
         case PR_B_VEC_INIT: case PR_B_VEC_CLEAR: case PR_B_VEC_FREE:
             if (a0.tag == PR_REF) {
+                if (a0.u.ref->v.tag == PR_ARRAY) {
+                    PrArray *ar = a0.u.ref->v.u.ar;
+                    int64_t ei;
+                    for (ei = 0; ei < ar->len; ei++) {
+                        (void)pr_drop_value(pr_ref(ar->elems[ei]));
+                    }
+                }
                 if (code == PR_B_VEC_FREE &&
                     a0.u.ref->v.tag == PR_ARRAY &&
                     a0.u.ref->v.u.ar->data_id != 0) {
@@ -3095,6 +3338,7 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_VEC_SET:
             if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_ARRAY &&
                 y >= 0 && y < a0.u.ref->v.u.ar->len) {
+                (void)pr_drop_value(pr_ref(a0.u.ref->v.u.ar->elems[y]));
                 a0.u.ref->v.u.ar->elems[y]->v = a2;
                 return pr_bool(1);
             }
@@ -3104,7 +3348,16 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_MAP_NEW:
             return pr_map_value(pr_map_new());
         case PR_B_MAP_INIT: case PR_B_MAP_CLEAR: case PR_B_MAP_FREE:
-            if (a0.tag == PR_REF) a0.u.ref->v = pr_map_value(pr_map_new());
+            if (a0.tag == PR_REF) {
+                if (a0.u.ref->v.tag == PR_MAP) {
+                    PrMap *mp = a0.u.ref->v.u.mp;
+                    int64_t mi;
+                    for (mi = 0; mi < mp->len; mi++) {
+                        (void)pr_drop_value(pr_ref(mp->vals[mi]));
+                    }
+                }
+                a0.u.ref->v = pr_map_value(pr_map_new());
+            }
             return pr_int(0);
         case PR_B_MAP_LEN: {
             PrValue v = pr_deref(a0);
@@ -3326,13 +3579,62 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_FENCE:
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
             return pr_int(0);
-        case PR_B_STD_ALLOC:
+        case PR_B_STD_ALLOC: {
+            /* A dropped/freed Vec buffer is reused first (same
+               allocator in the assembly oracle). */
+            int64_t id = 0;
+            pthread_mutex_lock(&pr_data_mu);
+            if (pr_data_pool_n > 0) {
+                id = pr_data_pool[--pr_data_pool_n];
+                pr_data_alloc = (int64_t *)pr_realloc(
+                    pr_data_alloc,
+                    sizeof(int64_t) * (size_t)(pr_data_alloc_n + 1));
+                pr_data_alloc[pr_data_alloc_n++] = id;
+            }
+            pthread_mutex_unlock(&pr_data_mu);
+            if (id != 0) return pr_int(id * 16 + 0x10000000LL);
             return pr_int(pr_std_alloc(x));
-        case PR_B_STD_FREE:
+        }
+        case PR_B_STD_FREE: {
+            int64_t id = (x - 0x10000000LL) / 16;
+            int64_t i;
+            int found = 0;
+            if ((x - 0x10000000LL) % 16 == 0) {
+                pthread_mutex_lock(&pr_data_mu);
+                for (i = 0; i < pr_data_alloc_n; i++) {
+                    if (pr_data_alloc[i] == id) {
+                        pr_data_alloc[i] =
+                            pr_data_alloc[--pr_data_alloc_n];
+                        pr_data_pool = (int64_t *)pr_realloc(
+                            pr_data_pool,
+                            sizeof(int64_t) * (size_t)(pr_data_pool_n + 1));
+                        pr_data_pool[pr_data_pool_n++] = id;
+                        found = 1;
+                        break;
+                    }
+                }
+                pthread_mutex_unlock(&pr_data_mu);
+            }
+            if (found) return pr_int(0);
             return pr_int(pr_std_free(x));
+        }
         case PR_B_STD_EXTEND:
             return pr_int(pr_std_extend(x, y, pr_as_int(a2)));
         case PR_B_SYSCALL: case PR_B_SYSCALL6: {
+            if (x == 12) {
+                /* brk: model over a static arena. A real brk
+                   move would corrupt glibc malloc's top chunk
+                   (the assembly oracle has no malloc arena). */
+                static _Alignas(16) char pr_brk_arena[1 << 24];
+                static int64_t pr_brk_cur = 65536;
+                int64_t base = (int64_t)(uintptr_t)pr_brk_arena;
+                if (y == 0) return pr_int(base + pr_brk_cur);
+                if (y < base || y > base + (int64_t)sizeof(pr_brk_arena)) {
+                    return pr_int(base + pr_brk_cur);
+                }
+                pr_brk_cur = y - base;
+                return pr_int(y);
+            }
             int64_t r = (int64_t)syscall(
                 (long)x, (long)y, (long)pr_as_int(a2),
                 (long)pr_as_int(pr_arg(args, nargs, 3)),
@@ -3569,10 +3871,13 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             }
             return pr_none();
         case PR_B_STRING_TRUNCATE:
-            if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_STR &&
-                y >= 0 && y < a0.u.ref->v.u.s.len) {
-                a0.u.ref->v.u.s.len = y;
-                a0.u.ref->v.u.s.data[y] = '\0';
+            if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_STR) {
+                if (y >= 0 && y < a0.u.ref->v.u.s.len) {
+                    a0.u.ref->v.u.s.len = y;
+                    a0.u.ref->v.u.s.data[y] = '\0';
+                }
+                /* Assembly oracle: returns the new length. */
+                return pr_int(a0.u.ref->v.u.s.len);
             }
             return pr_int(0);
         case PR_B_STRING_CHAR_COUNT: case PR_B_STR_CHAR_COUNT: {
@@ -3637,11 +3942,15 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
                 y >= 0 && y < a0.u.ref->v.u.ar->len && a2.tag == PR_REF) {
                 PrCell *slot = a0.u.ref->v.u.ar->elems[y];
                 if (code == PR_B_VEC_GET_REF) {
-                    a2.u.ref->v = slot->v;
+                    PrValue taken = slot->v;
                     slot->v = pr_int(0);
+                    (void)pr_drop_value(a2);
+                    a2.u.ref->v = taken;
                 } else {
-                    slot->v = a2.u.ref->v;
+                    PrValue taken = a2.u.ref->v;
                     a2.u.ref->v = pr_int(0);
+                    (void)pr_drop_value(pr_ref(slot));
+                    slot->v = taken;
                 }
                 return pr_bool(1);
             }
@@ -3650,8 +3959,11 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_ARRAY &&
                 a0.u.ref->v.u.ar->len > 0 && a1.tag == PR_REF) {
                 PrArray *ar = a0.u.ref->v.u.ar;
+                PrValue taken;
                 ar->len--;
-                a1.u.ref->v = ar->elems[ar->len]->v;
+                taken = ar->elems[ar->len]->v;
+                (void)pr_drop_value(a1);
+                a1.u.ref->v = taken;
                 return pr_bool(1);
             }
             return pr_bool(0);
@@ -3667,7 +3979,10 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             int64_t at = d.tag == PR_MAP
                 ? pr_map_find(d.u.mp, pr_deref(a1)) : -1;
             if (at >= 0 && a2.tag == PR_REF) {
-                a2.u.ref->v = d.u.mp->vals[at]->v;
+                PrValue taken = d.u.mp->vals[at]->v;
+                d.u.mp->vals[at]->v = pr_unit();
+                (void)pr_drop_value(a2);
+                a2.u.ref->v = taken;
                 return pr_bool(pr_std_map_remove(a0, pr_deref(a1)));
             }
             return pr_bool(0);
@@ -3688,7 +4003,9 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             if (d.tag == PR_CELL) d.u.ref->v = a1;
             return pr_int(0);
         }
-        case PR_B_PIN_MUT: case PR_B_PIN_GET_MUT: case PR_B_PIN_AS_REF:
+        case PR_B_PIN_MUT:
+            return a0;
+        case PR_B_PIN_GET_MUT: case PR_B_PIN_AS_REF:
             return pr_deref(a0);
         case PR_B_PIN_BOX_NEW:
             return pr_box_value(1, x);
@@ -4598,6 +4915,7 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_CATCH_UNWIND: {
             PrValue result;
             if (pr_catch_depth >= 64) pr_trap("catch_unwind nesting");
+            pr_catch_cleanup_depth[pr_catch_depth] = pr_cleanup_depth();
             if (setjmp(pr_catch_bufs[pr_catch_depth]) == 0) {
                 pr_catch_depth++;
                 result = pr_call_value(pr_deref(a0), NULL, 0);
@@ -4638,18 +4956,236 @@ static PrValue pr_global_ref(int64_t idx, const char *name) {
     }
     return pr_ref(pr_globals[idx]);
 }
+/* Overload scoring: exact type 3, coercible 2, generic 1. */
+static int pr_token_score(const char *tok, int64_t tok_len, PrValue arg) {
+    const char *arg_type = pr_type_name(arg);
+    int is_ref = arg.tag == PR_REF;
+    if (tok_len > 0 && tok[0] == '&') {
+        int inner = pr_token_score(tok + 1, tok_len - 1, pr_deref(arg));
+        if (inner == 3) return is_ref ? 3 : 2;
+        return inner > 2 ? 2 : inner;
+    }
+    if (tok_len == 1 && tok[0] == '?') return 1;
+    if (tok_len == 1 && tok[0] >= 'A' && tok[0] <= 'Z') return 1;
+    if ((int64_t)strlen(arg_type) == tok_len &&
+        strncmp(arg_type, tok, (size_t)tok_len) == 0) return 3;
+    if (strcmp(arg_type, "i64") == 0 &&
+        ((tok_len == 2 && (strncmp(tok, "i8", 2) == 0 || strncmp(tok, "u8", 2) == 0)) ||
+         (tok_len == 3 && (strncmp(tok, "i16", 3) == 0 || strncmp(tok, "i32", 3) == 0 ||
+                           strncmp(tok, "u16", 3) == 0 || strncmp(tok, "u32", 3) == 0 ||
+                           strncmp(tok, "u64", 3) == 0)) ||
+         (tok_len == 5 && strncmp(tok, "usize", 5) == 0))) return 2;
+    if (is_ref) {
+        int inner = pr_token_score(tok, tok_len, pr_deref(arg));
+        return inner > 2 ? 2 : inner;
+    }
+    return 0;
+}
+static int pr_sig_score(const char *sig, PrValue *args, int64_t nargs) {
+    int64_t count = 0;
+    const char *p;
+    int score = 0;
+    int64_t idx = 0;
+    if (sig == NULL || sig[0] == '\0') return nargs == 0 ? 0 : -1;
+    for (p = sig; *p != '\0'; p++) {
+        if (*p == ',') count += 1;
+    }
+    count += 1;
+    if (count != nargs) return -1;
+    p = sig;
+    while (idx < nargs) {
+        const char *comma = strchr(p, ',');
+        int64_t tok_len = comma != NULL ? (int64_t)(comma - p) : (int64_t)strlen(p);
+        score += pr_token_score(p, tok_len, args[idx]);
+        idx += 1;
+        p = comma != NULL ? comma + 1 : p + tok_len;
+    }
+    return score;
+}
+/* Dynamic panic-unwind cleanup stack: defer thunks + drops
+   registered at runtime, popped on normal scope exit, run LIFO
+   by pr_panic down to the innermost catch_unwind depth. */
+typedef struct {
+    int64_t token;
+    int kind; /* 0 = drop place, 1 = defer thunk */
+    PrValue place;
+    int64_t fn;
+    PrCell **caps;
+    int64_t ncaps;
+} PrCleanup;
+static PrCleanup *pr_cleanups = NULL;
+static int64_t pr_cleanups_n = 0;
+static int64_t pr_cleanups_cap = 0;
+static int64_t pr_cleanup_next_token = 1;
+static int pr_cleanup_running = 0;
+static int64_t pr_cleanup_depth(void) { return pr_cleanups_n; }
+static int64_t pr_cleanup_push_entry(PrCleanup entry) {
+    entry.token = pr_cleanup_next_token++;
+    if (pr_cleanups_n == pr_cleanups_cap) {
+        pr_cleanups_cap = pr_cleanups_cap == 0 ? 16 : pr_cleanups_cap * 2;
+        pr_cleanups = (PrCleanup *)pr_realloc(
+            pr_cleanups, sizeof(PrCleanup) * (size_t)pr_cleanups_cap);
+    }
+    pr_cleanups[pr_cleanups_n++] = entry;
+    return entry.token;
+}
+static int64_t pr_cleanup_push_drop(PrValue place) {
+    PrCleanup entry;
+    entry.kind = 0;
+    entry.place = place;
+    entry.fn = 0;
+    entry.caps = NULL;
+    entry.ncaps = 0;
+    return pr_cleanup_push_entry(entry);
+}
+static int64_t pr_cleanup_push_defer(int64_t fn, PrValue *caps,
+                                     int64_t ncaps) {
+    PrCleanup entry;
+    int64_t i;
+    entry.kind = 1;
+    entry.place = pr_unit();
+    entry.fn = fn;
+    entry.ncaps = ncaps;
+    entry.caps = ncaps > 0
+        ? (PrCell **)pr_alloc(sizeof(PrCell *) * (size_t)ncaps)
+        : NULL;
+    for (i = 0; i < ncaps; i++) {
+        entry.caps[i] = caps[i].tag == PR_REF ? caps[i].u.ref
+                                              : pr_cell_new(caps[i]);
+    }
+    return pr_cleanup_push_entry(entry);
+}
+static PrValue pr_cleanup_pop(int64_t token) {
+    int64_t i;
+    for (i = pr_cleanups_n - 1; i >= 0; i--) {
+        if (pr_cleanups[i].token == token) {
+            memmove(&pr_cleanups[i], &pr_cleanups[i + 1],
+                    sizeof(PrCleanup) * (size_t)(pr_cleanups_n - i - 1));
+            pr_cleanups_n -= 1;
+            break;
+        }
+    }
+    return pr_unit();
+}
+static void pr_cleanup_unwind(int64_t depth) {
+    if (pr_cleanup_running) return;
+    pr_cleanup_running = 1;
+    while (pr_cleanups_n > depth) {
+        PrCleanup entry = pr_cleanups[--pr_cleanups_n];
+        if (entry.kind == 0) {
+            (void)pr_drop_value(entry.place);
+        } else {
+            (void)pr_call_fn(entry.fn, NULL, 0, entry.caps, entry.ncaps);
+        }
+    }
+    pr_cleanup_running = 0;
+}
+/* Drop the owned value in the referenced cell: Drop impl
+   first, then fields/elements/payload, free std-owner buffers,
+   clear the cell so a second drop is a no-op. */
+static void pr_drop_owned(PrValue v, PrValue place, int depth);
+static PrValue pr_drop_value(PrValue place) {
+    PrValue v;
+    if (place.tag != PR_REF) return pr_unit();
+    v = place.u.ref->v;
+    if (v.tag == PR_UNIT) return pr_unit();
+    place.u.ref->v = pr_unit();
+    pr_drop_owned(v, place, 0);
+    return pr_unit();
+}
+static void pr_drop_owned(PrValue v, PrValue place, int depth) {
+    int64_t i;
+    if (depth > 64) return;
+    switch (v.tag) {
+        case PR_STRUCT: {
+            int has_drop = 0;
+            for (i = 0; i < PR_NMETHODS; i++) {
+                if (strcmp(pr_methods[i].type_name, v.u.st->name) == 0 &&
+                    strcmp(pr_methods[i].method, "drop") == 0) {
+                    has_drop = 1;
+                    break;
+                }
+            }
+            if (has_drop && place.tag == PR_REF) {
+                place.u.ref->v = v;
+                (void)pr_call_method("drop", place, v, NULL, 0);
+                place.u.ref->v = pr_unit();
+            }
+            for (i = 0; i < v.u.st->n; i++) {
+                (void)pr_drop_value(pr_ref(v.u.st->cells[i]));
+            }
+            break;
+        }
+        case PR_ENUM:
+            if (v.u.en->payload != NULL) {
+                pr_drop_owned(*v.u.en->payload, pr_unit(), depth + 1);
+            }
+            break;
+        case PR_ARRAY:
+            for (i = 0; i < v.u.ar->len; i++) {
+                (void)pr_drop_value(pr_ref(v.u.ar->elems[i]));
+            }
+            if (v.u.ar->data_id != 0) {
+                pthread_mutex_lock(&pr_data_mu);
+                pr_data_pool = (int64_t *)pr_realloc(
+                    pr_data_pool,
+                    sizeof(int64_t) * (size_t)(pr_data_pool_n + 1));
+                pr_data_pool[pr_data_pool_n++] = v.u.ar->data_id;
+                pthread_mutex_unlock(&pr_data_mu);
+                v.u.ar->data_id = 0;
+            }
+            break;
+        case PR_MAP:
+            for (i = 0; i < v.u.mp->len; i++) {
+                (void)pr_drop_value(pr_ref(v.u.mp->vals[i]));
+            }
+            break;
+        case PR_TUPLE:
+            for (i = 0; i < v.u.tu->len; i++) {
+                pr_drop_owned(v.u.tu->elems[i], pr_unit(), depth + 1);
+            }
+            break;
+        case PR_STR:
+            free(v.u.s.data);
+            break;
+        case PR_TASK:
+            (void)pr_cancel_task(v.u.fn);
+            break;
+        default:
+            break;
+    }
+}
 static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs) {
     const char *type_name = pr_type_name(recv);
+    /* Dyn / reference receiver: place cell holds a reference to
+       the concrete receiver cell; pass the inner cell. */
+    while (recv_place.tag == PR_REF && recv_place.u.ref->v.tag == PR_REF) {
+        recv_place = recv_place.u.ref->v;
+    }
     int pass;
     int64_t i;
     for (pass = 0; pass < 2; pass++) {
+        /* Overload resolution: best argument-type score wins;
+           first candidate wins ties, arity must match. */
+        const PrMethod *best = NULL;
+        int best_score = -1;
         for (i = 0; i < PR_NMETHODS; i++) {
             const PrMethod *m = &pr_methods[i];
             int type_matches = pass == 0
                 ? strcmp(m->type_name, type_name) == 0
                 : strcmp(m->type_name, "*") == 0;
             if (type_matches && strcmp(m->method, name) == 0) {
+                int score = pr_sig_score(m->sig, args, nargs);
+                if (score > best_score) {
+                    best_score = score;
+                    best = m;
+                }
+            }
+        }
+        if (best != NULL) {
+            const PrMethod *m = best;
+            {
                 PrValue *call_args =
                     (PrValue *)pr_alloc(sizeof(PrValue) * (size_t)(nargs + 1));
                 int64_t n = 0;

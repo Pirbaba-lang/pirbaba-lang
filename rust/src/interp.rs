@@ -202,10 +202,18 @@ pub enum Flow {
     Trap(String),
 }
 
+/// One registered scope-exit cleanup, in registration order:
+/// `defer` expressions and owned-value drops interleave exactly
+/// as registered (assembly oracle).
+enum Cleanup {
+    Defer(Expr),
+    Drop(Cell),
+}
+
 pub struct Interp<'a> {
     prog: &'a Program,
     fns: HashMap<String, &'a FnDecl>,
-    methods: HashMap<(String, String), &'a FnDecl>,
+    methods: HashMap<(String, String), Vec<&'a FnDecl>>,
     /// (trait, concrete type, method) -> impl, for dyn dispatch.
     trait_methods: HashMap<(String, String, String), &'a FnDecl>,
     scopes: Vec<HashMap<String, Cell>>,
@@ -213,7 +221,7 @@ pub struct Interp<'a> {
     steps: u64,
     max_steps: u64,
     depth: usize,
-    defers: Vec<Vec<Expr>>,
+    defers: Vec<Vec<Cleanup>>,
     pending: Option<Flow>,
     /// Environment: host snapshot at run start plus the overlay
     /// maintained by env_set/env_remove (`stdrt::EnvModel`),
@@ -239,6 +247,7 @@ pub struct Interp<'a> {
     fn_addrs: HashMap<String, i64>,
     vec_data_ids: HashMap<usize, i64>,
     vec_data_free: Vec<i64>,
+    vec_data_alloc: Vec<i64>,
     next_data_id: i64,
     tasks: Vec<Rc<RefCell<TaskState>>>,
     ready_queue: VecDeque<usize>,
@@ -247,6 +256,12 @@ pub struct Interp<'a> {
     detached_tasks: Vec<usize>,
     detached_selects: Vec<u64>,
     next_select_id: u64,
+    /// Raw-pointer model mirroring IR exec: *mut T is the Ref
+    /// cell it points at, null is Int 0; parent registry for
+    /// field/element pointer arithmetic, cell registry for
+    /// int->ptr cast recovery.
+    ptr_parents: HashMap<i64, (Vec<Cell>, usize)>,
+    ptr_cells: HashMap<i64, Cell>,
 }
 
 const MAX_STEPS: u64 = 20_000_000;
@@ -326,11 +341,14 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
             fns.insert(f.name.clone(), f);
         }
     }
-    let mut methods = HashMap::new();
+    let mut methods: HashMap<(String, String), Vec<&FnDecl>> = HashMap::new();
     let mut trait_methods = HashMap::new();
     for im in &prog.impls {
         for m in &im.methods {
-            methods.insert((im.type_name.clone(), m.name.clone()), m);
+            methods
+                .entry((im.type_name.clone(), m.name.clone()))
+                .or_default()
+                .push(m);
             if let Some(trait_name) = &im.trait_name {
                 trait_methods.insert(
                     (trait_name.clone(), im.type_name.clone(), m.name.clone()),
@@ -344,7 +362,8 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
             if m.body.is_some() {
                 methods
                     .entry(("*".to_string(), m.name.clone()))
-                    .or_insert(m);
+                    .or_default()
+                    .push(m);
             }
         }
     }
@@ -376,6 +395,7 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
         fn_addrs: HashMap::new(),
         vec_data_ids: HashMap::new(),
         vec_data_free: Vec::new(),
+        vec_data_alloc: Vec::new(),
         next_data_id: 1,
         tasks: Vec::new(),
         ready_queue: VecDeque::new(),
@@ -384,6 +404,8 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
         detached_tasks: Vec::new(),
         detached_selects: Vec::new(),
         next_select_id: 0,
+        ptr_parents: HashMap::new(),
+        ptr_cells: HashMap::new(),
     };
     // consts
     for (name, _, value) in &prog.consts {
@@ -472,6 +494,81 @@ impl<'a> Interp<'a> {
         self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
 
+    /// Zero value of a type, for fallthrough returns. None for
+    /// unit/unknown/reference shapes with no zero model.
+    fn zero_value(&self, ty: &Type, depth: usize) -> Option<Value> {
+        if depth > 32 {
+            return None;
+        }
+        Some(match ty {
+            Type::Named(name, _) => match name.as_str() {
+                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" => {
+                    Value::Int(0)
+                }
+                "f64" | "f32" => Value::Float(0.0),
+                "bool" => Value::Bool(false),
+                "char" => Value::Char('\0'),
+                "str" | "String" => Value::Str(Vec::new()),
+                _ => {
+                    if let Some(st) = self.prog.structs.iter().find(|s| &s.name == name) {
+                        let fields = st
+                            .fields
+                            .iter()
+                            .map(|(fname, fty)| {
+                                (
+                                    fname.clone(),
+                                    Rc::new(RefCell::new(
+                                        self.zero_value(fty, depth + 1).unwrap_or(Value::Unit),
+                                    )),
+                                )
+                            })
+                            .collect();
+                        Value::Struct(name.clone(), fields)
+                    } else if let Some(en) = self.prog.enums.iter().find(|e| &e.name == name) {
+                        let (variant, payload) = en.variants.first()?;
+                        Value::Enum(
+                            name.clone(),
+                            variant.clone(),
+                            payload.as_ref().map(|pty| {
+                                Box::new(self.zero_value(pty, depth + 1).unwrap_or(Value::Unit))
+                            }),
+                        )
+                    } else if let Some((_, target)) =
+                        self.prog.aliases.iter().find(|(n, _)| n == name)
+                    {
+                        return self.zero_value(&target.clone(), depth + 1);
+                    } else {
+                        return None;
+                    }
+                }
+            },
+            Type::Array(inner, len) => Value::Array(
+                (0..len.unwrap_or(0).max(0))
+                    .map(|_| {
+                        Rc::new(RefCell::new(
+                            self.zero_value(inner, depth + 1).unwrap_or(Value::Unit),
+                        ))
+                    })
+                    .collect(),
+            ),
+            Type::Tuple(elems) => Value::Tuple(
+                elems
+                    .iter()
+                    .map(|t| self.zero_value(t, depth + 1).unwrap_or(Value::Unit))
+                    .collect(),
+            ),
+            Type::Ref(inner, _) => {
+                Value::Ref(Rc::new(RefCell::new(self.zero_value(inner, depth + 1)?)))
+            }
+            Type::Unit
+            | Type::Unknown
+            | Type::Dyn(_)
+            | Type::Slice(..)
+            | Type::Fn(..)
+            | Type::Ptr(..) => return None,
+        })
+    }
+
     /// Dyn coercion at a typed boundary (let/assignment/argument/
     /// return): wrap a concrete `&T`/`&mut T` (or rewrap an existing
     /// dyn value for a supertrait) as `&dyn Trait`.
@@ -501,6 +598,9 @@ impl<'a> Interp<'a> {
                 _ => value,
             },
             Type::Named(name, args) if args.is_empty() => {
+                if let Some(truncated) = truncate_sized(name, value.as_int()) {
+                    return Value::Int(truncated);
+                }
                 if let Some((_, target)) = self.prog.aliases.iter().find(|(n, _)| n == name) {
                     let target = target.clone();
                     return self.coerce_value_depth(value, &target, depth + 1);
@@ -543,6 +643,7 @@ impl<'a> Interp<'a> {
                 self.declare_cell(name, cell);
             }
         }
+        self.defers.push(Vec::new());
         let mut arg_iter = args.into_iter();
         for p in &f.params {
             if p.is_self {
@@ -558,9 +659,13 @@ impl<'a> Interp<'a> {
             } else {
                 let v = arg_iter.next().unwrap_or(Value::Unit);
                 self.declare(&p.name, v);
+                if self.droppable_type(&p.ty, 0) {
+                    if let Some(cell) = self.lookup_cell(&p.name) {
+                        self.register_drop(cell);
+                    }
+                }
             }
         }
-        self.defers.push(Vec::new());
         let flow = self.exec_block(&body);
         let deferred = self.defers.pop().unwrap_or_default();
         let mut result = match flow {
@@ -569,16 +674,192 @@ impl<'a> Interp<'a> {
             Flow::Break | Flow::Continue => Ok(Value::Unit),
             Flow::Trap(msg) => Err(msg),
         };
-        for d in deferred.iter().rev() {
-            if let Err(msg) = self.eval(d) {
-                if result.is_ok() {
-                    result = Err(msg);
-                }
+        if let Some(msg) = self.run_cleanups(deferred) {
+            if result.is_ok() {
+                result = Err(msg);
             }
         }
         self.scopes = saved_scopes;
         self.depth -= 1;
-        result.map(|v| self.coerce_value(v, &f.ret))
+        result.map(|v| {
+            // Fallthrough / bare return in a non-unit fn yields the
+            // zero value of the return type (assembly sret buffer
+            // is zero-initialised; struct_return maybe()).
+            let v = if matches!(v, Value::Unit) {
+                self.zero_value(&f.ret, 0).unwrap_or(v)
+            } else {
+                v
+            };
+            self.coerce_value(v, &f.ret)
+        })
+    }
+
+    fn run_cleanups(&mut self, frame: Vec<Cleanup>) -> Option<String> {
+        let mut first_err = None;
+        for cleanup in frame.iter().rev() {
+            let result = match cleanup {
+                Cleanup::Defer(expr) => self.eval(expr).map(|_| ()),
+                Cleanup::Drop(cell) => self.drop_cell(cell, 0),
+            };
+            if let Err(msg) = result {
+                if first_err.is_none() {
+                    first_err = Some(msg);
+                }
+            }
+        }
+        first_err
+    }
+
+    fn droppable_type(&self, ty: &Type, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty {
+            Type::Named(name, args) => {
+                if matches!(name.as_str(), "Vec" | "String" | "Map" | "Box")
+                    || self
+                        .prog
+                        .impls
+                        .iter()
+                        .any(|im| im.trait_name.as_deref() == Some("Drop") && &im.type_name == name)
+                {
+                    return true;
+                }
+                if args.iter().any(|a| self.droppable_type(a, depth + 1)) {
+                    return true;
+                }
+                if let Some(st) = self.prog.structs.iter().find(|st| &st.name == name) {
+                    return st
+                        .fields
+                        .iter()
+                        .any(|(_, fty)| self.droppable_type(fty, depth + 1));
+                }
+                if let Some(en) = self.prog.enums.iter().find(|en| &en.name == name) {
+                    return en.variants.iter().any(|(_, payload)| {
+                        payload
+                            .as_ref()
+                            .is_some_and(|pty| self.droppable_type(pty, depth + 1))
+                    });
+                }
+                false
+            }
+            Type::Array(elem, _) => self.droppable_type(elem, depth + 1),
+            Type::Tuple(elems) => elems.iter().any(|e| self.droppable_type(e, depth + 1)),
+            _ => false,
+        }
+    }
+
+    /// Runtime droppability of a value (for moves/overwrites
+    /// where the declared type is not at hand).
+    fn value_droppable(&self, v: &Value) -> bool {
+        match v {
+            Value::Struct(name, fields) => {
+                self.prog
+                    .impls
+                    .iter()
+                    .any(|im| im.trait_name.as_deref() == Some("Drop") && &im.type_name == name)
+                    || fields
+                        .iter()
+                        .any(|(_, c)| self.value_droppable(&c.borrow().clone()))
+            }
+            Value::Enum(_, _, payload) => payload.as_ref().is_some_and(|p| self.value_droppable(p)),
+            Value::Array(_) | Value::Map(_) | Value::Boxed(_) => true,
+            Value::Tuple(elems) => elems.iter().any(|e| self.value_droppable(e)),
+            _ => false,
+        }
+    }
+
+    fn register_drop(&mut self, cell: Cell) {
+        if let Some(frame) = self.defers.last_mut() {
+            frame.push(Cleanup::Drop(cell));
+        }
+    }
+
+    /// Drop the owned value in `cell` (Drop impl, then
+    /// fields/elements/payload); clear it so a second drop is a
+    /// no-op. Mirrors IR `DropValue`.
+    fn drop_cell(&mut self, cell: &Cell, depth: usize) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        let value = cell.borrow().clone();
+        if matches!(value, Value::Unit) {
+            return Ok(());
+        }
+        *cell.borrow_mut() = Value::Unit;
+        self.drop_value(value, Some(cell), depth)
+    }
+
+    fn drop_value(
+        &mut self,
+        value: Value,
+        cell: Option<&Cell>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        match value {
+            Value::Struct(name, fields) => {
+                let method = self
+                    .methods
+                    .get(&(name.clone(), "drop".to_string()))
+                    .and_then(|c| c.first().copied());
+                if let (Some(m), Some(cell)) = (method, cell) {
+                    *cell.borrow_mut() = Value::Struct(name.clone(), fields.clone());
+                    let result = self.call_fn(m, Vec::new(), Some(cell.clone()));
+                    *cell.borrow_mut() = Value::Unit;
+                    result?;
+                }
+                for (_, field_cell) in &fields {
+                    self.drop_cell(field_cell, depth + 1)?;
+                }
+                Ok(())
+            }
+            Value::Enum(_, _, Some(payload)) => self.drop_value(*payload, None, depth + 1),
+            Value::Enum(_, _, None) => Ok(()),
+            Value::Array(elems) => {
+                for elem in &elems {
+                    self.drop_cell(elem, depth + 1)?;
+                }
+                if let Some(cell) = cell {
+                    let key = Rc::as_ptr(cell) as usize;
+                    if let Some(id) = self.vec_data_ids.remove(&key) {
+                        self.vec_data_free.push(id);
+                    }
+                }
+                Ok(())
+            }
+            Value::Map(entries) => {
+                for (_, val_cell) in &entries {
+                    self.drop_cell(val_cell, depth + 1)?;
+                }
+                Ok(())
+            }
+            Value::Tuple(elems) => {
+                for elem in elems {
+                    self.drop_value(elem, None, depth + 1)?;
+                }
+                Ok(())
+            }
+            Value::Task(_) | Value::Future(_) => {
+                self.cancel_on_drop(&value, &[], &[]);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Clear a moved-from named variable (droppable values only).
+    fn clear_move_name(&mut self, expr: &Expr) {
+        if let Expr::Name(name) = expr {
+            if let Some(cell) = self.lookup_cell(name) {
+                let v = cell.borrow().clone();
+                if self.value_droppable(&v) {
+                    *cell.borrow_mut() = Value::Unit;
+                }
+            }
+        }
     }
 
     fn exec_block(&mut self, stmts: &[Stmt]) -> Flow {
@@ -592,11 +873,9 @@ impl<'a> Interp<'a> {
             }
         }
         let deferred = self.defers.pop().unwrap_or_default();
-        for d in deferred.iter().rev() {
-            if let Err(msg) = self.eval(d) {
-                if matches!(flow, Flow::Normal) {
-                    flow = Flow::Trap(msg);
-                }
+        if let Some(msg) = self.run_cleanups(deferred) {
+            if matches!(flow, Flow::Normal) {
+                flow = Flow::Trap(msg);
             }
         }
         // Dropping a Future/Task let-local cancels it deeply, unless
@@ -702,7 +981,17 @@ impl<'a> Interp<'a> {
                         }
                     }
                 }
-                self.bind_pattern(pat, value);
+                let bound = self.bind_pattern(pat, value);
+                if let Some(t) = ty {
+                    if self.droppable_type(t, 0) {
+                        for cell in bound {
+                            self.register_drop(cell);
+                        }
+                    }
+                }
+                if let Some(e) = init {
+                    self.clear_move_name(e);
+                }
                 Flow::Normal
             }
             Stmt::Assign {
@@ -726,7 +1015,12 @@ impl<'a> Interp<'a> {
                     }
                 };
                 match self.assign(target, v) {
-                    Ok(()) => Flow::Normal,
+                    Ok(()) => {
+                        if op == "=" {
+                            self.clear_move_name(value);
+                        }
+                        Flow::Normal
+                    }
                     Err(msg) => Flow::Trap(msg),
                 }
             }
@@ -742,13 +1036,16 @@ impl<'a> Interp<'a> {
                     },
                     None => Value::Unit,
                 };
+                if let Some(e) = value {
+                    self.clear_move_name(e);
+                }
                 Flow::Return(v)
             }
             Stmt::Break => Flow::Break,
             Stmt::Continue => Flow::Continue,
             Stmt::Defer(e) => {
                 if let Some(top) = self.defers.last_mut() {
-                    top.push(e.clone());
+                    top.push(Cleanup::Defer(e.clone()));
                 }
                 Flow::Normal
             }
@@ -756,17 +1053,23 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn bind_pattern(&mut self, pat: &Pattern, value: Value) {
+    fn bind_pattern(&mut self, pat: &Pattern, value: Value) -> Vec<Cell> {
+        let mut cells = Vec::new();
         match pat {
             Pattern::Wildcard | Pattern::Literal(_) => {}
-            Pattern::Binding(name, _) => self.declare(name, value),
+            Pattern::Binding(name, _) => {
+                self.declare(name, value);
+                if let Some(cell) = self.lookup_cell(name) {
+                    cells.push(cell);
+                }
+            }
             Pattern::Ctor(_, subs) => {
                 let payload = match &value {
                     Value::Enum(_, _, Some(p)) => (**p).clone(),
                     _ => Value::Unit,
                 };
                 for sub in subs {
-                    self.bind_pattern(sub, payload.clone());
+                    cells.extend(self.bind_pattern(sub, payload.clone()));
                 }
             }
             Pattern::Tuple(subs) => {
@@ -775,10 +1078,11 @@ impl<'a> Interp<'a> {
                     _ => vec![Value::Unit; subs.len()],
                 };
                 for (sub, v) in subs.iter().zip(elems) {
-                    self.bind_pattern(sub, v);
+                    cells.extend(self.bind_pattern(sub, v));
                 }
             }
         }
+        cells
     }
 
     fn assign(&mut self, target: &Expr, value: Value) -> Result<(), String> {
@@ -794,6 +1098,9 @@ impl<'a> Interp<'a> {
                         }
                     }
                     let old = cell.borrow().clone();
+                    if self.value_droppable(&old) {
+                        self.drop_cell(&cell.clone(), 0)?;
+                    }
                     // Assignment to a &dyn variable coerces the new
                     // concrete reference to the same trait object.
                     let value = match (&old, &value) {
@@ -837,6 +1144,11 @@ impl<'a> Interp<'a> {
                 match &mut *borrowed {
                     Value::Struct(_, fields) => {
                         if let Some((_, fcell)) = fields.iter().find(|(n, _)| n == field) {
+                            let fcell = fcell.clone();
+                            drop(borrowed);
+                            if self.value_droppable(&fcell.borrow().clone()) {
+                                self.drop_cell(&fcell, 0)?;
+                            }
                             *fcell.borrow_mut() = value;
                             Ok(())
                         } else {
@@ -850,6 +1162,11 @@ impl<'a> Interp<'a> {
                         match &mut *b2 {
                             Value::Struct(_, fields) => {
                                 if let Some((_, fcell)) = fields.iter().find(|(n, _)| n == field) {
+                                    let fcell = fcell.clone();
+                                    drop(b2);
+                                    if self.value_droppable(&fcell.borrow().clone()) {
+                                        self.drop_cell(&fcell, 0)?;
+                                    }
                                     *fcell.borrow_mut() = value;
                                     Ok(())
                                 } else {
@@ -897,6 +1214,90 @@ impl<'a> Interp<'a> {
     }
 
     /// Cell for a place expression (variable, field, index, deref).
+    fn ptr_addr(&mut self, cell: &Cell) -> i64 {
+        let addr = Rc::as_ptr(cell) as i64;
+        self.ptr_cells.insert(addr, cell.clone());
+        addr
+    }
+
+    fn register_ptr_parent(&mut self, siblings: &[Cell], index: usize) {
+        if let Some(cell) = siblings.get(index) {
+            let addr = Rc::as_ptr(cell) as i64;
+            self.ptr_parents.insert(addr, (siblings.to_vec(), index));
+            self.ptr_cells.insert(addr, cell.clone());
+        }
+    }
+
+    fn ptr_binary(&mut self, op: &str, lhs: &Value, rhs: &Value) -> Option<Result<Value, String>> {
+        match (lhs, rhs) {
+            (Value::Ref(cell), Value::Int(n)) if op == "+" || op == "-" => {
+                let addr = Rc::as_ptr(cell) as i64;
+                let delta = if op == "+" { *n } else { -*n };
+                match self.ptr_parents.get(&addr).cloned() {
+                    Some((siblings, index)) => {
+                        let next = index as i64 + delta;
+                        if next < 0 || next as usize >= siblings.len() {
+                            Some(Err("pointer arithmetic out of bounds trap".to_string()))
+                        } else {
+                            self.register_ptr_parent(&siblings, next as usize);
+                            Some(Ok(Value::Ref(siblings[next as usize].clone())))
+                        }
+                    }
+                    None => Some(Err(
+                        "pointer arithmetic on non-field pointer trap".to_string()
+                    )),
+                }
+            }
+            (Value::Ref(a), Value::Ref(b)) if op == "-" => {
+                let (aa, bb) = (Rc::as_ptr(a) as i64, Rc::as_ptr(b) as i64);
+                match (
+                    self.ptr_parents.get(&aa).cloned(),
+                    self.ptr_parents.get(&bb).cloned(),
+                ) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        Some(Ok(Value::Int(ia as i64 - ib as i64)))
+                    }
+                    _ => Some(Ok(Value::Int((aa - bb) / 8))),
+                }
+            }
+            _ if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+                && (matches!(lhs, Value::Ref(_)) || matches!(rhs, Value::Ref(_))) =>
+            {
+                let addr_of = |exec: &mut Self, v: &Value| -> Option<i64> {
+                    match v {
+                        Value::Ref(cell) => Some(exec.ptr_addr(cell)),
+                        Value::Int(0) => Some(0),
+                        _ => None,
+                    }
+                };
+                let a = addr_of(self, lhs)?;
+                let b = addr_of(self, rhs)?;
+                let ord = match (
+                    self.ptr_parents.get(&a).cloned(),
+                    self.ptr_parents.get(&b).cloned(),
+                ) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty() && !sb.is_empty() && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        ia.cmp(&ib)
+                    }
+                    _ => a.cmp(&b),
+                };
+                Some(Ok(Value::Bool(match op {
+                    "==" => ord == std::cmp::Ordering::Equal,
+                    "!=" => ord != std::cmp::Ordering::Equal,
+                    "<" => ord == std::cmp::Ordering::Less,
+                    "<=" => ord != std::cmp::Ordering::Greater,
+                    ">" => ord == std::cmp::Ordering::Greater,
+                    _ => ord != std::cmp::Ordering::Less,
+                })))
+            }
+            _ => None,
+        }
+    }
+
     fn place_cell(&mut self, e: &Expr) -> Result<Cell, String> {
         match e {
             Expr::Name(name) => self
@@ -906,22 +1307,41 @@ impl<'a> Interp<'a> {
                 let cell = self.place_cell(base)?;
                 let borrowed = cell.borrow();
                 match &*borrowed {
-                    Value::Struct(_, fields) => fields
-                        .iter()
-                        .find(|(n, _)| n == field)
-                        .map(|(_, c)| c.clone())
-                        .ok_or_else(|| format!("no field `{field}`")),
+                    Value::Struct(_, fields) => {
+                        let siblings: Vec<Cell> = fields.iter().map(|(_, c)| c.clone()).collect();
+                        let index = fields.iter().position(|(n, _)| n == field);
+                        drop(borrowed);
+                        match index {
+                            Some(index) => {
+                                self.register_ptr_parent(&siblings, index);
+                                Ok(siblings[index].clone())
+                            }
+                            None => Err(format!("no field `{field}`")),
+                        }
+                    }
                     Value::Ref(inner) => {
                         let inner = inner.clone();
                         drop(borrowed);
-                        let b2 = inner.borrow();
-                        match &*b2 {
-                            Value::Struct(_, fields) => fields
-                                .iter()
-                                .find(|(n, _)| n == field)
-                                .map(|(_, c)| c.clone())
-                                .ok_or_else(|| format!("no field `{field}`")),
-                            _ => Err("field access on non-struct".to_string()),
+                        let found = {
+                            let b2 = inner.borrow();
+                            match &*b2 {
+                                Value::Struct(_, fields) => {
+                                    let siblings: Vec<Cell> =
+                                        fields.iter().map(|(_, c)| c.clone()).collect();
+                                    fields
+                                        .iter()
+                                        .position(|(n, _)| n == field)
+                                        .map(|index| (siblings, index))
+                                }
+                                _ => None,
+                            }
+                        };
+                        match found {
+                            Some((siblings, index)) => {
+                                self.register_ptr_parent(&siblings, index);
+                                Ok(siblings[index].clone())
+                            }
+                            None => Err("field access on non-struct".to_string()),
                         }
                     }
                     Value::Tuple(elems) => {
@@ -943,22 +1363,30 @@ impl<'a> Interp<'a> {
                         if i < 0 || i as usize >= elems.len() {
                             Err(format!("index {i} out of bounds"))
                         } else {
+                            let elems = elems.clone();
+                            drop(borrowed);
+                            self.register_ptr_parent(&elems, i as usize);
                             Ok(elems[i as usize].clone())
                         }
                     }
                     Value::Ref(inner) => {
                         let inner = inner.clone();
                         drop(borrowed);
-                        let b2 = inner.borrow();
-                        match &*b2 {
-                            Value::Array(elems) => {
-                                if i < 0 || i as usize >= elems.len() {
-                                    Err(format!("index {i} out of bounds"))
-                                } else {
-                                    Ok(elems[i as usize].clone())
+                        let found = {
+                            let b2 = inner.borrow();
+                            match &*b2 {
+                                Value::Array(elems) if i >= 0 && (i as usize) < elems.len() => {
+                                    Some(elems.clone())
                                 }
+                                _ => None,
                             }
-                            _ => Err("index on non-array".to_string()),
+                        };
+                        match found {
+                            Some(elems) => {
+                                self.register_ptr_parent(&elems, i as usize);
+                                Ok(elems[i as usize].clone())
+                            }
+                            None => Err("index on non-array".to_string()),
                         }
                     }
                     _ => Err("index on non-array".to_string()),
@@ -1042,7 +1470,7 @@ impl<'a> Interp<'a> {
             Expr::Int(v) => Ok(Value::Int(*v)),
             Expr::Float(v) => Ok(Value::Float(*v)),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
-            Expr::Str(s) => Ok(Value::Str(s.clone().into_bytes())),
+            Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Char(c) => Ok(Value::Char(*c)),
             Expr::Unit => Ok(Value::Unit),
             Expr::Name(name) => {
@@ -1136,16 +1564,19 @@ impl<'a> Interp<'a> {
                 }
                 let lv = self.eval(l)?;
                 let rv = self.eval(r)?;
+                if let Some(result) = self.ptr_binary(op, &lv, &rv) {
+                    return result;
+                }
                 match op.as_str() {
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                         let ord = compare(&lv, &rv);
                         Ok(Value::Bool(match op.as_str() {
                             "==" => ord == 0,
                             "!=" => ord != 0,
-                            "<" => ord < 0,
-                            "<=" => ord <= 0,
-                            ">" => ord > 0,
-                            _ => ord >= 0,
+                            "<" => ord == -1,
+                            "<=" => ord == -1 || ord == 0,
+                            ">" => ord == 1,
+                            _ => ord == 1 || ord == 0,
                         }))
                     }
                     _ => self.arith(op, &lv, &rv),
@@ -1185,12 +1616,18 @@ impl<'a> Interp<'a> {
                     let v = self.eval(value)?;
                     cells.push((fname.clone(), Rc::new(RefCell::new(v))));
                 }
+                for (_, value) in fields {
+                    self.clear_move_name(value);
+                }
                 Ok(Value::Struct(name.clone(), cells))
             }
             Expr::ArrayLit(elems) => {
                 let mut cells = Vec::new();
                 for e in elems {
                     cells.push(Rc::new(RefCell::new(self.eval(e)?)));
+                }
+                for e in elems {
+                    self.clear_move_name(e);
                 }
                 Ok(Value::Array(cells))
             }
@@ -1206,6 +1643,9 @@ impl<'a> Interp<'a> {
                 let mut vs = Vec::new();
                 for e in elems {
                     vs.push(self.eval(e)?);
+                }
+                for e in elems {
+                    self.clear_move_name(e);
                 }
                 Ok(Value::Tuple(vs))
             }
@@ -1309,13 +1749,22 @@ impl<'a> Interp<'a> {
                 for (pat, guard, body) in arms {
                     if pattern_matches(pat, &scrut_v) {
                         self.scopes.push(HashMap::new());
-                        self.bind_pattern(pat, scrut_v.clone());
+                        self.defers.push(Vec::new());
+                        let bound = self.bind_pattern(pat, scrut_v.clone());
                         let guard_ok = match guard {
                             Some(g) => self.eval(g).map(|v| v.truthy()),
                             None => Ok(true),
                         };
                         match guard_ok {
                             Ok(true) => {
+                                // Arm taken: scrutinee moves into
+                                // bindings, which drop at arm end.
+                                self.clear_move_name(scrut);
+                                for cell in bound {
+                                    if self.value_droppable(&cell.borrow().clone()) {
+                                        self.register_drop(cell);
+                                    }
+                                }
                                 let mut result = Ok(Value::Unit);
                                 for (idx, stmt) in body.iter().enumerate() {
                                     if idx + 1 == body.len() {
@@ -1352,15 +1801,23 @@ impl<'a> Interp<'a> {
                                     Err(_) => Vec::new(),
                                 };
                                 self.drop_cancel_scope(&protected);
+                                let frame = self.defers.pop().unwrap_or_default();
+                                if let Some(msg) = self.run_cleanups(frame) {
+                                    if result.is_ok() {
+                                        result = Err(msg);
+                                    }
+                                }
                                 self.scopes.pop();
                                 return result;
                             }
                             Ok(false) => {
                                 self.drop_cancel_scope(std::slice::from_ref(&scrut_v));
+                                self.defers.pop();
                                 self.scopes.pop();
                                 continue;
                             }
                             Err(msg) => {
+                                self.defers.pop();
                                 self.scopes.pop();
                                 return Err(msg);
                             }
@@ -1391,11 +1848,34 @@ impl<'a> Interp<'a> {
                 env: self.scopes.clone(),
             }),
             Expr::Cast(ty, x) => {
-                let v = deref(&self.eval(x)?);
+                let raw = self.eval(x)?;
+                if matches!(ty, Type::Ptr(..)) {
+                    return Ok(match raw {
+                        Value::Ref(cell) => {
+                            self.ptr_addr(&cell);
+                            Value::Ref(cell)
+                        }
+                        Value::Int(addr) => match self.ptr_cells.get(&addr) {
+                            Some(cell) => Value::Ref(cell.clone()),
+                            None => Value::Int(addr),
+                        },
+                        other => deref(&other),
+                    });
+                }
+                if let Value::Ref(cell) = &raw {
+                    if matches!(ty, Type::Named(n, _) if n == "i64" || n == "isize") {
+                        let addr = self.ptr_addr(cell);
+                        return Ok(Value::Int(addr));
+                    }
+                }
+                let v = deref(&raw);
                 Ok(match ty {
                     Type::Named(n, _) if n == "f64" || n == "f32" => Value::Float(v.as_float()),
                     Type::Named(n, _) if n == "bool" => {
                         Value::Bool(v.as_int() != 0 || v.as_float() != 0.0)
+                    }
+                    Type::Named(n, _) if truncate_sized(n, 0).is_some() => {
+                        Value::Int(truncate_sized(n, v.as_int()).unwrap_or(0))
                     }
                     Type::Named(n, _) if n == "char" => {
                         let c = char::from_u32(v.as_int() as u32)
@@ -1880,6 +2360,9 @@ impl<'a> Interp<'a> {
             }
             "forget" => {
                 let v = arg(self, 0)?;
+                if let Some(a) = args.first() {
+                    self.clear_move_name(a);
+                }
                 match v {
                     Value::Task(id) => self.detached_tasks.push(id),
                     Value::Future(kind) => {
@@ -1912,6 +2395,9 @@ impl<'a> Interp<'a> {
                             Some(a) => Some(Box::new(self.eval(a)?)),
                             None => None,
                         };
+                        if let Some(a) = args.first() {
+                            self.clear_move_name(a);
+                        }
                         let enum_name = if name == "Some" { "Option" } else { "Result" };
                         return Ok(Value::Enum(enum_name.to_string(), name.clone(), payload));
                     }
@@ -1919,6 +2405,11 @@ impl<'a> Interp<'a> {
                 }
                 if let Some(f) = self.fns.get(name).copied() {
                     let vs = self.eval_args(args)?;
+                    for (arg, param) in args.iter().zip(f.params.iter()) {
+                        if self.droppable_type(&param.ty, 0) {
+                            self.clear_move_name(arg);
+                        }
+                    }
                     if f.is_async {
                         // Lazy: arguments are copied into the future
                         // env; the body runs only when driven.
@@ -1957,6 +2448,9 @@ impl<'a> Interp<'a> {
                             Some(a) => Some(Box::new(self.eval(a)?)),
                             None => None,
                         };
+                        if let Some(a) = args.first() {
+                            self.clear_move_name(a);
+                        }
                         return Ok(Value::Enum(ed.name.clone(), name.clone(), payload));
                     }
                 }
@@ -1989,15 +2483,17 @@ impl<'a> Interp<'a> {
                         };
                         return Ok(Value::Enum(parts[0].clone(), parts[1].clone(), payload));
                     }
-                    if let Some(m) = self
+                    if let Some(candidates) = self
                         .methods
                         .get(&(parts[0].clone(), parts[1].clone()))
-                        .copied()
+                        .cloned()
                     {
+                        let vs = self.eval_args(args)?;
+                        let m = Self::pick_method(&candidates, &vs)
+                            .ok_or_else(|| format!("unknown path {}", parts.join("::")))?;
                         if m.is_async {
                             return Err(format!("async method `{}` is not supported", parts[1]));
                         }
-                        let vs = self.eval_args(args)?;
                         let vs = self.coerce_args(&m.params, vs);
                         return self.call_fn(m, vs, None);
                     }
@@ -2090,6 +2586,32 @@ impl<'a> Interp<'a> {
         default_method
     }
 
+    /// Choose among overload candidates by argument values.
+    fn pick_method<'b>(candidates: &[&'b FnDecl], args: &[Value]) -> Option<&'b FnDecl> {
+        let mut best: Option<(&FnDecl, i64)> = None;
+        for cand in candidates {
+            let params: Vec<&Type> = cand
+                .params
+                .iter()
+                .filter(|p| !p.is_self)
+                .map(|p| &p.ty)
+                .collect();
+            if params.len() != args.len() {
+                continue;
+            }
+            let score: i64 = args
+                .iter()
+                .zip(params.iter())
+                .map(|(v, ty)| value_type_score(v, ty))
+                .sum();
+            if best.map(|(_, bs)| score > bs).unwrap_or(true) {
+                best = Some((cand, score));
+            }
+        }
+        best.map(|(cand, _)| cand)
+            .or_else(|| candidates.first().copied())
+    }
+
     fn eval_method(&mut self, recv: &Expr, name: &str, args: &[Expr]) -> Result<Value, String> {
         if name == "len" {
             let v = deref(&self.eval(recv)?);
@@ -2138,23 +2660,45 @@ impl<'a> Interp<'a> {
             Value::Array(_) => "Vec".to_string(),
             Value::Map(_) => "Map".to_string(),
             Value::Boxed(_) => "Box".to_string(),
+            Value::Int(_) => "i64".to_string(),
+            Value::Float(_) => "f64".to_string(),
+            Value::Bool(_) => "bool".to_string(),
+            Value::Char(_) => "char".to_string(),
             _ => String::new(),
         };
-        let method = self
+        let candidates = self
             .methods
             .get(&(type_name.clone(), name.to_string()))
-            .copied()
+            .cloned()
             .or_else(|| {
                 self.methods
                     .get(&("*".to_string(), name.to_string()))
-                    .copied()
+                    .cloned()
             });
-        if let Some(m) = method {
+        if let Some(candidates) = candidates {
+            let vs = self.eval_args(args)?;
+            let m = Self::pick_method(&candidates, &vs)
+                .ok_or_else(|| format!("no method `{name}` on `{type_name}`"))?;
             if m.is_async {
                 return Err(format!("async method `{name}` is not supported"));
             }
-            let vs = self.eval_args(args)?;
             let vs = self.coerce_args(&m.params, vs);
+            // Ref-to-ref receiver (`self.m()` where self is a
+            // reference): alias the concrete receiver cell.
+            let recv_cell = recv_cell.map(|cell| {
+                let mut cell = cell;
+                loop {
+                    let inner = match &*cell.borrow() {
+                        Value::Ref(inner) => Some(inner.clone()),
+                        _ => None,
+                    };
+                    match inner {
+                        Some(inner) => cell = inner,
+                        None => break,
+                    }
+                }
+                cell
+            });
             return self.call_fn(m, vs, recv_cell);
         }
         // Documented std is free functions, not methods; these few
@@ -2499,6 +3043,7 @@ impl<'a> Interp<'a> {
             }
             "forget" => {
                 let _ = self.eval(&args[0])?;
+                self.clear_move_name(&args[0]);
                 Ok(Value::Unit)
             }
             "cast" => self.eval(&args[0]),
@@ -2521,13 +3066,19 @@ impl<'a> Interp<'a> {
             "vec_new" => Ok(Value::Array(Vec::new())),
             "vec_init" | "vec_clear" | "vec_free" => {
                 let cell = self.arg_cell(&args[0])?;
+                let old = cell.borrow().clone();
+                *cell.borrow_mut() = Value::Array(Vec::new());
+                if let Value::Array(elems) = old {
+                    for elem in &elems {
+                        self.drop_cell(elem, 0)?;
+                    }
+                }
                 if canon == "vec_free" {
                     let key = Rc::as_ptr(&cell) as usize;
                     if let Some(id) = self.vec_data_ids.remove(&key) {
                         self.vec_data_free.push(id);
                     }
                 }
-                *cell.borrow_mut() = Value::Array(Vec::new());
                 Ok(Value::Int(0))
             }
             "vec_len" => {
@@ -2568,12 +3119,17 @@ impl<'a> Interp<'a> {
                 let cell = self.arg_cell(&args[0])?;
                 let i = self.eval(&args[1])?.as_int();
                 let v = self.eval(&args[2])?;
+                let slot = match &*cell.borrow() {
+                    Value::Array(elems) => usize::try_from(i)
+                        .ok()
+                        .and_then(|idx| elems.get(idx).cloned()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let Value::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(slot) = usize::try_from(i).ok().and_then(|idx| elems.get(idx)) {
-                        *slot.borrow_mut() = v;
-                        done = true;
-                    }
+                if let Some(slot) = slot {
+                    self.drop_cell(&slot, 0)?;
+                    *slot.borrow_mut() = v;
+                    done = true;
                 }
                 Ok(Value::Bool(done))
             }
@@ -2609,32 +3165,42 @@ impl<'a> Interp<'a> {
                 let cell = self.arg_cell(&args[0])?;
                 let i = self.eval(&args[1])?.as_int();
                 let other = self.arg_cell(&args[2])?;
+                let slot = match &*cell.borrow() {
+                    Value::Array(elems) => usize::try_from(i)
+                        .ok()
+                        .and_then(|idx| elems.get(idx).cloned()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let Value::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(slot) = usize::try_from(i).ok().and_then(|idx| elems.get(idx)) {
-                        if canon == "vec_get_ref" {
-                            let v = slot.borrow().clone();
-                            *slot.borrow_mut() = Value::Int(0);
-                            *other.borrow_mut() = v;
-                        } else {
-                            let v = other.borrow().clone();
-                            *other.borrow_mut() = Value::Int(0);
-                            *slot.borrow_mut() = v;
-                        }
-                        done = true;
+                if let Some(slot) = slot {
+                    if canon == "vec_get_ref" {
+                        let v = slot.borrow().clone();
+                        *slot.borrow_mut() = Value::Int(0);
+                        self.drop_cell(&other, 0)?;
+                        *other.borrow_mut() = v;
+                    } else {
+                        let v = other.borrow().clone();
+                        *other.borrow_mut() = Value::Int(0);
+                        self.drop_cell(&slot, 0)?;
+                        *slot.borrow_mut() = v;
                     }
+                    done = true;
                 }
                 Ok(Value::Bool(done))
             }
             "vec_pop_ref" => {
                 let cell = self.arg_cell(&args[0])?;
                 let dst = self.arg_cell(&args[1])?;
+                let popped = match &mut *cell.borrow_mut() {
+                    Value::Array(elems) => elems.pop(),
+                    _ => None,
+                };
                 let mut done = false;
-                if let Value::Array(elems) = &mut *cell.borrow_mut() {
-                    if let Some(c) = elems.pop() {
-                        *dst.borrow_mut() = c.borrow().clone();
-                        done = true;
-                    }
+                if let Some(c) = popped {
+                    let v = c.borrow().clone();
+                    self.drop_cell(&dst, 0)?;
+                    *dst.borrow_mut() = v;
+                    done = true;
                 }
                 Ok(Value::Bool(done))
             }
@@ -2722,14 +3288,15 @@ impl<'a> Interp<'a> {
             "string_truncate" => {
                 let cell = self.arg_cell(&args[0])?;
                 let n = self.eval(&args[1])?.as_int();
+                let mut new_len = 0i64;
                 if let Value::Str(cur) = &mut *cell.borrow_mut() {
                     if let Ok(len) = usize::try_from(n) {
                         cur.truncate(len);
                     }
+                    new_len = cur.len() as i64;
                 }
-                // i64 result undocumented (new length assumed 0-safe:
-                // corpus-probes carries the distinguishing case).
-                Ok(Value::Int(0))
+                // Assembly oracle: returns the new length.
+                Ok(Value::Int(new_len))
             }
             "string_char_count" | "str_char_count" => {
                 let bytes = bytes_of(&self.eval(&args[0])?);
@@ -2752,7 +3319,13 @@ impl<'a> Interp<'a> {
             "map_new" => Ok(Value::Map(Vec::new())),
             "map_init" | "map_clear" | "map_free" => {
                 let cell = self.arg_cell(&args[0])?;
+                let old = cell.borrow().clone();
                 *cell.borrow_mut() = Value::Map(Vec::new());
+                if let Value::Map(entries) = old {
+                    for (_, val_cell) in &entries {
+                        self.drop_cell(val_cell, 0)?;
+                    }
+                }
                 Ok(Value::Int(0))
             }
             "map_len" => {
@@ -2789,13 +3362,20 @@ impl<'a> Interp<'a> {
                 } else {
                     deref(&self.eval(&args[2])?)
                 };
+                let existing = match &*cell.borrow() {
+                    Value::Map(entries) => entries
+                        .iter()
+                        .find(|(k, _)| key_eq(k, &key))
+                        .map(|(_, slot)| slot.clone()),
+                    _ => None,
+                };
                 let mut done = false;
-                if let Value::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| key_eq(k, &key)) {
-                        *slot.borrow_mut() = value;
-                    } else {
-                        entries.push((key, Rc::new(RefCell::new(value))));
-                    }
+                if let Some(slot) = existing {
+                    self.drop_cell(&slot, 0)?;
+                    *slot.borrow_mut() = value;
+                    done = true;
+                } else if let Value::Map(entries) = &mut *cell.borrow_mut() {
+                    entries.push((key, Rc::new(RefCell::new(value))));
                     done = true;
                 }
                 Ok(Value::Bool(done))
@@ -2808,15 +3388,24 @@ impl<'a> Interp<'a> {
                 } else {
                     None
                 };
+                let removed = match &mut *cell.borrow_mut() {
+                    Value::Map(entries) => entries
+                        .iter()
+                        .position(|(k, _)| key_eq(k, &key))
+                        .map(|pos| entries.remove(pos).1),
+                    _ => None,
+                };
                 let mut done = false;
-                if let Value::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some(pos) = entries.iter().position(|(k, _)| key_eq(k, &key)) {
-                        let (_, slot) = entries.remove(pos);
-                        if let Some(dst) = dst {
-                            *dst.borrow_mut() = slot.borrow().clone();
+                if let Some(slot) = removed {
+                    match dst {
+                        Some(dst) => {
+                            let v = slot.borrow().clone();
+                            self.drop_cell(&dst, 0)?;
+                            *dst.borrow_mut() = v;
                         }
-                        done = true;
+                        None => self.drop_cell(&slot, 0)?,
                     }
+                    done = true;
                 }
                 Ok(Value::Bool(done))
             }
@@ -2862,9 +3451,12 @@ impl<'a> Interp<'a> {
                 }
                 Ok(Value::Int(0))
             }
-            "pin_mut" | "pin_get_mut" | "pin_as_ref" => {
-                // Identity model: Pin<P> wraps the reference unchanged.
-                // Unpin checking is the checker's job (not modelled).
+            "pin_mut" => {
+                // Pin<&mut T> wraps the reference unchanged.
+                self.eval(&args[0])
+            }
+            "pin_get_mut" | "pin_as_ref" => {
+                // &mut Pin<&mut T> -> &mut T: unwrap one level.
                 let v = self.eval(&args[0])?;
                 Ok(match v {
                     Value::Ref(cell) => cell.borrow().clone(),
@@ -3163,10 +3755,22 @@ impl<'a> Interp<'a> {
             "cpu_pause" | "fence" => Ok(Value::Int(0)),
             "std_alloc" => {
                 let n = self.eval(&args[0])?.as_int();
+                if let Some(id) = self.vec_data_free.pop() {
+                    self.vec_data_alloc.push(id);
+                    return Ok(Value::Int(crate::stdrt::ARENA_BASE + id * 16));
+                }
                 Ok(Value::Int(self.raw.std_alloc(n)))
             }
             "std_free" => {
                 let p = self.eval(&args[0])?.as_int();
+                let id = (p - crate::stdrt::ARENA_BASE) / 16;
+                if (p - crate::stdrt::ARENA_BASE) % 16 == 0 {
+                    if let Some(pos) = self.vec_data_alloc.iter().position(|x| *x == id) {
+                        self.vec_data_alloc.remove(pos);
+                        self.vec_data_free.push(id);
+                        return Ok(Value::Int(0));
+                    }
+                }
                 Ok(Value::Int(self.raw.std_free(p)))
             }
             "std_extend" => {
@@ -4439,6 +5043,52 @@ fn path_from_bytes(bytes: &[u8]) -> std::path::PathBuf {
         std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
     }
 }
+/// Score a runtime value against a parameter type for overload
+/// resolution (mirrors `ir::overload_score`).
+fn value_type_score(v: &Value, ty: &Type) -> i64 {
+    match ty {
+        Type::Named(name, _) => match (name.as_str(), v) {
+            ("i64" | "isize", Value::Int(_)) => 3,
+            ("i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize", Value::Int(_)) => 2,
+            ("bool", Value::Bool(_)) => 3,
+            ("f64" | "f32", Value::Float(_)) => 3,
+            ("char", Value::Char(_)) => 3,
+            ("String" | "str", Value::Str(_)) => 3,
+            ("Vec", Value::Array(_)) => 3,
+            ("Map", Value::Map(_)) => 3,
+            ("Box", Value::Boxed(_)) => 3,
+            _ => match v {
+                Value::Struct(n, _) | Value::Enum(n, _, _) if n == name => 3,
+                Value::Ref(cell) => value_type_score(&cell.borrow().clone(), ty).min(2),
+                _ if name.len() == 1 && name.chars().all(|c| c.is_ascii_uppercase()) => 1,
+                _ => 0,
+            },
+        },
+        Type::Ref(inner, _) | Type::Ptr(inner, _) => match v {
+            Value::Ref(cell) => value_type_score(&cell.borrow().clone(), inner),
+            _ => value_type_score(v, inner).min(2),
+        },
+        Type::Slice(_, _) => match v {
+            Value::Array(_) | Value::Str(_) => 2,
+            _ => 0,
+        },
+        Type::Array(_, _) => match v {
+            Value::Array(_) => 3,
+            _ => 0,
+        },
+        Type::Tuple(_) => match v {
+            Value::Tuple(_) => 3,
+            _ => 0,
+        },
+        Type::Unit => match v {
+            Value::Unit => 3,
+            _ => 0,
+        },
+        Type::Unknown => 1,
+        _ => 0,
+    }
+}
+
 pub fn deref(v: &Value) -> Value {
     match v {
         Value::Ref(cell) => cell.borrow().clone(),
@@ -4538,6 +5188,22 @@ fn same_future_handle(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Sized-integer truncation (assembly oracle): storing into an
+/// i8/i16/i32/u8/u16/u32 slot wraps to that width, sign-extended
+/// for signed types. u64/usize wrap is the identity on i64 bits.
+pub fn truncate_sized(name: &str, v: i64) -> Option<i64> {
+    Some(match name {
+        "i8" => v as i8 as i64,
+        "i16" => v as i16 as i64,
+        "i32" => v as i32 as i64,
+        "u8" => v as u8 as i64,
+        "u16" => v as u16 as i64,
+        "u32" => v as u32 as i64,
+        "u64" | "usize" => v,
+        _ => return None,
+    })
+}
+
 fn compare(l: &Value, r: &Value) -> i32 {
     let l = deref(l);
     let r = deref(r);
@@ -4550,7 +5216,7 @@ fn compare(l: &Value, r: &Value) -> i32 {
         } else if a == b {
             0
         } else {
-            1 // NaN unordered: treat as not-equal
+            2 // NaN unordered: only != holds (assembly oracle)
         }
     } else if let (Value::Str(a), Value::Str(b)) = (&l, &r) {
         match a.cmp(b) {
@@ -4582,7 +5248,7 @@ fn pattern_matches(pat: &Pattern, v: &Value) -> bool {
         Pattern::Literal(e) => match e {
             Expr::Int(n) => v.as_int() == *n,
             Expr::Bool(b) => matches!(v, Value::Bool(x) if x == b),
-            Expr::Str(s) => matches!(v, Value::Str(x) if x.as_slice() == s.as_bytes()),
+            Expr::Str(s) => matches!(v, Value::Str(x) if x.as_slice() == s.as_slice()),
             Expr::Char(c) => matches!(v, Value::Char(x) if x == c),
             Expr::Unary(op, inner) if op == "-" => match &**inner {
                 Expr::Int(n) => v.as_int() == -*n,
