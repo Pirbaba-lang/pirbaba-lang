@@ -1,0 +1,44 @@
+// CL50: Vec<f64> push by value and by ref; generic T inferred
+// from &f64 / &mut f64 / &mut bool arguments (was type mismatch
+// inside std/vec.prr vec_push_ref -> vec_i_zero(x)).
+use std;
+unsafe fn cl50_zero<T>(x: &mut T) -> i64 { store64(ref_addr(x), 0, 0); return 0; }
+fn cl50_id_ref<T>(x: &T) -> i64 { return 1; }
+fn main() -> i64 {
+  let mut v: Vec<f64> = vec_new::<f64>();
+  let p1: i64 = vec_push(&mut v, 1.5);
+  let p2: i64 = vec_push(&mut v, 2.5);
+  if vec_at(&v, 0) != 1.5 { return 1; }
+  if vec_at(&v, 1) != 2.5 { return 2; }
+  if vec_set(&mut v, 0, 3.5) == false { return 3; }
+  match vec_get(&v, 0) {
+    Some(x) => { if x != 3.5 { return 4; } },
+    None => { return 5; }
+  }
+  let mut y: f64 = 4.5;
+  let p3: i64 = vec_push_ref(&mut v, &mut y);
+  if y != 0.0 { return 6; }
+  if vec_at(&v, 2) != 4.5 { return 7; }
+  let mut dst: f64 = 0.0;
+  if vec_get_ref(&mut v, 2, &mut dst) == false { return 8; }
+  if dst != 4.5 { return 9; }
+  let mut z: f64 = 5.5;
+  if vec_set_ref(&mut v, 2, &mut z) == false { return 10; }
+  if z != 0.0 { return 11; }
+  let mut dst2: f64 = 0.0;
+  if vec_pop_ref(&mut v, &mut dst2) == false { return 12; }
+  if dst2 != 5.5 { return 13; }
+  match vec_pop(&mut v) {
+    Some(x) => { if x != 2.5 { return 14; } },
+    None => { return 15; }
+  }
+  let mut w: f64 = 9.5;
+  unsafe { let q: i64 = cl50_zero(&mut w); }
+  if w != 0.0 { return 16; }
+  let r: f64 = 1.25;
+  if cl50_id_ref(&r) != 1 { return 17; }
+  let mut b: bool = true;
+  unsafe { let q2: i64 = cl50_zero(&mut b); }
+  if b != false { return 18; }
+  return 42;
+}

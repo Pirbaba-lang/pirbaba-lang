@@ -1925,6 +1925,11 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
             let vt: i64 = var_meta(g, vidx, 0);
             if vt == 6 { at = 11 + m; aaux = var_aux(g, vidx); }
             if vt == 1 { at = 4 + m; aaux = 0; }
+            // CL50: &bool/&f64/&enum borrow shapes (28/29, 31/32,
+            // 35/36) were missing, so &mut f64 never inferred T.
+            if vt == 2 { at = 28 + m; aaux = 0; }
+            if vt == 30 { at = 31 + m; aaux = 0; }
+            if vt == 7 { at = 35 + m; aaux = var_aux(g, vidx); }
           }
         }
       }
@@ -1980,6 +1985,48 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
         if load64(g, 194) == 0 {
           store64(g, 194, at);
           store64(g, 195, aaux);
+        }
+      }
+      // CL50: &T/&mut T param with a scalar/enum borrow arg
+      // infers T directly (traits method path already did).
+      if pt == 16 {
+        let mut ut: i64 = 0;
+        let mut uaux: i64 = 0;
+        if at == 4 { ut = 1; }
+        if at == 5 { ut = 1; }
+        if at == 28 { ut = 2; }
+        if at == 29 { ut = 2; }
+        if at == 31 { ut = 30; }
+        if at == 32 { ut = 30; }
+        if at == 35 { ut = 7; uaux = aaux; }
+        if at == 36 { ut = 7; uaux = aaux; }
+        if ut != 0 {
+          if tmpl_pget(g, te, i, 1) == 0 {
+            if load64(g, 192) != 0 { if load64(g, 192) != ut { infer_conflict = 1; } if load64(g, 193) != uaux { infer_conflict = 1; } }
+            if load64(g, 192) == 0 { store64(g, 192, ut); store64(g, 193, uaux); }
+          }
+          if tmpl_pget(g, te, i, 1) == 1 {
+            if load64(g, 194) != 0 { if load64(g, 194) != ut { infer_conflict = 1; } if load64(g, 195) != uaux { infer_conflict = 1; } }
+            if load64(g, 194) == 0 { store64(g, 194, ut); store64(g, 195, uaux); }
+          }
+        }
+      }
+      if pt == 17 {
+        let mut ut2: i64 = 0;
+        let mut uaux2: i64 = 0;
+        if at == 5 { ut2 = 1; }
+        if at == 29 { ut2 = 2; }
+        if at == 32 { ut2 = 30; }
+        if at == 36 { ut2 = 7; uaux2 = aaux; }
+        if ut2 != 0 {
+          if tmpl_pget(g, te, i, 1) == 0 {
+            if load64(g, 192) != 0 { if load64(g, 192) != ut2 { infer_conflict = 1; } if load64(g, 193) != uaux2 { infer_conflict = 1; } }
+            if load64(g, 192) == 0 { store64(g, 192, ut2); store64(g, 193, uaux2); }
+          }
+          if tmpl_pget(g, te, i, 1) == 1 {
+            if load64(g, 194) != 0 { if load64(g, 194) != ut2 { infer_conflict = 1; } if load64(g, 195) != uaux2 { infer_conflict = 1; } }
+            if load64(g, 194) == 0 { store64(g, 194, ut2); store64(g, 195, uaux2); }
+          }
         }
       }
       let mut pend_ok: i64 = 0;
@@ -2173,27 +2220,47 @@ unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
         if load64(scratch, i * 3) <= 2 { store64(g, 195, 0); }
       }
       if tmpl_pget(g, te, i, 0) == 16 {
+        // CL50: bool/f64/enum borrow args infer T too (was
+        // struct/i64 only, so &mut f64 type-mismatched).
         if tmpl_pget(g, te, i, 1) == 0 {
           if load64(scratch, i * 3) == 11 { store64(g, 192, 6); store64(g, 193, load64(scratch, i * 3 + 1)); }
           if load64(scratch, i * 3) == 12 { store64(g, 192, 6); store64(g, 193, load64(scratch, i * 3 + 1)); }
+          if load64(scratch, i * 3) == 35 { store64(g, 192, 7); store64(g, 193, load64(scratch, i * 3 + 1)); }
+          if load64(scratch, i * 3) == 36 { store64(g, 192, 7); store64(g, 193, load64(scratch, i * 3 + 1)); }
           if load64(scratch, i * 3) == 4 { store64(g, 192, 1); store64(g, 193, 0); }
           if load64(scratch, i * 3) == 5 { store64(g, 192, 1); store64(g, 193, 0); }
+          if load64(scratch, i * 3) == 28 { store64(g, 192, 2); store64(g, 193, 0); }
+          if load64(scratch, i * 3) == 29 { store64(g, 192, 2); store64(g, 193, 0); }
+          if load64(scratch, i * 3) == 31 { store64(g, 192, 30); store64(g, 193, 0); }
+          if load64(scratch, i * 3) == 32 { store64(g, 192, 30); store64(g, 193, 0); }
         }
         if tmpl_pget(g, te, i, 1) == 1 {
           if load64(scratch, i * 3) == 11 { store64(g, 194, 6); store64(g, 195, load64(scratch, i * 3 + 1)); }
           if load64(scratch, i * 3) == 12 { store64(g, 194, 6); store64(g, 195, load64(scratch, i * 3 + 1)); }
+          if load64(scratch, i * 3) == 35 { store64(g, 194, 7); store64(g, 195, load64(scratch, i * 3 + 1)); }
+          if load64(scratch, i * 3) == 36 { store64(g, 194, 7); store64(g, 195, load64(scratch, i * 3 + 1)); }
           if load64(scratch, i * 3) == 4 { store64(g, 194, 1); store64(g, 195, 0); }
           if load64(scratch, i * 3) == 5 { store64(g, 194, 1); store64(g, 195, 0); }
+          if load64(scratch, i * 3) == 28 { store64(g, 194, 2); store64(g, 195, 0); }
+          if load64(scratch, i * 3) == 29 { store64(g, 194, 2); store64(g, 195, 0); }
+          if load64(scratch, i * 3) == 31 { store64(g, 194, 30); store64(g, 195, 0); }
+          if load64(scratch, i * 3) == 32 { store64(g, 194, 30); store64(g, 195, 0); }
         }
       }
       if tmpl_pget(g, te, i, 0) == 17 {
         if tmpl_pget(g, te, i, 1) == 0 {
           if load64(scratch, i * 3) == 12 { store64(g, 192, 6); store64(g, 193, load64(scratch, i * 3 + 1)); }
+          if load64(scratch, i * 3) == 36 { store64(g, 192, 7); store64(g, 193, load64(scratch, i * 3 + 1)); }
           if load64(scratch, i * 3) == 5 { store64(g, 192, 1); store64(g, 193, 0); }
+          if load64(scratch, i * 3) == 29 { store64(g, 192, 2); store64(g, 193, 0); }
+          if load64(scratch, i * 3) == 32 { store64(g, 192, 30); store64(g, 193, 0); }
         }
         if tmpl_pget(g, te, i, 1) == 1 {
           if load64(scratch, i * 3) == 12 { store64(g, 194, 6); store64(g, 195, load64(scratch, i * 3 + 1)); }
+          if load64(scratch, i * 3) == 36 { store64(g, 194, 7); store64(g, 195, load64(scratch, i * 3 + 1)); }
           if load64(scratch, i * 3) == 5 { store64(g, 194, 1); store64(g, 195, 0); }
+          if load64(scratch, i * 3) == 29 { store64(g, 194, 2); store64(g, 195, 0); }
+          if load64(scratch, i * 3) == 32 { store64(g, 194, 30); store64(g, 195, 0); }
         }
       }
       if tmpl_pget(g, te, i, 0) == 23 { infer_pending(g, te, i, scratch); }
