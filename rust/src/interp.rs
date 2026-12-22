@@ -2105,7 +2105,10 @@ impl<'a> Interp<'a> {
         // callee's `self` must alias the pointee cell, not the
         // reference slot, or nested `self.other()` calls bind
         // self = Ref(Ref(struct)) and field access traps (SY2).
-        let recv_cell = self.place_cell(recv).ok().map(|cell| unwrap_ref_cell(&cell));
+        let recv_cell = self
+            .place_cell(recv)
+            .ok()
+            .map(|cell| unwrap_ref_cell(&cell));
         let recv_v = self.eval(recv)?;
         // dyn dispatch through the trait vtable: the impl is chosen
         // by (trait, concrete type), so an inherent method with the
