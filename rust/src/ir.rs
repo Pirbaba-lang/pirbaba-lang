@@ -2101,9 +2101,9 @@ impl FnLower {
                 let variant = name.rsplit("::").next().unwrap_or(name);
                 let payload_ast: Option<Type> = match &declared_ast {
                     Some(Type::Named(enum_name, args)) => {
-                        if enum_name == "Option" && variant == "Some" {
-                            args.first().cloned()
-                        } else if enum_name == "Result" && variant == "Ok" {
+                        if (enum_name == "Option" && variant == "Some")
+                            || (enum_name == "Result" && variant == "Ok")
+                        {
                             args.first().cloned()
                         } else if enum_name == "Result" && variant == "Err" {
                             args.get(1).cloned()
