@@ -6043,7 +6043,7 @@ mod tests {
     fn byte_string_escapes_are_raw_bytes() {
         // \xHH is one raw byte: "A" + 0xff + "B" + e-acute (2 bytes) = 5.
         assert_same_behaviour(
-            "fn main() -> i64 { let s = \"A\\xffB\\u{e9}\"; if s.len() != 5 { return 1; } let t = \"\\xff\\xfe\"; if t.len() != 2 { return 2; } 42 }",
+            "fn main() -> i64 { let s = \"A\\xffB\\u{e9}\"; if s.len() != 5 { return 1; } let t = \"\\xff\\xfe\"; if t.len() != 2 { return 2; } return 42; }",
         );
     }
 
