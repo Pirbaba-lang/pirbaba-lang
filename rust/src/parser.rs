@@ -1419,7 +1419,10 @@ impl Parser {
                         // no case restriction; header contexts
                         // ban struct literals instead so a body
                         // block is never eaten.
-                        if !self.no_struct_lit && self.at_sym("{") && self.struct_lit_ahead() {
+                        if self.at_sym("{")
+                            && self.struct_lit_ahead()
+                            && (!self.no_struct_lit || self.struct_lit_in_header())
+                        {
                             self.bump();
                             let mut fields = Vec::new();
                             while !self.at_sym("}") {
@@ -1453,6 +1456,44 @@ impl Parser {
         let b = &self.toks[usize::min(self.pos + 2, self.toks.len() - 1)];
         matches!(&a.tok, Tok::Ident(_)) && matches!(&b.tok, Tok::Sym(s) if s == ":")
             || matches!(&a.tok, Tok::Sym(s) if s == "}")
+    }
+
+    /// In a header expression a struct literal is still
+    /// allowed when it cannot be the body block: non-empty
+    /// fields (`if Point { x: 42 }.x == 42 { }` — a body
+    /// block cannot start `x:`), or an empty literal whose
+    /// closing brace is followed by an operator continuing
+    /// the expression. `if a | b { } else { }` fails both:
+    /// `{ }` is the empty body.
+    fn struct_lit_in_header(&self) -> bool {
+        let next = &self.toks[usize::min(self.pos + 1, self.toks.len() - 1)];
+        if matches!(&next.tok, Tok::Ident(_)) {
+            return true;
+        }
+        // Empty literal: find the token after the matching }.
+        let mut depth = 0i32;
+        let mut i = self.pos;
+        while i < self.toks.len() {
+            match &self.toks[i].tok {
+                Tok::Sym(s) if s == "{" => depth += 1,
+                Tok::Sym(s) if s == "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let after = &self.toks[usize::min(i + 1, self.toks.len() - 1)];
+                        return matches!(&after.tok, Tok::Sym(s) if matches!(
+                            s.as_str(),
+                            "." | "(" | "[" | "?" | "==" | "!=" | "<" | "<=" | ">"
+                                | ">=" | "&&" | "||" | "&" | "|" | "^" | "+" | "-"
+                                | "*" | "/" | "%" | "<<" | ">>" | ".." | "..="
+                        ));
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     fn parse_if(&mut self) -> Result<Expr, Diag> {
@@ -1737,7 +1778,8 @@ mod tests {
                      let h: fn() -> i64 = move || -> i64 { return 2; };\n\
                      let a: bool = true; let b: bool = false;\n\
                      let mut z: i64 = 0;\n\
-                     if a | b { z = f() + h(); } else z = 1;\n\
+                     if a | b { z = f() + h(); } else z = 1;
+                     if pahara { man: 42 }.man == 42 { z = z + 0; }\n\
                      return z;\n\
                    }\n";
         let prog = parse_source(src).expect("parse");
