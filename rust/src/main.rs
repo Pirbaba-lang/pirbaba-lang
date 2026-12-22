@@ -1,11 +1,21 @@
 #![forbid(unsafe_code)]
-//! pirbaba CLI (Rust product compiler): build / run / test /
-//! check / fmt / completions (trilingual, spellings copied
-//! from compiler/main.prr + compiler/cli.prr +
-//! compiler/completions.prr), manifest pirbaba.toml, bare
-//! `<file.prr> [output]`, plus run-ir / ast / ir / ssa /
-//! compare / cert-verify / fuzz / parse-fuzz / version / help.
+//! pirbaba CLI (Rust product compiler). The full assembly CLI
+//! surface in English, Banglish and Bangla; spellings and
+//! messages copied from compiler/main.prr, cli.prr,
+//! tooling.prr, miri.prr and completions.prr. Commands are
+//! build, run, test, check, fmt, lint, doc, header, miri and
+//! completions. Registry commands, lsp and the target flags
+//! dispatch through `pirbaba::cli_hooks` (other seats modules;
+//! honest diagnostic while absent). Also obj, borrow-cert and
+//! prebuilt flags, the section-aware pirbaba.toml manifest,
+//! the bare file form, plus Rust-only run-ir, ast, ir, ssa,
+//! compare, cert-verify, fuzz and parse-fuzz.
 
+use pirbaba::cli_hooks::{
+    dispatch_lsp, dispatch_registry, dispatch_registry_auto, dispatch_target, Lang as HookLang,
+    PrebuiltPolicy, RegistryCommand, RegistryRequest, TargetKind, TargetRequest,
+};
+use pirbaba::manifest::Manifest;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,68 +28,137 @@ fn main() {
 }
 
 /// Honest development version of the Rust product compiler.
-/// Deliberately NOT the legacy 0.12/0.13 numbers: parity with the
-/// retired assembly compiler is not yet claimed.
+/// Deliberately NOT the legacy 0.13.1 number: parity with the
+/// retired assembly compiler is not yet claimed. This line and
+/// the trailing `rust-only:` line are the only differences
+/// between the help texts below and the assembly compiler's.
 const VERSION_LINE: &str = "pirbaba 0.1.0-dev (rust)";
 
-fn print_help() {
+const RUST_ONLY_EN: &str =
+    "rust-only: run-ir|ast|ir|ssa|compare|cert-verify|fuzz|parse-fuzz (not in assembly compiler)\n";
+const RUST_ONLY_BL: &str =
+    "rust-shudhu: run-ir|ast|ir|ssa|compare|cert-verify|fuzz|parse-fuzz (assembly compiler e nai)\n";
+const RUST_ONLY_BN: &str =
+    "rust-শুধু: run-ir|ast|ir|ssa|compare|cert-verify|fuzz|parse-fuzz (অ্যাসেম্বলি কম্পাইলারে নেই)\n";
+
+/// Assembly help, English. `full` is the no-argument variant
+/// (with `version | -V | --version` and `help | -h | --help`
+/// lines); the `help`/`-h`/`--help` variant omits them, exactly
+/// as compiler/main.prr prints it.
+fn print_help_en(full: bool) {
     print!(
         "{VERSION_LINE}\n\
-         usage: pirbaba <command> [options]\n\
-         \n\
-         commands:\n\
-         \x20 build [file.prr] [output] [-o <out>] [--emit-c <path>]\n\
-         \x20     compile to a native executable (own SSA backend,\n\
-         \x20     C codegen + cc outside its subset; default output\n\
-         \x20     a.out, or pirbaba.toml output/name; aliases:\n\
-         \x20     banao, বানাও; bare `pirbaba <file.prr> [output]` too)\n\
-         \x20 run [file.prr] [-- args]  build and run (chalao, চালাও;\n\
-         \x20     --interp runs the interpreter instead)\n\
-         \x20 test [file.prr] [-- args] build, run, verdict\n\
-         \x20     (porikkha, পরীক্ষা; exit 0/42 = ok)\n\
-         \x20 check [file.prr]        type/borrow-check only\n\
-         \x20     (jachai, যাচাই)\n\
-         \x20 fmt [--check|--write] <file.prr>\n\
-         \x20     format (sajao [--jachai|--lekho], সাজাও [--যাচাই|--লেখো])\n\
-         \x20 completions bash|zsh|fish | completions install [shell|all]\n\
-         \x20     shell completion (puron/bosao/sob, পূরণ/বসাও/সব)\n\
-         \x20 manifest: pirbaba.toml with name/version/entry/output/link\n\
-         \x20 run-ir <file.prr>       lower to IR and run the IR\n\
-         \x20 ast <file.prr>          print the parsed AST\n\
-         \x20 ir <file.prr>           print the lowered IR
-         \x20 ssa <file.prr>          print optimized SSA form\n\
-         \x20 compare <dir> --pirbaba <path>\n\
-         \x20     differential-compare a corpus against another pirbaba\n\
-         \x20 cert-verify <file.borrow-cert>\n\
-         \x20     verify a borrow certificate (exit 42 = valid)\n\
-         \x20 fuzz --seed N --count M [--pirbaba <path>] [--out <dir>] [--strict]\n\
-         \x20 parse-fuzz --seed N --count M [--corpus <dir>]\n\
-         \x20 version                 print version (aliases: shongskoron,\n\
-         \x20     সংস্করণ, --version, -V)\n\
-         \x20 help                    this help (aliases: sahajjo, সাহায্য,\n\
-         \x20     --help, -h)\n"
+         usage: pirbaba <input.prr> [output]\n\
+         \x20      pirbaba build|run|test|check [file.prr] [-- args]\n\
+         \x20      pirbaba fmt [--check|--write] file.prr\n\
+         \x20      pirbaba build [--debug] [--no-cache] [file.prr] [output]\n\
+         \x20      pirbaba lint [--deny-warnings] file.prr\n\
+         \x20      pirbaba doc file.prr [output] [--format html|markdown]\n\
+         \x20      pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])\n\
+         \x20      pirbaba miri file.prr (UB-check interpreter, subset)\n\
+         \x20      pirbaba add <name>[@<req>] | fetch | publish [--prebuilt] | update | yank|unyank | inspect <file.prlib> | extract <file.prlib> [out] | keygen | build --prebuilt=auto|always|never <name>@<version> | search <query> | info <name> | owners <name> [--add-owner <user>] [--remove-owner <user>] [--registry <path|http(s)://host[:port][/prefix]>] [--sign-key <key>] [--sign-seed <hex>] [--verify-pubkey <hex>] [--token <token>] [--user <user>]\n"
+    );
+    if full {
+        print!(
+            "\x20      pirbaba version | -V | --version\n\
+             \x20      pirbaba help | -h | --help\n"
+        );
+    } else {
+        println!("       pirbaba version");
+    }
+    print!(
+        "\x20      pirbaba lsp\n\
+         \x20      pirbaba completions bash|zsh|fish | completions install [bash|zsh|fish|all] (Tab completion)\n\
+         commands also: banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo|puron (Banglish)\n\
+         \x20              বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য|পূরণ (Bangla)\n\
+         manifest: pirbaba.toml with name/version/entry/output/link\n\
+         targets: pirbaba build --target arm64|wasm|windows|macos [file] [output]; --target-lib builds a reusable library (exports every fn)\n\
+         {RUST_ONLY_EN}"
     );
 }
 
+fn print_help(lang: Lang) {
+    match lang {
+        Lang::En => print_help_en(false),
+        Lang::Banglish => print!(
+            "{VERSION_LINE}\n\
+             byabohar: pirbaba <input.prr> [output]\n\
+             \x20      pirbaba banao|chalao|porikkha|jachai [file.prr] [-- args]\n\
+             \x20      pirbaba sajao [--jachai|--lekho] file.prr\n\
+             \x20      pirbaba banao [--dibag] [--cache-chhara] [file.prr] [output]\n\
+             \x20      pirbaba poramorsho [--sotorko-nishedh] file.prr\n\
+             \x20      pirbaba noti file.prr [output] [--akriti html|markdown]\n\
+             \x20      pirbaba miri file.prr (UB-jachai interpreter, subset)\n\
+             \x20      pirbaba jog <naam>[@<req>] | ano | prokash [--age_toiri] | halnagad | batil|batil_tolo | dekho <file.prlib> | ber_koro <file.prlib> [out] | chabi_banao | banao --age_toiri=nije|shobshomoy|kokhono_na <naam>@<version> | khojo <query> | tottho <naam> | malik <naam> [--malik_jog <byaboharkari>] [--malik_bad <byaboharkari>] [--bhandar <path|http(s)://host[:port][/prefix]>] [--shakkhor_chabi <chabi>] [--shakkhor_bij <hex>] [--jachai_chabi <hex>] [--gopon_chinho <token>] [--byaboharkari <naam>]\n\
+             \x20      pirbaba shongskoron\n\
+             \x20      pirbaba puron bash|zsh|fish | puron bosao [bash|zsh|fish|sob] (Tab puron)\n\
+             command aro: build|run|test|check|fmt|lint|doc|version|help (English)\n\
+             \x20            বানাও|চালাও|পরীক্ষা|যাচাই|সাজাও|পরামর্শ|নথি|শিরোনাম|সংস্করণ|সাহায্য (Bangla)\n\
+             manifest: pirbaba.toml e name/version/entry/output/link\n\
+             lokkho: pirbaba banao --lokkho arm64|wasm|windows|macos [file] [output]; --lokkho-lib reusable library banay (shob fn export)\n\
+             {RUST_ONLY_BL}"
+        ),
+        Lang::Bn => print!(
+            "{VERSION_LINE}\n\
+             ব্যবহার: pirbaba <input.prr> [output]\n\
+             \x20      pirbaba বানাও|চালাও|পরীক্ষা|যাচাই [file.prr] [-- args]\n\
+             \x20      pirbaba সাজাও [--যাচাই|--লেখো] file.prr\n\
+             \x20      pirbaba বানাও [--ডিবাগ] [--ক্যাশ-ছাড়া] [file.prr] [output]\n\
+             \x20      pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr\n\
+             \x20      pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n\
+             \x20      pirbaba মিরি file.prr (UB-যাচাই interpreter, subset)\n\
+             \x20      pirbaba যোগ <নাম>[@<req>] | আনো | প্রকাশ [--আগে_তৈরি] | হালনাগাদ | বাতিল|বাতিল_তোলো | দেখো <file.prlib> | বের_করো <file.prlib> [out] | চাবি_বানাও | বানাও --আগে_তৈরি=নিজে|সবসময়|কখনো_না <নাম>@<সংস্করণ> | খোঁজো <কোয়েরি> | তথ্য <নাম> | মালিক <নাম> [--মালিক_যোগ <ব্যবহারকারী>] [--মালিক_বাদ <ব্যবহারকারী>] [--ভাণ্ডার <পাথ|http(s)://host[:port][/prefix]>] [--স্বাক্ষর_চাবি <চাবি>] [--স্বাক্ষর_বীজ <hex>] [--যাচাই_চাবি <hex>] [--টোকেন <টোকেন>] [--ব্যবহারকারী <নাম>]\n\
+             \x20      pirbaba সংস্করণ\n\
+             \x20      pirbaba পূরণ bash|zsh|fish | পূরণ বসাও [bash|zsh|fish|সব] (Tab পূরণ)\n\
+             কমান্ড আরও: build|run|test|check|fmt|lint|doc|version|help (English)\n\
+             \x20            banao|chalao|porikkha|jachai|sajao|poramorsho|noti|shironam|shongskoron|sahajjo (Banglish)\n\
+             manifest: pirbaba.toml-এ name/version/entry/output/link\n\
+             লক্ষ্য: pirbaba বানাও --লক্ষ্য arm64|wasm|windows|macos [file] [output]; --লক্ষ্য-লিব reusable library বানায় (সব fn export)\n\
+             {RUST_ONLY_BN}"
+        ),
+    }
+}
 fn real_main(args: &[String]) -> i32 {
-    // No arguments: show help, exit 0 (legacy product behaviour).
+    // No arguments: full English help, exit 0 (assembly).
     if args.len() < 2 {
-        print_help();
+        print_help_en(true);
         return 0;
     }
-    // Subcommands that need no positional target.
+    // Version wins over everything, including a following -h
+    // (assembly checks it first).
+    if matches!(
+        args[1].as_str(),
+        "version" | "shongskoron" | "সংস্করণ" | "--version" | "-V"
+    ) {
+        println!("{VERSION_LINE}");
+        return 0;
+    }
+    // `-h`/`--help` as first or second argument: English help
+    // (assembly `want_help`, checked before every command, so
+    // `pirbaba build -h` and `pirbaba sahajjo -h` both print
+    // the English text).
+    if matches!(args[1].as_str(), "-h" | "--help")
+        || args.get(2).is_some_and(|a| a == "-h" || a == "--help")
+    {
+        print_help_en(false);
+        return 0;
+    }
     match args[1].as_str() {
-        "help" | "sahajjo" | "সাহায্য" | "--help" | "-h" => {
-            print_help();
+        "help" => {
+            print_help(Lang::En);
             return 0;
         }
-        "version" | "shongskoron" | "সংস্করণ" | "--version" | "-V" => {
-            println!("{VERSION_LINE}");
+        "sahajjo" => {
+            print_help(Lang::Banglish);
             return 0;
         }
-        "build" => return build_cmd(&args[2..], Lang::En),
-        "banao" => return build_cmd(&args[2..], Lang::Banglish),
-        "বানাও" => return build_cmd(&args[2..], Lang::Bn),
+        "সাহায্য" => {
+            print_help(Lang::Bn);
+            return 0;
+        }
+        "build" => return build_cmd(&args[2..], Lang::En, true),
+        "banao" => return build_cmd(&args[2..], Lang::Banglish, true),
+        "বানাও" => return build_cmd(&args[2..], Lang::Bn, true),
         "run" => return run_cmd(&args[2..], Lang::En, false),
         "chalao" => return run_cmd(&args[2..], Lang::Banglish, false),
         "চালাও" => return run_cmd(&args[2..], Lang::Bn, false),
@@ -92,22 +171,89 @@ fn real_main(args: &[String]) -> i32 {
         "fmt" => return fmt_cmd(&args[2..], Lang::En),
         "sajao" => return fmt_cmd(&args[2..], Lang::Banglish),
         "সাজাও" => return fmt_cmd(&args[2..], Lang::Bn),
+        "lint" => return lint_cmd(&args[2..], Lang::En),
+        "poramorsho" => return lint_cmd(&args[2..], Lang::Banglish),
+        "পরামর্শ" => return lint_cmd(&args[2..], Lang::Bn),
+        "doc" => return doc_cmd(&args[2..], Lang::En),
+        "noti" => return doc_cmd(&args[2..], Lang::Banglish),
+        "নথি" => return doc_cmd(&args[2..], Lang::Bn),
+        "header" => return header_cmd(&args[2..], Lang::En),
+        "shironam" => return header_cmd(&args[2..], Lang::Banglish),
+        "শিরোনাম" => return header_cmd(&args[2..], Lang::Bn),
+        // `miri` is spelled the same in English and Banglish;
+        // the assembly dispatch always uses English messages
+        // for it and Bangla for মিরি (its Banglish message set
+        // is unreachable there too).
+        "miri" => return miri_cmd(&args[2..], Lang::En),
+        "মিরি" => return miri_cmd(&args[2..], Lang::Bn),
         "completions" => return completions_cmd(&args[2..], Lang::En),
         "puron" => return completions_cmd(&args[2..], Lang::Banglish),
         "পূরণ" => return completions_cmd(&args[2..], Lang::Bn),
+        "lsp" | "language-server" => return lsp_cmd(&args[2..], Lang::En),
+        "bhasha-server" => return lsp_cmd(&args[2..], Lang::Banglish),
+        "ভাষা-সার্ভার" => return lsp_cmd(&args[2..], Lang::Bn),
         "fuzz" => return fuzz_cmd(&args[2..]),
         "parse-fuzz" => return parse_fuzz_cmd(&args[2..]),
         _ => {}
     }
-    if args[1].ends_with(".prr") {
-        return build_cmd(&args[1..], Lang::En);
+    if let Some((cmd, lang)) = registry_command(&args[1]) {
+        return registry_cmd(cmd, &args[2..], lang);
     }
-    if args.len() < 3 {
+    // Borrow-cert flag first: `pirbaba --borrow-cert
+    // [build|run|test|check ...] file.prr [output]` (assembly
+    // `bc_is_flag(arg(1))` + `bc_cmd_code(arg(2))`).
+    if is_borrow_cert_flag(&args[1]) {
+        let lang = flag_lang(&args[1]);
+        if args.len() >= 3 {
+            // Drop the command word, keep the flag for the
+            // subcommand parser: [--borrow-cert, <rest>...].
+            let mut rest: Vec<String> = vec![args[1].clone()];
+            rest.extend_from_slice(&args[3..]);
+            match args[2].as_str() {
+                "build" => return build_cmd(&rest, Lang::En, true),
+                "banao" => return build_cmd(&rest, Lang::Banglish, true),
+                "বানাও" => return build_cmd(&rest, Lang::Bn, true),
+                "run" => return run_cmd(&rest, Lang::En, false),
+                "chalao" => return run_cmd(&rest, Lang::Banglish, false),
+                "চালাও" => return run_cmd(&rest, Lang::Bn, false),
+                "test" => return run_cmd(&rest, Lang::En, true),
+                "porikkha" => return run_cmd(&rest, Lang::Banglish, true),
+                "পরীক্ষা" => return run_cmd(&rest, Lang::Bn, true),
+                "check" => return check_cmd(&rest, Lang::En),
+                "jachai" => return check_cmd(&rest, Lang::Banglish),
+                "যাচাই" => return check_cmd(&rest, Lang::Bn),
+                _ => {}
+            }
+        }
+        return build_cmd(&args[1..], lang, false);
+    }
+    // Rust-only commands need a target argument.
+    if matches!(
+        args[1].as_str(),
+        "run-ir" | "ast" | "ir" | "ssa" | "compare" | "cert-verify"
+    ) && args.len() < 3
+    {
         eprintln!(
-            "usage: pirbaba <check|run|run-ir|ast|ir|compare|cert-verify> \
+            "usage: pirbaba <run-ir|ast|ir|ssa|compare|cert-verify> \
              <file-or-dir> [--pirbaba <path>]\n       pirbaba help"
         );
         return 2;
+    }
+    if !matches!(
+        args[1].as_str(),
+        "run-ir" | "ast" | "ir" | "ssa" | "compare" | "cert-verify"
+    ) {
+        // Bare form (assembly): anything that is not a command
+        // is an input path — `pirbaba <input.prr> [output]`,
+        // flags may come first (`--target wasm in.prr`,
+        // `--obj in.prr out.o`, `--debug in.prr`). No manifest
+        // defaults in bare mode.
+        let lang = if args[1].starts_with("--") {
+            flag_lang(&args[1])
+        } else {
+            Lang::En
+        };
+        return build_cmd(&args[1..], lang, false);
     }
     let cmd = args[1].as_str();
     let target = &args[2];
@@ -241,10 +387,6 @@ fn real_main(args: &[String]) -> i32 {
             compare(Path::new(target), &pirbaba)
         }
         other => {
-            // Legacy bare form: `pirbaba <input.prr> [output]`.
-            if other.ends_with(".prr") {
-                return build_cmd(&args[1..], Lang::En);
-            }
             eprintln!("unknown command `{other}`");
             2
         }
@@ -253,7 +395,13 @@ fn real_main(args: &[String]) -> i32 {
 
 /// Assemble + link SSA-backend output with GNU `as`/`ld`.
 /// They only encode/link; all optimization is ours (ssa.rs).
-fn assemble_and_link(input: &str, out_path: &Path, asm: &str, emit_asm: Option<&str>) -> i32 {
+fn assemble_and_link(
+    input: &str,
+    out_path: &Path,
+    asm: &str,
+    emit_asm: Option<&str>,
+    object_only: bool,
+) -> i32 {
     let parent = out_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -268,36 +416,44 @@ fn assemble_and_link(input: &str, out_path: &Path, asm: &str, emit_asm: Option<&
         Some(p) => PathBuf::from(p),
         None => parent.join(format!("{stem}.s")),
     };
-    let obj_path = parent.join(format!("{stem}.o"));
+    // --obj: the assembler output IS the deliverable.
+    let obj_path = if object_only {
+        out_path.to_path_buf()
+    } else {
+        parent.join(format!("{stem}.o"))
+    };
     let cleanup = |keep_asm: bool| {
         if !keep_asm {
             let _ = std::fs::remove_file(&asm_path);
         }
-        let _ = std::fs::remove_file(&obj_path);
+        if !object_only {
+            let _ = std::fs::remove_file(&obj_path);
+        }
     };
     if let Err(e) = std::fs::write(&asm_path, asm) {
         eprintln!("build: cannot write assembly {}: {e}", asm_path.display());
         return 1;
     }
-    for (tool, args) in [
-        (
-            "as",
-            vec![
-                "-o".to_string(),
-                obj_path.display().to_string(),
-                asm_path.display().to_string(),
-            ],
-        ),
-        (
+    let mut steps: Vec<(&str, Vec<String>)> = vec![(
+        "as",
+        vec![
+            "-o".to_string(),
+            obj_path.display().to_string(),
+            asm_path.display().to_string(),
+        ],
+    )];
+    if !object_only {
+        steps.push((
             "ld",
             vec![
                 "-o".to_string(),
                 out_path.display().to_string(),
                 obj_path.display().to_string(),
             ],
-        ),
-    ] {
-        match Command::new(tool).args(&args).output() {
+        ));
+    }
+    for (tool, args) in &steps {
+        match Command::new(tool).args(args).output() {
             Ok(output) if output.status.success() => {}
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -322,7 +478,7 @@ fn assemble_and_link(input: &str, out_path: &Path, asm: &str, emit_asm: Option<&
     }
     cleanup(emit_asm.is_some());
     #[cfg(unix)]
-    {
+    if !object_only {
         use std::os::unix::fs::PermissionsExt;
         if let Err(e) = std::fs::set_permissions(out_path, std::fs::Permissions::from_mode(0o755)) {
             eprintln!("build: cannot mark {} executable: {e}", out_path.display());
@@ -341,6 +497,16 @@ enum Lang {
     Bn,
 }
 
+impl Lang {
+    fn hook(self) -> HookLang {
+        match self {
+            Lang::En => HookLang::En,
+            Lang::Banglish => HookLang::Banglish,
+            Lang::Bn => HookLang::Bn,
+        }
+    }
+}
+
 fn msg<'a>(lang: Lang, en: &'a str, banglish: &'a str, bn: &'a str) -> &'a str {
     match lang {
         Lang::En => en,
@@ -349,79 +515,81 @@ fn msg<'a>(lang: Lang, en: &'a str, banglish: &'a str, bn: &'a str) -> &'a str {
     }
 }
 
-/// `pirbaba.toml` manifest (legacy line parser: `key = "value"` at
-/// line start, spaces/tabs around `=`, no escapes; first match
-/// wins). Keys: name/version/entry/output/link.
-#[derive(Default)]
-struct Manifest {
-    name: Option<String>,
-    #[allow(dead_code)]
-    version: Option<String>,
-    entry: Option<String>,
-    output: Option<String>,
-    link: Option<String>,
-}
-
-fn toml_value(text: &str, key: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let klen = key.len();
-    let mut i = 0usize;
-    while i + klen < bytes.len() {
-        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
-        if at_line_start && &bytes[i..i + klen] == key.as_bytes() {
-            let mut r = i + klen;
-            while r < bytes.len() && (bytes[r] == b' ' || bytes[r] == b'\t') {
-                r += 1;
-            }
-            if r < bytes.len() && bytes[r] == b'=' {
-                r += 1;
-                while r < bytes.len() && (bytes[r] == b' ' || bytes[r] == b'\t') {
-                    r += 1;
-                }
-                if r < bytes.len() && bytes[r] == b'"' {
-                    r += 1;
-                    let start = r;
-                    while r < bytes.len() && bytes[r] != b'"' {
-                        r += 1;
-                    }
-                    return Some(text[start..r].to_string());
-                }
-            }
+/// Language implied by a flag spelling (`tool_flag_lang`):
+/// Banglish/Bangla spellings select their language, everything
+/// else English.
+fn flag_lang(flag: &str) -> Lang {
+    match flag {
+        "--dibag" | "--cache-chhara" | "--dhar-shakkhor" | "--lokkho" | "--lokkho-lib"
+        | "--bostu" | "--linko" => Lang::Banglish,
+        "--ডিবাগ" | "--ক্যাশ-ছাড়া" | "--ধার-স্বাক্ষর" | "--লক্ষ্য" | "--লক্ষ্য-লিব" | "--বস্তু" | "--লিংক" => {
+            Lang::Bn
         }
-        i += 1;
-    }
-    None
-}
-
-fn read_manifest() -> Manifest {
-    let Ok(text) = std::fs::read_to_string("pirbaba.toml") else {
-        return Manifest::default();
-    };
-    Manifest {
-        name: toml_value(&text, "name"),
-        version: toml_value(&text, "version"),
-        entry: toml_value(&text, "entry"),
-        output: toml_value(&text, "output"),
-        link: toml_value(&text, "link"),
+        _ => Lang::En,
     }
 }
 
+fn is_borrow_cert_flag(a: &str) -> bool {
+    matches!(a, "--borrow-cert" | "--dhar-shakkhor" | "--ধার-স্বাক্ষর")
+}
+
+/// Honest diagnostic for surface whose implementation is
+/// another seat's module (see `pirbaba::cli_hooks`): validated
+/// exactly like the assembly CLI, then refused in the command
+/// language with the hook point named. Exit 1, like assembly
+/// usage/unsupported errors. Never a silent success.
+fn not_yet(lang: Lang, what_en: &str, what_bl: &str, what_bn: &str, hook: &str) -> i32 {
+    eprintln!(
+        "{}",
+        msg(
+            lang,
+            &format!(
+                "error: {what_en} is not implemented in the Rust compiler yet \
+                 (the assembly compiler has it); hook: {hook}"
+            ),
+            &format!(
+                "bhul: {what_bl} Rust compiler e ekhono nai \
+                 (assembly compiler e ache); hook: {hook}"
+            ),
+            &format!(
+                "ভুল: {what_bn} Rust কম্পাইলারে এখনো নেই \
+                 (অ্যাসেম্বলি কম্পাইলারে আছে); hook: {hook}"
+            ),
+        )
+    );
+    1
+}
+
+#[derive(Default)]
 struct BuildOpts {
     backend: String,
     emit_c: Option<String>,
     emit_asm: Option<String>,
     debug: bool,
     links: Vec<String>,
+    /// `--obj`/`--bostu`/`--বস্তু`: emit a relocatable object.
+    obj: bool,
+    /// `--borrow-cert` spellings, with the flag's language.
+    borrow_cert: Option<Lang>,
+    /// `--target`/`--target-lib` (+ spellings): kind, lib, lang.
+    target: Option<(TargetKind, bool, Lang)>,
+    /// `--prebuilt=auto|never|always` (+ spellings).
+    prebuilt_policy: Option<PrebuiltPolicy>,
+    /// Bare `--prebuilt` (publish form; on build it is the
+    /// prebuilt-consumer marker, see build_cmd).
+    prebuilt: bool,
+    /// `--sign-seed`/`--verify-pubkey` values (prebuilt
+    /// signing; accepted and validated for presence like
+    /// assembly `reg_auto`, never printed).
+    sign_seed: Option<String>,
+    verify_pubkey: Option<String>,
 }
 
-impl Default for BuildOpts {
-    fn default() -> Self {
+impl BuildOpts {
+    fn new() -> Self {
         BuildOpts {
             backend: "auto".to_string(),
-            emit_c: None,
-            emit_asm: None,
-            debug: false,
-            links: Vec::new(),
+            ..BuildOpts::default()
         }
     }
 }
@@ -429,6 +597,7 @@ impl Default for BuildOpts {
 /// Flags shared by build/run/test/check in the legacy CLI.
 /// Returns Ok(true) when consumed (index advanced), Ok(false)
 /// when not a shared flag, Err(exit code) on a diagnosed flag.
+/// Validation messages/exit codes mirror the assembly CLI.
 fn shared_flag(
     args: &[String],
     i: &mut usize,
@@ -457,35 +626,186 @@ fn shared_flag(
             *i += 2;
             Ok(true)
         }
-        "--target"
-        | "--lokkho"
-        | "--লক্ষ্য"
-        | "--target-lib"
-        | "--lokkho-lib"
-        | "--লক্ষ্য-লিব"
-        | "--obj"
-        | "--bostu"
-        | "--বস্তু"
-        | "--borrow-cert"
-        | "--dhar-shakkhor"
-        | "--ধার-স্বাক্ষর" => {
-            eprintln!(
-                "{}{a}",
-                msg(
-                    lang,
-                    "error: flag not supported by the Rust compiler yet: ",
-                    "bhul: Rust compiler e ekhono somorthito noy: ",
-                    "ভুল: Rust কম্পাইলারে এখনো সমর্থিত নয়: ",
-                )
-            );
-            Err(1)
+        "--obj" | "--bostu" | "--বস্তু" => {
+            opts.obj = true;
+            *i += 1;
+            Ok(true)
         }
-        _ => Ok(false),
+        "--borrow-cert" | "--dhar-shakkhor" | "--ধার-স্বাক্ষর" => {
+            opts.borrow_cert = Some(flag_lang(a));
+            *i += 1;
+            Ok(true)
+        }
+        "--target" | "--lokkho" | "--লক্ষ্য" | "--target-lib" | "--lokkho-lib" | "--লক্ষ্য-লিব" =>
+        {
+            let lib = matches!(a, "--target-lib" | "--lokkho-lib" | "--লক্ষ্য-লিব");
+            let tlang = flag_lang(a);
+            if *i + 1 >= args.len() {
+                eprintln!(
+                    "{}",
+                    msg(
+                        tlang,
+                        "error: --target needs arm64, wasm, windows or macos",
+                        "bhul: --lokkho te arm64, wasm, windows ba macos lagbe",
+                        "ভুল: --লক্ষ্য-তে arm64, wasm, windows বা macos লাগবে",
+                    )
+                );
+                return Err(1);
+            }
+            match TargetKind::parse(&args[*i + 1]) {
+                Some(kind) => {
+                    opts.target = Some((kind, lib, tlang));
+                    *i += 2;
+                    Ok(true)
+                }
+                None => {
+                    eprintln!(
+                        "{}",
+                        msg(
+                            tlang,
+                            "error: unknown target (arm64|wasm|windows|macos)",
+                            "bhul: ojana lokkho (arm64|wasm|windows|macos)",
+                            "ভুল: অজানা লক্ষ্য (arm64|wasm|windows|macos)",
+                        )
+                    );
+                    Err(1)
+                }
+            }
+        }
+        "--prebuilt" | "--age_toiri" | "--আগে_তৈরি" => {
+            opts.prebuilt = true;
+            *i += 1;
+            Ok(true)
+        }
+        "--sign-seed" | "--shakkhor_bij" | "--স্বাক্ষর_বীজ" => {
+            if *i + 1 >= args.len() {
+                eprintln!(
+                    "{}",
+                    msg(
+                        lang,
+                        "error: --sign-seed needs a hex seed",
+                        "bhul: --shakkhor_bij-te bij lagbe",
+                        "ভুল: --স্বাক্ষর_বীজ-তে বীজ লাগবে",
+                    )
+                );
+                return Err(1);
+            }
+            opts.sign_seed = Some(args[*i + 1].clone());
+            *i += 2;
+            Ok(true)
+        }
+        "--verify-pubkey" | "--jachai_chabi" | "--যাচাই_চাবি" => {
+            if *i + 1 >= args.len() {
+                eprintln!(
+                    "{}",
+                    msg(
+                        lang,
+                        "error: --verify-pubkey needs a hex pubkey",
+                        "bhul: --jachai_chabi-te chabi lagbe",
+                        "ভুল: --যাচাই_চাবি-তে চাবি লাগবে",
+                    )
+                );
+                return Err(1);
+            }
+            opts.verify_pubkey = Some(args[*i + 1].clone());
+            *i += 2;
+            Ok(true)
+        }
+        _ => {
+            if let Some(policy) = PrebuiltPolicy::parse(a) {
+                opts.prebuilt_policy = Some(policy);
+                *i += 1;
+                return Ok(true);
+            }
+            Ok(false)
+        }
     }
 }
 
+/// `--borrow-cert` is parsed everywhere the assembly CLI
+/// accepts it, but fact extraction lives in the borrow
+/// checker (another seat): writing an empty certificate would
+/// falsely claim zero loans, so refuse honestly before any
+/// output is produced. Returns Some(exit) when refused.
+fn borrow_cert_gate(opts: &BuildOpts) -> Option<i32> {
+    opts.borrow_cert.map(|lang| {
+        not_yet(
+            lang,
+            "--borrow-cert fact extraction",
+            "--dhar-shakkhor fact ber kora",
+            "--ধার-স্বাক্ষর fact বের করা",
+            "borrow checker cert emitter (compiler/borrow.prr bc_write)",
+        )
+    })
+}
+
+/// Dependency/prebuilt gate shared by build/run/test/check
+/// (assembly `reg_auto`): with no `[dependencies]` and no
+/// prebuilt-consumer spec this is exact and silent; otherwise
+/// the registry seat's hook decides, and while it is absent
+/// the command refuses instead of silently ignoring the
+/// manifest. `--prebuilt=never` with a plain file input is
+/// exact (never = do not use prebuilt objects).
+fn registry_auto_gate(
+    lang: Lang,
+    manifest: &Manifest,
+    opts: &BuildOpts,
+    consumer: Option<&str>,
+) -> Option<i32> {
+    if consumer.is_none() && manifest.dependencies.is_empty() {
+        return None;
+    }
+    if let Some(code) = dispatch_registry_auto(
+        lang.hook(),
+        manifest,
+        opts.prebuilt_policy,
+        consumer,
+        opts.sign_seed.as_deref(),
+        opts.verify_pubkey.as_deref(),
+    ) {
+        return Some(code);
+    }
+    let names: Vec<&str> = manifest
+        .dependencies
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    Some(not_yet(
+        lang,
+        &format!(
+            "registry dependency resolution{}",
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!(" for [dependencies] {}", names.join(", "))
+            }
+        ),
+        "registry dependency resolution",
+        "registry dependency resolution",
+        "pirbaba::cli_hooks::dispatch_registry_auto",
+    ))
+}
 /// Compile `input` to `out_path`. Returns 0 or a diagnostic exit.
-fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
+/// Output kind follows the assembly CLI: `--obj` or a `.o`
+/// output emits a relocatable object (SSA `as` output, or
+/// `cc -c` on the C path — it carries `main`/`_start`, not the
+/// assembly compiler's `fn_*` exports); a `.s` output writes
+/// SSA assembly text. A `.s` *input* is the assembly
+/// compiler's assembler mode, which the Rust compiler does
+/// not have yet.
+fn build_file(input: &str, out_path: &Path, opts: &BuildOpts, lang: Lang) -> i32 {
+    if input.ends_with(".s") {
+        return not_yet(
+            lang,
+            "assembler mode (building a .s input)",
+            "assembler mode (.s input banao)",
+            "অ্যাসেম্বলার মোড (.s ইনপুট বানানো)",
+            "own assembler (compiler/assembler.prr a_rel/a_elf)",
+        );
+    }
+    let out_name = out_path.to_string_lossy();
+    let object_only = opts.obj || out_name.ends_with(".o");
+    let asm_only = !object_only && out_name.ends_with(".s");
     let prog = match pirbaba::check_file(Path::new(input)) {
         Ok(p) => p,
         Err(diags) => {
@@ -511,8 +831,11 @@ fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
         );
         return 2;
     }
-    // --debug and --link need the C backend (SSA has neither).
-    let backend = if opts.debug || !opts.links.is_empty() {
+    // --debug and --link need the C backend (SSA has neither);
+    // a .s output needs the SSA backend (C text is not asm).
+    let backend = if asm_only {
+        "ssa"
+    } else if opts.debug || !opts.links.is_empty() {
         "c"
     } else {
         opts.backend.as_str()
@@ -520,7 +843,22 @@ fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
     if backend != "c" {
         match pirbaba::ssa::emit_asm(&module) {
             Ok(asm) => {
-                return assemble_and_link(input, out_path, &asm, opts.emit_asm.as_deref());
+                if asm_only {
+                    return match std::fs::write(out_path, &asm) {
+                        Ok(()) => 0,
+                        Err(e) => {
+                            eprintln!("build: cannot write assembly {}: {e}", out_path.display());
+                            1
+                        }
+                    };
+                }
+                return assemble_and_link(
+                    input,
+                    out_path,
+                    &asm,
+                    opts.emit_asm.as_deref(),
+                    object_only,
+                );
             }
             Err(diags) => {
                 if backend == "ssa" {
@@ -568,13 +906,20 @@ fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
     };
     let mut cc = Command::new("cc");
     cc.arg("-std=c11")
-        .arg(if opts.debug { "-O0" } else { "-O2" })
-        .arg("-o")
-        .arg(out_path)
-        .arg(&c_path)
-        .arg("-lm")
-        .arg("-pthread");
-    for link in &opts.links {
+        .arg(if opts.debug { "-O0" } else { "-O2" });
+    if object_only {
+        // Assembly cli_cc objmode: compile only, no link inputs.
+        cc.arg("-c");
+    }
+    cc.arg("-o").arg(out_path).arg(&c_path);
+    if !object_only {
+        cc.arg("-lm").arg("-pthread");
+    }
+    for link in if object_only {
+        &[][..]
+    } else {
+        &opts.links[..]
+    } {
         if link.contains('/') || link.ends_with(".o") || link.ends_with(".a") {
             cc.arg(link);
         } else {
@@ -611,7 +956,7 @@ fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
     }
     cleanup(&c_path);
     #[cfg(unix)]
-    {
+    if !object_only {
         use std::os::unix::fs::PermissionsExt;
         if let Err(e) = std::fs::set_permissions(out_path, std::fs::Permissions::from_mode(0o755)) {
             eprintln!("build: cannot mark {} executable: {e}", out_path.display());
@@ -623,25 +968,29 @@ fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
 
 /// `pirbaba build [file.prr] [output] [-o <out>] [--backend ..]`
 /// `[--emit-c <path>] [--emit-asm <path>] [--debug] [--no-cache]`
-/// `[--link <lib-or-object>]` (aliases banao/বানাও). With no file,
+/// `[--link <lib-or-object>] [--obj] [--target <t>]`
+/// `[--prebuilt=auto|never|always] [--borrow-cert]`
+/// (aliases banao/বানাও; bare `<file.prr> [output]` with
+/// `use_manifest = false`). With a command word and no file,
 /// the manifest entry (default main.prr) and output (manifest
-/// output, else manifest name, else a.out) apply.
-fn build_cmd(args: &[String], lang: Lang) -> i32 {
-    let manifest = read_manifest();
+/// output, else manifest name, else a.out) apply; bare mode
+/// has no manifest defaults (assembly `is_cmd == 0`).
+fn build_cmd(args: &[String], lang: Lang, use_manifest: bool) -> i32 {
+    let manifest = if use_manifest {
+        Manifest::load()
+    } else {
+        Manifest::default()
+    };
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
-    let mut opts = BuildOpts::default();
-    if let Some(link) = &manifest.link {
-        if !link.is_empty() {
-            opts.links.push(link.clone());
-        }
-    }
+    let mut opts = BuildOpts::new();
+    opts.links.extend(manifest.link.iter().cloned());
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if a == "-h" || a == "--help" {
-            print_help();
-            return 0;
+        if a == "--" {
+            // Assembly: `--` ends build argument parsing.
+            break;
         }
         match shared_flag(args, &mut i, &mut opts, lang) {
             Ok(true) => continue,
@@ -676,7 +1025,7 @@ fn build_cmd(args: &[String], lang: Lang) -> i32 {
             }
             output = Some(v.to_string());
             i += 1;
-        } else if a.starts_with('-') && a.len() > 1 {
+        } else if a.starts_with("--") {
             eprintln!(
                 "{}",
                 msg(
@@ -686,8 +1035,7 @@ fn build_cmd(args: &[String], lang: Lang) -> i32 {
                     "ভুল: অজানা বানাও ফ্ল্যাগ",
                 )
             );
-            eprintln!("build: unknown argument `{a}`");
-            return 2;
+            return 1;
         } else if input.is_none() {
             input = Some(a.clone());
             i += 1;
@@ -699,14 +1047,93 @@ fn build_cmd(args: &[String], lang: Lang) -> i32 {
             return 2;
         }
     }
-    let input = input
-        .or_else(|| manifest.entry.clone())
-        .unwrap_or_else(|| "main.prr".to_string());
+    if let Some(code) = borrow_cert_gate(&opts) {
+        return code;
+    }
+    // Prebuilt consumer form: `build --prebuilt=<policy>
+    // <name>@<version>` (also bare `--prebuilt <name>@<ver>`).
+    // A positional with `@` that is not a .prr file, under a
+    // prebuilt flag, is a package spec, not a source path.
+    let consumer = match &input {
+        Some(spec)
+            if (opts.prebuilt_policy.is_some() || opts.prebuilt)
+                && spec.contains('@')
+                && !spec.ends_with(".prr") =>
+        {
+            Some(spec.clone())
+        }
+        _ => None,
+    };
+    if let Some(spec) = &consumer {
+        if let Some(code) = registry_auto_gate(lang, &manifest, &opts, Some(spec)) {
+            return code;
+        }
+    }
+    let input = match input {
+        Some(v) => v,
+        None if use_manifest => Manifest::field(&manifest.entry)
+            .unwrap_or("main.prr")
+            .to_string(),
+        None => {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "usage: pirbaba <input.prr> [output]",
+                    "byabohar: pirbaba <input.prr> [output]",
+                    "ব্যবহার: pirbaba <input.prr> [output]",
+                )
+            );
+            return 1;
+        }
+    };
+    if let Some((kind, lib, tlang)) = opts.target {
+        if opts.debug {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: --debug is only for the native x86-64 target",
+                    "bhul: --dibag shudhu native x86-64 lokkher jonno",
+                    "ভুল: --ডিবাগ শুধু নেটিভ x86-64 লক্ষ্যের জন্য",
+                )
+            );
+            return 1;
+        }
+        let output = output.unwrap_or_else(|| kind.default_output().to_string());
+        let req = TargetRequest {
+            target: kind,
+            lib,
+            lang: tlang.hook(),
+            input,
+            output,
+            borrow_cert: opts.borrow_cert.is_some(),
+        };
+        if let Some(code) = dispatch_target(&req) {
+            return code;
+        }
+        return not_yet(
+            tlang,
+            &format!(
+                "--target {}{}",
+                kind.name(),
+                if lib { " library" } else { "" }
+            ),
+            &format!("--lokkho {}", kind.name()),
+            &format!("--লক্ষ্য {}", kind.name()),
+            "pirbaba::cli_hooks::dispatch_target",
+        );
+    }
+    if use_manifest {
+        if let Some(code) = registry_auto_gate(lang, &manifest, &opts, None) {
+            return code;
+        }
+    }
     let output = output
-        .or_else(|| manifest.output.clone())
-        .or_else(|| manifest.name.clone())
+        .or_else(|| Manifest::field(&manifest.output).map(str::to_string))
+        .or_else(|| Manifest::field(&manifest.name).map(str::to_string))
         .unwrap_or_else(|| "a.out".to_string());
-    build_file(&input, Path::new(&output), &opts)
+    build_file(&input, Path::new(&output), &opts, lang)
 }
 
 /// `pirbaba run [file.prr] [-- args]` (chalao/চালাও) and
@@ -717,16 +1144,14 @@ fn build_cmd(args: &[String], lang: Lang) -> i32 {
 /// propagate the exit code (signal -> 128+sig). `run --interp`
 /// keeps the interpreter path. Test verdicts mirror legacy:
 /// exit 0 or 42 is ok, anything else FAILED with that code.
+/// Flags are only recognised before the input file; after it,
+/// everything is a run argument (legacy).
 fn run_cmd(args: &[String], lang: Lang, test: bool) -> i32 {
-    let manifest = read_manifest();
+    let manifest = Manifest::load();
     let mut input: Option<String> = None;
     let mut run_args: Vec<String> = Vec::new();
-    let mut opts = BuildOpts::default();
-    if let Some(link) = &manifest.link {
-        if !link.is_empty() {
-            opts.links.push(link.clone());
-        }
-    }
+    let mut opts = BuildOpts::new();
+    opts.links.extend(manifest.link.iter().cloned());
     let mut interp = false;
     let mut i = 0;
     while i < args.len() {
@@ -757,13 +1182,56 @@ fn run_cmd(args: &[String], lang: Lang, test: bool) -> i32 {
         input = Some(a.clone());
         i += 1;
     }
-    let input = input.or_else(|| manifest.entry.clone()).unwrap_or_else(|| {
-        if test {
-            "tests/main.prr".to_string()
-        } else {
-            "main.prr".to_string()
-        }
-    });
+    if let Some(code) = borrow_cert_gate(&opts) {
+        return code;
+    }
+    if let Some((_, _, tlang)) = opts.target {
+        eprintln!(
+            "{}",
+            if test {
+                msg(
+                    tlang,
+                    "error: test not supported for target",
+                    "bhul: lokkho te porikkha chole na",
+                    "ভুল: লক্ষ্যে পরীক্ষা চলে না",
+                )
+            } else {
+                msg(
+                    tlang,
+                    "error: run not supported for target",
+                    "bhul: lokkho te chalao chole na",
+                    "ভুল: লক্ষ্যে চালাও চলে না",
+                )
+            }
+        );
+        return 1;
+    }
+    if opts.obj {
+        // Assembly would emit an object and then try to exec
+        // it; refuse clearly instead.
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                "error: --obj is only for build",
+                "bhul: --bostu shudhu banao-r jonno",
+                "ভুল: --বস্তু শুধু বানাও-র জন্য",
+            )
+        );
+        return 1;
+    }
+    if let Some(code) = registry_auto_gate(lang, &manifest, &opts, None) {
+        return code;
+    }
+    let input = input
+        .or_else(|| Manifest::field(&manifest.entry).map(str::to_string))
+        .unwrap_or_else(|| {
+            if test {
+                "tests/main.prr".to_string()
+            } else {
+                "main.prr".to_string()
+            }
+        });
     if interp {
         return match pirbaba::check_file(Path::new(&input)) {
             Ok(prog) => {
@@ -787,7 +1255,7 @@ fn run_cmd(args: &[String], lang: Lang, test: bool) -> i32 {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let exe = std::env::temp_dir().join(format!(".pirbaba-run-{}-{}", std::process::id(), nanos));
-    let rc = build_file(&input, &exe, &opts);
+    let rc = build_file(&input, &exe, &opts, lang);
     if rc != 0 {
         return rc;
     }
@@ -843,11 +1311,13 @@ fn run_cmd(args: &[String], lang: Lang, test: bool) -> i32 {
 }
 
 /// `pirbaba check [file.prr]` (jachai/যাচাই): type/borrow-check
-/// only; legacy success line per language.
+/// only; legacy success line per language. `--target` still
+/// validates through the targets hook (assembly compiles to
+/// /dev/null); `--obj` is ignored in check mode (assembly).
 fn check_cmd(args: &[String], lang: Lang) -> i32 {
-    let manifest = read_manifest();
+    let manifest = Manifest::load();
     let mut input: Option<String> = None;
-    let mut opts = BuildOpts::default();
+    let mut opts = BuildOpts::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -867,9 +1337,47 @@ fn check_cmd(args: &[String], lang: Lang) -> i32 {
             break;
         }
     }
+    if let Some(code) = borrow_cert_gate(&opts) {
+        return code;
+    }
     let input = input
-        .or_else(|| manifest.entry.clone())
+        .or_else(|| Manifest::field(&manifest.entry).map(str::to_string))
         .unwrap_or_else(|| "main.prr".to_string());
+    if let Some((kind, lib, tlang)) = opts.target {
+        if opts.debug {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: --debug is only for the native x86-64 target",
+                    "bhul: --dibag shudhu native x86-64 lokkher jonno",
+                    "ভুল: --ডিবাগ শুধু নেটিভ x86-64 লক্ষ্যের জন্য",
+                )
+            );
+            return 1;
+        }
+        let req = TargetRequest {
+            target: kind,
+            lib,
+            lang: tlang.hook(),
+            input,
+            output: "/dev/null".to_string(),
+            borrow_cert: opts.borrow_cert.is_some(),
+        };
+        if let Some(code) = dispatch_target(&req) {
+            return code;
+        }
+        return not_yet(
+            tlang,
+            &format!("--target {}", kind.name()),
+            &format!("--lokkho {}", kind.name()),
+            &format!("--লক্ষ্য {}", kind.name()),
+            "pirbaba::cli_hooks::dispatch_target",
+        );
+    }
+    if let Some(code) = registry_auto_gate(lang, &manifest, &opts, None) {
+        return code;
+    }
     match pirbaba::check_file(Path::new(&input)) {
         Ok(_) => {
             println!(
@@ -885,6 +1393,1734 @@ fn check_cmd(args: &[String], lang: Lang) -> i32 {
             1
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// lint / doc / header / miri: real implementations ported from
+// compiler/tooling.prr (lint, doc), compiler/cli.prr (header)
+// and compiler/miri.prr (command shape; execution via the Rust
+// interpreter). Textual, like the assembly originals: they scan
+// one file, no module expansion.
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Tok {
+    kind: u8, // 1 ident, 2 number, 3 punct, 4 string
+    off: usize,
+    len: usize,
+    line: usize,
+    col: usize, // byte column, like t_scan_adv
+}
+
+impl Tok {
+    fn text<'a>(&self, src: &'a [u8]) -> &'a [u8] {
+        &src[self.off..self.off + self.len]
+    }
+    fn is(&self, src: &[u8], s: &str) -> bool {
+        self.text(src) == s.as_bytes()
+    }
+    fn kw3(&self, src: &[u8], en: &str, bl: &str, bn: &str) -> bool {
+        self.kind == 1 && (self.is(src, en) || self.is(src, bl) || self.is(src, bn))
+    }
+}
+
+fn tool_is_id(c: u8) -> bool {
+    c >= 128 || c == b'_' || c.is_ascii_alphanumeric()
+}
+
+/// Token scanner mirroring `t_next`: whitespace and `//`/`/* */`
+/// comments skipped, strings one token, two-char operators.
+fn scan_tokens(src: &[u8]) -> Vec<Tok> {
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let adv = |i: &mut usize, line: &mut usize, col: &mut usize| {
+        if *i < src.len() {
+            if src[*i] == b'\n' {
+                *line += 1;
+                *col = 1;
+            } else {
+                *col += 1;
+            }
+            *i += 1;
+        }
+    };
+    while i < src.len() {
+        // skip whitespace/comments
+        loop {
+            if i >= src.len() {
+                break;
+            }
+            let c = src[i];
+            if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                adv(&mut i, &mut line, &mut col);
+                continue;
+            }
+            if c == b'/' && i + 1 < src.len() && src[i + 1] == b'/' {
+                while i < src.len() && src[i] != b'\n' {
+                    adv(&mut i, &mut line, &mut col);
+                }
+                continue;
+            }
+            if c == b'/' && i + 1 < src.len() && src[i + 1] == b'*' {
+                adv(&mut i, &mut line, &mut col);
+                adv(&mut i, &mut line, &mut col);
+                while i < src.len() {
+                    if src[i] == b'*' && i + 1 < src.len() && src[i + 1] == b'/' {
+                        adv(&mut i, &mut line, &mut col);
+                        adv(&mut i, &mut line, &mut col);
+                        break;
+                    }
+                    adv(&mut i, &mut line, &mut col);
+                }
+                continue;
+            }
+            break;
+        }
+        if i >= src.len() {
+            break;
+        }
+        let (start, sline, scol) = (i, line, col);
+        let c0 = src[i];
+        if tool_is_id(c0) {
+            let isnum = c0.is_ascii_digit();
+            while i < src.len() && tool_is_id(src[i]) {
+                adv(&mut i, &mut line, &mut col);
+            }
+            toks.push(Tok {
+                kind: if isnum { 2 } else { 1 },
+                off: start,
+                len: i - start,
+                line: sline,
+                col: scol,
+            });
+        } else if c0 == b'"' {
+            adv(&mut i, &mut line, &mut col);
+            while i < src.len() {
+                let c = src[i];
+                adv(&mut i, &mut line, &mut col);
+                if c == b'\\' && i < src.len() {
+                    adv(&mut i, &mut line, &mut col);
+                } else if c == b'"' {
+                    break;
+                }
+            }
+            toks.push(Tok {
+                kind: 4,
+                off: start,
+                len: i - start,
+                line: sline,
+                col: scol,
+            });
+        } else {
+            let mut len = 1usize;
+            if i + 1 < src.len() {
+                let c1 = src[i + 1];
+                let two = (c1 == b'='
+                    && matches!(
+                        c0,
+                        b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%'
+                    ))
+                    || (c0 == b'-' && c1 == b'>')
+                    || (c0 == b':' && c1 == b':')
+                    || (c0 == b'&' && c1 == b'&')
+                    || (c0 == b'|' && c1 == b'|')
+                    || (c0 == b'<' && c1 == b'<')
+                    || (c0 == b'>' && c1 == b'>')
+                    || (c0 == b'.' && c1 == b'.');
+                if two {
+                    len = 2;
+                }
+            }
+            for _ in 0..len {
+                adv(&mut i, &mut line, &mut col);
+            }
+            toks.push(Tok {
+                kind: 3,
+                off: start,
+                len,
+                line: sline,
+                col: scol,
+            });
+        }
+    }
+    toks
+}
+
+struct ToolItem {
+    name_off: usize,
+    name_len: usize,
+    line: usize,
+    col: usize,
+    body: Option<usize>, // offset of `{`
+    end: usize,          // offset past body `}` or sig `;`
+    flags: i64,          // pub=16 generic=32 const=64 unsafe=2 inline=4 async=8
+    sig_start: usize,
+    sig_end: usize,
+    kind: i64, // 0 fn 1 struct 2 enum 3 trait
+    depth: usize,
+}
+
+fn tool_modifier(src: &[u8], t: &Tok) -> i64 {
+    if t.kw3(src, "pub", "prokashyo", "প্রকাশ্য") {
+        1
+    } else if t.kw3(src, "unsafe", "onirapod", "অনিরাপদ") {
+        2
+    } else if t.kw3(src, "inline", "shorashori", "সরাসরি") {
+        4
+    } else if t.kw3(src, "async", "ekshathe", "একসাথে") {
+        8
+    } else if t.kw3(src, "const", "sthir", "স্থির") {
+        64
+    } else {
+        0
+    }
+}
+
+fn tool_item_kind(src: &[u8], t: &Tok) -> i64 {
+    if t.kw3(src, "fn", "kaj", "কাজ") {
+        0
+    } else if t.kw3(src, "struct", "kathamo", "কাঠামো") {
+        1
+    } else if t.kw3(src, "enum", "talika", "তালিকা") {
+        2
+    } else if t.kw3(src, "trait", "gun", "গুণ") {
+        3
+    } else {
+        -1
+    }
+}
+
+/// `t_collect_items`: mode 1 lint (all fn), mode 2 doc
+/// (top-level items + depth-1 methods).
+fn collect_items(src: &[u8], toks: &[Tok], mode: i64) -> Vec<ToolItem> {
+    let mut items: Vec<ToolItem> = Vec::new();
+    let mut stack: Vec<Option<usize>> = vec![None; 512];
+    let mut depth = 0usize;
+    let mut pend_sig: Option<usize> = None;
+    let mut pend_flags: i64 = 0;
+    let mut prev_decl = false;
+    let mut idx = 0usize;
+    while idx < toks.len() {
+        let t = toks[idx];
+        let mut handled = false;
+        if t.kind == 3 && t.is(src, "{") {
+            depth += 1;
+            if depth < 512 {
+                for (ii, item) in items.iter().enumerate() {
+                    if item.body == Some(t.off) && item.end == usize::MAX {
+                        stack[depth] = Some(ii);
+                    }
+                }
+            }
+            pend_sig = None;
+            pend_flags = 0;
+            handled = true;
+        } else if t.kind == 3 && t.is(src, "}") {
+            if depth >= 1 {
+                if depth < 512 {
+                    if let Some(ii) = stack[depth].take() {
+                        items[ii].end = t.off + 1;
+                    }
+                }
+                depth -= 1;
+            }
+            pend_sig = None;
+            pend_flags = 0;
+            handled = true;
+        } else if t.kind == 3 && t.is(src, ";") {
+            if depth <= 1 {
+                pend_sig = None;
+                pend_flags = 0;
+            }
+            handled = true;
+        }
+        if !handled && t.kind == 1 {
+            let modv = tool_modifier(src, &t);
+            if modv != 0 {
+                if depth <= 1 {
+                    if pend_sig.is_none() {
+                        pend_sig = Some(t.off);
+                    }
+                    pend_flags += modv;
+                    if modv == 1 {
+                        pend_flags = pend_flags - 1 + 16;
+                    }
+                }
+                handled = true;
+            }
+            if !handled {
+                let ik = tool_item_kind(src, &t);
+                if ik >= 0 {
+                    let mut want = false;
+                    if mode == 1 && ik == 0 {
+                        want = true;
+                    }
+                    if mode == 2 && (depth == 0 || (depth == 1 && ik == 0)) {
+                        want = true;
+                    }
+                    if prev_decl {
+                        want = false;
+                    }
+                    if want {
+                        let sig_start = pend_sig.unwrap_or(t.off);
+                        let flags0 = pend_flags;
+                        if idx + 1 < toks.len() && toks[idx + 1].kind == 1 {
+                            let name = toks[idx + 1];
+                            // look ahead for body / signature end
+                            let mut generic = 0i64;
+                            let mut body: Option<usize> = None;
+                            let mut sig_end = src.len();
+                            let mut paren = 0i64;
+                            let mut brack = 0i64;
+                            let mut first = true;
+                            let mut j = idx + 2;
+                            while j < toks.len() {
+                                let ak = toks[j];
+                                if first && ak.is(src, "<") {
+                                    generic = 32;
+                                }
+                                first = false;
+                                if ak.is(src, "(") {
+                                    paren += 1;
+                                }
+                                if ak.is(src, ")") {
+                                    paren -= 1;
+                                }
+                                if ak.is(src, "[") {
+                                    brack += 1;
+                                }
+                                if ak.is(src, "]") {
+                                    brack -= 1;
+                                }
+                                if paren == 0 && brack == 0 {
+                                    if ak.is(src, "{") {
+                                        body = Some(ak.off);
+                                        sig_end = ak.off;
+                                        break;
+                                    }
+                                    if ak.is(src, ";") {
+                                        sig_end = ak.off + 1;
+                                        break;
+                                    }
+                                }
+                                j += 1;
+                            }
+                            if items.len() < 2048 {
+                                items.push(ToolItem {
+                                    name_off: name.off,
+                                    name_len: name.len,
+                                    line: t.line,
+                                    col: t.col,
+                                    body,
+                                    end: if body.is_none() { sig_end } else { usize::MAX },
+                                    flags: flags0 + generic,
+                                    sig_start,
+                                    sig_end,
+                                    kind: ik,
+                                    depth,
+                                });
+                            }
+                        }
+                        pend_sig = None;
+                        pend_flags = 0;
+                    }
+                }
+            }
+        }
+        prev_decl = false;
+        if t.kw3(src, "decl", "ghoshona", "ঘোষণা") {
+            prev_decl = true;
+            if pend_sig.is_none() {
+                pend_sig = Some(t.off);
+            }
+        }
+        idx += 1;
+    }
+    for item in &mut items {
+        if item.end == usize::MAX {
+            item.end = src.len();
+        }
+    }
+    items
+}
+
+fn read_tool_file(path: &str, lang: Lang) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(b) => Some(b),
+        Err(_) => {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: cannot read file",
+                    "bhul: file pora jay na",
+                    "ভুল: ফাইল পড়া যায় না",
+                )
+            );
+            None
+        }
+    }
+}
+
+struct LintWarn {
+    line: usize,
+    col: usize,
+    kind: i64, // 1 unused-var 2 unused-fn 3 unreachable 4 needless-mut 5 eq-bool
+    name: Option<(usize, usize)>,
+}
+
+/// Count uses of `name` in [lo,hi) after `decl_off`, excluding
+/// field access; also whether it is assigned/`&mut`-borrowed/
+/// member-accessed (`t_count_uses`).
+fn count_uses(
+    src: &[u8],
+    toks: &[Tok],
+    lo: usize,
+    hi: usize,
+    decl_off: usize,
+    name: &[u8],
+) -> (usize, bool) {
+    let mut count = 0usize;
+    let mut mutated = false;
+    for (idx, t) in toks.iter().enumerate() {
+        if t.kind != 1 || t.off < lo || t.off >= hi || t.off <= decl_off {
+            continue;
+        }
+        if t.text(src) != name {
+            continue;
+        }
+        let prev = idx.checked_sub(1).map(|p| &toks[p]);
+        if let Some(p) = prev {
+            if p.is(src, ".") || p.is(src, "::") {
+                continue;
+            }
+        }
+        count += 1;
+        if let Some(p) = prev {
+            if p.kw3(src, "mut", "bodlano", "বদলানো") {
+                if let Some(p2) = idx.checked_sub(2).map(|p| &toks[p]) {
+                    if p2.is(src, "&") {
+                        mutated = true;
+                    }
+                }
+            }
+        }
+        if let Some(n) = toks.get(idx + 1) {
+            if n.kind == 3
+                && matches!(
+                    n.text(src),
+                    b"=" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"."
+                )
+            {
+                mutated = true;
+            }
+        }
+    }
+    (count, mutated)
+}
+
+fn lint_warnings(src: &[u8]) -> Vec<LintWarn> {
+    let toks = scan_tokens(src);
+    let items = collect_items(src, &toks, 1);
+    let mut warns: Vec<LintWarn> = Vec::new();
+    // ---- variables: let bindings + fn params (t_lint_vars)
+    struct Var {
+        off: usize,
+        len: usize,
+        line: usize,
+        col: usize,
+        ismut: bool,
+    }
+    let mut vars: Vec<Var> = Vec::new();
+    for (idx, t) in toks.iter().enumerate() {
+        if t.kw3(src, "let", "dhoro", "ধরো") {
+            let mut j = idx + 1;
+            let mut ismut = false;
+            if j < toks.len() && toks[j].kw3(src, "mut", "bodlano", "বদলানো") {
+                ismut = true;
+                j += 1;
+            }
+            if j < toks.len() && toks[j].kind == 1 && vars.len() < 2048 {
+                vars.push(Var {
+                    off: toks[j].off,
+                    len: toks[j].len,
+                    line: toks[j].line,
+                    col: toks[j].col,
+                    ismut,
+                });
+            }
+        }
+    }
+    for item in &items {
+        let Some(body) = item.body else { continue };
+        let mut paren = 0i64;
+        let mut seen_paren = false;
+        let mut prev: Option<&Tok> = None;
+        for t in toks
+            .iter()
+            .filter(|t| t.off >= item.sig_start && t.off < body)
+        {
+            if t.is(src, "(") {
+                paren += 1;
+                seen_paren = true;
+            }
+            if t.is(src, ")") {
+                paren -= 1;
+            }
+            if seen_paren && paren == 1 && t.is(src, ":") {
+                if let Some(p) = prev {
+                    if p.kind == 1
+                        && !p.kw3(src, "self", "ami", "আমি")
+                        && !p.kw3(src, "mut", "bodlano", "বদলানো")
+                        && vars.len() < 2048
+                    {
+                        vars.push(Var {
+                            off: p.off,
+                            len: p.len,
+                            line: p.line,
+                            col: p.col,
+                            ismut: false,
+                        });
+                    }
+                }
+            }
+            prev = Some(t);
+        }
+    }
+    for v in &vars {
+        if src.get(v.off) == Some(&b'_') {
+            continue;
+        }
+        // smallest containing fn body
+        let (mut lo, mut hi) = (0usize, src.len());
+        let mut best = src.len() + 1;
+        for item in &items {
+            if let Some(body) = item.body {
+                if v.off >= item.sig_start && v.off < item.end && item.end - body < best {
+                    best = item.end - body;
+                    lo = body;
+                    hi = item.end;
+                }
+            }
+        }
+        let name = &src[v.off..v.off + v.len];
+        let (uses, mutated) = count_uses(src, &toks, lo, hi, v.off, name);
+        if uses == 0 {
+            warns.push(LintWarn {
+                line: v.line,
+                col: v.col,
+                kind: 1,
+                name: Some((v.off, v.len)),
+            });
+        } else if v.ismut && !mutated {
+            warns.push(LintWarn {
+                line: v.line,
+                col: v.col,
+                kind: 4,
+                name: Some((v.off, v.len)),
+            });
+        }
+    }
+    // ---- unused functions (t_lint_unused_fn)
+    for item in &items {
+        if item.depth != 0 || item.flags / 16 % 2 != 0 {
+            continue;
+        }
+        let name = &src[item.name_off..item.name_off + item.name_len];
+        let name_tok = Tok {
+            kind: 1,
+            off: item.name_off,
+            len: item.name_len,
+            line: item.line,
+            col: item.col,
+        };
+        if name_tok.kw3(src, "main", "mul", "মূল") || name.first() == Some(&b'_') {
+            continue;
+        }
+        let mut count = 0usize;
+        for (idx, t) in toks.iter().enumerate() {
+            if t.kind != 1 || t.text(src) != name {
+                continue;
+            }
+            if let Some(p) = idx.checked_sub(1).map(|p| &toks[p]) {
+                if p.is(src, ".") || p.is(src, "::") {
+                    continue;
+                }
+            }
+            count += 1;
+        }
+        if count <= 1 {
+            warns.push(LintWarn {
+                line: item.line,
+                col: item.col,
+                kind: 2,
+                name: Some((item.name_off, item.name_len)),
+            });
+        }
+    }
+    // ---- flow: unreachable + eq-bool (t_lint_flow)
+    let mut pending: Vec<bool> = vec![false; 256];
+    let mut depth = 0usize;
+    let mut awaiting: Option<usize> = None;
+    let mut prev: Option<&Tok> = None;
+    for t in &toks {
+        let is_close = t.is(src, "}");
+        if !is_close && depth < 256 && pending[depth] {
+            if !t.is(src, ";") {
+                warns.push(LintWarn {
+                    line: t.line,
+                    col: t.col,
+                    kind: 3,
+                    name: None,
+                });
+            }
+            pending[depth] = false;
+        }
+        let is_bool = t.kw3(src, "true", "sotto", "সত্য") || t.kw3(src, "false", "mittha", "মিথ্যা");
+        let is_eq = t.is(src, "==") || t.is(src, "!=");
+        if is_bool {
+            if let Some(p) = prev {
+                if p.is(src, "==") || p.is(src, "!=") {
+                    warns.push(LintWarn {
+                        line: t.line,
+                        col: t.col,
+                        kind: 5,
+                        name: None,
+                    });
+                }
+            }
+        }
+        if is_eq {
+            if let Some(p) = prev {
+                if p.kw3(src, "true", "sotto", "সত্য") || p.kw3(src, "false", "mittha", "মিথ্যা")
+                {
+                    warns.push(LintWarn {
+                        line: t.line,
+                        col: t.col,
+                        kind: 5,
+                        name: None,
+                    });
+                }
+            }
+        }
+        let is_jump = t.kw3(src, "return", "ferot", "ফেরত")
+            || t.kw3(src, "break", "thamo", "থামো")
+            || t.kw3(src, "continue", "choluk", "চলুক");
+        if is_jump {
+            let stmt_start = match prev {
+                None => true,
+                Some(p) => p.is(src, "{") || p.is(src, ";") || p.is(src, "}"),
+            };
+            if stmt_start {
+                awaiting = Some(depth);
+            }
+        }
+        if t.is(src, ";") && awaiting == Some(depth) {
+            if depth < 256 {
+                pending[depth] = true;
+            }
+            awaiting = None;
+        }
+        if t.is(src, "{") {
+            depth += 1;
+            if depth < 256 {
+                pending[depth] = false;
+            }
+        }
+        if is_close {
+            if depth < 256 {
+                pending[depth] = false;
+            }
+            depth = depth.saturating_sub(1);
+            if awaiting.is_some_and(|a| a > depth) {
+                awaiting = None;
+            }
+        }
+        prev = Some(t);
+    }
+    warns.sort_by_key(|w| (w.line, w.col));
+    warns
+}
+
+fn lint_warn_text(lang: Lang, kind: i64, name: &str) -> String {
+    match kind {
+        1 => format!(
+            "{}{name}{}",
+            msg(
+                lang,
+                "unused variable '",
+                "byabohar-hoyni variable '",
+                "অব্যবহৃত ভেরিয়েবল '",
+            ),
+            "' [unused-variable]"
+        ),
+        2 => format!(
+            "{}{name}{}",
+            msg(
+                lang,
+                "unused function '",
+                "byabohar-hoyni kaj '",
+                "অব্যবহৃত কাজ '",
+            ),
+            "' [unused-function]"
+        ),
+        3 => msg(
+            lang,
+            "unreachable code [unreachable-code]",
+            "pouchano-jayna code [unreachable-code]",
+            "অপৌঁছনীয় কোড [unreachable-code]",
+        )
+        .to_string(),
+        4 => format!(
+            "{}{name}{}",
+            msg(lang, "variable '", "variable '", "ভেরিয়েবল '"),
+            msg(
+                lang,
+                "' does not need to be mutable [needless-mut]",
+                "' bodlano hote hobe na [needless-mut]",
+                "' বদলানো হতে হবে না [needless-mut]",
+            )
+        ),
+        _ => msg(
+            lang,
+            "comparison with true/false literal [eq-bool]",
+            "sotto/mittha literal er sathe tulona [eq-bool]",
+            "সত্য/মিথ্যা লিটারালের সাথে তুলনা [eq-bool]",
+        )
+        .to_string(),
+    }
+}
+
+/// `pirbaba lint [--deny-warnings] file.prr`
+/// (poramorsho [--sotorko-nishedh], পরামর্শ [--সতর্কতা-নিষেধ]).
+fn lint_cmd(args: &[String], lang: Lang) -> i32 {
+    let usage = msg(
+        lang,
+        "usage: pirbaba lint [--deny-warnings] file.prr",
+        "byabohar: pirbaba poramorsho [--sotorko-nishedh] file.prr",
+        "ব্যবহার: pirbaba পরামর্শ [--সতর্কতা-নিষেধ] file.prr",
+    );
+    let mut path: Option<&str> = None;
+    let mut deny = false;
+    for a in args {
+        if matches!(
+            a.as_str(),
+            "--deny-warnings" | "--sotorko-nishedh" | "--সতর্কতা-নিষেধ"
+        ) {
+            deny = true;
+        } else if path.is_none() {
+            path = Some(a);
+        } else {
+            eprintln!("{usage}");
+            return 1;
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("{usage}");
+        return 1;
+    };
+    let Some(src) = read_tool_file(path, lang) else {
+        return 1;
+    };
+    let warns = lint_warnings(&src);
+    let prefix = msg(lang, "lint: ", "poramorsho: ", "পরামর্শ: ");
+    for w in &warns {
+        let name = w
+            .name
+            .map(|(off, len)| String::from_utf8_lossy(&src[off..off + len]).into_owned())
+            .unwrap_or_default();
+        println!(
+            "{prefix}{path}:{}:{}: {}{}",
+            w.line,
+            w.col,
+            msg(lang, "warning: ", "sotorkota: ", "সতর্কতা: "),
+            lint_warn_text(lang, w.kind, &name)
+        );
+    }
+    if warns.is_empty() {
+        println!(
+            "{}",
+            msg(
+                lang,
+                "lint: ok (no warnings)",
+                "poramorsho: thik ache (sotorkota nai)",
+                "পরামর্শ: ঠিক আছে (সতর্কতা নেই)",
+            )
+        );
+        return 0;
+    }
+    println!(
+        "{prefix}{}{}",
+        warns.len(),
+        msg(lang, " warning(s)", " sotorkota", " সতর্কতা")
+    );
+    if deny {
+        1
+    } else {
+        0
+    }
+}
+
+/// Doc block (`///` lines, not `////`) immediately above `pos`
+/// (`t_doc_above`): returns (offset, len) of the block.
+fn doc_above(src: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let line_start = |mut p: usize| -> usize {
+        while p > 0 {
+            if src[p - 1] == b'\n' {
+                return p;
+            }
+            p -= 1;
+        }
+        0
+    };
+    let mut ls = line_start(pos);
+    let end = ls;
+    let mut start = ls;
+    while ls > 0 {
+        let pls = line_start(ls - 1);
+        let mut i = pls;
+        while i < ls && matches!(src[i], b' ' | b'\t') {
+            i += 1;
+        }
+        let isdoc = i + 2 < ls && &src[i..i + 3] == b"///" && !(i + 3 < ls && src[i + 3] == b'/');
+        if isdoc {
+            start = pls;
+            ls = pls;
+        } else {
+            break;
+        }
+    }
+    if start < end {
+        Some((start, end - start))
+    } else {
+        None
+    }
+}
+
+fn doc_lines(src: &[u8], off: usize, len: usize, html: bool, out: &mut String) {
+    let end = off + len;
+    let mut i = off;
+    while i < end {
+        let mut lend = i;
+        while lend < end && src[lend] != b'\n' {
+            lend += 1;
+        }
+        let mut j = i;
+        while j < lend && matches!(src[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if j + 2 < lend && src[j] == b'/' {
+            j += 3;
+        }
+        if j < lend && src[j] == b' ' {
+            j += 1;
+        }
+        if html {
+            out.push_str("<p>");
+        }
+        let text = String::from_utf8_lossy(&src[j..lend]);
+        if html {
+            for c in text.chars() {
+                match c {
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '&' => out.push_str("&amp;"),
+                    _ => out.push(c),
+                }
+            }
+        } else {
+            out.push_str(&text);
+        }
+        if html {
+            out.push_str("</p>\n");
+        } else {
+            out.push('\n');
+        }
+        i = lend + 1;
+    }
+}
+
+/// Signature text with newlines collapsed to single spaces and
+/// optional HTML escaping (`t_out_escaped`).
+fn doc_escaped(src: &[u8], off: usize, len: usize, html: bool, out: &mut String) {
+    let text = String::from_utf8_lossy(&src[off..off + len]);
+    let mut prev_nl = false;
+    for c in text.chars() {
+        if c == '\n' {
+            if !prev_nl {
+                out.push(' ');
+            }
+            prev_nl = true;
+        } else {
+            prev_nl = false;
+            if html {
+                match c {
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '&' => out.push_str("&amp;"),
+                    _ => out.push(c),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+    }
+}
+
+fn doc_kind_label(lang: Lang, kind: i64) -> &'static str {
+    match kind {
+        0 => msg(lang, "function", "kaj", "কাজ"),
+        1 => msg(lang, "struct", "kathamo", "কাঠামো"),
+        2 => msg(lang, "enum", "talika", "তালিকা"),
+        _ => msg(lang, "trait", "gun", "গুণ"),
+    }
+}
+
+/// `pirbaba doc file.prr [output] [--format html|markdown]`
+/// (noti [--akriti], নথি [--আকৃতি]).
+fn doc_cmd(args: &[String], lang: Lang) -> i32 {
+    let usage = msg(
+        lang,
+        "usage: pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])",
+        "byabohar: pirbaba noti file.prr [output] [--akriti html|markdown]",
+        "ব্যবহার: pirbaba নথি file.prr [output] [--আকৃতি html|markdown]",
+    );
+    let mut path: Option<&str> = None;
+    let mut outpath: Option<&str> = None;
+    let mut format: Option<bool> = None; // true = html
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(a, "--format" | "--akriti" | "--আকৃতি") {
+            if i + 1 >= args.len() {
+                eprintln!(
+                    "{}",
+                    msg(
+                        lang,
+                        "usage: pirbaba doc file.prr [output] [--format html|markdown]\n       pirbaba header file.prr [output.h] (FFI C header; build [--link <obj>] [--obj])",
+                        "byabohar: pirbaba noti file.prr [output] [--akriti html|markdown]\n       pirbaba shironam file.prr [output.h] (FFI C shironam; banao [--linko <obj>] [--bostu])",
+                        "ব্যবহার: pirbaba নথি file.prr [output] [--আকৃতি html|markdown]\n       pirbaba শিরোনাম file.prr [output.h] (FFI C শিরোনাম; বানাও [--লিংক <obj>] [--বস্তু])",
+                    )
+                );
+                return 1;
+            }
+            match args[i + 1].as_str() {
+                "html" => format = Some(true),
+                "markdown" | "md" => format = Some(false),
+                _ => {
+                    eprintln!(
+                        "{}",
+                        msg(
+                            lang,
+                            "error: format must be html or markdown",
+                            "bhul: akriti html ba markdown hote hobe",
+                            "ভুল: আকৃতি html বা markdown হতে হবে",
+                        )
+                    );
+                    return 1;
+                }
+            }
+            i += 2;
+        } else if path.is_none() {
+            path = Some(a);
+            i += 1;
+        } else if outpath.is_none() {
+            outpath = Some(a);
+            i += 1;
+        } else {
+            eprintln!("{usage}");
+            return 1;
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("{usage}");
+        return 1;
+    };
+    let html = format.unwrap_or_else(|| outpath.is_some_and(|o| o.ends_with(".html")));
+    let Some(src) = read_tool_file(path, lang) else {
+        return 1;
+    };
+    let toks = scan_tokens(&src);
+    let items = collect_items(&src, &toks, 2);
+    // module doc: leading //! lines
+    let mut mod_end = 0usize;
+    let mut mi = 0usize;
+    while mi < src.len() {
+        let mut lend = mi;
+        while lend < src.len() && src[lend] != b'\n' {
+            lend += 1;
+        }
+        if mi + 2 < lend && &src[mi..mi + 3] == b"//!" {
+            mod_end = lend + 1;
+            mi = lend + 1;
+        } else {
+            break;
+        }
+    }
+    let mut out = String::new();
+    let title = msg(lang, "Documentation", "Nothi", "নথি");
+    if html {
+        out.push_str(&format!(
+            "<!DOCTYPE html>\n<html lang=\"{}\">\n<head><meta charset=\"utf-8\"><title>{path} - {title}</title><style>body{{font-family:sans-serif;max-width:52em;margin:2em auto;padding:0 1em}}pre{{background:#f4f4f4;padding:1em;overflow-x:auto}}code{{font-family:monospace}}</style></head>\n<body>\n<h1>{path}</h1>\n",
+            if lang == Lang::En { "en" } else { "bn" }
+        ));
+        if mod_end > 0 {
+            doc_lines(&src, 0, mod_end, true, &mut out);
+        }
+    } else {
+        out.push_str(&format!("# {path} - {title}\n\n"));
+        if mod_end > 0 {
+            doc_lines(&src, 0, mod_end, false, &mut out);
+            out.push('\n');
+        }
+    }
+    for item in &items {
+        let name = String::from_utf8_lossy(&src[item.name_off..item.name_off + item.name_len]);
+        let doc = doc_above(&src, item.sig_start);
+        if html {
+            out.push_str(&format!(
+                "<h2>{name} <small>({})</small></h2>\n<pre><code>",
+                doc_kind_label(lang, item.kind)
+            ));
+            doc_escaped(
+                &src,
+                item.sig_start,
+                item.sig_end - item.sig_start,
+                true,
+                &mut out,
+            );
+            out.push_str("</code></pre>\n");
+            if let Some((off, len)) = doc {
+                doc_lines(&src, off, len, true, &mut out);
+            }
+        } else {
+            out.push_str(&format!(
+                "## {name} ({})\n\n```pirbaba\n",
+                doc_kind_label(lang, item.kind)
+            ));
+            doc_escaped(
+                &src,
+                item.sig_start,
+                item.sig_end - item.sig_start,
+                false,
+                &mut out,
+            );
+            out.push_str("\n```\n\n");
+            if let Some((off, len)) = doc {
+                doc_lines(&src, off, len, false, &mut out);
+                out.push('\n');
+            }
+        }
+    }
+    if html {
+        out.push_str("</body>\n</html>\n");
+    }
+    match outpath {
+        None => {
+            print!("{out}");
+            0
+        }
+        Some(outpath) => match std::fs::write(outpath, &out) {
+            Ok(()) => {
+                println!(
+                    "{}{outpath}",
+                    msg(
+                        lang,
+                        "doc: wrote ",
+                        "noti: lekha hoyeche ",
+                        "নথি: লেখা হয়েছে "
+                    )
+                );
+                0
+            }
+            Err(_) => {
+                eprintln!(
+                    "{}",
+                    msg(
+                        lang,
+                        "error: cannot write output",
+                        "bhul: output lekha jay na",
+                        "ভুল: আউটপুট লেখা যায় না",
+                    )
+                );
+                1
+            }
+        },
+    }
+}
+
+// ---- header: textual FFI C header generation (compiler/cli.prr)
+
+struct Hdr<'a> {
+    src: &'a [u8],
+    pos: usize,
+}
+
+impl Hdr<'_> {
+    fn skip(&mut self) {
+        loop {
+            while self.pos < self.src.len()
+                && matches!(self.src[self.pos], b' ' | b'\t' | b'\n' | b'\r')
+            {
+                self.pos += 1;
+            }
+            if self.pos + 1 < self.src.len()
+                && self.src[self.pos] == b'/'
+                && self.src[self.pos + 1] == b'/'
+            {
+                while self.pos < self.src.len() && self.src[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+    fn peek(&mut self) -> u8 {
+        self.skip();
+        self.src.get(self.pos).copied().unwrap_or(0)
+    }
+    /// Returns (offset, len) of the identifier at the cursor.
+    fn ident(&mut self) -> (usize, usize) {
+        self.skip();
+        let off = self.pos;
+        while self.pos < self.src.len() && tool_is_id(self.src[self.pos]) {
+            self.pos += 1;
+        }
+        (off, self.pos - off)
+    }
+    fn kw(&self, off: usize, len: usize, en: &str, bl: &str, bn: &str) -> bool {
+        let s = &self.src[off..off + len];
+        s == en.as_bytes() || s == bl.as_bytes() || s == bn.as_bytes()
+    }
+    fn ty(&mut self, out: &mut String) -> Result<(), ()> {
+        let c = self.peek();
+        if c == b'&' {
+            self.pos += 1;
+            let (off, len) = self.ident();
+            if self.kw(off, len, "str", "lekha", "লেখা") {
+                out.push_str("struct pirbaba_str");
+                return Ok(());
+            }
+            if self.kw(off, len, "mut", "bodlano", "বদলানো") {
+                self.ty(out)?;
+                out.push_str(" *");
+                return Ok(());
+            }
+            if len == 0 {
+                return Err(());
+            }
+            self.pos = off;
+            self.ty(out)?;
+            out.push_str(" const *");
+            return Ok(());
+        }
+        if c == b'*' {
+            self.pos += 1;
+            let (off, len) = self.ident();
+            if self.kw(off, len, "const", "sthir", "স্থির") {
+                self.ty(out)?;
+                out.push_str(" const *");
+                return Ok(());
+            }
+            if self.kw(off, len, "mut", "bodlano", "বদলানো") {
+                self.ty(out)?;
+                out.push_str(" *");
+                return Ok(());
+            }
+            return Err(());
+        }
+        let (off, len) = self.ident();
+        let mapped = [
+            (("i64", "songkhya", "সংখ্যা"), "int64_t"),
+            (("bool", "bul", "বুল"), "_Bool"),
+            (("f64", "doshomik64", "দশমিক৬৪"), "double"),
+            (("f32", "doshomik32", "দশমিক৩২"), "float"),
+            (("i8", "songkhya8", "সংখ্যা৮"), "int8_t"),
+            (("i16", "songkhya16", "সংখ্যা১৬"), "int16_t"),
+            (("i32", "songkhya32", "সংখ্যা৩২"), "int32_t"),
+            (("u8", "osongkhya8", "অসংখ্যা৮"), "unsigned char"),
+            (("u16", "osongkhya16", "অসংখ্যা১৬"), "uint16_t"),
+            (("u32", "osongkhya32", "অসংখ্যা৩২"), "uint32_t"),
+            (("u64", "osongkhya64", "অসংখ্যা৬৪"), "uint64_t"),
+            (("usize", "omap", "অমাপ"), "size_t"),
+            (("isize", "map", "মাপ"), "ptrdiff_t"),
+            (("char", "akkhor", "অক্ষর"), "uint32_t"),
+        ];
+        for ((en, bl, bn), c_ty) in mapped {
+            if self.kw(off, len, en, bl, bn) {
+                out.push_str(c_ty);
+                return Ok(());
+            }
+        }
+        Err(())
+    }
+    fn skip_body(&mut self) {
+        // cursor is at or before `{`; skip the balanced block
+        let mut depth = 0i64;
+        while self.pos < self.src.len() {
+            let c = self.src[self.pos];
+            if c == b'"' {
+                self.pos += 1;
+                while self.pos < self.src.len() {
+                    let s = self.src[self.pos];
+                    self.pos += 1;
+                    if s == b'\\' && self.pos < self.src.len() {
+                        self.pos += 1;
+                    } else if s == b'"' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            self.pos += 1;
+            if c == b'{' {
+                depth += 1;
+            }
+            if c == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    /// One extern fn declaration -> C prototype (`hdr_decl`).
+    fn decl(&mut self, out: &mut String) -> Result<(), ()> {
+        let (mut off, mut len) = self.ident();
+        if self.kw(off, len, "unsafe", "onirapod", "অনিরাপদ") {
+            (off, len) = self.ident();
+        }
+        if !self.kw(off, len, "fn", "kaj", "কাজ") {
+            return Err(());
+        }
+        let (noff, nlen) = self.ident();
+        if nlen == 0 || self.peek() != b'(' {
+            return Err(());
+        }
+        self.pos += 1;
+        let mut params = String::new();
+        let mut first = true;
+        if self.peek() == b')' {
+            self.pos += 1;
+        } else {
+            loop {
+                if !first {
+                    params.push_str(", ");
+                }
+                first = false;
+                let (mut poff, mut plen) = self.ident();
+                if self.kw(poff, plen, "mut", "bodlano", "বদলানো") {
+                    (poff, plen) = self.ident();
+                }
+                if self.peek() != b':' {
+                    return Err(());
+                }
+                self.pos += 1;
+                self.ty(&mut params)?;
+                params.push(' ');
+                params.push_str(&String::from_utf8_lossy(&self.src[poff..poff + plen]));
+                if self.peek() == b',' {
+                    self.pos += 1;
+                }
+                if self.peek() == b')' {
+                    self.pos += 1;
+                    break;
+                }
+                if self.pos >= self.src.len() {
+                    return Err(());
+                }
+            }
+        }
+        // return type goes before the name in C
+        let mut ret = String::new();
+        if self.peek() == b'-' {
+            self.pos += 1;
+            if self.peek() != b'>' {
+                return Err(());
+            }
+            self.pos += 1;
+            self.ty(&mut ret)?;
+        }
+        if ret.is_empty() {
+            ret.push_str("int64_t");
+        }
+        out.push_str(&ret);
+        out.push(' ');
+        out.push_str(&String::from_utf8_lossy(&self.src[noff..noff + nlen]));
+        out.push('(');
+        if first {
+            out.push_str("void");
+        } else {
+            out.push_str(&params);
+        }
+        out.push_str(");\n");
+        if self.peek() == b';' {
+            self.pos += 1;
+            return Ok(());
+        }
+        if self.peek() == b'{' {
+            self.skip_body();
+            return Ok(());
+        }
+        Err(())
+    }
+}
+
+fn generate_header(src: &[u8]) -> (String, bool) {
+    let mut out = String::from(
+        "#ifndef PIRBABA_FFI_H\n#define PIRBABA_FFI_H\n#include <stdint.h>\n#include <stddef.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nstruct pirbaba_str { const char *ptr; int64_t len; };\n",
+    );
+    let mut hdr = Hdr { src, pos: 0 };
+    let mut depth = 0i64;
+    let mut ok = true;
+    while hdr.pos < src.len() && ok {
+        let c = hdr.peek();
+        if c == 0 {
+            break;
+        }
+        if c == b'{' {
+            depth += 1;
+            hdr.pos += 1;
+            continue;
+        }
+        if c == b'}' {
+            depth -= 1;
+            hdr.pos += 1;
+            continue;
+        }
+        if c == b'"' {
+            hdr.pos += 1;
+            while hdr.pos < src.len() {
+                let s = src[hdr.pos];
+                hdr.pos += 1;
+                if s == b'\\' && hdr.pos < src.len() {
+                    hdr.pos += 1;
+                } else if s == b'"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if tool_is_id(c) {
+            let (off, len) = hdr.ident();
+            if depth == 0 && hdr.kw(off, len, "extern", "bahir", "বাহির") {
+                // expect "C"
+                hdr.skip();
+                if src.get(hdr.pos..hdr.pos + 3) != Some(b"\"C\"".as_slice()) {
+                    ok = false;
+                    break;
+                }
+                hdr.pos += 3;
+                if hdr.peek() == b'{' {
+                    hdr.pos += 1;
+                    loop {
+                        if hdr.peek() == b'}' {
+                            hdr.pos += 1;
+                            break;
+                        }
+                        if hdr.peek() == 0 || hdr.decl(&mut out).is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                } else if hdr.decl(&mut out).is_err() {
+                    ok = false;
+                }
+            }
+            continue;
+        }
+        hdr.pos += 1;
+    }
+    out.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
+    (out, ok)
+}
+
+/// `pirbaba header file.prr [output.h]`
+/// (shironam, শিরোনাম).
+fn header_cmd(args: &[String], lang: Lang) -> i32 {
+    if args.is_empty() {
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                "error: header needs input.prr [output.h]",
+                "bhul: shironam e input.prr [output.h] lagbe",
+                "ভুল: শিরোনাম-এ input.prr [output.h] লাগবে",
+            )
+        );
+        return 1;
+    }
+    let Some(src) = read_tool_file(&args[0], lang) else {
+        return 1;
+    };
+    let (text, ok) = generate_header(&src);
+    // Assembly writes the header even when a declaration is
+    // rejected, then reports the error.
+    let write_rc = match args.get(1) {
+        Some(out) => std::fs::write(out, &text).map_err(|_| 1),
+        None => {
+            print!("{text}");
+            Ok(())
+        }
+    };
+    if write_rc.is_err() {
+        return 1;
+    }
+    if !ok {
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                "error: FFI header: extern \"C\" needs scalar/pointer/&str types (no struct-by-value/varargs/other ABI)",
+                "bhul: FFI shironam: bahir \"C\" te scalar/pointer/&lekha type lagbe (kathamo-man/varargs/onno ABI noy)",
+                "ভুল: FFI শিরোনাম: বাহির \"C\"-তে স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান/varargs/অন্য ABI নয়)",
+            )
+        );
+        return 1;
+    }
+    0
+}
+
+/// `pirbaba miri file.prr` (মিরি): UB-check interpreter.
+/// Assembly interprets a documented subset and reports UB
+/// with exit 101, syntax/unsupported/missing-main with exit
+/// 1, and a clean run with exit 0 plus the ok line. The Rust
+/// version runs the full checked program through the
+/// interpreter (a superset: modules splice, more constructs
+/// run) and maps traps the same way; trap positions are not
+/// available from the interpreter, so diagnostics name the
+/// trap without line:col (documented limit).
+fn miri_cmd(args: &[String], lang: Lang) -> i32 {
+    if args.is_empty() {
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                "error: miri needs a file: pirbaba miri file.prr",
+                "bhul: miri te file lagbe: pirbaba miri file.prr",
+                "ভুল: মিরিতে ফাইল লাগবে: pirbaba মিরি file.prr",
+            )
+        );
+        return 1;
+    }
+    let path = &args[0];
+    if std::fs::metadata(path).is_err() {
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                "error: cannot read file for miri",
+                "bhul: miri file pora jayni",
+                "ভুল: মিরির ফাইল পড়া যায়নি",
+            )
+        );
+        return 1;
+    }
+    let prog = match pirbaba::check_file(Path::new(path)) {
+        Ok(p) => p,
+        Err(diags) => {
+            for d in &diags {
+                eprintln!("{path}: {d}");
+            }
+            return 1;
+        }
+    };
+    let result = pirbaba::interp::run(&prog);
+    print!("{}", result.stdout);
+    if let Some(trap) = result.trap {
+        let unsupported = trap.contains("not modelled")
+            || trap.contains("no main")
+            || trap.contains("unknown")
+            || trap.contains("step limit");
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                &format!(
+                    "miri: {}: {trap}",
+                    if unsupported {
+                        "unsupported"
+                    } else {
+                        "undefined behaviour"
+                    }
+                ),
+                &format!(
+                    "miri: {}: {trap}",
+                    if unsupported {
+                        "somorthito noy"
+                    } else {
+                        "undefined behaviour"
+                    }
+                ),
+                &format!(
+                    "মিরি: {}: {trap}",
+                    if unsupported {
+                        "সমর্থিত নয়"
+                    } else {
+                        "undefined behaviour"
+                    }
+                ),
+            )
+        );
+        return if unsupported { 1 } else { 101 };
+    }
+    println!(
+        "{}",
+        msg(
+            lang,
+            &format!("miri: ok (main returned {})", result.exit_code),
+            &format!("miri: thik ache (mul {} ferot diyeche)", result.exit_code),
+            &format!("মিরি: ঠিক আছে (মূল {} ফেরত দিয়েছে)", result.exit_code),
+        )
+    );
+    0
+}
+
+// ---- registry + lsp dispatch (other seats' modules)
+
+fn registry_command(word: &str) -> Option<(RegistryCommand, Lang)> {
+    use RegistryCommand as R;
+    let (cmd, lang) = match word {
+        "add" => (R::Add, Lang::En),
+        "jog" => (R::Add, Lang::Banglish),
+        "যোগ" => (R::Add, Lang::Bn),
+        "fetch" => (R::Fetch, Lang::En),
+        "ano" => (R::Fetch, Lang::Banglish),
+        "আনো" => (R::Fetch, Lang::Bn),
+        "publish" => (R::Publish, Lang::En),
+        "prokash" => (R::Publish, Lang::Banglish),
+        "প্রকাশ" => (R::Publish, Lang::Bn),
+        "update" => (R::Update, Lang::En),
+        "halnagad" => (R::Update, Lang::Banglish),
+        "হালনাগাদ" => (R::Update, Lang::Bn),
+        "yank" => (R::Yank, Lang::En),
+        "batil" => (R::Yank, Lang::Banglish),
+        "বাতিল" => (R::Yank, Lang::Bn),
+        "unyank" => (R::Unyank, Lang::En),
+        "batil_tolo" => (R::Unyank, Lang::Banglish),
+        "বাতিল_তোলো" => (R::Unyank, Lang::Bn),
+        "owners" => (R::Owners, Lang::En),
+        "malik" => (R::Owners, Lang::Banglish),
+        "মালিক" => (R::Owners, Lang::Bn),
+        "inspect" => (R::Inspect, Lang::En),
+        "dekho" => (R::Inspect, Lang::Banglish),
+        "দেখো" => (R::Inspect, Lang::Bn),
+        "extract" => (R::Extract, Lang::En),
+        "ber_koro" => (R::Extract, Lang::Banglish),
+        "বের_করো" => (R::Extract, Lang::Bn),
+        "keygen" => (R::Keygen, Lang::En),
+        "chabi_banao" => (R::Keygen, Lang::Banglish),
+        "চাবি_বানাও" => (R::Keygen, Lang::Bn),
+        "search" => (R::Search, Lang::En),
+        "khojo" => (R::Search, Lang::Banglish),
+        "খোঁজো" => (R::Search, Lang::Bn),
+        "info" => (R::Info, Lang::En),
+        "tottho" => (R::Info, Lang::Banglish),
+        "তথ্য" => (R::Info, Lang::Bn),
+        _ => return None,
+    };
+    Some((cmd, lang))
+}
+
+/// Registry command line: validated exactly like assembly
+/// `reg_cmd` (flag spellings, missing-value and usage errors,
+/// exit 1), then dispatched to the registry seat's hook.
+fn registry_cmd(cmd: RegistryCommand, args: &[String], lang: Lang) -> i32 {
+    let mut req = RegistryRequest {
+        command: cmd,
+        lang: lang.hook(),
+        positionals: Vec::new(),
+        registry: None,
+        sign_key: None,
+        sign_seed: None,
+        verify_pubkey: None,
+        token: None,
+        user: None,
+        add_owner: None,
+        remove_owner: None,
+        prebuilt: false,
+        prebuilt_policy: None,
+        manifest: Manifest::load(),
+    };
+    // (spellings, error en/bl/bn, slot)
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let slot: Option<(&str, &str, &str, u8)> = match a {
+            "--registry" | "--bhandar" | "--ভাণ্ডার" => Some((
+                "error: --registry needs a path or http(s) url",
+                "bhul: --bhandar-e path ba http(s) url lagbe",
+                "ভুল: --ভাণ্ডার-এ পাথ বা http(s) url লাগবে",
+                0,
+            )),
+            "--sign-key" | "--shakkhor_chabi" | "--স্বাক্ষর_চাবি" => {
+                Some((
+                    "error: --sign-key needs a key",
+                    "bhul: --shakkhor_chabi-te chabi lagbe",
+                    "ভুল: --স্বাক্ষর_চাবি-তে চাবি লাগবে",
+                    1,
+                ))
+            }
+            "--token" | "--gopon_chinho" | "--টোকেন" => Some((
+                "error: --token needs a token",
+                "bhul: --gopon_chinho-te token lagbe",
+                "ভুল: --টোকেন-এ টোকেন লাগবে",
+                2,
+            )),
+            "--user" | "--byaboharkari" | "--ব্যবহারকারী" => Some((
+                "error: --user needs a user name",
+                "bhul: --byaboharkari-te naam lagbe",
+                "ভুল: --ব্যবহারকারী-তে নাম লাগবে",
+                3,
+            )),
+            "--add-owner" | "--malik_jog" | "--মালিক_যোগ" => Some((
+                "error: --add-owner needs a user name",
+                "bhul: --malik_jog-e naam lagbe",
+                "ভুল: --মালিক_যোগ-এ নাম লাগবে",
+                4,
+            )),
+            "--remove-owner" | "--malik_bad" | "--মালিক_বাদ" => Some((
+                "error: --remove-owner needs a user name",
+                "bhul: --malik_bad-e naam lagbe",
+                "ভুল: --মালিক_বাদ-এ নাম লাগবে",
+                5,
+            )),
+            "--sign-seed" | "--shakkhor_bij" | "--স্বাক্ষর_বীজ" => Some((
+                "error: --sign-seed needs a hex seed",
+                "bhul: --shakkhor_bij-te bij lagbe",
+                "ভুল: --স্বাক্ষর_বীজ-তে বীজ লাগবে",
+                6,
+            )),
+            "--verify-pubkey" | "--jachai_chabi" | "--যাচাই_চাবি" => Some((
+                "error: --verify-pubkey needs a hex pubkey",
+                "bhul: --jachai_chabi-te chabi lagbe",
+                "ভুল: --যাচাই_চাবি-তে চাবি লাগবে",
+                7,
+            )),
+            _ => None,
+        };
+        if let Some((en, bl, bn, which)) = slot {
+            if i + 1 >= args.len() {
+                eprintln!("{}", msg(lang, en, bl, bn));
+                return 1;
+            }
+            let value = args[i + 1].clone();
+            match which {
+                0 => req.registry = Some(value),
+                1 => req.sign_key = Some(value),
+                2 => req.token = Some(value),
+                3 => req.user = Some(value),
+                4 => req.add_owner = Some(value),
+                5 => req.remove_owner = Some(value),
+                6 => req.sign_seed = Some(value),
+                _ => req.verify_pubkey = Some(value),
+            }
+            i += 2;
+            continue;
+        }
+        if matches!(a, "--prebuilt" | "--age_toiri" | "--আগে_তৈরি") {
+            req.prebuilt = true;
+            i += 1;
+            continue;
+        }
+        if let Some(policy) = PrebuiltPolicy::parse(a) {
+            req.prebuilt_policy = Some(policy);
+            i += 1;
+            continue;
+        }
+        if a.starts_with("--") {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: unknown flag",
+                    "bhul: ojana flag",
+                    "ভুল: অজানা ফ্ল্যাগ",
+                )
+            );
+            return 1;
+        }
+        req.positionals.push(a.to_string());
+        i += 1;
+    }
+    // Usage errors for commands that need a spec (assembly).
+    let usage: Option<(&str, &str, &str)> = match cmd {
+        RegistryCommand::Add => Some((
+            "usage: pirbaba add <name>[@<req>] [--registry <path>]",
+            "byabohar: pirbaba jog <naam>[@<req>] [--bhandar <path>]",
+            "ব্যবহার: pirbaba যোগ <নাম>[@<req>] [--ভাণ্ডার <পাথ>]",
+        )),
+        RegistryCommand::Inspect => Some((
+            "usage: pirbaba inspect <file.prlib>",
+            "byabohar: pirbaba dekho <file.prlib>",
+            "ব্যবহার: pirbaba দেখো <file.prlib>",
+        )),
+        RegistryCommand::Extract => Some((
+            "usage: pirbaba extract <file.prlib> [out]",
+            "byabohar: pirbaba ber_koro <file.prlib> [out]",
+            "ব্যবহার: pirbaba বের_করো <file.prlib> [out]",
+        )),
+        RegistryCommand::Yank => Some((
+            "usage: pirbaba yank <name>@<version> [--registry <path|url>]",
+            "byabohar: pirbaba batil <naam>@<version> [--bhandar <path|url>]",
+            "ব্যবহার: pirbaba বাতিল <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|url>]",
+        )),
+        RegistryCommand::Unyank => Some((
+            "usage: pirbaba unyank <name>@<version> [--registry <path|url>]",
+            "byabohar: pirbaba batil_tolo <naam>@<version> [--bhandar <path|url>]",
+            "ব্যবহার: pirbaba বাতিল_তোলো <নাম>@<সংস্করণ> [--ভাণ্ডার <পাথ|url>]",
+        )),
+        RegistryCommand::Search => Some((
+            "usage: pirbaba search <query> [--registry <path|url>]",
+            "byabohar: pirbaba khojo <query> [--bhandar <path|url>]",
+            "ব্যবহার: pirbaba খোঁজো <কোয়েরি> [--ভাণ্ডার <পাথ|url>]",
+        )),
+        RegistryCommand::Info => Some((
+            "usage: pirbaba info <name> [--registry <path|url>]",
+            "byabohar: pirbaba tottho <naam> [--bhandar <path|url>]",
+            "ব্যবহার: pirbaba তথ্য <নাম> [--ভাণ্ডার <পাথ|url>]",
+        )),
+        RegistryCommand::Owners => Some((
+            "usage: pirbaba owners <name> [--add-owner <user>] [--remove-owner <user>] [--registry <path|url>]",
+            "byabohar: pirbaba malik <naam> [--malik_jog <byaboharkari>] [--malik_bad <byaboharkari>] [--bhandar <path|url>]",
+            "ব্যবহার: pirbaba মালিক <নাম> [--মালিক_যোগ <ব্যবহারকারী>] [--মালিক_বাদ <ব্যবহারকারী>] [--ভাণ্ডার <পাথ|url>]",
+        )),
+        _ => None,
+    };
+    if let Some((en, bl, bn)) = usage {
+        if req.positionals.is_empty() {
+            eprintln!("{}", msg(lang, en, bl, bn));
+            return 1;
+        }
+    }
+    if let Some(code) = dispatch_registry(&req) {
+        return code;
+    }
+    not_yet(
+        lang,
+        &format!("registry command `{}`", cmd.name()),
+        &format!("registry command `{}`", cmd.name()),
+        &format!("registry কমান্ড `{}`", cmd.name()),
+        "pirbaba::cli_hooks::dispatch_registry",
+    )
+}
+
+/// `pirbaba lsp` (language-server / bhasha-server /
+/// ভাষা-সার্ভার): dispatched to the LSP seat's hook.
+fn lsp_cmd(args: &[String], lang: Lang) -> i32 {
+    if let Some(code) = dispatch_lsp(lang.hook(), args) {
+        return code;
+    }
+    not_yet(
+        lang,
+        "lsp server",
+        "lsp server",
+        "lsp সার্ভার",
+        "pirbaba::cli_hooks::dispatch_lsp",
+    )
 }
 
 /// Legacy formatter (compiler/cli.prr `cli_fmt`), ported
