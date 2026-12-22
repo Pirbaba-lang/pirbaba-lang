@@ -12468,9 +12468,9 @@ mod tests {
                  let a: i64 = string_init(&mut s); \
                  let p1: bool = string_push_str(&mut s, \"pir\"); \
                  let p2: bool = string_push_str(&mut s, \"baba\"); \
-                 let w: i64 = println(s); \
                  if s == \"pirbaba\" { if s < \"q\" { \
-                 if string_len(&s) == 7 { return 42; } } } return 1; }\n",
+                 if string_len(&s) == 7 { let w: i64 = println(s); \
+                 if w == 8 { return 42; } } } } return 1; }\n",
             ),
             (
                 "string_snapshot_as_str",
