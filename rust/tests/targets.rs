@@ -468,7 +468,7 @@ fn arm64_asm_shape() {
         "svc #0",
         ".Lpr_trap:",
         "mov x0, #101",
-        "not run-verified",
+        "Not run-verified",
     ] {
         assert!(asm.contains(needle), "missing {needle}:\n{asm}");
     }
