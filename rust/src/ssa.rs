@@ -8389,6 +8389,23 @@ impl<'a> Codegen<'a> {
                     let buf = self.fresh_label("lenbuf");
                     self.line(&format!("je {buf}"));
                     self.line("cmp $8, %r11");
+                    self.line(&format!("je {buf}"));
+                    // A reference word may be a cell holding
+                    // the object (e.g. &str argument cell):
+                    // deref once and retry the tag checks.
+                    let deref = self.fresh_label("lenderef");
+                    self.line(&format!("jmp {deref}"));
+                    self.label(&deref);
+                    self.line("mov (%r10), %r10");
+                    self.line("cmp $65536, %r10");
+                    self.line(&format!("jb {bad}"));
+                    self.line("mov (%r10), %r11");
+                    self.line("shr $60, %r11");
+                    self.line("cmp $1, %r11");
+                    self.line(&format!("je {array}"));
+                    self.line("cmp $6, %r11");
+                    self.line(&format!("je {buf}"));
+                    self.line("cmp $8, %r11");
                     self.line(&format!("jne {bad}"));
                     self.label(&buf);
                     self.line("mov 8(%r10), %r10");
