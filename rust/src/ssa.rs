@@ -8484,11 +8484,12 @@ mod tests {
         // Legacy suite shapes that the widened subset now
         // claims: SSA-native must match the interpreter.
         let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/cases");
+        // trait_en stays SSA-ineligible (method on i64
+        // receiver) and falls back to the C backend.
         for name in [
             "loop_rotate",
             "composite_more",
             "generics_en",
-            "trait_en",
             "struct_return_en",
         ] {
             let src = std::fs::read_to_string(cases.join(format!("{name}.prr")))
