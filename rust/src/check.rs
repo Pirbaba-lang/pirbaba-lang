@@ -835,6 +835,32 @@ impl<'a> Checker<'a> {
         for p in &f.params {
             if !p.is_self {
                 self.validate_type(&p.ty, true, f.line, 0);
+                // HB3/CL5: struct/enum/Option/Result by-value
+                // parameters and &Option/&Result parameters are
+                // not yet supported (assembly compilers reject
+                // them with the named CL5 diagnostic; accepting
+                // them here would over-accept).
+                let t = self.resolve_ty(&p.ty);
+                let composite = match &t {
+                    Ty::Option(_) | Ty::Result(_, _) | Ty::Map(_, _) | Ty::StringT => true,
+                    Ty::Named(n) => {
+                        self.prog.structs.iter().any(|s| &s.name == n)
+                            || self.prog.enums.iter().any(|e| &e.name == n)
+                    }
+                    Ty::Ref(inner, _) => matches!(&**inner, Ty::Option(_) | Ty::Result(_, _)),
+                    _ => false,
+                };
+                if composite {
+                    self.err(
+                        f.line,
+                        format!(
+                            "composite parameter limit (CL5): parameter `{}` of fn `{}` is {}; struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts",
+                            p.name,
+                            f.name,
+                            t.show()
+                        ),
+                    );
+                }
             }
         }
         self.validate_type(&f.ret, true, f.line, 0);

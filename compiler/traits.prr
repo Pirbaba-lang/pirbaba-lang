@@ -1342,6 +1342,7 @@ unsafe fn tr_gen_default(g: i64, tidx: i64, tk: i64, taux: i64, mi: i64) -> i64 
   store64(g, 1, savelen);
   if load64(g, 190) > beforet {
     let tmpl: i64 = load64(g, 339);
+    store64(load64(g, 189) + tmpl * 512, 62, load64(me, 19) + 1);
     let mi3: i64 = tr_check_generic_sig(g, tidx, load64(me, 0), load64(me, 1), tmpl);
     let midx3: i64 = tr_register_method(g, load64(me, 0), load64(me, 1), 0 - tmpl - 1);
     store64(tr_methx(g, midx3), 0, tmpl);
@@ -1685,7 +1686,9 @@ unsafe fn tr_synth_gimpl_method(g: i64, start: i64, end: i64) -> i64 {
   let savelen: i64 = load64(g, 1);
   store64(g, 1, load64(g, 436));
   store64(g, 0, astart);
-  store64(g, 493, origin_at(g, start));
+  // HB2: keep an already-established arena origin (trait-default
+  // text fed in from the arena) when start has no segment origin.
+  if origin_at(g, start) >= 0 { store64(g, 493, origin_at(g, start)); }
   store64(g, 437, 0);
   store64(g, 438, load64(g, 353));
   store64(g, 439, load64(g, 349));
@@ -1706,6 +1709,8 @@ unsafe fn tr_synth_gimpl_method(g: i64, start: i64, end: i64) -> i64 {
   store64(g, 1, savelen);
   if load64(g, 190) == beforet { die_kind(g, 8); }
   let tmpl: i64 = load64(g, 339);
+  // HB2: arena sig '(' maps back to the original method sig '('.
+  store64(load64(g, 189) + tmpl * 512, 62, paren + 1);
   store64(g, 351, load64(g, 440));
   store64(g, 437, load64(g, 354));
   store64(g, 438, load64(g, 353));
@@ -2073,7 +2078,9 @@ unsafe fn parse_impl(g: i64) -> i64 {
           let y2: i64 = tr_arena_put(g, load64(me, 0), load64(me, 1));
           let y3: i64 = tr_arena_put(g, load64(me, 19), load64(me, 20) - load64(me, 19));
           let y4: i64 = tr_arena_put(g, load64(me, 21), load64(me, 22) - load64(me, 21));
+          store64(g, 493, origin_at(g, load64(me, 21)));
           let tmpl2: i64 = tr_synth_gimpl_method(g, astart2, load64(g, 436));
+          store64(g, 493, 0 - 1);
         }
         if isgeneric == 0 {
           tr_gen_default(g, tidx, tk, taux, j);
@@ -2361,6 +2368,8 @@ unsafe fn tr_infer_slot(g: i64, which: i64, t: i64, aux: i64) -> i64 {
 // from argument types. Monomorphizes via instantiate_fn.
 unsafe fn tr_generic_method_call(g: i64, vidx: i64, off: i64, ln: i64, tmpl: i64, recv: i64) -> i64 {
   let te: i64 = load64(g, 189) + tmpl * 512;
+  let hintt: i64 = load64(g, 464);
+  let hintaux: i64 = load64(g, 465);
   if load64(te, 5) == 1 {
     if load64(g, 64) == 0 { die_kind(g, 6); }
   }
@@ -2506,11 +2515,13 @@ unsafe fn tr_generic_method_call(g: i64, vidx: i64, off: i64, ln: i64, tmpl: i64
     }
     i = i + 1;
   }
+  // HB1: return-position inference for generic methods too.
+  let hb1r: i64 = infer_from_expected(g, load64(te, 11), load64(te, 12), hintt, hintaux);
   if load64(te, 4) >= 1 {
-    if load64(g, 192) == 0 { die_kind(g, 8); }
+    if load64(g, 192) == 0 { store64(g, 0, off); die_kind(g, 27); }
   }
   if load64(te, 4) >= 2 {
-    if load64(g, 194) == 0 { die_kind(g, 8); }
+    if load64(g, 194) == 0 { store64(g, 0, off); die_kind(g, 27); }
   }
   if load64(g, 192) == 21 { die_kind(g, 1); }
   if load64(g, 192) == 22 { die_kind(g, 1); }
@@ -3236,6 +3247,11 @@ unsafe fn parse_fn(g: i64) -> i64 {
       store64(te, 1, ln);
       store64(te, 5, isunsafe);
       store64(te, 25, isinline);
+      // HB2: defining-file origin for the deferred instance body
+      // (61 = file id + 1; 62 = original sig pos + 1, set by the
+      // synthesizer when the template text lives in the arena).
+      store64(te, 61, origin_at(g, off) + 1);
+      store64(te, 62, 0);
       store64(load64(g, 461) + tidx * 32, 0, 0 - 1);
       store64(load64(g, 461) + tidx * 32, 1, 0 - 1);
       store64(load64(g, 461) + tidx * 32, 2, 0 - 1);
@@ -3458,7 +3474,9 @@ unsafe fn parse_fn(g: i64) -> i64 {
             ptype = parse_type(g);
           }
           if ptype == 3 { die_kind(g, 1); }
-          if ptype >= 6 { if ptype <= 10 { if ptype != 8 { if lang_cat(g, ptype, load64(g, 122)) == 0 { die_kind(g, 1); } } } }
+          // HB3/CL5: named limit diagnostic at the parameter.
+          if ptype >= 61 { if ptype <= 64 { store64(g, 0, poff); die_kind(g, 28); } }
+          if ptype >= 6 { if ptype <= 10 { if ptype != 8 { if lang_cat(g, ptype, load64(g, 122)) == 0 { store64(g, 0, poff); die_kind(g, 28); } } } }
           words = words + 1;
           if ptype == 8 { words = words + 1; }
           if ptype == 21 { words = words + 1; }
@@ -3666,10 +3684,12 @@ unsafe fn parse_fn(g: i64) -> i64 {
       fn_pset(g, fe, n, 5, load64(g, 307));
       fn_pset(g, fe, n, 6, load64(g, 308));
       if ptype == 3 { die_kind(g, 1); }
+      // HB3/CL5: named limit diagnostic at the parameter.
+      if ptype >= 61 { if ptype <= 64 { store64(g, 0, poff); die_kind(g, 28); } }
       if ptype >= 6 {
         if ptype <= 10 {
           if ptype != 8 {
-            if lang_cat(g, ptype, paux) == 0 { die_kind(g, 1); }
+            if lang_cat(g, ptype, paux) == 0 { store64(g, 0, poff); die_kind(g, 28); }
           }
         }
       }

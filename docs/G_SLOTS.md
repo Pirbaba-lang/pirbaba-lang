@@ -66,12 +66,12 @@ record fields, not separate allocations.
 
 ## Literal slots
 
-452 distinct literal slots are in use, in these ranges (owners are
+454 distinct literal slots are in use, in these ranges (owners are
 the module header comments; the check snapshots this exact set):
 
 ```
 0-114 115-118 120-145 150-203 209-210 220-222 242-258 260-261
-272-280 296-297 300-419 424-511 513-519 600 700 703
+272-280 296-299 300-419 424-511 513-519 600 700 703
 ```
 
 Rough bands by referencing modules (scan of `compiler/*.prr`):
@@ -100,7 +100,7 @@ whose lifetimes do not overlap. The registry records that a slot is
 Accounting for indexed/operand extents, not just literal gaps:
 
 - Below `g512` (safe at any phase): `g119`,
-  `g146..g149`, `g232..g241`, `g259`, `g281..g295`, `g298..g299`,
+  `g146..g149`, `g232..g241`, `g259`, `g281..g295`,
   `g420..g423` (vacated by C8). (`g113`/`g114` = SY2 scanned
   segment start/end, `g481` = SY2 decl-mode flag.)
 - `g512`: reserved, see above.

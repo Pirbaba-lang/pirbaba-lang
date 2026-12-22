@@ -784,3 +784,58 @@ impl T {
     let ran = Command::new(dir.join("sy2-bin")).output().unwrap();
     assert_eq!(ran.status.code(), Some(42), "native exit");
 }
+
+#[test]
+fn hb1_generic_constructor_inference_and_hb3_cl5_param() {
+    // HB1: generic constructor type inferred from the let
+    // annotation (free fn and associated fn), associated call on
+    // a generic type inside a generic fn. HB3: by-value Option
+    // and &Option parameters are the named CL5 limit, not a bare
+    // type mismatch. Assembly compilers cover the same shapes in
+    // tests/cases/hb1_3_*.prr and tests/reject/hb3_*.prr.
+    let dir = tmpdir("hb13");
+    let src = "\
+struct Bag<K> { priv st: i64, n: i64 }
+impl<K> Bag<K> {
+  fn new() -> Bag<K> { return Bag { st: 40, n: 1 }; }
+  fn get(&self) -> i64 { return self.st + self.n; }
+}
+fn bag_new<K>() -> Bag<K> { return Bag::new(); }
+fn main() -> i64 {
+  let mut a: Bag<i64> = bag_new();
+  let mut b: Bag<i64> = Bag::new();
+  return a.get() + b.get() - 40;
+}
+";
+    std::fs::write(dir.join("main.prr"), src).unwrap();
+    let out = run(&dir, &["run", "--interp", "main.prr"]);
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
+    for (name, bad) in [
+        (
+            "hb3a.prr",
+            "fn f(o: Option<i64>) -> i64 { match o { Some(v) => { return v; } None => { return 0; } } }\nfn main() -> i64 { return 42; }\n",
+        ),
+        (
+            "hb3b.prr",
+            "fn f(o: &Option<i64>) -> i64 { return 0; }\nfn main() -> i64 { return 42; }\n",
+        ),
+    ] {
+        std::fs::write(dir.join(name), bad).unwrap();
+        let out = run(&dir, &["check", name]);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{name} compiled, expected CL5 reject"
+        );
+        assert!(
+            stderr(&out).contains("composite parameter limit (CL5)"),
+            "{name} stderr: {}",
+            stderr(&out)
+        );
+    }
+}

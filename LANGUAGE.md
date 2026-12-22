@@ -351,13 +351,25 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  Enum/Option/Result by-value parameters are NOT yet supported
  (CL5 by-value composite design gate; pass `&Colour` or match
  in the caller) — a reference accepting them over-accepts.
+ `&Option<T>`/`&Result<T, E>` parameters are likewise not yet
+ supported. Both are rejected with a trilingual diagnostic
+ naming the CL5 limit at the parameter, in both compilers.
  `&str == &str` / `!=` compare contents (REF-6, both
  compilers); ordering comparisons on `&str` are not supported.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
  return-type checking.
 - Generics: `fn id<T>(x: T) -> T`, generic struct/enum
- (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments
- and struct literals, turbofish `id::<i64>(42)` in all spellings.
+ (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments,
+ struct literals, and the expected type in return position (the
+ `let` annotation or enclosing return type, e.g.
+ `let mut s: HashSet<i64> = hashset_new();` and
+ `let mut s: Bag<i64> = Bag::new();`, including an associated call
+ on a generic type inside a generic fn), turbofish `id::<i64>(42)`
+ in all spellings. When neither arguments nor the expected type
+ determine the type arguments, the diagnostic names the turbofish
+ remedy. Inline/generic bodies keep their defining file's origin,
+ so `priv` fields are accessible there through generic
+ instantiation from another file.
  Generic parameter in practice i64/bool or composite via reference.
 - Traits: `trait` with required + default methods, `impl Trait for T`
  and inherent `impl T`, `&self`/`&mut self`/by-value `self`
@@ -799,8 +811,8 @@ file IO returning `Result`, thread (§8). Owner fields are `priv`;
 construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
 `box_new()`, `atomic_new()`, `mutex_new()`, `channel_new()`,
 `thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()`, `udp_socket_new()`, `ipv4_new(a,b,c,d)`, `tls_client_new()` (all
-1:1:1; generic constructors need turbofish — return-type inference
-from the `let` annotation does not exist yet). Allocator:
+1:1:1; generic constructors infer their type arguments from the
+`let` annotation, turbofish still accepted). Allocator:
 16-byte header per block, `std_free` validates magic (double-free/
 foreign pointer returns -1), exact-size free bins for common rounded
 sizes (16..16384, cells 528..543, O(1) pop/push) plus free-list

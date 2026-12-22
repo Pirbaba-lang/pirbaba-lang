@@ -704,7 +704,17 @@ pt_ref_proj: # rax proj/resolved kind, -8 mut, parsed_aux set
     mov -56(%rbp),%rax; mov %rax,parsed_aux(%rip)
     cmpq $0,-8(%rbp); jne 141f; mov $31,%rax; leave; ret
 141: mov $32,%rax; leave; ret
-13: call parse_type; cmp $1,%rax; je 131f; cmp $28,%rax; je 133f; cmp $2,%rax; jne die_type
+13: call parse_type
+    # HB3/CL5: &Option/&Result parse to placeholder kinds 61..64
+    # so the parameter check rejects them by name (die_cl5) at
+    # the parameter instead of a bare type mismatch here.
+    cmp $9,%rax; jne 135f
+    cmpq $0,-8(%rbp); jne 136f; mov $61,%rax; leave; ret
+136: mov $62,%rax; leave; ret
+135: cmp $10,%rax; jne 137f
+    cmpq $0,-8(%rbp); jne 138f; mov $63,%rax; leave; ret
+138: mov $64,%rax; leave; ret
+137: cmp $1,%rax; je 131f; cmp $28,%rax; je 133f; cmp $2,%rax; jne die_type
     mov -40(%rbp),%rax; mov %rax,parsed_lt_ptr(%rip)
     mov -48(%rbp),%rax; mov %rax,parsed_lt_len(%rip)
     cmpq $0,-8(%rbp); jne 132f; mov $26,%rax; leave; ret
