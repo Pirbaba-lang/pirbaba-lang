@@ -18,6 +18,7 @@ pub mod fuzzgen;
 pub mod interp;
 pub mod ir;
 pub mod lexer;
+pub mod lsp;
 pub mod modules;
 pub mod parser;
 pub mod ssa;
