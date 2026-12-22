@@ -3660,14 +3660,15 @@ fn gvn(f: &mut SFunction) -> bool {
     fn key(kind: &SKind) -> Option<String> {
         match kind {
             SKind::Binary { op, lhs, rhs } => {
-                let (a, b) =
-                    if matches!(*op, "+" | "*" | "&" | "|" | "^" | "==" | "!=" | "w+" | "w*" | "s+" | "s*")
-                        && format!("{lhs:?}") > format!("{rhs:?}")
-                    {
-                        (rhs, lhs)
-                    } else {
-                        (lhs, rhs)
-                    };
+                let (a, b) = if matches!(
+                    *op,
+                    "+" | "*" | "&" | "|" | "^" | "==" | "!=" | "w+" | "w*" | "s+" | "s*"
+                ) && format!("{lhs:?}") > format!("{rhs:?}")
+                {
+                    (rhs, lhs)
+                } else {
+                    (lhs, rhs)
+                };
                 Some(format!("bin {op} {a:?} {b:?}"))
             }
             SKind::Unary { op, arg } => Some(format!("un {op} {arg:?}")),
@@ -5529,8 +5530,17 @@ fn allocate(f: &SFunction) -> Allocation {
                     SKind::Binary { op, lhs, .. }
                         if matches!(
                             *op,
-                            "+" | "-" | "*" | "&" | "|" | "^" | "w+" | "w-" | "w*" | "s+"
-                            | "s-" | "s*"
+                            "+" | "-"
+                                | "*"
+                                | "&"
+                                | "|"
+                                | "^"
+                                | "w+"
+                                | "w-"
+                                | "w*"
+                                | "s+"
+                                | "s-"
+                                | "s*"
                         ) =>
                     {
                         // Two-address hint handled via preferred
@@ -7776,13 +7786,8 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
                             })
                     }
                     SKind::Binary { op, lhs, rhs } => match *op {
-                        "+" | "*" | "s+" | "s*" => {
-                            op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set)
-                        }
-                        "s-" => {
-                            op_nonneg(*lhs, &set)
-                                && matches!(rhs, SOp::Const(c) if *c <= 0)
-                        }
+                        "+" | "*" | "s+" | "s*" => op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set),
+                        "s-" => op_nonneg(*lhs, &set) && matches!(rhs, SOp::Const(c) if *c <= 0),
                         "&" => {
                             matches!(lhs, SOp::Const(c) if *c >= 0)
                                 || matches!(rhs, SOp::Const(c) if *c >= 0)
