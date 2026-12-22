@@ -99,6 +99,16 @@ impl Ty {
         if is_generic_param(self) || is_generic_param(other) {
             return true;
         }
+        // Associated types are erased with generics: `S::Item`
+        // (generic parameter) and `Square::Item` (instantiation)
+        // name the same associated type in this model.
+        if let (Ty::Named(a), Ty::Named(b)) = (self, other) {
+            if let (Some((_, aa)), Some((_, ba))) = (a.rsplit_once("::"), b.rsplit_once("::")) {
+                if aa == ba {
+                    return true;
+                }
+            }
+        }
         match (self, other) {
             (Ty::Map(a, b), Ty::Map(c, d)) => a.compatible(c) && b.compatible(d),
             (Ty::Option(a), Ty::Option(b)) => a.compatible(b),
@@ -3019,6 +3029,10 @@ mod tests {
         .is_empty());
         assert!(!errors(
             "struct Sq { n: i64 } fn main() -> i64 { let q: Sq = Sq { n: 1 }; return q.nope(); }"
+        )
+        .is_empty());
+        assert!(errors(
+            "fn main() -> i64 { let mut Err: i64 = 40; Err = Err + 2; return Err; }"
         )
         .is_empty());
         // No impl-method cap in the Rust checker (CL36: the

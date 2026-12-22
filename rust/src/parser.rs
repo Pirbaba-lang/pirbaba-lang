@@ -1084,7 +1084,9 @@ impl Parser {
         // lowercase names bind. (Phase 1 convention, matches corpus
         // and Pirbaba style; a capitalised binding name would need
         // a type annotation in the product language too.)
-        if full.chars().next().is_some_and(|c| c.is_uppercase()) {
+        // `let mut Err: i64` binds (mut cannot precede a variant
+        // pattern); bare capitalised names are variants.
+        if !mutable && full.chars().next().is_some_and(|c| c.is_uppercase()) {
             return Ok(Pattern::Ctor(full, Vec::new()));
         }
         Ok(Pattern::Binding(full, mutable))
