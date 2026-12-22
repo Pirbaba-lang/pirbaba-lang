@@ -943,6 +943,45 @@ if (cd "$TMP/reg/bigapp" && rm -f bigapp && "$TMP/pirbaba" build >/dev/null); th
   if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok R31 biglib no-rebuild: broken vendor entry+sibling builds exit 42"
   else fail=$((fail+1)); echo "FAIL biglib no-rebuild exit=$rc"; fi
 else fail=$((fail+1)); echo "FAIL biglib no-rebuild build"; fi
+# ---- CL51: clap-scale prebuilt (asm transform/artifact past the
+# old 4MiB caps, reason 16) publishes, consumer uses it with
+# broken vendor source, retry does not claim corrupt artifact ----
+mkdir -p "$TMP/reg/hugelib2/src" "$TMP/reg/hugeapp/src"
+printf '[package]\nname = "hugelib2"\nversion = "1.0.0"\nentry = "src/lib.prr"\n' > "$TMP/reg/hugelib2/pirbaba.toml"
+{ i=0
+  while [ $i -lt 180 ]; do
+    printf 'fn g_%s(x: i64) -> i64 { let mut s: i64 = x;\n' $i
+    j=0
+    while [ $j -lt 120 ]; do
+      printf 'if s > %s { s = s - %s; } else { s = s + %s; }\n' $((1000+j)) $((j%13+1)) $((j%7+1))
+      j=$((j+1))
+    done
+    printf 'return s; }\n'
+    i=$((i+1))
+  done
+  printf 'fn huge_answer() -> i64 { if g_0(1) < 0 { return 0; } return 42; }\n'
+} > "$TMP/reg/hugelib2/src/lib.prr"
+printf '[package]\nname = "hugeapp"\nversion = "0.1.0"\nentry = "src/main.prr"\noutput = "hugeapp"\n' > "$TMP/reg/hugeapp/pirbaba.toml"
+printf 'use hugelib2;\nfn main() -> i64 { return huge_answer(); }\n' > "$TMP/reg/hugeapp/src/main.prr"
+if (cd "$TMP/reg/hugelib2" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/hugepub.out" 2>"$TMP/reg/hugepub.err") \
+   && test -f "$TMP/reg/registry/hugelib2/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib" \
+   && [ "$(wc -c < "$TMP/reg/registry/hugelib2/1.0.0/prebuilt/x86_64-linux-elf-abi1.prlib")" -gt 4194304 ] \
+   && (cd "$TMP/reg/hugeapp" && "$TMP/pirbaba" add hugelib2 --registry ../registry >/dev/null) \
+   && (cd "$TMP/reg/hugeapp" && "$TMP/pirbaba" build >/dev/null); then
+  set +e; "$TMP/reg/hugeapp/hugeapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok CL51 hugelib2 >4MiB prebuilt publish+consumer exit 42"
+  else fail=$((fail+1)); echo "FAIL CL51 hugeapp exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL CL51 hugelib2 publish/add/build"; cat "$TMP/reg/hugepub.err" 2>/dev/null; fi
+printf 'fn broken( {\n' > "$TMP/reg/hugeapp/vendor/hugelib2/src/lib.prr"
+if (cd "$TMP/reg/hugeapp" && rm -f hugeapp && "$TMP/pirbaba" build >/dev/null 2>&1); then
+  set +e; "$TMP/reg/hugeapp/hugeapp"; rc=$?; set -e
+  if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok CL51 hugelib2 no-rebuild: broken vendor source builds exit 42"
+  else fail=$((fail+1)); echo "FAIL CL51 hugeapp no-rebuild exit=$rc"; fi
+else fail=$((fail+1)); echo "FAIL CL51 hugeapp no-rebuild build"; fi
+set +e; (cd "$TMP/reg/hugelib2" && "$TMP/pirbaba" publish --prebuilt --registry ../registry >"$TMP/reg/hugeretry.out" 2>"$TMP/reg/hugeretry.err"); rc=$?; set -e
+if [ "$rc" = 1 ] && grep -q 'already published' "$TMP/reg/hugeretry.err" && ! grep -q 'corrupt' "$TMP/reg/hugeretry.err"; then
+  pass=$((pass+1)); echo "ok CL51 retry names already-published, not corrupt artifact"
+else fail=$((fail+1)); echo "FAIL CL51 retry rc=$rc"; cat "$TMP/reg/hugeretry.err" 2>/dev/null; fi
 set +e; (cd "$TMP/reg/gapp" && PIRBABA_SIGNING_KEY=wrongkey "$TMP/pirbaba" fetch --registry ../registry >/dev/null 2>&1); rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok wrong signing key fetch rejected (source+prebuilt signature)"
 else fail=$((fail+1)); echo "FAIL wrong key rc=$rc"; fi

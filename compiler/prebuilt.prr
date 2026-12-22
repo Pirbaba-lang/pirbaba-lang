@@ -36,17 +36,18 @@ unsafe fn prl_reason_text(code: i64) -> i64 {
   if code == 12 { return str_ptr("source expand failed (module splice/read)"); }
   if code == 13 { return str_ptr("interface partition failed (ineligible item)"); }
   if code == 14 { return str_ptr("child compiler compile failed"); }
-  if code == 15 { return str_ptr("generated asm size cap exceeded"); }
-  if code == 16 { return str_ptr("asm transform failed"); }
-  if code == 17 { return str_ptr("globals buffer cap exceeded"); }
+  if code == 15 { return str_ptr("generated asm exceeds 32MiB prebuilt cap"); }
+  if code == 16 { return str_ptr("asm transform failed (exceeds 32MiB prebuilt cap)"); }
+  if code == 17 { return str_ptr("globals exceed 32MiB prebuilt cap"); }
   if code == 18 { return str_ptr("child compiler assemble failed"); }
-  if code == 19 { return str_ptr("object size cap exceeded"); }
-  if code == 20 { return str_ptr("artifact size cap exceeded"); }
+  if code == 19 { return str_ptr("object exceeds 32MiB prebuilt cap"); }
+  if code == 20 { return str_ptr("artifact exceeds 32MiB prebuilt cap"); }
   if code == 21 { return str_ptr("artifact write failed"); }
   if code == 30 { return str_ptr("partition: ineligible top-level item"); }
   if code == 31 { return str_ptr("partition: ineligible impl/method item"); }
   if code == 41 { return str_ptr("expand: sibling module splice failed"); }
-  if code == 42 { return str_ptr("expand buffer cap exceeded"); }
+  if code == 42 { return str_ptr("expanded source exceeds 32MiB prebuilt cap"); }
+  if code == 43 { return str_ptr("existing artifact in registry is corrupt or mismatched"); }
   return str_ptr("unknown prebuilt failure");
 }
 // Concrete-fn entry table: 2048 x 4096B mmap (+1 scratch entry
@@ -66,15 +67,20 @@ unsafe fn prl_table() -> i64 {
   store64(cell, 0, base);
   return base;
 }
-// Dedicated 4MiB work buffers (iface/content/artifact), cached in
-// runtime cells 16-18. These used fixed arena slots (iface
+// Dedicated work buffers (iface/content/artifact), cached in
+// runtime cells 16-22. These used fixed arena slots (iface
 // 256KiB, content/artifact 2MiB) that a real library outgrew:
 // gui src/lib.prr is 584KB, its asm 2.4MB, 538 concrete fns.
+// CL51: 4MiB caps then failed clap-scale publish --prebuilt
+// (reason 16 asm transform) and every consumer read of the
+// artifact; buffers are now 32MiB mmap (virtual; only touched
+// pages commit) and every cap in the chain uses prl_buf_cap().
+unsafe fn prl_buf_cap() -> i64 { return 33554432; }
 unsafe fn prl_mmap_buf(cellid: i64) -> i64 {
   let cell: i64 = runtime_cell(cellid);
   let cur: i64 = load64(cell, 0);
   if cur != 0 { return cur; }
-  let base: i64 = syscall6(9, 0, 4194304, 3, 34, 0 - 1, 0);
+  let base: i64 = syscall6(9, 0, prl_buf_cap(), 3, 34, 0 - 1, 0);
   store64(cell, 0, base);
   return base;
 }
@@ -82,10 +88,11 @@ unsafe fn prl_iface_buf() -> i64 { return prl_mmap_buf(16); }
 unsafe fn prl_content_buf() -> i64 { return prl_mmap_buf(17); }
 unsafe fn prl_art_buf() -> i64 { return prl_mmap_buf(18); }
 unsafe fn prl_syms_buf() -> i64 { return prl_mmap_buf(19); }
-// Transform label set: 65536 entries x 16B in its own mmap. The
+// Transform label set: 262144 entries x 16B in its own mmap. The
 // old 8192-entry arena set silently dropped labels past capacity
 // (gui asm has >14k labels), leaving references unrenamed.
 unsafe fn prl_label_set() -> i64 { return prl_mmap_buf(20); }
+unsafe fn prl_glob_buf() -> i64 { return prl_mmap_buf(21); }
 // Multi-target prebuilt: idx 0 x86_64-linux-elf (native, linked),
 // 1 aarch64-linux (arm64 asm), 2 wasm32 (wasm module),
 // 3 x86_64-windows (PE32+ DLL), 4 x86_64-macos (Mach-O dylib).
@@ -651,7 +658,7 @@ unsafe fn prl_transform(inp: i64, ilen: i64, out: i64, prefix: i64) -> i64 {
       if rep == 6 { p = prl_puts(out, p, str_ptr("rt_cells")); }
       i = i + skip;
     }
-    if p > 4190000 { return 0 - 1; }
+    if p > 33450000 { return 0 - 1; }
   }
   store8(out, p, 0);
   return p;
@@ -1537,7 +1544,7 @@ unsafe fn prl_build_iface2(count: i64, out: i64) -> i64 {
   let il: i64 = load64(prl_env() + 299000, 1);
   p = prl_putn(out, p, prl_implbuf(), il);
   store8(out, p, 0);
-  if p > 3900000 { return prl_reason(13); }
+  if p > 33450000 { return prl_reason(13); }
   return p;
 }
 unsafe fn prl_build_syms2(count: i64, out: i64) -> i64 {
@@ -1599,7 +1606,7 @@ unsafe fn prl_build_syms2(count: i64, out: i64) -> i64 {
 unsafe fn prl_transform2(inp: i64, ilen: i64, out: i64, tprefix: i64) -> i64 {
   let set: i64 = prl_label_set();
   let mut zi: i64 = 0;
-  while zi < 65536 { store64(set + zi * 16, 0, 0); store64(set + zi * 16, 1, 0); zi = zi + 1; }
+  while zi < 262144 { store64(set + zi * 16, 0, 0); store64(set + zi * 16, 1, 0); zi = zi + 1; }
   let mut i: i64 = 0;
   while i < ilen {
     let mut atstart: i64 = 0;
@@ -1645,10 +1652,10 @@ unsafe fn prl_transform2(inp: i64, ilen: i64, out: i64, tprefix: i64) -> i64 {
             let mut h: i64 = 5381;
             let mut k: i64 = i;
             while k < j { h = (h * 33 + load8(inp, k)) % 2147483647; k = k + 1; }
-            let mut idx: i64 = h % 65536;
+            let mut idx: i64 = h % 262144;
             let mut tries: i64 = 0;
             let mut placed: i64 = 0;
-            while tries < 65536 {
+            while tries < 262144 {
               if placed == 0 {
                 let e: i64 = set + idx * 16;
                 if load64(e, 1) == 0 {
@@ -1659,10 +1666,10 @@ unsafe fn prl_transform2(inp: i64, ilen: i64, out: i64, tprefix: i64) -> i64 {
                 if load64(e, 1) != 0 {
                   if lk_name_eq(load64(e, 0), load64(e, 1), inp + i, j - i) == 1 { placed = 1; }
                 }
-                idx = (idx + 1) % 65536;
+                idx = (idx + 1) % 262144;
                 tries = tries + 1;
               }
-              if placed == 1 { tries = 65536; }
+              if placed == 1 { tries = 262144; }
             }
             }
           }
@@ -1749,23 +1756,23 @@ unsafe fn prl_transform2(inp: i64, ilen: i64, out: i64, tprefix: i64) -> i64 {
       let mut h: i64 = 5381;
       let mut k: i64 = i;
       while k < j { h = (h * 33 + load8(inp, k)) % 2147483647; k = k + 1; }
-      let mut idx: i64 = h % 65536;
+      let mut idx: i64 = h % 262144;
       let mut found: i64 = 0;
       let mut tries: i64 = 0;
-      while tries < 65536 {
+      while tries < 262144 {
         let e: i64 = set + idx * 16;
-        if load64(e, 1) == 0 { tries = 65536; }
+        if load64(e, 1) == 0 { tries = 262144; }
         if load64(e, 1) != 0 {
-          if lk_name_eq(load64(e, 0), load64(e, 1), inp + i, j - i) == 1 { found = 1; tries = 65536; }
+          if lk_name_eq(load64(e, 0), load64(e, 1), inp + i, j - i) == 1 { found = 1; tries = 262144; }
         }
-        idx = (idx + 1) % 65536;
+        idx = (idx + 1) % 262144;
         tries = tries + 1;
       }
       if found == 1 { p = prl_puts(out, p, tprefix); }
       p = prl_putn(out, p, inp + i, j - i);
       i = j;
     }
-    if p > 4190000 { return 0 - 1; }
+    if p > 33450000 { return 0 - 1; }
   }
   store8(out, p, 0);
   return p;
@@ -1896,7 +1903,7 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
         p = prl_puts(out, p, str_ptr("\n"));
       }
     }
-    if p > 360000 { return 0 - 1; }
+    if p > 33450000 { return 0 - 1; }
     i = i + 1;
   }
   store8(out, p, 0);
@@ -1916,13 +1923,14 @@ unsafe fn prl_globals2(asmbuf: i64, alen: i64, tprefix: i64, out: i64, count: i6
 // (`use std;`, dependency `use dep;`) stay verbatim. An aliased
 // sibling import (`use helper as h;`) is ineligible: the rename
 // is not applied here, and a broken artifact is worse.
-// Expanded text: env+2500000 (cap 1900000), length qword at
+// Expanded text: own mmap (CL51; was env+2500000 cap 1900000,
+// which a clap-scale source outgrows), length qword at
 // env+2499000; dedup paths env+4400000 (256 x 256B), count at
 // env+4399000; segment scratch env+2410000, path env+2411000.
-unsafe fn prl_expand_buf() -> i64 { return prl_env() + 2500000; }
+unsafe fn prl_expand_buf() -> i64 { return prl_mmap_buf(22); }
 unsafe fn prl_expand_add(src: i64, start: i64, end: i64) -> i64 {
   let cur: i64 = load64(prl_env() + 2499000, 0);
-  if cur + (end - start) + 1 > 1900000 { return prl_reason(42); }
+  if cur + (end - start) + 1 > prl_buf_cap() - 1024 { return prl_reason(42); }
   let np: i64 = prl_putn(prl_expand_buf(), cur, src + start, end - start);
   store8(prl_expand_buf(), np, 10);
   store64(prl_env() + 2499000, 0, np + 1);
@@ -1942,19 +1950,19 @@ unsafe fn prl_expand_file(path: i64, depth: i64) -> i64 {
   if cli_len(path) > 250 { return 0 - 2; }
   let cc: i64 = reg_cpy(tab + cnt * 256, path);
   store64(prl_env() + 4399000, 0, cnt + 1);
-  let buf: i64 = syscall6(9, 0, 2097152, 3, 34, 0 - 1, 0);
+  let buf: i64 = syscall6(9, 0, prl_buf_cap(), 3, 34, 0 - 1, 0);
   if buf < 0 { return prl_reason(12); }
-  let len: i64 = cli_read(path, buf, 2097152);
+  let len: i64 = cli_read(path, buf, prl_buf_cap());
   if len < 0 {
-    let u1: i64 = syscall(11, buf, 2097152, 0);
+    let u1: i64 = syscall(11, buf, prl_buf_cap(), 0);
     return prl_reason(12);
   }
-  if len >= 2097152 {
-    let u2: i64 = syscall(11, buf, 2097152, 0);
+  if len >= prl_buf_cap() {
+    let u2: i64 = syscall(11, buf, prl_buf_cap(), 0);
     return prl_reason(12);
   }
   let r: i64 = prl_expand_text(buf, len, depth);
-  let u3: i64 = syscall(11, buf, 2097152, 0);
+  let u3: i64 = syscall(11, buf, prl_buf_cap(), 0);
   return r;
 }
 // One directive item [start,end): returns 1 if it was a sibling
@@ -2076,9 +2084,9 @@ unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath
   store64(argv, 5, 0);
   if prl_spawn(argv) != 0 { return prl_reason(14); }
   let content: i64 = prl_content_buf();
-  let alen: i64 = cli_read(str_ptr(".pirbaba-lib.s"), content, 4194304);
+  let alen: i64 = cli_read(str_ptr(".pirbaba-lib.s"), content, prl_buf_cap());
   if alen < 0 { return prl_reason(15); }
-  if alen >= 4194304 { return prl_reason(15); }
+  if alen >= prl_buf_cap() { return prl_reason(15); }
   let tprefix: i64 = prl_env() + 207280;
   let tp0: i64 = prl_puts(tprefix, 0, str_ptr("fn_"));
   let tp1: i64 = prl_puts(tprefix, tp0, prefix);
@@ -2088,9 +2096,9 @@ unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath
   // globals text: ~150B per exported fn (Bangla thunks more);
   // the old env+208176 slot had only 14824B before the destpath
   // buffer at env+223000, so a 200-fn trilingual library
-  // overwrote its own output path. Use the free gap between the
-  // transform label set (ends env+1931072) and syms (env+2060000).
-  let glob: i64 = prl_env() + 1935000;
+  // overwrote its own output path. Own mmap since CL51 (the
+  // env gap capped it at 360000B, reason 17 at clap scale).
+  let glob: i64 = prl_glob_buf();
   let glen: i64 = prl_globals2(content, alen, tprefix, glob, count);
   if glen < 0 { return prl_reason(17); }
   let w1: i64 = reg_write_file(str_ptr(".pirbaba-lib2.s"), glob, glen);
@@ -2102,9 +2110,9 @@ unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath
   store64(argv, 4, str_ptr(".pirbaba-lib.o"));
   store64(argv, 5, 0);
   if prl_spawn(argv) != 0 { return prl_reason(18); }
-  let olen: i64 = cli_read(str_ptr(".pirbaba-lib.o"), content, 4194304);
+  let olen: i64 = cli_read(str_ptr(".pirbaba-lib.o"), content, prl_buf_cap());
   if olen < 64 { return prl_reason(19); }
-  if olen >= 4194304 { return prl_reason(19); }
+  if olen >= prl_buf_cap() { return prl_reason(19); }
   // META
   let meta: i64 = prl_env() + 2320000;
   let hex: i64 = prl_env() + 207408;
@@ -2128,7 +2136,7 @@ unsafe fn prl_build_artifact_native(name: i64, ver: i64, srccheck: i64, destpath
   // pack artifact (4MiB cap matches consumer artifact read cap)
   let art: i64 = prl_art_buf();
   let total: i64 = 64 + 128 + meta_len + iface_len + syms_len + olen + 40;
-  if total > 4194304 { return prl_reason(20); }
+  if total > prl_buf_cap() { return prl_reason(20); }
   let mut zi: i64 = 0;
   while zi < 192 { store8(art, zi, 0); zi = zi + 1; }
   let m1: i64 = prl_puts(art, 0, str_ptr("PRLIB"));
@@ -2208,7 +2216,7 @@ unsafe fn prl_pack(name: i64, ver: i64, srccheck: i64, destpath: i64, tidx: i64)
   let meta_len: i64 = mp;
   let art: i64 = prl_art_buf();
   let total: i64 = 64 + 128 + meta_len + iface_len + syms_len + olen + 40;
-  if total > 4194304 { return 0 - 1; }
+  if total > prl_buf_cap() { return 0 - 1; }
   let mut zi: i64 = 0;
   while zi < 192 { store8(art, zi, 0); zi = zi + 1; }
   let m1: i64 = prl_puts(art, 0, str_ptr("PRLIB"));
@@ -2279,10 +2287,10 @@ unsafe fn prl_build_artifact_t(name: i64, ver: i64, srccheck: i64, destpath: i64
   store64(argv, 6, 0);
   if prl_spawn(argv) != 0 { return 0 - 2; }
   let content: i64 = prl_content_buf();
-  let olen: i64 = cli_read(str_ptr(".pirbaba-lib.obj"), content, 4194304);
+  let olen: i64 = cli_read(str_ptr(".pirbaba-lib.obj"), content, prl_buf_cap());
   let un: i64 = syscall(87, str_ptr(".pirbaba-lib.obj"), 0, 0);
   if olen < 16 { return 0 - 1; }
-  if olen >= 4194304 { return 0 - 1; }
+  if olen >= prl_buf_cap() { return 0 - 1; }
   store64(reg_stats(), 24, iface_len);
   store64(reg_stats(), 25, syms_len);
   store64(reg_stats(), 26, olen);
@@ -2331,7 +2339,7 @@ unsafe fn prl_meta_field(meta: i64, mlen: i64, key: i64, out: i64) -> i64 {
 // 1 format/checksum, 2 abi, 3 target, 4 identity/source, 5 compiler.
 unsafe fn prl_verify_t(buf: i64, len: i64, name: i64, ver: i64, srccheck: i64, tidx: i64) -> i64 {
   if len < 232 { return 1; }
-  if len > 4194304 { return 1; }
+  if len > prl_buf_cap() { return 1; }
   if reg_starts(buf, str_ptr("PRLIB")) == 0 { return 1; }
   if load8(buf, 5) != 0 { return 1; }
   if load8(buf, 6) != 1 { return 1; }
@@ -2548,10 +2556,10 @@ unsafe fn prl_read_sidecar(artpath: i64, dst: i64) -> i64 {
   return 0;
 }
 unsafe fn prl_write_sidecar_t(artpath: i64, name: i64, ver: i64, srccheck: i64, tidx: i64) -> i64 {
-  let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(artpath, buf, 4194304);
+  let buf: i64 = prl_content_buf();
+  let len: i64 = cli_read(artpath, buf, prl_buf_cap());
   if len < 0 { return 0 - 1; }
-  if len >= 4194304 { return 0 - 1; }
+  if len >= prl_buf_cap() { return 0 - 1; }
   let whole: i64 = prl_env() + 219000;
   let h: i64 = reg_sha256_hex(buf, len, whole);
   let sig: i64 = prl_env() + 220000;
@@ -2574,10 +2582,10 @@ unsafe fn prl_write_sidecar(artpath: i64, name: i64, ver: i64, srccheck: i64) ->
 // wholeout = "sha256:<hex>", sigout = full-form signature or ""
 unsafe fn prl_artifact_sig_t(artpath: i64, name: i64, ver: i64, srccheck: i64, wholeout: i64, sigout: i64) -> i64 {
   let tidx: i64 = load64(reg_stats(), 27);
-  let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(artpath, buf, 4194304);
+  let buf: i64 = prl_content_buf();
+  let len: i64 = cli_read(artpath, buf, prl_buf_cap());
   if len < 0 { return 0 - 1; }
-  if len >= 4194304 { return 0 - 1; }
+  if len >= prl_buf_cap() { return 0 - 1; }
   let whole: i64 = prl_env() + 219000;
   let h: i64 = reg_sha256_hex(buf, len, whole);
   let w1: i64 = reg_cpy(wholeout, str_ptr("sha256:"));
@@ -2607,10 +2615,10 @@ unsafe fn prl_probe(idx: i64, ce: i64, srccheck: i64) -> i64 {
   let aj: i64 = reg_join(artpath, ce + 176, str_ptr("prebuilt/x86_64-linux-elf-abi1.prlib"));
   let mut native_ok: i64 = 0;
   if reg_exists(artpath) == 1 {
-    let buf: i64 = reg_base() + 786432;
-    let len: i64 = cli_read(artpath, buf, 4194304);
+    let buf: i64 = prl_content_buf();
+    let len: i64 = cli_read(artpath, buf, prl_buf_cap());
     if len > 0 {
-      if len < 4194304 {
+      if len < prl_buf_cap() {
         if prl_verify(buf, len, ce, ce + 64, srccheck) == 0 { native_ok = 1; }
       }
     }
@@ -2720,8 +2728,8 @@ unsafe fn prl_verify_pin(idx: i64, ce: i64, buf: i64, alen: i64, artpath: i64) -
   return 0;
 }
 unsafe fn prl_inspect(pth: i64) -> i64 {
-  let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(pth, buf, 4194304);
+  let buf: i64 = prl_content_buf();
+  let len: i64 = cli_read(pth, buf, prl_buf_cap());
   if len < 0 { return reg_err(str_ptr("error: cannot read .prlib file\n"), str_ptr("bhul: .prlib file pora jay na\n"), str_ptr("ভুল: .prlib ফাইল পড়া যায় না\n")); }
   let tidxbuf: i64 = prl_env() + 226500;
   let v: i64 = prl_verify_any(buf, len, 0, 0, 0, tidxbuf);
@@ -2776,10 +2784,10 @@ unsafe fn prl_probe_multi(idx: i64, ce: i64, srccheck: i64) -> i64 {
       let artpath: i64 = prl_env() + 223000;
       let aj: i64 = reg_join(artpath, ce + 176, rel);
       if reg_exists(artpath) == 1 {
-        let buf: i64 = reg_base() + 786432;
-        let len: i64 = cli_read(artpath, buf, 4194304);
+        let buf: i64 = prl_content_buf();
+        let len: i64 = cli_read(artpath, buf, prl_buf_cap());
         if len > 0 {
-          if len < 4194304 {
+          if len < prl_buf_cap() {
             if prl_verify_t(buf, len, ce, ce + 64, srccheck, tidx) == 0 {
               let whole: i64 = prl_env() + 219000;
               let h: i64 = reg_sha256_hex(buf, len, whole);
@@ -2827,10 +2835,10 @@ unsafe fn prl_copy_multi(ce: i64, dst: i64) -> i64 {
       let vj: i64 = reg_join(artpath, dst, rel);
     }
     if reg_exists(artpath) == 1 {
-      let buf: i64 = reg_base() + 786432;
-      let len: i64 = cli_read(artpath, buf, 4194304);
+      let buf: i64 = prl_content_buf();
+      let len: i64 = cli_read(artpath, buf, prl_buf_cap());
       if len > 0 {
-        if len < 4194304 {
+        if len < prl_buf_cap() {
           if prl_verify_t(buf, len, ce, ce + 64, srccheck, tidx) == 0 {
             let whole: i64 = prl_env() + 219000;
             let h: i64 = reg_sha256_hex(buf, len, whole);
@@ -2891,8 +2899,8 @@ unsafe fn prl_copy_multi(ce: i64, dst: i64) -> i64 {
 // extract <file.prlib> [out]: write OBJ section (native .o, arm64
 // asm, wasm module, windows DLL, macos dylib) for direct reuse.
 unsafe fn prl_extract_prlib(pth: i64, outpath: i64) -> i64 {
-  let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(pth, buf, 4194304);
+  let buf: i64 = prl_content_buf();
+  let len: i64 = cli_read(pth, buf, prl_buf_cap());
   if len < 0 { return reg_err(str_ptr("error: cannot read .prlib file\n"), str_ptr("bhul: .prlib file pora jay na\n"), str_ptr("ভুল: .prlib ফাইল পড়া যায় না\n")); }
   let tidxbuf: i64 = prl_env() + 226500;
   let v: i64 = prl_verify_any(buf, len, 0, 0, 0, tidxbuf);
@@ -2962,12 +2970,12 @@ unsafe fn prl_select(ce: i64) -> i64 {
       if reg_exists(artpath) == 0 { reason = 7; }
     }
   }
-  let buf: i64 = base + 786432;
+  let buf: i64 = prl_content_buf();
   let mut alen: i64 = 0;
   if reason == 0 {
-    alen = cli_read(artpath, buf, 4194304);
+    alen = cli_read(artpath, buf, prl_buf_cap());
     if alen < 0 { reason = 1; }
-    if alen >= 4194304 { reason = 1; }
+    if alen >= prl_buf_cap() { reason = 1; }
   }
   if reason == 0 {
     let mut srccheck: i64 = ce + 96;
@@ -3274,11 +3282,11 @@ unsafe fn prl_publish_local_target(dest: i64, name: i64, ver: i64, srccheck: i64
   let ppath: i64 = prl_env() + 223000;
   let pj: i64 = reg_join(ppath, dest, rel);
   if reg_exists(ppath) == 1 {
-    let buf: i64 = reg_base() + 786432;
-    let len: i64 = cli_read(ppath, buf, 4194304);
-    if len <= 0 { return 0 - 1; }
-    if len >= 4194304 { return 0 - 1; }
-    if prl_verify_t(buf, len, name, ver, srccheck, tidx) != 0 { return 0 - 1; }
+    let buf: i64 = prl_content_buf();
+    let len: i64 = cli_read(ppath, buf, prl_buf_cap());
+    if len <= 0 { return prl_reason(43); }
+    if len >= prl_buf_cap() { return prl_reason(43); }
+    if prl_verify_t(buf, len, name, ver, srccheck, tidx) != 0 { return prl_reason(43); }
     let sidecar: i64 = prl_env() + 224000;
     if prl_read_sidecar(ppath, sidecar) == 1 { return 0; }
     if signing == 0 { return 0; }
@@ -3336,6 +3344,7 @@ unsafe fn prl_build_http_temps(name: i64, ver: i64, srccheck: i64) -> i64 {
 unsafe fn reg_publish(flag: i64) -> i64 {
   let base: i64 = reg_base();
   store64(reg_stats(), 1, 0);
+  store64(reg_stats(), 40, 0);
   let out: i64 = base + 5574656 + 45888;
   let pr: i64 = reg_parse_manifest(str_ptr("pirbaba.toml"), out, 0);
   if pr != 1 { return reg_err(str_ptr("error: pirbaba.toml not found\n"), str_ptr("bhul: pirbaba.toml paoa jayni\n"), str_ptr("ভুল: pirbaba.toml পাওয়া যায়নি\n")); }
@@ -3449,7 +3458,17 @@ unsafe fn reg_publish(flag: i64) -> i64 {
         ltidx = ltidx + 1;
       }
       if hardfail == 1 {
-        return reg_err(str_ptr("error: prebuilt publish failed (corrupt existing artifact or write failure)\n"), str_ptr("bhul: age-toiri prokash byartho (noshto artifact ba lekha jay ni)\n"), str_ptr("ভুল: আগে-তৈরি প্রকাশ ব্যর্থ (নষ্ট আর্টিফ্যাক্ট বা লেখা যায়নি)\n"));
+        // CL51: name the real first-failure reason; a retry after
+        // a size-cap failure used to claim "corrupt existing
+        // artifact" when no artifact existed at all.
+        let e1: i64 = reg_eprint(cli_msg(reg_lang(), str_ptr("error: prebuilt publish failed (reason "), str_ptr("bhul: age-toiri prokash byartho (karon "), str_ptr("ভুল: আগে-তৈরি প্রকাশ ব্যর্থ (কারণ ")));
+        let rbuf: i64 = prl_env() + 207000;
+        let rn: i64 = reg_itoa(load64(reg_stats(), 40), rbuf);
+        let e2: i64 = reg_eprint(rbuf);
+        let e2b: i64 = reg_eprint(str_ptr(": "));
+        let e2c: i64 = reg_eprint(prl_reason_text(load64(reg_stats(), 40)));
+        let e3: i64 = reg_eprint(str_ptr(")\n"));
+        return 1;
       }
       if changed > 0 { return 0; }
     }

@@ -15,6 +15,8 @@
 // chosen 8600000 (64x1024, sig at +440), reqs 5103616 (256x256), filelist 5169152
 // (1024x256), xor_tab 5431296, and_tab 5496832, sha 5562368,
 // misc 5566464, stats 5570560 (qwords), env 5574656.
+decl unsafe fn prl_content_buf() -> i64;
+decl unsafe fn prl_buf_cap() -> i64;
 unsafe fn reg_base() -> i64 {
   let cell: i64 = runtime_cell(15);
   let cur: i64 = load64(cell, 0);
@@ -178,10 +180,10 @@ unsafe fn reg_write_file(path: i64, buf: i64, len: i64) -> i64 {
   return 0;
 }
 unsafe fn reg_copy_file(src: i64, dst: i64) -> i64 {
-  let buf: i64 = reg_base() + 786432;
-  let len: i64 = cli_read(src, buf, 4194304);
+  let buf: i64 = prl_content_buf();
+  let len: i64 = cli_read(src, buf, prl_buf_cap());
   if len < 0 { return 0 - 1; }
-  if len >= 4194304 { return 0 - 1; }
+  if len >= prl_buf_cap() { return 0 - 1; }
   return reg_write_file(dst, buf, len);
 }
 // ---- sha256 (byte-table xor/and, arithmetic rotr) ----
@@ -601,10 +603,10 @@ unsafe fn reg_tree_checksum(root: i64, out: i64) -> i64 {
     let u2: i64 = reg_sha_update(ctx, str_ptr("\n"), 1);
     let path: i64 = base + 5046272 + 4096;
     let j: i64 = reg_join(path, root, rel);
-    let buf: i64 = base + 786432;
-    let len: i64 = cli_read(path, buf, 4194304);
+    let buf: i64 = prl_content_buf();
+    let len: i64 = cli_read(path, buf, prl_buf_cap());
     if len < 0 { return reg_tree_err(6, path); }
-    if len >= 4194304 { return reg_tree_err(7, path); }
+    if len >= prl_buf_cap() { return reg_tree_err(7, path); }
     let u3: i64 = reg_sha_update(ctx, buf, len);
     let u4: i64 = reg_sha_update(ctx, str_ptr("\n"), 1);
     i = i + 1;
@@ -1840,13 +1842,13 @@ unsafe fn reg_https_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyl
       return 0 - 1;
     }
   }
-  let resp: i64 = base + 786432;
+  let resp: i64 = prl_content_buf();
   let mut total: i64 = 0;
   let mut go: i64 = 1;
   while go == 1 {
-    if total >= 4194303 { go = 0; }
+    if total >= prl_buf_cap() - 1 { go = 0; }
     if go == 1 {
-      let n: i64 = tls_core_recv(ctx, fd, resp + total, 4194303 - total);
+      let n: i64 = tls_core_recv(ctx, fd, resp + total, prl_buf_cap() - 1 - total);
       if n <= 0 { go = 0; }
       if n > 0 { total = total + n; }
     }
@@ -1928,14 +1930,14 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
     if n2 <= 0 { let c2: i64 = syscall(3, fd, 0, 0); return 0 - 1; }
     sent = sent + n2;
   }
-  let resp: i64 = base + 786432;
+  let resp: i64 = prl_content_buf();
   let mut total: i64 = 0;
   let mut go: i64 = 1;
   while go == 1 {
-    if total >= 4194303 { go = 0; }
+    if total >= prl_buf_cap() - 1 { go = 0; }
     if go == 1 {
-      let mut got: i64 = syscall(0, fd, resp + total, 4194303 - total);
-      while got == 0 - 4 { got = syscall(0, fd, resp + total, 4194303 - total); }
+      let mut got: i64 = syscall(0, fd, resp + total, prl_buf_cap() - 1 - total);
+      while got == 0 - 4 { got = syscall(0, fd, resp + total, prl_buf_cap() - 1 - total); }
       if got <= 0 { go = 0; }
       if got > 0 { total = total + got; }
     }
@@ -1945,7 +1947,7 @@ unsafe fn reg_http_req(method: i64, regpath: i64, suffix: i64, body: i64, bodyle
 }
 unsafe fn reg_parse_response(total: i64) -> i64 {
   let base: i64 = reg_base();
-  let resp: i64 = base + 786432;
+  let resp: i64 = prl_content_buf();
   if total < 12 { return 0 - 1; }
   if reg_starts(resp, str_ptr("HTTP/")) == 0 { return 0 - 1; }
   let status: i64 = (load8(resp, 9) - 48) * 100 + (load8(resp, 10) - 48) * 10 + load8(resp, 11) - 48;
@@ -2003,7 +2005,7 @@ unsafe fn reg_parse_response(total: i64) -> i64 {
   return status;
 }
 unsafe fn reg_http_body() -> i64 {
-  return reg_base() + 786432 + load64(reg_stats(), 4);
+  return prl_content_buf() + load64(reg_stats(), 4);
 }
 unsafe fn reg_suffix_pkg(name: i64, ver: i64, tail: i64) -> i64 {
   let suffix: i64 = reg_base() + 5574656 + 48640;
@@ -2705,10 +2707,10 @@ unsafe fn reg_http_download(regpath: i64, name: i64, ver: i64, dst: i64) -> i64 
       if reg_exists(artpath2) == 1 { return 0 - 1; }
     }
     if cli_len(pe) > 0 {
-      let abuf: i64 = base + 786432;
-      let alen2: i64 = cli_read(artpath2, abuf, 4194304);
+      let abuf: i64 = prl_content_buf();
+      let alen2: i64 = cli_read(artpath2, abuf, prl_buf_cap());
       if alen2 < 0 { return 0 - 1; }
-      if alen2 >= 4194304 { return 0 - 1; }
+      if alen2 >= prl_buf_cap() { return 0 - 1; }
       let whole3: i64 = base + 5566464 + 512;
       let wh3: i64 = reg_sha256_hex(abuf, alen2, whole3);
       let want3: i64 = base + 5566464 + 640;
@@ -2836,10 +2838,10 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
         if cli_len(ne3) > 0 {
           let tpath: i64 = base + 5574656 + 53400;
           let tp: i64 = reg_prl_temp_path(tidx, tpath);
-          let pbuf2: i64 = base + 786432;
-          let plen3: i64 = cli_read(tpath, pbuf2, 4194304);
+          let pbuf2: i64 = prl_content_buf();
+          let plen3: i64 = cli_read(tpath, pbuf2, prl_buf_cap());
           if plen3 < 0 { return 0 - 1; }
-          if plen3 >= 4194304 { return 0 - 1; }
+          if plen3 >= prl_buf_cap() { return 0 - 1; }
           let rel2: i64 = base + 5574656 + 53600;
           let rp2: i64 = prl_target_relpath(tidx, rel2);
           let suffix7: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
@@ -2922,10 +2924,10 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
     let rc: i64 = reg_cpy(relcopy, rel);
     let path: i64 = base + 5574656 + 51600;
     let pj: i64 = reg_join(path, str_ptr("."), relcopy);
-    let buf: i64 = base + 786432;
-    let len: i64 = cli_read(path, buf, 4194304);
+    let buf: i64 = prl_content_buf();
+    let len: i64 = cli_read(path, buf, prl_buf_cap());
     if len < 0 { return 0 - 1; }
-    if len >= 4194304 { return 0 - 1; }
+    if len >= prl_buf_cap() { return 0 - 1; }
     let suffix3: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));
     let sc: i64 = reg_cat(suffix3, relcopy);
     let st3: i64 = reg_http_req(str_ptr("PUT"), regpath, suffix3, buf, len);
@@ -2941,10 +2943,10 @@ unsafe fn reg_http_publish(regpath: i64, name: i64, ver: i64, checksumhex: i64, 
       if cli_len(ue) > 0 {
         let tpath2: i64 = base + 5574656 + 53400;
         let tp2: i64 = reg_prl_temp_path(utidx, tpath2);
-        let pbuf: i64 = base + 786432;
-        let plen2: i64 = cli_read(tpath2, pbuf, 4194304);
+        let pbuf: i64 = prl_content_buf();
+        let plen2: i64 = cli_read(tpath2, pbuf, prl_buf_cap());
         if plen2 < 0 { return 0 - 1; }
-        if plen2 >= 4194304 { return 0 - 1; }
+        if plen2 >= prl_buf_cap() { return 0 - 1; }
         let rel3: i64 = base + 5574656 + 53600;
         let rp3: i64 = prl_target_relpath(utidx, rel3);
         let suffix5: i64 = reg_suffix_pkg(name, ver, str_ptr("/files/"));

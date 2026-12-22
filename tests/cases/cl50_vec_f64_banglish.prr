@@ -1,0 +1,44 @@
+// CL50: vektor<doshomik64> dhokao value diye ar dhar diye;
+// &doshomik64 / &bodlano doshomik64 theke generic T inference
+// (age std/vec.prr:354 type mismatch dito, value truncat hoto).
+byabohar std;
+onirapod kaj cl50_shunno<T>(x: &bodlano T) -> songkhya { lekho64(dhar_thikana(x), 0, 0); ferot 0; }
+kaj cl50_id_dhar<T>(x: &T) -> songkhya { ferot 1; }
+kaj mul() -> songkhya {
+  dhoro bodlano v: vektor<doshomik64> = vektor_notun::<doshomik64>();
+  dhoro p1: songkhya = vektor_dhokao(&bodlano v, 1.5);
+  dhoro p2: songkhya = vektor_dhokao(&bodlano v, 2.5);
+  jodi vektor_at(&v, 0) != 1.5 { ferot 1; }
+  jodi vektor_at(&v, 1) != 2.5 { ferot 2; }
+  jodi vektor_boshao(&bodlano v, 0, 3.5) == mittha { ferot 3; }
+  milao vektor_nao(&v, 0) {
+    kichu(x) => { jodi x != 3.5 { ferot 4; } },
+    nei => { ferot 5; }
+  }
+  dhoro bodlano y: doshomik64 = 4.5;
+  dhoro p3: songkhya = vektor_dhokao_dhar(&bodlano v, &bodlano y);
+  jodi y != 0.0 { ferot 6; }
+  jodi vektor_at(&v, 2) != 4.5 { ferot 7; }
+  dhoro bodlano dst: doshomik64 = 0.0;
+  jodi vektor_nao_dhar(&bodlano v, 2, &bodlano dst) == mittha { ferot 8; }
+  jodi dst != 4.5 { ferot 9; }
+  dhoro bodlano z: doshomik64 = 5.5;
+  jodi vektor_boshao_dhar(&bodlano v, 2, &bodlano z) == mittha { ferot 10; }
+  jodi z != 0.0 { ferot 11; }
+  dhoro bodlano dst2: doshomik64 = 0.0;
+  jodi vektor_tolo_dhar(&bodlano v, &bodlano dst2) == mittha { ferot 12; }
+  jodi dst2 != 5.5 { ferot 13; }
+  milao vektor_tolo(&bodlano v) {
+    kichu(x) => { jodi x != 2.5 { ferot 14; } },
+    nei => { ferot 15; }
+  }
+  dhoro bodlano w: doshomik64 = 9.5;
+  onirapod { dhoro q: songkhya = cl50_shunno(&bodlano w); }
+  jodi w != 0.0 { ferot 16; }
+  dhoro r: doshomik64 = 1.25;
+  jodi cl50_id_dhar(&r) != 1 { ferot 17; }
+  dhoro bodlano b: bul = sotto;
+  onirapod { dhoro q2: songkhya = cl50_shunno(&bodlano b); }
+  jodi b != mittha { ferot 18; }
+  ferot 42;
+}
