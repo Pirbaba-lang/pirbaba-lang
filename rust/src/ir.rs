@@ -3323,8 +3323,18 @@ impl<'m> Exec<'m> {
                 .module
                 .function(&mangled)
                 .ok_or_else(|| format!("unknown function `{mangled}`"))?;
+            // Dyn / reference receiver: the place cell holds a
+            // reference to the concrete receiver cell; pass that
+            // inner cell so `self.field` aliases the concrete value.
+            let recv_place = match &recv_place {
+                IrValue::Ref(cell) => match &*cell.borrow() {
+                    IrValue::Ref(inner) => IrValue::Ref(inner.clone()),
+                    _ => recv_place.clone(),
+                },
+                _ => recv_place.clone(),
+            };
             let receiver_arg = match func.receiver {
-                ReceiverKind::Ref => Some(recv_place),
+                ReceiverKind::Ref => Some(recv_place.clone()),
                 ReceiverKind::Value => Some(deref(&recv_place)),
                 ReceiverKind::None => None,
             };

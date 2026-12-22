@@ -4644,6 +4644,11 @@ static PrValue pr_global_ref(int64_t idx, const char *name) {
 static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs) {
     const char *type_name = pr_type_name(recv);
+    /* Dyn / reference receiver: place cell holds a reference to
+       the concrete receiver cell; pass the inner cell. */
+    while (recv_place.tag == PR_REF && recv_place.u.ref->v.tag == PR_REF) {
+        recv_place = recv_place.u.ref->v;
+    }
     int pass;
     int64_t i;
     for (pass = 0; pass < 2; pass++) {
