@@ -2733,10 +2733,28 @@ impl<'a> Interp<'a> {
                 }
                 Ok(option_value(None))
             }
-            _ => Err(format!(
-                "no method `{name}` on `{type_name}` (std is free functions; \
-                 see docs/STD_FIDELITY.md)"
-            )),
+            _ => {
+                // Fn-typed field call `v.f(args)` (fn_slice case):
+                // no method `f`, but the struct field holds a
+                // function value.
+                let field_value = match deref(&recv_v) {
+                    Value::Struct(_, fields) => fields
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, c)| c.borrow().clone()),
+                    _ => None,
+                };
+                match field_value {
+                    Some(v @ (Value::FnRef(_) | Value::Closure { .. })) => {
+                        let vs = self.eval_args(args)?;
+                        self.call_value_values(v, vs)
+                    }
+                    _ => Err(format!(
+                        "no method `{name}` on `{type_name}` (std is free functions; \
+                         see docs/STD_FIDELITY.md)"
+                    )),
+                }
+            }
         }
     }
 

@@ -142,6 +142,11 @@ pub struct Program {
     pub traits: Vec<TraitDecl>,
     pub impls: Vec<ImplDecl>,
     pub consts: Vec<(String, Type, Expr)>,
+    /// Names declared `static mut` (subset of `consts`): mutable
+    /// globals, assignable/readable only inside `unsafe`
+    /// (LANGUAGE.md section 8b). Plain `const`/`static` names are
+    /// immutable and are not listed here.
+    pub statics_mut: Vec<String>,
     pub aliases: Vec<(String, Type)>,
     pub uses: Vec<UseDecl>,
     pub macros: Vec<String>,

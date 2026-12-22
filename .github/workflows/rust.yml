@@ -57,14 +57,14 @@ jobs:
         run: cargo test
       - name: Build release
         run: cargo build --release
-      - name: Download released Pirbaba 0.12.0 (pinned, checksum-verified oracle)
+      - name: Download released Pirbaba 0.13.1 (pinned, checksum-verified oracle)
         run: |
           mkdir -p /tmp/pirbaba-dist
           cd /tmp/pirbaba-dist
-          curl -fsSL -O https://github.com/Pirbaba-lang/pirbaba-lang/releases/download/v0.12.0/pirbaba-0.12.0-linux-x86_64.tar.gz
-          curl -fsSL -O https://github.com/Pirbaba-lang/pirbaba-lang/releases/download/v0.12.0/SHA256SUMS
-          grep pirbaba-0.12.0-linux-x86_64.tar.gz SHA256SUMS | sha256sum -c -
-          tar xzf pirbaba-0.12.0-linux-x86_64.tar.gz
+          curl -fsSL -O https://github.com/Pirbaba-lang/pirbaba-lang/releases/download/v0.13.1/pirbaba-0.13.1-linux-x86_64.tar.gz
+          curl -fsSL -O https://github.com/Pirbaba-lang/pirbaba-lang/releases/download/v0.13.1/SHA256SUMS
+          grep pirbaba-0.13.1-linux-x86_64.tar.gz SHA256SUMS | sha256sum -c -
+          tar xzf pirbaba-0.13.1-linux-x86_64.tar.gz
           PIRBABA_BIN=$(find "$PWD" -name pirbaba -type f | head -n 1)
           echo "PIRBABA_BIN=$PIRBABA_BIN" >> "$GITHUB_ENV"
           "$PIRBABA_BIN" version
@@ -89,9 +89,9 @@ jobs:
           test "$fail" -eq 0
       - name: Parser fuzz 5000
         run: ./target/release/pirbaba parse-fuzz --seed 20261222 --count 5000 --corpus corpus
-      - name: Differential corpus vs released Pirbaba 0.12.0
+      - name: Differential corpus vs released Pirbaba 0.13.1
         run: ./target/release/pirbaba compare corpus --pirbaba "$PIRBABA_BIN"
-      - name: Differential fuzz vs 0.12.0 (report-only)
+      - name: Differential fuzz vs 0.13.1 (report-only)
         run: |
           ./target/release/pirbaba fuzz --seed "${{ inputs.fuzz-seed || '20261222' }}" \
             --count "${{ inputs.fuzz-count || '300' }}" --pirbaba "$PIRBABA_BIN" --out fuzz-out

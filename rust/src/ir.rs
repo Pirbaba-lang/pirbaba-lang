@@ -4535,9 +4535,24 @@ impl<'m> Exec<'m> {
                 }
                 Ok(ir_option(found))
             }
-            _ => Err(format!(
-                "no method `{name}` on `{type_name}` (Phase 1 subset)"
-            )),
+            _ => {
+                // Fn-typed field call `v.f(args)` (fn_slice case).
+                let field_value = match deref(&recv) {
+                    IrValue::Struct(_, fields) => fields
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, c)| c.borrow().clone()),
+                    _ => None,
+                };
+                match field_value {
+                    Some(v @ (IrValue::FnRef(_) | IrValue::Closure { .. })) => {
+                        self.call_value_values(v, args)
+                    }
+                    _ => Err(format!(
+                        "no method `{name}` on `{type_name}` (Phase 1 subset)"
+                    )),
+                }
+            }
         }
     }
 
