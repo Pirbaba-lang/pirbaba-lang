@@ -3927,6 +3927,10 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
   }
   if patched == 0 {
+  // R34 hardening: a flush mid-function leaves the 1MiB frame
+  // placeholder unpatched; never ship it silently (worker-thread
+  // stack overflow segfault). Fail as program-too-large instead.
+  if load64(g, 48) != load64(g, 49) { die_kind(g, 22); }
   if load64(g, 48) == load64(g, 49) {
   if load64(g, 4) > load64(g, 17) {
     let mut i: i64 = load64(g, 16);
