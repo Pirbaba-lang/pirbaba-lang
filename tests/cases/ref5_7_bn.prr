@@ -1,0 +1,12 @@
+// REF-6/REF-7 (BN)
+ব্যবহার std;
+তালিকা Colour { Red, Green, Blue }
+কাজ মূল() -> সংখ্যা {
+  যদি unicode_version() != "15.0.0" { ফেরত ১; }
+  ধরো a: Colour = Colour::Green;
+  ধরো b: Colour = Colour::Blue;
+  ধরো x: সংখ্যা = মেলাও a { Colour::Green => ৪০, _ => ১ };
+  ধরো y: সংখ্যা = মেলাও b { Colour::Blue => ২, _ => ০ };
+  যদি x + y != ৪২ { ফেরত ৩; }
+  ফেরত ৪২;
+}

@@ -915,6 +915,7 @@ pc_loop:
 4:  mov %rcx,-48(%rbp); mov %rdx,-56(%rbp)
     cmpq $38,-96(%rbp); jb pc_no_lang; cmpq $48,-96(%rbp); jbe pc_lang
 pc_no_lang:
+    cmpq $8,-96(%rbp); je pc_str
     cmpq $36,-96(%rbp); je pc_ptr
     cmpq $37,-96(%rbp); je pc_ptr
     cmpq $28,-96(%rbp); je 403f
@@ -988,6 +989,41 @@ pc_lang_emit:
     pop %rax; mov %rax,fdest_done(%rip)
     pop %rax; mov %rax,fdest(%rip)
     movq $2,expr_type(%rip); movq $2,-96(%rbp); movq $0,expr_aux(%rip)
+    movq $0,-32(%rbp); call clear_const
+    movq $0,-88(%rbp); movq $0,-80(%rbp)
+    jmp pc_loop
+pc_str: # REF-6 &str == / != contents
+    cmpq $61,-48(%rbp); je pc_str_go; cmpq $33,-48(%rbp); jne die_type
+pc_str_go: lea s_push(%rip),%rsi; call emits
+    lea s_push_rdx(%rip),%rsi; call emits
+    addq $2,pos(%rip)
+    call parse_bitor
+    cmpq $8,expr_type(%rip); jne die_type
+    incq labelctr(%rip); mov labelctr(%rip),%rax; mov %rax,-152(%rbp)
+    lea s_pop_rcx(%rip),%rsi; call emits
+    lea s_pop_rsi(%rip),%rsi; call emits
+    lea s_strcmp1(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrneq(%rip),%rsi; call emitlabel
+    lea s_strcmp2(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrlp(%rip),%rsi; call emitlabel
+    lea s_strcmp3(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstreq(%rip),%rsi; call emitlabel
+    lea s_strcmp4(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrneq(%rip),%rsi; call emitlabel
+    lea s_strcmp5(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrlp(%rip),%rsi; call emitlabel
+    lea s_nl(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstreq(%rip),%rsi; call emitlabel
+    lea s_strcmp6(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrend(%rip),%rsi; call emitlabel
+    lea s_nl(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrneq(%rip),%rsi; call emitlabel
+    lea s_strcmp7(%rip),%rsi; call emits
+    mov -152(%rbp),%rax; lea s_Lstrend(%rip),%rsi; call emitlabel
+    lea s_colon_nl2(%rip),%rsi; call emits
+    cmpq $33,-48(%rbp); jne pc_str_done
+    lea s_xor1(%rip),%rsi; call emits
+pc_str_done: movq $2,expr_type(%rip); movq $2,-96(%rbp); movq $0,expr_aux(%rip)
     movq $0,-32(%rbp); call clear_const
     movq $0,-88(%rbp); movq $0,-80(%rbp)
     jmp pc_loop
@@ -2398,6 +2434,7 @@ pa_shadow:
 pa_shadowed:
     mov $0,%rax; jmp 31f
 pa_noshadow:
+    cmp $15,%rax; je atom_match
     cmp $7,%rax; je atom_true; cmp $8,%rax; je atom_false
     cmp $18,%rax; je ctor_some; cmp $19,%rax; je ctor_none
     cmp $21,%rax; je ctor_ok; cmp $22,%rax; je ctor_err
@@ -3060,6 +3097,8 @@ parse_string:
     lea s_rdx_nl(%rip),%rsi; call emits
     movq $8,expr_type(%rip); movq $0,expr_aux(%rip); call clear_const
     mov %rbx,expr_lo(%rip); mov %rbx,expr_hi(%rip); movq $3,expr_flags(%rip); ret
+atom_match: pop %rdx; pop %rax; add %rdx,pos(%rip)
+    movq $1,match_value_mode(%rip); jmp do_match
 atom_true: pop %rdx; pop %rax; add %rdx,pos(%rip); lea s_one(%rip),%rsi; call emits
     movq $2,expr_type(%rip); mov $1,%rax; jmp set_const
 atom_false: pop %rdx; pop %rax; add %rdx,pos(%rip); lea s_zero(%rip),%rsi; call emits

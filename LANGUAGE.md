@@ -344,6 +344,15 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
 - Enums: variants with optional single payload (at most 32,
  CL26); `match` is exhaustive
  (duplicate/unknown/wrong variant = compile error), wildcard `_`.
+ Match as a value expression (REF-7, both compilers):
+ `let x: i64 = match a { Colour::Green => 40, _ => 1 };` —
+ expression arms (comma optional), all arms the same scalar
+ type (i64/bool/f64); block arms remain statement-match only.
+ Enum/Option/Result by-value parameters are NOT yet supported
+ (CL5 by-value composite design gate; pass `&Colour` or match
+ in the caller) — a reference accepting them over-accepts.
+ `&str == &str` / `!=` compare contents (REF-6, both
+ compilers); ordering comparisons on `&str` are not supported.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
  return-type checking.
 - Generics: `fn id<T>(x: T) -> T`, generic struct/enum

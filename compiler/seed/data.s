@@ -542,6 +542,16 @@ s_logic_and: .asciz " and $1,%rax\n test %rax,%rax\n je "
 s_logic_or: .asciz " and $1,%rax\n test %rax,%rax\n jne "
 s_and1_nl: .asciz " and $1,%rax\n"
 s_Llogic: .asciz ".Llogic"
+s_Lstrneq: .asciz ".Lstrneq"; s_Lstrlp: .asciz ".Lstrlp"; s_Lstreq: .asciz ".Lstreq"; s_Lstrend: .asciz ".Lstrend"
+s_strcmp1: .asciz " cmp %rdx,%rcx\n jne "
+s_strcmp2: .asciz "\n xor %r8,%r8\n"
+s_strcmp3: .asciz ":\n cmp %rdx,%r8\n jae "
+s_strcmp4: .asciz "\n movzbq (%rsi,%r8),%r9\n movzbq (%rax,%r8),%r10\n cmp %r10,%r9\n jne "
+s_strcmp5: .asciz "\n inc %r8\n jmp "
+s_strcmp6: .asciz ":\n mov $1,%rax\n jmp "
+s_strcmp7: .asciz ":\n xor %eax,%eax\n"
+s_colon_nl2: .asciz ":\n"
+s_xor1: .asciz " xor $1,%rax\n"
 s_jle: .asciz " jle "; s_jg: .asciz " jg "; s_jge: .asciz " jge "
 s_neg: .asciz " neg %rax\n jo .Ltrap101\n"
 s_neg_nojo: .asciz " neg %rax\n"
@@ -1533,7 +1543,7 @@ lang_lit: .quad 0; lang_litval: .quad 0
 lang_syn_cat: .quad 0; lang_syn_n: .quad 0; lang_syn_ek: .quad 0; lang_syn_ea: .quad 0
 lang_syn_t: .skip 64; lang_syn_a: .skip 64; var_elem: .skip 8000; var_elem_aux: .skip 8000
 inline_param_pending: .quad 0; dead_let_cur: .quad 0
-expr_type: .quad 0; new_type: .quad 0; new_mut: .quad 0; new_arrlen: .quad 0
+expr_type: .quad 0; match_value_mode: .quad 0; new_type: .quad 0; new_mut: .quad 0; new_arrlen: .quad 0
 nextslot: .quad 0; maxslot: .quad 0; regcount: .quad 0; maxregcount: .quad 0; force_frame: .quad 0
 borrowed_bitmap: .quad 0; lastvar: .quad 0; parsed_arrlen: .quad 0
 # float xmm state: f64 vars xmm8-15 (slot 5000-5007), dest-directed exprs

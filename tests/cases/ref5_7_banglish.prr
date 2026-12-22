@@ -1,0 +1,12 @@
+// REF-6/REF-7 (Banglish)
+byabohar std;
+talika Colour { Red, Green, Blue }
+kaj mul() -> songkhya {
+  jodi unicode_version() != "15.0.0" { ferot 1; }
+  dhoro a: Colour = Colour::Green;
+  dhoro b: Colour = Colour::Blue;
+  dhoro x: songkhya = milao a { Colour::Green => 40, _ => 1 };
+  dhoro y: songkhya = milao b { Colour::Blue => 2, _ => 0 };
+  jodi x + y != 42 { ferot 3; }
+  ferot 42;
+}

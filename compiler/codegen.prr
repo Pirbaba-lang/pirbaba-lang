@@ -5361,7 +5361,13 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
             if ltype != 30 {
               if ltype != 43 {
                 if ltype != 44 {
-                  if lang_is_scalar(ltype) == 0 { die_kind(g, 1); }
+                  // REF-6: &str == / != compare contents
+                  if ltype != 8 {
+                    if lang_is_scalar(ltype) == 0 { die_kind(g, 1); }
+                  }
+                  if ltype == 8 {
+                    if c != 61 { if c != 33 { die_kind(g, 1); } }
+                  }
                 }
               }
             }
@@ -5432,6 +5438,44 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
           }
         }
         store64(g, 0, load64(g, 0) + oplen);
+        if prec == 1 {
+          if ltype == 8 {
+            // REF-6: &str == / != : length + byte contents.
+            es(g, str_ptr(" push %rax\n push %rdx\n"));
+            parse_expr(g, prec + 1);
+            if load64(g, 63) != 8 { die_kind(g, 1); }
+            store64(g, 6, load64(g, 6) + 1);
+            let sid: i64 = load64(g, 6);
+            es(g, str_ptr(" pop %rcx\n pop %rsi\n cmp %rdx,%rcx\n jne .Lstrneq"));
+            en(g, sid);
+            es(g, str_ptr("\n xor %r8,%r8\n.Lstrlp"));
+            en(g, sid);
+            es(g, str_ptr(":\n cmp %rdx,%r8\n jae .Lstreq"));
+            en(g, sid);
+            es(g, str_ptr("\n movzbq (%rsi,%r8),%r9\n movzbq (%rax,%r8),%r10\n cmp %r10,%r9\n jne .Lstrneq"));
+            en(g, sid);
+            es(g, str_ptr("\n inc %r8\n jmp .Lstrlp"));
+            en(g, sid);
+            es(g, str_ptr("\n.Lstreq"));
+            en(g, sid);
+            es(g, str_ptr(":\n mov $1,%rax\n jmp .Lstrend"));
+            en(g, sid);
+            es(g, str_ptr("\n.Lstrneq"));
+            en(g, sid);
+            es(g, str_ptr(":\n xor %eax,%eax\n.Lstrend"));
+            en(g, sid);
+            es(g, str_ptr(":\n"));
+            if c == 33 { es(g, str_ptr(" xor $1,%rax\n")); }
+            ltype = 2;
+            laux = 0;
+            store64(g, 63, 2);
+            store64(g, 140, 0);
+            store64(g, 66, 0 - 1);
+            store64(g, 143, 0);
+            iv_expr_range(g, 0, 1, 3);
+            continue;
+          }
+        }
         let llo: i64 = load64(g, 79);
         let lhi: i64 = load64(g, 80);
         let lf: i64 = load64(g, 81);
@@ -6096,6 +6140,9 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
   if ltype == 44 { store64(g, 0, save); return 0; }
   if load64(g, 63) == 43 { store64(g, 0, save); return 0; }
   if load64(g, 63) == 44 { store64(g, 0, save); return 0; }
+  // REF-6: &str == / != goes through generic expr path
+  if ltype == 8 { store64(g, 0, save); return 0; }
+  if load64(g, 63) == 8 { store64(g, 0, save); return 0; }
   if ltype > 2 {
     if lang_is_int(ltype) == 0 {
       if ltype != 54 { die_kind(g, 1); }
@@ -6279,6 +6326,9 @@ unsafe fn parse_cond_jump(g: i64, id: i64, iswhile: i64) -> i64 {
 
 unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
   let save: i64 = load64(g, 0);
+  skip(g);
+  if peek(g) == 34 { store64(g, 0, save); return 0; }
+  store64(g, 0, save);
   let mut p: i64 = save;
   let mut depth: i64 = 0;
   let mut op: i64 = 0;
@@ -6363,6 +6413,9 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
   if oppos == save { return 0; }
   let srclen: i64 = load64(g, 1);
   store64(g, 0, oppos + oplen);
+  skip(g);
+  if peek(g) == 34 { store64(g, 0, save); return 0; }
+  store64(g, 0, oppos + oplen);
   let mut rkind: i64 = try_simple(g, 1);
   if rkind == 1 { if imm32_ok(load64(g, 13)) == 0 { rkind = 0; } }
   if rkind == 4 { if imm32_ok(load64(g, 13)) == 0 { rkind = 0; } }
@@ -6372,6 +6425,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
   let rln: i64 = load64(g, 15);
   if rtype == 43 { store64(g, 0, save); return 0; }
   if rtype == 44 { store64(g, 0, save); return 0; }
+  if rtype == 8 { store64(g, 0, save); return 0; }
   if rkind > 0 {
     if peek(g) != 123 { rkind = 0; }
   }
@@ -6385,6 +6439,7 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
     if liidx >= 0 {
       if var_meta(g, liidx, 0) == 43 { store64(g, 0, save); store64(g, 1, srclen); return 0; }
       if var_meta(g, liidx, 0) == 44 { store64(g, 0, save); store64(g, 1, srclen); return 0; }
+      if var_meta(g, liidx, 0) == 8 { store64(g, 0, save); store64(g, 1, srclen); return 0; }
     }
   }
   store64(g, 0, save);
@@ -6742,6 +6797,16 @@ unsafe fn match_guard_end(g: i64) -> i64 {
   return 0;
 }
 unsafe fn parse_match(g: i64) -> i64 {
+  let mut mvmode: i64 = load64(g, 519); if mvmode != 1 { mvmode = 0; }
+  store64(g, 519, 0);
+  let mut mvslot: i64 = 0;
+  let mut mvtype: i64 = 0;
+  if mvmode == 1 {
+    mvslot = load64(g, 8);
+    store64(g, 8, mvslot + 1);
+    if load64(g, 8) > load64(g, 19) { store64(g, 19, load64(g, 8)); }
+    store64(g, 47, 1);
+  }
   skip(g);
   let moff: i64 = load64(g, 0);
   let mln: i64 = ident_len(g);
@@ -7070,7 +7135,21 @@ unsafe fn parse_match(g: i64) -> i64 {
         store64(g, 498, 1);
       }
     }
-    parse_block(g);
+    if mvmode == 1 {
+      if peek(g) != 123 {
+        parse_expr(g, 0 - 2);
+        if load64(g, 63) > 2 {
+          if load64(g, 63) != 30 { die_kind(g, 1); }
+        }
+        if mvtype == 0 { mvtype = load64(g, 63); }
+        if load64(g, 63) != mvtype { die_kind(g, 1); }
+        es(g, str_ptr(" mov %rax,"));
+        emit_slot(g, mvslot);
+        ec(g, 10);
+      }
+      if peek(g) == 123 { parse_block(g); }
+    }
+    if mvmode == 0 { parse_block(g); }
     cfg_release_range(g, savev, load64(g, 7));
     cfg_match_arm_end(g);
     if bln > 0 {
@@ -7097,6 +7176,16 @@ unsafe fn parse_match(g: i64) -> i64 {
   es(g, str_ptr(".Lend"));
   en(g, id);
   es(g, str_ptr(":\n"));
+  if mvmode == 1 {
+    if mvtype == 0 { die_kind(g, 1); }
+    es(g, str_ptr(" mov "));
+    emit_slot(g, mvslot);
+    es(g, str_ptr(",%rax\n"));
+    store64(g, 63, mvtype);
+    store64(g, 140, 0);
+    store64(g, 66, 0 - 1);
+    iv_expr_invalid(g);
+  }
   return 0;
 }
 unsafe fn try_field_assign(g: i64, off: i64, ln: i64) -> i64 {

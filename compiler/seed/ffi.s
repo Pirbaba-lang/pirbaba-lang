@@ -1535,6 +1535,11 @@ do_match: # scrutinee: var, struct field chain, or expr (call/ctor/?)
     # armmask, -248 nalt, -256 anywild, -264 boff, -272 bln, -280
     # payload, -288 paux, -296 guard ptr (-1 none), -304 iswild.
     push %rbp; mov %rsp,%rbp; sub $352,%rsp; push %rbx
+    mov match_value_mode(%rip),%rax; mov %rax,-312(%rbp)
+    movq $0,match_value_mode(%rip); movq $0,-320(%rbp); movq $0,-328(%rbp)
+    cmpq $0,-312(%rbp); je m46_mv_done
+    mov $1,%rdi; call alloc_temp; mov %rax,-320(%rbp)
+m46_mv_done:
     movq $0,-184(%rbp); movq $0,-192(%rbp); movq $1,-200(%rbp)
     movq $-1,-208(%rbp); movq $0,-216(%rbp); movq $0,-224(%rbp)
     movq $-1,-232(%rbp)
@@ -1808,7 +1813,23 @@ m46_body:
     pop %rax; mov %rax,pos(%rip)
     lea s_testje(%rip),%rsi; call emits; mov -96(%rbp),%rax
     lea s_Larm(%rip),%rsi; call emitlabel; lea s_nl(%rip),%rsi; call emits
-m46_blk: call parse_block
+m46_blk: cmpq $0,-312(%rbp); je m46_blk_stmt
+    call peekc; cmp $123,%rax; je m46_blk_stmt
+    call parse_expr
+    cmpq $2,expr_type(%rip); jbe m46_mv_ok
+    cmpq $28,expr_type(%rip); jne die_type
+m46_mv_ok:
+    cmpq $0,-328(%rbp); jne m46_mv_chk
+    mov expr_type(%rip),%rax; mov %rax,-328(%rbp); jmp m46_mv_store
+m46_mv_chk:
+    mov expr_type(%rip),%rax; cmp -328(%rbp),%rax; jne die_type
+m46_mv_store:
+    lea s_movstore2(%rip),%rsi; call emits
+    mov -320(%rbp),%rax; call emit_slot_stack
+    lea s_nl(%rip),%rsi; call emits
+    jmp m46_blk_done
+m46_blk_stmt: call parse_block
+m46_blk_done:
     cmpq $0,-168(%rbp); jl 632f
     mov -176(%rbp),%rdi; call emit_drop_var
     mov -176(%rbp),%rcx; lea moved_flags(%rip),%rax; movq $1,(%rax,%rcx,8)
@@ -1841,6 +1862,14 @@ m46_blk: call parse_block
     call cfg_restore
     call cfg_release
 91: mov -40(%rbp),%rax; lea s_Lend(%rip),%rsi; call emitlabel; lea s_colon(%rip),%rsi; call emits
+    cmpq $0,-312(%rbp); je m46_mv_ret
+    cmpq $0,-328(%rbp); je die_type
+    lea s_movload(%rip),%rsi; call emits
+    mov -320(%rbp),%rax; inc %rax; imul $8,%rax; call emitnum
+    lea s_rbp_rax(%rip),%rsi; call emits
+    mov -328(%rbp),%rax; mov %rax,expr_type(%rip); movq $0,expr_aux(%rip)
+    call clear_const
+m46_mv_ret:
     pop %rbx; leave; ret
 lang_parse_elem_value: # arr_idx set: parse value expr typed as elem
     mov arr_idx(%rip),%rax; call lang_arr_elem; mov %rax,hint_kind(%rip)
