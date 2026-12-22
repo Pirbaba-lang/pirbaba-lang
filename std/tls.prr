@@ -292,18 +292,237 @@ unsafe fn tls_core_is_ipv4(host: i64, hlen: i64, out4: i64) -> i64 {
   }
   return 0;
 }
-// DNS A resolve: IPv4 literal / localhost / resolv.conf nameserver.
+// /etc/hosts lookup (proxy hosts and LAN names often exist only
+// there; UDP DNS may also be blocked while TCP works). qtype
+// opt 29 == 28 wants an IPv6 token, otherwise IPv4. 1 = found.
+unsafe fn tls_core_hosts(ctx: i64, host: i64, hlen: i64, out4: i64) -> i64 {
+  let buf: i64 = tls_core_misc(ctx) + 8192;
+  let fd0: i64 = syscall(2, str_ptr("/etc/hosts"), 0, 0);
+  if fd0 < 0 { return 0; }
+  let mut total: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if total >= 16384 { go = 0; }
+    if go == 1 {
+      let n: i64 = syscall(0, fd0, buf + total, 16384 - total);
+      if n <= 0 {
+        if n != 0 - 4 { go = 0; }
+      }
+      if n > 0 { total = total + n; }
+    }
+  }
+  let c0: i64 = syscall(3, fd0, 0, 0);
+  let mut want6: i64 = 0;
+  if load64(tls_core_opt(ctx), 29) == 28 { want6 = 1; }
+  let mut i: i64 = 0;
+  while i < total {
+    // one line: [i, lend)
+    let mut lend: i64 = i;
+    let mut go2: i64 = 1;
+    while go2 == 1 {
+      if lend >= total { go2 = 0; }
+      if go2 == 1 {
+        if load8(buf, lend) == 10 { go2 = 0; }
+        if go2 == 1 { lend = lend + 1; }
+      }
+    }
+    let mut p: i64 = i;
+    let mut field: i64 = 0;
+    let mut ipok: i64 = 0;
+    let mut ipbuf: i64 = tls_core_sec(ctx) + 2000;
+    // ipbuf is caller scratch (tcp_connect passes sec+2000 as the
+    // AAAA out); stage the address there, copy to out4 on match.
+    while p < lend {
+      let mut c: i64 = load8(buf, p);
+      if c == 35 { p = lend; }
+      if p < lend {
+        if c == 32 { p = p + 1; }
+        if c == 9 { p = p + 1; }
+        if c == 13 { p = p + 1; }
+        if c != 32 {
+          if c != 9 {
+            if c != 13 {
+              let mut e: i64 = p;
+              let mut go3: i64 = 1;
+              while go3 == 1 {
+                if e >= lend { go3 = 0; }
+                if go3 == 1 {
+                  let c2: i64 = load8(buf, e);
+                  if c2 == 32 { go3 = 0; }
+                  if c2 == 9 { go3 = 0; }
+                  if c2 == 13 { go3 = 0; }
+                  if c2 == 35 { go3 = 0; }
+                  if go3 == 1 { e = e + 1; }
+                }
+              }
+              if field == 0 {
+                if want6 == 0 {
+                  if tls_core_is_ipv4(buf + p, e - p, ipbuf) == 1 { ipok = 1; }
+                }
+                if want6 == 1 {
+                  if x509_ipv6_parse(ctx, buf + p, e - p, ipbuf) == 1 { ipok = 1; }
+                }
+              }
+              if field > 0 {
+                if ipok == 1 {
+                  if e - p == hlen {
+                    let mut same: i64 = 1;
+                    let mut k: i64 = 0;
+                    while k < hlen {
+                      let mut a: i64 = load8(buf, p + k);
+                      let mut b: i64 = load8(host, k);
+                      if a >= 65 { if a <= 90 { a = a + 32; } }
+                      if b >= 65 { if b <= 90 { b = b + 32; } }
+                      if a != b { same = 0; }
+                      k = k + 1;
+                    }
+                    if same == 1 {
+                      let mut n2: i64 = 4;
+                      if want6 == 1 { n2 = 16; }
+                      let m: i64 = memcpy(out4, ipbuf, n2);
+                      return 1;
+                    }
+                  }
+                }
+              }
+              field = field + 1;
+              p = e;
+            }
+          }
+        }
+      }
+    }
+    i = lend + 1;
+  }
+  return 0;
+}
+// One DNS query to one nameserver: UDP first, DNS-over-TCP
+// (RFC 7766) when UDP send/recv fails or the answer is
+// truncated (TC). Sandboxed networks commonly permit TCP
+// egress (and a proxy) while UDP sendto is EPERM; the old
+// UDP-only path made every hosted registry fetch fail there
+// with a generic error. Returns response length in resp
+// (cap bytes) or 0. Response id/QR validated by caller.
+unsafe fn tls_core_dns_query(ctx: i64, ns: i64, q: i64, qlen: i64, resp: i64, cap: i64) -> i64 {
+  let sec: i64 = tls_core_sec(ctx);
+  let addr: i64 = sec + 2930;
+  let mut ai: i64 = 0;
+  while ai < 16 {
+    store8(addr, ai, 0);
+    ai = ai + 1;
+  }
+  store8(addr, 0, 2);
+  store8(addr, 2, 0);
+  store8(addr, 3, 53);
+  store8(addr, 4, load8(ns, 0));
+  store8(addr, 5, load8(ns, 1));
+  store8(addr, 6, load8(ns, 2));
+  store8(addr, 7, load8(ns, 3));
+  let tv: i64 = sec + 2908;
+  store64(tv, 0, 3);
+  store64(tv, 1, 0);
+  let fd: i64 = syscall(41, 2, 2, 0);
+  if fd >= 0 {
+    let so: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
+    let sent: i64 = syscall6(44, fd, q, qlen, 0, addr, 16);
+    if sent == qlen {
+      let mut tries: i64 = 0;
+      let mut got: i64 = 0;
+      while tries < 4 {
+        let n: i64 = syscall(0, fd, resp, cap);
+        if n > 0 {
+          if load8(resp, 0) == load8(q, 0) {
+            if load8(resp, 1) == load8(q, 1) {
+              // TC bit (flags byte 2, 0x02): retry over TCP.
+              let mut tc: i64 = 0;
+              if n >= 3 {
+                if load8(resp, 2) % 4 >= 2 { tc = 1; }
+              }
+              if tc == 0 { got = n; }
+              tries = 4;
+            }
+          }
+        }
+        if n <= 0 { tries = 4; }
+        tries = tries + 1;
+      }
+      if got > 0 {
+        let c1: i64 = syscall(3, fd, 0, 0);
+        return got;
+      }
+    }
+    let c2: i64 = syscall(3, fd, 0, 0);
+  }
+  // TCP fallback: 2-byte length prefix both ways.
+  let tfd: i64 = syscall(41, 2, 1, 0);
+  if tfd < 0 { return 0; }
+  store64(tv, 0, 5);
+  store64(tv, 1, 0);
+  let so1: i64 = syscall6(54, tfd, 1, 20, tv, 16, 0);
+  let so2: i64 = syscall6(54, tfd, 1, 21, tv, 16, 0);
+  if syscall(42, tfd, addr, 16) != 0 {
+    let c3: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  let hdr: i64 = sec + 2882;
+  store8(hdr, 0, qlen / 256);
+  store8(hdr, 1, qlen % 256);
+  if tls_core_write_all(tfd, hdr, 2) == 0 {
+    let c4: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  if tls_core_write_all(tfd, q, qlen) == 0 {
+    let c5: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  if tls_core_read_exact(tfd, hdr, 2) == 0 {
+    let c6: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  let rlen: i64 = load8(hdr, 0) * 256 + load8(hdr, 1);
+  if rlen < 12 {
+    let c7: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  if rlen > cap {
+    let c8: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  if tls_core_read_exact(tfd, resp, rlen) == 0 {
+    let c9: i64 = syscall(3, tfd, 0, 0);
+    return 0;
+  }
+  let c10: i64 = syscall(3, tfd, 0, 0);
+  if load8(resp, 0) != load8(q, 0) { return 0; }
+  if load8(resp, 1) != load8(q, 1) { return 0; }
+  return rlen;
+}
+// Resolve host: IPv4 literal / localhost / /etc/hosts / DNS
+// (A, or AAAA when opt 29 == 28) via resolv.conf nameservers
+// (up to 3, UDP with TCP fallback per server).
+// Errors: 40 no nameserver, 42 bad name, 44/45 transport,
+// 46/47 malformed answer, 48 no address record.
 unsafe fn tls_core_resolve(ctx: i64, host: i64, hlen: i64, out4: i64) -> i64 {
-  if tls_core_is_ipv4(host, hlen, out4) == 1 { return 1; }
+  if load64(tls_core_opt(ctx), 29) != 28 {
+    if tls_core_is_ipv4(host, hlen, out4) == 1 { return 1; }
+  }
   if hlen == 9 {
     let lh: i64 = str_ptr("localhost");
     let mut same: i64 = 1;
     let mut i: i64 = 0;
     while i < 9 {
-      if load8(host, i) != load8(lh, i) { same = 0; }
+      let mut a: i64 = load8(host, i);
+      if a >= 65 { if a <= 90 { a = a + 32; } }
+      if a != load8(lh, i) { same = 0; }
       i = i + 1;
     }
     if same == 1 {
+      if load64(tls_core_opt(ctx), 29) == 28 {
+        let mut k: i64 = 0;
+        while k < 16 { store8(out4, k, 0); k = k + 1; }
+        store8(out4, 15, 1);
+        return 1;
+      }
       store8(out4, 0, 127);
       store8(out4, 1, 0);
       store8(out4, 2, 0);
@@ -311,43 +530,51 @@ unsafe fn tls_core_resolve(ctx: i64, host: i64, hlen: i64, out4: i64) -> i64 {
       return 1;
     }
   }
-  if hlen < 1 { return 0; }
-  if hlen > 253 { return 0; }
+  if hlen < 1 { return tls_core_err(ctx, 42); }
+  if hlen > 253 { return tls_core_err(ctx, 42); }
+  if tls_core_hosts(ctx, host, hlen, out4) == 1 { return 1; }
   let sec: i64 = tls_core_sec(ctx);
+  // nameservers at sec+2100, 3 x 16 bytes; count in opt 30
+  // is caller-visible scratch, keep it local instead: the
+  // count lives at sec+2148 (past the 3 slots, before rbuf).
   let ns: i64 = sec + 2100;
-  store8(ns, 0, 0);
+  let nscnt: i64 = sec + 2148;
+  store64(nscnt, 0, 0);
   let rbuf: i64 = sec + 2200;
   let fd0: i64 = syscall(2, str_ptr("/etc/resolv.conf"), 0, 0);
   if fd0 >= 0 {
-    let got: i64 = syscall(0, fd0, rbuf, 1800);
+    let got: i64 = syscall(0, fd0, rbuf, 640);
     let c0: i64 = syscall(3, fd0, 0, 0);
     if got > 0 {
       let pat: i64 = str_ptr("nameserver");
       let mut i2: i64 = 0;
-      let mut found: i64 = 0;
       while i2 + 10 < got {
-        if found == 0 {
+        if load64(nscnt, 0) < 3 {
           let mut ok: i64 = 1;
+          if i2 > 0 {
+            let prev: i64 = load8(rbuf, i2 - 1);
+            if prev != 10 { if prev != 32 { if prev != 9 { ok = 0; } } }
+          }
           let mut j: i64 = 0;
           while j < 10 {
             if load8(rbuf, i2 + j) != load8(pat, j) { ok = 0; }
             j = j + 1;
           }
           if ok == 1 {
-            let mut q: i64 = i2 + 10;
+            let mut q2: i64 = i2 + 10;
             let mut go: i64 = 1;
             while go == 1 {
-              if q >= got { go = 0; }
+              if q2 >= got { go = 0; }
               if go == 1 {
-                let c: i64 = load8(rbuf, q);
-                if c == 32 { q = q + 1; }
-                if c == 9 { q = q + 1; }
+                let c: i64 = load8(rbuf, q2);
+                if c == 32 { q2 = q2 + 1; }
+                if c == 9 { q2 = q2 + 1; }
                 if c != 32 {
                   if c != 9 { go = 0; }
                 }
               }
             }
-            let mut e: i64 = q;
+            let mut e: i64 = q2;
             let mut go2: i64 = 1;
             while go2 == 1 {
               if e >= got { go2 = 0; }
@@ -363,21 +590,18 @@ unsafe fn tls_core_resolve(ctx: i64, host: i64, hlen: i64, out4: i64) -> i64 {
                 }
               }
             }
-            if tls_core_is_ipv4(rbuf + q, e - q, ns) == 1 { found = 1; }
-            i2 = got;
+            let slot: i64 = ns + load64(nscnt, 0) * 16;
+            if tls_core_is_ipv4(rbuf + q2, e - q2, slot) == 1 {
+              store64(nscnt, 0, load64(nscnt, 0) + 1);
+            }
+            i2 = e;
           }
         }
         i2 = i2 + 1;
       }
     }
   }
-  if load8(ns, 0) == 0 {
-    if load8(ns, 1) == 0 {
-      if load8(ns, 2) == 0 {
-        if load8(ns, 3) == 0 { return tls_core_err(ctx, 40); }
-      }
-    }
-  }
+  if load64(nscnt, 0) == 0 { return tls_core_err(ctx, 40); }
   // build query at sec+3000, id from random
   let q: i64 = sec + 3000;
   let idbuf: i64 = sec + 2900;
@@ -411,47 +635,15 @@ unsafe fn tls_core_resolve(ctx: i64, host: i64, hlen: i64, out4: i64) -> i64 {
   if qtype == 28 { pos = tls_core_put16(q, pos, 28); }
   if qtype != 28 { pos = tls_core_put16(q, pos, 1); }
   pos = tls_core_put16(q, pos, 1);
-  let fd: i64 = syscall(41, 2, 2, 0);
-  if fd < 0 { return tls_core_err(ctx, 43); }
-  let tv: i64 = sec + 2908;
-  store64(tv, 0, 3);
-  store64(tv, 1, 0);
-  let so: i64 = syscall6(54, fd, 1, 20, tv, 16, 0);
-  let addr: i64 = sec + 2930;
-  let mut ai: i64 = 0;
-  while ai < 16 {
-    store8(addr, ai, 0);
-    ai = ai + 1;
-  }
-  store8(addr, 0, 2);
-  store8(addr, 2, 0);
-  store8(addr, 3, 53);
-  store8(addr, 4, load8(ns, 0));
-  store8(addr, 5, load8(ns, 1));
-  store8(addr, 6, load8(ns, 2));
-  store8(addr, 7, load8(ns, 3));
-  let sent: i64 = syscall6(44, fd, q, pos, 0, addr, 16);
-  if sent != pos {
-    let c1: i64 = syscall(3, fd, 0, 0);
-    return tls_core_err(ctx, 44);
-  }
-  let resp: i64 = sec + 3400;
+  let resp: i64 = tls_core_misc(ctx) + 8192;
   let mut total: i64 = 0;
-  let mut tries: i64 = 0;
-  while tries < 4 {
-    let n: i64 = syscall(0, fd, resp, 600);
-    if n > 0 {
-      if load8(resp, 0) == load8(q, 0) {
-        if load8(resp, 1) == load8(q, 1) {
-          total = n;
-          tries = 4;
-        }
-      }
+  let mut nsi: i64 = 0;
+  while nsi < load64(nscnt, 0) {
+    if total == 0 {
+      total = tls_core_dns_query(ctx, ns + nsi * 16, q, pos, resp, 8192);
     }
-    if n <= 0 { tries = 4; }
-    tries = tries + 1;
+    nsi = nsi + 1;
   }
-  let c2: i64 = syscall(3, fd, 0, 0);
   if total < 12 { return tls_core_err(ctx, 45); }
   let qd: i64 = tls_core_u16(resp, 4);
   let an: i64 = tls_core_u16(resp, 6);
@@ -640,8 +832,17 @@ unsafe fn tls_core_client_hello(ctx: i64, host: i64, hlen: i64) -> i64 {
     psk_ext = 4 + 2 + 2 + ticket_len + 4 + 2 + 1 + phl;
     ext_total = ext_total + psk_ext;
   }
+  // ChaCha20-Poly1305 first: the table-free AES-GCM path is
+  // ~50x slower in software (~115 KB/s measured), which made
+  // large registry downloads stall (C7). Servers with their
+  // own preference may still pick AES; correctness unchanged.
+  // With PSK, only suites matching the ticket hash are
+  // offered (RFC 8446 4.2.11), ChaCha first among them.
   let mut suites_len: i64 = 18;
-  if psk == 1 { suites_len = 6; }
+  if psk == 1 {
+    suites_len = 4;
+    if load64(opt, 21) == 384 { suites_len = 2; }
+  }
   let body_len: i64 = 2 + 32 + 1 + 32 + 2 + suites_len + 1 + 1 + 2 + ext_total;
   let mut pos: i64 = 0;
   pos = tls_core_put8(rout, pos, 22);
@@ -656,16 +857,25 @@ unsafe fn tls_core_client_hello(ctx: i64, host: i64, hlen: i64) -> i64 {
   let m2: i64 = memcpy(rout + pos, sec + 944, 32);
   pos = pos + 32;
   pos = tls_core_put16(rout, pos, suites_len);
-  pos = tls_core_put16(rout, pos, 4865);
-  pos = tls_core_put16(rout, pos, 4866);
-  pos = tls_core_put16(rout, pos, 4867);
   if psk == 0 {
+    pos = tls_core_put16(rout, pos, 4867);
+    pos = tls_core_put16(rout, pos, 4865);
+    pos = tls_core_put16(rout, pos, 4866);
+    pos = tls_core_put16(rout, pos, 52393);
+    pos = tls_core_put16(rout, pos, 52392);
     pos = tls_core_put16(rout, pos, 49195);
     pos = tls_core_put16(rout, pos, 49199);
-    pos = tls_core_put16(rout, pos, 52393);
     pos = tls_core_put16(rout, pos, 49196);
     pos = tls_core_put16(rout, pos, 49200);
-    pos = tls_core_put16(rout, pos, 52392);
+  }
+  if psk == 1 {
+    if load64(opt, 21) == 384 {
+      pos = tls_core_put16(rout, pos, 4866);
+    }
+    if load64(opt, 21) != 384 {
+      pos = tls_core_put16(rout, pos, 4867);
+      pos = tls_core_put16(rout, pos, 4865);
+    }
   }
   pos = tls_core_put8(rout, pos, 1);
   pos = tls_core_put8(rout, pos, 0);

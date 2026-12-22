@@ -129,10 +129,14 @@ group: id -> {sharelen, privlen, sharedlen}
  30 x448 share56 priv56 shared56
 ```
 
-Preference order offered: suites 1301, 1302, 1303 (then the six
-1.2 suites, RSA/ECDSA interleaved by strength: c02f, c02b, c030,
-c02c, cca8, cca9 — a 1.3 server ignores them, a 1.2 server picks
-from them); groups 29, 23, 24, 30. Options bitmask (§10) can
+Preference order offered: suites 1303, 1301, 1302 (ChaCha20-
+Poly1305 first: the table-free software AES-GCM path is ~50x
+slower, ~115 KB/s measured, which stalled large registry
+downloads — C7; then the six 1.2 suites, ChaCha first:
+cca8, cca9, c02f, c02b, c030, c02c — a 1.3 server ignores
+them, a 1.2 server picks from them); groups 29, 23, 24, 30.
+With PSK resumption only suites matching the ticket hash are
+offered (1303/1301 for SHA-256, 1302 for SHA-384). Options bitmask (§10) can
 only *narrow* these lists, never widen them.
 
 ### 2.2 ClientHello v2

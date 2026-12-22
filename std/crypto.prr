@@ -14,7 +14,7 @@ use fs;
 //
 // Contract: caller owns a ctx buffer of >= 262144 bytes and
 // calls crypto_init(ctx) once (builds constants; uses 252928
-// bytes). Byte xor/and are arithmetic, never secret-indexed
+// bytes). Byte xor/and are native bitwise ops, never secret-indexed
 // tables. Every other crypto_* fn takes
 // ctx first (except crypto_eq_bytes / crypto_wipe) and uses ctx
 // scratch: NOT reentrant, one ctx per thread, calls must not
@@ -46,7 +46,7 @@ use fs;
 //   239104 RSA EM/DB/MGF buffers, end 252928.
 //
 // Constant-time discipline: secret-input byte xor/and are
-// arithmetic fixed-iteration; bignum compare/iszero/add/sub/
+// native bitwise ops; bignum compare/iszero/add/sub/
 // Montgomery/powmod-private use fixed limbs and arithmetic
 // selects; EC scalar multiplication always doubles and adds and
 // selects; X25519/X448 use arithmetic conditional swaps;
@@ -61,29 +61,17 @@ use fs;
 
 unsafe fn crypto_pow2(ctx: i64, i: i64) -> i64 { return load64(ctx + 131072, i); }
 unsafe fn crypto_table_xor8(ctx: i64, a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
-  let mut i: i64 = 0;
-  while i < 8 { r = r + (m * ((aa % 2 + bb % 2) % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
-  return r;
+  return (a ^ b) & 255;
 }
 unsafe fn crypto_table_and8(ctx: i64, a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
-  let mut i: i64 = 0;
-  while i < 8 { r = r + (m * (aa % 2) * (bb % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
-  return r;
+  return a & b & 255;
 }
 // xor32/and32 split words via memory (params slots 24/25 scratch)
 unsafe fn crypto_xor32(ctx: i64, a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
-  let mut i: i64 = 0;
-  while i < 32 { r = r + (m * ((aa % 2 + bb % 2) % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
-  return r;
+  return (a ^ b) & 4294967295;
 }
 unsafe fn crypto_and32(ctx: i64, a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
-  let mut i: i64 = 0;
-  while i < 32 { r = r + (m * ((aa % 2) * (bb % 2))); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
-  return r;
+  return a & b & 4294967295;
 }
 unsafe fn crypto_add32(a: i64, b: i64) -> i64 { return (a + b) % 4294967296; }
 unsafe fn crypto_rotr32(ctx: i64, x: i64, n: i64) -> i64 {
@@ -1824,7 +1812,7 @@ unsafe fn crypto_rsa_verify2(ctx: i64, msg: i64, mlen: i64, mode: i64, hashalg: 
 //
 // Honest limits: NOT a side-channel proof. AES S-box is computed
 // table-free via GF(2^8) inverse (a^254 addition chain) with
-// arithmetic xor/and and fixed iteration counts; GHASH is
+// bitwise xor/and and fixed iteration counts; GHASH is
 // bit-serial with mask selects; Poly1305 final reduction,
 // bignum/EC/RSA/ECDSA private-key paths use fixed iterations and
 // arithmetic selects as described at the top of this file. The
@@ -1854,18 +1842,15 @@ unsafe fn crypto_random(buf: i64, len: i64) -> i64 {
   return 1;
 }
 
-// Arithmetic byte xor/and: no secret-indexed table lookups.
+// Byte xor/and via native bitwise ops: constant-time, no
+// secret-indexed table lookups. (The old arithmetic bit loops
+// made AES-GCM decrypt ~10 KB/s: a 584 KB registry file took
+// minutes and could stall past the socket timeout -- C7.)
 unsafe fn crypto_ct_xor8(a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
-  let mut i: i64 = 0;
-  while i < 8 { r = r + (m * ((aa % 2 + bb % 2) % 2)); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
-  return r;
+  return (a ^ b) & 255;
 }
 unsafe fn crypto_ct_and8(a: i64, b: i64) -> i64 {
-  let mut r: i64 = 0; let mut m: i64 = 1; let mut aa: i64 = a; let mut bb: i64 = b;
-  let mut i: i64 = 0;
-  while i < 8 { r = r + (m * ((aa % 2) * (bb % 2))); aa = aa / 2; bb = bb / 2; m = m * 2; i = i + 1; }
-  return r;
+  return a & b & 255;
 }
 unsafe fn crypto_ct_eq(a: i64, b: i64, len: i64) -> i64 {
   let mut acc: i64 = 0;
@@ -1903,12 +1888,12 @@ unsafe fn crypto_gf_mul(a: i64, b: i64) -> i64 {
   let mut bb: i64 = b;
   let mut i: i64 = 0;
   while i < 8 {
-    p = crypto_ct_xor8(p, aa * (bb % 2));
-    aa = crypto_ct_xor8((aa * 2) % 256, 27 * (aa / 128));
-    bb = bb / 2;
+    p = p ^ (aa * (bb & 1));
+    aa = ((aa << 1) & 255) ^ (27 * (aa >> 7));
+    bb = bb >> 1;
     i = i + 1;
   }
-  return p;
+  return p & 255;
 }
 unsafe fn crypto_sbox(x: i64) -> i64 {
   let x2: i64 = crypto_gf_mul(x, x);
@@ -2050,7 +2035,7 @@ unsafe fn crypto_ghash_mul(ctx: i64) -> i64 {
   let z: i64 = ctx + 253536;
   let mut i: i64 = 0;
   while i < 128 {
-    let bit: i64 = load8(y, i / 8) / crypto_pow2(ctx, 7 - i % 8) % 2;
+    let bit: i64 = (load8(y, i >> 3) >> (7 - (i & 7))) & 1;
     let mask: i64 = bit * 255;
     let mut j: i64 = 0;
     while j < 16 {
