@@ -4273,7 +4273,8 @@ impl<'m> Exec<'m> {
             "temp_dir" => {
                 let out = ir_cell(arg(0));
                 let value = self
-                    .env_lookup("TMPDIR")
+                    .env
+                    .lookup("TMPDIR")
                     .unwrap_or_else(|| b"/tmp".to_vec());
                 *out.borrow_mut() = ir_str(&value);
                 Ok(IrValue::Bool(true))
@@ -4316,13 +4317,13 @@ impl<'m> Exec<'m> {
                 } else {
                     Vec::new()
                 };
-                let name = String::from_utf8_lossy(&name_bytes).into_owned();
+                let env_name = String::from_utf8_lossy(&name_bytes).into_owned();
                 match name {
-                    "env_has_ptr" => Ok(IrValue::Bool(self.env.lookup(&name).is_some())),
-                    "env_overlay_state_ptr" => Ok(IrValue::Int(self.env.overlay_state(&name))),
+                    "env_has_ptr" => Ok(IrValue::Bool(self.env.lookup(&env_name).is_some())),
+                    "env_overlay_state_ptr" => Ok(IrValue::Int(self.env.overlay_state(&env_name))),
                     _ => {
                         let out = ir_cell(arg(2));
-                        match self.env.lookup(&name) {
+                        match self.env.lookup(&env_name) {
                             Some(value) => {
                                 *out.borrow_mut() = ir_str(&value);
                                 Ok(IrValue::Bool(true))
@@ -4434,7 +4435,7 @@ impl<'m> Exec<'m> {
                 };
                 let mut done = false;
                 if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| key_eq(k, &key)) {
+                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| ir_key_eq(k, &key)) {
                         *slot.borrow_mut() = value;
                     } else {
                         entries.push((key, Rc::new(RefCell::new(value))));
@@ -4453,7 +4454,7 @@ impl<'m> Exec<'m> {
                 };
                 let mut done = false;
                 if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
-                    if let Some(pos) = entries.iter().position(|(k, _)| key_eq(k, &key)) {
+                    if let Some(pos) = entries.iter().position(|(k, _)| ir_key_eq(k, &key)) {
                         let (_, slot) = entries.remove(pos);
                         if let Some(dst) = dst {
                             *dst.borrow_mut() = slot.borrow().clone();
@@ -4593,14 +4594,14 @@ impl<'m> Exec<'m> {
             // ---- threads (synchronous model, see stdmodel) ----
             "thread_spawn" | "thread_spawn_sized" => {
                 let f = deref(&arg(0));
-                let arg = arg(1);
+                let value_arg = arg(1);
                 if name == "thread_spawn_sized" {
                     let _ = arg(2);
                 }
                 let owner = self.next_owner;
                 self.next_owner += 1;
                 self.owner_stack.push(owner);
-                let result = self.call_value_values(f, vec![arg]);
+                let result = self.call_value_values(f, vec![value_arg]);
                 self.owner_stack.pop();
                 let stored = match result {
                     Ok(v) => Some(v.as_int()),
@@ -4871,7 +4872,7 @@ impl<'m> Exec<'m> {
             // ---- process ----
             "process_exit" => {
                 let code = arg(0).as_int();
-                Err(format!("{crate::interp::EXIT_MARKER}{code}"))
+                Err(format!("{}{code}", crate::interp::EXIT_MARKER))
             }
             "process_run" | "process_run_input" | "process_status" => {
                 let prog = ir_bytes(&arg(0));
