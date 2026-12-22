@@ -171,7 +171,7 @@ fn is_cloneable_type(ty: &IrType) -> bool {
 fn is_string_type(ty: &IrType) -> bool {
     match ty {
         IrType::Str => true,
-        IrType::Named(n) => n == "String",
+        IrType::Named(n) => n == "String" || n == "str",
         IrType::Ref(inner, _) => is_string_type(inner),
         _ => false,
     }
