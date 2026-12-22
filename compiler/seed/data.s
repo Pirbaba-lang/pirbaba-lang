@@ -1657,6 +1657,10 @@ sp_buf: .quad 0; sp_off: .quad 0; sp_dir: .quad 0; sp_dirlen: .quad 0
 dedup_count: .quad 0; dedup_pairs: .skip 256*16; statbuf: .skip 144
 tr_trait_count: .quad 0; tr_impl_count: .quad 0; tr_method_count: .quad 0
 tr_ctx_kind: .quad 0; tr_ctx_aux: .quad 0; tr_ctx_trait: .quad 0; tr_ctx_recv: .quad 0
+# SY2 method pre-registration: decl-mode sig-only parse, pending
+# method entries (entry+72 pending, +80 source start), segment scan
+tr_decl_mode: .quad 0; pf_decl_mode: .quad 0; emit_suppress: .quad 0
+tr_method_mode: .quad 0; tr_scan_start: .quad 0; tr_scan_end: .quad 0
 tr_sig_mode: .quad 0; tr_aux_out: .quad 0; tr_recv_mut: .quad 0
 tr_call_fidx: .quad 0; tr_call_first: .quad 0; tr_call_words0: .quad 0
 tr_recv_idx: .quad 0; tr_recv_kind: .quad 0; tr_bound_entry: .quad 0

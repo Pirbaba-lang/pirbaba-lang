@@ -1,0 +1,65 @@
+// SY2 (en): later-defined impl method callable from earlier
+// method / earlier fn. Inherent forward+mutual, trait forward,
+// generic method forward, associated fn forward, separate impl
+// blocks, main before impl, overload+inline later, assoc-type
+// item after methods, Drop calling later inherent method.
+fn main() -> i64 {
+  let mut s: S = S { v: 3 };
+  if s.a() != 10 { return 1; }
+  if s.b() != 7 { return 2; }
+  if S::make() != 5 { return 3; }
+  let t: T = T { n: 4 };
+  if t.twice() != 8 { return 4; }
+  if t.id(9) != 9 { return 5; }
+  let o: O = O { v: 2 };
+  if o.go() != 13 { return 7; }
+  if check_h() != 10 { return 6; }
+  return 42;
+}
+struct S { v: i64 }
+impl S {
+  fn a(&self) -> i64 { return self.b() + 3; }
+  fn b(&self) -> i64 { return self.v + 4; }
+}
+impl S {
+  fn make() -> i64 { return S::seed(); }
+  fn seed() -> i64 { return 5; }
+}
+trait Dbl {
+  fn val(&self) -> i64;
+  fn twice(&self) -> i64;
+}
+struct T { n: i64 }
+impl Dbl for T {
+  fn twice(&self) -> i64 { return self.val() * 2; }
+  fn val(&self) -> i64 { return self.n; }
+}
+impl T {
+  fn wrap(&self) -> i64 { return self.id(1); }
+  fn id<X>(&self, x: X) -> X { return x; }
+}
+trait Has {
+  type Out;
+  fn get(&self) -> Self::Out;
+  fn twice(&self) -> Self::Out;
+}
+struct H { n: i64 }
+impl Has for H {
+  fn twice(&self) -> i64 { return self.get() * 2; }
+  type Out = i64;
+  fn get(&self) -> i64 { return self.n; }
+}
+fn check_h() -> i64 { let h: H = H { n: 5 }; return h.twice(); }
+struct O { v: i64 }
+impl O {
+  fn go(&self) -> i64 { return self.pick(1) + self.pick(true); }
+  inline fn pick(&self, x: i64) -> i64 { return x + self.v; }
+  fn pick(&self, b: bool) -> i64 { if b { return 10; } return 0; }
+}
+struct G { id: i64 }
+impl Drop for G {
+  fn drop(&mut self) -> i64 { return self.cleanup(); }
+}
+impl G {
+  fn cleanup(&self) -> i64 { return self.id; }
+}

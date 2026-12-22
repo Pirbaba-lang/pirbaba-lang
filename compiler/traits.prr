@@ -4,6 +4,10 @@
 // count g435 methods g436 name arena next (src offset >= 4000000)
 // g437 ctx type kind (0 none) g438 ctx type aux g439 ctx trait idx
 // (-1 inherent) g440 ctx receiver kind out g441/442 ctx method name
+// g481 SY2 decl-mode: parse_fn registers the signature only and
+// skips the body (method pre-registration, two-pass parse_impl).
+// Method extra (tr_methx): 0 template idx/-1, 1 receiver,
+// 2 pending pre-registration flag, 3 method source start offset.
 // g445 trait-sig mode (Self = kind 18/19/20) g450 mangle len g451 aux out
 // Trait entry 256 words: name off/ln, nmethods; method i at 3+i*32:
 // name off/ln, recv, nparams, param kinds x6, param auxs x6, ret kind,
@@ -1029,6 +1033,8 @@ unsafe fn tr_register_method(g: i64, moff: i64, mln: i64, fidx: i64) -> i64 {
   store64(e, 6, fidx);
   store64(tr_methx(g, i), 0, 0 - 1);
   store64(tr_methx(g, i), 1, load64(g, 440));
+  store64(tr_methx(g, i), 2, 0);
+  store64(tr_methx(g, i), 3, 0 - 1);
   return i;
 }
 unsafe fn tr_check_sig(g: i64, tidx: i64, moff: i64, mln: i64, fidx: i64) -> i64 {
@@ -1157,8 +1163,33 @@ unsafe fn tr_check_generic_sig(g: i64, tidx: i64, moff: i64, mln: i64, tmpl: i64
   }
   return mi;
 }
-unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
+// mode 1 = SY2 pre-register signature only (body parsed in mode 0);
+// mode 0 = normal definition (reuses a pending pre-registration
+// whose method source start matches).
+unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64, mode: i64) -> i64 {
+  skip(g);
   let save: i64 = load64(g, 0);
+  let mut pending: i64 = 0 - 1;
+  let mut pj: i64 = 0;
+  while pj < load64(g, 434) {
+    if load64(tr_methx(g, pj), 2) == 1 {
+      if load64(tr_methx(g, pj), 3) == save { pending = pj; }
+    }
+    pj = pj + 1;
+  }
+  if pending >= 0 {
+    if mode == 1 {
+      store64(g, 0, save);
+      tr_skip_method_text(g);
+      return 0;
+    }
+    if load64(tr_methx(g, pending), 0) >= 0 {
+      store64(tr_methx(g, pending), 2, 0);
+      store64(g, 0, save);
+      tr_skip_method_text(g);
+      return 0;
+    }
+  }
   let a: i64 = accept_kw(g, str_ptr("inline"), str_ptr("shorashori"), str_ptr("সরাসরি"));
   let b: i64 = accept_kw(g, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ"));
   if accept_kw(g, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { die_kind(g, 8); }
@@ -1176,11 +1207,13 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
       if load64(e, 1) == taux {
         if load64(e, 4) == tidx {
           if name_eq(g, load64(e, 2), load64(e, 3), moff, mln) == 1 {
+            if i != pending {
             if tidx != 0 - 1 { die_kind(g, 8); }
             // CL12: inherent overload; generic methods cannot
             // join an overload set.
             if load64(tr_methx(g, i), 0) >= 0 { die_kind(g, 23); }
             dupname = 1;
+            }
           }
         }
       }
@@ -1204,7 +1237,9 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
   store64(g, 440, 0);
   let before: i64 = load64(g, 21);
   let beforet: i64 = load64(g, 190);
+  if mode == 1 { store64(g, 481, 1); }
   parse_fn(g);
+  store64(g, 481, 0);
   if load64(g, 190) > beforet {
     if tidx == 0 - 2 { die_kind(g, 8); }
     if dupname == 1 { die_kind(g, 23); }
@@ -1214,11 +1249,18 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
     }
     let midx2: i64 = tr_register_method(g, moff, mln, 0 - tmpl - 1);
     store64(tr_methx(g, midx2), 0, tmpl);
+    store64(tr_methx(g, midx2), 2, mode);
+    store64(tr_methx(g, midx2), 3, save);
     store64(g, 437, 0);
     return 0;
   }
-  let fidx: i64 = before;
-  if load64(g, 21) == before { die_kind(g, 8); }
+  let mut fidx: i64 = before;
+  if pending >= 0 {
+    fidx = load64(load64(g, 435) + pending * 128, 6);
+  }
+  if pending < 0 {
+    if load64(g, 21) == before { die_kind(g, 8); }
+  }
   if tidx >= 0 {
     let mi: i64 = tr_check_sig(g, tidx, moff, mln, fidx);
   }
@@ -1244,6 +1286,7 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
         if load64(de, 4) != 0 - 1 { same = 0; }
         if name_eq(g, load64(de, 2), load64(de, 3), moff, mln) == 0 { same = 0; }
         if load64(de, 5) != load64(g, 440) { same = 0; }
+        if di == pending { same = 0; }
         if same == 1 {
           let ofe: i64 = load64(g, 20) + load64(de, 6) * 512;
           if load64(ofe, 4) != load64(nfe, 4) { same = 0; }
@@ -1259,7 +1302,18 @@ unsafe fn tr_parse_one_method(g: i64, tidx: i64, tk: i64, taux: i64) -> i64 {
       }
     }
   }
-  tr_register_method(g, moff, mln, fidx);
+  if pending >= 0 {
+    let pe: i64 = load64(g, 435) + pending * 128;
+    store64(pe, 5, load64(g, 440));
+    store64(pe, 6, fidx);
+    store64(tr_methx(g, pending), 1, load64(g, 440));
+    store64(tr_methx(g, pending), 2, 0);
+  }
+  if pending < 0 {
+    let midx9: i64 = tr_register_method(g, moff, mln, fidx);
+    store64(tr_methx(g, midx9), 2, mode);
+    store64(tr_methx(g, midx9), 3, save);
+  }
   store64(g, 437, 0);
   return 0;
 }
@@ -1326,6 +1380,192 @@ unsafe fn tr_find_body(g: i64, start: i64) -> i64 {
     }
   }
   die_kind(g, 8);
+  return 0;
+}
+// SY2: skip one method (signature + body) textually.
+unsafe fn tr_skip_method_text(g: i64) -> i64 {
+  skip(g);
+  let start: i64 = load64(g, 0);
+  let body: i64 = tr_find_body(g, start);
+  store64(g, 0, body);
+  tr_skip_body(g);
+  return 0;
+}
+// SY2: skip one associated-type item `type X = T;` textually.
+unsafe fn tr_skip_assoc_text(g: i64) -> i64 {
+  let mut depth: i64 = 0;
+  let mut instr: i64 = 0;
+  while load64(g, 0) < load64(g, 1) {
+    let c: i64 = load8(load64(g, 2), load64(g, 0));
+    store64(g, 0, load64(g, 0) + 1);
+    let wasinstr: i64 = instr;
+    if instr == 1 {
+      if c == 92 { store64(g, 0, load64(g, 0) + 1); }
+      if c == 34 { instr = 0; }
+    }
+    if wasinstr == 0 {
+      if c == 34 { instr = 1; }
+      if c == 123 { depth = depth + 1; }
+      if c == 125 { depth = depth - 1; }
+      if c == 59 {
+        if depth == 0 { return 0; }
+      }
+    }
+  }
+  die_kind(g, 8);
+  return 0;
+}
+// SY2 scan-ahead: pre-register the methods of one later impl
+// block (pos at the impl keyword) so earlier items in the same
+// segment can call them (separate impl blocks, fn before impl).
+// Skips generic impls (bodies already deferred), Drop impls, and
+// blocks whose trait/type is not parsed yet or that contain an
+// associated-type item (assoc bindings register in parse_impl;
+// the block's own two-pass still covers within-block order).
+unsafe fn tr_prereg_impl_at(g: i64) -> i64 {
+  if accept_kw(g, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 0 { return 0; }
+  skip(g);
+  if peek(g) == 60 { return 0; }
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = expect_ident(g);
+  let mut tidx: i64 = 0 - 1;
+  let mut toff: i64 = off;
+  let mut tln: i64 = ln;
+  if accept_kw(g, str_ptr("for"), str_ptr("jonno"), str_ptr("জন্য")) == 1 {
+    if drop_is_trait_name(g, off, ln) == 1 { return 0; }
+    tidx = tr_find_trait(g, off, ln);
+    if tidx < 0 { return 0; }
+    skip(g);
+    toff = load64(g, 0);
+    tln = expect_ident(g);
+  }
+  let mut known: i64 = 0;
+  if kw_is(g, toff, tln, str_ptr("i64"), str_ptr("songkhya"), str_ptr("সংখ্যা")) == 1 { known = 1; }
+  if kw_is(g, toff, tln, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")) == 1 { known = 1; }
+  if find_decl(g, 0, toff, tln) >= 0 { known = 1; }
+  if find_decl(g, 1, toff, tln) >= 0 { known = 1; }
+  if known == 0 { return 0; }
+  let tk: i64 = tr_parse_impl_type(g, toff, tln);
+  let taux: i64 = load64(g, 451);
+  if accept_c(g, 123) == 0 { return 0; }
+  let body_start: i64 = load64(g, 0);
+  // assoc pre-check: a method signature may name Self::Assoc, so
+  // do not pre-register any method of a block with assoc items.
+  while accept_c(g, 125) == 0 {
+    skip(g);
+    if accept_kw(g, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার")) == 1 { return 0; }
+    tr_skip_method_text(g);
+  }
+  store64(g, 0, body_start);
+  while accept_c(g, 125) == 0 {
+    skip(g);
+    let item_start: i64 = load64(g, 0);
+    store64(g, 0, item_start);
+    tr_parse_one_method(g, tidx, tk, taux, 1);
+  }
+  return 0;
+}
+// SY2: once per segment, before the first fn/impl item is parsed
+// (struct/enum/trait items of the segment are already parsed),
+// pre-register every resolvable impl block in the segment.
+// g113/g114 remember the scanned segment start/end.
+unsafe fn tr_prescan_impls(g: i64) -> i64 {
+  let save: i64 = load64(g, 0);
+  let segtab: i64 = load64(g, 490);
+  if segtab == 0 { return 0; }
+  let mut segstart: i64 = 0 - 1;
+  let mut segend: i64 = 0 - 1;
+  let mut si: i64 = 0;
+  while si < load64(g, 491) {
+    if save >= load64(segtab, si * 3) {
+      if save < load64(segtab, si * 3 + 1) {
+        segstart = load64(segtab, si * 3);
+        segend = load64(segtab, si * 3 + 1);
+      }
+    }
+    si = si + 1;
+  }
+  if segstart < 0 { return 0; }
+  if load64(g, 113) == segstart {
+    if load64(g, 114) == segend { return 0; }
+  }
+  store64(g, 113, segstart);
+  store64(g, 114, segend);
+  let src: i64 = load64(g, 2);
+  let mut i: i64 = save;
+  let mut depth: i64 = 0;
+  let mut instr: i64 = 0;
+  while i < segend {
+    let c: i64 = load8(src, i);
+    let mut handled: i64 = 0;
+    if instr == 1 {
+      handled = 1;
+      i = i + 1;
+      if c == 92 { i = i + 1; }
+      if c == 34 { instr = 0; }
+    }
+    if handled == 0 {
+      if c == 34 { instr = 1; i = i + 1; handled = 1; }
+    }
+    if handled == 0 {
+      if c == 47 {
+        if i + 1 < segend {
+          if load8(src, i + 1) == 47 {
+            let mut cgo: i64 = 1;
+            while cgo == 1 {
+              if i >= segend { cgo = 0; }
+              if cgo == 1 {
+                if load8(src, i) == 10 { cgo = 0; }
+                if cgo == 1 { i = i + 1; }
+              }
+            }
+            handled = 1;
+          }
+          if load8(src, i + 1) == 42 {
+            i = i + 2;
+            let mut bgo: i64 = 1;
+            while bgo == 1 {
+              if i + 1 >= segend { i = segend; bgo = 0; }
+              if bgo == 1 {
+                if load8(src, i) == 42 {
+                  if load8(src, i + 1) == 47 { i = i + 2; bgo = 0; }
+                }
+                if bgo == 1 { i = i + 1; }
+              }
+            }
+            handled = 1;
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 123 { depth = depth + 1; i = i + 1; handled = 1; }
+      if c == 125 { depth = depth - 1; i = i + 1; handled = 1; }
+    }
+    if handled == 0 {
+      let mut isident: i64 = 0;
+      if depth == 0 {
+        if is_id(c) == 1 {
+          isident = 1;
+          if i > save {
+            if is_id(load8(src, i - 1)) == 1 { isident = 0; }
+          }
+        }
+      }
+      if isident == 1 {
+        let ln: i64 = ps_ident_len(g, i, segend);
+        if kw_is(g, i, ln, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 {
+          store64(g, 0, i);
+          tr_prereg_impl_at(g);
+        }
+        i = i + ln;
+        handled = 1;
+      }
+    }
+    if handled == 0 { i = i + 1; }
+  }
+  store64(g, 0, save);
   return 0;
 }
 // Parse one method of a generic impl: synthesize a generic fn template
@@ -1647,11 +1887,31 @@ unsafe fn parse_impl(g: i64) -> i64 {
   store64(g, 353, taux);
   store64(g, 354, tk);
   expect_c(g, 123);
+  // SY2 two-pass (non-generic impl): pass 0 registers associated
+  // types, pass 1 pre-registers every method signature, pass 2
+  // parses bodies -- a method may call a later-defined method of
+  // the same impl. Generic impls keep the single template pass
+  // (bodies are already deferred to instantiation).
+  let impl_body_start: i64 = load64(g, 0);
   let mut nmethods: i64 = 0;
+  let mut pass: i64 = 0;
+  if isgeneric == 1 { pass = 2; }
+  while pass < 3 {
+  store64(g, 0, impl_body_start);
   while accept_c(g, 125) == 0 {
+    skip(g);
+    let item_start: i64 = load64(g, 0);
     let mut isassoc: i64 = 0;
     if accept_kw(g, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার")) == 1 {
       isassoc = 1;
+      let mut assoc_skip: i64 = 0;
+      if pass == 1 { assoc_skip = 1; }
+      if pass == 2 { if isgeneric == 0 { assoc_skip = 1; } }
+      if assoc_skip == 1 {
+        store64(g, 0, item_start);
+        tr_skip_assoc_text(g);
+      }
+      if assoc_skip == 0 {
       if tidx < 0 { die_kind(g, 8); }
       skip(g);
       let aoff2: i64 = load64(g, 0);
@@ -1730,6 +1990,7 @@ unsafe fn parse_impl(g: i64) -> i64 {
       store64(ix2, 19 + load64(ix2, 0) * 3, gpk2);
       store64(ix2, 20 + load64(ix2, 0) * 3, nimplpar);
       store64(ix2, 0, load64(ix2, 0) + 1);
+      }
     }
     if isassoc == 0 {
       if isgeneric == 1 {
@@ -1743,10 +2004,23 @@ unsafe fn parse_impl(g: i64) -> i64 {
         nmethods = nmethods + 1;
       }
       if isgeneric == 0 {
-        tr_parse_one_method(g, tidx, tk, taux);
-        nmethods = nmethods + 1;
+        if pass == 0 {
+          store64(g, 0, item_start);
+          tr_skip_method_text(g);
+        }
+        if pass == 1 {
+          store64(g, 0, item_start);
+          tr_parse_one_method(g, tidx, tk, taux, 1);
+        }
+        if pass == 2 {
+          store64(g, 0, item_start);
+          tr_parse_one_method(g, tidx, tk, taux, 0);
+          nmethods = nmethods + 1;
+        }
       }
     }
+  }
+  pass = pass + 1;
   }
   if tidx == 0 - 2 {
     if nmethods != 1 { die_kind(g, 8); }
@@ -2835,6 +3109,10 @@ unsafe fn tr_emit_vtables(g: i64) -> i64 {
   return 0;
 }
 unsafe fn parse_fn(g: i64) -> i64 {
+  // SY2 decl-mode (g481): register signature, skip body. Captured
+  // and cleared here so nested instance parses never inherit it.
+  let declmode: i64 = load64(g, 481);
+  store64(g, 481, 0);
   let mut isinline: i64 = 0;
   let mut isunsafe: i64 = 0;
   let mut isasync: i64 = 0;
@@ -3708,6 +3986,14 @@ unsafe fn parse_fn(g: i64) -> i64 {
   if lang_is_scalar(rtype) == 1 { store64(fe, 5, 0); }
   if rtype == 6 {
     if lang_cat(g, 6, raux) > 0 { store64(fe, 5, 0); }
+  }
+  if declmode == 1 {
+    // SY2 pre-registration: signature + inline body span are in
+    // the fn entry; mark undefined and skip the body text. The
+    // real definition re-parses and emits the code.
+    store64(fe, 33, 0);
+    store64(g, 0, load64(fe, 2) + load64(fe, 3));
+    return 0;
   }
   store64(g, 489, 0);
   if sret_words(g, rtype, raux) > 0 {

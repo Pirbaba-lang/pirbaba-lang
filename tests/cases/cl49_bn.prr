@@ -1,0 +1,43 @@
+// CL49 (bn): shorashori/inline word accessors under a builder
+// chain. 0.13.0 stage1 miscompiled the 3-arg inline setter when
+// arg1 was a field access (self.st) and arg3 a bare variable:
+// word 9 got garbage, word 12 got 0. Fixed by C8 in 0.13.1;
+// seed was never affected. Builder shape distinct from c8 cases.
+ব্যবহার std;
+সরাসরি কাজ wset(buf: সংখ্যা, idx: সংখ্যা, v: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { store64(buf, idx, v); }
+  ফেরত 0;
+}
+সরাসরি কাজ wget(buf: সংখ্যা, idx: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ফেরত load64(buf, idx); }
+}
+সরাসরি কাজ set_str(buf: সংখ্যা, idx: সংখ্যা, v: &str) -> সংখ্যা {
+  অনিরাপদ { store64(buf, idx, str_ptr(v)); store64(buf, idx + 1, v.len()); }
+  ফেরত 0;
+}
+কাঠামো Arg { st: সংখ্যা }
+বাস্তবায়ন Arg {
+  কাজ required(&বদলানো আমি, x: বুল) -> Arg {
+    ধরো বদলানো v: সংখ্যা = 0;
+    যদি x { v = 1; }
+    ধরো r: সংখ্যা = wset(আমি.st, 9, v);
+    ফেরত Arg { st: আমি.st };
+  }
+  কাজ action(&বদলানো আমি, v: সংখ্যা) -> Arg {
+    ধরো r: সংখ্যা = wset(আমি.st, 12, v);
+    ফেরত Arg { st: আমি.st };
+  }
+  কাজ help(&বদলানো আমি, v: &str) -> Arg {
+    ধরো r: সংখ্যা = set_str(আমি.st, 6, v);
+    ফেরত Arg { st: আমি.st };
+  }
+}
+কাজ মূল() -> সংখ্যা {
+  ধরো buf: সংখ্যা = std_alloc(256);
+  ধরো বদলানো a: Arg = Arg { st: buf };
+  ধরো বদলানো b: Arg = a.required(সত্য).action(1).help("hello");
+  যদি wget(buf, 9) != 1 { ফেরত 1; }
+  যদি wget(buf, 12) != 1 { ফেরত 2; }
+  যদি wget(buf, 7) != 5 { ফেরত 3; }
+  ফেরত 42;
+}

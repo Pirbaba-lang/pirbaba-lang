@@ -6,6 +6,7 @@ flush:
     movq $0,outpos(%rip); incq flushctr(%rip)
 1:  ret
 emit: # rsi=ptr rdx=len
+    cmpq $0,emit_suppress(%rip); jne 9f
     push %rbx; push %r12; push %r13
     mov %rsi,%r12; mov %rdx,%r13
     mov outpos(%rip),%rbx
@@ -15,7 +16,9 @@ emit: # rsi=ptr rdx=len
     add %r13,%rbx; mov %rbx,outpos(%rip)
     cmp $900000,%rbx; jb 3f; call flush
 3:  pop %r13; pop %r12; pop %rbx; ret
+9:  ret # SY2 decl-mode: signature only, emit nothing
 emits: # rsi=cstr; peephole: adjacent push/pop -> mov/nothing,
+    cmpq $0,emit_suppress(%rip); jne .Lpeep_suppress
     # mov %A,%B after identical or mov %B,%A -> skip (tail in outbuf)
     cmpb $32,(%rsi); jne .Lpeep_norm
     cmpb $112,1(%rsi); je .Lpeep_pop
@@ -144,6 +147,7 @@ emits: # rsi=cstr; peephole: adjacent push/pop -> mov/nothing,
     inc %r11; jmp .Lpeep_ra
 .Lpeep_skip:
     ret
+.Lpeep_suppress: ret
 .Lpeep_norm:
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b

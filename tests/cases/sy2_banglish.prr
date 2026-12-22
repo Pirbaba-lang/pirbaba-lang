@@ -1,0 +1,65 @@
+// SY2 (banglish): later-defined impl method callable from earlier
+// method / earlier fn. Inherent forward+mutual, trait forward,
+// generic method forward, associated fn forward, separate impl
+// blocks, main before impl, overload+inline later, assoc-type
+// item after methods, Drop calling later inherent method.
+kaj mul() -> songkhya {
+  dhoro bodlano s: S = S { v: 3 };
+  jodi s.a() != 10 { ferot 1; }
+  jodi s.b() != 7 { ferot 2; }
+  jodi S::make() != 5 { ferot 3; }
+  dhoro t: T = T { n: 4 };
+  jodi t.twice() != 8 { ferot 4; }
+  jodi t.id(9) != 9 { ferot 5; }
+  dhoro o: O = O { v: 2 };
+  jodi o.go() != 13 { ferot 7; }
+  jodi check_h() != 10 { ferot 6; }
+  ferot 42;
+}
+kathamo S { v: songkhya }
+bastobayon S {
+  kaj a(&ami) -> songkhya { ferot ami.b() + 3; }
+  kaj b(&ami) -> songkhya { ferot ami.v + 4; }
+}
+bastobayon S {
+  kaj make() -> songkhya { ferot S::seed(); }
+  kaj seed() -> songkhya { ferot 5; }
+}
+gun Dbl {
+  kaj val(&ami) -> songkhya;
+  kaj twice(&ami) -> songkhya;
+}
+kathamo T { n: songkhya }
+bastobayon Dbl jonno T {
+  kaj twice(&ami) -> songkhya { ferot ami.val() * 2; }
+  kaj val(&ami) -> songkhya { ferot ami.n; }
+}
+bastobayon T {
+  kaj wrap(&ami) -> songkhya { ferot ami.id(1); }
+  kaj id<X>(&ami, x: X) -> X { ferot x; }
+}
+gun Has {
+  prokar Out;
+  kaj get(&ami) -> nije::Out;
+  kaj twice(&ami) -> nije::Out;
+}
+kathamo H { n: songkhya }
+bastobayon Has jonno H {
+  kaj twice(&ami) -> songkhya { ferot ami.get() * 2; }
+  prokar Out = songkhya;
+  kaj get(&ami) -> songkhya { ferot ami.n; }
+}
+kaj check_h() -> songkhya { dhoro h: H = H { n: 5 }; ferot h.twice(); }
+kathamo O { v: songkhya }
+bastobayon O {
+  kaj go(&ami) -> songkhya { ferot ami.pick(1) + ami.pick(sotto); }
+  shorashori kaj pick(&ami, x: songkhya) -> songkhya { ferot x + ami.v; }
+  kaj pick(&ami, b: bul) -> songkhya { jodi b { ferot 10; } ferot 0; }
+}
+kathamo G { id: songkhya }
+bastobayon Drop jonno G {
+  kaj drop(&bodlano ami) -> songkhya { ferot ami.cleanup(); }
+}
+bastobayon G {
+  kaj cleanup(&ami) -> songkhya { ferot ami.id; }
+}

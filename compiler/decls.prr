@@ -122,6 +122,7 @@ decl unsafe fn origin_at(g: i64, pos: i64) -> i64;
 decl unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64;
 decl unsafe fn parse_trait(g: i64) -> i64;
 decl unsafe fn parse_impl(g: i64) -> i64;
+decl unsafe fn tr_prescan_impls(g: i64) -> i64;
 decl unsafe fn tr_find_trait(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn tr_impl_exists(g: i64, tidx: i64, tk: i64, taux: i64) -> i64;
 decl unsafe fn tr_find_method(g: i64, tk: i64, taux: i64, moff: i64, mln: i64, assoc: i64) -> i64;

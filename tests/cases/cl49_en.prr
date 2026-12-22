@@ -1,0 +1,43 @@
+// CL49 (en): shorashori/inline word accessors under a builder
+// chain. 0.13.0 stage1 miscompiled the 3-arg inline setter when
+// arg1 was a field access (self.st) and arg3 a bare variable:
+// word 9 got garbage, word 12 got 0. Fixed by C8 in 0.13.1;
+// seed was never affected. Builder shape distinct from c8 cases.
+use std;
+inline fn wset(buf: i64, idx: i64, v: i64) -> i64 {
+  unsafe { store64(buf, idx, v); }
+  return 0;
+}
+inline fn wget(buf: i64, idx: i64) -> i64 {
+  unsafe { return load64(buf, idx); }
+}
+inline fn set_str(buf: i64, idx: i64, v: &str) -> i64 {
+  unsafe { store64(buf, idx, str_ptr(v)); store64(buf, idx + 1, v.len()); }
+  return 0;
+}
+struct Arg { st: i64 }
+impl Arg {
+  fn required(&mut self, x: bool) -> Arg {
+    let mut v: i64 = 0;
+    if x { v = 1; }
+    let r: i64 = wset(self.st, 9, v);
+    return Arg { st: self.st };
+  }
+  fn action(&mut self, v: i64) -> Arg {
+    let r: i64 = wset(self.st, 12, v);
+    return Arg { st: self.st };
+  }
+  fn help(&mut self, v: &str) -> Arg {
+    let r: i64 = set_str(self.st, 6, v);
+    return Arg { st: self.st };
+  }
+}
+fn main() -> i64 {
+  let buf: i64 = std_alloc(256);
+  let mut a: Arg = Arg { st: buf };
+  let mut b: Arg = a.required(true).action(1).help("hello");
+  if wget(buf, 9) != 1 { return 1; }
+  if wget(buf, 12) != 1 { return 2; }
+  if wget(buf, 7) != 5 { return 3; }
+  return 42;
+}

@@ -1,0 +1,43 @@
+// CL49 (banglish): shorashori/inline word accessors under a builder
+// chain. 0.13.0 stage1 miscompiled the 3-arg inline setter when
+// arg1 was a field access (self.st) and arg3 a bare variable:
+// word 9 got garbage, word 12 got 0. Fixed by C8 in 0.13.1;
+// seed was never affected. Builder shape distinct from c8 cases.
+byabohar std;
+shorashori kaj wset(buf: songkhya, idx: songkhya, v: songkhya) -> songkhya {
+  onirapod { store64(buf, idx, v); }
+  ferot 0;
+}
+shorashori kaj wget(buf: songkhya, idx: songkhya) -> songkhya {
+  onirapod { ferot load64(buf, idx); }
+}
+shorashori kaj set_str(buf: songkhya, idx: songkhya, v: &str) -> songkhya {
+  onirapod { store64(buf, idx, str_ptr(v)); store64(buf, idx + 1, v.len()); }
+  ferot 0;
+}
+kathamo Arg { st: songkhya }
+bastobayon Arg {
+  kaj required(&bodlano ami, x: bul) -> Arg {
+    dhoro bodlano v: songkhya = 0;
+    jodi x { v = 1; }
+    dhoro r: songkhya = wset(ami.st, 9, v);
+    ferot Arg { st: ami.st };
+  }
+  kaj action(&bodlano ami, v: songkhya) -> Arg {
+    dhoro r: songkhya = wset(ami.st, 12, v);
+    ferot Arg { st: ami.st };
+  }
+  kaj help(&bodlano ami, v: &str) -> Arg {
+    dhoro r: songkhya = set_str(ami.st, 6, v);
+    ferot Arg { st: ami.st };
+  }
+}
+kaj mul() -> songkhya {
+  dhoro buf: songkhya = std_alloc(256);
+  dhoro bodlano a: Arg = Arg { st: buf };
+  dhoro bodlano b: Arg = a.required(sotto).action(1).help("hello");
+  jodi wget(buf, 9) != 1 { ferot 1; }
+  jodi wget(buf, 12) != 1 { ferot 2; }
+  jodi wget(buf, 7) != 5 { ferot 3; }
+  ferot 42;
+}

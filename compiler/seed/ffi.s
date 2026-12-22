@@ -384,10 +384,11 @@ parse_program:
     push %rax; push %rdx; call kwid; pop %rdx; pop %rcx
     cmp $13,%rax; je 2f; cmp $14,%rax; je 2f
     cmp $40,%rax; je 4f; cmp $41,%rax; je 5f
-    cmp $32,%rax; je 3f; cmp $104,%rax; je 6f; call parse_fn; jmp 1b
+    cmp $32,%rax; je 3f; cmp $104,%rax; je 6f
+    call tr_prescan_impls; call parse_fn; jmp 1b
 6:  call parse_extern; jmp 1b
 4:  call parse_trait; jmp 1b
-5:  call parse_impl; jmp 1b
+5:  call tr_prescan_impls; call parse_impl; jmp 1b
 2:  mov %rax,%rdi; call parse_decl; jmp 1b
 3:  call parse_fn_decl; jmp 1b
 9:  ret
@@ -469,6 +470,11 @@ pfd_sret:
 pfd_done:
     movq $0,fn_is_decl(%rip); ret
 parse_fn:
+    # SY2 decl-mode: register signature only, skip body, emit
+    # nothing. Captured+cleared so nested instance parses (which
+    # only happen from bodies) never inherit it.
+    mov tr_decl_mode(%rip),%rax; mov %rax,pf_decl_mode(%rip)
+    mov %rax,emit_suppress(%rip); movq $0,tr_decl_mode(%rip)
     mov async_depth(%rip),%rax; cmp $16,%rax; jae die
     imul $24,%rax; lea async_save_tab(%rip),%rcx; add %rcx,%rax
     mov cur_async(%rip),%rcx; mov %rcx,(%rax)
@@ -802,8 +808,24 @@ pf_ret2:
     mov inline_body_ptr(%rip),%rax; mov %rax,lv_body_start(%rip)
     add inline_body_len(%rip),%rax
     mov %rax,fn_body_end(%rip)
-    pop %rdx; pop %rax; push %rax; push %rdx; call register_fn
+    cmpq $0,pf_decl_mode(%rip); je 621f; movq $1,fn_is_decl(%rip)
+621: pop %rdx; pop %rax; push %rax; push %rdx; call register_fn
     pop %rdx; pop %rax; call find_fn; mov %rax,lang_cur_fn_idx(%rip)
+    cmpq $0,pf_decl_mode(%rip); je 622f
+    # SY2 decl exit: skip body text, restore async state, no
+    # prologue backpatch (nothing was emitted).
+    movq $0,fn_is_decl(%rip); movq $0,pf_decl_mode(%rip)
+    movq $0,emit_suppress(%rip)
+    mov inline_body_ptr(%rip),%rax; add inline_body_len(%rip),%rax
+    mov %rax,pos(%rip)
+    decq async_depth(%rip)
+    mov async_depth(%rip),%rax; imul $24,%rax
+    lea async_save_tab(%rip),%rcx; add %rcx,%rax
+    mov (%rax),%rcx; mov %rcx,cur_async(%rip)
+    mov 8(%rax),%rcx; mov %rcx,async_await_count(%rip)
+    mov 16(%rax),%rcx; mov %rcx,async_fn_id(%rip)
+    ret
+622:
     mov fn_async_pending(%rip),%rax; mov %rax,cur_async(%rip)
     cmpq $0,fn_async_pending(%rip); je pf_reg
     mov cur_fn_name_ptr(%rip),%rax; mov cur_fn_name_len(%rip),%rdx

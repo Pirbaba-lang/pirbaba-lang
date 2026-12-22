@@ -805,6 +805,8 @@ unsafe fn main() -> i64 {
   go = 1;
   while go == 1 {
   while peek(g) != 0 {
+    skip(g);
+    let item_start: i64 = load64(g, 0);
     let mut handled: i64 = 0;
     if accept_kw(g, str_ptr("struct"), str_ptr("kathamo"), str_ptr("কাঠামো")) == 1 {
       parse_decl(g, 0);
@@ -824,6 +826,10 @@ unsafe fn main() -> i64 {
     }
     if handled == 0 {
       if accept_kw(g, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 {
+        // SY2: pre-register this segment's impl methods first
+        store64(g, 0, item_start);
+        tr_prescan_impls(g);
+        let impl_kw: i64 = accept_kw(g, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন"));
         parse_impl(g);
         handled = 1;
       }
@@ -837,7 +843,15 @@ unsafe fn main() -> i64 {
     if handled == 0 {
       let isdecl: i64 = accept_kw(g, str_ptr("decl"), str_ptr("ghoshona"), str_ptr("ঘোষণা"));
       if isdecl == 1 { parse_decl_skip(g); }
-      if isdecl == 0 { parse_fn(g); }
+      if isdecl == 0 {
+        // SY2: a fn may call a method defined in a later impl.
+        // (Not on decl items: forward decls precede the segment's
+        // struct/enum/trait items, so impl headers would not
+        // resolve yet and the segment must not be marked scanned.)
+        store64(g, 0, item_start);
+        tr_prescan_impls(g);
+        parse_fn(g);
+      }
     }
   }
   emit_generic_instances(g);
