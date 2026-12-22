@@ -326,7 +326,7 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
             fns.insert(f.name.clone(), f);
         }
     }
-    let mut methods = HashMap::new();
+    let mut methods: HashMap<(String, String), Vec<&FnDecl>> = HashMap::new();
     let mut trait_methods = HashMap::new();
     for im in &prog.impls {
         for m in &im.methods {
