@@ -3,7 +3,7 @@
 // Per-var interval [lo,hi] in arrays g76 lo, g77 hi, g78 flags (1 lo, 2 hi);
 // for array vars this is the element interval. Expr interval g79..81,
 // simple-operand interval g82..84. Snapshots g85..87 (depth g88, varcount
-// at g200+depth), prescan entries g90 (top g89, stride 10: 0 form 1 off
+// at g600+depth), prescan entries g90 (top g89, stride 10: 0 form 1 off
 // 2 len 3 depth 4 idx 5 net 6 rhs_start 7 rhs_end 8 shadow 9 aux),
 // loop frames g92 (depth g91, stride 32), prescan locals g93 (count g115).
 // Forms: 1 assign 3 array-write 4 let 5 deref-write 6 borrow 7 call.
@@ -214,7 +214,7 @@ unsafe fn iv_neg(g: i64) -> i64 {
 unsafe fn iv_snapshot(g: i64) -> i64 {
   let d: i64 = load64(g, 88);
   if d >= 96 { die(g); }
-  store64(g, 200 + d, load64(g, 7));
+  store64(g, 600 + d, load64(g, 7));
   let mut i: i64 = 0;
   while i < load64(g, 7) {
     store64(load64(g, 85), d * 1000 + i, load64(load64(g, 76), i));
@@ -227,7 +227,7 @@ unsafe fn iv_snapshot(g: i64) -> i64 {
 }
 unsafe fn iv_restore(g: i64, d: i64) -> i64 {
   let mut i: i64 = 0;
-  while i < load64(g, 200 + d) {
+  while i < load64(g, 600 + d) {
     store64(load64(g, 76), i, load64(load64(g, 85), d * 1000 + i));
     store64(load64(g, 77), i, load64(load64(g, 86), d * 1000 + i));
     store64(load64(g, 78), i, load64(load64(g, 87), d * 1000 + i));
@@ -237,7 +237,7 @@ unsafe fn iv_restore(g: i64, d: i64) -> i64 {
 }
 unsafe fn iv_join_snap(g: i64, d: i64) -> i64 {
   let mut i: i64 = 0;
-  while i < load64(g, 200 + d) {
+  while i < load64(g, 600 + d) {
     let cf: i64 = load64(load64(g, 78), i);
     let sf: i64 = load64(load64(g, 87), d * 1000 + i);
     let mut f: i64 = 0;
@@ -1249,7 +1249,7 @@ unsafe fn trip_proof(g: i64, xidx: i64, tlo: i64, thi: i64, tf: i64) -> i64 {
     d = d + 1;
   }
   let sd: i64 = load64(f0, 2);
-  if xidx >= load64(g, 200 + sd) { return 0; }
+  if xidx >= load64(g, 600 + sd) { return 0; }
   if load64(load64(g, 87), sd * 1000 + xidx) != 3 { return 0; }
   let elo: i64 = load64(load64(g, 85), sd * 1000 + xidx);
   let ehi: i64 = load64(load64(g, 86), sd * 1000 + xidx);
@@ -1646,7 +1646,7 @@ unsafe fn iv_while_exit(g: i64) -> i64 {
   if ivdanger == 1 { iv_kill_all(g); }
   if ivdanger == 0 {
     let mut ivx: i64 = 0;
-    while ivx < load64(g, 200 + ivsd) {
+    while ivx < load64(g, 600 + ivsd) {
       let mut ivkill: i64 = 0;
       if ps_assigned(g, ivpf, ivpc, ivx) == 1 { ivkill = 1; }
       if ps_borrowed(g, ivpf, ivpc, ivx) == 1 { ivkill = 1; }
