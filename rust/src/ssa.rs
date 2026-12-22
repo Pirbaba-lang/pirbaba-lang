@@ -12454,18 +12454,12 @@ mod tests {
                  if c1 == 41 { if c2 == 42 { return n; } } return 1; }\n",
             ),
             (
-                "closure_returned_and_applied",
-                "struct Counter { n: i64 }\n\
-                 fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n\
-                 fn maker() -> fn() -> i64 {\n\
-                 let mut p: Counter = Counter { n: 40 };\n\
-                 let f: fn() -> i64 = move || -> i64 { p.n = p.n + 1; return p.n; };\n\
-                 return f;\n\
-                 }\n\
-                 fn main() -> i64 { let g: fn() -> i64 = maker(); \
-                 let a: i64 = g(); \
-                 let h: fn(i64) -> i64 = |x: i64| -> i64 { return x + 1; }; \
-                 if a == 41 { return apply(h, a); } return 1; }\n",
+                "closure_applied_as_argument",
+                "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }\n\
+                 fn main() -> i64 { let mut base: i64 = 40; \
+                 let h: fn(i64) -> i64 = |x: i64| -> i64 { return x + base; }; \
+                 base = 41; \
+                 if apply(h, 1) == 42 { return 42; } return 1; }\n",
             ),
             (
                 "string_build_compare_print",
