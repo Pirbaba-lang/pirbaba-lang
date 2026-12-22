@@ -267,11 +267,6 @@ enum SKind {
     /// Bump-allocate `words` zeroed arena words; result is
     /// the object pointer.
     AllocAgg(u32),
-    /// Load the word at `ptr + 8*offset`.
-    LoadMemOff {
-        ptr: SOp,
-        offset: u32,
-    },
     /// Store a word at `ptr + 8*offset`. No result.
     StoreMemOff {
         ptr: SOp,
@@ -339,7 +334,7 @@ impl SKind {
             }
             SKind::StoreMem { ptr, value } => vec![*ptr, *value],
             SKind::StoreSlot { value, .. } => vec![*value],
-            SKind::LoadMemOff { ptr, .. } | SKind::PtrOff { ptr, .. } => vec![*ptr],
+            SKind::PtrOff { ptr, .. } => vec![*ptr],
             SKind::StoreMemOff { ptr, value, .. } => vec![*ptr, *value],
             SKind::IndexPtr { base, index } => vec![*base, *index],
             SKind::IsVariant { value, .. } | SKind::TupleElem { value, .. } => vec![*value],
@@ -374,7 +369,7 @@ impl SKind {
             }
             SKind::StoreMem { ptr, value } => vec![ptr, value],
             SKind::StoreSlot { value, .. } => vec![value],
-            SKind::LoadMemOff { ptr, .. } | SKind::PtrOff { ptr, .. } => vec![ptr],
+            SKind::PtrOff { ptr, .. } => vec![ptr],
             SKind::StoreMemOff { ptr, value, .. } => vec![ptr, value],
             SKind::IndexPtr { base, index } => vec![base, index],
             SKind::IsVariant { value, .. } | SKind::TupleElem { value, .. } => vec![value],
@@ -1094,12 +1089,14 @@ fn resolve_method(module: &IrModule, recv_ty: &IrType, name: &str) -> Option<Str
 /// still `Unknown` is treated as an i64 word, and shapes
 /// that cannot be proven at a use site make the module
 /// ineligible instead of guessing.
+type InferredTypes = (Vec<IrType>, Vec<IrType>, HashMap<(BlockId, usize), String>);
+
 fn infer_types(
     module: &IrModule,
     func: &IrFunction,
     alias: &HashMap<u32, usize>,
     cell_count: usize,
-) -> (Vec<IrType>, Vec<IrType>, HashMap<(BlockId, usize), String>) {
+) -> InferredTypes {
     let mut local_ty: Vec<IrType> = func.locals.iter().map(|(_, ty)| ty.clone()).collect();
     let mut cell_ty: Vec<IrType> = vec![IrType::Unknown; cell_count];
     // Seeds: argument locals from parameter types (the self
@@ -1602,11 +1599,10 @@ fn analyze_function(module: &IrModule, func: &IrFunction) -> Result<FnAnalysis, 
                         mark_escape(&mut cells, value);
                     }
                 }
-                InstrKind::MakeEnum { payload, .. } => {
-                    if let Some(value) = payload {
-                        mark_escape(&mut cells, value);
-                    }
-                }
+                InstrKind::MakeEnum {
+                    payload: Some(value),
+                    ..
+                } => mark_escape(&mut cells, value),
                 InstrKind::ArrayRepeat { value, .. } => mark_escape(&mut cells, value),
                 _ => {}
             }
@@ -6210,35 +6206,6 @@ impl<'a> Codegen<'a> {
                     self.line("ja .Lpr_trap_oom");
                     self.line("mov %r11, pr_arena_cur(%rip)");
                     self.store_reg("r10", &dest_loc);
-                }
-            }
-            SKind::LoadMemOff { ptr, offset } => {
-                if let Some(dest_loc) = dest_loc {
-                    let ptr_reg: &'static str = match ptr {
-                        SOp::Val(v) => match self.loc_of(*v) {
-                            Loc::Reg(r) => r,
-                            _ => {
-                                self.load_op(*ptr, "r10");
-                                "r10"
-                            }
-                        },
-                        SOp::Const(_) => {
-                            self.load_op(*ptr, "r10");
-                            "r10"
-                        }
-                    };
-                    let disp = 8 * (*offset as i64);
-                    match &dest_loc {
-                        Loc::Reg(r) => {
-                            let r = *r;
-                            self.line(&format!("mov {disp}(%{ptr_reg}), %{r}"));
-                        }
-                        Loc::Mem(_) => {
-                            self.line(&format!("mov {disp}(%{ptr_reg}), %r11"));
-                            self.store_reg("r11", &dest_loc);
-                        }
-                        Loc::Spill(_) => unreachable!(),
-                    }
                 }
             }
             SKind::StoreMemOff { ptr, offset, value } => {
