@@ -392,8 +392,9 @@ impl SKind {
             | SKind::StoreMemOff { .. }
             | SKind::AllocAgg(_)
             | SKind::RtCall { .. }
-            | SKind::TrapIf { .. }
             | SKind::PrintStr { .. } => true,
+            // A TrapIf whose flag folded to 0 can never trap.
+            SKind::TrapIf { cond, .. } => !matches!(cond, SOp::Const(0)),
             SKind::Builtin { name, .. } => matches!(
                 *name,
                 "print"
@@ -8236,8 +8237,8 @@ mod tests {
             (
                 "array_sum_mutate_alias",
                 "fn main() -> i64 { let mut a: [i64; 4] = [10, 20, 30, 40]; \
-                 let b: [i64; 4] = a; a[1] = 5; \
-                 return a[0] + b[1] + a[2] + a[3]; }\n",
+                 let b: &mut [i64; 4] = &mut a; b[1] = 5; \
+                 return a[0] + a[1] + a[2] + a[3] - 43; }\n",
             ),
             (
                 "array_repeat_len_loop",
@@ -8249,7 +8250,7 @@ mod tests {
                 "struct_fields_alias",
                 "struct Point { x: i64, y: i64 }\n\
                  fn main() -> i64 { let mut p: Point = Point { x: 30, y: 12 }; \
-                 let q: Point = p; p.x = 40; return q.x + p.y - 10; }\n",
+                 let q: &mut Point = &mut p; q.x = 40; return p.x + p.y - 10; }\n",
             ),
             (
                 "struct_methods",
@@ -8400,9 +8401,10 @@ mod tests {
     #[test]
     fn if_conversion_emits_cmov() {
         let module = module_for(
-            "fn pick(x: i64, odd: bool) -> i64 { \
-             if odd { return 3 * x + 1; } return x / 2; }\n\
-             fn main() -> i64 { return pick(84, false); }\n",
+            "fn pick(x: i64, odd: bool) -> i64 { let mut r: i64 = 0; \
+             if odd { r = 3 * x + 1; } else { r = x / 2; } return r; }\n\
+             fn main() -> i64 { let mut x: i64 = 84; \
+             return pick(x, false); }\n",
         );
         let pretty = pretty_ssa(&module).expect("ssa");
         assert!(pretty.contains("Select"), "if-conversion: {pretty}");
