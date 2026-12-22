@@ -104,8 +104,26 @@ fn is_word_type(ty: &IrType) -> bool {
         | IrType::Unit
         | IrType::Unknown => true,
         IrType::Named(name) => {
-            !matches!(name.as_str(), "String" | "str" | "Vec" | "Map" | "Box")
-                && !name.starts_with("dyn ")
+            // Sized integers have truncation semantics this
+            // word model does not implement yet.
+            !matches!(
+                name.as_str(),
+                "String"
+                    | "str"
+                    | "Vec"
+                    | "Map"
+                    | "Box"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "isize"
+                    | "usize"
+                    | "f32"
+            ) && !name.starts_with("dyn ")
         }
         IrType::Array(inner, _) => is_word_type(inner),
         IrType::Tuple(elems) => elems.iter().all(is_word_type),
@@ -788,6 +806,11 @@ fn check_eligible(module: &IrModule) -> Result<(), Vec<Diag>> {
         .ok_or_else(|| unsupported("a module with no main"))?;
     if !main.params.is_empty() {
         return Err(unsupported("main with parameters"));
+    }
+    // _start exits with main's return word; an aggregate or
+    // f64 main return has no defined exit-code meaning here.
+    if is_agg_type(&main.ret) || main.ret == IrType::F64 {
+        return Err(unsupported("main returning aggregate/f64"));
     }
     for func in &module.functions {
         if !func.capture_locals.is_empty() {
@@ -8436,6 +8459,24 @@ mod tests {
             let (exit, stdout) = run_native(&src);
             assert_eq!(stdout, interp.stdout, "{name} stdout");
             assert_eq!(exit as i64, interp.exit_code, "{name} exit");
+        }
+    }
+
+    #[test]
+    fn suite_shapes_differential() {
+        // Legacy suite shapes that the widened subset now
+        // claims: SSA-native must match the interpreter.
+        let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/cases");
+        for name in [
+            "loop_rotate",
+            "composite_more",
+            "generics_en",
+            "trait_en",
+            "struct_return_en",
+        ] {
+            let src = std::fs::read_to_string(cases.join(format!("{name}.prr")))
+                .expect("suite case file");
+            assert_differential(name, &src);
         }
     }
 
