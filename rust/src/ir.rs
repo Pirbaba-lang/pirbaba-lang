@@ -1361,12 +1361,7 @@ impl FnLower {
     }
 
     /// Zero value operand for fallthrough/bare returns.
-    fn zero_operand(
-        &mut self,
-        ctx: &mut LowerCtx,
-        ty: &IrType,
-        depth: usize,
-    ) -> Option<Operand> {
+    fn zero_operand(&mut self, ctx: &mut LowerCtx, ty: &IrType, depth: usize) -> Option<Operand> {
         if depth > 32 {
             return None;
         }

@@ -480,8 +480,9 @@ impl<'a> Interp<'a> {
         }
         Some(match ty {
             Type::Named(name, _) => match name.as_str() {
-                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize"
-                | "isize" => Value::Int(0),
+                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" => {
+                    Value::Int(0)
+                }
                 "f64" | "f32" => Value::Float(0.0),
                 "bool" => Value::Bool(false),
                 "char" => Value::Char('\0'),
@@ -495,8 +496,7 @@ impl<'a> Interp<'a> {
                                 (
                                     fname.clone(),
                                     Rc::new(RefCell::new(
-                                        self.zero_value(fty, depth + 1)
-                                            .unwrap_or(Value::Unit),
+                                        self.zero_value(fty, depth + 1).unwrap_or(Value::Unit),
                                     )),
                                 )
                             })
@@ -507,14 +507,9 @@ impl<'a> Interp<'a> {
                         Value::Enum(
                             name.clone(),
                             variant.clone(),
-                            payload
-                                .as_ref()
-                                .map(|pty| {
-                                    Box::new(
-                                        self.zero_value(pty, depth + 1)
-                                            .unwrap_or(Value::Unit),
-                                    )
-                                }),
+                            payload.as_ref().map(|pty| {
+                                Box::new(self.zero_value(pty, depth + 1).unwrap_or(Value::Unit))
+                            }),
                         )
                     } else if let Some((_, target)) =
                         self.prog.aliases.iter().find(|(n, _)| n == name)
@@ -543,7 +538,11 @@ impl<'a> Interp<'a> {
             Type::Ref(inner, _) => {
                 Value::Ref(Rc::new(RefCell::new(self.zero_value(inner, depth + 1)?)))
             }
-            Type::Unit | Type::Unknown | Type::Dyn(_) | Type::Slice(..) | Type::Fn(..)
+            Type::Unit
+            | Type::Unknown
+            | Type::Dyn(_)
+            | Type::Slice(..)
+            | Type::Fn(..)
             | Type::Ptr(..) => return None,
         })
     }
