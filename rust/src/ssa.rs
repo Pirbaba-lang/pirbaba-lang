@@ -137,6 +137,8 @@ fn is_word_type(ty: &IrType) -> bool {
         IrType::Array(inner, _) => is_word_type(inner),
         IrType::Tuple(elems) => elems.iter().all(is_word_type),
         IrType::Ref(inner, _) => is_word_type(inner),
+        // Raw pointers need the cell-identity model: C fallback.
+        IrType::Ptr(..) => false,
         // String and closure/fn-ref values are object pointers.
         IrType::Str | IrType::Fn(..) => true,
     }

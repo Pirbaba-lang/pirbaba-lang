@@ -427,6 +427,7 @@ fn sig_token(ty: &IrType) -> String {
         IrType::Unit => "unit".to_string(),
         IrType::Named(name) => name.split('<').next().unwrap_or(name).to_string(),
         IrType::Ref(inner, _) => format!("&{}", sig_token(inner)),
+        IrType::Ptr(inner, _) => format!("*{}", sig_token(inner)),
         IrType::Array(..) => "Vec".to_string(),
         IrType::Tuple(_) => "tuple".to_string(),
         IrType::Fn(..) => "fn".to_string(),
@@ -571,6 +572,7 @@ impl Emitter {
             },
             InstrKind::Cast { ty, arg } => {
                 let kind = match ty {
+                    IrType::Ptr(..) => "PR_CAST_PTR",
                     IrType::F64 => "PR_CAST_FLOAT",
                     IrType::Bool => "PR_CAST_BOOL",
                     IrType::Char => "PR_CAST_CHAR",
@@ -1263,7 +1265,7 @@ enum {
 };
 enum { PR_CAST_INT, PR_CAST_FLOAT, PR_CAST_BOOL, PR_CAST_CHAR,
        PR_CAST_I8, PR_CAST_I16, PR_CAST_I32,
-       PR_CAST_U8, PR_CAST_U16, PR_CAST_U32 };
+       PR_CAST_U8, PR_CAST_U16, PR_CAST_U32, PR_CAST_PTR };
 
 typedef struct PrCell PrCell;
 typedef struct PrValue PrValue;
@@ -1720,12 +1722,76 @@ static int pr_parse_lane(const char *s, int64_t *out) {
     *out = v;
     return 1;
 }
+/* Raw-pointer model: a *mut T value is the PR_REF cell it
+   points at (null is int 0). Parent registry maps a
+   field/element cell to its sibling cells + index for
+   pointer arithmetic; address registry recovers a cell
+   from its fake address on int->ptr casts. */
+typedef struct {
+    PrCell *cell;
+    PrCell **siblings;
+    int64_t n;
+    int64_t index;
+} PrPtrParent;
+static PrPtrParent *pr_ptr_parents = NULL;
+static int64_t pr_ptr_parents_n = 0;
+static int64_t pr_ptr_parents_cap = 0;
+static PrCell **pr_ptr_cells = NULL;
+static int64_t pr_ptr_cells_n = 0;
+static int64_t pr_ptr_cells_cap = 0;
+static void pr_ptr_register_cell(PrCell *cell) {
+    int64_t i;
+    for (i = 0; i < pr_ptr_cells_n; i++) {
+        if (pr_ptr_cells[i] == cell) return;
+    }
+    if (pr_ptr_cells_n == pr_ptr_cells_cap) {
+        pr_ptr_cells_cap = pr_ptr_cells_cap == 0 ? 16 : pr_ptr_cells_cap * 2;
+        pr_ptr_cells = (PrCell **)pr_realloc(
+            pr_ptr_cells, sizeof(PrCell *) * (size_t)pr_ptr_cells_cap);
+    }
+    pr_ptr_cells[pr_ptr_cells_n++] = cell;
+}
+static void pr_ptr_register_parent(PrCell **siblings, int64_t n,
+                                   int64_t index) {
+    int64_t i;
+    PrCell *cell;
+    if (index < 0 || index >= n) return;
+    cell = siblings[index];
+    pr_ptr_register_cell(cell);
+    for (i = 0; i < pr_ptr_parents_n; i++) {
+        if (pr_ptr_parents[i].cell == cell) {
+            pr_ptr_parents[i].siblings = siblings;
+            pr_ptr_parents[i].n = n;
+            pr_ptr_parents[i].index = index;
+            return;
+        }
+    }
+    if (pr_ptr_parents_n == pr_ptr_parents_cap) {
+        pr_ptr_parents_cap =
+            pr_ptr_parents_cap == 0 ? 16 : pr_ptr_parents_cap * 2;
+        pr_ptr_parents = (PrPtrParent *)pr_realloc(
+            pr_ptr_parents, sizeof(PrPtrParent) * (size_t)pr_ptr_parents_cap);
+    }
+    pr_ptr_parents[pr_ptr_parents_n].cell = cell;
+    pr_ptr_parents[pr_ptr_parents_n].siblings = siblings;
+    pr_ptr_parents[pr_ptr_parents_n].n = n;
+    pr_ptr_parents[pr_ptr_parents_n].index = index;
+    pr_ptr_parents_n += 1;
+}
+static PrPtrParent *pr_ptr_parent_of(PrCell *cell) {
+    int64_t i;
+    for (i = 0; i < pr_ptr_parents_n; i++) {
+        if (pr_ptr_parents[i].cell == cell) return &pr_ptr_parents[i];
+    }
+    return NULL;
+}
 static PrValue pr_field_ref(PrValue base, const char *field) {
     PrValue v = pr_deref(base);
     int64_t i;
     if (v.tag == PR_STRUCT) {
         for (i = 0; i < v.u.st->n; i++) {
             if (strcmp(v.u.st->fields[i], field) == 0) {
+                pr_ptr_register_parent(v.u.st->cells, v.u.st->n, i);
                 return pr_ref(v.u.st->cells[i]);
             }
         }
@@ -1747,6 +1813,7 @@ static PrValue pr_index_ref(PrValue base, PrValue index_v) {
     if (index < 0 || index >= v.u.ar->len) {
         pr_trapf("index %lld out of bounds", (long long)index);
     }
+    pr_ptr_register_parent(v.u.ar->elems, v.u.ar->len, index);
     return pr_ref(v.u.ar->elems[index]);
 }
 static PrValue pr_index_value(PrValue base, PrValue index_v) {
@@ -1954,8 +2021,30 @@ static int64_t pr_shr(int64_t a, int64_t b) {
     return -1 - ((-(a + 1)) >> b);
 }
 static int pr_compare(PrValue lhs, PrValue rhs) {
-    PrValue a = pr_deref(lhs);
-    PrValue b = pr_deref(rhs);
+    PrValue a, b;
+    if (lhs.tag == PR_REF || rhs.tag == PR_REF) {
+        int64_t aa = lhs.tag == PR_REF ? (int64_t)(uintptr_t)lhs.u.ref
+                     : (lhs.tag == PR_INT && lhs.u.i == 0) ? 0 : -1;
+        int64_t bb = rhs.tag == PR_REF ? (int64_t)(uintptr_t)rhs.u.ref
+                     : (rhs.tag == PR_INT && rhs.u.i == 0) ? 0 : -1;
+        if (aa >= 0 && bb >= 0) {
+            PrPtrParent *pa = lhs.tag == PR_REF
+                ? pr_ptr_parent_of(lhs.u.ref) : NULL;
+            PrPtrParent *pb = rhs.tag == PR_REF
+                ? pr_ptr_parent_of(rhs.u.ref) : NULL;
+            if (pa != NULL && pb != NULL && pa->n > 0 && pb->n > 0 &&
+                pa->siblings[0] == pb->siblings[0]) {
+                if (pa->index < pb->index) return -1;
+                if (pa->index > pb->index) return 1;
+                return 0;
+            }
+            if (aa < bb) return -1;
+            if (aa > bb) return 1;
+            return 0;
+        }
+    }
+    a = pr_deref(lhs);
+    b = pr_deref(rhs);
     if (a.tag == PR_FLOAT || b.tag == PR_FLOAT) {
         double x = pr_as_float(a);
         double y = pr_as_float(b);
@@ -1983,8 +2072,33 @@ static int pr_compare(PrValue lhs, PrValue rhs) {
     }
 }
 static PrValue pr_binary(int op, PrValue lhs, PrValue rhs) {
-    PrValue a = pr_deref(lhs);
-    PrValue b = pr_deref(rhs);
+    PrValue a, b;
+    if (lhs.tag == PR_REF && rhs.tag == PR_INT &&
+        (op == PR_OP_ADD || op == PR_OP_SUB)) {
+        PrPtrParent *parent = pr_ptr_parent_of(lhs.u.ref);
+        int64_t next;
+        if (parent == NULL) {
+            pr_trap("pointer arithmetic on non-field pointer trap");
+        }
+        next = parent->index + (op == PR_OP_ADD ? rhs.u.i : -rhs.u.i);
+        if (next < 0 || next >= parent->n) {
+            pr_trap("pointer arithmetic out of bounds trap");
+        }
+        pr_ptr_register_parent(parent->siblings, parent->n, next);
+        return pr_ref(parent->siblings[next]);
+    }
+    if (lhs.tag == PR_REF && rhs.tag == PR_REF && op == PR_OP_SUB) {
+        PrPtrParent *pa = pr_ptr_parent_of(lhs.u.ref);
+        PrPtrParent *pb = pr_ptr_parent_of(rhs.u.ref);
+        if (pa != NULL && pb != NULL && pa->n > 0 && pb->n > 0 &&
+            pa->siblings[0] == pb->siblings[0]) {
+            return pr_int(pa->index - pb->index);
+        }
+        return pr_int(((int64_t)(uintptr_t)lhs.u.ref -
+                       (int64_t)(uintptr_t)rhs.u.ref) / 8);
+    }
+    a = pr_deref(lhs);
+    b = pr_deref(rhs);
     int64_t x, y, out;
     if (op >= PR_OP_EQ) {
         int ord = pr_compare(lhs, rhs);
@@ -2066,7 +2180,29 @@ static int pr_char_valid(uint32_t c) {
     return c <= 0x10FFFFu && !(c >= 0xD800u && c <= 0xDFFFu);
 }
 static PrValue pr_cast(int kind, PrValue value) {
-    PrValue v = pr_deref(value);
+    PrValue v;
+    if (kind == PR_CAST_PTR) {
+        int64_t i;
+        if (value.tag == PR_REF) {
+            pr_ptr_register_cell(value.u.ref);
+            return value;
+        }
+        v = pr_deref(value);
+        if (v.tag == PR_INT) {
+            for (i = 0; i < pr_ptr_cells_n; i++) {
+                if ((int64_t)(uintptr_t)pr_ptr_cells[i] == v.u.i) {
+                    return pr_ref(pr_ptr_cells[i]);
+                }
+            }
+            return pr_int(v.u.i);
+        }
+        return v;
+    }
+    if (kind == PR_CAST_INT && value.tag == PR_REF) {
+        pr_ptr_register_cell(value.u.ref);
+        return pr_int((int64_t)(uintptr_t)value.u.ref);
+    }
+    v = pr_deref(value);
     switch (kind) {
         case PR_CAST_FLOAT:
             return pr_float(pr_as_float(v));

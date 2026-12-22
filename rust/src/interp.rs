@@ -256,6 +256,12 @@ pub struct Interp<'a> {
     detached_tasks: Vec<usize>,
     detached_selects: Vec<u64>,
     next_select_id: u64,
+    /// Raw-pointer model mirroring IR exec: *mut T is the Ref
+    /// cell it points at, null is Int 0; parent registry for
+    /// field/element pointer arithmetic, cell registry for
+    /// int->ptr cast recovery.
+    ptr_parents: HashMap<i64, (Vec<Cell>, usize)>,
+    ptr_cells: HashMap<i64, Cell>,
 }
 
 const MAX_STEPS: u64 = 20_000_000;
@@ -398,6 +404,8 @@ fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
         detached_tasks: Vec::new(),
         detached_selects: Vec::new(),
         next_select_id: 0,
+        ptr_parents: HashMap::new(),
+        ptr_cells: HashMap::new(),
     };
     // consts
     for (name, _, value) in &prog.consts {
@@ -1206,6 +1214,99 @@ impl<'a> Interp<'a> {
     }
 
     /// Cell for a place expression (variable, field, index, deref).
+    fn ptr_addr(&mut self, cell: &Cell) -> i64 {
+        let addr = Rc::as_ptr(cell) as i64;
+        self.ptr_cells.insert(addr, cell.clone());
+        addr
+    }
+
+    fn register_ptr_parent(&mut self, siblings: &[Cell], index: usize) {
+        if let Some(cell) = siblings.get(index) {
+            let addr = Rc::as_ptr(cell) as i64;
+            self.ptr_parents.insert(addr, (siblings.to_vec(), index));
+            self.ptr_cells.insert(addr, cell.clone());
+        }
+    }
+
+    fn ptr_binary(
+        &mut self,
+        op: &str,
+        lhs: &Value,
+        rhs: &Value,
+    ) -> Option<Result<Value, String>> {
+        match (lhs, rhs) {
+            (Value::Ref(cell), Value::Int(n)) if op == "+" || op == "-" => {
+                let addr = Rc::as_ptr(cell) as i64;
+                let delta = if op == "+" { *n } else { -*n };
+                match self.ptr_parents.get(&addr).cloned() {
+                    Some((siblings, index)) => {
+                        let next = index as i64 + delta;
+                        if next < 0 || next as usize >= siblings.len() {
+                            Some(Err("pointer arithmetic out of bounds trap".to_string()))
+                        } else {
+                            self.register_ptr_parent(&siblings, next as usize);
+                            Some(Ok(Value::Ref(siblings[next as usize].clone())))
+                        }
+                    }
+                    None => Some(Err(
+                        "pointer arithmetic on non-field pointer trap".to_string()
+                    )),
+                }
+            }
+            (Value::Ref(a), Value::Ref(b)) if op == "-" => {
+                let (aa, bb) = (Rc::as_ptr(a) as i64, Rc::as_ptr(b) as i64);
+                match (
+                    self.ptr_parents.get(&aa).cloned(),
+                    self.ptr_parents.get(&bb).cloned(),
+                ) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty()
+                            && !sb.is_empty()
+                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        Some(Ok(Value::Int(ia as i64 - ib as i64)))
+                    }
+                    _ => Some(Ok(Value::Int((aa - bb) / 8))),
+                }
+            }
+            _ if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+                && (matches!(lhs, Value::Ref(_)) || matches!(rhs, Value::Ref(_))) =>
+            {
+                let addr_of = |exec: &mut Self, v: &Value| -> Option<i64> {
+                    match v {
+                        Value::Ref(cell) => Some(exec.ptr_addr(cell)),
+                        Value::Int(0) => Some(0),
+                        _ => None,
+                    }
+                };
+                let a = addr_of(self, lhs)?;
+                let b = addr_of(self, rhs)?;
+                let ord = match (
+                    self.ptr_parents.get(&a).cloned(),
+                    self.ptr_parents.get(&b).cloned(),
+                ) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty()
+                            && !sb.is_empty()
+                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        ia.cmp(&ib)
+                    }
+                    _ => a.cmp(&b),
+                };
+                Some(Ok(Value::Bool(match op {
+                    "==" => ord == std::cmp::Ordering::Equal,
+                    "!=" => ord != std::cmp::Ordering::Equal,
+                    "<" => ord == std::cmp::Ordering::Less,
+                    "<=" => ord != std::cmp::Ordering::Greater,
+                    ">" => ord == std::cmp::Ordering::Greater,
+                    _ => ord != std::cmp::Ordering::Less,
+                })))
+            }
+            _ => None,
+        }
+    }
+
     fn place_cell(&mut self, e: &Expr) -> Result<Cell, String> {
         match e {
             Expr::Name(name) => self
@@ -1215,22 +1316,42 @@ impl<'a> Interp<'a> {
                 let cell = self.place_cell(base)?;
                 let borrowed = cell.borrow();
                 match &*borrowed {
-                    Value::Struct(_, fields) => fields
-                        .iter()
-                        .find(|(n, _)| n == field)
-                        .map(|(_, c)| c.clone())
-                        .ok_or_else(|| format!("no field `{field}`")),
+                    Value::Struct(_, fields) => {
+                        let siblings: Vec<Cell> =
+                            fields.iter().map(|(_, c)| c.clone()).collect();
+                        let index = fields.iter().position(|(n, _)| n == field);
+                        drop(borrowed);
+                        match index {
+                            Some(index) => {
+                                self.register_ptr_parent(&siblings, index);
+                                Ok(siblings[index].clone())
+                            }
+                            None => Err(format!("no field `{field}`")),
+                        }
+                    }
                     Value::Ref(inner) => {
                         let inner = inner.clone();
                         drop(borrowed);
-                        let b2 = inner.borrow();
-                        match &*b2 {
-                            Value::Struct(_, fields) => fields
-                                .iter()
-                                .find(|(n, _)| n == field)
-                                .map(|(_, c)| c.clone())
-                                .ok_or_else(|| format!("no field `{field}`")),
-                            _ => Err("field access on non-struct".to_string()),
+                        let found = {
+                            let b2 = inner.borrow();
+                            match &*b2 {
+                                Value::Struct(_, fields) => {
+                                    let siblings: Vec<Cell> =
+                                        fields.iter().map(|(_, c)| c.clone()).collect();
+                                    fields
+                                        .iter()
+                                        .position(|(n, _)| n == field)
+                                        .map(|index| (siblings, index))
+                                }
+                                _ => None,
+                            }
+                        };
+                        match found {
+                            Some((siblings, index)) => {
+                                self.register_ptr_parent(&siblings, index);
+                                Ok(siblings[index].clone())
+                            }
+                            None => Err("field access on non-struct".to_string()),
                         }
                     }
                     Value::Tuple(elems) => {
@@ -1252,22 +1373,32 @@ impl<'a> Interp<'a> {
                         if i < 0 || i as usize >= elems.len() {
                             Err(format!("index {i} out of bounds"))
                         } else {
+                            let elems = elems.clone();
+                            drop(borrowed);
+                            self.register_ptr_parent(&elems, i as usize);
                             Ok(elems[i as usize].clone())
                         }
                     }
                     Value::Ref(inner) => {
                         let inner = inner.clone();
                         drop(borrowed);
-                        let b2 = inner.borrow();
-                        match &*b2 {
-                            Value::Array(elems) => {
-                                if i < 0 || i as usize >= elems.len() {
-                                    Err(format!("index {i} out of bounds"))
-                                } else {
-                                    Ok(elems[i as usize].clone())
+                        let found = {
+                            let b2 = inner.borrow();
+                            match &*b2 {
+                                Value::Array(elems)
+                                    if i >= 0 && (i as usize) < elems.len() =>
+                                {
+                                    Some(elems.clone())
                                 }
+                                _ => None,
                             }
-                            _ => Err("index on non-array".to_string()),
+                        };
+                        match found {
+                            Some(elems) => {
+                                self.register_ptr_parent(&elems, i as usize);
+                                Ok(elems[i as usize].clone())
+                            }
+                            None => Err("index on non-array".to_string()),
                         }
                     }
                     _ => Err("index on non-array".to_string()),
@@ -1445,6 +1576,9 @@ impl<'a> Interp<'a> {
                 }
                 let lv = self.eval(l)?;
                 let rv = self.eval(r)?;
+                if let Some(result) = self.ptr_binary(op, &lv, &rv) {
+                    return result;
+                }
                 match op.as_str() {
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                         let ord = compare(&lv, &rv);
@@ -1726,7 +1860,27 @@ impl<'a> Interp<'a> {
                 env: self.scopes.clone(),
             }),
             Expr::Cast(ty, x) => {
-                let v = deref(&self.eval(x)?);
+                let raw = self.eval(x)?;
+                if matches!(ty, Type::Ptr(..)) {
+                    return Ok(match raw {
+                        Value::Ref(cell) => {
+                            self.ptr_addr(&cell);
+                            Value::Ref(cell)
+                        }
+                        Value::Int(addr) => match self.ptr_cells.get(&addr) {
+                            Some(cell) => Value::Ref(cell.clone()),
+                            None => Value::Int(addr),
+                        },
+                        other => deref(&other),
+                    });
+                }
+                if let Value::Ref(cell) = &raw {
+                    if matches!(ty, Type::Named(n, _) if n == "i64" || n == "isize") {
+                        let addr = self.ptr_addr(cell);
+                        return Ok(Value::Int(addr));
+                    }
+                }
+                let v = deref(&raw);
                 Ok(match ty {
                     Type::Named(n, _) if n == "f64" || n == "f32" => Value::Float(v.as_float()),
                     Type::Named(n, _) if n == "bool" => {

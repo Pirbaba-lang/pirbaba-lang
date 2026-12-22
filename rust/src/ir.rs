@@ -53,6 +53,7 @@ pub enum IrType {
     Unit,
     Named(String),
     Ref(Box<IrType>, bool),
+    Ptr(Box<IrType>, bool),
     Array(Box<IrType>, Option<i64>),
     Tuple(Vec<IrType>),
     Fn(Vec<IrType>, Box<IrType>),
@@ -88,7 +89,7 @@ impl IrType {
                 Box::new(IrType::from_ast(ret)),
             ),
             Type::Dyn(name) => IrType::Named(format!("dyn {name}")),
-            Type::Ptr(inner, mutable) => IrType::Ref(Box::new(IrType::from_ast(inner)), *mutable),
+            Type::Ptr(inner, mutable) => IrType::Ptr(Box::new(IrType::from_ast(inner)), *mutable),
             Type::Unit => IrType::Unit,
             Type::Unknown => IrType::Unknown,
         }
@@ -105,6 +106,9 @@ impl IrType {
             IrType::Named(name) => name.clone(),
             IrType::Ref(inner, mutable) => {
                 format!("&{}{}", if *mutable { "mut " } else { "" }, inner.name())
+            }
+            IrType::Ptr(inner, mutable) => {
+                format!("*{} {}", if *mutable { "mut" } else { "const" }, inner.name())
             }
             IrType::Array(inner, len) => match len {
                 Some(n) => format!("[{}; {n}]", inner.name()),
@@ -3619,6 +3623,8 @@ pub fn run_module(module: &IrModule) -> RunResult {
         ready_queue: std::collections::VecDeque::new(),
         detached: Vec::new(),
         cleanup_stack: Vec::new(),
+        ptr_parents: HashMap::new(),
+        ptr_cells: HashMap::new(),
         next_cleanup_token: 1,
     };
     for (name, init) in &module.consts {
@@ -3713,6 +3719,13 @@ struct Exec<'m> {
     /// Dynamic panic-unwind cleanup stack (defer thunks + drops
     /// registered at runtime, popped on normal scope exit).
     cleanup_stack: Vec<(i64, CleanupEntry)>,
+    /// Raw-pointer model: a *mut T value is the Ref cell it
+    /// points at (null is Int 0). Parent registry maps a
+    /// field/element cell address to (sibling cells, index)
+    /// for pointer arithmetic; cell registry maps a fake
+    /// address back to its cell for int->ptr casts.
+    ptr_parents: HashMap<i64, (Vec<IrCell>, usize)>,
+    ptr_cells: HashMap<i64, IrCell>,
     next_cleanup_token: i64,
 }
 
@@ -3859,6 +3872,102 @@ impl<'m> Exec<'m> {
         }
     }
 
+    fn ptr_addr(&mut self, cell: &IrCell) -> i64 {
+        let addr = Rc::as_ptr(cell) as i64;
+        self.ptr_cells.insert(addr, cell.clone());
+        addr
+    }
+
+    fn register_ptr_parent(&mut self, siblings: &[IrCell], index: usize) {
+        if let Some(cell) = siblings.get(index) {
+            let addr = Rc::as_ptr(cell) as i64;
+            self.ptr_parents
+                .insert(addr, (siblings.to_vec(), index));
+            self.ptr_cells.insert(addr, cell.clone());
+        }
+    }
+
+    /// Pointer arithmetic/compare on Ref-cell pointer values.
+    /// Returns None when neither side is a pointer value.
+    fn ptr_binary(
+        &mut self,
+        op: &str,
+        lhs: &IrValue,
+        rhs: &IrValue,
+    ) -> Option<Result<IrValue, String>> {
+        let addr_of = |exec: &mut Self, v: &IrValue| -> Option<i64> {
+            match v {
+                IrValue::Ref(cell) => Some(exec.ptr_addr(cell)),
+                IrValue::Int(0) => Some(0),
+                _ => None,
+            }
+        };
+        match (lhs, rhs) {
+            (IrValue::Ref(cell), IrValue::Int(n)) if op == "+" || op == "-" => {
+                let addr = Rc::as_ptr(cell) as i64;
+                let delta = if op == "+" { *n } else { -*n };
+                match self.ptr_parents.get(&addr).cloned() {
+                    Some((siblings, index)) => {
+                        let next = index as i64 + delta;
+                        if next < 0 || next as usize >= siblings.len() {
+                            Some(Err("pointer arithmetic out of bounds trap".to_string()))
+                        } else {
+                            self.register_ptr_parent(&siblings, next as usize);
+                            Some(Ok(IrValue::Ref(siblings[next as usize].clone())))
+                        }
+                    }
+                    None => Some(Err(
+                        "pointer arithmetic on non-field pointer trap".to_string()
+                    )),
+                }
+            }
+            (IrValue::Ref(a), IrValue::Ref(b)) if op == "-" => {
+                let (aa, bb) = (Rc::as_ptr(a) as i64, Rc::as_ptr(b) as i64);
+                let pa = self.ptr_parents.get(&aa).cloned();
+                let pb = self.ptr_parents.get(&bb).cloned();
+                match (pa, pb) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty()
+                            && !sb.is_empty()
+                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        Some(Ok(IrValue::Int(ia as i64 - ib as i64)))
+                    }
+                    _ => Some(Ok(IrValue::Int((aa - bb) / 8))),
+                }
+            }
+            _ if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+                && (matches!(lhs, IrValue::Ref(_)) || matches!(rhs, IrValue::Ref(_))) =>
+            {
+                let a = addr_of(self, lhs)?;
+                let b = addr_of(self, rhs)?;
+                // Same-parent field pointers order by field index.
+                let ord = match (
+                    self.ptr_parents.get(&a).cloned(),
+                    self.ptr_parents.get(&b).cloned(),
+                ) {
+                    (Some((sa, ia)), Some((sb, ib)))
+                        if !sa.is_empty()
+                            && !sb.is_empty()
+                            && Rc::ptr_eq(&sa[0], &sb[0]) =>
+                    {
+                        ia.cmp(&ib)
+                    }
+                    _ => a.cmp(&b),
+                };
+                Some(Ok(IrValue::Bool(match op {
+                    "==" => ord == std::cmp::Ordering::Equal,
+                    "!=" => ord != std::cmp::Ordering::Equal,
+                    "<" => ord == std::cmp::Ordering::Less,
+                    "<=" => ord != std::cmp::Ordering::Greater,
+                    ">" => ord == std::cmp::Ordering::Greater,
+                    _ => ord != std::cmp::Ordering::Less,
+                })))
+            }
+            _ => None,
+        }
+    }
+
     fn operand(&self, slots: &[IrValue], operand: &Operand) -> IrValue {
         match operand {
             Operand::Const(c) => match c {
@@ -3914,6 +4023,9 @@ impl<'m> Exec<'m> {
             InstrKind::Binary { op, lhs, rhs } => {
                 let lhs_value = self.operand(slots, lhs);
                 let rhs_value = self.operand(slots, rhs);
+                if let Some(result) = self.ptr_binary(op, &lhs_value, &rhs_value) {
+                    return result;
+                }
                 match op.as_str() {
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                         let ord = compare(&lhs_value, &rhs_value);
@@ -3950,7 +4062,30 @@ impl<'m> Exec<'m> {
                 }
             }
             InstrKind::Cast { ty, arg } => {
-                let value = deref(&self.operand(slots, arg));
+                let raw = self.operand(slots, arg);
+                // Raw-pointer casts preserve cell identity:
+                // &mut x -> *mut T is the cell, *mut T -> i64 is
+                // its fake address, i64 -> *mut T recovers it.
+                if matches!(ty, IrType::Ptr(..)) {
+                    return Ok(match raw {
+                        IrValue::Ref(cell) => {
+                            self.ptr_addr(&cell);
+                            IrValue::Ref(cell)
+                        }
+                        IrValue::Int(addr) => match self.ptr_cells.get(&addr) {
+                            Some(cell) => IrValue::Ref(cell.clone()),
+                            None => IrValue::Int(addr),
+                        },
+                        other => deref(&other),
+                    });
+                }
+                if let IrValue::Ref(cell) = &raw {
+                    if matches!(ty, IrType::I64) {
+                        let addr = self.ptr_addr(cell);
+                        return Ok(IrValue::Int(addr));
+                    }
+                }
+                let value = deref(&raw);
                 Ok(cast(ty, &value)?)
             }
             InstrKind::CallDirect { func, args } => {
@@ -4055,11 +4190,18 @@ impl<'m> Exec<'m> {
             InstrKind::FieldRef { base, field } => {
                 let base_value = deref(&self.operand(slots, base));
                 match base_value {
-                    IrValue::Struct(_, fields) => fields
-                        .iter()
-                        .find(|(n, _)| n == field)
-                        .map(|(_, cell)| IrValue::Ref(cell.clone()))
-                        .ok_or_else(|| format!("no field `{field}`")),
+                    IrValue::Struct(_, fields) => {
+                        let index = fields.iter().position(|(n, _)| n == field);
+                        match index {
+                            Some(index) => {
+                                let siblings: Vec<IrCell> =
+                                    fields.iter().map(|(_, c)| c.clone()).collect();
+                                self.register_ptr_parent(&siblings, index);
+                                Ok(IrValue::Ref(siblings[index].clone()))
+                            }
+                            None => Err(format!("no field `{field}`")),
+                        }
+                    }
                     IrValue::Tuple(elems) => {
                         let index: usize =
                             field.parse().map_err(|_| "bad tuple lane".to_string())?;
@@ -4079,6 +4221,7 @@ impl<'m> Exec<'m> {
                         if index < 0 || index as usize >= elems.len() {
                             Err(format!("index {index} out of bounds"))
                         } else {
+                            self.register_ptr_parent(&elems, index as usize);
                             Ok(IrValue::Ref(elems[index as usize].clone()))
                         }
                     }
@@ -6940,6 +7083,13 @@ mod tests {
     fn panic_unwinds_defer_and_drop_lifo_across_frames() {
         assert_same_behaviour(
             "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } fn seq() -> i64 { uns\x61fe { return load64(runtime_cell(7), 0); } } fn mark(id: i64) -> i64 { uns\x61fe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + id); } return 0; } fn boom() -> i64 { let g: Guard = Guard { id: 3 }; defer mark(4); panic(7); return 0; } fn mid() -> i64 { let g: Guard = Guard { id: 2 }; defer mark(5); return boom(); } fn main() -> i64 { let r: Result<i64, i64> = catch_unwind(|| mid()); if seq() != 4352 { return 1; } match r { Ok(v) => { return 2; } Err(e) => { if e != 7 { return 3; } } } let r2: Result<i64, i64> = catch_unwind(|| 42); match r2 { Ok(v) => { if v != 42 { return 4; } } Err(e) => { return 5; } } return 42; }",
+        );
+    }
+
+    #[test]
+    fn raw_pointer_identity_and_field_arithmetic() {
+        assert_same_behaviour(
+            "struct Pair { a: i64, b: i64 } fn main() -> i64 { let mut x: i64 = 41; let mut p: *mut i64 = cast::<*mut i64>(0); uns\x61fe { p = cast::<*mut i64>(&mut x); *p = *p + 1; } if x != 42 { return 1; } let n: *mut i64 = cast::<*mut i64>(0); if p == n { return 2; } let mut addr: i64 = 0; uns\x61fe { addr = cast::<i64>(p); } if addr == 0 { return 3; } let mut s: Pair = Pair { a: 10, b: 20 }; let mut pa: *mut i64 = cast::<*mut i64>(0); uns\x61fe { pa = cast::<*mut i64>(&mut s.a); } let mut pb: *mut i64 = cast::<*mut i64>(0); uns\x61fe { pb = pa + 1; *pb = 30; } if s.b != 30 { return 4; } let mut diff: i64 = 0; uns\x61fe { diff = pb - pa; } if diff != 1 { return 5; } if pa >= pb { return 6; } return 42; }",
         );
     }
 
