@@ -664,19 +664,17 @@ fn prog_uses_panic(prog: &Program) -> bool {
                 expr(callee) || args.iter().any(expr)
             }
             Expr::Method(recv, _, args) => expr(recv) || args.iter().any(expr),
-            Expr::Field(recv, _) | Expr::Unary(_, recv) | Expr::Ref(recv, _)
-            | Expr::Cast(_, recv) | Expr::Try(recv) | Expr::ArrayRepeat(recv, _) => {
-                expr(recv)
-            }
-            Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Range(a, b, _) => {
-                expr(a) || expr(b)
-            }
+            Expr::Field(recv, _)
+            | Expr::Unary(_, recv)
+            | Expr::Ref(recv, _)
+            | Expr::Cast(_, recv)
+            | Expr::Try(recv)
+            | Expr::ArrayRepeat(recv, _) => expr(recv),
+            Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Range(a, b, _) => expr(a) || expr(b),
             Expr::StructLit(_, fields) => fields.iter().any(|(_, v)| expr(v)),
             Expr::ArrayLit(items) | Expr::TupleLit(items) => items.iter().any(expr),
             Expr::If { cond, then, els } => {
-                expr(cond)
-                    || stmts(then)
-                    || els.as_ref().map(|b| stmts(b)).unwrap_or(false)
+                expr(cond) || stmts(then) || els.as_ref().map(|b| stmts(b)).unwrap_or(false)
             }
             Expr::While { cond, body } => expr(cond) || stmts(body),
             Expr::For { iter, body, .. } => expr(iter) || stmts(body),
@@ -693,7 +691,9 @@ fn prog_uses_panic(prog: &Program) -> bool {
     }
     fn stmts(body: &[Stmt]) -> bool {
         body.iter().any(|stmt| match stmt {
-            Stmt::Let { init, else_block, .. } => {
+            Stmt::Let {
+                init, else_block, ..
+            } => {
                 init.as_ref().map(expr).unwrap_or(false)
                     || else_block.as_ref().map(|b| stmts(b)).unwrap_or(false)
             }
@@ -706,14 +706,8 @@ fn prog_uses_panic(prog: &Program) -> bool {
     }
     let in_fn = |f: &FnDecl| f.body.as_ref().map(|b| stmts(b)).unwrap_or(false);
     prog.fns.iter().any(in_fn)
-        || prog
-            .impls
-            .iter()
-            .any(|im| im.methods.iter().any(in_fn))
-        || prog
-            .traits
-            .iter()
-            .any(|tr| tr.methods.iter().any(in_fn))
+        || prog.impls.iter().any(|im| im.methods.iter().any(in_fn))
+        || prog.traits.iter().any(|tr| tr.methods.iter().any(in_fn))
 }
 
 impl LowerCtx {
@@ -1607,16 +1601,12 @@ impl FnLower {
                 if args.iter().any(|a| self.droppable_ast(ctx, a, depth + 1)) {
                     return true;
                 }
-                if let Some((_, fields)) =
-                    ctx.info.structs.iter().find(|(n, _)| n == name)
-                {
+                if let Some((_, fields)) = ctx.info.structs.iter().find(|(n, _)| n == name) {
                     return fields
                         .iter()
                         .any(|(_, fty)| self.droppable_ast(ctx, fty, depth + 1));
                 }
-                if let Some((_, variants)) =
-                    ctx.info.enums.iter().find(|(n, _)| n == name)
-                {
+                if let Some((_, variants)) = ctx.info.enums.iter().find(|(n, _)| n == name) {
                     return variants.iter().any(|(_, payload)| {
                         payload
                             .as_ref()
@@ -1626,9 +1616,7 @@ impl FnLower {
                 false
             }
             Type::Array(elem, _) => self.droppable_ast(ctx, elem, depth + 1),
-            Type::Tuple(elems) => {
-                elems.iter().any(|e| self.droppable_ast(ctx, e, depth + 1))
-            }
+            Type::Tuple(elems) => elems.iter().any(|e| self.droppable_ast(ctx, e, depth + 1)),
             _ => false,
         }
     }
@@ -1644,9 +1632,7 @@ impl FnLower {
         ty: &IrType,
         ast_ty: Option<&Type>,
     ) {
-        if self.droppable(ctx, ty)
-            || ast_ty.is_some_and(|t| self.droppable_ast(ctx, t, 0))
-        {
+        if self.droppable(ctx, ty) || ast_ty.is_some_and(|t| self.droppable_ast(ctx, t, 0)) {
             // Dynamic cleanup-stack registration so a panic
             // unwinds this drop; popped on the normal exit edge.
             // Only when the program can panic at all.
@@ -2916,7 +2902,13 @@ impl FnLower {
             IrType::Unknown,
         );
         // Fresh cell per iteration, as in the AST interpreter.
-        self.bind_pattern(ctx, &Pattern::Binding(var.to_string(), false), item, None, None);
+        self.bind_pattern(
+            ctx,
+            &Pattern::Binding(var.to_string(), false),
+            item,
+            None,
+            None,
+        );
         self.enter_block_scope();
         self.lower_stmts(ctx, body);
         self.exit_block_scope(ctx);
