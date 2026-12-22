@@ -12587,7 +12587,12 @@ mod tests {
             let interp = crate::interp::run(&prog);
             let (exit, stdout) = run_native(&src);
             assert_eq!(stdout, interp.stdout, "{name} stdout");
-            assert_eq!(exit as i64, interp.exit_code, "{name} exit");
+            assert_eq!(
+                exit as i64,
+                interp.exit_code,
+                "{name} exit\n{}",
+                pretty_ssa(&module).unwrap_or_default()
+            );
         }
     }
 
