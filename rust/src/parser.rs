@@ -1269,8 +1269,7 @@ impl Parser {
                         .chars()
                         .map(|c| {
                             if ('০'..='৯').contains(&c) {
-                                char::from_digit(c as u32 - '০' as u32, 10)
-                                    .unwrap_or(c)
+                                char::from_digit(c as u32 - '০' as u32, 10).unwrap_or(c)
                             } else {
                                 c
                             }
@@ -1306,10 +1305,8 @@ impl Parser {
                                     if depth >= 2 {
                                         depth -= 2;
                                     } else {
-                                        let idx =
-                                            usize::min(self.pos, self.toks.len() - 1);
-                                        self.toks[idx].tok =
-                                            Tok::Sym(">".to_string());
+                                        let idx = usize::min(self.pos, self.toks.len() - 1);
+                                        self.toks[idx].tok = Tok::Sym(">".to_string());
                                         self.toks[idx].raw = ">".to_string();
                                         break;
                                     }
@@ -1534,12 +1531,8 @@ impl Parser {
                                                 // one `>` closes the
                                                 // turbofish; the other
                                                 // is a shift operator
-                                                let idx = usize::min(
-                                                    self.pos,
-                                                    self.toks.len() - 1,
-                                                );
-                                                self.toks[idx].tok =
-                                                    Tok::Sym(">".to_string());
+                                                let idx = usize::min(self.pos, self.toks.len() - 1);
+                                                self.toks[idx].tok = Tok::Sym(">".to_string());
                                                 self.toks[idx].raw = ">".to_string();
                                                 break;
                                             }
@@ -1851,7 +1844,11 @@ pub fn expand_macro(name: &str) -> Option<Vec<Stmt>> {
 pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
     fn err(toks: &[Token], pos: usize, msg: String) -> Diag {
         let t = toks.get(pos).or_else(|| toks.last());
-        Diag::new(t.map(|t| t.line).unwrap_or(0), t.map(|t| t.col).unwrap_or(1), msg)
+        Diag::new(
+            t.map(|t| t.line).unwrap_or(0),
+            t.map(|t| t.col).unwrap_or(1),
+            msg,
+        )
     }
     fn cond(toks: &[Token], pos: &mut usize) -> Result<bool, Diag> {
         let name = match toks.get(*pos).map(|t| &t.tok) {
@@ -1859,9 +1856,7 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
             _ => return Err(err(toks, *pos, "expected cfg condition".to_string())),
         };
         *pos += 1;
-        let at_sym = |toks: &[Token], pos: usize, s: &str| {
-            matches!(toks.get(pos).map(|t| &t.tok), Some(Tok::Sym(x)) if x == s)
-        };
+        let at_sym = |toks: &[Token], pos: usize, s: &str| matches!(toks.get(pos).map(|t| &t.tok), Some(Tok::Sym(x)) if x == s);
         match name.as_str() {
             "not" | "all" | "any" => {
                 if !at_sym(toks, *pos, "(") {
@@ -1887,7 +1882,11 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
                 Ok(match name.as_str() {
                     "not" => {
                         if vals.len() != 1 {
-                            return Err(err(toks, *pos, "cfg `not` takes one condition".to_string()));
+                            return Err(err(
+                                toks,
+                                *pos,
+                                "cfg `not` takes one condition".to_string(),
+                            ));
                         }
                         !vals[0]
                     }
@@ -1948,7 +1947,11 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
     let mut pos = 0usize;
     let value = cond(toks, &mut pos)?;
     if pos != toks.len() {
-        return Err(err(toks, pos, "trailing tokens in cfg condition".to_string()));
+        return Err(err(
+            toks,
+            pos,
+            "trailing tokens in cfg condition".to_string(),
+        ));
     }
     Ok(value)
 }
@@ -2139,5 +2142,4 @@ mod tests {
         )
         .is_ok());
     }
-
 }

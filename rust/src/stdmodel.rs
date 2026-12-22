@@ -618,7 +618,9 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "bit_gonona" | "বিট_গণনা" => "popcnt",
         // vec
         "vektor_notun" | "ভেক্টর_নতুন" => "vec_new",
-        "vektor_tottho_thikana" | "ভেক্টর_তথ্য_ঠিকানা" => "vec_data_ptr",
+        "vektor_tottho_thikana" | "ভেক্টর_তথ্য_ঠিকানা" => {
+            "vec_data_ptr"
+        }
         "vektor_shuru" | "ভেক্টর_শুরু" => "vec_init",
         "vektor_doirgho" | "ভেক্টর_দৈর্ঘ্য" => "vec_len",
         "vektor_dhokao" | "ভেক্টর_ঢোকাও" => "vec_push",

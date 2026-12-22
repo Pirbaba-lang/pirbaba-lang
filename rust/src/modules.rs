@@ -934,5 +934,4 @@ mod tests {
         assert_eq!(result.exit_code, 42, "{:?}", result.trap);
         let _ = fs::remove_dir_all(&dir);
     }
-
 }

@@ -1279,8 +1279,7 @@ impl<'a> Checker<'a> {
                                 // the old loan and registers the new
                                 // one (cfg_join_borrow: the join of
                                 // `r = &x` / `r = &y` may-borrows x).
-                                let old_holds =
-                                    self.lookup(name).and_then(|v| v.holds.clone());
+                                let old_holds = self.lookup(name).and_then(|v| v.holds.clone());
                                 if let Some((place, mutable)) = old_holds {
                                     self.release_borrow_place(&place, mutable);
                                 }
@@ -1508,12 +1507,12 @@ impl<'a> Checker<'a> {
             arg_tys.push(self.check_expr(a, !reborrow));
         }
         let chosen = candidates.iter().find(|m| {
-            let params: Vec<&Param> =
-                m.params.iter().filter(|p| !p.is_self).collect();
+            let params: Vec<&Param> = m.params.iter().filter(|p| !p.is_self).collect();
             params.len() == arg_tys.len()
-                && params.iter().zip(arg_tys.iter()).all(|(p, at)| {
-                    self.types_compatible(&self.resolve_ty(&p.ty), at)
-                })
+                && params
+                    .iter()
+                    .zip(arg_tys.iter())
+                    .all(|(p, at)| self.types_compatible(&self.resolve_ty(&p.ty), at))
         });
         match chosen {
             Some(m) => {
@@ -1648,9 +1647,7 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::I64;
                 }
-                if let Some(t) =
-                    self.check_overloaded(&type_name.clone(), name, Some(recv), args)
-                {
+                if let Some(t) = self.check_overloaded(&type_name.clone(), name, Some(recv), args) {
                     return t;
                 }
                 let method = self
@@ -1893,14 +1890,11 @@ impl<'a> Checker<'a> {
                             }
                         } else if v.mut_borrowed
                             || field_mut
-                            || (field.is_none()
-                                && v.field_borrows.values().any(|(_, m)| *m))
+                            || (field.is_none() && v.field_borrows.values().any(|(_, m)| *m))
                         {
                             self.err(
                                 0,
-                                format!(
-                                    "cannot borrow `{place}` as shared while mutably borrowed"
-                                ),
+                                format!("cannot borrow `{place}` as shared while mutably borrowed"),
                             );
                         }
                     }
@@ -1911,8 +1905,7 @@ impl<'a> Checker<'a> {
                     if let Some(vm) = self.lookup_mut(&n) {
                         match &field {
                             Some(f) => {
-                                let entry =
-                                    vm.field_borrows.entry(f.clone()).or_insert((0, false));
+                                let entry = vm.field_borrows.entry(f.clone()).or_insert((0, false));
                                 if *mutable {
                                     entry.1 = true;
                                 } else {
@@ -2111,8 +2104,7 @@ impl<'a> Checker<'a> {
                 let saved_async = self.in_async;
                 let saved_defer = self.in_defer;
                 let saved_unsafe = self.in_unsafe;
-                let closure_ret =
-                    ret.as_ref().map(|t| self.resolve_ty(t)).unwrap_or(Ty::Any);
+                let closure_ret = ret.as_ref().map(|t| self.resolve_ty(t)).unwrap_or(Ty::Any);
                 let saved_ret = std::mem::replace(&mut self.ret_ty, closure_ret);
                 self.in_async = false;
                 self.in_defer = false;
@@ -2958,9 +2950,15 @@ mod tests {
         for src in [
             "static mut C: i64 = 0; fn main() -> i64 { C = 42; return C; }",
             "static mut C: i64 = 0; fn main() -> i64 { let C: i64 = 42; return C; }",
-            concat!("static mut C: i64 = 0; fn main() -> i64 { ", "unsafe { let r: &i64 = &C; return *r; } }"),
+            concat!(
+                "static mut C: i64 = 0; fn main() -> i64 { ",
+                "unsafe { let r: &i64 = &C; return *r; } }"
+            ),
             "static mut C: f64 = 0.0; fn main() -> i64 { return 42; }",
-            concat!("const C: i64 = 1; fn main() -> i64 { ", "unsafe { C = 42; } return C; }"),
+            concat!(
+                "const C: i64 = 1; fn main() -> i64 { ",
+                "unsafe { C = 42; } return C; }"
+            ),
         ] {
             assert!(!errors(src).is_empty(), "{src}");
         }
@@ -3000,10 +2998,11 @@ mod tests {
         // 475/~512 report predates that). 600 methods check clean.
         let mut src = String::from("struct S { x: i64 } impl S { ");
         for i in 0..600 {
-            src.push_str(&format!("fn m{i}(&self) -> i64 {{ return self.x + {i}; }} "));
+            src.push_str(&format!(
+                "fn m{i}(&self) -> i64 {{ return self.x + {i}; }} "
+            ));
         }
         src.push_str("} fn main() -> i64 { let s: S = S { x: 1 }; return s.m599(); }");
         assert!(errors(&src).is_empty(), "{:?}", errors(&src));
     }
-
 }

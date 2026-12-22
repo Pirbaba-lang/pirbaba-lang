@@ -135,9 +135,15 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "all" | "shob" | "সব" => "all",
         "any" | "jekono" | "যেকোনো" => "any",
         "target_os" | "lokkho_os" | "লক্ষ্য_ওএস" => "target_os",
-        "target_arch" | "lokkho_sthapotto" | "লক্ষ্য_স্থাপত্য" => "target_arch",
-        "target_family" | "lokkho_poribar" | "লক্ষ্য_পরিবার" => "target_family",
-        "debug_assertions" | "truti_jachai" | "ত্রুটি_যাচাই" => "debug_assertions",
+        "target_arch" | "lokkho_sthapotto" | "লক্ষ্য_স্থাপত্য" => {
+            "target_arch"
+        }
+        "target_family" | "lokkho_poribar" | "লক্ষ্য_পরিবার" => {
+            "target_family"
+        }
+        "debug_assertions" | "truti_jachai" | "ত্রুটি_যাচাই" => {
+            "debug_assertions"
+        }
         "test" | "porikkha" | "পরীক্ষা" => "test",
         "feature" | "baisishtya" | "বৈশিষ্ট্য" => "feature",
         // async surface (LANGUAGE.md section 8a table)
