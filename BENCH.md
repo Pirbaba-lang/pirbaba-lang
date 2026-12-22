@@ -1375,3 +1375,15 @@ A/B vs the old word-extract loop (load64_byte corrected):
 SIMD user 0.125s vs old 5.0s, about 40x. VM noise large;
 single-machine indicative, not a parity claim vs libc/rg
 (AVX2 memchr and regex-engine costs remain).
+
+v0.13.0 interim release tree (2026-12-22, version bump from
+0.13.0-dev; CL41-CL48 + REF-1..7 + SIMD memchr + proxy/TLS
+trust-store fixes since 0.12.0): full suite first run 1591 ok
+with 7 fails all traced to /tmp tmpfs disk-full + load timeout
+(crypto_en exit 124; regex/thread compile fails), aborted at
+the installed-layout copy; the 5 named cases rerun individually
+exit 42, tail sections (install layout onward) 52/52, borrow
+cert gate 48/48, stage2==stage3 asm+ELF byte-identical in
+suite. No new bench run for the bump; numbers above stand,
+per-bench <=1.00 still NOT reliably proven. Interim release so
+consumers can re-pin; NOT 1.0, GATE_1_0 NOT_READY unchanged.

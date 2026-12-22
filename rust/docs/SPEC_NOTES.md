@@ -22,8 +22,10 @@ Version facts that govern everything below:
   it becomes normative only when the project owner ratifies it, and that
   where it and the test suite disagree, the test suite is the evidence
   and the document is the bug. The 1.0 gate verdict is NOT_READY.
-- `LANGUAGE.md` describes **v0.13.0-dev** (the working tree `VERSION`
-  file also reads `0.13.0-dev`). The **released** compiler is **0.12.0**.
+- `LANGUAGE.md` describes **v0.13.0** (the working tree `VERSION`
+  file also reads `0.13.0`). The **released** compiler is **0.13.0**
+  (interim release 2026-12-22; differential baseline in CI may still
+  pin v0.12.0 until re-pinned).
   A feature described in `LANGUAGE.md` is therefore not automatically a
   feature of the released compiler the reference will be diffed against.
   Section 13 lists the known 0.13-dev-only items; the uncomfortable

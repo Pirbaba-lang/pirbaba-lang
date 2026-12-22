@@ -70,8 +70,8 @@ Decisions and their reasons:
    the parity gates pass, the assembly compiler is:
    - **frozen**: no new features, no new direction;
    - the **reference/oracle**: released v0.12.0 (checksum-verified
-     in CI) is the differential baseline; unreleased 0.13.0-dev
-     behaviour is evidence, not the baseline, until released;
+     in CI) is the differential baseline; 0.13.0 was interim-released 2026-12-22;
+     CI differential baseline re-pin to v0.13.0 is a follow-up;
    - still the compiler users can actually install and build real
      programs with.
    Retirement of the assembly tree itself (archive vs delete, repo
