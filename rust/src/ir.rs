@@ -2636,9 +2636,15 @@ impl FnLower {
                     );
                 }
                 match name.as_str() {
-                    "Some" => return self.make_enum_call(ctx, "Option", "Some", args),
-                    "Ok" => return self.make_enum_call(ctx, "Result", "Ok", args),
-                    "Err" => return self.make_enum_call(ctx, "Result", "Err", args),
+                    "Some" if !ctx.info.fn_names.contains(name.as_str()) => {
+                        return self.make_enum_call(ctx, "Option", "Some", args)
+                    }
+                    "Ok" if !ctx.info.fn_names.contains(name.as_str()) => {
+                        return self.make_enum_call(ctx, "Result", "Ok", args)
+                    }
+                    "Err" if !ctx.info.fn_names.contains(name.as_str()) => {
+                        return self.make_enum_call(ctx, "Result", "Err", args)
+                    }
                     _ => {}
                 }
                 if ctx.info.fn_names.contains(name) {

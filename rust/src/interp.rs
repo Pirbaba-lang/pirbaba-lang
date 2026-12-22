@@ -2390,7 +2390,7 @@ impl<'a> Interp<'a> {
         match callee {
             Expr::Name(name) => {
                 match name.as_str() {
-                    "Some" | "Ok" | "Err" => {
+                    "Some" | "Ok" | "Err" if !self.fns.contains_key(name.as_str()) => {
                         let payload = match args.first() {
                             Some(a) => Some(Box::new(self.eval(a)?)),
                             None => None,

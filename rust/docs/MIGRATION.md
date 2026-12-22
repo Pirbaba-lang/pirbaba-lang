@@ -424,3 +424,51 @@ sized variable does not truncate (IR/C do); checker-side
 overload resolution (overload_en) is still blocked in the
 checker. CI differential oracle is the pinned released Pirbaba
 0.12.0, not 0.13.1.
+
+Checker/std/parser seat (branch checker-std-parser, PR #13):
+suite-port **220/328 → 247/331** (baseline PR #10 branch CI
+51117337817 vs branch CI 51140478343, green; denominator grew
+by the cl50 cases). Corpus oracle re-pinned 0.12.0 → **0.13.1**:
+**62 agree / 1 diverge / 2 contrast** of 65 (was 56/7/2 against
+0.12.0). Reject corpus 15/15, native differential 30/30, parser
+fuzz 5000 (0 panics), differential fuzz agree=300. Tests
+109 lib + 26 + 13 + 28 + 8.
+
+Closed, each with accept+reject tests: if/match CFG joins
+(may-move/may-borrow), loop-carried move/borrow second pass,
+disjoint-field borrows, assign-while-shared-borrowed reject,
+`&mut` reborrow through call args, nested-match scrutinee
+checked once, closure return target, fn values copy, method/
+assoc overload resolution by argument types (checker side of
+CL12), `static mut` (unsafe-only, no shadow/borrow, i64/bool,
+≤64), `#[cfg(...)]` item gating + `cfg!(...)` (trilingual
+cfg/shorto/শর্ত and keys; unknown key/value is an error),
+`len`/`doirgho`/`দৈর্ঘ্য` as ordinary name except field name,
+`await(41)` contextual call, generics-bound/turbofish `>>`
+split, chained tuple lanes `.0.1`, type-alias expansion to
+declared struct/enum/scalar, fn-typed field calls
+(checker/interp/IR/C), pin + `vec_data_ptr` trilingual std
+aliases, generic-parameter method calls, user `Some`/`Ok`/`Err`
+shadowing constructors.
+
+CL36 verified: the Rust checker has no impl-method cap
+(600-method test checks clean); the assembly cap was raised
+512 → 4096 in 0.13 (docs/CL38_CL36_0_13.md), so syn's
+475/~512 headroom report predates that raise.
+
+Remaining 84 failures, honestly: wrong-exit 23 (async executor
+9; closure_capture 5, option_string 3 exit 101, cl_small 3
+exit 139, polonius 3 timeout — runtime layers, not checker),
+unmodelled-std 27 (net/http/json/regex/sqlite/tls/call_ptr/
+http_request_new/ref_addr), unknown-function 2
+(`dhar_thikana`/`ধারের_ঠিকানা` = ref_addr aliases), macro rule
+shape 6, duplicate-struct 10 (direct std-module splice brings
+trilingual twin definitions whose field names differ; the
+reference duplicate rule is deliberately stricter than product
+shadowing — merging twins is a policy decision, queued),
+iterator-chain methods 3, GAT const-generic value 3, overload
+codegen duplicate `get(&mut String)` 3 (String/nijlekha
+canonicalise to one signature in C mangling), websocket
+moved-value 1. Trilingual diagnostics remain a gap: no
+diagnostic-language infrastructure exists yet, so new
+diagnostics follow the existing English style. No parity claim.

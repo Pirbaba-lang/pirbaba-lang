@@ -280,6 +280,9 @@ pub struct Checker<'a> {
     in_async: bool,
     in_defer: bool,
     in_unsafe: bool,
+    /// Generic parameters of the fn being checked (bounds are
+    /// erased; method calls on them resolve at runtime).
+    fn_generics: Vec<String>,
     /// Remaining statements in enclosing blocks, for last-use borrow
     /// release (see release_dead_borrows).
     /// Remaining-statement frames; loop frames carry the scope
@@ -336,6 +339,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         in_async: false,
         in_defer: false,
         in_unsafe: false,
+        fn_generics: Vec::new(),
         horizon: Vec::new(),
         errors: Vec::new(),
     };
@@ -1054,6 +1058,7 @@ impl<'a> Checker<'a> {
         self.in_async = f.is_async;
         self.in_defer = false;
         self.in_unsafe = f.is_unsafe;
+        let saved_generics = std::mem::replace(&mut self.fn_generics, f.generics.clone());
         self.push_scope();
         for p in &f.params {
             let ty = if p.is_self {
@@ -1068,6 +1073,7 @@ impl<'a> Checker<'a> {
         self.in_async = saved_async;
         self.in_defer = saved_defer;
         self.in_unsafe = saved_unsafe;
+        self.fn_generics = saved_generics;
     }
 
     fn check_block(&mut self, stmts: &[Stmt]) {
@@ -1698,11 +1704,14 @@ impl<'a> Checker<'a> {
                         if is_fn_field {
                             return Ty::Any;
                         }
-                        // std methods on String/Vec/str are permissive in Phase 1
+                        // std methods on String/Vec/str are permissive in Phase 1;
+                        // method calls on a generic parameter resolve
+                        // through its (erased) bound at runtime.
                         if matches!(
                             type_name.as_str(),
                             "String" | "Vec" | "Map" | "Box" | "str" | ""
-                        ) {
+                        ) || self.fn_generics.contains(&type_name)
+                        {
                             Ty::Any
                         } else {
                             self.err(0, format!("no method `{name}` on `{type_name}`"));
@@ -2403,22 +2412,24 @@ impl<'a> Checker<'a> {
     fn check_call_inner(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
         match callee {
             Expr::Name(name) => {
+                // A user fn named Some/Ok/Err shadows the
+                // constructor (reserved_names case, R23).
                 match name.as_str() {
-                    "Some" => {
+                    "Some" if !self.fns.contains_key(name.as_str()) => {
                         let t = args
                             .first()
                             .map(|a| self.check_expr(a, true))
                             .unwrap_or(Ty::Any);
                         return Ty::Option(Box::new(t));
                     }
-                    "Ok" => {
+                    "Ok" if !self.fns.contains_key(name.as_str()) => {
                         let t = args
                             .first()
                             .map(|a| self.check_expr(a, true))
                             .unwrap_or(Ty::Any);
                         return Ty::Result(Box::new(t), Box::new(Ty::Any));
                     }
-                    "Err" => {
+                    "Err" if !self.fns.contains_key(name.as_str()) => {
                         let t = args
                             .first()
                             .map(|a| self.check_expr(a, true))
@@ -2995,6 +3006,19 @@ mod tests {
                fn f(&self, x: i64) -> i64 { return self.n + x; } \
                fn f(&self, b: bool) -> i64 { return self.n; } } \
              fn main() -> i64 { let c: C = C { n: 40 }; return c.f(1.5); }"
+        )
+        .is_empty());
+        // Generic-parameter method + user Some/Err shadowing.
+        assert!(errors(
+            "trait Shape { fn item(&self) -> i64; } \
+             struct Sq { n: i64 } impl Shape for Sq { fn item(&self) -> i64 { return self.n; } } \
+             fn measure<S: Shape>(s: &S) -> i64 { return s.item(); } \
+             fn Err(x: i64) -> i64 { return x + 1; } \
+             fn main() -> i64 { let q: Sq = Sq { n: 41 }; return measure(&q) + Err(0); }"
+        )
+        .is_empty());
+        assert!(!errors(
+            "struct Sq { n: i64 } fn main() -> i64 { let q: Sq = Sq { n: 1 }; return q.nope(); }"
         )
         .is_empty());
         // No impl-method cap in the Rust checker (CL36: the
