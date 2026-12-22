@@ -334,11 +334,11 @@ fn hex_value(b: u8) -> Option<u8> {
 /// Decode hex (either case) into bytes.
 pub fn hex_decode(text: &str) -> Result<Vec<u8>> {
     let bytes = text.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(RegistryError::invalid("hex text has odd length"));
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_value(pair[0])
             .ok_or_else(|| RegistryError::invalid(format!("bad hex in `{text}`")))?;
         let lo = hex_value(pair[1])
@@ -491,7 +491,7 @@ pub fn sha256_digest(data: &[u8]) -> [u8; 32] {
         padded.push(0);
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -559,7 +559,7 @@ pub fn sha512_digest(data: &[u8]) -> [u8; 64] {
         padded.push(0);
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
-    for block in padded.chunks_exact(128) {
+    for block in padded.as_chunks::<128>().0 {
         let mut w = [0u64; 80];
         for i in 0..16 {
             let mut word = [0u8; 8];
@@ -995,11 +995,11 @@ fn fe_reduce(mut wide: [u64; 8]) -> Fe {
 
 fn fe_mul(a: &Fe, b: &Fe) -> Fe {
     let mut wide = [0u64; 8];
-    for i in 0..4 {
+    for (i, a_limb) in a.iter().enumerate() {
         let mut carry = 0u128;
-        for j in 0..4 {
+        for (j, b_limb) in b.iter().enumerate() {
             let idx = i + j;
-            let sum = u128::from(wide[idx]) + u128::from(a[i]) * u128::from(b[j]) + carry;
+            let sum = u128::from(wide[idx]) + u128::from(*a_limb) * u128::from(*b_limb) + carry;
             wide[idx] = sum as u64;
             carry = sum >> 64;
         }
@@ -1584,6 +1584,15 @@ pub struct Lockfile {
     pub packages: Vec<LockPackage>,
 }
 
+/// Partial prebuilt pin while parsing: (abi, checksum,
+/// signature, compiler), each optional until validated.
+type PinParts = (
+    Option<u32>,
+    Option<Checksum>,
+    Option<Signature>,
+    Option<String>,
+);
+
 #[derive(Default)]
 struct LockPackageBuilder {
     name: Option<String>,
@@ -1591,16 +1600,7 @@ struct LockPackageBuilder {
     source: Option<LockSource>,
     checksum: Option<Checksum>,
     signature: Option<Signature>,
-    // target -> (abi, checksum, signature, compiler)
-    pins: BTreeMap<
-        Target,
-        (
-            Option<u32>,
-            Option<Checksum>,
-            Option<Signature>,
-            Option<String>,
-        ),
-    >,
+    pins: BTreeMap<Target, PinParts>,
     dependencies: Vec<String>,
     extra: BTreeMap<String, String>,
 }
@@ -2059,7 +2059,7 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>> {
 /// construction; embedded newlines are replaced with spaces.
 pub fn render_index(entries: &[IndexEntry]) -> String {
     let mut sorted: Vec<&IndexEntry> = entries.iter().collect();
-    sorted.sort_by(|a, b| a.version.cmp(&b.version));
+    sorted.sort_by_key(|entry| entry.version);
     let mut out = String::new();
     for entry in sorted {
         let checksum = entry
@@ -2170,16 +2170,14 @@ impl PackageMeta {
     pub fn parse(text: &str) -> Result<Self> {
         let mut meta = PackageMeta::default();
         // target -> (abi, checksum, signature, compiler, saw_any)
-        let mut groups: BTreeMap<
-            Target,
-            (
-                Option<u32>,
-                Option<Checksum>,
-                Option<Signature>,
-                Option<String>,
-                bool,
-            ),
-        > = BTreeMap::new();
+        type MetaGroup = (
+            Option<u32>,
+            Option<Checksum>,
+            Option<Signature>,
+            Option<String>,
+            bool,
+        );
+        let mut groups: BTreeMap<Target, MetaGroup> = BTreeMap::new();
         for (index, raw_line) in text.lines().enumerate() {
             let line_no = index + 1;
             let line = raw_line.trim_end_matches('\r');
@@ -3962,7 +3960,7 @@ fn parse_prlib_syms(bytes: &[u8]) -> Result<Vec<PrlibSymbol>> {
     }
     let mut offset = 4usize;
     let mut symbols = Vec::with_capacity(count);
-    let mut take_text = |offset: &mut usize, cap: usize, what: &str| -> Result<String> {
+    let take_text = |offset: &mut usize, cap: usize, what: &str| -> Result<String> {
         if *offset + 2 > bytes.len() {
             return Err(RegistryError::integrity("SYMS record truncated"));
         }
