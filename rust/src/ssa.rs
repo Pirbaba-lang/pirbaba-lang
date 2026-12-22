@@ -1119,7 +1119,7 @@ fn check_instr_eligible(
             match ty {
                 IrType::Str => vec![place],
                 IrType::Named(name)
-                    if matches!(name.as_str(), "Vec" | "String" | "Map" | "Box") =>
+                    if matches!(name.as_str(), "Vec" | "String" | "Map" | "Box" | "Pin") =>
                 {
                     vec![place]
                 }
@@ -1169,7 +1169,7 @@ fn check_instr_eligible(
                 // Std-owner drop registration is a no-op in the
                 // scalar subset; user Drop/defer cleanup falls
                 // back to the C backend for panic-unwind order.
-                if !matches!(ty, "Vec" | "String" | "Map" | "Box" | "str") {
+                if !matches!(ty, "Vec" | "String" | "Map" | "Box" | "Pin" | "str") {
                     return Err(unsupported("drop cleanup"));
                 }
             } else if name.starts_with("cleanup_push_defer:") {
