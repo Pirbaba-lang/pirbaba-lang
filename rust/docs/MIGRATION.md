@@ -426,8 +426,8 @@ checker. CI differential oracle is the pinned released Pirbaba
 0.12.0, not 0.13.1.
 
 Checker/std/parser seat (branch checker-std-parser, PR #13):
-suite-port **220/328 → 247/331** (baseline PR #10 branch CI
-51117337817 vs branch CI 51140478343, green; denominator grew
+suite-port **220/328 → 250/331** (baseline PR #10 branch CI
+51117337817 vs branch CI 51147179099, green; denominator grew
 by the cl50 cases). Corpus oracle re-pinned 0.12.0 → **0.13.1**:
 **62 agree / 1 diverge / 2 contrast** of 65 (was 56/7/2 against
 0.12.0). Reject corpus 15/15, native differential 30/30, parser
@@ -456,7 +456,10 @@ CL36 verified: the Rust checker has no impl-method cap
 512 → 4096 in 0.13 (docs/CL38_CL36_0_13.md), so syn's
 475/~512 headroom report predates that raise.
 
-Remaining 84 failures, honestly: wrong-exit 23 (async executor
+Remaining 81 failures by CI class: unmodelled-std 27,
+wrong-exit 23, checker-duplicate 13, other-build 12,
+checker-no-method 3, unknown-function 2, checker-moved 1.
+In detail: wrong-exit 23 (async executor
 9; closure_capture 5, option_string 3 exit 101, cl_small 3
 exit 139, polonius 3 timeout — runtime layers, not checker),
 unmodelled-std 27 (net/http/json/regex/sqlite/tls/call_ptr/
