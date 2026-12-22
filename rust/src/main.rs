@@ -942,9 +942,7 @@ fn format_source(src: &[u8]) -> Vec<u8> {
             }
             eff = eff.clamp(0, 32);
             if !in_str && !in_block {
-                for _ in 0..eff * 2 {
-                    out.push(b' ');
-                }
+                out.extend(std::iter::repeat_n(b' ', (eff * 2) as usize));
                 out.extend_from_slice(&src[first..trim]);
             } else {
                 out.extend_from_slice(&src[line_start..lend]);
