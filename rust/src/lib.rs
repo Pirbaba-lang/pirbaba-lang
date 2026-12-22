@@ -184,7 +184,7 @@ pub mod manifest {
 
         /// Non-empty package field, assembly-style: an empty string
         /// value counts as absent (`load8(buf, 0) != 0` checks).
-        pub fn field<'a>(value: &'a Option<String>) -> Option<&'a str> {
+        pub fn field(value: &Option<String>) -> Option<&str> {
             value.as_deref().filter(|s| !s.is_empty())
         }
     }
