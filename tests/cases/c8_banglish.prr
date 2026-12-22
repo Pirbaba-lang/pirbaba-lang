@@ -1,0 +1,13 @@
+// C8 (Banglish): 3-arg inline call, field arg1, bare-var arg3.
+kathamo El { st: songkhya }
+kaj g(a: songkhya, b: songkhya, c: songkhya) -> songkhya { ferot a + b + c; }
+kaj f(parent: &El) -> songkhya {
+  dhoro np: songkhya = 777777;
+  dhoro r: songkhya = g(parent.st, 28, np);
+  jodi r != 777777 + 28 + 111111 { ferot 1; }
+  ferot 42;
+}
+kaj mul() -> songkhya {
+  dhoro e: El = El { st: 111111 };
+  ferot f(&e);
+}

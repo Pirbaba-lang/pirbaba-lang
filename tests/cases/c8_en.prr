@@ -1,0 +1,15 @@
+// C8: 3-arg inline call, field-access arg1, bare-var arg3.
+// idir arg records lived at g420-425; field parsing clobbered
+// g425 (arg3 reg record) -> arg3 loaded uninitialized shadow.
+struct El { st: i64 }
+fn g(a: i64, b: i64, c: i64) -> i64 { return a + b + c; }
+fn f(parent: &El) -> i64 {
+  let np: i64 = 777777;
+  let r: i64 = g(parent.st, 28, np);
+  if r != 777777 + 28 + 111111 { return 1; }
+  return 42;
+}
+fn main() -> i64 {
+  let e: El = El { st: 111111 };
+  return f(&e);
+}

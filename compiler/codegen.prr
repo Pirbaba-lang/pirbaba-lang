@@ -509,8 +509,8 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
       ww = m;
       xx = off;
       store64(g, 419, ln);
-      store64(g, 420 + i, find_var(g, off, ln));
-      store64(g, 423 + i, var_reg(g, off, ln));
+      store64(g, 700 + i, find_var(g, off, ln));
+      store64(g, 703 + i, var_reg(g, off, ln));
     }
     if kind == 4 {
       if pt > 2 {
@@ -531,8 +531,8 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
                   vv = ridx;
                   ww = roff;
                   xx = rln;
-                  store64(g, 420 + i, find_var(g, roff, rln));
-                  store64(g, 423 + i, var_reg(g, roff, rln));
+                  store64(g, 700 + i, find_var(g, roff, rln));
+                  store64(g, 703 + i, var_reg(g, roff, rln));
                 }
               }
             }
@@ -556,8 +556,8 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
               if i == 1 { ilo1 = load64(g, 82); ihi1 = load64(g, 83); if1 = load64(g, 84); }
               if i == 2 { ilo2 = load64(g, 82); ihi2 = load64(g, 83); if2 = load64(g, 84); }
               if kk == 2 {
-                store64(g, 420 + i, find_var(g, ww, xx));
-                store64(g, 423 + i, var_reg(g, ww, xx));
+                store64(g, 700 + i, find_var(g, ww, xx));
+                store64(g, 703 + i, var_reg(g, ww, xx));
                 if i == 0 { aidx0 = find_idx(g, ww, xx); }
                 if i == 1 { aidx1 = find_idx(g, ww, xx); }
                 if i == 2 { aidx2 = find_idx(g, ww, xx); }
@@ -668,11 +668,11 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
             if param_readonly(g, e, i) == 1 {
               let pidx: i64 = load64(g, 7) - n + i;
               let preg0: i64 = load64(load64(g, 9), pidx * 5 + 4);
-              let areg: i64 = load64(g, 423 + i);
+              let areg: i64 = load64(g, 703 + i);
               if areg >= 0 { store64(load64(g, 9), pidx * 5 + 4, areg); }
               if areg < 0 {
                 store64(load64(g, 9), pidx * 5 + 4, 0 - 1);
-                store64(load64(g, 9), pidx * 5 + 2, load64(g, 420 + i));
+                store64(load64(g, 9), pidx * 5 + 2, load64(g, 700 + i));
               }
               if preg0 >= 0 {
                 if preg0 == load64(g, 12) - 1 { store64(g, 12, load64(g, 12) - 1); }
@@ -704,7 +704,7 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
       let m: i64 = ww;
       let off: i64 = xx;
       let ln: i64 = load64(g, 419);
-      let slot: i64 = load64(g, 420 + i);
+      let slot: i64 = load64(g, 700 + i);
       mark_dirty(g, off, ln);
       check_not_moved(g, tidx);
       let vt: i64 = var_meta(g, tidx, 0);
@@ -738,7 +738,7 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
         fslot = slot + type_size(g, 6, var_aux(g, tidx)) - 1;
       }
       if vt == 1 {
-        let vr: i64 = load64(g, 423 + i);
+        let vr: i64 = load64(g, 703 + i);
         if vr >= 0 {
           es(g, str_ptr(" mov "));
           emit_vreg(g, vr);
@@ -767,11 +767,11 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
     }
     if kind == 17 {
       es(g, str_ptr(" mov "));
-      emit_slot(g, load64(g, 420 + i));
+      emit_slot(g, load64(g, 700 + i));
       es(g, str_ptr(",%rax\n mov %rax,"));
       emit_slot(g, pslot);
       es(g, str_ptr("\n mov "));
-      emit_slot(g, load64(g, 420 + i) + 1);
+      emit_slot(g, load64(g, 700 + i) + 1);
       es(g, str_ptr(",%rax\n mov %rax,"));
       emit_slot(g, pslot + 1);
       ec(g, 10);
@@ -807,9 +807,9 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
     if kind == 15 {
       if aliased == 0 {
       es(g, str_ptr(" mov "));
-      let r: i64 = load64(g, 423 + i);
+      let r: i64 = load64(g, 703 + i);
       if r >= 0 { emit_vreg(g, r); }
-      if r < 0 { emit_slot(g, load64(g, 420 + i)); }
+      if r < 0 { emit_slot(g, load64(g, 700 + i)); }
       ec(g, 44);
       if preg >= 0 { emit_vreg(g, preg); }
       if preg < 0 { es(g, str_ptr("%rax")); }
@@ -820,9 +820,9 @@ unsafe fn idir_try(g: i64, e: i64, n: i64) -> i64 {
     if kind == 12 {
       if aliased == 0 {
       es(g, str_ptr(" mov "));
-      let r: i64 = load64(g, 423 + i);
+      let r: i64 = load64(g, 703 + i);
       if r >= 0 { emit_vreg(g, r); }
-      if r < 0 { emit_slot(g, load64(g, 420 + i)); }
+      if r < 0 { emit_slot(g, load64(g, 700 + i)); }
       ec(g, 44);
       if preg >= 0 { emit_vreg(g, preg); }
       if preg < 0 { es(g, str_ptr("%rax")); }
