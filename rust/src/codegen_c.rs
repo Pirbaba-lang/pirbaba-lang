@@ -715,6 +715,9 @@ impl Emitter {
             InstrKind::NormalizeTry(value) => {
                 format!("pr_normalize_try({})", operand_expr(value))
             }
+            InstrKind::DropValue { place, .. } => {
+                format!("pr_drop_value({})", operand_expr(place))
+            }
         }
     }
 
@@ -1013,6 +1016,7 @@ fn validate_instr(
         | InstrKind::IsEnum(value)
         | InstrKind::EnumPayload(value)
         | InstrKind::NormalizeTry(value) => check_operand(value, errors),
+        InstrKind::DropValue { place, .. } => check_operand(place, errors),
         InstrKind::IsVariant { value, .. } => check_operand(value, errors),
         InstrKind::TupleElem { value, .. } => check_operand(value, errors),
     }
@@ -1314,6 +1318,7 @@ static PrValue pr_call_fn(int64_t idx, PrValue *args, int64_t nargs,
 static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs);
 static PrValue pr_global_ref(int64_t idx, const char *name);
+static PrValue pr_drop_value(PrValue place);
 
 static PrValue pr_int(int64_t v) { PrValue r; r.tag = PR_INT; r.u.i = v; return r; }
 static PrValue pr_bool(int v) { PrValue r; r.tag = PR_BOOL; r.u.i = v ? 1 : 0; return r; }
@@ -3044,6 +3049,8 @@ static int64_t pr_cancel_task(int64_t handle) {
 /* vec_data_ptr identity pool */
 static int64_t *pr_data_pool = NULL;
 static int64_t pr_data_pool_n = 0;
+static int64_t *pr_data_alloc = NULL;
+static int64_t pr_data_alloc_n = 0;
 static int64_t pr_data_next = 1;
 static pthread_mutex_t pr_data_mu = PTHREAD_MUTEX_INITIALIZER;
 static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
@@ -3384,10 +3391,45 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
         case PR_B_FENCE:
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
             return pr_int(0);
-        case PR_B_STD_ALLOC:
+        case PR_B_STD_ALLOC: {
+            /* A dropped/freed Vec buffer is reused first (same
+               allocator in the assembly oracle). */
+            int64_t id = 0;
+            pthread_mutex_lock(&pr_data_mu);
+            if (pr_data_pool_n > 0) {
+                id = pr_data_pool[--pr_data_pool_n];
+                pr_data_alloc = (int64_t *)pr_realloc(
+                    pr_data_alloc,
+                    sizeof(int64_t) * (size_t)(pr_data_alloc_n + 1));
+                pr_data_alloc[pr_data_alloc_n++] = id;
+            }
+            pthread_mutex_unlock(&pr_data_mu);
+            if (id != 0) return pr_int(id * 16 + 0x10000000LL);
             return pr_int(pr_std_alloc(x));
-        case PR_B_STD_FREE:
+        }
+        case PR_B_STD_FREE: {
+            int64_t id = (x - 0x10000000LL) / 16;
+            int64_t i;
+            int found = 0;
+            if ((x - 0x10000000LL) % 16 == 0) {
+                pthread_mutex_lock(&pr_data_mu);
+                for (i = 0; i < pr_data_alloc_n; i++) {
+                    if (pr_data_alloc[i] == id) {
+                        pr_data_alloc[i] =
+                            pr_data_alloc[--pr_data_alloc_n];
+                        pr_data_pool = (int64_t *)pr_realloc(
+                            pr_data_pool,
+                            sizeof(int64_t) * (size_t)(pr_data_pool_n + 1));
+                        pr_data_pool[pr_data_pool_n++] = id;
+                        found = 1;
+                        break;
+                    }
+                }
+                pthread_mutex_unlock(&pr_data_mu);
+            }
+            if (found) return pr_int(0);
             return pr_int(pr_std_free(x));
+        }
         case PR_B_STD_EXTEND:
             return pr_int(pr_std_extend(x, y, pr_as_int(a2)));
         case PR_B_SYSCALL: case PR_B_SYSCALL6: {
@@ -4760,6 +4802,81 @@ static int pr_sig_score(const char *sig, PrValue *args, int64_t nargs) {
         p = comma != NULL ? comma + 1 : p + tok_len;
     }
     return score;
+}
+/* Drop the owned value in the referenced cell: Drop impl
+   first, then fields/elements/payload, free std-owner buffers,
+   clear the cell so a second drop is a no-op. */
+static void pr_drop_owned(PrValue v, PrValue place, int depth);
+static PrValue pr_drop_value(PrValue place) {
+    PrValue v;
+    if (place.tag != PR_REF) return pr_unit();
+    v = place.u.ref->v;
+    if (v.tag == PR_UNIT) return pr_unit();
+    place.u.ref->v = pr_unit();
+    pr_drop_owned(v, place, 0);
+    return pr_unit();
+}
+static void pr_drop_owned(PrValue v, PrValue place, int depth) {
+    int64_t i;
+    if (depth > 64) return;
+    switch (v.tag) {
+        case PR_STRUCT: {
+            int has_drop = 0;
+            for (i = 0; i < PR_NMETHODS; i++) {
+                if (strcmp(pr_methods[i].type_name, v.u.st->name) == 0 &&
+                    strcmp(pr_methods[i].method, "drop") == 0) {
+                    has_drop = 1;
+                    break;
+                }
+            }
+            if (has_drop && place.tag == PR_REF) {
+                place.u.ref->v = v;
+                (void)pr_call_method("drop", place, v, NULL, 0);
+                place.u.ref->v = pr_unit();
+            }
+            for (i = 0; i < v.u.st->n; i++) {
+                (void)pr_drop_value(pr_ref(v.u.st->cells[i]));
+            }
+            break;
+        }
+        case PR_ENUM:
+            if (v.u.en->payload != NULL) {
+                pr_drop_owned(*v.u.en->payload, pr_unit(), depth + 1);
+            }
+            break;
+        case PR_ARRAY:
+            for (i = 0; i < v.u.ar->len; i++) {
+                (void)pr_drop_value(pr_ref(v.u.ar->elems[i]));
+            }
+            if (v.u.ar->data_id != 0) {
+                pthread_mutex_lock(&pr_data_mu);
+                pr_data_pool = (int64_t *)pr_realloc(
+                    pr_data_pool,
+                    sizeof(int64_t) * (size_t)(pr_data_pool_n + 1));
+                pr_data_pool[pr_data_pool_n++] = v.u.ar->data_id;
+                pthread_mutex_unlock(&pr_data_mu);
+                v.u.ar->data_id = 0;
+            }
+            break;
+        case PR_MAP:
+            for (i = 0; i < v.u.mp->len; i++) {
+                (void)pr_drop_value(pr_ref(v.u.mp->vals[i]));
+            }
+            break;
+        case PR_TUPLE:
+            for (i = 0; i < v.u.tu->len; i++) {
+                pr_drop_owned(v.u.tu->elems[i], pr_unit(), depth + 1);
+            }
+            break;
+        case PR_STR:
+            free(v.u.s.data);
+            break;
+        case PR_TASK:
+            (void)pr_cancel_task(v.u.fn);
+            break;
+        default:
+            break;
+    }
 }
 static PrValue pr_call_method(const char *name, PrValue recv_place,
                               PrValue recv, PrValue *args, int64_t nargs) {

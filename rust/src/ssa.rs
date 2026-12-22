@@ -1111,6 +1111,26 @@ fn check_instr_eligible(
         | InstrKind::IsEnum(value)
         | InstrKind::EnumPayload(value)
         | InstrKind::NormalizeTry(value) => vec![value],
+        InstrKind::DropValue { place, ty } => {
+            // Std-owner drops are buffer frees; the SSA runtime
+            // leaks them (stated limit, allocator reuse is not
+            // observable in the scalar subset). User Drop impls
+            // need real dispatch: fall back to C.
+            match ty {
+                IrType::Named(name)
+                    if matches!(name.as_str(), "Vec" | "String" | "Map" | "Box") =>
+                {
+                    vec![place]
+                }
+                _ => {
+                    return Err(unsupported(&format!(
+                        "drop of {} in `{}`",
+                        ty.name(),
+                        func.name
+                    )))
+                }
+            }
+        }
         InstrKind::IsVariant { value, .. } | InstrKind::TupleElem { value, .. } => vec![value],
         InstrKind::CallMethod {
             recv_place,
@@ -1220,6 +1240,7 @@ fn instr_kind_name(kind: &InstrKind) -> &'static str {
         InstrKind::EnumPayload(_) => "enum_payload",
         InstrKind::TupleElem { .. } => "tuple_elem",
         InstrKind::NormalizeTry(_) => "normalize_try",
+        InstrKind::DropValue { .. } => "drop_value",
     }
 }
 
@@ -3320,6 +3341,11 @@ fn translate_instr(
             // no-op in this representation.
             let word = b.agg_operand(block_id, value);
             set_dest(b, word, pushed);
+        }
+        InstrKind::DropValue { .. } => {
+            // Std-owner buffer free, leaked in SSA (see
+            // eligibility); user drops never reach here.
+            set_dest(b, SOp::Const(0), pushed);
         }
         InstrKind::MakeClosure {
             func: name,

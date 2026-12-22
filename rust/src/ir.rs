@@ -282,6 +282,15 @@ pub enum InstrKind {
     /// Rebuild a `?` failure value with the canonical enum name
     /// (`Option` for `None`, `Result` otherwise).
     NormalizeTry(Operand),
+    /// Drop the owned value in the referenced cell: run the
+    /// `Drop` impl (if any), then drop fields/elements/payload,
+    /// free std-owner buffers, and clear the cell to `()`. A
+    /// moved-from (`()`) cell is a no-op. `ty` is the declared
+    /// type, used by the SSA backend to decide eligibility.
+    DropValue {
+        place: Operand,
+        ty: IrType,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -585,6 +594,9 @@ fn pretty_kind(kind: &InstrKind) -> String {
             format!("tuple_elem {}.{index}", value.show())
         }
         InstrKind::NormalizeTry(value) => format!("normalize_try {}", value.show()),
+        InstrKind::DropValue { place, ty } => {
+            format!("drop_value {} : {}", place.show(), ty.name())
+        }
     }
 }
 
@@ -619,6 +631,10 @@ struct ModuleInfo {
     methods: MethodTable,
     enum_variants: Vec<(String, Vec<String>)>,
     structs: StructFields,
+    /// Types with an `impl Drop` (trait_name == "Drop").
+    drop_types: Vec<String>,
+    /// Free-function parameter types, for move clearing at calls.
+    fn_params: HashMap<String, Vec<IrType>>,
     enums: EnumVariants,
     const_names: HashSet<String>,
 }
@@ -998,6 +1014,25 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
             .iter()
             .map(|e| (e.name.clone(), e.variants.clone()))
             .collect(),
+        drop_types: prog
+            .impls
+            .iter()
+            .filter(|im| im.trait_name.as_deref() == Some("Drop"))
+            .map(|im| im.type_name.clone())
+            .collect(),
+        fn_params: prog
+            .fns
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    f.params
+                        .iter()
+                        .map(|p| IrType::from_ast(&p.ty))
+                        .collect(),
+                )
+            })
+            .collect(),
     };
     // Overloads: every impl method is kept; duplicates of the
     // same (type, name) get a signature-mangled function name and
@@ -1198,6 +1233,15 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
     }
 }
 
+/// One registered scope-exit cleanup, in registration order:
+/// `defer` expressions and owned-value drops interleave exactly
+/// as registered (assembly oracle).
+#[derive(Clone)]
+enum Cleanup {
+    Defer(Expr),
+    Drop(LocalId, IrType),
+}
+
 struct LoopCtx {
     break_block: BlockId,
     continue_block: BlockId,
@@ -1215,7 +1259,7 @@ struct FnLower {
     cur: BlockId,
     cur_open: bool,
     scopes: Vec<HashMap<String, LocalId>>,
-    defer_scopes: Vec<Vec<Expr>>,
+    cleanup_scopes: Vec<Vec<Cleanup>>,
     loops: Vec<LoopCtx>,
     capture_locals: Vec<LocalId>,
     arg_locals: Vec<LocalId>,
@@ -1239,7 +1283,7 @@ fn lower_fn(
         cur: 0,
         cur_open: false,
         scopes: vec![HashMap::new()],
-        defer_scopes: Vec::new(),
+        cleanup_scopes: Vec::new(),
         loops: Vec::new(),
         capture_locals: Vec::new(),
         arg_locals: Vec::new(),
@@ -1253,6 +1297,7 @@ fn lower_fn(
         fl.capture_locals.push(local);
         fl.declare(capture, local);
     }
+    let mut param_slots: Vec<(LocalId, IrType)> = Vec::new();
     // Parameters: caller fills arg locals; prologue allocs a slot
     // cell per parameter and stores the argument into it, so reads,
     // assignment and `&param` behave like any other variable.
@@ -1280,8 +1325,12 @@ fn lower_fn(
             },
         });
         fl.declare(param_name, slot);
+        param_slots.push((slot, param_ty.clone()));
     }
     fl.enter_block_scope();
+    for (slot, ty) in &param_slots {
+        fl.register_drop(ctx, *slot, ty);
+    }
     fl.lower_stmts(ctx, body);
     fl.exit_block_scope(ctx);
     if fl.cur_open {
@@ -1372,14 +1421,14 @@ impl FnLower {
     /// Block scope: names plus a defer frame (mirrors `exec_block`).
     fn enter_block_scope(&mut self) {
         self.scopes.push(HashMap::new());
-        self.defer_scopes.push(Vec::new());
+        self.cleanup_scopes.push(Vec::new());
     }
 
     fn exit_block_scope(&mut self, ctx: &mut LowerCtx) {
         if self.cur_open {
-            self.emit_defers(ctx, self.defer_scopes.len().saturating_sub(1));
+            self.emit_cleanups(ctx, self.cleanup_scopes.len().saturating_sub(1));
         }
-        self.defer_scopes.pop();
+        self.cleanup_scopes.pop();
         self.scopes.pop();
     }
 
@@ -1393,16 +1442,140 @@ impl FnLower {
         self.scopes.pop();
     }
 
-    /// Emit deferred expressions for defer scopes at depth >=
-    /// `from_depth`, innermost first, each frame in reverse order.
-    /// The frames stay registered; callers pop them. Emitting on
-    /// several exit edges duplicates the code per edge, which is
-    /// exactly the CFG shape of defer.
-    fn emit_defers(&mut self, ctx: &mut LowerCtx, from_depth: usize) {
-        let frames: Vec<Vec<Expr>> = self.defer_scopes.iter().skip(from_depth).cloned().collect();
+    /// Emit cleanups (defers + drops) for scopes at depth >=
+    /// `from_depth`, innermost first, each frame in reverse
+    /// registration order. The frames stay registered; callers
+    /// pop them. Emitting on several exit edges duplicates the
+    /// code per edge, which is exactly the CFG shape of defer.
+    fn emit_cleanups(&mut self, ctx: &mut LowerCtx, from_depth: usize) {
+        let frames: Vec<Vec<Cleanup>> =
+            self.cleanup_scopes.iter().skip(from_depth).cloned().collect();
         for frame in frames.iter().rev() {
-            for expr in frame.iter().rev() {
-                self.lower_expr(ctx, expr);
+            for cleanup in frame.iter().rev() {
+                match cleanup {
+                    Cleanup::Defer(expr) => {
+                        self.lower_expr(ctx, expr);
+                    }
+                    Cleanup::Drop(slot, ty) => {
+                        self.emit(Instr {
+                            dest: None,
+                            ty: IrType::Unit,
+                            kind: InstrKind::DropValue {
+                                place: Operand::Local(*slot),
+                                ty: ty.clone(),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Is a value of this declared type owned/droppable?
+    fn droppable(&self, ctx: &LowerCtx, ty: &IrType) -> bool {
+        self.droppable_depth(ctx, ty, 0)
+    }
+
+    fn droppable_depth(&self, ctx: &LowerCtx, ty: &IrType, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty {
+            IrType::Named(name) => {
+                if ctx.info.drop_types.contains(name)
+                    || matches!(name.as_str(), "Vec" | "String" | "Map" | "Box")
+                {
+                    return true;
+                }
+                if let Some((_, fields)) =
+                    ctx.info.structs.iter().find(|(n, _)| n == name)
+                {
+                    return fields.iter().any(|(_, fty)| {
+                        self.droppable_depth(ctx, &IrType::from_ast(fty), depth + 1)
+                    });
+                }
+                if let Some((_, variants)) =
+                    ctx.info.enums.iter().find(|(n, _)| n == name)
+                {
+                    return variants.iter().any(|(_, payload)| {
+                        payload.as_ref().is_some_and(|pty| {
+                            self.droppable_depth(
+                                ctx,
+                                &IrType::from_ast(pty),
+                                depth + 1,
+                            )
+                        })
+                    });
+                }
+                false
+            }
+            IrType::Array(elem, _) => self.droppable_depth(ctx, elem, depth + 1),
+            IrType::Tuple(elems) => {
+                elems.iter().any(|e| self.droppable_depth(ctx, e, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
+    fn register_drop(&mut self, ctx: &LowerCtx, slot: LocalId, ty: &IrType) {
+        if self.droppable(ctx, ty) {
+            if let Some(frame) = self.cleanup_scopes.last_mut() {
+                frame.push(Cleanup::Drop(slot, ty.clone()));
+            }
+        }
+    }
+
+    /// Slot of a droppable named variable being moved out of.
+    fn move_source_slot(&self, ctx: &LowerCtx, expr: &Expr) -> Option<LocalId> {
+        if let Expr::Name(name) = expr {
+            if let Some(slot) = self.lookup(name) {
+                let ty = self.locals[slot as usize].1.clone();
+                if self.droppable(ctx, &ty) {
+                    return Some(slot);
+                }
+            }
+        }
+        None
+    }
+
+    /// Mark a moved-from slot empty so its scope-exit drop and
+    /// any later drop are no-ops.
+    fn clear_slot(&mut self, slot: LocalId) {
+        self.emit(Instr {
+            dest: None,
+            ty: IrType::Unit,
+            kind: InstrKind::Store {
+                place: Operand::Local(slot),
+                value: Operand::unit(),
+                through_ref: false,
+            },
+        });
+    }
+
+    fn clear_move(&mut self, ctx: &LowerCtx, expr: &Expr) {
+        if let Some(slot) = self.move_source_slot(ctx, expr) {
+            self.clear_slot(slot);
+        }
+    }
+
+    /// Clear droppable named arguments passed by value to a
+    /// callee whose parameter types are known (ownership moves
+    /// into the callee, which drops them).
+    fn clear_call_args(
+        &mut self,
+        ctx: &LowerCtx,
+        args: &[Expr],
+        param_tys: Option<&[IrType]>,
+    ) {
+        for (i, arg) in args.iter().enumerate() {
+            let moves = match param_tys {
+                Some(params) => params
+                    .get(i)
+                    .is_some_and(|ty| self.droppable(ctx, ty)),
+                None => true,
+            };
+            if moves {
+                self.clear_move(ctx, arg);
             }
         }
     }
@@ -1530,12 +1703,25 @@ impl FnLower {
                 // `let ... else` blocks are not executed by the AST
                 // interpreter (Phase 1 limit); lowering mirrors it so
                 // the two paths stay comparable. See docs/IR.md.
+                let move_src = init
+                    .as_ref()
+                    .and_then(|expr| self.move_source_slot(ctx, expr));
                 let value = match init {
                     Some(expr) => self.lower_expr(ctx, expr),
                     None => Operand::unit(),
                 };
                 let declared = ty.as_ref().map(IrType::from_ast);
-                self.bind_pattern(ctx, pat, value, declared);
+                let bound = self.bind_pattern(ctx, pat, value, declared);
+                for (slot, slot_ty) in &bound {
+                    if Some(*slot) != move_src {
+                        self.register_drop(ctx, *slot, slot_ty);
+                    }
+                }
+                if let Some(src) = move_src {
+                    if !bound.iter().any(|(slot, _)| *slot == src) {
+                        self.clear_slot(src);
+                    }
+                }
             }
             Stmt::Assign {
                 target, op, value, ..
@@ -1565,7 +1751,49 @@ impl FnLower {
                     },
                     _ => rhs,
                 };
+                let move_src = if op == "=" {
+                    self.move_source_slot(ctx, value)
+                } else {
+                    None
+                };
                 let (place, through_ref) = self.lower_place(ctx, target);
+                // Overwrite drops the old owned value first.
+                if op == "=" {
+                    let target_ty = match target {
+                        Expr::Name(name) => self
+                            .lookup(name)
+                            .map(|slot| self.locals[slot as usize].1.clone()),
+                        Expr::Field(base, field) => {
+                            match self.infer_expr_type(base) {
+                                IrType::Named(owner) => Some(owner),
+                                _ => None,
+                            }
+                            .and_then(|owner| {
+                                ctx.info
+                                    .structs
+                                    .iter()
+                                    .find(|(n, _)| n == owner)
+                                    .and_then(|(_, fs)| {
+                                        fs.iter().find(|(n, _)| n == field)
+                                    })
+                                    .map(|(_, fty)| IrType::from_ast(fty))
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(ty) = target_ty {
+                        if self.droppable(ctx, &ty) {
+                            self.emit(Instr {
+                                dest: None,
+                                ty: IrType::Unit,
+                                kind: InstrKind::DropValue {
+                                    place: place.clone(),
+                                    ty,
+                                },
+                            });
+                        }
+                    }
+                }
                 self.emit(Instr {
                     dest: None,
                     ty: IrType::Unit,
@@ -1575,11 +1803,23 @@ impl FnLower {
                         through_ref,
                     },
                 });
+                if let Some(src) = move_src {
+                    let target_slot = match target {
+                        Expr::Name(name) => self.lookup(name),
+                        _ => None,
+                    };
+                    if Some(src) != target_slot {
+                        self.clear_slot(src);
+                    }
+                }
             }
             Stmt::Expr(expr) => {
                 self.lower_expr(ctx, expr);
             }
             Stmt::Return(value, _) => {
+                let move_src = value
+                    .as_ref()
+                    .and_then(|expr| self.move_source_slot(ctx, expr));
                 let operand = match value {
                     Some(expr) => {
                         let operand = self.lower_expr(ctx, expr);
@@ -1587,14 +1827,17 @@ impl FnLower {
                     }
                     None => self.zero_operand(ctx, &self.ret.clone(), 0),
                 };
-                self.emit_defers(ctx, 0);
+                if let Some(src) = move_src {
+                    self.clear_slot(src);
+                }
+                self.emit_cleanups(ctx, 0);
                 self.terminate(Terminator::Return(operand));
             }
             Stmt::Break => self.lower_loop_exit(ctx, true),
             Stmt::Continue => self.lower_loop_exit(ctx, false),
             Stmt::Defer(expr) => {
-                if let Some(frame) = self.defer_scopes.last_mut() {
-                    frame.push(expr.clone());
+                if let Some(frame) = self.cleanup_scopes.last_mut() {
+                    frame.push(Cleanup::Defer(expr.clone()));
                 } else {
                     ctx.error("defer outside a block scope".to_string());
                 }
@@ -1616,7 +1859,7 @@ impl FnLower {
                     loop_ctx.continue_block
                 };
                 let depth = loop_ctx.outer_defer_depth;
-                self.emit_defers(ctx, depth);
+                self.emit_cleanups(ctx, depth);
                 self.terminate(Terminator::Goto(target));
             }
             None => {
@@ -1635,11 +1878,12 @@ impl FnLower {
     /// Bind a pattern to an already-evaluated value operand.
     fn bind_pattern(
         &mut self,
-        _ctx: &mut LowerCtx,
+        ctx: &mut LowerCtx,
         pat: &Pattern,
         value: Operand,
         declared: Option<IrType>,
-    ) {
+    ) -> Vec<(LocalId, IrType)> {
+        let mut bound = Vec::new();
         match pat {
             Pattern::Wildcard | Pattern::Literal(_) => {}
             Pattern::Binding(name, _) => {
@@ -1665,11 +1909,17 @@ impl FnLower {
                     },
                 });
                 self.declare(name, slot);
+                bound.push((slot, ty));
             }
             Pattern::Ctor(_, subs) => {
                 let payload = self.emit_dest(InstrKind::EnumPayload(value), IrType::Unknown);
                 for sub in subs {
-                    self.bind_pattern(_ctx, sub, payload.clone(), None);
+                    bound.extend(self.bind_pattern(
+                        ctx,
+                        sub,
+                        payload.clone(),
+                        declared.clone(),
+                    ));
                 }
             }
             Pattern::Tuple(subs) => {
@@ -1681,10 +1931,15 @@ impl FnLower {
                         },
                         IrType::Unknown,
                     );
-                    self.bind_pattern(_ctx, sub, elem, None);
+                    let sub_ty = match &declared {
+                        Some(IrType::Tuple(elems)) => elems.get(index).cloned(),
+                        _ => None,
+                    };
+                    bound.extend(self.bind_pattern(ctx, sub, elem, sub_ty));
                 }
             }
         }
+        bound
     }
 }
 
@@ -1852,18 +2107,26 @@ impl FnLower {
                     };
                     lowered.push((field_name.clone(), operand));
                 }
-                self.emit_dest(
+                let result = self.emit_dest(
                     InstrKind::MakeStruct {
                         name: name.clone(),
                         fields: lowered,
                     },
                     IrType::Named(name.clone()),
-                )
+                );
+                for (_, value) in fields {
+                    self.clear_move(ctx, value);
+                }
+                result
             }
             Expr::ArrayLit(elems) => {
                 let operands: Vec<Operand> =
                     elems.iter().map(|e| self.lower_expr(ctx, e)).collect();
-                self.emit_dest(InstrKind::MakeArray(operands), IrType::Unknown)
+                let result = self.emit_dest(InstrKind::MakeArray(operands), IrType::Unknown);
+                for e in elems {
+                    self.clear_move(ctx, e);
+                }
+                result
             }
             Expr::ArrayRepeat(value, count) => {
                 let operand = self.lower_expr(ctx, value);
@@ -1878,7 +2141,11 @@ impl FnLower {
             Expr::TupleLit(elems) => {
                 let operands: Vec<Operand> =
                     elems.iter().map(|e| self.lower_expr(ctx, e)).collect();
-                self.emit_dest(InstrKind::MakeTuple(operands), IrType::Unknown)
+                let result = self.emit_dest(InstrKind::MakeTuple(operands), IrType::Unknown);
+                for e in elems {
+                    self.clear_move(ctx, e);
+                }
+                result
             }
             Expr::Range(start, end, inclusive) => {
                 let start_op = self.lower_expr(ctx, start);
@@ -2058,14 +2325,18 @@ impl FnLower {
         args: &[Expr],
     ) -> Operand {
         let payload = args.first().map(|a| self.lower_expr(ctx, a));
-        self.emit_dest(
+        let result = self.emit_dest(
             InstrKind::MakeEnum {
                 enum_name: enum_name.to_string(),
                 variant: variant.to_string(),
                 payload,
             },
             IrType::Named(enum_name.to_string()),
-        )
+        );
+        if let Some(a) = args.first() {
+            self.clear_move(ctx, a);
+        }
+        result
     }
 
     fn lower_call(&mut self, ctx: &mut LowerCtx, callee: &Expr, args: &[Expr]) -> Operand {
@@ -2091,6 +2362,8 @@ impl FnLower {
                 }
                 if ctx.info.fn_names.contains(name) {
                     let operands = self.lower_args(ctx, args);
+                    let params = ctx.info.fn_params.get(name).cloned();
+                    self.clear_call_args(ctx, args, params.as_deref());
                     if ctx.info.async_fns.contains(name) {
                         return self.emit_dest(
                             InstrKind::CallBuiltin {
@@ -2118,6 +2391,21 @@ impl FnLower {
                         return Operand::unit();
                     }
                     let operands = self.lower_args(ctx, args);
+                    // Ownership-taking builtins move their value arg.
+                    match canon {
+                        "forget" => self.clear_move(ctx, &args[0]),
+                        "vec_push" | "box_init" | "vec_push_ref" => {
+                            if let Some(a) = args.get(1) {
+                                self.clear_move(ctx, a);
+                            }
+                        }
+                        "vec_set" | "map_put" | "map_put_ref" => {
+                            if let Some(a) = args.get(2) {
+                                self.clear_move(ctx, a);
+                            }
+                        }
+                        _ => {}
+                    }
                     return self.emit_dest(
                         InstrKind::CallBuiltin {
                             name: canon.to_string(),
@@ -2173,6 +2461,12 @@ impl FnLower {
                             .cloned()
                             .unwrap_or_else(|| candidates[0].0.clone());
                         let operands = self.lower_args(ctx, args);
+                        let params: Vec<IrType> = candidates
+                            .iter()
+                            .find(|(m, _)| *m == &mangled)
+                            .map(|(_, ps)| ps.to_vec())
+                            .unwrap_or_default();
+                        self.clear_call_args(ctx, args, Some(&params));
                         return self.emit_dest(
                             InstrKind::CallDirect {
                                 func: mangled,
@@ -2318,7 +2612,7 @@ impl FnLower {
         self.loops.push(LoopCtx {
             break_block: exit_block,
             continue_block: cond_block,
-            outer_defer_depth: self.defer_scopes.len(),
+            outer_defer_depth: self.cleanup_scopes.len(),
         });
         self.enter_block_scope();
         self.lower_stmts(ctx, body);
@@ -2369,7 +2663,7 @@ impl FnLower {
         self.loops.push(LoopCtx {
             break_block: exit_block,
             continue_block: step_block,
-            outer_defer_depth: self.defer_scopes.len(),
+            outer_defer_depth: self.cleanup_scopes.len(),
         });
         self.enter_name_scope();
         let item = self.emit_dest(
@@ -2471,7 +2765,7 @@ impl FnLower {
             InstrKind::NormalizeTry(Operand::Local(value_local)),
             IrType::Unknown,
         );
-        self.emit_defers(ctx, 0);
+        self.emit_cleanups(ctx, 0);
         self.terminate(Terminator::Return(Some(normalised)));
         self.switch_to(passthrough_block);
         self.emit(Instr {
@@ -2490,6 +2784,13 @@ impl FnLower {
         scrut: &Expr,
         arms: &[(Pattern, Option<Expr>, Vec<Stmt>)],
     ) -> Operand {
+        let scrut_move = self.move_source_slot(ctx, scrut);
+        let scrut_ty = match scrut {
+            Expr::Name(name) => self
+                .lookup(name)
+                .map(|slot| self.locals[slot as usize].1.clone()),
+            _ => None,
+        };
         let scrut_value = self.lower_expr(ctx, scrut);
         let scrut_local = self.new_local("match_scrut", IrType::Unknown);
         self.emit(Instr {
@@ -2515,7 +2816,9 @@ impl FnLower {
             });
             self.switch_to(arm_block);
             self.enter_name_scope();
-            self.bind_pattern(ctx, pat, Operand::Local(scrut_local), None);
+            self.cleanup_scopes.push(Vec::new());
+            let bound =
+                self.bind_pattern(ctx, pat, Operand::Local(scrut_local), scrut_ty.clone());
             if let Some(guard_expr) = guard {
                 let guard_value = self.lower_expr(ctx, guard_expr);
                 let body_block = self.new_block("match_guard_ok");
@@ -2526,12 +2829,21 @@ impl FnLower {
                 });
                 self.switch_to(body_block);
             }
+            // Arm taken: scrutinee ownership moves into bindings.
+            if let Some(src) = scrut_move {
+                self.clear_slot(src);
+            }
+            for (slot, slot_ty) in &bound {
+                self.register_drop(ctx, *slot, slot_ty);
+            }
             // Arm value: a trailing expression statement, as in the
             // AST interpreter; earlier statements run for effect.
             let mut arm_value = Operand::unit();
+            let mut arm_move: Option<LocalId> = None;
             for (index, stmt) in body.iter().enumerate() {
                 if index + 1 == body.len() {
                     if let Stmt::Expr(expr) = stmt {
+                        arm_move = self.move_source_slot(ctx, expr);
                         arm_value = self.lower_expr(ctx, expr);
                         break;
                     }
@@ -2547,8 +2859,14 @@ impl FnLower {
                     ty: IrType::Unknown,
                     kind: InstrKind::Copy(arm_value),
                 });
+                if let Some(src) = arm_move {
+                    self.clear_slot(src);
+                }
+                let depth = self.cleanup_scopes.len().saturating_sub(1);
+                self.emit_cleanups(ctx, depth);
                 self.terminate(Terminator::Goto(join_block));
             }
+            self.cleanup_scopes.pop();
             self.exit_name_scope();
             self.switch_to(next_block);
         }
@@ -3049,6 +3367,7 @@ pub fn run_module(module: &IrModule) -> RunResult {
         fn_addrs: HashMap::new(),
         vec_data_ids: HashMap::new(),
         vec_data_free: Vec::new(),
+        vec_data_alloc: Vec::new(),
         next_data_id: 1,
         tasks: Vec::new(),
         ready_queue: std::collections::VecDeque::new(),
@@ -3138,6 +3457,7 @@ struct Exec<'m> {
     fn_addrs: HashMap<String, i64>,
     vec_data_ids: HashMap<usize, i64>,
     vec_data_free: Vec<i64>,
+    vec_data_alloc: Vec<i64>,
     next_data_id: i64,
     tasks: Vec<IrTask>,
     ready_queue: std::collections::VecDeque<usize>,
@@ -3568,6 +3888,101 @@ impl<'m> Exec<'m> {
                     other => other,
                 })
             }
+            InstrKind::DropValue { place, .. } => {
+                let place = self.operand(slots, place);
+                if let IrValue::Ref(cell) = place {
+                    self.drop_cell(&cell, 0)?;
+                }
+                Ok(IrValue::Unit)
+            }
+        }
+    }
+
+    /// Drop the owned value in `cell`: `Drop` impl first, then
+    /// fields/elements/payload; clear the cell so a second drop
+    /// (moved-from, explicit free, overwrite) is a no-op.
+    fn drop_cell(&mut self, cell: &IrCell, depth: usize) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        let value = cell.borrow().clone();
+        if matches!(value, IrValue::Unit) {
+            return Ok(());
+        }
+        *cell.borrow_mut() = IrValue::Unit;
+        self.drop_value(value, Some(cell), depth)
+    }
+
+    fn drop_value(
+        &mut self,
+        value: IrValue,
+        cell: Option<&IrCell>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        match value {
+            IrValue::Struct(name, fields) => {
+                let has_drop = self
+                    .module
+                    .methods
+                    .iter()
+                    .any(|((t, m), _, _)| t == &name && m == "drop");
+                if has_drop {
+                    if let Some(cell) = cell {
+                        // Restore so `self.field` reads in drop().
+                        *cell.borrow_mut() =
+                            IrValue::Struct(name.clone(), fields.clone());
+                        let recv = IrValue::Struct(name.clone(), fields.clone());
+                        let result = self.call_method(
+                            "drop",
+                            IrValue::Ref(cell.clone()),
+                            recv,
+                            Vec::new(),
+                        );
+                        *cell.borrow_mut() = IrValue::Unit;
+                        result?;
+                    }
+                }
+                for (_, field_cell) in &fields {
+                    self.drop_cell(field_cell, depth + 1)?;
+                }
+                Ok(())
+            }
+            IrValue::Enum(_, _, payload) => match payload {
+                Some(payload) => self.drop_value(*payload, None, depth + 1),
+                None => Ok(()),
+            },
+            IrValue::Array(elems) => {
+                for elem in &elems {
+                    self.drop_cell(elem, depth + 1)?;
+                }
+                if let Some(cell) = cell {
+                    let key = Rc::as_ptr(cell) as usize;
+                    if let Some(id) = self.vec_data_ids.remove(&key) {
+                        self.vec_data_free.push(id);
+                    }
+                }
+                Ok(())
+            }
+            IrValue::Map(entries) => {
+                for (_, val_cell) in &entries {
+                    self.drop_cell(val_cell, depth + 1)?;
+                }
+                Ok(())
+            }
+            IrValue::Tuple(elems) => {
+                for elem in elems {
+                    self.drop_value(elem, None, depth + 1)?;
+                }
+                Ok(())
+            }
+            IrValue::Task(id) => {
+                self.cancel_task(id);
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -4780,10 +5195,26 @@ impl<'m> Exec<'m> {
             "cpu_pause" | "fence" => Ok(IrValue::Int(0)),
             "std_alloc" => {
                 let n = arg(0).as_int();
+                // A dropped/freed Vec buffer is reused first
+                // (same allocator in the assembly oracle).
+                if let Some(id) = self.vec_data_free.pop() {
+                    self.vec_data_alloc.push(id);
+                    return Ok(IrValue::Int(crate::stdrt::ARENA_BASE + id * 16));
+                }
                 Ok(IrValue::Int(self.raw.std_alloc(n)))
             }
             "std_free" => {
                 let p = arg(0).as_int();
+                let id = (p - crate::stdrt::ARENA_BASE) / 16;
+                if (p - crate::stdrt::ARENA_BASE) % 16 == 0 {
+                    if let Some(pos) =
+                        self.vec_data_alloc.iter().position(|x| *x == id)
+                    {
+                        self.vec_data_alloc.remove(pos);
+                        self.vec_data_free.push(id);
+                        return Ok(IrValue::Int(0));
+                    }
+                }
                 Ok(IrValue::Int(self.raw.std_free(p)))
             }
             "std_extend" => {
@@ -6156,6 +6587,13 @@ mod tests {
                return 42; }",
         );
         assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn drop_runs_lifo_with_defer_move_and_overwrite() {
+        assert_same_behaviour(
+            "use std; struct Guard { id: i64 } impl Drop for Guard { fn drop(&mut self) -> i64 { unsafe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + self.id); } return 0; } } fn seq() -> i64 { unsafe { return load64(runtime_cell(7), 0); } } fn mark9() -> i64 { unsafe { let c: i64 = runtime_cell(7); store64(c, 0, load64(c, 0) * 10 + 9); } return 0; } fn main() -> i64 { if true { let a: Guard = Guard { id: 1 }; let b: Guard = Guard { id: 2 }; } if seq() != 21 { return 1; } if true { let a: Guard = Guard { id: 3 }; defer mark9(); } if seq() != 2193 { return 2; } if true { let p: Guard = Guard { id: 4 }; let q: Guard = p; } if seq() != 21934 { return 3; } if true { let mut p: Guard = Guard { id: 6 }; p = Guard { id: 7 }; if seq() != 219346 { return 4; } } if seq() != 2193467 { return 5; } return 42; }",
+        );
     }
 
     #[test]

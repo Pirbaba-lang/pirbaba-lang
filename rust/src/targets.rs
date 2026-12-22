@@ -734,6 +734,7 @@ impl FnCtx<'_> {
             }
             InstrKind::TupleElem { .. } => Err(unsupported("tuple element")),
             InstrKind::NormalizeTry(_) => Err(unsupported("? operator")),
+            InstrKind::DropValue { .. } => Err(unsupported("drop")),
         }
     }
 
