@@ -14,6 +14,21 @@ Design targets, measured at every change (see `BENCH.md`):
 - **Compile-time fast as Go** — a single self-hosted binary with its
   own assembler and ELF writer; no external toolchain at use time.
 
+
+> **Direction change (2026-12-22, owner ruling):** the Pirbaba
+> compiler is being rewritten in **Rust** and that Rust compiler is
+> the product — "Rust compiler-i product, assembly bad". It lives
+> in [`rust/`](rust/) with its own CI
+> (`.github/workflows/rust.yml`), differential corpus against the
+> released assembly compiler, suite-port measurement, and a
+> three-bars bench (`rust/bench/three_bars.sh`: fast as C,
+> memory-safe as Rust, compile fast as Go — measured, not claimed).
+> The assembly/self-hosted compiler below is **frozen as the
+> reference/oracle** until the Rust compiler passes the parity
+> gates in [`rust/docs/MIGRATION.md`](rust/docs/MIGRATION.md);
+> parity is **not yet reached** and releases still ship the
+> assembly compiler.
+
 Current version: **0.13.0-dev** (in development; latest release 0.12.0) (pre-1.0; the 1.0 gate ledger is
 `GATE_1_0.md`, the language specification draft is `LANGUAGE.md`).
 The installer below fetches the latest published release.

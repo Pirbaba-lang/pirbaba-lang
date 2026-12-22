@@ -1,0 +1,11 @@
+use std;
+fn main() -> i64 {
+  let mut s: i64 = 0;
+  let mut i: i64 = 0;
+  while i < 200000000 {
+    s = s + i % 7;
+    i = i + 1;
+  }
+  let w: i64 = println_i64(s);
+  return 0;
+}

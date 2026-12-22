@@ -1,0 +1,81 @@
+name: Rust compiler
+on:
+  push:
+    branches: [main]
+    paths: ["rust/**", "tests/cases/**", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+    inputs:
+      fuzz-count:
+        description: "Differential fuzz programs"
+        required: false
+        default: "300"
+      fuzz-seed:
+        description: "Differential fuzz seed"
+        required: false
+        default: "20261222"
+jobs:
+  rust-compiler:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Build release
+        run: cargo build --release
+      - name: Download released Pirbaba 0.12.0 (pinned, checksum-verified oracle)
+        run: |
+          mkdir -p /tmp/pirbaba-dist
+          cd /tmp/pirbaba-dist
+          curl -fsSL -O https://github.com/Pirbaba-lang/pirbaba-lang/releases/download/v0.12.0/pirbaba-0.12.0-linux-x86_64.tar.gz
+          curl -fsSL -O https://github.com/Pirbaba-lang/pirbaba-lang/releases/download/v0.12.0/SHA256SUMS
+          grep pirbaba-0.12.0-linux-x86_64.tar.gz SHA256SUMS | sha256sum -c -
+          tar xzf pirbaba-0.12.0-linux-x86_64.tar.gz
+          PIRBABA_BIN=$(find "$PWD" -name pirbaba -type f | head -n 1)
+          echo "PIRBABA_BIN=$PIRBABA_BIN" >> "$GITHUB_ENV"
+          "$PIRBABA_BIN" version
+      - name: Native build differential (compiled vs interpreter, corpus subset)
+        run: |
+          set -u
+          cases="01_arithmetic 02_while_loop 03_recursion 04_if_else_chain 05_bool_logic 06_strings_print 07_arrays 08_structs_methods 09_enums_match 10_option_question 11_result_question 12_generics_basic 13_banglish_program 14_bangla_program 15_mixed_language 16_f64_arithmetic 17_bitwise_shifts 18_defer_order 19_closures_basic 20_references_borrow 21_str_len 22_tuples 23_match_wildcard 24_nested_loops 25_vec_std 26_print_i64_std 39_vec_depth 40_map_box 42_math_std 44_banglish_std"
+          fail=0; n=0
+          for name in $cases; do
+            n=$((n + 1)); src="corpus/${name}.prr"
+            if ! ./target/release/pirbaba build "$src" -o /tmp/native-prog 2>/tmp/b.err; then
+              echo "FAIL $name build"; cat /tmp/b.err; fail=1; continue
+            fi
+            interp_rc=0; ./target/release/pirbaba run "$src" >/tmp/i.out 2>/tmp/i.err || interp_rc=$?
+            native_rc=0; /tmp/native-prog >/tmp/n.out 2>/tmp/n.err || native_rc=$?
+            if [ "$interp_rc" -ne "$native_rc" ] || ! cmp -s /tmp/i.out /tmp/n.out; then
+              echo "FAIL $name interp_rc=$interp_rc native_rc=$native_rc"; diff /tmp/i.out /tmp/n.out || true; fail=1; continue
+            fi
+            echo "PASS $name (exit $native_rc)"
+          done
+          echo "native differential: $n cases, fail=$fail"
+          test "$fail" -eq 0
+      - name: Parser fuzz 5000
+        run: ./target/release/pirbaba parse-fuzz --seed 20261222 --count 5000 --corpus corpus
+      - name: Differential corpus vs released Pirbaba 0.12.0
+        run: ./target/release/pirbaba compare corpus --pirbaba "$PIRBABA_BIN"
+      - name: Differential fuzz vs 0.12.0 (report-only)
+        run: |
+          ./target/release/pirbaba fuzz --seed "${{ inputs.fuzz-seed || '20261222' }}" \
+            --count "${{ inputs.fuzz-count || '300' }}" --pirbaba "$PIRBABA_BIN" --out fuzz-out
+      - name: Suite-port measurement (legacy cases through Rust compiler, report-only)
+        run: sh scripts/suite_port.sh ./target/release/pirbaba "$GITHUB_WORKSPACE"
+      - name: Three bars measured (fast as C / safe as Rust / compile fast as Go)
+        run: sh bench/three_bars.sh ./target/release/pirbaba "$PIRBABA_BIN"
