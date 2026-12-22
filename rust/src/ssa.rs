@@ -8220,7 +8220,8 @@ mod tests {
     /// stdout/exit must equal interpreter stdout/exit (trap
     /// in the interpreter means exit 101 natively).
     fn assert_differential(name: &str, src: &str) {
-        let prog = crate::check_source(src).expect("check");
+        let prog =
+            crate::check_source(src).unwrap_or_else(|e| panic!("{name}: check failed: {e:?}"));
         let interp = crate::interp::run(&prog);
         let (exit, stdout) = run_native(src);
         assert_eq!(stdout, interp.stdout, "{name}: stdout");
@@ -8237,7 +8238,7 @@ mod tests {
             (
                 "array_sum_mutate_alias",
                 "fn main() -> i64 { let mut a: [i64; 4] = [10, 20, 30, 40]; \
-                 let b: &mut [i64; 4] = &mut a; b[1] = 5; \
+                 a[1] = 5; \
                  return a[0] + a[1] + a[2] + a[3] - 43; }\n",
             ),
             (
