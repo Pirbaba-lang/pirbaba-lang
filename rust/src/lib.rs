@@ -24,6 +24,7 @@ pub mod parser;
 pub mod ssa;
 pub mod stdmodel;
 pub mod stdrt;
+pub mod targets;
 pub mod unicode_data;
 
 fn check_program(prog: ast::Program) -> Result<ast::Program, Vec<lexer::Diag>> {
