@@ -5313,7 +5313,8 @@ impl<'m> Exec<'m> {
                 let out = ir_cell(arg(0));
                 match std::env::current_dir() {
                     Ok(p) => {
-                        *out.borrow_mut() = IrValue::Str(p.to_string_lossy().into_owned().into_bytes());
+                        *out.borrow_mut() =
+                            IrValue::Str(p.to_string_lossy().into_owned().into_bytes());
                         Ok(IrValue::Bool(true))
                     }
                     Err(_) => Ok(IrValue::Bool(false)),

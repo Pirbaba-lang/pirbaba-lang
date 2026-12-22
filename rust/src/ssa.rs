@@ -11919,7 +11919,10 @@ pub fn emit_asm(module: &IrModule) -> Result<String, Vec<Diag>> {
     }
     out.push_str(&RUNTIME_ASM.replace("MAINIDX", &main_idx.to_string()));
     for (i, msg) in trap_messages.iter().enumerate() {
-        out.push_str(&format!(".Lpr_trapmsg_{i}: .ascii {}\n", asm_string(msg.as_bytes())));
+        out.push_str(&format!(
+            ".Lpr_trapmsg_{i}: .ascii {}\n",
+            asm_string(msg.as_bytes())
+        ));
     }
     // Static string literal objects: [TAG_STRING, len, len, data].
     for (i, text) in str_lits.iter().enumerate() {
