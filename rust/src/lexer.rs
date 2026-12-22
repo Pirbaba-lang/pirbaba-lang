@@ -77,7 +77,7 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "priv" | "gopon" | "গোপন" => "priv",
         "type" | "prokar" | "প্রকার" => "type",
         "const" | "sthir" | "স্থির" => "const",
-        "static" => "static",
+        "static" | "sthayi" | "স্থায়ী" => "static",
         "inline" | "shorashori" | "সরাসরি" => "inline",
         "dyn" | "choloman" | "চলমান" => "dyn",
         "decl" | "ghoshona" | "ঘোষণা" => "decl",
@@ -140,6 +140,42 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "select3" | "bachai3" | "বাছাই৩" => "select3",
         "select4" | "bachai4" | "বাছাই৪" => "select4",
         "forget" | "bhule_jao" | "ভুলে_যাও" => "forget",
+        "cast" | "rupantor" | "রূপান্তর" => "cast",
+        // modelled std struct types (std/thread.prr, vec.prr,
+        // fs.prr, process.prr, websocket.prr): one canonical
+        // English name so checker/interpreter/IR/C agree.
+        "Thread" | "suta" | "সুতা" => "Thread",
+        "Mutex" | "tala" | "তালা" => "Mutex",
+        "Atomic" | "paromanu" | "পরমাণু" => "Atomic",
+        "Channel" | "channel" | "চ্যানেল" => "Channel",
+        "RangeIter" | "porisor_punorabritti" | "পরিসর_পুনরাবৃত্তি" => {
+            "RangeIter"
+        }
+        "VecIter" | "vektor_punorabritti" | "ভেক্টর_পুনরাবৃত্তি" => {
+            "VecIter"
+        }
+        "FileInfo" | "failtottho" | "ফাইলতথ্য" => "FileInfo",
+        "DirReader" | "dirpathok" | "ডিরপাঠক" => "DirReader",
+        "FileReader" | "failpathok" | "ফাইলপাঠক" => "FileReader",
+        "FileMap" | "failmanchitro" | "ফাইলমানচিত্র" => "FileMap",
+        "Child" | "shontan" | "সন্তান" => "Child",
+        "WsClient" | "websocket_klayent" | "ওয়েবসকেট_ক্লায়েন্ট" => {
+            "WsClient"
+        }
+        // modelled std struct field names (same sources)
+        "niyotron" | "নিয়ন্ত্রণ" => "ctl",
+        "thikana" | "ঠিকানা" => "ptr",
+        "dhoron" | "ধরন" => "mode",
+        "akar" | "আকার" => "size",
+        "bodolsomoy" | "বদলসময়" => "mtime",
+        "inode" | "ইনোড" => "ino",
+        "jontro" | "যন্ত্র" => "dev",
+        "probeshsomoy" | "প্রবেশসময়" => "atime",
+        "obosthabodolsomoy" | "অবস্থাবদলসময়" => "ctime",
+        "obostha" | "অবস্থা" => "state",
+        "aut_fd" => "out_fd",
+        "bortoman" | "বর্তমান" => "cur",
+        "shesh" | "শেষ" => "end",
         _ => return None,
     })
 }

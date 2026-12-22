@@ -240,6 +240,7 @@ fn std_ret_ty(ret: crate::stdmodel::Ret) -> Ty {
         Ret::ResultII => Ty::Result(Box::new(Ty::I64), Box::new(Ty::I64)),
         Ret::Unit => Ty::Unit,
         Ret::Any => Ty::Any,
+        Ret::Named(n) => Ty::Named(n.to_string()),
     }
 }
 

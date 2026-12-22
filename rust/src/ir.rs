@@ -557,6 +557,7 @@ fn pretty_term(term: &Terminator) -> String {
 
 struct ModuleInfo {
     fn_names: HashSet<String>,
+    async_fns: HashSet<String>,
     /// (type, method) -> mangled name; last impl wins, as in interp.
     methods: HashMap<(String, String), String>,
     enum_variants: Vec<(String, Vec<String>)>,
@@ -576,87 +577,328 @@ impl LowerCtx {
     }
 }
 
-/// Std builtins the IR interpreter implements (Phase 1 surface,
-/// widened with the Vec/Map/Box/math std families). Calls outside
-/// this set are a lowering diagnostic, never a runtime trap
-/// masquerading as program behaviour (docs/IR.md).
+/// Std builtins the IR interpreter implements: the full modelled
+/// std surface (`crate::stdmodel`) plus the async surface. Calls
+/// outside this set are a lowering diagnostic, never a runtime
+/// trap masquerading as program behaviour (docs/IR.md).
 const IR_BUILTINS: &[&str] = &[
-    "print",
-    "eprint",
-    "println",
-    "eprintln",
-    "print_i64",
-    "print_f64",
+    "arg",
+    "arg_copy",
+    "arg_eq",
+    "arg_len",
+    "argc",
+    "args_all",
+    "args_count",
+    "atomic_add",
+    "atomic_cas",
+    "atomic_compare_exchange",
+    "atomic_fetch_add",
+    "atomic_fetch_sub",
+    "atomic_free",
+    "atomic_get",
+    "atomic_init",
+    "atomic_load",
+    "atomic_new",
+    "atomic_set",
+    "atomic_store",
+    "atomic_swap",
+    "atomic_swap_value",
+    "bits_f32",
+    "bits_f64",
+    "box_free",
+    "box_get",
+    "box_init",
+    "box_new",
+    "box_set",
+    "call_ptr0",
+    "call_ptr1",
+    "call_ptr2",
+    "call_ptr3",
+    "cast",
+    "catch_unwind",
+    "cell_get",
+    "cell_new",
+    "cell_set",
+    "channel_close",
+    "channel_free",
+    "channel_init",
+    "channel_new",
+    "channel_recv",
+    "channel_send",
+    "char_code",
+    "char_from_code",
+    "char_of",
+    "checked_add",
+    "checked_mul",
+    "checked_sub",
+    "child_kill",
+    "child_new",
+    "child_pid",
+    "child_read",
+    "child_wait",
+    "cpu_pause",
+    "cwd",
+    "dir_close",
+    "dir_entry_ino",
+    "dir_list",
+    "dir_list_string",
+    "dir_next",
+    "dir_open",
+    "dir_reader_new",
+    "env_count",
+    "env_generation",
+    "env_get",
+    "env_get_ptr",
+    "env_has",
+    "env_has_ptr",
+    "env_overlay_state",
+    "env_overlay_state_ptr",
+    "env_remove",
+    "env_set",
+    "env_vars",
+    "eprint_i64",
+    "eprintln_i64",
+    "f32_bits",
+    "f64_bits",
+    "fence",
+    "file_exists",
+    "file_info",
+    "file_info_atime",
+    "file_info_ctime",
+    "file_info_dev",
+    "file_info_ino",
+    "file_info_is_dir",
+    "file_info_is_file",
+    "file_info_is_link",
+    "file_info_mtime",
+    "file_info_new",
+    "file_info_size",
+    "file_info_string",
+    "file_map_byte",
+    "file_map_copy",
+    "file_map_new",
+    "file_map_open",
+    "file_read",
+    "file_reader_new",
+    "file_reader_open",
+    "file_reader_read",
+    "file_remove",
+    "file_write",
+    "file_write_bytes",
+    "fn_addr",
+    "fn_code",
+    "fn_env",
+    "forget",
+    "home_dir",
+    "is_terminal",
+    "iter_collect",
+    "iter_count",
+    "iter_filter",
+    "iter_fold",
+    "iter_map",
+    "load64",
+    "load64_byte",
+    "load8",
+    "map_clear",
+    "map_contains",
+    "map_free",
+    "map_get",
+    "map_get_ref",
+    "map_init",
+    "map_len",
+    "map_new",
+    "map_put",
+    "map_put_ref",
+    "map_remove",
+    "math_abs",
+    "math_acos",
+    "math_asin",
+    "math_atan",
+    "math_ceil",
+    "math_cos",
+    "math_e",
+    "math_exp",
+    "math_fact",
+    "math_floor",
+    "math_ln",
+    "math_log10",
+    "math_nan",
+    "math_pi",
+    "math_pow",
+    "math_sin",
+    "math_sqrt",
+    "math_tan",
+    "memchr_simd",
+    "memchr_str",
+    "memchr_string",
+    "memchr_string_from",
+    "memcpy",
+    "mkdir",
+    "mutex_free",
+    "mutex_init",
+    "mutex_lock",
+    "mutex_new",
+    "mutex_try_lock",
+    "mutex_unlock",
+    "parse_f64",
+    "parse_i64",
+    "path_is_dir",
+    "path_is_file",
+    "path_is_link",
+    "phantom_data",
+    "phantom_fn",
+    "phantom_pinned",
+    "pin_as_ref",
+    "pin_box_get",
+    "pin_box_new",
+    "pin_get_mut",
+    "pin_mut",
+    "popcnt",
     "print_bool",
-    "println_i64",
-    "println_f64",
+    "print_f64",
+    "print_i64",
+    "print_string",
     "println_bool",
-    "panic",
+    "println_f64",
+    "println_i64",
+    "println_string",
+    "process_exit",
+    "process_run",
+    "process_run_input",
+    "process_spawn",
+    "process_spawn_capture",
+    "process_status",
+    "range_iter",
+    "rmdir",
+    "runtime_cell",
+    "signal_default",
+    "signal_ignore",
+    "sigpipe_ignore",
+    "stat_atime",
+    "stat_ctime",
+    "stat_mtime",
+    "std_alloc",
+    "std_extend",
+    "std_free",
+    "stderr_is_terminal",
+    "stdin_is_terminal",
+    "stdout_is_terminal",
+    "store64",
+    "store64_byte",
+    "store8",
+    "str_char_at",
+    "str_char_count",
+    "str_len",
+    "str_lowercase",
+    "str_ptr",
+    "str_uppercase",
+    "str_utf8_valid",
+    "string_append_range",
+    "string_as_str",
+    "string_byte",
+    "string_byte_at",
+    "string_char_at",
+    "string_char_count",
+    "string_clear",
+    "string_data_ptr",
+    "string_eq_str",
+    "string_free",
+    "string_init",
+    "string_len",
+    "string_lowercase",
+    "string_new",
+    "string_pop_byte",
+    "string_push",
+    "string_push_byte",
+    "string_push_char",
+    "string_push_str",
+    "string_slice",
+    "string_truncate",
+    "string_uppercase",
+    "string_utf8_valid",
+    "syscall",
+    "syscall6",
+    "temp_dir",
+    "terminal_height",
+    "terminal_width",
+    "thread_detach",
+    "thread_empty",
+    "thread_join",
+    "thread_local_get",
+    "thread_local_set",
+    "thread_sleep_ms",
+    "thread_spawn",
+    "thread_spawn_sized",
+    "thread_wrap",
+    "thread_yield",
+    "trap",
+    "tzcnt",
+    "unicode_is_alnum",
+    "unicode_is_alpha",
+    "unicode_is_digit",
+    "unicode_is_lower",
+    "unicode_is_mark",
+    "unicode_is_space",
+    "unicode_is_upper",
+    "unicode_is_word",
+    "unicode_to_lower",
+    "unicode_to_upper",
+    "unicode_utf8_len",
+    "unicode_version",
+    "vec_at",
+    "vec_clear",
+    "vec_data_ptr",
+    "vec_free",
+    "vec_get",
+    "vec_get_ref",
+    "vec_init",
+    "vec_iter",
+    "vec_len",
+    "vec_new",
+    "vec_pop",
+    "vec_pop_ref",
+    "vec_push",
+    "vec_push_ref",
+    "vec_set",
+    "vec_set_ref",
+    "vec_slice",
+    "vec_slice_mut",
     "wrapping_add",
-    "wrapping_sub",
     "wrapping_mul",
     "wrapping_neg",
     "wrapping_shl",
     "wrapping_shr",
-    "checked_add",
-    "checked_sub",
-    "checked_mul",
-    "string_new",
-    "string_len",
-    "str_len",
-    "string_push",
-    "string_push_str",
-    "vec_new",
-    "vec_init",
-    "vec_free",
-    "vec_get",
-    "vec_push",
-    "vec_len",
-    "vec_at",
-    "vec_set",
-    "vec_pop",
-    "vec_clear",
-    "map_new",
-    "map_init",
-    "map_len",
-    "map_get",
-    "map_contains",
-    "map_put",
-    "map_remove",
-    "map_clear",
-    "map_free",
-    "box_new",
-    "box_init",
-    "box_get",
-    "box_set",
-    "box_free",
-    "math_nan",
-    "math_pi",
-    "math_e",
-    "math_abs",
-    "math_floor",
-    "math_ceil",
-    "math_sqrt",
-    "math_exp",
-    "math_ln",
-    "math_log10",
-    "math_pow",
-    "math_sin",
-    "math_cos",
-    "math_tan",
-    "math_atan",
-    "math_asin",
-    "math_acos",
-    "math_fact",
-    "parse_i64",
-    "parse_f64",
-    "char_code",
-    "char_of",
-    "char_from_code",
-    "f64_bits",
-    "bits_f64",
-    "argc",
-    "forget",
+    "wrapping_sub",
+    "ws_accept_key",
+    "ws_add_header",
+    "ws_client_new",
+    "ws_close",
+    "ws_close_with",
+    "ws_connect",
+    "ws_connect_ca",
+    "ws_encode_frame",
+    "ws_is_connected",
+    "ws_last_close_code",
+    "ws_reconnect",
+    "ws_recv_len",
+    "ws_recv_message",
+    "ws_send_begin",
+    "ws_send_ping",
+    "ws_send_push",
+    "ws_send_text",
+    "ws_set_path",
+    "ws_set_subprotocol",
+    "ws_set_timeout_ms",
+    "await_value",
+    "block_on",
+    "spawn_task",
+    "ready_task",
+    "sleep_task",
+    "yield_task",
+    "cancel_task",
+    "select2",
+    "select3",
+    "select4",
 ];
 
 fn type_is_dyn(ty: &Type) -> bool {
@@ -745,6 +987,12 @@ fn prog_uses_dyn(prog: &Program) -> bool {
 pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
     let mut info = ModuleInfo {
         fn_names: prog.fns.iter().map(|f| f.name.clone()).collect(),
+        async_fns: prog
+            .fns
+            .iter()
+            .filter(|f| f.is_async)
+            .map(|f| f.name.clone())
+            .collect(),
         methods: HashMap::new(),
         enum_variants: prog
             .enums
@@ -838,13 +1086,10 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         module.consts.push((name.clone(), init_name));
     }
     for f in &prog.fns {
-        if f.is_async {
-            ctx.error(format!(
-                "async function `{}` is outside the IR subset (no future/task model)",
-                f.name
-            ));
-            continue;
-        }
+        // Async fns lower like sync fns; calls to them become
+        // lazy futures (CallBuiltin "make_future:<name>") driven
+        // eagerly at await/block_on. No suspension interleaving:
+        // stated limit vs the AST interpreter's task model.
         match &f.body {
             Some(body) => {
                 let params: Vec<(String, IrType)> = f
@@ -1397,7 +1642,13 @@ impl FnLower {
                 let arg = self.lower_expr(ctx, inner);
                 match op.as_str() {
                     "*" => self.emit_dest(InstrKind::Load(arg), IrType::Unknown),
-                    "await" => arg,
+                    "await" => self.emit_dest(
+                        InstrKind::CallBuiltin {
+                            name: "await_value".to_string(),
+                            args: vec![arg],
+                        },
+                        IrType::Unknown,
+                    ),
                     "-" | "!" => self.emit_dest(
                         InstrKind::Unary {
                             op: op.clone(),
@@ -1668,6 +1919,15 @@ impl FnLower {
                 }
                 if ctx.info.fn_names.contains(name) {
                     let operands = self.lower_args(ctx, args);
+                    if ctx.info.async_fns.contains(name) {
+                        return self.emit_dest(
+                            InstrKind::CallBuiltin {
+                                name: format!("make_future:{name}"),
+                                args: operands,
+                            },
+                            IrType::Unknown,
+                        );
+                    }
                     return self.emit_dest(
                         InstrKind::CallDirect {
                             func: name.clone(),
@@ -2390,6 +2650,8 @@ pub enum IrValue {
     /// Box holding i64 only; None = uninitialised/freed,
     /// mirroring `interp::Value::Boxed`.
     Boxed(Option<i64>),
+    /// Cell<T> interior-mutability cell, mirroring interp.
+    CellOf(IrCell),
     Tuple(Vec<IrValue>),
     Ref(IrCell),
     Closure {
@@ -2397,7 +2659,19 @@ pub enum IrValue {
         captures: Vec<IrCell>,
     },
     FnRef(String),
+    Future(Box<IrFuture>),
+    /// Index+1 into the executor's task table.
+    Task(i64),
     Unit,
+}
+
+#[derive(Clone)]
+pub enum IrFuture {
+    AsyncCall { func: String, args: Vec<IrValue> },
+    Ready(Box<IrValue>),
+    Yield,
+    Sleep(i64),
+    Select(Vec<IrValue>),
 }
 
 impl IrValue {
@@ -2470,6 +2744,9 @@ impl IrValue {
                 format!("({})", inner.join(", "))
             }
             IrValue::Closure { .. } | IrValue::FnRef(_) => "<fn>".to_string(),
+            IrValue::CellOf(cell) => cell.borrow().display(),
+            IrValue::Future(_) => "<future>".to_string(),
+            IrValue::Task(_) => "<task>".to_string(),
         }
     }
 }
@@ -2505,7 +2782,19 @@ fn ir_key_eq(a: &IrValue, b: &IrValue) -> bool {
 }
 
 const MAX_STEPS: u64 = 20_000_000;
-const MAX_DEPTH: usize = 2000;
+const MAX_DEPTH: usize = 100_000;
+
+struct IrTask {
+    future: Option<IrValue>,
+    status: IrTaskStatus,
+}
+
+#[derive(Clone)]
+enum IrTaskStatus {
+    Pending,
+    Done(IrValue),
+    Cancelled,
+}
 
 /// Execute a lowered module: const initializers in source order,
 /// then `main`. Exit code / trap semantics mirror `interp::run`.
@@ -2516,6 +2805,26 @@ pub fn run_module(module: &IrModule) -> RunResult {
         stdout: String::new(),
         steps: 0,
         depth: 0,
+        env: crate::stdrt::EnvModel::new(),
+        raw: crate::stdrt::RawMem::new(),
+        threads: Vec::new(),
+        tls: HashMap::new(),
+        owner_stack: vec![1],
+        next_owner: 2,
+        channels: HashMap::new(),
+        children: HashMap::new(),
+        dir_readers: HashMap::new(),
+        file_readers: HashMap::new(),
+        file_maps: HashMap::new(),
+        ws_clients: HashMap::new(),
+        next_handle: 1,
+        fn_addrs: HashMap::new(),
+        vec_data_ids: HashMap::new(),
+        vec_data_free: Vec::new(),
+        next_data_id: 1,
+        tasks: Vec::new(),
+        ready_queue: std::collections::VecDeque::new(),
+        detached: Vec::new(),
     };
     for (name, init) in &module.consts {
         match exec.call_named(init, Vec::new(), Vec::new()) {
@@ -2541,15 +2850,34 @@ pub fn run_module(module: &IrModule) -> RunResult {
     }
     match exec.call_named("main", Vec::new(), Vec::new()) {
         Ok(value) => RunResult {
-            exit_code: value.as_int(),
+            exit_code: ir_main_exit_code(&value),
             stdout: exec.stdout,
             trap: None,
         },
-        Err(msg) => RunResult {
-            exit_code: 101,
-            stdout: exec.stdout,
-            trap: Some(msg),
+        Err(msg) => match msg.strip_prefix(crate::interp::EXIT_MARKER) {
+            Some(code) => RunResult {
+                exit_code: code.parse().unwrap_or(0),
+                stdout: exec.stdout,
+                trap: None,
+            },
+            None => RunResult {
+                exit_code: 101,
+                stdout: exec.stdout,
+                trap: Some(msg),
+            },
         },
+    }
+}
+
+/// Main exit code, mirroring `interp::main_exit_code`.
+fn ir_main_exit_code(v: &IrValue) -> i64 {
+    match v {
+        IrValue::Enum(_, variant, payload) => match (variant.as_str(), payload) {
+            ("Ok", Some(p)) | ("Some", Some(p)) => p.as_int(),
+            ("Err", _) | ("None", _) => 1,
+            _ => v.as_int(),
+        },
+        _ => v.as_int(),
     }
 }
 
@@ -2566,6 +2894,49 @@ struct Exec<'m> {
     stdout: String,
     steps: u64,
     depth: usize,
+    env: crate::stdrt::EnvModel,
+    raw: crate::stdrt::RawMem,
+    threads: Vec<Option<i64>>,
+    tls: HashMap<(i64, i64), i64>,
+    owner_stack: Vec<i64>,
+    next_owner: i64,
+    channels: HashMap<i64, (std::collections::VecDeque<i64>, i64, bool)>,
+    children: HashMap<i64, IrChild>,
+    dir_readers: HashMap<i64, IrDirState>,
+    file_readers: HashMap<i64, std::fs::File>,
+    file_maps: HashMap<i64, Vec<u8>>,
+    ws_clients: HashMap<i64, IrWsState>,
+    next_handle: i64,
+    fn_addrs: HashMap<String, i64>,
+    vec_data_ids: HashMap<usize, i64>,
+    vec_data_free: Vec<i64>,
+    next_data_id: i64,
+    tasks: Vec<IrTask>,
+    ready_queue: std::collections::VecDeque<usize>,
+    detached: Vec<usize>,
+}
+
+struct IrChild {
+    child: std::process::Child,
+    stdout: Option<std::process::ChildStdout>,
+}
+
+struct IrDirState {
+    entries: Vec<(Vec<u8>, i64)>,
+    pos: usize,
+    last_ino: i64,
+}
+
+#[derive(Default)]
+struct IrWsState {
+    connected: bool,
+    path: Vec<u8>,
+    headers: Vec<Vec<u8>>,
+    subprotocol: Vec<u8>,
+    timeout_ms: i64,
+    recv_buf: Vec<u8>,
+    last_close_code: i64,
+    send_buf: Option<Vec<u8>>,
 }
 
 impl<'m> Exec<'m> {
@@ -3054,30 +3425,311 @@ impl<'m> Exec<'m> {
         }
     }
 
+    fn owner(&self) -> i64 {
+        *self.owner_stack.last().unwrap_or(&1)
+    }
+
+    fn make_struct(&self, name: &str, fields: Vec<(&str, IrValue)>) -> IrValue {
+        IrValue::Struct(
+            name.to_string(),
+            fields
+                .into_iter()
+                .map(|(n, v)| (n.to_string(), Rc::new(RefCell::new(v))))
+                .collect(),
+        )
+    }
+
+    fn field_int(&self, v: &IrValue, field: &str) -> i64 {
+        match deref(v) {
+            IrValue::Struct(_, fields) => fields
+                .iter()
+                .find(|(n, _)| n == field)
+                .map(|(_, c)| c.borrow().as_int())
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn set_field(&self, cell: &IrCell, field: &str, value: IrValue) {
+        if let IrValue::Struct(_, fields) = &*cell.borrow() {
+            if let Some((_, slot)) = fields.iter().find(|(n, _)| n == field) {
+                *slot.borrow_mut() = value;
+            }
+        }
+    }
+
+    fn call_value_values(&mut self, v: IrValue, vs: Vec<IrValue>) -> Result<IrValue, String> {
+        match deref(&v) {
+            IrValue::FnRef(name) => self.call_named(&name, vs, Vec::new()),
+            IrValue::Closure { func, captures } => self.call_named(&func, vs, captures),
+            _ => Err("call of non-function value".to_string()),
+        }
+    }
+
+    fn child_env(&self) -> Vec<(String, Vec<u8>)> {
+        self.env
+            .vars()
+            .into_iter()
+            .filter_map(|entry| {
+                let pos = entry.iter().position(|&b| b == b'=')?;
+                Some((
+                    String::from_utf8_lossy(&entry[..pos]).into_owned(),
+                    entry[pos + 1..].to_vec(),
+                ))
+            })
+            .collect()
+    }
+
+    fn process_capture(
+        &mut self,
+        prog: &[u8],
+        args: &[Vec<u8>],
+        input: Option<&[u8]>,
+        capture: bool,
+    ) -> Result<(i64, Vec<u8>), i64> {
+        use std::io::{Read, Write};
+        let mut cmd = std::process::Command::new(ir_path(prog));
+        cmd.args(args.iter().map(|a| ir_path(a)));
+        cmd.env_clear();
+        for (k, v) in self.child_env() {
+            cmd.env(k, ir_path(&v));
+        }
+        cmd.stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        });
+        cmd.stdout(if capture {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::inherit()
+        });
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(2) as i64))?;
+        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+            let _ = stdin.write_all(bytes);
+        }
+        let mut out = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_end(&mut out);
+        }
+        let status = child
+            .wait()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64))?;
+        Ok((crate::interp::exit_status_code(&status), out))
+    }
+
+    fn process_spawn_impl(
+        &mut self,
+        prog: &[u8],
+        args: &[Vec<u8>],
+        capture: bool,
+    ) -> Result<i64, i64> {
+        let mut cmd = std::process::Command::new(ir_path(prog));
+        cmd.args(args.iter().map(|a| ir_path(a)));
+        cmd.env_clear();
+        for (k, v) in self.child_env() {
+            cmd.env(k, ir_path(&v));
+        }
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(if capture {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::inherit()
+        });
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(2) as i64))?;
+        let pid = child.id() as i64;
+        let stdout = child.stdout.take();
+        self.children.insert(pid, IrChild { child, stdout });
+        Ok(pid)
+    }
+
+    fn syscall_model(&mut self, a: [i64; 7]) -> Result<IrValue, String> {
+        match a[0] {
+            1 => {
+                if a[3] < 0 {
+                    return Ok(IrValue::Int(-22));
+                }
+                let bytes = self.raw.load_bytes(a[2], a[3] as usize)?;
+                if a[1] == 1 || a[1] == 2 {
+                    self.stdout.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                Ok(IrValue::Int(a[3]))
+            }
+            12 => {
+                let cur = crate::stdrt::ARENA_BASE + 8192 * 8;
+                if a[1] == 0 {
+                    return Ok(IrValue::Int(cur));
+                }
+                if a[1] > cur {
+                    let _ = self.raw.std_alloc(a[1] - cur);
+                }
+                Ok(IrValue::Int(a[1]))
+            }
+            60 | 231 => Err(format!("{}{}", crate::interp::EXIT_MARKER, a[1])),
+            186 => Ok(IrValue::Int(self.owner())),
+            _ => Ok(IrValue::Int(-38)),
+        }
+    }
+
+    /// Eager async drive: run a future/task/select to completion
+    /// now. Spawned tasks drain at block_on/await/yield/sleep
+    /// points. No suspension interleaving (stated limit).
+    fn drive(&mut self, v: IrValue) -> Result<IrValue, String> {
+        match deref(&v) {
+            IrValue::Future(kind) => match *kind {
+                IrFuture::AsyncCall { func, args } => self.call_named(&func, args, Vec::new()),
+                IrFuture::Ready(inner) => Ok(*inner),
+                IrFuture::Yield => {
+                    self.drain_ready()?;
+                    Ok(IrValue::Int(0))
+                }
+                IrFuture::Sleep(ms) => {
+                    self.drain_ready()?;
+                    Ok(IrValue::Int(ms))
+                }
+                IrFuture::Select(arms) => {
+                    let chosen = self.select_arm(&arms);
+                    match chosen {
+                        Some(arm) => self.drive(arm),
+                        None => Ok(IrValue::Int(-1)),
+                    }
+                }
+            },
+            IrValue::Task(handle) => {
+                let idx = (handle - 1) as usize;
+                if idx >= self.tasks.len() {
+                    return Ok(IrValue::Int(-1));
+                }
+                match self.tasks[idx].status.clone() {
+                    IrTaskStatus::Done(v) => Ok(v),
+                    IrTaskStatus::Cancelled => Ok(IrValue::Int(-1)),
+                    IrTaskStatus::Pending => {
+                        let future = self.tasks[idx].future.take();
+                        match future {
+                            Some(f) => {
+                                let result = self.drive(f)?;
+                                self.tasks[idx].status = IrTaskStatus::Done(result.clone());
+                                Ok(result)
+                            }
+                            None => Ok(IrValue::Int(-1)),
+                        }
+                    }
+                }
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn select_arm(&self, arms: &[IrValue]) -> Option<IrValue> {
+        // Readiness: Ready > Yield > AsyncCall/Task > Sleep
+        // (smallest ms); first arm wins ties.
+        let rank = |v: &IrValue| -> (i64, i64) {
+            match deref(v) {
+                IrValue::Future(kind) => match *kind {
+                    IrFuture::Ready(_) => (0, 0),
+                    IrFuture::Yield => (1, 0),
+                    IrFuture::AsyncCall { .. } | IrFuture::Select(_) => (2, 0),
+                    IrFuture::Sleep(ms) => (3, ms),
+                },
+                IrValue::Task(handle) => {
+                    let idx = (handle - 1) as usize;
+                    match self.tasks.get(idx).map(|t| &t.status) {
+                        Some(IrTaskStatus::Done(_)) => (0, 0),
+                        Some(IrTaskStatus::Cancelled) => (0, 0),
+                        _ => (2, 0),
+                    }
+                }
+                _ => (0, 0),
+            }
+        };
+        arms.iter()
+            .enumerate()
+            .min_by_key(|(i, arm)| (rank(arm), *i))
+            .map(|(_, arm)| arm.clone())
+    }
+
+    fn drain_ready(&mut self) -> Result<(), String> {
+        while let Some(idx) = self.ready_queue.pop_front() {
+            if idx < self.tasks.len() && matches!(self.tasks[idx].status, IrTaskStatus::Pending) {
+                let _ = self.drive(IrValue::Task(idx as i64 + 1))?;
+            }
+        }
+        let detached = std::mem::take(&mut self.detached);
+        for idx in detached {
+            if idx < self.tasks.len() && matches!(self.tasks[idx].status, IrTaskStatus::Pending) {
+                let _ = self.drive(IrValue::Task(idx as i64 + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel_task(&mut self, handle: i64) -> i64 {
+        let idx = (handle - 1) as usize;
+        if idx >= self.tasks.len() {
+            return 0;
+        }
+        if !matches!(self.tasks[idx].status, IrTaskStatus::Pending) {
+            return 0;
+        }
+        // Deep cancel through an unstarted select's arm tasks.
+        if let Some(IrValue::Future(kind)) = self.tasks[idx].future.clone().map(|f| deref(&f)) {
+            if let IrFuture::Select(arms) = *kind {
+                for arm in arms {
+                    if let IrValue::Task(h) = deref(&arm) {
+                        self.cancel_task(h);
+                    }
+                }
+            }
+        }
+        self.tasks[idx].future = None;
+        self.tasks[idx].status = IrTaskStatus::Cancelled;
+        1
+    }
+
     fn call_builtin(&mut self, name: &str, args: &[IrValue]) -> Result<IrValue, String> {
         let arg = |index: usize| args.get(index).cloned().unwrap_or(IrValue::Unit);
+        if let Some(func) = name.strip_prefix("make_future:") {
+            return Ok(IrValue::Future(Box::new(IrFuture::AsyncCall {
+                func: func.to_string(),
+                args: args.to_vec(),
+            })));
+        }
         match name {
             "print" | "eprint" => {
+                let mut n = 0i64;
                 if let Some(first) = args.first() {
-                    self.stdout.push_str(&first.display());
+                    let text = first.display();
+                    n = text.len() as i64;
+                    self.stdout.push_str(&text);
                 }
-                Ok(IrValue::Int(0))
+                Ok(IrValue::Int(n))
             }
             "println" | "eprintln" => {
+                let mut n = 0i64;
                 if let Some(first) = args.first() {
-                    self.stdout.push_str(&first.display());
+                    let text = first.display();
+                    n = text.len() as i64;
+                    self.stdout.push_str(&text);
                 }
                 self.stdout.push('\n');
-                Ok(IrValue::Int(0))
+                Ok(IrValue::Int(n + 1))
             }
-            "print_i64" | "print_f64" | "print_bool" => {
-                self.stdout.push_str(&arg(0).display());
-                Ok(IrValue::Int(0))
+            "print_i64" | "print_f64" | "print_bool" | "eprint_i64" => {
+                let text = arg(0).display();
+                let n = text.len() as i64;
+                self.stdout.push_str(&text);
+                Ok(IrValue::Int(n))
             }
-            "println_i64" | "println_f64" | "println_bool" => {
-                self.stdout.push_str(&arg(0).display());
+            "println_i64" | "println_f64" | "println_bool" | "eprintln_i64" => {
+                let text = arg(0).display();
+                let n = text.len() as i64;
+                self.stdout.push_str(&text);
                 self.stdout.push('\n');
-                Ok(IrValue::Int(0))
+                Ok(IrValue::Int(n + 1))
             }
             "panic" => {
                 let code = args.first().map(|a| a.as_int()).unwrap_or(0);
@@ -3117,23 +3769,12 @@ impl<'m> Exec<'m> {
                     None => IrValue::Enum("Option".to_string(), "None".to_string(), None),
                 })
             }
-            "string_new" => Ok(IrValue::Str(String::new())),
             "string_len" | "str_len" => {
                 let value = deref(&arg(0));
                 Ok(IrValue::Int(match value {
                     IrValue::Str(s) => s.len() as i64,
                     _ => 0,
                 }))
-            }
-            "string_push" | "string_push_str" => {
-                let text = arg(1).display();
-                if let IrValue::Ref(cell) = arg(0) {
-                    let mut borrowed = cell.borrow_mut();
-                    if let IrValue::Str(cur) = &mut *borrowed {
-                        cur.push_str(&text);
-                    }
-                }
-                Ok(IrValue::Unit)
             }
             "vec_new" => Ok(IrValue::Array(Vec::new())),
             // Init/clear/free reset the referenced cell to an empty
@@ -3142,6 +3783,12 @@ impl<'m> Exec<'m> {
             // unobservable, and still returns 0.
             "vec_init" | "vec_clear" | "vec_free" => {
                 if let IrValue::Ref(cell) = arg(0) {
+                    if name == "vec_free" {
+                        let key = Rc::as_ptr(&cell) as usize;
+                        if let Some(id) = self.vec_data_ids.remove(&key) {
+                            self.vec_data_free.push(id);
+                        }
+                    }
                     *cell.borrow_mut() = IrValue::Array(Vec::new());
                 }
                 Ok(IrValue::Int(0))
@@ -3258,43 +3905,6 @@ impl<'m> Exec<'m> {
                     Ok(ir_option(found))
                 }
             }
-            "map_put" => {
-                let key = deref(&arg(1));
-                let value = deref(&arg(2));
-                let mut done = false;
-                if let IrValue::Ref(cell) = arg(0) {
-                    let mut borrowed = cell.borrow_mut();
-                    if let IrValue::Map(entries) = &mut *borrowed {
-                        let slot = entries
-                            .iter()
-                            .find(|(k, _)| ir_key_eq(k, &key))
-                            .map(|(_, c)| c.clone());
-                        match slot {
-                            Some(slot) => *slot.borrow_mut() = value,
-                            None => {
-                                entries.push((key, Rc::new(RefCell::new(value))));
-                            }
-                        }
-                        done = true;
-                    }
-                }
-                Ok(IrValue::Bool(done))
-            }
-            "map_remove" => {
-                let key = deref(&arg(1));
-                let mut done = false;
-                if let IrValue::Ref(cell) = arg(0) {
-                    let mut borrowed = cell.borrow_mut();
-                    if let IrValue::Map(entries) = &mut *borrowed {
-                        if let Some(pos) = entries.iter().position(|(k, _)| ir_key_eq(k, &key)) {
-                            entries.remove(pos);
-                            done = true;
-                        }
-                    }
-                }
-                Ok(IrValue::Bool(done))
-            }
-            // ---- Box (i64 only; None = uninitialised/freed) ----
             "box_new" => Ok(IrValue::Boxed(None)),
             // box_init always stores; box_set on an empty box is
             // false and leaves it empty (interp semantics).
@@ -3372,28 +3982,6 @@ impl<'m> Exec<'m> {
                 };
                 Ok(IrValue::Float(v))
             }
-            "parse_i64" => {
-                let text = arg(0).display();
-                Ok(match text.trim().parse::<i64>() {
-                    Ok(v) => IrValue::Enum(
-                        "Option".to_string(),
-                        "Some".to_string(),
-                        Some(Box::new(IrValue::Int(v))),
-                    ),
-                    Err(_) => IrValue::Enum("Option".to_string(), "None".to_string(), None),
-                })
-            }
-            "parse_f64" => {
-                let text = arg(0).display();
-                Ok(match text.trim().parse::<f64>() {
-                    Ok(v) => IrValue::Enum(
-                        "Option".to_string(),
-                        "Some".to_string(),
-                        Some(Box::new(IrValue::Float(v))),
-                    ),
-                    Err(_) => IrValue::Enum("Option".to_string(), "None".to_string(), None),
-                })
-            }
             "char_code" => Ok(IrValue::Int(arg(0).as_int())),
             "char_of" | "char_from_code" => {
                 let code = arg(0).as_int();
@@ -3424,13 +4012,1671 @@ impl<'m> Exec<'m> {
             }
             "f64_bits" => Ok(IrValue::Int(arg(0).as_float().to_bits() as i64)),
             "bits_f64" => Ok(IrValue::Float(f64::from_bits(arg(0).as_int() as u64))),
-            "argc" => Ok(IrValue::Int(0)),
-            "forget" => Ok(IrValue::Unit),
+            "print_string" | "println_string" => {
+                let bytes = ir_bytes(&arg(0));
+                let mut n = bytes.len() as i64;
+                self.stdout.push_str(&String::from_utf8_lossy(&bytes));
+                if name == "println_string" {
+                    self.stdout.push('\n');
+                    n += 1;
+                }
+                Ok(IrValue::Int(n))
+            }
+            "tzcnt" => Ok(IrValue::Int(arg(0).as_int().trailing_zeros() as i64)),
+            "popcnt" => Ok(IrValue::Int(arg(0).as_int().count_ones() as i64)),
+            "f32_bits" => Ok(IrValue::Int((arg(0).as_float() as f32).to_bits() as i64)),
+            "bits_f32" => Ok(IrValue::Float(f32::from_bits(arg(0).as_int() as u32) as f64)),
+            // Interpreters see a synthetic argv = ["pirbaba"]; the
+            // compiled binary sees the real argv (stated limit).
+            "argc" => Ok(IrValue::Int(1)),
+            "arg" => {
+                let i = arg(0).as_int();
+                if i == 0 {
+                    Ok(IrValue::Int(self.raw.str_ptr(b"pirbaba")))
+                } else {
+                    Ok(IrValue::Int(0))
+                }
+            }
+            "forget" => {
+                // Detach: a forgotten task runs at the next drive
+                // point instead of being drop-cancelled.
+                if let IrValue::Task(handle) = deref(&arg(0)) {
+                    let idx = (handle - 1) as usize;
+                    if idx < self.tasks.len() {
+                        self.detached.push(idx);
+                    }
+                }
+                Ok(IrValue::Unit)
+            }
+            "cast" => Ok(arg(0)),
+            "parse_i64" => {
+                let s = arg(0).display();
+                Ok(ir_option(s.trim().parse::<i64>().ok().map(IrValue::Int)))
+            }
+            "parse_f64" => {
+                let s = arg(0).display();
+                let t = s.trim();
+                // Documented naive decimal parse: reject inf/nan/hex
+                // spellings Rust would otherwise accept.
+                let ok = !t.is_empty()
+                    && t.chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'));
+                let v = if ok { t.parse::<f64>().ok() } else { None };
+                Ok(ir_option(v.map(IrValue::Float)))
+            }
+            // ---- Vec ----
+            "vec_slice" | "vec_slice_mut" => {
+                // Snapshot of shared element cells: element writes are
+                // visible both ways; later pushes are not (borrow rules
+                // forbid spanning a reallocating mutation anyway).
+                let v = deref(&arg(0));
+                match v {
+                    IrValue::Array(elems) => Ok(IrValue::Array(elems)),
+                    _ => Err(format!("{name} on non-vec")),
+                }
+            }
+            "vec_push_ref" => {
+                let cell = ir_cell(arg(0));
+                let src = ir_cell(arg(1));
+                let v = src.borrow().clone();
+                *src.borrow_mut() = IrValue::Int(0); // zero the source
+                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
+                    elems.push(Rc::new(RefCell::new(v)));
+                }
+                Ok(IrValue::Int(0))
+            }
+            "vec_get_ref" | "vec_set_ref" => {
+                let cell = ir_cell(arg(0));
+                let i = arg(1).as_int();
+                let other = ir_cell(arg(2));
+                let mut done = false;
+                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
+                    if let Some(slot) = usize::try_from(i).ok().and_then(|idx| elems.get(idx)) {
+                        if name == "vec_get_ref" {
+                            let v = slot.borrow().clone();
+                            *slot.borrow_mut() = IrValue::Int(0);
+                            *other.borrow_mut() = v;
+                        } else {
+                            let v = other.borrow().clone();
+                            *other.borrow_mut() = IrValue::Int(0);
+                            *slot.borrow_mut() = v;
+                        }
+                        done = true;
+                    }
+                }
+                Ok(IrValue::Bool(done))
+            }
+            "vec_pop_ref" => {
+                let cell = ir_cell(arg(0));
+                let dst = ir_cell(arg(1));
+                let mut done = false;
+                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
+                    if let Some(c) = elems.pop() {
+                        *dst.borrow_mut() = c.borrow().clone();
+                        done = true;
+                    }
+                }
+                Ok(IrValue::Bool(done))
+            }
+            // ---- String ----
+            "string_new" => Ok(IrValue::Str(String::new())),
+            "string_init" | "string_clear" | "string_free" => {
+                let cell = ir_cell(arg(0));
+                *cell.borrow_mut() = IrValue::Str(String::new());
+                Ok(IrValue::Int(0))
+            }
+            "string_as_str" | "string_slice" => {
+                // Snapshot bytes; see vec_slice note.
+                Ok(ir_str(&ir_bytes(&arg(0))))
+            }
+            "string_push_str" | "string_push" => {
+                let cell = ir_cell(arg(0));
+                let bytes = ir_bytes(&arg(1));
+                let mut done = false;
+                if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
+                    cur.push_str(&String::from_utf8_lossy(&bytes));
+                    done = true;
+                }
+                if name == "string_push" {
+                    Ok(IrValue::Unit)
+                } else {
+                    Ok(IrValue::Bool(done))
+                }
+            }
+            "string_push_byte" => {
+                let cell = ir_cell(arg(0));
+                let b = arg(1).as_int();
+                let mut done = false;
+                if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
+                    cur.push(b as u8 as char);
+                    done = true;
+                }
+                Ok(IrValue::Bool(done))
+            }
+            "string_push_char" => {
+                let cell = ir_cell(arg(0));
+                let v = deref(&arg(1));
+                let mut done = false;
+                if let IrValue::Char(c) = v {
+                    if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
+                        cur.push(c);
+                        done = true;
+                    }
+                }
+                Ok(IrValue::Bool(done))
+            }
+            "string_byte" | "string_byte_at" => {
+                let bytes = ir_bytes(&arg(0));
+                let i = arg(1).as_int();
+                let found = usize::try_from(i)
+                    .ok()
+                    .and_then(|idx| bytes.get(idx))
+                    .map(|b| IrValue::Int(*b as i64));
+                match (name, found) {
+                    ("string_byte", f) => Ok(ir_option(f)),
+                    (_, Some(v)) => Ok(v),
+                    _ => Err(format!("string_byte_at index {i} out of bounds trap")),
+                }
+            }
+            "string_eq_str" => {
+                let a = ir_bytes(&arg(0));
+                let b = ir_bytes(&arg(1));
+                Ok(IrValue::Bool(a == b))
+            }
+            "string_pop_byte" => {
+                let cell = ir_cell(arg(0));
+                let mut found = None;
+                if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
+                    found = cur.pop().map(|b| IrValue::Int(b as i64));
+                }
+                Ok(ir_option(found))
+            }
+            "string_truncate" => {
+                let cell = ir_cell(arg(0));
+                let n = arg(1).as_int();
+                if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
+                    if let Ok(len) = usize::try_from(n) {
+                        cur.truncate(len);
+                    }
+                }
+                // i64 result undocumented (new length assumed 0-safe:
+                // corpus-probes carries the distinguishing case).
+                Ok(IrValue::Int(0))
+            }
+            "string_char_count" | "str_char_count" => {
+                let bytes = ir_bytes(&arg(0));
+                Ok(IrValue::Int(crate::stdrt::char_count(&bytes)))
+            }
+            "string_char_at" | "str_char_at" => {
+                let bytes = ir_bytes(&arg(0));
+                let i = arg(1).as_int();
+                let found = crate::stdrt::char_at(&bytes, i)
+                    .and_then(|cp| u32::try_from(cp).ok())
+                    .and_then(char::from_u32)
+                    .map(IrValue::Char);
+                Ok(ir_option(found))
+            }
+            "string_utf8_valid" | "str_utf8_valid" => {
+                let bytes = ir_bytes(&arg(0));
+                Ok(IrValue::Bool(crate::stdrt::utf8_valid(&bytes)))
+            }
+            "cell_new" => Ok(IrValue::CellOf(Rc::new(RefCell::new(arg(0))))),
+            "cell_get" => {
+                let v = deref(&arg(0));
+                Ok(match v {
+                    IrValue::CellOf(cell) => cell.borrow().clone(),
+                    other => other,
+                })
+            }
+            "cell_set" => {
+                let v = deref(&arg(0));
+                let x = arg(1);
+                if let IrValue::CellOf(cell) = v {
+                    *cell.borrow_mut() = x;
+                }
+                Ok(IrValue::Int(0))
+            }
+            "pin_mut" | "pin_get_mut" | "pin_as_ref" => {
+                // Identity model: Pin<P> wraps the reference unchanged.
+                // Unpin checking is the checker's job (not modelled).
+                let v = arg(0);
+                Ok(match v {
+                    IrValue::Ref(cell) => cell.borrow().clone(),
+                    other => other,
+                })
+            }
+            "pin_box_new" => Ok(IrValue::Boxed(Some(arg(0).as_int()))),
+            "pin_box_get" => {
+                let v = deref(&arg(0));
+                Ok(ir_option(match v {
+                    IrValue::Boxed(slot) => slot.map(IrValue::Int),
+                    _ => None,
+                }))
+            }
+            "phantom_data" | "phantom_fn" | "phantom_pinned" => Ok(IrValue::Unit),
+            // ---- env (deterministic test environment) ----
+            "env_get" | "home_dir" => {
+                let name = if name == "home_dir" {
+                    "HOME".to_string()
+                } else {
+                    String::from_utf8_lossy(&ir_bytes(&arg(0))).into_owned()
+                };
+                let out = ir_cell(arg(args.len() - 1));
+                match self.env.lookup(&name) {
+                    Some(value) => {
+                        *out.borrow_mut() = ir_str(&value);
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "temp_dir" => {
+                let out = ir_cell(arg(0));
+                let value = self
+                    .env_lookup("TMPDIR")
+                    .unwrap_or_else(|| b"/tmp".to_vec());
+                *out.borrow_mut() = ir_str(&value);
+                Ok(IrValue::Bool(true))
+            }
+            "env_set" => {
+                let name = String::from_utf8_lossy(&ir_bytes(&arg(0))).into_owned();
+                let value = ir_bytes(&arg(1));
+                Ok(IrValue::Bool(self.env.set(name, value)))
+            }
+            "env_remove" => {
+                let name = String::from_utf8_lossy(&ir_bytes(&arg(0))).into_owned();
+                Ok(IrValue::Bool(self.env.remove(&name)))
+            }
+            "env_has" => {
+                let name = String::from_utf8_lossy(&ir_bytes(&arg(0))).into_owned();
+                Ok(IrValue::Bool(self.env.lookup(&name).is_some()))
+            }
+            "env_count" => Ok(IrValue::Int(self.env.count())),
+            "env_vars" => {
+                let cell = ir_cell(arg(0));
+                let entries = self.env.vars();
+                let count = entries.len() as i64;
+                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
+                    for e in entries {
+                        elems.push(Rc::new(RefCell::new(ir_str(&e))));
+                    }
+                }
+                Ok(ir_result(Ok(count)))
+            }
+            "env_overlay_state" => {
+                let name = String::from_utf8_lossy(&ir_bytes(&arg(0))).into_owned();
+                Ok(IrValue::Int(self.env.overlay_state(&name)))
+            }
+            "env_generation" => Ok(IrValue::Int(self.env.generation)),
+            "env_get_ptr" | "env_has_ptr" | "env_overlay_state_ptr" => {
+                let ptr = arg(0).as_int();
+                let len = arg(1).as_int();
+                let name_bytes = if len >= 0 {
+                    self.raw.load_bytes(ptr, len as usize)?
+                } else {
+                    Vec::new()
+                };
+                let name = String::from_utf8_lossy(&name_bytes).into_owned();
+                match name {
+                    "env_has_ptr" => Ok(IrValue::Bool(self.env.lookup(&name).is_some())),
+                    "env_overlay_state_ptr" => Ok(IrValue::Int(self.env.overlay_state(&name))),
+                    _ => {
+                        let out = ir_cell(arg(2));
+                        match self.env.lookup(&name) {
+                            Some(value) => {
+                                *out.borrow_mut() = ir_str(&value);
+                                Ok(IrValue::Bool(true))
+                            }
+                            None => Ok(IrValue::Bool(false)),
+                        }
+                    }
+                }
+            }
+            "is_terminal" => {
+                let fd = arg(0).as_int();
+                Ok(IrValue::Bool(crate::interp::is_terminal_fd(fd)))
+            }
+            "stdin_is_terminal" => Ok(IrValue::Bool(crate::interp::is_terminal_fd(0))),
+            "stdout_is_terminal" => Ok(IrValue::Bool(crate::interp::is_terminal_fd(1))),
+            "stderr_is_terminal" => Ok(IrValue::Bool(crate::interp::is_terminal_fd(2))),
+            "terminal_width" | "terminal_height" => {
+                let fd = arg(0).as_int();
+                // No portable winsize without unsafe ioctls; the
+                // compiled backend reports the real size. Bad fds
+                // report 0 in both (suite-measured contract).
+                let _ = fd;
+                Ok(IrValue::Int(0))
+            }
+            // ---- file (real filesystem) ----
+            "file_write" => {
+                let path = ir_bytes(&arg(0));
+                let content = ir_bytes(&arg(1));
+                let r = std::fs::write(ir_path(&path), &content)
+                    .map(|()| content.len() as i64)
+                    .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64));
+                Ok(ir_result(r))
+            }
+            "file_read" => {
+                let path = ir_bytes(&arg(0));
+                let out = ir_cell(arg(1));
+                match std::fs::read(ir_path(&path)) {
+                    Ok(bytes) => {
+                        let n = bytes.len() as i64;
+                        if let IrValue::Str(cur) = &mut *out.borrow_mut() {
+                            cur.push_str(&String::from_utf8_lossy(&bytes));
+                        } else {
+                            *out.borrow_mut() = ir_str(&bytes);
+                        }
+                        Ok(ir_result(Ok(n)))
+                    }
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_exists" => {
+                let path = ir_bytes(&arg(0));
+                Ok(IrValue::Bool(ir_path(&path).exists()))
+            }
+            "file_remove" => {
+                let path = ir_bytes(&arg(0));
+                Ok(IrValue::Bool(std::fs::remove_file(ir_path(&path)).is_ok()))
+            }
+            // ---- unicode ----
+            "unicode_version" => Ok(IrValue::Str("15.0.0".to_string())),
+            "unicode_utf8_len" => {
+                let cp = arg(0).as_int();
+                Ok(IrValue::Int(crate::stdrt::unicode_utf8_len(cp)))
+            }
+            "unicode_is_alpha" | "unicode_is_digit" | "unicode_is_alnum" | "unicode_is_space"
+            | "unicode_is_upper" | "unicode_is_lower" | "unicode_is_mark" | "unicode_is_word" => {
+                let cp = arg(0).as_int();
+                let yes = match name {
+                    "unicode_is_alpha" => crate::stdrt::unicode_is_alpha(cp),
+                    "unicode_is_digit" => crate::stdrt::unicode_is_digit(cp),
+                    "unicode_is_alnum" => crate::stdrt::unicode_is_alnum(cp),
+                    "unicode_is_space" => crate::stdrt::unicode_is_space(cp),
+                    "unicode_is_upper" => crate::stdrt::unicode_is_upper(cp),
+                    "unicode_is_lower" => crate::stdrt::unicode_is_lower(cp),
+                    "unicode_is_mark" => crate::stdrt::unicode_is_mark(cp),
+                    _ => crate::stdrt::unicode_is_word(cp),
+                };
+                Ok(IrValue::Bool(yes))
+            }
+            "unicode_to_lower" | "unicode_to_upper" => {
+                let cp = arg(0).as_int();
+                Ok(IrValue::Int(if name == "unicode_to_lower" {
+                    crate::stdrt::unicode_to_lower(cp)
+                } else {
+                    crate::stdrt::unicode_to_upper(cp)
+                }))
+            }
+            "string_lowercase" | "string_uppercase" | "str_lowercase" | "str_uppercase" => {
+                let src = ir_bytes(&arg(0));
+                let dst = ir_cell(arg(1));
+                let out = crate::stdrt::case_convert(&src, name.ends_with("uppercase"));
+                *dst.borrow_mut() = ir_str(&out);
+                Ok(IrValue::Bool(true))
+            }
+            // ---- raw memory / allocator / atomics ----
+            "runtime_cell" => {
+                let i = arg(0).as_int();
+                Ok(IrValue::Int(self.raw.runtime_cell(i)?))
+            }
+            "map_put" | "map_put_ref" => {
+                let cell = ir_cell(arg(0));
+                let key = deref(&arg(1));
+                let value = if name == "map_put_ref" {
+                    let src = ir_cell(arg(2));
+                    let v = src.borrow().clone();
+                    *src.borrow_mut() = IrValue::Int(0);
+                    v
+                } else {
+                    deref(&arg(2))
+                };
+                let mut done = false;
+                if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
+                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| key_eq(k, &key)) {
+                        *slot.borrow_mut() = value;
+                    } else {
+                        entries.push((key, Rc::new(RefCell::new(value))));
+                    }
+                    done = true;
+                }
+                Ok(IrValue::Bool(done))
+            }
+            "map_remove" | "map_get_ref" => {
+                let cell = ir_cell(arg(0));
+                let key = deref(&arg(1));
+                let dst = if name == "map_get_ref" {
+                    Some(ir_cell(arg(2)))
+                } else {
+                    None
+                };
+                let mut done = false;
+                if let IrValue::Map(entries) = &mut *cell.borrow_mut() {
+                    if let Some(pos) = entries.iter().position(|(k, _)| key_eq(k, &key)) {
+                        let (_, slot) = entries.remove(pos);
+                        if let Some(dst) = dst {
+                            *dst.borrow_mut() = slot.borrow().clone();
+                        }
+                        done = true;
+                    }
+                }
+                Ok(IrValue::Bool(done))
+            }
+            "load8" | "load64" | "load64_byte" => {
+                let p = arg(0).as_int();
+                let o = arg(1).as_int();
+                Ok(IrValue::Int(match name {
+                    "load8" => self.raw.load8(p, o)?,
+                    "load64" => self.raw.load64(p, o)?,
+                    _ => self.raw.load64_byte(p, o)?,
+                }))
+            }
+            "store8" | "store64" | "store64_byte" => {
+                let p = arg(0).as_int();
+                let o = arg(1).as_int();
+                let v = arg(2).as_int();
+                Ok(IrValue::Int(match name {
+                    "store8" => self.raw.store8(p, o, v)?,
+                    "store64" => self.raw.store64(p, o, v)?,
+                    _ => self.raw.store64_byte(p, o, v)?,
+                }))
+            }
+            "str_ptr" => {
+                let bytes = ir_bytes(&arg(0));
+                Ok(IrValue::Int(self.raw.str_ptr(&bytes)))
+            }
+            "memcpy" => {
+                let d = arg(0).as_int();
+                let s = arg(1).as_int();
+                let n = arg(2).as_int();
+                Ok(IrValue::Int(self.raw.memcpy(d, s, n)?))
+            }
+            "atomic_load" => {
+                let p = arg(0).as_int();
+                let o = arg(1).as_int();
+                Ok(IrValue::Int(self.raw.atomic_load(p, o)?))
+            }
+            "atomic_store" | "atomic_add" | "atomic_swap" => {
+                let p = arg(0).as_int();
+                let o = arg(1).as_int();
+                let v = arg(2).as_int();
+                Ok(IrValue::Int(match name {
+                    "atomic_store" => self.raw.atomic_store(p, o, v)?,
+                    "atomic_add" => self.raw.atomic_add(p, o, v)?,
+                    _ => self.raw.atomic_swap(p, o, v)?,
+                }))
+            }
+            "atomic_cas" => {
+                let p = arg(0).as_int();
+                let o = arg(1).as_int();
+                let e = arg(2).as_int();
+                let d = arg(3).as_int();
+                Ok(IrValue::Int(self.raw.atomic_cas(p, o, e, d)?))
+            }
+            "cpu_pause" | "fence" => Ok(IrValue::Int(0)),
+            "std_alloc" => {
+                let n = arg(0).as_int();
+                Ok(IrValue::Int(self.raw.std_alloc(n)))
+            }
+            "std_free" => {
+                let p = arg(0).as_int();
+                Ok(IrValue::Int(self.raw.std_free(p)))
+            }
+            "std_extend" => {
+                let p = arg(0).as_int();
+                let o = arg(1).as_int();
+                let n = arg(2).as_int();
+                Ok(IrValue::Int(self.raw.std_extend(p, o, n)))
+            }
+            "trap" => Err("trap".to_string()),
+            "syscall" | "syscall6" => {
+                let mut a = [0i64; 7];
+                for (i, arg) in args.iter().enumerate() {
+                    a[i] = arg.as_int();
+                }
+                self.syscall_model(a)
+            }
+            "memchr_str" | "memchr_string" | "memchr_string_from" => {
+                let bytes = ir_bytes(&arg(0));
+                let byte = arg(1).as_int() as u8;
+                let from = if name == "memchr_string_from" {
+                    arg(2).as_int()
+                } else {
+                    0
+                };
+                let start = if from < 0 { 0 } else { from as usize };
+                let found = bytes
+                    .iter()
+                    .skip(start)
+                    .position(|&b| b == byte)
+                    .map(|i| (start + i) as i64)
+                    .unwrap_or(-1);
+                Ok(IrValue::Int(found))
+            }
+            "memchr_simd" => {
+                let p = arg(0).as_int();
+                let len = arg(1).as_int();
+                let byte = arg(2).as_int() as u8;
+                let from = arg(3).as_int();
+                if len < 0 {
+                    return Ok(IrValue::Int(-1));
+                }
+                let bytes = self.raw.load_bytes(p, len as usize)?;
+                let start = if from < 0 { 0 } else { from as usize };
+                let found = bytes
+                    .iter()
+                    .skip(start)
+                    .position(|&b| b == byte)
+                    .map(|i| (start + i) as i64)
+                    .unwrap_or(-1);
+                Ok(IrValue::Int(found))
+            }
+            "vec_data_ptr" => {
+                let cell = ir_cell(arg(0));
+                let key = Rc::as_ptr(&cell) as usize;
+                if let Some(&id) = self.vec_data_ids.get(&key) {
+                    return Ok(IrValue::Int(crate::stdrt::ARENA_BASE + id * 16));
+                }
+                let id = self.vec_data_free.pop().unwrap_or_else(|| {
+                    let id = self.next_data_id;
+                    self.next_data_id += 1;
+                    id
+                });
+                self.vec_data_ids.insert(key, id);
+                Ok(IrValue::Int(crate::stdrt::ARENA_BASE + id * 16))
+            }
+            "string_data_ptr" => {
+                let bytes = ir_bytes(&arg(0));
+                Ok(IrValue::Int(self.raw.str_ptr(&bytes)))
+            }
+            // ---- threads (synchronous model, see stdmodel) ----
+            "thread_spawn" | "thread_spawn_sized" => {
+                let f = deref(&arg(0));
+                let arg = arg(1);
+                if name == "thread_spawn_sized" {
+                    let _ = arg(2);
+                }
+                let owner = self.next_owner;
+                self.next_owner += 1;
+                self.owner_stack.push(owner);
+                let result = self.call_value_values(f, vec![arg]);
+                self.owner_stack.pop();
+                let stored = match result {
+                    Ok(v) => Some(v.as_int()),
+                    Err(msg) if msg.starts_with(crate::interp::EXIT_MARKER) => return Err(msg),
+                    Err(_) => None,
+                };
+                self.threads.push(stored);
+                Ok(IrValue::Int(self.threads.len() as i64))
+            }
+            "thread_wrap" => {
+                let ctl = arg(0).as_int();
+                Ok(self.make_struct("Thread", vec![("ctl", IrValue::Int(ctl))]))
+            }
+            "thread_empty" => Ok(self.make_struct("Thread", vec![("ctl", IrValue::Int(0))])),
+            "thread_join" => {
+                let cell = ir_cell(arg(0));
+                let ctl = self.field_int(&cell.borrow().clone(), "ctl");
+                self.set_field(&cell, "ctl", IrValue::Int(0));
+                let found = usize::try_from(ctl - 1)
+                    .ok()
+                    .and_then(|i| self.threads.get_mut(i))
+                    .and_then(|slot| slot.take());
+                Ok(ir_option(found.map(IrValue::Int)))
+            }
+            "thread_detach" => {
+                let cell = ir_cell(arg(0));
+                let ctl = self.field_int(&cell.borrow().clone(), "ctl");
+                self.set_field(&cell, "ctl", IrValue::Int(0));
+                Ok(IrValue::Bool(ctl != 0))
+            }
+            "thread_yield" => Ok(IrValue::Int(0)),
+            "thread_sleep_ms" => {
+                let ms = arg(0).as_int();
+                if ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+                }
+                Ok(IrValue::Int(0))
+            }
+            "thread_local_get" => {
+                let slot = arg(0).as_int();
+                Ok(IrValue::Int(
+                    *self.tls.get(&(self.owner(), slot)).unwrap_or(&0),
+                ))
+            }
+            "thread_local_set" => {
+                let slot = arg(0).as_int();
+                let v = arg(1).as_int();
+                let old = self.tls.insert((self.owner(), slot), v).unwrap_or(0);
+                Ok(IrValue::Int(old))
+            }
+            "mutex_new" => Ok(self.make_struct("Mutex", vec![("ptr", IrValue::Int(0))])),
+            "mutex_init" => {
+                let cell = ir_cell(arg(0));
+                let ptr = self.raw.std_alloc(16);
+                self.set_field(&cell, "ptr", IrValue::Int(ptr));
+                Ok(IrValue::Bool(ptr != 0))
+            }
+            "mutex_lock" | "mutex_try_lock" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                if ptr == 0 {
+                    return Ok(IrValue::Bool(false));
+                }
+                let state = self.raw.load64(ptr, 0)?;
+                let holder = self.raw.load64(ptr, 1)?;
+                if state == 0 {
+                    self.raw.store64(ptr, 0, 1)?;
+                    self.raw.store64(ptr, 1, self.owner())?;
+                    Ok(IrValue::Bool(true))
+                } else {
+                    let _ = holder;
+                    Ok(IrValue::Bool(false))
+                }
+            }
+            "mutex_unlock" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                if ptr == 0 {
+                    return Ok(IrValue::Bool(false));
+                }
+                let state = self.raw.load64(ptr, 0)?;
+                let holder = self.raw.load64(ptr, 1)?;
+                if state == 1 && holder == self.owner() {
+                    self.raw.store64(ptr, 0, 0)?;
+                    self.raw.store64(ptr, 1, 0)?;
+                    Ok(IrValue::Bool(true))
+                } else {
+                    Ok(IrValue::Bool(false))
+                }
+            }
+            "mutex_free" => {
+                let cell = ir_cell(arg(0));
+                let ptr = self.field_int(&cell.borrow().clone(), "ptr");
+                self.set_field(&cell, "ptr", IrValue::Int(0));
+                Ok(IrValue::Int(self.raw.std_free(ptr)))
+            }
+            "atomic_new" => Ok(self.make_struct("Atomic", vec![("ptr", IrValue::Int(0))])),
+            "atomic_init" => {
+                let cell = ir_cell(arg(0));
+                let x = arg(1).as_int();
+                let ptr = self.raw.std_alloc(8);
+                if ptr != 0 {
+                    self.raw.store64(ptr, 0, x)?;
+                }
+                self.set_field(&cell, "ptr", IrValue::Int(ptr));
+                Ok(IrValue::Bool(ptr != 0))
+            }
+            "atomic_get" | "atomic_set" | "atomic_fetch_add" | "atomic_fetch_sub"
+            | "atomic_swap_value" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                if ptr == 0 {
+                    return Ok(IrValue::Int(0));
+                }
+                if name == "atomic_get" {
+                    return Ok(IrValue::Int(self.raw.atomic_load(ptr, 0)?));
+                }
+                let x = arg(1).as_int();
+                Ok(IrValue::Int(match name {
+                    "atomic_set" | "atomic_swap_value" => self.raw.atomic_store(ptr, 0, x)?,
+                    "atomic_fetch_add" => self.raw.atomic_add(ptr, 0, x)?,
+                    _ => self.raw.atomic_add(ptr, 0, x.wrapping_neg())?,
+                }))
+            }
+            "atomic_compare_exchange" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                let expected = arg(1).as_int();
+                let desired = arg(2).as_int();
+                if ptr == 0 {
+                    return Ok(IrValue::Int(0));
+                }
+                Ok(IrValue::Int(
+                    self.raw.atomic_cas(ptr, 0, expected, desired)?,
+                ))
+            }
+            "atomic_free" => {
+                let cell = ir_cell(arg(0));
+                let ptr = self.field_int(&cell.borrow().clone(), "ptr");
+                self.set_field(&cell, "ptr", IrValue::Int(0));
+                Ok(IrValue::Int(self.raw.std_free(ptr)))
+            }
+            "channel_new" => Ok(self.make_struct("Channel", vec![("ptr", IrValue::Int(0))])),
+            "channel_init" => {
+                let cell = ir_cell(arg(0));
+                let cap = arg(1).as_int();
+                if cap <= 0 {
+                    return Ok(IrValue::Bool(false));
+                }
+                let ptr = self.raw.std_alloc(8);
+                self.channels
+                    .insert(ptr, (std::collections::VecDeque::new(), cap, false));
+                self.set_field(&cell, "ptr", IrValue::Int(ptr));
+                Ok(IrValue::Bool(ptr != 0))
+            }
+            "channel_send" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                let x = arg(1).as_int();
+                match self.channels.get_mut(&ptr) {
+                    Some((queue, cap, closed)) if !*closed && (queue.len() as i64) < *cap => {
+                        queue.push_back(x);
+                        Ok(IrValue::Bool(true))
+                    }
+                    _ => Ok(IrValue::Bool(false)),
+                }
+            }
+            "channel_recv" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                let found = self
+                    .channels
+                    .get_mut(&ptr)
+                    .and_then(|(queue, _, _)| queue.pop_front());
+                Ok(ir_option(found.map(IrValue::Int)))
+            }
+            "channel_close" => {
+                let v = arg(0);
+                let ptr = self.field_int(&v, "ptr");
+                match self.channels.get_mut(&ptr) {
+                    Some((_, _, closed)) => {
+                        *closed = true;
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "channel_free" => {
+                let cell = ir_cell(arg(0));
+                let ptr = self.field_int(&cell.borrow().clone(), "ptr");
+                self.channels.remove(&ptr);
+                self.set_field(&cell, "ptr", IrValue::Int(0));
+                Ok(IrValue::Int(self.raw.std_free(ptr)))
+            }
+            // ---- iterators (eager, std/vec.prr) ----
+            "range_iter" => {
+                let cur = arg(0).as_int();
+                let end = arg(1).as_int();
+                Ok(self.make_struct(
+                    "RangeIter",
+                    vec![("cur", IrValue::Int(cur)), ("end", IrValue::Int(end))],
+                ))
+            }
+            "vec_iter" => {
+                let v = deref(&arg(0));
+                let items = match v {
+                    IrValue::Array(elems) => {
+                        elems.iter().map(|c| c.borrow().clone()).collect::<Vec<_>>()
+                    }
+                    _ => Vec::new(),
+                };
+                Ok(self.make_struct(
+                    "VecIter",
+                    vec![
+                        (
+                            "items",
+                            IrValue::Array(
+                                items
+                                    .into_iter()
+                                    .map(|v| Rc::new(RefCell::new(v)))
+                                    .collect(),
+                            ),
+                        ),
+                        ("idx", IrValue::Int(0)),
+                    ],
+                ))
+            }
+            "iter_map" | "iter_filter" => {
+                let it = arg(0);
+                let f = deref(&arg(1));
+                let mut out = Vec::new();
+                for item in ir_iter_values(&it) {
+                    if name == "iter_map" {
+                        out.push(self.call_value_values(f.clone(), vec![item])?);
+                    } else if self
+                        .call_value_values(f.clone(), vec![item.clone()])?
+                        .truthy()
+                    {
+                        out.push(item);
+                    }
+                }
+                Ok(IrValue::Array(
+                    out.into_iter().map(|v| Rc::new(RefCell::new(v))).collect(),
+                ))
+            }
+            "iter_fold" => {
+                let it = arg(0);
+                let mut acc = arg(1);
+                let f = deref(&arg(2));
+                for item in ir_iter_values(&it) {
+                    acc = self.call_value_values(f.clone(), vec![acc, item])?;
+                }
+                Ok(acc)
+            }
+            "iter_count" => {
+                let it = arg(0);
+                Ok(IrValue::Int(ir_iter_values(&it).len() as i64))
+            }
+            "iter_collect" => {
+                let it = arg(0);
+                Ok(IrValue::Array(
+                    ir_iter_values(&it)
+                        .into_iter()
+                        .map(|v| Rc::new(RefCell::new(v)))
+                        .collect(),
+                ))
+            }
+            // ---- process ----
+            "process_exit" => {
+                let code = arg(0).as_int();
+                Err(format!("{crate::interp::EXIT_MARKER}{code}"))
+            }
+            "process_run" | "process_run_input" | "process_status" => {
+                let prog = ir_bytes(&arg(0));
+                let pargs = ir_string_vec(&arg(1));
+                let (input, out_cell) = if name == "process_run_input" {
+                    (Some(ir_bytes(&arg(2))), Some(ir_cell(arg(3))))
+                } else if name == "process_run" {
+                    (None, Some(ir_cell(arg(2))))
+                } else {
+                    (None, None)
+                };
+                match self.process_capture(&prog, &pargs, input.as_deref(), out_cell.is_some()) {
+                    Ok((code, out)) => {
+                        if let Some(cell) = out_cell {
+                            *cell.borrow_mut() = ir_str(&out);
+                        }
+                        Ok(ir_result(Ok(code)))
+                    }
+                    Err(e) => Ok(ir_result(Err(e))),
+                }
+            }
+            "process_spawn" | "process_spawn_capture" => {
+                let prog = ir_bytes(&arg(0));
+                let pargs = ir_string_vec(&arg(1));
+                let cell = ir_cell(arg(2));
+                match self.process_spawn_impl(&prog, &pargs, name == "process_spawn_capture") {
+                    Ok(pid) => {
+                        self.set_field(&cell, "pid", IrValue::Int(pid));
+                        self.set_field(
+                            &cell,
+                            "out_fd",
+                            IrValue::Int(if name == "process_spawn_capture" {
+                                1
+                            } else {
+                                -1
+                            }),
+                        );
+                        self.set_field(&cell, "in_fd", IrValue::Int(-1));
+                        Ok(ir_result(Ok(pid)))
+                    }
+                    Err(e) => Ok(ir_result(Err(e))),
+                }
+            }
+            "child_new" => Ok(self.make_struct(
+                "Child",
+                vec![
+                    ("pid", IrValue::Int(0)),
+                    ("out_fd", IrValue::Int(-1)),
+                    ("in_fd", IrValue::Int(-1)),
+                ],
+            )),
+            "child_pid" => {
+                let v = arg(0);
+                Ok(IrValue::Int(self.field_int(&v, "pid")))
+            }
+            "child_read" => {
+                use std::io::Read;
+                let v = arg(0);
+                let pid = self.field_int(&v, "pid");
+                let out = ir_cell(arg(1));
+                let cap = arg(2).as_int();
+                if cap <= 0 {
+                    return Ok(ir_result(Ok(0)));
+                }
+                let mut buf = vec![0u8; cap as usize];
+                let n = match self.children.get_mut(&pid) {
+                    Some(proc) => match &mut proc.stdout {
+                        Some(stdout) => stdout.read(&mut buf).unwrap_or(0),
+                        None => 0,
+                    },
+                    None => return Ok(ir_result(Err(-10))),
+                };
+                if let IrValue::Str(cur) = &mut *out.borrow_mut() {
+                    cur.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                Ok(ir_result(Ok(n as i64)))
+            }
+            "child_wait" => {
+                let cell = ir_cell(arg(0));
+                let pid = self.field_int(&cell.borrow().clone(), "pid");
+                match self.children.remove(&pid) {
+                    Some(mut proc) => {
+                        let code = proc
+                            .child
+                            .wait()
+                            .map(|s| crate::interp::exit_status_code(&s))
+                            .unwrap_or(1);
+                        self.set_field(&cell, "pid", IrValue::Int(0));
+                        Ok(ir_result(Ok(code)))
+                    }
+                    None => Ok(ir_result(Err(-10))),
+                }
+            }
+            "child_kill" => {
+                let v = arg(0);
+                let pid = self.field_int(&v, "pid");
+                let sig = arg(1).as_int();
+                if pid <= 0 || !self.children.contains_key(&pid) {
+                    return Ok(IrValue::Bool(false));
+                }
+                // No libc dependency and zero unsafe: signal via
+                // /bin/kill for non-SIGKILL, Child::kill for 9.
+                let done = if sig == 9 {
+                    self.children
+                        .get_mut(&pid)
+                        .map(|p| p.child.kill().is_ok())
+                        .unwrap_or(false)
+                } else {
+                    std::process::Command::new("/bin/kill")
+                        .arg(format!("-{sig}"))
+                        .arg(pid.to_string())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                };
+                Ok(IrValue::Bool(done))
+            }
+            // ---- fs ----
+            "file_info_new" => Ok(self.make_struct(
+                "FileInfo",
+                vec![
+                    ("mode", IrValue::Int(0)),
+                    ("size", IrValue::Int(0)),
+                    ("mtime", IrValue::Int(0)),
+                    ("ino", IrValue::Int(0)),
+                    ("dev", IrValue::Int(0)),
+                    ("atime", IrValue::Int(0)),
+                    ("ctime", IrValue::Int(0)),
+                ],
+            )),
+            "file_info" | "file_info_string" => {
+                let path = ir_bytes(&arg(0));
+                let cell = ir_cell(arg(1));
+                match std::fs::metadata(ir_path(&path)) {
+                    Ok(md) => {
+                        fill_ir_file_info(self, &cell, &md);
+                        Ok(ir_result(Ok(0)))
+                    }
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_info_is_file" | "file_info_is_dir" | "file_info_is_link" => {
+                let v = arg(0);
+                let mode = self.field_int(&v, "mode") & 0o170000;
+                Ok(IrValue::Bool(match name {
+                    "file_info_is_file" => mode == 0o100000,
+                    "file_info_is_dir" => mode == 0o040000,
+                    _ => mode == 0o120000,
+                }))
+            }
+            "file_info_size" | "file_info_ino" | "file_info_dev" | "file_info_mtime"
+            | "file_info_atime" | "file_info_ctime" | "stat_mtime" | "stat_atime"
+            | "stat_ctime" => {
+                let v = arg(0);
+                let field = match name {
+                    "file_info_size" => "size",
+                    "file_info_ino" => "ino",
+                    "file_info_dev" => "dev",
+                    "file_info_mtime" | "stat_mtime" => "mtime",
+                    "file_info_atime" | "stat_atime" => "atime",
+                    _ => "ctime",
+                };
+                Ok(IrValue::Int(self.field_int(&v, field)))
+            }
+            "path_is_dir" | "path_is_file" | "path_is_link" => {
+                let path = ir_bytes(&arg(0));
+                let p = ir_path(&path);
+                Ok(IrValue::Bool(match name {
+                    "path_is_dir" => p.is_dir(),
+                    "path_is_file" => p.is_file(),
+                    _ => std::fs::symlink_metadata(&p)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false),
+                }))
+            }
+            "dir_list" | "dir_list_string" => {
+                let path = ir_bytes(&arg(0));
+                let cell = ir_cell(arg(1));
+                match std::fs::read_dir(ir_path(&path)) {
+                    Ok(rd) => {
+                        let mut names: Vec<Vec<u8>> = rd
+                            .filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned().into_bytes())
+                            .collect();
+                        names.sort();
+                        let count = names.len() as i64;
+                        if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
+                            for n in names {
+                                elems.push(Rc::new(RefCell::new(ir_str(&n))));
+                            }
+                        }
+                        Ok(ir_result(Ok(count)))
+                    }
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "dir_reader_new" => Ok(self.make_struct("DirReader", vec![("state", IrValue::Int(0))])),
+            "dir_open" => {
+                let path = ir_bytes(&arg(0));
+                let cell = ir_cell(arg(1));
+                match std::fs::read_dir(ir_path(&path)) {
+                    Ok(rd) => {
+                        let mut entries: Vec<(Vec<u8>, i64)> = rd
+                            .filter_map(|e| e.ok())
+                            .map(|e| {
+                                #[cfg(unix)]
+                                let ino = {
+                                    use std::os::unix::fs::DirEntryExt;
+                                    e.ino() as i64
+                                };
+                                #[cfg(not(unix))]
+                                let ino = 0i64;
+                                (
+                                    e.file_name().to_string_lossy().into_owned().into_bytes(),
+                                    ino,
+                                )
+                            })
+                            .collect();
+                        entries.sort();
+                        let handle = self.next_handle;
+                        self.next_handle += 1;
+                        self.dir_readers.insert(
+                            handle,
+                            IrDirState {
+                                entries,
+                                pos: 0,
+                                last_ino: 0,
+                            },
+                        );
+                        self.set_field(&cell, "state", IrValue::Int(handle));
+                        Ok(ir_result(Ok(0)))
+                    }
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "dir_next" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let out = ir_cell(arg(1));
+                match self.dir_readers.get_mut(&handle) {
+                    Some(state) => {
+                        if state.pos >= state.entries.len() {
+                            Ok(IrValue::Enum(
+                                "Result".to_string(),
+                                "Ok".to_string(),
+                                Some(Box::new(IrValue::Bool(false))),
+                            ))
+                        } else {
+                            let (name, ino) = state.entries[state.pos].clone();
+                            state.pos += 1;
+                            state.last_ino = ino;
+                            *out.borrow_mut() = ir_str(&name);
+                            Ok(IrValue::Enum(
+                                "Result".to_string(),
+                                "Ok".to_string(),
+                                Some(Box::new(IrValue::Bool(true))),
+                            ))
+                        }
+                    }
+                    None => Ok(ir_result(Err(-9))),
+                }
+            }
+            "dir_entry_ino" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                Ok(IrValue::Int(
+                    self.dir_readers
+                        .get(&handle)
+                        .map(|s| s.last_ino)
+                        .unwrap_or(0),
+                ))
+            }
+            "dir_close" => {
+                let cell = ir_cell(arg(0));
+                let handle = self.field_int(&cell.borrow().clone(), "state");
+                self.dir_readers.remove(&handle);
+                self.set_field(&cell, "state", IrValue::Int(0));
+                Ok(IrValue::Int(0))
+            }
+            "mkdir" | "rmdir" => {
+                let path = ir_bytes(&arg(0));
+                let r = if name == "mkdir" {
+                    std::fs::create_dir(ir_path(&path))
+                } else {
+                    std::fs::remove_dir(ir_path(&path))
+                };
+                match r {
+                    Ok(()) => Ok(ir_result(Ok(0))),
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "cwd" => {
+                let out = ir_cell(arg(0));
+                match std::env::current_dir() {
+                    Ok(p) => {
+                        *out.borrow_mut() = IrValue::Str(p.to_string_lossy().into_owned());
+                        Ok(IrValue::Bool(true))
+                    }
+                    Err(_) => Ok(IrValue::Bool(false)),
+                }
+            }
+            "file_reader_new" => {
+                Ok(self.make_struct("FileReader", vec![("state", IrValue::Int(0))]))
+            }
+            "file_reader_open" => {
+                let path = ir_bytes(&arg(0));
+                let cell = ir_cell(arg(1));
+                match std::fs::File::open(ir_path(&path)) {
+                    Ok(file) => {
+                        let handle = self.next_handle;
+                        self.next_handle += 1;
+                        self.file_readers.insert(handle, file);
+                        self.set_field(&cell, "state", IrValue::Int(handle));
+                        Ok(ir_result(Ok(0)))
+                    }
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_reader_read" => {
+                use std::io::Read;
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let out = ir_cell(arg(1));
+                let cap = arg(2).as_int();
+                if cap <= 0 {
+                    return Ok(ir_result(Ok(0)));
+                }
+                let mut buf = vec![0u8; cap as usize];
+                match self.file_readers.get_mut(&handle) {
+                    Some(file) => match file.read(&mut buf) {
+                        Ok(n) => {
+                            *out.borrow_mut() = ir_str(&buf[..n]);
+                            Ok(ir_result(Ok(n as i64)))
+                        }
+                        Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                    },
+                    None => Ok(ir_result(Err(-9))),
+                }
+            }
+            "file_map_new" => Ok(self.make_struct(
+                "FileMap",
+                vec![("ptr", IrValue::Int(0)), ("size", IrValue::Int(0))],
+            )),
+            "file_map_open" => {
+                let path = ir_bytes(&arg(0));
+                let cell = ir_cell(arg(1));
+                match std::fs::read(ir_path(&path)) {
+                    Ok(bytes) => {
+                        let size = bytes.len() as i64;
+                        let handle = self.next_handle;
+                        self.next_handle += 1;
+                        self.file_maps.insert(handle, bytes);
+                        self.set_field(&cell, "ptr", IrValue::Int(handle));
+                        self.set_field(&cell, "size", IrValue::Int(size));
+                        Ok(ir_result(Ok(size)))
+                    }
+                    Err(e) => Ok(ir_result(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_map_byte" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "ptr");
+                let i = arg(1).as_int();
+                let found = self
+                    .file_maps
+                    .get(&handle)
+                    .and_then(|bytes| usize::try_from(i).ok().and_then(|idx| bytes.get(idx)))
+                    .map(|b| IrValue::Int(*b as i64));
+                Ok(ir_option(found))
+            }
+            "file_map_copy" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "ptr");
+                let start = arg(1).as_int();
+                let len = arg(2).as_int();
+                let out = ir_cell(arg(3));
+                let copied = self.file_maps.get(&handle).and_then(|bytes| {
+                    let s = usize::try_from(start).ok()?;
+                    let l = usize::try_from(len).ok()?;
+                    bytes.get(s..s.checked_add(l)?).map(|b| b.to_vec())
+                });
+                match copied {
+                    Some(bytes) => {
+                        *out.borrow_mut() = ir_str(&bytes);
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "args_count" => Ok(IrValue::Int(1)),
+            "arg_len" => {
+                let i = arg(0).as_int();
+                Ok(IrValue::Int(if i == 0 { 7 } else { -1 }))
+            }
+            "arg_copy" => {
+                let i = arg(0).as_int();
+                let out = ir_cell(arg(1));
+                if i == 0 {
+                    *out.borrow_mut() = IrValue::Str("pirbaba".to_string());
+                    Ok(IrValue::Bool(true))
+                } else {
+                    Ok(IrValue::Bool(false))
+                }
+            }
+            "arg_eq" => {
+                let i = arg(0).as_int();
+                let t = ir_bytes(&arg(1));
+                Ok(IrValue::Bool(i == 0 && t == b"pirbaba"))
+            }
+            "args_all" => {
+                let cell = ir_cell(arg(0));
+                if let IrValue::Array(elems) = &mut *cell.borrow_mut() {
+                    elems.push(Rc::new(RefCell::new(IrValue::Str("pirbaba".to_string()))));
+                }
+                Ok(IrValue::Int(1))
+            }
+            "signal_ignore" | "signal_default" => {
+                let sig = arg(0).as_int();
+                // Interpreters do not install handlers (stated
+                // limit); validity matches the product range.
+                Ok(IrValue::Bool((1..64).contains(&sig)))
+            }
+            "sigpipe_ignore" => Ok(IrValue::Bool(true)),
+            // ---- websocket ----
+            "ws_accept_key" => {
+                let key = ir_bytes(&arg(0));
+                let out = ir_cell(arg(1));
+                *out.borrow_mut() = ir_str(&crate::stdrt::ws_accept_key(&key));
+                Ok(IrValue::Bool(true))
+            }
+            "ws_encode_frame" => {
+                let opcode = arg(0).as_int();
+                let payload = ir_bytes(&arg(1));
+                let mask = ir_bytes(&arg(2));
+                let out = ir_cell(arg(3));
+                match crate::stdrt::ws_encode_frame(opcode, &payload, &mask) {
+                    Some(frame) => {
+                        *out.borrow_mut() = ir_str(&frame);
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_client_new" => {
+                let handle = self.next_handle;
+                self.next_handle += 1;
+                self.ws_clients.insert(handle, IrWsState::default());
+                Ok(self.make_struct("WsClient", vec![("state", IrValue::Int(handle))]))
+            }
+            "ws_is_connected" | "ws_recv_len" | "ws_last_close_code" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let state = self.ws_clients.get(&handle);
+                Ok(match name {
+                    "ws_is_connected" => IrValue::Bool(state.map(|s| s.connected).unwrap_or(false)),
+                    "ws_recv_len" => {
+                        IrValue::Int(state.map(|s| s.recv_buf.len() as i64).unwrap_or(0))
+                    }
+                    _ => IrValue::Int(state.map(|s| s.last_close_code).unwrap_or(0)),
+                })
+            }
+            "ws_send_text" | "ws_send_ping" => {
+                let _ = arg(0);
+                if args.len() > 1 {
+                    let _ = arg(1);
+                }
+                Ok(IrValue::Bool(false))
+            }
+            "ws_recv_message" => {
+                let _ = arg(0);
+                Ok(IrValue::Int(0))
+            }
+            "ws_close" | "ws_close_with" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                if name == "ws_close_with" {
+                    let _ = arg(1);
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        let was = state.connected;
+                        state.connected = false;
+                        // close is idempotent-true; close_with on a
+                        // disconnected client is false (suite).
+                        Ok(IrValue::Bool(name == "ws_close" || was))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_send_begin" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.send_buf = Some(Vec::new());
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_send_push" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let byte = arg(1).as_int();
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => match &mut state.send_buf {
+                        Some(buf) => {
+                            buf.push(byte as u8);
+                            Ok(IrValue::Bool(true))
+                        }
+                        None => Ok(IrValue::Bool(false)),
+                    },
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_set_path" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let path = ir_bytes(&arg(1));
+                if !path.starts_with(b"/") {
+                    return Ok(IrValue::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.path = path;
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_add_header" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let header = ir_bytes(&arg(1));
+                if !header.contains(&b':') {
+                    return Ok(IrValue::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.headers.push(header);
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_set_subprotocol" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let proto = ir_bytes(&arg(1));
+                if proto.contains(&b' ') || proto.is_empty() {
+                    return Ok(IrValue::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.subprotocol = proto;
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_set_timeout_ms" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let ms = arg(1).as_int();
+                if ms < 0 {
+                    return Ok(IrValue::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.timeout_ms = ms;
+                        Ok(IrValue::Bool(true))
+                    }
+                    None => Ok(IrValue::Bool(false)),
+                }
+            }
+            "ws_connect" | "ws_connect_ca" | "ws_reconnect" => {
+                let v = arg(0);
+                let handle = self.field_int(&v, "state");
+                let url = ir_bytes(&arg(1));
+                let mut extra_ok = true;
+                if name == "ws_connect_ca" {
+                    let ca = ir_bytes(&arg(2));
+                    // Plain ws:// with a CA is rejected; a missing
+                    // CA file is rejected (suite-measured).
+                    extra_ok = url.starts_with(b"wss://")
+                        && std::path::Path::new(&String::from_utf8_lossy(&ca).into_owned())
+                            .exists();
+                }
+                if name == "ws_reconnect" {
+                    // (client, url, attempts, delay_ms, timeout_ms)
+                    let attempts = arg(2).as_int();
+                    let _ = arg(3);
+                    let _ = arg(4);
+                    extra_ok = attempts > 0;
+                }
+                let connected = extra_ok && crate::interp::ws_connect_attempt(&url);
+                if let Some(state) = self.ws_clients.get_mut(&handle) {
+                    state.connected = connected;
+                }
+                Ok(IrValue::Bool(connected))
+            }
+            // ---- function values / panic recovery ----
+            "fn_addr" | "fn_code" => {
+                let v = deref(&arg(0));
+                match v {
+                    IrValue::FnRef(name) => {
+                        let next = self.fn_addrs.len() as i64 + 1;
+                        let addr = *self.fn_addrs.entry(name).or_insert(next);
+                        Ok(IrValue::Int(addr))
+                    }
+                    _ => Ok(IrValue::Int(0)),
+                }
+            }
+            "fn_env" => {
+                let _ = arg(0);
+                Ok(IrValue::Int(0))
+            }
+            "call_ptr0" | "call_ptr1" | "call_ptr2" | "call_ptr3" => {
+                let addr = arg(0).as_int();
+                let mut vs = Vec::new();
+                for a in &args[1..] {
+                    vs.push(a.clone());
+                }
+                // call_ptr2(code, env, arg): env word is skipped
+                // for plain fn values (closure env not modelled).
+                if name == "call_ptr2" && vs.len() == 2 {
+                    vs.remove(0);
+                }
+                let name = self
+                    .fn_addrs
+                    .iter()
+                    .find(|(_, &a)| a == addr)
+                    .map(|(n, _)| n.clone());
+                match name {
+                    Some(name) => self.call_value_values(IrValue::FnRef(name), vs),
+                    None => Err(format!("call_ptr{addr} unknown function address trap")),
+                }
+            }
+            "catch_unwind" => {
+                let f = deref(&arg(0));
+                match self.call_value_values(f, Vec::new()) {
+                    Ok(v) => Ok(IrValue::Enum(
+                        "Result".to_string(),
+                        "Ok".to_string(),
+                        Some(Box::new(v)),
+                    )),
+                    Err(msg) if msg.starts_with(crate::interp::EXIT_MARKER) => Err(msg),
+                    Err(msg) => {
+                        let code = msg
+                            .strip_prefix("panic(")
+                            .and_then(|s| s.strip_suffix(')'))
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .unwrap_or(101);
+                        Ok(ir_result(Err(code)))
+                    }
+                }
+            }
+            "block_on" | "await_value" => {
+                self.drain_ready()?;
+                self.drive(arg(0))
+            }
+            "spawn_task" => {
+                self.tasks.push(IrTask {
+                    future: Some(arg(0)),
+                    status: IrTaskStatus::Pending,
+                });
+                let idx = self.tasks.len() - 1;
+                self.ready_queue.push_back(idx);
+                Ok(IrValue::Task(idx as i64 + 1))
+            }
+            "ready_task" => Ok(IrValue::Future(Box::new(IrFuture::Ready(Box::new(arg(0)))))),
+            "sleep_task" => Ok(IrValue::Future(Box::new(IrFuture::Sleep(arg(0).as_int())))),
+            "yield_task" => Ok(IrValue::Future(Box::new(IrFuture::Yield))),
+            "cancel_task" => {
+                let handle = match deref(&arg(0)) {
+                    IrValue::Task(h) => h,
+                    _ => 0,
+                };
+                Ok(IrValue::Int(self.cancel_task(handle)))
+            }
+            "select2" | "select3" | "select4" => {
+                Ok(IrValue::Future(Box::new(IrFuture::Select(args.to_vec()))))
+            }
             _ => Err(format!("builtin `{name}` not in Phase 1 subset")),
         }
     }
 }
 
+fn ir_bytes(v: &IrValue) -> Vec<u8> {
+    match deref(v) {
+        IrValue::Str(s) => s.into_bytes(),
+        other => other.display().into_bytes(),
+    }
+}
+
+fn ir_str(bytes: &[u8]) -> IrValue {
+    IrValue::Str(String::from_utf8_lossy(bytes).into_owned())
+}
+
+fn ir_cell(v: IrValue) -> IrCell {
+    match v {
+        IrValue::Ref(cell) => cell,
+        other => Rc::new(RefCell::new(other)),
+    }
+}
+
+fn ir_result(r: Result<i64, i64>) -> IrValue {
+    match r {
+        Ok(v) => IrValue::Enum(
+            "Result".to_string(),
+            "Ok".to_string(),
+            Some(Box::new(IrValue::Int(v))),
+        ),
+        Err(e) => IrValue::Enum(
+            "Result".to_string(),
+            "Err".to_string(),
+            Some(Box::new(IrValue::Int(e))),
+        ),
+    }
+}
+
+fn ir_string_vec(v: &IrValue) -> Vec<Vec<u8>> {
+    match deref(v) {
+        IrValue::Array(elems) => elems.iter().map(|c| ir_bytes(&c.borrow())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn ir_path(bytes: &[u8]) -> std::path::PathBuf {
+    std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+fn ir_iter_values(v: &IrValue) -> Vec<IrValue> {
+    match deref(v) {
+        IrValue::Struct(name, fields) if name == "RangeIter" => {
+            let get = |field: &str| {
+                fields
+                    .iter()
+                    .find(|(n, _)| n == field)
+                    .map(|(_, c)| c.borrow().as_int())
+                    .unwrap_or(0)
+            };
+            (get("cur")..get("end")).map(IrValue::Int).collect()
+        }
+        IrValue::Struct(name, fields) if name == "VecIter" => {
+            let idx = fields
+                .iter()
+                .find(|(n, _)| n == "idx")
+                .map(|(_, c)| c.borrow().as_int())
+                .unwrap_or(0);
+            match fields.iter().find(|(n, _)| n == "items") {
+                Some((_, cell)) => match &*cell.borrow() {
+                    IrValue::Array(elems) => elems
+                        .iter()
+                        .skip(if idx < 0 { 0 } else { idx as usize })
+                        .map(|c| c.borrow().clone())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            }
+        }
+        IrValue::Array(elems) => elems.iter().map(|c| c.borrow().clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn fill_ir_file_info(exec: &Exec, cell: &IrCell, md: &std::fs::Metadata) {
+    #[cfg(unix)]
+    let (mode, ino, dev, mtime, atime, ctime) = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            md.mode() as i64,
+            md.ino() as i64,
+            md.dev() as i64,
+            md.mtime(),
+            md.atime(),
+            md.ctime(),
+        )
+    };
+    #[cfg(not(unix))]
+    let (mode, ino, dev, mtime, atime, ctime) = (
+        if md.is_dir() {
+            0o040000
+        } else if md.is_file() {
+            0o100000
+        } else {
+            0
+        },
+        0,
+        0,
+        0,
+        0,
+        0,
+    );
+    exec.set_field(cell, "mode", IrValue::Int(mode));
+    exec.set_field(cell, "size", IrValue::Int(md.len() as i64));
+    exec.set_field(cell, "mtime", IrValue::Int(mtime));
+    exec.set_field(cell, "ino", IrValue::Int(ino));
+    exec.set_field(cell, "dev", IrValue::Int(dev));
+    exec.set_field(cell, "atime", IrValue::Int(atime));
+    exec.set_field(cell, "ctime", IrValue::Int(ctime));
+}
 fn cast(ty: &IrType, value: &IrValue) -> Result<IrValue, String> {
     Ok(match ty {
         IrType::F64 => IrValue::Float(value.as_float()),

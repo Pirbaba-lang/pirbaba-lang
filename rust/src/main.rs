@@ -1,10 +1,9 @@
-//! pirbaba CLI (Rust product compiler): build / check / run /
-//! run-ir / ast / ir / compare / cert-verify / fuzz / parse-fuzz /
-//! version / help. Command words are trilingual (English /
-//! Banglish / Bangla) where the legacy product had aliases:
-//! build|banao|বানাও, version|shongskoron|সংস্করণ,
-//! help|sahajjo|সাহায্য (spellings copied from the legacy
-//! compiler/cli.prr `bc_cmd_code` and compiler/main.prr).
+//! pirbaba CLI (Rust product compiler): build / run / test /
+//! check / fmt / completions (trilingual, spellings copied
+//! from compiler/main.prr + compiler/cli.prr +
+//! compiler/completions.prr), manifest pirbaba.toml, bare
+//! `<file.prr> [output]`, plus run-ir / ast / ir / ssa /
+//! compare / cert-verify / fuzz / parse-fuzz / version / help.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -28,12 +27,22 @@ fn print_help() {
          usage: pirbaba <command> [options]\n\
          \n\
          commands:\n\
-         \x20 build <file.prr> [-o <out>] [--emit-c <path>]\n\
-         \x20     compile to a native executable via C codegen + cc\n\
-         \x20     (default output: a.out; aliases: banao, বানাও;\n\
-         \x20      a positional [output] after the file also works)\n\
-         \x20 check <file.prr>        type/borrow-check only\n\
-         \x20 run <file.prr>          run with the interpreter\n\
+         \x20 build [file.prr] [output] [-o <out>] [--emit-c <path>]\n\
+         \x20     compile to a native executable (own SSA backend,\n\
+         \x20     C codegen + cc outside its subset; default output\n\
+         \x20     a.out, or pirbaba.toml output/name; aliases:\n\
+         \x20     banao, বানাও; bare `pirbaba <file.prr> [output]` too)\n\
+         \x20 run [file.prr] [-- args]  build and run (chalao, চালাও;\n\
+         \x20     --interp runs the interpreter instead)\n\
+         \x20 test [file.prr] [-- args] build, run, verdict\n\
+         \x20     (porikkha, পরীক্ষা; exit 0/42 = ok)\n\
+         \x20 check [file.prr]        type/borrow-check only\n\
+         \x20     (jachai, যাচাই)\n\
+         \x20 fmt [--check|--write] <file.prr>\n\
+         \x20     format (sajao [--jachai|--lekho], সাজাও [--যাচাই|--লেখো])\n\
+         \x20 completions bash|zsh|fish | completions install [shell|all]\n\
+         \x20     shell completion (puron/bosao/sob, পূরণ/বসাও/সব)\n\
+         \x20 manifest: pirbaba.toml with name/version/entry/output/link\n\
          \x20 run-ir <file.prr>       lower to IR and run the IR\n\
          \x20 ast <file.prr>          print the parsed AST\n\
          \x20 ir <file.prr>           print the lowered IR
@@ -67,10 +76,30 @@ fn real_main(args: &[String]) -> i32 {
             println!("{VERSION_LINE}");
             return 0;
         }
-        "build" | "banao" | "বানাও" => return build_cmd(&args[2..]),
+        "build" => return build_cmd(&args[2..], Lang::En),
+        "banao" => return build_cmd(&args[2..], Lang::Banglish),
+        "বানাও" => return build_cmd(&args[2..], Lang::Bn),
+        "run" => return run_cmd(&args[2..], Lang::En, false),
+        "chalao" => return run_cmd(&args[2..], Lang::Banglish, false),
+        "চালাও" => return run_cmd(&args[2..], Lang::Bn, false),
+        "test" => return run_cmd(&args[2..], Lang::En, true),
+        "porikkha" => return run_cmd(&args[2..], Lang::Banglish, true),
+        "পরীক্ষা" => return run_cmd(&args[2..], Lang::Bn, true),
+        "check" => return check_cmd(&args[2..], Lang::En),
+        "jachai" => return check_cmd(&args[2..], Lang::Banglish),
+        "যাচাই" => return check_cmd(&args[2..], Lang::Bn),
+        "fmt" => return fmt_cmd(&args[2..], Lang::En),
+        "sajao" => return fmt_cmd(&args[2..], Lang::Banglish),
+        "সাজাও" => return fmt_cmd(&args[2..], Lang::Bn),
+        "completions" => return completions_cmd(&args[2..], Lang::En),
+        "puron" => return completions_cmd(&args[2..], Lang::Banglish),
+        "পূরণ" => return completions_cmd(&args[2..], Lang::Bn),
         "fuzz" => return fuzz_cmd(&args[2..]),
         "parse-fuzz" => return parse_fuzz_cmd(&args[2..]),
         _ => {}
+    }
+    if args[1].ends_with(".prr") {
+        return build_cmd(&args[1..], Lang::En);
     }
     if args.len() < 3 {
         eprintln!(
@@ -82,50 +111,17 @@ fn real_main(args: &[String]) -> i32 {
     let cmd = args[1].as_str();
     let target = &args[2];
     match cmd {
-        "check" | "run" | "run-ir" | "ast" | "ir" | "ssa" => {
-            match pirbaba::check_file(Path::new(target)) {
-                Ok(prog) => {
-                    if cmd == "ast" {
-                        print!("{}", pirbaba::ast::pretty(&prog));
-                        0
-                    } else if cmd == "check" {
-                        println!("accept: {target}");
-                        0
-                    } else if cmd == "ssa" {
-                        match pirbaba::ir::lower(&prog) {
-                            Ok(module) => match pirbaba::ssa::pretty_ssa(&module) {
-                                Ok(text) => {
-                                    print!("{text}");
-                                    0
-                                }
-                                Err(diags) => {
-                                    for d in &diags {
-                                        eprintln!("{target}: {d}");
-                                    }
-                                    1
-                                }
-                            },
-                            Err(diags) => {
-                                for d in &diags {
-                                    eprintln!("{target}: {d}");
-                                }
-                                1
-                            }
-                        }
-                    } else if cmd == "ir" || cmd == "run-ir" {
-                        match pirbaba::ir::lower(&prog) {
-                            Ok(module) => {
-                                if cmd == "ir" {
-                                    print!("{}", pirbaba::ir::pretty(&module));
-                                    0
-                                } else {
-                                    let result = pirbaba::ir::run_module(&module);
-                                    print!("{}", result.stdout);
-                                    if let Some(trap) = result.trap {
-                                        eprintln!("trap: {trap}");
-                                    }
-                                    result.exit_code as i32
-                                }
+        "run-ir" | "ast" | "ir" | "ssa" => match pirbaba::check_file(Path::new(target)) {
+            Ok(prog) => {
+                if cmd == "ast" {
+                    print!("{}", pirbaba::ast::pretty(&prog));
+                    0
+                } else if cmd == "ssa" {
+                    match pirbaba::ir::lower(&prog) {
+                        Ok(module) => match pirbaba::ssa::pretty_ssa(&module) {
+                            Ok(text) => {
+                                print!("{text}");
+                                0
                             }
                             Err(diags) => {
                                 for d in &diags {
@@ -133,24 +129,52 @@ fn real_main(args: &[String]) -> i32 {
                                 }
                                 1
                             }
+                        },
+                        Err(diags) => {
+                            for d in &diags {
+                                eprintln!("{target}: {d}");
+                            }
+                            1
                         }
-                    } else {
-                        let result = pirbaba::interp::run(&prog);
-                        print!("{}", result.stdout);
-                        if let Some(trap) = result.trap {
-                            eprintln!("trap: {trap}");
+                    }
+                } else if cmd == "ir" || cmd == "run-ir" {
+                    match pirbaba::ir::lower(&prog) {
+                        Ok(module) => {
+                            if cmd == "ir" {
+                                print!("{}", pirbaba::ir::pretty(&module));
+                                0
+                            } else {
+                                let result = pirbaba::ir::run_module(&module);
+                                print!("{}", result.stdout);
+                                if let Some(trap) = result.trap {
+                                    eprintln!("trap: {trap}");
+                                }
+                                result.exit_code as i32
+                            }
                         }
-                        result.exit_code as i32
+                        Err(diags) => {
+                            for d in &diags {
+                                eprintln!("{target}: {d}");
+                            }
+                            1
+                        }
                     }
-                }
-                Err(diags) => {
-                    for d in &diags {
-                        eprintln!("{target}: {d}");
+                } else {
+                    let result = pirbaba::interp::run(&prog);
+                    print!("{}", result.stdout);
+                    if let Some(trap) = result.trap {
+                        eprintln!("trap: {trap}");
                     }
-                    1
+                    result.exit_code as i32
                 }
             }
-        }
+            Err(diags) => {
+                for d in &diags {
+                    eprintln!("{target}: {d}");
+                }
+                1
+            }
+        },
         "cert-verify" => {
             // Exit codes mirror the product checker
             // (tools/borrow_cert_check.prr): 42 = valid,
@@ -216,6 +240,10 @@ fn real_main(args: &[String]) -> i32 {
             compare(Path::new(target), &pirbaba)
         }
         other => {
+            // Legacy bare form: `pirbaba <input.prr> [output]`.
+            if other.ends_with(".prr") {
+                return build_cmd(&args[1..], Lang::En);
+            }
             eprintln!("unknown command `{other}`");
             2
         }
@@ -303,89 +331,161 @@ fn assemble_and_link(input: &str, out_path: &Path, asm: &str, emit_asm: Option<&
     0
 }
 
-/// `pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c]`
-/// `[--emit-c <path>] [--emit-asm <path>]`
-/// (aliases banao/বানাও; a positional output after the input file
-/// is also accepted, matching the legacy CLI).
-///
-/// Pipeline: check_file -> ir::lower -> backend. Default
-/// `auto`: own SSA backend (ssa.rs, x86-64 asm via as/ld, no
-/// LLVM, no C compiler) for the scalar subset, falling back
-/// to codegen_c::emit_c + `cc -std=c11 -O2 -lm` outside it.
-/// Default output is `a.out` in the current directory, matching
-/// the legacy product. Without --emit-c the C source goes to a
-/// uniquely named temp file beside the output and is removed
-/// afterwards (success or failure); with --emit-c it is kept at
-/// exactly that path.
-fn build_cmd(args: &[String]) -> i32 {
-    let mut input: Option<String> = None;
-    let mut output: Option<String> = None;
-    let mut emit_c: Option<String> = None;
-    let mut emit_asm: Option<String> = None;
-    let mut backend = "auto".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        if a == "-h" || a == "--help" {
-            print_help();
-            return 0;
-        } else if a == "-o" || a == "--emit-c" || a == "--emit-asm" || a == "--backend" {
-            if i + 1 >= args.len() {
-                eprintln!("build: {a} needs a value");
-                return 2;
+/// CLI language chosen by command spelling (legacy `cli_lang`):
+/// 0 English, 1 Banglish, 2 Bangla.
+#[derive(Clone, Copy, PartialEq)]
+enum Lang {
+    En,
+    Banglish,
+    Bn,
+}
+
+fn msg<'a>(lang: Lang, en: &'a str, banglish: &'a str, bn: &'a str) -> &'a str {
+    match lang {
+        Lang::En => en,
+        Lang::Banglish => banglish,
+        Lang::Bn => bn,
+    }
+}
+
+/// `pirbaba.toml` manifest (legacy line parser: `key = "value"` at
+/// line start, spaces/tabs around `=`, no escapes; first match
+/// wins). Keys: name/version/entry/output/link.
+#[derive(Default)]
+struct Manifest {
+    name: Option<String>,
+    #[allow(dead_code)]
+    version: Option<String>,
+    entry: Option<String>,
+    output: Option<String>,
+    link: Option<String>,
+}
+
+fn toml_value(text: &str, key: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let klen = key.len();
+    let mut i = 0usize;
+    while i + klen < bytes.len() {
+        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
+        if at_line_start && &bytes[i..i + klen] == key.as_bytes() {
+            let mut r = i + klen;
+            while r < bytes.len() && (bytes[r] == b' ' || bytes[r] == b'\t') {
+                r += 1;
             }
-            match a.as_str() {
-                "-o" => output = Some(args[i + 1].clone()),
-                "--emit-c" => emit_c = Some(args[i + 1].clone()),
-                "--emit-asm" => emit_asm = Some(args[i + 1].clone()),
-                _ => backend = args[i + 1].clone(),
+            if r < bytes.len() && bytes[r] == b'=' {
+                r += 1;
+                while r < bytes.len() && (bytes[r] == b' ' || bytes[r] == b'\t') {
+                    r += 1;
+                }
+                if r < bytes.len() && bytes[r] == b'"' {
+                    r += 1;
+                    let start = r;
+                    while r < bytes.len() && bytes[r] != b'"' {
+                        r += 1;
+                    }
+                    return Some(text[start..r].to_string());
+                }
             }
-            i += 2;
-        } else if let Some(v) = a.strip_prefix("--emit-c=") {
-            emit_c = Some(v.to_string());
-            i += 1;
-        } else if let Some(v) = a.strip_prefix("--emit-asm=") {
-            emit_asm = Some(v.to_string());
-            i += 1;
-        } else if let Some(v) = a.strip_prefix("--backend=") {
-            backend = v.to_string();
-            i += 1;
-        } else if let Some(v) = a.strip_prefix("-o") {
-            if v.is_empty() {
-                eprintln!("build: unknown argument `{a}`");
-                return 2;
-            }
-            output = Some(v.to_string());
-            i += 1;
-        } else if a.starts_with('-') && a.len() > 1 {
-            eprintln!("build: unknown argument `{a}`");
-            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c] [--emit-c <path>] [--emit-asm <path>]");
-            return 2;
-        } else if input.is_none() {
-            input = Some(a.clone());
-            i += 1;
-        } else if output.is_none() {
-            // Legacy positional output: `pirbaba build file.prr out`.
-            output = Some(a.clone());
-            i += 1;
-        } else {
-            eprintln!("build: unexpected extra argument `{a}`");
-            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c] [--emit-c <path>] [--emit-asm <path>]");
-            return 2;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn read_manifest() -> Manifest {
+    let Ok(text) = std::fs::read_to_string("pirbaba.toml") else {
+        return Manifest::default();
+    };
+    Manifest {
+        name: toml_value(&text, "name"),
+        version: toml_value(&text, "version"),
+        entry: toml_value(&text, "entry"),
+        output: toml_value(&text, "output"),
+        link: toml_value(&text, "link"),
+    }
+}
+
+struct BuildOpts {
+    backend: String,
+    emit_c: Option<String>,
+    emit_asm: Option<String>,
+    debug: bool,
+    links: Vec<String>,
+}
+
+impl Default for BuildOpts {
+    fn default() -> Self {
+        BuildOpts {
+            backend: "auto".to_string(),
+            emit_c: None,
+            emit_asm: None,
+            debug: false,
+            links: Vec::new(),
         }
     }
-    let input = match input {
-        Some(f) => f,
-        None => {
-            eprintln!("usage: pirbaba build <file.prr> [-o <out>] [--backend auto|ssa|c] [--emit-c <path>] [--emit-asm <path>]");
-            return 2;
-        }
-    };
-    let out_path = PathBuf::from(output.unwrap_or_else(|| "a.out".to_string()));
+}
 
-    // Front end + IR lowering + C codegen. Diagnostics from every
-    // stage print in the same `{file}: {diag}` shape as `check`.
-    let prog = match pirbaba::check_file(Path::new(&input)) {
+/// Flags shared by build/run/test/check in the legacy CLI.
+/// Returns Ok(true) when consumed (index advanced), Ok(false)
+/// when not a shared flag, Err(exit code) on a diagnosed flag.
+fn shared_flag(
+    args: &[String],
+    i: &mut usize,
+    opts: &mut BuildOpts,
+    lang: Lang,
+) -> Result<bool, i32> {
+    let a = args[*i].as_str();
+    match a {
+        "--debug" | "--dibag" | "--ডিবাগ" => {
+            opts.debug = true;
+            *i += 1;
+            Ok(true)
+        }
+        // The Rust compiler has no build cache; accepting the
+        // flag is exact, not a stub.
+        "--no-cache" | "--cache-chhara" | "--ক্যাশ-ছাড়া" => {
+            *i += 1;
+            Ok(true)
+        }
+        "--link" | "--linko" | "--লিংক" => {
+            if *i + 1 >= args.len() {
+                eprintln!("build: {a} needs a value");
+                return Err(2);
+            }
+            opts.links.push(args[*i + 1].clone());
+            *i += 2;
+            Ok(true)
+        }
+        "--target"
+        | "--lokkho"
+        | "--লক্ষ্য"
+        | "--target-lib"
+        | "--lokkho-lib"
+        | "--লক্ষ্য-লিব"
+        | "--obj"
+        | "--bostu"
+        | "--বস্তু"
+        | "--borrow-cert"
+        | "--dhar-shakkhor"
+        | "--ধার-স্বাক্ষর" => {
+            eprintln!(
+                "{}{a}",
+                msg(
+                    lang,
+                    "error: flag not supported by the Rust compiler yet: ",
+                    "bhul: Rust compiler e ekhono somorthito noy: ",
+                    "ভুল: Rust কম্পাইলারে এখনো সমর্থিত নয়: ",
+                )
+            );
+            Err(1)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Compile `input` to `out_path`. Returns 0 or a diagnostic exit.
+fn build_file(input: &str, out_path: &Path, opts: &BuildOpts) -> i32 {
+    let prog = match pirbaba::check_file(Path::new(input)) {
         Ok(p) => p,
         Err(diags) => {
             for d in &diags {
@@ -403,14 +503,23 @@ fn build_cmd(args: &[String]) -> i32 {
             return 1;
         }
     };
-    if !matches!(backend.as_str(), "auto" | "ssa" | "c") {
-        eprintln!("build: unknown backend `{backend}` (expected auto, ssa or c)");
+    if !matches!(opts.backend.as_str(), "auto" | "ssa" | "c") {
+        eprintln!(
+            "build: unknown backend `{}` (expected auto, ssa or c)",
+            opts.backend
+        );
         return 2;
     }
+    // --debug and --link need the C backend (SSA has neither).
+    let backend = if opts.debug || !opts.links.is_empty() {
+        "c"
+    } else {
+        opts.backend.as_str()
+    };
     if backend != "c" {
         match pirbaba::ssa::emit_asm(&module) {
             Ok(asm) => {
-                return assemble_and_link(&input, &out_path, &asm, emit_asm.as_deref());
+                return assemble_and_link(input, out_path, &asm, opts.emit_asm.as_deref());
             }
             Err(diags) => {
                 if backend == "ssa" {
@@ -419,8 +528,6 @@ fn build_cmd(args: &[String]) -> i32 {
                     }
                     return 1;
                 }
-                // auto: outside the scalar subset, fall through
-                // to the C backend below.
             }
         }
     }
@@ -433,10 +540,8 @@ fn build_cmd(args: &[String]) -> i32 {
             return 1;
         }
     };
-
-    // Where the C source lives during the cc invocation.
-    let keep_c = emit_c.is_some();
-    let c_path = match &emit_c {
+    let keep_c = opts.emit_c.is_some();
+    let c_path = match &opts.emit_c {
         Some(p) => PathBuf::from(p),
         None => {
             let parent = out_path
@@ -460,16 +565,22 @@ fn build_cmd(args: &[String]) -> i32 {
             let _ = std::fs::remove_file(c_path);
         }
     };
-
-    let cc_result = Command::new("cc")
-        .arg("-std=c11")
-        .arg("-O2")
+    let mut cc = Command::new("cc");
+    cc.arg("-std=c11")
+        .arg(if opts.debug { "-O0" } else { "-O2" })
         .arg("-o")
-        .arg(&out_path)
+        .arg(out_path)
         .arg(&c_path)
         .arg("-lm")
-        .output();
-    let cc_output = match cc_result {
+        .arg("-pthread");
+    for link in &opts.links {
+        if link.contains('/') || link.ends_with(".o") || link.ends_with(".a") {
+            cc.arg(link);
+        } else {
+            cc.arg(format!("-l{link}"));
+        }
+    }
+    let cc_output = match cc.output() {
         Ok(o) => o,
         Err(e) => {
             cleanup(&c_path);
@@ -498,19 +609,710 @@ fn build_cmd(args: &[String]) -> i32 {
         return 1;
     }
     cleanup(&c_path);
-
-    // cc normally marks its output executable already; set the
-    // mode explicitly so the guarantee does not depend on cc.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o755))
-        {
+        if let Err(e) = std::fs::set_permissions(out_path, std::fs::Permissions::from_mode(0o755)) {
             eprintln!("build: cannot mark {} executable: {e}", out_path.display());
             return 1;
         }
     }
     0
+}
+
+/// `pirbaba build [file.prr] [output] [-o <out>] [--backend ..]`
+/// `[--emit-c <path>] [--emit-asm <path>] [--debug] [--no-cache]`
+/// `[--link <lib-or-object>]` (aliases banao/বানাও). With no file,
+/// the manifest entry (default main.prr) and output (manifest
+/// output, else manifest name, else a.out) apply.
+fn build_cmd(args: &[String], lang: Lang) -> i32 {
+    let manifest = read_manifest();
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut opts = BuildOpts::default();
+    if let Some(link) = &manifest.link {
+        if !link.is_empty() {
+            opts.links.push(link.clone());
+        }
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-h" || a == "--help" {
+            print_help();
+            return 0;
+        }
+        match shared_flag(args, &mut i, &mut opts, lang) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(code) => return code,
+        }
+        if a == "-o" || a == "--emit-c" || a == "--emit-asm" || a == "--backend" {
+            if i + 1 >= args.len() {
+                eprintln!("build: {a} needs a value");
+                return 2;
+            }
+            match a.as_str() {
+                "-o" => output = Some(args[i + 1].clone()),
+                "--emit-c" => opts.emit_c = Some(args[i + 1].clone()),
+                "--emit-asm" => opts.emit_asm = Some(args[i + 1].clone()),
+                _ => opts.backend = args[i + 1].clone(),
+            }
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--emit-c=") {
+            opts.emit_c = Some(v.to_string());
+            i += 1;
+        } else if let Some(v) = a.strip_prefix("--emit-asm=") {
+            opts.emit_asm = Some(v.to_string());
+            i += 1;
+        } else if let Some(v) = a.strip_prefix("--backend=") {
+            opts.backend = v.to_string();
+            i += 1;
+        } else if let Some(v) = a.strip_prefix("-o") {
+            if v.is_empty() {
+                eprintln!("build: unknown argument `{a}`");
+                return 2;
+            }
+            output = Some(v.to_string());
+            i += 1;
+        } else if a.starts_with('-') && a.len() > 1 {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: unknown build flag",
+                    "bhul: ojana banao flag",
+                    "ভুল: অজানা বানাও ফ্ল্যাগ",
+                )
+            );
+            eprintln!("build: unknown argument `{a}`");
+            return 2;
+        } else if input.is_none() {
+            input = Some(a.clone());
+            i += 1;
+        } else if output.is_none() {
+            output = Some(a.clone());
+            i += 1;
+        } else {
+            eprintln!("build: unexpected extra argument `{a}`");
+            return 2;
+        }
+    }
+    let input = input
+        .or_else(|| manifest.entry.clone())
+        .unwrap_or_else(|| "main.prr".to_string());
+    let output = output
+        .or_else(|| manifest.output.clone())
+        .or_else(|| manifest.name.clone())
+        .unwrap_or_else(|| "a.out".to_string());
+    build_file(&input, Path::new(&output), &opts)
+}
+
+/// `pirbaba run [file.prr] [-- args]` (chalao/চালাও) and
+/// `pirbaba test [file.prr] [-- args]` (porikkha/পরীক্ষা):
+/// build to a temp executable, exec it inheriting stdio and
+/// environment (legacy passed an empty envp; inheriting is a
+/// documented deviation so env_* programs behave as built),
+/// propagate the exit code (signal -> 128+sig). `run --interp`
+/// keeps the interpreter path. Test verdicts mirror legacy:
+/// exit 0 or 42 is ok, anything else FAILED with that code.
+fn run_cmd(args: &[String], lang: Lang, test: bool) -> i32 {
+    let manifest = read_manifest();
+    let mut input: Option<String> = None;
+    let mut run_args: Vec<String> = Vec::new();
+    let mut opts = BuildOpts::default();
+    if let Some(link) = &manifest.link {
+        if !link.is_empty() {
+            opts.links.push(link.clone());
+        }
+    }
+    let mut interp = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            run_args.extend_from_slice(&args[i + 1..]);
+            break;
+        }
+        if input.is_some() {
+            // Legacy: second positional is the first run arg.
+            run_args.extend_from_slice(&args[i..]);
+            break;
+        }
+        if a == "--interp" && !test {
+            interp = true;
+            i += 1;
+            continue;
+        }
+        match shared_flag(args, &mut i, &mut opts, lang) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(code) => return code,
+        }
+        if a.starts_with('-') && a.len() > 1 {
+            eprintln!("run: unknown argument `{a}`");
+            return 2;
+        }
+        input = Some(a.clone());
+        i += 1;
+    }
+    let input = input.or_else(|| manifest.entry.clone()).unwrap_or_else(|| {
+        if test {
+            "tests/main.prr".to_string()
+        } else {
+            "main.prr".to_string()
+        }
+    });
+    if interp {
+        return match pirbaba::check_file(Path::new(&input)) {
+            Ok(prog) => {
+                let result = pirbaba::interp::run(&prog);
+                print!("{}", result.stdout);
+                if let Some(trap) = result.trap {
+                    eprintln!("trap: {trap}");
+                }
+                result.exit_code as i32
+            }
+            Err(diags) => {
+                for d in &diags {
+                    eprintln!("{input}: {d}");
+                }
+                1
+            }
+        };
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let exe = std::env::temp_dir().join(format!(".pirbaba-run-{}-{}", std::process::id(), nanos));
+    let rc = build_file(&input, &exe, &opts);
+    if rc != 0 {
+        return rc;
+    }
+    let status = Command::new(&exe).args(&run_args).status();
+    let _ = std::fs::remove_file(&exe);
+    let rc = match status {
+        Ok(s) => match s.code() {
+            Some(code) => code,
+            None => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    128 + s.signal().unwrap_or(0)
+                }
+                #[cfg(not(unix))]
+                {
+                    1
+                }
+            }
+        },
+        Err(e) => {
+            eprintln!("run: cannot exec built program: {e}");
+            return 1;
+        }
+    };
+    if test {
+        if rc == 0 {
+            println!(
+                "{}",
+                msg(lang, "test: ok", "porikkha: thik ache", "পরীক্ষা: ঠিক আছে")
+            );
+            return 0;
+        }
+        if rc == 42 {
+            println!(
+                "{}",
+                msg(
+                    lang,
+                    "test: ok (exit 42)",
+                    "porikkha: thik ache (exit 42)",
+                    "পরীক্ষা: ঠিক আছে (exit 42)",
+                )
+            );
+            return 0;
+        }
+        eprintln!(
+            "{}",
+            msg(lang, "test: FAILED", "porikkha: byartho", "পরীক্ষা: ব্যর্থ")
+        );
+        return rc;
+    }
+    rc
+}
+
+/// `pirbaba check [file.prr]` (jachai/যাচাই): type/borrow-check
+/// only; legacy success line per language.
+fn check_cmd(args: &[String], lang: Lang) -> i32 {
+    let manifest = read_manifest();
+    let mut input: Option<String> = None;
+    let mut opts = BuildOpts::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            break;
+        }
+        match shared_flag(args, &mut i, &mut opts, lang) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(code) => return code,
+        }
+        if input.is_none() && !a.starts_with('-') {
+            input = Some(a.clone());
+            i += 1;
+        } else {
+            // Legacy: extra positionals are run args, ignored here.
+            break;
+        }
+    }
+    let input = input
+        .or_else(|| manifest.entry.clone())
+        .unwrap_or_else(|| "main.prr".to_string());
+    match pirbaba::check_file(Path::new(&input)) {
+        Ok(_) => {
+            println!(
+                "{}",
+                msg(lang, "check: ok", "jachai: thik ache", "যাচাই: ঠিক আছে")
+            );
+            0
+        }
+        Err(diags) => {
+            for d in &diags {
+                eprintln!("{input}: {d}");
+            }
+            1
+        }
+    }
+}
+
+/// Legacy formatter (compiler/cli.prr `cli_fmt`), ported
+/// byte-for-byte: trim trailing space/tab/CR, collapse blank
+/// runs to one (none leading), reindent 2 spaces per brace
+/// depth (leading `}` dedents, clamp 0..32), verbatim inside
+/// strings/block comments, brace counting ignores strings and
+/// `//` comments.
+fn format_source(src: &[u8]) -> Vec<u8> {
+    let len = src.len();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    let mut blank_run = 0i64;
+    let mut depth = 0i64;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut in_block = false;
+    while i < len {
+        let line_start = i;
+        let mut lend = line_start;
+        while lend < len && src[lend] != b'\n' {
+            lend += 1;
+        }
+        let mut trim = lend;
+        while trim > line_start && matches!(src[trim - 1], b' ' | b'\t' | b'\r') {
+            trim -= 1;
+        }
+        if trim == line_start {
+            if in_str {
+                out.push(b'\n');
+            } else if !in_block {
+                blank_run += 1;
+                if blank_run <= 1 && !out.is_empty() {
+                    out.push(b'\n');
+                }
+            }
+        } else {
+            blank_run = 0;
+            let mut first = line_start;
+            while first < trim && matches!(src[first], b' ' | b'\t') {
+                first += 1;
+            }
+            let mut eff = depth;
+            if !in_str && !in_block {
+                let mut lp = first;
+                while lp < trim {
+                    match src[lp] {
+                        b'}' => {
+                            eff -= 1;
+                            lp += 1;
+                        }
+                        b' ' | b'\t' => lp += 1,
+                        _ => break,
+                    }
+                }
+            }
+            eff = eff.clamp(0, 32);
+            if !in_str && !in_block {
+                for _ in 0..eff * 2 {
+                    out.push(b' ');
+                }
+                out.extend_from_slice(&src[first..trim]);
+            } else {
+                out.extend_from_slice(&src[line_start..lend]);
+            }
+            out.push(b'\n');
+            let mut k = line_start;
+            let mut comment = false;
+            while k < lend {
+                let ch = src[k];
+                if in_block {
+                    if ch == b'*' && k + 1 < lend && src[k + 1] == b'/' {
+                        in_block = false;
+                        k += 1;
+                    }
+                } else if !comment {
+                    if in_str {
+                        if esc {
+                            esc = false;
+                        } else if ch == b'\\' {
+                            esc = true;
+                        } else if ch == b'"' {
+                            in_str = false;
+                        }
+                    } else {
+                        if ch == b'"' {
+                            in_str = true;
+                            esc = false;
+                        }
+                        if ch == b'/' && k + 1 < lend && src[k + 1] == b'/' {
+                            comment = true;
+                        }
+                        if ch == b'/' && k + 1 < lend && src[k + 1] == b'*' {
+                            in_block = true;
+                            k += 1;
+                        }
+                        if !comment {
+                            if ch == b'{' {
+                                depth += 1;
+                            }
+                            if ch == b'}' {
+                                depth -= 1;
+                                if depth < 0 {
+                                    depth = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+                k += 1;
+            }
+        }
+        i = lend + 1;
+    }
+    out
+}
+
+/// `pirbaba fmt [--check|--write] file.prr` (sajao [--jachai|
+/// --lekho], সাজাও [--যাচাই|--লেখো]); default stdout.
+fn fmt_cmd(args: &[String], lang: Lang) -> i32 {
+    let usage = msg(
+        lang,
+        "usage: pirbaba fmt [--check|--write] file.prr",
+        "byabohar: pirbaba sajao [--jachai|--lekho] file.prr",
+        "ব্যবহার: pirbaba সাজাও [--যাচাই|--লেখো] file.prr",
+    );
+    if args.is_empty() {
+        eprintln!("{usage}");
+        return 1;
+    }
+    let (mode, file) = match args[0].as_str() {
+        "--check" | "--jachai" | "--যাচাই" => {
+            if args.len() < 2 {
+                return 1;
+            }
+            ("check", &args[1])
+        }
+        "--write" | "--lekho" | "--লেখো" => {
+            if args.len() < 2 {
+                return 1;
+            }
+            ("write", &args[1])
+        }
+        _ => ("stdout", &args[0]),
+    };
+    let src = match std::fs::read(file) {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: cannot read file",
+                    "bhul: file pora jay na",
+                    "ভুল: ফাইল পড়া যায় না",
+                )
+            );
+            return 1;
+        }
+    };
+    if src.len() >= 2_000_000 {
+        eprintln!(
+            "{}",
+            msg(
+                lang,
+                "fmt: file too large",
+                "sajao: file onek boro",
+                "সাজাও: ফাইল অনেক বড়",
+            )
+        );
+        return 1;
+    }
+    let formatted = format_source(&src);
+    match mode {
+        "check" => {
+            if formatted != src {
+                eprintln!(
+                    "{}",
+                    msg(
+                        lang,
+                        "fmt: needs formatting",
+                        "sajao: sajano dorkar",
+                        "সাজাও: সাজানো দরকার",
+                    )
+                );
+                1
+            } else {
+                0
+            }
+        }
+        "write" => match std::fs::write(file, &formatted) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        },
+        _ => {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            if stdout.write_all(&formatted).is_err() {
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+const COMP_COMMANDS: &str = "build run test check fmt lint doc header miri lsp language-server add fetch publish update yank unyank inspect extract keygen search info owners version help completions banao chalao porikkha jachai sajao poramorsho noti shironam bhasha-server jog ano prokash halnagad batil batil_tolo dekho ber_koro chabi_banao khojo tottho malik shongskoron sahajjo puron বানাও চালাও পরীক্ষা যাচাই সাজাও পরামর্শ নথি শিরোনাম মিরি ভাষা-সার্ভার যোগ আনো প্রকাশ হালনাগাদ বাতিল বাতিল_তোলো দেখো বের_করো চাবি_বানাও খোঁজো তথ্য মালিক সংস্করণ সাহায্য পূরণ";
+const COMP_FLAGS: &str = "--target --target-lib --debug --no-cache --check --write --deny-warnings --format --link --obj --registry --prebuilt --prebuilt=auto --prebuilt=always --prebuilt=never --sign-key --sign-seed --verify-pubkey --token --user --add-owner --remove-owner --borrow-cert --help -h --version -V --lokkho --lokkho-lib --dibag --cache-chhara --jachai --lekho --bhandar --age_toiri --age_toiri=nije --age_toiri=shobshomoy --age_toiri=kokhono_na --shakkhor_chabi --shakkhor_bij --jachai_chabi --gopon_chinho --byaboharkari --malik_jog --malik_bad --লক্ষ্য --লক্ষ্য-লিব --ডিবাগ --ক্যাশ-ছাড়া --যাচাই --লেখো --ভাণ্ডার --আগে_তৈরি --স্বাক্ষর_চাবি --স্বাক্ষর_বীজ --যাচাই_চাবি --টোকেন --ব্যবহারকারী --মালিক_যোগ --মালিক_বাদ --ধার-স্বাক্ষর";
+
+/// Completion script for shell 0 bash, 1 zsh, 2 fish; templates
+/// copied from compiler/completions.prr `comp_script`.
+fn comp_script(shell: usize) -> String {
+    let cmds = COMP_COMMANDS;
+    let flags = COMP_FLAGS;
+    match shell {
+        0 => format!(
+            "# pirbaba bash completion (generated by: pirbaba completions bash)\n\
+             _pirbaba() {{\n  local cur prev\n\
+             \x20 cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n  prev=\"${{COMP_WORDS[COMP_CWORD-1]}}\"\n\
+             \x20 local commands=\"{cmds}\"\n  local flags=\"{flags}\"\n  case \"$prev\" in\n\
+             \x20   --target|--lokkho|--লক্ষ্য|--target-lib|--lokkho-lib|--লক্ষ্য-লিব)\n\
+             \x20     COMPREPLY=( $(compgen -W \"arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o\" -- \"$cur\") ); return ;;\n\
+             \x20   completions|puron|পূরণ)\n\
+             \x20     COMPREPLY=( $(compgen -W \"bash zsh fish install bosao বসাও\" -- \"$cur\") ); return ;;\n\
+             \x20   install|bosao|বসাও)\n\
+             \x20     COMPREPLY=( $(compgen -W \"bash zsh fish all sob সব\" -- \"$cur\") ); return ;;\n\
+             \x20   --format|--akriti|--আকৃতি)\n\
+             \x20     COMPREPLY=( $(compgen -W \"html markdown\" -- \"$cur\") ); return ;;\n\
+             \x20 esac\n  if [ \"$COMP_CWORD\" -eq 1 ]; then\n\
+             \x20   COMPREPLY=( $(compgen -W \"$commands\" -- \"$cur\") $(compgen -f -- \"$cur\") )\n    return\n  fi\n\
+             \x20 case \"$cur\" in\n    -*) COMPREPLY=( $(compgen -W \"$flags\" -- \"$cur\") ); return ;;\n  esac\n\
+             \x20 COMPREPLY=( $(compgen -f -- \"$cur\") )\n}}\ncomplete -F _pirbaba pirbaba\n"
+        ),
+        1 => format!(
+            "#compdef pirbaba\n# pirbaba zsh completion (generated by: pirbaba completions zsh)\n\
+             _pirbaba() {{\n  local -a commands flags\n  commands=({cmds})\n  flags=({flags})\n\
+             \x20 case \"${{words[CURRENT-1]}}\" in\n\
+             \x20   --target|--lokkho|--লক্ষ্য|--target-lib|--lokkho-lib|--লক্ষ্য-লিব)\n\
+             \x20     compadd arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o; return ;;\n\
+             \x20   completions|puron|পূরণ)\n      compadd bash zsh fish install bosao বসাও; return ;;\n\
+             \x20   install|bosao|বসাও)\n      compadd bash zsh fish all sob সব; return ;;\n\
+             \x20   --format|--akriti|--আকৃতি)\n      compadd html markdown; return ;;\n  esac\n\
+             \x20 if (( CURRENT == 2 )); then\n    compadd -a commands\n    _files -g '*.prr'\n    return\n  fi\n\
+             \x20 if [[ \"${{words[CURRENT]}}\" == -* ]]; then\n    compadd -a flags\n    return\n  fi\n  _files\n}}\n_pirbaba \"$@\"\n"
+        ),
+        _ => format!(
+            "# pirbaba fish completion (generated by: pirbaba completions fish)\n\
+             complete -c pirbaba -f -n \"__fish_use_subcommand\" -a \"{cmds}\"\n\
+             complete -c pirbaba -f -n \"__fish_seen_subcommand_from completions puron পূরণ\" -a \"bash zsh fish install bosao বসাও\"\n\
+             complete -c pirbaba -f -n \"__fish_seen_subcommand_from install bosao বসাও\" -a \"bash zsh fish all sob সব\"\n\
+             complete -c pirbaba -f -l target -l lokkho -l লক্ষ্য -l target-lib -l lokkho-lib -l লক্ষ্য-লিব -r -a \"arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o\"\n\
+             complete -c pirbaba -f -l format -l akriti -l আকৃতি -r -a \"html markdown\"\n\
+             complete -c pirbaba -f -l debug -l dibag -l ডিবাগ -l no-cache -l cache-chhara -l ক্যাশ-ছাড়া -l check -l jachai -l যাচাই -l write -l lekho -l লেখো -l obj -l help -l version\n\
+             complete -c pirbaba -l link -l registry -l bhandar -l ভাণ্ডার -l token -l user -l sign-key -l sign-seed -l verify-pubkey -r -F\n\
+             complete -c pirbaba -a \"(__fish_complete_suffix .prr)\"\n"
+        ),
+    }
+}
+
+fn comp_install_one(lang: Lang, shell: usize, home: &Path) -> i32 {
+    let rel = match shell {
+        0 => ".local/share/bash-completion/completions/pirbaba",
+        1 => ".local/share/zsh/site-functions/_pirbaba",
+        _ => ".config/fish/completions/pirbaba.fish",
+    };
+    let path = home.join(rel);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&path, comp_script(shell)).is_err() {
+        eprintln!(
+            "{}{}",
+            msg(
+                lang,
+                "error: cannot write completion file: ",
+                "bhul: completion file lekha jay na: ",
+                "ভুল: কমপ্লিশন ফাইল লেখা যায় না: ",
+            ),
+            path.display()
+        );
+        return 1;
+    }
+    let rc: Option<(&str, &str)> = match shell {
+        0 => Some((
+            ".bashrc",
+            "# pirbaba completion\n[ -f \"$HOME/.local/share/bash-completion/completions/pirbaba\" ] && source \"$HOME/.local/share/bash-completion/completions/pirbaba\"\n",
+        )),
+        1 => Some((
+            ".zshrc",
+            "# pirbaba completion\nfpath=(\"$HOME/.local/share/zsh/site-functions\" $fpath)\nautoload -Uz compinit && compinit\n",
+        )),
+        _ => None,
+    };
+    if let Some((rc_name, block)) = rc {
+        let rc_path = home.join(rc_name);
+        let existing = std::fs::read_to_string(&rc_path).unwrap_or_default();
+        if !existing.contains("# pirbaba completion") {
+            use std::io::Write;
+            let mut text = existing;
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(block);
+            let write_rc = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&rc_path)
+                .and_then(|mut f| f.write_all(text.as_bytes()));
+            if write_rc.is_err() {
+                return 1;
+            }
+        }
+    }
+    println!(
+        "{}{}",
+        msg(lang, "installed: ", "bosano holo: ", "বসানো হলো: "),
+        path.display()
+    );
+    match shell {
+        0 => println!(
+            "{}",
+            msg(
+                lang,
+                "open a new terminal, or run: source ~/.bashrc  (then: pirbaba <Tab>)",
+                "notun terminal kholo, ba chalao: source ~/.bashrc  (tarpor: pirbaba <Tab>)",
+                "নতুন টার্মিনাল খোলো, বা চালাও: source ~/.bashrc  (তারপর: pirbaba <Tab>)",
+            )
+        ),
+        1 => println!(
+            "{}",
+            msg(
+                lang,
+                "open a new terminal, or run: source ~/.zshrc  (then: pirbaba <Tab>)",
+                "notun terminal kholo, ba chalao: source ~/.zshrc  (tarpor: pirbaba <Tab>)",
+                "নতুন টার্মিনাল খোলো, বা চালাও: source ~/.zshrc  (তারপর: pirbaba <Tab>)",
+            )
+        ),
+        _ => println!(
+            "{}",
+            msg(
+                lang,
+                "fish loads it automatically in a new terminal  (then: pirbaba <Tab>)",
+                "fish notun terminal-e nijei load kore  (tarpor: pirbaba <Tab>)",
+                "fish নতুন টার্মিনালে নিজেই লোড করে  (তারপর: pirbaba <Tab>)",
+            )
+        ),
+    }
+    0
+}
+
+/// `pirbaba completions bash|zsh|fish`,
+/// `pirbaba completions install [bash|zsh|fish|all]`
+/// (puron/bosao/sob, পূরণ/বসাও/সব).
+fn completions_cmd(args: &[String], lang: Lang) -> i32 {
+    let usage = msg(
+        lang,
+        "usage: pirbaba completions bash|zsh|fish\n       pirbaba completions install [bash|zsh|fish|all]",
+        "byabohar: pirbaba puron bash|zsh|fish\n       pirbaba puron bosao [bash|zsh|fish|sob]",
+        "ব্যবহার: pirbaba পূরণ bash|zsh|fish\n       pirbaba পূরণ বসাও [bash|zsh|fish|সব]",
+    );
+    if args.is_empty() {
+        eprintln!("{usage}");
+        return 1;
+    }
+    let shell_of = |s: &str| match s {
+        "bash" => Some(0usize),
+        "zsh" => Some(1),
+        "fish" => Some(2),
+        _ => None,
+    };
+    if let Some(shell) = shell_of(&args[0]) {
+        print!("{}", comp_script(shell));
+        return 0;
+    }
+    if !matches!(args[0].as_str(), "install" | "bosao" | "বসাও") {
+        eprintln!("{usage}");
+        return 1;
+    }
+    let mut want: Option<usize> = None; // None = all three
+    if args.len() >= 2 {
+        match args[1].as_str() {
+            "all" | "sob" | "সব" => {}
+            other => match shell_of(other) {
+                Some(s) => want = Some(s),
+                None => {
+                    eprintln!("{usage}");
+                    return 1;
+                }
+            },
+        }
+    } else if let Ok(sh) = std::env::var("SHELL") {
+        // Legacy order: zsh, then fish, then bash wins.
+        if sh.contains("zsh") {
+            want = Some(1);
+        }
+        if sh.contains("fish") {
+            want = Some(2);
+        }
+        if sh.contains("bash") {
+            want = Some(0);
+        }
+    }
+    let home = match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() => PathBuf::from(h),
+        _ => {
+            eprintln!(
+                "{}",
+                msg(
+                    lang,
+                    "error: HOME is not set",
+                    "bhul: HOME set nai",
+                    "ভুল: HOME সেট নেই",
+                )
+            );
+            return 1;
+        }
+    };
+    match want {
+        Some(shell) => comp_install_one(lang, shell, &home),
+        None => {
+            let mut rc = 0;
+            for shell in 0..3 {
+                if comp_install_one(lang, shell, &home) != 0 {
+                    rc = 1;
+                }
+            }
+            rc
+        }
+    }
 }
 
 struct Outcome {

@@ -215,11 +215,31 @@ pub struct Interp<'a> {
     depth: usize,
     defers: Vec<Vec<Expr>>,
     pending: Option<Flow>,
-    /// Deterministic test environment: empty base plus the overlay
-    /// maintained by env_set/env_remove (name -> value, None =
-    /// removed tombstone). Host environ is never read.
-    env_overlay: Vec<(String, Option<Vec<u8>>)>,
-    env_gen: i64,
+    /// Environment: host snapshot at run start plus the overlay
+    /// maintained by env_set/env_remove (`stdrt::EnvModel`),
+    /// matching the compiled binary's real environ + overlay.
+    env: crate::stdrt::EnvModel,
+    /// Simulated raw memory: runtime cells, allocator, load/store,
+    /// atomics (`stdrt::RawMem`). Never a host pointer.
+    raw: crate::stdrt::RawMem,
+    /// Synchronous thread model: thread_spawn runs the worker at
+    /// spawn with its own owner id and TLS slots; join returns the
+    /// stored result. ctl handle = index+1 into this table.
+    threads: Vec<Option<i64>>,
+    tls: HashMap<(i64, i64), i64>,
+    owner_stack: Vec<i64>,
+    next_owner: i64,
+    channels: HashMap<i64, (std::collections::VecDeque<i64>, i64, bool)>,
+    children: HashMap<i64, ChildProc>,
+    dir_readers: HashMap<i64, DirState>,
+    file_readers: HashMap<i64, std::fs::File>,
+    file_maps: HashMap<i64, Vec<u8>>,
+    ws_clients: HashMap<i64, WsState>,
+    next_handle: i64,
+    fn_addrs: HashMap<String, i64>,
+    vec_data_ids: HashMap<usize, i64>,
+    vec_data_free: Vec<i64>,
+    next_data_id: i64,
     tasks: Vec<Rc<RefCell<TaskState>>>,
     ready_queue: VecDeque<usize>,
     current_tasks: Vec<usize>,
@@ -230,7 +250,36 @@ pub struct Interp<'a> {
 }
 
 const MAX_STEPS: u64 = 20_000_000;
-const MAX_DEPTH: usize = 2000;
+const MAX_DEPTH: usize = 100_000;
+
+/// Spawned child process state for process_spawn/child_*.
+struct ChildProc {
+    child: std::process::Child,
+    stdout: Option<std::process::ChildStdout>,
+}
+
+/// Open directory iteration state for dir_open/dir_next.
+struct DirState {
+    entries: Vec<(Vec<u8>, i64)>,
+    pos: usize,
+    last_ino: i64,
+}
+
+/// WebSocket client state (offline model): configuration plus
+/// connected flag. A completed handshake is not modelled, so
+/// `connected` stays false after any connect attempt that the
+/// peer does not complete (see docs/STD_FIDELITY.md).
+#[derive(Default)]
+struct WsState {
+    connected: bool,
+    path: Vec<u8>,
+    headers: Vec<Vec<u8>>,
+    subprotocol: Vec<u8>,
+    timeout_ms: i64,
+    recv_buf: Vec<u8>,
+    last_close_code: i64,
+    send_buf: Option<Vec<u8>>,
+}
 
 pub struct RunResult {
     pub exit_code: i64,
@@ -246,6 +295,25 @@ pub fn run(prog: &Program) -> RunResult {
 /// uses a small limit so a mutated program that deletes its loop
 /// increment traps quickly instead of burning the full budget.
 pub fn run_with_step_limit(prog: &Program, max_steps: u64) -> RunResult {
+    // Deep Pirbaba recursion (suite thread_local recurses 3000)
+    // needs more host stack than a test thread's default; run on
+    // a large-stack scoped thread. Virtual reservation only.
+    std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn_scoped(scope, move || run_inner(prog, max_steps))
+        {
+            Ok(handle) => handle.join().unwrap_or_else(|_| RunResult {
+                exit_code: 101,
+                stdout: String::new(),
+                trap: Some("interpreter thread panicked".to_string()),
+            }),
+            Err(_) => run_inner(prog, max_steps),
+        }
+    })
+}
+
+fn run_inner(prog: &Program, max_steps: u64) -> RunResult {
     let mut fns = HashMap::new();
     for f in &prog.fns {
         // A definition wins over a `decl` forward declaration.
@@ -287,8 +355,23 @@ pub fn run_with_step_limit(prog: &Program, max_steps: u64) -> RunResult {
         depth: 0,
         defers: Vec::new(),
         pending: None,
-        env_overlay: Vec::new(),
-        env_gen: 0,
+        env: crate::stdrt::EnvModel::new(),
+        raw: crate::stdrt::RawMem::new(),
+        threads: Vec::new(),
+        tls: HashMap::new(),
+        owner_stack: vec![1],
+        next_owner: 2,
+        channels: HashMap::new(),
+        children: HashMap::new(),
+        dir_readers: HashMap::new(),
+        file_readers: HashMap::new(),
+        file_maps: HashMap::new(),
+        ws_clients: HashMap::new(),
+        next_handle: 1,
+        fn_addrs: HashMap::new(),
+        vec_data_ids: HashMap::new(),
+        vec_data_free: Vec::new(),
+        next_data_id: 1,
         tasks: Vec::new(),
         ready_queue: VecDeque::new(),
         current_tasks: Vec::new(),
@@ -322,15 +405,40 @@ pub fn run_with_step_limit(prog: &Program, max_steps: u64) -> RunResult {
     };
     match interp.call_fn(main, Vec::new(), None) {
         Ok(v) => RunResult {
-            exit_code: v.as_int(),
+            exit_code: main_exit_code(&v),
             stdout: interp.stdout,
             trap: None,
         },
-        Err(msg) => RunResult {
-            exit_code: 101,
-            stdout: interp.stdout,
-            trap: Some(msg),
+        Err(msg) => match msg.strip_prefix(EXIT_MARKER) {
+            Some(code) => RunResult {
+                exit_code: code.parse().unwrap_or(0),
+                stdout: interp.stdout,
+                trap: None,
+            },
+            None => RunResult {
+                exit_code: 101,
+                stdout: interp.stdout,
+                trap: Some(msg),
+            },
         },
+    }
+}
+
+/// Internal unwind marker for process_exit / syscall exit_group;
+/// carries the exit code, never surfaces as a trap.
+pub const EXIT_MARKER: &str = "\u{0}pirbaba-exit:";
+
+/// Exit code of a main return value: i64 as-is; `Ok(v)`/`Some(v)`
+/// unwrap to v (main_result suite case); `Err(_)`/`None` exit 1
+/// (assumption, undocumented in the product — see STD_FIDELITY).
+pub fn main_exit_code(v: &Value) -> i64 {
+    match v {
+        Value::Enum(_, variant, payload) => match (variant.as_str(), payload) {
+            ("Ok", Some(p)) | ("Some", Some(p)) => p.as_int(),
+            ("Err", _) | ("None", _) => 1,
+            _ => v.as_int(),
+        },
+        _ => v.as_int(),
     }
 }
 
@@ -1891,6 +1999,11 @@ impl<'a> Interp<'a> {
     }
 
     fn call_value(&mut self, v: Value, args: &[Expr]) -> Result<Value, String> {
+        let vs = self.eval_args(args)?;
+        self.call_value_values(v, vs)
+    }
+
+    fn call_value_values(&mut self, v: Value, vs: Vec<Value>) -> Result<Value, String> {
         match v {
             Value::FnRef(name) => {
                 let f = self
@@ -1903,12 +2016,11 @@ impl<'a> Interp<'a> {
                         "async fn `{name}` cannot be used as a value; call it to get a Future"
                     ));
                 }
-                let vs = self.eval_args(args)?;
+
                 let vs = self.coerce_args(&f.params, vs);
                 self.call_fn(f, vs, None)
             }
             Value::Closure { params, body, env } => {
-                let vs = self.eval_args(args)?;
                 let vs = self.coerce_args(&params, vs);
                 let saved = std::mem::replace(&mut self.scopes, env);
                 self.scopes.push(HashMap::new());
@@ -2073,10 +2185,166 @@ impl<'a> Interp<'a> {
     }
 
     fn env_lookup(&self, name: &str) -> Option<Vec<u8>> {
-        self.env_overlay
-            .iter()
-            .find(|(n, _)| n == name)
-            .and_then(|(_, v)| v.clone())
+        self.env.lookup(name)
+    }
+
+    fn owner(&self) -> i64 {
+        *self.owner_stack.last().unwrap_or(&1)
+    }
+
+    fn make_struct(&self, name: &str, fields: Vec<(&str, Value)>) -> Value {
+        Value::Struct(
+            name.to_string(),
+            fields
+                .into_iter()
+                .map(|(n, v)| (n.to_string(), Rc::new(RefCell::new(v))))
+                .collect(),
+        )
+    }
+
+    /// Integer field of a modelled std struct value (through refs).
+    fn field_int(&self, v: &Value, field: &str) -> i64 {
+        match deref(v) {
+            Value::Struct(_, fields) => fields
+                .iter()
+                .find(|(n, _)| n == field)
+                .map(|(_, c)| c.borrow().as_int())
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn set_field(&self, cell: &Cell, field: &str, value: Value) {
+        if let Value::Struct(_, fields) = &*cell.borrow() {
+            if let Some((_, slot)) = fields.iter().find(|(n, _)| n == field) {
+                *slot.borrow_mut() = value;
+            }
+        }
+    }
+
+    /// Child environment from the overlay model, for process_*.
+    fn child_env(&self) -> Vec<(String, Vec<u8>)> {
+        self.env
+            .vars()
+            .into_iter()
+            .filter_map(|entry| {
+                let pos = entry.iter().position(|&b| b == b'=')?;
+                Some((
+                    String::from_utf8_lossy(&entry[..pos]).into_owned(),
+                    entry[pos + 1..].to_vec(),
+                ))
+            })
+            .collect()
+    }
+
+    /// process_run family core: spawn, feed stdin, capture stdout.
+    /// Err(-errno) when the program cannot be started.
+    fn process_capture(
+        &mut self,
+        prog: &[u8],
+        args: &[Vec<u8>],
+        input: Option<&[u8]>,
+        capture: bool,
+    ) -> Result<(i64, Vec<u8>), i64> {
+        use std::io::{Read, Write};
+        let mut cmd = std::process::Command::new(path_from_bytes(prog));
+        cmd.args(args.iter().map(|a| path_from_bytes(a)));
+        cmd.env_clear();
+        for (k, v) in self.child_env() {
+            cmd.env(k, path_from_bytes(&v));
+        }
+        cmd.stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        });
+        cmd.stdout(if capture {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::inherit()
+        });
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(2) as i64))?;
+        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+            let _ = stdin.write_all(bytes);
+        }
+        let mut out = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_end(&mut out);
+        }
+        let status = child
+            .wait()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(1) as i64))?;
+        Ok((exit_status_code(&status), out))
+    }
+
+    /// Raw syscall model (interpreters): write(1), brk(12),
+    /// gettid(186 -> main owner id), exit(60)/exit_group(231).
+    /// Anything else returns -38 (ENOSYS); the compiled backend
+    /// issues the real syscall. Stated limit in STD_FIDELITY.
+    fn syscall_model(&mut self, a: [i64; 7]) -> Result<Value, String> {
+        match a[0] {
+            1 => {
+                // write(fd, ptr, len)
+                if a[3] < 0 {
+                    return Ok(Value::Int(-22));
+                }
+                let bytes = self.raw.load_bytes(a[2], a[3] as usize)?;
+                if a[1] == 1 || a[1] == 2 {
+                    self.stdout.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                Ok(Value::Int(a[3]))
+            }
+            12 => {
+                // brk(addr): 0 queries the current break. The
+                // break starts above the runtime cells; growing
+                // extends the arena (builtin_en stores through it).
+                let cur = crate::stdrt::ARENA_BASE + 8192 * 8;
+                if a[1] == 0 {
+                    return Ok(Value::Int(cur));
+                }
+                if a[1] > cur {
+                    // Grow the arena past the requested break via
+                    // one covering allocation (leaked).
+                    let span = a[1] - cur;
+                    if span > 0 {
+                        let _ = self.raw.std_alloc(span);
+                    }
+                }
+                Ok(Value::Int(a[1]))
+            }
+            60 | 231 => Err(format!("{EXIT_MARKER}{}", a[1])),
+            186 => Ok(Value::Int(self.owner())),
+            _ => Ok(Value::Int(-38)),
+        }
+    }
+
+    fn process_spawn_impl(
+        &mut self,
+        prog: &[u8],
+        args: &[Vec<u8>],
+        capture: bool,
+    ) -> Result<i64, i64> {
+        let mut cmd = std::process::Command::new(path_from_bytes(prog));
+        cmd.args(args.iter().map(|a| path_from_bytes(a)));
+        cmd.env_clear();
+        for (k, v) in self.child_env() {
+            cmd.env(k, path_from_bytes(&v));
+        }
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(if capture {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::inherit()
+        });
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| -(e.raw_os_error().unwrap_or(2) as i64))?;
+        let pid = child.id() as i64;
+        let stdout = child.stdout.take();
+        self.children.insert(pid, ChildProc { child, stdout });
+        Ok(pid)
     }
 
     fn call_builtin(&mut self, name: &str, args: &[Expr]) -> Result<Value, String> {
@@ -2197,10 +2465,16 @@ impl<'a> Interp<'a> {
             "bits_f32" => Ok(Value::Float(
                 f32::from_bits(self.eval(&args[0])?.as_int() as u32) as f64,
             )),
-            "argc" => Ok(Value::Int(0)),
+            // Interpreters see a synthetic argv = ["pirbaba"]; the
+            // compiled binary sees the real argv (stated limit).
+            "argc" => Ok(Value::Int(1)),
             "arg" => {
-                let _ = self.eval(&args[0])?;
-                Ok(Value::Str(Vec::new()))
+                let i = self.eval(&args[0])?.as_int();
+                if i == 0 {
+                    Ok(Value::Int(self.raw.str_ptr(b"pirbaba")))
+                } else {
+                    Ok(Value::Int(0))
+                }
             }
             "forget" => {
                 let _ = self.eval(&args[0])?;
@@ -2226,6 +2500,12 @@ impl<'a> Interp<'a> {
             "vec_new" => Ok(Value::Array(Vec::new())),
             "vec_init" | "vec_clear" | "vec_free" => {
                 let cell = self.arg_cell(&args[0])?;
+                if canon == "vec_free" {
+                    let key = Rc::as_ptr(&cell) as usize;
+                    if let Some(id) = self.vec_data_ids.remove(&key) {
+                        self.vec_data_free.push(id);
+                    }
+                }
                 *cell.borrow_mut() = Value::Array(Vec::new());
                 Ok(Value::Int(0))
             }
@@ -2432,20 +2712,20 @@ impl<'a> Interp<'a> {
             }
             "string_char_count" | "str_char_count" => {
                 let bytes = bytes_of(&self.eval(&args[0])?);
-                Ok(Value::Int(decode_chars(&bytes).len() as i64))
+                Ok(Value::Int(crate::stdrt::char_count(&bytes)))
             }
             "string_char_at" | "str_char_at" => {
                 let bytes = bytes_of(&self.eval(&args[0])?);
                 let i = self.eval(&args[1])?.as_int();
-                let found = usize::try_from(i)
-                    .ok()
-                    .and_then(|idx| decode_chars(&bytes).get(idx).copied())
+                let found = crate::stdrt::char_at(&bytes, i)
+                    .and_then(|cp| u32::try_from(cp).ok())
+                    .and_then(char::from_u32)
                     .map(Value::Char);
                 Ok(option_value(found))
             }
             "string_utf8_valid" | "str_utf8_valid" => {
                 let bytes = bytes_of(&self.eval(&args[0])?);
-                Ok(Value::Bool(std::str::from_utf8(&bytes).is_ok()))
+                Ok(Value::Bool(crate::stdrt::utf8_valid(&bytes)))
             }
             // ---- Map ----
             "map_new" => Ok(Value::Map(Vec::new())),
@@ -2631,7 +2911,7 @@ impl<'a> Interp<'a> {
                 let name = if canon == "home_dir" {
                     "HOME".to_string()
                 } else {
-                    self.eval(&args[0])?.display()
+                    String::from_utf8_lossy(&bytes_of(&self.eval(&args[0])?)).into_owned()
                 };
                 let out = self.arg_cell(&args[args.len() - 1])?;
                 match self.env_lookup(&name) {
@@ -2651,52 +2931,22 @@ impl<'a> Interp<'a> {
                 Ok(Value::Bool(true))
             }
             "env_set" => {
-                let name = self.eval(&args[0])?.display();
+                let name = String::from_utf8_lossy(&bytes_of(&self.eval(&args[0])?)).into_owned();
                 let value = bytes_of(&self.eval(&args[1])?);
-                if name.is_empty() || name.contains('=') || name.contains('\0') {
-                    return Ok(Value::Bool(false));
-                }
-                match self.env_overlay.iter_mut().find(|(n, _)| *n == name) {
-                    Some((_, slot)) => *slot = Some(value),
-                    None => self.env_overlay.push((name, Some(value))),
-                }
-                self.env_gen += 1;
-                Ok(Value::Bool(true))
+                Ok(Value::Bool(self.env.set(name, value)))
             }
             "env_remove" => {
-                let name = self.eval(&args[0])?.display();
-                let was_present = self.env_lookup(&name).is_some();
-                match self.env_overlay.iter_mut().find(|(n, _)| *n == name) {
-                    Some((_, slot)) => *slot = None,
-                    None => self.env_overlay.push((name, None)),
-                }
-                if was_present {
-                    self.env_gen += 1;
-                }
-                Ok(Value::Bool(was_present))
+                let name = String::from_utf8_lossy(&bytes_of(&self.eval(&args[0])?)).into_owned();
+                Ok(Value::Bool(self.env.remove(&name)))
             }
             "env_has" => {
-                let name = self.eval(&args[0])?.display();
+                let name = String::from_utf8_lossy(&bytes_of(&self.eval(&args[0])?)).into_owned();
                 Ok(Value::Bool(self.env_lookup(&name).is_some()))
             }
-            "env_count" => Ok(Value::Int(
-                self.env_overlay.iter().filter(|(_, v)| v.is_some()).count() as i64,
-            )),
+            "env_count" => Ok(Value::Int(self.env.count())),
             "env_vars" => {
                 let cell = self.arg_cell(&args[0])?;
-                let mut entries: Vec<Vec<u8>> = self
-                    .env_overlay
-                    .iter()
-                    .filter_map(|(n, v)| {
-                        v.as_ref().map(|value| {
-                            let mut e = n.clone().into_bytes();
-                            e.push(b'=');
-                            e.extend_from_slice(value);
-                            e
-                        })
-                    })
-                    .collect();
-                entries.sort();
+                let entries = self.env.vars();
                 let count = entries.len() as i64;
                 if let Value::Array(elems) = &mut *cell.borrow_mut() {
                     for e in entries {
@@ -2706,24 +2956,47 @@ impl<'a> Interp<'a> {
                 Ok(result_value(Ok(count)))
             }
             "env_overlay_state" => {
-                let name = self.eval(&args[0])?.display();
-                let state = match self.env_overlay.iter().find(|(n, _)| *n == name) {
-                    Some((_, Some(_))) => 1,
-                    Some((_, None)) => 2,
-                    None => 0,
+                let name = String::from_utf8_lossy(&bytes_of(&self.eval(&args[0])?)).into_owned();
+                Ok(Value::Int(self.env.overlay_state(&name)))
+            }
+            "env_generation" => Ok(Value::Int(self.env.generation)),
+            "env_get_ptr" | "env_has_ptr" | "env_overlay_state_ptr" => {
+                let ptr = self.eval(&args[0])?.as_int();
+                let len = self.eval(&args[1])?.as_int();
+                let name_bytes = if len >= 0 {
+                    self.raw.load_bytes(ptr, len as usize)?
+                } else {
+                    Vec::new()
                 };
-                Ok(Value::Int(state))
+                let name = String::from_utf8_lossy(&name_bytes).into_owned();
+                match canon {
+                    "env_has_ptr" => Ok(Value::Bool(self.env_lookup(&name).is_some())),
+                    "env_overlay_state_ptr" => Ok(Value::Int(self.env.overlay_state(&name))),
+                    _ => {
+                        let out = self.arg_cell(&args[2])?;
+                        match self.env_lookup(&name) {
+                            Some(value) => {
+                                *out.borrow_mut() = Value::Str(value);
+                                Ok(Value::Bool(true))
+                            }
+                            None => Ok(Value::Bool(false)),
+                        }
+                    }
+                }
             }
-            "env_generation" => Ok(Value::Int(self.env_gen)),
             "is_terminal" => {
-                let _ = self.eval(&args[0])?;
-                Ok(Value::Bool(false))
+                let fd = self.eval(&args[0])?.as_int();
+                Ok(Value::Bool(is_terminal_fd(fd)))
             }
-            "stdin_is_terminal" | "stdout_is_terminal" | "stderr_is_terminal" => {
-                Ok(Value::Bool(false))
-            }
+            "stdin_is_terminal" => Ok(Value::Bool(is_terminal_fd(0))),
+            "stdout_is_terminal" => Ok(Value::Bool(is_terminal_fd(1))),
+            "stderr_is_terminal" => Ok(Value::Bool(is_terminal_fd(2))),
             "terminal_width" | "terminal_height" => {
-                let _ = self.eval(&args[0])?;
+                let fd = self.eval(&args[0])?.as_int();
+                // No portable winsize without unsafe ioctls; the
+                // compiled backend reports the real size. Bad fds
+                // report 0 in both (suite-measured contract).
+                let _ = fd;
                 Ok(Value::Int(0))
             }
             // ---- file (real filesystem) ----
@@ -2765,52 +3038,1106 @@ impl<'a> Interp<'a> {
             "unicode_version" => Ok(Value::Str(b"15.0.0".to_vec())),
             "unicode_utf8_len" => {
                 let cp = self.eval(&args[0])?.as_int();
-                let n = u32::try_from(cp)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.len_utf8() as i64)
-                    .unwrap_or(0);
-                Ok(Value::Int(n))
+                Ok(Value::Int(crate::stdrt::unicode_utf8_len(cp)))
             }
             "unicode_is_alpha" | "unicode_is_digit" | "unicode_is_alnum" | "unicode_is_space"
             | "unicode_is_upper" | "unicode_is_lower" | "unicode_is_mark" | "unicode_is_word" => {
                 let cp = self.eval(&args[0])?.as_int();
-                let c = u32::try_from(cp).ok().and_then(char::from_u32);
-                let yes = match (canon, c) {
-                    (_, None) => false,
-                    ("unicode_is_alpha", Some(c)) => c.is_alphabetic(),
-                    ("unicode_is_digit", Some(c)) => is_nd_digit(c),
-                    ("unicode_is_alnum", Some(c)) => c.is_alphabetic() || is_nd_digit(c),
-                    ("unicode_is_space", Some(c)) => c.is_whitespace(),
-                    ("unicode_is_upper", Some(c)) => c.is_uppercase(),
-                    ("unicode_is_lower", Some(c)) => c.is_lowercase(),
-                    ("unicode_is_mark", Some(c)) => is_mark(c),
-                    (_, Some(c)) => c.is_alphabetic() || is_nd_digit(c) || is_mark(c) || c == '_',
+                let yes = match canon {
+                    "unicode_is_alpha" => crate::stdrt::unicode_is_alpha(cp),
+                    "unicode_is_digit" => crate::stdrt::unicode_is_digit(cp),
+                    "unicode_is_alnum" => crate::stdrt::unicode_is_alnum(cp),
+                    "unicode_is_space" => crate::stdrt::unicode_is_space(cp),
+                    "unicode_is_upper" => crate::stdrt::unicode_is_upper(cp),
+                    "unicode_is_lower" => crate::stdrt::unicode_is_lower(cp),
+                    "unicode_is_mark" => crate::stdrt::unicode_is_mark(cp),
+                    _ => crate::stdrt::unicode_is_word(cp),
                 };
                 Ok(Value::Bool(yes))
             }
             "unicode_to_lower" | "unicode_to_upper" => {
                 let cp = self.eval(&args[0])?.as_int();
-                let mapped = u32::try_from(cp)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| simple_case(c, canon == "unicode_to_lower"))
-                    .map(|c| c as i64)
-                    .unwrap_or(cp);
-                Ok(Value::Int(mapped))
+                Ok(Value::Int(if canon == "unicode_to_lower" {
+                    crate::stdrt::unicode_to_lower(cp)
+                } else {
+                    crate::stdrt::unicode_to_upper(cp)
+                }))
             }
             "string_lowercase" | "string_uppercase" | "str_lowercase" | "str_uppercase" => {
                 let src = bytes_of(&self.eval(&args[0])?);
                 let dst = self.arg_cell(&args[1])?;
-                let lower = canon.ends_with("lowercase");
-                let mut out = Vec::new();
-                for c in decode_chars(&src) {
-                    let m = simple_case(c, lower);
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(m.encode_utf8(&mut buf).as_bytes());
-                }
+                let out = crate::stdrt::case_convert(&src, canon.ends_with("uppercase"));
                 *dst.borrow_mut() = Value::Str(out);
                 Ok(Value::Bool(true))
+            }
+            // ---- raw memory / allocator / atomics ----
+            "runtime_cell" => {
+                let i = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(self.raw.runtime_cell(i)?))
+            }
+            "load8" | "load64" | "load64_byte" => {
+                let p = self.eval(&args[0])?.as_int();
+                let o = self.eval(&args[1])?.as_int();
+                Ok(Value::Int(match canon {
+                    "load8" => self.raw.load8(p, o)?,
+                    "load64" => self.raw.load64(p, o)?,
+                    _ => self.raw.load64_byte(p, o)?,
+                }))
+            }
+            "store8" | "store64" | "store64_byte" => {
+                let p = self.eval(&args[0])?.as_int();
+                let o = self.eval(&args[1])?.as_int();
+                let v = self.eval(&args[2])?.as_int();
+                Ok(Value::Int(match canon {
+                    "store8" => self.raw.store8(p, o, v)?,
+                    "store64" => self.raw.store64(p, o, v)?,
+                    _ => self.raw.store64_byte(p, o, v)?,
+                }))
+            }
+            "str_ptr" => {
+                let bytes = bytes_of(&self.eval(&args[0])?);
+                Ok(Value::Int(self.raw.str_ptr(&bytes)))
+            }
+            "memcpy" => {
+                let d = self.eval(&args[0])?.as_int();
+                let s = self.eval(&args[1])?.as_int();
+                let n = self.eval(&args[2])?.as_int();
+                Ok(Value::Int(self.raw.memcpy(d, s, n)?))
+            }
+            "atomic_load" => {
+                let p = self.eval(&args[0])?.as_int();
+                let o = self.eval(&args[1])?.as_int();
+                Ok(Value::Int(self.raw.atomic_load(p, o)?))
+            }
+            "atomic_store" | "atomic_add" | "atomic_swap" => {
+                let p = self.eval(&args[0])?.as_int();
+                let o = self.eval(&args[1])?.as_int();
+                let v = self.eval(&args[2])?.as_int();
+                Ok(Value::Int(match canon {
+                    "atomic_store" => self.raw.atomic_store(p, o, v)?,
+                    "atomic_add" => self.raw.atomic_add(p, o, v)?,
+                    _ => self.raw.atomic_swap(p, o, v)?,
+                }))
+            }
+            "atomic_cas" => {
+                let p = self.eval(&args[0])?.as_int();
+                let o = self.eval(&args[1])?.as_int();
+                let e = self.eval(&args[2])?.as_int();
+                let d = self.eval(&args[3])?.as_int();
+                Ok(Value::Int(self.raw.atomic_cas(p, o, e, d)?))
+            }
+            "cpu_pause" | "fence" => Ok(Value::Int(0)),
+            "std_alloc" => {
+                let n = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(self.raw.std_alloc(n)))
+            }
+            "std_free" => {
+                let p = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(self.raw.std_free(p)))
+            }
+            "std_extend" => {
+                let p = self.eval(&args[0])?.as_int();
+                let o = self.eval(&args[1])?.as_int();
+                let n = self.eval(&args[2])?.as_int();
+                Ok(Value::Int(self.raw.std_extend(p, o, n)))
+            }
+            "trap" => Err("trap".to_string()),
+            "syscall" | "syscall6" => {
+                let mut a = [0i64; 7];
+                for (i, arg) in args.iter().enumerate() {
+                    a[i] = self.eval(arg)?.as_int();
+                }
+                self.syscall_model(a)
+            }
+            "memchr_str" | "memchr_string" | "memchr_string_from" => {
+                let bytes = bytes_of(&self.eval(&args[0])?);
+                let byte = self.eval(&args[1])?.as_int() as u8;
+                let from = if canon == "memchr_string_from" {
+                    self.eval(&args[2])?.as_int()
+                } else {
+                    0
+                };
+                let start = if from < 0 { 0 } else { from as usize };
+                let found = bytes
+                    .iter()
+                    .skip(start)
+                    .position(|&b| b == byte)
+                    .map(|i| (start + i) as i64)
+                    .unwrap_or(-1);
+                Ok(Value::Int(found))
+            }
+            "memchr_simd" => {
+                let p = self.eval(&args[0])?.as_int();
+                let len = self.eval(&args[1])?.as_int();
+                let byte = self.eval(&args[2])?.as_int() as u8;
+                let from = self.eval(&args[3])?.as_int();
+                if len < 0 {
+                    return Ok(Value::Int(-1));
+                }
+                let bytes = self.raw.load_bytes(p, len as usize)?;
+                let start = if from < 0 { 0 } else { from as usize };
+                let found = bytes
+                    .iter()
+                    .skip(start)
+                    .position(|&b| b == byte)
+                    .map(|i| (start + i) as i64)
+                    .unwrap_or(-1);
+                Ok(Value::Int(found))
+            }
+            "vec_data_ptr" => {
+                let cell = self.arg_cell(&args[0])?;
+                let key = Rc::as_ptr(&cell) as usize;
+                if let Some(&id) = self.vec_data_ids.get(&key) {
+                    return Ok(Value::Int(crate::stdrt::ARENA_BASE + id * 16));
+                }
+                let id = self.vec_data_free.pop().unwrap_or_else(|| {
+                    let id = self.next_data_id;
+                    self.next_data_id += 1;
+                    id
+                });
+                self.vec_data_ids.insert(key, id);
+                Ok(Value::Int(crate::stdrt::ARENA_BASE + id * 16))
+            }
+            "string_data_ptr" => {
+                let bytes = bytes_of(&self.eval(&args[0])?);
+                Ok(Value::Int(self.raw.str_ptr(&bytes)))
+            }
+            // ---- threads (synchronous model, see stdmodel) ----
+            "thread_spawn" | "thread_spawn_sized" => {
+                let f = deref(&self.eval(&args[0])?);
+                let arg = self.eval(&args[1])?;
+                if canon == "thread_spawn_sized" {
+                    let _ = self.eval(&args[2])?;
+                }
+                let owner = self.next_owner;
+                self.next_owner += 1;
+                self.owner_stack.push(owner);
+                let result = self.call_value_values(f, vec![arg]);
+                self.owner_stack.pop();
+                let stored = match result {
+                    Ok(v) => Some(v.as_int()),
+                    Err(msg) if msg.starts_with(EXIT_MARKER) => return Err(msg),
+                    Err(_) => None,
+                };
+                self.threads.push(stored);
+                Ok(Value::Int(self.threads.len() as i64))
+            }
+            "thread_wrap" => {
+                let ctl = self.eval(&args[0])?.as_int();
+                Ok(self.make_struct("Thread", vec![("ctl", Value::Int(ctl))]))
+            }
+            "thread_empty" => Ok(self.make_struct("Thread", vec![("ctl", Value::Int(0))])),
+            "thread_join" => {
+                let cell = self.arg_cell(&args[0])?;
+                let ctl = self.field_int(&cell.borrow().clone(), "ctl");
+                self.set_field(&cell, "ctl", Value::Int(0));
+                let found = usize::try_from(ctl - 1)
+                    .ok()
+                    .and_then(|i| self.threads.get_mut(i))
+                    .and_then(|slot| slot.take());
+                Ok(option_value(found.map(Value::Int)))
+            }
+            "thread_detach" => {
+                let cell = self.arg_cell(&args[0])?;
+                let ctl = self.field_int(&cell.borrow().clone(), "ctl");
+                self.set_field(&cell, "ctl", Value::Int(0));
+                Ok(Value::Bool(ctl != 0))
+            }
+            "thread_yield" => Ok(Value::Int(0)),
+            "thread_sleep_ms" => {
+                let ms = self.eval(&args[0])?.as_int();
+                if ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(ms as u64));
+                }
+                Ok(Value::Int(0))
+            }
+            "thread_local_get" => {
+                let slot = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(
+                    *self.tls.get(&(self.owner(), slot)).unwrap_or(&0),
+                ))
+            }
+            "thread_local_set" => {
+                let slot = self.eval(&args[0])?.as_int();
+                let v = self.eval(&args[1])?.as_int();
+                let old = self.tls.insert((self.owner(), slot), v).unwrap_or(0);
+                Ok(Value::Int(old))
+            }
+            "mutex_new" => Ok(self.make_struct("Mutex", vec![("ptr", Value::Int(0))])),
+            "mutex_init" => {
+                let cell = self.arg_cell(&args[0])?;
+                let ptr = self.raw.std_alloc(16);
+                self.set_field(&cell, "ptr", Value::Int(ptr));
+                Ok(Value::Bool(ptr != 0))
+            }
+            "mutex_lock" | "mutex_try_lock" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                if ptr == 0 {
+                    return Ok(Value::Bool(false));
+                }
+                let state = self.raw.load64(ptr, 0)?;
+                let holder = self.raw.load64(ptr, 1)?;
+                if state == 0 {
+                    self.raw.store64(ptr, 0, 1)?;
+                    self.raw.store64(ptr, 1, self.owner())?;
+                    Ok(Value::Bool(true))
+                } else {
+                    let _ = holder;
+                    Ok(Value::Bool(false))
+                }
+            }
+            "mutex_unlock" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                if ptr == 0 {
+                    return Ok(Value::Bool(false));
+                }
+                let state = self.raw.load64(ptr, 0)?;
+                let holder = self.raw.load64(ptr, 1)?;
+                if state == 1 && holder == self.owner() {
+                    self.raw.store64(ptr, 0, 0)?;
+                    self.raw.store64(ptr, 1, 0)?;
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+            "mutex_free" => {
+                let cell = self.arg_cell(&args[0])?;
+                let ptr = self.field_int(&cell.borrow().clone(), "ptr");
+                self.set_field(&cell, "ptr", Value::Int(0));
+                Ok(Value::Int(self.raw.std_free(ptr)))
+            }
+            "atomic_new" => Ok(self.make_struct("Atomic", vec![("ptr", Value::Int(0))])),
+            "atomic_init" => {
+                let cell = self.arg_cell(&args[0])?;
+                let x = self.eval(&args[1])?.as_int();
+                let ptr = self.raw.std_alloc(8);
+                if ptr != 0 {
+                    self.raw.store64(ptr, 0, x)?;
+                }
+                self.set_field(&cell, "ptr", Value::Int(ptr));
+                Ok(Value::Bool(ptr != 0))
+            }
+            "atomic_get" | "atomic_set" | "atomic_fetch_add" | "atomic_fetch_sub"
+            | "atomic_swap_value" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                if ptr == 0 {
+                    return Ok(Value::Int(0));
+                }
+                if canon == "atomic_get" {
+                    return Ok(Value::Int(self.raw.atomic_load(ptr, 0)?));
+                }
+                let x = self.eval(&args[1])?.as_int();
+                Ok(Value::Int(match canon {
+                    "atomic_set" | "atomic_swap_value" => self.raw.atomic_store(ptr, 0, x)?,
+                    "atomic_fetch_add" => self.raw.atomic_add(ptr, 0, x)?,
+                    _ => self.raw.atomic_add(ptr, 0, x.wrapping_neg())?,
+                }))
+            }
+            "atomic_compare_exchange" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                let expected = self.eval(&args[1])?.as_int();
+                let desired = self.eval(&args[2])?.as_int();
+                if ptr == 0 {
+                    return Ok(Value::Int(0));
+                }
+                Ok(Value::Int(self.raw.atomic_cas(ptr, 0, expected, desired)?))
+            }
+            "atomic_free" => {
+                let cell = self.arg_cell(&args[0])?;
+                let ptr = self.field_int(&cell.borrow().clone(), "ptr");
+                self.set_field(&cell, "ptr", Value::Int(0));
+                Ok(Value::Int(self.raw.std_free(ptr)))
+            }
+            "channel_new" => Ok(self.make_struct("Channel", vec![("ptr", Value::Int(0))])),
+            "channel_init" => {
+                let cell = self.arg_cell(&args[0])?;
+                let cap = self.eval(&args[1])?.as_int();
+                if cap <= 0 {
+                    return Ok(Value::Bool(false));
+                }
+                let ptr = self.raw.std_alloc(8);
+                self.channels
+                    .insert(ptr, (std::collections::VecDeque::new(), cap, false));
+                self.set_field(&cell, "ptr", Value::Int(ptr));
+                Ok(Value::Bool(ptr != 0))
+            }
+            "channel_send" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                let x = self.eval(&args[1])?.as_int();
+                match self.channels.get_mut(&ptr) {
+                    Some((queue, cap, closed)) if !*closed && (queue.len() as i64) < *cap => {
+                        queue.push_back(x);
+                        Ok(Value::Bool(true))
+                    }
+                    _ => Ok(Value::Bool(false)),
+                }
+            }
+            "channel_recv" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                let found = self
+                    .channels
+                    .get_mut(&ptr)
+                    .and_then(|(queue, _, _)| queue.pop_front());
+                Ok(option_value(found.map(Value::Int)))
+            }
+            "channel_close" => {
+                let v = self.eval(&args[0])?;
+                let ptr = self.field_int(&v, "ptr");
+                match self.channels.get_mut(&ptr) {
+                    Some((_, _, closed)) => {
+                        *closed = true;
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "channel_free" => {
+                let cell = self.arg_cell(&args[0])?;
+                let ptr = self.field_int(&cell.borrow().clone(), "ptr");
+                self.channels.remove(&ptr);
+                self.set_field(&cell, "ptr", Value::Int(0));
+                Ok(Value::Int(self.raw.std_free(ptr)))
+            }
+            // ---- iterators (eager, std/vec.prr) ----
+            "range_iter" => {
+                let cur = self.eval(&args[0])?.as_int();
+                let end = self.eval(&args[1])?.as_int();
+                Ok(self.make_struct(
+                    "RangeIter",
+                    vec![("cur", Value::Int(cur)), ("end", Value::Int(end))],
+                ))
+            }
+            "vec_iter" => {
+                let v = deref(&self.eval(&args[0])?);
+                let items = match v {
+                    Value::Array(elems) => {
+                        elems.iter().map(|c| c.borrow().clone()).collect::<Vec<_>>()
+                    }
+                    _ => Vec::new(),
+                };
+                Ok(self.make_struct(
+                    "VecIter",
+                    vec![
+                        (
+                            "items",
+                            Value::Array(
+                                items
+                                    .into_iter()
+                                    .map(|v| Rc::new(RefCell::new(v)))
+                                    .collect(),
+                            ),
+                        ),
+                        ("idx", Value::Int(0)),
+                    ],
+                ))
+            }
+            "iter_map" | "iter_filter" => {
+                let it = self.eval(&args[0])?;
+                let f = deref(&self.eval(&args[1])?);
+                let mut out = Vec::new();
+                for item in iter_values(&it) {
+                    if canon == "iter_map" {
+                        out.push(self.call_value_values(f.clone(), vec![item])?);
+                    } else if self
+                        .call_value_values(f.clone(), vec![item.clone()])?
+                        .truthy()
+                    {
+                        out.push(item);
+                    }
+                }
+                Ok(Value::Array(
+                    out.into_iter().map(|v| Rc::new(RefCell::new(v))).collect(),
+                ))
+            }
+            "iter_fold" => {
+                let it = self.eval(&args[0])?;
+                let mut acc = self.eval(&args[1])?;
+                let f = deref(&self.eval(&args[2])?);
+                for item in iter_values(&it) {
+                    acc = self.call_value_values(f.clone(), vec![acc, item])?;
+                }
+                Ok(acc)
+            }
+            "iter_count" => {
+                let it = self.eval(&args[0])?;
+                Ok(Value::Int(iter_values(&it).len() as i64))
+            }
+            "iter_collect" => {
+                let it = self.eval(&args[0])?;
+                Ok(Value::Array(
+                    iter_values(&it)
+                        .into_iter()
+                        .map(|v| Rc::new(RefCell::new(v)))
+                        .collect(),
+                ))
+            }
+            // ---- process ----
+            "process_exit" => {
+                let code = self.eval(&args[0])?.as_int();
+                Err(format!("{EXIT_MARKER}{code}"))
+            }
+            "process_run" | "process_run_input" | "process_status" => {
+                let prog = bytes_of(&self.eval(&args[0])?);
+                let pargs = string_vec_of(&self.eval(&args[1])?);
+                let (input, out_cell) = if canon == "process_run_input" {
+                    (
+                        Some(bytes_of(&self.eval(&args[2])?)),
+                        Some(self.arg_cell(&args[3])?),
+                    )
+                } else if canon == "process_run" {
+                    (None, Some(self.arg_cell(&args[2])?))
+                } else {
+                    (None, None)
+                };
+                match self.process_capture(&prog, &pargs, input.as_deref(), out_cell.is_some()) {
+                    Ok((code, out)) => {
+                        if let Some(cell) = out_cell {
+                            *cell.borrow_mut() = Value::Str(out);
+                        }
+                        Ok(result_value(Ok(code)))
+                    }
+                    Err(e) => Ok(result_value(Err(e))),
+                }
+            }
+            "process_spawn" | "process_spawn_capture" => {
+                let prog = bytes_of(&self.eval(&args[0])?);
+                let pargs = string_vec_of(&self.eval(&args[1])?);
+                let cell = self.arg_cell(&args[2])?;
+                match self.process_spawn_impl(&prog, &pargs, canon == "process_spawn_capture") {
+                    Ok(pid) => {
+                        self.set_field(&cell, "pid", Value::Int(pid));
+                        self.set_field(
+                            &cell,
+                            "out_fd",
+                            Value::Int(if canon == "process_spawn_capture" {
+                                1
+                            } else {
+                                -1
+                            }),
+                        );
+                        self.set_field(&cell, "in_fd", Value::Int(-1));
+                        Ok(result_value(Ok(pid)))
+                    }
+                    Err(e) => Ok(result_value(Err(e))),
+                }
+            }
+            "child_new" => Ok(self.make_struct(
+                "Child",
+                vec![
+                    ("pid", Value::Int(0)),
+                    ("out_fd", Value::Int(-1)),
+                    ("in_fd", Value::Int(-1)),
+                ],
+            )),
+            "child_pid" => {
+                let v = self.eval(&args[0])?;
+                Ok(Value::Int(self.field_int(&v, "pid")))
+            }
+            "child_read" => {
+                use std::io::Read;
+                let v = self.eval(&args[0])?;
+                let pid = self.field_int(&v, "pid");
+                let out = self.arg_cell(&args[1])?;
+                let cap = self.eval(&args[2])?.as_int();
+                if cap <= 0 {
+                    return Ok(result_value(Ok(0)));
+                }
+                let mut buf = vec![0u8; cap as usize];
+                let n = match self.children.get_mut(&pid) {
+                    Some(proc) => match &mut proc.stdout {
+                        Some(stdout) => stdout.read(&mut buf).unwrap_or(0),
+                        None => 0,
+                    },
+                    None => return Ok(result_value(Err(-10))),
+                };
+                if let Value::Str(cur) = &mut *out.borrow_mut() {
+                    cur.extend_from_slice(&buf[..n]);
+                }
+                Ok(result_value(Ok(n as i64)))
+            }
+            "child_wait" => {
+                let cell = self.arg_cell(&args[0])?;
+                let pid = self.field_int(&cell.borrow().clone(), "pid");
+                match self.children.remove(&pid) {
+                    Some(mut proc) => {
+                        let code = proc.child.wait().map(|s| exit_status_code(&s)).unwrap_or(1);
+                        self.set_field(&cell, "pid", Value::Int(0));
+                        Ok(result_value(Ok(code)))
+                    }
+                    None => Ok(result_value(Err(-10))),
+                }
+            }
+            "child_kill" => {
+                let v = self.eval(&args[0])?;
+                let pid = self.field_int(&v, "pid");
+                let sig = self.eval(&args[1])?.as_int();
+                if pid <= 0 || !self.children.contains_key(&pid) {
+                    return Ok(Value::Bool(false));
+                }
+                // No libc dependency and zero unsafe: signal via
+                // /bin/kill for non-SIGKILL, Child::kill for 9.
+                let done = if sig == 9 {
+                    self.children
+                        .get_mut(&pid)
+                        .map(|p| p.child.kill().is_ok())
+                        .unwrap_or(false)
+                } else {
+                    std::process::Command::new("/bin/kill")
+                        .arg(format!("-{sig}"))
+                        .arg(pid.to_string())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                };
+                Ok(Value::Bool(done))
+            }
+            // ---- fs ----
+            "file_info_new" => Ok(self.make_struct(
+                "FileInfo",
+                vec![
+                    ("mode", Value::Int(0)),
+                    ("size", Value::Int(0)),
+                    ("mtime", Value::Int(0)),
+                    ("ino", Value::Int(0)),
+                    ("dev", Value::Int(0)),
+                    ("atime", Value::Int(0)),
+                    ("ctime", Value::Int(0)),
+                ],
+            )),
+            "file_info" | "file_info_string" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let cell = self.arg_cell(&args[1])?;
+                match std::fs::metadata(path_from_bytes(&path)) {
+                    Ok(md) => {
+                        fill_file_info(self, &cell, &md);
+                        Ok(result_value(Ok(0)))
+                    }
+                    Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_info_is_file" | "file_info_is_dir" | "file_info_is_link" => {
+                let v = self.eval(&args[0])?;
+                let mode = self.field_int(&v, "mode") & 0o170000;
+                Ok(Value::Bool(match canon {
+                    "file_info_is_file" => mode == 0o100000,
+                    "file_info_is_dir" => mode == 0o040000,
+                    _ => mode == 0o120000,
+                }))
+            }
+            "file_info_size" | "file_info_ino" | "file_info_dev" | "file_info_mtime"
+            | "file_info_atime" | "file_info_ctime" | "stat_mtime" | "stat_atime"
+            | "stat_ctime" => {
+                let v = self.eval(&args[0])?;
+                let field = match canon {
+                    "file_info_size" => "size",
+                    "file_info_ino" => "ino",
+                    "file_info_dev" => "dev",
+                    "file_info_mtime" | "stat_mtime" => "mtime",
+                    "file_info_atime" | "stat_atime" => "atime",
+                    _ => "ctime",
+                };
+                Ok(Value::Int(self.field_int(&v, field)))
+            }
+            "path_is_dir" | "path_is_file" | "path_is_link" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let p = path_from_bytes(&path);
+                Ok(Value::Bool(match canon {
+                    "path_is_dir" => p.is_dir(),
+                    "path_is_file" => p.is_file(),
+                    _ => std::fs::symlink_metadata(&p)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false),
+                }))
+            }
+            "dir_list" | "dir_list_string" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let cell = self.arg_cell(&args[1])?;
+                match std::fs::read_dir(path_from_bytes(&path)) {
+                    Ok(rd) => {
+                        let mut names: Vec<Vec<u8>> = rd
+                            .filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned().into_bytes())
+                            .collect();
+                        names.sort();
+                        let count = names.len() as i64;
+                        if let Value::Array(elems) = &mut *cell.borrow_mut() {
+                            for n in names {
+                                elems.push(Rc::new(RefCell::new(Value::Str(n))));
+                            }
+                        }
+                        Ok(result_value(Ok(count)))
+                    }
+                    Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "dir_reader_new" => Ok(self.make_struct("DirReader", vec![("state", Value::Int(0))])),
+            "dir_open" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let cell = self.arg_cell(&args[1])?;
+                match std::fs::read_dir(path_from_bytes(&path)) {
+                    Ok(rd) => {
+                        let mut entries: Vec<(Vec<u8>, i64)> = rd
+                            .filter_map(|e| e.ok())
+                            .map(|e| {
+                                #[cfg(unix)]
+                                let ino = {
+                                    use std::os::unix::fs::DirEntryExt;
+                                    e.ino() as i64
+                                };
+                                #[cfg(not(unix))]
+                                let ino = 0i64;
+                                (
+                                    e.file_name().to_string_lossy().into_owned().into_bytes(),
+                                    ino,
+                                )
+                            })
+                            .collect();
+                        entries.sort();
+                        let handle = self.next_handle;
+                        self.next_handle += 1;
+                        self.dir_readers.insert(
+                            handle,
+                            DirState {
+                                entries,
+                                pos: 0,
+                                last_ino: 0,
+                            },
+                        );
+                        self.set_field(&cell, "state", Value::Int(handle));
+                        Ok(result_value(Ok(0)))
+                    }
+                    Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "dir_next" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let out = self.arg_cell(&args[1])?;
+                match self.dir_readers.get_mut(&handle) {
+                    Some(state) => {
+                        if state.pos >= state.entries.len() {
+                            Ok(Value::Enum(
+                                "Result".to_string(),
+                                "Ok".to_string(),
+                                Some(Box::new(Value::Bool(false))),
+                            ))
+                        } else {
+                            let (name, ino) = state.entries[state.pos].clone();
+                            state.pos += 1;
+                            state.last_ino = ino;
+                            *out.borrow_mut() = Value::Str(name);
+                            Ok(Value::Enum(
+                                "Result".to_string(),
+                                "Ok".to_string(),
+                                Some(Box::new(Value::Bool(true))),
+                            ))
+                        }
+                    }
+                    None => Ok(result_value(Err(-9))),
+                }
+            }
+            "dir_entry_ino" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                Ok(Value::Int(
+                    self.dir_readers
+                        .get(&handle)
+                        .map(|s| s.last_ino)
+                        .unwrap_or(0),
+                ))
+            }
+            "dir_close" => {
+                let cell = self.arg_cell(&args[0])?;
+                let handle = self.field_int(&cell.borrow().clone(), "state");
+                self.dir_readers.remove(&handle);
+                self.set_field(&cell, "state", Value::Int(0));
+                Ok(Value::Int(0))
+            }
+            "mkdir" | "rmdir" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let r = if canon == "mkdir" {
+                    std::fs::create_dir(path_from_bytes(&path))
+                } else {
+                    std::fs::remove_dir(path_from_bytes(&path))
+                };
+                match r {
+                    Ok(()) => Ok(result_value(Ok(0))),
+                    Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "cwd" => {
+                let out = self.arg_cell(&args[0])?;
+                match std::env::current_dir() {
+                    Ok(p) => {
+                        *out.borrow_mut() =
+                            Value::Str(p.to_string_lossy().into_owned().into_bytes());
+                        Ok(Value::Bool(true))
+                    }
+                    Err(_) => Ok(Value::Bool(false)),
+                }
+            }
+            "file_reader_new" => Ok(self.make_struct("FileReader", vec![("state", Value::Int(0))])),
+            "file_reader_open" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let cell = self.arg_cell(&args[1])?;
+                match std::fs::File::open(path_from_bytes(&path)) {
+                    Ok(file) => {
+                        let handle = self.next_handle;
+                        self.next_handle += 1;
+                        self.file_readers.insert(handle, file);
+                        self.set_field(&cell, "state", Value::Int(handle));
+                        Ok(result_value(Ok(0)))
+                    }
+                    Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_reader_read" => {
+                use std::io::Read;
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let out = self.arg_cell(&args[1])?;
+                let cap = self.eval(&args[2])?.as_int();
+                if cap <= 0 {
+                    return Ok(result_value(Ok(0)));
+                }
+                let mut buf = vec![0u8; cap as usize];
+                match self.file_readers.get_mut(&handle) {
+                    Some(file) => match file.read(&mut buf) {
+                        Ok(n) => {
+                            *out.borrow_mut() = Value::Str(buf[..n].to_vec());
+                            Ok(result_value(Ok(n as i64)))
+                        }
+                        Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                    },
+                    None => Ok(result_value(Err(-9))),
+                }
+            }
+            "file_map_new" => Ok(self.make_struct(
+                "FileMap",
+                vec![("ptr", Value::Int(0)), ("size", Value::Int(0))],
+            )),
+            "file_map_open" => {
+                let path = bytes_of(&self.eval(&args[0])?);
+                let cell = self.arg_cell(&args[1])?;
+                match std::fs::read(path_from_bytes(&path)) {
+                    Ok(bytes) => {
+                        let size = bytes.len() as i64;
+                        let handle = self.next_handle;
+                        self.next_handle += 1;
+                        self.file_maps.insert(handle, bytes);
+                        self.set_field(&cell, "ptr", Value::Int(handle));
+                        self.set_field(&cell, "size", Value::Int(size));
+                        Ok(result_value(Ok(size)))
+                    }
+                    Err(e) => Ok(result_value(Err(-(e.raw_os_error().unwrap_or(1) as i64)))),
+                }
+            }
+            "file_map_byte" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "ptr");
+                let i = self.eval(&args[1])?.as_int();
+                let found = self
+                    .file_maps
+                    .get(&handle)
+                    .and_then(|bytes| usize::try_from(i).ok().and_then(|idx| bytes.get(idx)))
+                    .map(|b| Value::Int(*b as i64));
+                Ok(option_value(found))
+            }
+            "file_map_copy" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "ptr");
+                let start = self.eval(&args[1])?.as_int();
+                let len = self.eval(&args[2])?.as_int();
+                let out = self.arg_cell(&args[3])?;
+                let copied = self.file_maps.get(&handle).and_then(|bytes| {
+                    let s = usize::try_from(start).ok()?;
+                    let l = usize::try_from(len).ok()?;
+                    bytes.get(s..s.checked_add(l)?).map(|b| b.to_vec())
+                });
+                match copied {
+                    Some(bytes) => {
+                        *out.borrow_mut() = Value::Str(bytes);
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "args_count" => Ok(Value::Int(1)),
+            "arg_len" => {
+                let i = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(if i == 0 { 7 } else { -1 }))
+            }
+            "arg_copy" => {
+                let i = self.eval(&args[0])?.as_int();
+                let out = self.arg_cell(&args[1])?;
+                if i == 0 {
+                    *out.borrow_mut() = Value::Str(b"pirbaba".to_vec());
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+            "arg_eq" => {
+                let i = self.eval(&args[0])?.as_int();
+                let t = bytes_of(&self.eval(&args[1])?);
+                Ok(Value::Bool(i == 0 && t == b"pirbaba"))
+            }
+            "args_all" => {
+                let cell = self.arg_cell(&args[0])?;
+                if let Value::Array(elems) = &mut *cell.borrow_mut() {
+                    elems.push(Rc::new(RefCell::new(Value::Str(b"pirbaba".to_vec()))));
+                }
+                Ok(Value::Int(1))
+            }
+            "signal_ignore" | "signal_default" => {
+                let sig = self.eval(&args[0])?.as_int();
+                // Interpreters do not install handlers (stated
+                // limit); validity matches the product range.
+                Ok(Value::Bool((1..64).contains(&sig)))
+            }
+            "sigpipe_ignore" => Ok(Value::Bool(true)),
+            // ---- websocket ----
+            "ws_accept_key" => {
+                let key = bytes_of(&self.eval(&args[0])?);
+                let out = self.arg_cell(&args[1])?;
+                *out.borrow_mut() = Value::Str(crate::stdrt::ws_accept_key(&key));
+                Ok(Value::Bool(true))
+            }
+            "ws_encode_frame" => {
+                let opcode = self.eval(&args[0])?.as_int();
+                let payload = bytes_of(&self.eval(&args[1])?);
+                let mask = bytes_of(&self.eval(&args[2])?);
+                let out = self.arg_cell(&args[3])?;
+                match crate::stdrt::ws_encode_frame(opcode, &payload, &mask) {
+                    Some(frame) => {
+                        *out.borrow_mut() = Value::Str(frame);
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_client_new" => {
+                let handle = self.next_handle;
+                self.next_handle += 1;
+                self.ws_clients.insert(handle, WsState::default());
+                Ok(self.make_struct("WsClient", vec![("state", Value::Int(handle))]))
+            }
+            "ws_is_connected" | "ws_recv_len" | "ws_last_close_code" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let state = self.ws_clients.get(&handle);
+                Ok(match canon {
+                    "ws_is_connected" => Value::Bool(state.map(|s| s.connected).unwrap_or(false)),
+                    "ws_recv_len" => {
+                        Value::Int(state.map(|s| s.recv_buf.len() as i64).unwrap_or(0))
+                    }
+                    _ => Value::Int(state.map(|s| s.last_close_code).unwrap_or(0)),
+                })
+            }
+            "ws_send_text" | "ws_send_ping" => {
+                let _ = self.eval(&args[0])?;
+                if args.len() > 1 {
+                    let _ = self.eval(&args[1])?;
+                }
+                Ok(Value::Bool(false))
+            }
+            "ws_recv_message" => {
+                let _ = self.eval(&args[0])?;
+                Ok(Value::Int(0))
+            }
+            "ws_close" | "ws_close_with" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                if canon == "ws_close_with" {
+                    let _ = self.eval(&args[1])?;
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        let was = state.connected;
+                        state.connected = false;
+                        // close is idempotent-true; close_with on a
+                        // disconnected client is false (suite).
+                        Ok(Value::Bool(canon == "ws_close" || was))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_send_begin" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.send_buf = Some(Vec::new());
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_send_push" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let byte = self.eval(&args[1])?.as_int();
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => match &mut state.send_buf {
+                        Some(buf) => {
+                            buf.push(byte as u8);
+                            Ok(Value::Bool(true))
+                        }
+                        None => Ok(Value::Bool(false)),
+                    },
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_set_path" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let path = bytes_of(&self.eval(&args[1])?);
+                if !path.starts_with(b"/") {
+                    return Ok(Value::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.path = path;
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_add_header" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let header = bytes_of(&self.eval(&args[1])?);
+                if !header.contains(&b':') {
+                    return Ok(Value::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.headers.push(header);
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_set_subprotocol" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let proto = bytes_of(&self.eval(&args[1])?);
+                if proto.contains(&b' ') || proto.is_empty() {
+                    return Ok(Value::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.subprotocol = proto;
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_set_timeout_ms" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let ms = self.eval(&args[1])?.as_int();
+                if ms < 0 {
+                    return Ok(Value::Bool(false));
+                }
+                match self.ws_clients.get_mut(&handle) {
+                    Some(state) => {
+                        state.timeout_ms = ms;
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "ws_connect" | "ws_connect_ca" | "ws_reconnect" => {
+                let v = self.eval(&args[0])?;
+                let handle = self.field_int(&v, "state");
+                let url = bytes_of(&self.eval(&args[1])?);
+                let mut extra_ok = true;
+                if canon == "ws_connect_ca" {
+                    let ca = bytes_of(&self.eval(&args[2])?);
+                    // Plain ws:// with a CA is rejected; a missing
+                    // CA file is rejected (suite-measured).
+                    extra_ok = url.starts_with(b"wss://")
+                        && std::path::Path::new(&String::from_utf8_lossy(&ca).into_owned())
+                            .exists();
+                }
+                if canon == "ws_reconnect" {
+                    // (client, url, attempts, delay_ms, timeout_ms)
+                    let attempts = self.eval(&args[2])?.as_int();
+                    let _ = self.eval(&args[3])?;
+                    let _ = self.eval(&args[4])?;
+                    extra_ok = attempts > 0;
+                }
+                let connected = extra_ok && ws_connect_attempt(&url);
+                if let Some(state) = self.ws_clients.get_mut(&handle) {
+                    state.connected = connected;
+                }
+                Ok(Value::Bool(connected))
+            }
+            // ---- function values / panic recovery ----
+            "fn_addr" | "fn_code" => {
+                let v = deref(&self.eval(&args[0])?);
+                match v {
+                    Value::FnRef(name) => {
+                        let next = self.fn_addrs.len() as i64 + 1;
+                        let addr = *self.fn_addrs.entry(name).or_insert(next);
+                        Ok(Value::Int(addr))
+                    }
+                    _ => Ok(Value::Int(0)),
+                }
+            }
+            "fn_env" => {
+                let _ = self.eval(&args[0])?;
+                Ok(Value::Int(0))
+            }
+            "call_ptr0" | "call_ptr1" | "call_ptr2" | "call_ptr3" => {
+                let addr = self.eval(&args[0])?.as_int();
+                let mut vs = Vec::new();
+                for a in &args[1..] {
+                    vs.push(self.eval(a)?);
+                }
+                // call_ptr2(code, env, arg): env word is skipped
+                // for plain fn values (closure env not modelled).
+                if canon == "call_ptr2" && vs.len() == 2 {
+                    vs.remove(0);
+                }
+                let name = self
+                    .fn_addrs
+                    .iter()
+                    .find(|(_, &a)| a == addr)
+                    .map(|(n, _)| n.clone());
+                match name {
+                    Some(name) => self.call_value_values(Value::FnRef(name), vs),
+                    None => Err(format!("call_ptr{addr} unknown function address trap")),
+                }
+            }
+            "catch_unwind" => {
+                let f = deref(&self.eval(&args[0])?);
+                match self.call_value_values(f, Vec::new()) {
+                    Ok(v) => Ok(Value::Enum(
+                        "Result".to_string(),
+                        "Ok".to_string(),
+                        Some(Box::new(v)),
+                    )),
+                    Err(msg) if msg.starts_with(EXIT_MARKER) => Err(msg),
+                    Err(msg) => {
+                        let code = msg
+                            .strip_prefix("panic(")
+                            .and_then(|s| s.strip_suffix(')'))
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .unwrap_or(101);
+                        Ok(result_value(Err(code)))
+                    }
+                }
             }
             _ => Err(format!(
                 "std function `{name}` is not modelled in pirbaba \
@@ -2827,6 +4154,172 @@ pub fn bytes_of(v: &Value) -> Vec<u8> {
         Value::Str(bytes) => bytes,
         other => other.display().into_bytes(),
     }
+}
+
+/// Elements of a Vec<String> argument as byte strings.
+pub fn string_vec_of(v: &Value) -> Vec<Vec<u8>> {
+    match deref(v) {
+        Value::Array(elems) => elems.iter().map(|c| bytes_of(&c.borrow())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Elements of an iterator value (RangeIter / VecIter / Vec).
+pub fn iter_values(v: &Value) -> Vec<Value> {
+    match deref(v) {
+        Value::Struct(name, fields) if name == "RangeIter" => {
+            let get = |field: &str| {
+                fields
+                    .iter()
+                    .find(|(n, _)| n == field)
+                    .map(|(_, c)| c.borrow().as_int())
+                    .unwrap_or(0)
+            };
+            (get("cur")..get("end")).map(Value::Int).collect()
+        }
+        Value::Struct(name, fields) if name == "VecIter" => {
+            let idx = fields
+                .iter()
+                .find(|(n, _)| n == "idx")
+                .map(|(_, c)| c.borrow().as_int())
+                .unwrap_or(0);
+            match fields.iter().find(|(n, _)| n == "items") {
+                Some((_, cell)) => match &*cell.borrow() {
+                    Value::Array(elems) => elems
+                        .iter()
+                        .skip(if idx < 0 { 0 } else { idx as usize })
+                        .map(|c| c.borrow().clone())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            }
+        }
+        Value::Array(elems) => elems.iter().map(|c| c.borrow().clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Fill a FileInfo struct value from host metadata.
+fn fill_file_info(interp: &Interp, cell: &Cell, md: &std::fs::Metadata) {
+    #[cfg(unix)]
+    let (mode, ino, dev, mtime, atime, ctime) = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            md.mode() as i64,
+            md.ino() as i64,
+            md.dev() as i64,
+            md.mtime(),
+            md.atime(),
+            md.ctime(),
+        )
+    };
+    #[cfg(not(unix))]
+    let (mode, ino, dev, mtime, atime, ctime) = (
+        if md.is_dir() {
+            0o040000
+        } else if md.is_file() {
+            0o100000
+        } else {
+            0
+        },
+        0,
+        0,
+        0,
+        0,
+        0,
+    );
+    interp.set_field(cell, "mode", Value::Int(mode));
+    interp.set_field(cell, "size", Value::Int(md.len() as i64));
+    interp.set_field(cell, "mtime", Value::Int(mtime));
+    interp.set_field(cell, "ino", Value::Int(ino));
+    interp.set_field(cell, "dev", Value::Int(dev));
+    interp.set_field(cell, "atime", Value::Int(atime));
+    interp.set_field(cell, "ctime", Value::Int(ctime));
+}
+
+/// WebSocket connect attempt: validate the URL (ws/wss scheme,
+/// host, port range, no userinfo/fragment), then for plain ws://
+/// make a real TCP connection and HTTP upgrade request; success
+/// requires a 101 response. wss:// is not modelled (no TLS) and
+/// fails closed. Shared shape with the C backend.
+pub fn ws_connect_attempt(url: &[u8]) -> bool {
+    use std::io::{Read, Write};
+    let text = String::from_utf8_lossy(url).into_owned();
+    let (secure, rest) = if let Some(r) = text.strip_prefix("ws://") {
+        (false, r)
+    } else if let Some(r) = text.strip_prefix("wss://") {
+        (true, r)
+    } else {
+        return false;
+    };
+    if rest.contains('#') || rest.contains('@') {
+        return false;
+    }
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return false;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => match p.parse::<u32>() {
+            Ok(port) if (1..=65535).contains(&port) => (h, port as u16),
+            _ => return false,
+        },
+        None => (authority, if secure { 443 } else { 80 }),
+    };
+    if host.is_empty() || secure {
+        return false;
+    }
+    let addr = format!("{host}:{port}");
+    let mut stream = match std::net::TcpStream::connect(&addr) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 1024];
+    match stream.read(&mut buf) {
+        Ok(n) => String::from_utf8_lossy(&buf[..n]).contains(" 101"),
+        Err(_) => false,
+    }
+}
+
+/// isatty(fd) for the standard streams; any other fd is not a
+/// terminal in the interpreters (compiled backend uses isatty).
+pub fn is_terminal_fd(fd: i64) -> bool {
+    use std::io::IsTerminal;
+    match fd {
+        0 => std::io::stdin().is_terminal(),
+        1 => std::io::stdout().is_terminal(),
+        2 => std::io::stderr().is_terminal(),
+        _ => false,
+    }
+}
+
+/// Process exit code: normal code, or 128+signal (product
+/// contract measured by env_term_proc: SIGTERM kill -> 143).
+pub fn exit_status_code(status: &std::process::ExitStatus) -> i64 {
+    if let Some(code) = status.code() {
+        return code as i64;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig as i64;
+        }
+    }
+    1
 }
 
 pub fn option_value(v: Option<Value>) -> Value {
