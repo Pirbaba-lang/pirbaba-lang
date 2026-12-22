@@ -559,14 +559,17 @@ fn pretty_term(term: &Terminator) -> String {
 // Lowering
 // ---------------------------------------------------------------------
 
+type StructFields = Vec<(String, Vec<(String, Type)>)>;
+type EnumVariants = Vec<(String, Vec<(String, Option<Type>)>)>;
+
 struct ModuleInfo {
     fn_names: HashSet<String>,
     async_fns: HashSet<String>,
     /// (type, method) -> mangled name; last impl wins, as in interp.
     methods: HashMap<(String, String), String>,
     enum_variants: Vec<(String, Vec<String>)>,
-    structs: Vec<(String, Vec<(String, Type)>)>,
-    enums: Vec<(String, Vec<(String, Option<Type>)>)>,
+    structs: StructFields,
+    enums: EnumVariants,
     const_names: HashSet<String>,
 }
 
