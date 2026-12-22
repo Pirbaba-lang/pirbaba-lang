@@ -102,12 +102,11 @@ impl Ty {
         // Associated types are erased with generics: `S::Item`
         // (generic parameter) and `Square::Item` (instantiation)
         // name the same associated type in this model.
-        if let (Ty::Named(a), Ty::Named(b)) = (self, other) {
-            if let (Some((_, aa)), Some((_, ba))) = (a.rsplit_once("::"), b.rsplit_once("::")) {
-                if aa == ba {
-                    return true;
-                }
-            }
+        // An associated type's concrete type is erased here, so
+        // `Square::Item` also compares/assigns against scalars.
+        let is_assoc = |t: &Ty| matches!(t, Ty::Named(n) if n.contains("::"));
+        if is_assoc(self) || is_assoc(other) {
+            return true;
         }
         match (self, other) {
             (Ty::Map(a, b), Ty::Map(c, d)) => a.compatible(c) && b.compatible(d),

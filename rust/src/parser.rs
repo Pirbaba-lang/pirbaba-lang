@@ -1074,7 +1074,7 @@ impl Parser {
             self.expect_sym(")")?;
             return Ok(Pattern::Ctor(full, ps));
         }
-        if full == "None" {
+        if full == "None" && !mutable {
             return Ok(Pattern::Ctor(full, Vec::new()));
         }
         if full.contains("::") {
