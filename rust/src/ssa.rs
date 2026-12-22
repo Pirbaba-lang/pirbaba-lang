@@ -3432,7 +3432,67 @@ fn simplify_binary(op: &str, lhs: SOp, rhs: SOp) -> Option<SOp> {
 }
 
 /// One simplification sweep; returns true if anything changed.
+/// `x % 2^k == 0` is `x & (2^k - 1) == 0` (also for
+/// negative x: the remainder is 0 exactly when the low
+/// bits are). The strength-reduced modulo sequence is
+/// several instructions; the mask is one. Rewrite the
+/// comparison's operand to a fresh mask instruction.
+fn rewrite_mod_pow2_cmp(f: &mut SFunction) -> bool {
+    let defs: HashMap<ValId, SKind> = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.instrs.iter())
+        .filter_map(|i| i.dest.map(|d| (d, i.kind.clone())))
+        .collect();
+    let mut rewrites: Vec<(BlockId, usize, SOp, i64)> = Vec::new();
+    for block in &f.blocks {
+        for (pos, instr) in block.instrs.iter().enumerate() {
+            let SKind::Binary { op, lhs, rhs } = &instr.kind else {
+                continue;
+            };
+            if !matches!(*op, "==" | "!=") || *rhs != SOp::Const(0) {
+                continue;
+            }
+            let SOp::Val(v) = lhs else { continue };
+            let Some(SKind::Binary {
+                op: "%",
+                lhs: mod_lhs,
+                rhs: SOp::Const(d),
+            }) = defs.get(v)
+            else {
+                continue;
+            };
+            if *d > 1 && (*d & (*d - 1)) == 0 {
+                rewrites.push((block.id, pos, *mod_lhs, d - 1));
+            }
+        }
+    }
+    if rewrites.is_empty() {
+        return false;
+    }
+    for (bid, pos, mod_lhs, mask) in rewrites.into_iter().rev() {
+        let fresh = f.fresh_val();
+        let block = f.block_mut(bid);
+        if let SKind::Binary { lhs, .. } = &mut block.instrs[pos].kind {
+            *lhs = SOp::Val(fresh);
+        }
+        block.instrs.insert(
+            pos,
+            SInstr {
+                dest: Some(fresh),
+                kind: SKind::Binary {
+                    op: "&",
+                    lhs: mod_lhs,
+                    rhs: SOp::Const(mask),
+                },
+            },
+        );
+    }
+    true
+}
+
 fn simplify(f: &mut SFunction) -> bool {
+    let rewritten = rewrite_mod_pow2_cmp(f);
     let mut subst: HashMap<ValId, SOp> = HashMap::new();
     for block in &f.blocks {
         for instr in &block.instrs {
@@ -3583,7 +3643,7 @@ fn simplify(f: &mut SFunction) -> bool {
             }
         }
     }
-    let changed = !subst.is_empty();
+    let changed = !subst.is_empty() || rewritten;
     apply_subst(f, &subst);
     changed
 }
@@ -7658,6 +7718,23 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
         SOp::Const(c) => c >= 0,
         SOp::Val(v) => set.contains(&v),
     };
+    // For phi base operands: a value defined in a block
+    // that strictly dominates the phi block comes from
+    // outside this loop, so its own proof is well-founded
+    // even when it is itself a phi (outer-loop counter
+    // feeding an inner-loop phi, the collatz shape).
+    let idom = f.dominators();
+    let dominates = |a: BlockId, mut b: BlockId| -> bool {
+        loop {
+            if a == b {
+                return true;
+            }
+            match idom.get(&b) {
+                Some(&parent) if parent != b => b = parent,
+                _ => return false,
+            }
+        }
+    };
     loop {
         let mut changed = false;
         for block in &f.blocks {
@@ -7678,12 +7755,18 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
                                 SOp::Const(c) => *c >= 0,
                                 SOp::Val(x) => {
                                     *x != dest
-                                        && !matches!(
-                                            defs.get(x)
-                                                .map(|&(b, i)| { &f.block(b).instrs[i].kind }),
-                                            Some(SKind::Phi(_))
-                                        )
                                         && set.contains(x)
+                                        && match defs.get(x) {
+                                            Some(&(def_block, i)) => {
+                                                !matches!(
+                                                    f.block(def_block).instrs[i].kind,
+                                                    SKind::Phi(_)
+                                                ) || (def_block != block.id
+                                                    && dominates(def_block, block.id)
+                                                    && !dominates(block.id, def_block))
+                                            }
+                                            None => true,
+                                        }
                                 }
                             })
                     }
@@ -8994,6 +9077,23 @@ mod tests {
         let neg = "fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); } fn main() -> i64 { return fib(0 - 5) + 47; }\n";
         let (exit, _) = run_native(neg);
         assert_eq!(exit, 42);
+    }
+
+    #[test]
+    fn collatz_shape_masks_mod_and_proves_nonneg() {
+        // x % 2 == 0 becomes x & 1 == 0; x is proven
+        // non-negative through the outer counter phi, so
+        // x / 2 needs no sign correction.
+        let src = "fn main() -> i64 { let mut total: i64 = 0; let mut n: i64 = 1; \
+                   while n <= 100 { let mut x: i64 = n; \
+                     while x > 1 { if x % 2 == 0 { x = x / 2; } else { x = 3 * x + 1; } \
+                       total = total + 1; } n = n + 1; } return total - 3100; }\n";
+        let (exit, _) = run_native(src);
+        assert_eq!(exit, 42);
+        let module = module_for(src);
+        let asm = emit_asm(&module).expect("asm");
+        assert!(asm.contains("and $1,"), "{asm}");
+        assert!(!asm.contains("sar $63"), "sign correction remains: {asm}");
     }
 
     #[test]
