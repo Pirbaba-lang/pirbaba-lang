@@ -2592,10 +2592,13 @@ fn translate_instr(
                         Some(
                             IrType::I64 | IrType::Bool | IrType::Char | IrType::Unit | IrType::F64
                         )
-                    ) || matches!(b.local_type(*id), Some(ty) if is_agg_type(ty)) =>
+                    ) || matches!(b.local_type(*id), Some(ty) if is_agg_type(ty))
+                        || matches!(b.local_type(*id), Some(IrType::Ref(inner, _)) if is_string_type(inner)) =>
                 {
                     // Load of a plain word value passes through
                     // (IR deref of a non-reference is identity).
+                    // A &str/String reference word is the string
+                    // object itself, not a cell address.
                     b.top(Var::Local(*id))
                 }
                 _ => {
