@@ -12,9 +12,17 @@
 //!   (cycle-safe, as the product specifies — a cycle is detected
 //!   and cut, not an error). Depth <= 16, distinct files <= 256,
 //!   each spliced module <= 1 MiB (spec limits).
-//! - `use std;` / `use std::...;` resolve to the reference's stub
-//!   std surface (checker builtins), never to the product std tree:
-//!   splicing real std would make the oracle a second product.
+//! - `use std;` resolves to the modelled std surface
+//!   (`crate::stdmodel` + interpreter/IR/C runtime), not a splice
+//!   of the whole product tree: the product representations
+//!   (Vec/String as data/n/cap words, 39k lines) conflict with the
+//!   modelled values, so whole-tree splicing is not feasible
+//!   honestly. `use std::x;` verifies `x` exists in the located
+//!   product std tree (missing = diagnostic) and uses the modelled
+//!   surface for it. Bare `use x;` splices the real file, found
+//!   via the importing dir, `PIRBABA_STD`, ancestor `std/` trees
+//!   (so `use alloc;` in tests/cases finds the repo std tree),
+//!   cwd/std, or the executable's tree.
 //! - Renaming: `use helper as h;` binds namespace alias `h`
 //!   (`h::name` resolves to the spliced global `name`; a bare `h`
 //!   is a checker error). `use helper::item as x;` and
@@ -157,8 +165,23 @@ impl Loader {
         if path.is_empty() {
             return;
         }
-        // std resolves to the stub surface, never the product tree.
+        // `use std;` / `use std::x;`: modelled surface (see module
+        // docs). A named submodule must exist in the located
+        // product std tree when one is locatable.
         if path[0] == "std" {
+            if path.len() >= 2 && path[1] != "*" {
+                if let Some(root) = std_root(dir) {
+                    let candidate = root.join(format!("{}.prr", path[1]));
+                    if !candidate.is_file() {
+                        self.errors.push(Diag::new(
+                            use_decl.line,
+                            1,
+                            format!("missing module `std::{}`", path[1]),
+                        ));
+                        return;
+                    }
+                }
+            }
             if let Some(alias) = &use_decl.alias {
                 self.bind_namespace_alias(alias, "std", use_decl.line);
             }
@@ -276,16 +299,14 @@ impl Loader {
     fn resolve_module(&self, segments: &[String], dir: Option<&Path>) -> Option<PathBuf> {
         let dir = dir?;
         let rel: PathBuf = segments.iter().collect();
-        let mut roots: Vec<PathBuf> = vec![
-            dir.to_path_buf(),
-            dir.join("std"),
-            PathBuf::from("std"),
-            dir.join("..").join("std"),
-        ];
-        // cwd/std as an absolute root when cwd is available.
-        if let Ok(cwd) = std::env::current_dir() {
-            roots[2] = cwd.join("std");
+        let mut roots: Vec<PathBuf> = vec![dir.to_path_buf(), dir.join("std")];
+        if let Some(root) = std_root(Some(dir)) {
+            roots.push(root);
         }
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd.join("std"));
+        }
+        roots.push(dir.join("..").join("std"));
         for root in &roots {
             let candidate = root.join(&rel).with_extension("prr");
             if candidate.is_file() {
@@ -351,6 +372,49 @@ impl Loader {
         let dir = file.parent().map(|p| p.to_path_buf());
         self.splice_source(&src, dir.as_deref(), &file.display().to_string(), depth + 1);
     }
+}
+
+/// Locate the product std tree: `$PIRBABA_STD`, then `std/std.prr`
+/// in the importing dir or up to six ancestors, then cwd ancestors,
+/// then the executable's ancestors (installed layout
+/// `<prefix>/bin/pirbaba` + `<prefix>/std`, repo layout
+/// `rust/target/release/pirbaba` + repo `std`).
+pub fn std_root(dir: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(env) = std::env::var("PIRBABA_STD") {
+        let root = PathBuf::from(env);
+        if root.join("std.prr").is_file() {
+            return Some(root);
+        }
+    }
+    let mut starts: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = dir {
+        starts.push(dir.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            starts.push(parent.to_path_buf());
+        }
+    }
+    for start in starts {
+        let mut cur: Option<&Path> = Some(&start);
+        for _ in 0..7 {
+            let Some(path) = cur else { break };
+            let candidate = path.join("std");
+            if candidate.join("std.prr").is_file() {
+                return Some(candidate);
+            }
+            if path.file_name().map(|n| n == "std").unwrap_or(false)
+                && path.join("std.prr").is_file()
+            {
+                return Some(path.to_path_buf());
+            }
+            cur = path.parent();
+        }
+    }
+    None
 }
 
 /// AST rename for `use helper::item as x;`: declaration and every

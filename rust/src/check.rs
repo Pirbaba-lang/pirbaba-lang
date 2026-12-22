@@ -238,8 +238,10 @@ fn std_ret_ty(ret: crate::stdmodel::Ret) -> Ty {
         Ret::OptionChar => Ty::Option(Box::new(Ty::Char)),
         Ret::OptionAny => Ty::Option(Box::new(Ty::Any)),
         Ret::ResultII => Ty::Result(Box::new(Ty::I64), Box::new(Ty::I64)),
+        Ret::ResultBoolI => Ty::Result(Box::new(Ty::Bool), Box::new(Ty::I64)),
         Ret::Unit => Ty::Unit,
         Ret::Any => Ty::Any,
+        Ret::Named(n) => Ty::Named(n.to_string()),
     }
 }
 
@@ -427,11 +429,24 @@ impl<'a> Checker<'a> {
                 .filter(|f| f.body.is_some())
                 .map(|f| f.name.as_str()),
         );
-        dup(
-            &mut self.errors,
-            "struct",
-            prog.structs.iter().map(|s| s.name.as_str()),
-        );
+        // Trilingual std files define the same struct once per
+        // language (Thread/suta/সুতা canonicalise to one name with
+        // identical fields): identical redefinition is one item,
+        // conflicting fields still collide.
+        {
+            let mut seen: Vec<&crate::ast::StructDecl> = Vec::new();
+            for s in &prog.structs {
+                match seen.iter().find(|p| p.name == s.name) {
+                    Some(prev) if prev.generics == s.generics && prev.fields == s.fields => {}
+                    Some(_) => self.errors.push(Diag::new(
+                        0,
+                        1,
+                        format!("duplicate struct `{}` (name collision)", s.name),
+                    )),
+                    None => seen.push(s),
+                }
+            }
+        }
         dup(
             &mut self.errors,
             "enum",
@@ -1758,18 +1773,24 @@ impl<'a> Checker<'a> {
                 self.check_block(stmts);
                 Ty::Unit
             }
-            Expr::MacroCall(name, _) => {
-                match crate::parser::expand_macro(name) {
-                    Some(stmts) => {
-                        self.check_block(&stmts);
+            Expr::MacroCall(name, toks) => {
+                if name == "panic" {
+                    if let Some(code) = crate::parser::parse_macro_expr(toks) {
+                        self.check_expr(&code, false);
                     }
-                    None => {
-                        self.err(
+                } else {
+                    match crate::parser::expand_macro(name) {
+                        Some(stmts) => {
+                            self.check_block(&stmts);
+                        }
+                        None => {
+                            self.err(
                             0,
                             format!(
                                 "macro `{name}`: reference supports only the simple () => {{ ... }} rule shape"
                             ),
                         );
+                        }
                     }
                 }
                 Ty::Unit

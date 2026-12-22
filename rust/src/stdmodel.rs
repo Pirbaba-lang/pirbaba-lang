@@ -44,8 +44,13 @@ pub enum Ret {
     OptionChar,
     OptionAny,
     ResultII,
+    ResultBoolI,
     Unit,
     Any,
+    /// A modelled std struct type by canonical English name
+    /// (Thread, Mutex, RangeIter, FileInfo, ...). The checker
+    /// canonicalises the Bangla/Banglish type spellings to this.
+    Named(&'static str),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -69,8 +74,8 @@ const fn f(name: &'static str, args: usize, ret: Ret, fidelity: Fidelity) -> Std
 
 use Fidelity::{Diagnostic, Real, Stub};
 use Ret::{
-    Any, Bool, BoxT, Char, MapT, OptionAny, OptionChar, OptionF64, OptionI64, ResultII, Str,
-    StringT, Unit, VecT, F64, I64,
+    Any, Bool, BoxT, Char, MapT, OptionAny, OptionChar, OptionF64, OptionI64, ResultBoolI,
+    ResultII, Str, StringT, Unit, VecT, F64, I64,
 };
 
 /// Modelled std/builtin functions, canonical English names only.
@@ -131,8 +136,8 @@ pub static STD_FNS: &[StdFn] = &[
     },
     f("cast", 1, Any, Real),
     f("forget", 1, Unit, Stub),
-    f("argc", 0, I64, Stub),
-    f("arg", 1, Str, Stub),
+    f("argc", 0, I64, Real),
+    f("arg", 1, I64, Real),
     f("wrapping_add", 2, I64, Real),
     f("wrapping_sub", 2, I64, Real),
     f("wrapping_mul", 2, I64, Real),
@@ -248,51 +253,215 @@ pub static STD_FNS: &[StdFn] = &[
     // env: deterministic test environment (empty base + process-local
     // overlay maintained by env_set/env_remove). Host environ is never
     // read, so reference runs are reproducible; see fidelity doc.
-    f("env_get", 2, Bool, Stub),
+    f("env_get", 2, Bool, Real),
     f("env_set", 2, Bool, Real),
     f("env_remove", 1, Bool, Real),
-    f("env_has", 1, Bool, Stub),
-    f("env_count", 0, I64, Stub),
-    f("env_vars", 1, ResultII, Stub),
+    f("env_has", 1, Bool, Real),
+    f("env_count", 0, I64, Real),
+    f("env_vars", 1, ResultII, Real),
     f("env_overlay_state", 1, I64, Real),
-    f("env_generation", 0, I64, Stub),
-    f("home_dir", 1, Bool, Stub),
-    f("temp_dir", 1, Bool, Stub),
-    f("is_terminal", 1, Bool, Stub),
-    f("stdin_is_terminal", 0, Bool, Stub),
-    f("stdout_is_terminal", 0, Bool, Stub),
-    f("stderr_is_terminal", 0, Bool, Stub),
-    f("terminal_width", 1, I64, Stub),
-    f("terminal_height", 1, I64, Stub),
+    f("env_generation", 0, I64, Real),
+    f("home_dir", 1, Bool, Real),
+    f("temp_dir", 1, Bool, Real),
+    f("is_terminal", 1, Bool, Real),
+    f("stdin_is_terminal", 0, Bool, Real),
+    f("stdout_is_terminal", 0, Bool, Real),
+    f("stderr_is_terminal", 0, Bool, Real),
+    f("terminal_width", 1, I64, Real),
+    f("terminal_height", 1, I64, Real),
     // file: real filesystem. Ok = bytes written/read, Err = negative
     // errno. file_read appends to `out` (append-vs-replace is not
     // documented; corpus-probes carries the distinguishing case).
     f("file_write", 2, ResultII, Real),
-    f("file_read", 2, ResultII, Stub),
+    f("file_read", 2, ResultII, Real),
     f("file_exists", 1, Bool, Real),
     f("file_remove", 1, Bool, Real),
-    f("file_write_bytes", 3, ResultII, Diagnostic),
-    f("env_get_ptr", 3, Bool, Diagnostic),
-    f("env_has_ptr", 2, Bool, Diagnostic),
-    f("env_overlay_state_ptr", 2, I64, Diagnostic),
+    f("file_write_bytes", 3, ResultII, Real),
+    f("env_get_ptr", 3, Bool, Real),
+    f("env_has_ptr", 2, Bool, Real),
+    f("env_overlay_state_ptr", 2, I64, Real),
     // unicode: classification/case approximated with Rust char data;
     // documented tables are Unicode 15.0.0 simple 1:1 mappings.
-    f("unicode_is_alpha", 1, Bool, Stub),
-    f("unicode_is_digit", 1, Bool, Stub),
-    f("unicode_is_alnum", 1, Bool, Stub),
-    f("unicode_is_space", 1, Bool, Stub),
-    f("unicode_is_upper", 1, Bool, Stub),
-    f("unicode_is_lower", 1, Bool, Stub),
-    f("unicode_is_mark", 1, Bool, Stub),
-    f("unicode_is_word", 1, Bool, Stub),
-    f("unicode_to_lower", 1, I64, Stub),
-    f("unicode_to_upper", 1, I64, Stub),
+    f("unicode_is_alpha", 1, Bool, Real),
+    f("unicode_is_digit", 1, Bool, Real),
+    f("unicode_is_alnum", 1, Bool, Real),
+    f("unicode_is_space", 1, Bool, Real),
+    f("unicode_is_upper", 1, Bool, Real),
+    f("unicode_is_lower", 1, Bool, Real),
+    f("unicode_is_mark", 1, Bool, Real),
+    f("unicode_is_word", 1, Bool, Real),
+    f("unicode_to_lower", 1, I64, Real),
+    f("unicode_to_upper", 1, I64, Real),
     f("unicode_utf8_len", 1, I64, Real),
     f("unicode_version", 0, Str, Real),
-    f("string_lowercase", 2, Bool, Stub),
-    f("string_uppercase", 2, Bool, Stub),
-    f("str_lowercase", 2, Bool, Stub),
-    f("str_uppercase", 2, Bool, Stub),
+    f("string_lowercase", 2, Bool, Real),
+    f("string_uppercase", 2, Bool, Real),
+    f("str_lowercase", 2, Bool, Real),
+    f("str_uppercase", 2, Bool, Real),
+    // ---- raw memory / allocator / atomics (std/alloc.prr +
+    // compiler builtins; simulated arena in the interpreters,
+    // real pointers in the C backend — see stdrt.rs) ----
+    f("runtime_cell", 1, I64, Real),
+    f("load8", 2, I64, Real),
+    f("store8", 3, I64, Real),
+    f("load64", 2, I64, Real),
+    f("store64", 3, I64, Real),
+    f("load64_byte", 2, I64, Real),
+    f("store64_byte", 3, I64, Real),
+    f("str_ptr", 1, I64, Real),
+    f("memcpy", 3, I64, Real),
+    f("atomic_load", 2, I64, Real),
+    f("atomic_store", 3, I64, Real),
+    f("atomic_add", 3, I64, Real),
+    f("atomic_cas", 4, I64, Real),
+    f("atomic_swap", 3, I64, Real),
+    f("cpu_pause", 0, I64, Real),
+    f("fence", 0, I64, Real),
+    f("std_alloc", 1, I64, Real),
+    f("std_free", 1, I64, Real),
+    f("std_extend", 3, I64, Stub),
+    f("syscall", 4, I64, Stub),
+    f("syscall6", 7, I64, Stub),
+    f("trap", 0, Any, Real),
+    f("vec_data_ptr", 1, I64, Stub),
+    f("string_data_ptr", 1, I64, Stub),
+    f("memchr_str", 2, I64, Real),
+    f("memchr_string", 2, I64, Real),
+    f("memchr_string_from", 3, I64, Real),
+    f("memchr_simd", 4, I64, Real),
+    // ---- threads / mutex / atomic / channel (std/thread.prr).
+    // Compiled: real pthreads. Interpreters: spawned worker runs
+    // synchronously at spawn with its own owner id + TLS slots
+    // (stated limit; join returns the stored result). ----
+    f("thread_spawn", 2, I64, Real),
+    f("thread_spawn_sized", 3, I64, Real),
+    f("thread_wrap", 1, Ret::Named("Thread"), Real),
+    f("thread_empty", 0, Ret::Named("Thread"), Real),
+    f("thread_join", 1, OptionI64, Real),
+    f("thread_detach", 1, Bool, Real),
+    f("thread_yield", 0, I64, Real),
+    f("thread_sleep_ms", 1, I64, Real),
+    f("thread_local_get", 1, I64, Real),
+    f("thread_local_set", 2, I64, Real),
+    f("mutex_new", 0, Ret::Named("Mutex"), Real),
+    f("mutex_init", 1, Bool, Real),
+    f("mutex_lock", 1, Bool, Real),
+    f("mutex_try_lock", 1, Bool, Real),
+    f("mutex_unlock", 1, Bool, Real),
+    f("mutex_free", 1, I64, Real),
+    f("atomic_new", 0, Ret::Named("Atomic"), Real),
+    f("atomic_init", 2, Bool, Real),
+    f("atomic_get", 1, I64, Real),
+    f("atomic_set", 2, I64, Real),
+    f("atomic_fetch_add", 2, I64, Real),
+    f("atomic_fetch_sub", 2, I64, Real),
+    f("atomic_compare_exchange", 3, I64, Real),
+    f("atomic_swap_value", 2, I64, Real),
+    f("atomic_free", 1, I64, Real),
+    f("channel_new", 0, Ret::Named("Channel"), Real),
+    f("channel_init", 2, Bool, Real),
+    f("channel_send", 2, Bool, Real),
+    f("channel_recv", 1, OptionI64, Real),
+    f("channel_close", 1, Bool, Real),
+    f("channel_free", 1, I64, Real),
+    // ---- iterators (std/vec.prr eager surface) ----
+    f("range_iter", 2, Ret::Named("RangeIter"), Real),
+    f("vec_iter", 1, Ret::Named("VecIter"), Real),
+    f("iter_map", 2, VecT, Real),
+    f("iter_filter", 2, VecT, Real),
+    f("iter_fold", 3, Any, Real),
+    f("iter_count", 1, I64, Real),
+    f("iter_collect", 1, VecT, Real),
+    // ---- process (std/process.prr) ----
+    f("process_exit", 1, I64, Real),
+    f("process_run", 3, ResultII, Real),
+    f("process_run_input", 4, ResultII, Real),
+    f("process_status", 2, ResultII, Real),
+    f("process_spawn", 3, ResultII, Real),
+    f("process_spawn_capture", 3, ResultII, Real),
+    f("child_new", 0, Ret::Named("Child"), Real),
+    f("child_pid", 1, I64, Real),
+    f("child_read", 3, ResultII, Real),
+    f("child_wait", 1, ResultII, Real),
+    f("child_kill", 2, Bool, Real),
+    // ---- fs (std/fs.prr): stat/dir/reader/map/argv/signals ----
+    f("file_info_new", 0, Ret::Named("FileInfo"), Real),
+    f("file_info", 2, ResultII, Real),
+    f("file_info_string", 2, ResultII, Real),
+    f("file_info_is_file", 1, Bool, Real),
+    f("file_info_is_dir", 1, Bool, Real),
+    f("file_info_is_link", 1, Bool, Real),
+    f("file_info_size", 1, I64, Real),
+    f("file_info_ino", 1, I64, Real),
+    f("file_info_dev", 1, I64, Real),
+    f("file_info_mtime", 1, I64, Real),
+    f("file_info_atime", 1, I64, Real),
+    f("file_info_ctime", 1, I64, Real),
+    f("stat_mtime", 1, I64, Real),
+    f("stat_atime", 1, I64, Real),
+    f("stat_ctime", 1, I64, Real),
+    f("path_is_dir", 1, Bool, Real),
+    f("path_is_file", 1, Bool, Real),
+    f("path_is_link", 1, Bool, Real),
+    f("dir_list", 2, ResultII, Real),
+    f("dir_list_string", 2, ResultII, Real),
+    f("dir_reader_new", 0, Ret::Named("DirReader"), Real),
+    f("dir_open", 2, ResultII, Real),
+    f("dir_next", 2, ResultBoolI, Real),
+    f("dir_entry_ino", 1, I64, Real),
+    f("dir_close", 1, I64, Real),
+    f("mkdir", 1, ResultII, Real),
+    f("rmdir", 1, ResultII, Real),
+    f("cwd", 1, Bool, Real),
+    f("file_reader_new", 0, Ret::Named("FileReader"), Real),
+    f("file_reader_open", 2, ResultII, Real),
+    f("file_reader_read", 3, ResultII, Real),
+    f("file_map_new", 0, Ret::Named("FileMap"), Real),
+    f("file_map_open", 2, ResultII, Real),
+    f("file_map_byte", 2, OptionI64, Real),
+    f("file_map_copy", 4, Bool, Real),
+    f("args_count", 0, I64, Real),
+    f("arg_len", 1, I64, Real),
+    f("arg_copy", 2, Bool, Real),
+    f("arg_eq", 2, Bool, Real),
+    f("args_all", 1, I64, Real),
+    f("signal_ignore", 1, Bool, Real),
+    f("signal_default", 1, Bool, Real),
+    f("sigpipe_ignore", 0, Bool, Real),
+    // ---- websocket offline + client state (std/websocket.prr):
+    // accept key, frame encoding, validation, fail-closed connect.
+    // A successful handshake is not modelled (connect returns
+    // false after a real TCP attempt + upgrade request when the
+    // peer does not complete it; see STD_FIDELITY). ----
+    f("ws_accept_key", 2, Bool, Real),
+    f("ws_encode_frame", 4, Bool, Real),
+    f("ws_client_new", 0, Ret::Named("WsClient"), Real),
+    f("ws_is_connected", 1, Bool, Real),
+    f("ws_send_text", 2, Bool, Stub),
+    f("ws_recv_message", 1, I64, Stub),
+    f("ws_recv_len", 1, I64, Real),
+    f("ws_close", 1, Bool, Real),
+    f("ws_close_with", 2, Bool, Real),
+    f("ws_send_begin", 1, Bool, Real),
+    f("ws_send_push", 2, Bool, Real),
+    f("ws_send_ping", 1, Bool, Stub),
+    f("ws_set_path", 2, Bool, Real),
+    f("ws_add_header", 2, Bool, Real),
+    f("ws_set_subprotocol", 2, Bool, Real),
+    f("ws_set_timeout_ms", 2, Bool, Real),
+    f("ws_connect", 2, Bool, Stub),
+    f("ws_connect_ca", 3, Bool, Stub),
+    f("ws_reconnect", 5, Bool, Stub),
+    f("ws_last_close_code", 1, I64, Real),
+    // ---- function values / panic recovery (compiler builtins) ----
+    f("fn_addr", 1, I64, Stub),
+    f("fn_code", 1, I64, Stub),
+    f("fn_env", 1, I64, Stub),
+    f("call_ptr0", 1, Any, Stub),
+    f("call_ptr1", 2, Any, Stub),
+    f("call_ptr2", 3, Any, Stub),
+    f("call_ptr3", 4, Any, Stub),
+    f("catch_unwind", 1, ResultII, Stub),
 ];
 
 /// Look up a canonical English std name.
@@ -429,6 +598,8 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
             "println_f64"
         }
         "doshomik64_poro" | "দশমিক৬৪_পড়ো" => "parse_f64",
+        "doshomik64_bit" | "দশমিক৬৪_বিট" => "f64_bits",
+        "bit_doshomik64" | "বিট_দশমিক৬৪" => "bits_f64",
         // builtins
         "bhule_jao" | "ভুলে_যাও" => "forget",
         "morano_jog" | "মোড়ানো_যোগ" => "wrapping_add",
@@ -605,6 +776,255 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
             "unicode_utf8_len"
         }
         "iunikod_shongskoron" | "ইউনিকোড_সংস্করণ" => "unicode_version",
+        // raw memory / allocator / atomics (compiler/closures.prr
+        // kw_is table + std/alloc.prr wrappers, exact spellings)
+        "poro64" | "পড়ো৬৪" => "load64",
+        "lekho64" | "লেখো৬৪" => "store64",
+        "poro64_byte" | "পড়ো৬৪_বাইট" => "load64_byte",
+        "lekho64_byte" | "লেখো৬৪_বাইট" => "store64_byte",
+        "poro8" | "পড়ো৮" => "load8",
+        "lekho8" | "লেখো৮" => "store8",
+        "lekha_thikana" | "লেখাঠিকানা" => "str_ptr",
+        "systemcall" | "সিস্টেমকল" => "syscall",
+        "systemcall6" | "সিস্টেমকল৬" => "syscall6",
+        "jukti" | "যুক্তি" => "arg",
+        "jukti_gona" | "যুক্তিগণনা" => "argc",
+        "memkopi" | "মেমকপি" => "memcpy",
+        "phand" | "ফাঁদ" => "trap",
+        "paromanu_poro" | "পরমাণু_পড়ো" => "atomic_load",
+        "paromanu_lekho" | "পরমাণু_লেখো" => "atomic_store",
+        "paromanu_jog" | "পরমাণু_যোগ" => "atomic_add",
+        "paromanu_bodol" | "পরমাণু_বদল" => "atomic_cas",
+        "paromanu_bodlabodli" | "পরমাণু_অদলবদল" => "atomic_swap",
+        "cpu_bishram" | "সিপিইউ_বিশ্রাম" => "cpu_pause",
+        "bera" | "বেড়া" => "fence",
+        "runtime_ghor" | "রানটাইম_ঘর" => "runtime_cell",
+        "rupantor" | "রূপান্তর" => "cast",
+        "morano_bame" | "মোড়ানো_বামে" => "wrapping_shl",
+        "morano_dane" | "মোড়ানো_ডানে" => "wrapping_shr",
+        "panik" | "প্যানিক" => "panic",
+        "panik_dhoro" | "প্যানিক_ধরো" => "catch_unwind",
+        "simd_memchr" | "সিমড_মেমচর" => "memchr_simd",
+        "boraddo" | "বরাদ্দ" => "std_alloc",
+        "mukto" | "মুক্ত" => "std_free",
+        "boraddo_prosar" | "বরাদ্দ_প্রসার" => "std_extend",
+        "kaj_thikana" | "কাজের_ঠিকানা" => "fn_addr",
+        "kaj_code" | "কাজ_কোড" => "fn_code",
+        "kaj_poribesh" | "কাজ_পরিবেশ" => "fn_env",
+        "thikana_dako0" | "ঠিকানা_ডাকো০" => "call_ptr0",
+        "thikana_dako1" | "ঠিকানা_ডাকো১" => "call_ptr1",
+        "thikana_dako2" | "ঠিকানা_ডাকো২" => "call_ptr2",
+        "thikana_dako3" | "ঠিকানা_ডাকো৩" => "call_ptr3",
+        "memchr_lekha" | "মেমচর_লেখা" => "memchr_str",
+        "memchr_nijlekha" | "মেমচর_নিজলেখা" => "memchr_string",
+        "memchr_nijlekha_theke" | "মেমচর_নিজলেখা_থেকে" => {
+            "memchr_string_from"
+        }
+        // env pointer forms (std/env.prr)
+        "poribesh_nao_thikana" | "পরিবেশ_নাও_ঠিকানা" => "env_get_ptr",
+        "poribesh_achhe_ki_thikana" | "পরিবেশ_আছে_কি_ঠিকানা" => {
+            "env_has_ptr"
+        }
+        "poribesh_stor_obostha_thikana" | "পরিবেশ_স্তর_অবস্থা_ঠিকানা" => {
+            "env_overlay_state_ptr"
+        }
+        // threads / mutex / atomic / channel (std/thread.prr)
+        "suta_chalu" | "সুতা_চালু" => "thread_spawn",
+        "suta_chalu_akar" | "সুতা_চালু_আকার" => "thread_spawn_sized",
+        "suta_moro" | "সুতা_মোড়ো" => "thread_wrap",
+        "suta_khali" | "সুতা_খালি" => "thread_empty",
+        "suta_jogdan" | "সুতা_যোগদান" => "thread_join",
+        "suta_chere_dao" | "সুতা_ছেড়ে_দাও" => "thread_detach",
+        "suta_chhar" | "সুতা_ছাড়" => "thread_yield",
+        "suta_ghum_ms" | "সুতা_ঘুম_মিলি" => "thread_sleep_ms",
+        "suta_sthanio_nao" | "সুতা_স্থানীয়_নাও" => {
+            "thread_local_get"
+        }
+        "suta_sthanio_bosao" | "সুতা_স্থানীয়_বসাও" => {
+            "thread_local_set"
+        }
+        "tala_notun" | "তালা_নতুন" => "mutex_new",
+        "tala_shuru" | "তালা_শুরু" => "mutex_init",
+        "tala_lagao" | "তালা_লাগাও" => "mutex_lock",
+        "tala_chesta" | "তালা_চেষ্টা" => "mutex_try_lock",
+        "tala_kholo" | "তালা_খোলো" => "mutex_unlock",
+        "tala_mukto" | "তালা_মুক্ত" => "mutex_free",
+        "paromanu_notun" | "পরমাণু_নতুন" => "atomic_new",
+        "paromanu_shuru" | "পরমাণু_শুরু" => "atomic_init",
+        "paromanu_nao" | "পরমাণু_নাও" => "atomic_get",
+        "paromanu_boshao" | "পরমাণু_বসাও" => "atomic_set",
+        "paromanu_jog_nao" | "পরমাণু_যোগ_নাও" => "atomic_fetch_add",
+        "paromanu_biyog_nao" | "পরমাণু_বিয়োগ_নাও" => {
+            "atomic_fetch_sub"
+        }
+        "paromanu_mil_bodol" | "পরমাণু_মিল_বদল" => {
+            "atomic_compare_exchange"
+        }
+        "paromanu_odal_bodol" | "পরমাণু_অদল_বদল" => "atomic_swap_value",
+        "paromanu_mukto" | "পরমাণু_মুক্ত" => "atomic_free",
+        "channel_notun" | "চ্যানেল_নতুন" => "channel_new",
+        "channel_shuru" | "চ্যানেল_শুরু" => "channel_init",
+        "channel_pathao" | "চ্যানেল_পাঠাও" => "channel_send",
+        "channel_nao" | "চ্যানেল_নাও" => "channel_recv",
+        "channel_bondho" | "চ্যানেল_বন্ধ" => "channel_close",
+        "channel_mukto" | "চ্যানেল_মুক্ত" => "channel_free",
+        // iterators (std/vec.prr)
+        "porisor_shuru" | "পরিসর_শুরু" => "range_iter",
+        "vektor_punorabritti_shuru" | "ভেক্টর_পুনরাবৃত্তি_শুরু" => {
+            "vec_iter"
+        }
+        "punorabritti_rupantor" | "পুনরাবৃত্তি_রূপান্তর" => {
+            "iter_map"
+        }
+        "punorabritti_chhakni" | "পুনরাবৃত্তি_ছাঁকনি" => {
+            "iter_filter"
+        }
+        "punorabritti_bhaj" | "পুনরাবৃত্তি_ভাঁজ" => "iter_fold",
+        "punorabritti_gonona" | "পুনরাবৃত্তি_গণনা" => "iter_count",
+        "punorabritti_songroho" | "পুনরাবৃত্তি_সংগ্রহ" => {
+            "iter_collect"
+        }
+        // process (std/process.prr)
+        "prokriya_chalao" | "প্রক্রিয়া_চালাও" => "process_run",
+        "prokriya_input_chalao" | "প্রক্রিয়া_ইনপুট_চালাও" => {
+            "process_run_input"
+        }
+        "prokriya_obostha" | "প্রক্রিয়া_অবস্থা" => {
+            "process_status"
+        }
+        "prokriya_shuru" | "প্রক্রিয়া_শুরু" => "process_spawn",
+        "prokriya_dhore_shuru" | "প্রক্রিয়া_ধরে_শুরু" => {
+            "process_spawn_capture"
+        }
+        "prokriya_ber_hao" | "প্রক্রিয়া_বের_হও" => "process_exit",
+        "shontan_notun" | "সন্তান_নতুন" => "child_new",
+        "shontan_pid" | "সন্তান_পিড" => "child_pid",
+        "shontan_poro" | "সন্তান_পড়ো" => "child_read",
+        "shontan_opekkha" | "সন্তান_অপেক্ষা" => "child_wait",
+        "shontan_maro" | "সন্তান_মারো" => "child_kill",
+        // fs (std/fs.prr)
+        "failtottho_notun" | "ফাইলতথ্য_নতুন" => "file_info_new",
+        "fail_tottho" | "ফাইল_তথ্য" => "file_info",
+        "failtottho_nijlekha" | "ফাইলতথ্য_নিজলেখা" => {
+            "file_info_string"
+        }
+        "failtottho_fail_ki" | "ফাইলতথ্য_ফাইল_কি" => {
+            "file_info_is_file"
+        }
+        "failtottho_dir_ki" | "ফাইলতথ্য_ডির_কি" => "file_info_is_dir",
+        "failtottho_link_ki" | "ফাইলতথ্য_লিংক_কি" => {
+            "file_info_is_link"
+        }
+        "failtottho_akar" | "ফাইলতথ্য_আকার" => "file_info_size",
+        "failtottho_inode" | "ফাইলতথ্য_ইনোড" => "file_info_ino",
+        "failtottho_jontro" | "ফাইলতথ্য_যন্ত্র" => "file_info_dev",
+        "failtottho_bodolsomoy" | "ফাইলতথ্য_বদলসময়" => {
+            "file_info_mtime"
+        }
+        "failtottho_probeshsomoy" | "ফাইলতথ্য_প্রবেশসময়" => {
+            "file_info_atime"
+        }
+        "failtottho_obosthabodolsomoy" | "ফাইলতথ্য_অবস্থাবদলসময়" => {
+            "file_info_ctime"
+        }
+        "stat_bodolsomoy" | "স্ট্যাট_বদলসময়" => "stat_mtime",
+        "stat_probeshsomoy" | "স্ট্যাট_প্রবেশসময়" => {
+            "stat_atime"
+        }
+        "stat_obosthabodolsomoy" | "স্ট্যাট_অবস্থাবদলসময়" => {
+            "stat_ctime"
+        }
+        "poth_dir_ki" | "পথ_ডির_কি" => "path_is_dir",
+        "poth_fail_ki" | "পথ_ফাইল_কি" => "path_is_file",
+        "poth_link_ki" | "পথ_লিংক_কি" => "path_is_link",
+        "dir_talika" | "ডির_তালিকা" => "dir_list",
+        "dir_talika_nijlekha" | "ডির_তালিকা_নিজলেখা" => {
+            "dir_list_string"
+        }
+        "dirpathok_notun" | "ডিরপাঠক_নতুন" => "dir_reader_new",
+        "dir_kholo" | "ডির_খোলো" => "dir_open",
+        "dir_poroborti" | "ডির_পরবর্তী" => "dir_next",
+        "dir_inode" | "ডির_ইনোড" => "dir_entry_ino",
+        "dir_bondho" | "ডির_বন্ধ" => "dir_close",
+        "dir_banao" | "ডির_বানাও" => "mkdir",
+        "dir_muchho" | "ডির_মুছো" => "rmdir",
+        "bortoman_dir" | "বর্তমান_ডির" => "cwd",
+        "failpathok_notun" | "ফাইলপাঠক_নতুন" => "file_reader_new",
+        "failpathok_kholo" | "ফাইলপাঠক_খোলো" => "file_reader_open",
+        "failpathok_poro" | "ফাইলপাঠক_পড়ো" => "file_reader_read",
+        "failmanchitro_notun" | "ফাইলমানচিত্র_নতুন" => {
+            "file_map_new"
+        }
+        "failmanchitro_kholo" | "ফাইলমানচিত্র_খোলো" => {
+            "file_map_open"
+        }
+        "failmanchitro_bait" | "ফাইলমানচিত্র_বাইট" => {
+            "file_map_byte"
+        }
+        "failmanchitro_nokol" | "ফাইলমানচিত্র_নকল" => "file_map_copy",
+        "juktisomuho_gona" | "যুক্তিসমূহ_গণনা" => "args_count",
+        "jukti_doirgho" | "যুক্তি_দৈর্ঘ্য" => "arg_len",
+        "jukti_nokol" | "যুক্তি_নকল" => "arg_copy",
+        "jukti_mil" | "যুক্তি_মিল" => "arg_eq",
+        "juktisomuho_sob" | "যুক্তিসমূহ_সব" => "args_all",
+        "signal_upekkha" | "সিগন্যাল_উপেক্ষা" => "signal_ignore",
+        "signal_sadharon" | "সিগন্যাল_সাধারণ" => "signal_default",
+        "sigpipe_upekkha" | "সিগপাইপ_উপেক্ষা" => "sigpipe_ignore",
+        // websocket (std/websocket.prr)
+        "websocket_grohon_chabi" | "ওয়েবসকেট_গ্রহণ_চাবি" => {
+            "ws_accept_key"
+        }
+        "websocket_frame_banao" | "ওয়েবসকেট_ফ্রেম_বানাও" => {
+            "ws_encode_frame"
+        }
+        "websocket_klayent_notun" | "ওয়েবসকেট_ক্লায়েন্ট_নতুন" => {
+            "ws_client_new"
+        }
+        "websocket_jog_ache" | "ওয়েবসকেট_যোগ_আছে" => {
+            "ws_is_connected"
+        }
+        "websocket_lekha_pathao" | "ওয়েবসকেট_লেখা_পাঠাও" => {
+            "ws_send_text"
+        }
+        "websocket_barta_nao" | "ওয়েবসকেট_বার্তা_নাও" => {
+            "ws_recv_message"
+        }
+        "websocket_barta_doirgho" | "ওয়েবসকেট_বার্তা_দৈর্ঘ্য" => {
+            "ws_recv_len"
+        }
+        "websocket_bondho" | "ওয়েবসকেট_বন্ধ" => "ws_close",
+        "websocket_code_diye_bondho" | "ওয়েবসকেট_কোড_দিয়ে_বন্ধ" => {
+            "ws_close_with"
+        }
+        "websocket_pathano_shuru" | "ওয়েবসকেট_পাঠানো_শুরু" => {
+            "ws_send_begin"
+        }
+        "websocket_pathano_bait" | "ওয়েবসকেট_পাঠানো_বাইট" => {
+            "ws_send_push"
+        }
+        "websocket_ping_pathao" | "ওয়েবসকেট_পিং_পাঠাও" => {
+            "ws_send_ping"
+        }
+        "websocket_poth_boshao" | "ওয়েবসকেট_পথ_বসাও" => {
+            "ws_set_path"
+        }
+        "websocket_header_jog" | "ওয়েবসকেট_হেডার_যোগ" => {
+            "ws_add_header"
+        }
+        "websocket_subprotocol_boshao" | "ওয়েবসকেট_সাবপ্রোটোকল_বসাও" => {
+            "ws_set_subprotocol"
+        }
+        "websocket_shomoy_shima_ms_boshao" | "ওয়েবসকেট_সময়সীমা_মিলি_বসাও" => {
+            "ws_set_timeout_ms"
+        }
+        "websocket_jog" | "ওয়েবসকেট_যোগ" => "ws_connect",
+        "websocket_jog_ca" | "ওয়েবসকেট_যোগ_সিএ" => "ws_connect_ca",
+        "websocket_abar_jog" | "ওয়েবসকেট_আবার_যোগ" => {
+            "ws_reconnect"
+        }
+        "websocket_shesh_bondho_code" | "ওয়েবসকেট_শেষ_বন্ধ_কোড" => {
+            "ws_last_close_code"
+        }
         _ => return None,
     })
 }
@@ -646,6 +1066,6 @@ mod tests {
         assert!(is_diagnostic_std("http_get"));
         assert!(!is_diagnostic_std("file_write"));
         assert!(!is_diagnostic_std("arg"));
-        assert!(is_diagnostic_std("arg_len"));
+        assert!(!is_diagnostic_std("arg_len"));
     }
 }

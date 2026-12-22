@@ -22,6 +22,8 @@ pub mod modules;
 pub mod parser;
 pub mod ssa;
 pub mod stdmodel;
+pub mod stdrt;
+pub mod unicode_data;
 
 fn check_program(prog: ast::Program) -> Result<ast::Program, Vec<lexer::Diag>> {
     let errors = check::check(&prog);

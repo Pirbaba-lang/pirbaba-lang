@@ -1584,6 +1584,33 @@ pub fn clear_macro_defs() {
     MACRO_DEFS.with(|d| d.borrow_mut().clear());
 }
 
+/// Snapshot macro definitions so a worker thread (the interpreter
+/// runs on a large-stack thread) can expand the same macros.
+pub fn macro_defs_snapshot() -> std::collections::HashMap<String, Vec<Token>> {
+    MACRO_DEFS.with(|d| d.borrow().clone())
+}
+
+/// Install a macro-definition snapshot on this thread.
+pub fn install_macro_defs(defs: std::collections::HashMap<String, Vec<Token>>) {
+    MACRO_DEFS.with(|d| *d.borrow_mut() = defs);
+}
+
+/// Parse a macro invocation body as a single expression
+/// (`panic!(7)`); empty body is `0` (`panic!()`).
+pub fn parse_macro_expr(tokens: &[Token]) -> Option<Expr> {
+    if tokens.is_empty() {
+        return Some(Expr::Int(0));
+    }
+    let mut toks = tokens.to_vec();
+    toks.push(Token {
+        tok: Tok::Eof,
+        raw: String::new(),
+        line: 0,
+        col: 0,
+    });
+    Parser::new(toks).parse_expr().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
