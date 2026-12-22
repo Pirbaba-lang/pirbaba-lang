@@ -8485,13 +8485,9 @@ mod tests {
         // claims: SSA-native must match the interpreter.
         let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/cases");
         // trait_en stays SSA-ineligible (method on i64
-        // receiver) and falls back to the C backend.
-        for name in [
-            "loop_rotate",
-            "composite_more",
-            "generics_en",
-            "struct_return_en",
-        ] {
+        // receiver) and falls back to the C backend;
+        // struct_return_en is outside the IR subset (dyn/FFI).
+        for name in ["loop_rotate", "composite_more", "generics_en"] {
             let src = std::fs::read_to_string(cases.join(format!("{name}.prr")))
                 .expect("suite case file");
             assert_differential(name, &src);
