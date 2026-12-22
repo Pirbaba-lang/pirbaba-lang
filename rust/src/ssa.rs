@@ -469,7 +469,7 @@ impl SKind {
                 "+" | "-" | "*" => {
                     !(matches!(lhs, SOp::Const(0)) || matches!(rhs, SOp::Const(0))) || *op == "*"
                 }
-                "/" | "%" => true,
+                "/" | "%" => !matches!(rhs, SOp::Const(d) if *d != 0 && *d != -1),
                 "<<" | ">>" => !matches!(rhs, SOp::Const(c) if (0..64).contains(c)),
                 _ => false,
             },
@@ -3300,9 +3300,9 @@ fn eval_binary(op: &str, a: i64, b: i64) -> Option<i64> {
         "<=" => (a <= b) as i64,
         ">" => (a > b) as i64,
         ">=" => (a >= b) as i64,
-        "w+" => a.wrapping_add(b),
-        "w-" => a.wrapping_sub(b),
-        "w*" => a.wrapping_mul(b),
+        "w+" | "s+" => a.wrapping_add(b),
+        "w-" | "s-" => a.wrapping_sub(b),
+        "w*" | "s*" => a.wrapping_mul(b),
         "mulhi" => ((a as i128 * b as i128) >> 64) as i64,
         "lshr" => {
             if !(0..64).contains(&b) {
@@ -3323,7 +3323,7 @@ fn simplify_binary(op: &str, lhs: SOp, rhs: SOp) -> Option<SOp> {
     let is_const = |op: SOp, v: i64| op == SOp::Const(v);
     // Identities that cannot trap and do not change the value.
     match op {
-        "+" | "w+" => {
+        "+" | "w+" | "s+" => {
             if is_const(rhs, 0) {
                 return Some(lhs);
             }
@@ -3331,7 +3331,7 @@ fn simplify_binary(op: &str, lhs: SOp, rhs: SOp) -> Option<SOp> {
                 return Some(rhs);
             }
         }
-        "-" | "w-" => {
+        "-" | "w-" | "s-" => {
             if is_const(rhs, 0) {
                 return Some(lhs);
             }
@@ -3339,7 +3339,7 @@ fn simplify_binary(op: &str, lhs: SOp, rhs: SOp) -> Option<SOp> {
                 return Some(SOp::Const(0));
             }
         }
-        "*" | "w*" => {
+        "*" | "w*" | "s*" => {
             if is_const(rhs, 1) {
                 return Some(lhs);
             }
@@ -3661,7 +3661,7 @@ fn gvn(f: &mut SFunction) -> bool {
         match kind {
             SKind::Binary { op, lhs, rhs } => {
                 let (a, b) =
-                    if matches!(*op, "+" | "*" | "&" | "|" | "^" | "==" | "!=" | "w+" | "w*")
+                    if matches!(*op, "+" | "*" | "&" | "|" | "^" | "==" | "!=" | "w+" | "w*" | "s+" | "s*")
                         && format!("{lhs:?}") > format!("{rhs:?}")
                     {
                         (rhs, lhs)
@@ -4989,29 +4989,29 @@ fn elide_checked_overflow(f: &mut SFunction) -> bool {
                         let a = op_bound(*lhs, block.id, &bounds);
                         let b = op_bound(*rhs, block.id, &bounds);
                         match *op {
-                            "+" | "w+" => {
+                            "+" | "w+" | "s+" => {
                                 let r = (a.0 + b.0, a.1 + b.1);
-                                if *op == "+" || (r.0 >= LO && r.1 <= HI) {
+                                if matches!(*op, "+" | "s+") || (r.0 >= LO && r.1 <= HI) {
                                     Some((r.0.max(LO), r.1.min(HI)))
                                 } else {
                                     None
                                 }
                             }
-                            "-" | "w-" => {
+                            "-" | "w-" | "s-" => {
                                 let r = (a.0 - b.1, a.1 - b.0);
-                                if *op == "-" || (r.0 >= LO && r.1 <= HI) {
+                                if matches!(*op, "-" | "s-") || (r.0 >= LO && r.1 <= HI) {
                                     Some((r.0.max(LO), r.1.min(HI)))
                                 } else {
                                     None
                                 }
                             }
-                            "*" | "w*" => {
+                            "*" | "w*" | "s*" => {
                                 let ps = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
                                 let r = (
                                     *ps.iter().min().unwrap_or(&LO),
                                     *ps.iter().max().unwrap_or(&HI),
                                 );
-                                if *op == "*" || (r.0 >= LO && r.1 <= HI) {
+                                if matches!(*op, "*" | "s*") || (r.0 >= LO && r.1 <= HI) {
                                     Some((r.0.max(LO), r.1.min(HI)))
                                 } else {
                                     None
@@ -5076,17 +5076,21 @@ fn elide_checked_overflow(f: &mut SFunction) -> bool {
                     if matches!(*op, "+" | "-" | "*")
                         && proven_no_overflow(op, *lhs, *rhs, bid) =>
                 {
+                    // `s+`/`s-`/`s*`: proven-safe forms,
+                    // distinct from wrapping-builtin `w+`
+                    // so later analyses may trust the range
+                    // (e.g. non-negativity of a counter).
                     *op = match *op {
-                        "+" => "w+",
-                        "-" => "w-",
-                        _ => "w*",
+                        "+" => "s+",
+                        "-" => "s-",
+                        _ => "s*",
                     };
                     changed = true;
                 }
                 SKind::Unary { op, arg } if *op == "-" => {
                     let a = op_bound(*arg, bid, &bounds);
                     if a.0 > LO {
-                        *op = "w-";
+                        *op = "s-";
                         changed = true;
                     }
                 }
@@ -5525,7 +5529,8 @@ fn allocate(f: &SFunction) -> Allocation {
                     SKind::Binary { op, lhs, .. }
                         if matches!(
                             *op,
-                            "+" | "-" | "*" | "&" | "|" | "^" | "w+" | "w-" | "w*"
+                            "+" | "-" | "*" | "&" | "|" | "^" | "w+" | "w-" | "w*" | "s+"
+                            | "s-" | "s*"
                         ) =>
                     {
                         // Two-address hint handled via preferred
@@ -6265,9 +6270,9 @@ impl<'a> Codegen<'a> {
         // alias either. This is the recursion-argument shape
         // (`lea -1(%rbx), %rdi; call`) once overflow elision
         // has proven the subtraction wrapping.
-        if matches!(op, "w+" | "w-") {
+        if matches!(op, "w+" | "w-" | "s+" | "s-") {
             if let SOp::Const(c) = rhs {
-                let disp = if op == "w+" {
+                let disp = if matches!(op, "w+" | "s+") {
                     c
                 } else {
                     c.checked_neg().unwrap_or(i64::MIN)
@@ -6291,7 +6296,7 @@ impl<'a> Codegen<'a> {
                     }
                 }
             }
-            if op == "w+" {
+            if matches!(op, "w+" | "s+") {
                 if let (SOp::Val(a), SOp::Val(b)) = (lhs, rhs) {
                     if let (Loc::Reg(ra), Loc::Reg(rb), Loc::Reg(d)) =
                         (self.loc_of(a), self.loc_of(b), &dest_loc)
@@ -6305,9 +6310,9 @@ impl<'a> Codegen<'a> {
         }
         self.load_op(lhs, work);
         let asm_op = match op {
-            "+" | "w+" => "add",
-            "-" | "w-" => "sub",
-            "*" | "w*" => "imul",
+            "+" | "w+" | "s+" => "add",
+            "-" | "w-" | "s-" => "sub",
+            "*" | "w*" | "s*" => "imul",
             "&" => "and",
             "|" => "or",
             "^" => "xor",
@@ -6679,7 +6684,7 @@ impl<'a> Codegen<'a> {
                             self.line(&format!("neg %{work}"));
                             self.line("jo .Lpr_trap_overflow");
                         }
-                        "w-" => {
+                        "w-" | "s-" => {
                             self.load_op(*arg, work);
                             self.line(&format!("neg %{work}"));
                         }
@@ -7771,7 +7776,13 @@ fn nonneg_values(f: &SFunction, defs: &HashMap<ValId, (BlockId, usize)>) -> Hash
                             })
                     }
                     SKind::Binary { op, lhs, rhs } => match *op {
-                        "+" | "*" => op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set),
+                        "+" | "*" | "s+" | "s*" => {
+                            op_nonneg(*lhs, &set) && op_nonneg(*rhs, &set)
+                        }
+                        "s-" => {
+                            op_nonneg(*lhs, &set)
+                                && matches!(rhs, SOp::Const(c) if *c <= 0)
+                        }
                         "&" => {
                             matches!(lhs, SOp::Const(c) if *c >= 0)
                                 || matches!(rhs, SOp::Const(c) if *c >= 0)
