@@ -134,7 +134,7 @@ not public surface and stay unknown names.
 ## Measured state 2026-12-22 (std-cli-parity slice)
 
 Suite-port (legacy `tests/cases/*.prr`, build+run exit 42, CI
-51025401254): **158/316**, up from 96/316 at 427444fe. The modelled
+51025401254): **163/316**, up from 96/316 at 427444fe. The modelled
 surface now runs end-to-end in checker + interpreter + IR + C
 codegen: raw memory/allocator/atomics (`stdrt::RawMem` simulated
 arena in the interpreters, real pointers in C), threads/mutex/
