@@ -2684,7 +2684,11 @@ fn translate_instr(
                     }
                 }
                 _ => {
-                    if *through_ref {
+                    // A non-alias local holding a reference
+                    // (closure capture slot, &mut parameter
+                    // temp) stores through its cell address;
+                    // a computed place stays outside.
+                    if *through_ref && !matches!(place, Operand::Local(_)) {
                         return Err(unsupported(
                             "store-through-reference via a computed pointer",
                         ));
