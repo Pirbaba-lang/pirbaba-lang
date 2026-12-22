@@ -906,87 +906,6 @@ const IR_BUILTINS: &[&str] = &[
     "select4",
 ];
 
-fn type_is_dyn(ty: &Type) -> bool {
-    match ty {
-        Type::Dyn(_) => true,
-        Type::Named(_, args) => args.iter().any(type_is_dyn),
-        Type::Ref(inner, _) | Type::Slice(inner, _) | Type::Array(inner, _) => type_is_dyn(inner),
-        Type::Tuple(elems) => elems.iter().any(type_is_dyn),
-        Type::Fn(params, ret) => params.iter().any(type_is_dyn) || type_is_dyn(ret),
-        Type::Ptr(inner, _) => type_is_dyn(inner),
-        Type::Unit | Type::Unknown => false,
-    }
-}
-
-fn expr_uses_dyn(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call(callee, args) => expr_uses_dyn(callee) || args.iter().any(expr_uses_dyn),
-        Expr::Method(recv, _, args) => expr_uses_dyn(recv) || args.iter().any(expr_uses_dyn),
-        Expr::Field(base, _) | Expr::Unary(_, base) | Expr::Ref(base, _) | Expr::Try(base) => {
-            expr_uses_dyn(base)
-        }
-        Expr::Index(base, index) | Expr::Binary(_, base, index) | Expr::Range(base, index, _) => {
-            expr_uses_dyn(base) || expr_uses_dyn(index)
-        }
-        Expr::StructLit(_, fields) => fields.iter().any(|(_, v)| expr_uses_dyn(v)),
-        Expr::ArrayLit(elems) | Expr::TupleLit(elems) => elems.iter().any(expr_uses_dyn),
-        Expr::ArrayRepeat(value, _) => expr_uses_dyn(value),
-        Expr::If { cond, then, els } => {
-            expr_uses_dyn(cond)
-                || stmts_use_dyn(then)
-                || els.as_deref().map(stmts_use_dyn).unwrap_or(false)
-        }
-        Expr::While { cond, body } => expr_uses_dyn(cond) || stmts_use_dyn(body),
-        Expr::For { iter, body, .. } => expr_uses_dyn(iter) || stmts_use_dyn(body),
-        Expr::Match { scrut, arms } => {
-            expr_uses_dyn(scrut)
-                || arms.iter().any(|(_, guard, body)| {
-                    guard.as_ref().map(expr_uses_dyn).unwrap_or(false) || stmts_use_dyn(body)
-                })
-        }
-        Expr::Block(inner) | Expr::Unsafe(inner) => stmts_use_dyn(inner),
-        Expr::Closure { params, ret, body } => {
-            params.iter().any(|p| type_is_dyn(&p.ty)) || type_is_dyn(ret) || stmts_use_dyn(body)
-        }
-        Expr::Cast(ty, inner) => type_is_dyn(ty) || expr_uses_dyn(inner),
-        _ => false,
-    }
-}
-
-fn stmts_use_dyn(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        Stmt::Let {
-            ty,
-            init,
-            else_block,
-            ..
-        } => {
-            ty.as_ref().map(type_is_dyn).unwrap_or(false)
-                || init.as_ref().map(expr_uses_dyn).unwrap_or(false)
-                || else_block.as_deref().map(stmts_use_dyn).unwrap_or(false)
-        }
-        Stmt::Assign { target, value, .. } => expr_uses_dyn(target) || expr_uses_dyn(value),
-        Stmt::Expr(expr) | Stmt::Defer(expr) => expr_uses_dyn(expr),
-        Stmt::Return(value, _) => value.as_ref().map(expr_uses_dyn).unwrap_or(false),
-        Stmt::Block(inner) => stmts_use_dyn(inner),
-        Stmt::Break | Stmt::Continue => false,
-    })
-}
-
-fn prog_uses_dyn(prog: &Program) -> bool {
-    let fn_uses = |f: &FnDecl| {
-        f.params.iter().any(|p| type_is_dyn(&p.ty))
-            || type_is_dyn(&f.ret)
-            || f.body.as_deref().map(stmts_use_dyn).unwrap_or(false)
-    };
-    prog.fns.iter().any(fn_uses)
-        || prog.impls.iter().any(|im| im.methods.iter().any(fn_uses))
-        || prog
-            .structs
-            .iter()
-            .any(|st| st.fields.iter().any(|(_, ty)| type_is_dyn(ty)))
-}
-
 /// Lower a checked program to IR. Unsupported shapes produce
 /// diagnostics, never panics.
 pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
@@ -1068,13 +987,11 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         ..IrModule::default()
     };
 
-    // Dyn dispatch has no IR value/coercion model yet (Phase 3);
-    // diagnose rather than trap at runtime.
-    if prog_uses_dyn(prog) {
-        ctx.error(
-            "dyn dispatch is outside the IR subset (no dyn value/coercion model)".to_string(),
-        );
-    }
+    // Dyn dispatch: a `&dyn Trait` value is the reference cell of
+    // the concrete receiver (no coercion wrapper in the value
+    // model); CallMethod dispatches on the receiver's tagged
+    // struct type, which is exactly the vtable choice. The SSA
+    // backend still rejects `dyn` types and falls back to C.
     for (name, ty, value) in &prog.consts {
         let init_name = format!("const${name}");
         let body = vec![Stmt::Return(Some(value.clone()), 0)];
@@ -1113,10 +1030,18 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
                 );
                 module.functions.push(func);
             }
-            None => ctx.error(format!(
-                "function `{}` has no body (extern/FFI is outside the IR subset)",
-                f.name
-            )),
+            None => {
+                // `decl fn later(...);` forward declaration with a
+                // definition later in the program: the definition
+                // is the function; the decl contributes nothing.
+                // A decl with no definition anywhere is extern/FFI.
+                if !prog.fns.iter().any(|g| g.name == f.name && g.body.is_some()) {
+                    ctx.error(format!(
+                        "function `{}` has no body (extern/FFI is outside the IR subset)",
+                        f.name
+                    ));
+                }
+            }
         }
     }
     for (type_name, method_name, decl) in &method_decls {
@@ -3112,10 +3037,10 @@ impl<'m> Exec<'m> {
                         Ok(IrValue::Bool(match op.as_str() {
                             "==" => ord == 0,
                             "!=" => ord != 0,
-                            "<" => ord < 0,
-                            "<=" => ord <= 0,
-                            ">" => ord > 0,
-                            _ => ord >= 0,
+                            "<" => ord == -1,
+                            "<=" => ord == -1 || ord == 0,
+                            ">" => ord == 1,
+                            _ => ord == 1 || ord == 0,
                         }))
                     }
                     _ => arith(op, &lhs_value, &rhs_value),
@@ -4212,14 +4137,15 @@ impl<'m> Exec<'m> {
             "string_truncate" => {
                 let cell = ir_cell(arg(0));
                 let n = arg(1).as_int();
+                let mut new_len = 0i64;
                 if let IrValue::Str(cur) = &mut *cell.borrow_mut() {
                     if let Ok(len) = usize::try_from(n) {
                         cur.truncate(len);
                     }
+                    new_len = cur.len() as i64;
                 }
-                // i64 result undocumented (new length assumed 0-safe:
-                // corpus-probes carries the distinguishing case).
-                Ok(IrValue::Int(0))
+                // Assembly oracle: returns the new length.
+                Ok(IrValue::Int(new_len))
             }
             "string_char_count" | "str_char_count" => {
                 let bytes = ir_bytes(&arg(0));
@@ -5815,7 +5741,7 @@ fn compare(lhs: &IrValue, rhs: &IrValue) -> i32 {
         } else if a == b {
             0
         } else {
-            1 // NaN unordered: treat as not-equal
+            2 // NaN unordered: only != holds (assembly oracle)
         }
     } else if let (IrValue::Str(a), IrValue::Str(b)) = (&lhs, &rhs) {
         match a.cmp(b) {
@@ -5864,6 +5790,43 @@ mod tests {
             ir_result.trap
         );
         ir_result
+    }
+
+    #[test]
+    fn decl_forward_and_dyn_dispatch_match_oracle() {
+        // decl with a later definition is not FFI; &dyn dispatch
+        // picks the concrete impl (suite stack_args/struct_return).
+        let r = assert_same_behaviour(
+            "decl fn later(x: i64) -> i64; \
+             trait W { fn w(&self, a: i64) -> i64; } \
+             struct C { n: i64 } \
+             impl W for C { fn w(&self, a: i64) -> i64 { return self.n + a; } } \
+             fn via(d: &dyn W) -> i64 { return d.w(1); } \
+             fn main() -> i64 { \
+               let c: C = C { n: 40 }; \
+               let d: &dyn W = &c; \
+               if d.w(1) != 41 { return 1; } \
+               if via(&c) != 41 { return 2; } \
+               return later(42); } \
+             fn later(x: i64) -> i64 { return x; }",
+        );
+        assert_eq!(r.exit_code, 42);
+    }
+
+    #[test]
+    fn nan_comparisons_are_unordered() {
+        let r = assert_same_behaviour(
+            "fn main() -> i64 { \
+               let nan: f64 = 0.0 / 0.0; \
+               if nan == nan { return 1; } \
+               if nan != nan { } else { return 2; } \
+               if nan < 1.0 { return 3; } \
+               if nan <= 1.0 { return 4; } \
+               if nan > 1.0 { return 5; } \
+               if nan >= 1.0 { return 6; } \
+               return 42; }",
+        );
+        assert_eq!(r.exit_code, 42);
     }
 
     /// The behaviour-comparison bar at corpus scale: every corpus

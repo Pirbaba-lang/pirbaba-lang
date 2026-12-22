@@ -1874,7 +1874,7 @@ static int pr_compare(PrValue lhs, PrValue rhs) {
         if (x < y) return -1;
         if (x > y) return 1;
         if (x == y) return 0;
-        return 1; /* NaN unordered: treat as not-equal, as in the IR */
+        return 2; /* NaN unordered: only != holds, as in the IR */
     } else if (a.tag == PR_STR && b.tag == PR_STR) {
         int64_t n = a.u.s.len < b.u.s.len ? a.u.s.len : b.u.s.len;
         int c = n > 0 ? memcmp(a.u.s.data, b.u.s.data, (size_t)n) : 0;
@@ -1903,10 +1903,10 @@ static PrValue pr_binary(int op, PrValue lhs, PrValue rhs) {
         switch (op) {
             case PR_OP_EQ: return pr_bool(ord == 0);
             case PR_OP_NE: return pr_bool(ord != 0);
-            case PR_OP_LT: return pr_bool(ord < 0);
-            case PR_OP_LE: return pr_bool(ord <= 0);
-            case PR_OP_GT: return pr_bool(ord > 0);
-            default: return pr_bool(ord >= 0);
+            case PR_OP_LT: return pr_bool(ord == -1);
+            case PR_OP_LE: return pr_bool(ord == -1 || ord == 0);
+            case PR_OP_GT: return pr_bool(ord == 1);
+            default: return pr_bool(ord == 1 || ord == 0);
         }
     }
     if (a.tag == PR_BOOL && b.tag == PR_BOOL) {
@@ -3569,10 +3569,13 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             }
             return pr_none();
         case PR_B_STRING_TRUNCATE:
-            if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_STR &&
-                y >= 0 && y < a0.u.ref->v.u.s.len) {
-                a0.u.ref->v.u.s.len = y;
-                a0.u.ref->v.u.s.data[y] = '\0';
+            if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_STR) {
+                if (y >= 0 && y < a0.u.ref->v.u.s.len) {
+                    a0.u.ref->v.u.s.len = y;
+                    a0.u.ref->v.u.s.data[y] = '\0';
+                }
+                /* Assembly oracle: returns the new length. */
+                return pr_int(a0.u.ref->v.u.s.len);
             }
             return pr_int(0);
         case PR_B_STRING_CHAR_COUNT: case PR_B_STR_CHAR_COUNT: {

@@ -11120,7 +11120,7 @@ pr_rt_string_pop_byte:
     pop %rbx
     ret
 
-# pr_rt_string_truncate(rdi=cell, rsi=n) -> rax=0
+# pr_rt_string_truncate(rdi=cell, rsi=n) -> rax=new length
 pr_rt_string_truncate:
     push %rbx
     mov %rsi, %rbx
@@ -11129,10 +11129,14 @@ pr_rt_string_truncate:
     test %rax, %rax
     je 1f
     test %rbx, %rbx
-    js 1f
+    js 2f
     cmp 8(%rax), %rbx
-    jae 1f
+    jae 2f
     mov %rbx, 8(%rax)
+2:
+    mov 8(%rax), %rax
+    pop %rbx
+    ret
 1:
     xor %rax, %rax
     pop %rbx

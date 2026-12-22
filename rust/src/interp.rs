@@ -1142,10 +1142,10 @@ impl<'a> Interp<'a> {
                         Ok(Value::Bool(match op.as_str() {
                             "==" => ord == 0,
                             "!=" => ord != 0,
-                            "<" => ord < 0,
-                            "<=" => ord <= 0,
-                            ">" => ord > 0,
-                            _ => ord >= 0,
+                            "<" => ord == -1,
+                            "<=" => ord == -1 || ord == 0,
+                            ">" => ord == 1,
+                            _ => ord == 1 || ord == 0,
                         }))
                     }
                     _ => self.arith(op, &lv, &rv),
@@ -2714,14 +2714,15 @@ impl<'a> Interp<'a> {
             "string_truncate" => {
                 let cell = self.arg_cell(&args[0])?;
                 let n = self.eval(&args[1])?.as_int();
+                let mut new_len = 0i64;
                 if let Value::Str(cur) = &mut *cell.borrow_mut() {
                     if let Ok(len) = usize::try_from(n) {
                         cur.truncate(len);
                     }
+                    new_len = cur.len() as i64;
                 }
-                // i64 result undocumented (new length assumed 0-safe:
-                // corpus-probes carries the distinguishing case).
-                Ok(Value::Int(0))
+                // Assembly oracle: returns the new length.
+                Ok(Value::Int(new_len))
             }
             "string_char_count" | "str_char_count" => {
                 let bytes = bytes_of(&self.eval(&args[0])?);
@@ -4528,7 +4529,7 @@ fn compare(l: &Value, r: &Value) -> i32 {
         } else if a == b {
             0
         } else {
-            1 // NaN unordered: treat as not-equal
+            2 // NaN unordered: only != holds (assembly oracle)
         }
     } else if let (Value::Str(a), Value::Str(b)) = (&l, &r) {
         match a.cmp(b) {
