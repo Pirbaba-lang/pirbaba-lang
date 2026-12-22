@@ -3,8 +3,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-sh scripts/build-seed.sh "$TMP/pirbabac"
 pass=0; fail=0
+# g-slot registry: no unregistered/overlapping compiler state slots
+# (SY1/C8 class; docs/G_SLOTS.md). Cheap, fail before building.
+if sh tests/g_slots.sh --self-test; then pass=$((pass+1)); echo "ok g-slot registry"
+else fail=$((fail+1)); echo "FAIL g-slot registry"; fi
+sh scripts/build-seed.sh "$TMP/pirbabac"
 for f in examples/*.prr tests/cases/*.prr; do
   case "$f" in tests/cases/ffi_*|tests/cases/dl_*) continue;; esac
   if "$TMP/pirbabac" "$f" "$TMP/out.s" && as "$TMP/out.s" -o "$TMP/out.o" && ld "$TMP/out.o" -o "$TMP/out"; then
