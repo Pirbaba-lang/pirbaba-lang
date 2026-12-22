@@ -1186,7 +1186,9 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         }
     }
     module.methods = ctx.info.methods.clone();
-    module.methods.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    module
+        .methods
+        .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     module.functions.append(&mut ctx.closures);
 
     if ctx.errors.is_empty() {
