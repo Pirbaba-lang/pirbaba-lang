@@ -298,11 +298,16 @@ pub fn run_with_step_limit(prog: &Program, max_steps: u64) -> RunResult {
     // Deep Pirbaba recursion (suite thread_local recurses 3000)
     // needs more host stack than a test thread's default; run on
     // a large-stack scoped thread. Virtual reservation only.
+    // Macro definitions are thread-local in the parser; carry a
+    // snapshot into the worker thread.
+    let macro_defs = crate::parser::macro_defs_snapshot();
     std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(512 * 1024 * 1024)
-            .spawn_scoped(scope, move || run_inner(prog, max_steps))
-        {
+            .spawn_scoped(scope, move || {
+                crate::parser::install_macro_defs(macro_defs);
+                run_inner(prog, max_steps)
+            }) {
             Ok(handle) => handle.join().unwrap_or_else(|_| RunResult {
                 exit_code: 101,
                 stdout: String::new(),

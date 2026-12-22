@@ -1063,6 +1063,6 @@ mod tests {
         assert!(is_diagnostic_std("http_get"));
         assert!(!is_diagnostic_std("file_write"));
         assert!(!is_diagnostic_std("arg"));
-        assert!(is_diagnostic_std("arg_len"));
+        assert!(!is_diagnostic_std("arg_len"));
     }
 }

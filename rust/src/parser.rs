@@ -1584,6 +1584,17 @@ pub fn clear_macro_defs() {
     MACRO_DEFS.with(|d| d.borrow_mut().clear());
 }
 
+/// Snapshot macro definitions so a worker thread (the interpreter
+/// runs on a large-stack thread) can expand the same macros.
+pub fn macro_defs_snapshot() -> std::collections::HashMap<String, Vec<Token>> {
+    MACRO_DEFS.with(|d| d.borrow().clone())
+}
+
+/// Install a macro-definition snapshot on this thread.
+pub fn install_macro_defs(defs: std::collections::HashMap<String, Vec<Token>>) {
+    MACRO_DEFS.with(|d| *d.borrow_mut() = defs);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
