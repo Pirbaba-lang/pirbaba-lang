@@ -7,7 +7,7 @@ BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 LEGACY=${2:-}
 DIR=$(cd "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-now_ms() { date +%s%3N; }
+now_ms() { python3 -c "import time; print(int(time.time()*1000))"; }
 median5() { # median5 <label> <cmd...>
   label=$1; shift
   times=""
@@ -26,7 +26,7 @@ cc -O2 -o "$TMP/loop_c" "$DIR/loop.c" || { echo "cc FAILED"; exit 1; }
 median5 "runtime pirbaba-rust" "$TMP/loop_rust"
 median5 "runtime c-gcc-O2    " "$TMP/loop_c"
 if [ -n "$LEGACY" ]; then
-  if "$LEGACY" build "$DIR/loop.prr" -o "$TMP/loop_legacy" 2>"$TMP/err.txt" || "$LEGACY" "$DIR/loop.prr" "$TMP/loop_legacy" 2>>"$TMP/err.txt"; then
+  if "$LEGACY" build "$DIR/loop.prr" "$TMP/loop_legacy" --no-cache >"$TMP/err.txt" 2>&1 && [ -x "$TMP/loop_legacy" ]; then
     median5 "runtime pirbaba-asm " "$TMP/loop_legacy"
   else echo "runtime pirbaba-asm  build failed (see oracle limits)"; fi
 fi
@@ -49,5 +49,5 @@ if command -v go >/dev/null 2>&1; then
   median5 "runtime go                         " "$TMP/loop_go"
 else echo "compile go: go toolchain absent, unmeasured"; fi
 if [ -n "$LEGACY" ]; then
-  median5 "compile pirbaba-asm                " "$LEGACY" build "$DIR/loop.prr" -o "$TMP/loop_legacy2"
+  median5 "compile pirbaba-asm (--no-cache)   " "$LEGACY" build "$DIR/loop.prr" "$TMP/loop_legacy2" --no-cache
 fi
