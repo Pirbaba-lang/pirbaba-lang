@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! pirbaba CLI (Rust product compiler): build / check / run /
 //! run-ir / ast / ir / compare / cert-verify / fuzz / parse-fuzz /
 //! version / help. Command words are trilingual (English /
