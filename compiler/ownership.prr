@@ -1410,11 +1410,19 @@ unsafe fn add_var(g: i64, off: i64, ln: i64) -> i64 {
   if load64(g, 29) != 0 { store64(load64(g, 38), i, 0); }
   if load64(g, 12) >= 6 { store64(g, 47, 1); }
   if lang_loop_borrow_has(g, off, ln) == 1 { store64(g, 47, 1); }
+  // CL48: any borrowed var pre-demoted to its shadow slot, not just
+  // loop-borrowed. Borrow creation syncs reg->slot then demotes at
+  // compile time; if the borrow sits in a conditional branch the
+  // sync may not run, yet later accesses already read the slot
+  // (uninitialized) -- segfault when the var holds a pointer.
+  if fborrow_has(g, off, ln) == 1 { store64(g, 47, 1); }
   if load64(g, 12) < 6 {
     if lang_loop_borrow_has(g, off, ln) == 0 {
+    if fborrow_has(g, off, ln) == 0 {
       store64(load64(g, 9), i * 5 + 4, load64(g, 12));
       store64(g, 12, load64(g, 12) + 1);
       if load64(g, 12) > load64(g, 16) { store64(g, 16, load64(g, 12)); }
+    }
     }
   }
   store64(g, 7, i + 1);

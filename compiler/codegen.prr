@@ -8154,6 +8154,25 @@ unsafe fn parse_stmt(g: i64) -> i64 {
         emit_slot(g, base + arrlen - 1 - i);
         ec(g, 10);
         i = i + 1;
+        // REF-3: repeat literal [v; N] (documented, was rejected).
+        // Count must be the annotated length; fill rest from slot 0.
+        if i == 1 {
+          if accept_c(g, 59) == 1 {
+            parse_expr(g, 0 - 2);
+            if load64(g, 79) != arrlen { die_kind(g, 1); }
+            if load64(g, 80) != arrlen { die_kind(g, 1); }
+            let mut j: i64 = 1;
+            while j < arrlen {
+              es(g, str_ptr(" mov "));
+              emit_slot(g, base + arrlen - 1);
+              es(g, str_ptr(",%rcx\n mov %rcx,"));
+              emit_slot(g, base + arrlen - 1 - j);
+              ec(g, 10);
+              j = j + 1;
+            }
+            i = arrlen;
+          }
+        }
         let cm: i64 = accept_c(g, 44);
       }
       if load64(g, 120) != ivgen { ef = 0; }

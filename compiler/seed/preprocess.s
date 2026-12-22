@@ -4866,7 +4866,6 @@ addvar: # rax ptr rdx len, globals new_type/new_mut/new_arrlen -> rax slot
     # f64 vars take xmm8-15 (slot 5000-5007) unless borrowed/method
     # receiver name was pre-scanned (needs a memory home) or pool full.
     cmpq $28,new_type(%rip); jne 14f
-    cmpq $0,fborrow_overflow(%rip); jne 11f
     mov (%rsi),%rax; mov 8(%rsi),%rdx; push %rsi; call fborrow_has; pop %rsi
     test %rax,%rax; jnz 11f
     mov (%rsi),%rax; mov 8(%rsi),%rdx; push %rsi; call lang_lb_has; pop %rsi
@@ -4880,12 +4879,22 @@ addvar: # rax ptr rdx len, globals new_type/new_mut/new_arrlen -> rax slot
     cmpq $0,inline_param_pending(%rip); je 141f
     movq $0,inline_param_pending(%rip)
     cmpq $4,new_type(%rip); je 142f; cmpq $5,new_type(%rip); je 142f
-    cmpq $11,new_type(%rip); je 142f; cmpq $12,new_type(%rip); jne 141f
+    cmpq $11,new_type(%rip); je 142f; cmpq $12,new_type(%rip); je 142f
+    # CL48: inline scalar param too (inline body contains no borrow
+    # of it; caller fborrow list names a different var)
+    cmpq $1,new_type(%rip); je 142f; cmpq $2,new_type(%rip); jne 141f
 142: jmp 10f
 141:
     # loop-borrowed vars pre-demoted to shadow slot
     mov (%rsi),%rax; mov 8(%rsi),%rdx; push %rsi; call lang_lb_has; pop %rsi
     test %rax,%rax; jnz 11f
+    # CL48: borrowed scalar var pre-demoted (conditional-borrow
+    # reg->slot sync may not run, later accesses read the shadow slot)
+    cmpq $1,new_type(%rip); je 143f; cmpq $2,new_type(%rip); jne 144f
+143: cmpq $0,fborrow_overflow(%rip); jne 11f
+    mov (%rsi),%rax; mov 8(%rsi),%rdx; push %rsi; call fborrow_has; pop %rsi
+    test %rax,%rax; jnz 11f
+144:
     # scalar vars take a free register (1-4) even after arrays/structs
     # pushed nextslot past 4; stack allocation is unaffected.
     cmpq $3,new_type(%rip); je 11f

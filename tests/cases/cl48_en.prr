@@ -1,0 +1,37 @@
+// CL48 (EN): conditional borrow of a register-allocated local.
+// Borrow creation syncs reg->slot then demotes at compile time; if
+// the branch is not taken the sync never runs, yet later accesses
+// read the shadow slot. Borrowed vars must be pre-demoted.
+// Exit 42 = all checks pass.
+fn bump(tp: &mut i64) -> i64 { *tp = *tp + 1; return 0; }
+fn read(tp: &i64) -> i64 { return *tp; }
+fn section(kind: i64) -> i64 {
+  let mut tp: i64 = 42;
+  if kind == 1 { let r: i64 = bump(&mut tp); }
+  return tp;
+}
+fn section_shared(kind: i64) -> i64 {
+  let mut tp: i64 = 42;
+  if kind == 1 { let r: i64 = read(&tp); }
+  return tp;
+}
+fn section_else(kind: i64) -> i64 {
+  let mut tp: i64 = 40;
+  if kind == 1 { tp = tp + 1; } else { let r: i64 = bump(&mut tp); }
+  return tp;
+}
+fn param_borrow(mut tp: i64, kind: i64) -> i64 {
+  if kind == 1 { let r: i64 = bump(&mut tp); }
+  return tp;
+}
+fn main() -> i64 {
+  if section(0) != 42 { return 1; }
+  if section(1) != 43 { return 2; }
+  if section_shared(0) != 42 { return 3; }
+  if section_shared(1) != 42 { return 4; }
+  if section_else(1) != 41 { return 5; }
+  if section_else(0) != 41 { return 6; }
+  if param_borrow(42, 0) != 42 { return 7; }
+  if param_borrow(42, 1) != 43 { return 8; }
+  return 42;
+}

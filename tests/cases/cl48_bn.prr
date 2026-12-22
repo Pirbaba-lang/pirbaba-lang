@@ -1,0 +1,18 @@
+// CL48 (BN): conditional borrow of a register-allocated local.
+কাজ bump(tp: &বদলানো সংখ্যা) -> সংখ্যা { *tp = *tp + ১; ফেরত ০; }
+কাজ section(kind: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো tp: সংখ্যা = ৪২;
+  যদি kind == ১ { ধরো r: সংখ্যা = bump(&বদলানো tp); }
+  ফেরত tp;
+}
+কাজ param_borrow(বদলানো tp: সংখ্যা, kind: সংখ্যা) -> সংখ্যা {
+  যদি kind == ১ { ধরো r: সংখ্যা = bump(&বদলানো tp); }
+  ফেরত tp;
+}
+কাজ মূল() -> সংখ্যা {
+  যদি section(০) != ৪২ { ফেরত ১; }
+  যদি section(১) != ৪৩ { ফেরত ২; }
+  যদি param_borrow(৪২, ০) != ৪২ { ফেরত ৩; }
+  যদি param_borrow(৪২, ১) != ৪৩ { ফেরত ৪; }
+  ফেরত ৪২;
+}

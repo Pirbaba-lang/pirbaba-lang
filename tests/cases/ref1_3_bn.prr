@@ -1,0 +1,14 @@
+// REF-1/REF-3 (BN)
+তালিকা Colour { Red, Green, Blue }
+কাজ মূল() -> সংখ্যা {
+  ধরো a: Colour = Colour::Green;
+  ধরো b: Colour = Colour::Blue;
+  ধরো বদলানো total: সংখ্যা = ০;
+  মেলাও a { Colour::Green => { total = ৪০; } _ => { total = ১; } }
+  মেলাও b { Colour::Red => { total = ০; } _ => { total = total + ২; } }
+  যদি total != ৪২ { ফেরত ১; }
+  ধরো বদলানো arr: [সংখ্যা; ৪] = [১০; ৪];
+  arr[৩] = ১২;
+  যদি arr[০] + arr[৩] != ২২ { ফেরত ২; }
+  ফেরত ৪২;
+}

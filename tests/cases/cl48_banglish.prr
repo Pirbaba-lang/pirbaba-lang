@@ -1,0 +1,18 @@
+// CL48 (Banglish): conditional borrow of a register-allocated local.
+kaj bump(tp: &bodlano songkhya) -> songkhya { *tp = *tp + 1; ferot 0; }
+kaj section(kind: songkhya) -> songkhya {
+  dhoro bodlano tp: songkhya = 42;
+  jodi kind == 1 { dhoro r: songkhya = bump(&bodlano tp); }
+  ferot tp;
+}
+kaj param_borrow(bodlano tp: songkhya, kind: songkhya) -> songkhya {
+  jodi kind == 1 { dhoro r: songkhya = bump(&bodlano tp); }
+  ferot tp;
+}
+kaj mul() -> songkhya {
+  jodi section(0) != 42 { ferot 1; }
+  jodi section(1) != 43 { ferot 2; }
+  jodi param_borrow(42, 0) != 42 { ferot 3; }
+  jodi param_borrow(42, 1) != 43 { ferot 4; }
+  ferot 42;
+}

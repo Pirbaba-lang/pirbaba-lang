@@ -257,6 +257,7 @@ decl unsafe fn fdest_to_rax(g: i64) -> i64;
 decl unsafe fn emit_xmm_spill(g: i64) -> i64;
 decl unsafe fn emit_xmm_restore(g: i64) -> i64;
 decl unsafe fn fborrow_scan_range(g: i64, a: i64, b: i64) -> i64;
+decl unsafe fn fborrow_has(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn alloc_f64_var(g: i64, idx: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn fassign_safe(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn peek_f64_xmm_var(g: i64, mode: i64) -> i64;

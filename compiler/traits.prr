@@ -3649,6 +3649,11 @@ unsafe fn parse_fn(g: i64) -> i64 {
     if lang_loop_borrow_has(g, fn_pget(g, fe, fpi, 0), fn_pget(g, fe, fpi, 1)) == 1 {
       var_demote(g, fn_pget(g, fe, fpi, 0), fn_pget(g, fe, fpi, 1));
     }
+    // CL48: borrowed params pre-demoted too (conditional-borrow sync
+    // may not run; later accesses read the shadow slot).
+    if fborrow_has(g, fn_pget(g, fe, fpi, 0), fn_pget(g, fe, fpi, 1)) == 1 {
+      var_demote(g, fn_pget(g, fe, fpi, 0), fn_pget(g, fe, fpi, 1));
+    }
     fpi = fpi + 1;
   }
   store64(g, 414, 0);

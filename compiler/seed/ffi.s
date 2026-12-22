@@ -2502,7 +2502,22 @@ do_let_array: # stack: mut, ptr, len
     push %rbx; mov 8(%rsp),%rax; add let_arrlen(%rip),%rax; sub %rbx,%rax; imul $8,%rax
     push %rax; lea s_minus(%rip),%rsi; call emits; pop %rax; call emitnum
     lea s_rbp_nl(%rip),%rsi; call emits; pop %rbx
-    inc %rbx; mov $44,%rdi; call acceptc; jmp 1b
+    inc %rbx
+    cmp $1,%rbx; jne 4f
+    mov $59,%rdi; call acceptc; test %rax,%rax; jz 4f
+    # REF-3 repeat literal [v; N]: count must equal annotated len
+    push %rbx; call parse_expr; pop %rbx
+    mov expr_lo(%rip),%rax; cmp let_arrlen(%rip),%rax; jne die_type
+    mov expr_hi(%rip),%rax; cmp let_arrlen(%rip),%rax; jne die_type
+5:  cmp let_arrlen(%rip),%rbx; jae 3f
+    push %rbx; lea s_movload(%rip),%rsi; call emits; pop %rbx
+    push %rbx; mov 8(%rsp),%rax; add let_arrlen(%rip),%rax; imul $8,%rax; call emitnum
+    lea s_rbp_rcx(%rip),%rsi; call emits; pop %rbx
+    push %rbx; lea s_movstore_rcx(%rip),%rsi; call emits; pop %rbx
+    push %rbx; mov 8(%rsp),%rax; add let_arrlen(%rip),%rax; sub %rbx,%rax; imul $8,%rax; call emitnum
+    lea s_rbp_nl(%rip),%rsi; call emits; pop %rbx
+    inc %rbx; jmp 5b
+4:  mov $44,%rdi; call acceptc; jmp 1b
 3:  mov $93,%rdi; call expectc
     add $32,%rsp
     mov $59,%rdi; call expectc; ret

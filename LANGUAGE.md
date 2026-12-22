@@ -306,7 +306,11 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  returning a borrow of a local is a compile error.
 - Arrays `[i64; N]`, `1 <= N <= 64`, bounds-checked: constant
  out-of-bounds is a compile error, runtime out-of-bounds traps
- (exit 101). Array literals `[a, b, c]` and repeat `[0; N]`.
+ (exit 101). Array literals `[a, b, c]` and repeat `[v; N]`
+ (REF-3: `v` evaluated once, `N` a constant equal to the
+ annotated length, mismatch is a compile error; both compilers).
+ Element assignment `a[i] = v` is supported on a mutable array
+ binding and through `&mut [T]` slice parameters.
 - Structs: named fields of i64/bool/composite type, literals
  `P { x: 42 }` (missing/duplicate/unknown field = compile error),
  field access/assignment, nested composites (`o.inner.x`).
@@ -442,7 +446,11 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  recursion, method calls on simple-variable
  receivers, field/index access, `?`, cast builtin `cast::<T>(x)`
  (i64<->bool), `type_words::<T>()`.
-- Statements: `let [mut] x: T = expr;`, assignment, `if/else` (including `else if` chains and else + single
+- Statements: `let [mut] x: T = expr;`, assignment (plain `=`
+ only: compound assignment `x += 1` / `*p += 1` is NOT supported
+ in either compiler, REF-2 — write `x = x + 1;`; the miri
+ interpreter subset accepting compound assignment does not make
+ it language syntax), `if/else` (including `else if` chains and else + single
  statement, all spellings, both compilers),
  `while`, `break`/`continue` (all spellings; innermost loop;
  outside a loop is a compile error), `return expr;`, `match`,
@@ -530,7 +538,21 @@ bindings where they already worked:
  `--dhar-shakkhor`, Bangla `--ধার-স্বাক্ষর`) anywhere in argv makes
  either compiler write `<output>.borrow-cert` after a successful
  compile: extracted loan/contains/outlives/invalidate/live/join
- facts with counts and a digest. `tools/borrow_cert_check.prr`
+ facts with counts and a digest. Format `pirbaba-borrow-cert 1`
+ (REF-4, line grammar; integers decimal, holder/target are name
+ hashes, seqs unique+contiguous 0- or 1-based per category):
+ `pirbaba-borrow-cert 1`, `compiler stage0|stage1`,
+ `loan <seq> holder <h> target <t> kind <0=shared|1=mut> field
+ <-1=whole|n>`, `contains <holder> <loan-seq>`,
+ `outlives <holder> <target>`,
+ `invalidate <seq> target <t> action <0=write|1=borrow-shared|
+ 2=borrow-mut> field <-1|n>`, `live <loan-seq> <inv-seq> <0|1>`,
+ `join <seq> a <moved> <shared> <mut> <mask> b <moved> <shared>
+ <mut> <mask> r <moved> <shared> <mut> <mask>`, optional
+ `truncated 1`, and final `end loans <n> invalidations <n>
+ joins <n> digest <d>` where `d` folds every byte before the
+ end line: `d=5381; d=(d*31+byte)%2147483647`. Unknown or
+ truncated lines are invalid. `tools/borrow_cert_check.prr`
  (compiled by either compiler, exit 42 = valid) independently
  re-checks the Polonius model rules (error rule, conflict matrix,
  join LUB, outlives closure) over those facts; see SOUNDNESS.md

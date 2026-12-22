@@ -401,6 +401,10 @@ unsafe fn compute_layout(g: i64, which: i64, idx: i64) -> i64 {
       i = i + 1;
     }
     total = 1 + mx;
+    // REF-1: unit-only enum still occupies tag+payload words in
+    // the ABI/store path; size 1 made the payload store overwrite
+    // the neighbouring var (second enum match read a clobbered tag).
+    if total < 2 { total = 2; }
   }
   store64(e, 51, total);
   return total;

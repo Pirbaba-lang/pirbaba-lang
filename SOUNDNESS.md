@@ -258,7 +258,12 @@ hashes, kind, field) with `contains`/`outlives`, invalidation
 facts (write / borrow-shared / borrow-mut, field) observed at
 `nll_release`/`dj_conflict` with the compiler's live decision
 per loan, and CFG join facts (a/b/result moved/shared/mut/mask)
-at join points, plus counts and a polynomial digest.
+at join points, plus counts and a polynomial digest. The exact
+`pirbaba-borrow-cert 1` line grammar and digest polynomial
+(`d=5381; d=(d*31+byte)%2147483647` over all bytes before the
+end line) are documented in LANGUAGE.md (borrow certificates,
+REF-4); `tools/borrow_cert_check.prr` header states the same
+grammar, encodings and caps.
 `tools/borrow_cert_check.prr` — a Pirbaba program compiled by
 either compiler, exit 42 = valid — independently re-checks:
 format/seq/counts/digest, contains+outlives presence and

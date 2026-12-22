@@ -1,0 +1,14 @@
+// REF-1/REF-3 (Banglish)
+talika Colour { Red, Green, Blue }
+kaj mul() -> songkhya {
+  dhoro a: Colour = Colour::Green;
+  dhoro b: Colour = Colour::Blue;
+  dhoro bodlano total: songkhya = 0;
+  milao a { Colour::Green => { total = 40; } _ => { total = 1; } }
+  milao b { Colour::Red => { total = 0; } _ => { total = total + 2; } }
+  jodi total != 42 { ferot 1; }
+  dhoro bodlano arr: [songkhya; 4] = [10; 4];
+  arr[3] = 12;
+  jodi arr[0] + arr[3] != 22 { ferot 2; }
+  ferot 42;
+}
