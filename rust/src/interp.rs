@@ -1462,6 +1462,14 @@ impl<'a> Interp<'a> {
                     Ok(Value::Unit)
                 }
             },
+            Expr::MacroCall(name, toks) if name == "panic" => {
+                let code = crate::parser::parse_macro_expr(toks)
+                    .map(|e| self.eval(&e))
+                    .transpose()?
+                    .map(|v| v.as_int())
+                    .unwrap_or(0);
+                Err(format!("panic({code})"))
+            }
             Expr::MacroCall(name, _) => match crate::parser::expand_macro(name) {
                 Some(stmts) => match self.exec_block(&stmts) {
                     Flow::Normal => Ok(Value::Unit),

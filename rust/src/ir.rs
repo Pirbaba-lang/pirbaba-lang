@@ -1770,6 +1770,19 @@ impl FnLower {
                 )
             }
             Expr::Try(inner) => self.lower_try(ctx, inner),
+            Expr::MacroCall(name, toks) if name == "panic" => {
+                let operand = match crate::parser::parse_macro_expr(toks) {
+                    Some(code) => self.lower_expr(ctx, &code),
+                    None => Operand::Const(IrConst::Int(0)),
+                };
+                self.emit_dest(
+                    InstrKind::CallBuiltin {
+                        name: "panic".to_string(),
+                        args: vec![operand],
+                    },
+                    IrType::Unknown,
+                )
+            }
             Expr::MacroCall(name, _) => match crate::parser::expand_macro(name) {
                 Some(stmts) => {
                     self.enter_block_scope();

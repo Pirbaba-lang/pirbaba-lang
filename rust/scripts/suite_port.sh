@@ -1,7 +1,7 @@
 #!/bin/sh
 # Suite-port gate measurement: run the legacy suite cases
 # (tests/cases/*.prr, expect exit 42) through the Rust compiler.
-# Report-only until parity: prints pass/total, first failures,
+# Report-only until parity: prints pass/total, all failures,
 # and a failure-class summary over ALL failures.
 # Usage: suite_port.sh <rust-pirbaba-binary> <repo-root>
 # Programs run with cwd = repo root (fs cases read README.md/std
@@ -42,7 +42,8 @@ for f in "$ROOT"/tests/cases/*.prr; do
       *) echo "other-build" >> "$TMP/classes";;
     esac
   fi
-  if [ $shown -lt 15 ]; then echo "FAIL $f $reason"; shown=$((shown + 1)); fi
+  echo "FAIL $f $reason"
+  shown=$((shown + 1))
 done
 echo "SUITE-PORT rust compiler on legacy cases: $pass/$total exit-42"
 echo "SUITE-PORT failure classes:"
