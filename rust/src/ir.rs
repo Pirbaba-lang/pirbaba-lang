@@ -1579,6 +1579,7 @@ impl FnLower {
                 }
                 false
             }
+            IrType::Str => true,
             IrType::Array(elem, _) => self.droppable_depth(ctx, elem, depth + 1),
             IrType::Tuple(elems) => elems
                 .iter()
