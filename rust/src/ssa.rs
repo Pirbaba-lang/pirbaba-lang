@@ -3985,21 +3985,31 @@ fn licm(f: &mut SFunction) -> bool {
 
 /// If-conversion: a small pure diamond (branch to two arms
 /// that join, or one arm that joins directly) becomes
-/// branchless selects in the branch block. Checked arithmetic
-/// in an arm is speculated as wrapping plus an overflow flag;
-/// the selected flag traps, so the trap fires exactly when
-/// the taken arm would have trapped — semantics preserved,
-/// no bench-specific pattern: any small pure diamond in any
-/// program converts. Arms with calls, stores, loads, or
-/// other side effects never convert.
+/// branchless selects in the branch block. Profitability gate
+/// (measured, CI run 51021707492): arms containing checked
+/// `+ - *` or unary `-` do NOT convert — speculating them
+/// needs wrapping ops plus overflow flags plus a conditional
+/// trap branch, which measured slower than the original
+/// branch on nested_loop (0.885 -> 0.613) and no better on
+/// collatz (0.455 -> 0.444). Flag-free arms (logic, shifts,
+/// compares, constant div/mod, copies, float ops) convert;
+/// the overflow-flag machinery below stays for a future
+/// cheaper flag representation. No bench-specific pattern:
+/// any small pure flag-free diamond in any program converts.
+/// Arms with calls, stores, loads, or other side effects
+/// never convert.
 fn if_convert(f: &mut SFunction) -> bool {
     fn speculatable(kind: &SKind) -> bool {
         match kind {
             SKind::Binary { op, rhs, .. } => match *op {
                 "/" | "%" => matches!(rhs, SOp::Const(d) if *d != 0 && *d != -1),
                 "<<" | ">>" => matches!(rhs, SOp::Const(c) if (0..64).contains(c)),
+                // Checked arithmetic needs an overflow flag +
+                // conditional trap: measured unprofitable.
+                "+" | "-" | "*" => false,
                 _ => true,
             },
+            SKind::Unary { op, .. } if *op == "-" => false,
             SKind::Unary { .. }
             | SKind::CastBool(_)
             | SKind::Copy(_)
@@ -4449,7 +4459,20 @@ fn inline_general(functions: &mut [SFunction]) -> bool {
                     }
                     let callee = &functions[*callee_idx];
                     let callee_instrs: usize = callee.blocks.iter().map(|b| b.instrs.len()).sum();
-                    if callee.name == "main"
+                    // Self-inlining a function with many recursive
+                    // call sites multiplies code size per level
+                    // (tak shape: 4 self-calls, measured slower);
+                    // two-site recursion (fib shape) still wins.
+                    let self_calls = callee
+                        .blocks
+                        .iter()
+                        .flat_map(|b| b.instrs.iter())
+                        .filter(
+                            |i| matches!(&i.kind, SKind::Call { func, .. } if *func == *callee_idx),
+                        )
+                        .count();
+                    if (caller_idx == *callee_idx && self_calls > 2)
+                        || callee.name == "main"
                         || callee.cell_slots > 0
                         || callee.blocks.len() > 16
                         || callee_instrs > 48
@@ -8420,7 +8443,7 @@ mod tests {
     fn if_conversion_emits_cmov() {
         let module = module_for(
             "fn pick(x: i64, odd: bool) -> i64 { let mut r: i64 = 0; \
-             if odd { r = 3 * x + 1; } else { r = x / 2; } return r; }\n\
+             if odd { r = x >> 1; } else { r = x & 7; } return r; }\n\
              fn main() -> i64 { let mut x: i64 = 84; \
              return pick(x, false); }\n",
         );

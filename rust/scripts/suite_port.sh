@@ -1,7 +1,8 @@
 #!/bin/sh
 # Suite-port gate measurement: run the legacy suite cases
 # (tests/cases/*.prr, expect exit 42) through the Rust compiler.
-# Report-only until parity: prints pass/total and first failures.
+# Report-only until parity: prints pass/total and every failure
+# (so regressions can be diffed between runs).
 # Usage: suite_port.sh <rust-pirbaba-binary> <repo-root>
 set -u
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -16,6 +17,6 @@ for f in "$ROOT"/tests/cases/*.prr; do
     if [ "$rc" = 42 ]; then pass=$((pass + 1)); continue; fi
     reason="exit=$rc"
   else reason="build: $(head -1 "$TMP/b.err")"; fi
-  if [ $shown -lt 15 ]; then echo "FAIL $f $reason"; shown=$((shown + 1)); fi
+  echo "FAIL $f $reason"; shown=$((shown + 1))
 done
 echo "SUITE-PORT rust compiler on legacy cases: $pass/$total exit-42"
