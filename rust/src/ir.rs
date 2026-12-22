@@ -17,6 +17,8 @@
 //!
 //! Memory model: every named variable is a heap cell (`Alloc`);
 //! reading a variable is `Load` of its slot, assigning is `Store`.
+//! Reference parameters (and `&self`) instead alias the argument's
+//! pointee cell directly: their slot operand is the reference.
 //! References are cell pointers, so `&x`, `*p = v`, field/index places
 //! (`FieldRef`/`IndexRef`) and closure captures (cells, shared) all
 //! have the same aliasing behaviour as the AST interpreter. Structs
@@ -1210,6 +1212,11 @@ struct FnLower {
     loops: Vec<LoopCtx>,
     capture_locals: Vec<LocalId>,
     arg_locals: Vec<LocalId>,
+    /// Slot locals that alias a reference argument's pointee cell
+    /// directly (reference parameters, `&self`): reading such a
+    /// name yields the reference itself (the slot operand), not a
+    /// load of the pointee. See the prologue in `lower_fn`.
+    ref_slots: HashSet<LocalId>,
 }
 
 fn lower_fn(
@@ -1234,6 +1241,7 @@ fn lower_fn(
         loops: Vec::new(),
         capture_locals: Vec::new(),
         arg_locals: Vec::new(),
+        ref_slots: HashSet::new(),
     };
     let entry = fl.new_block("entry");
     fl.switch_to(entry);
@@ -1247,28 +1255,46 @@ fn lower_fn(
     // Parameters: caller fills arg locals; prologue allocs a slot
     // cell per parameter and stores the argument into it, so reads,
     // assignment and `&param` behave like any other variable.
-    for (param_name, param_ty) in params {
+    // Reference parameters (and a `&self` receiver) are the
+    // exception: their slot aliases the argument's pointee cell
+    // directly. Wrapping the reference in a fresh cell made
+    // nested `self.other()` bind self = Ref(Ref(struct)), so
+    // field access trapped / read the wrong object (SY2); with
+    // the alias, the slot operand is the reference itself and
+    // `lower_name` returns it without a load.
+    for (index, (param_name, param_ty)) in params.iter().enumerate() {
         let arg = fl.new_local(&format!("arg${param_name}"), param_ty.clone());
         fl.arg_locals.push(arg);
         let slot = fl.new_local(param_name, param_ty.clone());
-        let cell = fl.emit_dest(
-            InstrKind::Alloc(param_ty.clone()),
-            IrType::Ref(Box::new(param_ty.clone()), true),
-        );
-        fl.emit(Instr {
-            dest: Some(slot),
-            ty: IrType::Ref(Box::new(param_ty.clone()), true),
-            kind: InstrKind::Copy(cell),
-        });
-        fl.emit(Instr {
-            dest: None,
-            ty: IrType::Unit,
-            kind: InstrKind::Store {
-                place: Operand::Local(slot),
-                value: Operand::Local(arg),
-                through_ref: false,
-            },
-        });
+        let is_ref_param = matches!(param_ty, IrType::Ref(..))
+            || (index == 0 && param_name == "self" && receiver == ReceiverKind::Ref);
+        if is_ref_param {
+            fl.emit(Instr {
+                dest: Some(slot),
+                ty: param_ty.clone(),
+                kind: InstrKind::Copy(Operand::Local(arg)),
+            });
+            fl.ref_slots.insert(slot);
+        } else {
+            let cell = fl.emit_dest(
+                InstrKind::Alloc(param_ty.clone()),
+                IrType::Ref(Box::new(param_ty.clone()), true),
+            );
+            fl.emit(Instr {
+                dest: Some(slot),
+                ty: IrType::Ref(Box::new(param_ty.clone()), true),
+                kind: InstrKind::Copy(cell),
+            });
+            fl.emit(Instr {
+                dest: None,
+                ty: IrType::Unit,
+                kind: InstrKind::Store {
+                    place: Operand::Local(slot),
+                    value: Operand::Local(arg),
+                    through_ref: false,
+                },
+            });
+        }
         fl.declare(param_name, slot);
     }
     fl.enter_block_scope();
@@ -1803,6 +1829,13 @@ impl FnLower {
 
     fn lower_name(&mut self, ctx: &mut LowerCtx, name: &str) -> Operand {
         if let Some(slot) = self.lookup(name) {
+            if self.ref_slots.contains(&slot) {
+                // Reference parameter: the slot aliases the
+                // pointee cell, so the name's value is the
+                // reference itself (reborrow, field/method
+                // receiver and `*p` all go through it).
+                return Operand::Local(slot);
+            }
             self.emit_dest(InstrKind::Load(Operand::Local(slot)), IrType::Unknown)
         } else if name == "None" {
             self.emit_dest(
