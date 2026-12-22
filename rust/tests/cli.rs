@@ -726,3 +726,61 @@ fn unknown_build_flag_and_bare_input() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("nosuchcmd"), "{}", stderr(&out));
 }
+
+#[test]
+fn sy2_later_impl_method_callable_from_earlier() {
+    // SY2: a method must be callable from earlier code even when
+    // it is defined later in the same impl block, in a separate
+    // impl block, or after `main`. Inherent forward call, trait
+    // forward call, generic method forward call, associated fn
+    // forward call, main before every impl. The assembly
+    // compilers cover the same shapes in tests/cases/sy2_*.prr;
+    // this pins the Rust compiler (whole-program method tables
+    // built before any body is checked, interpreted or lowered).
+    let dir = tmpdir("sy2");
+    let src = "\
+fn main() -> i64 {
+  let s: S = S { v: 3 };
+  if s.a() != 10 { return 1; }
+  if S::make() != 5 { return 2; }
+  let t: T = T { n: 4 };
+  if t.twice() != 8 { return 3; }
+  if t.wrap() != 1 { return 4; }
+  return 42;
+}
+struct S { v: i64 }
+impl S {
+  fn a(&self) -> i64 { return self.b() + 3; }
+  fn b(&self) -> i64 { return self.v + 4; }
+}
+impl S {
+  fn make() -> i64 { return S::seed(); }
+  fn seed() -> i64 { return 5; }
+}
+trait Dbl {
+  fn val(&self) -> i64;
+  fn twice(&self) -> i64;
+}
+struct T { n: i64 }
+impl Dbl for T {
+  fn twice(&self) -> i64 { return self.val() * 2; }
+  fn val(&self) -> i64 { return self.n; }
+}
+impl T {
+  fn wrap(&self) -> i64 { return self.id(1); }
+  fn id<X>(&self, x: X) -> X { return x; }
+}
+";
+    std::fs::write(dir.join("main.prr"), src).unwrap();
+    let out = run(&dir, &["run", "--interp", "main.prr"]);
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
+    let out = run(&dir, &["build", "main.prr", "-o", "sy2-bin"]);
+    assert_eq!(out.status.code(), Some(0), "build stderr: {}", stderr(&out));
+    let ran = Command::new(dir.join("sy2-bin")).output().unwrap();
+    assert_eq!(ran.status.code(), Some(42), "native exit");
+}

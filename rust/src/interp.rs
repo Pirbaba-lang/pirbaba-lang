@@ -2100,7 +2100,15 @@ impl<'a> Interp<'a> {
                 _ => 0,
             }));
         }
-        let recv_cell = self.place_cell(recv).ok();
+        // The receiver place may itself hold a reference (`self`
+        // inside a &self/&mut self method, or a &T variable): the
+        // callee's `self` must alias the pointee cell, not the
+        // reference slot, or nested `self.other()` calls bind
+        // self = Ref(Ref(struct)) and field access traps (SY2).
+        let recv_cell = self
+            .place_cell(recv)
+            .ok()
+            .map(|cell| unwrap_ref_cell(&cell));
         let recv_v = self.eval(recv)?;
         // dyn dispatch through the trait vtable: the impl is chosen
         // by (trait, concrete type), so an inherent method with the
@@ -4436,6 +4444,20 @@ pub fn deref(v: &Value) -> Value {
         Value::Ref(cell) => cell.borrow().clone(),
         Value::Dyn { cell, .. } => cell.borrow().clone(),
         other => other.clone(),
+    }
+}
+
+/// Follow reference slots to the pointee cell: a receiver place
+/// holding `Value::Ref` (e.g. `self` in a &self method) must hand
+/// the callee the pointee, not the reference slot itself.
+fn unwrap_ref_cell(cell: &Cell) -> Cell {
+    let inner = match &*cell.borrow() {
+        Value::Ref(inner) => Some(inner.clone()),
+        _ => None,
+    };
+    match inner {
+        Some(inner) => unwrap_ref_cell(&inner),
+        None => cell.clone(),
     }
 }
 
