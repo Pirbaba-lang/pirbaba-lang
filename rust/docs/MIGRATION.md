@@ -155,3 +155,35 @@ on it; the owner gates each phase transition.
   the spec.
 - **No Python** is introduced anywhere in this migration, per the
   standing rule for Pirbaba repos.
+
+## Landing measurement (2026-12-22, CI run 50993348208, green)
+
+Rust compiler landed in `rust/` (commits c11136a8, 5c13d916,
+cea1efd2). CI: fmt/clippy/tests, native differential 30/30,
+parser fuzz 5000, corpus vs v0.12.0 oracle 56 agree / 7 diverge /
+2 contrast of 65, fuzz 300 report-only.
+
+Suite-port gate, first measurement: **96/313** legacy
+`tests/cases/*.prr` build+run exit 42 through the Rust compiler.
+Top failure classes: unmodelled std functions (alloc, atomics,
+runtime_cell), missing module splice for real std modules,
+IR-builtin subset gaps (bitcnt trilingual names). This number is
+the parity scoreboard; it must only go up.
+
+Three bars, measured in CI (`rust/bench/three_bars.sh`, 200M
+loop, median of 5, GitHub runner):
+
+| bar | pirbaba-rust | reference |
+|---|---|---|
+| runtime | 7866 ms | C gcc -O2 136 ms; Go 121 ms; assembly pirbaba 104 ms |
+| compile | 146 ms (incl. cc -O2) | Go 38 ms; gcc 36 ms; assembly pirbaba 556 ms (--no-cache, `use std;`) |
+| safety | reject corpus 15/15; overflow trap exit 101; zero `unsafe {}` blocks in compiler src | — |
+
+Honest verdict: **runtime is ~58x slower than C** — the tagged
+`PrValue` cell runtime boxes every local; fast-as-C needs an
+unboxed scalar codegen path (typed locals, direct i64 ops), which
+is the next backend gate. Compile time is ~3.8x Go, dominated by
+`cc`; removing cc is its own gate. Safety bar holds on measured
+cases, not a proof. The bench also caught and fixed a real bug:
+native code inherited the interpreters' 20M step limit and
+trapped a legit long loop (cea1efd2).
