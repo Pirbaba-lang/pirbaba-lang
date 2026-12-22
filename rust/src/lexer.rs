@@ -124,6 +124,8 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "Ok" | "thik" | "ঠিক" => "Ok",
         "Err" | "bhul" | "ভুল" => "Err",
         "Clone" | "Klon" | "ক্লোন" => "Clone",
+        "Drop" | "FeleDao" | "ফেলেদাও" => "Drop",
+        "drop" | "fele_dao" | "ফেলে_দাও" => "drop",
         "PartialEq" | "AngshikSoman" | "আংশিকসমান" => "PartialEq",
         "Debug" | "Dibag" | "ডিবাগ" => "Debug",
         "panic" | "panik" | "প্যানিক" => "panic",

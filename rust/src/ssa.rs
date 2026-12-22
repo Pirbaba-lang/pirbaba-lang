@@ -7314,8 +7314,37 @@ impl<'a> Codegen<'a> {
             }
         }
 
+        // Loop headers (back-edge targets: a successor that
+        // dominates its predecessor) are 16-byte aligned so
+        // the hot loop body does not straddle a fetch window
+        // depending on preceding code size.
+        let idom = f.dominators();
+        let dominates = |a: BlockId, mut b: BlockId| -> bool {
+            loop {
+                if a == b {
+                    return true;
+                }
+                match idom.get(&b) {
+                    Some(&parent) if parent != b => b = parent,
+                    _ => return false,
+                }
+            }
+        };
+        let loop_headers: HashSet<BlockId> = f
+            .blocks
+            .iter()
+            .flat_map(|b| {
+                b.term
+                    .successors()
+                    .into_iter()
+                    .filter(move |succ| dominates(*succ, b.id))
+            })
+            .collect();
         for (index, &bid) in order.iter().enumerate() {
             let next_block = order.get(index + 1).copied();
+            if loop_headers.contains(&bid) {
+                self.line(".p2align 4");
+            }
             self.label(&self.block_label(bid));
             // Phi moves from a single predecessor land here.
             if preds.get(&bid).map(|p| p.len()).unwrap_or(0) == 1 {

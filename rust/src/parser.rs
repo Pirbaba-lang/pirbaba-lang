@@ -794,6 +794,11 @@ impl Parser {
             loop {
                 if matches!(&self.peek().tok, Tok::Sym(s) if s.starts_with('\'')) {
                     self.bump();
+                } else if matches!(self.peek().tok, Tok::Int(_)) {
+                    // Const generic argument `Buf<3>`: the
+                    // size is not modelled as a type here.
+                    self.bump();
+                    args.push(Type::Named("i64".to_string(), Vec::new()));
                 } else {
                     match self.parse_type() {
                         Ok(t) => args.push(t),
