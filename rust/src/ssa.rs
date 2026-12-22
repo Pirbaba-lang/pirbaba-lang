@@ -2872,7 +2872,7 @@ fn translate_instr(
                 .ok_or_else(|| unsupported("call to unknown function"))?;
             let mut sargs = Vec::new();
             for (arg, (_, ty)) in args.iter().zip(callee.params.iter()) {
-                if is_string_type(ty) {
+                if is_string_type(ty) || is_string_type(&b.operand_ty(arg)) {
                     // &str/String word is the object itself.
                     sargs.push(b.clone_operand(block_id, arg));
                 } else if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
@@ -2991,7 +2991,7 @@ fn translate_instr(
                 crate::ir::ReceiverKind::None => 0,
             };
             for (arg, (_, ty)) in args.iter().zip(callee.params.iter().skip(skip)) {
-                if is_string_type(ty) {
+                if is_string_type(ty) || is_string_type(&b.operand_ty(arg)) {
                     // &str/String word is the object itself.
                     sargs.push(b.clone_operand(block_id, arg));
                 } else if is_ref_type(ty) || matches!(ty, IrType::Unknown) {
