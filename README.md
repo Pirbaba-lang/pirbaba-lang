@@ -29,7 +29,7 @@ Design targets, measured at every change (see `BENCH.md`):
 > parity is **not yet reached** and releases still ship the
 > assembly compiler.
 
-Current version: **0.13.0** (interim release, 2026-12-22; latest release 0.13.0) (pre-1.0; the 1.0 gate ledger is
+Current version: **0.13.1** (interim release, 2026-12-22; latest release 0.13.1) (pre-1.0; the 1.0 gate ledger is
 `GATE_1_0.md`, the language specification draft is `LANGUAGE.md`).
 The installer below fetches the latest published release.
 
@@ -46,7 +46,7 @@ completion, and verifies the install by building and running a
 Bangla Fibonacci program that uses the standard library. The
 compiler finds `std` relative to its own install directory (or
 `$PIRBABA_HOME`), so `use std;` works from any directory.
-Pin a version with `PIRBABA_VERSION=0.13.0`, or install manually
+Pin a version with `PIRBABA_VERSION=0.13.1`, or install manually
 from the [releases page](https://github.com/Pirbaba-lang/pirbaba-lang/releases):
 extract the tarball and put its `pirbaba` binary on your PATH,
 keeping the `std/` directory beside it.

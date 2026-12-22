@@ -28,7 +28,7 @@ if [ -z "$VERSION" ]; then
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' | head -n 1) || VERSION=""
 fi
 if [ -z "$VERSION" ]; then
-  VERSION="0.13.0"
+  VERSION="0.13.1"
   say "Could not query the latest release; falling back to v$VERSION"
 fi
 VERSION=${VERSION#v}

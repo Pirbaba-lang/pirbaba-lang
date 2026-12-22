@@ -890,7 +890,7 @@ if (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" a
    && grep -q '^prebuilt_abi = "1"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q '^prebuilt_checksum = "sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q '^prebuilt_signature = "hmac-sha256:[0-9a-f]*"$' "$TMP/reg/gapp/pirbaba.lock" \
-   && grep -q '^prebuilt_compiler = "0.13.0"$' "$TMP/reg/gapp/pirbaba.lock" \
+   && grep -q '^prebuilt_compiler = "0.13.1"$' "$TMP/reg/gapp/pirbaba.lock" \
    && grep -q "$(sha256sum "$GEOLIB" | cut -d' ' -f1)" "$TMP/reg/gapp/pirbaba.lock" \
    && (cd "$TMP/reg/gapp" && env -i PIRBABA_SIGNING_KEY=testkey123 "$TMP/pirbaba" build >/dev/null); then
   set +e; "$TMP/reg/gapp/gapp"; rc=$?; set -e

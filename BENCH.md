@@ -1387,3 +1387,14 @@ cert gate 48/48, stage2==stage3 asm+ELF byte-identical in
 suite. No new bench run for the bump; numbers above stand,
 per-bench <=1.00 still NOT reliably proven. Interim release so
 consumers can re-pin; NOT 1.0, GATE_1_0 NOT_READY unchanged.
+
+v0.13.1 interim release tree (2026-12-22, SY1 + C8 g-slot overlap
+fixes and R34 frame-placeholder hardening since 0.13.0, plus the
+g-slot registry/check): full suite 1663 passed, 3 failed, all
+three exit-124 load timeouts (crypto_en both compilers,
+polonius_banglish seed) rerun individually exit 42 both compilers,
+so effectively 1666/1666; borrow cert 48/48, fuzz 628 runs 0 bad,
+stage2==stage3 asm+ELF byte-identical in suite. No new bench run
+for the bump; numbers above stand, per-bench <=1.00 still NOT
+reliably proven. Interim release so consumers can re-pin past the
+SY1/C8 segfaults; NOT 1.0, GATE_1_0 NOT_READY unchanged.
