@@ -2732,6 +2732,14 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   // (cleanup list + thread-local slots); only valid when our
   // _start set FS up (runtime cell 544), std checks first.
   if kw_is(g, off, ln, str_ptr("tls_base"), str_ptr("suta_bhitti"), str_ptr("সুতা_ভিত্তি")) == 1 { return 83; }
+  // R35: host_thread_syms() unsafe: address of the runtime
+  // pthread symbol table (pthread_create, pthread_attr_init,
+  // pthread_attr_setstacksize, pthread_attr_destroy; weak
+  // references, 0 when no libc is linked). std/thread uses it
+  // to spawn real pthreads under a foreign libc start, where
+  // clone+SETTLS would point FS at the Pirbaba control block
+  // and libc TLS (tcache/errno/canary) reads garbage.
+  if kw_is(g, off, ln, str_ptr("host_thread_syms"), str_ptr("host_suta_chinno"), str_ptr("হোস্ট_সুতা_চিহ্ন")) == 1 { return 86; }
   // CL47: wrapping shifts (count masked to 6 bits by hardware).
   if kw_is(g, off, ln, str_ptr("wrapping_shl"), str_ptr("morano_bame"), str_ptr("মোড়ানো_বামে")) == 1 { return 84; }
   if kw_is(g, off, ln, str_ptr("wrapping_shr"), str_ptr("morano_dane"), str_ptr("মোড়ানো_ডানে")) == 1 { return 85; }
@@ -3888,6 +3896,14 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     expect_c(g, 41);
     es(g, str_ptr(" .byte 100,72,139,4,37,0,0,0,0\n"));
     store64(g, 63, 1);
+    iv_expr_invalid(g);
+    return 0;
+  }
+  if id == 86 {
+    expect_c(g, 41);
+    es(g, str_ptr(" lea __pir_pthread_syms(%rip),%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
     iv_expr_invalid(g);
     return 0;
   }

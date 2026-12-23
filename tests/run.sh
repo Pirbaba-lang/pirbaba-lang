@@ -2203,6 +2203,21 @@ if command -v cc >/dev/null 2>&1; then
       else fail=$((fail+1)); echo "FAIL dl seed dl_$lang exit=$rc"; fi
     else fail=$((fail+1)); echo "FAIL dl seed dl_$lang compile/link"; fi
   done
+  # R35: concurrent dl_call into libc from workers (foreign
+  # start must spawn real pthreads; clone+SETTLS FS pointed at
+  # the control block and concurrent malloc segfaulted)
+  for lang in en bn banglish; do
+    if "$TMP/pirbaba" build "tests/cases/dl_thread_$lang.prr" "$TMP/dl_thread_bin" --link -lc 2>/dev/null; then
+      set +e; timeout 10 "$TMP/dl_thread_bin"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok dl stage1 dl_thread_$lang concurrent libc malloc exit 42"
+      else fail=$((fail+1)); echo "FAIL dl stage1 dl_thread_$lang exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL dl stage1 dl_thread_$lang build"; fi
+    if "$TMP/pirbabac" "tests/cases/dl_thread_$lang.prr" "$TMP/dl_thread_seed.s" && cc -nostartfiles "$TMP/dl_thread_seed.s" -o "$TMP/dl_thread_seed_bin" -lc 2>/dev/null; then
+      set +e; timeout 10 "$TMP/dl_thread_seed_bin"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok dl seed dl_thread_$lang concurrent libc malloc exit 42"
+      else fail=$((fail+1)); echo "FAIL dl seed dl_thread_$lang exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL dl seed dl_thread_$lang compile/link"; fi
+  done
   # dl is opt-in: use std alone must stay a static no-INTERP binary
   printf 'use std;\nfn main() -> i64 { let p: i64 = print("hi\\n"); return 42; }\n' > "$TMP/hello_std.prr"
   if env -i "$TMP/pirbaba" build "$TMP/hello_std.prr" "$TMP/hello_std" 2>/dev/null; then

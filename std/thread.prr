@@ -52,6 +52,16 @@ fn munmap_ptr(ptr: i64, bytes: i64) -> i64 {
 // would share the parent cleanup list. Only when our _start set FS
 // up (runtime cell 544); under a foreign libc start FS is libc TLS
 // and the runtime keeps the global locked cleanup path.
+// R35: under a foreign libc start, clone_thread is unusable for
+// workers that call libc (dl_call/extern): CLONE_SETTLS points FS
+// at the control block, so libc TLS (malloc tcache, errno, stack
+// canary) reads/writes control words and concurrent malloc/PCRE2
+// segfaults. Spawn real pthreads there instead (weak pthread
+// symbols via host_thread_syms; each worker gets a genuine libc
+// TLS block and stack from libc). Clone remains the own-_start
+// path, and the fallback when no pthread symbols are linked
+// (glibc < 2.34 keeps them in libpthread: --link -lpthread;
+// without them foreign-start workers keep the R35 limitation).
 fn thread_entry(ctl: i64) -> i64 {
   unsafe {
     if load64(runtime_cell(544), 0) == 1 {
@@ -66,6 +76,24 @@ fn thread_entry(ctl: i64) -> i64 {
     let w: i64 = futex_wake(ctl + 8, 1);
     let e: i64 = syscall(60, 0, 0, 0);
     return trap();
+  }
+}
+// R35 pthread entry (foreign libc start): same control protocol
+// as thread_entry, but return to libc instead of exit(60) so
+// libc TLS teardown runs. Word 7 is cleared last: thread_join
+// may munmap the control block once it reads 0, so nothing here
+// may touch ctl after the clear.
+fn thread_entry_host(ctl: i64) -> i64 {
+  unsafe {
+    store64(ctl, 7, syscall(186, 0, 0, 0));
+    let f: i64 = load64(ctl, 2);
+    let a: i64 = load64(ctl, 3);
+    let r: i64 = call_ptr(f, a);
+    store64(ctl, 4, r);
+    let old: i64 = atomic_store(ctl, 1, 1);
+    let w: i64 = futex_wake(ctl + 8, 1);
+    let z: i64 = atomic_store(ctl, 7, 0);
+    return 0;
   }
 }
 // Stack layout (CL44): [guard page PROT_NONE][control page]
@@ -153,6 +181,41 @@ fn thread_spawn_sized_raw(f: i64, a: i64, bytes: i64) -> i64 {
     store64(ctl, 13, 0);
     let mut s: i64 = 0;
     while s < 8 { store64(ctl, 16 + s, 0); s = s + 1; }
+    // R35: foreign libc start + linked pthread symbols -> real
+    // pthread (genuine libc TLS/stack); see thread_entry_host.
+    // The control block (and its unused stack area) still backs
+    // join/detach bookkeeping and the block cache.
+    if load64(runtime_cell(544), 0) == 0 {
+      let syms: i64 = host_thread_syms();
+      let p_create: i64 = load64(syms, 0);
+      let p_attr_init: i64 = load64(syms, 1);
+      let p_attr_stack: i64 = load64(syms, 2);
+      let p_attr_destroy: i64 = load64(syms, 3);
+      if p_create != 0 {
+        if p_attr_init != 0 {
+          if p_attr_stack != 0 {
+            if p_attr_destroy != 0 {
+              let attr: i64 = std_alloc(64);
+              if attr == 0 { return 0; }
+              store64(ctl, 7, 1);
+              let ai: i64 = call_ptr2(p_attr_init, attr, 0);
+              let asz: i64 = call_ptr2(p_attr_stack, attr, size);
+              let rc: i64 = call_ptr4(p_create, ctl + 72, attr, fn_addr(thread_entry_host), ctl);
+              let ad: i64 = call_ptr2(p_attr_destroy, attr, 0);
+              let fr: i64 = std_free(attr);
+              if rc != 0 {
+                store64(ctl, 7, 0);
+                let mut u1: i64 = 0;
+                if size == 1048576 { u1 = thread_block_put(ctl); }
+                if size != 1048576 { u1 = munmap_ptr(ctl - 4096, size + 8192); }
+                return 0;
+              }
+              return ctl;
+            }
+          }
+        }
+      }
+    }
     let tid: i64 = clone_thread(ctl, stack + size, fn_addr(thread_entry));
     if tid < 0 {
       let mut u1: i64 = 0;
