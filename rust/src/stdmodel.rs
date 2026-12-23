@@ -15,7 +15,12 @@
 //! Trilingual 1:1:1: Bangla/Banglish spellings canonicalise to the
 //! English name via [`canonical_std`], so checker and interpreter only
 //! ever see one spelling. A user-defined function with the same name
-//! shadows the std model (checked by callers before consulting here).
+//! shadows the std model (checked by callers before consulting here)
+//! — except under `use std;`, where the assembly compiler splices
+//! the real std definition and the two collide; the checker then
+//! reports a named std-collision diagnostic instead of silently
+//! shadowing (shadowable builtins such as `arg`/`argc` exempt, see
+//! [`is_shadowable_builtin`]).
 
 /// Fidelity class of a modelled std function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1041,6 +1046,96 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
 /// Resolve any spelling to the modelled entry, if one exists.
 pub fn lookup_std(name: &str) -> Option<&'static StdFn> {
     std_fn(name).or_else(|| canonical_std(name).and_then(std_fn))
+}
+
+/// Modelled names that are compiler builtins (or legacy
+/// reference-only names), not definitions spliced from the std
+/// tree by `use std;`. LANGUAGE.md: "Builtin names are likewise
+/// shadowable: a local, user function or generic template named
+/// `arg`/`jukti`/`যুক্তি`, `argc`/`jukti_gona`/`যুক্তিগণনা`,
+/// `load64`, ... wins at call sites". Defining one of these is
+/// therefore never a std collision, with or without `use std;`.
+/// Every other modelled name is a real `std/*.prr` definition
+/// (verified against the tree: `eprint_i64` is `std/io.prr`),
+/// so a user definition under `use std;` collides with the
+/// spliced definition in the assembly compiler.
+pub fn is_shadowable_builtin(canonical: &str) -> bool {
+    matches!(
+        canonical,
+        "arg"
+            | "argc"
+            | "atomic_add"
+            | "atomic_cas"
+            | "atomic_load"
+            | "atomic_store"
+            | "atomic_swap"
+            | "bits_f32"
+            | "bits_f64"
+            | "call_ptr0"
+            | "call_ptr1"
+            | "call_ptr2"
+            | "call_ptr3"
+            | "cast"
+            | "catch_unwind"
+            | "char_code"
+            | "char_from_code"
+            | "char_of"
+            | "cpu_pause"
+            | "f32_bits"
+            | "f64_bits"
+            | "fence"
+            | "fn_addr"
+            | "fn_code"
+            | "fn_env"
+            | "forget"
+            | "load64"
+            | "load64_byte"
+            | "load8"
+            | "memchr_simd"
+            | "memcpy"
+            | "panic"
+            | "parse_i64"
+            | "popcnt"
+            | "print_bool"
+            | "println_bool"
+            | "runtime_cell"
+            | "stat_mtime"
+            | "store64"
+            | "store64_byte"
+            | "store8"
+            | "str_len"
+            | "str_ptr"
+            | "string_push"
+            | "string_slice"
+            | "syscall"
+            | "syscall6"
+            | "thread_spawn"
+            | "thread_spawn_sized"
+            | "trap"
+            | "tzcnt"
+            | "vec_slice"
+            | "vec_slice_mut"
+            | "wrapping_add"
+            | "wrapping_mul"
+            | "wrapping_neg"
+            | "wrapping_shl"
+            | "wrapping_shr"
+            | "wrapping_sub"
+    )
+}
+
+/// The std module file that defines a modelled name, for the
+/// io surface where the origin is certain (`std/io.prr`).
+/// `None` for the rest of the modelled surface: the diagnostic
+/// then names `use std` without inventing a file.
+pub fn std_origin_module(canonical: &str) -> Option<&'static str> {
+    match canonical {
+        "print" | "println" | "eprint" | "eprintln" | "print_i64" | "println_i64"
+        | "eprint_i64" | "eprintln_i64" | "print_f64" | "println_f64" | "parse_f64" => {
+            Some("std/io.prr")
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
