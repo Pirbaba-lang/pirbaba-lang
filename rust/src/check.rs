@@ -2668,7 +2668,7 @@ impl<'a> Checker<'a> {
                                         .to_string(),
                                 );
                             }
-                        } else if args.first().is_some() {
+                        } else if !args.is_empty() {
                             self.err(
                                 0,
                                 "thread worker limit (TK6): an fn value worker needs an unsafe block (capture Send-ness is the caller duty); a named fn worker stays safe"
