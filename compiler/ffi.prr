@@ -10,6 +10,10 @@
 // words 7/8 on the stack at the thunk call (word 7 at 8(%rsp)
 // on thunk entry, word 8 at 16(%rsp)); the thunk places them
 // per SysV classification (int reg / xmm / stack slot).
+// LC1/LC2/LC3/LC5: varargs flag at g501+856500+fidx; packed
+// link_name (off*256+len, 0 = Pirbaba name) at g501+873000+fidx;
+// varargs call-site extra-type scratch: depth at g501+890000,
+// types at g501+890100+depth*16+i (depth < 128).
 unsafe fn ffi_type_ok(t: i64) -> i64 {
   if t == 1 { return 1; }
   if t == 2 { return 1; }
@@ -28,6 +32,163 @@ unsafe fn ffi_type_ok(t: i64) -> i64 {
   if t == 35 { return 1; }
   if t == 36 { return 1; }
   if lang_is_scalar(t) == 1 { return 1; }
+  return 0;
+}
+// LC2/LC5: return may also be unit () (void) or a fn value
+// (C function pointer: code word only crosses, env = 0 inbound).
+// Params may be fn values; unit params stay rejected.
+unsafe fn ffi_is_unit(g: i64, t: i64, aux: i64) -> i64 {
+  if t != 6 { return 0; }
+  if lang_cat(g, 6, aux) != 1 { return 0; }
+  if load64(decl_ptr(g, 0, aux), 2) == 0 { return 1; }
+  return 0;
+}
+unsafe fn ffi_param_ok(g: i64, t: i64, aux: i64) -> i64 {
+  if t == 25 { return 1; }
+  return ffi_type_ok(t);
+}
+unsafe fn ffi_return_ok(g: i64, t: i64, aux: i64) -> i64 {
+  if t == 25 { return 1; }
+  if ffi_is_unit(g, t, aux) == 1 { return 1; }
+  return ffi_type_ok(t);
+}
+// LC5: fn values crossing to C carry int/pointer-word params
+// and return only (float sigs stay rejected, die 19).
+unsafe fn ffi_fn_word_ok(t: i64) -> i64 {
+  if t == 1 { return 1; }
+  if t == 2 { return 1; }
+  if t == 4 { return 1; }
+  if t == 5 { return 1; }
+  if t == 11 { return 1; }
+  if t == 12 { return 1; }
+  if t == 28 { return 1; }
+  if t == 29 { return 1; }
+  if t == 35 { return 1; }
+  if t == 36 { return 1; }
+  if t == 43 { return 1; }
+  if t == 44 { return 1; }
+  if t == 55 { return 0; }
+  if lang_is_scalar(t) == 1 { return 1; }
+  return 0;
+}
+unsafe fn ffi_check_fn_sig(g: i64, aux: i64) -> i64 {
+  let n: i64 = cl_sig_n(g, aux);
+  if n > 3 { die_kind(g, 19); }
+  let mut i: i64 = 0;
+  while i < n {
+    if ffi_fn_word_ok(cl_sig_p(g, aux, i)) == 0 { die_kind(g, 19); }
+    i = i + 1;
+  }
+  let rt: i64 = cl_sig_ret(g, aux);
+  if rt != 6 {
+    if ffi_fn_word_ok(rt) == 0 { die_kind(g, 19); }
+  }
+  return 0;
+}
+// Emit a static C->Pirbaba trampoline body (label already
+// emitted): %rdi = C code ptr (env), args in %rsi/%rdx/%rcx.
+unsafe fn ffi_emit_tramp_body(g: i64, arity: i64) -> i64 {
+  es(g, str_ptr(" mov %rdi,%rax\n"));
+  if arity >= 3 { es(g, str_ptr(" mov %rcx,%rdx\n")); }
+  if arity >= 2 { es(g, str_ptr(" mov %rdx,%rsi\n")); }
+  if arity >= 1 { es(g, str_ptr(" mov %rsi,%rdi\n")); }
+  es(g, str_ptr(" jmp *%rax\n"));
+  return 0;
+}
+// Emit stub generation: input code %rax, env %rdx; output
+// C-callable stub ptr %rax (mmap RW, write, mprotect RX;
+// one page leaked per conversion, documented). The stub
+// shifts C args up one register, loads env/code, jumps.
+unsafe fn ffi_emit_stubgen(g: i64, arity: i64) -> i64 {
+  es(g, str_ptr(" push %rax\n push %rdx\n xor %edi,%edi\n mov $4096,%rsi\n mov $3,%rdx\n mov $34,%r10\n mov $-1,%r8\n xor %r9,%r9\n mov $9,%rax\n syscall\n cmp $-4096,%rax\n ja .Ltrap101\n mov %rax,%r10\n"));
+  let mut off: i64 = 0;
+  if arity >= 3 {
+    es(g, str_ptr(" movb $72,"));
+    en(g, off);
+    es(g, str_ptr("(%r10)\n movb $137,"));
+    en(g, off + 1);
+    es(g, str_ptr("(%r10)\n movb $209,"));
+    en(g, off + 2);
+    es(g, str_ptr("(%r10)\n"));
+    off = off + 3;
+  }
+  if arity >= 2 {
+    es(g, str_ptr(" movb $72,"));
+    en(g, off);
+    es(g, str_ptr("(%r10)\n movb $137,"));
+    en(g, off + 1);
+    es(g, str_ptr("(%r10)\n movb $242,"));
+    en(g, off + 2);
+    es(g, str_ptr("(%r10)\n"));
+    off = off + 3;
+  }
+  if arity >= 1 {
+    es(g, str_ptr(" movb $72,"));
+    en(g, off);
+    es(g, str_ptr("(%r10)\n movb $137,"));
+    en(g, off + 1);
+    es(g, str_ptr("(%r10)\n movb $254,"));
+    en(g, off + 2);
+    es(g, str_ptr("(%r10)\n"));
+    off = off + 3;
+  }
+  es(g, str_ptr(" movb $72,"));
+  en(g, off);
+  es(g, str_ptr("(%r10)\n movb $191,"));
+  en(g, off + 1);
+  es(g, str_ptr("(%r10)\n pop %rax\n mov %rax,"));
+  en(g, off + 2);
+  es(g, str_ptr("(%r10)\n movb $72,"));
+  en(g, off + 10);
+  es(g, str_ptr("(%r10)\n movb $184,"));
+  en(g, off + 11);
+  es(g, str_ptr("(%r10)\n pop %rax\n mov %rax,"));
+  en(g, off + 12);
+  es(g, str_ptr("(%r10)\n movb $255,"));
+  en(g, off + 20);
+  es(g, str_ptr("(%r10)\n movb $224,"));
+  en(g, off + 21);
+  es(g, str_ptr("(%r10)\n mov %r10,%rdi\n mov $4096,%rsi\n mov $5,%rdx\n mov $10,%rax\n syscall\n test %rax,%rax\n jne .Ltrap101\n mov %r10,%rax\n"));
+  return 0;
+}
+unsafe fn ffi_is_varargs(g: i64, fidx: i64) -> i64 {
+  return load64(load64(g, 501), 856500 + fidx);
+}
+// LC3: optional #[link_name = "sym"] (linko_nam / লিংক_নাম)
+// before an extern decl/export; pp passes it through verbatim.
+// Returns packed off*256+len of the symbol, or 0 when absent.
+unsafe fn ffi_parse_link_attr(g: i64) -> i64 {
+  skip(g);
+  if peek(g) != 35 { return 0; }
+  store64(g, 0, load64(g, 0) + 1);
+  expect_c(g, 91);
+  skip(g);
+  let off: i64 = load64(g, 0);
+  let ln: i64 = expect_ident(g);
+  if kw_is(g, off, ln, str_ptr("link_name"), str_ptr("linko_nam"), str_ptr("লিংক_নাম")) == 0 { die_kind(g, 19); }
+  expect_c(g, 61);
+  skip(g);
+  if peek(g) != 34 { die_kind(g, 19); }
+  let soff: i64 = load64(g, 0) + 1;
+  let mut sln: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    let c: i64 = load8(load64(g, 2), soff + sln);
+    if c == 34 { go = 0; }
+    if c == 0 { die_kind(g, 19); }
+    if c == 10 { die_kind(g, 19); }
+    if go == 1 { sln = sln + 1; }
+    if sln > 200 { die_kind(g, 19); }
+  }
+  ffi_name_check(g, soff, sln);
+  store64(g, 0, soff + sln + 1);
+  expect_c(g, 93);
+  return soff * 256 + sln;
+}
+unsafe fn ffi_emit_symbol(g: i64, fidx: i64, off: i64, ln: i64) -> i64 {
+  let packed: i64 = load64(load64(g, 501), 873000 + fidx);
+  if packed == 0 { emit_src(g, off, ln); return 0; }
+  emit_src(g, packed / 256, packed % 256);
   return 0;
 }
 unsafe fn ffi_name_check(g: i64, off: i64, ln: i64) -> i64 {
@@ -93,6 +254,7 @@ unsafe fn ffi_words(g: i64, fidx: i64) -> i64 {
   while i < load64(fe, 4) {
     words = words + 1;
     if ffi_ptype(g, fidx, i) == 8 { words = words + 1; }
+    if ffi_ptype(g, fidx, i) == 25 { words = words + 1; }
     i = i + 1;
   }
   return words;
@@ -104,14 +266,149 @@ unsafe fn ffi_validate_sig(g: i64, fidx: i64, dir: i64) -> i64 {
   let mut i: i64 = 0;
   while i < load64(fe, 4) {
     let t: i64 = ffi_ptype(g, fidx, i);
-    if ffi_type_ok(t) == 0 { die_kind(g, 19); }
+    if ffi_param_ok(g, t, ffi_paux(g, fidx, i)) == 0 { die_kind(g, 19); }
+    if t == 25 { ffi_check_fn_sig(g, ffi_paux(g, fidx, i)); }
     words = words + 1;
     if t == 8 { words = words + 1; }
+    if t == 25 { words = words + 1; }
     i = i + 1;
   }
   if dir == 0 { if words > 8 { die_kind(g, 19); } }
   if dir == 1 { if words > 6 { die_kind(g, 19); } }
-  if ffi_type_ok(load64(fe, 19)) == 0 { die_kind(g, 19); }
+  if dir == 1 { if ffi_is_varargs(g, fidx) == 1 { die_kind(g, 19); } }
+  if ffi_return_ok(g, load64(fe, 19), load64(fe, 34)) == 0 { die_kind(g, 19); }
+  if load64(fe, 19) == 25 { ffi_check_fn_sig(g, load64(fe, 34)); }
+  return 0;
+}
+// LC1 varargs forwarding (import thunk, after declared params
+// are placed): caller info in saved %r10 at 56(%rbp):
+// count | float-mask<<8 | f32-mask<<24, one bit per extra word.
+// Float extras were preloaded into xmm by the caller starting
+// at the declared xmm count; here we place int extras into the
+// remaining SysV int regs/stack, float extras past xmm7 onto
+// the stack (f32 promoted to double), and set AL.
+unsafe fn ffi_emit_varargs(g: i64, fidx: i64, dwords: i64, intidx: i64, xmmidx: i64, stackidx: i64, cstack: i64) -> i64 {
+  let alloc: i64 = ((cstack + 11) * 8 + 48 + 15) / 16 * 16;
+  let scr: i64 = alloc - 48;
+  es(g, str_ptr(" mov 56(%rbp),%r11\n mov %r11,%rax\n shr $8,%rax\n mov %rax,"));
+  en(g, scr + 32);
+  es(g, str_ptr("(%rsp)\n mov %r11,%rax\n shr $24,%rax\n mov %rax,"));
+  en(g, scr + 40);
+  es(g, str_ptr("(%rsp)\n and $255,%r11\n movq $0,"));
+  en(g, scr);
+  es(g, str_ptr("(%rsp)\n movq $0,"));
+  en(g, scr + 8);
+  es(g, str_ptr("(%rsp)\n movq $"));
+  en(g, intidx);
+  es(g, str_ptr(","));
+  en(g, scr + 16);
+  es(g, str_ptr("(%rsp)\n movq $"));
+  en(g, stackidx);
+  es(g, str_ptr(","));
+  en(g, scr + 24);
+  es(g, str_ptr("(%rsp)\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_loop:\n cmp %r11,"));
+  en(g, scr);
+  es(g, str_ptr("(%rsp)\n jae .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_done\n mov "));
+  en(g, scr);
+  es(g, str_ptr("(%rsp),%rax\n add $"));
+  en(g, dwords);
+  es(g, str_ptr(",%rax\n cmp $6,%rax\n jae .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_stk\n lea 48(%rbp),%r10\n shl $3,%rax\n sub %rax,%r10\n jmp .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_val\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_stk:\n lea 24(%rbp),%r10\n shl $3,%rax\n add %rax,%r10\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_val:\n mov (%r10),%rax\n mov "));
+  en(g, scr);
+  es(g, str_ptr("(%rsp),%r10\n bt %r10,"));
+  en(g, scr + 32);
+  es(g, str_ptr("(%rsp)\n jnc .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_int\n mov "));
+  en(g, scr + 8);
+  es(g, str_ptr("(%rsp),%r10\n add $"));
+  en(g, xmmidx);
+  es(g, str_ptr(",%r10\n cmp $8,%r10\n jb .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_fdone\n mov "));
+  en(g, scr);
+  es(g, str_ptr("(%rsp),%r10\n bt %r10,"));
+  en(g, scr + 40);
+  es(g, str_ptr("(%rsp)\n jnc .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_fstk\n movd %eax,%xmm15\n cvtss2sd %xmm15,%xmm15\n movq %xmm15,%rax\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_fstk:\n mov "));
+  en(g, scr + 24);
+  es(g, str_ptr("(%rsp),%r10\n shl $3,%r10\n mov %rax,(%rsp,%r10)\n incq "));
+  en(g, scr + 24);
+  es(g, str_ptr("(%rsp)\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_fdone:\n incq "));
+  en(g, scr + 8);
+  es(g, str_ptr("(%rsp)\n jmp .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_next\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_int:\n cmpq $6,"));
+  en(g, scr + 16);
+  es(g, str_ptr("(%rsp)\n jae .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_istk\n"));
+  let mut r: i64 = 0;
+  while r < 6 {
+    es(g, str_ptr(" cmpq $"));
+    en(g, r);
+    es(g, str_ptr(","));
+    en(g, scr + 16);
+    es(g, str_ptr("(%rsp)\n jne .Lva"));
+    en(g, fidx);
+    es(g, str_ptr("_i"));
+    en(g, r + 1);
+    es(g, str_ptr("\n mov %rax,"));
+    emit_reg(g, r);
+    es(g, str_ptr("\n jmp .Lva"));
+    en(g, fidx);
+    es(g, str_ptr("_idone\n.Lva"));
+    en(g, fidx);
+    es(g, str_ptr("_i"));
+    en(g, r + 1);
+    es(g, str_ptr(":\n"));
+    r = r + 1;
+  }
+  es(g, str_ptr(".Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_istk:\n mov "));
+  en(g, scr + 24);
+  es(g, str_ptr("(%rsp),%r10\n shl $3,%r10\n mov %rax,(%rsp,%r10)\n incq "));
+  en(g, scr + 24);
+  es(g, str_ptr("(%rsp)\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_idone:\n incq "));
+  en(g, scr + 16);
+  es(g, str_ptr("(%rsp)\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_next:\n incq "));
+  en(g, scr);
+  es(g, str_ptr("(%rsp)\n jmp .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_loop\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_done:\n mov "));
+  en(g, scr + 8);
+  es(g, str_ptr("(%rsp),%rax\n add $"));
+  en(g, xmmidx);
+  es(g, str_ptr(",%rax\n cmp $8,%rax\n jbe .Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_al\n mov $8,%rax\n.Lva"));
+  en(g, fidx);
+  es(g, str_ptr("_al:\n"));
   return 0;
 }
 // dir 0 import: internal regs (+ stack words 7/8) -> SysV -> call
@@ -133,11 +430,14 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
   }
   if dir == 1 {
     es(g, str_ptr(".globl "));
-    emit_src(g, off, ln);
+    ffi_emit_symbol(g, fidx, off, ln);
     ec(g, 10);
-    emit_src(g, off, ln);
+    ffi_emit_symbol(g, fidx, off, ln);
     es(g, str_ptr(":\n"));
   }
+  // LC1: varargs import caller passes extra-word info in %r10
+  // (count | float-mask<<8 | f32-mask<<24); save it first.
+  if dir == 0 { if ffi_is_varargs(g, fidx) == 1 { es(g, str_ptr(" push %r10\n")); } }
   es(g, str_ptr(" push %rdi\n push %rsi\n push %rdx\n push %rcx\n push %r8\n push %r9\n"));
   if dir == 1 { es(g, str_ptr(" sub $56,%rsp\n movq %xmm0,8(%rsp)\n movq %xmm1,16(%rsp)\n movq %xmm2,24(%rsp)\n movq %xmm3,32(%rsp)\n movq %xmm4,40(%rsp)\n movq %xmm5,48(%rsp)\n")); }
   if dir == 0 {
@@ -171,10 +471,46 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     // SysV: rsp % 16 == 0 before call. Internal frames do not
     // guarantee it (dlsym segfaulted on aligned SSE), so align.
     es(g, str_ptr(" push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n"));
-    if cstack > 0 {
+    if ffi_is_varargs(g, fidx) == 1 {
+      // worst case: 11 extra stack slots + 5 scratch qwords
       es(g, str_ptr(" sub $"));
-      en(g, (cstack * 8 + 15) / 16 * 16);
+      en(g, ((cstack + 11) * 8 + 48 + 15) / 16 * 16);
       es(g, str_ptr(",%rsp\n"));
+    }
+    if ffi_is_varargs(g, fidx) == 0 {
+      if cstack > 0 {
+        es(g, str_ptr(" sub $"));
+        en(g, (cstack * 8 + 15) / 16 * 16);
+        es(g, str_ptr(",%rsp\n"));
+      }
+    }
+  }
+  if dir == 0 {
+    // LC5: convert fn params to C-callable stubs before any
+    // SysV placement (stubgen syscalls clobber arg regs).
+    let mut cw: i64 = 0;
+    let mut ci3: i64 = 0;
+    while ci3 < load64(fe, 4) {
+      let ct3: i64 = ffi_ptype(g, fidx, ci3);
+      if ct3 == 25 {
+        let mut coff: i64 = 48 - cw * 8;
+        if cw >= 6 { coff = 64 + ffi_is_varargs(g, fidx) * 8 + (cw - 6) * 8; }
+        let mut eoff: i64 = 48 - (cw + 1) * 8;
+        if cw + 1 >= 6 { eoff = 64 + ffi_is_varargs(g, fidx) * 8 + (cw + 1 - 6) * 8; }
+        es(g, str_ptr(" mov "));
+        en(g, coff);
+        es(g, str_ptr("(%rbp),%rax\n mov "));
+        en(g, eoff);
+        es(g, str_ptr("(%rbp),%rdx\n"));
+        ffi_emit_stubgen(g, cl_sig_n(g, ffi_paux(g, fidx, ci3)));
+        es(g, str_ptr(" mov %rax,"));
+        en(g, coff);
+        es(g, str_ptr("(%rbp)\n"));
+      }
+      cw = cw + 1;
+      if ct3 == 8 { cw = cw + 1; }
+      if ct3 == 25 { cw = cw + 1; }
+      ci3 = ci3 + 1;
     }
   }
   let mut word: i64 = 0;
@@ -190,7 +526,7 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     if isfloat == 1 {
       if dir == 0 {
         let mut srcoff: i64 = 48 - word * 8;
-        if word >= 6 { srcoff = 64 + (word - 6) * 8; }
+        if word >= 6 { srcoff = 64 + ffi_is_varargs(g, fidx) * 8 + (word - 6) * 8; }
         if xmmidx < 8 {
           es(g, str_ptr(" movq "));
           en(g, srcoff);
@@ -213,18 +549,69 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
         es(g, str_ptr("(%rsp),"));
         emit_reg(g, word);
         ec(g, 10);
+        if t == 55 {
+          // LC21: zero the upper half of an incoming f32
+          es(g, str_ptr(" shl $32,"));
+          emit_reg(g, word);
+          es(g, str_ptr("\n shr $32,"));
+          emit_reg(g, word);
+          ec(g, 10);
+        }
       }
       word = word + 1;
       xmmidx = xmmidx + 1;
     }
     if isfloat == 0 {
+      if t == 25 {
+        // LC5: fn value crosses as one C code pointer; the
+        // env word stays home (import) / is 0 (export).
+        if dir == 0 {
+          let mut srcoff3: i64 = 48 - word * 8;
+          if word >= 6 { srcoff3 = 64 + ffi_is_varargs(g, fidx) * 8 + (word - 6) * 8; }
+          // code word already converted to a C stub above
+          if intidx < 6 {
+            es(g, str_ptr(" mov "));
+            en(g, srcoff3);
+            es(g, str_ptr("(%rbp),"));
+            emit_reg(g, intidx);
+            ec(g, 10);
+          }
+          if intidx >= 6 {
+            es(g, str_ptr(" mov "));
+            en(g, srcoff3);
+            es(g, str_ptr("(%rbp),%r10\n mov %r10,"));
+            en(g, stackidx * 8);
+            es(g, str_ptr("(%rsp)\n"));
+            stackidx = stackidx + 1;
+          }
+        }
+        if dir == 1 {
+          // wrap C pointer: env = C ptr, code = arity trampoline
+          // (shifts env out of %rdi, args into SysV position)
+          es(g, str_ptr(" mov "));
+          en(g, (5 - intidx) * 8 + 56);
+          es(g, str_ptr("(%rsp),"));
+          emit_reg(g, word + 1);
+          ec(g, 10);
+          es(g, str_ptr(" lea .Lffitramp"));
+          en(g, fidx);
+          ec(g, 95);
+          en(g, i);
+          es(g, str_ptr("(%rip),"));
+          emit_reg(g, word);
+          ec(g, 10);
+        }
+        word = word + 2;
+        intidx = intidx + 1;
+      }
+      if t != 25 {
       let mut nwords: i64 = 1;
       if t == 8 { nwords = 2; }
       let mut k: i64 = 0;
       while k < nwords {
         if dir == 0 {
           let mut srcoff2: i64 = 48 - word * 8;
-          if word >= 6 { srcoff2 = 64 + (word - 6) * 8; }
+          if word >= 6 { srcoff2 = 64 + ffi_is_varargs(g, fidx) * 8 + (word - 6) * 8; }
           if intidx < 6 {
             es(g, str_ptr(" mov "));
             en(g, srcoff2);
@@ -255,24 +642,62 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
       if dir == 1 {
         if nwords == 1 { ffi_extend_reg(g, t, word - 1); }
       }
+      }
     }
     i = i + 1;
   }
   if dir == 0 {
-    es(g, str_ptr(" mov $"));
-    let mut nal: i64 = xmmidx;
-    if nal > 8 { nal = 8; }
-    en(g, nal);
-    es(g, str_ptr(",%eax\n call "));
-    emit_src(g, off, ln);
+    if ffi_is_varargs(g, fidx) == 1 {
+      // cstack recomputed: declared SysV stack slots
+      let mut cs2: i64 = 0;
+      let mut ci2: i64 = 0;
+      let mut cii: i64 = 0;
+      let mut cxx: i64 = 0;
+      while ci2 < load64(fe, 4) {
+        let ct2: i64 = ffi_ptype(g, fidx, ci2);
+        if ct2 == 30 { if cxx >= 8 { cs2 = cs2 + 1; } cxx = cxx + 1; }
+        if ct2 == 55 { if cxx >= 8 { cs2 = cs2 + 1; } cxx = cxx + 1; }
+        if ct2 != 30 {
+          if ct2 != 55 {
+            let mut cnw2: i64 = 1;
+            if ct2 == 8 { cnw2 = 2; }
+            let mut ck2: i64 = 0;
+            while ck2 < cnw2 {
+              if cii >= 6 { cs2 = cs2 + 1; }
+              cii = cii + 1;
+              ck2 = ck2 + 1;
+            }
+          }
+        }
+        ci2 = ci2 + 1;
+      }
+      ffi_emit_varargs(g, fidx, word, intidx, xmmidx, stackidx, cs2);
+    }
+    if ffi_is_varargs(g, fidx) == 0 {
+      es(g, str_ptr(" mov $"));
+      let mut nal: i64 = xmmidx;
+      if nal > 8 { nal = 8; }
+      en(g, nal);
+      es(g, str_ptr(",%eax\n"));
+    }
+    es(g, str_ptr(" call "));
+    ffi_emit_symbol(g, fidx, off, ln);
     ec(g, 10);
     let rt: i64 = load64(fe, 19);
     if rt == 30 { es(g, str_ptr(" movq %xmm0,%rax\n")); }
-    if rt == 55 { es(g, str_ptr(" movq %xmm0,%rax\n")); }
+    // LC21: f32 internal word is low-32 bits, upper zero; the
+    // C caller may leave anything above bit 31 in xmm0.
+    if rt == 55 { es(g, str_ptr(" movd %xmm0,%eax\n")); }
     if rt == 8 { es(g, str_ptr(" mov %rdx,%r10\n")); }
     if rt != 30 { if rt != 55 { if rt != 8 { ffi_extend_rax(g, rt); } } }
     es(g, str_ptr(" mov %rbp,%rsp\n pop %rbp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"));
     if rt == 8 { es(g, str_ptr(" mov %r10,%rdx\n")); }
+    if ffi_is_varargs(g, fidx) == 1 { es(g, str_ptr(" pop %r10\n")); }
+    if rt == 25 {
+      es(g, str_ptr(" mov %rax,%rdx\n lea .Lffitramp"));
+      en(g, fidx);
+      es(g, str_ptr("_r(%rip),%rax\n"));
+    }
   }
   if dir == 1 {
     es(g, str_ptr(" call "));
@@ -280,15 +705,39 @@ unsafe fn ffi_emit_thunk(g: i64, dir: i64, off: i64, ln: i64) -> i64 {
     ec(g, 10);
     let rt2: i64 = load64(fe, 19);
     if rt2 == 30 { es(g, str_ptr(" movq %rax,%xmm0\n")); }
-    if rt2 == 55 { es(g, str_ptr(" movq %rax,%xmm0\n")); }
+    if rt2 == 55 { es(g, str_ptr(" movd %eax,%xmm0\n")); }
     if rt2 == 8 { es(g, str_ptr(" mov %rdx,%r10\n")); }
+    if rt2 == 25 { ffi_emit_stubgen(g, cl_sig_n(g, load64(fe, 34))); }
     es(g, str_ptr(" add $56,%rsp\n pop %r9\n pop %r8\n pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n"));
     if rt2 == 8 { es(g, str_ptr(" mov %r10,%rdx\n")); }
   }
   es(g, str_ptr(" ret\n"));
+  if dir == 1 {
+    let mut ti: i64 = 0;
+    while ti < load64(fe, 4) {
+      if ffi_ptype(g, fidx, ti) == 25 {
+        es(g, str_ptr(".Lffitramp"));
+        en(g, fidx);
+        ec(g, 95);
+        en(g, ti);
+        es(g, str_ptr(":\n"));
+        ffi_emit_tramp_body(g, cl_sig_n(g, ffi_paux(g, fidx, ti)));
+      }
+      ti = ti + 1;
+    }
+  }
+  if dir == 0 {
+    if load64(fe, 19) == 25 {
+      es(g, str_ptr(".Lffitramp"));
+      en(g, fidx);
+      es(g, str_ptr("_r:\n"));
+      ffi_emit_tramp_body(g, cl_sig_n(g, load64(fe, 34)));
+    }
+  }
   return 0;
 }
 unsafe fn parse_extern_decl(g: i64) -> i64 {
+  let linkpacked: i64 = ffi_parse_link_attr(g);
   let u: i64 = accept_kw(g, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ"));
   if accept_kw(g, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { die_kind(g, 19); }
   skip(g);
@@ -308,14 +757,25 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
   store64(fe, 33, 0);
   store64(fe, 46, 0);
   store64(fe, 48, 0 - 1);
+  store64(load64(g, 501), 873000 + fidx, linkpacked);
   expect_c(g, 40);
   let mut n: i64 = 0;
   let mut words: i64 = 0;
   if accept_c(g, 41) == 0 {
     let mut go: i64 = 1;
     while go == 1 {
+      if peek(g) == 46 {
+        // LC1: trailing ... = C varargs (import only, >= 1
+        // declared param so the callee knows the format/count)
+        if n == 0 { die_kind(g, 19); }
+        store64(g, 0, load64(g, 0) + 1);
+        expect_c(g, 46);
+        expect_c(g, 46);
+        store64(load64(g, 501), 856500 + fidx, 1);
+        go = 0;
+      }
+      if go == 1 {
       if n >= 8 { die_kind(g, 19); }
-      if peek(g) == 46 { die_kind(g, 19); }
       let m: i64 = accept_kw(g, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো"));
       skip(g);
       let poff: i64 = load64(g, 0);
@@ -323,9 +783,10 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
       expect_c(g, 58);
       let ptype: i64 = parse_type(g);
       let paux: i64 = load64(g, 122);
-      if ffi_type_ok(ptype) == 0 { die_kind(g, 19); }
+      if ffi_param_ok(g, ptype, paux) == 0 { die_kind(g, 19); }
       words = words + 1;
       if ptype == 8 { words = words + 1; }
+      if ptype == 25 { words = words + 1; }
       if words > 8 { die_kind(g, 19); }
       if n < 6 {
         store64(fe, 6 + n, poff);
@@ -343,6 +804,7 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
       }
       n = n + 1;
       if accept_c(g, 44) == 0 { go = 0; }
+      }
     }
     expect_c(g, 41);
   }
@@ -353,7 +815,7 @@ unsafe fn parse_extern_decl(g: i64) -> i64 {
     expect_c(g, 62);
     rtype = parse_type(g);
     raux = load64(g, 122);
-    if ffi_type_ok(rtype) == 0 { die_kind(g, 19); }
+    if ffi_return_ok(g, rtype, raux) == 0 { die_kind(g, 19); }
   }
   store64(fe, 19, rtype);
   store64(fe, 34, raux);
@@ -382,6 +844,9 @@ unsafe fn parse_extern(g: i64) -> i64 {
     return 0;
   }
   // single decl (;) or export definition ({...}): scan ahead
+  skip(g);
+  let attrstart: i64 = load64(g, 0);
+  let linkpacked: i64 = ffi_parse_link_attr(g);
   let save: i64 = load64(g, 0);
   let mut scan: i64 = save;
   let mut depth: i64 = 0;
@@ -398,6 +863,7 @@ unsafe fn parse_extern(g: i64) -> i64 {
     scan = scan + 1;
   }
   if isdef == 0 {
+    store64(g, 0, attrstart);
     parse_extern_decl(g);
     return 0;
   }
@@ -414,6 +880,7 @@ unsafe fn parse_extern(g: i64) -> i64 {
   if fidx < 0 { die_kind(g, 19); }
   if load64(load64(g, 501), 820000 + fidx) != 0 { die_kind(g, 19); }
   store64(load64(g, 501), 820000 + fidx, 2);
+  store64(load64(g, 501), 873000 + fidx, linkpacked);
   ffi_emit_thunk(g, 1, off, ln);
   return 0;
 }

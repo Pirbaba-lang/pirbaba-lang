@@ -2503,6 +2503,16 @@ impl Hdr<'_> {
     }
     fn ty(&mut self, out: &mut String) -> Result<(), ()> {
         let c = self.peek();
+        if c == b'(' {
+            // LC2 unit return -> C void
+            self.pos += 1;
+            if self.peek() != b')' {
+                return Err(());
+            }
+            self.pos += 1;
+            out.push_str("void");
+            return Ok(());
+        }
         if c == b'&' {
             self.pos += 1;
             let (off, len) = self.ident();
@@ -2551,8 +2561,9 @@ impl Hdr<'_> {
             (("u16", "osongkhya16", "অসংখ্যা১৬"), "uint16_t"),
             (("u32", "osongkhya32", "অসংখ্যা৩২"), "uint32_t"),
             (("u64", "osongkhya64", "অসংখ্যা৬৪"), "uint64_t"),
-            (("usize", "omap", "অমাপ"), "size_t"),
-            (("isize", "map", "মাপ"), "ptrdiff_t"),
+            (("usize", "akarsongkhya", "আকারসংখ্যা"), "size_t"),
+            (("isize", "chinhoakarsongkhya", "চিহ্নআকারসংখ্যা"), "ptrdiff_t"),
+            (("c_char", "c_akkhor", "সি_অক্ষর"), "char"),
             (("char", "akkhor", "অক্ষর"), "uint32_t"),
         ];
         for ((en, bl, bn), c_ty) in mapped {
@@ -2593,11 +2604,125 @@ impl Hdr<'_> {
             }
         }
     }
+    /// LC3: optional `#[link_name = "sym"]` (all spellings);
+    /// returns the symbol span when present.
+    fn link_attr(&mut self) -> Result<Option<(usize, usize)>, ()> {
+        if self.peek() != b'#' {
+            return Ok(None);
+        }
+        self.pos += 1;
+        if self.peek() != b'[' {
+            return Err(());
+        }
+        self.pos += 1;
+        let (off, len) = self.ident();
+        if !self.kw(off, len, "link_name", "linko_nam", "লিংক_নাম") {
+            return Err(());
+        }
+        if self.peek() != b'=' {
+            return Err(());
+        }
+        self.pos += 1;
+        self.skip();
+        if self.src.get(self.pos) != Some(&b'"') {
+            return Err(());
+        }
+        let ss = self.pos + 1;
+        let mut se = ss;
+        while se < self.src.len() && self.src[se] != b'"' {
+            se += 1;
+        }
+        if se >= self.src.len() {
+            return Err(());
+        }
+        self.pos = se + 1;
+        if self.peek() != b']' {
+            return Err(());
+        }
+        self.pos += 1;
+        Ok(Some((ss, se - ss)))
+    }
+    /// LC5 fn(P..) -> R in param position: `R (*name)(P..)`.
+    fn fn_ty(&mut self, out: &mut String, poff: usize, plen: usize) -> Result<(), ()> {
+        if self.peek() != b'(' {
+            return Err(());
+        }
+        self.pos += 1;
+        let mut args = String::new();
+        let mut first = true;
+        if self.peek() == b')' {
+            self.pos += 1;
+        } else {
+            loop {
+                if !first {
+                    args.push_str(", ");
+                }
+                first = false;
+                self.ty(&mut args)?;
+                if self.peek() == b',' {
+                    self.pos += 1;
+                }
+                if self.peek() == b')' {
+                    self.pos += 1;
+                    break;
+                }
+                if self.pos >= self.src.len() {
+                    return Err(());
+                }
+            }
+        }
+        let mut ret = String::new();
+        if self.peek() == b'-' {
+            self.pos += 1;
+            if self.peek() != b'>' {
+                return Err(());
+            }
+            self.pos += 1;
+            self.ty(&mut ret)?;
+        }
+        if ret.is_empty() {
+            ret.push_str("int64_t");
+        }
+        out.push_str(&ret);
+        out.push_str(" (*");
+        out.push_str(&String::from_utf8_lossy(&self.src[poff..poff + plen]));
+        out.push_str(")(");
+        if first {
+            out.push_str("void");
+        } else {
+            out.push_str(&args);
+        }
+        out.push(')');
+        Ok(())
+    }
     /// One extern fn declaration -> C prototype (`hdr_decl`).
     fn decl(&mut self, out: &mut String) -> Result<(), ()> {
+        let sym = self.link_attr()?;
         let (mut off, mut len) = self.ident();
         if self.kw(off, len, "unsafe", "onirapod", "অনিরাপদ") {
             (off, len) = self.ident();
+        }
+        // LC9 extern static -> `extern T sym;`
+        if self.kw(off, len, "static", "sthayi", "স্থায়ী") {
+            let (mut soff, mut slen) = self.ident();
+            if self.kw(soff, slen, "mut", "bodlano", "বদলানো") {
+                (soff, slen) = self.ident();
+            }
+            if slen == 0 || self.peek() != b':' {
+                return Err(());
+            }
+            self.pos += 1;
+            out.push_str("extern ");
+            self.ty(out)?;
+            out.push(' ');
+            let (noff, nlen) = sym.unwrap_or((soff, slen));
+            out.push_str(&String::from_utf8_lossy(&self.src[noff..noff + nlen]));
+            out.push_str(";\n");
+            if self.peek() != b';' {
+                return Err(());
+            }
+            self.pos += 1;
+            return Ok(());
         }
         if !self.kw(off, len, "fn", "kaj", "কাজ") {
             return Err(());
@@ -2617,6 +2742,16 @@ impl Hdr<'_> {
                     params.push_str(", ");
                 }
                 first = false;
+                // LC1 varargs tail
+                if self.peek() == b'.' {
+                    self.pos += 3;
+                    params.push_str("...");
+                    if self.peek() != b')' {
+                        return Err(());
+                    }
+                    self.pos += 1;
+                    break;
+                }
                 let (mut poff, mut plen) = self.ident();
                 if self.kw(poff, plen, "mut", "bodlano", "বদলানো") {
                     (poff, plen) = self.ident();
@@ -2625,9 +2760,17 @@ impl Hdr<'_> {
                     return Err(());
                 }
                 self.pos += 1;
-                self.ty(&mut params)?;
-                params.push(' ');
-                params.push_str(&String::from_utf8_lossy(&self.src[poff..poff + plen]));
+                self.skip();
+                let save = self.pos;
+                let (toff, tlen) = self.ident();
+                if self.kw(toff, tlen, "fn", "kaj", "কাজ") {
+                    self.fn_ty(&mut params, poff, plen)?;
+                } else {
+                    self.pos = save;
+                    self.ty(&mut params)?;
+                    params.push(' ');
+                    params.push_str(&String::from_utf8_lossy(&self.src[poff..poff + plen]));
+                }
                 if self.peek() == b',' {
                     self.pos += 1;
                 }
@@ -2642,20 +2785,34 @@ impl Hdr<'_> {
         }
         // return type goes before the name in C
         let mut ret = String::new();
+        let mut retfn = false;
         if self.peek() == b'-' {
             self.pos += 1;
             if self.peek() != b'>' {
                 return Err(());
             }
             self.pos += 1;
-            self.ty(&mut ret)?;
+            self.skip();
+            let save = self.pos;
+            let (roff, rlen) = self.ident();
+            if self.kw(roff, rlen, "fn", "kaj", "কাজ") {
+                retfn = true;
+                let (soff, slen) = sym.unwrap_or((noff, nlen));
+                self.fn_ty(&mut ret, soff, slen)?;
+            } else {
+                self.pos = save;
+                self.ty(&mut ret)?;
+            }
         }
         if ret.is_empty() {
             ret.push_str("int64_t");
         }
         out.push_str(&ret);
-        out.push(' ');
-        out.push_str(&String::from_utf8_lossy(&self.src[noff..noff + nlen]));
+        if !retfn {
+            out.push(' ');
+            let (soff, slen) = sym.unwrap_or((noff, nlen));
+            out.push_str(&String::from_utf8_lossy(&self.src[soff..soff + slen]));
+        }
         out.push('(');
         if first {
             out.push_str("void");
@@ -2780,9 +2937,9 @@ fn header_cmd(args: &[String], lang: Lang) -> i32 {
             "{}",
             msg(
                 lang,
-                "error: FFI header: extern \"C\" needs scalar/pointer/&str types (no struct-by-value/varargs/other ABI)",
-                "bhul: FFI shironam: bahir \"C\" te scalar/pointer/&lekha type lagbe (kathamo-man/varargs/onno ABI noy)",
-                "ভুল: FFI শিরোনাম: বাহির \"C\"-তে স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান/varargs/অন্য ABI নয়)",
+                "error: FFI header: extern \"C\" needs scalar/pointer/&str types (no struct-by-value/other ABI)",
+                "bhul: FFI shironam: bahir \"C\" te scalar/pointer/&lekha type lagbe (kathamo-man/onno ABI noy)",
+                "ভুল: FFI শিরোনাম: বাহির \"C\"-তে স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান/অন্য ABI নয়)",
             )
         );
         return 1;

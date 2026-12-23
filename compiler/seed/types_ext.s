@@ -766,6 +766,7 @@ pt_nofor:
     cmp $58,%rax; je die_trait
     cmp $1,%rax; je pt_fn; cmp $64,%rax; je pt_fut; cmp $65,%rax; je pt_task
     cmp $62,%rax; je die_type; cmp $63,%rax; je die_type
+    cmp $143,%rax; je pt_c_char
     cmp $80,%rax; jb pt_no_lang; cmp $92,%rax; jbe pt_lang_scalar
 pt_no_lang:
     cmp $11,%rax; je 21f; cmp $12,%rax; je 22f; cmp $75,%rax; je 221f
@@ -864,6 +865,8 @@ pt_slice_cat:
     mov -40(%rbp),%rax; mov %rax,parsed_lt_ptr(%rip)
     mov -48(%rbp),%rax; mov %rax,parsed_lt_len(%rip)
     mov $6,%rax; leave; ret
+pt_c_char: # LC7 c_char = i8 alias
+    mov -24(%rbp),%rax; add %rax,pos(%rip); mov $38,%rax; leave; ret
 pt_lang_scalar: # rax kwid 80..92, -16 ptr -24 len
     cmp $91,%rax; jae pt_lang_simd
     sub $42,%rax; push %rax

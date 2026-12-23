@@ -1,0 +1,8 @@
+// LC20 banglish.
+use std;
+kaj mul() -> songkhya {
+  dhoro m: songkhya = 0 - 9223372036854775807 - 1;
+  songkhya_chhapao(m);
+  bhul_songkhya_chhapao(m);
+  ferot 42;
+}

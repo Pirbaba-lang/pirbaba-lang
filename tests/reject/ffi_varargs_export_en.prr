@@ -1,0 +1,2 @@
+extern "C" fn pir_log(n: i64, ...) -> i64 { return n; }
+fn main() -> i64 { return 42; }

@@ -1,0 +1,10 @@
+// LC20: print_i64/eprint_i64 of i64::MIN (negation overflow trap).
+use std;
+fn main() -> i64 {
+  let m: i64 = 0 - 9223372036854775807 - 1;
+  print_i64(m);
+  eprint_i64(m);
+  print_i64(0);
+  print_i64(0 - 42);
+  return 42;
+}

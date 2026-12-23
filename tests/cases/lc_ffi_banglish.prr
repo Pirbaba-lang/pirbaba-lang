@@ -1,0 +1,37 @@
+// LC4/LC7/LC11/LC13/LC19 banglish.
+kathamo Pair { a: songkhya, b: songkhya32, c: bul }
+kathamo TS { tv_sec: songkhya, tv_nsec: songkhya }
+sthir MASK: songkhya = 0xFF00;
+kaj mul() -> songkhya {
+  jodi prokar_akar::<songkhya>() != 8 { ferot 1; }
+  jodi prokar_akar::<bul>() != 1 { ferot 2; }
+  jodi prokar_akar::<songkhya32>() != 4 { ferot 3; }
+  jodi prokar_akar::<Pair>() != 24 { ferot 4; }
+  jodi field_sorano::<Pair>(a) != 0 { ferot 5; }
+  jodi field_sorano::<Pair>(b) != 8 { ferot 6; }
+  jodi field_sorano::<Pair>(c) != 16 { ferot 7; }
+  dhoro ch: c_akkhor = rupantor::<c_akkhor>(0 - 5);
+  jodi rupantor::<songkhya>(ch) != 0 - 5 { ferot 8; }
+  jodi 0x2A != 42 { ferot 9; }
+  jodi 0b101010 != 42 { ferot 10; }
+  jodi 0o52 != 42 { ferot 11; }
+  jodi 0x400921FB54442D18 != 4614256656552045848 { ferot 12; }
+  jodi bit_doshomik64(0x3FF0000000000000) != 1.0 { ferot 13; }
+  jodi 0xDEAD_BEEF != 3735928559 { ferot 14; }
+  jodi MASK != 65280 { ferot 15; }
+  jodi 0x8000000000000000 != 0 - 9223372036854775807 - 1 { ferot 16; }
+  onirapod {
+    dhoro bodlano ts: TS = TS { tv_sec: 1, tv_nsec: 2 };
+    dhoro p1: songkhya = dhar_thikana(&ts.tv_nsec);
+    dhoro p2: songkhya = dhar_thikana(&bodlano ts);
+    jodi p1 - p2 != 8 { ferot 17; }
+    dhoro bodlano buf: [songkhya; 4] = [10, 20, 30, 40];
+    dhoro bp: songkhya = dhar_thikana(&bodlano buf);
+    jodi poro64(bp, 0) != 10 { ferot 18; }
+    jodi poro64(bp, 1) != 20 { ferot 19; }
+    lekho64_byte(bp, 4, 0x1122334455667788);
+    jodi poro64_byte(bp, 4) != 0x1122334455667788 { ferot 20; }
+    jodi poro64_byte(bp, 0) != 0x556677880000000A { ferot 21; }
+  }
+  ferot 42;
+}

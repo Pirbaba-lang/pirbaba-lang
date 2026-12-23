@@ -1,0 +1,2 @@
+extern "C" { fn c_apply(f: fn(f64) -> f64, x: f64) -> f64; }
+fn main() -> i64 { return 42; }

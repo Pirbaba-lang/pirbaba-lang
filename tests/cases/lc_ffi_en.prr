@@ -1,0 +1,38 @@
+// LC4/LC7/LC11/LC13/LC19: size_of/offset_of, c_char, ref_addr
+// borrow release, unaligned byte word load/store, radix literals.
+struct Pair { a: i64, b: i32, c: bool }
+struct TS { tv_sec: i64, tv_nsec: i64 }
+const MASK: i64 = 0xFF00;
+fn main() -> i64 {
+  if size_of::<i64>() != 8 { return 1; }
+  if size_of::<bool>() != 1 { return 2; }
+  if size_of::<i32>() != 4 { return 3; }
+  if size_of::<Pair>() != 24 { return 4; }
+  if offset_of::<Pair>(a) != 0 { return 5; }
+  if offset_of::<Pair>(b) != 8 { return 6; }
+  if offset_of::<Pair>(c) != 16 { return 7; }
+  let ch: c_char = cast::<c_char>(0 - 5);
+  if cast::<i64>(ch) != 0 - 5 { return 8; }
+  if 0x2A != 42 { return 9; }
+  if 0b101010 != 42 { return 10; }
+  if 0o52 != 42 { return 11; }
+  if 0x400921FB54442D18 != 4614256656552045848 { return 12; }
+  if bits_f64(0x3FF0000000000000) != 1.0 { return 13; }
+  if 0xDEAD_BEEF != 3735928559 { return 14; }
+  if MASK != 65280 { return 15; }
+  if 0x8000000000000000 != 0 - 9223372036854775807 - 1 { return 16; }
+  unsafe {
+    let mut ts: TS = TS { tv_sec: 1, tv_nsec: 2 };
+    let p1: i64 = ref_addr(&ts.tv_nsec);
+    let p2: i64 = ref_addr(&mut ts);
+    if p1 - p2 != 8 { return 17; }
+    let mut buf: [i64; 4] = [10, 20, 30, 40];
+    let bp: i64 = ref_addr(&mut buf);
+    if load64(bp, 0) != 10 { return 18; }
+    if load64(bp, 1) != 20 { return 19; }
+    store64_byte(bp, 4, 0x1122334455667788);
+    if load64_byte(bp, 4) != 0x1122334455667788 { return 20; }
+    if load64_byte(bp, 0) != 0x556677880000000A { return 21; }
+  }
+  return 42;
+}

@@ -21,11 +21,12 @@ fn print_i64(x: i64) -> i64 {
   if buf == 0 { return 0; }
   let mut n: i64 = x;
   let mut neg: i64 = 0;
-  if n < 0 { neg = 1; n = 0 - n; }
+  if n < 0 { neg = 1; }
+  if n > 0 { n = 0 - n; } // LC20: accumulate negative, i64::MIN safe
   let mut pos: i64 = 32;
   unsafe {
     if n == 0 { pos = 31; store8(buf, pos, 48); }
-    while n > 0 { pos = pos - 1; store8(buf, pos, 48 + n % 10); n = n / 10; }
+    while n != 0 { pos = pos - 1; store8(buf, pos, 48 + (0 - (n % 10))); n = n / 10; }
     if neg == 1 { pos = pos - 1; store8(buf, pos, 45); }
     return std_write_all(1, buf + pos, 32 - pos);
   }
@@ -36,11 +37,12 @@ fn eprint_i64(x: i64) -> i64 {
   if buf == 0 { return 0; }
   let mut n: i64 = x;
   let mut neg: i64 = 0;
-  if n < 0 { neg = 1; n = 0 - n; }
+  if n < 0 { neg = 1; }
+  if n > 0 { n = 0 - n; } // LC20: accumulate negative, i64::MIN safe
   let mut pos: i64 = 32;
   unsafe {
     if n == 0 { pos = 31; store8(buf, pos, 48); }
-    while n > 0 { pos = pos - 1; store8(buf, pos, 48 + n % 10); n = n / 10; }
+    while n != 0 { pos = pos - 1; store8(buf, pos, 48 + (0 - (n % 10))); n = n / 10; }
     if neg == 1 { pos = pos - 1; store8(buf, pos, 45); }
     return std_write_all(2, buf + pos, 32 - pos);
   }
@@ -67,11 +69,12 @@ fn eprintln_i64(x: i64) -> i64 { let a: i64 = eprint_i64(x); let b: i64 = eprint
   যদি buf == 0 { ফেরত 0; }
   ধরো বদলানো n: সংখ্যা = x;
   ধরো বদলানো neg: সংখ্যা = 0;
-  যদি n < 0 { neg = 1; n = 0 - n; }
+  যদি n < 0 { neg = 1; }
+  যদি n > 0 { n = 0 - n; }
   ধরো বদলানো pos: সংখ্যা = 32;
   অনিরাপদ {
     যদি n == 0 { pos = 31; লেখো৮(buf, pos, 48); }
-    যতক্ষণ n > 0 { pos = pos - 1; লেখো৮(buf, pos, 48 + n % 10); n = n / 10; }
+    যতক্ষণ n != 0 { pos = pos - 1; লেখো৮(buf, pos, 48 + (0 - (n % 10))); n = n / 10; }
     যদি neg == 1 { pos = pos - 1; লেখো৮(buf, pos, 45); }
     ফেরত std_write_all_bn(1, buf + pos, 32 - pos);
   }
@@ -100,11 +103,12 @@ kaj songkhya_chhapao(x: songkhya) -> songkhya {
   jodi buf == 0 { ferot 0; }
   dhoro bodlano n: songkhya = x;
   dhoro bodlano neg: songkhya = 0;
-  jodi n < 0 { neg = 1; n = 0 - n; }
+  jodi n < 0 { neg = 1; }
+  jodi n > 0 { n = 0 - n; }
   dhoro bodlano pos: songkhya = 32;
   onirapod {
     jodi n == 0 { pos = 31; lekho8(buf, pos, 48); }
-    jotokkhon n > 0 { pos = pos - 1; lekho8(buf, pos, 48 + n % 10); n = n / 10; }
+    jotokkhon n != 0 { pos = pos - 1; lekho8(buf, pos, 48 + (0 - (n % 10))); n = n / 10; }
     jodi neg == 1 { pos = pos - 1; lekho8(buf, pos, 45); }
     ferot std_write_all_bl(1, buf + pos, 32 - pos);
   }

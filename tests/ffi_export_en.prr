@@ -2,3 +2,6 @@
 pub extern "C" fn pir_add(a: i64, b: i64) -> i64 { return a + b; }
 pub extern "C" fn pir_fadd(x: f64, y: f64) -> f64 { return x + y; }
 pub extern "C" fn pir_str_len(s: &str) -> i64 { return s.len(); }
+pub extern "C" #[link_name = "pir_renamed"] fn pir_add_impl(a: i64, b: i64) -> i64 { return a + b; }
+pub extern "C" fn pir_apply(f: fn(i64) -> i64, x: i64) -> i64 { return f(x); }
+pub extern "C" fn pir_void(p: *mut i64) -> () { unsafe { store64(cast::<i64>(p), 0, 7); } }

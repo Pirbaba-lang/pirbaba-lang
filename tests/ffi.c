@@ -34,11 +34,51 @@ int64_t c_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t fmt, uint3
 int64_t pir_add(int64_t a, int64_t b);
 double pir_fadd(double x, double y);
 int64_t pir_str_len(struct pirbaba_str s);
+int64_t pir_renamed(int64_t a, int64_t b);
+int64_t pir_apply(int64_t (*f)(int64_t), int64_t x);
+void pir_void(int64_t *p);
+static int64_t dbl(int64_t x) { return x * 2; }
 int main(void) {
   struct pirbaba_str s = { "pirbaba", 7 };
   if (pir_add(20, 22) != 42) return 1;
   if (pir_fadd(1.5, 2.5) != 4.0) return 2;
   if (pir_str_len(s) != 7) return 3;
+  if (pir_renamed(20, 22) != 42) return 4;
+  if (pir_apply(dbl, 21) != 42) return 5;
+  int64_t v = 0; pir_void(&v); if (v != 7) return 6;
   return 42;
 }
 #endif
+
+/* LC1/LC2/LC3/LC5/LC9/LC21 fixture additions. */
+#include <stdarg.h>
+#include <stddef.h>
+int64_t c_vsum(int64_t n, ...) {
+  va_list ap; va_start(ap, n); int64_t s = 0;
+  for (int64_t i = 0; i < n; i++) s += va_arg(ap, int64_t);
+  va_end(ap); return s;
+}
+double c_vmix(int64_t n, ...) {
+  va_list ap; va_start(ap, n); double s = 0;
+  for (int64_t i = 0; i < n; i++) s += va_arg(ap, double);
+  va_end(ap); return s;
+}
+void c_void_set(int64_t *p) { *p = 41; }
+int64_t c_apply(int64_t (*f)(int64_t), int64_t x) { return f(x); }
+void *memcpy(void *dst, const void *src, size_t n) {
+  unsigned char *d = dst; const unsigned char *s = src;
+  for (size_t i = 0; i < n; i++) d[i] = s[i];
+  return dst;
+}
+int64_t c_counter = 40;
+int32_t c_flag = 1;
+double c_ratio = 1.5;
+char c_byte = -3;
+/* LC21: return f32 with the f64 pattern left in the upper half
+   of xmm0, like glibc sinf/cosf. Bitcast must still be binary32. */
+float c_f32_dirty(float x) {
+  float f = x + 0.5f;
+  double d = (double)f;
+  __asm__ volatile("movsd %1, %%xmm0\n\tmovss %0, %%xmm0" :: "x"(f), "x"(d) : "xmm0");
+  return f;
+}

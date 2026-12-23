@@ -256,6 +256,11 @@ unsafe fn main() -> i64 {
       let f3: i64 = cli_toml(cbuf, mlen, str_ptr("output"), output_buf);
       let f4: i64 = cli_toml(cbuf, mlen, str_ptr("link"), link_buf);
       if load8(link_buf, 0) != 0 { manifest_link = link_buf; }
+      // LC18: dependency link flags propagate (deduped)
+      let combined_link: i64 = cbuf + 110000;
+      store8(combined_link, 0, 0);
+      let dl: i64 = cli_dep_links_rec(combined_link, str_ptr(""), 0);
+      if load8(combined_link, 0) != 0 { manifest_link = combined_link; }
     }
     inpath = str_ptr("main.prr");
     if load8(entry_buf, 0) != 0 { inpath = entry_buf; }

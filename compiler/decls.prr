@@ -138,6 +138,7 @@ decl unsafe fn emit_call_label(g: i64, fidx: i64) -> i64;
 decl unsafe fn ffi_ptype(g: i64, fidx: i64, i: i64) -> i64;
 decl unsafe fn ffi_paux(g: i64, fidx: i64, i: i64) -> i64;
 decl unsafe fn ffi_words(g: i64, fidx: i64) -> i64;
+decl unsafe fn ffi_is_varargs(g: i64, fidx: i64) -> i64;
 decl unsafe fn tr_recv_type(g: i64, recv: i64, tk: i64, taux: i64) -> i64;
 decl unsafe fn tr_dyn_call(g: i64, vidx: i64, off: i64, ln: i64, moff: i64, mln: i64) -> i64;
 decl unsafe fn tr_emit_vtables(g: i64) -> i64;
@@ -459,7 +460,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 17 { wr2(g, str_ptr("Pin error: cannot move out of Pin or get_mut a non-Unpin value")); }
   if kind == 18 { wr2(g, str_ptr("drop-check error: borrow stored in a droppable value may outlive its referent")); }
   if kind == 20 { wr2(g, str_ptr("too many parameters: at most 12 argument words (fat types like &str, slice, dyn count as 2); pack extras into a struct or array")); }
-  if kind == 19 { wr2(g, str_ptr("FFI error: extern \"C\" needs a C identifier name and scalar/pointer/&str types (no struct-by-value, varargs, generics or other ABI)")); }
+  if kind == 19 { wr2(g, str_ptr("FFI error: extern \"C\" needs a C identifier name and scalar/pointer/&str/fn-pointer/void types, import varargs with at least one declared parameter (no struct-by-value, generics or other ABI); a name colliding with a builtin/std/struct name can bind under another Pirbaba name with #[link_name = \"sym\"]")); }
   if kind == 21 { wr2(g, str_ptr("logical operator error: && and || need bool operands on both sides")); }
   if kind == 22 { wr2(g, str_ptr("program too large: implementation limit exceeded (at most 16384 functions including generic instances, extern and synthesized fns; split the program or reduce generated code)")); }
   if kind == 23 { wr2(g, str_ptr("method overload error: no exact match, ambiguous call, or duplicate signature (overloads differ by parameter types)")); }
@@ -490,7 +491,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 17 { wr2(g, str_ptr("পিন ভুল: Pin থেকে মান সরানো বা non-Unpin মানের get_mut করা যাবে না")); }
   if kind == 18 { wr2(g, str_ptr("ড্রপ-চেক ভুল: ফেলেদাও মানের ভেতরের ধার তার লক্ষ্যের চেয়ে বেশি বাঁচতে পারে")); }
   if kind == 20 { wr2(g, str_ptr("অনেক বেশি প্যারামিটার: সর্বোচ্চ ১২টি আর্গুমেন্ট শব্দ (&লেখা, স্লাইস, চলমান-এর মতো মোটা টাইপ ২টি করে গণনা হয়); বাড়তিগুলো কাঠামো বা অ্যারেতে রাখুন")); }
-  if kind == 19 { wr2(g, str_ptr("FFI ভুল: বাহির \"C\"-তে C নাম ও স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান, varargs, জেনেরিক বা অন্য ABI নয়)")); }
+  if kind == 19 { wr2(g, str_ptr("FFI ভুল: বাহির \"C\"-তে C নাম ও স্কেলার/পয়েন্টার/&লেখা/কাজ-পয়েন্টার/শূন্য টাইপ লাগবে, আমদানি varargs-এ অন্তত একটি ঘোষিত প্যারামিটার (কাঠামো-মান, জেনেরিক বা অন্য ABI নয়); বিল্টইন/std/কাঠামোর নামের সঙ্গে ধাক্কা লাগলে #[লিংক_নাম = \"sym\"] দিয়ে অন্য পিরবাবা নামে বাঁধুন")); }
   if kind == 21 { wr2(g, str_ptr("যুক্তি অপারেটর ভুল: && ও ||-এর দুই পাশেই বুল মান লাগবে")); }
   if kind == 22 { wr2(g, str_ptr("প্রোগ্রাম খুব বড়: বাস্তবায়নের সীমা ছাড়িয়ে গেছে (জেনেরিক ইনস্ট্যান্স, বাহির ও তৈরি কাজসহ সর্বোচ্চ ১৬৩৮৪টি কাজ; প্রোগ্রাম ভাগ করুন বা তৈরি কোড কমান)")); }
   if kind == 23 { wr2(g, str_ptr("পদ্ধতি ওভারলোড ভুল: হুবহু মিল নেই, অস্পষ্ট ডাক, অথবা একই স্বাক্ষর দুবার (ওভারলোড প্যারামিটার টাইপে আলাদা হয়)")); }
@@ -521,7 +522,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 17 { wr2(g, str_ptr("pin bhul: Pin theke man sorano ba non-Unpin maner get_mut kora jabe na")); }
   if kind == 18 { wr2(g, str_ptr("drop-check bhul: feledao maner bhitorer dhar tar lokkher cheye beshi banchte pare")); }
   if kind == 20 { wr2(g, str_ptr("onek beshi parameter: sorbochcho 12-ti argument shobdo (&lekha, slice, choloman-er moto mota type 2-ti kore gonona hoy); bartigulo kathamo ba array-te rakhun")); }
-  if kind == 19 { wr2(g, str_ptr("FFI bhul: bahir \"C\"-te C nam o scalar/pointer/&lekha type lagbe (kathamo-man, varargs, generic ba onno ABI noy)")); }
+  if kind == 19 { wr2(g, str_ptr("FFI bhul: bahir \"C\"-te C nam o scalar/pointer/&lekha/kaj-pointer/shunno type lagbe, amdani varargs-e ontoto ekti ghoshito parameter (kathamo-man, generic ba onno ABI noy); builtin/std/kathamo namer shonge dhakka lagle #[linko_nam = \"sym\"] diye onno Pirbaba name bandhun")); }
   if kind == 21 { wr2(g, str_ptr("jukti operator bhul: && o ||-er dui pashei bul man lagbe")); }
   if kind == 22 { wr2(g, str_ptr("program khub boro: bastobayoner shima chhariye geche (generic instance, bahir o toiri kaj shoho sorbochcho 16384-ti kaj; program bhag korun ba toiri code koman)")); }
   if kind == 23 { wr2(g, str_ptr("poddhoti overload bhul: hubuhu mil nei, osposhto dak, othoba eki signature dubar (overload parameter type-e alada hoy)")); }
