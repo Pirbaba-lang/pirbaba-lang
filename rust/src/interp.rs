@@ -2072,10 +2072,7 @@ impl<'a> Interp<'a> {
         let hit = if cancelled_only {
             matches!(state.status, TaskStatus::Cancelled)
         } else {
-            matches!(
-                state.status,
-                TaskStatus::Ready(_) | TaskStatus::Cancelled
-            )
+            matches!(state.status, TaskStatus::Ready(_) | TaskStatus::Cancelled)
         };
         if hit {
             1
@@ -3282,9 +3279,7 @@ impl<'a> Interp<'a> {
                 if len < 0 {
                     return Ok(Value::Str(Vec::new()));
                 }
-                Ok(Value::Str(
-                    self.raw.load_bytes(ptr, len as usize)?,
-                ))
+                Ok(Value::Str(self.raw.load_bytes(ptr, len as usize)?))
             }
             // TK5/TK13 clocks.
             "now_ms" => Ok(Value::Int(crate::stdrt::monotonic_ms())),
@@ -3295,9 +3290,7 @@ impl<'a> Interp<'a> {
                 let ms = self.eval(&args[0])?.as_int();
                 Ok(Value::Int(crate::stdrt::time_advance(ms)))
             }
-            "time_is_paused" => {
-                Ok(Value::Int(crate::stdrt::time_is_paused()))
-            }
+            "time_is_paused" => Ok(Value::Int(crate::stdrt::time_is_paused())),
             "string_push_str" | "string_push" => {
                 let cell = self.arg_cell(&args[0])?;
                 let bytes = bytes_of(&self.eval(&args[1])?);

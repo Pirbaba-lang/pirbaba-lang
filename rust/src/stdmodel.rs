@@ -868,8 +868,12 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "malik_lekha_lekha_theke" | "মালিক_লেখা_লেখা_থেকে" => {
             "owned_str_from_str"
         }
-        "malik_lekha_thikana" | "মালিক_লেখা_ঠিকানা" => "owned_str_ptr",
-        "malik_lekha_doirgho" | "মালিক_লেখা_দৈর্ঘ্য" => "owned_str_len",
+        "malik_lekha_thikana" | "মালিক_লেখা_ঠিকানা" => {
+            "owned_str_ptr"
+        }
+        "malik_lekha_doirgho" | "মালিক_লেখা_দৈর্ঘ্য" => {
+            "owned_str_len"
+        }
         "malik_lekha_dekho" | "মালিক_লেখা_দেখো" => "owned_str_as_str",
         "malik_lekha_mukto" | "মালিক_লেখা_মুক্ত" => "owned_str_free",
         "mukto" | "মুক্ত" => "std_free",

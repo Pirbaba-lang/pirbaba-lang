@@ -1086,22 +1086,31 @@ impl<'a> Checker<'a> {
             self.err(f.line, "main cannot be async; drive futures with block_on");
         }
         if !f.generics.is_empty() {
-            self.err(f.line, format!(
+            self.err(
+                f.line,
+                format!(
                     "async signature limit (TK3): async fn `{}` cannot be generic",
                     f.name
-                ));
+                ),
+            );
         }
         if f.is_unsafe {
-            self.err(f.line, format!(
+            self.err(
+                f.line,
+                format!(
                     "async signature limit (TK3): async fn `{}` cannot be unsafe",
                     f.name
-                ));
+                ),
+            );
         }
         if f.is_inline {
-            self.err(f.line, format!(
+            self.err(
+                f.line,
+                format!(
                     "async signature limit (TK3): async fn `{}` cannot be inline",
                     f.name
-                ));
+                ),
+            );
         }
         if f.body.is_none() {
             self.err(
@@ -2529,10 +2538,7 @@ impl<'a> Checker<'a> {
                 match &t {
                     Ty::Task(_) | Ty::Any => Ty::I64,
                     other => {
-                        self.err(
-                            0,
-                            format!("`{name}` needs a Task, got {}", other.show()),
-                        );
+                        self.err(0, format!("`{name}` needs a Task, got {}", other.show()));
                         Ty::Any
                     }
                 }
@@ -2653,9 +2659,7 @@ impl<'a> Checker<'a> {
                     // seed/stage1; a bare named fn stays safe. The
                     // fn(i64)->i64 signature shape is enforced by
                     // seed/stage1 (Ty::Fn carries no signature).
-                    if (name == "thread_spawn" || name == "thread_spawn_sized")
-                        && !self.in_unsafe
-                    {
+                    if (name == "thread_spawn" || name == "thread_spawn_sized") && !self.in_unsafe {
                         if let Some(Expr::Name(w)) = args.first() {
                             if !self.fns.contains_key(w.as_str()) {
                                 self.err(

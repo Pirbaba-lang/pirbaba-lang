@@ -5365,21 +5365,15 @@ impl<'m> Exec<'m> {
                 if len < 0 {
                     return Ok(ir_str(&[]));
                 }
-                Ok(ir_str(
-                    &self.raw.load_bytes(ptr, len as usize)?,
-                ))
+                Ok(ir_str(&self.raw.load_bytes(ptr, len as usize)?))
             }
             // TK5/TK13 clocks.
             "now_ms" => Ok(IrValue::Int(crate::stdrt::monotonic_ms())),
             "wall_now_ms" => Ok(IrValue::Int(crate::stdrt::wall_ms())),
             "time_pause" => Ok(IrValue::Int(crate::stdrt::time_pause())),
             "time_resume" => Ok(IrValue::Int(crate::stdrt::time_resume())),
-            "time_advance" => Ok(IrValue::Int(
-                crate::stdrt::time_advance(arg(0).as_int()),
-            )),
-            "time_is_paused" => {
-                Ok(IrValue::Int(crate::stdrt::time_is_paused()))
-            }
+            "time_advance" => Ok(IrValue::Int(crate::stdrt::time_advance(arg(0).as_int()))),
+            "time_is_paused" => Ok(IrValue::Int(crate::stdrt::time_is_paused())),
             "string_push_str" | "string_push" => {
                 let cell = ir_cell(arg(0));
                 let bytes = ir_bytes(&arg(1));
