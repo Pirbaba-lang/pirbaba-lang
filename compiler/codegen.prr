@@ -3889,9 +3889,21 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
     cfg_pin_begin(g);
     cfg_arg_begin(g);
     let mut n: i64 = 0;
+    let mut totalargs: i64 = 0;
+    let isva: i64 = ffi_is_varargs(g, fidx);
+    let vadepth: i64 = load64(load64(g, 501), 890000);
+    if isva == 1 {
+      if vadepth >= 128 { die_kind(g, 19); }
+      store64(load64(g, 501), 890000, vadepth + 1);
+    }
     if accept_c(g, 41) == 0 {
       let total: i64 = count_args(g);
-      if total != load64(fe, 4) { die_kind(g, 1); }
+      totalargs = total;
+      if isva == 0 { if total != load64(fe, 4) { die_kind(g, 1); } }
+      if isva == 1 {
+        if total < load64(fe, 4) { die_kind(g, 1); }
+        if total > 12 { die_kind(g, 19); }
+      }
       let mut go: i64 = 1;
       while go == 1 {
         let mut direct: i64 = 0;
@@ -3926,14 +3938,45 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         }
         if direct == 0 {
           let bare481: i64 = cl_bare_arg_ahead(g); // CL18: local, not g481 (nested arg parse clobbers the global)
-          store64(g, 464, ffi_ptype(g, fidx, n));
-          store64(g, 465, ffi_paux(g, fidx, n));
+          let mut isextra: i64 = 0;
+          if isva == 1 { if n >= load64(fe, 4) { isextra = 1; } }
+          if isextra == 0 {
+            store64(g, 464, ffi_ptype(g, fidx, n));
+            store64(g, 465, ffi_paux(g, fidx, n));
+          }
+          if isextra == 1 { store64(g, 464, 0); store64(g, 465, 0); }
           store64(g, 315, 0);
           store64(g, 503, 0);
           cfg_result_extras_clear(g);
           parse_expr(g, 0 - 2);
           store64(g, 464, 0);
-          check_expr_typed(g, ffi_ptype(g, fidx, n), ffi_paux(g, fidx, n));
+          if isextra == 0 { check_expr_typed(g, ffi_ptype(g, fidx, n), ffi_paux(g, fidx, n)); }
+          if isextra == 1 {
+            // LC1: varargs extras are one SysV word each:
+            // scalar/pointer/ref/float only (no &str/struct/
+            // enum/fn/dyn fat values); f32 promotes to double.
+            let et2: i64 = load64(g, 63);
+            let mut eok: i64 = 0;
+            if et2 == 1 { eok = 1; }
+            if et2 == 2 { eok = 1; }
+            if et2 == 30 { eok = 1; }
+            if et2 == 55 { eok = 1; }
+            if et2 == 4 { eok = 1; }
+            if et2 == 5 { eok = 1; }
+            if et2 == 11 { eok = 1; }
+            if et2 == 12 { eok = 1; }
+            if et2 == 28 { eok = 1; }
+            if et2 == 29 { eok = 1; }
+            if et2 == 31 { eok = 1; }
+            if et2 == 32 { eok = 1; }
+            if et2 == 35 { eok = 1; }
+            if et2 == 36 { eok = 1; }
+            if et2 == 43 { eok = 1; }
+            if et2 == 44 { eok = 1; }
+            if lang_is_scalar(et2) == 1 { eok = 1; }
+            if eok == 0 { die_kind(g, 19); }
+            store64(load64(g, 501), 890100 + vadepth * 16 + (n - load64(fe, 4)), et2);
+          }
           cl_move_arg(g, bare481);
           cfg_pin_arg(g, bare481);
           cfg_arg_record(g, bare481, load64(g, 63), load64(g, 66), n);
@@ -3992,7 +4035,7 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       }
     }
     let mut i: i64 = 0;
-    if load64(fe, 4) > 1 {
+    if totalargs > 1 {
       n = 0;
       while i < load64(fe, 4) {
         n = n + 1;
@@ -4002,16 +4045,83 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         if cl_is_newfat(ffi_ptype(g, fidx, i)) == 1 { n = n + 1; }
         i = i + 1;
       }
+      if isva == 1 {
+        n = n + (totalargs - load64(fe, 4));
+        if n > 12 { die_kind(g, 19); }
+      }
     }
     // CL14: words 6..11 ride the aligned stack area (extern
     // thunk reads word 6 at (%rsp) the same way). Single-arg
     // direct path already placed words in regs (n=0 here).
     let mut sbase: i64 = 0 - 1;
-    if sret_words(g, load64(fe, 19), load64(fe, 34)) > 0 { sbase = sret_temp(g, load64(fe, 19), load64(fe, 34)); }
+    if load64(load64(g, 501), 820000 + fidx) != 1 {
+      if sret_words(g, load64(fe, 19), load64(fe, 34)) > 0 { sbase = sret_temp(g, load64(fe, 19), load64(fe, 34)); }
+    }
     let mut wide: i64 = 0;
     if n > 0 { wide = emit_call_setup(g, n, 1); }
     if sbase >= 0 { emit_sret_lea(g, sbase, load64(fe, 19), load64(fe, 34)); }
     if wide == 0 { emit_xmm_spill(g); }
+    if isva == 1 {
+      // LC1: preload float extras into xmm after the declared
+      // float count (thunk fills declared), f32 -> double;
+      // %r10 = extra count | float-mask<<8 | f32-mask<<24.
+      let mut dw: i64 = 0;
+      let mut dx: i64 = 0;
+      let mut di: i64 = 0;
+      while di < load64(fe, 4) {
+        dw = dw + 1;
+        if ffi_ptype(g, fidx, di) == 8 { dw = dw + 1; }
+        if ffi_ptype(g, fidx, di) == 25 { dw = dw + 1; }
+        if ffi_ptype(g, fidx, di) == 30 { dx = dx + 1; }
+        if ffi_ptype(g, fidx, di) == 55 { dx = dx + 1; }
+        di = di + 1;
+      }
+      let ecnt: i64 = totalargs - load64(fe, 4);
+      store64(load64(g, 501), 890050 + vadepth * 2, 0);
+      store64(load64(g, 501), 890051 + vadepth * 2, 0);
+      let mut xslot: i64 = dx;
+      let mut ei: i64 = 0;
+      let mut ebit: i64 = 1;
+      while ei < ecnt {
+        let et3: i64 = load64(load64(g, 501), 890100 + vadepth * 16 + ei);
+        if et3 == 30 { store64(load64(g, 501), 890050 + vadepth * 2, load64(load64(g, 501), 890050 + vadepth * 2) + ebit); }
+        if et3 == 55 { store64(load64(g, 501), 890050 + vadepth * 2, load64(load64(g, 501), 890050 + vadepth * 2) + ebit); store64(load64(g, 501), 890051 + vadepth * 2, load64(load64(g, 501), 890051 + vadepth * 2) + ebit); }
+        ebit = ebit * 2;
+        if et3 == 30 {
+          if xslot < 8 {
+            let w3: i64 = dw + ei;
+            es(g, str_ptr(" movq "));
+            if w3 < 6 { emit_reg(g, w3); }
+            if w3 >= 6 { en(g, (w3 - 6) * 8); es(g, str_ptr("(%rsp)")); }
+            es(g, str_ptr(",%xmm"));
+            en(g, xslot);
+            ec(g, 10);
+          }
+          xslot = xslot + 1;
+        }
+        if et3 == 55 {
+          if xslot < 8 {
+            let w4: i64 = dw + ei;
+            es(g, str_ptr(" movd "));
+            if w4 < 6 { emit_reg(g, w4); }
+            if w4 >= 6 { en(g, (w4 - 6) * 8); es(g, str_ptr("(%rsp)")); }
+            es(g, str_ptr(",%xmm"));
+            en(g, xslot);
+            es(g, str_ptr("\n cvtss2sd %xmm"));
+            en(g, xslot);
+            es(g, str_ptr(",%xmm"));
+            en(g, xslot);
+            ec(g, 10);
+          }
+          xslot = xslot + 1;
+        }
+        ei = ei + 1;
+      }
+      es(g, str_ptr(" mov $"));
+      en(g, ecnt + load64(load64(g, 501), 890050 + vadepth * 2) * 256 + load64(load64(g, 501), 890051 + vadepth * 2) * 16777216);
+      es(g, str_ptr(",%r10\n"));
+      store64(load64(g, 501), 890000, vadepth);
+    }
     es(g, str_ptr(" call "));
     if load64(fe, 46) == 1 {
       es(g, str_ptr(".Lastub_"));

@@ -608,6 +608,33 @@ unsafe fn a_operand(g: i64, ob: i64) -> i64 {
       store64(g, ob + 9, start);
       store64(g, ob + 10, paren - start);
       store64(g, ob + 11, 1);
+      // LC9: sym@GOTPCREL(%rip) -> ob+11 = 2, name trimmed
+      let mut ai: i64 = start;
+      while ai < paren {
+        if load8(src, ai) == 64 {
+          if paren - ai == 9 {
+            if load8(src, ai + 1) == 71 {
+              if load8(src, ai + 2) == 79 {
+                if load8(src, ai + 3) == 84 {
+                  if load8(src, ai + 4) == 80 {
+                    if load8(src, ai + 5) == 67 {
+                      if load8(src, ai + 6) == 82 {
+                        if load8(src, ai + 7) == 69 {
+                          if load8(src, ai + 8) == 76 {
+                            store64(g, ob + 10, ai - start);
+                            store64(g, ob + 11, 2);
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        ai = ai + 1;
+      }
     }
   }
   // inside parens: %base [,%index[,scale]]
@@ -675,6 +702,19 @@ unsafe fn a_enc(g: i64, rexw: i64, op1: i64, op2: i64, regfield: i64, ob: i64) -
     return 0;
   }
   if kind != 3 { asm_die(g); }
+  if load64(g, ob + 11) == 2 {
+    // LC9: GOTPCREL needs a dynamic linker (cc route); in
+    // ET_REL mode record R_X86_64_GOTPCREL (9), else die.
+    a_emit(g, rf * 8 + 5);
+    if load64(g, 247) == 1 {
+      store64(g, 425, trail);
+      let rr: i64 = a_reloc_record(g, load64(g, 154), a_sec_off(g), 9, load64(g, ob + 9), load64(g, ob + 10));
+      store64(g, 425, 0);
+      a_emit_n(g, 0, 4);
+      return 0;
+    }
+    asm_die(g);
+  }
   if load64(g, ob + 11) == 1 {
     a_emit(g, rf * 8 + 5);
     if load64(g, 247) == 1 {
@@ -1541,6 +1581,7 @@ unsafe fn a_reloc_record(g: i64, sec: i64, off: i64, typ: i64, noff: i64, nlen: 
   if load64(g, 153) != 2 { return 0; }
   let mut addend: i64 = 0;
   if typ == 2 { addend = 0 - 4 - load64(g, 425); }
+  if typ == 9 { addend = 0 - 4 - load64(g, 425); }
   store64(g, 275, addend);
   store64(g, 276, 0);
   let e: i64 = a_label_find(g, noff, nlen);
@@ -1951,6 +1992,9 @@ unsafe fn lk_apply_relocs(g: i64, textbase: i64, rodbase: i64, database: i64, bs
     let place: i64 = load64(g, 252 + sec) + off;
     let mut val: i64 = 0;
     let mut width: i64 = 8;
+    // LC9: GOTPCREL (9) cannot be resolved by the static
+    // linker; extern statics need the cc/dynamic route.
+    if typ == 9 { lk_die(g); }
     if typ == 1 { val = s + addend; width = 8; }
     if typ == 24 { val = s + addend - paddr; width = 8; }
     if typ == 2 { val = s + addend - paddr; width = 4; }

@@ -182,6 +182,9 @@ unsafe fn lang_scalar_kw(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("usize"), str_ptr("akarsongkhya"), str_ptr("আকারসংখ্যা")) == 1 { return 52; }
   if kw_is(g, off, ln, str_ptr("isize"), str_ptr("chinhoakarsongkhya"), str_ptr("চিহ্নআকারসংখ্যা")) == 1 { return 53; }
   if kw_is(g, off, ln, str_ptr("char"), str_ptr("akkhor"), str_ptr("অক্ষর")) == 1 { return 54; }
+  // LC7: c_char is the C char byte (signed on x86-64 Linux),
+  // an alias of i8, not the Unicode scalar akkhor/char.
+  if kw_is(g, off, ln, str_ptr("c_char"), str_ptr("c_akkhor"), str_ptr("সি_অক্ষর")) == 1 { return 45; }
   if kw_is(g, off, ln, str_ptr("f32"), str_ptr("doshomik32"), str_ptr("দশমিক৩২")) == 1 { return 55; }
   if kw_is(g, off, ln, str_ptr("i64x4"), str_ptr("songkhya64x4"), str_ptr("সংখ্যা৬৪x৪")) == 1 { return 60; }
   if kw_is(g, off, ln, str_ptr("f64x2"), str_ptr("doshomik64x2"), str_ptr("দশমিক৬৪x২")) == 1 { return 61; }

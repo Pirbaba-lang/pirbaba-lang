@@ -2729,6 +2729,11 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   // CL47: wrapping shifts (count masked to 6 bits by hardware).
   if kw_is(g, off, ln, str_ptr("wrapping_shl"), str_ptr("morano_bame"), str_ptr("মোড়ানো_বামে")) == 1 { return 84; }
   if kw_is(g, off, ln, str_ptr("wrapping_shr"), str_ptr("morano_dane"), str_ptr("মোড়ানো_ডানে")) == 1 { return 85; }
+  // LC4/LC9: size_of/offset_of (Pirbaba layout bytes),
+  // symbol_addr (extern C symbol address via GOT).
+  if kw_is(g, off, ln, str_ptr("size_of"), str_ptr("prokar_akar"), str_ptr("প্রকার_আকার")) == 1 { return 86; }
+  if kw_is(g, off, ln, str_ptr("offset_of"), str_ptr("field_sorano"), str_ptr("ফিল্ড_সরানো")) == 1 { return 87; }
+  if kw_is(g, off, ln, str_ptr("symbol_addr"), str_ptr("chinho_thikana"), str_ptr("চিহ্ন_ঠিকানা")) == 1 { return 88; }
   return 0;
 }
 // generated-only capture builtins (ids 46..50). Only the
@@ -3390,6 +3395,94 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 56 { return parse_async_cancel_builtin(g, id); }
   if id == 58 { return parse_fn_word_builtin(g, id); }
   if id == 59 { return parse_fn_word_builtin(g, id); }
+  if id == 86 {
+    expect_c(g, 58);
+    expect_c(g, 58);
+    expect_c(g, 60);
+    let tt: i64 = parse_type(g);
+    let taux2: i64 = load64(g, 122);
+    expect_c(g, 62);
+    expect_c(g, 40);
+    expect_c(g, 41);
+    let mut w: i64 = type_size(g, tt, taux2) * 8;
+    if tt == 2 { w = 1; }
+    if tt == 45 { w = 1; }
+    if tt == 48 { w = 1; }
+    if tt == 46 { w = 2; }
+    if tt == 49 { w = 2; }
+    if tt == 47 { w = 4; }
+    if tt == 50 { w = 4; }
+    if tt == 54 { w = 4; }
+    if tt == 55 { w = 4; }
+    if tt == 6 {
+      if lang_cat(g, 6, taux2) == 1 {
+        if load64(decl_ptr(g, 0, taux2), 2) == 0 { w = 0; }
+      }
+    }
+    es(g, str_ptr(" mov $"));
+    en(g, w);
+    es(g, str_ptr(",%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    iv_expr_const(g, w);
+    return 0;
+  }
+  if id == 87 {
+    expect_c(g, 58);
+    expect_c(g, 58);
+    expect_c(g, 60);
+    let tt: i64 = parse_type(g);
+    let taux2: i64 = load64(g, 122);
+    expect_c(g, 62);
+    if tt != 6 { die_kind(g, 1); }
+    expect_c(g, 40);
+    skip(g);
+    let foff: i64 = load64(g, 0);
+    let fln: i64 = ident_len(g);
+    if fln == 0 { die_kind(g, 1); }
+    store64(g, 0, foff + fln);
+    if find_member(g, 0, taux2, foff, fln) < 0 { die_kind(g, 4); }
+    let w: i64 = load64(g, 174) * 8;
+    expect_c(g, 41);
+    es(g, str_ptr(" mov $"));
+    en(g, w);
+    es(g, str_ptr(",%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    iv_expr_const(g, w);
+    return 0;
+  }
+  if id == 88 {
+    if load64(g, 64) == 0 { die_kind(g, 6); }
+    expect_c(g, 40);
+    skip(g);
+    let soff: i64 = load64(g, 0);
+    let sln: i64 = ident_len(g);
+    if sln == 0 { die_kind(g, 19); }
+    let mut si: i64 = 0;
+    while si < sln {
+      let c: i64 = load8(load64(g, 2), soff + si);
+      let mut ok: i64 = 0;
+      if c == 95 { ok = 1; }
+      if c >= 65 { if c <= 90 { ok = 1; } }
+      if c >= 97 { if c <= 122 { ok = 1; } }
+      if si > 0 { if c >= 48 { if c <= 57 { ok = 1; } } }
+      if ok == 0 { die_kind(g, 19); }
+      si = si + 1;
+    }
+    store64(g, 0, soff + sln);
+    expect_c(g, 41);
+    es(g, str_ptr(" mov "));
+    emit_src(g, soff, sln);
+    es(g, str_ptr("@GOTPCREL(%rip),%rax\n"));
+    store64(g, 63, 1);
+    store64(g, 66, 0 - 1);
+    store64(g, 140, 0);
+    iv_expr_invalid(g);
+    return 0;
+  }
   if id == 23 {
     expect_c(g, 58);
     expect_c(g, 58);
@@ -3632,6 +3725,8 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     }
     if id == 40 {
       if at != 55 { die_kind(g, 1); }
+      // LC21: materialize binary32 regardless of provenance
+      es(g, str_ptr(" mov %eax,%eax\n"));
       store64(g, 63, 1);
     }
     if id == 41 {
@@ -3848,7 +3943,16 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if load64(g, 64) == 0 { die_kind(g, 6); }
   expect_c(g, 40);
   if id == 24 {
+    // LC11: ref_addr yields a raw address; the borrow that
+    // produced it ends here (unsafe takes over), so release it
+    // instead of blocking every later borrow of the variable.
+    let cb24: i64 = load64(g, 68);
+    let bm24: i64 = load64(g, 67);
+    let hint24: i64 = load64(g, 464);
+    store64(g, 67, 1);
+    store64(g, 464, 59);
     parse_expr(g, 0 - 2);
+    store64(g, 464, hint24);
     let et: i64 = load64(g, 63);
     let mut ok24: i64 = 0;
     if et == 4 { ok24 = 1; }
@@ -3861,10 +3965,17 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     if et == 29 { ok24 = 1; }
     if et == 31 { ok24 = 1; }
     if et == 32 { ok24 = 1; }
+    if et == 35 { ok24 = 1; }
+    if et == 36 { ok24 = 1; }
     if et == 43 { ok24 = 1; }
     if et == 44 { ok24 = 1; }
+    if et == 59 { ok24 = 1; }
+    if et == 60 { ok24 = 1; }
     if ok24 == 0 { die_kind(g, 1); }
     expect_c(g, 41);
+    cl_release_borrows(g, cb24, bm24);
+    store64(g, 314, 0);
+    store64(g, 315, 0);
     store64(g, 63, 1);
     store64(g, 66, 0 - 1);
     store64(g, 140, 0);
@@ -4734,6 +4845,107 @@ unsafe fn scale_pow10(fv: f64, bits: i64, neg: i64) -> f64 {
   return fv * bits_f64(bits);
 }
 unsafe fn parse_number(g: i64) -> i64 {
+  // LC19: radix literals 0x/0X hex, 0b binary, 0o octal (Bangla
+  // zero prefix too), '_' separators, Bangla digits allowed.
+  // Value is modulo 2^64; sign-bit patterns are i64 bit patterns
+  // (not plain literals), >64 bits is the literal diagnostic.
+  if 1 == 1 {
+    let src: i64 = load64(g, 2);
+    let p0: i64 = load64(g, 0);
+    let mut zlen: i64 = 0;
+    if p0 < load64(g, 1) {
+      if load8(src, p0) == 48 { zlen = 1; }
+      if load8(src, p0) == 224 {
+        if p0 + 2 < load64(g, 1) {
+          if load8(src, p0 + 1) == 167 {
+            if load8(src, p0 + 2) == 166 { zlen = 3; }
+          }
+        }
+      }
+    }
+    if zlen > 0 {
+      if p0 + zlen < load64(g, 1) {
+        let pc: i64 = load8(src, p0 + zlen);
+        let mut radix: i64 = 0;
+        if pc == 120 { radix = 16; }
+        if pc == 88 { radix = 16; }
+        if pc == 98 { radix = 2; }
+        if pc == 66 { radix = 2; }
+        if pc == 111 { radix = 8; }
+        if pc == 79 { radix = 8; }
+        if radix > 0 {
+          store64(g, 0, p0 + zlen + 1);
+          let mut rlo: i64 = 0;
+          let mut rhi: i64 = 0;
+          let mut rover: i64 = 0;
+          let mut ndig: i64 = 0;
+          let mut rgo: i64 = 1;
+          while rgo == 1 {
+            rgo = 0;
+            let pp: i64 = load64(g, 0);
+            if pp < load64(g, 1) {
+              if load8(src, pp) == 95 {
+                if ndig > 0 {
+                  store64(g, 0, pp + 1);
+                  rgo = 1;
+                }
+              }
+            }
+            if rgo == 0 {
+              let mut d: i64 = digit_at(g, load64(g, 0));
+              let mut adv: i64 = 0;
+              if d >= 0 { adv = digit_adv(g, load64(g, 0)) - load64(g, 0); }
+              if d < 0 {
+                if load64(g, 0) < load64(g, 1) {
+                  let c: i64 = load8(src, load64(g, 0));
+                  if c >= 97 { if c <= 102 { d = c - 87; adv = 1; } }
+                  if c >= 65 { if c <= 70 { d = c - 55; adv = 1; } }
+                }
+              }
+              if d >= 0 {
+                if d < radix {
+                  ndig = ndig + 1;
+                  let tlo: i64 = rlo * radix + d;
+                  let carry: i64 = tlo / 4294967296;
+                  rlo = tlo % 4294967296;
+                  let thi: i64 = rhi * radix + carry;
+                  if thi >= 4294967296 { rover = 1; }
+                  rhi = thi % 4294967296;
+                  store64(g, 0, load64(g, 0) + adv);
+                  rgo = 1;
+                }
+              }
+            }
+          }
+          if ndig == 0 { die_kind(g, 11); }
+          if rover == 1 { die_kind(g, 11); }
+          let hint: i64 = load64(g, 464);
+          let mut bits: i64 = 0;
+          if rhi < 2147483648 { bits = rhi * 65536 * 65536 + rlo; }
+          if rhi >= 2147483648 { bits = (rhi - 4294967296) * 65536 * 65536 + rlo; }
+          es(g, str_ptr(" movabs $"));
+          if bits == 0 - 9223372036854775807 - 1 { es(g, str_ptr("-9223372036854775808")); }
+          if bits != 0 - 9223372036854775807 - 1 { en(g, bits); }
+          es(g, str_ptr(",%rax\n"));
+          if hint == 51 { store64(g, 63, 51); }
+          if hint == 52 { store64(g, 63, 52); }
+          if hint != 51 { if hint != 52 { store64(g, 63, 1); } }
+          store64(g, 66, 0 - 1);
+          store64(g, 140, 0);
+          if rhi < 2147483648 {
+            store64(g, 143, 1);
+            store64(g, 144, bits);
+            iv_expr_const(g, bits);
+          }
+          if rhi >= 2147483648 {
+            store64(g, 143, 0);
+            iv_expr_invalid(g);
+          }
+          return 0;
+        }
+      }
+    }
+  }
   let mut v: i64 = 0;
   let mut exp10: i64 = 0;
   let mut over: i64 = 0;

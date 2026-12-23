@@ -111,6 +111,13 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "f32" | "doshomik32" | "দশমিক৩২" => "f32",
         "bool" | "bul" | "বুল" => "bool",
         "char" | "akkhor" | "অক্ষর" => "char",
+        // LC7 c_char is an i8 alias (signed on x86-64 Linux)
+        "c_char" | "c_akkhor" | "সি_অক্ষর" => "i8",
+        // LC3/LC4/LC9 builtin spellings
+        "link_name" | "linko_nam" | "লিংক_নাম" => "link_name",
+        "size_of" | "prokar_akar" | "প্রকার_আকার" => "size_of",
+        "offset_of" | "field_sorano" | "ফিল্ড_সরানো" => "offset_of",
+        "symbol_addr" | "chinho_thikana" | "চিহ্ন_ঠিকানা" => "symbol_addr",
         "str" | "lekha" | "লেখা" => "str",
         "String" | "nijlekha" | "নিজলেখা" => "String",
         "Vec" | "vektor" | "ভেক্টর" => "Vec",
@@ -329,6 +336,67 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
         // numbers (ASCII / Bangla / mixed digits)
         if digit_value(c).is_some() {
             let start = i;
+            // LC19 radix literals: 0x/0b/0o (Bangla zero + digits
+            // too), `_` separators after the first digit, value
+            // modulo 2^64, >64 bits is out of range.
+            if digit_value(c) == Some(0)
+                && i + 1 < chars.len()
+                && matches!(chars[i + 1], 'x' | 'X' | 'b' | 'B' | 'o' | 'O')
+            {
+                let radix: u64 = match chars[i + 1] {
+                    'x' | 'X' => 16,
+                    'b' | 'B' => 2,
+                    _ => 8,
+                };
+                adv(&mut i, &mut line, &mut col);
+                adv(&mut i, &mut line, &mut col);
+                let mut v: u128 = 0;
+                let mut ndig = 0usize;
+                while i < chars.len() {
+                    let d = if let Some(d) = digit_value(chars[i]) {
+                        Some(d)
+                    } else if chars[i].is_ascii_alphabetic() {
+                        Some(chars[i].to_ascii_lowercase() as u32 - 'a' as u32 + 10)
+                    } else {
+                        None
+                    };
+                    match d {
+                        Some(d) if (d as u64) < radix => {
+                            v = v * radix as u128 + d as u128;
+                            if v > u64::MAX as u128 {
+                                return Err(Diag::new(
+                                    tl,
+                                    tc,
+                                    "integer literal out of range",
+                                ));
+                            }
+                            ndig += 1;
+                            adv(&mut i, &mut line, &mut col);
+                        }
+                        Some(_) => {
+                            return Err(Diag::new(tl, tc, "invalid digit in literal"));
+                        }
+                        None => {
+                            if chars[i] == '_' && ndig > 0 {
+                                adv(&mut i, &mut line, &mut col);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ndig == 0 {
+                    return Err(Diag::new(tl, tc, "invalid digit in literal"));
+                }
+                let raw: String = chars[start..i].iter().collect();
+                toks.push(Token {
+                    tok: Tok::Int(v as u64 as i64),
+                    raw,
+                    line: tl,
+                    col: tc,
+                });
+                continue;
+            }
             let mut text = String::new();
             while i < chars.len() {
                 if let Some(d) = digit_value(chars[i]) {

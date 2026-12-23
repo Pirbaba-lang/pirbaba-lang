@@ -455,6 +455,11 @@ pub static STD_FNS: &[StdFn] = &[
     f("ws_last_close_code", 1, I64, Real),
     // ---- function values / panic recovery (compiler builtins) ----
     f("fn_addr", 1, I64, Stub),
+    // LC4 layout builtins (Pirbaba layout; stub value in interp)
+    f("size_of", 0, I64, Stub),
+    f("offset_of", 1, I64, Stub),
+    // LC9 extern symbol address (not executed by interp)
+    f("symbol_addr", 1, I64, Stub),
     f("fn_code", 1, I64, Stub),
     f("fn_env", 1, I64, Stub),
     f("call_ptr0", 1, Any, Stub),
@@ -555,6 +560,7 @@ pub static DIAGNOSTIC_PREFIXES: &[&str] = &[
     "runtime_cell",
     "clone_thread",
     "ref_addr",
+    "symbol_addr",
     "memchr_simd",
     "simd_memchr",
     "drop_in_place",

@@ -245,6 +245,213 @@ unsafe fn cli_link_all_obj() -> i64 {
   }
   return 1;
 }
+// LC18: dependency manifest `link` flags propagate to the final
+// binary. Walk [dependencies] (path deps relative to the declaring
+// manifest, registry deps under vendor/<name>/), collect each
+// manifest's link tokens deduplicated, own manifest first.
+unsafe fn cli_link_add(out: i64, tok: i64, tlen: i64) -> i64 {
+  if tlen <= 0 { return 0; }
+  let olen: i64 = cli_len(out);
+  if olen + tlen + 2 >= 8000 { return 0; }
+  let mut i: i64 = 0;
+  while i < olen {
+    let mut j: i64 = i;
+    let mut jgo: i64 = 1;
+    while jgo == 1 {
+      if j >= olen { jgo = 0; }
+      if jgo == 1 {
+        if load8(out, j) == 32 { jgo = 0; }
+        if load8(out, j) != 32 { j = j + 1; }
+      }
+    }
+    if j - i == tlen {
+      let mut ok: i64 = 1;
+      let mut k: i64 = 0;
+      while k < tlen {
+        if load8(out, i + k) != load8(tok, k) { ok = 0; }
+        k = k + 1;
+      }
+      if ok == 1 { return 0; }
+    }
+    i = j + 1;
+  }
+  let mut n: i64 = olen;
+  if n > 0 { store8(out, n, 32); n = n + 1; }
+  let mut k2: i64 = 0;
+  while k2 < tlen { store8(out, n, load8(tok, k2)); n = n + 1; k2 = k2 + 1; }
+  store8(out, n, 0);
+  return 0;
+}
+unsafe fn cli_link_add_str(out: i64, s: i64) -> i64 {
+  let mut i: i64 = 0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    while load8(s, i) == 32 { i = i + 1; }
+    while load8(s, i) == 9 { i = i + 1; }
+    if load8(s, i) == 0 { go = 0; }
+    if go == 1 {
+      let st: i64 = i;
+      let mut tgo: i64 = 1;
+      while tgo == 1 {
+        if load8(s, i) == 0 { tgo = 0; }
+        if load8(s, i) == 32 { tgo = 0; }
+        if load8(s, i) == 9 { tgo = 0; }
+        if tgo == 1 { i = i + 1; }
+      }
+      let q: i64 = cli_link_add(out, s + st, i - st);
+    }
+  }
+  return 0;
+}
+// dir: NUL-terminated, empty or ending in '/'
+unsafe fn cli_dep_links_rec(out: i64, dir: i64, depth: i64) -> i64 {
+  if depth > 8 { return 0; }
+  let buf: i64 = cli_buf();
+  let scratch: i64 = buf + 300000 + depth * 100000;
+  let mpath: i64 = scratch + 90000;
+  let mut n: i64 = 0;
+  let mut i: i64 = 0;
+  while load8(dir, i) != 0 { store8(mpath, n, load8(dir, i)); n = n + 1; i = i + 1; }
+  let suf: i64 = str_ptr("pirbaba.toml");
+  i = 0;
+  while load8(suf, i) != 0 { store8(mpath, n, load8(suf, i)); n = n + 1; i = i + 1; }
+  store8(mpath, n, 0);
+  let mlen: i64 = cli_read(mpath, scratch, 90000);
+  if mlen < 0 { return 0; }
+  if mlen >= 90000 { return 0; }
+  let lbuf: i64 = scratch + 95000;
+  store8(lbuf, 0, 0);
+  let f: i64 = cli_toml(scratch, mlen, str_ptr("link"), lbuf);
+  if load8(lbuf, 0) != 0 {
+    let q1: i64 = cli_link_add_str(out, lbuf);
+  }
+  // scan [dependencies] lines
+  let mut pos: i64 = 0;
+  let mut in_deps: i64 = 0;
+  while pos < mlen {
+    let ls: i64 = pos;
+    let mut lgo: i64 = 1;
+    while lgo == 1 {
+      if pos >= mlen { lgo = 0; }
+      if lgo == 1 {
+        if load8(scratch, pos) == 10 { lgo = 0; }
+        if load8(scratch, pos) != 10 { pos = pos + 1; }
+      }
+    }
+    let le: i64 = pos;
+    pos = pos + 1;
+    let mut a: i64 = ls;
+    while a < le {
+      if load8(scratch, a) == 32 { a = a + 1; }
+      if a < le { if load8(scratch, a) != 32 { if load8(scratch, a) != 9 { a = le; } } }
+      if a < le { if load8(scratch, a) == 9 { a = a + 1; } }
+    }
+    // recompute trimmed start simply
+    a = ls;
+    let mut trimming: i64 = 1;
+    while trimming == 1 {
+      trimming = 0;
+      if a < le {
+        if load8(scratch, a) == 32 { a = a + 1; trimming = 1; }
+        if load8(scratch, a) == 9 { a = a + 1; trimming = 1; }
+      }
+    }
+    if a < le {
+      if load8(scratch, a) == 91 {
+        in_deps = 0;
+        let sec: i64 = str_ptr("[dependencies]");
+        let mut ok: i64 = 1;
+        let mut k: i64 = 0;
+        while load8(sec, k) != 0 {
+          if a + k >= le { ok = 0; }
+          if ok == 1 { if load8(scratch, a + k) != load8(sec, k) { ok = 0; } }
+          k = k + 1;
+        }
+        if ok == 1 { in_deps = 1; }
+      }
+      if load8(scratch, a) != 91 {
+        if in_deps == 1 {
+          if load8(scratch, a) != 35 {
+            // name = ... [path = "..."]
+            let ns: i64 = a;
+            let mut ne: i64 = a;
+            let mut ngo: i64 = 1;
+            while ngo == 1 {
+              if ne >= le { ngo = 0; }
+              if ngo == 1 {
+                let c: i64 = load8(scratch, ne);
+                let mut idc: i64 = 0;
+                if c >= 97 { if c <= 122 { idc = 1; } }
+                if c >= 65 { if c <= 90 { idc = 1; } }
+                if c >= 48 { if c <= 57 { idc = 1; } }
+                if c == 95 { idc = 1; }
+                if c == 45 { idc = 1; }
+                if idc == 1 { ne = ne + 1; }
+                if idc == 0 { ngo = 0; }
+              }
+            }
+            if ne > ns {
+              // find path = "..." in line
+              let mut ps: i64 = 0 - 1;
+              let mut pe: i64 = 0 - 1;
+              let mut j: i64 = ne;
+              while j + 4 < le {
+                if load8(scratch, j) == 112 {
+                  if load8(scratch, j + 1) == 97 {
+                    if load8(scratch, j + 2) == 116 {
+                      if load8(scratch, j + 3) == 104 {
+                        let mut r: i64 = j + 4;
+                        while r < le {
+                          if load8(scratch, r) == 34 { ps = r + 1; r = le; }
+                          if r < le { r = r + 1; }
+                        }
+                        if ps >= 0 {
+                          let mut r2: i64 = ps;
+                          while r2 < le {
+                            if load8(scratch, r2) == 34 { pe = r2; r2 = le; }
+                            if r2 < le { r2 = r2 + 1; }
+                          }
+                        }
+                        j = le;
+                      }
+                    }
+                  }
+                }
+                if j < le { j = j + 1; }
+              }
+              let ddir: i64 = scratch + 96000;
+              let mut dn: i64 = 0;
+              if ps >= 0 {
+                if pe > ps {
+                  let mut t: i64 = 0;
+                  while load8(dir, t) != 0 { store8(ddir, dn, load8(dir, t)); dn = dn + 1; t = t + 1; }
+                  let mut t2: i64 = ps;
+                  while t2 < pe { store8(ddir, dn, load8(scratch, t2)); dn = dn + 1; t2 = t2 + 1; }
+                  if dn > 0 { if load8(ddir, dn - 1) != 47 { store8(ddir, dn, 47); dn = dn + 1; } }
+                }
+              }
+              if dn == 0 {
+                let vs: i64 = str_ptr("vendor/");
+                let mut t3: i64 = 0;
+                while load8(vs, t3) != 0 { store8(ddir, dn, load8(vs, t3)); dn = dn + 1; t3 = t3 + 1; }
+                let mut t4: i64 = ns;
+                while t4 < ne { store8(ddir, dn, load8(scratch, t4)); dn = dn + 1; t4 = t4 + 1; }
+                store8(ddir, dn, 47); dn = dn + 1;
+              }
+              store8(ddir, dn, 0);
+              // copy ddir: recursion uses its own scratch depth+1,
+              // but this frame's scratch must survive: ddir is in
+              // this depth's scratch, recursion reads dir first
+              // into its own mpath before any writes here. Safe.
+              let q2: i64 = cli_dep_links_rec(out, ddir, depth + 1);
+            }
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
 unsafe fn cli_has_extern(buf: i64, len: i64) -> i64 {
   // True only for a top-level extern/bahir/বাহির "C" item: strings,
   // comments and nested idents do not trigger the cc link route
@@ -290,6 +497,10 @@ unsafe fn cli_has_extern(buf: i64, len: i64) -> i64 {
             if i >= len { go = 0; }
             if go == 1 { if is_id(load8(buf, i)) == 0 { go = 0; } }
             if go == 1 { i = i + 1; }
+          }
+          // LC9: symbol_addr(...) needs the cc/dynamic route
+          if pp_kw3(buf, start, i - start, str_ptr("symbol_addr"), str_ptr("chinho_thikana"), str_ptr("চিহ্ন_ঠিকানা")) == 1 {
+            if i < len { if load8(buf, i) == 40 { return 1; } }
           }
           if depth == 0 {
             if pp_kw3(buf, start, i - start, str_ptr("extern"), str_ptr("bahir"), str_ptr("বাহির")) == 1 {
@@ -545,6 +756,13 @@ unsafe fn hdr_kw(st: i64, off: i64, en: i64, bl: i64, bn: i64) -> i64 {
 }
 unsafe fn hdr_type(st: i64) -> i64 {
   let c: i64 = hdr_peek(st);
+  if c == 40 {
+    store64(st, 2, load64(st, 2) + 1);
+    if hdr_peek(st) != 41 { return 1; }
+    store64(st, 2, load64(st, 2) + 1);
+    hdr_put(st, str_ptr("void"));
+    return 0;
+  }
   if c == 38 {
     store64(st, 2, load64(st, 2) + 1);
     let off: i64 = hdr_ident(st);
@@ -591,8 +809,9 @@ unsafe fn hdr_type(st: i64) -> i64 {
   if hdr_kw(st, off3, str_ptr("u16"), str_ptr("osongkhya16"), str_ptr("অসংখ্যা১৬")) == 1 { hdr_put(st, str_ptr("uint16_t")); return 0; }
   if hdr_kw(st, off3, str_ptr("u32"), str_ptr("osongkhya32"), str_ptr("অসংখ্যা৩২")) == 1 { hdr_put(st, str_ptr("uint32_t")); return 0; }
   if hdr_kw(st, off3, str_ptr("u64"), str_ptr("osongkhya64"), str_ptr("অসংখ্যা৬৪")) == 1 { hdr_put(st, str_ptr("uint64_t")); return 0; }
-  if hdr_kw(st, off3, str_ptr("usize"), str_ptr("omap"), str_ptr("অমাপ")) == 1 { hdr_put(st, str_ptr("size_t")); return 0; }
-  if hdr_kw(st, off3, str_ptr("isize"), str_ptr("map"), str_ptr("মাপ")) == 1 { hdr_put(st, str_ptr("ptrdiff_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("usize"), str_ptr("akarsongkhya"), str_ptr("আকারসংখ্যা")) == 1 { hdr_put(st, str_ptr("size_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("isize"), str_ptr("chinhoakarsongkhya"), str_ptr("চিহ্নআকারসংখ্যা")) == 1 { hdr_put(st, str_ptr("ptrdiff_t")); return 0; }
+  if hdr_kw(st, off3, str_ptr("c_char"), str_ptr("c_akkhor"), str_ptr("সি_অক্ষর")) == 1 { hdr_put(st, str_ptr("char")); return 0; }
   if hdr_kw(st, off3, str_ptr("char"), str_ptr("akkhor"), str_ptr("অক্ষর")) == 1 { hdr_put(st, str_ptr("uint32_t")); return 0; }
   return 1;
 }
@@ -626,9 +845,101 @@ unsafe fn hdr_skip_body(st: i64) -> i64 {
   store64(st, 2, pos);
   return 0;
 }
+// LC1/LC3/LC5/LC9 header: optional #[link_name = "sym"] (st9/10
+// sym span, -1 absent); returns 0 ok (attr or none), 1 bad.
+unsafe fn hdr_link_attr(st: i64) -> i64 {
+  store64(st, 9, 0 - 1);
+  store64(st, 10, 0);
+  if hdr_peek(st) != 35 { return 0; }
+  store64(st, 2, load64(st, 2) + 1);
+  if hdr_peek(st) != 91 { return 1; }
+  store64(st, 2, load64(st, 2) + 1);
+  let off: i64 = hdr_ident(st);
+  if hdr_kw(st, off, str_ptr("link_name"), str_ptr("linko_nam"), str_ptr("লিংক_নাম")) == 0 { return 1; }
+  if hdr_peek(st) != 61 { return 1; }
+  store64(st, 2, load64(st, 2) + 1);
+  hdr_skip(st);
+  let buf: i64 = load64(st, 0);
+  let pos: i64 = load64(st, 2);
+  if load8(buf, pos) != 34 { return 1; }
+  let ss: i64 = pos + 1;
+  let mut se: i64 = ss;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if se >= load64(st, 1) { return 1; }
+    if load8(buf, se) == 34 { go = 0; }
+    if go == 1 { se = se + 1; }
+  }
+  store64(st, 9, ss);
+  store64(st, 10, se - ss);
+  store64(st, 2, se + 1);
+  if hdr_peek(st) != 93 { return 1; }
+  store64(st, 2, load64(st, 2) + 1);
+  return 0;
+}
+// fn(P..) -> R type in param position: emits R (*name)(P..)
+unsafe fn hdr_fn_type(st: i64, poff: i64, pln: i64) -> i64 {
+  if hdr_peek(st) != 40 { return 1; }
+  store64(st, 2, load64(st, 2) + 1);
+  let args: i64 = cli_buf() + 400000;
+  let saved_fd: i64 = load64(st, 3);
+  let saved_params: i64 = load64(st, 7);
+  let saved_plen: i64 = load64(st, 8);
+  store64(st, 7, args);
+  store64(st, 8, 0);
+  store64(st, 3, 0 - 2);
+  let mut first: i64 = 1;
+  let mut go: i64 = 1;
+  if hdr_peek(st) == 41 { store64(st, 2, load64(st, 2) + 1); go = 0; }
+  while go == 1 {
+    if first == 0 { hdr_put(st, str_ptr(", ")); }
+    first = 0;
+    if hdr_type(st) != 0 { store64(st, 3, saved_fd); store64(st, 7, saved_params); store64(st, 8, saved_plen); return 1; }
+    if hdr_peek(st) == 44 { store64(st, 2, load64(st, 2) + 1); }
+    if hdr_peek(st) == 41 { store64(st, 2, load64(st, 2) + 1); go = 0; }
+  }
+  store8(args, load64(st, 8), 0);
+  store64(st, 3, saved_fd);
+  store64(st, 7, saved_params);
+  store64(st, 8, saved_plen);
+  let mut hasret: i64 = 0;
+  if hdr_peek(st) == 45 {
+    store64(st, 2, load64(st, 2) + 1);
+    if hdr_peek(st) != 62 { return 1; }
+    store64(st, 2, load64(st, 2) + 1);
+    if hdr_type(st) != 0 { return 1; }
+    hasret = 1;
+  }
+  if hasret == 0 { hdr_put(st, str_ptr("int64_t")); }
+  hdr_put(st, str_ptr(" (*"));
+  hdr_putn(st, poff, pln);
+  hdr_put(st, str_ptr(")("));
+  if first == 1 { hdr_put(st, str_ptr("void")); }
+  if first == 0 { hdr_put(st, args); }
+  hdr_put(st, str_ptr(")"));
+  return 0;
+}
 unsafe fn hdr_decl(st: i64) -> i64 {
+  if hdr_link_attr(st) != 0 { return 1; }
   let mut off: i64 = hdr_ident(st);
   if hdr_kw(st, off, str_ptr("unsafe"), str_ptr("onirapod"), str_ptr("অনিরাপদ")) == 1 { off = hdr_ident(st); }
+  if hdr_kw(st, off, str_ptr("static"), str_ptr("sthayi"), str_ptr("স্থায়ী")) == 1 {
+    let mut soff: i64 = hdr_ident(st);
+    if hdr_kw(st, soff, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { soff = hdr_ident(st); }
+    let sln: i64 = load64(st, 6);
+    if sln == 0 { return 1; }
+    if hdr_peek(st) != 58 { return 1; }
+    store64(st, 2, load64(st, 2) + 1);
+    hdr_put(st, str_ptr("extern "));
+    if hdr_type(st) != 0 { return 1; }
+    hdr_put(st, str_ptr(" "));
+    if load64(st, 9) >= 0 { hdr_putn(st, load64(st, 9), load64(st, 10)); }
+    if load64(st, 9) < 0 { hdr_putn(st, soff, sln); }
+    hdr_put(st, str_ptr(";\n"));
+    if hdr_peek(st) != 59 { return 1; }
+    store64(st, 2, load64(st, 2) + 1);
+    return 0;
+  }
   if hdr_kw(st, off, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { return 1; }
   let noff: i64 = hdr_ident(st);
   let nln: i64 = load64(st, 6);
@@ -647,30 +958,63 @@ unsafe fn hdr_decl(st: i64) -> i64 {
   while go == 1 {
     if first == 0 { hdr_put(st, str_ptr(", ")); }
     first = 0;
-    let mut poff: i64 = hdr_ident(st);
-    if hdr_kw(st, poff, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { poff = hdr_ident(st); }
-    let pln: i64 = load64(st, 6);
-    if hdr_peek(st) != 58 { store64(st, 3, saved_fd); return 1; }
-    store64(st, 2, load64(st, 2) + 1);
-    if hdr_type(st) != 0 { store64(st, 3, saved_fd); return 1; }
-    hdr_put(st, str_ptr(" "));
-    hdr_putn(st, poff, pln);
-    if hdr_peek(st) == 44 { store64(st, 2, load64(st, 2) + 1); }
-    if hdr_peek(st) == 41 { store64(st, 2, load64(st, 2) + 1); go = 0; }
+    if hdr_peek(st) == 46 {
+      store64(st, 2, load64(st, 2) + 3);
+      hdr_put(st, str_ptr("..."));
+      if hdr_peek(st) != 41 { store64(st, 3, saved_fd); return 1; }
+      store64(st, 2, load64(st, 2) + 1);
+      go = 0;
+    }
+    if go == 1 {
+      let mut poff: i64 = hdr_ident(st);
+      if hdr_kw(st, poff, str_ptr("mut"), str_ptr("bodlano"), str_ptr("বদলানো")) == 1 { poff = hdr_ident(st); }
+      let pln: i64 = load64(st, 6);
+      if hdr_peek(st) != 58 { store64(st, 3, saved_fd); return 1; }
+      store64(st, 2, load64(st, 2) + 1);
+      hdr_skip(st);
+      let savepos: i64 = load64(st, 2);
+      let toff: i64 = hdr_ident(st);
+      let isfn: i64 = hdr_kw(st, toff, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ"));
+      if isfn == 1 {
+        if hdr_fn_type(st, poff, pln) != 0 { store64(st, 3, saved_fd); return 1; }
+      }
+      if isfn == 0 {
+        store64(st, 2, savepos);
+        if hdr_type(st) != 0 { store64(st, 3, saved_fd); return 1; }
+        hdr_put(st, str_ptr(" "));
+        hdr_putn(st, poff, pln);
+      }
+      if hdr_peek(st) == 44 { store64(st, 2, load64(st, 2) + 1); }
+      if hdr_peek(st) == 41 { store64(st, 2, load64(st, 2) + 1); go = 0; }
+    }
   }
   store8(params, load64(st, 8), 0);
   store64(st, 3, saved_fd);
   let mut hasret: i64 = 0;
+  let mut retfn: i64 = 0;
   if hdr_peek(st) == 45 {
     store64(st, 2, load64(st, 2) + 1);
     if hdr_peek(st) != 62 { return 1; }
     store64(st, 2, load64(st, 2) + 1);
-    if hdr_type(st) != 0 { return 1; }
+    hdr_skip(st);
+    let savepos2: i64 = load64(st, 2);
+    let roff: i64 = hdr_ident(st);
+    if hdr_kw(st, roff, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 1 {
+      retfn = 1;
+      if hdr_fn_type(st, noff, nln) != 0 { return 1; }
+    }
+    if retfn == 0 {
+      store64(st, 2, savepos2);
+      if hdr_type(st) != 0 { return 1; }
+    }
     hasret = 1;
   }
   if hasret == 0 { hdr_put(st, str_ptr("int64_t")); }
-  hdr_put(st, str_ptr(" "));
-  hdr_putn(st, noff, nln);
+  if retfn == 0 { hdr_put(st, str_ptr(" ")); }
+  if retfn == 0 {
+    if load64(st, 9) >= 0 { hdr_putn(st, load64(st, 9), load64(st, 10)); }
+    if load64(st, 9) < 0 { hdr_putn(st, noff, nln); }
+  }
   hdr_put(st, str_ptr("("));
   if first == 1 { hdr_put(st, str_ptr("void")); }
   if first == 0 { hdr_put(st, params); }
@@ -757,7 +1101,7 @@ unsafe fn header_cmd(lang: i64) -> i64 {
   hdr_put(st, str_ptr("#ifdef __cplusplus\n}\n#endif\n#endif\n"));
   if fd != 1 { let c3: i64 = syscall(3, fd, 0, 0); }
   if load64(st, 5) != 0 {
-    let e3: i64 = cli_eprint(cli_msg(lang, str_ptr("error: FFI header: extern \"C\" needs scalar/pointer/&str types (no struct-by-value/varargs/other ABI)\n"), str_ptr("bhul: FFI shironam: bahir \"C\" te scalar/pointer/&lekha type lagbe (kathamo-man/varargs/onno ABI noy)\n"), str_ptr("ভুল: FFI শিরোনাম: বাহির \"C\"-তে স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান/varargs/অন্য ABI নয়)\n")));
+    let e3: i64 = cli_eprint(cli_msg(lang, str_ptr("error: FFI header: extern \"C\" needs scalar/pointer/&str types (no struct-by-value/other ABI)\n"), str_ptr("bhul: FFI shironam: bahir \"C\" te scalar/pointer/&lekha type lagbe (kathamo-man/onno ABI noy)\n"), str_ptr("ভুল: FFI শিরোনাম: বাহির \"C\"-তে স্কেলার/পয়েন্টার/&লেখা টাইপ লাগবে (কাঠামো-মান/অন্য ABI নয়)\n")));
     return 1;
   }
   return 0;

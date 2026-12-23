@@ -14,10 +14,22 @@ bahir "C" {
   kaj c_fsum7(a: doshomik64, b: doshomik64, c: doshomik64, d: doshomik64, e: doshomik64, f: doshomik64, g: doshomik64) -> doshomik64;
   kaj c_mix7(a: songkhya, b: doshomik64, c: songkhya, d: doshomik64, e: songkhya, f: songkhya, g: songkhya) -> songkhya;
   kaj c_pixels(x: songkhya32, y: songkhya32, w: songkhya32, h: songkhya32, fmt: osongkhya32, ty: osongkhya32, p: *bodlano songkhya) -> songkhya;
+  kaj c_vsum(n: songkhya, ...) -> songkhya;
+  kaj c_vmix(n: songkhya, ...) -> doshomik64;
+  kaj c_void_set(p: *bodlano songkhya) -> ();
+  kaj c_apply(f: kaj(songkhya) -> songkhya, x: songkhya) -> songkhya;
+  kaj c_f32_dirty(x: doshomik32) -> doshomik32;
+  #[linko_nam = "memcpy"]
+  kaj c_memcpy(dst: *bodlano osongkhya8, src: *sthir osongkhya8, n: songkhya) -> *bodlano osongkhya8;
+  sthayi c_counter: songkhya;
+  sthayi c_flag: songkhya32;
+  sthayi c_ratio: doshomik64;
+  sthayi c_byte: c_akkhor;
 }
 prokashyo bahir "C" kaj pir_add(a: songkhya, b: songkhya) -> songkhya { ferot a + b; }
 prokashyo bahir "C" kaj pir_fadd(x: doshomik64, y: doshomik64) -> doshomik64 { ferot x + y; }
 prokashyo bahir "C" kaj pir_str_len(s: &lekha) -> songkhya { ferot s.doirgho(); }
+kaj inc(x: songkhya) -> songkhya { ferot x + 1; }
 kaj mul() -> songkhya {
   onirapod {
     jodi c_add(20, 22) != 42 { ferot 1; }
@@ -36,6 +48,35 @@ kaj mul() -> songkhya {
     jodi c_mix7(1, 2.5, 3, 4.5, 5, 6, 20) != 42 { ferot 13; }
     dhoro bodlano buf: songkhya = 0;
     jodi c_pixels(1, 2, 3, 4, 16, 16, rupantor::<*bodlano songkhya>(dhar_thikana(&bodlano buf))) != 42 { ferot 14; }
+    jodi c_vsum(3, 10, 20, 12) != 42 { ferot 15; }
+    jodi c_vsum(0) != 0 { ferot 16; }
+    jodi c_vsum(8, 1, 2, 3, 4, 5, 6, 7, 8) != 36 { ferot 17; }
+    jodi c_vmix(3, 1.5, 2.5, rupantor::<doshomik32>(0.5)) != 4.5 { ferot 18; }
+    dhoro bodlano v: songkhya = 0;
+    c_void_set(rupantor::<*bodlano songkhya>(dhar_thikana(&bodlano v)));
+    jodi v != 41 { ferot 19; }
+    jodi c_apply(inc, 41) != 42 { ferot 20; }
+    dhoro bodlano dst: [songkhya; 2] = [0, 0];
+    dhoro bodlano src: [songkhya; 2] = [9, 6];
+    dhoro r: *bodlano osongkhya8 = c_memcpy(rupantor::<*bodlano osongkhya8>(dhar_thikana(&bodlano dst)), rupantor::<*sthir osongkhya8>(dhar_thikana(&bodlano src)), 16);
+    jodi dst[0] != 9 { ferot 21; }
+    jodi dst[1] != 6 { ferot 22; }
+    jodi c_counter != 40 { ferot 23; }
+    c_counter = 41;
+    jodi c_counter != 41 { ferot 24; }
+    jodi rupantor::<songkhya>(c_flag) != 1 { ferot 25; }
+    c_flag = rupantor::<songkhya32>(0 - 7);
+    jodi rupantor::<songkhya>(c_flag) != 0 - 7 { ferot 26; }
+    jodi c_ratio != 1.5 { ferot 27; }
+    c_ratio = 2.5;
+    jodi c_ratio != 2.5 { ferot 28; }
+    jodi rupantor::<songkhya>(c_byte) != 0 - 3 { ferot 29; }
+    c_byte = rupantor::<c_akkhor>(9);
+    jodi rupantor::<songkhya>(c_byte) != 9 { ferot 30; }
+    dhoro p: songkhya = &c_counter;
+    jodi poro64(p, 0) != 41 { ferot 31; }
+    jodi chinho_thikana(c_counter) != p { ferot 32; }
+    jodi doshomik32_bit(c_f32_dirty(bit_doshomik32(1056964608))) != 1065353216 { ferot 33; }
   }
   ferot 42;
 }

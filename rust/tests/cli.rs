@@ -463,6 +463,50 @@ fn header_stdout_output_and_reject() {
 }
 
 #[test]
+fn header_lc_varargs_link_void_fn_static() {
+    let dir = tmpdir("header_lc");
+    std::fs::write(
+        dir.join("ffi.prr"),
+        "extern \"C\" {\n  fn c_vsum(n: i64, ...) -> i64;\n  fn c_void(p: *mut i64) -> ();\n  fn c_apply(f: fn(i64) -> i64, x: i64) -> i64;\n  #[link_name = \"memcpy\"]\n  fn c_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;\n  static c_counter: i64;\n  static c_byte: c_char;\n}\n\
+         extern \"C\" #[link_name = \"pir_add\"] fn add_impl(a: i64, b: i64) -> i64 { return a + b; }\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["header", "ffi.prr"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    for want in [
+        "int64_t c_vsum(int64_t n, ...);\n",
+        "void c_void(int64_t * p);\n",
+        "int64_t c_apply(int64_t (*f)(int64_t), int64_t x);\n",
+        "unsigned char * memcpy(unsigned char * dst, unsigned char const * src, size_t n);\n",
+        "extern int64_t c_counter;\n",
+        "extern char c_byte;\n",
+        "int64_t pir_add(int64_t a, int64_t b);\n",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in {text}");
+    }
+}
+
+#[test]
+fn radix_literals_check_and_run() {
+    let dir = tmpdir("radix");
+    std::fs::write(
+        dir.join("main.prr"),
+        "const MASK: i64 = 0xFF00;\nfn main() -> i64 {\n  if 0x2A != 42 { return 1; }\n  if 0b101010 != 42 { return 2; }\n  if 0o52 != 42 { return 3; }\n  if 0xDEAD_BEEF != 3735928559 { return 4; }\n  if MASK != 65280 { return 5; }\n  if 0x8000000000000000 != 0 - 9223372036854775807 - 1 { return 6; }\n  return 42;\n}\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["check", "main.prr"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    std::fs::write(
+        dir.join("bad.prr"),
+        "fn main() -> i64 { return 0x10000000000000000; }\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["check", "bad.prr"]);
+    assert_ne!(out.status.code(), Some(0));
+}
+
+#[test]
 fn miri_ok_ub_and_errors() {
     let dir = tmpdir("miri");
     std::fs::write(dir.join("main.prr"), MAIN42).unwrap();

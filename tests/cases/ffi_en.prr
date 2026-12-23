@@ -14,10 +14,22 @@ extern "C" {
   fn c_fsum7(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64) -> f64;
   fn c_mix7(a: i64, b: f64, c: i64, d: f64, e: i64, f: i64, g: i64) -> i64;
   fn c_pixels(x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, p: *mut i64) -> i64;
+  fn c_vsum(n: i64, ...) -> i64;
+  fn c_vmix(n: i64, ...) -> f64;
+  fn c_void_set(p: *mut i64) -> ();
+  fn c_apply(f: fn(i64) -> i64, x: i64) -> i64;
+  fn c_f32_dirty(x: f32) -> f32;
+  #[link_name = "memcpy"]
+  fn c_memcpy(dst: *mut u8, src: *const u8, n: i64) -> *mut u8;
+  static c_counter: i64;
+  static c_flag: i32;
+  static c_ratio: f64;
+  static c_byte: c_char;
 }
 pub extern "C" fn pir_add(a: i64, b: i64) -> i64 { return a + b; }
 pub extern "C" fn pir_fadd(x: f64, y: f64) -> f64 { return x + y; }
 pub extern "C" fn pir_str_len(s: &str) -> i64 { return s.len(); }
+fn inc(x: i64) -> i64 { return x + 1; }
 fn main() -> i64 {
   unsafe {
     if c_add(20, 22) != 42 { return 1; }
@@ -36,6 +48,35 @@ fn main() -> i64 {
     if c_mix7(1, 2.5, 3, 4.5, 5, 6, 20) != 42 { return 13; }
     let mut buf: i64 = 0;
     if c_pixels(1, 2, 3, 4, 16, 16, cast::<*mut i64>(ref_addr(&mut buf))) != 42 { return 14; }
+    if c_vsum(3, 10, 20, 12) != 42 { return 15; }
+    if c_vsum(0) != 0 { return 16; }
+    if c_vsum(8, 1, 2, 3, 4, 5, 6, 7, 8) != 36 { return 17; }
+    if c_vmix(3, 1.5, 2.5, cast::<f32>(0.5)) != 4.5 { return 18; }
+    let mut v: i64 = 0;
+    c_void_set(cast::<*mut i64>(ref_addr(&mut v)));
+    if v != 41 { return 19; }
+    if c_apply(inc, 41) != 42 { return 20; }
+    let mut dst: [i64; 2] = [0, 0];
+    let mut src: [i64; 2] = [9, 6];
+    let r: *mut u8 = c_memcpy(cast::<*mut u8>(ref_addr(&mut dst)), cast::<*const u8>(ref_addr(&mut src)), 16);
+    if dst[0] != 9 { return 21; }
+    if dst[1] != 6 { return 22; }
+    if c_counter != 40 { return 23; }
+    c_counter = 41;
+    if c_counter != 41 { return 24; }
+    if cast::<i64>(c_flag) != 1 { return 25; }
+    c_flag = cast::<i32>(0 - 7);
+    if cast::<i64>(c_flag) != 0 - 7 { return 26; }
+    if c_ratio != 1.5 { return 27; }
+    c_ratio = 2.5;
+    if c_ratio != 2.5 { return 28; }
+    if cast::<i64>(c_byte) != 0 - 3 { return 29; }
+    c_byte = cast::<c_char>(9);
+    if cast::<i64>(c_byte) != 9 { return 30; }
+    let p: i64 = &c_counter;
+    if load64(p, 0) != 41 { return 31; }
+    if symbol_addr(c_counter) != p { return 32; }
+    if f32_bits(c_f32_dirty(bits_f32(1056964608))) != 1065353216 { return 33; }
   }
   return 42;
 }

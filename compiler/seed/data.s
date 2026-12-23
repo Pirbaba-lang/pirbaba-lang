@@ -1113,6 +1113,18 @@ kw136_2: .byte 224,166,174,224,167,139,224,166,161,224,166,188,224,166,190,224,1
 kw137_0: .byte 119,114,97,112,112,105,110,103,95,115,104,114
 kw137_1: .byte 109,111,114,97,110,111,95,100,97,110,101
 kw137_2: .byte 224,166,174,224,167,139,224,166,161,224,166,188,224,166,190,224,166,168,224,167,139,95,224,166,161,224,166,190,224,166,168,224,167,135
+kw138_0: .byte 115,105,122,101,95,111,102
+kw138_1: .byte 112,114,111,107,97,114,95,97,107,97,114
+kw138_2: .byte 224,166,170,224,167,141,224,166,176,224,166,149,224,166,190,224,166,176,95,224,166,134,224,166,149,224,166,190,224,166,176
+kw139_0: .byte 111,102,102,115,101,116,95,111,102
+kw139_1: .byte 102,105,101,108,100,95,115,111,114,97,110,111
+kw139_2: .byte 224,166,171,224,166,191,224,166,178,224,167,141,224,166,161,95,224,166,184,224,166,176,224,166,190,224,166,168,224,167,139
+kw140_0: .byte 115,121,109,98,111,108,95,97,100,100,114
+kw140_1: .byte 99,104,105,110,104,111,95,116,104,105,107,97,110,97
+kw140_2: .byte 224,166,154,224,166,191,224,166,185,224,167,141,224,166,168,95,224,166,160,224,166,191,224,166,149,224,166,190,224,166,168,224,166,190
+kw141_0: .byte 99,95,99,104,97,114
+kw141_1: .byte 99,95,97,107,107,104,111,114
+kw141_2: .byte 224,166,184,224,166,191,95,224,166,133,224,166,149,224,167,141,224,166,183,224,166,176
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1525,6 +1537,18 @@ kwtab:
  .quad kw137_0,12,137
  .quad kw137_1,11,137
  .quad kw137_2,34,137
+ .quad kw138_0,7,138
+ .quad kw138_1,11,138
+ .quad kw138_2,31,138
+ .quad kw139_0,9,139
+ .quad kw139_1,12,139
+ .quad kw139_2,31,139
+ .quad kw140_0,11,140
+ .quad kw140_1,14,140
+ .quad kw140_2,34,140
+ .quad kw141_0,6,141
+ .quad kw141_1,8,141
+ .quad kw141_2,22,141
 kwtab_end:
     .bss
 spawn_sized: .quad 0
@@ -1582,6 +1606,14 @@ fn_is_decl: .quad 0
 ffi_name_ptr: .quad 0; ffi_name_len: .quad 0
 ffi_kind_arr: .skip 16384*8 # per-fn kind, indexed *8 (was 16384 bytes = 2048 entries)
 ffi_wide_arr: .skip 16384*8 # packed param 7/8 types for wide extern imports
+ffi_varargs_arr: .skip 16384*8 # LC1 varargs import flag per fn
+ffi_link_ptr_arr: .skip 16384*8 # LC3 link_name symbol ptr per fn
+ffi_link_len_arr: .skip 16384*8 # LC3 link_name symbol len per fn
+ffi_link_ptr: .quad 0; ffi_link_len: .quad 0 # pending link attr
+ffi_varargs_pend: .quad 0
+va_depth: .quad 0 # LC1 varargs call-site scratch
+va_types: .skip 128*16*8
+va_masks: .skip 128*2*8
 ret_label: .quad 0; ret_prefix: .quad 0; inline_active: .quad 0
 hot_depth: .quad 0 # >0 inside inline-marked expansion
 cp_llo: .quad 0; cp_lhi: .quad 0; cp_lf: .quad 0
@@ -1742,7 +1774,9 @@ file_path_tab: .skip 256*16; file_path_arena: .skip 262144
 file_path_len: .quad 0; diag_fid: .quad 0; diag_segstart: .quad 0
 # slice A preprocessor state
 ppbuf: .skip 4000000
-pp_region: .skip 3801088
+pp_region: .skip 3997696 # LC14: + const table 4096x48 at tail 3801088
+pp_cap_what: .quad 0; pp_cap_count: .quad 0; pp_cap_limit: .quad 0
+pp_cap_en: .skip 512; pp_cap_bn: .skip 512; pp_cap_bl: .skip 512
 pp_outlen: .quad 0; pp_macro_n: .quad 0; pp_arm_n: .quad 0
 pp_const_n: .quad 0; pp_cfn_n: .quad 0; pp_rename_n: .quad 0
 pp_struct_n: .quad 0; pp_arena_len: .quad 0; pp_macro_depth: .quad 0
@@ -1752,6 +1786,7 @@ pp_fileid: .quad 0; pp_buf: .quad 0; pp_i: .quad 0; pp_brace: .quad 0
 pp_prev: .quad 0; pp_angle: .quad 0; pp_paren: .quad 0
 pp_res_off: .quad 0; pp_res_len: .quad 0; pp_pw_end: .quad 0
 pp_static_n: .quad 0; pp_set_pending: .quad 0
+pp_ext_sym_s: .quad 0; pp_ext_sym_e: .quad 0
 pp_set_brace: .quad 0; pp_set_paren: .quad 0
 pp_pend_derive: .quad 0; pp_pend_cfg: .quad 0
 pp_pend_inline: .quad 0; pp_pend_pub: .quad 0; pp_pend_priv: .quad 0

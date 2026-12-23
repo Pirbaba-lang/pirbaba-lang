@@ -995,6 +995,8 @@ unsafe fn fn_arg_words(g: i64, fe: i64) -> i64 {
 // 0 = register return.
 unsafe fn sret_words(g: i64, t: i64, aux: i64) -> i64 {
   if t == 6 {
+    // LC2: unit () is a void return, never sret (no %r10 ptr).
+    if lang_cat(g, 6, aux) == 1 { if load64(decl_ptr(g, 0, aux), 2) == 0 { return 0; } }
     let size: i64 = type_size(g, 6, aux);
     if size < 1 { return 1; }
     return size;

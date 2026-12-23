@@ -27,6 +27,15 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
  type, e.g. `let n: u64 = 18446744073709551615;`). A literal outside
  the range for its position is a compile error in all three
  languages. Write i64 min as `0 - 9223372036854775807 - 1`.
+- Radix literals (LC19): `0x`/`0X` hex, `0b`/`0B` binary,
+ `0o`/`0O` octal, with `_` separators after the first digit
+ (`0xDEAD_BEEF`); the Bangla zero prefix and Bangla digits
+ work too (`০x২A` = 42). The value is taken modulo 2^64:
+ `0x8000000000000000` is the i64::MIN bit pattern and
+ `0xFFFFFFFFFFFFFFFF` in a `u64`/`usize` position is u64 max;
+ more than 64 bits, or a digit outside the radix, is a
+ compile error. Radix literals work in `const` values too.
+ Decimal `_` separators are not supported.
 - String literals `"..."` with escapes `\n \t \r \0 \\ \" \' \e`
  (ESC, byte 27), `\xHH` (one byte) and `\u{...}` (UTF-8 encoded scalar);
  unknown/invalid escapes are a compile error; type `&str`
@@ -756,7 +765,25 @@ error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
 `call_ptr3`/`thikana_dako3`/`ঠিকানা_ডাকো৩` (code+env+2 args),
 `fn_code`/`kaj_code`/`কাজ_কোড` and `fn_env`/`kaj_poribesh`/
 `কাজ_পরিবেশ` (the two words of a fat fn value), `cpu_pause`,
-`fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
+`fence`, `runtime_cell`, `clone_thread`, `ref_addr`,
+`symbol_addr`/`chinho_thikana`/`চিহ্ন_ঠিকানা` (LC9: address of
+an extern C symbol, GOT-relative; the name is written bare,
+`symbol_addr(stdout)`). `ref_addr`/`dhar_thikana`/
+`ধারের_ঠিকানা` releases its borrow when it returns (LC11):
+taking an address never blocks later borrows of the same
+variable. Safe layout builtins (no unsafe needed):
+`size_of::<T>()`/`prokar_akar`/`প্রকার_আকার` and
+`offset_of::<T>(field)`/`field_sorano`/`ফিল্ড_সরানো` (LC4)
+report the **Pirbaba** layout in bytes: every struct field
+and array element is one 8-byte word (narrow fields
+included, so `Pair { a: i64, b: i32, c: bool }` is 24 bytes
+with offsets 0/8/16, and `[u8; 4]` is 32 bytes), except a
+bare narrow scalar (`bool`/`i8`/`u8` = 1, `i16`/`u16` = 2,
+`i32`/`u32`/`char`/`f32` = 4, unit = 0). This is not C
+layout: there is no `repr(C)` narrow-field packing yet, so
+C structs with packed narrow fields (pollfd, sockaddr_in,
+stat) still need byte-buffer accessors; `size_of` proves
+the Pirbaba side only.
 **Index semantics (R25, read this before touching raw memory):**
 `load64(base, i)` / `poro64` / `পড়ো৬৪` and `store64(base, i, v)` /
 `lekho64` / `লেখো৬৪` take a **word index**, not a byte offset:
@@ -767,7 +794,12 @@ byte index. When you mean bytes with 64-bit values, use the
 byte-offset variants `load64_byte(base, byte_off)` /
 `poro64_byte` / `পড়ো৬৪_বাইট` and `store64_byte(base, byte_off, v)` /
 `lekho64_byte` / `লেখো৬৪_বাইট`, which touch `base + byte_off`
-exactly. The atomic builtins (`atomic_load` etc.) also take word
+exactly. **Unaligned guarantee (LC13):** `load64_byte` and
+`store64_byte` are defined for every byte offset, aligned
+or not (e.g. a packed `epoll_event.data` u64 at offset 4);
+the x86-64 codegen is a plain unaligned-safe `mov`. The
+word-index `load64`/`store64` are always 8-byte aligned by
+construction. The atomic builtins (`atomic_load` etc.) also take word
 indices. Unsafe code can violate every guarantee in §4; the compiler itself
 is `unsafe fn` internally. Raw pointers (`*mut T`/`*const T`,
 §2) are the typed address surface; deref/arithmetic/cast are
@@ -1323,15 +1355,98 @@ checked at cleanup-generation point, not the panic point.
  exporting a generic/async function is an FFI diagnostic.
 - Types (params and return): `i64`, `bool`, `f64`, narrow
  scalars `i8/i16/i32/u8/u16/u32/u64/usize/isize/char/f32`
- (all spellings), `*const T`, `*mut T`, `&T`/`&mut T` to a
- scalar or struct, and `&str`. Imports take at most 8 params
- and 8 argument words (`&str` is 2 words; e.g. `glReadPixels`
- with 7 params); exports stay at 6 argument words, while
- internal Pirbaba functions take up to 12 (CL14 stack args).
- Rejected with the FFI diagnostic:
- struct/enum/Option/Result/dyn/fn/Future/array/tuple/slice by
- value, generic parameters, `Self`, varargs (`...`), any ABI
- other than `"C"`.
+ (all spellings), `c_char`/`c_akkhor`/`সি_অক্ষর` (LC7: an
+ alias for `i8`, signed on x86-64 Linux like C `char` there;
+ not a distinct type, and not the Unicode-scalar `char`),
+ `*const T`, `*mut T`, `&T`/`&mut T` to a
+ scalar or struct, `&str`, a function-pointer type
+ `fn(P...) -> R` (LC5, below), and unit `()` as a return
+ type only (LC2: C `void`; no return annotation still
+ defaults to `i64`). Imports take at most 8 declared
+ argument words (`&str` and `fn` values are 2 internal
+ words; e.g. `glReadPixels` with 7 params); exports stay at
+ 6 argument words, while internal Pirbaba functions take up
+ to 12 (CL14 stack args). Rejected with the FFI diagnostic:
+ struct/enum/Option/Result/dyn/Future/array/tuple/slice by
+ value (LC6/LC8 open: no struct-by-value, no union, no
+ flexible array members), generic parameters, `Self`, any
+ ABI other than `"C"`, and a `long double` type (LC17 open:
+ no `doshomik80` spelling yet, the libm `*l` family stays
+ unbindable).
+- Varargs imports (LC1): a trailing `...` after at least one
+ declared parameter, `fn c_vsum(n: i64, ...) -> i64;`
+ (printf/scanf/ioctl/open shape). A call passes the declared
+ arguments plus extras, at most 12 argument words in total.
+ Extras must be one-word scalar/pointer/reference values;
+ `f32` extras are promoted to `f64` (C default promotions),
+ float extras go in xmm registers with AL set accordingly,
+ integer extras past r9 go on the stack. `&str`, struct and
+ fn-value extras are rejected. Varargs exports are rejected
+ (a Pirbaba function cannot receive C varargs).
+- Renaming (LC3): `#[link_name = "sym"]` (Banglish
+ `#[linko_nam = "sym"]`, Bangla `#[লিংক_নাম = "sym"]`) before
+ an import inside the block, before a single import, or
+ after `extern "C"` before an export, binds the Pirbaba name
+ to a different C symbol:
+ `#[link_name = "memcpy"] fn c_memcpy(...)` reaches glibc
+ `memcpy` while the Pirbaba `memcpy` builtin stays usable,
+ and an export's `.globl` label is the link symbol. The
+ symbol must be an ASCII C identifier. This is also the
+ remedy when a C name collides with a builtin, a std global
+ (LC10) or a Pirbaba struct of the same name (LC12): there
+ is still one global namespace, so bind under another
+ Pirbaba name; the FFI diagnostic says so.
+- Function pointers (LC5): `fn(P...) -> R` as an extern
+ param or return type is a C function pointer. The
+ signature is at most 3 params, integer/pointer-word types
+ only (no float params/return, return may be `()`).
+ Outbound (import param, export return) a Pirbaba fn value
+ — plain fn or capturing closure — is converted to a
+ dynamically generated C-callable stub that supplies the
+ captured environment; one 4 KiB page is mmap'd per
+ conversion and leaked (never freed, so stored callbacks
+ like pthread_create/qsort comparators stay valid for the
+ process lifetime). Inbound (export param, import return)
+ the C pointer becomes a fn value whose calls go through a
+ static trampoline. `fn_addr`/`call_ptr*` remain the raw
+ bridge: a plain Pirbaba fn's label takes integer/pointer
+ arguments in rdi/rsi/rdx/rcx/r8/r9 (env first for
+ `call_ptr2/3`) and returns in rax, preserves callee-saved
+ registers, and must be entered with a C-conforming stack
+ (rsp % 16 == 8 at entry, as after a C `call`); Pirbaba
+ frames use unaligned-safe xmm spills, so no stronger
+ alignment is required. Contracts that are defined by
+ documentation, not enforced (LC15): the environment of a
+ closure handed to C must outlive every C call of it (no
+ scoped-thread or lifetime checking; a single global
+ dispatch slot per pthread_once/key-destructor/signal
+ handler is the caller's problem to serialize), a signal
+ handler runs signal-masked (alternate stack under
+ SA_ONSTACK) and Pirbaba code in a handler may only do
+ async-signal-safe work — allocation, locks and panic
+ inside a handler are undefined, and `pthread_cancel`
+ forced unwind does not run Pirbaba `defer`/drop across
+ Pirbaba frames.
+- Extern statics (LC9): `static name: T;` inside an extern
+ block, or `extern "C" static name: T;` (spellings
+ `sthayi`/`স্থায়ী`, optional `mut`, optional `link_name`),
+ binds a C global variable (`stdout`, `environ`, `optind`).
+ Reads, writes, `&name` and `&mut name` work like
+ `static mut` and are unsafe-only; the address is loaded
+ GOT-relative, so the build routes through `cc`. Scalar
+ types only (word/pointer, `bool`, `f64`, `f32`, narrow
+ ints, `c_char`); narrow statics keep their declared type,
+ so assign/compare with a cast (`c_flag = cast::<i32>(-7)`).
+ Compound assignment (`x += 1`) does not rewrite, same as
+ `static mut`. Thread-local C variables are not supported
+ (no TLS spelling); `errno` stays via `__errno_location`.
+- `f32` bitcast guarantee (LC21): `f32_bits`/`doshomik32_bit`/
+ `দশমিক৩২_বিট` always returns the binary32 pattern,
+ regardless of where the `f32` came from — an extern `f32`
+ result (glibc `sinf` leaves the f64 pattern in the upper
+ half of xmm0) bitcasts to the f32 bits, never the f64
+ bits. The internal `f32` word is low-32-bits, upper zero,
+ at every boundary.
 - ABI: SysV AMD64 through a generated thunk per import/export.
  Integer/pointer/`bool`/narrow args use rdi/rsi/rdx/rcx/r8/r9
  with further integer words on the stack (SysV stack args),
@@ -1347,6 +1462,9 @@ checked at cleanup-generation point, not the panic point.
  `bool`->`_Bool`, `f64`->`double`, `f32`->`float`,
  `u8`->`unsigned char`, other narrow ints -> `stdint.h` types,
  `usize`->`size_t`, `isize`->`ptrdiff_t`, `char`->`uint32_t`,
+ `c_char`->`char`, `()` return->`void`, varargs->`...`,
+ fn-pointer param->`R (*name)(P...)`, extern static->
+ `extern T sym;`, `link_name` renames the declared symbol,
  `*const T`/`&T`->`T const *`, `*mut T`/`&mut T`->`T *`.
 - Linking (§9): stage0 asm links with `ld`/`cc`; single-binary
  FFI builds with `extern "C"`, manifest `link`, or non-`.o`
@@ -1534,6 +1652,12 @@ checked at cleanup-generation point, not the panic point.
  [--link <obj|archive|shared|cc-flag>]... [--obj] [-- args]`
  (Banglish `--linko`/`--bostu`, Bangla `--লিংক`/`--বস্তু`;
  manifest `link = "a.o b.a -lm"` space-separated tokens).
+ Dependency manifests' `link` flags propagate to the
+ consumer's final binary (LC18): path and vendored
+ dependencies are walked transitively (depth <= 8), tokens
+ deduplicated, own manifest first, all after the object
+ files — a library with `link = "-lm"` no longer needs the
+ consumer to repeat it.
  own ET_REL emitter + linker: `--obj`/`.o` output is a
  relocatable ELF object from the own assembler (no `_start`,
  `fn_*` globals exported; `build --obj in.s out.o` assembles
@@ -1820,13 +1944,23 @@ Exceeding a limit is a clean compile error, never a crash:
  <= 8192; distinct module files <= 256.
  Main input file <= 3 MiB; each spliced module file <= 1 MiB.
 - Preprocessor: output <= 4 MiB; macros <= 256 (arms
- <= 1024, params/args <= 4, expansion depth <= 32); consts <= 512;
- const fns <= 256 (params <= 6, call depth <= 128); renames
- <= 512; registered structs <= 512; derive fields <= 64.
+ <= 1024, params/args <= 4, expansion depth <= 32); consts
+ <= 4096 program-wide (LC14; was 512); const fns <= 256
+ (params <= 6, call depth <= 128); renames <= 512;
+ registered structs <= 512; statics (incl. extern statics)
+ <= 512; derive fields <= 64. Exceeding a preprocessor cap
+ is a trilingual diagnostic naming the table, the attempted
+ count and the limit (e.g. `consts 4097 > 4096`), never a
+ bare "output too large". `const` values are i64/bool only:
+ a float constant cannot be a compile-time `const` yet
+ (zero-arg const fns like `M_PI()` are the workaround, and
+ their result is a runtime value, not a const).
 - Argument words <= 12 for internal x86-64 functions/methods
- (CL14; words 7-12 on the stack), <= 8 for extern imports,
- <= 6 for extern exports, async functions (scalar params),
- const fns and ARM64/Wasm/Windows/macOS subset calls.
+ (CL14; words 7-12 on the stack) and for varargs import
+ calls (declared + extras), <= 8 declared words for extern
+ imports, <= 6 for extern exports, async functions (scalar
+ params), const fns and ARM64/Wasm/Windows/macOS subset
+ calls.
 
 Conformance: `sh tests/conformance.sh` (full suite + deep fuzz +
 release-surface consistency; ) and `sh tests/run.sh` (positive exit-42 cases in all three
@@ -1853,10 +1987,16 @@ is a breaking change under `STABILITY.md`.
  target subset lacks most of the language.
 - Borrow/move checking is a basic slice (§4 limits), not a proof.
 - FFI (§8d): no bindgen, no struct-by-value (only
- `&str` ptr+len), no varargs/other ABI, header scan is one
- file, extern-C/archive/shared FFI links need `cc` (own
- ET_REL/linker covers `--obj` + `--link *.o` + prebuilt),
- no FFI in target subsets.
+ `&str` ptr+len; LC6), no union/flexible array members
+ (LC8), no `long double` (LC17), no `repr(C)` narrow-field
+ layout (LC4 partial: `size_of`/`offset_of` report Pirbaba
+ layout), no extern TLS, one global namespace (LC10/LC12:
+ `link_name` is the rename remedy), closure-env lifetime
+ across C unchecked (LC15), no constant struct values
+ (LC16: `PTHREAD_MUTEX_INITIALIZER` cannot be a value),
+ header scan is one file, extern-C/archive/shared FFI links
+ need `cc` (own ET_REL/linker covers `--obj` + `--link *.o`
+ + prebuilt), no FFI in target subsets.
 - Panic unwind (§8c): traps are not catchable, no
  per-thread panic death, panic across async suspension
  unsupported. Miri interpreter (§9) is a subset checker, not
