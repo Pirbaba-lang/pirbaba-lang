@@ -743,10 +743,12 @@ fn borrow_cert_gate(opts: &BuildOpts) -> Option<i32> {
 /// Dependency/prebuilt gate shared by build/run/test/check
 /// (assembly `reg_auto`): with no `[dependencies]` and no
 /// prebuilt-consumer spec this is exact and silent; otherwise
-/// the registry seat's hook decides, and while it is absent
-/// the command refuses instead of silently ignoring the
-/// manifest. `--prebuilt=never` with a plain file input is
-/// exact (never = do not use prebuilt objects).
+/// the registry hook resolves/verifies/vendors first. A
+/// successful dependency ensure (exit 0, no consumer spec)
+/// proceeds to compile the vendored source; a failure, or a
+/// prebuilt-consumer build (which the hook owns end to end),
+/// returns its exit code. `--prebuilt=never` with a plain
+/// file input is exact (never = do not use prebuilt objects).
 fn registry_auto_gate(
     lang: Lang,
     manifest: &Manifest,
@@ -764,6 +766,9 @@ fn registry_auto_gate(
         opts.sign_seed.as_deref(),
         opts.verify_pubkey.as_deref(),
     ) {
+        if code == 0 && consumer.is_none() {
+            return None;
+        }
         return Some(code);
     }
     let names: Vec<&str> = manifest

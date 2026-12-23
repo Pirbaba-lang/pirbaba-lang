@@ -1209,7 +1209,7 @@ fn registry_http_localhost_end_to_end() {
                 "/index/mathlib" => {
                     format!("1.0.0 0 {checksum} - math helpers\n").into_bytes()
                 }
-                "/search/math" => b"mathlib 1.0.0 math helpers\n".to_vec(),
+                "/search/math" => b"mathlib 1.0.0 0 math helpers\n".to_vec(),
                 "/packages/mathlib/1.0.0/meta" => format!(
                     "checksum={checksum}\nsignature=-\nyanked=0\nowners=alice\ndescription=math helpers\n"
                 )

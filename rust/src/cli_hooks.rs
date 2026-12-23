@@ -226,7 +226,9 @@ pub fn dispatch_registry(req: &RegistryRequest) -> Option<i32> {
 /// plus prebuilt selection under `policy`. Called only
 /// when there is work to do (dependencies present, or a
 /// `name@version` prebuilt consumer build); a dependency-
-/// free build never reaches here.
+/// free build never reaches here. Exit 0 with no consumer
+/// spec means "dependencies vendored, proceed to compile";
+/// the consumer form owns the whole build.
 pub fn dispatch_registry_auto(
     lang: Lang,
     manifest: &Manifest,
