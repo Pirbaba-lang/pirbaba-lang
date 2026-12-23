@@ -210,6 +210,7 @@ const BUILTINS: &[&str] = &[
     "math_sin",
     "math_sqrt",
     "math_tan",
+    "match_mask",
     "memchr_simd",
     "memchr_str",
     "memchr_string",

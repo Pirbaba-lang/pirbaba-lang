@@ -3822,6 +3822,20 @@ impl<'a> Interp<'a> {
                     .unwrap_or(-1);
                 Ok(Value::Int(found))
             }
+            "match_mask" => {
+                // HB14: 16-byte group match mask (unsafe in the
+                // product compilers; modelled here like memchr_simd).
+                let p = self.eval(&args[0])?.as_int();
+                let byte = self.eval(&args[1])?.as_int() as u8;
+                let bytes = self.raw.load_bytes(p, 16)?;
+                let mut mask: i64 = 0;
+                for (i, &b) in bytes.iter().enumerate() {
+                    if b == byte {
+                        mask |= 1i64 << i;
+                    }
+                }
+                Ok(Value::Int(mask))
+            }
             "memchr_simd" => {
                 let p = self.eval(&args[0])?.as_int();
                 let len = self.eval(&args[1])?.as_int();

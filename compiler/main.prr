@@ -591,7 +591,7 @@ unsafe fn main() -> i64 {
   store64(g, 433, base + 47100000);
   store64(g, 434, 0);
   store64(g, 435, base + 100000000); // method table 4096x128 + methx at +1MiB (CL36)
-  store64(g, 461, base + 47300000);
+  store64(g, 461, base + 29500000); // HB13 template bounds 8192x32, ends <31M
   store64(g, 462, 0);
   store64(g, 463, base + 47400000);
   store64(g, 464, 0);

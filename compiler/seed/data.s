@@ -237,6 +237,7 @@ s_wrap_shl: .asciz " mov %rax,%rcx\n pop %rax\n shl %cl,%rax\n"
 s_wrap_shr: .asciz " mov %rax,%rcx\n pop %rax\n sar %cl,%rax\n"
 s_tzcnt: .asciz " tzcnt %rax,%rax\n"
 s_popcnt: .asciz " popcnt %rax,%rax\n"
+s_match_mask: .asciz " pop %rdx\n pop %rsi\n and $255,%rdx\n movd %edx,%xmm0\n punpcklbw %xmm0,%xmm0\n punpcklwd %xmm0,%xmm0\n punpckldq %xmm0,%xmm0\n punpcklqdq %xmm0,%xmm0\n movdqu (%rsi),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n"
 s_memchr_simd: .asciz " pop %r9\n pop %rdx\n pop %rcx\n pop %rsi\n mov %r9,%r8\n cmp $0,%r8\n jge 1f\n xor %r8,%r8\n1: and $255,%rdx\n mov %rdx,%r9\n movd %edx,%xmm0\n punpcklbw %xmm0,%xmm0\n punpcklwd %xmm0,%xmm0\n punpckldq %xmm0,%xmm0\n punpcklqdq %xmm0,%xmm0\n2: mov %r8,%rax\n add $32,%rax\n cmp %rcx,%rax\n ja 3f\n movdqu (%rsi,%r8),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n movdqu 16(%rsi,%r8),%xmm2\n pcmpeqb %xmm0,%xmm2\n pmovmskb %xmm2,%edx\n mov %eax,%r11d\n or %edx,%eax\n jne 4f\n add $32,%r8\n jmp 2b\n4: test %r11d,%r11d\n je 5f\n bsf %r11d,%eax\n add %r8,%rax\n jmp 9f\n5: bsf %edx,%eax\n lea 16(%r8,%rax),%rax\n jmp 9f\n3: mov %r8,%rax\n add $16,%rax\n cmp %rcx,%rax\n ja 6f\n movdqu (%rsi,%r8),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n test %eax,%eax\n je 7f\n bsf %eax,%eax\n add %r8,%rax\n jmp 9f\n7: add $16,%r8\n6: cmp %rcx,%r8\n jae 8f\n movzbq (%rsi,%r8),%rax\n cmp %r9,%rax\n je 1f\n inc %r8\n jmp 6b\n1: mov %r8,%rax\n jmp 9f\n8: mov $-1,%rax\n9:\n"
 s_cl25_vec_push: .asciz " push %rbx\n push %r12\n push %r13\n push %rdi\n"
 s_cl25_map_push: .asciz " push %rbx\n push %r12\n push %r13\n push %r14\n push %rdi\n sub $8,%rsp\n"
@@ -1149,6 +1150,10 @@ kw138_2: .byte 224,166,170,224,167,141,224,166,175,224,166,190,224,166,149,224,1
 kw139_0: .byte 104,111,115,116,95,116,104,114,101,97,100,95,115,121,109,115
 kw139_1: .byte 104,111,115,116,95,115,117,116,97,95,99,104,105,110,110,111
 kw139_2: .byte 224,166,185,224,167,139,224,166,184,224,167,141,224,166,159,95,224,166,184,224,167,129,224,166,164,224,166,190,95,224,166,154,224,166,191,224,166,185,224,167,141,224,166,168
+# HB14 match_mask / mil_mask / mil-mask-bn (kw140)
+kw140_0: .byte 109,97,116,99,104,95,109,97,115,107
+kw140_1: .byte 109,105,108,95,109,97,115,107
+kw140_2: .byte 224,166,174,224,166,191,224,166,178,95,224,166,174,224,166,190,224,166,184,224,167,141,224,166,149
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1567,6 +1572,9 @@ kwtab:
  .quad kw139_0,16,139
  .quad kw139_1,16,139
  .quad kw139_2,44,139
+ .quad kw140_0,10,140
+ .quad kw140_1,8,140
+ .quad kw140_2,25,140
 kwtab_end:
     .bss
 spawn_sized: .quad 0
