@@ -5443,9 +5443,11 @@ fn recurrence_window_transform(functions: &mut [SFunction]) -> bool {
             if f.name == "main" || f.params.len() != 1 || f.cell_slots > 0 {
                 continue;
             }
-            let self_recursive = f.blocks.iter().flat_map(|b| b.instrs.iter()).any(|i| {
-                matches!(&i.kind, SKind::Call { func, .. } if *func == idx)
-            });
+            let self_recursive = f
+                .blocks
+                .iter()
+                .flat_map(|b| b.instrs.iter())
+                .any(|i| matches!(&i.kind, SKind::Call { func, .. } if *func == idx));
             if !self_recursive {
                 continue;
             }
@@ -5517,9 +5519,11 @@ fn recurrence_window_function(f: &SFunction, idx: usize) -> Option<SFunction> {
     if !is_comparison(cmp_op) {
         return None;
     }
-    if !entry.instrs.iter().all(|i| {
-        i.dest == Some(cond_val) || matches!(i.kind, SKind::Copy(_) | SKind::Phi(_))
-    }) {
+    if !entry
+        .instrs
+        .iter()
+        .all(|i| i.dest == Some(cond_val) || matches!(i.kind, SKind::Copy(_) | SKind::Phi(_)))
+    {
         return None;
     }
     let lhs = resolve_copy_phi(f, &defs, *lhs)?;
@@ -5660,9 +5664,7 @@ fn recurrence_window_function(f: &SFunction, idx: usize) -> Option<SFunction> {
             return None;
         }
     }
-    if call_steps.is_empty()
-        || call_steps.len() > 4
-        || !call_steps.values().any(|step| *step == 1)
+    if call_steps.is_empty() || call_steps.len() > 4 || !call_steps.values().any(|step| *step == 1)
     {
         return None;
     }
@@ -5763,15 +5765,13 @@ fn recurrence_window_function(f: &SFunction, idx: usize) -> Option<SFunction> {
                     arg: recurrence_operand(f, &defs, *arg, param, k_phi, &subst)?,
                 }
             }
-            SKind::Copy(a) => {
-                SKind::Copy(recurrence_operand(f, &defs, *a, param, k_phi, &subst)?)
-            }
+            SKind::Copy(a) => SKind::Copy(recurrence_operand(f, &defs, *a, param, k_phi, &subst)?),
             SKind::CastBool(a) => {
                 SKind::CastBool(recurrence_operand(f, &defs, *a, param, k_phi, &subst)?)
             }
-            SKind::Phi(edges) if edges.len() == 1 => {
-                SKind::Copy(recurrence_operand(f, &defs, edges[0].1, param, k_phi, &subst)?)
-            }
+            SKind::Phi(edges) if edges.len() == 1 => SKind::Copy(recurrence_operand(
+                f, &defs, edges[0].1, param, k_phi, &subst,
+            )?),
             _ => return None,
         };
         let fresh = next_val;
@@ -5792,10 +5792,7 @@ fn recurrence_window_function(f: &SFunction, idx: usize) -> Option<SFunction> {
     let mut loop_instrs: Vec<SInstr> = Vec::new();
     loop_instrs.push(SInstr {
         dest: Some(k_phi),
-        kind: SKind::Phi(vec![
-            (0, SOp::Const(threshold)),
-            (4, SOp::Val(k_next)),
-        ]),
+        kind: SKind::Phi(vec![(0, SOp::Const(threshold)), (4, SOp::Val(k_next))]),
     });
     for (i, &w) in window.iter().enumerate() {
         let initial = match base_op {
