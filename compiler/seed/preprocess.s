@@ -2996,6 +2996,9 @@ pp_is_reserved: # rdi buf rsi off rdx len -> rax 1/0
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 sleep_task; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 yield_task; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 cancel_task; test %rax,%rax; jnz pp_res_yes
+    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 task_is_finished; test %rax,%rax; jnz pp_res_yes
+    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 task_is_cancelled; test %rax,%rax; jnz pp_res_yes
+    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 str_from_bytes; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 select2; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 select3; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 select4; test %rax,%rax; jnz pp_res_yes

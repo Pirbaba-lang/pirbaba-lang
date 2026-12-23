@@ -2446,6 +2446,7 @@ pa_noshadow:
     cmp $76,%rax; je do_builtin25; cmp $77,%rax; je do_builtin25
     cmp $91,%rax; je do_simd_ctor; cmp $92,%rax; je do_simd_ctor
     cmp $114,%rax; je do_string_slice
+    cmp $146,%rax; je do_str_from_bytes
     cmp $115,%rax; jb pa_no_wide; cmp $124,%rax; jbe do_builtin
 pa_no_wide:
     cmp $125,%rax; jb pa_no_wrap; cmp $128,%rax; jbe do_wrapping
@@ -2468,6 +2469,8 @@ pa_no_langb:
     cmp $100,%rax; je do_panic
     cmp $101,%rax; je do_catch
     cmp $102,%rax; je do_async_cancel_builtin
+    cmp $144,%rax; je do_async_cancel_builtin
+    cmp $145,%rax; je do_async_cancel_builtin
     cmp $103,%rax; je do_async_cancel_builtin
     cmp $106,%rax; je do_async_cancel_builtin
     cmp $107,%rax; je do_async_cancel_builtin

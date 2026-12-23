@@ -1879,6 +1879,8 @@ do_async_cancel_builtin: # rax kwid 102 cancel_task / 103 select2 / 106 select3 
     mov %rax,-8(%rbp); movq $1,loop_dirty(%rip)
     mov 8(%rbp),%rax; add %rax,pos(%rip)
     mov $40,%rdi; call expectc
+    cmpq $144,-8(%rbp); je bi_tk4
+    cmpq $145,-8(%rbp); je bi_tk4
     cmpq $102,-8(%rbp); jne bi_cancel_select
     movq $0,hint_kind(%rip)
     call parse_expr
@@ -1891,6 +1893,19 @@ do_async_cancel_builtin: # rax kwid 102 cancel_task / 103 select2 / 106 select3 
     lea l_pir_cancel(%rip),%rsi; call emits
     lea s_nl(%rip),%rsi; call emits
     call emit_xmm_restore
+    call emit_restore29
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip); jmp bi_cancel_fin
+bi_tk4:
+    movq $0,hint_kind(%rip)
+    call parse_expr
+    cmpq $25,expr_type(%rip); jne die_type
+    mov $41,%rdi; call expectc
+    call emit_preserve29
+    cmpq $144,-8(%rbp); jne bi_tk4_c
+    lea s_tk4_finished_emit(%rip),%rsi; call emits; jmp bi_tk4_done
+bi_tk4_c:
+    lea s_tk4_cancelled_emit(%rip),%rsi; call emits
+bi_tk4_done:
     call emit_restore29
     movq $1,expr_type(%rip); movq $0,expr_aux(%rip); jmp bi_cancel_fin
 bi_cancel_select:

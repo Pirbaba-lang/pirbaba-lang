@@ -469,6 +469,9 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 27 { wr2(g, str_ptr("cannot infer generic type arguments from the arguments or the expected type; add turbofish, e.g. name::<i64>(...) or Type::<i64>::assoc(...)")); }
   if kind == 28 { wr2(g, str_ptr("composite parameter limit (CL5): struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts")); }
   if kind == 29 { wr2(g, str_ptr("package-private field: only the defining package may access it")); }
+  if kind == 31 { wr2(g, str_ptr("async storage limit (TK1): Future/Task cannot be struct/enum fields, payloads, array elements, generic arguments or references yet; keep the bare Future/Task handle in a local or parameter; Future/Task payload T must be scalar")); }
+  if kind == 32 { wr2(g, str_ptr("async signature limit (TK3): async fn is not generic/method/unsafe/inline and takes at most 6 scalar parameters returning a scalar (i64/bool/f64); a guard/handle struct cannot be returned from an async fn yet")); }
+  if kind == 33 { wr2(g, str_ptr("thread worker limit (TK6): a fn value/closure worker needs an unsafe context because captures are unchecked; join the thread before the captured locals die")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -500,6 +503,9 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 27 { wr2(g, str_ptr("যুক্তি বা প্রত্যাশিত টাইপ থেকে জেনেরিক টাইপ যুক্তি অনুমান করা যাচ্ছে না; টার্বোফিশ যোগ করুন, যেমন name::<i64>(...) বা Type::<i64>::assoc(...)")); }
   if kind == 28 { wr2(g, str_ptr("যৌগিক প্যারামিটারের সীমা (CL5): কাঠামো/এনাম/বিকল্প/ফলাফল মান-হিসেবে প্যারামিটার ও &বিকল্প/&ফলাফল প্যারামিটার এখনো সমর্থিত নয়; &কাঠামো/&এনাম পাঠান, ডাকার জায়গায় মেলান, বা আছে/মান আলাদা করে পাঠান")); }
   if kind == 29 { wr2(g, str_ptr("প্যাকেজ_গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া প্যাকেজই এটি ব্যবহার করতে পারে")); }
+  if kind == 31 { wr2(g, str_ptr("একসাথে সংরক্ষণের সীমা (TK1): Future/Task এখনো কাঠামো/এনামের ফিল্ড, পেলোড, অ্যারের উপাদান, জেনেরিক যুক্তি বা ধার হতে পারে না; খালি Future/Task হ্যান্ডল স্থানীয় চলক বা প্যারামিটারে রাখুন; Future/Task-এর T স্কেলার হতে হবে")); }
+  if kind == 32 { wr2(g, str_ptr("একসাথে স্বাক্ষরের সীমা (TK3): একসাথে কাজ জেনেরিক/পদ্ধতি/অনিরাপদ/ইনলাইন নয়, সর্বোচ্চ ৬টি স্কেলার প্যারামিটার নেয় ও স্কেলার ফেরত দেয়; গার্ড/হ্যান্ডল কাঠামো এখনো একসাথে কাজ থেকে ফেরত দেওয়া যায় না")); }
+  if kind == 33 { wr2(g, str_ptr("সুতার কর্মীর সীমা (TK6): কাজের মান/বন্ধনী কর্মীর জন্য অনিরাপদ প্রসঙ্গ লাগবে কারণ ধরা মান যাচাই হয় না; ধরা স্থানীয় চলক মরার আগে সুতায় যোগ দিন")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -531,6 +537,9 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 27 { wr2(g, str_ptr("jukti ba prottashito type theke generic type jukti onuman kora jacche na; turbofish jog korun, jemon name::<i64>(...) ba Type::<i64>::assoc(...)")); }
   if kind == 28 { wr2(g, str_ptr("jougik parameter-er shima (CL5): kathamo/enum/bikolpo/folafol man-hisebe parameter o &bikolpo/&folafol parameter ekhono somorthito noy; &kathamo/&enum pathan, dakar jaygay melao, ba ache/man alada kore pathan")); }
   if kind == 29 { wr2(g, str_ptr("package_gopon field: shudhu songya deoya package-i eti bebohar korte pare")); }
+  if kind == 31 { wr2(g, str_ptr("ekshathe songrokkhoner shima (TK1): Future/Task ekhono kathamo/enumer field, payload, array upadan, generic jukti ba dhar hote pare na; khali Future/Task handle sthaniyo cholok ba parametere rakhun; Future/Task er T scalar hote hobe")); }
+  if kind == 32 { wr2(g, str_ptr("ekshathe shakkhorer shima (TK3): ekshathe kaj generic/poddhoti/onirapod/inline noy, sorbochcho 6ti scalar parameter ney o scalar ferot dey; guard/handle kathamo ekhono ekshathe kaj theke ferot deoya jay na")); }
+  if kind == 33 { wr2(g, str_ptr("sutar kormir shima (TK6): kajer man/bondhoni kormir jonno onirapod prosongo lagbe karon dhora man jachai hoy na; dhora sthaniyo cholok morar age sutay jog din")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;

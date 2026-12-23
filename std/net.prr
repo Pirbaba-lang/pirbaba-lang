@@ -6,7 +6,9 @@ use tls;
 //   let mut l: TcpListener = tcp_listener_new();
 //   tcp_listen(&mut l, 0); let port: i64 = tcp_port(&l);
 // adds UDP, DNS A resolver and TLS record/hello layer.
-// Honest limits: IPv4 only, no async, fd fields priv,
+// Honest limits: IPv4 TCP/UDP (+IPv6 below), no async types
+// in std yet (TK7: borrowed fd + nonblocking + poll/epoll
+// readiness below let libraries build them), fd fields priv,
 // recv appends to String. native verified TLS 1.3 client
 // (tls_connect/tls_send/tls_recv, ChaCha20-Poly1305 + x25519,
 // certificate chain + hostname verification, system CA bundle or
@@ -178,6 +180,350 @@ impl Drop for TcpStream {
 }
 
 
+
+
+// ---- TK7 readiness + TK11 unix + TK14 epoll + TK15 SocketAddr (EN) ----
+// Borrowed fd access (-1 when closed), nonblocking mode, and
+// poll readiness so library code can build async io on std
+// handles without raw syscalls. fd_poll_* accept ANY fd
+// (socket, pipe, signalfd, file): 1 ready, 0 timeout,
+// -errno on error; timeout_ms < 0 waits forever. ERR/HUP
+// count as ready (the following io surfaces the error).
+fn tcp_listener_fd(l: &TcpListener) -> i64 { return l.fd; }
+fn tcp_stream_fd(s: &TcpStream) -> i64 { return s.fd; }
+fn net_set_nonblocking(fd: i64, on: bool) -> bool {
+  if fd < 0 { return false; }
+  unsafe {
+    let flags: i64 = syscall(72, fd, 3, 0);
+    if flags < 0 { return false; }
+    let mut nf: i64 = flags;
+    if on == true { nf = flags | 2048; }
+    if on == false { nf = flags & (0 - 2049); }
+    if syscall(72, fd, 4, nf) != 0 { return false; }
+    return true;
+  }
+}
+fn tcp_listener_set_nonblocking(l: &TcpListener, on: bool) -> bool {
+  return net_set_nonblocking(l.fd, on);
+}
+fn tcp_stream_set_nonblocking(s: &TcpStream, on: bool) -> bool {
+  return net_set_nonblocking(s.fd, on);
+}
+fn net_fd_poll(fd: i64, events: i64, timeout_ms: i64) -> i64 {
+  if fd < 0 { return 0 - 9; }
+  let pfd: i64 = std_alloc(16);
+  if pfd == 0 { return 0 - 12; }
+  unsafe {
+    store64(pfd, 0, 0);
+    store8(pfd, 0, fd % 256);
+    store8(pfd, 1, (fd / 256) % 256);
+    store8(pfd, 2, (fd / 65536) % 256);
+    store8(pfd, 3, (fd / 16777216) % 256);
+    store8(pfd, 4, events % 256);
+    store8(pfd, 5, (events / 256) % 256);
+    let mut rc: i64 = syscall(7, pfd, 1, timeout_ms);
+    while rc == 0 - 4 { rc = syscall(7, pfd, 1, timeout_ms); }
+    if rc < 0 { let f0: i64 = std_free(pfd); return rc; }
+    if rc == 0 { let f1: i64 = std_free(pfd); return 0; }
+    let rev: i64 = load8(pfd, 6) + load8(pfd, 7) * 256;
+    let f2: i64 = std_free(pfd);
+    if (rev & events) != 0 { return 1; }
+    if (rev & 24) != 0 { return 1; }
+    return 0;
+  }
+}
+fn fd_poll_readable(fd: i64, timeout_ms: i64) -> i64 {
+  return net_fd_poll(fd, 1, timeout_ms);
+}
+fn fd_poll_writable(fd: i64, timeout_ms: i64) -> i64 {
+  return net_fd_poll(fd, 4, timeout_ms);
+}
+// Nonblocking accept: Ok(1) accepted into s, Ok(0) would
+// block (EAGAIN), Err(-errno) otherwise.
+fn tcp_try_accept(l: &TcpListener, s: &mut TcpStream) -> Result<i64, i64> {
+  if l.fd < 0 { return Err(0 - 9); }
+  unsafe {
+    let mut fd: i64 = syscall(43, l.fd, 0, 0);
+    while fd == 0 - 4 { fd = syscall(43, l.fd, 0, 0); }
+    if fd == 0 - 11 { return Ok(0); }
+    if fd < 0 { return Err(fd); }
+    s.fd = fd;
+    return Ok(1);
+  }
+}
+// Single send attempt (no loop): Ok(n) sent, Err(-11) would
+// block, Err(-errno) otherwise.
+fn tcp_try_send(s: &TcpStream, data: &str) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 9); }
+  unsafe {
+    let mut n: i64 = syscall6(44, s.fd, str_ptr(data), data.len(), 16384, 0, 0);
+    while n == 0 - 4 { n = syscall6(44, s.fd, str_ptr(data), data.len(), 16384, 0, 0); }
+    if n < 0 { return Err(n); }
+    return Ok(n);
+  }
+}
+fn udp_fd(s: &UdpSocket) -> i64 { return s.fd; }
+fn udp_set_nonblocking(s: &UdpSocket, on: bool) -> bool {
+  return net_set_nonblocking(s.fd, on);
+}
+// TK11 unix-domain sockets (stream). unix_listen does NOT
+// unlink a stale socket file: call unix_unlink first when
+// rebinding a known path. Path must fit sun_path (< 108).
+struct UnixListener { priv fd: i64 }
+struct UnixStream { priv fd: i64 }
+fn unix_listener_new() -> UnixListener { return UnixListener { fd: 0 - 1 }; }
+fn unix_stream_new() -> UnixStream { return UnixStream { fd: 0 - 1 }; }
+fn unix_sockaddr(path: &str) -> i64 {
+  if path.len() == 0 { return 0; }
+  if path.len() >= 108 { return 0; }
+  let p: i64 = std_alloc(112);
+  if p == 0 { return 0; }
+  unsafe {
+    let mut i: i64 = 0;
+    while i < 112 { let z: i64 = store8(p, i, 0); i = i + 1; }
+    store8(p, 0, 1);
+    let mut j: i64 = 0;
+    while j < path.len() {
+      let w: i64 = store8(p, 2 + j, load8(str_ptr(path), j));
+      j = j + 1;
+    }
+  }
+  return p;
+}
+fn unix_unlink(path: &str) -> bool {
+  let p: i64 = std_alloc(path.len() + 1);
+  if p == 0 { return false; }
+  unsafe {
+    let mut i: i64 = 0;
+    while i < path.len() {
+      let w: i64 = store8(p, i, load8(str_ptr(path), i));
+      i = i + 1;
+    }
+    let z: i64 = store8(p, path.len(), 0);
+    let rc: i64 = syscall(87, p, 0, 0);
+    let f: i64 = std_free(p);
+    if rc != 0 { return false; }
+    return true;
+  }
+}
+fn unix_listen(l: &mut UnixListener, path: &str) -> bool {
+  let addr: i64 = unix_sockaddr(path);
+  if addr == 0 { return false; }
+  unsafe {
+    let fd: i64 = syscall(41, 1, 1, 0);
+    if fd < 0 { let f0: i64 = std_free(addr); return false; }
+    if syscall(49, fd, addr, 2 + path.len()) != 0 {
+      let c1: i64 = syscall(3, fd, 0, 0);
+      let f1: i64 = std_free(addr);
+      return false;
+    }
+    if syscall(50, fd, 128, 0) != 0 {
+      let c2: i64 = syscall(3, fd, 0, 0);
+      let f2: i64 = std_free(addr);
+      return false;
+    }
+    let f3: i64 = std_free(addr);
+    l.fd = fd;
+    return true;
+  }
+}
+fn unix_accept(l: &UnixListener, s: &mut UnixStream) -> bool {
+  if l.fd < 0 { return false; }
+  unsafe {
+    let mut fd: i64 = syscall(43, l.fd, 0, 0);
+    while fd == 0 - 4 { fd = syscall(43, l.fd, 0, 0); }
+    if fd < 0 { return false; }
+    s.fd = fd;
+    return true;
+  }
+}
+fn unix_connect(s: &mut UnixStream, path: &str) -> bool {
+  let addr: i64 = unix_sockaddr(path);
+  if addr == 0 { return false; }
+  unsafe {
+    let fd: i64 = syscall(41, 1, 1, 0);
+    if fd < 0 { let f0: i64 = std_free(addr); return false; }
+    if syscall(42, fd, addr, 2 + path.len()) != 0 {
+      let c1: i64 = syscall(3, fd, 0, 0);
+      let f1: i64 = std_free(addr);
+      return false;
+    }
+    let f2: i64 = std_free(addr);
+    s.fd = fd;
+    return true;
+  }
+}
+fn unix_send(s: &UnixStream, data: &str) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 9); }
+  unsafe {
+    let mut sent: i64 = 0;
+    while sent < data.len() {
+      let mut n: i64 = syscall6(44, s.fd, str_ptr(data) + sent, data.len() - sent, 16384, 0, 0);
+      while n == 0 - 4 { n = syscall6(44, s.fd, str_ptr(data) + sent, data.len() - sent, 16384, 0, 0); }
+      if n <= 0 { return Err(n); }
+      sent = sent + n;
+    }
+    return Ok(sent);
+  }
+}
+fn unix_recv(s: &UnixStream, out: &mut String, max: i64) -> Result<i64, i64> {
+  if s.fd < 0 { return Err(0 - 9); }
+  if max <= 0 { return Err(0 - 1); }
+  let buf: i64 = std_alloc(4096);
+  if buf == 0 { return Err(0 - 1); }
+  unsafe {
+    let mut capped: i64 = max;
+    if capped > 4096 { capped = 4096; }
+    let mut got: i64 = syscall6(45, s.fd, buf, capped, 0, 0, 0);
+    while got == 0 - 4 { got = syscall6(45, s.fd, buf, capped, 0, 0, 0); }
+    if got < 0 { let f0: i64 = std_free(buf); return Err(got); }
+    let mut i: i64 = 0;
+    while i < got {
+      if string_push_byte(out, load8(buf, i)) == false { let f1: i64 = std_free(buf); return Err(0 - 1); }
+      i = i + 1;
+    }
+    let f2: i64 = std_free(buf);
+    return Ok(got);
+  }
+}
+fn unix_close_stream(s: &mut UnixStream) -> bool {
+  if s.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, s.fd, 0, 0); }
+  s.fd = 0 - 1;
+  return true;
+}
+fn unix_close_listener(l: &mut UnixListener) -> bool {
+  if l.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, l.fd, 0, 0); }
+  l.fd = 0 - 1;
+  return true;
+}
+fn unix_listener_fd(l: &UnixListener) -> i64 { return l.fd; }
+fn unix_stream_fd(s: &UnixStream) -> i64 { return s.fd; }
+fn unix_listener_set_nonblocking(l: &UnixListener, on: bool) -> bool {
+  return net_set_nonblocking(l.fd, on);
+}
+fn unix_stream_set_nonblocking(s: &UnixStream, on: bool) -> bool {
+  return net_set_nonblocking(s.fd, on);
+}
+impl Drop for UnixListener {
+  fn drop(&mut self) -> i64 { let r: bool = unix_close_listener(self); return 0; }
+}
+impl Drop for UnixStream {
+  fn drop(&mut self) -> i64 { let r: bool = unix_close_stream(self); return 0; }
+}
+// TK14 epoll readiness registry (edge-triggered capable).
+// interest: 1 readable, 2 writable, 3 both. Register with
+// edge=true for EPOLLET semantics: epoll_wait reports a
+// ready fd once until epoll_clear_ready re-arms it (MOD),
+// which is the clear_ready shape AsyncFd needs; drain until
+// EAGAIN before clearing. epoll_wait returns 1 with
+// epoll_ready_fd/epoll_ready_events set, 0 on timeout,
+// -errno on error. One event per wait (maxevents=1).
+struct Epoll { priv fd: i64, priv ready_fd: i64, priv ready_events: i64 }
+fn epoll_new() -> Epoll { return Epoll { fd: 0 - 1, ready_fd: 0 - 1, ready_events: 0 }; }
+fn epoll_create(e: &mut Epoll) -> bool {
+  unsafe {
+    let fd: i64 = syscall(291, 524288, 0, 0);
+    if fd < 0 { return false; }
+    e.fd = fd;
+    e.ready_fd = 0 - 1;
+    e.ready_events = 0;
+    return true;
+  }
+}
+fn epoll_ctl(e: &Epoll, op: i64, fd: i64, interest: i64, edge: bool) -> bool {
+  if e.fd < 0 { return false; }
+  if fd < 0 { return false; }
+  let mut evbits: i64 = 0;
+  if interest == 1 { evbits = 1; }
+  if interest == 2 { evbits = 4; }
+  if interest == 3 { evbits = 5; }
+  if evbits == 0 { return false; }
+  if edge == true { evbits = evbits + 2147483648; }
+  let ev: i64 = std_alloc(16);
+  if ev == 0 { return false; }
+  unsafe {
+    store64(ev, 0, evbits);
+    store64(ev, 1, fd);
+    let rc: i64 = syscall6(233, e.fd, op, fd, ev, 0, 0);
+    let f: i64 = std_free(ev);
+    if rc != 0 { return false; }
+    return true;
+  }
+}
+fn epoll_register(e: &Epoll, fd: i64, interest: i64, edge: bool) -> bool {
+  return epoll_ctl(e, 1, fd, interest, edge);
+}
+fn epoll_clear_ready(e: &Epoll, fd: i64, interest: i64) -> bool {
+  return epoll_ctl(e, 3, fd, interest, true);
+}
+fn epoll_unregister(e: &Epoll, fd: i64) -> bool {
+  if e.fd < 0 { return false; }
+  unsafe {
+    let rc: i64 = syscall6(233, e.fd, 2, fd, 0, 0, 0);
+    if rc != 0 { return false; }
+    return true;
+  }
+}
+fn epoll_wait(e: &mut Epoll, timeout_ms: i64) -> i64 {
+  if e.fd < 0 { return 0 - 9; }
+  let ev: i64 = std_alloc(16);
+  if ev == 0 { return 0 - 12; }
+  unsafe {
+    store64(ev, 0, 0);
+    store64(ev, 1, 0);
+    let mut rc: i64 = syscall6(232, e.fd, ev, 1, timeout_ms, 0, 0);
+    while rc == 0 - 4 { rc = syscall6(232, e.fd, ev, 1, timeout_ms, 0, 0); }
+    if rc < 0 { let f0: i64 = std_free(ev); return rc; }
+    if rc == 0 { let f1: i64 = std_free(ev); return 0; }
+    e.ready_events = load64(ev, 0) % 4294967296;
+    e.ready_fd = load64(ev, 1);
+    let f2: i64 = std_free(ev);
+    return 1;
+  }
+}
+fn epoll_ready_fd(e: &Epoll) -> i64 { return e.ready_fd; }
+fn epoll_ready_events(e: &Epoll) -> i64 { return e.ready_events; }
+fn epoll_close(e: &mut Epoll) -> bool {
+  if e.fd < 0 { return false; }
+  unsafe { let c: i64 = syscall(3, e.fd, 0, 0); }
+  e.fd = 0 - 1;
+  return true;
+}
+impl Drop for Epoll {
+  fn drop(&mut self) -> i64 { let r: bool = epoll_close(self); return 0; }
+}
+// TK15 lean socket address: family 4 (g0 = a.b.c.d packed
+// a*16777216+b*65536+c*256+d) or 6 (g0..g3 = Ipv6Addr
+// groups). Pairs with dns_resolve_a / dns_resolve_aaaa.
+struct SocketAddr { family: i64, port: i64, g0: i64, g1: i64, g2: i64, g3: i64 }
+fn socket_addr_v4(a: i64, b: i64, c: i64, d: i64, port: i64) -> SocketAddr {
+  return SocketAddr { family: 4, port: port, g0: a * 16777216 + b * 65536 + c * 256 + d, g1: 0, g2: 0, g3: 0 };
+}
+fn socket_addr_v6(g0: i64, g1: i64, g2: i64, g3: i64, port: i64) -> SocketAddr {
+  return SocketAddr { family: 6, port: port, g0: g0, g1: g1, g2: g2, g3: g3 };
+}
+fn socket_addr_group(s: &SocketAddr, i: i64) -> i64 {
+  if i == 0 { return s.g0; }
+  if i == 1 { return s.g1; }
+  if i == 2 { return s.g2; }
+  if i == 3 { return s.g3; }
+  return 0;
+}
+fn socket_addr_family(s: &SocketAddr) -> i64 { return s.family; }
+fn socket_addr_port(s: &SocketAddr) -> i64 { return s.port; }
+fn socket_addr_is_loopback(s: &SocketAddr) -> bool {
+  if s.family == 4 {
+    if s.g0 / 16777216 == 127 { return true; }
+    return false;
+  }
+  if s.family == 6 {
+    if s.g0 == 0 { if s.g1 == 0 { if s.g2 == 0 { if s.g3 == 1 { return true; } } } }
+    return false;
+  }
+  return false;
+}
 
 
 // ---- UDP + DNS + TLS record/hello layer (EN) ----
@@ -1655,12 +2001,178 @@ fn net_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
   কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = টিসিপি_ধারা_বন্ধ(আমি); ফেরত 0; }
 }
 
+// ---- TK7/TK11/TK14/TK15 (বাংলা) ----
+কাজ টিসিপি_শ্রোতা_এফডি(l: &টিসিপি_শ্রোতা) -> সংখ্যা { ফেরত l.fd; }
+কাজ টিসিপি_ধারা_এফডি(s: &টিসিপি_ধারা) -> সংখ্যা { ফেরত s.fd; }
+কাজ টিসিপি_শ্রোতা_অবরোধহীন_বসাও(l: &টিসিপি_শ্রোতা, on: বুল) -> বুল {
+  ফেরত net_set_nonblocking(l.fd, on);
+}
+কাজ টিসিপি_ধারা_অবরোধহীন_বসাও(s: &টিসিপি_ধারা, on: বুল) -> বুল {
+  ফেরত net_set_nonblocking(s.fd, on);
+}
+কাজ এফডি_পড়া_প্রস্তুত(fd: সংখ্যা, timeout_ms: সংখ্যা) -> সংখ্যা {
+  ফেরত fd_poll_readable(fd, timeout_ms);
+}
+কাজ এফডি_লেখা_প্রস্তুত(fd: সংখ্যা, timeout_ms: সংখ্যা) -> সংখ্যা {
+  ফেরত fd_poll_writable(fd, timeout_ms);
+}
+কাজ টিসিপি_চেষ্টা_গ্রহণ(l: &টিসিপি_শ্রোতা, s: &বদলানো টিসিপি_ধারা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো tmp_l: TcpListener = TcpListener { fd: l.fd };
+  ধরো বদলানো tmp_s: TcpStream = TcpStream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp_try_accept(&tmp_l, &বদলানো tmp_s);
+  s.fd = tmp_s.fd;
+  ভুলে_যাও(tmp_l);
+  ভুলে_যাও(tmp_s);
+  ফেরত r;
+}
+কাজ টিসিপি_চেষ্টা_পাঠাও(s: &টিসিপি_ধারা, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো tmp: TcpStream = TcpStream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = tcp_try_send(&tmp, data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাঠামো ইউনিক্স_শ্রোতা { গোপন fd: সংখ্যা }
+কাঠামো ইউনিক্স_ধারা { গোপন fd: সংখ্যা }
+কাজ ইউনিক্স_শ্রোতা_নতুন() -> ইউনিক্স_শ্রোতা { ফেরত ইউনিক্স_শ্রোতা { fd: 0 - 1 }; }
+কাজ ইউনিক্স_ধারা_নতুন() -> ইউনিক্স_ধারা { ফেরত ইউনিক্স_ধারা { fd: 0 - 1 }; }
+কাজ ইউনিক্স_শোনো(l: &বদলানো ইউনিক্স_শ্রোতা, path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: UnixListener = UnixListener { fd: l.fd };
+  ধরো r: বুল = unix_listen(&বদলানো tmp, path);
+  l.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউনিক্স_গ্রহণ(l: &ইউনিক্স_শ্রোতা, s: &বদলানো ইউনিক্স_ধারা) -> বুল {
+  ধরো বদলানো tmp_l: UnixListener = UnixListener { fd: l.fd };
+  ধরো বদলানো tmp_s: UnixStream = UnixStream { fd: s.fd };
+  ধরো r: বুল = unix_accept(&tmp_l, &বদলানো tmp_s);
+  s.fd = tmp_s.fd;
+  ভুলে_যাও(tmp_l);
+  ভুলে_যাও(tmp_s);
+  ফেরত r;
+}
+কাজ ইউনিক্স_যোগ(s: &বদলানো ইউনিক্স_ধারা, path: &লেখা) -> বুল {
+  ধরো বদলানো tmp: UnixStream = UnixStream { fd: s.fd };
+  ধরো r: বুল = unix_connect(&বদলানো tmp, path);
+  s.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউনিক্স_পাঠাও(s: &ইউনিক্স_ধারা, data: &লেখা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  ধরো বদলানো tmp: UnixStream = UnixStream { fd: s.fd };
+  ধরো r: ফলাফল<সংখ্যা, সংখ্যা> = unix_send(&tmp, data);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউনিক্স_পাও(s: &ইউনিক্স_ধারা, out: &বদলানো নিজলেখা, max: সংখ্যা) -> ফলাফল<সংখ্যা, সংখ্যা> {
+  যদি s.fd < 0 { ফেরত ভুল(0 - 9); }
+  যদি max <= 0 { ফেরত ভুল(0 - 1); }
+  ধরো buf: সংখ্যা = বরাদ্দ(4096);
+  যদি buf == 0 { ফেরত ভুল(0 - 1); }
+  অনিরাপদ {
+    ধরো বদলানো capped: সংখ্যা = max;
+    যদি capped > 4096 { capped = 4096; }
+    ধরো বদলানো got: সংখ্যা = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0);
+    যতক্ষণ got == 0 - 4 { got = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0); }
+    যদি got < 0 { ধরো f0: সংখ্যা = মুক্ত(buf); ফেরত ভুল(got); }
+    ধরো বদলানো i: সংখ্যা = 0;
+    যতক্ষণ i < got {
+      যদি বাইট_যোগ(out, পড়ো৮(buf, i)) == মিথ্যা { ধরো f1: সংখ্যা = মুক্ত(buf); ফেরত ভুল(0 - 1); }
+      i = i + 1;
+    }
+    ধরো f2: সংখ্যা = মুক্ত(buf);
+    ফেরত ঠিক(got);
+  }
+}
+কাজ ইউনিক্স_ধারা_বন্ধ(s: &বদলানো ইউনিক্স_ধারা) -> বুল {
+  ধরো বদলানো tmp: UnixStream = UnixStream { fd: s.fd };
+  ধরো r: বুল = unix_close_stream(&বদলানো tmp);
+  s.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউনিক্স_শ্রোতা_বন্ধ(l: &বদলানো ইউনিক্স_শ্রোতা) -> বুল {
+  ধরো বদলানো tmp: UnixListener = UnixListener { fd: l.fd };
+  ধরো r: বুল = unix_close_listener(&বদলানো tmp);
+  l.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ ইউনিক্স_শ্রোতা_এফডি(l: &ইউনিক্স_শ্রোতা) -> সংখ্যা { ফেরত l.fd; }
+কাজ ইউনিক্স_ধারা_এফডি(s: &ইউনিক্স_ধারা) -> সংখ্যা { ফেরত s.fd; }
+কাজ ইউনিক্স_শ্রোতা_অবরোধহীন_বসাও(l: &ইউনিক্স_শ্রোতা, on: বুল) -> বুল {
+  ফেরত net_set_nonblocking(l.fd, on);
+}
+কাজ ইউনিক্স_ধারা_অবরোধহীন_বসাও(s: &ইউনিক্স_ধারা, on: বুল) -> বুল {
+  ফেরত net_set_nonblocking(s.fd, on);
+}
+কাজ ইউনিক্স_মুছো(path: &লেখা) -> বুল { ফেরত unix_unlink(path); }
+বাস্তবায়ন ফেলেদাও জন্য ইউনিক্স_শ্রোতা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = ইউনিক্স_শ্রোতা_বন্ধ(আমি); ফেরত 0; }
+}
+বাস্তবায়ন ফেলেদাও জন্য ইউনিক্স_ধারা {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = ইউনিক্স_ধারা_বন্ধ(আমি); ফেরত 0; }
+}
+কাঠামো এপোল { গোপন fd: সংখ্যা, গোপন ready_fd: সংখ্যা, গোপন ready_events: সংখ্যা }
+কাজ এপোল_নতুন() -> এপোল { ফেরত এপোল { fd: 0 - 1, ready_fd: 0 - 1, ready_events: 0 }; }
+কাজ এপোল_তৈরি(e: &বদলানো এপোল) -> বুল {
+  ধরো বদলানো tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  ধরো r: বুল = epoll_create(&বদলানো tmp);
+  e.fd = tmp.fd; e.ready_fd = tmp.ready_fd; e.ready_events = tmp.ready_events;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ এপোল_নিবন্ধন(e: &এপোল, fd: সংখ্যা, interest: সংখ্যা, edge: বুল) -> বুল {
+  ধরো বদলানো tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  ধরো r: বুল = epoll_register(&tmp, fd, interest, edge);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ এপোল_প্রস্তুত_মুছো(e: &এপোল, fd: সংখ্যা, interest: সংখ্যা) -> বুল {
+  ধরো বদলানো tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  ধরো r: বুল = epoll_clear_ready(&tmp, fd, interest);
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ এপোল_অপেক্ষা(e: &বদলানো এপোল, timeout_ms: সংখ্যা) -> সংখ্যা {
+  ধরো বদলানো tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  ধরো r: সংখ্যা = epoll_wait(&বদলানো tmp, timeout_ms);
+  e.ready_fd = tmp.ready_fd; e.ready_events = tmp.ready_events;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+কাজ এপোল_প্রস্তুত_এফডি(e: &এপোল) -> সংখ্যা { ফেরত e.ready_fd; }
+কাজ এপোল_প্রস্তুত_ঘটনা(e: &এপোল) -> সংখ্যা { ফেরত e.ready_events; }
+কাজ এপোল_বন্ধ(e: &বদলানো এপোল) -> বুল {
+  ধরো বদলানো tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  ধরো r: বুল = epoll_close(&বদলানো tmp);
+  e.fd = tmp.fd;
+  ভুলে_যাও(tmp);
+  ফেরত r;
+}
+বাস্তবায়ন ফেলেদাও জন্য এপোল {
+  কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা { ধরো r: বুল = এপোল_বন্ধ(আমি); ফেরত 0; }
+}
+কাঠামো সকেট_ঠিকানা { family: সংখ্যা, port: সংখ্যা, g0: সংখ্যা, g1: সংখ্যা, g2: সংখ্যা, g3: সংখ্যা }
+কাজ সকেট_ঠিকানা_v4(a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা, port: সংখ্যা) -> সকেট_ঠিকানা {
+  ধরো s: SocketAddr = socket_addr_v4(a, b, c, d, port);
+  ফেরত সকেট_ঠিকানা { family: s.family, port: s.port, g0: s.g0, g1: s.g1, g2: s.g2, g3: s.g3 };
+}
+কাজ সকেট_ঠিকানা_পরিবার(s: &সকেট_ঠিকানা) -> সংখ্যা { ফেরত s.family; }
+কাজ সকেট_ঠিকানা_পোর্ট(s: &সকেট_ঠিকানা) -> সংখ্যা { ফেরত s.port; }
+কাজ সকেট_ঠিকানা_লুপব্যাক_কি(s: &সকেট_ঠিকানা) -> বুল {
+  ধরো tmp: SocketAddr = SocketAddr { family: s.family, port: s.port, g0: s.g0, g1: s.g1, g2: s.g2, g3: s.g3 };
+  ফেরত socket_addr_is_loopback(&tmp);
+}
+
 // ---- ইউডিপি + ডিএনএস + টিএলএস রেকর্ড/হ্যালো (বাংলা) ----
 // যাচাই-করা TLS 1.3 সেশন (টিএলএস_যোগ/পাঠাও/নাও/বন্ধ)।
 কাঠামো ইউডিপি_সকেট { গোপন fd: সংখ্যা, গোপন connected: সংখ্যা }
 কাঠামো আইপি৪_ঠিকানা { a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা }
 কাজ আইপি৪_নতুন(a: সংখ্যা, b: সংখ্যা, c: সংখ্যা, d: সংখ্যা) -> আইপি৪_ঠিকানা { ফেরত আইপি৪_ঠিকানা { a: a, b: b, c: c, d: d }; }
 কাজ ইউডিপি_সকেট_নতুন() -> ইউডিপি_সকেট { ফেরত ইউডিপি_সকেট { fd: 0 - 1, connected: 0 }; }
+কাজ ইউডিপি_এফডি(s: &ইউডিপি_সকেট) -> সংখ্যা { ফেরত s.fd; }
+কাজ ইউডিপি_অবরোধহীন_বসাও(s: &ইউডিপি_সকেট, on: বুল) -> বুল { ফেরত net_set_nonblocking(s.fd, on); }
 কাজ টিএলএস_সমর্থিত() -> বুল { ফেরত সত্য; }
 
 কাজ net_bn_to_en(s: &নিজলেখা, out: &বদলানো String) -> বুল {
@@ -1981,12 +2493,178 @@ bastobayon FeleDao jonno tcp_shrota {
 bastobayon FeleDao jonno tcp_dhara {
   kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = tcp_dhara_bondho(ami); ferot 0; }
 }
+// ---- TK7/TK11/TK14/TK15 (Banglish) ----
+kaj tcp_shrota_fd(l: &tcp_shrota) -> songkhya { ferot l.fd; }
+kaj tcp_dhara_fd(s: &tcp_dhara) -> songkhya { ferot s.fd; }
+kaj tcp_shrota_oborodhohin_bosao(l: &tcp_shrota, on: bul) -> bul {
+  ferot net_set_nonblocking(l.fd, on);
+}
+kaj tcp_dhara_oborodhohin_bosao(s: &tcp_dhara, on: bul) -> bul {
+  ferot net_set_nonblocking(s.fd, on);
+}
+kaj fd_pora_prostut(fd: songkhya, timeout_ms: songkhya) -> songkhya {
+  ferot fd_poll_readable(fd, timeout_ms);
+}
+kaj fd_lekha_prostut(fd: songkhya, timeout_ms: songkhya) -> songkhya {
+  ferot fd_poll_writable(fd, timeout_ms);
+}
+kaj tcp_chesta_grohon(l: &tcp_shrota, s: &bodlano tcp_dhara) -> folafol<songkhya, songkhya> {
+  dhoro bodlano tmp_l: TcpListener = TcpListener { fd: l.fd };
+  dhoro bodlano tmp_s: TcpStream = TcpStream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = tcp_try_accept(&tmp_l, &bodlano tmp_s);
+  s.fd = tmp_s.fd;
+  bhule_jao(tmp_l);
+  bhule_jao(tmp_s);
+  ferot r;
+}
+kaj tcp_chesta_pathao(s: &tcp_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
+  dhoro bodlano tmp: TcpStream = TcpStream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = tcp_try_send(&tmp, data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kathamo unix_shrota { gopon fd: songkhya }
+kathamo unix_dhara { gopon fd: songkhya }
+kaj unix_shrota_notun() -> unix_shrota { ferot unix_shrota { fd: 0 - 1 }; }
+kaj unix_dhara_notun() -> unix_dhara { ferot unix_dhara { fd: 0 - 1 }; }
+kaj unix_shono(l: &bodlano unix_shrota, path: &lekha) -> bul {
+  dhoro bodlano tmp: UnixListener = UnixListener { fd: l.fd };
+  dhoro r: bul = unix_listen(&bodlano tmp, path);
+  l.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj unix_grohon(l: &unix_shrota, s: &bodlano unix_dhara) -> bul {
+  dhoro bodlano tmp_l: UnixListener = UnixListener { fd: l.fd };
+  dhoro bodlano tmp_s: UnixStream = UnixStream { fd: s.fd };
+  dhoro r: bul = unix_accept(&tmp_l, &bodlano tmp_s);
+  s.fd = tmp_s.fd;
+  bhule_jao(tmp_l);
+  bhule_jao(tmp_s);
+  ferot r;
+}
+kaj unix_jog(s: &bodlano unix_dhara, path: &lekha) -> bul {
+  dhoro bodlano tmp: UnixStream = UnixStream { fd: s.fd };
+  dhoro r: bul = unix_connect(&bodlano tmp, path);
+  s.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj unix_pathao(s: &unix_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
+  dhoro bodlano tmp: UnixStream = UnixStream { fd: s.fd };
+  dhoro r: folafol<songkhya, songkhya> = unix_send(&tmp, data);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj unix_pao(s: &unix_dhara, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
+  jodi s.fd < 0 { ferot bhul(0 - 9); }
+  jodi max <= 0 { ferot bhul(0 - 1); }
+  dhoro buf: songkhya = boraddo(4096);
+  jodi buf == 0 { ferot bhul(0 - 1); }
+  onirapod {
+    dhoro bodlano capped: songkhya = max;
+    jodi capped > 4096 { capped = 4096; }
+    dhoro bodlano got: songkhya = systemcall6(45, s.fd, buf, capped, 0, 0, 0);
+    jotokkhon got == 0 - 4 { got = systemcall6(45, s.fd, buf, capped, 0, 0, 0); }
+    jodi got < 0 { dhoro f0: songkhya = mukto(buf); ferot bhul(got); }
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < got {
+      jodi bait_jog(out, poro8(buf, i)) == mittha { dhoro f1: songkhya = mukto(buf); ferot bhul(0 - 1); }
+      i = i + 1;
+    }
+    dhoro f2: songkhya = mukto(buf);
+    ferot thik(got);
+  }
+}
+kaj unix_dhara_bondho(s: &bodlano unix_dhara) -> bul {
+  dhoro bodlano tmp: UnixStream = UnixStream { fd: s.fd };
+  dhoro r: bul = unix_close_stream(&bodlano tmp);
+  s.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj unix_shrota_bondho(l: &bodlano unix_shrota) -> bul {
+  dhoro bodlano tmp: UnixListener = UnixListener { fd: l.fd };
+  dhoro r: bul = unix_close_listener(&bodlano tmp);
+  l.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj unix_shrota_fd(l: &unix_shrota) -> songkhya { ferot l.fd; }
+kaj unix_dhara_fd(s: &unix_dhara) -> songkhya { ferot s.fd; }
+kaj unix_shrota_oborodhohin_bosao(l: &unix_shrota, on: bul) -> bul {
+  ferot net_set_nonblocking(l.fd, on);
+}
+kaj unix_dhara_oborodhohin_bosao(s: &unix_dhara, on: bul) -> bul {
+  ferot net_set_nonblocking(s.fd, on);
+}
+kaj unix_muchho(path: &lekha) -> bul { ferot unix_unlink(path); }
+bastobayon FeleDao jonno unix_shrota {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = unix_shrota_bondho(ami); ferot 0; }
+}
+bastobayon FeleDao jonno unix_dhara {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = unix_dhara_bondho(ami); ferot 0; }
+}
+kathamo epol { gopon fd: songkhya, gopon ready_fd: songkhya, gopon ready_events: songkhya }
+kaj epol_notun() -> epol { ferot epol { fd: 0 - 1, ready_fd: 0 - 1, ready_events: 0 }; }
+kaj epol_toiri(e: &bodlano epol) -> bul {
+  dhoro bodlano tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  dhoro r: bul = epoll_create(&bodlano tmp);
+  e.fd = tmp.fd; e.ready_fd = tmp.ready_fd; e.ready_events = tmp.ready_events;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj epol_nibondhon(e: &epol, fd: songkhya, interest: songkhya, edge: bul) -> bul {
+  dhoro bodlano tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  dhoro r: bul = epoll_register(&tmp, fd, interest, edge);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj epol_prostut_muchho(e: &epol, fd: songkhya, interest: songkhya) -> bul {
+  dhoro bodlano tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  dhoro r: bul = epoll_clear_ready(&tmp, fd, interest);
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj epol_opekkha(e: &bodlano epol, timeout_ms: songkhya) -> songkhya {
+  dhoro bodlano tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  dhoro r: songkhya = epoll_wait(&bodlano tmp, timeout_ms);
+  e.ready_fd = tmp.ready_fd; e.ready_events = tmp.ready_events;
+  bhule_jao(tmp);
+  ferot r;
+}
+kaj epol_prostut_fd(e: &epol) -> songkhya { ferot e.ready_fd; }
+kaj epol_prostut_ghotona(e: &epol) -> songkhya { ferot e.ready_events; }
+kaj epol_bondho(e: &bodlano epol) -> bul {
+  dhoro bodlano tmp: Epoll = Epoll { fd: e.fd, ready_fd: e.ready_fd, ready_events: e.ready_events };
+  dhoro r: bul = epoll_close(&bodlano tmp);
+  e.fd = tmp.fd;
+  bhule_jao(tmp);
+  ferot r;
+}
+bastobayon FeleDao jonno epol {
+  kaj fele_dao(&bodlano ami) -> songkhya { dhoro r: bul = epol_bondho(ami); ferot 0; }
+}
+kathamo soket_thikana { family: songkhya, port: songkhya, g0: songkhya, g1: songkhya, g2: songkhya, g3: songkhya }
+kaj soket_thikana_v4(a: songkhya, b: songkhya, c: songkhya, d: songkhya, port: songkhya) -> soket_thikana {
+  dhoro s: SocketAddr = socket_addr_v4(a, b, c, d, port);
+  ferot soket_thikana { family: s.family, port: s.port, g0: s.g0, g1: s.g1, g2: s.g2, g3: s.g3 };
+}
+kaj soket_thikana_poribar(s: &soket_thikana) -> songkhya { ferot s.family; }
+kaj soket_thikana_port(s: &soket_thikana) -> songkhya { ferot s.port; }
+kaj soket_thikana_loopback_ki(s: &soket_thikana) -> bul {
+  dhoro tmp: SocketAddr = SocketAddr { family: s.family, port: s.port, g0: s.g0, g1: s.g1, g2: s.g2, g3: s.g3 };
+  ferot socket_addr_is_loopback(&tmp);
+}
+
 // ---- UDP + DNS + TLS record/hello (Banglish) ----
 // jachai-kora TLS 1.3 session (tls_jog/pathao/nao/bondho).
 kathamo udp_soket { gopon fd: songkhya, gopon connected: songkhya }
 kathamo ipv4_thikana { a: songkhya, b: songkhya, c: songkhya, d: songkhya }
 kaj ipv4_notun(a: songkhya, b: songkhya, c: songkhya, d: songkhya) -> ipv4_thikana { ferot ipv4_thikana { a: a, b: b, c: c, d: d }; }
 kaj udp_soket_notun() -> udp_soket { ferot udp_soket { fd: 0 - 1, connected: 0 }; }
+kaj udp_fd_bl(s: &udp_soket) -> songkhya { ferot s.fd; }
+kaj udp_oborodhohin_bosao(s: &udp_soket, on: bul) -> bul { ferot net_set_nonblocking(s.fd, on); }
 kaj tls_shomorthito() -> bul { ferot sotto; }
 
 kaj net_bl_to_en(s: &nijlekha, out: &bodlano String) -> bul {

@@ -373,6 +373,8 @@ lang_scan_char: # rdi ptr(at ') rsi end -> rax cp or -1, rdx consumed
 586: mov %rcx,%rax; sub -8(%rbp),%rdx; add $2,%rdx; leave; ret
 9:  mov $-1,%rax; xor %edx,%edx; leave; ret
 valid_member_kind: # rax kind -> rax 1 if allowed as field/payload type (stored refs, scalars, tuple/slice/arrayref)
+    cmp $24,%rax; je die_tk1
+    cmp $25,%rax; je die_tk1
     cmp $1,%rax; je 1f; cmp $2,%rax; je 1f; cmp $6,%rax; je 1f
     cmp $7,%rax; je 1f; cmp $9,%rax; je 1f; cmp $10,%rax; je 1f
     cmp $13,%rax; je 1f; cmp $28,%rax; je 1f; cmp $33,%rax; je 1f

@@ -64,6 +64,8 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | ready_task | prostut | প্রস্তুত | | sleep_task | ghumo | ঘুমো |
 | yield_task | chharo | ছাড়ো | | continue | choluk | চলুক |
 | cancel_task | kaj_batil | কাজ_বাতিল | | select2 | bachai2 | বাছাই২ |
+| task_is_finished | kaj_shesh_ki | কাজ_শেষ_কি | | task_is_cancelled | kaj_batil_ki | কাজ_বাতিল_কি |
+| str_from_bytes | lekha_bait_theke | লেখা_বাইট_থেকে | | | | |
 | select3 | bachai3 | বাছাই৩ | | select4 | bachai4 | বাছাই৪ |
 | pub | prokashyo | প্রকাশ্য | | macro | makro | ম্যাক্রো |
 | macro_rules | makro_niom | ম্যাক্রো_নিয়ম | | derive | udbhuto | উদ্ভূত |
@@ -852,7 +854,46 @@ Limits: no splitting/coalescing, header costs 16 B/block, chunk
 retains up to 256 KiB, runtime cells 0-3 are allocator-owned.
 Std owners implement Drop (Vec/Map/String/Box/Atomic/Mutex free,
 Thread detaches, Channel closes, Tcp*/UdpSocket/TlsClient close fd), so explicit
-`*_free` is optional. Net: blocking IPv4 in std, all names 1:1:1.
+`*_free` is optional. Time (`std/time.prr`, TK5/TK13):
+`now_ms`/`ekhon_ms`/`এখন_মিসে` monotonic milliseconds,
+`wall_now_ms`/`deyal_ekhon_ms`/`দেয়াল_এখন_মিসে` wall
+milliseconds (-1 on clock failure, buffer freed per call);
+`time_pause`/`time_resume`/`time_advance(ms)`/`time_is_paused`
+(1:1:1) freeze `now_ms` at a virtual value the executor sleep
+timer also observes — idle with pending timers auto-advances
+virtual time to the earliest deadline instead of really
+sleeping (paused-clock shape; process-wide). Lean strings
+(TK10/TK12): unsafe `str_from_bytes(ptr, len) -> &str`
+(`lekha_bait_theke`/`লেখা_বাইট_থেকে`, no copy, caller
+guarantees valid UTF-8 outliving the view) and `OwnedStr`
+(`malik_lekha`/`মালিক_লেখা`) owned copies for handle cells
+without importing std string — `owned_str_from_bytes`/
+`owned_str_from_str`/`owned_str_ptr`/`owned_str_len`/
+`owned_str_as_str`/`owned_str_free` (explicit free exactly
+once, no Drop). Net: blocking IPv4 in std, all names 1:1:1.
+Readiness (TK7/TK14): borrowed `tcp_listener_fd`/
+`tcp_stream_fd`/`udp_fd` (-1 closed), `*_set_nonblocking`,
+`fd_poll_readable`/`fd_poll_writable(fd, timeout_ms)` for any
+fd (1 ready / 0 timeout / -errno), `tcp_try_accept`
+(Ok(1)/Ok(0) would-block/Err), `tcp_try_send` single attempt;
+`Epoll` registry (`epoll_create`/`epoll_register(fd, interest,
+edge)`/`epoll_wait`/`epoll_ready_fd`/`epoll_ready_events`/
+`epoll_clear_ready` re-arm/`epoll_unregister`/`epoll_close`,
+1:1:1) with edge-triggered semantics for AsyncFd-shaped
+library code. Unix sockets (TK11): `UnixListener`/`UnixStream`
+listen/accept/connect/send/recv/close/fd/nonblocking +
+`unix_unlink` (listen does not unlink a stale socket file).
+Socket addresses (TK15): `SocketAddr` family 4/6 + port +
+groups (`socket_addr_v4`/`socket_addr_v6`/`socket_addr_family`/
+`socket_addr_port`/`socket_addr_is_loopback`/
+`socket_addr_group`, 1:1:1), pairing with `dns_resolve_a`/
+`dns_resolve_aaaa`. Signal streams (TK11, `std/process.prr`):
+`signal_block(sig)` + nonblocking `signal_fd(sig)` /
+`signal_read(fd)` / `signal_close(fd)` (1:1:1); blocking is
+applied to the calling thread — call before spawning workers
+that must not take the signal. Async TcpListener/TcpStream/
+File types, trait-object io and split-half close-on-drop do
+not exist in std yet (TK7/TK13 remainder, gated on TK1/TK9).
 TCP (`TcpListener`/`TcpStream`, listen/accept/connect/send/
 recv/close). UDP: `UdpSocket` bind/port/connect/
 send_to/send_to_bytes/recv_from/send/send_bytes/recv/
@@ -1092,7 +1133,7 @@ every access — otherwise it is a data race exactly like Rust
 `static mut`, and only i64/bool statics exist. Rejected with
 the Send/Sync diagnostic: `&mut T` (including `&mut Bundle`),
 `&Cell<T>`, structs holding raw pointers or Cells, unsafe
-workers, closures/fn values, and struct/Vec/String by value
+workers, and struct/Vec/String by value
 (`&Vec<T>` also rejects). Honest limits: no scoped threads, so
 the `&T` argument is not lifetime-checked against join/detach —
 the caller must join every worker before the shared value is
@@ -1101,6 +1142,17 @@ is a use-after-free the compiler will not catch; channel
 payload is i64 only (send indices/offsets, keep bulk data in
 the bundle or per-worker); an i64 argument can still carry a
 forged pointer by convention.
+
+Fn-value workers (TK6): `thread_spawn(f, arg)` /
+`thread_spawn_sized(f, arg, bytes)` also accept an
+`fn(i64) -> i64` value (closure or fn parameter) — but only
+inside `unsafe`, because the fn type does not encode capture
+mode, by-reference captures point at locals, and dropping a
+Thread detaches, so safe capture Send-ness cannot be proven.
+Safe context rejects with the named TK6 diagnostic. The unsafe
+caller must join before captured locals die; this is the
+`spawn_blocking` shape for library code. A bare named fn
+worker stays safe as above.
 
 ## 8a. Async/await (stackless )
 
@@ -1132,7 +1184,14 @@ timer is disarmed. `block_on`/`await` on a cancelled task yields
 the sentinel `-1` (for `bool`/`f64` tasks the same all-ones word,
 i.e. `true`/NaN bits; prefer checking the `cancel_task` return).
 Cancelling a completed task is a no-op and its value stays
-available. `select2(a, b)`, `select3(a, b, c)` and
+available. `task_is_finished(task) -> i64`
+(`kaj_shesh_ki`/`কাজ_শেষ_কি`) and `task_is_cancelled(task)`
+(`kaj_batil_ki`/`কাজ_বাতিল_কি`) are non-consuming status
+queries (1/0) (TK4): a genuine `-1` result is distinguishable
+from a cancelled task's `-1` sentinel by querying before
+`block_on`/`await` consumes the handle (timeout pattern:
+drive, query, cancel, query). A `Result`-shaped async return
+does not exist yet. `select2(a, b)`, `select3(a, b, c)` and
 `select4(a, b, c, d) -> Future<T>` (`bachai2/3/4`,
 `বাছাই২/৩/৪`) consume 2/3/4 `Future<T>`/`Task<T>` of the same `T`
 (mixing allowed): each poll polls the arms in order, the first
@@ -1209,6 +1268,27 @@ future); a task that can never be woken traps 101 in `block_on`
 instead of hanging; async fns scalar-only, not
 generic/method/trait/unsafe/inline; fn/Future/Task cannot be
 payloads/fields/array elements/generic arguments/references.
+
+Named async limits (TK1/TK3/TK9, pirbaba-tokio dogfood):
+storing a `Future<T>`/`Task<T>` in a struct/enum field,
+payload, array element, generic argument or reference, and a
+non-scalar payload `T`, reject with the trilingual TK1
+diagnostic — there is no `JoinHandle<T>`-shaped stored handle
+yet; keep the bare handle in a local or parameter. Generic,
+method, unsafe or inline async fns, more than 6 parameters,
+non-scalar parameters and non-scalar returns (so no
+RAII guard/handle struct return) reject with the trilingual
+TK3 diagnostic. There is no await-free-async restriction and
+no per-module async-fn cap (TK8; the historical rejection was
+the declaration parameter cap of 3, now the documented 6).
+Drop guarantee (TK9): locals of a cancelled, select-loser or
+deep-cancelled async fn — including droppable structs — are
+NOT dropped, and there is no cancellation hook yet; library
+code must expose an explicit cancel/deregister API. Drops do
+run on normal completion and scope exit. Executor fairness
+(TK2): expired sleep timers are woken before each executor
+step, so a yield-waiter cannot starve a sleeping producer;
+there is still no user park/wake (waker) API.
 
 ## 8b. Macros, attributes, cfg, visibility, const
 
@@ -1443,6 +1523,15 @@ checked at cleanup-generation point, not the panic point.
  beyond that, declare `extern "C"` functions and link
  directly (`--link -lpcre2-8`). Do not
  redeclare `extern "C" dlopen` etc. alongside `use dl;`.
+- Consumer linkage consequence (TK11): any `extern "C"`
+ declaration in a program or in a library it imports routes
+ every consumer build through `cc` with dynamic linkage —
+ there is no optional/lazy FFI and no dead-extern elimination
+ yet, so a library that declares an extern for one feature
+ makes all consumers dynamic. Prefer pure-Pirbaba std
+ surfaces (process, DNS, unix sockets, signalfd are std and
+ keep consumers static) and isolate externs behind an opt-in
+ module like `use dl;`.
 
 ## 9. Targets and CLI
 

@@ -2061,6 +2061,26 @@ impl<'a> Interp<'a> {
         newly
     }
 
+    /// TK4 non-consuming status: finished = Ready or Cancelled,
+    /// cancelled = Cancelled only.
+    fn task_status(&self, id: usize, cancelled_only: bool) -> i64 {
+        let task = match self.tasks.get(id) {
+            Some(t) => t.clone(),
+            None => return 0,
+        };
+        let state = task.borrow();
+        let hit = if cancelled_only {
+            matches!(state.status, TaskStatus::Cancelled)
+        } else {
+            matches!(state.status, TaskStatus::Ready(_) | TaskStatus::Cancelled)
+        };
+        if hit {
+            1
+        } else {
+            0
+        }
+    }
+
     fn cancel_future_value(&mut self, value: Value) {
         match value {
             Value::Task(id) => {
@@ -2337,6 +2357,15 @@ impl<'a> Interp<'a> {
                 Ok(Value::Future(Box::new(FutureKind::Sleep(ms))))
             }
             "yield_task" => Ok(Value::Future(Box::new(FutureKind::Yield))),
+            "task_is_finished" | "task_is_cancelled" => {
+                let v = arg(self, 0)?;
+                match v {
+                    Value::Task(id) => Ok(Value::Int(
+                        self.task_status(id, name == "task_is_cancelled"),
+                    )),
+                    _ => Err(format!("{name} of a non-Task value")),
+                }
+            }
             "cancel_task" => {
                 let v = arg(self, 0)?;
                 match v {
@@ -2429,6 +2458,8 @@ impl<'a> Interp<'a> {
                         | "sleep_task"
                         | "yield_task"
                         | "cancel_task"
+                        | "task_is_finished"
+                        | "task_is_cancelled"
                         | "select2"
                         | "select3"
                         | "select4"
@@ -3240,6 +3271,26 @@ impl<'a> Interp<'a> {
                 // Snapshot bytes; see vec_slice note.
                 Ok(Value::Str(bytes_of(&self.eval(&args[0])?)))
             }
+            // TK10: snapshot the raw bytes (unsafe view in
+            // seed/stage1; the model copies).
+            "str_from_bytes" => {
+                let ptr = self.eval(&args[0])?.as_int();
+                let len = self.eval(&args[1])?.as_int();
+                if len < 0 {
+                    return Ok(Value::Str(Vec::new()));
+                }
+                Ok(Value::Str(self.raw.load_bytes(ptr, len as usize)?))
+            }
+            // TK5/TK13 clocks.
+            "now_ms" => Ok(Value::Int(crate::stdrt::monotonic_ms())),
+            "wall_now_ms" => Ok(Value::Int(crate::stdrt::wall_ms())),
+            "time_pause" => Ok(Value::Int(crate::stdrt::time_pause())),
+            "time_resume" => Ok(Value::Int(crate::stdrt::time_resume())),
+            "time_advance" => {
+                let ms = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(crate::stdrt::time_advance(ms)))
+            }
+            "time_is_paused" => Ok(Value::Int(crate::stdrt::time_is_paused())),
             "string_push_str" | "string_push" => {
                 let cell = self.arg_cell(&args[0])?;
                 let bytes = bytes_of(&self.eval(&args[1])?);

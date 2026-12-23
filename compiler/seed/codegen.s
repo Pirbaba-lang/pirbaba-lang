@@ -1307,6 +1307,24 @@ do_drop_in_place: # kw129 drop_in_place::<T>(ptr:i64)->i64 unsafe; name on stack
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     call chk_invalidate; call clear_const
     leave; add $16,%rsp; ret
+do_str_from_bytes: # kw146 str_from_bytes(ptr, len) -> &str (TK10, unsafe); name on stack
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    push %rbp; mov %rsp,%rbp; sub $80,%rsp
+    mov fdest(%rip),%rax; mov %rax,-48(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    mov 8(%rbp),%rax; add %rax,pos(%rip)
+    mov $40,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    lea s_push(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    mov $41,%rdi; call expectc
+    lea s_tk10_str_from_bytes_emit(%rip),%rsi; call emits
+    movq $8,expr_type(%rip); movq $0,expr_aux(%rip)
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    movq $0,expr_pending(%rip); movq $-1,last_bare_idx(%rip)
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    call chk_invalidate; call clear_const; leave; add $16,%rsp; ret
 do_string_slice: # kw114 string_slice(&String) -> &str; name on stack
     push %rbp; mov %rsp,%rbp; sub $80,%rsp
     mov fdest(%rip),%rax; mov %rax,-48(%rbp)
@@ -1838,6 +1856,47 @@ sync_name: # rax ptr rdx len -> rax 1/0
 # thread_spawn(worker, arg): safe form, Send/Sync checked .
 # Worker: safe fn(i64|bool|&SyncStruct) -> i64, defined before use.
 # Emits call to std thread_spawn_raw(fn_addr, arg) -> ctl i64.
+do_spawn_fn_value: # TK6 fn(i64)->i64 value worker, unsafe only; frame as do_spawn, '(' consumed
+    cmpq $0,unsafe_depth(%rip); je die_tk6
+    call parse_expr
+    cmpq $23,expr_type(%rip); jne die_tk6
+    mov expr_aux(%rip),%rdi; call sig_n; cmp $1,%rax; jne die_tk6
+    mov expr_aux(%rip),%rdi; xor %rsi,%rsi; call sig_param; cmp $1,%rax; jne die_tk6
+    mov expr_aux(%rip),%rdi; call sig_ret; cmp $1,%rax; jne die_tk6
+    lea s_a_push_pair(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc
+    call parse_expr
+    cmpq $1,expr_type(%rip); jne die_thread
+    lea s_push(%rip),%rsi; call emits
+    cmpq $0,spawn_sized(%rip); je 2f
+    mov $44,%rdi; call expectc
+    call parse_expr
+    cmpq $1,expr_type(%rip); jne die_thread
+    lea s_push(%rip),%rsi; call emits
+2:  mov $41,%rdi; call expectc
+    cmpq $0,spawn_sized(%rip); jne 14f
+    lea s_raw_spawn_fn(%rip),%rax; mov $19,%rdx; jmp 15f
+14: lea s_raw_spawn_fn_sized(%rip),%rax; mov $25,%rdx
+15: call find_fn; cmp $0,%rax; jl die_thread
+    imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-48(%rbp)
+    cmpq $4,regcount(%rip); jbe 3f
+    lea s_push_r10(%rip),%rsi; call emits
+3:  cmpq $5,regcount(%rip); jbe 4f
+    lea s_push_r11(%rip),%rsi; call emits
+4:  cmpq $0,spawn_sized(%rip); jne 16f
+    lea s_tk6_pop3(%rip),%rsi; call emits; jmp 18f
+16: lea s_tk6_pop4(%rip),%rsi; call emits
+18: movq $0,spawn_sized(%rip)
+    call emit_xmm_spill; lea s_call(%rip),%rsi; call emits
+    mov -48(%rbp),%rax; mov (%rax),%rax; mov -48(%rbp),%rcx; mov 8(%rcx),%rdx; call emitfnlabel
+    lea s_nl(%rip),%rsi; call emits; call emit_xmm_restore
+    cmpq $5,regcount(%rip); jbe 5f
+    lea s_pop_r11(%rip),%rsi; call emits
+5:  cmpq $4,regcount(%rip); jbe 6f
+    lea s_pop_r10(%rip),%rsi; call emits
+6:  call rng_kill_all; call chk_invalidate; call clear_const
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+    pop %rbx; leave; call fdest_pop_restore; add $16,%rsp; ret
 do_spawn_sized: # name ptr/len on stack
     movq $1,spawn_sized(%rip); jmp do_spawn
 do_spawn: # name ptr/len on stack
@@ -1845,8 +1904,10 @@ do_spawn: # name ptr/len on stack
     push %rbp; mov %rsp,%rbp; sub $64,%rsp; push %rbx
     mov 16(%rbp),%rax; mov 8(%rbp),%rdx; add %rdx,pos(%rip)
     mov $40,%rdi; call expectc
-    call peekident; test %rdx,%rdx; jz die_thread
-    mov %rax,-8(%rbp); mov %rdx,-16(%rbp); add %rdx,pos(%rip)
+    call peekident; test %rdx,%rdx; jz do_spawn_fn_value
+    mov %rax,-8(%rbp); mov %rdx,-16(%rbp)
+    call findvaridx; cmp $0,%rax; jge do_spawn_fn_value
+    mov -8(%rbp),%rax; mov -16(%rbp),%rdx; add %rdx,pos(%rip)
     call find_fn; cmp $0,%rax; jl die_thread
     imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-24(%rbp)
     cmpq $1,24(%rax); jne die_thread
@@ -2551,6 +2612,15 @@ m_fields_bn: .asciz "অনেক বেশি ফিল্ড/ভ্যার�
 m_fields_bl: .asciz "onek beshi field/variant: proti kathamo/enum-e sorbochcho 32-ti"
 m_limit_bn: .asciz "প্রোগ্রাম খুব বড়: বাস্তবায়নের সীমা ছাড়িয়ে গেছে (জেনেরিক ইনস্ট্যান্স, বাহির ও তৈরি কাজসহ সর্বোচ্চ ১৬৩৮৪টি কাজ; প্রোগ্রাম ভাগ করুন বা তৈরি কোড কমান)"
 m_limit_bl: .asciz "program khub boro: bastobayoner shima chhariye geche (generic instance, bahir o toiri kaj shoho sorbochcho 16384-ti kaj; program bhag korun ba toiri code koman)"
+m_tk1_en: .asciz "async storage limit (TK1): Future/Task cannot be struct/enum fields, payloads, array elements, generic arguments or references yet; keep the bare Future/Task handle in a local or parameter; Future/Task payload T must be scalar"
+m_tk1_bn: .asciz "একসাথে সংরক্ষণের সীমা (TK1): Future/Task এখনো কাঠামো/এনামের ফিল্ড, পেলোড, অ্যারের উপাদান, জেনেরিক যুক্তি বা ধার হতে পারে না; খালি Future/Task হ্যান্ডল স্থানীয় চলক বা প্যারামিটারে রাখুন; Future/Task-এর T স্কেলার হতে হবে"
+m_tk1_bl: .asciz "ekshathe songrokkhoner shima (TK1): Future/Task ekhono kathamo/enumer field, payload, array upadan, generic jukti ba dhar hote pare na; khali Future/Task handle sthaniyo cholok ba parametere rakhun; Future/Task er T scalar hote hobe"
+m_tk3_en: .asciz "async signature limit (TK3): async fn is not generic/method/unsafe/inline and takes at most 6 scalar parameters returning a scalar (i64/bool/f64); a guard/handle struct cannot be returned from an async fn yet"
+m_tk3_bn: .asciz "একসাথে স্বাক্ষরের সীমা (TK3): একসাথে কাজ জেনেরিক/পদ্ধতি/অনিরাপদ/ইনলাইন নয়, সর্বোচ্চ ৬টি স্কেলার প্যারামিটার নেয় ও স্কেলার ফেরত দেয়; গার্ড/হ্যান্ডল কাঠামো এখনো একসাথে কাজ থেকে ফেরত দেওয়া যায় না"
+m_tk3_bl: .asciz "ekshathe shakkhorer shima (TK3): ekshathe kaj generic/poddhoti/onirapod/inline noy, sorbochcho 6ti scalar parameter ney o scalar ferot dey; guard/handle kathamo ekhono ekshathe kaj theke ferot deoya jay na"
+m_tk6_en: .asciz "thread worker limit (TK6): a fn value/closure worker needs an unsafe context because captures are unchecked; join the thread before the captured locals die"
+m_tk6_bn: .asciz "সুতার কর্মীর সীমা (TK6): কাজের মান/বন্ধনী কর্মীর জন্য অনিরাপদ প্রসঙ্গ লাগবে কারণ ধরা মান যাচাই হয় না; ধরা স্থানীয় চলক মরার আগে সুতায় যোগ দিন"
+m_tk6_bl: .asciz "sutar kormir shima (TK6): kajer man/bondhoni kormir jonno onirapod prosongo lagbe karon dhora man jachai hoy na; dhora sthaniyo cholok morar age sutay jog din"
 m_typ_en: .asciz "type mismatch"
 m_par_en: .asciz "too many parameters: at most 12 argument words (fat types like &str, slice, dyn count as 2); pack extras into a struct or array"
 m_par_bn: .asciz "অনেক বেশি প্যারামিটার: সর্বোচ্চ ১২টি আর্গুমেন্ট শব্দ (&লেখা, স্লাইস, চলমান-এর মতো মোটা টাইপ ২টি করে গণনা হয়); বাড়তিগুলো কাঠামো বা অ্যারেতে রাখুন"
@@ -2812,6 +2882,9 @@ pp_k_\name\()_bn: .asciz "\bn"
     PPKWS sleep_task, "sleep_task", "ghumo", "ঘুমো"
     PPKWS yield_task, "yield_task", "chharo", "ছাড়ো"
     PPKWS cancel_task, "cancel_task", "kaj_batil", "কাজ_বাতিল"
+    PPKWS task_is_finished, "task_is_finished", "kaj_shesh_ki", "কাজ_শেষ_কি"
+    PPKWS task_is_cancelled, "task_is_cancelled", "kaj_batil_ki", "কাজ_বাতিল_কি"
+    PPKWS str_from_bytes, "str_from_bytes", "lekha_bait_theke", "লেখা_বাইট_থেকে"
     PPKWS select2, "select2", "bachai2", "বাছাই২"
     PPKWS select3, "select3", "bachai3", "বাছাই৩"
     PPKWS select4, "select4", "bachai4", "বাছাই৪"

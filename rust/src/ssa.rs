@@ -230,6 +230,7 @@ const SCALAR_BUILTINS: &[&str] = &[
     "string_len",
     "string_as_str",
     "string_slice",
+    "str_from_bytes",
     "string_push",
     "string_push_str",
     "string_push_byte",
@@ -1503,7 +1504,9 @@ fn infer_types(
                         "map_new" => IrType::Named("Map".to_string()),
                         "box_new" | "pin_box_new" => IrType::Named("Box".to_string()),
                         "cell_new" => IrType::Named("Cell".to_string()),
-                        "string_new" | "string_as_str" | "string_slice" => IrType::Str,
+                        "string_new" | "string_as_str" | "string_slice" | "str_from_bytes" => {
+                            IrType::Str
+                        }
                         "string_push_str" | "string_push_byte" | "string_push_char"
                         | "string_eq_str" | "string_utf8_valid" | "str_utf8_valid" | "vec_set"
                         | "vec_get_ref" | "vec_set_ref" | "vec_pop_ref" | "map_contains"

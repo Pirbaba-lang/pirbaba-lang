@@ -1,0 +1,2 @@
+async fn f<T>(x: T) -> i64 { return 1; }
+fn main() -> i64 { return 42; }
