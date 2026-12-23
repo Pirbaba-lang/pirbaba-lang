@@ -386,11 +386,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diag> {
                         Some(d) if (d as u64) < radix => {
                             v = v * radix as u128 + d as u128;
                             if v > u64::MAX as u128 {
-                                return Err(Diag::new(
-                                    tl,
-                                    tc,
-                                    "integer literal out of range",
-                                ));
+                                return Err(Diag::new(tl, tc, "integer literal out of range"));
                             }
                             ndig += 1;
                             adv(&mut i, &mut line, &mut col);
