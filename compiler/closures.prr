@@ -1909,7 +1909,7 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   es(g, str_ptr("__cl_ready_poll:\n mov (%rdi),%rax\n mov $1,%rdx\n ret\n"));
   es(g, str_ptr("__cl_yield_poll:\n cmpq $0,(%rdi)\n jne .Lcly1\n movq $1,(%rdi)\n mov %rsi,%rdi\n call __cl_wake\n xor %eax,%eax\n xor %edx,%edx\n ret\n"));
   es(g, str_ptr(".Lcly1:\n xor %eax,%eax\n mov $1,%rdx\n ret\n"));
-  es(g, str_ptr("__cl_now_ms:\n lea __runtime_cells(%rip),%rax\n cmpq $0,4360(%rax)\n je .Lclnow1\n mov 4368(%rax),%rax\n ret\n.Lclnow1:\n push %rbx\n sub $32,%rsp\n mov $1,%rdi\n mov %rsp,%rsi\n mov $228,%rax\n syscall\n mov (%rsp),%rbx\n imul $1000,%rbx\n mov 8(%rsp),%rax\n cqo\n mov $1000000,%rcx\n idiv %rcx\n add %rbx,%rax\n add $32,%rsp\n pop %rbx\n ret\n"));
+  es(g, str_ptr("__cl_now_ms:\n lea __runtime_cells(%rip),%rax\n cmpq $0,4424(%rax)\n je .Lclnow1\n mov 4432(%rax),%rax\n ret\n.Lclnow1:\n push %rbx\n sub $32,%rsp\n mov $1,%rdi\n mov %rsp,%rsi\n mov $228,%rax\n syscall\n mov (%rsp),%rbx\n imul $1000,%rbx\n mov 8(%rsp),%rax\n cqo\n mov $1000000,%rcx\n idiv %rcx\n add %rbx,%rax\n add $32,%rsp\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_sleep_poll:\n push %rbx\n push %r12\n mov %rdi,%rbx\n mov %rsi,%r12\n cmpq $0,(%rbx)\n jne .Lclsl1\n call __cl_now_ms\n add 8(%rbx),%rax\n mov %rax,(%rbx)\n"));
   es(g, str_ptr(".Lclsl1:\n call __cl_now_ms\n cmp (%rbx),%rax\n jge .Lclsl9\n mov %r12,16(%rbx)\n cmpq $0,32(%rbx)\n jne .Lclsl8\n call __cl_lock_acq\n cmpq $0,32(%rbx)\n jne .Lclsl7\n mov __cl_timer_head(%rip),%rax\n mov %rax,24(%rbx)\n mov %rbx,__cl_timer_head(%rip)\n movq $1,32(%rbx)\n"));
   es(g, str_ptr(".Lclsl7:\n call __cl_lock_rel\n"));
@@ -1940,7 +1940,7 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   es(g, str_ptr(".Lcltw2:\n mov 24(%r15),%rax\n mov %rax,(%rbx)\n movq $0,32(%r15)\n mov %r13,24(%r15)\n mov %r15,%r13\n jmp .Lcltw1\n"));
   es(g, str_ptr(".Lcltw5:\n call __cl_lock_rel\n test %r13,%r13\n je .Lcltw6\n"));
   es(g, str_ptr(".Lcltw7:\n test %r13,%r13\n je .Lcltw9\n mov 24(%r13),%r15\n mov 16(%r13),%rdi\n call __cl_wake\n mov %r15,%r13\n jmp .Lcltw7\n"));
-  es(g, str_ptr(".Lcltw6:\n test %rbp,%rbp\n je .Lcltw8\n cmp $-1,%r14\n je .Lcltw8\n lea __runtime_cells(%rip),%rax\n cmpq $0,4360(%rax)\n je .Lcltw61\n mov %r14,4368(%rax)\n jmp .Lcltw9\n.Lcltw61:\n mov %r14,%rax\n sub %r12,%rax\n cmp $0,%rax\n jle .Lcltw9\n sub $32,%rsp\n cqo\n mov $1000,%rcx\n idiv %rcx\n mov %rax,(%rsp)\n mov %rdx,%rax\n imul $1000000,%rax\n mov %rax,8(%rsp)\n mov %rsp,%rdi\n mov $0,%rsi\n mov $35,%rax\n syscall\n add $32,%rsp\n"));
+  es(g, str_ptr(".Lcltw6:\n test %rbp,%rbp\n je .Lcltw8\n cmp $-1,%r14\n je .Lcltw8\n lea __runtime_cells(%rip),%rax\n cmpq $0,4424(%rax)\n je .Lcltw61\n mov %r14,4432(%rax)\n jmp .Lcltw9\n.Lcltw61:\n mov %r14,%rax\n sub %r12,%rax\n cmp $0,%rax\n jle .Lcltw9\n sub $32,%rsp\n cqo\n mov $1000,%rcx\n idiv %rcx\n mov %rax,(%rsp)\n mov %rdx,%rax\n imul $1000000,%rax\n mov %rax,8(%rsp)\n mov %rsp,%rdi\n mov $0,%rsi\n mov $35,%rax\n syscall\n add $32,%rsp\n"));
   es(g, str_ptr(".Lcltw9:\n mov $1,%rax\n pop %rbp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
   es(g, str_ptr(".Lcltw8:\n xor %eax,%eax\n pop %rbp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_block_task:\n push %rbx\n mov %rdi,%rbx\n"));
@@ -4536,14 +4536,72 @@ unsafe fn parse_builtin(g: i64, id: i64) -> i64 {
 // thread_spawn(worker, arg): safe form, Send/Sync checked.
 // Worker safe fn(i64|bool|&Atomic|&Mutex|&Channel) -> i64 defined
 // before use; emits call to std thread_spawn_raw(fn_addr, arg).
+// TK6: thread_spawn(f, arg) with an fn(i64)->i64 VALUE
+// (closure / fn parameter), unsafe context only: the fn type
+// does not encode capture mode, by-ref captures point at
+// locals, and drop detaches, so safe capture Send-ness cannot
+// be proven. Named-fn workers stay safe (parse_spawn_inner).
+unsafe fn parse_spawn_fn_value(g: i64, sized: i64) -> i64 {
+  if load64(g, 64) == 0 { die_kind(g, 33); }
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 25 { die_kind(g, 33); }
+  let aux: i64 = load64(g, 140);
+  if cl_sig_n(g, aux) != 1 { die_kind(g, 33); }
+  if cl_sig_p(g, aux, 0) != 1 { die_kind(g, 33); }
+  if cl_sig_ret(g, aux) != 1 { die_kind(g, 33); }
+  es(g, str_ptr(" push %rax\n push %rdx\n"));
+  expect_c(g, 44);
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 1 { die_kind(g, 9); }
+  es(g, str_ptr(" push %rax\n"));
+  if sized == 1 {
+    expect_c(g, 44);
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 1 { die_kind(g, 9); }
+    es(g, str_ptr(" push %rax\n"));
+  }
+  expect_c(g, 41);
+  let mut raw: i64 = 0 - 1;
+  let mut i: i64 = 0;
+  while i < load64(g, 21) {
+    let e2: i64 = load64(g, 20) + i * 512;
+    if sized == 0 {
+      if kw_is(g, load64(e2, 0), load64(e2, 1), str_ptr("thread_spawn_fn_raw"), str_ptr("thread_spawn_fn_raw"), str_ptr("thread_spawn_fn_raw")) == 1 { raw = i; }
+    }
+    if sized == 1 {
+      if kw_is(g, load64(e2, 0), load64(e2, 1), str_ptr("thread_spawn_fn_sized_raw"), str_ptr("thread_spawn_fn_sized_raw"), str_ptr("thread_spawn_fn_sized_raw")) == 1 { raw = i; }
+    }
+    i = i + 1;
+  }
+  if raw < 0 { die_kind(g, 9); }
+  if load64(g, 12) > 4 { es(g, str_ptr(" push %r10\n")); }
+  if load64(g, 12) > 5 { es(g, str_ptr(" push %r11\n")); }
+  if sized == 0 { es(g, str_ptr(" pop %rdx\n pop %rsi\n pop %rdi\n")); }
+  if sized == 1 { es(g, str_ptr(" pop %rcx\n pop %rdx\n pop %rsi\n pop %rdi\n")); }
+  emit_xmm_spill(g);
+  es(g, str_ptr(" call "));
+  emit_call_label(g, raw);
+  ec(g, 10);
+  emit_xmm_restore(g);
+  if load64(g, 12) > 5 { es(g, str_ptr(" pop %r11\n")); }
+  if load64(g, 12) > 4 { es(g, str_ptr(" pop %r10\n")); }
+  store64(g, 63, 1);
+  store64(g, 66, 0 - 1);
+  store64(g, 140, 0);
+  iv_expr_invalid(g);
+  iv_kill_all(g);
+  chk_invalidate(g);
+  return 0;
+}
 unsafe fn parse_spawn_inner(g: i64, sized: i64) -> i64 {
   expect_c(g, 40);
   skip(g);
   let woff: i64 = load64(g, 0);
   let wln: i64 = ident_len(g);
-  if wln == 0 { die_kind(g, 9); }
+  if wln == 0 { return parse_spawn_fn_value(g, sized); }
   let fidx: i64 = find_fn(g, woff, wln);
-  if fidx < 0 { die_kind(g, 9); }
+  if fidx < 0 { return parse_spawn_fn_value(g, sized); }
+  if find_idx(g, woff, wln) >= 0 { return parse_spawn_fn_value(g, sized); }
   let fe: i64 = load64(g, 20) + fidx * 512;
   if load64(fe, 4) != 1 { die_kind(g, 9); }
   if load64(fe, 19) != 1 { die_kind(g, 9); }

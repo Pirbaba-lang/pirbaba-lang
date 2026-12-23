@@ -70,7 +70,10 @@ fn thread_entry(ctl: i64) -> i64 {
     store64(ctl, 7, syscall(186, 0, 0, 0));
     let f: i64 = load64(ctl, 2);
     let a: i64 = load64(ctl, 3);
-    let r: i64 = call_ptr(f, a);
+    let env: i64 = load64(ctl, 9);
+    let mut r: i64 = 0;
+    if env == 0 { r = call_ptr(f, a); }
+    if env != 0 { r = call_ptr2(f, env, a); }
     store64(ctl, 4, r);
     let old: i64 = atomic_store(ctl, 1, 1);
     let w: i64 = futex_wake(ctl + 8, 1);
@@ -88,7 +91,10 @@ fn thread_entry_host(ctl: i64) -> i64 {
     store64(ctl, 7, syscall(186, 0, 0, 0));
     let f: i64 = load64(ctl, 2);
     let a: i64 = load64(ctl, 3);
-    let r: i64 = call_ptr(f, a);
+    let env: i64 = load64(ctl, 9);
+    let mut r: i64 = 0;
+    if env == 0 { r = call_ptr(f, a); }
+    if env != 0 { r = call_ptr2(f, env, a); }
     store64(ctl, 4, r);
     let old: i64 = atomic_store(ctl, 1, 1);
     let w: i64 = futex_wake(ctl + 8, 1);
@@ -144,7 +150,7 @@ fn thread_block_put(ctl: i64) -> i64 {
   if cached == 1 { return 0; }
   return munmap_ptr(ctl - 4096, 1056768);
 }
-fn thread_spawn_sized_raw(f: i64, a: i64, bytes: i64) -> i64 {
+fn thread_spawn_ctl_raw(f: i64, env: i64, a: i64, bytes: i64) -> i64 {
   let mut size: i64 = bytes;
   if size < 65536 { size = 65536; }
   if size > 67108864 { size = 67108864; }
@@ -175,6 +181,7 @@ fn thread_spawn_sized_raw(f: i64, a: i64, bytes: i64) -> i64 {
     store64(ctl, 6, size);
     store64(ctl, 7, 0);
     store64(ctl, 8, 0);
+    store64(ctl, 9, env);
     store64(ctl, 10, ctl + 80);
     store64(ctl, 11, 0);
     store64(ctl, 12, 0);
@@ -226,8 +233,20 @@ fn thread_spawn_sized_raw(f: i64, a: i64, bytes: i64) -> i64 {
     return ctl;
   }
 }
+fn thread_spawn_sized_raw(f: i64, a: i64, bytes: i64) -> i64 {
+  return thread_spawn_ctl_raw(f, 0, a, bytes);
+}
 fn thread_spawn_raw(f: i64, a: i64) -> i64 {
-  return thread_spawn_sized_raw(f, a, 1048576);
+  return thread_spawn_ctl_raw(f, 0, a, 1048576);
+}
+// TK6 fn-value worker: env is the closure environment word
+// (ctl word 9 during the run; cache-put overwrites it after
+// join). Capture Send-ness is the unsafe caller's duty.
+fn thread_spawn_fn_raw(code: i64, env: i64, a: i64) -> i64 {
+  return thread_spawn_ctl_raw(code, env, a, 1048576);
+}
+fn thread_spawn_fn_sized_raw(code: i64, env: i64, a: i64, bytes: i64) -> i64 {
+  return thread_spawn_ctl_raw(code, env, a, bytes);
 }
 // Thread-local i64 slots 0..7 (CL44): stored in this thread's
 // TLS block (words 6..13), zero at spawn/main start, never

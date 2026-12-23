@@ -1856,6 +1856,47 @@ sync_name: # rax ptr rdx len -> rax 1/0
 # thread_spawn(worker, arg): safe form, Send/Sync checked .
 # Worker: safe fn(i64|bool|&SyncStruct) -> i64, defined before use.
 # Emits call to std thread_spawn_raw(fn_addr, arg) -> ctl i64.
+do_spawn_fn_value: # TK6 fn(i64)->i64 value worker, unsafe only; frame as do_spawn, '(' consumed
+    cmpq $0,unsafe_depth(%rip); je die_tk6
+    call parse_expr
+    cmpq $23,expr_type(%rip); jne die_tk6
+    mov expr_aux(%rip),%rdi; call sig_n; cmp $1,%rax; jne die_tk6
+    mov expr_aux(%rip),%rdi; xor %rsi,%rsi; call sig_param; cmp $1,%rax; jne die_tk6
+    mov expr_aux(%rip),%rdi; call sig_ret; cmp $1,%rax; jne die_tk6
+    lea s_a_push_pair(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc
+    call parse_expr
+    cmpq $1,expr_type(%rip); jne die_thread
+    lea s_push(%rip),%rsi; call emits
+    cmpq $0,spawn_sized(%rip); je 2f
+    mov $44,%rdi; call expectc
+    call parse_expr
+    cmpq $1,expr_type(%rip); jne die_thread
+    lea s_push(%rip),%rsi; call emits
+2:  mov $41,%rdi; call expectc
+    cmpq $0,spawn_sized(%rip); jne 14f
+    lea s_raw_spawn_fn(%rip),%rax; mov $19,%rdx; jmp 15f
+14: lea s_raw_spawn_fn_sized(%rip),%rax; mov $25,%rdx
+15: call find_fn; cmp $0,%rax; jl die_thread
+    imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-48(%rbp)
+    cmpq $4,regcount(%rip); jbe 3f
+    lea s_push_r10(%rip),%rsi; call emits
+3:  cmpq $5,regcount(%rip); jbe 4f
+    lea s_push_r11(%rip),%rsi; call emits
+4:  cmpq $0,spawn_sized(%rip); jne 16f
+    lea s_tk6_pop3(%rip),%rsi; call emits; jmp 18f
+16: lea s_tk6_pop4(%rip),%rsi; call emits
+18: movq $0,spawn_sized(%rip)
+    call emit_xmm_spill; lea s_call(%rip),%rsi; call emits
+    mov -48(%rbp),%rax; mov (%rax),%rax; mov -48(%rbp),%rcx; mov 8(%rcx),%rdx; call emitfnlabel
+    lea s_nl(%rip),%rsi; call emits; call emit_xmm_restore
+    cmpq $5,regcount(%rip); jbe 5f
+    lea s_pop_r11(%rip),%rsi; call emits
+5:  cmpq $4,regcount(%rip); jbe 6f
+    lea s_pop_r10(%rip),%rsi; call emits
+6:  call rng_kill_all; call chk_invalidate; call clear_const
+    movq $1,expr_type(%rip); movq $0,expr_aux(%rip)
+    pop %rbx; leave; call fdest_pop_restore; add $16,%rsp; ret
 do_spawn_sized: # name ptr/len on stack
     movq $1,spawn_sized(%rip); jmp do_spawn
 do_spawn: # name ptr/len on stack
@@ -1863,8 +1904,10 @@ do_spawn: # name ptr/len on stack
     push %rbp; mov %rsp,%rbp; sub $64,%rsp; push %rbx
     mov 16(%rbp),%rax; mov 8(%rbp),%rdx; add %rdx,pos(%rip)
     mov $40,%rdi; call expectc
-    call peekident; test %rdx,%rdx; jz die_thread
-    mov %rax,-8(%rbp); mov %rdx,-16(%rbp); add %rdx,pos(%rip)
+    call peekident; test %rdx,%rdx; jz do_spawn_fn_value
+    mov %rax,-8(%rbp); mov %rdx,-16(%rbp)
+    call findvaridx; cmp $0,%rax; jge do_spawn_fn_value
+    mov -8(%rbp),%rax; mov -16(%rbp),%rdx; add %rdx,pos(%rip)
     call find_fn; cmp $0,%rax; jl die_thread
     imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-24(%rbp)
     cmpq $1,24(%rax); jne die_thread
