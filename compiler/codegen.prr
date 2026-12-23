@@ -5618,12 +5618,18 @@ unsafe fn parse_expr_inner(g: i64, minp: i64) -> i64 {
             let sr: i64 = falloc_scratch(g);
             if sr >= 0 {
               let savedest: i64 = load64(g, 366);
+              // RT5: LHS (compare lhsreg / arith dest) may sit in a
+              // caller-saved scratch xmm; spill it across the RHS.
+              let mut spillreg: i64 = lhsreg;
+              if prec != 1 { spillreg = fdest_reg(g); }
+              emit_fspill_lhs(g, spillreg);
               store64(g, 366, sr + 1);
               store64(g, 367, 0);
               parse_expr(g, prec + 1);
               if load64(g, 63) != 30 { die_kind(g, 1); }
               fdest_finish_rax(g);
               store64(g, 366, savedest);
+              emit_frestore_lhs(g, spillreg);
               if prec == 1 {
                 emit_fcmp_setcc(g, c, oplen, lhsreg, sr);
                 iv_expr_invalid(g);
@@ -6623,12 +6629,14 @@ unsafe fn parse_cond_expr(g: i64, id: i64, iswhile: i64) -> i64 {
       if drr < 0 {
         rhsowned2 = falloc_scratch(g);
         rhsreg2 = rhsowned2;
+        emit_fspill_lhs(g, lhsreg);
         store64(g, 366, rhsreg2 + 1);
         store64(g, 367, 0);
         store64(g, 1, endpos);
         parse_expr(g, 0 - 2);
         if load64(g, 63) != ltype { die_kind(g, 1); }
         fdest_finish_rax(g);
+        emit_frestore_lhs(g, lhsreg);
         store64(g, 366, 0);
         store64(g, 367, 0);
         store64(g, 1, srclen);

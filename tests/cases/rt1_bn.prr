@@ -1,0 +1,31 @@
+// RT1 (bn): পরে সংজ্ঞায়িত বাস্তবায়নের পদ্ধতি আগের ফ্রি কাজ ও
+// অন্য বাস্তবায়ন থেকে ডাকা যায়; হোইস্ট লাগবে না।
+কাঠামো Block { st: সংখ্যা }
+কাঠামো Frame { n: সংখ্যা }
+কাজ make_block() -> Block { ফেরত Block { st: 7 }; }
+কাজ bordered() -> সংখ্যা {
+  ধরো blk: Block = make_block();
+  ধরো z: সংখ্যা = blk.borders(15);
+  ফেরত z;
+}
+কাজ frame_draw() -> সংখ্যা {
+  ধরো f: Frame = Frame { n: 1 };
+  ফেরত f.draw_block();
+}
+কাজ মূল() -> সংখ্যা {
+  যদি bordered() != 22 { ফেরত 1; }
+  যদি frame_draw() != 22 { ফেরত 2; }
+  ধরো blk: Block = make_block();
+  যদি blk.render() != 22 { ফেরত 3; }
+  ফেরত 42;
+}
+বাস্তবায়ন Frame {
+  কাজ draw_block(&আমি) -> সংখ্যা {
+    ধরো blk: Block = make_block();
+    ফেরত blk.render() + আমি.n - 1;
+  }
+}
+বাস্তবায়ন Block {
+  কাজ render(&আমি) -> সংখ্যা { ফেরত আমি.borders(15); }
+  কাজ borders(&আমি, bits: সংখ্যা) -> সংখ্যা { ফেরত আমি.st + bits; }
+}

@@ -503,6 +503,274 @@ pub fn unicode_utf8_len(cp: i64) -> i64 {
     }
 }
 
+
+/// RT2 display width of one codepoint (std/unicode.prr
+/// `char_width` semantics): Wide/Fullwidth 2, marks/format/
+/// controls/invalid 0, else 1.
+pub fn char_width(cp: i64) -> i64 {
+    if !unicode_valid(cp) || cp < 32 || (127..160).contains(&cp) {
+        return 0;
+    }
+    if (8203..=8207).contains(&cp)
+        || (8234..=8238).contains(&cp)
+        || (8288..=8292).contains(&cp)
+        || (8294..=8297).contains(&cp)
+        || cp == 65279
+        || (65024..=65039).contains(&cp)
+        || (917760..=917999).contains(&cp)
+        || (4448..=4607).contains(&cp)
+        || unicode_is_mark(cp)
+    {
+        return 0;
+    }
+    if in_ranges(unicode_data::WIDE, cp) {
+        return 2;
+    }
+    1
+}
+
+fn is_extend(cp: i64) -> bool {
+    unicode_is_mark(cp)
+        || cp == 8204
+        || cp == 8205
+        || (65024..=65039).contains(&cp)
+        || (917760..=917999).contains(&cp)
+        || (917536..=917631).contains(&cp)
+        || (127995..=127999).contains(&cp)
+        || (4448..=4607).contains(&cp)
+}
+
+fn is_virama(cp: i64) -> bool {
+    matches!(
+        cp,
+        2509 | 2381 | 2765 | 3021 | 3149 | 3405 | 3530 | 6097 | 6099 | 6981 | 43403 | 43456
+    )
+}
+
+fn is_ri(cp: i64) -> bool {
+    (127462..=127487).contains(&cp)
+}
+
+/// RT2 grapheme cluster end offset (UAX #29 subset, same rules
+/// as std/unicode.prr `grapheme_next`); -1 at end/invalid start.
+pub fn grapheme_next(bytes: &[u8], start: i64) -> i64 {
+    if start < 0 || start as usize >= bytes.len() {
+        return -1;
+    }
+    let start = start as usize;
+    let (cp0, adv0) = utf8_decode_at(bytes, start);
+    let mut i = start + adv0;
+    if cp0 == 13 {
+        if i < bytes.len() {
+            let (cp1, adv1) = utf8_decode_at(bytes, i);
+            if cp1 == 10 {
+                return (i + adv1) as i64;
+            }
+        }
+        return i as i64;
+    }
+    if is_ri(cp0) {
+        if i < bytes.len() {
+            let (cp1, adv1) = utf8_decode_at(bytes, i);
+            if is_ri(cp1) {
+                i += adv1;
+            }
+        }
+        return i as i64;
+    }
+    let mut prev = cp0;
+    while i < bytes.len() {
+        let (cp, adv) = utf8_decode_at(bytes, i);
+        let join = is_extend(cp)
+            || prev == 8205
+            || (is_virama(prev) && unicode_is_alpha(cp));
+        if !join {
+            break;
+        }
+        i += adv;
+        prev = cp;
+    }
+    i as i64
+}
+
+pub fn grapheme_count(bytes: &[u8]) -> i64 {
+    let mut count = 0;
+    let mut i = 0i64;
+    while (i as usize) < bytes.len() {
+        let nxt = grapheme_next(bytes, i);
+        if nxt <= i {
+            break;
+        }
+        count += 1;
+        i = nxt;
+    }
+    count
+}
+
+pub fn grapheme_width(bytes: &[u8], start: i64) -> i64 {
+    let end = grapheme_next(bytes, start);
+    if end < 0 {
+        return 0;
+    }
+    let mut w = 0;
+    let mut has_zwj = false;
+    let mut has_emoji = false;
+    let mut i = start as usize;
+    while i < end as usize {
+        let (cp, adv) = utf8_decode_at(bytes, i);
+        w = w.max(char_width(cp));
+        if cp == 8205 {
+            has_zwj = true;
+        }
+        if cp >= 127744 {
+            has_emoji = true;
+        }
+        if is_ri(cp) {
+            w = 2;
+        }
+        i += adv;
+    }
+    if has_zwj && has_emoji {
+        return 2;
+    }
+    w
+}
+
+pub fn str_width(bytes: &[u8]) -> i64 {
+    let mut total = 0;
+    let mut i = 0i64;
+    while (i as usize) < bytes.len() {
+        total += grapheme_width(bytes, i);
+        let nxt = grapheme_next(bytes, i);
+        if nxt <= i {
+            break;
+        }
+        i = nxt;
+    }
+    total
+}
+
+/// RT3 key reader for the interpreters: stdin only, blocking.
+/// Same codes as std/env.prr `terminal_read_key`. A bare Escape
+/// blocks waiting for the next byte (no poll without unsafe;
+/// the compiled std reader times out after 25ms instead).
+pub fn read_key_stdin() -> i64 {
+    use std::io::Read;
+    let mut stdin = std::io::stdin().lock();
+    let read1 = |stdin: &mut std::io::StdinLock<'_>| -> Option<u8> {
+        let mut b = [0u8; 1];
+        match stdin.read(&mut b) {
+            Ok(1) => Some(b[0]),
+            _ => None,
+        }
+    };
+    let b = match read1(&mut stdin) {
+        Some(b) => b as i64,
+        None => return -2,
+    };
+    if b < 128 {
+        if b != 27 {
+            return b;
+        }
+        let b2 = match read1(&mut stdin) {
+            Some(b) => b as i64,
+            None => return 27,
+        };
+        if b2 == 91 {
+            let mut param: i64 = 0;
+            loop {
+                let c = match read1(&mut stdin) {
+                    Some(c) => c as i64,
+                    None => return 27,
+                };
+                if (48..=57).contains(&c) {
+                    param = param * 10 + c - 48;
+                }
+                if (64..=126).contains(&c) {
+                    return match c {
+                        65 => 1000001,
+                        66 => 1000002,
+                        67 => 1000003,
+                        68 => 1000004,
+                        72 => 1000005,
+                        70 => 1000006,
+                        90 => 1000011,
+                        126 => match param {
+                            2 => 1000009,
+                            3 => 1000010,
+                            5 => 1000007,
+                            6 => 1000008,
+                            7 => 1000005,
+                            8 => 1000006,
+                            11 => 1000101,
+                            12 => 1000102,
+                            13 => 1000103,
+                            14 => 1000104,
+                            15 => 1000105,
+                            17 => 1000106,
+                            18 => 1000107,
+                            19 => 1000108,
+                            20 => 1000109,
+                            21 => 1000110,
+                            23 => 1000111,
+                            24 => 1000112,
+                            _ => 27,
+                        },
+                        _ => 27,
+                    };
+                }
+            }
+        }
+        if b2 == 79 {
+            let b3 = match read1(&mut stdin) {
+                Some(c) => c as i64,
+                None => return 27,
+            };
+            return match b3 {
+                80 => 1000101,
+                81 => 1000102,
+                82 => 1000103,
+                83 => 1000104,
+                65 => 1000001,
+                66 => 1000002,
+                67 => 1000003,
+                68 => 1000004,
+                72 => 1000005,
+                70 => 1000006,
+                _ => 27,
+            };
+        }
+        if b2 < 128 {
+            return 2000000 + b2;
+        }
+        return 2000000 + read_utf8_rest(&mut stdin, b2);
+    }
+    read_utf8_rest(&mut stdin, b)
+}
+
+fn read_utf8_rest(stdin: &mut std::io::StdinLock<'_>, b0: i64) -> i64 {
+    use std::io::Read;
+    let (need, mut cp) = if b0 >= 240 {
+        (3, b0 % 8)
+    } else if b0 >= 224 {
+        (2, b0 % 16)
+    } else if b0 >= 192 {
+        (1, b0 % 32)
+    } else {
+        return 65533;
+    };
+    for _ in 0..need {
+        let mut b = [0u8; 1];
+        match stdin.read(&mut b) {
+            Ok(1) if (128..192).contains(&(b[0] as i64)) => {
+                cp = cp * 64 + (b[0] as i64) % 64;
+            }
+            _ => return 65533,
+        }
+    }
+    cp
+}
+
 /// Decode one UTF-8 codepoint at `i`; invalid byte = U+FFFD,
 /// advance 1 (string.prr `utf8_decode_at` semantics).
 pub fn utf8_decode_at(bytes: &[u8], i: usize) -> (i64, usize) {

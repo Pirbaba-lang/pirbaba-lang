@@ -1,0 +1,31 @@
+// RT1 (banglish): pore define kora bastobayon method age thekei
+// free kaj o onno bastobayon theke daka jay; hoist lagbe na.
+kathamo Block { st: songkhya }
+kathamo Frame { n: songkhya }
+kaj make_block() -> Block { ferot Block { st: 7 }; }
+kaj bordered() -> songkhya {
+  dhoro blk: Block = make_block();
+  dhoro z: songkhya = blk.borders(15);
+  ferot z;
+}
+kaj frame_draw() -> songkhya {
+  dhoro f: Frame = Frame { n: 1 };
+  ferot f.draw_block();
+}
+kaj mul() -> songkhya {
+  jodi bordered() != 22 { ferot 1; }
+  jodi frame_draw() != 22 { ferot 2; }
+  dhoro blk: Block = make_block();
+  jodi blk.render() != 22 { ferot 3; }
+  ferot 42;
+}
+bastobayon Frame {
+  kaj draw_block(&ami) -> songkhya {
+    dhoro blk: Block = make_block();
+    ferot blk.render() + ami.n - 1;
+  }
+}
+bastobayon Block {
+  kaj render(&ami) -> songkhya { ferot ami.borders(15); }
+  kaj borders(&ami, bits: songkhya) -> songkhya { ferot ami.st + bits; }
+}

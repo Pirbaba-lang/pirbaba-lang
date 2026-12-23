@@ -1,0 +1,11 @@
+// RT4: nine &str params = 18 argument words, over the 12 cap.
+// The diagnostic must name this fn's real line (10), not the
+// generated decl header (segment start, huge column).
+//
+//
+//
+//
+//
+//
+fn set_glyphs(a: &str, b: &str, c: &str, d: &str, e: &str, f: &str, g: &str, h: &str, i: &str) -> i64 { return 1; }
+fn main() -> i64 { return 42; }

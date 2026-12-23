@@ -3612,6 +3612,27 @@ impl<'a> Interp<'a> {
                 let _ = fd;
                 Ok(Value::Int(0))
             }
+            "terminal_raw_enter" | "terminal_raw_restore" => {
+                // No tcsetattr without unsafe (0-unsafe rule);
+                // compiled std does the real ioctl. False here
+                // matches the non-terminal contract.
+                let _fd = self.eval(&args[0])?.as_int();
+                Ok(Value::Bool(false))
+            }
+            "terminal_read_key" => {
+                let fd = self.eval(&args[0])?.as_int();
+                if fd != 0 {
+                    Ok(Value::Int(-2))
+                } else {
+                    Ok(Value::Int(crate::stdrt::read_key_stdin()))
+                }
+            }
+            "terminal_read_key_timeout" => {
+                // No poll without unsafe; report timeout.
+                let _fd = self.eval(&args[0])?.as_int();
+                let _ms = self.eval(&args[1])?.as_int();
+                Ok(Value::Int(-1))
+            }
             // ---- file (real filesystem) ----
             "file_write" => {
                 let path = bytes_of(&self.eval(&args[0])?);
@@ -3695,6 +3716,27 @@ impl<'a> Interp<'a> {
                 let out = crate::stdrt::case_convert(&src, canon.ends_with("uppercase"));
                 *dst.borrow_mut() = Value::Str(out);
                 Ok(Value::Bool(true))
+            }
+            "char_width" => {
+                let cp = self.eval(&args[0])?.as_int();
+                Ok(Value::Int(crate::stdrt::char_width(cp)))
+            }
+            "grapheme_count" | "str_width" => {
+                let src = bytes_of(&self.eval(&args[0])?);
+                Ok(Value::Int(if canon == "grapheme_count" {
+                    crate::stdrt::grapheme_count(&src)
+                } else {
+                    crate::stdrt::str_width(&src)
+                }))
+            }
+            "grapheme_next" | "grapheme_width" => {
+                let src = bytes_of(&self.eval(&args[0])?);
+                let start = self.eval(&args[1])?.as_int();
+                Ok(Value::Int(if canon == "grapheme_next" {
+                    crate::stdrt::grapheme_next(&src, start)
+                } else {
+                    crate::stdrt::grapheme_width(&src, start)
+                }))
             }
             // ---- raw memory / allocator / atomics ----
             "runtime_cell" => {
@@ -5291,6 +5333,38 @@ mod tests {
     fn run_src(src: &str) -> RunResult {
         let prog = parse_source(src).expect("parse");
         run(&prog)
+    }
+
+    #[test]
+    fn rt5_f64_cast_times_call() {
+        // RT5: inline cast::<f64>(span) * ratio() must keep the
+        // LHS (assembly compilers lost it to a caller-saved xmm;
+        // the Rust compiler must agree on the value).
+        let src = "fn ratio_of(st: i64) -> f64 { if st == 1 { return 0.5; } return 1.0; }
+                   fn floor_i(x: f64) -> i64 { return cast::<i64>(x); }
+                   fn main() -> i64 { let span_w: i64 = 9; let st: i64 = 1;
+                     let filled: i64 = floor_i(cast::<f64>(span_w) * ratio_of(st));
+                     if filled != 4 { return 1; }
+                     let f: f64 = cast::<f64>(span_w) * ratio_of(st);
+                     if f != 4.5 { return 2; }
+                     return 42; }";
+        let result = run_src(src);
+        assert_eq!(result.exit_code, 42, "trap: {:?}", result.trap);
+    }
+
+    #[test]
+    fn rt2_width_grapheme_rt3_terminal() {
+        let src = "use std; fn main() -> i64 {
+          if char_width(20013) != 2 { return 1; }
+          if char_width(769) != 0 { return 2; }
+          if str_width(\"a\u{4e2d}b\") != 4 { return 3; }
+          if grapheme_count(\"hello\") != 5 { return 4; }
+          if terminal_raw_enter(9999) { return 5; }
+          if terminal_raw_restore(9999) { return 6; }
+          if terminal_read_key_timeout(0, 0) != 0 - 1 { return 7; }
+          return 42; }";
+        let result = run_src(src);
+        assert_eq!(result.exit_code, 42, "trap: {:?}", result.trap);
     }
 
     #[test]

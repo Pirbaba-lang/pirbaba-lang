@@ -254,6 +254,8 @@ decl unsafe fn fdest_pop_restore(g: i64) -> i64;
 decl unsafe fn fdest_begin_scratch(g: i64) -> i64;
 decl unsafe fn fdest_end_scratch(g: i64, r: i64) -> i64;
 decl unsafe fn fdest_finish_rax(g: i64) -> i64;
+decl unsafe fn emit_fspill_lhs(g: i64, r: i64) -> i64;
+decl unsafe fn emit_frestore_lhs(g: i64, r: i64) -> i64;
 decl unsafe fn fdest_to_rax(g: i64) -> i64;
 decl unsafe fn emit_xmm_spill(g: i64) -> i64;
 decl unsafe fn emit_xmm_restore(g: i64) -> i64;
@@ -362,6 +364,27 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
     }
     i = i + 1;
   }
+  // RT4: a position inside a generated forward decl maps to the
+  // fn's real line:col (decl-map table, preprocess st+3786752).
+  let mut declmapped: i64 = 0;
+  if pfid >= 0 {
+    let st: i64 = load64(g, 407);
+    if st != 0 {
+      let tab: i64 = st + 3786752;
+      let mut di: i64 = 0;
+      while di < load64(st, 84) {
+        if pos >= load64(tab, di * 4) {
+          if pos < load64(tab, di * 4 + 1) {
+            line = load64(tab, di * 4 + 2);
+            col = load64(tab, di * 4 + 3);
+            declmapped = 1;
+            di = load64(st, 84);
+          }
+        }
+        di = di + 1;
+      }
+    }
+  }
   wr2(g, str_ptr("error at "));
   if pfid >= 0 {
     if load64(g, 279) != 0 {
@@ -377,7 +400,10 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   wr2num(g, line);
   wr2(g, str_ptr(":"));
   wr2num(g, col);
-  // source snippet + caret (preprocessed text of the original line)
+  // source snippet + caret (preprocessed text of the original line);
+  // suppressed for decl-mapped positions (the decl header line is
+  // generated text, not the original source line)
+  if declmapped == 0 {
   if pfid >= 0 {
     if pos < load64(g, 1) {
       let mut ls: i64 = pos;
@@ -413,6 +439,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
         }
       }
     }
+  }
   }
   wr2(g, str_ptr("\nEN: "));
   if kind == 0 { wr2(g, str_ptr("syntax error")); }

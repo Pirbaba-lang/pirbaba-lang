@@ -1,0 +1,37 @@
+// RT3 (en): std terminal raw mode + key reader. Raw enter /
+// restore are false on a non-terminal; the key reader parses
+// CSI/SS3/Alt/control sequences from any fd (a pipe here).
+use std;
+fn main() -> i64 {
+  if terminal_raw_enter(9999) { return 1; }
+  if terminal_raw_restore(9999) { return 2; }
+  unsafe {
+    let fds: i64 = std_alloc(8);
+    if syscall(22, fds, 0, 0) != 0 { return 3; }
+    let rfd: i64 = load8(fds, 0) + load8(fds, 1) * 256;
+    let wfd: i64 = load8(fds, 4) + load8(fds, 5) * 256;
+    if terminal_raw_enter(rfd) { return 4; }
+    let msg: &str = "a\x1b[A\x1b[B\x1b[C\x1b[D\x1b[H\x1b[F\x1b[5~\x1b[6~\x1b[3~\x1b[Z\x1bOP\x1bx\r\x7f\x09";
+    let w: i64 = syscall(1, wfd, str_ptr(msg), msg.len());
+    if terminal_read_key(rfd) != 97 { return 5; }
+    if terminal_read_key(rfd) != 1000001 { return 6; }
+    if terminal_read_key(rfd) != 1000002 { return 7; }
+    if terminal_read_key(rfd) != 1000003 { return 8; }
+    if terminal_read_key(rfd) != 1000004 { return 9; }
+    if terminal_read_key(rfd) != 1000005 { return 10; }
+    if terminal_read_key(rfd) != 1000006 { return 11; }
+    if terminal_read_key(rfd) != 1000007 { return 12; }
+    if terminal_read_key(rfd) != 1000008 { return 13; }
+    if terminal_read_key(rfd) != 1000010 { return 14; }
+    if terminal_read_key(rfd) != 1000011 { return 15; }
+    if terminal_read_key(rfd) != 1000101 { return 16; }
+    if terminal_read_key(rfd) != 2000120 { return 17; }
+    if terminal_read_key(rfd) != 13 { return 18; }
+    if terminal_read_key(rfd) != 127 { return 19; }
+    if terminal_read_key(rfd) != 9 { return 20; }
+    if terminal_read_key_timeout(rfd, 10) != 0 - 1 { return 21; }
+    let c: i64 = syscall(3, wfd, 0, 0);
+    if terminal_read_key_timeout(rfd, 100) != 0 - 2 { return 22; }
+  }
+  return 42;
+}

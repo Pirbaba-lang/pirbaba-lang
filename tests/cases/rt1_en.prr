@@ -1,0 +1,33 @@
+// RT1 (en): later-defined impl method callable from an earlier
+// free fn and from an earlier impl (pirbaba-ratatui Block/Frame
+// shapes; SY2 recurrence). Method resolution is order-independent
+// within a file; impl blocks need not be hoisted.
+struct Block { st: i64 }
+struct Frame { n: i64 }
+fn make_block() -> Block { return Block { st: 7 }; }
+fn bordered() -> i64 {
+  let blk: Block = make_block();
+  let z: i64 = blk.borders(15);
+  return z;
+}
+fn frame_draw() -> i64 {
+  let f: Frame = Frame { n: 1 };
+  return f.draw_block();
+}
+fn main() -> i64 {
+  if bordered() != 22 { return 1; }
+  if frame_draw() != 22 { return 2; }
+  let blk: Block = make_block();
+  if blk.render() != 22 { return 3; }
+  return 42;
+}
+impl Frame {
+  fn draw_block(&self) -> i64 {
+    let blk: Block = make_block();
+    return blk.render() + self.n - 1;
+  }
+}
+impl Block {
+  fn render(&self) -> i64 { return self.borders(15); }
+  fn borders(&self, bits: i64) -> i64 { return self.st + bits; }
+}
