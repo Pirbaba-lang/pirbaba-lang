@@ -119,6 +119,7 @@ decl unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn emit_generic_instances(g: i64) -> i64;
 decl unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64;
 decl unsafe fn origin_at(g: i64, pos: i64) -> i64;
+decl unsafe fn pkg_of_file(g: i64, fid: i64) -> i64;
 decl unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64;
 decl unsafe fn parse_trait(g: i64) -> i64;
 decl unsafe fn parse_impl(g: i64) -> i64;
@@ -442,6 +443,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 24 { wr2(g, str_ptr("too many fields/variants: at most 32 per struct/enum")); }
   if kind == 26 { wr2(g, str_ptr("too many impls/methods: at most 512 impl blocks and 4096 impl methods including std; split the program or reduce generated impls")); }
   if kind == 25 { wr2(g, str_ptr("array too large: at most 8192 elements in an array type, literal or const-generic argument; split the table or load it from a file")); }
+  if kind == 27 { wr2(g, str_ptr("package-private field: only the defining package may access it")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -470,6 +472,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 24 { wr2(g, str_ptr("অনেক বেশি ফিল্ড/ভ্যারিয়ান্ট: প্রতি কাঠামো/এনামে সর্বোচ্চ ৩২টি")); }
   if kind == 26 { wr2(g, str_ptr("অনেক বেশি ইমপ্ল/পদ্ধতি: std-সহ সর্বোচ্চ ৫১২টি ইমপ্ল ব্লক ও ৪০৯৬টি ইমপ্ল পদ্ধতি; প্রোগ্রাম ভাগ করুন বা তৈরি ইমপ্ল কমান")); }
   if kind == 25 { wr2(g, str_ptr("অ্যারে খুব বড়: অ্যারে টাইপ, লিটারাল বা ধ্রুব-জেনেরিক যুক্তিতে সর্বোচ্চ ৮১৯২টি উপাদান; টেবিল ভাগ করুন বা ফাইল থেকে পড়ুন")); }
+  if kind == 27 { wr2(g, str_ptr("প্যাকেজ_গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া প্যাকেজই এটি ব্যবহার করতে পারে")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -498,6 +501,7 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 24 { wr2(g, str_ptr("onek beshi field/variant: proti kathamo/enum-e sorbochcho 32-ti")); }
   if kind == 26 { wr2(g, str_ptr("onek beshi impl/method: std-shoho sorbochcho 512-ti impl block o 4096-ti impl method; program bhag korun ba toiri impl koman")); }
   if kind == 25 { wr2(g, str_ptr("array khub boro: array type, literal ba const-generic juktite sorbochcho 8192-ti upadan; table bhag korun ba file theke porun")); }
+  if kind == 27 { wr2(g, str_ptr("package_gopon field: shudhu songya deoya package-i eti bebohar korte pare")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;

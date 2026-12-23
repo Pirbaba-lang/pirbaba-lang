@@ -332,6 +332,7 @@ unsafe fn pp_is_any_kw(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro"), str_ptr("makro"), str_ptr("ম্যাক্রো")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("cfg"), str_ptr("shorto"), str_ptr("শর্ত")) == 1 { return 1; }
@@ -2493,6 +2494,11 @@ unsafe fn pp_derive_struct(g: i64, buf: i64, s: i64, end: i64) -> i64 {
             fs = j;
             fe = pp_ident_end(buf, fend, fs);
           }
+          if pp_kw3(buf, fs, fe - fs, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 {
+            j = pp_skip_ws(buf, fend, fe);
+            fs = j;
+            fe = pp_ident_end(buf, fend, fs);
+          }
           if fe == fs { pp_die(g, 19); }
           j = pp_skip_ws(buf, fend, fe);
           if j >= fend { pp_die(g, 19); }
@@ -3221,6 +3227,7 @@ unsafe fn pp_is_reserved(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")) == 1 { return 1; }
@@ -3610,6 +3617,7 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
               }
               if pp_kw3(buf, sj, se - sj, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { pp_reserved_die(g, buf, i, len); }
               if pp_kw3(buf, sj, se - sj, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { pp_reserved_die(g, buf, i, len); }
+              if pp_kw3(buf, sj, se - sj, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { pp_reserved_die(g, buf, i, len); }
             }
           }
         }
@@ -3652,6 +3660,7 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
         }
       }
       if pp_kw3(buf, n1, n2 - n1, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { pp_die(g, 18); }
+      if pp_kw3(buf, n1, n2 - n1, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { pp_die(g, 18); }
     }
     if ok == 0 { pp_die(g, 18); }
     if brace == 0 { store64(st, 19, 1); }
@@ -3685,6 +3694,11 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
       }
       pp_die(g, 18);
     }
+  }
+  // CL53 priv_pkg is a field form only (field priv_pkg falls
+  // through verbatim); an item prefix is a visibility error.
+  if pp_kw3(buf, i, len, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 {
+    if brace == 0 { pp_die(g, 18); }
   }
   // CL1 type alias item (top level only; trait/impl associated
   // types are brace > 0 and pass through verbatim)

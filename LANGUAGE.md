@@ -50,6 +50,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | f64 | doshomik64 | দশমিক৬৪ | | | | |
 | bool | bul | বুল | | use | byabohar | ব্যবহার |
 | priv | gopon | গোপন | | type | prokar | প্রকার |
+| priv_pkg | package_gopon | প্যাকেজ_গোপন | | | | |
 | const | sthir | স্থির | | | | |
 | str | lekha | লেখা | | inline | shorashori | সরাসরি |
 | Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
@@ -84,7 +85,7 @@ parameter, field, function or type name is a located trilingual
 compile error naming the word (`let let: i64 = 1;` never compiles).
 Hard-reserved includes `let`/`dhoro`/`ধরো`, `return`/`ferot`/`ফেরত`,
 `if`/`else`/`while`/`match`/`struct`/`impl`/`for`/`unsafe`/`const`/
-`static`/`pub`/`priv`/`async`/`break`/`continue`/`true`/`false`,
+`static`/`pub`/`priv`/`priv_pkg`/`async`/`break`/`continue`/`true`/`false`,
 the scalar type names (`i64`/`bool`/`f64`/`f32`/`char` and spellings),
 `Option`/`Result`/`Future`/`Task`, `Self`/`self`, `len`/`doirgho`/
 `দৈর্ঘ্য` as a field name, and the async/panic builtins
@@ -325,10 +326,34 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  and compound `out += 1` is not supported.
  A field marked `priv`/`gopon`/`গোপন` may be accessed (literal,
  read, write, borrow) only from the file that defines the struct;
- other files get a trilingual compile error. Inline/generic/
- closure/trait-default bodies keep their defining file's origin,
- so std inline accessors work from user code. File granularity,
- not module-tree privacy; no friend/`pub(crate)` form yet.
+ other files get a trilingual compile error. A field marked
+ `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন` (CL53) may be accessed
+ from any file in the defining **package**, and from no other
+ package; a consumer access is a trilingual compile error
+ ("package-private field: only the defining package may access
+ it"). This is the `pub(crate)`-style form for multi-module
+ libraries whose own modules must read a handle field that
+ consumers must not forge. Package identity follows the module
+ splice resolution that brought each file in: the entry file and
+ every file reached from it by local (sibling/nested) resolution
+ are one package; every file reached through a std search path is
+ the std package; every `vendor/<name>/` dependency is that named
+ package, and files spliced locally from inside a package inherit
+ it (including a prebuilt `vendor/<name>/prebuilt/iface.prr`).
+ So a library imported through `vendor/` keeps its
+ `priv_pkg` fields sealed from the consumer while its own modules
+ share them, and std `priv_pkg` fields are sealed from user code.
+ Inline/generic/closure/trait-default bodies keep their defining
+ file's origin (hence its package), so library/std inline
+ accessors work from consumer code. `priv_pkg` is a field form
+ only: `priv_pkg fn/struct/...` and `pub priv_pkg` are visibility
+ errors, as is a `priv_pkg` enum variant. Limits: identity is
+ splice-resolution based, not manifest based — files spliced by
+ local path count as the importer's package even if they live in
+ another project's tree, two vendor copies with the same package
+ name share one identity, and the entry file is always its own
+ package root. The stage1 target-subset backend does not check
+ field privacy (neither `priv` nor `priv_pkg`).
  Struct return by value (any size, sret pointer in `%r10`, unified
  both compilers; `main` may not return a struct; fallthrough
  zero-fills; internal ABI, not C ABI); composite parameters are
@@ -1232,7 +1257,8 @@ diagnostics are trilingual 1:1:1 (§1 table).
  `priv const fn`, derive structs) makes the item file-private:
  other files get unknown-name. `priv main`, `pub priv`, and
  misplaced `pub`/`priv` are compile errors. Field `priv` keeps
- its meaning.
+ its meaning; field `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন`
+ is package-private (§4) and has no item form.
 - **Const items**: `const NAME: i64|bool = expr;` (type optional)
  is evaluated at compile time and substituted as a literal after
  its definition. **Const fn**: `const fn f(params) -> i64|bool`

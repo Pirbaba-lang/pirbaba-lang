@@ -1081,7 +1081,15 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         structs: prog
             .structs
             .iter()
-            .map(|st| (st.name.clone(), st.fields.clone()))
+            .map(|st| {
+                (
+                    st.name.clone(),
+                    st.fields
+                        .iter()
+                        .map(|(n, t, _)| (n.clone(), t.clone()))
+                        .collect(),
+                )
+            })
             .collect(),
         enums: prog
             .enums
@@ -1169,7 +1177,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
                     s.name.clone(),
                     s.fields
                         .iter()
-                        .map(|(n, t)| (n.clone(), IrType::from_ast(t)))
+                        .map(|(n, t, _)| (n.clone(), IrType::from_ast(t)))
                         .collect(),
                 )
             })

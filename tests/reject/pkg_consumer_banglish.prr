@@ -1,0 +1,7 @@
+// CL53: consumer literal-forge of a package-private field
+// must reject (Banglish entry).
+byabohar pkghandle;
+kaj mul() -> songkhya {
+  dhoro v: PkgHandle = PkgHandle { st: 42, open: 0 };
+  ferot v.open;
+}

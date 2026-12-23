@@ -66,12 +66,12 @@ record fields, not separate allocations.
 
 ## Literal slots
 
-452 distinct literal slots are in use, in these ranges (owners are
+455 distinct literal slots are in use, in these ranges (owners are
 the module header comments; the check snapshots this exact set):
 
 ```
 0-114 115-118 120-145 150-203 209-210 220-222 242-258 260-261
-272-280 296-297 300-419 424-511 513-519 600 700 703
+272-283 296-297 300-419 424-511 513-519 600 700 703
 ```
 
 Rough bands by referencing modules (scan of `compiler/*.prr`):
@@ -83,7 +83,7 @@ Rough bands by referencing modules (scan of `compiler/*.prr`):
 | `g150..g203` | assembler, closures, codegen, decls, ffi, main, ownership, tooling, traits, types, types_ext |
 | `g209..g222` | assembler (operand-record fields) |
 | `g242..g261` | assembler, main (assembler/linker tables) |
-| `g272..g280` | assembler, decls, main, modules, preprocess |
+| `g272..g283` | assembler, decls, main, modules, preprocess |
 | `g296..g419` | borrow, closures, codegen, ffi, main, modules, optimize, ownership, preprocess, traits, types, types_ext |
 | `g424..g481` | assembler, borrow, closures, codegen, decls, main, ownership, traits, types_ext (`g481` = SY2 decl-mode flag) |
 | `g482..g511` | borrow, closures, codegen, decls, ffi, main, modules, optimize, preprocess, traits, types |
@@ -100,7 +100,7 @@ whose lifetimes do not overlap. The registry records that a slot is
 Accounting for indexed/operand extents, not just literal gaps:
 
 - Below `g512` (safe at any phase): `g119`,
-  `g146..g149`, `g232..g241`, `g259`, `g281..g295`, `g298..g299`,
+  `g146..g149`, `g232..g241`, `g259`, `g284..g295`, `g298..g299`,
   `g420..g423` (vacated by C8). (`g113`/`g114` = SY2 scanned
   segment start/end, `g481` = SY2 decl-mode flag.)
 - `g512`: reserved, see above.

@@ -106,6 +106,53 @@ unsafe fn mod_skip(buf: i64, len: i64, mut i: i64) -> i64 {
 // origin_at(pos) = file id owning expanded-source offset pos, so
 // inline/generic re-parse of a callee body naturally checks against
 // the callee file, not the call site.
+// CL53 package-private fields (priv_pkg/package_gopon/প্যাকেজ_গোপন):
+// g281 fileid -> package id table (256 words; vendor name table
+// after it), g282 vendor package count, g283 vendor name arena len.
+// Package identity follows the splice resolution that brought a file
+// in: the entry file and every file reached by local (sibling/nested)
+// resolution are package 0; every file reached through a std search
+// path is package 1 (std is one package, however many entry points);
+// every vendor/<name> resolution is that named package (ids >= 2,
+// interned by name), and files spliced locally from inside a package
+// inherit it. So a multi-module library's own modules share a package
+// while a consumer that imported it through vendor/ (or std) does not.
+unsafe fn pkg_of_file(g: i64, fid: i64) -> i64 {
+  if load64(g, 281) == 0 { return 0; }
+  if fid < 0 { return 0 - 2; }
+  if fid >= 256 { return 0 - 2; }
+  return load64(load64(g, 281), fid);
+}
+unsafe fn pkg_intern_vendor(g: i64, name: i64, nlen: i64) -> i64 {
+  if load64(g, 281) == 0 { return 0; }
+  let tab: i64 = load64(g, 281) + 2048;
+  let arena: i64 = tab + 3072;
+  let mut i: i64 = 0;
+  while i < load64(g, 282) {
+    if load64(tab, i * 3 + 1) == nlen {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < nlen {
+        if load8(arena, load64(tab, i * 3) + j) != load8(name, j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return load64(tab, i * 3 + 2); }
+    }
+    i = i + 1;
+  }
+  if load64(g, 282) >= 128 { return 0 - 2; }
+  if load64(g, 283) + nlen > 8192 { return 0 - 2; }
+  let idx: i64 = load64(g, 282);
+  let off: i64 = load64(g, 283);
+  let mut k: i64 = 0;
+  while k < nlen { store8(arena, off + k, load8(name, k)); k = k + 1; }
+  store64(tab, idx * 3, off);
+  store64(tab, idx * 3 + 1, nlen);
+  store64(tab, idx * 3 + 2, idx + 2);
+  store64(g, 282, idx + 1);
+  store64(g, 283, off + nlen);
+  return idx + 2;
+}
 unsafe fn origin_at(g: i64, pos: i64) -> i64 {
   if pos >= 4000000 { return load64(g, 493); }
   let mut i: i64 = 0;
@@ -570,6 +617,13 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
           if load64(g, 403) >= 256 { mod_die(g, buf, off, 2); }
           let fileid: i64 = load64(g, 403);
           let rpath2: i64 = mod_register_path(g, fileid, cand, n);
+          // CL53: package of the newly spliced file (see pkg_of_file).
+          if load64(g, 281) != 0 {
+            let mut pkg: i64 = pkg_of_file(g, load64(g, 492));
+            if which >= 1 { if which <= 8 { pkg = 1; } }
+            if which >= 9 { pkg = pkg_intern_vendor(g, seg + nameoff, seglen - nameoff); }
+            store64(load64(g, 281), fileid, pkg);
+          }
           store64(load64(g, 402), load64(g, 403) * 2, dev);
           store64(load64(g, 402), load64(g, 403) * 2 + 1, ino);
           store64(g, 403, load64(g, 403) + 1);

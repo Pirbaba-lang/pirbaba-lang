@@ -480,6 +480,13 @@ pub const WORDS: &[Word] = &[
     w("pub", "prokashyo", "প্রকাশ্য", "keyword", "Public visibility."),
     w("priv", "gopon", "গোপন", "keyword", "Private visibility."),
     w(
+        "priv_pkg",
+        "package_gopon",
+        "প্যাকেজ_গোপন",
+        "keyword",
+        "Package-private field visibility.",
+    ),
+    w(
         "defer",
         "sheshe_koro",
         "শেষে_করো",
@@ -856,7 +863,7 @@ fn hover_markdown(text: &str, word: &str) -> Option<String> {
             let fields: Vec<String> = s
                 .fields
                 .iter()
-                .map(|(n, t)| format!("{n}: {}", t.name()))
+                .map(|(n, t, _)| format!("{n}: {}", t.name()))
                 .collect();
             return Some(format!(
                 "```pirbaba\nstruct {} {{ {} }}\n```",
@@ -1033,7 +1040,7 @@ fn document_symbols(text: &str) -> Vec<Json> {
         let children = s
             .fields
             .iter()
-            .map(|(n, t)| symbol(n, t.name(), 8, decl_range(text, "", n), Vec::new()))
+            .map(|(n, t, _)| symbol(n, t.name(), 8, decl_range(text, "", n), Vec::new()))
             .collect();
         out.push(symbol(
             &s.name,

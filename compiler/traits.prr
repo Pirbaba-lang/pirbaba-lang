@@ -4356,6 +4356,8 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
     if n >= 32 { die_kind(g, 24); }
     let ispriv: i64 = accept_kw(g, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন"));
     if ispriv == 1 { if which != 0 { die(g); } }
+    let ispkg: i64 = accept_kw(g, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন"));
+    if ispkg == 1 { if which != 0 { die(g); } }
     skip(g);
     let moff: i64 = load64(g, 0);
     let mln: i64 = expect_ident(g);
@@ -4403,6 +4405,12 @@ unsafe fn parse_decl(g: i64, which: i64) -> i64 {
       let mut bi: i64 = 0;
       while bi < n { bit = bit * 2; bi = bi + 1; }
       store64(e, 63, load64(e, 63) + bit);
+    }
+    if ispkg == 1 {
+      let mut bit2: i64 = 1;
+      let mut bi2: i64 = 0;
+      while bi2 < n { bit2 = bit2 * 2; bi2 = bi2 + 1; }
+      store64(e, 208, load64(e, 208) + bit2);
     }
     n = n + 1;
     store64(e, 2, n);

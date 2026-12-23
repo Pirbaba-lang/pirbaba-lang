@@ -605,6 +605,12 @@ unsafe fn main() -> i64 {
   store64(g, 278, base + 48700000);
   store64(g, 279, base + 48840000);
   store64(g, 280, 0);
+  // CL53 package tables: fileid->pkg (256 words) + vendor names
+  store64(g, 281, base + 48400000);
+  store64(g, 282, 0);
+  store64(g, 283, 0);
+  let mut pkgi: i64 = 0;
+  while pkgi < 256 { store64(load64(g, 281), pkgi, 0); pkgi = pkgi + 1; }
   store64(g, 498, 0);
   store64(g, 499, 0);
   store64(g, 500, 0);

@@ -1,0 +1,2 @@
+// CL53: priv_pkg is a field form only; item form must reject.
+priv_pkg fn main() -> i64 { return 42; }

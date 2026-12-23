@@ -51,6 +51,9 @@
 # owner fields priv + constructors; forge literal/read/write/borrow
 # from another file is die_priv trilingual. Inline/generic re-parse
 # checks callee file; closure/trait-default arena inherits origin.
+# CL53 package-private fields: priv_pkg/package_gopon/প্যাকেজ_গোপন
+# (kw138), package identity from splice resolution (entry/local,
+# std, vendor/<name>); consumer access is die_priv_pkg trilingual.
 # break/continue (break/thamo/থামো, continue/choluk/চলুক,
 # kw71/72) in main language: innermost-loop globals loop_id/rotate/
 # defer_base/cont_used saved+restored by do_while, inline expansion
@@ -221,6 +224,10 @@ die_priv:
     lea m_priv_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_priv_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_priv_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_priv_pkg:
+    lea m_priv_pkg_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_priv_pkg_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_priv_pkg_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_drop:
     lea m_drop_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_drop_bn(%rip),%rax; mov %rax,err_bn(%rip)
