@@ -106,6 +106,7 @@ impl Loader {
         for (from, to) in &renames {
             rename_in_program(&mut self.prog, from, to);
         }
+        expand_type_aliases(&mut self.prog);
         // An alias colliding with a declared item is an error.
         let item_names: Vec<String> = self
             .prog
@@ -154,6 +155,7 @@ impl Loader {
         self.prog.traits.extend(parsed.traits);
         self.prog.impls.extend(parsed.impls);
         self.prog.consts.extend(parsed.consts);
+        self.prog.statics_mut.extend(parsed.statics_mut);
         self.prog.aliases.extend(parsed.aliases);
         self.prog.uses.extend(parsed.uses);
         self.prog.macros.extend(parsed.macros);
@@ -417,6 +419,62 @@ pub fn std_root(dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Expand `type Alias = Target;` where Target is a declared
+/// struct/enum (or a scalar type name) by renaming Alias to
+/// Target throughout the spliced program, so struct literals,
+/// `impl Alias`, `Alias::assoc` and `Alias::Variant` resolve to
+/// the real declaration in checker/IR/interpreter alike
+/// (LANGUAGE.md CL1 type aliases). Aliases to composite types
+/// (`Option<T>`, `Vec<T>`, tuples, references) stay in
+/// `prog.aliases` for the checker's type resolution; they have
+/// no literal/impl position. A name that is also a declared
+/// item, a duplicate alias, or a self-alias is left alone for
+/// the checker to diagnose.
+fn expand_type_aliases(prog: &mut Program) {
+    const SCALARS: [&str; 16] = [
+        "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "usize", "isize", "bool", "f64",
+        "f32", "char", "str", "String",
+    ];
+    for _ in 0..=prog.aliases.len() {
+        let declared: Vec<String> = prog
+            .structs
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(prog.enums.iter().map(|e| e.name.clone()))
+            .collect();
+        let item_names: Vec<String> = declared
+            .iter()
+            .cloned()
+            .chain(prog.fns.iter().map(|f| f.name.clone()))
+            .chain(prog.traits.iter().map(|t| t.name.clone()))
+            .chain(prog.consts.iter().map(|(n, _, _)| n.clone()))
+            .collect();
+        let mut expanded: Option<(String, String)> = None;
+        for (name, ty) in &prog.aliases {
+            if item_names.contains(name) {
+                continue;
+            }
+            if prog.aliases.iter().filter(|(n, _)| n == name).count() > 1 {
+                continue;
+            }
+            if let Type::Named(target, args) = ty {
+                if args.is_empty()
+                    && target != name
+                    && (declared.contains(target) || SCALARS.contains(&target.as_str()))
+                {
+                    expanded = Some((name.clone(), target.clone()));
+                    break;
+                }
+            }
+        }
+        let Some((from, to)) = expanded else {
+            break;
+        };
+        prog.aliases.retain(|(n, _)| n != &from);
+        rename_in_program(prog, &from, &to);
+    }
+}
+
 /// AST rename for `use helper::item as x;`: declaration and every
 /// reference. Method/field names and binding names are untouched.
 fn rename_in_program(prog: &mut Program, from: &str, to: &str) {
@@ -473,6 +531,11 @@ fn rename_in_program(prog: &mut Program, from: &str, to: &str) {
         }
         rename_type(ty, from, to);
         rename_expr(value, from, to);
+    }
+    for name in &mut prog.statics_mut {
+        if name == from {
+            *name = to.to_string();
+        }
     }
     for (name, ty) in &mut prog.aliases {
         if name == from {
@@ -845,6 +908,30 @@ mod tests {
             errors.iter().any(|d| d.msg.contains("duplicate")),
             "{errors:?}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn type_alias_to_struct_and_enum_expands() {
+        let dir = temp_dir("alias");
+        write(
+            &dir,
+            "main.prr",
+            "struct Command { st: i64, n: i64 }\n\
+             type Adesh = Command;\n\
+             type Songkhya = i64;\n\
+             enum Kind { A(i64), B }\n\
+             type Dhoron = Kind;\n\
+             impl Adesh { fn new(st: i64, n: i64) -> Adesh { return Adesh { st: st, n: n }; } \
+               fn total(&self) -> i64 { return self.st * 10 + self.n; } }\n\
+             fn score(c: &Adesh) -> i64 { return c.st + c.n; }\n\
+             fn main() -> i64 { let a: Adesh = Adesh::new(4, 2); \
+               let k: Dhoron = Dhoron::A(0); \
+               let mut total: Songkhya = score(&a) + a.total(); \
+               match k { A(v) => { total = total + v; } B => { total = total + 100; } } \
+               if total == 48 { return 42; } return total; }\n",
+        );
+        let result = run_entry(&dir, "main.prr");
+        assert_eq!(result.exit_code, 42, "{:?}", result.trap);
         let _ = fs::remove_dir_all(&dir);
     }
 }

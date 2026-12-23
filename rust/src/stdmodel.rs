@@ -618,6 +618,9 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "bit_gonona" | "বিট_গণনা" => "popcnt",
         // vec
         "vektor_notun" | "ভেক্টর_নতুন" => "vec_new",
+        "vektor_tottho_thikana" | "ভেক্টর_তথ্য_ঠিকানা" => {
+            "vec_data_ptr"
+        }
         "vektor_shuru" | "ভেক্টর_শুরু" => "vec_init",
         "vektor_doirgho" | "ভেক্টর_দৈর্ঘ্য" => "vec_len",
         "vektor_dhokao" | "ভেক্টর_ঢোকাও" => "vec_push",
@@ -706,6 +709,12 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "chhaya_data_notun" | "ছায়াডেটা_নতুন" => "phantom_data",
         "chhaya_kaj_notun" | "ছায়াকাজ_নতুন" => "phantom_fn",
         "chhaya_pin_notun" | "ছায়াপিন_নতুন" => "phantom_pinned",
+        // pin (std/safety.prr spellings, verified in source)
+        "pin_nao" | "পিন_নাও" => "pin_mut",
+        "pin_bodlano" | "পিন_বদলানো" => "pin_get_mut",
+        "pin_dekho" | "পিন_দেখো" => "pin_as_ref",
+        "pin_baksho_notun" | "পিন_বাক্স_নতুন" => "pin_box_new",
+        "pin_baksho_nao" | "পিন_বাক্স_নাও" => "pin_box_get",
         // math
         "gonit_pai" | "গণিত_পাই" => "math_pi",
         "gonit_e" | "গণিত_ই" => "math_e",
@@ -1052,6 +1061,31 @@ mod tests {
         assert_eq!(
             lookup_std("gonit_borgomul").map(|s| s.name),
             Some("math_sqrt")
+        );
+        // pin / vec_data_ptr trilingual spellings (std/safety.prr,
+        // std/vec.prr) resolve to the modelled entries.
+        assert_eq!(lookup_std("pin_nao").map(|s| s.name), Some("pin_mut"));
+        assert_eq!(lookup_std("পিন_নাও").map(|s| s.name), Some("pin_mut"));
+        assert_eq!(
+            lookup_std("pin_bodlano").map(|s| s.name),
+            Some("pin_get_mut")
+        );
+        assert_eq!(lookup_std("পিন_দেখো").map(|s| s.name), Some("pin_as_ref"));
+        assert_eq!(
+            lookup_std("pin_baksho_notun").map(|s| s.name),
+            Some("pin_box_new")
+        );
+        assert_eq!(
+            lookup_std("পিন_বাক্স_নাও").map(|s| s.name),
+            Some("pin_box_get")
+        );
+        assert_eq!(
+            lookup_std("vektor_tottho_thikana").map(|s| s.name),
+            Some("vec_data_ptr")
+        );
+        assert_eq!(
+            lookup_std("ভেক্টর_তথ্য_ঠিকানা").map(|s| s.name),
+            Some("vec_data_ptr")
         );
         assert!(lookup_std("vec_sort").is_none());
         assert!(lookup_std("string_split").is_none());

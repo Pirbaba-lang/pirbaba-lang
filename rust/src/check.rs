@@ -5,8 +5,9 @@
 //! Pirbaba bug, a reference bug, or a spec ambiguity.
 //!
 //! Model limits (documented, not hidden): borrow liveness is
-//! statement-granularity last-use (no CFG joins), lifetimes are not
-//! solved, generics are erased, trait bounds are not verified.
+//! statement-granularity last-use with if/match arm joins and a
+//! loop-carried second pass (no full CFG/lifetime solving),
+//! generics are erased, trait bounds are not verified.
 //! Phase 2 (A1) adds async fn/await typing, `&dyn Trait` coercion +
 //! object safety, and duplicate-name (splice collision) diagnosis.
 
@@ -70,7 +71,10 @@ impl Ty {
 
     pub fn is_copy(&self) -> bool {
         match self {
-            Ty::I64 | Ty::Bool | Ty::F64 | Ty::Char | Ty::Str | Ty::Unit => true,
+            // Fn values are a code+env word pair with no ownership
+            // or drop; copying one is the oracle behaviour
+            // (fn_code(f) then f(...) in cl_small).
+            Ty::I64 | Ty::Bool | Ty::F64 | Ty::Char | Ty::Str | Ty::Unit | Ty::Fn => true,
             Ty::Ref(_, m) => !*m,
             Ty::Any => true,
             _ => false,
@@ -93,6 +97,15 @@ impl Ty {
             _ => false,
         };
         if is_generic_param(self) || is_generic_param(other) {
+            return true;
+        }
+        // Associated types are erased with generics: `S::Item`
+        // (generic parameter) and `Square::Item` (instantiation)
+        // name the same associated type in this model.
+        // An associated type's concrete type is erased here, so
+        // `Square::Item` also compares/assigns against scalars.
+        let is_assoc = |t: &Ty| matches!(t, Ty::Named(n) if n.contains("::"));
+        if is_assoc(self) || is_assoc(other) {
             return true;
         }
         match (self, other) {
@@ -245,6 +258,10 @@ fn std_ret_ty(ret: crate::stdmodel::Ret) -> Ty {
     }
 }
 
+/// (name, shared count, mut borrowed, field borrows) per variable,
+/// for releasing transient call-argument borrows.
+type BorrowSnapshot = Vec<(String, usize, bool, HashMap<String, (usize, bool)>)>;
+
 #[derive(Clone)]
 struct Var {
     ty: Ty,
@@ -252,7 +269,12 @@ struct Var {
     moved: bool,
     shared_borrows: usize,
     mut_borrowed: bool,
-    /// If this variable holds a borrow, (target name, mutable).
+    /// Disjoint-field borrows: field name -> (shared count, mut).
+    /// A borrow of `p.x` does not conflict with a borrow of `p.y`;
+    /// a whole-place borrow conflicts with every field borrow.
+    field_borrows: HashMap<String, (usize, bool)>,
+    /// If this variable holds a borrow, (place, mutable) where
+    /// place is `name` or `name.field`.
     holds: Option<(String, bool)>,
 }
 
@@ -266,9 +288,17 @@ pub struct Checker<'a> {
     loop_depth: usize,
     in_async: bool,
     in_defer: bool,
+    in_unsafe: bool,
+    /// Generic parameters of the fn being checked (bounds are
+    /// erased; method calls on them resolve at runtime).
+    fn_generics: Vec<String>,
     /// Remaining statements in enclosing blocks, for last-use borrow
     /// release (see release_dead_borrows).
-    horizon: Vec<Vec<Stmt>>,
+    /// Remaining-statement frames; loop frames carry the scope
+    /// depth at loop entry so a borrow holder declared inside the
+    /// loop body is not kept live by next-iteration mentions of
+    /// its (recreated) binding.
+    horizon: Vec<(Vec<Stmt>, Option<usize>)>,
     pub errors: Vec<Diag>,
 }
 
@@ -317,15 +347,27 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         loop_depth: 0,
         in_async: false,
         in_defer: false,
+        in_unsafe: false,
+        fn_generics: Vec::new(),
         horizon: Vec::new(),
         errors: Vec::new(),
     };
     ck.check_duplicates();
     ck.validate_decls();
+    if prog.statics_mut.len() > 64 {
+        ck.err(0, "at most 64 `static mut` globals are allowed");
+    }
     for (name, ty, value) in &prog.consts {
         let t = resolve(ty, &ck.aliases, 0);
+        let is_static_mut = prog.statics_mut.contains(name);
+        if is_static_mut && !matches!(t, Ty::I64 | Ty::Bool | Ty::Any) {
+            ck.err(
+                0,
+                format!("`static mut {name}` must be i64 or bool, got {}", t.show()),
+            );
+        }
         ck.check_expr(value, false);
-        ck.declare(name, t, false, None);
+        ck.declare(name, t, is_static_mut, None);
     }
     for f in &prog.fns {
         ck.check_fn(f, FnKind::Free);
@@ -349,6 +391,11 @@ impl<'a> Checker<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, holds: Option<(String, bool)>) {
+        // `static mut` names cannot be shadowed (LANGUAGE.md 8b);
+        // the global-scope declaration itself is the static.
+        if self.scopes.len() > 1 && self.prog.statics_mut.iter().any(|n| n == name) {
+            self.err(0, format!("`static mut {name}` cannot be shadowed"));
+        }
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(
                 name.to_string(),
@@ -358,9 +405,113 @@ impl<'a> Checker<'a> {
                     moved: false,
                     shared_borrows: 0,
                     mut_borrowed: false,
+                    field_borrows: HashMap::new(),
                     holds,
                 },
             );
+        }
+    }
+
+    fn is_static_mut(&self, name: &str) -> bool {
+        self.prog.statics_mut.iter().any(|n| n == name)
+    }
+
+    /// Release one registered borrow of `place` (`name`/`name.field`).
+    fn release_borrow_place(&mut self, place: &str, mutable: bool) {
+        let (base, field) = match place.split_once('.') {
+            Some((b, f)) => (b, Some(f)),
+            None => (place, None),
+        };
+        if let Some(v) = self.lookup_mut(base) {
+            match field {
+                Some(f) => {
+                    if let Some(entry) = v.field_borrows.get_mut(f) {
+                        if mutable {
+                            entry.1 = false;
+                        } else {
+                            entry.0 = entry.0.saturating_sub(1);
+                        }
+                    }
+                }
+                None => {
+                    if mutable {
+                        v.mut_borrowed = false;
+                    } else {
+                        v.shared_borrows = v.shared_borrows.saturating_sub(1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Join two branch-end states: a value is moved/borrowed after
+    /// the join if it may be moved/borrowed on either path
+    /// (may-analysis; assignment after the join revives it).
+    fn join_scopes(
+        a: Vec<HashMap<String, Var>>,
+        b: Vec<HashMap<String, Var>>,
+    ) -> Vec<HashMap<String, Var>> {
+        let mut out: Vec<HashMap<String, Var>> = Vec::new();
+        for (i, scope_a) in a.into_iter().enumerate() {
+            let scope_b = b.get(i);
+            let mut scope: HashMap<String, Var> = HashMap::new();
+            for (name, mut va) in scope_a {
+                if let Some(vb) = scope_b.and_then(|sb| sb.get(&name)) {
+                    va.moved = va.moved || vb.moved;
+                    va.shared_borrows = va.shared_borrows.max(vb.shared_borrows);
+                    va.mut_borrowed = va.mut_borrowed || vb.mut_borrowed;
+                    if va.holds.is_none() {
+                        va.holds = vb.holds.clone();
+                    }
+                    for (f, (shared, m)) in &vb.field_borrows {
+                        let entry = va.field_borrows.entry(f.clone()).or_insert((0, false));
+                        entry.0 = entry.0.max(*shared);
+                        entry.1 = entry.1 || *m;
+                    }
+                }
+                scope.insert(name, va);
+            }
+            if let Some(sb) = scope_b {
+                for (name, vb) in sb {
+                    scope.entry(name.clone()).or_insert_with(|| vb.clone());
+                }
+            }
+            out.push(scope);
+        }
+        for scope_b in b.into_iter().skip(out.len()) {
+            out.push(scope_b);
+        }
+        out
+    }
+
+    /// Before checking one branch arm, release borrows whose holder
+    /// is mentioned neither in this arm nor after the branch
+    /// (disjoint-arm loan liveness, borrow_cfg case). The caller
+    /// restores the pre-branch snapshot for the other arm, so the
+    /// borrow is live again there.
+    fn release_dead_in_arm(&mut self, arm: &[Stmt]) {
+        let mut held: Vec<(String, String, bool)> = Vec::new();
+        for scope in &self.scopes {
+            for (holder, v) in scope {
+                if let Some((target, mutable)) = &v.holds {
+                    held.push((holder.clone(), target.clone(), *mutable));
+                }
+            }
+        }
+        for (holder, target, mutable) in held {
+            let mentioned = arm.iter().any(|s| stmt_mentions(s, &holder))
+                || self
+                    .horizon
+                    .iter()
+                    .flat_map(|(frame, _)| frame.iter())
+                    .any(|s| stmt_mentions(s, &holder));
+            if mentioned {
+                continue;
+            }
+            self.release_borrow_place(&target, mutable);
+            if let Some(v) = self.lookup_mut(&holder) {
+                v.holds = None;
+            }
         }
     }
 
@@ -382,13 +533,7 @@ impl<'a> Checker<'a> {
             let held: Vec<(String, bool)> =
                 scope.values().filter_map(|v| v.holds.clone()).collect();
             for (target, mutable) in held {
-                if let Some(v) = self.lookup_mut(&target) {
-                    if mutable {
-                        v.mut_borrowed = false;
-                    } else {
-                        v.shared_borrows = v.shared_borrows.saturating_sub(1);
-                    }
-                }
+                self.release_borrow_place(&target, mutable);
             }
         }
         if self.scopes.is_empty() {
@@ -918,8 +1063,11 @@ impl<'a> Checker<'a> {
         self.ret_ty = self.resolve_ty(&f.ret);
         let saved_async = self.in_async;
         let saved_defer = self.in_defer;
+        let saved_unsafe = self.in_unsafe;
         self.in_async = f.is_async;
         self.in_defer = false;
+        self.in_unsafe = f.is_unsafe;
+        let saved_generics = std::mem::replace(&mut self.fn_generics, f.generics.clone());
         self.push_scope();
         for p in &f.params {
             let ty = if p.is_self {
@@ -933,6 +1081,8 @@ impl<'a> Checker<'a> {
         self.pop_scope();
         self.in_async = saved_async;
         self.in_defer = saved_defer;
+        self.in_unsafe = saved_unsafe;
+        self.fn_generics = saved_generics;
     }
 
     fn check_block(&mut self, stmts: &[Stmt]) {
@@ -943,7 +1093,7 @@ impl<'a> Checker<'a> {
 
     fn check_stmts_with_horizon(&mut self, stmts: &[Stmt]) {
         for (i, s) in stmts.iter().enumerate() {
-            self.horizon.push(stmts[i + 1..].to_vec());
+            self.horizon.push((stmts[i + 1..].to_vec(), None));
             self.release_dead_borrows(s);
             self.check_stmt(s);
             self.horizon.pop();
@@ -961,31 +1111,30 @@ impl<'a> Checker<'a> {
     /// modelled; mentions are conservative (any name occurrence,
     /// including rebinding, keeps the borrow).
     fn release_dead_borrows(&mut self, current: &Stmt) {
-        let mut held: Vec<(String, String, bool)> = Vec::new();
-        for scope in &self.scopes {
+        let mut held: Vec<(String, String, bool, usize)> = Vec::new();
+        for (depth, scope) in self.scopes.iter().enumerate() {
             for (holder, v) in scope {
                 if let Some((target, mutable)) = &v.holds {
-                    held.push((holder.clone(), target.clone(), *mutable));
+                    held.push((holder.clone(), target.clone(), *mutable, depth));
                 }
             }
         }
-        for (holder, target, mutable) in held {
+        for (holder, target, mutable, holder_depth) in held {
             let mentioned = stmt_mentions(current, &holder)
-                || self
-                    .horizon
-                    .iter()
-                    .flat_map(|frame| frame.iter())
-                    .any(|s| stmt_mentions(s, &holder));
+                || self.horizon.iter().any(|(frame, loop_depth)| {
+                    // A holder declared inside the loop body is
+                    // recreated each iteration; whole-loop mentions
+                    // do not keep its loan live past its last use
+                    // in this iteration.
+                    if loop_depth.is_some_and(|d| holder_depth >= d) {
+                        return false;
+                    }
+                    frame.iter().any(|s| stmt_mentions(s, &holder))
+                });
             if mentioned {
                 continue;
             }
-            if let Some(v) = self.lookup_mut(&target) {
-                if mutable {
-                    v.mut_borrowed = false;
-                } else {
-                    v.shared_borrows = v.shared_borrows.saturating_sub(1);
-                }
-            }
+            self.release_borrow_place(&target, mutable);
             if let Some(v) = self.lookup_mut(&holder) {
                 v.holds = None;
             }
@@ -1057,9 +1206,7 @@ impl<'a> Checker<'a> {
                 let init_ty = match init {
                     Some(e) => {
                         if let Expr::Ref(target, mutable) = e {
-                            if let Expr::Name(n) = &**target {
-                                holds = Some((n.clone(), *mutable));
-                            }
+                            holds = borrow_place(target).map(|place| (place, *mutable));
                         }
                         self.check_expr(e, true)
                     }
@@ -1109,6 +1256,14 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             Some(v) => {
+                                if self.is_static_mut(name) && !self.in_unsafe {
+                                    self.err(
+                                        *line,
+                                        format!(
+                                            "`static mut {name}` can only be accessed inside `unsafe`"
+                                        ),
+                                    );
+                                }
                                 if !v.mutable && !matches!(v.ty, Ty::Ref(_, true)) {
                                     self.err(
                                         *line,
@@ -1121,6 +1276,14 @@ impl<'a> Checker<'a> {
                                         format!("cannot assign to `{name}` while mutably borrowed"),
                                     );
                                 }
+                                if v.shared_borrows > 0
+                                    || v.field_borrows.values().any(|(n, m)| *n > 0 || *m)
+                                {
+                                    self.err(
+                                        *line,
+                                        format!("cannot assign to `{name}` while it is borrowed"),
+                                    );
+                                }
                                 if op == "=" && !self.types_compatible(&v.ty, &value_ty) {
                                     self.err(
                                         *line,
@@ -1131,8 +1294,23 @@ impl<'a> Checker<'a> {
                                         ),
                                     );
                                 }
+                                // Rebinding a borrow holder releases
+                                // the old loan and registers the new
+                                // one (cfg_join_borrow: the join of
+                                // `r = &x` / `r = &y` may-borrows x).
+                                let old_holds = self.lookup(name).and_then(|v| v.holds.clone());
+                                if let Some((place, mutable)) = old_holds {
+                                    self.release_borrow_place(&place, mutable);
+                                }
+                                let new_holds = match value {
+                                    Expr::Ref(target, mutable) => {
+                                        borrow_place(target).map(|place| (place, *mutable))
+                                    }
+                                    _ => None,
+                                };
                                 if let Some(vm) = self.lookup_mut(name) {
                                     vm.moved = false;
+                                    vm.holds = new_holds;
                                 }
                             }
                         }
@@ -1147,12 +1325,24 @@ impl<'a> Checker<'a> {
                             }
                         }
                         if let Expr::Name(n) = &**base {
-                            if let Some(v) = self.lookup(n) {
+                            if let Some(v) = self.lookup(n).cloned() {
                                 if !v.mutable && !matches!(v.ty, Ty::Ref(_, true)) {
                                     self.err(
                                         *line,
                                         format!(
                                             "cannot assign to field of immutable binding `{n}`"
+                                        ),
+                                    );
+                                }
+                                let field_borrowed = v
+                                    .field_borrows
+                                    .get(field)
+                                    .is_some_and(|(shared, m)| *shared > 0 || *m);
+                                if v.shared_borrows > 0 || v.mut_borrowed || field_borrowed {
+                                    self.err(
+                                        *line,
+                                        format!(
+                                            "cannot assign to `{n}.{field}` while it is borrowed"
                                         ),
                                     );
                                 }
@@ -1205,13 +1395,22 @@ impl<'a> Checker<'a> {
     }
 
     fn use_name(&mut self, name: &str, move_pos: bool, line: usize) -> Ty {
+        if self.is_static_mut(name) && !self.in_unsafe {
+            self.err(
+                line,
+                format!("`static mut {name}` can only be accessed inside `unsafe`"),
+            );
+        }
         if let Some(v) = self.lookup(name).cloned() {
             if v.moved {
                 self.err(line, format!("use of moved value `{name}`"));
                 return v.ty;
             }
             if move_pos && !v.ty.is_copy() {
-                if v.shared_borrows > 0 || v.mut_borrowed {
+                if v.shared_borrows > 0
+                    || v.mut_borrowed
+                    || v.field_borrows.values().any(|(n, m)| *n > 0 || *m)
+                {
                     self.err(line, format!("cannot move `{name}` while it is borrowed"));
                 }
                 if let Some(vm) = self.lookup_mut(name) {
@@ -1269,7 +1468,13 @@ impl<'a> Checker<'a> {
             return;
         }
         for (p, a) in expected.iter().zip(args.iter()) {
-            let at = self.check_expr(a, true);
+            // Passing a `&T`/`&mut T` variable to a reference
+            // parameter is a reborrow, not a move (defer add(m, 1)
+            // twice, &mut call-return transfer).
+            let reborrow = matches!(self.resolve_ty(&p.ty), Ty::Ref(_, _))
+                && matches!(a, Expr::Name(n)
+                    if matches!(self.lookup(n).map(|v| &v.ty), Some(Ty::Ref(_, _))));
+            let at = self.check_expr(a, !reborrow);
             let pt = self.resolve_ty(&p.ty);
             if !self.types_compatible(&pt, &at) {
                 self.err(
@@ -1280,6 +1485,89 @@ impl<'a> Checker<'a> {
                         at.show()
                     ),
                 );
+            }
+        }
+    }
+
+    /// Method overload resolution by argument types (CL12): when
+    /// several impl methods share (type, name), check the args
+    /// once and select the first candidate whose parameter types
+    /// are all compatible. Returns None for 0/1 candidates so the
+    /// caller keeps the single-method path (and its diagnostics).
+    fn check_overloaded(
+        &mut self,
+        type_name: &str,
+        name: &str,
+        recv: Option<&Expr>,
+        args: &[Expr],
+    ) -> Option<Ty> {
+        let candidates: Vec<FnDecl> = self
+            .prog
+            .impls
+            .iter()
+            .filter(|im| im.type_name == type_name)
+            .flat_map(|im| im.methods.iter())
+            .filter(|m| m.name == name)
+            .cloned()
+            .collect();
+        if candidates.len() <= 1 {
+            return None;
+        }
+        let mut arg_tys: Vec<Ty> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let reborrow = candidates.iter().any(|m| {
+                m.params
+                    .iter()
+                    .filter(|p| !p.is_self)
+                    .nth(i)
+                    .is_some_and(|p| matches!(self.resolve_ty(&p.ty), Ty::Ref(_, _)))
+            }) && matches!(a, Expr::Name(n)
+                if matches!(self.lookup(n).map(|v| &v.ty), Some(Ty::Ref(_, _))));
+            arg_tys.push(self.check_expr(a, !reborrow));
+        }
+        let chosen = candidates.iter().find(|m| {
+            let params: Vec<&Param> = m.params.iter().filter(|p| !p.is_self).collect();
+            params.len() == arg_tys.len()
+                && params
+                    .iter()
+                    .zip(arg_tys.iter())
+                    .all(|(p, at)| self.types_compatible(&self.resolve_ty(&p.ty), at))
+        });
+        match chosen {
+            Some(m) => {
+                if let Some(recv) = recv {
+                    let mut_self = m
+                        .params
+                        .iter()
+                        .find(|p| p.is_self)
+                        .is_some_and(|p| p.self_ref == Some(true));
+                    if mut_self {
+                        if let Expr::Name(n) = recv {
+                            if let Some(v) = self.lookup(n) {
+                                if !v.mutable && !matches!(v.ty, Ty::Ref(_, true)) {
+                                    self.err(
+                                        0,
+                                        format!(
+                                            "cannot call &mut self method `{name}` on immutable `{n}`"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(self.resolve_ty(&m.ret))
+            }
+            None => {
+                let shown: Vec<String> = arg_tys.iter().map(|t| t.show()).collect();
+                self.err(
+                    0,
+                    format!(
+                        "no overload of `{name}` on `{type_name}` matches argument types ({})",
+                        shown.join(", ")
+                    ),
+                );
+                Some(Ty::Any)
             }
         }
     }
@@ -1311,10 +1599,17 @@ impl<'a> Checker<'a> {
                         if ed.variants.iter().any(|(v, _)| v == &parts[1]) {
                             return Ty::Named(parts[0].clone());
                         }
-                        self.err(
-                            0,
-                            format!("enum `{}` has no variant `{}`", parts[0], parts[1]),
-                        );
+                        // An associated function on the enum
+                        // (Sign::make) is not a missing variant.
+                        let has_assoc = self
+                            .methods
+                            .contains_key(&(parts[0].clone(), parts[1].clone()));
+                        if !has_assoc {
+                            self.err(
+                                0,
+                                format!("enum `{}` has no variant `{}`", parts[0], parts[1]),
+                            );
+                        }
                         return Ty::Any;
                     }
                 }
@@ -1378,6 +1673,9 @@ impl<'a> Checker<'a> {
                     }
                     return Ty::I64;
                 }
+                if let Some(t) = self.check_overloaded(&type_name.clone(), name, Some(recv), args) {
+                    return t;
+                }
                 let method = self
                     .methods
                     .get(&(type_name.clone(), name.clone()))
@@ -1406,14 +1704,30 @@ impl<'a> Checker<'a> {
                         self.resolve_ty(&m.ret)
                     }
                     None => {
+                        // Calling a fn-typed field: `v.f(args)` where
+                        // `f: fn(...) -> ...` is a field call, not a
+                        // method (fn_slice case).
+                        let is_fn_field = self
+                            .prog
+                            .structs
+                            .iter()
+                            .find(|sd| sd.name == type_name)
+                            .and_then(|sd| sd.fields.iter().find(|(f, _)| f == name))
+                            .is_some_and(|(_, ft)| self.resolve_ty(ft) == Ty::Fn);
                         for a in args {
                             self.check_expr(a, true);
                         }
-                        // std methods on String/Vec/str are permissive in Phase 1
+                        if is_fn_field {
+                            return Ty::Any;
+                        }
+                        // std methods on String/Vec/str are permissive in Phase 1;
+                        // method calls on a generic parameter resolve
+                        // through its (erased) bound at runtime.
                         if matches!(
                             type_name.as_str(),
                             "String" | "Vec" | "Map" | "Box" | "str" | ""
-                        ) {
+                        ) || self.fn_generics.contains(&type_name)
+                        {
                             Ty::Any
                         } else {
                             self.err(0, format!("no method `{name}` on `{type_name}`"));
@@ -1564,57 +1878,78 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Ref(target, mutable) => {
-                // borrow of a named place
-                let place = match &**target {
-                    Expr::Name(n) => Some(n.clone()),
-                    Expr::Field(base, _) => match &**base {
-                        Expr::Name(n) => Some(n.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
+                // Borrow of a named place, field-granular:
+                // `&p.x` and `&mut p.y` coexist; a whole-place
+                // borrow conflicts with every field borrow.
+                let place = borrow_place(target);
                 let inner = self.check_expr(target, false);
-                if let Some(n) = place {
+                if let Some(place) = place {
+                    let (n, field) = match place.split_once('.') {
+                        Some((b, f)) => (b.to_string(), Some(f.to_string())),
+                        None => (place.clone(), None),
+                    };
+                    if self.is_static_mut(&n) {
+                        self.err(0, format!("cannot borrow `static mut {n}`"));
+                    }
                     if let Some(v) = self.lookup(&n).cloned() {
                         if v.moved {
                             self.err(0, format!("borrow of moved value `{n}`"));
                         }
+                        let (field_shared, field_mut) = field
+                            .as_ref()
+                            .and_then(|f| v.field_borrows.get(f).copied())
+                            .unwrap_or((0, false));
+                        let any_field = v.field_borrows.values().any(|(c, m)| *c > 0 || *m);
                         if *mutable {
                             if !v.mutable && !matches!(v.ty, Ty::Ref(_, true)) {
                                 self.err(0, format!("cannot borrow immutable `{n}` as mutable"));
                             }
-                            if v.shared_borrows > 0 {
+                            let conflict = v.shared_borrows > 0
+                                || v.mut_borrowed
+                                || field_shared > 0
+                                || field_mut
+                                || (field.is_none() && any_field);
+                            if conflict {
                                 self.err(
                                     0,
                                     format!(
-                                        "cannot borrow `{n}` as mutable while shared borrow is live"
+                                        "cannot borrow `{place}` as mutable while a conflicting borrow is live"
                                     ),
                                 );
                             }
-                            if v.mut_borrowed {
-                                self.err(0, format!("`{n}` is already mutably borrowed"));
-                            }
-                        } else if v.mut_borrowed {
+                        } else if v.mut_borrowed
+                            || field_mut
+                            || (field.is_none() && v.field_borrows.values().any(|(_, m)| *m))
+                        {
                             self.err(
                                 0,
-                                format!("cannot borrow `{n}` as shared while mutably borrowed"),
+                                format!("cannot borrow `{place}` as shared while mutably borrowed"),
                             );
                         }
                     }
-                    // register the borrow; released at scope exit via holder,
-                    // or immediately if this is a call argument (holder None
-                    // tracking is approximated by the caller in let position).
+                    // Register the borrow; released at scope exit via
+                    // the holder, by last-use release, or immediately
+                    // for transient call-argument borrows (check_call
+                    // snapshot restore).
                     if let Some(vm) = self.lookup_mut(&n) {
-                        if *mutable {
-                            vm.mut_borrowed = true;
-                        } else {
-                            vm.shared_borrows += 1;
+                        match &field {
+                            Some(f) => {
+                                let entry = vm.field_borrows.entry(f.clone()).or_insert((0, false));
+                                if *mutable {
+                                    entry.1 = true;
+                                } else {
+                                    entry.0 += 1;
+                                }
+                            }
+                            None => {
+                                if *mutable {
+                                    vm.mut_borrowed = true;
+                                } else {
+                                    vm.shared_borrows += 1;
+                                }
+                            }
                         }
                     }
-                    // If not stored in a let holder, this borrow is transient:
-                    // the checker's caller cannot tell, so release happens in
-                    // check_call after arguments. For let position the holder
-                    // keeps it (double-count avoided by scope release).
                 }
                 Ty::Ref(Box::new(inner), *mutable)
             }
@@ -1682,10 +2017,19 @@ impl<'a> Checker<'a> {
                 if ct != Ty::Bool && ct != Ty::Any {
                     self.err(0, "if condition must be bool");
                 }
+                // Arm join: each arm starts from the pre-branch
+                // state; the joined state may-move/may-borrow if
+                // either path does (cfg / borrow_cfg cases).
+                let snapshot = self.scopes.clone();
+                self.release_dead_in_arm(then);
                 self.check_block(then);
+                let then_state = std::mem::replace(&mut self.scopes, snapshot.clone());
                 if let Some(els) = els {
+                    self.release_dead_in_arm(els);
                     self.check_block(els);
                 }
+                let else_state = std::mem::replace(&mut self.scopes, snapshot);
+                self.scopes = Self::join_scopes(then_state, else_state);
                 Ty::Unit
             }
             Expr::While { cond, body } => {
@@ -1696,10 +2040,26 @@ impl<'a> Checker<'a> {
                 self.loop_depth += 1;
                 // Whole loop on the horizon: a borrow used in the body
                 // is live again next iteration.
-                self.horizon.push(vec![Stmt::Expr(e.clone())]);
+                self.horizon
+                    .push((vec![Stmt::Expr(e.clone())], Some(self.scopes.len())));
+                let snapshot = self.scopes.clone();
                 self.check_block(body);
+                let end_state = self.scopes.clone();
+                // Loop-carried check: re-check the body starting
+                // from its own end state, keeping only move/borrow
+                // diagnostics (a value moved in the body and used
+                // before revival rejects on the next iteration;
+                // revive-first bodies accept). Other diagnostics
+                // were already reported by the first pass.
+                let err_mark = self.errors.len();
+                self.check_block(body);
+                let mut kept: Vec<Diag> = self.errors.drain(err_mark..).collect();
+                kept.retain(|d| d.msg.contains("moved") || d.msg.contains("borrow"));
+                self.errors.extend(kept);
                 self.horizon.pop();
                 self.loop_depth -= 1;
+                // Zero iterations are possible: join pre-loop state.
+                self.scopes = Self::join_scopes(snapshot, end_state);
                 Ty::Unit
             }
             Expr::For { var, iter, body } => {
@@ -1707,7 +2067,8 @@ impl<'a> Checker<'a> {
                 self.push_scope();
                 self.declare(var, Ty::I64, false, None);
                 self.loop_depth += 1;
-                self.horizon.push(vec![Stmt::Expr(e.clone())]);
+                self.horizon
+                    .push((vec![Stmt::Expr(e.clone())], Some(self.scopes.len())));
                 self.check_stmts_with_horizon(body);
                 self.horizon.pop();
                 self.loop_depth -= 1;
@@ -1723,18 +2084,41 @@ impl<'a> Checker<'a> {
                 let scrut_ty = self.check_expr(scrut, true);
                 self.check_exhaustive(&scrut_ty, arms);
                 let mut result = Ty::Unit;
+                // Each arm starts from the pre-match state; joined
+                // state may-move/may-borrow if any arm does. The
+                // arm's trailing expression is checked exactly
+                // once (its type is the match result).
+                let snapshot = self.scopes.clone();
+                let mut joined: Option<Vec<HashMap<String, Var>>> = None;
                 for (pat, guard, body) in arms {
+                    self.scopes = snapshot.clone();
+                    self.release_dead_in_arm(body);
                     self.push_scope();
                     self.bind_pattern(pat, &scrut_ty, 0);
                     if let Some(g) = guard {
                         self.check_expr(g, false);
                     }
-                    self.check_stmts_with_horizon(body);
-                    if let Some(Stmt::Expr(e)) = body.last() {
-                        result = self.check_expr(e, false);
+                    for (i, stmt) in body.iter().enumerate() {
+                        self.horizon.push((body[i + 1..].to_vec(), None));
+                        self.release_dead_borrows(stmt);
+                        if i + 1 == body.len() {
+                            if let Stmt::Expr(e) = stmt {
+                                result = self.check_expr(e, false);
+                                self.horizon.pop();
+                                continue;
+                            }
+                        }
+                        self.check_stmt(stmt);
+                        self.horizon.pop();
                     }
                     self.pop_scope();
+                    let arm_state = self.scopes.clone();
+                    joined = Some(match joined {
+                        None => arm_state,
+                        Some(acc) => Self::join_scopes(acc, arm_state),
+                    });
                 }
+                self.scopes = joined.unwrap_or(snapshot);
                 result
             }
             Expr::Block(stmts) => {
@@ -1742,9 +2126,18 @@ impl<'a> Checker<'a> {
                 Ty::Unit
             }
             Expr::Closure { params, ret, body } => {
-                // A closure is not async even inside an async fn.
+                // A closure is its own function: `return` inside it
+                // targets the closure's return type, not the
+                // enclosing fn's, and async/defer/unsafe context
+                // does not leak into it.
                 let saved_async = self.in_async;
+                let saved_defer = self.in_defer;
+                let saved_unsafe = self.in_unsafe;
+                let closure_ret = self.resolve_ty(ret);
+                let saved_ret = std::mem::replace(&mut self.ret_ty, closure_ret);
                 self.in_async = false;
+                self.in_defer = false;
+                self.in_unsafe = false;
                 self.push_scope();
                 for p in params {
                     self.validate_type(&p.ty, true, 0, 0);
@@ -1754,7 +2147,9 @@ impl<'a> Checker<'a> {
                 self.check_stmts_with_horizon(body);
                 self.pop_scope();
                 self.in_async = saved_async;
-                let _ = ret;
+                self.in_defer = saved_defer;
+                self.in_unsafe = saved_unsafe;
+                self.ret_ty = saved_ret;
                 Ty::Fn
             }
             Expr::Cast(ty, x) => {
@@ -1770,7 +2165,10 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Unsafe(stmts) => {
+                let saved = self.in_unsafe;
+                self.in_unsafe = true;
                 self.check_block(stmts);
+                self.in_unsafe = saved;
                 Ty::Unit
             }
             Expr::MacroCall(name, toks) => {
@@ -1837,20 +2235,28 @@ impl<'a> Checker<'a> {
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
         // snapshot borrow counts to release transient call-argument borrows
-        let snapshot: Vec<(String, usize, bool)> = self
+        let snapshot: BorrowSnapshot = self
             .scopes
             .iter()
             .flat_map(|s| {
                 s.iter()
-                    .map(|(n, v)| (n.clone(), v.shared_borrows, v.mut_borrowed))
+                    .map(|(n, v)| {
+                        (
+                            n.clone(),
+                            v.shared_borrows,
+                            v.mut_borrowed,
+                            v.field_borrows.clone(),
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
             .collect();
         let result = self.check_call_inner(callee, args);
-        for (name, shared, mutb) in snapshot {
+        for (name, shared, mutb, fields) in snapshot {
             if let Some(v) = self.lookup_mut(&name) {
                 v.shared_borrows = shared;
                 v.mut_borrowed = mutb;
+                v.field_borrows = fields;
             }
         }
         result
@@ -2022,22 +2428,24 @@ impl<'a> Checker<'a> {
     fn check_call_inner(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
         match callee {
             Expr::Name(name) => {
+                // A user fn named Some/Ok/Err shadows the
+                // constructor (reserved_names case, R23).
                 match name.as_str() {
-                    "Some" => {
+                    "Some" if !self.fns.contains_key(name.as_str()) => {
                         let t = args
                             .first()
                             .map(|a| self.check_expr(a, true))
                             .unwrap_or(Ty::Any);
                         return Ty::Option(Box::new(t));
                     }
-                    "Ok" => {
+                    "Ok" if !self.fns.contains_key(name.as_str()) => {
                         let t = args
                             .first()
                             .map(|a| self.check_expr(a, true))
                             .unwrap_or(Ty::Any);
                         return Ty::Result(Box::new(t), Box::new(Ty::Any));
                     }
-                    "Err" => {
+                    "Err" if !self.fns.contains_key(name.as_str()) => {
                         let t = args
                             .first()
                             .map(|a| self.check_expr(a, true))
@@ -2155,7 +2563,12 @@ impl<'a> Checker<'a> {
                             format!("enum `{}` has no variant `{}`", parts[0], parts[1]),
                         );
                     }
-                    // Type::assoc(...)
+                    // Type::assoc(...) (overload-aware)
+                    if let Some(t) =
+                        self.check_overloaded(&parts[0].clone(), &parts[1].clone(), None, args)
+                    {
+                        return t;
+                    }
                     if let Some(m) = self
                         .methods
                         .get(&(parts[0].clone(), parts[1].clone()))
@@ -2178,6 +2591,18 @@ impl<'a> Checker<'a> {
                 Ty::Any
             }
         }
+    }
+}
+
+/// Place string for a borrow target: `name` or `name.field`.
+fn borrow_place(target: &Expr) -> Option<String> {
+    match target {
+        Expr::Name(n) => Some(n.clone()),
+        Expr::Field(base, field) => match &**base {
+            Expr::Name(n) => Some(format!("{n}.{field}")),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -2468,5 +2893,164 @@ mod tests {
             "fn f() -> i64 { return 1; } fn f() -> i64 { return 2; } fn main() -> i64 { return f(); }"
         )
         .is_empty());
+    }
+    #[test]
+    fn cfg_join_borrow_static_closure_accept_and_rejects() {
+        // Closure return targets the closure, not the enclosing fn.
+        assert!(errors(
+            "fn make(n: i64) -> fn(i64) -> i64 { let f: fn(i64) -> i64 = |x: i64| -> i64 { return x + n; }; return f; } \
+             fn main() -> i64 { let base: f64 = 10.0; let add: fn(f64) -> f64 = |v: f64| -> f64 { return v + base; }; return 42; }"
+        )
+        .is_empty());
+        assert!(!errors(
+            "fn main() -> i64 { let f: fn(i64) -> i64 = |x: i64| -> i64 { return true; }; return f(1); }"
+        )
+        .is_empty());
+        // CFG join: move in every arm + revive; match likewise.
+        assert!(errors(
+            "struct P { x: i64 } enum E { A(i64), B } \
+             fn main() -> i64 { let mut p: P = P { x: 1 }; \
+               if true { let q: P = p; } else { let q: P = p; } \
+               p = P { x: 40 }; let e: E = E::A(1); \
+               match e { E::A(v) => { let q: P = p; } E::B => { let q: P = p; } } \
+               p = P { x: 42 }; \
+               let mut i: i64 = 0; \
+               while i < 2 { let q: P = p; p = P { x: 42 }; i = i + 1; } \
+               return p.x; }"
+        )
+        .is_empty());
+        // May-move joins and loop-carried moves reject.
+        for src in [
+            "struct P { x: i64 } fn main() -> i64 { let mut p: P = P { x: 1 }; if true { let q: P = p; } else { p = P { x: 42 }; } return p.x; }",
+            "struct P { x: i64 } enum E { A(i64), B } fn main() -> i64 { let mut p: P = P { x: 1 }; let e: E = E::A(1); match e { E::A(v) => { let q: P = p; } E::B => { p = P { x: 42 }; } } return p.x; }",
+            "struct P { x: i64 } fn main() -> i64 { let p: P = P { x: 42 }; let mut i: i64 = 0; while i < 2 { let q: P = p; i = i + 1; } return 42; }",
+            "struct P { x: i64 } fn main() -> i64 { let mut p: P = P { x: 1 }; if true { let q: P = p; } return p.x; }",
+        ] {
+            assert!(!errors(src).is_empty(), "{src}");
+        }
+        // Disjoint-field borrows + disjoint-arm loan liveness.
+        assert!(errors(
+            "struct P { x: i64, y: i64 } fn main() -> i64 { \
+               let mut p: P = P { x: 40, y: 1 }; \
+               let px: &i64 = &p.x; let py: &mut i64 = &mut p.y; \
+               *py = *py + 1; \
+               let mut s: P = P { x: 40, y: 1 }; \
+               let sx: &i64 = &s.x; s.y = 2; \
+               let mut x: i64 = 1; let r: &i64 = &x; let mut y: i64 = 0; \
+               if x == 1 { x = 42; y = x; } else { y = *r; } \
+               return *px + p.y + *sx + s.y + y - 84; }"
+        )
+        .is_empty());
+        for src in [
+            // same-field shared+mut, whole+field, assign while borrowed
+            "struct P { x: i64, y: i64 } fn main() -> i64 { let mut p: P = P { x: 1, y: 2 }; let a: &i64 = &p.x; let b: &mut i64 = &mut p.x; return *a + *b; }",
+            "struct P { x: i64, y: i64 } fn main() -> i64 { let mut p: P = P { x: 1, y: 2 }; let a: &i64 = &p.x; let b: &mut P = &mut p; return *a + b.y; }",
+            "fn main() -> i64 { let mut x: i64 = 1; let r: &i64 = &x; if x == 1 { x = 42; } return *r; }",
+            "fn main() -> i64 { let mut x: i64 = 1; let mut y: i64 = 2; let mut r: &i64 = &y; if true { r = &x; } else { r = &y; } x = 42; return *r; }",
+        ] {
+            assert!(!errors(src).is_empty(), "{src}");
+        }
+        // Nested match scrutinee moves exactly once.
+        assert!(errors(
+            "fn main() -> i64 { let o: Option<Option<i64>> = Some(Some(42)); \
+               match o { Some(inner) => { match inner { Some(v) => { return v; } None => { return 1; } } } None => { return 2; } } }"
+        )
+        .is_empty());
+        // &mut reborrow through call args (defer twice).
+        assert!(errors(
+            "fn add(m: &mut i64, v: i64) -> i64 { *m = *m + v; return 0; } \
+             fn f(m: &mut i64) -> i64 { defer add(m, 1); defer add(m, 10); return 0; } \
+             fn main() -> i64 { let mut x: i64 = 31; let a: i64 = f(&mut x); return x; }"
+        )
+        .is_empty());
+        // static mut: unsafe access accepts (EN + Banglish),
+        // safe access / shadowing / borrowing reject.
+        assert!(errors(concat!(
+            "static mut COUNT: i64 = 5; fn bump() -> i64 { ",
+            "unsafe { COUNT = COUNT + 1; return COUNT; } } ",
+            "unsafe fn read() -> i64 { return COUNT; } ",
+            "fn main() -> i64 { ",
+            "unsafe { COUNT = 41; } return bump(); }"
+        ))
+        .is_empty());
+        assert!(errors(
+            "sthayi bodlano GONA: songkhya = 41; \
+             kaj mul() -> songkhya { onirapod { GONA = GONA + 1; ferot GONA; } }"
+        )
+        .is_empty());
+        for src in [
+            "static mut C: i64 = 0; fn main() -> i64 { C = 42; return C; }",
+            "static mut C: i64 = 0; fn main() -> i64 { let C: i64 = 42; return C; }",
+            concat!(
+                "static mut C: i64 = 0; fn main() -> i64 { ",
+                "unsafe { let r: &i64 = &C; return *r; } }"
+            ),
+            "static mut C: f64 = 0.0; fn main() -> i64 { return 42; }",
+            concat!(
+                "const C: i64 = 1; fn main() -> i64 { ",
+                "unsafe { C = 42; } return C; }"
+            ),
+        ] {
+            assert!(!errors(src).is_empty(), "{src}");
+        }
+        // Fn-typed field call; len/await as ordinary names.
+        assert!(errors(
+            "fn ok(s: &str) -> bool { return s.len() == 2; } \
+             struct V { f: fn(&str) -> bool } \
+             fn len(x: i64) -> i64 { return x + 1; } \
+             fn await(x: i64) -> i64 { return x + 1; } \
+             fn main() -> i64 { let v: V = V { f: ok }; \
+               let mut await2: i64 = await(40); \
+               if v.f(\"ok\") { return len(await2); } return 1; }"
+        )
+        .is_empty());
+        // Method/assoc overloads resolve by argument types; a
+        // non-matching call still rejects. Fn values copy.
+        assert!(errors(
+            "struct C { n: i64 } impl C { \
+               fn f(&self, x: i64) -> i64 { return self.n + x; } \
+               fn f(&self, b: bool) -> i64 { return self.n + 3; } \
+               fn mk(x: i64) -> i64 { return x; } \
+               fn mk(s: &str) -> i64 { return s.len(); } } \
+             fn take(f: fn(i64) -> i64) -> i64 { let g: fn(i64) -> i64 = f; return f(41) + g(0); } \
+             fn main() -> i64 { let c: C = C { n: 40 }; \
+               return c.f(2) + c.f(true) + C::mk(1) + C::mk(\"ok\"); }"
+        )
+        .is_empty());
+        assert!(!errors(
+            "struct C { n: i64 } impl C { \
+               fn f(&self, x: i64) -> i64 { return self.n + x; } \
+               fn f(&self, b: bool) -> i64 { return self.n; } } \
+             fn main() -> i64 { let c: C = C { n: 40 }; return c.f(1.5); }"
+        )
+        .is_empty());
+        // Generic-parameter method + user Some/Err shadowing.
+        assert!(errors(
+            "trait Shape { fn item(&self) -> i64; } \
+             struct Sq { n: i64 } impl Shape for Sq { fn item(&self) -> i64 { return self.n; } } \
+             fn measure<S: Shape>(s: &S) -> i64 { return s.item(); } \
+             fn Err(x: i64) -> i64 { return x + 1; } \
+             fn main() -> i64 { let q: Sq = Sq { n: 41 }; return measure(&q) + Err(0); }"
+        )
+        .is_empty());
+        assert!(!errors(
+            "struct Sq { n: i64 } fn main() -> i64 { let q: Sq = Sq { n: 1 }; return q.nope(); }"
+        )
+        .is_empty());
+        assert!(
+            errors("fn main() -> i64 { let mut Err: i64 = 40; Err = Err + 2; return Err; }")
+                .is_empty()
+        );
+        // No impl-method cap in the Rust checker (CL36: the
+        // assembly cap was raised 512 -> 4096 in 0.13; syn's
+        // 475/~512 report predates that). 600 methods check clean.
+        let mut src = String::from("struct S { x: i64 } impl S { ");
+        for i in 0..600 {
+            src.push_str(&format!(
+                "fn m{i}(&self) -> i64 {{ return self.x + {i}; }} "
+            ));
+        }
+        src.push_str("} fn main() -> i64 { let s: S = S { x: 1 }; return s.m599(); }");
+        assert!(errors(&src).is_empty(), "{:?}", errors(&src));
     }
 }

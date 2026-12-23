@@ -120,34 +120,53 @@ impl Parser {
     }
 
     fn skip_attributes(&mut self) -> Result<(), Diag> {
+        self.attributes_enabled().map(|_| ())
+    }
+
+    /// Consume `#[...]` attributes; returns false when a
+    /// `#[cfg(cond)]` attribute excludes the following item
+    /// (LANGUAGE.md section 8b). Other attributes (derive/inline/
+    /// allow/unknown) keep the previous skip behaviour here.
+    fn attributes_enabled(&mut self) -> Result<bool, Diag> {
+        let mut enabled = true;
         while self.at_sym("#") {
             self.bump();
             self.eat_sym("!");
-            self.skip_balanced("[", "]")?;
-        }
-        Ok(())
-    }
-
-    fn skip_balanced(&mut self, open: &str, close: &str) -> Result<(), Diag> {
-        self.expect_sym(open)?;
-        let mut depth = 1usize;
-        while depth > 0 {
-            match &self.peek().tok {
-                Tok::Eof => return Err(self.err("unterminated delimited group")),
-                Tok::Sym(s) if s == open => {
-                    depth += 1;
-                    self.bump();
+            self.expect_sym("[")?;
+            let mut toks: Vec<Token> = Vec::new();
+            let mut depth = 1usize;
+            while depth > 0 {
+                let t = self.peek().clone();
+                match &t.tok {
+                    Tok::Eof => return Err(self.err("unterminated attribute")),
+                    Tok::Sym(x) if x == "[" => {
+                        depth += 1;
+                        toks.push(t);
+                        self.bump();
+                    }
+                    Tok::Sym(x) if x == "]" => {
+                        depth -= 1;
+                        if depth > 0 {
+                            toks.push(t);
+                        }
+                        self.bump();
+                    }
+                    _ => {
+                        toks.push(t);
+                        self.bump();
+                    }
                 }
-                Tok::Sym(s) if s == close => {
-                    depth -= 1;
-                    self.bump();
-                }
-                _ => {
-                    self.bump();
+            }
+            if matches!(toks.first().map(|t| &t.tok), Some(Tok::Ident(n)) if n == "cfg")
+                && matches!(toks.get(1).map(|t| &t.tok), Some(Tok::Sym(x)) if x == "(")
+            {
+                let inner = &toks[2..toks.len().saturating_sub(1)];
+                if !eval_cfg(inner)? {
+                    enabled = false;
                 }
             }
         }
-        Ok(())
+        Ok(enabled)
     }
 
     pub fn parse_program(&mut self) -> Result<Program, Diag> {
@@ -159,7 +178,17 @@ impl Parser {
     }
 
     fn parse_item(&mut self, prog: &mut Program) -> Result<(), Diag> {
-        self.skip_attributes()?;
+        if !self.attributes_enabled()? {
+            // #[cfg(...)] excludes the whole following item: parse
+            // it into a throwaway program so syntax is still
+            // checked, then drop it (LANGUAGE.md section 8b).
+            let mut throwaway = Program::default();
+            return self.parse_item_body(&mut throwaway);
+        }
+        self.parse_item_body(prog)
+    }
+
+    fn parse_item_body(&mut self, prog: &mut Program) -> Result<(), Diag> {
         // visibility / qualifier prefixes
         let mut is_unsafe = false;
         let mut is_async = false;
@@ -266,7 +295,18 @@ impl Parser {
                 self.skip_attributes()?;
                 self.eat_kw("pub");
                 self.eat_kw("priv");
+                let ftok = self.peek().clone();
                 let fname = self.ident()?;
+                if fname == "len" {
+                    return Err(Diag::new(
+                        ftok.line,
+                        ftok.col,
+                        format!(
+                            "reserved word `{}` cannot be used as a field name",
+                            ftok.raw
+                        ),
+                    ));
+                }
                 self.expect_sym(":")?;
                 let ty = self.parse_type()?;
                 fields.push((fname, ty));
@@ -415,7 +455,7 @@ impl Parser {
                 prog.fns.push(f);
                 return Ok(());
             }
-            self.eat_kw("mut");
+            let is_mut = self.eat_kw("mut");
             let name = self.ident()?;
             let ty = if self.eat_sym(":") {
                 self.parse_type()?
@@ -425,7 +465,9 @@ impl Parser {
             self.expect_sym("=")?;
             let value = self.parse_expr()?;
             self.expect_sym(";")?;
-            let _ = is_const;
+            if !is_const && is_mut {
+                prog.statics_mut.push(name.clone());
+            }
             prog.consts.push((name, ty, value));
             return Ok(());
         }
@@ -527,6 +569,19 @@ impl Parser {
                                 break;
                             }
                             depth -= 1;
+                        }
+                        Tok::Sym(s) if s == ">>" && depth >= 1 => {
+                            // `Shape<Item = i64>>`: the lexed `>>`
+                            // closes the bound's `<` and the
+                            // generics list; leave one `>` behind.
+                            let idx = usize::min(self.pos, self.toks.len() - 1);
+                            self.toks[idx].tok = Tok::Sym(">".to_string());
+                            self.toks[idx].raw = ">".to_string();
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            continue;
                         }
                         Tok::Sym(s) if s == "," && depth == 0 => break,
                         _ => {}
@@ -1019,7 +1074,7 @@ impl Parser {
             self.expect_sym(")")?;
             return Ok(Pattern::Ctor(full, ps));
         }
-        if full == "None" {
+        if full == "None" && !mutable {
             return Ok(Pattern::Ctor(full, Vec::new()));
         }
         if full.contains("::") {
@@ -1029,7 +1084,9 @@ impl Parser {
         // lowercase names bind. (Phase 1 convention, matches corpus
         // and Pirbaba style; a capitalised binding name would need
         // a type annotation in the product language too.)
-        if full.chars().next().is_some_and(|c| c.is_uppercase()) {
+        // `let mut Err: i64` binds (mut cannot precede a variant
+        // pattern); bare capitalised names are variants.
+        if !mutable && full.chars().next().is_some_and(|c| c.is_uppercase()) {
             return Ok(Pattern::Ctor(full, Vec::new()));
         }
         Ok(Pattern::Binding(full, mutable))
@@ -1142,7 +1199,7 @@ impl Parser {
                     s.as_str(),
                     "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">"
                         | ">=" | "&&" | "||" | "&" | "|" | "^" | "<<" | ">>" | ";"
-                        | "," | ")" | "]" | "}" | "=" | "+=" | "-=" | "*=" | "/="
+                        | "," | ")" | "]" | "}" | "=" | "+=" | "-=" | "*=" | "/=" | "("
                         | "%=" | "." | "?" | ".." | "..=" | "=>"
                 )
             ) || matches!(self.peek2().tok, Tok::Eof);
@@ -1185,6 +1242,32 @@ impl Parser {
                     e = Expr::Field(Box::new(e), n.to_string());
                     continue;
                 }
+                // chained tuple lanes .0.1 lex as one float token
+                if let Tok::Float(_) = self.peek().tok {
+                    let raw = self.peek().raw.clone();
+                    let norm: String = raw
+                        .chars()
+                        .map(|c| {
+                            if ('০'..='৯').contains(&c) {
+                                char::from_digit(c as u32 - '০' as u32, 10).unwrap_or(c)
+                            } else {
+                                c
+                            }
+                        })
+                        .collect();
+                    if let Some((a, b)) = norm.split_once('.') {
+                        if !a.is_empty()
+                            && !b.is_empty()
+                            && a.bytes().all(|c| c.is_ascii_digit())
+                            && b.bytes().all(|c| c.is_ascii_digit())
+                        {
+                            self.bump();
+                            e = Expr::Field(Box::new(e), a.to_string());
+                            e = Expr::Field(Box::new(e), b.to_string());
+                            continue;
+                        }
+                    }
+                }
                 let name = self.ident()?;
                 // turbofish method s.pick::<bool>(x)
                 if self.at_sym("::") {
@@ -1198,6 +1281,16 @@ impl Parser {
                                 Tok::Eof => return Err(self.err("unterminated turbofish")),
                                 Tok::Sym(s) if s == "<" => depth += 1,
                                 Tok::Sym(s) if s == ">" => depth -= 1,
+                                Tok::Sym(s) if s == ">>" => {
+                                    if depth >= 2 {
+                                        depth -= 2;
+                                    } else {
+                                        let idx = usize::min(self.pos, self.toks.len() - 1);
+                                        self.toks[idx].tok = Tok::Sym(">".to_string());
+                                        self.toks[idx].raw = ">".to_string();
+                                        break;
+                                    }
+                                }
                                 _ => {}
                             }
                             self.bump();
@@ -1383,6 +1476,9 @@ impl Parser {
                         {
                             self.bump();
                             let body = self.capture_group()?;
+                            if name == "cfg" {
+                                return Ok(Expr::Bool(eval_cfg(&body)?));
+                            }
                             return Ok(Expr::MacroCall(name, body));
                         }
                         // cast::<T>(x) and other turbofish name::<T>(x)
@@ -1408,6 +1504,19 @@ impl Parser {
                                         Tok::Eof => return Err(self.err("unterminated turbofish")),
                                         Tok::Sym(s) if s == "<" => depth += 1,
                                         Tok::Sym(s) if s == ">" => depth -= 1,
+                                        Tok::Sym(s) if s == ">>" => {
+                                            if depth >= 2 {
+                                                depth -= 2;
+                                            } else {
+                                                // one `>` closes the
+                                                // turbofish; the other
+                                                // is a shift operator
+                                                let idx = usize::min(self.pos, self.toks.len() - 1);
+                                                self.toks[idx].tok = Tok::Sym(">".to_string());
+                                                self.toks[idx].raw = ">".to_string();
+                                                break;
+                                            }
+                                        }
                                         _ => {}
                                     }
                                     self.bump();
@@ -1705,6 +1814,128 @@ pub fn expand_macro(name: &str) -> Option<Vec<Stmt>> {
     Some(stmts)
 }
 
+/// Evaluate a `cfg(cond)` / `cfg!(cond)` condition (LANGUAGE.md
+/// section 8b): `key`, `key = "value"`, `not(...)`, `all(...)`,
+/// `any(...)`. Keys: target_os (linux/windows/macos), target_arch
+/// (x86_64/arm64/wasm32), target_family (unix/windows);
+/// debug_assertions/test/feature are always false in this slice.
+/// Unknown key/value is a compile error. The default target is
+/// the host this compiler runs on (linux/x86_64 in CI).
+pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
+    fn err(toks: &[Token], pos: usize, msg: String) -> Diag {
+        let t = toks.get(pos).or_else(|| toks.last());
+        Diag::new(
+            t.map(|t| t.line).unwrap_or(0),
+            t.map(|t| t.col).unwrap_or(1),
+            msg,
+        )
+    }
+    fn cond(toks: &[Token], pos: &mut usize) -> Result<bool, Diag> {
+        let name = match toks.get(*pos).map(|t| &t.tok) {
+            Some(Tok::Ident(n)) => n.clone(),
+            _ => return Err(err(toks, *pos, "expected cfg condition".to_string())),
+        };
+        *pos += 1;
+        let at_sym = |toks: &[Token], pos: usize, s: &str| matches!(toks.get(pos).map(|t| &t.tok), Some(Tok::Sym(x)) if x == s);
+        match name.as_str() {
+            "not" | "all" | "any" => {
+                if !at_sym(toks, *pos, "(") {
+                    return Err(err(toks, *pos, format!("cfg `{name}` needs `(...)`")));
+                }
+                *pos += 1;
+                let mut vals = Vec::new();
+                loop {
+                    vals.push(cond(toks, pos)?);
+                    if at_sym(toks, *pos, ",") {
+                        *pos += 1;
+                        if at_sym(toks, *pos, ")") {
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                if !at_sym(toks, *pos, ")") {
+                    return Err(err(toks, *pos, "expected `)` in cfg condition".to_string()));
+                }
+                *pos += 1;
+                Ok(match name.as_str() {
+                    "not" => {
+                        if vals.len() != 1 {
+                            return Err(err(
+                                toks,
+                                *pos,
+                                "cfg `not` takes one condition".to_string(),
+                            ));
+                        }
+                        !vals[0]
+                    }
+                    "all" => vals.iter().all(|v| *v),
+                    _ => vals.iter().any(|v| *v),
+                })
+            }
+            "debug_assertions" | "test" => Ok(false),
+            "feature" => {
+                // feature = "..." is always false in this slice.
+                if at_sym(toks, *pos, "=") {
+                    *pos += 2;
+                }
+                Ok(false)
+            }
+            "target_os" | "target_arch" | "target_family" => {
+                if !at_sym(toks, *pos, "=") {
+                    return Err(err(toks, *pos, format!("cfg `{name}` needs `= \"value\"`")));
+                }
+                *pos += 1;
+                let value = match toks.get(*pos).map(|t| &t.tok) {
+                    Some(Tok::Str(v)) => String::from_utf8_lossy(v).into_owned(),
+                    _ => return Err(err(toks, *pos, "cfg value must be a string".to_string())),
+                };
+                *pos += 1;
+                let (known, actual): (&[&str], &str) = match name.as_str() {
+                    "target_os" => (
+                        &["linux", "windows", "macos"],
+                        match std::env::consts::OS {
+                            "macos" => "macos",
+                            other => other,
+                        },
+                    ),
+                    "target_arch" => (
+                        &["x86_64", "arm64", "wasm32"],
+                        match std::env::consts::ARCH {
+                            "aarch64" => "arm64",
+                            other => other,
+                        },
+                    ),
+                    _ => (
+                        &["unix", "windows"],
+                        if cfg!(windows) { "windows" } else { "unix" },
+                    ),
+                };
+                if !known.contains(&value.as_str()) {
+                    return Err(err(
+                        toks,
+                        *pos,
+                        format!("unknown cfg value `{value}` for `{name}`"),
+                    ));
+                }
+                Ok(value == actual)
+            }
+            other => Err(err(toks, *pos, format!("unknown cfg key `{other}`"))),
+        }
+    }
+    let mut pos = 0usize;
+    let value = cond(toks, &mut pos)?;
+    if pos != toks.len() {
+        return Err(err(
+            toks,
+            pos,
+            "trailing tokens in cfg condition".to_string(),
+        ));
+    }
+    Ok(value)
+}
+
 pub fn parse_source(src: &str) -> Result<Program, Diag> {
     MACRO_DEFS.with(|d| d.borrow_mut().clear());
     let toks = crate::lexer::lex(src)?;
@@ -1854,5 +2085,41 @@ mod tests {
         ] {
             let _ = parse_source(src); // diag, never panic
         }
+    }
+    #[test]
+    fn cfg_gates_items_and_cfg_macro_is_bool() {
+        let src = "#[cfg(target_os = \"windows\")] fn os_val() -> i64 { return 1; } \
+                   #[cfg(target_os = \"linux\")] fn os_val() -> i64 { return 2; } \
+                   #[cfg(not(any(target_os = \"windows\", target_os = \"macos\")))] const OK: bool = true; \
+                   fn main() -> i64 { if cfg!(target_arch = \"x86_64\") && !cfg!(debug_assertions) { return os_val() + 40; } return 1; }";
+        let prog = parse_source(src).expect("parse");
+        assert_eq!(prog.fns.len(), 2);
+        assert_eq!(prog.consts.len(), 1);
+        assert!(parse_source("#[cfg(nope = \"x\")] fn f() -> i64 { return 1; }").is_err());
+        assert!(parse_source("fn main() -> i64 { return cfg!(target_os = \"plan9\"); }").is_err());
+    }
+
+    #[test]
+    fn len_field_rejected_len_param_and_bound_generics_parse() {
+        assert!(parse_source("struct S { len: i64 }").is_err());
+        assert!(parse_source("struct S { doirgho: i64 }").is_err());
+        assert!(parse_source(
+            "fn f(len: i64) -> i64 { let mut len2: i64 = len; return len2; } \
+             trait Named { fn name_code(&self) -> i64; } \
+             trait Shape: Named { type Item; fn item(&self) -> Self::Item; } \
+             fn measure<S: Shape<Item = i64>>(s: &S) -> i64 { return s.item(); }"
+        )
+        .is_ok());
+        // chained tuple lanes .0.1 (lexed as one float token)
+        assert!(parse_source(
+            "fn main() -> i64 { let nested: ((i64, i64), i64) = ((1, 2), 3); \
+             return nested.0.1 + nested.1; }"
+        )
+        .is_ok());
+        // await as a function name (contextual keyword call).
+        assert!(parse_source(
+            "fn await(x: i64) -> i64 { return x + 1; } fn main() -> i64 { return await(41); }"
+        )
+        .is_ok());
     }
 }
