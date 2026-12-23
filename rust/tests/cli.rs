@@ -1014,6 +1014,55 @@ fn main() -> i64 {
 }
 
 #[test]
+fn hb13_many_generic_definitions() {
+    // HB13: pirbaba-hashbrown hit a 256 generic-definition cap in
+    // the self-hosted compiler (bare syntax error at the 257th
+    // generic definition); raised to 8192 with a named diagnostic
+    // there. The Rust compiler has no fixed template table, but
+    // parity means >256 generic definitions compile and run here
+    // too. Assembly stages cover the same shape in tests/run.sh.
+    let dir = tmpdir("hb13-cap");
+    let mut src = String::new();
+    for i in 0..300 {
+        src.push_str(&format!("fn g{i}<T>(x: T) -> T {{ return x; }}\n"));
+    }
+    src.push_str("fn main() -> i64 { return g299::<i64>(42); }\n");
+    std::fs::write(dir.join("main.prr"), src).unwrap();
+    let out = run(&dir, &["run", "--interp", "main.prr"]);
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
+    let out = run(&dir, &["build", "main.prr", "-o", "hb13-bin"]);
+    assert_eq!(out.status.code(), Some(0), "build stderr: {}", stderr(&out));
+    let ran = Command::new(dir.join("hb13-bin")).output().unwrap();
+    assert_eq!(ran.status.code(), Some(42), "native exit");
+}
+
+#[test]
+fn hb14_match_mask_group_scan() {
+    // HB14: SwissTable group scan needs a 16-byte match mask, not
+    // just first-match memchr_simd. Unsafe intrinsic in the seed
+    // and self-hosted compilers (tests/cases/match_mask_*.prr,
+    // both stages); modelled in the Rust interpreters here.
+    let dir = tmpdir("hb14-mask");
+    std::fs::write(
+        dir.join("main.prr"),
+        "fn main() -> i64 {\n  unsafe {\n    if match_mask(str_ptr(\"abcaabcaabcaabca\"), 97) != 39321 { return 1; }\n    if match_mask(str_ptr(\"abcaabcaabcaabca\"), 98) != 8738 { return 2; }\n    if match_mask(str_ptr(\"aaaaaaaaaaaaaaaa\"), 97) != 65535 { return 3; }\n  }\n  return 42;\n}\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["run", "--interp", "main.prr"]);
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn registry_local_end_to_end() {
     let root = tmpdir("registry-e2e");
     let reg = root.join("reg");

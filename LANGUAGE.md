@@ -264,6 +264,14 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `সিমড_মেমচর(...)` -> first index >= max(from,0) equal to
  byte&255, or -1; SSE2 `pcmpeqb`/`pmovmskb`, 32 bytes per
  iteration, loads never cross len. std `memchr_*` uses it.
+ Group match-mask intrinsic (unsafe, HB14):
+ `match_mask(ptr, byte)` / `mil_mask(ptr, byte)` /
+ `মিল_মাস্ক(ptr, byte)` -> i64 mask, bit i set iff
+ `ptr[i] == byte&255` for i in 0..16; SSE2
+ `pcmpeqb`/`pmovmskb` over one 16-byte group. Caller
+ guarantees `ptr[0..16]` readable (SwissTable control
+ group: match h2 tag / EMPTY / DELETED with three calls,
+ then iterate set bits with `tzcnt`).
  Bit-count builtins (safe): `tzcnt(x)`/`pichoner_shunno(x)`/
  `পেছনের_শূন্য(x)` -> trailing zero bits (64 for 0);
  `popcnt(x)`/`bit_gonona(x)`/`বিট_গণনা(x)` -> set-bit count. Limits: no `&i8`/`&char`/`&f32`
@@ -392,7 +400,11 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  on a generic type inside a generic fn), turbofish `id::<i64>(42)`
  in all spellings. When neither arguments nor the expected type
  determine the type arguments, the diagnostic names the turbofish
- remedy. Inline/generic bodies keep their defining file's origin,
+ remedy. At most 8192 generic definitions (generic functions
+ plus generic impl/trait methods, including std) per program in
+ the self-hosted compiler; past that a trilingual diagnostic
+ names the limit (HB13; the seed and Rust compilers have no
+ fixed template table). Inline/generic bodies keep their defining file's origin,
  so `priv` fields are accessible there through generic
  instantiation from another file.
  Generic parameter in practice i64/bool or composite via reference.

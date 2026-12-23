@@ -1,0 +1,15 @@
+// HB14: match_mask(ptr, byte) SSE2 group match mask.
+fn main() -> i64 {
+  unsafe {
+    // "abcaabcaabcaabca": 'a' at 0,3,4,7,8,11,12,15
+    if match_mask(str_ptr("abcaabcaabcaabca"), 97) != 39321 { return 1; }
+    if match_mask(str_ptr("abcaabcaabcaabca"), 98) != 8738 { return 2; }
+    if match_mask(str_ptr("abcaabcaabcaabca"), 122) != 0 { return 3; }
+    if match_mask(str_ptr("aaaaaaaaaaaaaaaa"), 97) != 65535 { return 4; }
+    // byte is masked to low 8 bits
+    if match_mask(str_ptr("aaaaaaaaaaaaaaaa"), 97 + 256) != 65535 { return 5; }
+    if tzcnt(match_mask(str_ptr("abcaabcaabcaabca"), 98)) != 1 { return 6; }
+    if popcnt(match_mask(str_ptr("abcaabcaabcaabca"), 97)) != 8 { return 7; }
+  }
+  return 42;
+}

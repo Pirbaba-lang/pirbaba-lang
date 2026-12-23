@@ -1,0 +1,9 @@
+// HB14: mil_mask(ptr, byte) SSE2 group match mask.
+kaj mul() -> songkhya {
+  onirapod {
+    jodi mil_mask(lekha_thikana("abcaabcaabcaabca"), 97) != 39321 { ferot 1; }
+    jodi mil_mask(lekha_thikana("abcaabcaabcaabca"), 98) != 8738 { ferot 2; }
+    jodi mil_mask(lekha_thikana("aaaaaaaaaaaaaaaa"), 97) != 65535 { ferot 3; }
+  }
+  ferot 42;
+}

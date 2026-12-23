@@ -2725,6 +2725,8 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("drop_in_place"), str_ptr("jaygay_fele_dao"), str_ptr("জায়গায়_ফেলে_দাও")) == 1 { return 78; }
   // SIMD memchr: memchr_simd(ptr,len,byte,from) unsafe SSE2 scan.
   if kw_is(g, off, ln, str_ptr("memchr_simd"), str_ptr("simd_memchr"), str_ptr("সিমড_মেমচর")) == 1 { return 79; }
+  // HB14: match_mask(ptr, byte) unsafe SSE2 group match mask.
+  if kw_is(g, off, ln, str_ptr("match_mask"), str_ptr("mil_mask"), str_ptr("মিল_মাস্ক")) == 1 { return 87; }
   // R32: tzcnt/popcnt bit builtins (safe, pure).
   if kw_is(g, off, ln, str_ptr("tzcnt"), str_ptr("pichoner_shunno"), str_ptr("পেছনের_শূন্য")) == 1 { return 80; }
   if kw_is(g, off, ln, str_ptr("popcnt"), str_ptr("bit_gonona"), str_ptr("বিট_গণনা")) == 1 { return 81; }
@@ -3370,6 +3372,31 @@ unsafe fn parse_memchr_simd_builtin(g: i64) -> i64 {
   return 0;
 }
 
+// match_mask(ptr, byte) -> i64 (unsafe, HB14): SSE2
+// pcmpeqb/pmovmskb over the 16 bytes at ptr; bit i set iff
+// ptr[i] == byte&255. Caller guarantees ptr[0..16] readable
+// (SwissTable control group). No %r11 (R36 var register).
+unsafe fn parse_match_mask_builtin(g: i64) -> i64 {
+  if load64(g, 64) == 0 { die_kind(g, 6); }
+  expect_c(g, 40);
+  let mut k: i64 = 0;
+  while k < 2 {
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 1 { die_kind(g, 1); }
+    es(g, str_ptr(" push %rax\n"));
+    if k < 1 { expect_c(g, 44); }
+    k = k + 1;
+  }
+  expect_c(g, 41);
+  es(g, str_ptr(" pop %rdx\n pop %rsi\n and $255,%rdx\n movd %edx,%xmm0\n punpcklbw %xmm0,%xmm0\n punpcklwd %xmm0,%xmm0\n punpckldq %xmm0,%xmm0\n punpcklqdq %xmm0,%xmm0\n movdqu (%rsi),%xmm1\n pcmpeqb %xmm0,%xmm1\n pmovmskb %xmm1,%eax\n"));
+  store64(g, 63, 1);
+  store64(g, 66, 0 - 1);
+  store64(g, 140, 0);
+  store64(g, 141, 0);
+  iv_kill_all(g);
+  return 0;
+}
+
 // tzcnt(x)/popcnt(x) -> i64: hardware bit count; tzcnt(0)=64.
 unsafe fn parse_bitcnt_builtin(g: i64, which: i64) -> i64 {
   expect_c(g, 40);
@@ -3388,6 +3415,7 @@ unsafe fn parse_bitcnt_builtin(g: i64, which: i64) -> i64 {
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 78 { return parse_drop_in_place_builtin(g); }
   if id == 79 { return parse_memchr_simd_builtin(g); }
+  if id == 87 { return parse_match_mask_builtin(g); }
   if id == 80 { return parse_bitcnt_builtin(g, 0); }
   if id == 81 { return parse_bitcnt_builtin(g, 1); }
   if id >= 74 { if id <= 77 { return parse_wrapping_builtin(g, id); } }

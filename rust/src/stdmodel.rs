@@ -334,6 +334,7 @@ pub static STD_FNS: &[StdFn] = &[
     f("memchr_string", 2, I64, Real),
     f("memchr_string_from", 3, I64, Real),
     f("memchr_simd", 4, I64, Real),
+    f("match_mask", 2, I64, Real),
     // ---- threads / mutex / atomic / channel (std/thread.prr).
     // Compiled: real pthreads. Interpreters: spawned worker runs
     // synchronously at spawn with its own owner id + TLS slots
@@ -565,6 +566,8 @@ pub static DIAGNOSTIC_PREFIXES: &[&str] = &[
     "ref_addr",
     "memchr_simd",
     "simd_memchr",
+    "match_mask",
+    "mil_mask",
     "drop_in_place",
     "type_words",
     "file_info",
@@ -822,6 +825,7 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "panik" | "প্যানিক" => "panic",
         "panik_dhoro" | "প্যানিক_ধরো" => "catch_unwind",
         "simd_memchr" | "সিমড_মেমচর" => "memchr_simd",
+        "mil_mask" | "মিল_মাস্ক" => "match_mask",
         "boraddo" | "বরাদ্দ" => "std_alloc",
         "mukto" | "মুক্ত" => "std_free",
         "boraddo_prosar" | "বরাদ্দ_প্রসার" => "std_extend",
@@ -1094,6 +1098,7 @@ pub fn is_shadowable_builtin(canonical: &str) -> bool {
             | "load64"
             | "load64_byte"
             | "load8"
+            | "match_mask"
             | "memchr_simd"
             | "memcpy"
             | "panic"

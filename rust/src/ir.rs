@@ -879,6 +879,7 @@ const IR_BUILTINS: &[&str] = &[
     "math_sin",
     "math_sqrt",
     "math_tan",
+    "match_mask",
     "memchr_simd",
     "memchr_str",
     "memchr_string",
@@ -5802,6 +5803,18 @@ impl<'m> Exec<'m> {
                     .map(|i| (start + i) as i64)
                     .unwrap_or(-1);
                 Ok(IrValue::Int(found))
+            }
+            "match_mask" => {
+                let p = arg(0).as_int();
+                let byte = arg(1).as_int() as u8;
+                let bytes = self.raw.load_bytes(p, 16)?;
+                let mut mask: i64 = 0;
+                for (i, &b) in bytes.iter().enumerate() {
+                    if b == byte {
+                        mask |= 1i64 << i;
+                    }
+                }
+                Ok(IrValue::Int(mask))
             }
             "memchr_simd" => {
                 let p = arg(0).as_int();
