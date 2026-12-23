@@ -1,0 +1,92 @@
+// R35: concurrent dl_call into libc from worker threads.
+// Under a foreign libc start, clone+SETTLS pointed worker FS
+// at the Pirbaba control block, so libc TLS (malloc tcache,
+// errno) read garbage and concurrent malloc segfaulted
+// (pirbaba-ripgrep -j4 -P). Workers must spawn as real
+// pthreads there: distinct __errno_location per worker and
+// 4x50000 malloc/free churn with pattern checks. Built by
+// tests/run.sh dl section with --link -lc, both compilers.
+use std;
+use dl;
+struct Shared { malloc_sym: i64, free_sym: i64, errno_sym: i64, results: Channel, bad: Atomic }
+fn work(s: &Shared) -> i64 {
+  unsafe {
+    let ep: i64 = dl_call0(s.errno_sym);
+    let sent: bool = channel_send(&s.results, ep);
+    let mut i: i64 = 0;
+    while i < 50000 {
+      let n: i64 = 16 + (i % 512);
+      let p: i64 = dl_call1(s.malloc_sym, n);
+      if p == 0 { let o: i64 = atomic_fetch_add(&s.bad, 1); return 0 - 1; }
+      let z: i64 = store8(p, 0, 65);
+      let z2: i64 = store8(p, n - 1, 66);
+      if load8(p, 0) != 65 { let o: i64 = atomic_fetch_add(&s.bad, 1); }
+      if load8(p, n - 1) != 66 { let o: i64 = atomic_fetch_add(&s.bad, 1); }
+      let f: i64 = dl_call1(s.free_sym, p);
+      i = i + 1;
+    }
+  }
+  return 0;
+}
+fn main() -> i64 {
+  let libc: i64 = dl_open("libc.so.6");
+  if libc == 0 { return 1; }
+  let m: i64 = dl_sym(libc, "malloc");
+  let fr: i64 = dl_sym(libc, "free");
+  let el: i64 = dl_sym(libc, "__errno_location");
+  if m == 0 { return 2; }
+  if fr == 0 { return 3; }
+  if el == 0 { return 4; }
+  let mut main_ep: i64 = 0;
+  unsafe { main_ep = dl_call0(el); }
+  let mut c: Channel = channel_new();
+  if channel_init(&mut c, 8) == false { return 5; }
+  let mut bad: Atomic = atomic_new();
+  if atomic_init(&mut bad, 0) == false { return 6; }
+  let sh: Shared = Shared { malloc_sym: m, free_sym: fr, errno_sym: el, results: c, bad: bad };
+  let mut t1: Thread = thread_wrap(thread_spawn(work, &sh));
+  let mut t2: Thread = thread_wrap(thread_spawn(work, &sh));
+  let mut t3: Thread = thread_wrap(thread_spawn(work, &sh));
+  let mut t4: Thread = thread_wrap(thread_spawn(work, &sh));
+  let mut e0: i64 = 0;
+  let mut e1: i64 = 0;
+  let mut e2: i64 = 0;
+  let mut e3: i64 = 0;
+  let mut k: i64 = 0;
+  while k < 4 {
+    let rv: Option<i64> = channel_recv(&sh.results);
+    match rv {
+      Some(v) => {
+        if k == 0 { e0 = v; }
+        if k == 1 { e1 = v; }
+        if k == 2 { e2 = v; }
+        if k == 3 { e3 = v; }
+      },
+      None => { return 7; }
+    }
+    k = k + 1;
+  }
+  let r1: Option<i64> = thread_join(&mut t1);
+  let r2: Option<i64> = thread_join(&mut t2);
+  let r3: Option<i64> = thread_join(&mut t3);
+  let r4: Option<i64> = thread_join(&mut t4);
+  match r1 { Some(v) => { if v != 0 { return 8; } }, None => { return 9; } }
+  match r2 { Some(v) => { if v != 0 { return 10; } }, None => { return 11; } }
+  match r3 { Some(v) => { if v != 0 { return 12; } }, None => { return 13; } }
+  match r4 { Some(v) => { if v != 0 { return 14; } }, None => { return 15; } }
+  if atomic_get(&sh.bad) != 0 { return 16; }
+  // genuine per-worker libc TLS: errno slots all distinct
+  // and none is the main thread's slot
+  if e0 == 0 { return 17; }
+  if e0 == e1 { return 18; }
+  if e0 == e2 { return 19; }
+  if e0 == e3 { return 20; }
+  if e1 == e2 { return 21; }
+  if e1 == e3 { return 22; }
+  if e2 == e3 { return 23; }
+  if e0 == main_ep { return 24; }
+  if e1 == main_ep { return 25; }
+  if e2 == main_ep { return 26; }
+  if e3 == main_ep { return 27; }
+  return 42;
+}

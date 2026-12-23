@@ -135,7 +135,10 @@ _start:
     cmpq $0,outpath(%rip); je 3f
     mov outpath(%rip),%rdi; mov $2,%rax; mov $577,%rsi; mov $420,%rdx; syscall
     test %rax,%rax; js die; mov %rax,outfd(%rip)
-3:  lea s_header(%rip),%rsi; call emits
+3:  call scan_extern; test %rax,%rax; jnz 31f
+    lea s_header(%rip),%rsi; call emits; jmp 32f
+31: lea s_header_ffi(%rip),%rsi; call emits
+32:
     lea s_panic_runtime(%rip),%rsi; call emits
     call parse_program
     call tr_check_supertraits
@@ -353,6 +356,110 @@ diag_nl:
     lea s_bn(%rip),%rsi; call wr2; mov err_bn(%rip),%rsi; call wr2; lea s_nl(%rip),%rsi; call wr2
     lea s_bl(%rip),%rsi; call wr2; mov err_bl(%rip),%rsi; call wr2; lea s_nl(%rip),%rsi; call wr2
     mov $60,%rax; mov $1,%rdi; syscall
+
+
+# R35: scan_extern -> rax 1 if expanded source has a top-level
+# extern/bahir/BN "C" item (mirrors stage1 cli_has_extern):
+# such programs link libc, so the header must not overwrite FS
+# (libc TLS) with the Pirbaba TLS block; workers then spawn as
+# real pthreads (std/thread host path) instead of clone+SETTLS
+# pointing FS at the control block. Strings/comments/nesting
+# do not trigger it.
+scan_extern:
+    push %rbx; push %r12; push %r13; push %r14; push %r15
+    mov srcbase(%rip),%rbx; mov endp(%rip),%r12; xor %r13,%r13
+se_loop:
+    cmp %r12,%rbx; jae se_no
+    movzbq (%rbx),%rax
+    cmp $47,%rax; jne se_ncomment
+    lea 1(%rbx),%rcx; cmp %r12,%rcx; jae se_adv
+    cmpb $47,(%rcx); jne se_adv
+se_comment:
+    cmp %r12,%rbx; jae se_no
+    cmpb $10,(%rbx); je se_loop
+    inc %rbx; jmp se_comment
+se_ncomment:
+    cmp $34,%rax; jne se_nstring
+    inc %rbx
+se_string:
+    cmp %r12,%rbx; jae se_no
+    movzbq (%rbx),%rax; inc %rbx
+    cmp $92,%rax; jne se_str2
+    inc %rbx; jmp se_string
+se_str2:
+    cmp $34,%rax; jne se_string
+    jmp se_loop
+se_nstring:
+    cmp $123,%rax; jne se_nopen
+    inc %r13; jmp se_adv
+se_nopen:
+    cmp $125,%rax; jne se_nclose
+    dec %r13; jmp se_adv
+se_nclose:
+    call se_isid; test %rax,%rax; jz se_adv
+    mov %rbx,%r14
+se_ident:
+    cmp %r12,%rbx; jae se_iddone
+    movzbq (%rbx),%rax; mov %rax,%rcx; call se_isid; test %rax,%rax; jnz se_idadv
+    cmp $48,%rcx; jb se_iddone
+    cmp $57,%rcx; ja se_iddone
+se_idadv:
+    inc %rbx; jmp se_ident
+se_iddone:
+    test %r13,%r13; jnz se_loop
+    mov %rbx,%r15; sub %r14,%r15
+    lea se_kw_extern(%rip),%rsi; mov $6,%rdx; call se_eq; test %rax,%rax; jnz se_checkc
+    lea se_kw_bahir(%rip),%rsi; mov $5,%rdx; call se_eq; test %rax,%rax; jnz se_checkc
+    lea se_kw_bn(%rip),%rsi; mov $15,%rdx; call se_eq; test %rax,%rax; jz se_loop
+se_checkc:
+    cmp %r12,%rbx; jae se_no
+    movzbq (%rbx),%rax
+    cmp $32,%rax; je se_ws
+    cmp $9,%rax; je se_ws
+    cmp $10,%rax; je se_ws
+    cmp $13,%rax; je se_ws
+    jmp se_cq
+se_ws:
+    inc %rbx; jmp se_checkc
+se_cq:
+    cmp $34,%rax; jne se_loop
+    lea 2(%rbx),%rcx; cmp %r12,%rcx; jae se_no
+    cmpb $67,1(%rbx); jne se_loop
+    cmpb $34,2(%rbx); jne se_loop
+    mov $1,%rax; jmp se_ret
+se_adv:
+    inc %rbx; jmp se_loop
+se_no:
+    xor %eax,%eax
+se_ret:
+    pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; ret
+se_isid: # rax byte -> rax 1 if [A-Za-z_] or >=128 (clobbers rcx)
+    cmp $128,%rax; jae se_id1
+    cmp $95,%rax; je se_id1
+    cmp $65,%rax; jb se_id0
+    cmp $90,%rax; jbe se_id1
+    cmp $97,%rax; jb se_id0
+    cmp $122,%rax; ja se_id0
+se_id1:
+    mov $1,%rax; ret
+se_id0:
+    xor %eax,%eax; ret
+se_eq: # r14 ptr, r15 len, rsi bytes, rdx len -> rax 1/0
+    cmp %rdx,%r15; jne se_eq0
+    xor %rcx,%rcx
+se_eqloop:
+    cmp %rdx,%rcx; jae se_eq1
+    movzbq (%r14,%rcx),%rax; cmp %al,(%rsi,%rcx); jne se_eq0
+    inc %rcx; jmp se_eqloop
+se_eq1:
+    mov $1,%rax; ret
+se_eq0:
+    xor %eax,%eax; ret
+    .section .rodata
+se_kw_extern: .ascii "extern"
+se_kw_bahir: .ascii "bahir"
+se_kw_bn: .byte 224,166,172,224,166,190,224,166,185,224,166,191,224,166,176
+    .text
 
 # Seed modules, included in the original single-file order.
 .include "output.s"

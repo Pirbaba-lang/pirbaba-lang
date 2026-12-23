@@ -756,7 +756,9 @@ error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
 `call_ptr3`/`thikana_dako3`/`ঠিকানা_ডাকো৩` (code+env+2 args),
 `fn_code`/`kaj_code`/`কাজ_কোড` and `fn_env`/`kaj_poribesh`/
 `কাজ_পরিবেশ` (the two words of a fat fn value), `cpu_pause`,
-`fence`, `runtime_cell`, `clone_thread`, `ref_addr`.
+`fence`, `runtime_cell`, `clone_thread`, `ref_addr`,
+`host_thread_syms`/`host_suta_chinno`/`হোস্ট_সুতা_চিহ্ন`
+(address of the runtime weak pthread symbol table, R35).
 **Index semantics (R25, read this before touching raw memory):**
 `load64(base, i)` / `poro64` / `পড়ো৬৪` and `store64(base, i, v)` /
 `lekho64` / `লেখো৬৪` take a **word index**, not a byte offset:
@@ -1018,8 +1020,14 @@ control block or hanging (CL44; no diagnostic handler yet).
 `thread_local_set`/`সুতা_স্থানীয়_বসাও`/`suta_sthanio_bosao(slot, v)
 -> old` give 8 zero-initialized per-thread i64 slots (main thread
 included; process-global fallback under a foreign libc start).
-`std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex,
-1 MiB stack), Atomic (seq-cst intent on x86-64), futex Mutex,
+`std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex
+under the own `_start`, 1 MiB stack; under a foreign libc start
+workers spawn as real pthreads via weak pthread symbols — R35:
+clone+SETTLS pointed worker FS at the control block, so libc TLS
+(malloc tcache/errno/canary) read garbage and concurrent
+`dl_call` into libc/PCRE2 segfaulted; pthread workers get a
+genuine libc TLS block and stack, sized by
+`thread_spawn_sized`), Atomic (seq-cst intent on x86-64), futex Mutex,
 bounded MPMC i64 Channel (blocks full/empty, close wakes both,
 drains then `None`). Allocator is spinlock-guarded. Limits: detach
 leaks, mutex owner-checked (non-owner unlock and owner relock
@@ -1390,7 +1398,10 @@ checked at cleanup-generation point, not the panic point.
  arguments, narrow returns not extended, wrong signature is
  UB like a bad C cast, `dl_close` invalidates its symbols
  and is explicit (no Drop). Wide signatures up to 8 words
- (e.g. libpcre2-8 compile/match) work through `dl_call6..8`;
+ (e.g. libpcre2-8 compile/match) work through `dl_call6..8`,
+ including concurrently from `thread_spawn` workers (R35:
+ foreign-start workers are real pthreads with genuine libc
+ TLS; regression `tests/cases/dl_thread_{en,bn,banglish}.prr`);
  beyond that, declare `extern "C"` functions and link
  directly (`--link -lpcre2-8`). Do not
  redeclare `extern "C" dlopen` etc. alongside `use dl;`.

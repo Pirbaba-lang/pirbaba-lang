@@ -1926,6 +1926,7 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     cmpq $51,-8(%rbp); je bi_fnaddr
     cmpq $53,-8(%rbp); je bi_pause
     cmpq $134,-8(%rbp); je bi_tls
+    cmpq $138,-8(%rbp); je bi_hostsyms
     cmpq $54,-8(%rbp); je bi_fence
     cmpq $45,-8(%rbp); je bi_preserve
     cmpq $52,-8(%rbp); je bi_preserve
@@ -2351,6 +2352,9 @@ bi_fnword: # fn_code(f) / fn_env(f): fat fn value words
 bi_tls:
     mov $41,%rdi; call expectc
     lea s_bi_tls(%rip),%rsi; call emits; jmp 9f
+bi_hostsyms: # R35 host_thread_syms(): pthread sym table addr
+    mov $41,%rdi; call expectc
+    lea s_bi_hostsyms(%rip),%rsi; call emits; jmp 9f
 bi_pause:
     mov $41,%rdi; call expectc
     lea s_bi_pause(%rip),%rsi; call emits; jmp 9f
