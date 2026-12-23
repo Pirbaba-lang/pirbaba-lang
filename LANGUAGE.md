@@ -232,7 +232,11 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `(42, true)`, lane access `t.0`/`t.1` (Bangla digits too),
  destructuring `let (a, b) = t;` / `let mut (a, b) = ...`.
  Up to 8 elements; tuple values move like structs (not Copy),
- may be parameters, returns, fields and payloads.
+ may be parameters, returns, fields and payloads. Generic
+ element types are allowed inside tuple/slice types (HB4):
+ `Option<(K, V)>`, `Option<(&K, &V)>` and `&[K]` parameters in
+ generic functions and generic impl methods substitute at
+ instantiation, identical to the concrete spelling.
  Slices `&[T]` / `&mut [T]` (`&bodlano [T]`, `&বদলানো [T]`)
  are ptr+len fat values: `&arr` / `&mut arr` from an array,
  `vec_slice(&v)` / `vec_slice_mut(&mut v)` from a `Vec<T>`
@@ -267,9 +271,8 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  Bit-count builtins (safe): `tzcnt(x)`/`pichoner_shunno(x)`/
  `পেছনের_শূন্য(x)` -> trailing zero bits (64 for 0);
  `popcnt(x)`/`bit_gonona(x)`/`বিট_গণনা(x)` -> set-bit count. Limits: no `&i8`/`&char`/`&f32`
- references yet (raw pointers to them work), no generic
- element type inside tuple/slice (`(T, bool)`, `&[T]` in a
- generic fn), no subslice syntax, tuple/slice/SIMD are
+ references yet (raw pointers to them work), no subslice
+ syntax, tuple/slice/SIMD are
  non-Copy, closure/fn-value/async scalar sets unchanged,
  target-subset backends reject the new types.
 - Raw pointers `*mut T` / `*const T` (`*bodlano T` /
@@ -291,6 +294,14 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `&T`→`*const T`, `&mut T`→`*mut T`/`*const T` with matching
  pointee) require an unsafe context; write through `*const`
  is a compile error. Null is `cast::<*mut T>(0)` in unsafe.
+ One-word reference casts are the ref-from-address form (HB5):
+ `cast::<&T>(addr)` / `cast::<&mut T>(addr)` (also
+ `rupantor::<&bodlano T>(addr)`, `রূপান্তর::<&বদলানো T>(addr)`,
+ including generic `cast::<&mut V>(addr)`) and the inverse
+ `cast::<i64>(&mut x)` require unsafe; the caller proves the
+ address is valid, aligned and live for the reference's whole
+ lifetime. Fat references (`&str`, slices, `&dyn`) cannot be
+ fabricated this way.
  Limits: deref is `*ident` only (`*(p + 1)` needs a temp),
  no method call or `&p` borrow on a raw pointer, no
  `impl Trait for *mut T`, mixed `*const`/`*mut` compare or
@@ -379,6 +390,12 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `&Option<T>`/`&Result<T, E>` parameters are likewise not yet
  supported. Both are rejected with a trilingual diagnostic
  naming the CL5 limit at the parameter, in both compilers.
+ The same limit covers generic instantiation parameters
+ (`it: Iter<K, V>` in a generic impl method, HB8): pass
+ `&mut Iter<K, V>` and drive `next_pair(&mut k, &mut v)`
+ through the handle instead. Copying a struct out of a
+ reference (`let it2: Iter = *it;`) is likewise not yet
+ supported; keep using the handle.
  `&str == &str` / `!=` compare contents (REF-6, both
  compilers); ordering comparisons on `&str` are not supported.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
@@ -396,6 +413,10 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  so `priv` fields are accessible there through generic
  instantiation from another file.
  Generic parameter in practice i64/bool or composite via reference.
+ At most 4096 generic functions and generic impl methods
+ including std (HB7; trilingual aliases of generic methods
+ count individually, so a 1:1:1 generic library fits); past
+ the cap the diagnostic names the limit in all three languages.
 - Traits: `trait` with required + default methods, `impl Trait for T`
  and inherent `impl T`, `&self`/`&mut self`/by-value `self`
  (primitive), associated functions `Type::assoc()`, generic bounds
@@ -451,7 +472,10 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `kaj(&lekha) -> bul`, `কাজ(&লেখা) -> বুল`, stored in struct
  fields, passed as method parameters and called `f("ok")` /
  `self.f("ok")`; a named function or a capturing closure with
- an `&str` parameter coerces to the same type), closure literals
+ an `&str` parameter coerces to the same type; an inline
+ multi-parameter closure literal coerces directly in argument
+ position, e.g. `apply(|k: &str, v: i64| -> bool { ... })`
+ for `fn(&str, i64) -> bool` (HB6)), closure literals
  `|x: i64| -> i64 { ... }` and move closures
  `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
  `সরানো |...| -> T { ... }` capturing enclosing locals by copy,

@@ -1,0 +1,13 @@
+// HB8/CL5: by-value generic iterator handle parameter is the
+// named composite-parameter limit; pass &mut Iter<K, V> instead
+// (tests/cases/hb4_8_*.prr).
+struct Iter<K, V> { st: i64, idx: i64 }
+struct Map<K, V> { st: i64 }
+impl<K, V> Map<K, V> {
+  fn extend_iter(&mut self, it: Iter<K, V>) -> i64 { return it.idx; }
+}
+fn main() -> i64 {
+  let mut m: Map<i64, i64> = Map { st: 0 };
+  let it: Iter<i64, i64> = Iter { st: 1, idx: 42 };
+  return m.extend_iter(it);
+}

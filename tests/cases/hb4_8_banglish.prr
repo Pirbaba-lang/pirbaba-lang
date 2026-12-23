@@ -1,0 +1,85 @@
+// HB4: tuple/slice type-er bhitore generic upadan type.
+// HB5: rupantor::<&bodlano V>(thikana) onirapod thikana-theke-dhar rup.
+// HB6: inline dui-parameter closure kaj type-e mele.
+// HB8: &bodlano iterator handle + porer_jora, nirmata closure o
+// Probesh::bodlao ferot Probesh<K, V> generic poddhotite.
+kathamo Iter<K, V> { st: songkhya, idx: songkhya }
+bastobayon<K, V> Iter<K, V> {
+  kaj porer_jora(&bodlano ami, k: &bodlano K, v: &bodlano V) -> bul {
+    ami.idx = ami.idx + 1;
+    ferot sotto;
+  }
+}
+kathamo Probesh<K, V> { st: songkhya }
+bastobayon<K, V> Probesh<K, V> {
+  kaj bodlao(&bodlano ami, f: kaj(songkhya) -> songkhya) -> Probesh<K, V> {
+    ferot Probesh { st: f(ami.st) };
+  }
+}
+kathamo Manchitro<K, V> { st: songkhya, k: songkhya, v: songkhya }
+bastobayon<K, V> Manchitro<K, V> {
+  kaj chabi_man_nao(&ami, kk: &K, vv: &V) -> bikolpo<(&K, &V)> {
+    ferot kichu((kk, vv));
+  }
+  kaj bodlano_nao(&bodlano ami, thikana: songkhya) -> bikolpo<&bodlano V> {
+    onirapod { ferot kichu(rupantor::<&bodlano V>(thikana)); }
+  }
+  kaj iter_barao(&bodlano ami, it: &bodlano Iter<K, V>, k: &bodlano K, v: &bodlano V) -> bul {
+    ferot it.porer_jora(k, v);
+  }
+  kaj na_thakle_bosao(&bodlano ami, f: kaj() -> V) -> V { ferot f(); }
+  kaj chabi_diye_bosao(&bodlano ami, chabi: K, f: kaj(K) -> V) -> V {
+    ferot f(chabi);
+  }
+  kaj prothom_slice(&ami, s: &[K]) -> songkhya { ferot s.doirgho(); }
+}
+kaj jora_akar<K, V>(k: K, v: V) -> bikolpo<(K, V)> {
+  ferot kichu((k, v));
+}
+kaj slice_doirgho<K>(s: &[K]) -> songkhya { ferot s.doirgho(); }
+kaj dui_chalao(f: kaj(&lekha, songkhya) -> bul, s: &lekha, n: songkhya) -> bul {
+  ferot f(s, n);
+}
+kaj barao(x: songkhya) -> songkhya { ferot x + 1; }
+kaj mul() -> songkhya {
+  dhoro bodlano m: Manchitro<songkhya, songkhya> = Manchitro { st: 0, k: 17, v: 10 };
+  dhoro bodlano mot: songkhya = 0;
+  dhoro o: bikolpo<(&songkhya, &songkhya)> = m.chabi_man_nao(&m.k, &m.v);
+  milao o {
+    kichu(p) => { dhoro (a, b) = p; mot = mot + *a + *b; }
+    nei => { ferot 1; }
+  }
+  dhoro p2: bikolpo<(songkhya, songkhya)> = jora_akar::<songkhya, songkhya>(5, 3);
+  milao p2 {
+    kichu(q) => { dhoro (a, b) = q; mot = mot + a + b; }
+    nei => { ferot 2; }
+  }
+  dhoro bodlano x: songkhya = 1;
+  dhoro bodlano thikana: songkhya = 0;
+  onirapod { thikana = rupantor::<songkhya>(&bodlano x); }
+  dhoro om: bikolpo<&bodlano songkhya> = m.bodlano_nao(thikana);
+  milao om {
+    kichu(r) => { *r = *r + 1; }
+    nei => { ferot 3; }
+  }
+  mot = mot + x;
+  dhoro bodlano it: Iter<songkhya, songkhya> = Iter { st: 0, idx: 0 };
+  dhoro bodlano kk: songkhya = 0;
+  dhoro bodlano vv: songkhya = 0;
+  jodi m.iter_barao(&bodlano it, &bodlano kk, &bodlano vv) == mittha { ferot 4; }
+  mot = mot + it.idx;
+  mot = mot + m.na_thakle_bosao(| | -> songkhya { ferot 1; });
+  mot = mot + m.chabi_diye_bosao(1, |chabi: songkhya| -> songkhya {
+    ferot chabi;
+  });
+  dhoro bodlano arr: [songkhya; 3] = [1, 2, 3];
+  dhoro s: &[songkhya] = &arr;
+  mot = mot + slice_doirgho::<songkhya>(s) + m.prothom_slice(s) - 6;
+  jodi dui_chalao(|t: &lekha, n: songkhya| -> bul { ferot n == 7; }, "hi", 7) {
+    mot = mot + 1;
+  }
+  dhoro bodlano e: Probesh<songkhya, songkhya> = Probesh { st: 0 };
+  dhoro e2: Probesh<songkhya, songkhya> = e.bodlao(barao);
+  mot = mot + e2.st;
+  ferot mot;
+}

@@ -540,8 +540,9 @@ lang_parse_tuple_type: # '(' consumed -> rax 6, parsed_aux synth idx
 1:  xor %rbx,%rbx; movq $0,-8(%rbp)
 2:  cmp $8,%rbx; jae die_type
     push %rbx; call parse_type; pop %rbx
-    cmp $13,%rax; je die_type; cmp $3,%rax; je die_type
-    cmp $16,%rax; je die_type; cmp $17,%rax; je die_type
+    # HB4: generic element types (K, &K, &mut K) allowed in tuples;
+    # subst_type substitutes them at instantiation.
+    cmp $3,%rax; je die_type
     lea lang_syn_t(%rip),%rcx; mov %rax,(%rcx,%rbx,8)
     lea lang_syn_a(%rip),%rcx; mov parsed_aux(%rip),%rax; mov %rax,(%rcx,%rbx,8)
     inc %rbx
@@ -846,7 +847,7 @@ pt_no_lang:
 pt_slice: # &[T] / &mut [T]; -8 mut, -40/-48 lifetime
     incq pos(%rip); call parse_type
     mov %rax,-56(%rbp); mov parsed_aux(%rip),%rax; mov %rax,-64(%rbp)
-    cmpq $13,-56(%rbp); je die_type; cmpq $3,-56(%rbp); je die_type
+    cmpq $3,-56(%rbp); je die_type # HB4: &[K] generic slice allowed
     cmpq $8,-56(%rbp); je die_type; cmpq $21,-56(%rbp); je die_type
     cmpq $22,-56(%rbp); je die_type; cmpq $23,-56(%rbp); je die_type
     cmpq $24,-56(%rbp); je die_type; cmpq $25,-56(%rbp); je die_type
@@ -1263,6 +1264,7 @@ type_has_param: # rdi kind rsi aux -> rax 1/0
     mov -16(%rbp),%rdi; mov $1,%rsi; call pool_arg
     mov %rax,%rdi; mov %rdx,%rsi; call type_has_param; jmp 99f
 6:  mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; call decl_entry_for
+    cmpq $3,296(%rax); je thp_synth
     cmpq $2,296(%rax); jne 61f
     mov %rax,-24(%rbp); xor %rbx,%rbx
 62: cmp 280(%rax),%rbx; jae 61f
@@ -1270,6 +1272,24 @@ type_has_param: # rdi kind rsi aux -> rax 1/0
     mov (%rcx),%rdi; mov 8(%rcx),%rsi; push %rbx; call type_has_param; pop %rbx
     test %rax,%rax; jnz 99f
     mov -24(%rbp),%rax; inc %rbx; jmp 62b
+thp_synth: # HB4: synthetic tuple/slice generic elements
+    cmpq $6,-8(%rbp); jne 61f
+    mov %rax,-24(%rbp)
+    cmpq $2,464(%rax); je thp_slice
+    cmpq $3,464(%rax); jne thp_tuple
+thp_slice:
+    mov 472(%rax),%rdi; mov 480(%rax),%rsi; call type_has_param; jmp 99f
+thp_tuple:
+    cmpq $1,464(%rax); jne 61f
+    xor %rbx,%rbx
+thp_tloop:
+    mov -24(%rbp),%rax; cmp 16(%rax),%rbx; jae 61f
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    cmp $8,%rbx; jb thp_tmem; add $232,%rcx
+thp_tmem:
+    mov 16(%rcx),%rdi; mov 24(%rcx),%rsi; push %rbx; call type_has_param; pop %rbx
+    test %rax,%rax; jnz 99f
+    inc %rbx; jmp thp_tloop
 61: xor %eax,%eax
 99: pop %rbx; leave; ret
 thp_fn: # fn sig: any param/ret has generic param?
@@ -1428,6 +1448,7 @@ subst_ptr_id:
     mov %rax,%rdx; mov $10,%rax; jmp 99f
 101: mov $10,%rax; xor %edx,%edx; jmp 99f
 6:  mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; call decl_entry_for
+    cmpq $3,296(%rax); je subst_synth
     cmpq $2,296(%rax); jne 61f
     mov %rax,-24(%rbp)
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; call type_has_param
@@ -1452,6 +1473,46 @@ subst_ptr_id:
 651: mov $1,%rdi
 66: mov -24(%rbp),%rax; mov 288(%rax),%rsi; call instantiate
     mov %rax,%rdx; mov -8(%rbp),%rax; jmp 99f
+subst_synth: # HB4: synthetic tuple/slice generic elements
+    cmpq $6,-8(%rbp); jne 61f
+    mov %rax,-24(%rbp)
+    cmpq $2,464(%rax); je subst_slice
+    cmpq $3,464(%rax); jne subst_tuple
+subst_slice:
+    mov 464(%rax),%rax; mov %rax,-32(%rbp)
+    mov -24(%rbp),%rax; mov 472(%rax),%rdi; mov 480(%rax),%rsi
+    call subst_type
+    mov %rax,lang_syn_ek(%rip); mov %rdx,lang_syn_ea(%rip)
+    mov -32(%rbp),%rax; mov %rax,lang_syn_cat(%rip)
+    movq $2,lang_syn_n(%rip)
+    lea lang_syn_t(%rip),%rax; movq $1,(%rax); movq $1,8(%rax)
+    lea lang_syn_a(%rip),%rax; movq $0,(%rax); movq $0,8(%rax)
+    call lang_synth; mov %rax,%rdx; mov $6,%rax; jmp 99f
+subst_tuple:
+    cmpq $1,464(%rax); jne 61f
+    xor %rbx,%rbx
+subst_tloop:
+    mov -24(%rbp),%rax; cmp 16(%rax),%rbx; jae subst_tdone
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    cmp $8,%rbx; jb subst_tmem; add $232,%rcx
+subst_tmem:
+    mov 16(%rcx),%rdi; mov 24(%rcx),%rsi; push %rbx; call subst_type; pop %rbx
+    lea -96(%rbp),%rcx; mov %rax,(%rcx,%rbx,8)
+    lea -128(%rbp),%rcx; mov %rdx,(%rcx,%rbx,8)
+    inc %rbx; jmp subst_tloop
+subst_tdone:
+    mov -24(%rbp),%rax; mov 16(%rax),%rax; mov %rax,lang_syn_n(%rip)
+    movq $1,lang_syn_cat(%rip); movq $0,lang_syn_ek(%rip); movq $0,lang_syn_ea(%rip)
+    xor %rbx,%rbx
+subst_tfill:
+    cmp lang_syn_n(%rip),%rbx; jae subst_tsynth
+    lea -96(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
+    lea lang_syn_t(%rip),%rcx; mov %rax,(%rcx,%rbx,8)
+    lea -128(%rbp),%rcx; mov (%rcx,%rbx,8),%rax
+    lea lang_syn_a(%rip),%rcx; mov %rax,(%rcx,%rbx,8)
+    inc %rbx; jmp subst_tfill
+subst_tsynth:
+    call lang_synth; mov %rax,%rdx; mov $6,%rax; jmp 99f
 61: mov -8(%rbp),%rax; mov -16(%rbp),%rdx
 99: pop %rbx; leave; ret
 subst_fn: # fn(P..)->R kind23: substitute placeholders inside sig
@@ -1636,6 +1697,36 @@ tc_same:
 6:  mov -16(%rbp),%rax; cmp -32(%rbp),%rax; je 8f
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; call decl_entry_for; mov %rax,-40(%rbp)
     mov -24(%rbp),%rdi; mov -32(%rbp),%rsi; call decl_entry_for; mov %rax,-48(%rbp)
+    # HB4: synthetic tuple/slice compares elementwise
+    mov -40(%rbp),%rax; cmpq $3,296(%rax); jne tc_nonsynth
+    mov -48(%rbp),%rax; cmpq $3,296(%rax); jne 9f
+    mov -40(%rbp),%rax; mov 464(%rax),%rax
+    mov -48(%rbp),%rcx; cmp %rax,464(%rcx); jne 9f
+    cmpq $2,464(%rcx); je tc_syn_slice
+    cmpq $3,464(%rcx); jne tc_syn_tuple
+tc_syn_slice:
+    mov -40(%rbp),%rax; mov 472(%rax),%rdi; mov 480(%rax),%rsi
+    mov -48(%rbp),%rax; mov 472(%rax),%rdx; mov 480(%rax),%rcx
+    call types_compat; pop %rbx; leave; ret
+tc_syn_tuple:
+    cmpq $1,464(%rcx); jne 9f
+    mov -40(%rbp),%rax; mov 16(%rax),%rax
+    mov -48(%rbp),%rcx; cmp %rax,16(%rcx); jne 9f
+    xor %rbx,%rbx
+tc_syn_loop:
+    mov -40(%rbp),%rax; cmp 16(%rax),%rbx; jae 8f
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    cmp $8,%rbx; jb tc_syn_mem; add $232,%rcx
+tc_syn_mem:
+    mov 16(%rcx),%rax; mov %rax,-56(%rbp); mov 24(%rcx),%rax; mov %rax,-64(%rbp)
+    mov -48(%rbp),%rax; lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    cmp $8,%rbx; jb tc_syn_mem2; add $232,%rcx
+tc_syn_mem2:
+    mov -56(%rbp),%rdi; mov -64(%rbp),%rsi; mov 16(%rcx),%rdx; mov 24(%rcx),%rcx
+    push %rbx; call types_compat; pop %rbx; test %rax,%rax; jz 9f
+    inc %rbx; jmp tc_syn_loop
+tc_nonsynth:
+    mov -48(%rbp),%rax
     cmpq $1,296(%rax); jne 61f
     mov -40(%rbp),%rax; mov 288(%rax),%rax; cmp -32(%rbp),%rax; je 8f
 61: mov -40(%rbp),%rax; cmpq $1,296(%rax); jne tc_sa
@@ -1813,6 +1904,36 @@ unify_ptr: # recurse pointee (pattern may be *mut T / *const T)
 6:  mov -16(%rbp),%rax; cmp -32(%rbp),%rax; je 8f
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; call decl_entry_for; mov %rax,-40(%rbp)
     mov -24(%rbp),%rdi; mov -32(%rbp),%rsi; call decl_entry_for; mov %rax,-48(%rbp)
+    # HB4: synthetic tuple/slice pattern unifies elementwise
+    mov -40(%rbp),%rax; cmpq $3,296(%rax); jne unify_nonsynth
+    mov -48(%rbp),%rax; cmpq $3,296(%rax); jne 9f
+    mov -40(%rbp),%rax; mov 464(%rax),%rax
+    mov -48(%rbp),%rcx; cmp %rax,464(%rcx); jne 9f
+    cmpq $2,464(%rcx); je unify_slice
+    cmpq $3,464(%rcx); jne unify_tuple
+unify_slice:
+    mov -40(%rbp),%rax; mov 472(%rax),%rdi; mov 480(%rax),%rsi
+    mov -48(%rbp),%rax; mov 472(%rax),%rdx; mov 480(%rax),%rcx
+    call unify_type; pop %rbx; leave; ret
+unify_tuple:
+    cmpq $1,464(%rcx); jne 9f
+    mov -40(%rbp),%rax; mov 16(%rax),%rax
+    mov -48(%rbp),%rcx; cmp %rax,16(%rcx); jne 9f
+    xor %rbx,%rbx
+unify_tloop:
+    mov -40(%rbp),%rax; cmp 16(%rax),%rbx; jae 8f
+    lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    cmp $8,%rbx; jb unify_tmem; add $232,%rcx
+unify_tmem:
+    mov 16(%rcx),%rax; mov %rax,-56(%rbp); mov 24(%rcx),%rax; mov %rax,-64(%rbp)
+    mov -48(%rbp),%rax; lea 24(%rax),%rcx; mov %rbx,%rdx; shl $5,%rdx; add %rdx,%rcx
+    cmp $8,%rbx; jb unify_tmem2; add $232,%rcx
+unify_tmem2:
+    mov -56(%rbp),%rdi; mov -64(%rbp),%rsi; mov 16(%rcx),%rdx; mov 24(%rcx),%rcx
+    push %rbx; call unify_type; pop %rbx; test %rax,%rax; jz 9f
+    inc %rbx; jmp unify_tloop
+unify_nonsynth:
+    mov -48(%rbp),%rax
     cmpq $1,296(%rax); jne 61f
     mov -40(%rbp),%rax; mov 288(%rax),%rax; cmp -32(%rbp),%rax; je 8f; jmp 9f
 61: mov -40(%rbp),%rax; cmpq $1,296(%rax); jne 62f

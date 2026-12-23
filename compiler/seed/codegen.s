@@ -37,7 +37,10 @@ add_inline_param: # rbx=index, entry at -8(%rbp) of caller -> rax slot
     movq $1,new_mut(%rip); movq $1,new_size(%rip)
     cmpq $8,new_type(%rip); je 111f; cmpq $21,new_type(%rip); je 111f
     cmpq $22,new_type(%rip); je 111f; cmpq $23,new_type(%rip); je 111f
-    cmpq $24,new_type(%rip); je 111f; cmpq $25,new_type(%rip); jne 11f
+    cmpq $24,new_type(%rip); je 111f; cmpq $25,new_type(%rip); je 111f
+    cmpq $6,new_type(%rip); jne 11f
+    mov $6,%rdi; mov new_arrlen(%rip),%rsi; call lang_cat
+    cmp $2,%rax; je 111f; cmp $3,%rax; jne 11f
 111: movq $2,new_size(%rip)
 11: mov -8(%rbp),%rdi; mov (%rsp),%rsi; call fn_pname
 3:  movq $1,inline_param_pending(%rip); call addvar; push %rax
@@ -47,15 +50,17 @@ add_inline_param: # rbx=index, entry at -8(%rbp) of caller -> rax slot
     mov lastvar(%rip),%rcx; lea var_depth(%rip),%rax
     mov block_depth(%rip),%rdx; inc %rdx; mov %rdx,(%rax,%rcx,8)
     pop %rax; pop %rbx; ret
-inline_param_is_str: # rbx=index, entry at -8(%rbp) of caller -> rax 1 if resolved &str
+inline_param_is_str: # rbx=index, entry at -8(%rbp) of caller -> rax 1 if fat two-word param
     push %rbx
     mov -8(%rbp),%rdi; mov %rbx,%rsi; call ffi_paux; push %rax
     mov -8(%rbp),%rdi; mov 8(%rsp),%rsi; call ffi_ptype; mov %rax,%rdi; pop %rsi
     mov -8(%rbp),%rcx
-    cmpq $0,280(%rcx); je 1f; call subst_type; mov %rax,%rdi
+    cmpq $0,280(%rcx); je 1f; call subst_type; mov %rax,%rdi; mov %rdx,%rsi
 1:  xor %eax,%eax; cmp $8,%rdi; je 11f; cmp $21,%rdi; je 11f
     cmp $22,%rdi; je 11f; cmp $23,%rdi; je 11f; cmp $24,%rdi; je 11f
-    cmp $25,%rdi; jne 2f
+    cmp $25,%rdi; je 11f; cmp $6,%rdi; jne 2f
+    push %rbx; call lang_cat; pop %rbx
+    cmp $2,%rax; je 11f; cmp $3,%rax; jne 2f
 11: mov $1,%rax
 2:  pop %rbx; ret
 inline_arg_hint: # rbx=index, entry at -8(%rbp) of caller; set hint_*
@@ -766,7 +771,9 @@ idir_bare:
     call inline_arg_check
     cmpq $5,expr_type(%rip); je 13f; cmpq $12,expr_type(%rip); jne 14f
 13: lea -1880(%rbp),%rcx; mov expr_target(%rip),%rax; mov %rax,(%rcx,%rbx,8)
-14: lea s_push(%rip),%rsi; call emits
+14: cmpq $6,expr_type(%rip); jne 141f
+    lea s46s_string_slice_emit(%rip),%rsi; call emits
+141: lea s_push(%rip),%rsi; call emits
     call inline_param_is_str; test %rax,%rax; jz 12f
     lea s_push_rdx(%rip),%rsi; call emits
 12: inc %rbx; mov -8(%rbp),%rax; cmp 24(%rax),%rbx; jae 1b
@@ -843,7 +850,9 @@ idir_bare:
     push %rax; xor %rbx,%rbx; call inline_param_is_str
     test %rax,%rax; pop %rax; jnz 115f
     call emit_var_store; jmp 20f
-115: mov $8,%rcx; xor %rdi,%rdi; call emit_store_typed
+115: cmpq $6,expr_type(%rip); jne 1151f
+    mov $6,%rcx; mov expr_aux(%rip),%rdi; call emit_store_typed; jmp 20f
+1151: mov $8,%rcx; xor %rdi,%rdi; call emit_store_typed
 20: mov pos(%rip),%rax; mov %rax,-48(%rbp)
     mov -8(%rbp),%rax; cmpq $0,280(%rax); je 201f
     # HB1: return-position inference. Unify the return-type
@@ -1408,11 +1417,20 @@ do_builtin25: # rax kwid 59 type_words / 60 ref_addr / 61 cast; name on stack
     movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     leave; add $16,%rsp; ret
-61: cmpq $13,-16(%rbp); jne 611f
-    mov -16(%rbp),%rdi; mov -24(%rbp),%rsi; call subst_type
+61: # HB5: cast::<&mut V>(addr) target resolves through substitution
+    cmpq $13,-16(%rbp); je 610f; cmpq $16,-16(%rbp); je 610f
+    cmpq $17,-16(%rbp); je 610f; cmpq $11,-16(%rbp); je 610f
+    cmpq $12,-16(%rbp); je 610f; cmpq $31,-16(%rbp); je 610f
+    cmpq $32,-16(%rbp); jne 611f
+610: mov -16(%rbp),%rdi; mov -24(%rbp),%rsi; call subst_type
     mov %rax,-16(%rbp); mov %rdx,-24(%rbp)
 611: cmpq $1,-16(%rbp); je 62f; cmpq $2,-16(%rbp); je 62f; cmpq $28,-16(%rbp); je 62f
     cmpq $36,-16(%rbp); je 62f; cmpq $37,-16(%rbp); je 62f
+    cmpq $4,-16(%rbp); je 62f; cmpq $5,-16(%rbp); je 62f
+    cmpq $11,-16(%rbp); je 62f; cmpq $12,-16(%rbp); je 62f
+    cmpq $26,-16(%rbp); je 62f; cmpq $27,-16(%rbp); je 62f
+    cmpq $29,-16(%rbp); je 62f; cmpq $30,-16(%rbp); je 62f
+    cmpq $31,-16(%rbp); je 62f; cmpq $32,-16(%rbp); je 62f
     cmpq $38,-16(%rbp); jb die_type; cmpq $48,-16(%rbp); ja die_type
 62: movq $0,hint_kind(%rip)
     mov $40,%rdi; call expectc; call parse_expr
@@ -1421,7 +1439,9 @@ do_builtin25: # rax kwid 59 type_words / 60 ref_addr / 61 cast; name on stack
     mov $41,%rdi; call expectc
     cmpq $33,-40(%rbp); je cast_proj
     cmpq $34,-40(%rbp); je cast_proj
-    cmpq $35,-40(%rbp); jne cast_noproj
+    cmpq $35,-40(%rbp); je cast_proj
+    cmpq $16,-40(%rbp); je cast_proj
+    cmpq $17,-40(%rbp); jne cast_noproj
 cast_proj: # projection source: resolve to concrete kind
     mov -40(%rbp),%rdi; mov -56(%rbp),%rsi; call subst_type
     mov %rax,-40(%rbp); mov %rdx,-56(%rbp)
@@ -1430,6 +1450,17 @@ cast_noproj:
     cmpq $37,-16(%rbp); je cast_ptr
     cmpq $36,-40(%rbp); je cast_ptr
     cmpq $37,-40(%rbp); je cast_ptr
+    # HB5: one-word reference target/source (fat &str/dyn excluded)
+    cmpq $4,-16(%rbp); je cast_ptr; cmpq $5,-16(%rbp); je cast_ptr
+    cmpq $11,-16(%rbp); je cast_ptr; cmpq $12,-16(%rbp); je cast_ptr
+    cmpq $26,-16(%rbp); je cast_ptr; cmpq $27,-16(%rbp); je cast_ptr
+    cmpq $29,-16(%rbp); je cast_ptr; cmpq $30,-16(%rbp); je cast_ptr
+    cmpq $31,-16(%rbp); je cast_ptr; cmpq $32,-16(%rbp); je cast_ptr
+    cmpq $4,-40(%rbp); je cast_ptr; cmpq $5,-40(%rbp); je cast_ptr
+    cmpq $11,-40(%rbp); je cast_ptr; cmpq $12,-40(%rbp); je cast_ptr
+    cmpq $26,-40(%rbp); je cast_ptr; cmpq $27,-40(%rbp); je cast_ptr
+    cmpq $29,-40(%rbp); je cast_ptr; cmpq $30,-40(%rbp); je cast_ptr
+    cmpq $31,-40(%rbp); je cast_ptr; cmpq $32,-40(%rbp); je cast_ptr
     cmpq $1,-40(%rbp); je 63f; cmpq $2,-40(%rbp); je 63f; cmpq $28,-40(%rbp); je 63f
     cmpq $38,-40(%rbp); jb die_type; cmpq $48,-40(%rbp); ja die_type
 63: # f32 source widens to f64 (except identity)
@@ -1486,7 +1517,26 @@ cast_ptr: # ptr-involved cast: unsafe, identity codegen
     cmpq $0,unsafe_depth(%rip); je die_unsafe
     movq $0,-64(%rbp)
     cmpq $36,-16(%rbp); je cast_tptr
-    cmpq $37,-16(%rbp); jne cast_ti64
+    cmpq $37,-16(%rbp); je cast_tptr
+    # HB5: reference target from address/raw ptr/reference;
+    # caller proves validity, alignment and lifetime
+    cmpq $4,-16(%rbp); je cast_tref; cmpq $5,-16(%rbp); je cast_tref
+    cmpq $11,-16(%rbp); je cast_tref; cmpq $12,-16(%rbp); je cast_tref
+    cmpq $26,-16(%rbp); je cast_tref; cmpq $27,-16(%rbp); je cast_tref
+    cmpq $29,-16(%rbp); je cast_tref; cmpq $30,-16(%rbp); je cast_tref
+    cmpq $31,-16(%rbp); je cast_tref; cmpq $32,-16(%rbp); je cast_tref
+    jmp cast_ti64
+cast_tref:
+    cmpq $1,-40(%rbp); je cast_ok
+    cmpq $45,-40(%rbp); je cast_ok
+    cmpq $36,-40(%rbp); je cast_ok
+    cmpq $37,-40(%rbp); je cast_ok
+    cmpq $4,-40(%rbp); je cast_ok; cmpq $5,-40(%rbp); je cast_ok
+    cmpq $11,-40(%rbp); je cast_ok; cmpq $12,-40(%rbp); je cast_ok
+    cmpq $26,-40(%rbp); je cast_ok; cmpq $27,-40(%rbp); je cast_ok
+    cmpq $29,-40(%rbp); je cast_ok; cmpq $30,-40(%rbp); je cast_ok
+    cmpq $31,-40(%rbp); je cast_ok; cmpq $32,-40(%rbp); je cast_ok
+    jmp die_type
 cast_tptr:
     cmpq $1,-40(%rbp); je cast_ok
     cmpq $45,-40(%rbp); je cast_ok
@@ -1549,12 +1599,23 @@ cast_ti64:
     cmpq $45,-16(%rbp); jne die_type
 cast_ti64_go:
     cmpq $36,-40(%rbp); je cast_done
-    cmpq $37,-40(%rbp); jne die_type
+    cmpq $37,-40(%rbp); je cast_done
+    cmpq $4,-40(%rbp); je cast_done; cmpq $5,-40(%rbp); je cast_done
+    cmpq $11,-40(%rbp); je cast_done; cmpq $12,-40(%rbp); je cast_done
+    cmpq $26,-40(%rbp); je cast_done; cmpq $27,-40(%rbp); je cast_done
+    cmpq $29,-40(%rbp); je cast_done; cmpq $30,-40(%rbp); je cast_done
+    cmpq $31,-40(%rbp); je cast_done; cmpq $32,-40(%rbp); je cast_done
+    jmp die_type
 cast_done:
     mov -16(%rbp),%rax; mov %rax,expr_type(%rip)
     movq $0,expr_aux(%rip)
     cmpq $36,-16(%rbp); je cast_aux
-    cmpq $37,-16(%rbp); jne cast_clear
+    cmpq $37,-16(%rbp); je cast_aux
+    cmpq $4,-16(%rbp); je cast_aux; cmpq $5,-16(%rbp); je cast_aux
+    cmpq $11,-16(%rbp); je cast_aux; cmpq $12,-16(%rbp); je cast_aux
+    cmpq $26,-16(%rbp); je cast_aux; cmpq $27,-16(%rbp); je cast_aux
+    cmpq $29,-16(%rbp); je cast_aux; cmpq $30,-16(%rbp); je cast_aux
+    cmpq $31,-16(%rbp); je cast_aux; cmpq $32,-16(%rbp); jne cast_clear
 cast_aux:
     mov -24(%rbp),%rax; mov %rax,expr_aux(%rip)
 cast_clear:

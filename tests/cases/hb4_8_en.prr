@@ -1,0 +1,85 @@
+// HB4: generic element types inside tuple/slice types.
+// HB5: cast::<&mut V>(addr) is the unsafe ref-from-address form.
+// HB6: inline two-parameter closure literal coerces to fn type.
+// HB8: &mut iterator handle + next_pair, maker closures and
+// Entry::and_modify returning Entry<K, V> in generic methods.
+struct Iter<K, V> { st: i64, idx: i64 }
+impl<K, V> Iter<K, V> {
+  fn next_pair(&mut self, k: &mut K, v: &mut V) -> bool {
+    self.idx = self.idx + 1;
+    return true;
+  }
+}
+struct Entry<K, V> { st: i64 }
+impl<K, V> Entry<K, V> {
+  fn and_modify(&mut self, f: fn(i64) -> i64) -> Entry<K, V> {
+    return Entry { st: f(self.st) };
+  }
+}
+struct Map<K, V> { st: i64, k: i64, v: i64 }
+impl<K, V> Map<K, V> {
+  fn get_key_value(&self, kk: &K, vv: &V) -> Option<(&K, &V)> {
+    return Some((kk, vv));
+  }
+  fn get_mut(&mut self, addr: i64) -> Option<&mut V> {
+    unsafe { return Some(cast::<&mut V>(addr)); }
+  }
+  fn extend_iter(&mut self, it: &mut Iter<K, V>, k: &mut K, v: &mut V) -> bool {
+    return it.next_pair(k, v);
+  }
+  fn or_insert_with(&mut self, f: fn() -> V) -> V { return f(); }
+  fn or_insert_with_key(&mut self, key: K, f: fn(K) -> V) -> V {
+    return f(key);
+  }
+  fn first_slice(&self, s: &[K]) -> i64 { return s.len(); }
+}
+fn pair_shape<K, V>(k: K, v: V) -> Option<(K, V)> {
+  return Some((k, v));
+}
+fn slen<K>(s: &[K]) -> i64 { return s.len(); }
+fn apply2(f: fn(&str, i64) -> bool, s: &str, n: i64) -> bool {
+  return f(s, n);
+}
+fn inc(x: i64) -> i64 { return x + 1; }
+fn main() -> i64 {
+  let mut m: Map<i64, i64> = Map { st: 0, k: 17, v: 10 };
+  let mut total: i64 = 0;
+  let o: Option<(&i64, &i64)> = m.get_key_value(&m.k, &m.v);
+  match o {
+    Some(p) => { let (a, b) = p; total = total + *a + *b; }
+    None => { return 1; }
+  }
+  let p2: Option<(i64, i64)> = pair_shape::<i64, i64>(5, 3);
+  match p2 {
+    Some(q) => { let (a, b) = q; total = total + a + b; }
+    None => { return 2; }
+  }
+  let mut x: i64 = 1;
+  let mut addr: i64 = 0;
+  unsafe { addr = cast::<i64>(&mut x); }
+  let om: Option<&mut i64> = m.get_mut(addr);
+  match om {
+    Some(r) => { *r = *r + 1; }
+    None => { return 3; }
+  }
+  total = total + x;
+  let mut it: Iter<i64, i64> = Iter { st: 0, idx: 0 };
+  let mut kk: i64 = 0;
+  let mut vv: i64 = 0;
+  if m.extend_iter(&mut it, &mut kk, &mut vv) == false { return 4; }
+  total = total + it.idx;
+  total = total + m.or_insert_with(| | -> i64 { return 1; });
+  total = total + m.or_insert_with_key(1, |key: i64| -> i64 {
+    return key;
+  });
+  let mut arr: [i64; 3] = [1, 2, 3];
+  let s: &[i64] = &arr;
+  total = total + slen::<i64>(s) + m.first_slice(s) - 6;
+  if apply2(|t: &str, n: i64| -> bool { return n == 7; }, "hi", 7) {
+    total = total + 1;
+  }
+  let mut e: Entry<i64, i64> = Entry { st: 0 };
+  let e2: Entry<i64, i64> = e.and_modify(inc);
+  total = total + e2.st;
+  return total;
+}
