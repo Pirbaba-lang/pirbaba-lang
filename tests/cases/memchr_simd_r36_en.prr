@@ -1,0 +1,54 @@
+// R36: memchr_simd must not clobber the %r11 var register.
+// rx_first_find shape (pirbaba-ripgrep): count/pos live in the
+// caller-saved var regs %r10/%r11 across the intrinsic; the
+// intrinsic used %r11d as its pmovmskb mask scratch unsaved, so
+// pos became the mask and the caller loop hung. Ordinary calls
+// preserve %r10/%r11; the intrinsic now does too.
+use std;
+unsafe fn ld(p: i64, i: i64) -> i64 { unsafe { return load64(p, i); } }
+unsafe fn st(p: i64, i: i64, v: i64) -> i64 { unsafe { let t: i64 = store64(p, i, v); } return v; }
+unsafe fn first_byte_at(p: i64, j: i64) -> i64 {
+  let w: i64 = ld(p, 34 + j / 7);
+  return (w >> ((j % 7) * 8)) & 255;
+}
+unsafe fn first_find(p: i64, text: i64, from: i64, textlen: i64) -> i64 {
+  let count: i64 = ld(p, 25);
+  if count <= 0 { return 0 - 1; }
+  let mut pos: i64 = from;
+  if pos < 0 { pos = 0; }
+  if count <= 4 {
+    if textlen - pos >= 64 {
+      let mut best: i64 = 0 - 1;
+      let mut j: i64 = 0;
+      while j < count {
+        let mut lim: i64 = textlen - pos;
+        if best >= 0 { lim = best - pos + 1; }
+        if lim > 0 {
+          let mut hit: i64 = 0 - 1;
+          unsafe { hit = memchr_simd(text + pos, lim, first_byte_at(p, j), 0); }
+          if hit >= 0 { if hit < lim { best = pos + hit; } }
+          if pos != from { return 0 - 3; }
+        }
+        j = j + 1;
+      }
+      return best;
+    }
+  }
+  return 0 - 1;
+}
+fn main() -> i64 {
+  unsafe {
+    let p: i64 = std_alloc(512);
+    let t: i64 = st(p, 25, 2);
+    let t2: i64 = st(p, 34, 99 + 100 * 256);
+    let text: i64 = std_alloc(16384);
+    let mut i: i64 = 0;
+    while i < 8003 { let u: i64 = store8(text, i, 120); i = i + 1; }
+    let u1: i64 = store8(text, 4001, 100);
+    let u2: i64 = store8(text, 8002, 99);
+    if first_find(p, text, 0, 8003) != 4001 { return 1; }
+    if first_find(p, text, 4002, 8003) != 8002 { return 2; }
+    if first_find(p, text, 0, 4000) != 0 - 1 { return 3; }
+  }
+  return 42;
+}
