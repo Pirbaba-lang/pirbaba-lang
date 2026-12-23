@@ -46,6 +46,53 @@ for comp in pirbabac pirbabac1; do
     pass=$((pass+1)); echo "ok diag-file-line $comp"
   else fail=$((fail+1)); echo "FAIL diag $comp"; cat "$TMP/err"; fi
 done
+# CL52: a >1MB module file (pirbaba-clap lib.prr shape) builds and
+# runs in BOTH compilers, trilingual entry spellings; past the
+# 8000000-byte cap the diagnostic names file+size+limit, and the
+# depth cap is its own diagnostic. Generated, not committed.
+mkdir -p "$TMP/bigmod"
+{ echo 'fn big_answer() -> i64 { return 42; }'
+  i=0; while [ $i -lt 20000 ]; do
+    echo '// padding comment line to exceed the old module cap xxxxx'
+    i=$((i+1)); done; } > "$TMP/bigmod/big.prr"
+printf 'mod big;\nfn main() -> i64 { return big_answer(); }\n' > "$TMP/bigmod/main_en.prr"
+printf 'মডিউল big;\nকাজ মূল() -> সংখ্যা { ফেরত big_answer(); }\n' > "$TMP/bigmod/main_bn.prr"
+printf 'module big;\nkaj mul() -> songkhya { ferot big_answer(); }\n' > "$TMP/bigmod/main_banglish.prr"
+for comp in pirbabac pirbabac1; do
+  for lang in en bn banglish; do
+    if "$TMP/$comp" "$TMP/bigmod/main_$lang.prr" "$TMP/o.s" && as "$TMP/o.s" -o "$TMP/o.o" && ld "$TMP/o.o" -o "$TMP/o"; then
+      set +e; timeout 5 "$TMP/o"; rc=$?; set -e
+      if [ "$rc" = 42 ]; then pass=$((pass+1)); echo "ok bigmod $comp $lang"
+      else fail=$((fail+1)); echo "FAIL bigmod $comp $lang exit=$rc"; fi
+    else fail=$((fail+1)); echo "FAIL bigmod $comp $lang compile"; fi
+  done
+done
+{ echo 'fn big_answer() -> i64 { return 42; }'
+  i=0; while [ $i -lt 150000 ]; do
+    echo '// padding comment line to exceed the new module cap xxxxx'
+    i=$((i+1)); done; } > "$TMP/bigmod/big.prr"
+bigsz=$(wc -c < "$TMP/bigmod/big.prr" | tr -d ' ')
+for comp in pirbabac pirbabac1; do
+  if "$TMP/$comp" "$TMP/bigmod/main_en.prr" "$TMP/o.s" 2>"$TMP/err"; then
+    fail=$((fail+1)); echo "FAIL bigmod-over $comp compiled, expected reject"
+  elif grep -q "module too large: $TMP/bigmod/big.prr is $bigsz bytes (limit 8000000 bytes)" "$TMP/err" \
+       && grep -q '^BN: ' "$TMP/err" && grep -q '^Banglish: ' "$TMP/err"; then
+    pass=$((pass+1)); echo "ok bigmod-over $comp"
+  else fail=$((fail+1)); echo "FAIL bigmod-over $comp diagnostic"; cat "$TMP/err"; fi
+done
+mkdir -p "$TMP/deepmod"
+i=0; while [ $i -lt 20 ]; do
+  printf 'mod d%s;\nfn f%s() -> i64 { return %s; }\n' $((i+1)) $i $i > "$TMP/deepmod/d$i.prr"
+  i=$((i+1)); done
+printf 'fn f20() -> i64 { return 20; }\n' > "$TMP/deepmod/d20.prr"
+printf 'mod d0;\nfn main() -> i64 { return 42; }\n' > "$TMP/deepmod/main.prr"
+for comp in pirbabac pirbabac1; do
+  if "$TMP/$comp" "$TMP/deepmod/main.prr" "$TMP/o.s" 2>"$TMP/err"; then
+    fail=$((fail+1)); echo "FAIL deepmod $comp compiled, expected reject"
+  elif grep -q '^EN: module nested too deep (limit 16)$' "$TMP/err"; then
+    pass=$((pass+1)); echo "ok deepmod $comp"
+  else fail=$((fail+1)); echo "FAIL deepmod $comp diagnostic"; cat "$TMP/err"; fi
+done
 for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
          tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr \

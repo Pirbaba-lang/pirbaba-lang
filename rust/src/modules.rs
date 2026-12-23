@@ -11,7 +11,8 @@
 //! - Deduplicated by canonical path; cycles splice each file once
 //!   (cycle-safe, as the product specifies — a cycle is detected
 //!   and cut, not an error). Depth <= 16, distinct files <= 256,
-//!   each spliced module <= 1 MiB (spec limits).
+//!   entry and each spliced module <= 8,000,000 bytes (CL52;
+//!   the product's expanded/preprocessed caps are 16,000,000).
 //! - `use std;` resolves to the modelled std surface
 //!   (`crate::stdmodel` + interpreter/IR/C runtime), not a splice
 //!   of the whole product tree: the product representations
@@ -50,7 +51,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_MODULE_DEPTH: usize = 16;
 const MAX_MODULE_FILES: usize = 256;
-const MAX_MODULE_BYTES: usize = 1024 * 1024;
+const MAX_MODULE_BYTES: usize = 8_000_000;
 
 struct Loader {
     prog: Program,
@@ -72,6 +73,18 @@ pub fn load_file(entry: &Path) -> Result<Program, Vec<Diag>> {
             )])
         }
     };
+    if src.len() > MAX_MODULE_BYTES {
+        return Err(vec![Diag::new(
+            1,
+            1,
+            format!(
+                "module too large: {} is {} bytes (limit {} bytes)",
+                entry.display(),
+                src.len(),
+                MAX_MODULE_BYTES
+            ),
+        )]);
+    }
     let base_dir = entry.parent().map(|p| p.to_path_buf());
     let mut loader = Loader::new();
     if let Ok(canon) = std::fs::canonicalize(entry) {
@@ -367,7 +380,12 @@ impl Loader {
             self.errors.push(Diag::new(
                 line,
                 1,
-                format!("spliced module {} exceeds 1 MiB", file.display()),
+                format!(
+                    "module too large: {} is {} bytes (limit {} bytes)",
+                    file.display(),
+                    src.len(),
+                    MAX_MODULE_BYTES
+                ),
             ));
             return;
         }
@@ -910,6 +928,7 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+
     #[test]
     fn type_alias_to_struct_and_enum_expands() {
         let dir = temp_dir("alias");
@@ -932,6 +951,40 @@ mod tests {
         );
         let result = run_entry(&dir, "main.prr");
         assert_eq!(result.exit_code, 42, "{:?}", result.trap);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn module_over_old_1mb_cap_splices_and_over_cap_names_size() {
+        // CL52: a >1,000,000-byte module (pirbaba-clap's lib.prr
+        // shape) must splice; past 8,000,000 the diagnostic names
+        // file, size and limit.
+        let dir = temp_dir("bigmod");
+        let pad = "// padding comment line to exceed module caps xxxxxxxxxx\n";
+        let mut big = String::from("fn big_answer() -> i64 { return 42; }\n");
+        while big.len() <= 1_100_000 {
+            big.push_str(pad);
+        }
+        write(&dir, "big.prr", &big);
+        write(
+            &dir,
+            "main.prr",
+            "mod big;\nfn main() -> i64 { return big_answer(); }\n",
+        );
+        assert_eq!(run_entry(&dir, "main.prr").exit_code, 42);
+        while big.len() <= MAX_MODULE_BYTES {
+            big.push_str(pad);
+        }
+        let size = big.len();
+        write(&dir, "big.prr", &big);
+        let errors = crate::check_file(&dir.join("main.prr")).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.msg.contains("module too large")
+                && d.msg.contains("big.prr")
+                && d.msg.contains(&size.to_string())
+                && d.msg.contains("8000000")),
+            "{errors:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

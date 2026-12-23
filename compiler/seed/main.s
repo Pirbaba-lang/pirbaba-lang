@@ -125,9 +125,24 @@ _start:
     mov $2,%rax; xor %rsi,%rsi; xor %rdx,%rdx; syscall
     test %rax,%rax; js die
     mov %rax,%r12
-    lea srcbuf(%rip),%r13; xor %r14,%r14
+    # CL52: entry file cap 8000000, named diagnostic (was an
+    # unbounded read into a 3MiB srcbuf: silent corruption)
+    mov $5,%rax; mov %r12,%rdi; lea statbuf(%rip),%rsi; xor %rdx,%rdx; syscall
+    test %rax,%rax; jnz 3f
+    lea statbuf(%rip),%rax; cmpq $8000000,48(%rax); jbe 3f
+    mov 48(%rax),%rax; mov %rax,mod_err_size(%rip); jmp entry_too_big
+3:  lea srcbuf(%rip),%r13; xor %r14,%r14
 1:  mov $0,%rax; mov %r12,%rdi; lea (%r13,%r14),%rsi; mov $65536,%rdx; syscall
-    test %rax,%rax; js die; jz 2f; add %rax,%r14; jmp 1b
+    test %rax,%rax; js die; jz 2f; add %rax,%r14
+    cmp $8000000,%r14; jbe 1b
+    mov %r14,mod_err_size(%rip)
+entry_too_big:
+    movq $2,mod_err_kind(%rip); movq $8000000,mod_err_limit(%rip)
+    mov inpath(%rip),%rax; mov %rax,mod_err_path(%rip)
+    xor %rcx,%rcx
+4:  cmpb $0,(%rax,%rcx); je 5f; inc %rcx; jmp 4b
+5:  mov %rcx,mod_err_pathlen(%rip)
+    lea srcbuf(%rip),%rdi; xor %rsi,%rsi; call mod_die_sized
 2:  mov %r14,srclen(%rip); lea srcbuf(%rip),%rax; mov %rax,srcbase(%rip); mov %rax,pos(%rip); add %r14,%rax; mov %rax,endp(%rip)
     call mod_expand_main
     call panic_scan
@@ -274,11 +289,11 @@ diag:
     mov $1,%rbx; mov $1,%r12
     mov pos(%rip),%rax
     lea expbuf(%rip),%rcx; cmp %rcx,%rax; jb diag_ppbuf_check
-    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_ppbuf_check
+    lea 16000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_ppbuf_check
     sub %rcx,%rax; jmp diag_seg_lookup
 diag_ppbuf_check:
     lea ppbuf(%rip),%rcx; cmp %rcx,%rax; jb diag_line_calc
-    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_line_calc
+    lea 16000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_line_calc
     sub %rcx,%rax
 diag_seg_lookup:
     xor %rcx,%rcx
@@ -297,7 +312,7 @@ diag_line_calc:
     cmpq $0,diag_fid(%rip); jl 1f
     mov pos(%rip),%rax
     lea expbuf(%rip),%rcx; cmp %rcx,%rax; jb 11f
-    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae 11f
+    lea 16000000(%rcx),%rdx; cmp %rdx,%rax; jae 11f
     lea expbuf(%rip),%rsi; add diag_segstart(%rip),%rsi; jmp 1f
 11: lea ppbuf(%rip),%rsi; add diag_segstart(%rip),%rsi
 1:  mov pos(%rip),%rcx
@@ -319,7 +334,7 @@ diag_print_line:
     cmpq $0,diag_fid(%rip); jl diag_nl
     mov pos(%rip),%r13
     lea expbuf(%rip),%rcx; cmp %rcx,%r13; jb 51f
-    lea 4000000(%rcx),%rdx; cmp %rdx,%r13; jae 51f
+    lea 16000000(%rcx),%rdx; cmp %rdx,%r13; jae 51f
     lea expbuf(%rip),%r14; add diag_segstart(%rip),%r14; jmp 52f
 51: lea ppbuf(%rip),%r14; add diag_segstart(%rip),%r14
 52: mov %r13,%r15

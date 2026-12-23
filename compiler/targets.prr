@@ -2891,7 +2891,12 @@ unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64
   let base: i64 = syscall6(9, 0, 67108864, 3, 34, 0 - 1, 0);
   if base < 0 { return 1; }
   let b: i64 = base;
-  store64(b, 0, base + 4096);
+  // CL52: entry source mmap'd at the same 8000000 cap as the
+  // native compiler (was a silent 1000000 truncation).
+  let srcbuf: i64 = syscall6(9, 0, 8065536, 3, 34, 0 - 1, 0);
+  if srcbuf <= 0 { return 1; }
+  store64(b, 0, srcbuf);
+  store64(b, 2, base + 4096);
   store64(b, 3, base + 1100000);
   store64(b, 4, 0);
   store64(b, 5, target);
@@ -2919,24 +2924,35 @@ unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64
   store64(b, 40, base + 61400000);
   store64(b, 41, base + 61410000);
   store64(b, 42, 0);
-  let len: i64 = cli_read(inpath, load64(b, 0), 1000000);
+  let len: i64 = cli_read(inpath, load64(b, 0), 8000001);
+  if len > 8000000 {
+    let mut plen0: i64 = 0;
+    while load8(inpath, plen0) != 0 { plen0 = plen0 + 1; }
+    let d0: i64 = mod_die2(b, load64(b, 0), 0, 2, inpath, plen0, len, 8000000);
+  }
   if len < 0 {
     let e: i64 = cli_eprint(cli_msg(lang, str_ptr("error: cannot read file\n"), str_ptr("bhul: file pora jay na\n"), str_ptr("ভুল: ফাইল পড়া যায় না\n")));
     return 1;
   }
   // mod/use expansion: reuse the native splicer (modules.prr) on
   // this state page (its g slots 278..494 are unused by targets).
-  // Expanded source (<=4MiB) replaces the single-file source, so
-  // mod/module/মডিউল + use/byabohar/ব্যবহার splice sibling/vendor
-  // files exactly as the native compiler does (dedup by dev+inode,
-  // cycles splice once, depth <=16). Alias renames are registered
-  // but not applied (no pp_run in the subset), so `use x as y;`
-  // does not rename in subset targets.
-  store64(b, 400, base + 40000000);
+  // Expanded source (<=16000000, CL52) replaces the single-file
+  // source, so mod/module/মডিউল + use/byabohar/ব্যবহার splice
+  // sibling/vendor files exactly as the native compiler does
+  // (dedup by dev+inode, cycles splice once, depth <=16). Alias
+  // renames are registered but not applied (no pp_run in the
+  // subset), so `use x as y;` does not rename in subset targets.
+  // Buffers are mmap'd at native sizes: carving them from this
+  // 64MiB page at the old offsets would overlap at CL52 caps.
+  let expbuf: i64 = syscall6(9, 0, 16000000, 3, 34, 0 - 1, 0);
+  if expbuf <= 0 { return 1; }
+  store64(b, 400, expbuf);
   store64(b, 401, 0);
   store64(b, 402, base + 61000000);
   store64(b, 403, 0);
-  store64(b, 404, base + 44000000);
+  let modbufs: i64 = syscall6(9, 0, 128000000, 3, 34, 0 - 1, 0);
+  if modbufs <= 0 { return 1; }
+  store64(b, 404, modbufs);
   store64(b, 405, base + 61100000);
   store64(b, 406, base + 61200000);
   store64(b, 407, base + 62000000);

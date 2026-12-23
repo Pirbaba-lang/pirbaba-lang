@@ -1452,8 +1452,10 @@ checked at cleanup-generation point, not the panic point.
  reject). `mod`/`use` (all spellings) work in the subset: the
  native module splicer runs before the subset prescan, so
  sibling/nested/vendor files splice with dedup by dev+inode
- (cycles once, depth <= 16, expanded source <= 4 MiB, per-file
- <= 1 MiB; `use x as y;` alias renames are not applied in
+ (cycles once, depth <= 16, expanded and preprocessed source
+ <= 16,000,000 bytes, entry/per-file <= 8,000,000 bytes, each
+ cap diagnosed by name with file, size and limit; `use x as y;`
+ alias renames are not applied in
  subset targets). Examples: `tests/target_extern_{en,bn,banglish}.prr`,
  `tests/target_callptr_{en,bn,banglish}.prr`,
  `tests/target_plat_{en,bn,banglish,wasm}.prr`,
@@ -1497,7 +1499,7 @@ checked at cleanup-generation point, not the panic point.
  version, debug flag, output kind (ELF vs `.s`), entry path
  and bytes, every resolved `mod`/`use` dependency path and
  bytes recursively (same candidate search as module
- splicing; dep scan window 1 MiB per file), and
+ splicing; dep scan window 8,000,000 bytes per file), and
  `pirbaba.toml`/`pirbaba.lock` when present. A hit copies
  the stored output byte-identically (executable bit restored
  for ELF) and prints `cache: hit` (trilingual); a miss

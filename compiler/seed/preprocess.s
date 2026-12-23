@@ -8,7 +8,9 @@
 # (512x48B), cfn 1196032 (256x192B), rename 1245184 (512x48B),
 # struct 1269760 (512x32B), env 1286144 (512x32B), fields 1302528
 # (64x48B), temp 1310720 (32x64KiB), newseg 3407872.
-pp_die: # rdi kind 15 macro 16 attr/cfg 17 const 18 vis/use 19 derive 20 large
+pp_die: # rdi kind 15 macro 16 attr/cfg 17 const 18 vis/use 19 derive
+# 20 output too large (sized) 22 static 23 alias 24 arena (sized)
+# 25 table limit exceeded (CL52: was all folded into 20)
     cmp $15,%rdi; je pp_die15
     cmp $16,%rdi; je pp_die16
     cmp $17,%rdi; je pp_die17
@@ -16,9 +18,43 @@ pp_die: # rdi kind 15 macro 16 attr/cfg 17 const 18 vis/use 19 derive 20 large
     cmp $19,%rdi; je pp_die19
     cmp $22,%rdi; je pp_die22
     cmp $23,%rdi; je pp_die23
-    lea m_pp_big_en(%rip),%rax; mov %rax,err_en(%rip)
-    lea m_pp_big_bn(%rip),%rax; mov %rax,err_bn(%rip)
-    lea m_pp_big_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp pp_die_go
+    cmp $24,%rdi; je pp_die24
+    cmp $25,%rdi; je pp_die25
+    # kind 20: compose size+limit (msg_sized, modules.s)
+    movq $0,mod_err_pathlen(%rip)
+    mov pp_outlen(%rip),%rax; mov %rax,mod_err_size(%rip)
+    movq $16000000,mod_err_limit(%rip)
+    lea cl52_msg_en(%rip),%rdi; lea m_pp_big_en1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_en3(%rip),%rcx
+    lea m_big_en4(%rip),%r8; call msg_sized
+    lea cl52_msg_bn(%rip),%rdi; lea m_pp_big_bn1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_bn3(%rip),%rcx
+    lea m_big_bn4(%rip),%r8; call msg_sized
+    lea cl52_msg_bl(%rip),%rdi; lea m_pp_big_bl1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_bl3(%rip),%rcx
+    lea m_big_bl4(%rip),%r8; call msg_sized
+    jmp pp_die_sized_go
+pp_die24:
+    movq $0,mod_err_pathlen(%rip)
+    mov pp_arena_len(%rip),%rax; mov %rax,mod_err_size(%rip)
+    movq $1048576,mod_err_limit(%rip)
+    lea cl52_msg_en(%rip),%rdi; lea m_pp_arena_en1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_en3(%rip),%rcx
+    lea m_big_en4(%rip),%r8; call msg_sized
+    lea cl52_msg_bn(%rip),%rdi; lea m_pp_arena_bn1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_bn3(%rip),%rcx
+    lea m_big_bn4(%rip),%r8; call msg_sized
+    lea cl52_msg_bl(%rip),%rdi; lea m_pp_arena_bl1(%rip),%rsi
+    lea m_space(%rip),%rdx; lea m_big_bl3(%rip),%rcx
+    lea m_big_bl4(%rip),%r8; call msg_sized
+pp_die_sized_go:
+    lea cl52_msg_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea cl52_msg_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea cl52_msg_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp pp_die_go
+pp_die25:
+    lea m_pp_lim_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_pp_lim_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_pp_lim_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp pp_die_go
 pp_die15:
     lea m_pp_mac_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_pp_mac_bn(%rip),%rax; mov %rax,err_bn(%rip)
@@ -51,16 +87,20 @@ pp_die_go:
     mov pp_buf(%rip),%rax; add pp_seg_base(%rip),%rax; mov %rax,srcbase(%rip)
     mov pp_buf(%rip),%rax; add pp_i(%rip),%rax; mov %rax,pos(%rip); jmp diag
 pp_out_c: # dil
-    cmpq $3999990,pp_outlen(%rip); jae pp_out_big
+    cmpq $15999990,pp_outlen(%rip); jae pp_out_big
     lea ppbuf(%rip),%rax; add pp_outlen(%rip),%rax; mov %dil,(%rax)
     incq pp_outlen(%rip); ret
 pp_out_big:
     mov $20,%rdi; jmp pp_die
+pp_arena_big:
+    mov $24,%rdi; jmp pp_die
+pp_limit_big:
+    mov $25,%rdi; jmp pp_die
 pp_out_n: # rdi buf rsi off rdx len
     push %rbx; push %r12; push %r13
     mov %rsi,%r12
     mov pp_outlen(%rip),%rax; add %rdx,%rax
-    cmp $3999990,%rax; ja pp_out_big
+    cmp $15999990,%rax; ja pp_out_big
     lea (%rdi,%rsi),%rsi
     lea ppbuf(%rip),%rdi; add pp_outlen(%rip),%rdi
     mov %rdx,%rcx; cld; rep movsb
@@ -70,7 +110,7 @@ pp_out_s: # rdi cstr
     push %rbx; push %r12
     mov %rdi,%rbx; mov pp_outlen(%rip),%r12
 1:  mov (%rbx),%dil; test %dil,%dil; jz 2f
-    cmp $3999990,%r12; jae 3f
+    cmp $15999990,%r12; jae 3f
     lea ppbuf(%rip),%rax; mov %dil,(%rax,%r12)
     inc %r12; inc %rbx; jmp 1b
 3:  mov %r12,pp_outlen(%rip); jmp pp_out_big
@@ -88,7 +128,7 @@ pp_out_num: # rdi signed
     lea 48(%rdx),%rdi; call pp_out_c; pop %rbx; ret
 3:  lea 48(%rbx),%rdi; call pp_out_c; pop %rbx; ret
 pp_arena_put: # rdi buf rsi off rdx len -> rax ptr
-    mov pp_arena_len(%rip),%rax; add %rdx,%rax; cmp $1048576,%rax; ja pp_out_big
+    mov pp_arena_len(%rip),%rax; add %rdx,%rax; cmp $1048576,%rax; ja pp_arena_big
     lea pp_region+8192(%rip),%rax; add pp_arena_len(%rip),%rax
     push %rax; lea (%rdi,%rsi),%rsi; mov %rax,%rdi; mov %rdx,%rcx
     cld; rep movsb; pop %rax
@@ -246,7 +286,7 @@ pp_register_rename: # rdi fileid rsi fbuf rdx foff rcx flen r8 kind; target pp_r
     test %rax,%rax; jz 3f
     mov $18,%rdi; call pp_die
 3:  inc %rbx; jmp 1b
-2:  cmpq $512,pp_rename_n(%rip); jae pp_out_big
+2:  cmpq $512,pp_rename_n(%rip); jae pp_limit_big
     lea pp_region+1245184(%rip),%rbx
     mov pp_rename_n(%rip),%rax; imul $48,%rax; add %rax,%rbx
     mov -8(%rbp),%rax; mov %rax,(%rbx)
@@ -335,7 +375,7 @@ pp_register_struct: # rdi buf rsi off rdx len rcx kind r8 flags
 2:  test $2,%rdx; jz 3f; test $2,%rcx; jnz 3f; add $2,%rax
 3:  test $4,%rdx; jz 4f; test $4,%rcx; jnz 4f; add $4,%rax
 4:  mov %rax,16(%rbx); jmp 9f
-1:  cmpq $512,pp_struct_n(%rip); jae pp_out_big
+1:  cmpq $512,pp_struct_n(%rip); jae pp_limit_big
     lea pp_region+1269760(%rip),%rbx
     mov pp_struct_n(%rip),%rax; imul $32,%rax; add %rax,%rbx
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov -24(%rbp),%rdx
@@ -358,7 +398,7 @@ pp_arena_alloc: # rdi n -> rax ptr (zeroed: arena grows into fresh region)
     mov %rdi,%rax; and $7,%rax; jz 1f
     mov $8,%rcx; sub %rax,%rcx; add %rcx,%rdi
 1:  mov pp_arena_len(%rip),%rax; add %rdi,%rax
-    cmp $1048576,%rax; ja pp_out_big
+    cmp $1048576,%rax; ja pp_arena_big
     lea pp_region+8192(%rip),%rax; add pp_arena_len(%rip),%rax
     add %rdi,pp_arena_len(%rip); ret
 # user-decl name table (region tail +3737600, 2048 slots x 3q)
@@ -1378,7 +1418,7 @@ pp_macro_def: # rdi buf rsi i rdx end rcx is_rules -> rax ni; pp_pend_priv
     call pp_is_any_kw; test %rax,%rax; jnz pp_macro_die
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
     call pp_find_macro; cmp $0,%rax; jge pp_macro_die
-    cmpq $256,pp_macro_n(%rip); jae pp_out_big
+    cmpq $256,pp_macro_n(%rip); jae pp_limit_big
     lea pp_region+1056768(%rip),%r13
     mov pp_macro_n(%rip),%rax; imul $64,%rax; add %rax,%r13
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
@@ -1401,7 +1441,7 @@ pp_macro_arm_loop:
     mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; mov %rbx,%rdx
     call pp_skip_ws; mov %rax,%rbx
     lea -1(%r15),%rax; cmp %rax,%rbx; jae pp_macro_arms_done
-    cmpq $1024,pp_arm_n(%rip); jae pp_out_big
+    cmpq $1024,pp_arm_n(%rip); jae pp_limit_big
     lea pp_region+1073152(%rip),%r13
     mov pp_arm_n(%rip),%rax; imul $96,%rax; add %rax,%r13
     movq $0,16(%r13)
@@ -1553,7 +1593,7 @@ pp_hyg_add_new:
 pp_hyg_add_ret:
     pop %r13; pop %r12; pop %rbx; leave; ret
 pp_hyg_die20:
-    mov $20,%rdi; call pp_die
+    mov $25,%rdi; call pp_die
 pp_hyg_pattern: # rdi buf rsi start rdx stop; globals decl/active/send
     push %rbp; mov %rsp,%rbp; sub $64,%rsp
     push %rbx; push %r12; push %r13; push %r14
@@ -2240,7 +2280,7 @@ pp_const_item: # rdi buf rsi i rdx end -> rax ni; pp_pend_priv
     mov -32(%rbp),%rax; cmp pp_ce_type(%rip),%rax; jne pp_const_die
 2:  call ce_peek; cmp $59,%rax; jne pp_const_die
     incq pp_ce_pos(%rip)
-    cmpq $512,pp_const_n(%rip); jae pp_out_big
+    cmpq $512,pp_const_n(%rip); jae pp_limit_big
     lea pp_region+1171456(%rip),%r13
     mov pp_const_n(%rip),%rax; imul $48,%rax; add %rax,%r13
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
@@ -2288,7 +2328,7 @@ pp_const_fn: # rdi buf rsi i rdx end -> rax ni; pp_pend_priv
     call pp_find_cfn; cmp $0,%rax; jge pp_cfn_die
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
     call pp_find_const; cmp $0,%rax; jge pp_cfn_die
-    cmpq $256,pp_cfn_n(%rip); jae pp_out_big
+    cmpq $256,pp_cfn_n(%rip); jae pp_limit_big
     lea pp_region+1196032(%rip),%r13
     mov pp_cfn_n(%rip),%rax; imul $192,%rax; add %rax,%r13
     mov %r13,-32(%rbp)

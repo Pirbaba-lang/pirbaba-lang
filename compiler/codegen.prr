@@ -2553,7 +2553,7 @@ unsafe fn emit_generic_instances(g: i64) -> i64 {
     let te: i64 = load64(g, 189) + load64(fe, 41) * 512;
     let savepos: i64 = load64(g, 0);
     let savelen2: i64 = load64(g, 1);
-    if load64(te, 2) >= 4000000 { store64(g, 1, load64(g, 436)); }
+    if load64(te, 2) >= 16000000 { store64(g, 1, load64(g, 436)); }
     store64(g, 296, 1);
     store64(g, 297, fidx);
     store64(g, 177, load64(te, 4));

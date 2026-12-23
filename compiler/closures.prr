@@ -213,10 +213,10 @@ unsafe fn cl_has_prefix(g: i64, off: i64, ln: i64) -> i64 {
   return 1;
 }
 // Generated-source queue: synthesized fns are appended to the name
-// arena (offsets >= 4000000 in the same src buffer) and parsed by the
+// arena (offsets >= 16000000 in the same src buffer) and parsed by the
 // main loop after the user items / generic instances.
 unsafe fn cl_putc(g: i64, c: i64) -> i64 {
-  if load64(g, 436) >= 4500000 { die_kind(g, 22); } // synthesized-source arena
+  if load64(g, 436) >= 16500000 { die_kind(g, 22); } // synthesized-source arena
   store8(load64(g, 2), load64(g, 436), c);
   store64(g, 436, load64(g, 436) + 1);
   return 0;
