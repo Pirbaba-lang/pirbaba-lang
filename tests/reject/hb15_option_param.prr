@@ -1,0 +1,4 @@
+// HB15/CL5: composite fn-type parameter is the named CL5
+// limit, not the generic closure error.
+fn apply(f: fn(Option<i64>) -> i64) -> i64 { return f(Some(42)); }
+fn main() -> i64 { return 42; }

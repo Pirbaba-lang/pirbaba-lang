@@ -1,0 +1,10 @@
+// HB15: Option return with a two-word payload (tagged size 3)
+// is the named closure-return limit, not the generic closure
+// error. One-word payloads are supported (hb15_option_closure_*).
+struct P { a: i64, b: i64 }
+fn main() -> i64 {
+  let f: fn(i64) -> Option<P> = |x: i64| -> Option<P> {
+    return Some(P { a: x, b: x });
+  };
+  return 42;
+}

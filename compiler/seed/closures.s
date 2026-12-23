@@ -61,6 +61,20 @@ sig_kind_ok: # rax kind -> rax 1/0 (scalar or reference)
     cmp $8,%rax; je 1f # CL13 &str fn param/ret
     xor %eax,%eax; ret
 1:  mov $1,%rax; ret
+sig_param_check: # rax kind -> ret, or die_cl5 composite / die_type other
+    cmp $6,%rax; je die_cl5; cmp $7,%rax; je die_cl5
+    cmp $9,%rax; je die_cl5; cmp $10,%rax; je die_cl5
+    call sig_kind_ok; test %rax,%rax; jz die_type; ret
+sig_ret_check: # rax kind, rdi aux -> ret, or die_hb15 / die_type
+    # HB15: Option/Result return with a one-word payload (tagged
+    # size 2, %rax payload / %rdx tag) is supported; larger
+    # tagged and struct/enum/array/fn returns name the limit.
+    cmp $9,%rax; je 1f; cmp $10,%rax; jne 2f
+1:  call type_size; cmp $2,%rax; ja die_hb15; ret
+2:  cmp $3,%rax; je die_hb15; cmp $6,%rax; je die_hb15
+    cmp $7,%rax; je die_hb15; cmp $23,%rax; je die_hb15
+    cmp $24,%rax; je die_hb15; cmp $25,%rax; je die_hb15
+    call sig_kind_ok; test %rax,%rax; jz die_type; ret
 accept_for_lt: # for<'a,..> prefix -> rax 1/0; appends to lt_decl_*
     push %rbp; mov %rsp,%rbp; sub $32,%rsp; push %rbx
     mov pos(%rip),%rax; mov %rax,-8(%rbp)
@@ -1422,7 +1436,7 @@ cl_param:
     lea cl_param_lens(%rip),%rsi; mov %rdx,(%rsi,%rcx,8)
     add %rdx,pos(%rip)
     mov $58,%rdi; call expectc; call parse_type
-    push %rax; call sig_kind_ok; test %rax,%rax; jz die_type; pop %rax
+    push %rax; call sig_param_check; pop %rax
     mov cl_nparams(%rip),%rcx
     lea cl_param_types(%rip),%rsi; mov %rax,(%rsi,%rcx,8)
     lea cl_param_auxes(%rip),%rsi; mov parsed_aux(%rip),%rax; mov %rax,(%rsi,%rcx,8)
@@ -1440,7 +1454,7 @@ cl_ret_parse:
     mov $45,%rdi; call expectc; mov $62,%rdi; call expectc
     call parse_type; mov %rax,cl_ret(%rip)
     mov parsed_aux(%rip),%rax; mov %rax,cl_ret_aux(%rip)
-    mov cl_ret(%rip),%rax; call sig_kind_ok; test %rax,%rax; jz die_type
+    mov cl_ret(%rip),%rax; mov cl_ret_aux(%rip),%rdi; call sig_ret_check
     mov cl_ret(%rip),%rdi; mov cl_ret_aux(%rip),%rsi
     xor %rdx,%rdx; xor %rcx,%rcx; call gen_type
     test %rax,%rax; jz die_closure
@@ -1974,7 +1988,7 @@ fn_value: # rdi name ptr, rsi len -> fn fat value (named fn as value)
     cmpq $0,280(%rax); jne die_type
     cmpq $0,272(%rax); jne die_unsafe
     cmpq $3,24(%rax); ja die_type
-    mov 16(%rax),%rax; call sig_kind_ok; test %rax,%rax; jz die_type
+    mov 80(%rax),%rdi; mov 16(%rax),%rax; call sig_ret_check
     xor %rbx,%rbx
 1:  mov -24(%rbp),%rax; cmp 24(%rax),%rbx; jae 2f
     mov 32(%rax,%rbx,8),%rax; push %rbx; call sig_kind_ok; pop %rbx

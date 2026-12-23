@@ -1014,6 +1014,105 @@ fn main() -> i64 {
 }
 
 #[test]
+fn hb15_option_returning_closure() {
+    // HB15: pirbaba-hashbrown's and_replace_entry_with needs
+    // `f: kaj(songkhya, songkhya) -> bikolpo<songkhya>`; the
+    // assembly compilers rejected the Option return with the
+    // generic closure error. One-word-payload Option/Result
+    // returns are supported there (tests/cases/
+    // hb15_option_closure_*.prr, both stages) and here, in all
+    // three languages; composite fn-type parameters name CL5
+    // and larger tagged returns name the HB15 limit.
+    let dir = tmpdir("hb15");
+    let en = "\
+fn bump(k: i64, v: i64) -> Option<i64> {\n\
+  if k == v { return None; }\n\
+  return Some(v + 1);\n\
+}\n\
+struct E { val: i64 }\n\
+impl E {\n\
+  fn replace(&mut self, f: fn(i64, i64) -> Option<i64>) -> bool {\n\
+    let r: Option<i64> = f(7, self.val);\n\
+    let mut keep: bool = false;\n\
+    match r {\n\
+      Some(nv) => { self.val = nv; keep = true; }\n\
+      None => { keep = false; }\n\
+    }\n\
+    return keep;\n\
+  }\n\
+}\n\
+fn main() -> i64 {\n\
+  let mut e: E = E { val: 40 };\n\
+  if e.replace(|k: i64, v: i64| -> Option<i64> { return Some(v + 1); }) == false { return 1; }\n\
+  if e.replace(bump) == false { return 2; }\n\
+  if e.val != 42 { return 3; }\n\
+  let g: fn(i64) -> Result<i64, i64> = |x: i64| -> Result<i64, i64> { return Ok(x); };\n\
+  let r: Result<i64, i64> = g(42);\n\
+  match r {\n\
+    Ok(n) => { if n != 42 { return 4; } }\n\
+    Err(e2) => { return 5; }\n\
+  }\n\
+  return 42;\n\
+}\n";
+    std::fs::write(dir.join("main.prr"), en).unwrap();
+    let out = run(&dir, &["run", "--interp", "main.prr"]);
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
+    let out = run(&dir, &["build", "main.prr", "-o", "hb15-bin"]);
+    assert_eq!(out.status.code(), Some(0), "build stderr: {}", stderr(&out));
+    let ran = Command::new(dir.join("hb15-bin")).output().unwrap();
+    assert_eq!(ran.status.code(), Some(42), "native exit");
+    for (name, src) in [
+        (
+            "hb15_banglish.prr",
+            "kaj mul() -> songkhya {\n  dhoro f: kaj(songkhya, songkhya) -> bikolpo<songkhya> = |k: songkhya, v: songkhya| -> bikolpo<songkhya> { jodi k == v { ferot nei; } ferot kichu(v + 1); };\n  dhoro r: bikolpo<songkhya> = f(1, 41);\n  milao r { kichu(v) => { ferot v; } nei => { ferot 1; } }\n}\n",
+        ),
+        (
+            "hb15_bn.prr",
+            "কাজ মূল() -> সংখ্যা {\n  ধরো f: কাজ(সংখ্যা, সংখ্যা) -> বিকল্প<সংখ্যা> = |k: সংখ্যা, v: সংখ্যা| -> বিকল্প<সংখ্যা> { যদি k == v { ফেরত নেই; } ফেরত কিছু(v + 1); };\n  ধরো r: বিকল্প<সংখ্যা> = f(1, 41);\n  মেলাও r { কিছু(v) => { ফেরত v; } নেই => { ফেরত 1; } }\n}\n",
+        ),
+    ] {
+        std::fs::write(dir.join(name), src).unwrap();
+        let out = run(&dir, &["run", "--interp", name]);
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "{name} interp stderr: {}",
+            stderr(&out)
+        );
+    }
+    for (name, bad, needle) in [
+        (
+            "hb15a.prr",
+            "fn apply(f: fn(Option<i64>) -> i64) -> i64 { return f(Some(42)); }\nfn main() -> i64 { return 42; }\n",
+            "composite parameter limit (CL5)",
+        ),
+        (
+            "hb15b.prr",
+            "struct P { a: i64, b: i64 }\nfn main() -> i64 {\n  let f: fn(i64) -> Option<P> = |x: i64| -> Option<P> { return Some(P { a: x, b: x }); };\n  return 42;\n}\n",
+            "closure return limit (HB15)",
+        ),
+    ] {
+        std::fs::write(dir.join(name), bad).unwrap();
+        let out = run(&dir, &["check", name]);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{name} compiled, expected reject"
+        );
+        assert!(
+            stderr(&out).contains(needle),
+            "{name} stderr: {}",
+            stderr(&out)
+        );
+    }
+}
+
+#[test]
 fn registry_local_end_to_end() {
     let root = tmpdir("registry-e2e");
     let reg = root.join("reg");

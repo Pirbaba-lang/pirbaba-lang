@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ["rust/**", "tests/cases/**", ".github/workflows/rust.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "compiler/**", "tests/**", "std/**", "LANGUAGE.md", ".github/workflows/rust.yml"]
   workflow_dispatch:
     inputs:
       fuzz-count:
@@ -55,6 +55,19 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Tests
         run: cargo test
+      - name: Trilingual suite + stage2==stage3 (seed/self-hosted)
+        working-directory: .
+        run: |
+          sh tests/run.sh
+          TMP=$(mktemp -d)
+          sh scripts/build-seed.sh "$TMP/pirbabac"
+          "$TMP/pirbabac" compiler/main.prr "$TMP/stage1.s"
+          as "$TMP/stage1.s" -o "$TMP/stage1.o"
+          ld "$TMP/stage1.o" -o "$TMP/pirbaba"
+          "$TMP/pirbaba" compiler/main.prr "$TMP/pirbaba2"
+          "$TMP/pirbaba2" compiler/main.prr "$TMP/pirbaba3"
+          cmp "$TMP/pirbaba2" "$TMP/pirbaba3"
+          echo "stage2 == stage3"
       - name: Build release
         run: cargo build --release
       - name: Download released Pirbaba 0.13.1 (pinned, checksum-verified oracle)

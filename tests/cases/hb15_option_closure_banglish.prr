@@ -1,0 +1,61 @@
+// HB15 (Banglish): kaj(songkhya, songkhya) -> bikolpo<songkhya>
+// poddhotti jukti (hashbrown and_replace_entry_with rup), closure
+// o nam-kora kaj man hishebe, kathamo khettro, folafol ferot.
+// Exit 42 = sob porikkha pass.
+kaj barao(k: songkhya, v: songkhya) -> bikolpo<songkhya> {
+  jodi k == v { ferot nei; }
+  ferot kichu(v + 1);
+}
+kathamo E { val: songkhya }
+bastobayon E {
+  kaj bodlao(&bodlano ami, f: kaj(songkhya, songkhya) -> bikolpo<songkhya>) -> bul {
+    dhoro r: bikolpo<songkhya> = f(7, ami.val);
+    dhoro bodlano rakho: bul = mittha;
+    milao r {
+      kichu(nv) => { ami.val = nv; rakho = sotto; }
+      nei => { rakho = mittha; }
+    }
+    ferot rakho;
+  }
+}
+kathamo V { f: kaj(songkhya) -> folafol<songkhya, songkhya> }
+kaj mul() -> songkhya {
+  dhoro bodlano e: E = E { val: 40 };
+  jodi e.bodlao(|k: songkhya, v: songkhya| -> bikolpo<songkhya> {
+    jodi k > v { ferot nei; }
+    ferot kichu(v + 1);
+  }) == mittha { ferot 1; }
+  jodi e.val != 41 { ferot 2; }
+  jodi e.bodlao(barao) == mittha { ferot 3; }
+  jodi e.val != 42 { ferot 4; }
+  dhoro bodlano e2: E = E { val: 7 };
+  jodi e2.bodlao(barao) { ferot 5; }
+  jodi e2.val != 7 { ferot 6; }
+  dhoro g: kaj(songkhya, songkhya) -> bikolpo<songkhya> = barao;
+  dhoro r: bikolpo<songkhya> = g(1, 41);
+  milao r {
+    kichu(v) => { jodi v != 42 { ferot 7; } }
+    nei => { ferot 8; }
+  }
+  dhoro h: kaj(songkhya) -> bikolpo<songkhya> = |x: songkhya| -> bikolpo<songkhya> { ferot kichu(x); };
+  dhoro r2: bikolpo<songkhya> = h(42);
+  milao r2 {
+    kichu(v) => { jodi v != 42 { ferot 9; } }
+    nei => { ferot 10; }
+  }
+  dhoro v: V = V { f: |x: songkhya| -> folafol<songkhya, songkhya> {
+    jodi x < 0 { ferot bhul(1); }
+    ferot thik(x);
+  } };
+  dhoro r3: folafol<songkhya, songkhya> = v.f(42);
+  milao r3 {
+    thik(n) => { jodi n != 42 { ferot 11; } }
+    bhul(e3) => { ferot 12; }
+  }
+  dhoro r4: folafol<songkhya, songkhya> = v.f(0 - 1);
+  milao r4 {
+    thik(n) => { ferot 13; }
+    bhul(e3) => { jodi e3 != 1 { ferot 14; } }
+  }
+  ferot 42;
+}
