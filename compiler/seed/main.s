@@ -326,6 +326,24 @@ diag_seg_lookup:
     jmp diag_line_calc
 2:  inc %rcx; jmp 1b
 diag_line_calc:
+    # RT4: position inside a generated decl maps to the real fn
+    # line:col; snippet suppressed for mapped positions.
+    movq $0,diag_declmapped(%rip)
+    cmpq $0,diag_fid(%rip); jl diag_line_scan
+    mov pos(%rip),%rax
+    lea ppbuf(%rip),%rcx; cmp %rcx,%rax; jb diag_line_scan
+    lea 4000000(%rcx),%rdx; cmp %rdx,%rax; jae diag_line_scan
+    sub %rcx,%rax
+    xor %rcx,%rcx
+1:  cmp pp_declmap_n(%rip),%rcx; jae diag_line_scan
+    lea pp_region+3786752(%rip),%rdx; mov %rcx,%r8; shl $5,%r8; add %r8,%rdx
+    cmp %rax,(%rdx); ja 2f
+    cmp %rax,8(%rdx); jbe 2f
+    mov 16(%rdx),%rbx; mov 24(%rdx),%r12
+    movq $1,diag_declmapped(%rip)
+    jmp diag_print_path
+2:  inc %rcx; jmp 1b
+diag_line_scan:
     mov srcbase(%rip),%rsi
     cmpq $0,diag_fid(%rip); jl 1f
     mov pos(%rip),%rax
@@ -339,6 +357,7 @@ diag_line_calc:
 3:  mov %rax,%rdx; and $192,%rdx; cmp $128,%rdx; je 31f; inc %r12
 31: inc %rsi; jmp 2b
 4:  cmpq $0,diag_fid(%rip); jl diag_print_line
+diag_print_path:
     cmpq $256,diag_fid(%rip); jae diag_print_line
     lea file_path_tab(%rip),%rax; mov diag_fid(%rip),%rcx; shl $4,%rcx; add %rcx,%rax
     cmpq $0,8(%rax); je diag_print_line
@@ -349,6 +368,7 @@ diag_print_line:
     mov %rbx,%rax; call wr2num; lea s_colon2(%rip),%rsi; call wr2
     mov %r12,%rax; call wr2num
     # snippet + caret
+    cmpq $0,diag_declmapped(%rip); jne diag_nl
     cmpq $0,diag_fid(%rip); jl diag_nl
     mov pos(%rip),%r13
     lea expbuf(%rip),%rcx; cmp %rcx,%r13; jb 51f

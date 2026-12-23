@@ -1,0 +1,34 @@
+// RT2 (en): std display width + grapheme clusters, so terminal
+// UIs need no hand-rolled width table.
+use std;
+fn main() -> i64 {
+  if char_width(97) != 1 { return 1; }
+  if char_width(20013) != 2 { return 2; }
+  if char_width(769) != 0 { return 3; }
+  if char_width(8205) != 0 { return 4; }
+  if char_width(65313) != 2 { return 5; }
+  if char_width(9) != 0 { return 6; }
+  if char_width(0 - 1) != 0 { return 7; }
+  if str_width("hello") != 5 { return 8; }
+  if grapheme_count("hello") != 5 { return 9; }
+  if grapheme_count("") != 0 { return 10; }
+  if grapheme_next("ab", 0) != 1 { return 11; }
+  if grapheme_next("ab", 2) != 0 - 1 { return 12; }
+  if str_width("a中b") != 4 { return 13; }
+  if grapheme_count("éx") != 2 { return 14; }
+  if str_width("é") != 1 { return 15; }
+  if grapheme_count("কা") != 1 { return 16; }
+  if str_width("কা") != 1 { return 17; }
+  if grapheme_count("ক্ষ") != 1 { return 18; }
+  if grapheme_count("👨‍👩‍👧") != 1 { return 19; }
+  if str_width("👨‍👩‍👧") != 2 { return 20; }
+  if grapheme_count("🇧🇩") != 1 { return 21; }
+  if str_width("🇧🇩") != 2 { return 22; }
+  if grapheme_count("a\r\nb") != 3 { return 23; }
+  if grapheme_width("中a", 0) != 2 { return 24; }
+  if grapheme_next("中a", 0) != 3 { return 25; }
+  if grapheme_next("中a", 3) != 4 { return 26; }
+  if grapheme_count("বাংলা") != 2 { return 27; }
+  if str_width("বাংলা") != 2 { return 28; }
+  return 42;
+}

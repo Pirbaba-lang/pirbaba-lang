@@ -1,0 +1,37 @@
+// RT5 (banglish): inline doshomik64 cast-times-call LHS hariye
+// jeto RHS call-e; ekhon spill hoy. LineGauge shape shoho.
+kaj ratio_of(st: songkhya) -> doshomik64 { jodi st == 1 { ferot 0.5; } ferot 1.0; }
+kaj floor_i(x: doshomik64) -> songkhya { ferot rupantor::<songkhya>(x); }
+kathamo Gauge { st: songkhya }
+bastobayon Gauge {
+  kaj ratio(&ami) -> doshomik64 { ferot ratio_of(ami.st); }
+}
+kaj calc(span_w: songkhya, st: songkhya) -> doshomik64 {
+  ferot rupantor::<doshomik64>(span_w) * ratio_of(st);
+}
+kaj mul() -> songkhya {
+  dhoro span_w: songkhya = 9;
+  dhoro st: songkhya = 1;
+  dhoro filled_w: songkhya = floor_i(rupantor::<doshomik64>(span_w) * ratio_of(st));
+  jodi filled_w != 4 { ferot 1; }
+  dhoro f: doshomik64 = rupantor::<doshomik64>(span_w) * ratio_of(st);
+  jodi f != 4.5 { ferot 2; }
+  jodi rupantor::<doshomik64>(span_w) * ratio_of(st) != 4.5 { ferot 3; }
+  jodi rupantor::<doshomik64>(span_w) == ratio_of(st) { ferot 4; }
+  dhoro g: doshomik64 = rupantor::<doshomik64>(span_w) - ratio_of(st);
+  jodi g != 8.5 { ferot 6; }
+  dhoro h: doshomik64 = rupantor::<doshomik64>(span_w) / ratio_of(st);
+  jodi h != 18.0 { ferot 7; }
+  dhoro c: doshomik64 = rupantor::<doshomik64>(span_w) * ratio_of(st) * ratio_of(st);
+  jodi c != 2.25 { ferot 9; }
+  dhoro n: doshomik64 = rupantor::<doshomik64>(span_w) * (ratio_of(st) + ratio_of(st));
+  jodi n != 9.0 { ferot 10; }
+  dhoro bodlano m: doshomik64 = 0.0;
+  m = rupantor::<doshomik64>(span_w) * ratio_of(st);
+  jodi m != 4.5 { ferot 11; }
+  jodi calc(9, 1) != 4.5 { ferot 12; }
+  dhoro gauge: Gauge = Gauge { st: 1 };
+  dhoro mf: doshomik64 = rupantor::<doshomik64>(span_w) * gauge.ratio();
+  jodi mf != 4.5 { ferot 13; }
+  ferot 42;
+}

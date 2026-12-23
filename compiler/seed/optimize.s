@@ -236,6 +236,31 @@ emit_fop_mem_rsp: # rdi op, rsi dst reg: op (%rsp),%xmmDst
 3:  lea s_mulsd(%rip),%rsi
 4:  call emits; lea s_rsp_mem_comma(%rip),%rsi; call emits
     pop %rax; call emit_xmm_reg; lea s_nl(%rip),%rsi; jmp emits
+# RT5: scratch xmm0..7 are caller-saved; spill an f64 LHS held in
+# one across RHS evaluation (a call in the RHS clobbered it).
+# rdi reg; no-op for var regs xmm8..15 (caller-spilled already).
+emit_fspill_lhs:
+    cmp $8,%rdi; jae 9f
+    push %rdi
+    lea s_sub_rsp(%rip),%rsi; call emits
+    mov $16,%rax; call emitnum
+    lea s_rsp_nl2(%rip),%rsi; call emits
+    lea s_movsd(%rip),%rsi; call emits
+    pop %rax; call emit_xmm_reg
+    lea s_comma(%rip),%rsi; call emits
+    lea s_rsp_mem_nl(%rip),%rsi; jmp emits
+9:  ret
+emit_frestore_lhs: # rdi reg
+    cmp $8,%rdi; jae 9f
+    push %rdi
+    lea s_movsd(%rip),%rsi; call emits
+    lea s_rsp_mem_comma(%rip),%rsi; call emits
+    pop %rax; call emit_xmm_reg
+    lea s_nl(%rip),%rsi; call emits
+    lea s_add_rsp(%rip),%rsi; call emits
+    mov $16,%rax; call emitnum
+    lea s_rsp_nl2(%rip),%rsi; jmp emits
+9:  ret
 # emit_fcond_jump: rdi op rsi has_eq; ucomisd already emitted with operand
 # order chosen by caller (</<= swapped). Jump to cond label when the
 # branch direction requires it; NaN unordered handled exactly.

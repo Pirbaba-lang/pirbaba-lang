@@ -1853,6 +1853,31 @@ unsafe fn fdest_to_rax(g: i64) -> i64 {
   }
   return 0;
 }
+// RT5: scratch xmm0..7 are caller-saved. An f64 LHS held in one
+// across RHS evaluation is clobbered by any call in the RHS
+// (cast::<f64>(span) * ratio() computed ratio*ratio). Spill the
+// LHS to the stack around the RHS parse; var regs xmm8..15 are
+// already caller-spilled around calls and need nothing.
+unsafe fn emit_fspill_lhs(g: i64, r: i64) -> i64 {
+  if r >= 0 {
+    if r < 8 {
+      es(g, str_ptr(" sub $16,%rsp\n movsd "));
+      emit_xmm(g, r);
+      es(g, str_ptr(",(%rsp)\n"));
+    }
+  }
+  return 0;
+}
+unsafe fn emit_frestore_lhs(g: i64, r: i64) -> i64 {
+  if r >= 0 {
+    if r < 8 {
+      es(g, str_ptr(" movsd (%rsp),"));
+      emit_xmm(g, r);
+      es(g, str_ptr("\n add $16,%rsp\n"));
+    }
+  }
+  return 0;
+}
 unsafe fn emit_xmm_spill(g: i64) -> i64 {
   if load64(g, 365) > 0 {
     es(g, str_ptr(" sub $64,%rsp\n"));

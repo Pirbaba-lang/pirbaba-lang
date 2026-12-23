@@ -1792,7 +1792,7 @@ vendor_pkg_tab: .skip 128*24; vendor_pkg_arena: .skip 8192
 vendor_pkg_n: .quad 0; vendor_pkg_len: .quad 0
 # slice A preprocessor state
 ppbuf: .skip 16500000
-pp_region: .skip 3801088
+pp_region: .skip 4194304 # RT4: tail decl-map table at +3786752
 pp_outlen: .quad 0; pp_macro_n: .quad 0; pp_arm_n: .quad 0
 pp_const_n: .quad 0; pp_cfn_n: .quad 0; pp_rename_n: .quad 0
 pp_struct_n: .quad 0; pp_arena_len: .quad 0; pp_macro_depth: .quad 0
@@ -1821,6 +1821,7 @@ pp_mangle_buf: .skip 512
 # depth, collector item fields (cat,start,end,cfg,ns,ne,flags,fnkw,
 # sigend,genparam,kwpos), B-name table for decl readiness checks
 pp_seg_override: .quad 0; pp_alias_depth: .quad 0
+pp_declmap_n: .quad 0; pp_seg_line: .quad 0; pp_seg_col: .quad 0; pp_seg_start: .quad 0; diag_declmapped: .quad 0
 pp_it: .skip 16*8
 pp_btab: .quad 0; pp_bcount: .quad 0
 pp_refs_self: .quad 0; pp_refs_bflags: .quad 0

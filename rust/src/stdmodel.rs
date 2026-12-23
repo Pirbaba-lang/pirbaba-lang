@@ -274,6 +274,14 @@ pub static STD_FNS: &[StdFn] = &[
     f("stderr_is_terminal", 0, Bool, Real),
     f("terminal_width", 1, I64, Real),
     f("terminal_height", 1, I64, Real),
+    // RT3 raw mode/key: interp cannot tcsetattr without unsafe
+    // (0-unsafe rule), so enter/restore report false there and
+    // key reads serve stdin only; compiled std does the real
+    // ioctl/poll work. Same honesty class as terminal_width.
+    f("terminal_raw_enter", 1, Bool, Real),
+    f("terminal_raw_restore", 1, Bool, Real),
+    f("terminal_read_key", 1, I64, Real),
+    f("terminal_read_key_timeout", 2, I64, Real),
     // file: real filesystem. Ok = bytes written/read, Err = negative
     // errno. file_read appends to `out` (append-vs-replace is not
     // documented; corpus-probes carries the distinguishing case).
@@ -303,6 +311,12 @@ pub static STD_FNS: &[StdFn] = &[
     f("string_uppercase", 2, Bool, Real),
     f("str_lowercase", 2, Bool, Real),
     f("str_uppercase", 2, Bool, Real),
+    // RT2 display width + grapheme clusters (UAX #29 subset)
+    f("char_width", 1, I64, Real),
+    f("grapheme_next", 2, I64, Real),
+    f("grapheme_count", 1, I64, Real),
+    f("grapheme_width", 2, I64, Real),
+    f("str_width", 1, I64, Real),
     // ---- raw memory / allocator / atomics (std/alloc.prr +
     // compiler builtins; simulated arena in the interpreters,
     // real pointers in the C backend — see stdrt.rs) ----
@@ -760,6 +774,18 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
         "bhul_terminal_ki" | "ভুল_টার্মিনাল_কি" => "stderr_is_terminal",
         "terminal_prostho" | "টার্মিনাল_প্রস্থ" => "terminal_width",
         "terminal_uchchota" | "টার্মিনাল_উচ্চতা" => "terminal_height",
+        "terminal_kacha_chalu" | "টার্মিনাল_কাঁচা_চালু" => {
+            "terminal_raw_enter"
+        }
+        "terminal_kacha_bondho" | "টার্মিনাল_কাঁচা_বন্ধ" => {
+            "terminal_raw_restore"
+        }
+        "terminal_ki_poro" | "টার্মিনাল_কী_পড়ো" => {
+            "terminal_read_key"
+        }
+        "terminal_ki_poro_somoy" | "টার্মিনাল_কী_পড়ো_সময়" => {
+            "terminal_read_key_timeout"
+        }
         // file
         "fail_lekho" | "ফাইল_লেখো" => "file_write",
         "fail_poro" | "ফাইল_পড়ো" => "file_read",
@@ -793,6 +819,11 @@ pub fn canonical_std(name: &str) -> Option<&'static str> {
             "unicode_utf8_len"
         }
         "iunikod_shongskoron" | "ইউনিকোড_সংস্করণ" => "unicode_version",
+        "okkhor_prostho" | "অক্ষর_প্রস্থ" => "char_width",
+        "grafim_porer" | "গ্রাফিম_পরের" => "grapheme_next",
+        "grafim_gona" | "গ্রাফিম_গণনা" => "grapheme_count",
+        "grafim_prostho" | "গ্রাফিম_প্রস্থ" => "grapheme_width",
+        "lekha_prostho" | "লেখা_প্রস্থ" => "str_width",
         // raw memory / allocator / atomics (compiler/closures.prr
         // kw_is table + std/alloc.prr wrappers, exact spellings)
         "poro64" | "পড়ো৬৪" => "load64",

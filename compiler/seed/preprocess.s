@@ -4582,6 +4582,23 @@ pp_ed_plain:
 pp_ed_done:
     lea pp_s_semi_sp(%rip),%rdi; call pp_out_s
     mov %rbx,%rdi; call pp_compress_out
+    # RT4 decl-map: out range -> real fn line:col (see stage1)
+    cmpq $6000,pp_declmap_n(%rip); jae pp_ed_ret
+    mov pp_seg_line(%rip),%r12; cmp $1,%r12; jae 1f; mov $1,%r12
+1:  mov pp_seg_col(%rip),%r13; cmp $1,%r13; jae 2f; mov $1,%r13
+2:  mov pp_seg_start(%rip),%rcx
+3:  cmp -24(%rbp),%rcx; jae 6f
+    mov -8(%rbp),%rax; movzbq (%rax,%rcx),%rax
+    cmp $10,%rax; jne 4f; inc %r12; mov $1,%r13; jmp 5f
+4:  cmp $128,%rax; jb 41f; cmp $192,%rax; jb 5f
+41: inc %r13
+5:  inc %rcx; jmp 3b
+6:  lea pp_region+3786752(%rip),%rax
+    mov pp_declmap_n(%rip),%rcx; shl $5,%rcx; add %rcx,%rax
+    mov %rbx,(%rax)
+    mov pp_outlen(%rip),%rcx; mov %rcx,8(%rax)
+    mov %r12,16(%rax); mov %r13,24(%rax)
+    incq pp_declmap_n(%rip)
 pp_ed_ret:
     pop %r13; pop %r12; pop %rbx; leave; ret
 # CL4 segment phases (mirror of stage1 pp_segment)
@@ -4848,6 +4865,10 @@ pp_run_loop:
     mov (%rbx),%r12; mov 8(%rbx),%r13; mov 16(%rbx),%r14
     mov pp_outlen(%rip),%r15
     mov %r14,pp_fileid(%rip)
+    mov %r12,pp_seg_start(%rip)
+    lea seg_line_tab(%rip),%rax; mov -8(%rbp),%rcx; shl $4,%rcx; add %rcx,%rax
+    mov (%rax),%rcx; mov %rcx,pp_seg_line(%rip)
+    mov 8(%rax),%rcx; mov %rcx,pp_seg_col(%rip)
     lea expbuf(%rip),%rdi; mov %r12,%rsi; mov %r13,%rdx
     call pp_segment
     cmp pp_outlen(%rip),%r15; jae pp_run_next

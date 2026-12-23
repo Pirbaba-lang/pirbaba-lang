@@ -932,13 +932,15 @@ pc_no_lang:
 4032: movq $0,fdest(%rip); movq $0,fdest_done(%rip)
     call falloc_scratch; mov %rax,-152(%rbp); cmp $0,%rax; jl 4034f
     inc %rax; mov %rax,fdest(%rip)
-4034: call parse_bitor
+4034: mov -136(%rbp),%rdi; call emit_fspill_lhs
+    call parse_bitor
     mov fdest_done(%rip),%rax; mov %rax,-160(%rbp)
     movq $0,fdest(%rip); movq $0,fdest_done(%rip)
     cmpq $28,expr_type(%rip); jne die_type
     cmpq $0,-152(%rbp); jl 4035f; cmpq $0,-160(%rbp); jne 4035f
     mov -152(%rbp),%rdi; call emit_movq_rax_xmm
-4035: cmpq $0,-136(%rbp); jl 4040f
+4035: mov -136(%rbp),%rdi; call emit_frestore_lhs
+    cmpq $0,-136(%rbp); jl 4040f
     cmpq $0,-152(%rbp); jl 4041f
     lea s_ucomisd(%rip),%rsi; call emits
     mov -152(%rbp),%rax; call emit_xmm_reg; lea s_comma(%rip),%rsi; call emits
@@ -1428,13 +1430,15 @@ pa_no_simd:
     movq $1,fdest_done(%rip); jmp 2019f
 20131: call falloc_scratch; mov %rax,-152(%rbp); cmp $0,%rax; jl 2016f
     inc %rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    mov -144(%rbp),%rdi; dec %rdi; call emit_fspill_lhs
     call parse_mul
     mov fdest_done(%rip),%rax; mov %rax,-160(%rbp)
     mov -144(%rbp),%rax; mov %rax,fdest(%rip); movq $1,fdest_done(%rip)
     cmpq $28,expr_type(%rip); jne die_type
     cmpq $0,-160(%rbp); jne 2014f
     mov -152(%rbp),%rdi; call emit_movq_rax_xmm
-2014: mov -40(%rbp),%rdi; mov -152(%rbp),%rsi
+2014: mov -144(%rbp),%rdi; dec %rdi; call emit_frestore_lhs
+    mov -40(%rbp),%rdi; mov -152(%rbp),%rsi
     mov -144(%rbp),%rdx; dec %rdx; call emit_fop_rr
     mov -152(%rbp),%rdi; call ffree_scratch; jmp 2019f
 2016: call fdest_reg; mov %rax,%rdi; call emit_movq_xmm_rax
@@ -1661,13 +1665,15 @@ pm_no_simd:
     movq $1,fdest_done(%rip); jmp 2019f
 20131: call falloc_scratch; mov %rax,-160(%rbp); cmp $0,%rax; jl 2016f
     inc %rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    mov -152(%rbp),%rdi; dec %rdi; call emit_fspill_lhs
     call parse_unary
     mov fdest_done(%rip),%rax; mov %rax,-168(%rbp)
     mov -152(%rbp),%rax; mov %rax,fdest(%rip); movq $1,fdest_done(%rip)
     cmpq $28,expr_type(%rip); jne die_type
     cmpq $0,-168(%rbp); jne 2014f
     mov -160(%rbp),%rdi; call emit_movq_rax_xmm
-2014: mov -40(%rbp),%rdi; mov -160(%rbp),%rsi
+2014: mov -152(%rbp),%rdi; dec %rdi; call emit_frestore_lhs
+    mov -40(%rbp),%rdi; mov -160(%rbp),%rsi
     mov -152(%rbp),%rdx; dec %rdx; call emit_fop_rr
     mov -160(%rbp),%rdi; call ffree_scratch; jmp 2019f
 2016: call fdest_reg; mov %rax,%rdi; call emit_movq_xmm_rax

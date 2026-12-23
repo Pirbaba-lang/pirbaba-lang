@@ -72,27 +72,57 @@ fn math_pow(x: f64, y: f64) -> f64 {
   let lx: f64 = math_ln(x);
   return math_exp(y * lx);
 }
-fn math_reduce(x: f64) -> f64 {
-  let mut r: f64 = x;
-  while r > 3.141592653589793 { r = r - 6.283185307179586; }
-  while r < 0.0 - 3.141592653589793 { r = r + 6.283185307179586; }
-  return r;
+// RT6: quadrant (Cody-Waite) range reduction. pi/2 split as
+// hi (33-bit mantissa, so k*hi is exact for |k| < 2^20) + lo;
+// O(1) and accurate for large arguments, where repeated 2pi
+// subtraction was O(|x|) with error ~1e-6 at |x| = 1e6.
+fn math_quad_k(x: f64) -> f64 {
+  return math_floor(x * 0.6366197723675814 + 0.5);
 }
-fn math_sin(x: f64) -> f64 {
-  let r: f64 = math_reduce(x);
+fn math_quad_r(x: f64, kf: f64) -> f64 {
+  let r: f64 = x - kf * 1.5707963267341256;
+  return r - kf * 6.077100506506192e-11;
+}
+fn math_reduce(x: f64) -> f64 {
+  if x - x != 0.0 { return math_nan(); }
+  let kf: f64 = math_quad_k(x);
+  let r: f64 = math_quad_r(x, kf);
+  let qq: f64 = kf - 4.0 * math_floor((kf + 2.0) / 4.0);
+  return r + qq * 1.5707963267948966;
+}
+fn math_sin_series(r: f64) -> f64 {
   let mut sum: f64 = r;
   let mut term: f64 = r;
   let mut i: i64 = 1;
-  while i <= 12 { let den: f64 = cast::<f64>((2 * i) * (2 * i + 1)); term = 0.0 - term * r * r / den; sum = sum + term; i = i + 1; }
+  while i <= 9 { let den: f64 = cast::<f64>((2 * i) * (2 * i + 1)); term = 0.0 - term * r * r / den; sum = sum + term; i = i + 1; }
   return sum;
 }
-fn math_cos(x: f64) -> f64 {
-  let r: f64 = math_reduce(x);
+fn math_cos_series(r: f64) -> f64 {
   let mut sum: f64 = 1.0;
   let mut term: f64 = 1.0;
   let mut i: i64 = 1;
-  while i <= 12 { let den: f64 = cast::<f64>((2 * i - 1) * (2 * i)); term = 0.0 - term * r * r / den; sum = sum + term; i = i + 1; }
+  while i <= 9 { let den: f64 = cast::<f64>((2 * i - 1) * (2 * i)); term = 0.0 - term * r * r / den; sum = sum + term; i = i + 1; }
   return sum;
+}
+fn math_sin(x: f64) -> f64 {
+  if x - x != 0.0 { return math_nan(); }
+  let kf: f64 = math_quad_k(x);
+  let r: f64 = math_quad_r(x, kf);
+  let q: f64 = kf - 4.0 * math_floor(kf / 4.0);
+  if q == 0.0 { return math_sin_series(r); }
+  if q == 1.0 { return math_cos_series(r); }
+  if q == 2.0 { return 0.0 - math_sin_series(r); }
+  return 0.0 - math_cos_series(r);
+}
+fn math_cos(x: f64) -> f64 {
+  if x - x != 0.0 { return math_nan(); }
+  let kf: f64 = math_quad_k(x);
+  let r: f64 = math_quad_r(x, kf);
+  let q: f64 = kf - 4.0 * math_floor(kf / 4.0);
+  if q == 0.0 { return math_cos_series(r); }
+  if q == 1.0 { return 0.0 - math_sin_series(r); }
+  if q == 2.0 { return 0.0 - math_cos_series(r); }
+  return math_sin_series(r);
 }
 fn math_tan(x: f64) -> f64 { let s: f64 = math_sin(x); let c: f64 = math_cos(x); return s / c; }
 fn math_atan(x: f64) -> f64 {

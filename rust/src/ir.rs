@@ -777,6 +777,7 @@ const IR_BUILTINS: &[&str] = &[
     "char_code",
     "char_from_code",
     "char_of",
+    "char_width",
     "checked_add",
     "checked_mul",
     "checked_sub",
@@ -840,6 +841,9 @@ const IR_BUILTINS: &[&str] = &[
     "fn_code",
     "fn_env",
     "forget",
+    "grapheme_count",
+    "grapheme_next",
+    "grapheme_width",
     "home_dir",
     "is_terminal",
     "iter_collect",
@@ -947,6 +951,7 @@ const IR_BUILTINS: &[&str] = &[
     "str_ptr",
     "str_uppercase",
     "str_utf8_valid",
+    "str_width",
     "string_append_range",
     "string_as_str",
     "string_byte",
@@ -974,6 +979,10 @@ const IR_BUILTINS: &[&str] = &[
     "syscall6",
     "temp_dir",
     "terminal_height",
+    "terminal_raw_enter",
+    "terminal_raw_restore",
+    "terminal_read_key",
+    "terminal_read_key_timeout",
     "terminal_width",
     "thread_detach",
     "thread_empty",
@@ -5553,6 +5562,23 @@ impl<'m> Exec<'m> {
                 let _ = fd;
                 Ok(IrValue::Int(0))
             }
+            "terminal_raw_enter" | "terminal_raw_restore" => {
+                let _fd = arg(0).as_int();
+                Ok(IrValue::Bool(false))
+            }
+            "terminal_read_key" => {
+                let fd = arg(0).as_int();
+                if fd != 0 {
+                    Ok(IrValue::Int(-2))
+                } else {
+                    Ok(IrValue::Int(crate::stdrt::read_key_stdin()))
+                }
+            }
+            "terminal_read_key_timeout" => {
+                let _fd = arg(0).as_int();
+                let _ms = arg(1).as_int();
+                Ok(IrValue::Int(-1))
+            }
             // ---- file (real filesystem) ----
             "file_write" => {
                 let path = ir_bytes(&arg(0));
@@ -5634,6 +5660,27 @@ impl<'m> Exec<'m> {
                 let out = crate::stdrt::case_convert(&src, name.ends_with("uppercase"));
                 *dst.borrow_mut() = ir_str(&out);
                 Ok(IrValue::Bool(true))
+            }
+            "char_width" => {
+                let cp = arg(0).as_int();
+                Ok(IrValue::Int(crate::stdrt::char_width(cp)))
+            }
+            "grapheme_count" | "str_width" => {
+                let src = ir_bytes(&arg(0));
+                Ok(IrValue::Int(if name == "grapheme_count" {
+                    crate::stdrt::grapheme_count(&src)
+                } else {
+                    crate::stdrt::str_width(&src)
+                }))
+            }
+            "grapheme_next" | "grapheme_width" => {
+                let src = ir_bytes(&arg(0));
+                let start = arg(1).as_int();
+                Ok(IrValue::Int(if name == "grapheme_next" {
+                    crate::stdrt::grapheme_next(&src, start)
+                } else {
+                    crate::stdrt::grapheme_width(&src, start)
+                }))
             }
             // ---- raw memory / allocator / atomics ----
             "runtime_cell" => {

@@ -129,6 +129,13 @@ fn uni_i_upper_map_chunk(i: i64) -> &str {
   return "";
 }
 
+// wide (East Asian W/F): 121 records, display width 2 (RT2)
+fn uni_i_wide_chunk(i: i64) -> &str {
+  if i == 0 { return "!%};0j!*6;lW!*7Syl!*GcWY!*H<k!!*HT#&!*uMm[!*wGu[!*{kRn!+#HEo!+%+8k!+&;^_!+'%@l!+(]KG!+)6^p!+*()>!+*VSF!+,Ht&!+-*np!+-B&s!+-iiZ!+.#~_!+.byJ!+/,_3!+1]yZ!+4`b.!+4p1o!+59tX!+5Xq{!+:mwT!+=)|w!+>B-.!,*f$;!,/3Fc!,/Z,J!,trZl!,w.as!-!]fC!-6p!^!-82ui!-=_3[!-E'VH!-N/l@!-QqO3!-Yq(-!-bxE,!-f|%f!-k#RA!4:W(6!HSWCm!I`:]&!J;p2v!]>o3E!^Ouyd!^RXe,!^U[LL!^W>?9!^e2~M!^wz_(!y0&Fw!y1F<K!y2gub!~loiO#!|UTB"; }
+  if i == 1 { return "#+0>/9#+0er$#+1Flh#+1_'y#+KGC6#+Mx^a#+NBCF#+OZP^#+P[M)#:0uq{#:A}`V#:R'V!#:R>l/#:[_9a#:^!/b#:b%m!#:cEbO#:dfW+#:r4K&#:u}sJ#:vo>W#:|m&h#;!`>m#;&[6g#;(&qk#;)fdV#;*(be#;0.2!#;0=ae#;@5),#;FYRv#;G$8r#;JUK6#;LoP[#;N*^o#;UH=!#;aZ++#;h!Tk#;hAR4#;hi7y#;iBJE#;jZWW#;kD:k#<!7Xv#<#WNB#<;NM]#<?R-x#<@K?_#<YJz*#<ZkoZ#<].eW#<a*]P#<bBjl#<cs0!#<e6%V#=vDXW#zr$#d"; }
+  return "";
+}
+
 // ---- internal core (shared by the three public surfaces) ----
 inline fn uni_i_digit92(c: i64) -> i64 {
   let mut d: i64 = c - 33;
@@ -156,6 +163,7 @@ inline fn uni_i_count(table: i64) -> i64 {
   if table == 5 { return 10; }
   if table == 6 { return 667; }
   if table == 7 { return 678; }
+  if table == 8 { return 121; }
   return 0;
 }
 inline fn uni_i_chunk(table: i64, i: i64) -> &str {
@@ -167,11 +175,13 @@ inline fn uni_i_chunk(table: i64, i: i64) -> &str {
   if table == 5 { return uni_i_space_chunk(i); }
   if table == 6 { return uni_i_lower_map_chunk(i); }
   if table == 7 { return uni_i_upper_map_chunk(i); }
+  if table == 8 { return uni_i_wide_chunk(i); }
   return "";
 }
 inline fn uni_i_rec(table: i64, idx: i64) -> i64 {
   let mut width: i64 = 6;
-  if table >= 6 { width = 7; }
+  if table == 6 { width = 7; }
+  if table == 7 { width = 7; }
   let chunk: &str = uni_i_chunk(table, idx / 64);
   return uni_i_dec(chunk, (idx % 64) * width, width);
 }
@@ -294,6 +304,153 @@ fn uni_i_case_string(srcptr: i64, dstptr: i64, upper: i64) -> bool {
   }
 }
 
+// ---- display width + grapheme clusters (RT2) ----
+// char_width: terminal cell width of one codepoint. East Asian
+// Wide/Fullwidth (table 8, Unicode 15.0.0) = 2; combining marks,
+// variation selectors, ZWJ/ZWNJ and other format controls, Hangul
+// jamo vowels/trailing, C0/C1 controls and invalid codepoints = 0;
+// everything else = 1. This matches unicode-width for the ranges
+// terminal UIs hit (ASCII and wide CJK exact); spacing marks (Mc,
+// e.g. Bangla া) read 0 so their cluster keeps the base width.
+// In `use std;` (not opt-in like crypto): the wide table is 121
+// packed records beside the existing unicode tables, so the
+// compile-time cost is one small table, not a new subsystem.
+fn uni_i_char_width(cp: i64) -> i64 {
+  if uni_i_valid(cp) == false { return 0; }
+  if cp < 32 { return 0; }
+  if cp >= 127 { if cp < 160 { return 0; } }
+  if cp >= 8203 { if cp <= 8207 { return 0; } }
+  if cp >= 8234 { if cp <= 8238 { return 0; } }
+  if cp >= 8288 { if cp <= 8292 { return 0; } }
+  if cp >= 8294 { if cp <= 8297 { return 0; } }
+  if cp == 65279 { return 0; }
+  if cp >= 65024 { if cp <= 65039 { return 0; } }
+  if cp >= 917760 { if cp <= 917999 { return 0; } }
+  if cp >= 4448 { if cp <= 4607 { return 0; } }
+  if uni_i_in_class(4, cp) { return 0; }
+  if uni_i_in_class(8, cp) { return 2; }
+  return 1;
+}
+fn uni_i_is_extend(cp: i64) -> bool {
+  if uni_i_in_class(4, cp) { return true; }
+  if cp == 8204 { return true; }
+  if cp == 8205 { return true; }
+  if cp >= 65024 { if cp <= 65039 { return true; } }
+  if cp >= 917760 { if cp <= 917999 { return true; } }
+  if cp >= 917536 { if cp <= 917631 { return true; } }
+  if cp >= 127995 { if cp <= 127999 { return true; } }
+  if cp >= 4448 { if cp <= 4607 { return true; } }
+  return false;
+}
+fn uni_i_is_virama(cp: i64) -> bool {
+  if cp == 2509 { return true; }
+  if cp == 2381 { return true; }
+  if cp == 2765 { return true; }
+  if cp == 3021 { return true; }
+  if cp == 3149 { return true; }
+  if cp == 3405 { return true; }
+  if cp == 3530 { return true; }
+  if cp == 6097 { return true; }
+  if cp == 6099 { return true; }
+  if cp == 6981 { return true; }
+  if cp == 43403 { return true; }
+  if cp == 43456 { return true; }
+  return false;
+}
+fn uni_i_is_ri(cp: i64) -> bool {
+  if cp >= 127462 { if cp <= 127487 { return true; } }
+  return false;
+}
+// Grapheme cluster segmentation (UAX #29 subset): base + extend
+// (marks, variation selectors, emoji modifiers, tag chars, jamo
+// vowels/trailing), ZWJ sequences, regional-indicator pairs,
+// CRLF, and Indic virama conjuncts (consonant+virama+consonant,
+// e.g. Bangla ক্ষ). Not full UAX #29: no extended-pictographic
+// lookback beyond ZWJ, no Indic consonant-class table (any alpha
+// after a virama joins), no prepend/spacing-mark classes beyond
+// the mark table. Invalid UTF-8 bytes are single-byte clusters.
+fn uni_i_grapheme_next(data: i64, n: i64, start: i64) -> i64 {
+  if start < 0 { return 0 - 1; }
+  if start >= n { return 0 - 1; }
+  let (cp0, adv0) = utf8_decode_at(data, n, start);
+  let mut i: i64 = start + adv0;
+  if cp0 == 13 {
+    if i < n {
+      let (cp1, adv1) = utf8_decode_at(data, n, i);
+      if cp1 == 10 { return i + adv1; }
+    }
+    return i;
+  }
+  if uni_i_is_ri(cp0) {
+    if i < n {
+      let (cp1, adv1) = utf8_decode_at(data, n, i);
+      if uni_i_is_ri(cp1) { i = i + adv1; }
+    }
+    return i;
+  }
+  let mut prev: i64 = cp0;
+  let mut go: i64 = 1;
+  while go == 1 {
+    go = 0;
+    if i < n {
+      let (cp, adv) = utf8_decode_at(data, n, i);
+      let mut join: i64 = 0;
+      if uni_i_is_extend(cp) { join = 1; }
+      if prev == 8205 { join = 1; }
+      if uni_i_is_virama(prev) {
+        if uni_i_in_class(0, cp) { join = 1; }
+      }
+      if join == 1 {
+        i = i + adv;
+        prev = cp;
+        go = 1;
+      }
+    }
+  }
+  return i;
+}
+fn uni_i_grapheme_count(data: i64, n: i64) -> i64 {
+  let mut count: i64 = 0;
+  let mut i: i64 = 0;
+  while i < n {
+    let nxt: i64 = uni_i_grapheme_next(data, n, i);
+    if nxt <= i { return count; }
+    count = count + 1;
+    i = nxt;
+  }
+  return count;
+}
+fn uni_i_grapheme_width(data: i64, n: i64, start: i64) -> i64 {
+  let end: i64 = uni_i_grapheme_next(data, n, start);
+  if end < 0 { return 0; }
+  let mut w: i64 = 0;
+  let mut has_zwj: i64 = 0;
+  let mut has_emoji: i64 = 0;
+  let mut i: i64 = start;
+  while i < end {
+    let (cp, adv) = utf8_decode_at(data, n, i);
+    let cw: i64 = uni_i_char_width(cp);
+    if cw > w { w = cw; }
+    if cp == 8205 { has_zwj = 1; }
+    if cp >= 127744 { has_emoji = 1; }
+    if uni_i_is_ri(cp) { w = 2; }
+    i = i + adv;
+  }
+  if has_zwj == 1 { if has_emoji == 1 { return 2; } }
+  return w;
+}
+fn uni_i_str_width(data: i64, n: i64) -> i64 {
+  let mut total: i64 = 0;
+  let mut i: i64 = 0;
+  while i < n {
+    total = total + uni_i_grapheme_width(data, n, i);
+    let nxt: i64 = uni_i_grapheme_next(data, n, i);
+    if nxt <= i { return total; }
+    i = nxt;
+  }
+  return total;
+}
+
 // ---- English public surface ----
 fn unicode_is_alpha(cp: i64) -> bool { return uni_i_in_class(0, cp); }
 fn unicode_is_digit(cp: i64) -> bool { return uni_i_in_class(1, cp); }
@@ -318,6 +475,19 @@ fn str_lowercase(t: &str, dst: &mut String) -> bool {
 }
 fn str_uppercase(t: &str, dst: &mut String) -> bool {
   unsafe { return uni_i_case_bytes(str_ptr(t), t.len(), ref_addr(dst), 1); }
+}
+fn char_width(cp: i64) -> i64 { return uni_i_char_width(cp); }
+fn grapheme_next(t: &str, start: i64) -> i64 {
+  unsafe { return uni_i_grapheme_next(str_ptr(t), t.len(), start); }
+}
+fn grapheme_count(t: &str) -> i64 {
+  unsafe { return uni_i_grapheme_count(str_ptr(t), t.len()); }
+}
+fn grapheme_width(t: &str, start: i64) -> i64 {
+  unsafe { return uni_i_grapheme_width(str_ptr(t), t.len(), start); }
+}
+fn str_width(t: &str) -> i64 {
+  unsafe { return uni_i_str_width(str_ptr(t), t.len()); }
 }
 
 // ---- Bangla public surface ----
@@ -346,6 +516,20 @@ fn str_uppercase(t: &str, dst: &mut String) -> bool {
   অনিরাপদ { ফেরত uni_i_case_bytes(লেখাঠিকানা(t), t.দৈর্ঘ্য(), ধারের_ঠিকানা(dst), 1); }
 }
 
+কাজ অক্ষর_প্রস্থ(cp: সংখ্যা) -> সংখ্যা { ফেরত uni_i_char_width(cp); }
+কাজ গ্রাফিম_পরের(t: &লেখা, start: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ফেরত uni_i_grapheme_next(লেখাঠিকানা(t), t.দৈর্ঘ্য(), start); }
+}
+কাজ গ্রাফিম_গণনা(t: &লেখা) -> সংখ্যা {
+  অনিরাপদ { ফেরত uni_i_grapheme_count(লেখাঠিকানা(t), t.দৈর্ঘ্য()); }
+}
+কাজ গ্রাফিম_প্রস্থ(t: &লেখা, start: সংখ্যা) -> সংখ্যা {
+  অনিরাপদ { ফেরত uni_i_grapheme_width(লেখাঠিকানা(t), t.দৈর্ঘ্য(), start); }
+}
+কাজ লেখা_প্রস্থ(t: &লেখা) -> সংখ্যা {
+  অনিরাপদ { ফেরত uni_i_str_width(লেখাঠিকানা(t), t.দৈর্ঘ্য()); }
+}
+
 // ---- Banglish public surface ----
 kaj iunikod_borno_ki(cp: songkhya) -> bul { ferot uni_i_in_class(0, cp); }
 kaj iunikod_onko_ki(cp: songkhya) -> bul { ferot uni_i_in_class(1, cp); }
@@ -370,4 +554,17 @@ kaj lekha_chhotohater_koro(t: &lekha, dst: &bodlano nijlekha) -> bul {
 }
 kaj lekha_borohater_koro(t: &lekha, dst: &bodlano nijlekha) -> bul {
   onirapod { ferot uni_i_case_bytes(lekha_thikana(t), t.doirgho(), dhar_thikana(dst), 1); }
+}
+kaj okkhor_prostho(cp: songkhya) -> songkhya { ferot uni_i_char_width(cp); }
+kaj grafim_porer(t: &lekha, start: songkhya) -> songkhya {
+  onirapod { ferot uni_i_grapheme_next(lekha_thikana(t), t.doirgho(), start); }
+}
+kaj grafim_gona(t: &lekha) -> songkhya {
+  onirapod { ferot uni_i_grapheme_count(lekha_thikana(t), t.doirgho()); }
+}
+kaj grafim_prostho(t: &lekha, start: songkhya) -> songkhya {
+  onirapod { ferot uni_i_grapheme_width(lekha_thikana(t), t.doirgho(), start); }
+}
+kaj lekha_prostho(t: &lekha) -> songkhya {
+  onirapod { ferot uni_i_str_width(lekha_thikana(t), t.doirgho()); }
 }

@@ -1,0 +1,30 @@
+// RT6 (en): std trig exists as math_sin/math_cos (not bare
+// sin/cos); quadrant Cody-Waite reduction keeps large
+// arguments accurate (was ~1e-6 error at 1e6, O(|x|) loop).
+use std;
+fn near(a: f64, b: f64) -> bool {
+  let d: f64 = math_abs(a - b);
+  if d < 0.000000000001 { return true; }
+  return false;
+}
+fn main() -> i64 {
+  if near(math_sin(0.0), 0.0) == false { return 1; }
+  if near(math_cos(0.0), 1.0) == false { return 2; }
+  if near(math_sin(1.0), 0.8414709848078965) == false { return 3; }
+  if near(math_cos(1.0), 0.5403023058681398) == false { return 4; }
+  if near(math_sin(0.5235987755982988), 0.5) == false { return 5; }
+  if near(math_cos(1.0471975511965976), 0.5) == false { return 6; }
+  if near(math_sin(3.141592653589793), 0.0) == false { return 7; }
+  if near(math_cos(3.141592653589793), 0.0 - 1.0) == false { return 8; }
+  if near(math_sin(100.0), 0.0 - 0.5063656411097588) == false { return 9; }
+  if near(math_cos(100.0), 0.8623188722876839) == false { return 10; }
+  if near(math_sin(1000000.0), 0.0 - 0.34999350217129294) == false { return 11; }
+  if near(math_cos(1000000.0), 0.9367521275331448) == false { return 12; }
+  if near(math_sin(0.0 - 1000000.0), 0.34999350217129294) == false { return 13; }
+  if near(math_tan(0.7853981633974483), 1.0) == false { return 14; }
+  if near(math_pow(2.0, 10.0), 1024.0) == false { return 15; }
+  if near(math_exp(1.0), 2.718281828459045) == false { return 16; }
+  if near(math_ln(2.718281828459045), 1.0) == false { return 17; }
+  if near(math_sqrt(2.0), 1.4142135623730951) == false { return 18; }
+  return 42;
+}

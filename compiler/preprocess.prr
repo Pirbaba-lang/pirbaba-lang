@@ -4994,6 +4994,34 @@ unsafe fn pp_emit_decl(g: i64, buf: i64, end: i64) -> i64 {
   }
   pp_out_s(g, str_ptr("; "));
   pp_compress_out(g, from);
+  // RT4: remember where this generated decl came from so a
+  // diagnostic inside it (e.g. the 12-argument-word cap) maps to
+  // the real fn line instead of the decl header's huge column.
+  // Table at region tail st+3786752, 4q/entry: out_start, out_end,
+  // orig_line, orig_col; count st84, segment base st85/86/87.
+  if load64(st, 84) < 6000 {
+    let mut line: i64 = load64(st, 85);
+    let mut col: i64 = load64(st, 86);
+    if line < 1 { line = 1; }
+    if col < 1 { col = 1; }
+    let mut i: i64 = load64(st, 87);
+    while i < ns {
+      let c: i64 = load8(buf, i);
+      if c == 10 { line = line + 1; col = 1; }
+      if c != 10 {
+        if c < 128 { col = col + 1; }
+        if c >= 192 { col = col + 1; }
+      }
+      i = i + 1;
+    }
+    let tab: i64 = st + 3786752;
+    let n: i64 = load64(st, 84);
+    store64(tab, n * 4, from);
+    store64(tab, n * 4 + 1, load64(st, 1));
+    store64(tab, n * 4 + 2, line);
+    store64(tab, n * 4 + 3, col);
+    store64(st, 84, n + 1);
+  }
   return 0;
 }
 // CL4: process one segment with item-order freedom. Phases:
@@ -5277,6 +5305,13 @@ unsafe fn pp_run(g: i64) -> i64 {
     let segend: i64 = load64(segtab, s * 3 + 1);
     let fid: i64 = load64(segtab, s * 3 + 2);
     store64(st, 10, fid);
+    store64(st, 87, start);
+    store64(st, 85, 1);
+    store64(st, 86, 1);
+    if segline != 0 {
+      store64(st, 85, load64(segline, s * 2));
+      store64(st, 86, load64(segline, s * 2 + 1));
+    }
     let out_start: i64 = load64(st, 1);
     pp_segment(g, expbuf, start, segend);
     if load64(st, 1) > out_start {

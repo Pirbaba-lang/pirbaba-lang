@@ -1,0 +1,17 @@
+// RT2 (banglish): std prostho + grafim cluster.
+byabohar std;
+kaj mul() -> songkhya {
+  jodi okkhor_prostho(97) != 1 { ferot 1; }
+  jodi okkhor_prostho(20013) != 2 { ferot 2; }
+  jodi okkhor_prostho(769) != 0 { ferot 3; }
+  jodi lekha_prostho("hello") != 5 { ferot 8; }
+  jodi grafim_gona("hello") != 5 { ferot 9; }
+  jodi grafim_porer("ab", 0) != 1 { ferot 11; }
+  jodi lekha_prostho("a中b") != 4 { ferot 13; }
+  jodi grafim_gona("কা") != 1 { ferot 16; }
+  jodi grafim_gona("ক্ষ") != 1 { ferot 18; }
+  jodi grafim_gona("👨‍👩‍👧") != 1 { ferot 19; }
+  jodi lekha_prostho("👨‍👩‍👧") != 2 { ferot 20; }
+  jodi grafim_prostho("中a", 0) != 2 { ferot 24; }
+  ferot 42;
+}

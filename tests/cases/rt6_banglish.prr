@@ -1,0 +1,14 @@
+// RT6 (banglish): gonit_sin/gonit_cos std-e achhe.
+byabohar std;
+kaj kachhe(a: doshomik64, b: doshomik64) -> bul {
+  dhoro d: doshomik64 = gonit_porom(a - b);
+  jodi d < 0.000000000001 { ferot sotto; }
+  ferot mittha;
+}
+kaj mul() -> songkhya {
+  jodi kachhe(gonit_sin(1.0), 0.8414709848078965) == mittha { ferot 3; }
+  jodi kachhe(gonit_cos(1.0), 0.5403023058681398) == mittha { ferot 4; }
+  jodi kachhe(gonit_sin(1000000.0), 0.0 - 0.34999350217129294) == mittha { ferot 11; }
+  jodi kachhe(gonit_ghat(2.0, 10.0), 1024.0) == mittha { ferot 15; }
+  ferot 42;
+}
