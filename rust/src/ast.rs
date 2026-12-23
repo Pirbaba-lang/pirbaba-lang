@@ -94,13 +94,32 @@ pub struct FnDecl {
     pub is_async: bool,
     pub is_inline: bool,
     pub line: usize,
+    /// Splice origin for field privacy (CL53): defining file and
+    /// package identity, stamped by the module loader. Empty when
+    /// parsed from bare source text (one implicit file/package).
+    pub origin_file: String,
+    pub origin_pkg: String,
+}
+
+/// Struct field visibility (LANGUAGE.md section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldVis {
+    Public,
+    /// `priv`/`gopon`/`গোপন`: defining file only.
+    Priv,
+    /// `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন` (CL53):
+    /// defining package only.
+    PrivPkg,
 }
 
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
     pub generics: Vec<String>,
-    pub fields: Vec<(String, Type)>,
+    pub fields: Vec<(String, Type, FieldVis)>,
+    /// Splice origin for field privacy; see `FnDecl::origin_file`.
+    pub origin_file: String,
+    pub origin_pkg: String,
 }
 
 #[derive(Debug, Clone)]
@@ -259,7 +278,7 @@ pub fn pretty(prog: &Program) -> String {
     }
     for s in &prog.structs {
         out.push_str(&format!("struct {} {{\n", s.name));
-        for (n, t) in &s.fields {
+        for (n, t, _) in &s.fields {
             out.push_str(&format!("    {n}: {},\n", t.name()));
         }
         out.push_str("}\n");

@@ -514,7 +514,7 @@ impl<'a> Interp<'a> {
                         let fields = st
                             .fields
                             .iter()
-                            .map(|(fname, fty)| {
+                            .map(|(fname, fty, _)| {
                                 (
                                     fname.clone(),
                                     Rc::new(RefCell::new(
@@ -732,7 +732,7 @@ impl<'a> Interp<'a> {
                     return st
                         .fields
                         .iter()
-                        .any(|(_, fty)| self.droppable_type(fty, depth + 1));
+                        .any(|(_, fty, _)| self.droppable_type(fty, depth + 1));
                 }
                 if let Some(en) = self.prog.enums.iter().find(|en| &en.name == name) {
                     return en.variants.iter().any(|(_, payload)| {

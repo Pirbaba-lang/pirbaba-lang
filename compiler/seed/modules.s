@@ -137,6 +137,50 @@ origin_at: # rdi ptr -> rax file id owning that source position, -1 none
 5:  inc %rcx; jmp 4b
 8:  mov $-1,%rax
 9:  ret
+pkg_of_file: # rdi fid -> rax package id (CL53; -2 unknown)
+    cmp $0,%rdi; jl 8f; cmp $256,%rdi; jae 8f
+    lea file_pkg_tab(%rip),%rax; mov (%rax,%rdi,8),%rax; ret
+8:  mov $-2,%rax; ret
+pkg_intern_vendor: # rdi name rsi len -> rax package id >=2
+    xor %rcx,%rcx
+1:  cmp vendor_pkg_n(%rip),%rcx; jae 5f
+    lea vendor_pkg_tab(%rip),%rdx; mov %rcx,%r8; imul $24,%r8; add %r8,%rdx
+    cmp %rsi,8(%rdx); jne 4f
+    xor %r9,%r9
+2:  cmp %rsi,%r9; jae 3f
+    lea vendor_pkg_arena(%rip),%r10; add (%rdx),%r10
+    movzbq (%r10,%r9),%r11; cmp %r11b,(%rdi,%r9); jne 4f
+    inc %r9; jmp 2b
+3:  mov 16(%rdx),%rax; ret
+4:  inc %rcx; jmp 1b
+5:  cmpq $128,vendor_pkg_n(%rip); jae 8f
+    mov vendor_pkg_len(%rip),%rdx; lea (%rdx,%rsi),%r8
+    cmp $8192,%r8; ja 8f
+    lea vendor_pkg_tab(%rip),%r9; mov vendor_pkg_n(%rip),%rcx
+    imul $24,%rcx; add %rcx,%r9
+    mov %rdx,(%r9); mov %rsi,8(%r9)
+    mov vendor_pkg_n(%rip),%rax; add $2,%rax; mov %rax,16(%r9)
+    lea vendor_pkg_arena(%rip),%r10; add %rdx,%r10
+    xor %rcx,%rcx
+6:  cmp %rsi,%rcx; jae 7f
+    movzbq (%rdi,%rcx),%r11; mov %r11b,(%r10,%rcx); inc %rcx; jmp 6b
+7:  mov %r8,vendor_pkg_len(%rip); incq vendor_pkg_n(%rip); ret
+8:  mov $-2,%rax; ret
+pkg_assign: # rdi fileid rsi which rdx seg rcx seglen (CL53)
+    push %rbx; push %r12
+    mov %rdi,%rbx
+    cmp $0,%rsi; jne 1f
+    mov cur_file(%rip),%rdi; call pkg_of_file; jmp 9f
+1:  cmp $3,%rsi; ja 2f
+    mov $1,%rax; jmp 9f
+2:  xor %r8,%r8; xor %r9,%r9
+3:  cmp %rcx,%r9; jae 4f
+    cmpb $47,(%rdx,%r9); jne 31f; lea 1(%r9),%r8
+31: inc %r9; jmp 3b
+4:  lea (%rdx,%r8),%rdi; mov %rcx,%rsi; sub %r8,%rsi
+    call pkg_intern_vendor
+9:  lea file_pkg_tab(%rip),%rdx; mov %rax,(%rdx,%rbx,8)
+    pop %r12; pop %rbx; ret
 mod_register_path: # rdi fid rsi ptr rdx len
     cmp $0,%rdi; jl 9f; cmp $256,%rdi; jae 9f
     lea file_path_tab(%rip),%rax; mov %rdi,%rcx; shl $4,%rcx; add %rcx,%rax
@@ -523,6 +567,8 @@ mod_spl_sfx_done:
     mov dedup_count(%rip),%rcx; mov %rcx,-88(%rbp); incq dedup_count(%rip)
     mov -88(%rbp),%rdi; mov -72(%rbp),%rsi; mov -32(%rbp),%rdx
     call mod_register_path
+    mov -88(%rbp),%rdi; mov -24(%rbp),%rsi
+    mov -80(%rbp),%rdx; mov -8(%rbp),%rcx; call pkg_assign
     movq $0,-64(%rbp)
 mod_spl_read:
     cmpq $8000000,-64(%rbp); jae mod_spl_probe

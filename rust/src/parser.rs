@@ -189,6 +189,12 @@ impl Parser {
     }
 
     fn parse_item_body(&mut self, prog: &mut Program) -> Result<(), Diag> {
+        // CL53: priv_pkg is a field form only, never an item prefix.
+        if self.at_kw("priv_pkg") {
+            return Err(self.err(
+                "visibility error: `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন` is a field form only",
+            ));
+        }
         // visibility / qualifier prefixes
         let mut is_unsafe = false;
         let mut is_async = false;
@@ -262,6 +268,8 @@ impl Parser {
                     name,
                     generics,
                     fields: Vec::new(),
+                    origin_file: String::new(),
+                    origin_pkg: String::new(),
                 });
                 return Ok(());
             }
@@ -272,9 +280,15 @@ impl Parser {
                 let mut idx = 0;
                 while !self.at_sym(")") {
                     self.eat_kw("pub");
-                    self.eat_kw("priv");
+                    let vis = if self.eat_kw("priv") {
+                        FieldVis::Priv
+                    } else if self.eat_kw("priv_pkg") {
+                        FieldVis::PrivPkg
+                    } else {
+                        FieldVis::Public
+                    };
                     let ty = self.parse_type()?;
-                    fields.push((idx.to_string(), ty));
+                    fields.push((idx.to_string(), ty, vis));
                     idx += 1;
                     if !self.eat_sym(",") {
                         break;
@@ -286,6 +300,8 @@ impl Parser {
                     name,
                     generics,
                     fields,
+                    origin_file: String::new(),
+                    origin_pkg: String::new(),
                 });
                 return Ok(());
             }
@@ -294,7 +310,13 @@ impl Parser {
             while !self.at_sym("}") {
                 self.skip_attributes()?;
                 self.eat_kw("pub");
-                self.eat_kw("priv");
+                let vis = if self.eat_kw("priv") {
+                    FieldVis::Priv
+                } else if self.eat_kw("priv_pkg") {
+                    FieldVis::PrivPkg
+                } else {
+                    FieldVis::Public
+                };
                 let ftok = self.peek().clone();
                 let fname = self.ident()?;
                 if fname == "len" {
@@ -309,7 +331,7 @@ impl Parser {
                 }
                 self.expect_sym(":")?;
                 let ty = self.parse_type()?;
-                fields.push((fname, ty));
+                fields.push((fname, ty, vis));
                 if !self.eat_sym(",") {
                     break;
                 }
@@ -319,6 +341,8 @@ impl Parser {
                 name,
                 generics,
                 fields,
+                origin_file: String::new(),
+                origin_pkg: String::new(),
             });
             return Ok(());
         }
@@ -724,6 +748,8 @@ impl Parser {
             is_async,
             is_inline,
             line,
+            origin_file: String::new(),
+            origin_pkg: String::new(),
         })
     }
 

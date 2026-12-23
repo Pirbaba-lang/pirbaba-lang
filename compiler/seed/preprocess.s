@@ -261,7 +261,7 @@ pp_is_any_kw: # rdi buf rsi off rdx len -> 1/0
     test %rax,%rax; jnz pp_any_yes
     .endm
     PPAK fn; PPAK let; PPAK struct; PPAK enum; PPAK trait; PPAK impl
-    PPAK const; PPAK pub; PPAK priv; PPAK macro; PPAK macro_rules
+    PPAK const; PPAK pub; PPAK priv; PPAK priv_pkg; PPAK macro; PPAK macro_rules
     PPAK cfg; PPAK as; PPAK panic; PPAK catch_unwind
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; call pp_scalar_type
     test %rax,%rax; jnz pp_any_yes
@@ -2523,7 +2523,9 @@ pp_der_field_loop:
     mov -8(%rbp),%rdi; mov %r15,%rsi; mov -40(%rbp),%rdx; sub %r15,%rdx
     PPKW3 pub; test %rax,%rax; jnz pp_der_field_vis
     mov -8(%rbp),%rdi; mov %r15,%rsi; mov -40(%rbp),%rdx; sub %r15,%rdx
-    PPKW3 priv; test %rax,%rax; jz pp_der_field_name
+    PPKW3 priv; test %rax,%rax; jnz pp_der_field_vis
+    mov -8(%rbp),%rdi; mov %r15,%rsi; mov -40(%rbp),%rdx; sub %r15,%rdx
+    PPKW3 priv_pkg; test %rax,%rax; jz pp_der_field_name
 pp_der_field_vis:
     mov -8(%rbp),%rdi; mov -24(%rbp),%rsi; mov -40(%rbp),%rdx
     call pp_skip_ws; mov %rax,%r15
@@ -2970,6 +2972,7 @@ pp_is_reserved: # rdi buf rsi off rdx len -> rax 1/0
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 continue; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 async; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 pub; test %rax,%rax; jnz pp_res_yes
+    mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 priv_pkg; test %rax,%rax; jnz pp_res_yes
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 macro_rules; test %rax,%rax; jnz pp_res_yes
 
     mov %rbx,%rdi; mov %r12,%rsi; mov %r13,%rdx; PPKW3 use; test %rax,%rax; jnz pp_res_yes
@@ -3205,6 +3208,8 @@ pp_rc_field:
     PPKW3 pub; test %rax,%rax; jnz pp_rc_die
     mov -8(%rbp),%rdi; mov %r13,%rsi; mov %r14,%rdx
     PPKW3 priv; test %rax,%rax; jnz pp_rc_die
+    mov -8(%rbp),%rdi; mov %r13,%rsi; mov %r14,%rdx
+    PPKW3 priv_pkg; test %rax,%rax; jnz pp_rc_die
 pp_rc_ret:
     pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx
     leave; ret
@@ -3369,6 +3374,8 @@ pp_si_pub_field:
 2:  movq $1,-24(%rbp)
 1:  mov -8(%rbp),%rdi; mov %r13,%rsi; mov %r14,%rdx; sub %r13,%rdx
     PPKW3 priv; test %rax,%rax; jnz pp_si_vis_die
+    mov -8(%rbp),%rdi; mov %r13,%rsi; mov %r14,%rdx; sub %r13,%rdx
+    PPKW3 priv_pkg; test %rax,%rax; jnz pp_si_vis_die
 pp_si_pub_done:
     cmpq $0,-24(%rbp); je pp_si_vis_die
     cmpq $0,pp_brace(%rip); jne 1f
@@ -3379,7 +3386,7 @@ pp_si_vis_die:
     mov $18,%rdi; call pp_die_at_rbx
 pp_si_priv_check:
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
-    PPKW3 priv; test %rax,%rax; jz pp_si_alias_check
+    PPKW3 priv; test %rax,%rax; jz pp_si_priv_pkg_check
     cmpq $0,pp_brace(%rip); jne pp_si_alias_check
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r12,%rdx
     call pp_skip_ws; mov %rax,%r13
@@ -3400,6 +3407,11 @@ pp_si_priv_check:
     movq $1,pp_pend_priv(%rip)
     movq $4,pp_prev(%rip)
     mov %r12,%rax; jmp pp_si_ret
+pp_si_priv_pkg_check:
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
+    PPKW3 priv_pkg; test %rax,%rax; jz pp_si_alias_check
+    cmpq $0,pp_brace(%rip); je pp_si_vis_die
+    jmp pp_si_alias_check
 pp_si_alias_check:
     cmpq $0,pp_brace(%rip); jne pp_si_macro_check
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx

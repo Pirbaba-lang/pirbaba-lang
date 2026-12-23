@@ -75,6 +75,7 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "mod" | "module" | "মডিউল" => "mod",
         "use" | "byabohar" | "ব্যবহার" => "use",
         "priv" | "gopon" | "গোপন" => "priv",
+        "priv_pkg" | "package_gopon" | "প্যাকেজ_গোপন" => "priv_pkg",
         "type" | "prokar" | "প্রকার" => "type",
         "const" | "sthir" | "স্থির" => "const",
         "static" | "sthayi" | "স্থায়ী" => "static",
@@ -221,6 +222,7 @@ pub fn is_reserved(word: &str) -> bool {
             | "static"
             | "pub"
             | "priv"
+            | "priv_pkg"
             | "async"
             | "break"
             | "continue"

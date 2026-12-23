@@ -2960,6 +2960,9 @@ unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64
   store64(b, 278, 0);
   store64(b, 279, 0);
   store64(b, 280, 0);
+  store64(b, 281, 0); // CL53 pkg tables: subset does not check fields
+  store64(b, 282, 0);
+  store64(b, 283, 0);
   store64(b, 490, base + 61300000);
   store64(b, 491, 0);
   store64(b, 492, 0);

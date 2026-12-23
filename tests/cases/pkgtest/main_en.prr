@@ -1,0 +1,9 @@
+// CL53 same-package multi-module access (English): exit 42.
+use pkg_owner_en;
+use pkg_peer_en;
+fn main() -> i64 {
+  let mut v: PkgHandle = pkg_handle_new(39);
+  let mut b: PkgBox<i64> = pkg_peer_forge();
+  b.value = 0;
+  return pkg_peer_touch(&mut v) + pkg_handle_secret(&v) + pkg_peer_box(&b);
+}

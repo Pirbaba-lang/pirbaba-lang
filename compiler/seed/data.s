@@ -1139,6 +1139,10 @@ kw136_2: .byte 224,166,174,224,167,139,224,166,161,224,166,188,224,166,190,224,1
 kw137_0: .byte 119,114,97,112,112,105,110,103,95,115,104,114
 kw137_1: .byte 109,111,114,97,110,111,95,100,97,110,101
 kw137_2: .byte 224,166,174,224,167,139,224,166,161,224,166,188,224,166,190,224,166,168,224,167,139,95,224,166,161,224,166,190,224,166,168,224,167,135
+# CL53 package-private field: priv_pkg / package_gopon / প্যাকেজ_গোপন
+kw138_0: .byte 112,114,105,118,95,112,107,103
+kw138_1: .byte 112,97,99,107,97,103,101,95,103,111,112,111,110
+kw138_2: .byte 224,166,170,224,167,141,224,166,175,224,166,190,224,166,149,224,167,135,224,166,156,95,224,166,151,224,167,139,224,166,170,224,166,168
 kwtab:
  .quad kw1_0,2,1
  .quad kw1_1,3,1
@@ -1551,6 +1555,9 @@ kwtab:
  .quad kw137_0,12,137
  .quad kw137_1,11,137
  .quad kw137_2,34,137
+ .quad kw138_0,8,138
+ .quad kw138_1,13,138
+ .quad kw138_2,34,138
 kwtab_end:
     .bss
 spawn_sized: .quad 0
@@ -1770,6 +1777,10 @@ seg_count: .quad 0; seg_tab: .skip 8192*24
 seg_line_tab: .skip 8192*16
 file_path_tab: .skip 256*16; file_path_arena: .skip 262144
 file_path_len: .quad 0; diag_fid: .quad 0; diag_segstart: .quad 0
+# CL53 package identity: fileid -> package id, vendor name intern
+file_pkg_tab: .skip 256*8
+vendor_pkg_tab: .skip 128*24; vendor_pkg_arena: .skip 8192
+vendor_pkg_n: .quad 0; vendor_pkg_len: .quad 0
 # slice A preprocessor state
 ppbuf: .skip 16500000
 pp_region: .skip 3801088

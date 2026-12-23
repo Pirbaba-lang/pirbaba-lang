@@ -299,6 +299,10 @@ pub struct Checker<'a> {
     /// loop body is not kept live by next-iteration mentions of
     /// its (recreated) binding.
     horizon: Vec<(Vec<Stmt>, Option<usize>)>,
+    /// Origin of the function body being checked, for field
+    /// privacy (CL53). `None` outside a function (const items),
+    /// where the check is skipped: consts carry no origin yet.
+    cur_origin: Option<(String, String)>,
     pub errors: Vec<Diag>,
 }
 
@@ -350,6 +354,7 @@ pub fn check(prog: &Program) -> Vec<Diag> {
         in_unsafe: false,
         fn_generics: Vec::new(),
         horizon: Vec::new(),
+        cur_origin: None,
         errors: Vec::new(),
     };
     ck.check_duplicates();
@@ -938,7 +943,7 @@ impl<'a> Checker<'a> {
     fn validate_decls(&mut self) {
         let prog = self.prog;
         for s in &prog.structs {
-            for (_, ft) in &s.fields {
+            for (_, ft, _) in &s.fields {
                 self.validate_type(ft, false, 0, 0);
             }
         }
@@ -1139,6 +1144,8 @@ impl<'a> Checker<'a> {
         let saved_async = self.in_async;
         let saved_defer = self.in_defer;
         let saved_unsafe = self.in_unsafe;
+        let saved_origin = self.cur_origin.take();
+        self.cur_origin = Some((f.origin_file.clone(), f.origin_pkg.clone()));
         self.in_async = f.is_async;
         self.in_defer = false;
         self.in_unsafe = f.is_unsafe;
@@ -1158,6 +1165,37 @@ impl<'a> Checker<'a> {
         self.in_defer = saved_defer;
         self.in_unsafe = saved_unsafe;
         self.fn_generics = saved_generics;
+        self.cur_origin = saved_origin;
+    }
+
+    /// Field privacy (CL53): `priv` is defining-file only,
+    /// `priv_pkg` is defining-package only. Bare-source programs
+    /// share the empty origin, so same-source access passes.
+    fn check_field_vis(&mut self, sd: &StructDecl, field: &str, vis: FieldVis, line: usize) {
+        let Some((file, pkg)) = &self.cur_origin else {
+            return;
+        };
+        match vis {
+            FieldVis::Public => {}
+            FieldVis::Priv => {
+                if *file != sd.origin_file {
+                    self.err(
+                        line,
+                        format!("private field `{field}`: only the defining file may access it"),
+                    );
+                }
+            }
+            FieldVis::PrivPkg => {
+                if *pkg != sd.origin_pkg {
+                    self.err(
+                        line,
+                        format!(
+                            "package-private field `{field}`: only the defining package may access it"
+                        ),
+                    );
+                }
+            }
+        }
     }
 
     fn check_block(&mut self, stmts: &[Stmt]) {
@@ -1392,10 +1430,29 @@ impl<'a> Checker<'a> {
                     }
                     Expr::Field(base, field) => {
                         let base_ty = self.check_expr(base, false);
-                        if let Ty::Named(n) = &base_ty {
-                            if let Some(sd) = self.prog.structs.iter().find(|s| &s.name == n) {
-                                if !sd.fields.iter().any(|(f, _)| f == field) {
-                                    self.err(*line, format!("struct `{n}` has no field `{field}`"));
+                        let named = match &base_ty {
+                            Ty::Named(n) => Some(n.clone()),
+                            Ty::Ref(t, _) => match &**t {
+                                Ty::Named(n) => Some(n.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(n) = &named {
+                            if let Some(sd) =
+                                self.prog.structs.iter().find(|s| &s.name == n).cloned()
+                            {
+                                match sd.fields.iter().find(|(f, _, _)| f == field) {
+                                    Some((_, _, vis)) => {
+                                        let vis = *vis;
+                                        self.check_field_vis(&sd, field, vis, *line);
+                                    }
+                                    None => {
+                                        self.err(
+                                            *line,
+                                            format!("struct `{n}` has no field `{field}`"),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1835,9 +1892,11 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 if let Some(n) = named {
-                    if let Some(sd) = self.prog.structs.iter().find(|s| s.name == n) {
-                        if let Some((_, ft)) = sd.fields.iter().find(|(f, _)| f == field) {
-                            return self.resolve_ty(ft);
+                    if let Some(sd) = self.prog.structs.iter().find(|s| s.name == n).cloned() {
+                        if let Some((_, ft, vis)) = sd.fields.iter().find(|(f, _, _)| f == field) {
+                            let (ft, vis) = (ft.clone(), *vis);
+                            self.check_field_vis(&sd, field, vis, 0);
+                            return self.resolve_ty(&ft);
                         }
                         self.err(0, format!("struct `{n}` has no field `{field}`"));
                         return Ty::Any;
@@ -2032,9 +2091,10 @@ impl<'a> Checker<'a> {
                 let sd = self.prog.structs.iter().find(|s| &s.name == name).cloned();
                 match sd {
                     Some(sd) => {
-                        for (fname, fty) in &sd.fields {
+                        for (fname, fty, fvis) in &sd.fields {
                             match fields.iter().find(|(f, _)| f == fname) {
                                 Some((_, value)) => {
+                                    self.check_field_vis(&sd, fname, *fvis, 0);
                                     let vt = self.check_expr(value, true);
                                     let dt = self.resolve_ty(fty);
                                     if !dt.compatible(&vt) {
@@ -2057,7 +2117,7 @@ impl<'a> Checker<'a> {
                             }
                         }
                         for (fname, value) in fields {
-                            if !sd.fields.iter().any(|(f, _)| f == fname) {
+                            if !sd.fields.iter().any(|(f, _, _)| f == fname) {
                                 self.err(0, format!("struct `{name}` has no field `{fname}`"));
                                 self.check_expr(value, true);
                             }
