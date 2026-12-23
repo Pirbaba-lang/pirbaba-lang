@@ -2152,7 +2152,9 @@ mod tests {
         let prog = parse_source(env_src).expect("parse target_env");
         assert_eq!(prog.fns.len(), 2);
         assert!(parse_source("fn main() -> i64 { return cfg!(target_env = \"plan9\"); }").is_err());
-        assert!(parse_source("fn a(f: fn(i64, i64, i64, i64) -> i64) -> i64 { return 1; }").is_err());
+        assert!(
+            parse_source("fn a(f: fn(i64, i64, i64, i64) -> i64) -> i64 { return 1; }").is_err()
+        );
     }
 
     #[test]
