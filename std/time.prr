@@ -1,0 +1,96 @@
+// std time (TK5 + TK13): monotonic/wall clocks and the
+// executor paused-clock hook. now_ms is CLOCK_MONOTONIC
+// milliseconds (never goes backwards); wall_now_ms is
+// CLOCK_REALTIME milliseconds since the Unix epoch. Both
+// return -1 if the clock syscall fails. The 16-byte timespec
+// buffer is allocated and freed per call (no leak).
+//
+// TK13 paused clock: time_pause freezes now_ms at a virtual
+// value; time_advance(ms) moves it; the executor sleep timer
+// observes the same virtual clock, and when the executor is
+// idle with pending sleep timers it auto-advances virtual
+// time to the earliest deadline instead of really sleeping
+// (tokio time::pause/advance shape). time_resume returns to
+// the real monotonic clock. State lives in runtime cells
+// 553 (paused flag) and 554 (virtual now ms), shared with
+// the executor asm in both compilers. Pausing is
+// process-wide; library code that needs a private clock
+// should keep its own cell.
+fn time_i_clock_ms(clock_id: i64) -> i64 {
+  let buf: i64 = std_alloc(16);
+  if buf == 0 { return 0 - 1; }
+  unsafe {
+    let rc: i64 = syscall(228, clock_id, buf, 0);
+    if rc != 0 {
+      let fr: i64 = std_free(buf);
+      return 0 - 1;
+    }
+    let sec: i64 = load64(buf, 0);
+    let nsec: i64 = load64(buf, 1);
+    let fr2: i64 = std_free(buf);
+    return sec * 1000 + nsec / 1000000;
+  }
+}
+fn time_is_paused() -> i64 {
+  unsafe {
+    if load64(runtime_cell(553), 0) == 0 { return 0; }
+    return 1;
+  }
+}
+fn now_ms() -> i64 {
+  unsafe {
+    if load64(runtime_cell(553), 0) != 0 {
+      return load64(runtime_cell(554), 0);
+    }
+  }
+  return time_i_clock_ms(1);
+}
+fn wall_now_ms() -> i64 {
+  return time_i_clock_ms(0);
+}
+// Pause the clock: virtual now starts at the real monotonic
+// reading. Returns 1 if this call paused, 0 if already paused.
+fn time_pause() -> i64 {
+  unsafe {
+    if load64(runtime_cell(553), 0) != 0 { return 0; }
+    let real: i64 = time_i_clock_ms(1);
+    if real < 0 { return 0; }
+    store64(runtime_cell(554), 0, real);
+    store64(runtime_cell(553), 0, 1);
+    return 1;
+  }
+}
+// Resume the real monotonic clock. Returns 1 if this call
+// resumed, 0 if the clock was not paused.
+fn time_resume() -> i64 {
+  unsafe {
+    if load64(runtime_cell(553), 0) == 0 { return 0; }
+    store64(runtime_cell(553), 0, 0);
+    return 1;
+  }
+}
+// Advance virtual time by ms (>= 0) while paused; returns the
+// new virtual now_ms, or -1 when not paused / ms < 0.
+fn time_advance(ms: i64) -> i64 {
+  if ms < 0 { return 0 - 1; }
+  unsafe {
+    if load64(runtime_cell(553), 0) == 0 { return 0 - 1; }
+    let v: i64 = load64(runtime_cell(554), 0) + ms;
+    store64(runtime_cell(554), 0, v);
+    return v;
+  }
+}
+// Bangla
+fn এখন_মিসে() -> i64 { return now_ms(); }
+fn দেয়াল_এখন_মিসে() -> i64 { return wall_now_ms(); }
+fn সময়_থামাও() -> i64 { return time_pause(); }
+fn সময়_চালাও() -> i64 { return time_resume(); }
+fn সময়_এগোও(ms: i64) -> i64 { return time_advance(ms); }
+fn সময়_থেমে_কি() -> i64 { return time_is_paused(); }
+// Banglish
+fn ekhon_ms() -> i64 { return now_ms(); }
+fn deyal_ekhon_ms() -> i64 { return wall_now_ms(); }
+fn shomoy_thamao() -> i64 { return time_pause(); }
+fn shomoy_chalao() -> i64 { return time_resume(); }
+fn shomoy_egao(ms: i64) -> i64 { return time_advance(ms); }
+fn shomoy_theme_ki() -> i64 { return time_is_paused(); }
