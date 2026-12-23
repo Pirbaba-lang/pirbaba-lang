@@ -1014,6 +1014,119 @@ fn main() -> i64 {
 }
 
 #[test]
+fn hb4_8_generic_tuple_slice_closure_and_cl5_handle() {
+    // HB4: generic element types inside tuple/slice types.
+    // HB6: inline two-parameter closure literal coerces to a
+    // fn(&str, i64) -> bool parameter. HB8: &mut iterator handle
+    // + next_pair, maker closures fn() -> V / fn(K) -> V and
+    // Entry::and_modify returning Entry<K, V>; by-value generic
+    // handle parameter is the named CL5 limit. Assembly
+    // compilers cover the same shapes plus HB5 cast::<&mut V>
+    // and HB7 many-generic-methods in tests/cases/hb4_8_*.prr,
+    // tests/reject/hb5_*.prr / hb8_*.prr and tests/run.sh.
+    let dir = tmpdir("hb48");
+    let src = "\
+struct Iter<K, V> { st: i64, idx: i64 }
+impl<K, V> Iter<K, V> {
+  fn next_pair(&mut self, k: &mut K, v: &mut V) -> bool {
+    self.idx = self.idx + 1;
+    return true;
+  }
+}
+struct Entry<K, V> { st: i64 }
+impl<K, V> Entry<K, V> {
+  fn and_modify(&mut self, f: fn(i64) -> i64) -> Entry<K, V> {
+    return Entry { st: f(self.st) };
+  }
+}
+struct BagMap<K, V> { st: i64, k: i64, v: i64 }
+impl<K, V> BagMap<K, V> {
+  fn get_key_value(&self, kk: &K, vv: &V) -> Option<(&K, &V)> {
+    return Some((kk, vv));
+  }
+  fn extend_iter(&mut self, it: &mut Iter<K, V>, k: &mut K, v: &mut V) -> bool {
+    return it.next_pair(k, v);
+  }
+  fn or_insert_with(&mut self, f: fn() -> V) -> V { return f(); }
+  fn or_insert_with_key(&mut self, key: K, f: fn(K) -> V) -> V {
+    return f(key);
+  }
+  fn first_slice(&self, s: &[K]) -> i64 { return s.len(); }
+}
+fn pair_shape<K, V>(k: K, v: V) -> Option<(K, V)> {
+  return Some((k, v));
+}
+fn slen<K>(s: &[K]) -> i64 { return s.len(); }
+fn apply2(f: fn(&str, i64) -> bool, s: &str, n: i64) -> bool {
+  return f(s, n);
+}
+fn inc(x: i64) -> i64 { return x + 1; }
+fn main() -> i64 {
+  let mut m: BagMap<i64, i64> = BagMap { st: 0, k: 17, v: 10 };
+  let mut total: i64 = 0;
+  let o: Option<(&i64, &i64)> = m.get_key_value(&m.k, &m.v);
+  match o {
+    Some(p) => { let (a, b) = p; total = total + *a + *b; }
+    None => { return 1; }
+  }
+  let p2: Option<(i64, i64)> = pair_shape::<i64, i64>(5, 3);
+  match p2 {
+    Some(q) => { let (a, b) = q; total = total + a + b; }
+    None => { return 2; }
+  }
+  total = total + 2;
+  let mut it: Iter<i64, i64> = Iter { st: 0, idx: 0 };
+  let mut kk: i64 = 0;
+  let mut vv: i64 = 0;
+  if m.extend_iter(&mut it, &mut kk, &mut vv) == false { return 4; }
+  total = total + it.idx;
+  total = total + m.or_insert_with(| | -> i64 { return 1; });
+  total = total + m.or_insert_with_key(1, |key: i64| -> i64 {
+    return key;
+  });
+  let mut arr: [i64; 3] = [1, 2, 3];
+  let s: &[i64] = &arr;
+  total = total + slen::<i64>(s) + m.first_slice(s) - 6;
+  if apply2(|t: &str, n: i64| -> bool { return n == 7; }, \"hi\", 7) {
+    total = total + 1;
+  }
+  let mut e: Entry<i64, i64> = Entry { st: 0 };
+  let e2: Entry<i64, i64> = e.and_modify(inc);
+  total = total + e2.st;
+  return total;
+}
+";
+    std::fs::write(dir.join("main.prr"), src).unwrap();
+    let out = run(&dir, &["run", "--interp", "main.prr"]);
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "interp stderr: {}",
+        stderr(&out)
+    );
+    let bad = "\
+struct Iter<K, V> { st: i64, idx: i64 }
+struct BagMap<K, V> { st: i64 }
+impl<K, V> BagMap<K, V> {
+  fn extend_iter(&mut self, it: Iter<K, V>) -> i64 { return it.idx; }
+}
+fn main() -> i64 { return 42; }
+";
+    std::fs::write(dir.join("hb8.prr"), bad).unwrap();
+    let out = run(&dir, &["check", "hb8.prr"]);
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "hb8.prr compiled, expected CL5 reject"
+    );
+    assert!(
+        stderr(&out).contains("composite parameter limit (CL5)"),
+        "hb8.prr stderr: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn registry_local_end_to_end() {
     let root = tmpdir("registry-e2e");
     let reg = root.join("reg");

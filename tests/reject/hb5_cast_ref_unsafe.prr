@@ -1,0 +1,7 @@
+// HB5: cast::<&mut T>(addr) fabricates a reference from an
+// address; it is unsafe-only, caller proves validity/alignment/
+// lifetime. Outside unsafe it must reject.
+fn main() -> i64 {
+  let r: &mut i64 = cast::<&mut i64>(0);
+  return 42;
+}

@@ -1733,8 +1733,21 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
     fn_pset(g, fe, n, 2, pt);
     fn_pset(g, fe, n, 4, load64(g, 191));
     if pt == 3 { die_kind(g, 1); }
-    if pt >= 6 { if pt <= 10 { if pt != 8 { die_kind(g, 1); } } }
+    // HB4/HB8: slice params (&[K]/&mut [K]) are fat two-word values
+    // like &str and pass by value; other composite params (struct,
+    // enum, Option, Result, tuple) are the CL5 limit, named here
+    // for generic functions too.
+    let mut is_slice: i64 = 0;
+    if pt == 6 {
+      let pde: i64 = decl_ptr(g, 0, load64(g, 191));
+      if load64(pde, 52) == 3 {
+        if load64(pde, 53) == 2 { is_slice = 1; }
+        if load64(pde, 53) == 3 { is_slice = 1; }
+      }
+    }
+    if pt >= 6 { if pt <= 10 { if pt != 8 { if is_slice == 0 { die_kind(g, 28); } } } }
     words = words + 1;
+    if is_slice == 1 { words = words + 1; }
     if pt == 8 { words = words + 1; }
     if pt == 21 { words = words + 1; }
     if pt == 22 { words = words + 1; }
@@ -5186,11 +5199,22 @@ unsafe fn emit_simple_op(g: i64, c: i64, oplen: i64, prec: i64, mut kind: i64) -
   return 0;
 }
 
+// HB6: commas inside a closure parameter list `|a: i64, b: i64|`
+// (or a turbofish `::<K, V>`) at argument depth are not argument
+// separators. The old scan counted them, so an inline closure
+// with 2+ parameters as a call argument died with a bare type
+// mismatch (seed counted correctly); let-bound closures worked.
+// Pipe mode starts only at argument start (`(`, `,`, or a move
+// keyword), so bitwise/logical `|` in an argument expression is
+// not mistaken for a closure. Angle mode starts only at `::<`.
 unsafe fn count_args(g: i64) -> i64 {
   let mut p: i64 = load64(g, 0);
   let mut depth: i64 = 0;
   let mut n: i64 = 1;
   let mut any: i64 = 0;
+  let mut pipe: i64 = 0;
+  let mut angle: i64 = 0;
+  let mut prev: i64 = 40;
   while p < load64(g, 1) {
     let mut c: i64 = load8(load64(g, 2), p);
     if c == 34 {
@@ -5208,6 +5232,58 @@ unsafe fn count_args(g: i64) -> i64 {
       any = 1;
       c = 32;
       p = p - 1;
+      prev = 34;
+    }
+    if c == 124 {
+      if pipe == 1 {
+        if depth == 0 { pipe = 0; }
+      }
+      if pipe == 0 {
+        if depth == 0 {
+          if angle == 0 {
+            if prev == 40 { pipe = 1; }
+            if prev == 44 { pipe = 1; }
+            if pipe == 0 {
+              // move closure: `move |a, b|`, sorano, সরানো
+              let mut q: i64 = p;
+              while q > 0 {
+                let qc: i64 = load8(load64(g, 2), q - 1);
+                if qc == 32 { q = q - 1; }
+                if qc == 9 { q = q - 1; }
+                if qc == 10 { q = q - 1; }
+                if qc != 32 { if qc != 9 { if qc != 10 { q = 0 - q; } } }
+              }
+              if q < 0 { q = 0 - q; }
+              let mut wstart: i64 = q;
+              let mut wgo: i64 = 1;
+              while wgo == 1 {
+                if wstart == 0 { wgo = 0; }
+                if wgo == 1 {
+                  let wc: i64 = load8(load64(g, 2), wstart - 1);
+                  let mut isid: i64 = 0;
+                  if wc >= 128 { isid = 1; }
+                  if wc >= 65 { if wc <= 90 { isid = 1; } }
+                  if wc >= 97 { if wc <= 122 { isid = 1; } }
+                  if wc >= 48 { if wc <= 57 { isid = 1; } }
+                  if wc == 95 { isid = 1; }
+                  if isid == 1 { wstart = wstart - 1; }
+                  if isid == 0 { wgo = 0; }
+                }
+              }
+              if q > wstart {
+                if kw_is(g, wstart, q - wstart, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { pipe = 1; }
+              }
+            }
+          }
+        }
+      }
+    }
+    if c == 60 {
+      if prev == 58 { angle = angle + 1; }
+      if angle > 0 { if prev != 58 { angle = angle + 1; } }
+    }
+    if c == 62 {
+      if angle > 0 { if prev != 45 { angle = angle - 1; } }
     }
     if c == 40 { depth = depth + 1; }
     if c == 91 { depth = depth + 1; }
@@ -5221,8 +5297,8 @@ unsafe fn count_args(g: i64) -> i64 {
     }
     if c == 93 { depth = depth - 1; }
     if c == 125 { depth = depth - 1; }
-    if depth == 0 { if c == 44 { n = n + 1; } }
-    if c != 32 { if c != 10 { if c != 9 { any = 1; } } }
+    if depth == 0 { if pipe == 0 { if angle == 0 { if c == 44 { n = n + 1; } } } }
+    if c != 32 { if c != 10 { if c != 9 { if c != 13 { any = 1; prev = c; } } } }
     p = p + 1;
   }
   return n;

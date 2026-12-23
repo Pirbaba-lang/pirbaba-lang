@@ -1839,8 +1839,18 @@ tpm_param_normal:
     mov $58,%rdi; call expectc
     push %rbx; call parse_type; pop %rbx
     cmp $3,%rax; je die_type
-    cmp $6,%rax; je die_type; cmp $7,%rax; je die_type
-    cmp $9,%rax; je die_type; cmp $10,%rax; je die_type
+    cmp $6,%rax; jne tpm_param_chk
+    push %rax; push %rbx; mov $6,%rdi; mov parsed_aux(%rip),%rsi
+    call lang_cat; pop %rbx; cmp $2,%rax; je tpm_param_slice
+    cmp $3,%rax; je tpm_param_slice; pop %rax; jmp tpm_param_cl5
+tpm_param_slice:
+    pop %rax; jmp tpm_param_store
+tpm_param_chk:
+    cmp $6,%rax; jb tpm_param_self; cmp $10,%rax; ja tpm_param_self
+tpm_param_cl5: # HB8/CL5 named limit at the parameter name
+    lea param_name_ptrs(%rip),%rcx; mov (%rcx,%rbx,8),%rax
+    mov %rax,pos(%rip); jmp die_cl5
+tpm_param_self:
     cmp $18,%rax; jne tpm_param_store
     cmpq $6,tr_ctx_kind(%rip); je die_type
     cmpq $7,tr_ctx_kind(%rip); je die_type

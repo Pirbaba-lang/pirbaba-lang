@@ -765,10 +765,15 @@ resolve_ret_ref: # fn_ret_type/param_types/param_lt_ids/param_count -> ret_ref_p
 31: cmp $1,%r12; jb die_lifetime
 32: pop %r13; pop %r12; pop %rbx
 99: ret
-count_param_word: # rax param type -> param_words += 1 (2 for &str/dyn)
+count_param_word: # rax param type, parsed_aux aux -> param_words += words
     incq param_words(%rip)
     cmp $8,%rax; je 2f; cmp $21,%rax; je 2f; cmp $22,%rax; je 2f
-    cmp $23,%rax; je 2f; cmp $24,%rax; je 2f; cmp $25,%rax; jne 1f
+    cmp $23,%rax; je 2f; cmp $24,%rax; je 2f; cmp $25,%rax; je 2f
+    cmp $6,%rax; jne 1f
+    push %rax; mov $6,%rdi; mov parsed_aux(%rip),%rsi; call lang_cat
+    cmp $2,%rax; je 3f; cmp $3,%rax; jne 4f
+3:  incq param_words(%rip)
+4:  pop %rax; jmp 1f
 2:  incq param_words(%rip)
 1:  cmpq $12,param_words(%rip); ja die_params; ret
 

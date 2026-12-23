@@ -375,6 +375,67 @@ unsafe fn resolve_type(g: i64, t: i64, aux: i64) -> i64 {
     if which == 0 { return 6; }
     return 7;
   }
+  if t == 6 {
+    // HB4: synthetic tuple/slice decl with generic element types:
+    // substitute each element and re-synthesize (deduped, so the
+    // result is identical to the concrete spelling's decl).
+    let de: i64 = decl_ptr(g, 0, aux);
+    if load64(de, 52) == 3 {
+      let cat: i64 = load64(de, 53);
+      if cat == 2 {
+        let et: i64 = resolve_type(g, load64(de, 59), load64(de, 60));
+        let ea: i64 = load64(g, 191);
+        let sc: i64 = lang_scratch(g);
+        store64(sc, 0, 1); store64(sc, 1, 0);
+        store64(sc, 2, 1); store64(sc, 3, 0);
+        store64(g, 191, lang_synth(g, 2, 2, et, ea));
+        return 6;
+      }
+      if cat == 3 {
+        let et2: i64 = resolve_type(g, load64(de, 59), load64(de, 60));
+        let ea2: i64 = load64(g, 191);
+        let sc2: i64 = lang_scratch(g);
+        store64(sc2, 0, 1); store64(sc2, 1, 0);
+        store64(sc2, 2, 1); store64(sc2, 3, 0);
+        store64(g, 191, lang_synth(g, 3, 2, et2, ea2));
+        return 6;
+      }
+      if cat == 1 {
+        let n: i64 = load64(de, 2);
+        let mut t0: i64 = 0; let mut t1: i64 = 0; let mut t2: i64 = 0; let mut t3: i64 = 0;
+        let mut t4: i64 = 0; let mut t5: i64 = 0; let mut t6: i64 = 0; let mut t7: i64 = 0;
+        let mut a0: i64 = 0; let mut a1: i64 = 0; let mut a2: i64 = 0; let mut a3: i64 = 0;
+        let mut a4: i64 = 0; let mut a5: i64 = 0; let mut a6: i64 = 0; let mut a7: i64 = 0;
+        let mut i: i64 = 0;
+        while i < n {
+          let mt: i64 = load64(de, decl_member_off(i) + 2);
+          let ma: i64 = load64(de, decl_member_off(i) + 3);
+          let rt: i64 = resolve_type(g, mt, ma);
+          let ra: i64 = load64(g, 191);
+          if i == 0 { t0 = rt; a0 = ra; }
+          if i == 1 { t1 = rt; a1 = ra; }
+          if i == 2 { t2 = rt; a2 = ra; }
+          if i == 3 { t3 = rt; a3 = ra; }
+          if i == 4 { t4 = rt; a4 = ra; }
+          if i == 5 { t5 = rt; a5 = ra; }
+          if i == 6 { t6 = rt; a6 = ra; }
+          if i == 7 { t7 = rt; a7 = ra; }
+          i = i + 1;
+        }
+        let sc3: i64 = lang_scratch(g);
+        store64(sc3, 0, t0); store64(sc3, 1, a0);
+        store64(sc3, 2, t1); store64(sc3, 3, a1);
+        store64(sc3, 4, t2); store64(sc3, 5, a2);
+        store64(sc3, 6, t3); store64(sc3, 7, a3);
+        store64(sc3, 8, t4); store64(sc3, 9, a4);
+        store64(sc3, 10, t5); store64(sc3, 11, a5);
+        store64(sc3, 12, t6); store64(sc3, 13, a6);
+        store64(sc3, 14, t7); store64(sc3, 15, a7);
+        store64(g, 191, lang_synth(g, 1, n, 0, 0));
+        return 6;
+      }
+    }
+  }
   store64(g, 191, aux);
   return t;
 }

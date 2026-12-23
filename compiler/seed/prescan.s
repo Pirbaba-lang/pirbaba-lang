@@ -2345,7 +2345,7 @@ do_tuple_lit: # pos at '('
     push %rbx; call parse_expr; pop %rbx
     mov expr_type(%rip),%rax; mov %rax,-56(%rbp)
     mov expr_aux(%rip),%rax; mov %rax,-64(%rbp)
-    cmpq $13,-56(%rbp); je die_type; cmpq $3,-56(%rbp); je die_type
+    cmpq $3,-56(%rbp); je die_type # HB4: generic tuple elements
     cmpq $0,-32(%rbp); je 23f
     mov -32(%rbp),%rdi; mov -40(%rbp),%rsi; push %rbx
     call check_expr_typed; pop %rbx

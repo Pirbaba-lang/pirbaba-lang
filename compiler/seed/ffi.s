@@ -595,7 +595,7 @@ pf_noasync:
     mov tr_ctx_kind(%rip),%rax; mov tr_ctx_aux(%rip),%rcx
     mov %rcx,tr_aux_out(%rip)
 104: mov %rax,new_type(%rip)
-    mov tr_aux_out(%rip),%rax; mov %rax,new_arrlen(%rip)
+    mov tr_aux_out(%rip),%rax; mov %rax,new_arrlen(%rip); mov %rax,parsed_aux(%rip)
     movq $0,new_mut(%rip); movq $1,new_size(%rip)
     mov new_type(%rip),%rax; call count_param_word
     lea param_types(%rip),%rcx; mov new_type(%rip),%rax; mov %rax,(%rcx)

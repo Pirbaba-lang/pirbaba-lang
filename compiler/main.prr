@@ -590,8 +590,12 @@ unsafe fn main() -> i64 {
   store64(g, 432, 0);
   store64(g, 433, base + 47100000);
   store64(g, 434, 0);
-  store64(g, 435, base + 100000000); // method table 4096x128 + methx at +1MiB (CL36)
-  store64(g, 461, base + 47300000);
+  // HB7: method arena layout: methods 4096x128, methx 4096x128
+  // at +1MiB (CL36), tmplx 4096x128 at +1572864, gimplx 4096x256
+  // at +2097152, template bound table (g461) 4096x32 at +3145728;
+  // arena ends base+103276800, next arena base+104200000.
+  store64(g, 435, base + 100000000);
+  store64(g, 461, base + 103145728);
   store64(g, 462, 0);
   store64(g, 463, base + 47400000);
   store64(g, 464, 0);

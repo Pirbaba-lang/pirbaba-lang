@@ -317,18 +317,22 @@ unsafe fn tr_skip_body(g: i64) -> i64 {
 }
 // ---- helpers ----
 // g319 arena layout (base+47.5M, next arena base+47.8M): traitx
-// 32x256, implx 512x256, tmplx 256x128, gimplx 128x256 =
-// 204800 bytes; methx 4096x128 lives with the method table at
-// base+100M (CL36). Count limits: impl 512, method 4096,
-// gimpl 128;
+// 32x256, implx 512x256 = 139264 bytes. HB7: tmplx/gimplx moved
+// to the method arena at base+100M (see main.prr) and raised to
+// 4096 each, matching the method cap; the old gimpl cap of 128
+// (and template cap of 256) was a bare syntax error at the 129th
+// generic impl method, which blocks trilingual generic libraries
+// (hashbrown HB7). Past 4096 the diagnostic names the limit
+// (kind 30). Count limits: impl 512, method 4096, generic
+// template 4096, generic impl method 4096.
 // the old layout gave implx only 64 slots, so impls 64..127
 // overwrote methx and corrupted generic method lookup (hit by
 // std+json+http, which pushes the impl count past 64).
 unsafe fn tr_traitx(g: i64, tidx: i64) -> i64 { return load64(g, 319) + tidx * 256; }
 unsafe fn tr_implx(g: i64, iidx: i64) -> i64 { return load64(g, 319) + 8192 + iidx * 256; }
 unsafe fn tr_methx(g: i64, midx: i64) -> i64 { return load64(g, 435) + 1048576 + midx * 128; }
-unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64 { return load64(g, 319) + 139264 + tmpl * 128; }
-unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 319) + 172032 + idx * 256; }
+unsafe fn tr_tmplx(g: i64, tmpl: i64) -> i64 { return load64(g, 435) + 1572864 + tmpl * 128; }
+unsafe fn tr_gimplx(g: i64, idx: i64) -> i64 { return load64(g, 435) + 2097152 + idx * 256; }
 unsafe fn tr_is_type_kw(g: i64, off: i64, ln: i64) -> i64 {
   return kw_is(g, off, ln, str_ptr("type"), str_ptr("prokar"), str_ptr("প্রকার"));
 }
@@ -1719,7 +1723,7 @@ unsafe fn tr_synth_gimpl_method(g: i64, start: i64, end: i64) -> i64 {
     let mi: i64 = tr_check_generic_sig(g, load64(g, 349), moff, mln, tmpl);
   }
   let gi2: i64 = load64(g, 320);
-  if gi2 >= 128 { die(g); }
+  if gi2 >= 4096 { die_kind(g, 30); }
   store64(g, 320, gi2 + 1);
   let ge2: i64 = tr_gimplx(g, gi2);
   store64(ge2, 0, load64(g, 349));
@@ -3238,7 +3242,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if isasync == 1 { die_kind(g, 12); }
       if find_template(g, off, ln) >= 0 { die(g); }
       let tidx: i64 = load64(g, 190);
-      if tidx >= 256 { die(g); }
+      if tidx >= 4096 { die_kind(g, 30); }
       store64(g, 190, tidx + 1);
       let te: i64 = load64(g, 189) + tidx * 512;
       let mut q: i64 = 0;
@@ -3475,6 +3479,10 @@ unsafe fn parse_fn(g: i64) -> i64 {
           }
           if ptype == 3 { die_kind(g, 1); }
           // HB3/CL5: named limit diagnostic at the parameter.
+          // Kind 15 (pending generic instantiation, e.g.
+          // it: Iter<K, V>) is deferred to the definition parse:
+          // this template text is a generated decl, so dying here
+          // would point into the expanded decl (HB8).
           if ptype >= 61 { if ptype <= 64 { store64(g, 0, poff); die_kind(g, 28); } }
           if ptype >= 6 { if ptype <= 10 { if ptype != 8 { if lang_cat(g, ptype, load64(g, 122)) == 0 { store64(g, 0, poff); die_kind(g, 28); } } } }
           words = words + 1;
@@ -3679,6 +3687,10 @@ unsafe fn parse_fn(g: i64) -> i64 {
           if ptype == 24 { ptype = resolve_type(g, 24, paux); paux = load64(g, 191); }
           if ptype == 37 { ptype = resolve_type(g, 37, paux); paux = load64(g, 191); }
           if ptype == 38 { ptype = resolve_type(g, 38, paux); paux = load64(g, 191); }
+          // HB8: pending generic instantiation param (Iter<K, V>)
+          // resolves to the concrete struct/enum so the CL5 check
+          // below names the limit at this parameter.
+          if ptype == 15 { ptype = resolve_type(g, 15, paux); paux = load64(g, 191); }
         }
       }
       fn_pset(g, fe, n, 5, load64(g, 307));

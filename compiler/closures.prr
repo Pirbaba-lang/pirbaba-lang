@@ -2104,12 +2104,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
       tgo = 0;
       let et: i64 = parse_type(g);
       let ea: i64 = load64(g, 122);
-      check_payload_type(g, et);
-      if et == 13 { die_kind(g, 1); }
-      if et == 14 { die_kind(g, 1); }
-      if et == 15 { die_kind(g, 1); }
-      if et == 33 { die_kind(g, 1); }
-      if et == 34 { die_kind(g, 1); }
+      check_payload_type(g, et); // HB4: generic element types allowed; resolve_type substitutes
       if tn == 0 { t0 = et; a0 = ea; }
       if tn == 1 { t1 = et; a1 = ea; }
       if tn == 2 { t2 = et; a2 = ea; }
@@ -2240,12 +2235,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
       store64(g, 0, load64(g, 0) + 1);
       let et: i64 = parse_type(g);
       let ea: i64 = load64(g, 122);
-      check_payload_type(g, et);
-      if et == 13 { die_kind(g, 1); }
-      if et == 14 { die_kind(g, 1); }
-      if et == 15 { die_kind(g, 1); }
-      if et == 33 { die_kind(g, 1); }
-      if et == 34 { die_kind(g, 1); }
+      check_payload_type(g, et); // HB4: generic element types allowed; resolve_type substitutes
       expect_c(g, 93);
       let sc: i64 = lang_scratch(g);
       store64(sc, 0, 1); store64(sc, 1, 0);
@@ -3385,6 +3375,24 @@ unsafe fn parse_bitcnt_builtin(g: i64, which: i64) -> i64 {
   iv_kill_all(g);
   return 0;
 }
+// HB5: one-word reference kinds cast::<&T>/cast::<&mut T> may
+// form from an address (unsafe, caller proves the address is a
+// valid, aligned, live T for the reference's whole use). Fat
+// references (&str kind 8, slices, dyn) are excluded: one word
+// cannot carry them.
+unsafe fn cast_is_ref(t: i64) -> i64 {
+  if t == 4 { return 1; }
+  if t == 5 { return 1; }
+  if t == 11 { return 1; }
+  if t == 12 { return 1; }
+  if t == 28 { return 1; }
+  if t == 29 { return 1; }
+  if t == 31 { return 1; }
+  if t == 32 { return 1; }
+  if t == 35 { return 1; }
+  if t == 36 { return 1; }
+  return 0;
+}
 unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 78 { return parse_drop_in_place_builtin(g); }
   if id == 79 { return parse_memchr_simd_builtin(g); }
@@ -3427,10 +3435,20 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     expect_c(g, 58);
     expect_c(g, 58);
     expect_c(g, 60);
-    let tt: i64 = parse_type(g);
-    let taux: i64 = load64(g, 122);
+    let mut tt: i64 = parse_type(g);
+    let mut taux: i64 = load64(g, 122);
     expect_c(g, 62);
-    if tt != 1 { if tt != 2 { if tt != 30 { if tt != 43 { if tt != 44 { if lang_is_scalar(tt) == 0 { die_kind(g, 1); } } } } } }
+    // HB5: cast::<&mut V>(addr) inside a generic instance: the
+    // target resolves through the current substitution.
+    if tt == 13 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 14 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 16 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 17 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 23 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 24 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 37 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt == 38 { tt = resolve_type(g, tt, taux); taux = load64(g, 191); }
+    if tt != 1 { if tt != 2 { if tt != 30 { if tt != 43 { if tt != 44 { if cast_is_ref(tt) == 0 { if lang_is_scalar(tt) == 0 { die_kind(g, 1); } } } } } } }
     expect_c(g, 40);
     let mut cast_scratch: i64 = 0 - 1;
     if tt == 1 {
@@ -3454,6 +3472,8 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     if tt == 44 { ptr_cast = 1; }
     if srct == 43 { ptr_cast = 1; }
     if srct == 44 { ptr_cast = 1; }
+    if cast_is_ref(tt) == 1 { ptr_cast = 1; }
+    if cast_is_ref(srct) == 1 { ptr_cast = 1; }
     if ptr_cast == 1 {
       if load64(g, 64) == 0 { die_kind(g, 6); }
       let mut cok: i64 = 0;
@@ -3469,6 +3489,18 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
       if tt == 52 { if srct == 44 { cok = 1; } }
       if tt == 43 { if srct == 52 { cok = 1; } }
       if tt == 44 { if srct == 52 { cok = 1; } }
+      // HB5: address / raw pointer / reference -> reference, and
+      // reference -> address word. Unsafe-gated above; the caller
+      // proves validity, alignment and lifetime.
+      if cast_is_ref(tt) == 1 {
+        if srct == 1 { cok = 1; }
+        if srct == 52 { cok = 1; }
+        if srct == 43 { cok = 1; }
+        if srct == 44 { cok = 1; }
+        if cast_is_ref(srct) == 1 { cok = 1; }
+      }
+      if tt == 1 { if cast_is_ref(srct) == 1 { cok = 1; } }
+      if tt == 52 { if cast_is_ref(srct) == 1 { cok = 1; } }
       if tt == 43 {
         let pt9: i64 = intern_arg_type(g, taux, 0);
         let paux9: i64 = intern_arg_aux(g, taux, 0);
@@ -3578,6 +3610,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     store64(g, 140, 0);
     if tt == 43 { store64(g, 140, taux); }
     if tt == 44 { store64(g, 140, taux); }
+    if cast_is_ref(tt) == 1 { store64(g, 140, taux); }
     // speed2: identity/widening cast keeps the interval
     let mut castkeep: i64 = 0;
     if tt == srct { castkeep = 1; }
@@ -5175,10 +5208,7 @@ unsafe fn parse_atom(g: i64) -> i64 {
         }
         let et: i64 = load64(g, 63);
         let ea: i64 = load64(g, 140);
-        check_payload_type(g, et);
-        if et == 13 { die_kind(g, 1); }
-        if et == 14 { die_kind(g, 1); }
-        if et == 15 { die_kind(g, 1); }
+        check_payload_type(g, et); // HB4: generic tuple elements
         let esz: i64 = type_size(g, et, ea);
         if toff + esz > 32 { die_kind(g, 5); }
         emit_store_typed(g, tbase + 31 - toff - (esz - 1), et, ea);
