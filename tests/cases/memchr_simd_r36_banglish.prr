@@ -1,0 +1,52 @@
+// R36: simd_memchr %r11 var register noshto korte parbe na.
+// rx_first_find akriti: count/pos %r10/%r11-e thake intrinsic-er
+// opare; intrinsic %r11d mask scratch hishebe babohar korto
+// rokkha chhara, pos mask hoye caller loop hang hoto.
+byabohar std;
+onirapod kaj ld(p: songkhya, i: songkhya) -> songkhya { onirapod { ferot poro64(p, i); } }
+onirapod kaj st(p: songkhya, i: songkhya, v: songkhya) -> songkhya { onirapod { dhoro t: songkhya = lekho64(p, i, v); } ferot v; }
+onirapod kaj first_byte_at(p: songkhya, j: songkhya) -> songkhya {
+  dhoro w: songkhya = ld(p, 34 + j / 7);
+  ferot (w >> ((j % 7) * 8)) & 255;
+}
+onirapod kaj first_find(p: songkhya, text: songkhya, from: songkhya, textlen: songkhya) -> songkhya {
+  dhoro count: songkhya = ld(p, 25);
+  jodi count <= 0 { ferot 0 - 1; }
+  dhoro bodlano pos: songkhya = from;
+  jodi pos < 0 { pos = 0; }
+  jodi count <= 4 {
+    jodi textlen - pos >= 64 {
+      dhoro bodlano best: songkhya = 0 - 1;
+      dhoro bodlano j: songkhya = 0;
+      jotokkhon j < count {
+        dhoro bodlano lim: songkhya = textlen - pos;
+        jodi best >= 0 { lim = best - pos + 1; }
+        jodi lim > 0 {
+          dhoro bodlano hit: songkhya = 0 - 1;
+          onirapod { hit = simd_memchr(text + pos, lim, first_byte_at(p, j), 0); }
+          jodi hit >= 0 { jodi hit < lim { best = pos + hit; } }
+          jodi pos != from { ferot 0 - 3; }
+        }
+        j = j + 1;
+      }
+      ferot best;
+    }
+  }
+  ferot 0 - 1;
+}
+kaj mul() -> songkhya {
+  onirapod {
+    dhoro p: songkhya = boraddo(512);
+    dhoro t: songkhya = st(p, 25, 2);
+    dhoro t2: songkhya = st(p, 34, 99 + 100 * 256);
+    dhoro text: songkhya = boraddo(16384);
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < 8003 { dhoro u: songkhya = lekho8(text, i, 120); i = i + 1; }
+    dhoro u1: songkhya = lekho8(text, 4001, 100);
+    dhoro u2: songkhya = lekho8(text, 8002, 99);
+    jodi first_find(p, text, 0, 8003) != 4001 { ferot 1; }
+    jodi first_find(p, text, 4002, 8003) != 8002 { ferot 2; }
+    jodi first_find(p, text, 0, 4000) != 0 - 1 { ferot 3; }
+  }
+  ferot 42;
+}
