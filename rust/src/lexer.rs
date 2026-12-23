@@ -156,6 +156,13 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "sleep_task" | "ghumo" | "ঘুমো" => "sleep_task",
         "yield_task" | "chharo" | "ছাড়ো" => "yield_task",
         "cancel_task" | "kaj_batil" | "কাজ_বাতিল" => "cancel_task",
+        "task_is_finished" | "kaj_shesh_ki" | "কাজ_শেষ_কি" => "task_is_finished",
+        "task_is_cancelled" | "kaj_batil_ki" | "কাজ_বাতিল_কি" => {
+            "task_is_cancelled"
+        }
+        "str_from_bytes" | "lekha_bait_theke" | "লেখা_বাইট_থেকে" => {
+            "str_from_bytes"
+        }
         "select2" | "bachai2" | "বাছাই২" => "select2",
         "select3" | "bachai3" | "বাছাই৩" => "select3",
         "select4" | "bachai4" | "বাছাই৪" => "select4",

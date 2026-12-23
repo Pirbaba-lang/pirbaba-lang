@@ -298,6 +298,13 @@ const BUILTINS: &[&str] = &[
     "string_push_char",
     "string_push_str",
     "string_slice",
+    "str_from_bytes",
+    "now_ms",
+    "wall_now_ms",
+    "time_pause",
+    "time_resume",
+    "time_advance",
+    "time_is_paused",
     "string_truncate",
     "string_uppercase",
     "string_utf8_valid",
@@ -381,6 +388,8 @@ const BUILTINS: &[&str] = &[
     "sleep_task",
     "yield_task",
     "cancel_task",
+    "task_is_finished",
+    "task_is_cancelled",
     "select2",
     "select3",
     "select4",
@@ -3200,6 +3209,21 @@ static PrValue pr_drive(PrValue v) {
     }
     return d;
 }
+/* TK4 non-consuming status: status 1 done, 2 cancelled. */
+static int64_t pr_task_status(int64_t handle, int64_t cancelled_only) {
+    int64_t idx = handle - 1;
+    if (idx < 0 || idx >= pr_ntasks) return 0;
+    if (cancelled_only) return pr_tasks[idx].status == 2 ? 1 : 0;
+    return pr_tasks[idx].status != 0 ? 1 : 0;
+}
+/* TK5/TK13 clocks: monotonic/wall ms + paused virtual clock. */
+static int64_t pr_clock_paused = 0;
+static int64_t pr_clock_virtual = 0;
+static int64_t pr_real_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 static int64_t pr_cancel_task(int64_t handle) {
     int64_t idx = handle - 1;
     if (idx < 0 || idx >= pr_ntasks) return 0;
@@ -3827,6 +3851,39 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             PrStr s = pr_bytes_of(a0);
             return pr_str_lit(s.data, s.len);
         }
+        /* TK10 lean byte view (copies in the C model). */
+        case PR_B_STR_FROM_BYTES:
+            return pr_str_lit((const char *)(uintptr_t)x, y);
+        /* TK5/TK13 clocks. */
+        case PR_B_NOW_MS:
+            if (pr_clock_paused) return pr_int(pr_clock_virtual);
+            return pr_int(pr_real_now_ms());
+        case PR_B_WALL_NOW_MS: {
+            struct timespec ts;
+            if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+                return pr_int(-1);
+            return pr_int((int64_t)ts.tv_sec * 1000 +
+                          ts.tv_nsec / 1000000);
+        }
+        case PR_B_TIME_PAUSE: {
+            int64_t real;
+            if (pr_clock_paused) return pr_int(0);
+            real = pr_real_now_ms();
+            if (real < 0) return pr_int(0);
+            pr_clock_virtual = real;
+            pr_clock_paused = 1;
+            return pr_int(1);
+        }
+        case PR_B_TIME_RESUME:
+            if (!pr_clock_paused) return pr_int(0);
+            pr_clock_paused = 0;
+            return pr_int(1);
+        case PR_B_TIME_ADVANCE:
+            if (x < 0 || !pr_clock_paused) return pr_int(-1);
+            pr_clock_virtual += x;
+            return pr_int(pr_clock_virtual);
+        case PR_B_TIME_IS_PAUSED:
+            return pr_int(pr_clock_paused ? 1 : 0);
         case PR_B_STRING_PUSH_BYTE:
             if (a0.tag == PR_REF && a0.u.ref->v.tag == PR_STR) {
                 char b = (char)y;
@@ -4879,6 +4936,12 @@ static PrValue pr_builtin(int code, PrValue *args, int64_t nargs) {
             PrValue d = pr_deref(a0);
             if (d.tag != PR_TASK) return pr_int(0);
             return pr_int(pr_cancel_task(d.u.fn));
+        }
+        case PR_B_TASK_IS_FINISHED: case PR_B_TASK_IS_CANCELLED: {
+            PrValue d = pr_deref(a0);
+            if (d.tag != PR_TASK) return pr_int(0);
+            return pr_int(pr_task_status(
+                d.u.fn, code == PR_B_TASK_IS_CANCELLED));
         }
         case PR_B_SELECT2: case PR_B_SELECT3: case PR_B_SELECT4: {
             PrFuture *fut = pr_future_new(PR_FUT_SELECT);

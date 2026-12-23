@@ -222,7 +222,8 @@ pub fn builtin_arity(name: &str) -> Option<(usize, usize)> {
     // name resolution knows them. `forget`/`argc`/`arg` likewise.
     Some(match name {
         "forget" => (1, 1),
-        "block_on" | "spawn_task" | "ready_task" | "sleep_task" | "cancel_task" => (1, 1),
+        "block_on" | "spawn_task" | "ready_task" | "sleep_task" | "cancel_task"
+        | "task_is_finished" | "task_is_cancelled" => (1, 1),
         "yield_task" => (0, 0),
         "select2" => (2, 2),
         "select3" => (3, 3),
@@ -895,14 +896,20 @@ impl<'a> Checker<'a> {
                 if !value_pos {
                     self.err(
                         line,
-                        format!("`{n}` is not allowed here (no Future/Task fields/payloads/generic arguments/references)"),
+                        format!("async storage limit (TK1): `{n}` is not allowed here (no Future/Task fields/payloads/generic arguments/references)"),
                     );
                 }
                 match args.first() {
                     Some(arg) => {
                         let at = self.resolve_ty(arg);
                         if !Self::is_scalar_ty(&at) && at != Ty::Unit && at != Ty::Any {
-                            self.err(line, format!("`{n}<{}>` payload must be scalar", at.show()));
+                            self.err(
+                                line,
+                                format!(
+                                    "async storage limit (TK1): `{n}<{}>` payload must be scalar",
+                                    at.show()
+                                ),
+                            );
                         }
                         self.validate_type(arg, false, line, depth + 1);
                     }
@@ -1070,7 +1077,7 @@ impl<'a> Checker<'a> {
             self.err(
                 f.line,
                 format!(
-                    "async fn `{}`: async methods/trait methods are not supported",
+                    "async signature limit (TK3): async fn `{}`: async methods/trait methods are not supported",
                     f.name
                 ),
             );
@@ -1079,13 +1086,22 @@ impl<'a> Checker<'a> {
             self.err(f.line, "main cannot be async; drive futures with block_on");
         }
         if !f.generics.is_empty() {
-            self.err(f.line, format!("async fn `{}` cannot be generic", f.name));
+            self.err(f.line, format!(
+                    "async signature limit (TK3): async fn `{}` cannot be generic",
+                    f.name
+                ));
         }
         if f.is_unsafe {
-            self.err(f.line, format!("async fn `{}` cannot be unsafe", f.name));
+            self.err(f.line, format!(
+                    "async signature limit (TK3): async fn `{}` cannot be unsafe",
+                    f.name
+                ));
         }
         if f.is_inline {
-            self.err(f.line, format!("async fn `{}` cannot be inline", f.name));
+            self.err(f.line, format!(
+                    "async signature limit (TK3): async fn `{}` cannot be inline",
+                    f.name
+                ));
         }
         if f.body.is_none() {
             self.err(
@@ -1101,7 +1117,7 @@ impl<'a> Checker<'a> {
             self.err(
                 f.line,
                 format!(
-                    "async fn `{}` has {} parameters; at most 6 scalar parameters are allowed",
+                    "async signature limit (TK3): async fn `{}` has {} parameters; at most 6 scalar parameters are allowed",
                     f.name,
                     params.len()
                 ),
@@ -1113,7 +1129,7 @@ impl<'a> Checker<'a> {
                 self.err(
                     f.line,
                     format!(
-                        "async fn `{}` parameter `{}` is {}; async parameters must be scalar",
+                        "async signature limit (TK3): async fn `{}` parameter `{}` is {}; async parameters must be scalar",
                         f.name,
                         p.name,
                         t.show()
@@ -1126,7 +1142,7 @@ impl<'a> Checker<'a> {
             self.err(
                 f.line,
                 format!(
-                    "async fn `{}` returns {}; async return must be scalar",
+                    "async signature limit (TK3): async fn `{}` returns {}; async return must be scalar",
                     f.name,
                     ret.show()
                 ),
@@ -2502,6 +2518,25 @@ impl<'a> Checker<'a> {
                 }
                 Ty::Future(Box::new(Ty::I64))
             }
+            // TK4: non-consuming task status query (1/0), so a
+            // genuine -1 result is distinguishable from a
+            // cancelled task's -1 sentinel.
+            "task_is_finished" | "task_is_cancelled" => {
+                if !arity(self, 1) {
+                    return Some(Ty::Any);
+                }
+                let t = self.check_expr(&args[0], false);
+                match &t {
+                    Ty::Task(_) | Ty::Any => Ty::I64,
+                    other => {
+                        self.err(
+                            0,
+                            format!("`{name}` needs a Task, got {}", other.show()),
+                        );
+                        Ty::Any
+                    }
+                }
+            }
             "cancel_task" => {
                 if !arity(self, 1) {
                     return Some(Ty::Any);
@@ -2613,6 +2648,30 @@ impl<'a> Checker<'a> {
                     return t;
                 }
                 if let Some(std_fn) = crate::stdmodel::lookup_std(name) {
+                    // TK6: thread_spawn with an fn VALUE (closure /
+                    // fn parameter) is unsafe-only, mirroring
+                    // seed/stage1; a bare named fn stays safe. The
+                    // fn(i64)->i64 signature shape is enforced by
+                    // seed/stage1 (Ty::Fn carries no signature).
+                    if (name == "thread_spawn" || name == "thread_spawn_sized")
+                        && !self.in_unsafe
+                    {
+                        if let Some(Expr::Name(w)) = args.first() {
+                            if !self.fns.contains_key(w.as_str()) {
+                                self.err(
+                                    0,
+                                    "thread worker limit (TK6): an fn value worker needs an unsafe block (capture Send-ness is the caller duty); a named fn worker stays safe"
+                                        .to_string(),
+                                );
+                            }
+                        } else if args.first().is_some() {
+                            self.err(
+                                0,
+                                "thread worker limit (TK6): an fn value worker needs an unsafe block (capture Send-ness is the caller duty); a named fn worker stays safe"
+                                    .to_string(),
+                            );
+                        }
+                    }
                     for a in args {
                         self.check_expr(a, true);
                     }

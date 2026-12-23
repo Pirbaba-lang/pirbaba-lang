@@ -967,6 +967,13 @@ const IR_BUILTINS: &[&str] = &[
     "string_push_char",
     "string_push_str",
     "string_slice",
+    "str_from_bytes",
+    "now_ms",
+    "wall_now_ms",
+    "time_pause",
+    "time_resume",
+    "time_advance",
+    "time_is_paused",
     "string_truncate",
     "string_uppercase",
     "string_utf8_valid",
@@ -1050,6 +1057,8 @@ const IR_BUILTINS: &[&str] = &[
     "sleep_task",
     "yield_task",
     "cancel_task",
+    "task_is_finished",
+    "task_is_cancelled",
     "select2",
     "select3",
     "select4",
@@ -4835,6 +4844,26 @@ impl<'m> Exec<'m> {
         1
     }
 
+    fn task_status(&self, handle: i64, cancelled_only: bool) -> i64 {
+        let idx = (handle - 1) as usize;
+        if idx >= self.tasks.len() {
+            return 0;
+        }
+        let hit = if cancelled_only {
+            matches!(self.tasks[idx].status, IrTaskStatus::Cancelled)
+        } else {
+            matches!(
+                self.tasks[idx].status,
+                IrTaskStatus::Done(_) | IrTaskStatus::Cancelled
+            )
+        };
+        if hit {
+            1
+        } else {
+            0
+        }
+    }
+
     fn call_builtin(&mut self, name: &str, args: &[IrValue]) -> Result<IrValue, String> {
         if let Some(_ty) = name.strip_prefix("cleanup_push_drop:") {
             let token = self.next_cleanup_token;
@@ -5328,6 +5357,28 @@ impl<'m> Exec<'m> {
             "string_as_str" | "string_slice" => {
                 // Snapshot bytes; see vec_slice note.
                 Ok(ir_str(&ir_bytes(&arg(0))))
+            }
+            // TK10: snapshot the raw bytes.
+            "str_from_bytes" => {
+                let ptr = arg(0).as_int();
+                let len = arg(1).as_int();
+                if len < 0 {
+                    return Ok(ir_str(&[]));
+                }
+                Ok(ir_str(
+                    &self.raw.load_bytes(ptr, len as usize)?,
+                ))
+            }
+            // TK5/TK13 clocks.
+            "now_ms" => Ok(IrValue::Int(crate::stdrt::monotonic_ms())),
+            "wall_now_ms" => Ok(IrValue::Int(crate::stdrt::wall_ms())),
+            "time_pause" => Ok(IrValue::Int(crate::stdrt::time_pause())),
+            "time_resume" => Ok(IrValue::Int(crate::stdrt::time_resume())),
+            "time_advance" => Ok(IrValue::Int(
+                crate::stdrt::time_advance(arg(0).as_int()),
+            )),
+            "time_is_paused" => {
+                Ok(IrValue::Int(crate::stdrt::time_is_paused()))
             }
             "string_push_str" | "string_push" => {
                 let cell = ir_cell(arg(0));
@@ -6803,6 +6854,16 @@ impl<'m> Exec<'m> {
                     _ => 0,
                 };
                 Ok(IrValue::Int(self.cancel_task(handle)))
+            }
+            // TK4 non-consuming status query.
+            "task_is_finished" | "task_is_cancelled" => {
+                let handle = match deref(&arg(0)) {
+                    IrValue::Task(h) => h,
+                    _ => 0,
+                };
+                Ok(IrValue::Int(
+                    self.task_status(handle, name == "task_is_cancelled"),
+                ))
             }
             "select2" | "select3" | "select4" => {
                 Ok(IrValue::Future(Box::new(IrFuture::Select(args.to_vec()))))

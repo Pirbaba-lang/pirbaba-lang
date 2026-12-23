@@ -25,6 +25,67 @@
 //! interpreters never dereference a host pointer.
 
 use crate::unicode_data;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// TK5/TK13 shared clock model: monotonic milliseconds from a
+/// process epoch, wall milliseconds since the Unix epoch, and
+/// the paused virtual clock (time_pause/advance/resume).
+static CLOCK_EPOCH: OnceLock<Instant> = OnceLock::new();
+static CLOCK_PAUSED: AtomicBool = AtomicBool::new(false);
+static CLOCK_VIRTUAL: AtomicI64 = AtomicI64::new(0);
+
+fn real_monotonic_ms() -> i64 {
+    let epoch = CLOCK_EPOCH.get_or_init(Instant::now);
+    epoch.elapsed().as_millis() as i64
+}
+
+pub fn monotonic_ms() -> i64 {
+    if CLOCK_PAUSED.load(Ordering::SeqCst) {
+        return CLOCK_VIRTUAL.load(Ordering::SeqCst);
+    }
+    real_monotonic_ms()
+}
+
+pub fn wall_ms() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(_) => -1,
+    }
+}
+
+pub fn time_pause() -> i64 {
+    if CLOCK_PAUSED.load(Ordering::SeqCst) {
+        return 0;
+    }
+    CLOCK_VIRTUAL.store(real_monotonic_ms(), Ordering::SeqCst);
+    CLOCK_PAUSED.store(true, Ordering::SeqCst);
+    1
+}
+
+pub fn time_resume() -> i64 {
+    if !CLOCK_PAUSED.load(Ordering::SeqCst) {
+        return 0;
+    }
+    CLOCK_PAUSED.store(false, Ordering::SeqCst);
+    1
+}
+
+pub fn time_advance(ms: i64) -> i64 {
+    if ms < 0 || !CLOCK_PAUSED.load(Ordering::SeqCst) {
+        return -1;
+    }
+    CLOCK_VIRTUAL.fetch_add(ms, Ordering::SeqCst) + ms
+}
+
+pub fn time_is_paused() -> i64 {
+    if CLOCK_PAUSED.load(Ordering::SeqCst) {
+        1
+    } else {
+        0
+    }
+}
 
 pub const ARENA_BASE: i64 = 0x1000_0000;
 const CELL_COUNT: i64 = 8192;
