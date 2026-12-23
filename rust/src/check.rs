@@ -890,20 +890,16 @@ impl<'a> Checker<'a> {
         }
         match ty {
             Type::Named(n, args) => match n.as_str() {
-                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize"
-                | "isize" | "f64" | "f32" | "bool" | "char" => Some(1),
+                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize"
+                | "f64" | "f32" | "bool" | "char" => Some(1),
                 "str" | "String" | "Vec" | "Map" | "Future" | "Task" => Some(2),
                 "Option" => args
                     .first()
                     .and_then(|a| self.type_words(a, depth + 1))
                     .map(|w| w + 1),
                 "Result" => {
-                    let a = args
-                        .first()
-                        .and_then(|a| self.type_words(a, depth + 1))?;
-                    let b = args
-                        .get(1)
-                        .and_then(|a| self.type_words(a, depth + 1))?;
+                    let a = args.first().and_then(|a| self.type_words(a, depth + 1))?;
+                    let b = args.get(1).and_then(|a| self.type_words(a, depth + 1))?;
                     Some(a.max(b) + 1)
                 }
                 _ => {
