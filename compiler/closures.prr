@@ -3159,13 +3159,13 @@ unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
     parse_expr(g, 0 - 2);
     if load64(g, 63) != 27 { die_kind(g, 1); }
     expect_c(g, 41);
-    es(g, str_ptr(" xor %eax,%eax\n test %rdx,%rdx\n je .Ltki90\n cmpq $0,24(%rdx)\n je .Ltki90\n mov $1,%rax\n.Ltki90:\n"));
+    es(g, str_ptr(" xor %eax,%eax\n test %rdx,%rdx\n je 90f\n cmpq $0,24(%rdx)\n je 90f\n mov $1,%rax\n90:\n"));
   }
   if id == 91 {
     parse_expr(g, 0 - 2);
     if load64(g, 63) != 27 { die_kind(g, 1); }
     expect_c(g, 41);
-    es(g, str_ptr(" xor %eax,%eax\n test %rdx,%rdx\n je .Ltki91\n cmpq $2,24(%rdx)\n jne .Ltki91\n mov $1,%rax\n.Ltki91:\n"));
+    es(g, str_ptr(" xor %eax,%eax\n test %rdx,%rdx\n je 91f\n cmpq $2,24(%rdx)\n jne 91f\n mov $1,%rax\n91:\n"));
   }
   if id >= 45 { if id <= 56 {
     let mut narm: i64 = 2;

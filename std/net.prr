@@ -2073,10 +2073,10 @@ fn net_dotted(addr: &Ipv4Addr, buf: i64) -> i64 {
     ধরো বদলানো capped: সংখ্যা = max;
     যদি capped > 4096 { capped = 4096; }
     ধরো বদলানো got: সংখ্যা = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0);
-    যখন got == 0 - 4 { got = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0); }
+    যতক্ষণ got == 0 - 4 { got = সিস্টেমকল৬(45, s.fd, buf, capped, 0, 0, 0); }
     যদি got < 0 { ধরো f0: সংখ্যা = মুক্ত(buf); ফেরত ভুল(got); }
     ধরো বদলানো i: সংখ্যা = 0;
-    যখন i < got {
+    যতক্ষণ i < got {
       যদি বাইট_যোগ(out, পড়ো৮(buf, i)) == মিথ্যা { ধরো f1: সংখ্যা = মুক্ত(buf); ফেরত ভুল(0 - 1); }
       i = i + 1;
     }
@@ -2508,18 +2508,18 @@ kaj fd_pora_prostut(fd: songkhya, timeout_ms: songkhya) -> songkhya {
 kaj fd_lekha_prostut(fd: songkhya, timeout_ms: songkhya) -> songkhya {
   ferot fd_poll_writable(fd, timeout_ms);
 }
-kaj tcp_chesta_grohon(l: &tcp_shrota, s: &bodlano tcp_dhara) -> Folafol<songkhya, songkhya> {
+kaj tcp_chesta_grohon(l: &tcp_shrota, s: &bodlano tcp_dhara) -> folafol<songkhya, songkhya> {
   dhoro bodlano tmp_l: TcpListener = TcpListener { fd: l.fd };
   dhoro bodlano tmp_s: TcpStream = TcpStream { fd: s.fd };
-  dhoro r: Folafol<songkhya, songkhya> = tcp_try_accept(&tmp_l, &bodlano tmp_s);
+  dhoro r: folafol<songkhya, songkhya> = tcp_try_accept(&tmp_l, &bodlano tmp_s);
   s.fd = tmp_s.fd;
   bhule_jao(tmp_l);
   bhule_jao(tmp_s);
   ferot r;
 }
-kaj tcp_chesta_pathao(s: &tcp_dhara, data: &lekha) -> Folafol<songkhya, songkhya> {
+kaj tcp_chesta_pathao(s: &tcp_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
   dhoro bodlano tmp: TcpStream = TcpStream { fd: s.fd };
-  dhoro r: Folafol<songkhya, songkhya> = tcp_try_send(&tmp, data);
+  dhoro r: folafol<songkhya, songkhya> = tcp_try_send(&tmp, data);
   bhule_jao(tmp);
   ferot r;
 }
@@ -2550,30 +2550,30 @@ kaj unix_jog(s: &bodlano unix_dhara, path: &lekha) -> bul {
   bhule_jao(tmp);
   ferot r;
 }
-kaj unix_pathao(s: &unix_dhara, data: &lekha) -> Folafol<songkhya, songkhya> {
+kaj unix_pathao(s: &unix_dhara, data: &lekha) -> folafol<songkhya, songkhya> {
   dhoro bodlano tmp: UnixStream = UnixStream { fd: s.fd };
-  dhoro r: Folafol<songkhya, songkhya> = unix_send(&tmp, data);
+  dhoro r: folafol<songkhya, songkhya> = unix_send(&tmp, data);
   bhule_jao(tmp);
   ferot r;
 }
-kaj unix_pao(s: &unix_dhara, out: &bodlano nijlekha, max: songkhya) -> Folafol<songkhya, songkhya> {
-  jodi s.fd < 0 { ferot Bhul(0 - 9); }
-  jodi max <= 0 { ferot Bhul(0 - 1); }
+kaj unix_pao(s: &unix_dhara, out: &bodlano nijlekha, max: songkhya) -> folafol<songkhya, songkhya> {
+  jodi s.fd < 0 { ferot bhul(0 - 9); }
+  jodi max <= 0 { ferot bhul(0 - 1); }
   dhoro buf: songkhya = boraddo(4096);
-  jodi buf == 0 { ferot Bhul(0 - 1); }
+  jodi buf == 0 { ferot bhul(0 - 1); }
   onirapod {
     dhoro bodlano capped: songkhya = max;
     jodi capped > 4096 { capped = 4096; }
     dhoro bodlano got: songkhya = systemcall6(45, s.fd, buf, capped, 0, 0, 0);
-    jokhon got == 0 - 4 { got = systemcall6(45, s.fd, buf, capped, 0, 0, 0); }
-    jodi got < 0 { dhoro f0: songkhya = mukto(buf); ferot Bhul(got); }
+    jotokkhon got == 0 - 4 { got = systemcall6(45, s.fd, buf, capped, 0, 0, 0); }
+    jodi got < 0 { dhoro f0: songkhya = mukto(buf); ferot bhul(got); }
     dhoro bodlano i: songkhya = 0;
-    jokhon i < got {
-      jodi bait_jog(out, poro8(buf, i)) == mithya { dhoro f1: songkhya = mukto(buf); ferot Bhul(0 - 1); }
+    jotokkhon i < got {
+      jodi bait_jog(out, poro8(buf, i)) == mittha { dhoro f1: songkhya = mukto(buf); ferot bhul(0 - 1); }
       i = i + 1;
     }
     dhoro f2: songkhya = mukto(buf);
-    ferot Thik(got);
+    ferot thik(got);
   }
 }
 kaj unix_dhara_bondho(s: &bodlano unix_dhara) -> bul {

@@ -3235,7 +3235,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       }
     }
     if isgeneric == 1 {
-      if isasync == 1 { die_kind(g, 12); }
+      if isasync == 1 { die_kind(g, 32); }
       if find_template(g, off, ln) >= 0 { die(g); }
       let tidx: i64 = load64(g, 190);
       if tidx >= 256 { die(g); }

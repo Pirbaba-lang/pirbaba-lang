@@ -513,7 +513,7 @@ pf_ok:
 801: mov 8(%rsp),%rdi; mov (%rsp),%rsi; call tr_mangle
     mov %rax,8(%rsp); mov %rdx,(%rsp)
 80: call peekc; cmp $60,%rax; jne 81f
-    cmpq $0,fn_async_pending(%rip); jne die_type
+    cmpq $0,fn_async_pending(%rip); jne die_tk3
     mov pos(%rip),%rax; inc %rax
 82: movzbq (%rax),%rcx
     cmp $32,%rcx; je 83f; cmp $9,%rcx; je 83f
@@ -625,7 +625,7 @@ pf_param_chk:
 pf_cl5: # HB3/CL5 named limit at the parameter name (8(%rsp))
     mov 8(%rsp),%rax; mov %rax,pos(%rip); jmp die_cl5
 31: cmpq $0,fn_async_pending(%rip); je pf_pw
-    cmp $2,%rax; jbe pf_pw; cmp $28,%rax; jne die_type
+    cmp $2,%rax; jbe pf_pw; cmp $28,%rax; jne die_tk3
 pf_pw:
     call count_param_word
     mov %rax,new_type(%rip); mov parsed_aux(%rip),%rax; mov %rax,new_arrlen(%rip)
@@ -647,7 +647,7 @@ pf_pw:
     mov parsed_lt_len(%rip),%rdx; push %rbx; call lang_var_lt_set; pop %rbx
     inc %rbx; mov $44,%rdi; call acceptc; jmp 1b
 3:  cmpq $0,fn_async_pending(%rip); je pf_cnt
-    cmp $6,%rbx; ja die_type
+    cmp $6,%rbx; ja die_tk3
 pf_cnt:
     cmpq $6,param_words(%rip); jbe pf_cnt2
     movq $1,force_frame(%rip)
@@ -772,7 +772,7 @@ pf_where:
     mov $-1,%rdi; call lang_parse_where
     call resolve_ret_ref
 6:  cmpq $0,fn_async_pending(%rip); je pf_ret
-    cmpq $2,fn_ret_type(%rip); jbe pf_ret; cmpq $28,fn_ret_type(%rip); jne die_type
+    cmpq $2,fn_ret_type(%rip); jbe pf_ret; cmpq $28,fn_ret_type(%rip); jne die_tk3
 pf_ret:
     # main: -> i64 | Option<i64> | Result<i64,E>, no params
     cmpq $0,tr_ctx_kind(%rip); jne pf_ret2

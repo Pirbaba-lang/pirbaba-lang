@@ -1,0 +1,261 @@
+// TK1-TK15 regression (pirbaba-tokio dogfood): executor
+// fairness, task status, std clock/paused clock, fn-value
+// thread worker, net readiness/unix/epoll/SocketAddr,
+// signalfd, lean str_from_bytes + OwnedStr, async signature
+// cap, drop-on-cancel guarantee. Exit 42 = all pass; other
+// codes name the failing check.
+use std;
+static mut CELL: i64 = 0;
+static mut DROPS: i64 = 0;
+async fn producer() -> i64 {
+  let s: i64 = await sleep_task(30);
+  unsafe { CELL = 42; }
+  return 1;
+}
+async fn waiter() -> i64 {
+  let mut n: i64 = 0;
+  while n < 100000 {
+    let y: i64 = await yield_task();
+    unsafe { if CELL == 42 { return 7; } }
+    n = n + 1;
+  }
+  return 0 - 1;
+}
+async fn sum4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+  let y: i64 = await yield_task();
+  return a + b + c + d;
+}
+async fn neg() -> i64 { return 0 - 1; }
+async fn send_now() -> i64 { return 5; }
+async fn slow() -> i64 {
+  let s: i64 = await sleep_task(50);
+  return 9;
+}
+struct TkGuard { v: i64 }
+impl Drop for TkGuard {
+  fn drop(&mut self) -> i64 {
+    unsafe { DROPS = DROPS + 1; }
+    return 0;
+  }
+}
+async fn guarded(ms: i64) -> i64 {
+  let g: TkGuard = TkGuard { v: 1 };
+  let s: i64 = await sleep_task(ms);
+  return 7;
+}
+fn named_worker(x: i64) -> i64 { return x + 1; }
+fn main() -> i64 {
+  // TK2 fairness: yield waiter must not starve sleep producer
+  let tp: Task<i64> = spawn_task(producer());
+  if block_on(waiter()) != 7 { return 1; }
+  if block_on(tp) != 1 { return 2; }
+  // TK3/TK8: 4-param async (decl cap was 3), await-free async
+  if block_on(sum4(10, 10, 10, 12)) != 42 { return 3; }
+  if block_on(send_now()) != 5 { return 4; }
+  // TK4: genuine -1 vs cancelled -1
+  let tn: Task<i64> = spawn_task(neg());
+  if task_is_finished(tn) != 0 { return 5; }
+  if block_on(sleep_task(1)) != 1 { return 6; }
+  if task_is_finished(tn) != 1 { return 7; }
+  if task_is_cancelled(tn) != 0 { return 8; }
+  if block_on(tn) != 0 - 1 { return 112; }
+  let tc: Task<i64> = spawn_task(slow());
+  if cancel_task(tc) != 1 { return 9; }
+  if task_is_cancelled(tc) != 1 { return 10; }
+  if task_is_finished(tc) != 1 { return 11; }
+  // TK5 clocks
+  let m0: i64 = now_ms();
+  if m0 <= 0 { return 13; }
+  let m1: i64 = now_ms();
+  if m1 < m0 { return 14; }
+  if wall_now_ms() <= 0 { return 15; }
+  // TK7 readiness on loopback
+  let mut l: TcpListener = tcp_listener_new();
+  if tcp_listen(&mut l, 0) == false { return 16; }
+  let port: i64 = tcp_port(&l);
+  if port <= 0 { return 17; }
+  if tcp_listener_fd(&l) < 0 { return 18; }
+  if tcp_listener_set_nonblocking(&l, true) == false { return 19; }
+  let mut s0: TcpStream = tcp_stream_new();
+  match tcp_try_accept(&l, &mut s0) {
+    Ok(v) => { if v != 0 { return 20; } },
+    Err(e) => { return 21; }
+  }
+  if fd_poll_readable(tcp_listener_fd(&l), 0) != 0 { return 22; }
+  let mut c: TcpStream = tcp_stream_new();
+  if tcp_connect(&mut c, 127, 0, 0, 1, port) == false { return 23; }
+  if fd_poll_readable(tcp_listener_fd(&l), 1000) != 1 { return 24; }
+  let mut s1: TcpStream = tcp_stream_new();
+  match tcp_try_accept(&l, &mut s1) {
+    Ok(v) => { if v != 1 { return 25; } },
+    Err(e) => { return 26; }
+  }
+  if tcp_stream_set_nonblocking(&c, true) == false { return 27; }
+  match tcp_try_send(&c, "tk7") {
+    Ok(v) => { if v != 3 { return 28; } },
+    Err(e) => { return 29; }
+  }
+  if fd_poll_readable(tcp_stream_fd(&s1), 1000) != 1 { return 30; }
+  let mut out: String = string_new();
+  match tcp_recv(&s1, &mut out, 16) {
+    Ok(v) => { if v != 3 { return 31; } },
+    Err(e) => { return 32; }
+  }
+  if string_eq_str(&out, "tk7") == false { return 33; }
+  let cf: bool = tcp_close_stream(&mut c);
+  let sf: bool = tcp_close_stream(&mut s1);
+  let lf: bool = tcp_close_listener(&mut l);
+  // TK7 UDP fd/nonblocking/poll
+  let mut u: UdpSocket = udp_socket_new();
+  if udp_bind(&mut u, 0) == false { return 34; }
+  if udp_fd(&u) < 0 { return 35; }
+  if udp_set_nonblocking(&u, true) == false { return 36; }
+  if fd_poll_readable(udp_fd(&u), 0) != 0 { return 37; }
+  let uf: bool = udp_close(&mut u);
+  // TK6 spawn_blocking shape: capturing closure + named fn value
+  let base: i64 = 40;
+  let mut t1: Thread = thread_empty();
+  unsafe {
+    let f = |x: i64| -> i64 { return base + x; };
+    t1 = thread_wrap(thread_spawn(f, 2));
+  }
+  match thread_join(&mut t1) {
+    Some(v) => { if v != 42 { return 38; } },
+    None => { return 39; }
+  }
+  let mut t2: Thread = thread_empty();
+  unsafe {
+    let g = named_worker;
+    t2 = thread_wrap(thread_spawn(g, 41));
+  }
+  match thread_join(&mut t2) {
+    Some(v) => { if v != 42 { return 40; } },
+    None => { return 41; }
+  }
+  // TK9 drop-on-cancel guarantee: cancelled local NOT dropped,
+  // completed local dropped exactly once
+  unsafe { DROPS = 0; }
+  let tg: Task<i64> = spawn_task(guarded(50));
+  if block_on(yield_task()) != 0 { return 48; }
+  if cancel_task(tg) != 1 { return 49; }
+  if block_on(tg) != 0 - 1 { return 50; }
+  unsafe { if DROPS != 0 { return 51; } }
+  if block_on(guarded(1)) != 7 { return 52; }
+  unsafe { if DROPS != 1 { return 53; } }
+  // TK10 lean byte view
+  let name_buf: i64 = std_alloc(16);
+  if name_buf == 0 { return 54; }
+  unsafe {
+    let w0: i64 = store8(name_buf, 0, 97);
+    let w1: i64 = store8(name_buf, 1, 46);
+    let w2: i64 = store8(name_buf, 2, 116);
+    let w3: i64 = store8(name_buf, 3, 120);
+    let w4: i64 = store8(name_buf, 4, 116);
+    let view: &str = str_from_bytes(name_buf, 5);
+    if view.len() != 5 { return 55; }
+    if load8(str_ptr(view), 0) != 97 { return 56; }
+    if load8(str_ptr(view), 4) != 116 { return 57; }
+  }
+  let nf: i64 = std_free(name_buf);
+  // TK12 owned string cell
+  let mut owned: OwnedStr = owned_str_from_str("argv0");
+  if owned_str_len(&owned) != 5 { return 58; }
+  if owned_str_as_str(&owned).len() != 5 { return 59; }
+  unsafe {
+    if load8(owned_str_ptr(&owned), 0) != 97 { return 60; }
+    if load8(owned_str_ptr(&owned), 5) != 0 { return 61; }
+  }
+  if owned_str_free(&mut owned) == false { return 62; }
+  if owned_str_len(&owned) != 0 { return 63; }
+  // TK11 unix round trip
+  let upath: &str = "/tmp/tk11_en.sock";
+  let uu0: bool = unix_unlink(upath);
+  let mut ul: UnixListener = unix_listener_new();
+  if unix_listen(&mut ul, upath) == false { return 64; }
+  let mut uc: UnixStream = unix_stream_new();
+  if unix_connect(&mut uc, upath) == false { return 65; }
+  let mut us: UnixStream = unix_stream_new();
+  if unix_accept(&ul, &mut us) == false { return 66; }
+  match unix_send(&uc, "tk11") {
+    Ok(v) => { if v != 4 { return 67; } },
+    Err(e) => { return 68; }
+  }
+  if fd_poll_readable(unix_stream_fd(&us), 1000) != 1 { return 69; }
+  let mut uout: String = string_new();
+  match unix_recv(&us, &mut uout, 16) {
+    Ok(v) => { if v != 4 { return 70; } },
+    Err(e) => { return 71; }
+  }
+  if string_eq_str(&uout, "tk11") == false { return 72; }
+  let ucf: bool = unix_close_stream(&mut uc);
+  let usf: bool = unix_close_stream(&mut us);
+  let ulf: bool = unix_close_listener(&mut ul);
+  let uu1: bool = unix_unlink(upath);
+  // TK11 signalfd: SIGUSR1 = 10
+  if signal_block(10) == false { return 73; }
+  let sfd: i64 = signal_fd(10);
+  if sfd < 0 { return 74; }
+  unsafe {
+    let pid: i64 = syscall(39, 0, 0, 0);
+    let kr: i64 = syscall(62, pid, 10, 0);
+    if kr != 0 { return 75; }
+  }
+  if fd_poll_readable(sfd, 1000) != 1 { return 76; }
+  if signal_read(sfd) != 10 { return 77; }
+  if signal_read(sfd) != 0 - 11 { return 78; }
+  if signal_close(sfd) == false { return 79; }
+  // TK13 paused clock + executor auto-advance
+  if time_is_paused() != 0 { return 80; }
+  if time_pause() != 1 { return 81; }
+  if time_is_paused() != 1 { return 82; }
+  let v0: i64 = now_ms();
+  if time_advance(50) != v0 + 50 { return 83; }
+  if now_ms() != v0 + 50 { return 84; }
+  let wall0: i64 = wall_now_ms();
+  if block_on(slow()) != 9 { return 85; }
+  let wall1: i64 = wall_now_ms();
+  if wall1 - wall0 >= 50 { return 86; }
+  if now_ms() < v0 + 100 { return 87; }
+  if time_resume() != 1 { return 88; }
+  if time_advance(1) != 0 - 1 { return 89; }
+  // TK14 epoll edge-triggered + clear_ready re-arm
+  let mut el: TcpListener = tcp_listener_new();
+  if tcp_listen(&mut el, 0) == false { return 90; }
+  let eport: i64 = tcp_port(&el);
+  if tcp_listener_set_nonblocking(&el, true) == false { return 91; }
+  let mut ep: Epoll = epoll_new();
+  if epoll_create(&mut ep) == false { return 92; }
+  if epoll_register(&ep, tcp_listener_fd(&el), 1, true) == false { return 93; }
+  if epoll_wait(&mut ep, 0) != 0 { return 94; }
+  let mut ec: TcpStream = tcp_stream_new();
+  if tcp_connect(&mut ec, 127, 0, 0, 1, eport) == false { return 95; }
+  if epoll_wait(&mut ep, 1000) != 1 { return 96; }
+  if epoll_ready_fd(&ep) != tcp_listener_fd(&el) { return 97; }
+  if (epoll_ready_events(&ep) & 1) == 0 { return 98; }
+  // edge: still-ready listener not re-reported until clear_ready
+  if epoll_wait(&mut ep, 0) != 0 { return 99; }
+  if epoll_clear_ready(&ep, tcp_listener_fd(&el), 1) == false { return 100; }
+  if epoll_wait(&mut ep, 1000) != 1 { return 101; }
+  let mut es1: TcpStream = tcp_stream_new();
+  match tcp_try_accept(&el, &mut es1) {
+    Ok(v) => { if v != 1 { return 102; } },
+    Err(e) => { return 103; }
+  }
+  if epoll_unregister(&ep, tcp_listener_fd(&el)) == false { return 104; }
+  let epf: bool = epoll_close(&mut ep);
+  let ecf: bool = tcp_close_stream(&mut ec);
+  let esf: bool = tcp_close_stream(&mut es1);
+  let elf: bool = tcp_close_listener(&mut el);
+  // TK15 SocketAddr
+  let sa4: SocketAddr = socket_addr_v4(127, 0, 0, 1, 8080);
+  if socket_addr_family(&sa4) != 4 { return 105; }
+  if socket_addr_port(&sa4) != 8080 { return 106; }
+  if socket_addr_is_loopback(&sa4) == false { return 107; }
+  let sa6: SocketAddr = socket_addr_v6(0, 0, 0, 1, 443);
+  if socket_addr_family(&sa6) != 6 { return 108; }
+  if socket_addr_is_loopback(&sa6) == false { return 109; }
+  if socket_addr_group(&sa6, 3) != 1 { return 110; }
+  let sa8: SocketAddr = socket_addr_v4(8, 8, 8, 8, 53);
+  if socket_addr_is_loopback(&sa8) == true { return 111; }
+  return 42;
+}

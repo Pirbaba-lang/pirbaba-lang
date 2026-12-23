@@ -1,0 +1,3 @@
+struct Guard { v: i64 }
+async fn lock_it() -> Guard { return Guard { v: 1 }; }
+fn main() -> i64 { return 42; }

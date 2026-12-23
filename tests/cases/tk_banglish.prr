@@ -1,0 +1,235 @@
+// TK1-TK15 regression (Banglish mirror of tk_en.prr). Exit 42.
+byabohar std;
+sthayi bodlano CELL: songkhya = 0;
+sthayi bodlano DROPS: songkhya = 0;
+ekshathe kaj producer() -> songkhya {
+  dhoro s: songkhya = opekkha ghumo(30);
+  onirapod { CELL = 42; }
+  ferot 1;
+}
+ekshathe kaj waiter() -> songkhya {
+  dhoro bodlano n: songkhya = 0;
+  jotokkhon n < 100000 {
+    dhoro y: songkhya = opekkha chharo();
+    onirapod { jodi CELL == 42 { ferot 7; } }
+    n = n + 1;
+  }
+  ferot 0 - 1;
+}
+ekshathe kaj sum4(a: songkhya, b: songkhya, c: songkhya, d: songkhya) -> songkhya {
+  dhoro y: songkhya = opekkha chharo();
+  ferot a + b + c + d;
+}
+ekshathe kaj neg() -> songkhya { ferot 0 - 1; }
+ekshathe kaj send_now() -> songkhya { ferot 5; }
+ekshathe kaj slow() -> songkhya {
+  dhoro s: songkhya = opekkha ghumo(50);
+  ferot 9;
+}
+kathamo TkGuard { v: songkhya }
+bastobayon FeleDao jonno TkGuard {
+  kaj fele_dao(&bodlano ami) -> songkhya {
+    onirapod { DROPS = DROPS + 1; }
+    ferot 0;
+  }
+}
+ekshathe kaj guarded(ms: songkhya) -> songkhya {
+  dhoro g: TkGuard = TkGuard { v: 1 };
+  dhoro s: songkhya = opekkha ghumo(ms);
+  ferot 7;
+}
+kaj named_worker(x: songkhya) -> songkhya { ferot x + 1; }
+kaj mul() -> songkhya {
+  dhoro tp: KajDol<songkhya> = dol_chalu(producer());
+  jodi chaliye_dao(waiter()) != 7 { ferot 1; }
+  jodi chaliye_dao(tp) != 1 { ferot 2; }
+  jodi chaliye_dao(sum4(10, 10, 10, 12)) != 42 { ferot 3; }
+  jodi chaliye_dao(send_now()) != 5 { ferot 4; }
+  dhoro tn: KajDol<songkhya> = dol_chalu(neg());
+  jodi kaj_shesh_ki(tn) != 0 { ferot 5; }
+  jodi chaliye_dao(ghumo(1)) != 1 { ferot 6; }
+  jodi kaj_shesh_ki(tn) != 1 { ferot 7; }
+  jodi kaj_batil_ki(tn) != 0 { ferot 8; }
+  jodi chaliye_dao(tn) != 0 - 1 { ferot 112; }
+  dhoro tc: KajDol<songkhya> = dol_chalu(slow());
+  jodi kaj_batil(tc) != 1 { ferot 9; }
+  jodi kaj_batil_ki(tc) != 1 { ferot 10; }
+  jodi kaj_shesh_ki(tc) != 1 { ferot 11; }
+  dhoro m0: songkhya = ekhon_ms();
+  jodi m0 <= 0 { ferot 13; }
+  jodi ekhon_ms() < m0 { ferot 14; }
+  jodi deyal_ekhon_ms() <= 0 { ferot 15; }
+  dhoro bodlano l: tcp_shrota = tcp_shrota_notun();
+  jodi tcp_shono(&bodlano l, 0) == mittha { ferot 16; }
+  dhoro port: songkhya = tcp_port_bl(&l);
+  jodi port <= 0 { ferot 17; }
+  jodi tcp_shrota_fd(&l) < 0 { ferot 18; }
+  jodi tcp_shrota_oborodhohin_bosao(&l, sotto) == mittha { ferot 19; }
+  dhoro bodlano s0: tcp_dhara = tcp_dhara_notun();
+  milao tcp_chesta_grohon(&l, &bodlano s0) {
+    thik(v) => { jodi v != 0 { ferot 20; } },
+    bhul(e) => { ferot 21; }
+  }
+  jodi fd_pora_prostut(tcp_shrota_fd(&l), 0) != 0 { ferot 22; }
+  dhoro bodlano c: tcp_dhara = tcp_dhara_notun();
+  jodi tcp_jog(&bodlano c, 127, 0, 0, 1, port) == mittha { ferot 23; }
+  jodi fd_pora_prostut(tcp_shrota_fd(&l), 1000) != 1 { ferot 24; }
+  dhoro bodlano s1: tcp_dhara = tcp_dhara_notun();
+  milao tcp_chesta_grohon(&l, &bodlano s1) {
+    thik(v) => { jodi v != 1 { ferot 25; } },
+    bhul(e) => { ferot 26; }
+  }
+  jodi tcp_dhara_oborodhohin_bosao(&c, sotto) == mittha { ferot 27; }
+  milao tcp_chesta_pathao(&c, "tk7") {
+    thik(v) => { jodi v != 3 { ferot 28; } },
+    bhul(e) => { ferot 29; }
+  }
+  jodi fd_pora_prostut(tcp_dhara_fd(&s1), 1000) != 1 { ferot 30; }
+  dhoro bodlano out: nijlekha = nijlekha_notun();
+  dhoro init: songkhya = nijlekha_shuru(&bodlano out);
+  milao tcp_nao(&s1, &bodlano out, 16) {
+    thik(v) => { jodi v != 3 { ferot 31; } },
+    bhul(e) => { ferot 32; }
+  }
+  jodi nijlekha_doirgho(&out) != 3 { ferot 33; }
+  dhoro cf: bul = tcp_dhara_bondho(&bodlano c);
+  dhoro sf: bul = tcp_dhara_bondho(&bodlano s1);
+  dhoro lf: bul = tcp_shrota_bondho(&bodlano l);
+  dhoro bodlano u: udp_soket = udp_soket_notun();
+  jodi udp_badho(&bodlano u, 0) == mittha { ferot 34; }
+  jodi udp_fd_bl(&u) < 0 { ferot 35; }
+  jodi udp_oborodhohin_bosao(&u, sotto) == mittha { ferot 36; }
+  jodi fd_pora_prostut(udp_fd_bl(&u), 0) != 0 { ferot 37; }
+  dhoro uf: bul = udp_bondho(&bodlano u);
+  dhoro base: songkhya = 40;
+  dhoro bodlano t1: suta = suta_khali();
+  onirapod {
+    dhoro f = |x: songkhya| -> songkhya { ferot base + x; };
+    t1 = suta_moro(suta_chalu(f, 2));
+  }
+  milao suta_jogdan(&bodlano t1) {
+    kichu(v) => { jodi v != 42 { ferot 38; } },
+    nei => { ferot 39; }
+  }
+  dhoro bodlano t2: suta = suta_khali();
+  onirapod {
+    dhoro g = named_worker;
+    t2 = suta_moro(suta_chalu(g, 41));
+  }
+  milao suta_jogdan(&bodlano t2) {
+    kichu(v) => { jodi v != 42 { ferot 40; } },
+    nei => { ferot 41; }
+  }
+  onirapod { DROPS = 0; }
+  dhoro tg: KajDol<songkhya> = dol_chalu(guarded(50));
+  jodi chaliye_dao(chharo()) != 0 { ferot 48; }
+  jodi kaj_batil(tg) != 1 { ferot 49; }
+  jodi chaliye_dao(tg) != 0 - 1 { ferot 50; }
+  onirapod { jodi DROPS != 0 { ferot 51; } }
+  jodi chaliye_dao(guarded(1)) != 7 { ferot 52; }
+  onirapod { jodi DROPS != 1 { ferot 53; } }
+  dhoro name_buf: songkhya = boraddo(16);
+  jodi name_buf == 0 { ferot 54; }
+  onirapod {
+    dhoro w0: songkhya = lekho8(name_buf, 0, 97);
+    dhoro w1: songkhya = lekho8(name_buf, 1, 46);
+    dhoro w2: songkhya = lekho8(name_buf, 2, 116);
+    dhoro w3: songkhya = lekho8(name_buf, 3, 120);
+    dhoro w4: songkhya = lekho8(name_buf, 4, 116);
+    dhoro view: &lekha = lekha_bait_theke(name_buf, 5);
+    jodi view.doirgho() != 5 { ferot 55; }
+    jodi poro8(name_buf, 0) != 97 { ferot 56; }
+    jodi poro8(name_buf, 4) != 116 { ferot 57; }
+  }
+  dhoro nf: songkhya = mukto(name_buf);
+  dhoro bodlano owned: malik_lekha = malik_lekha_lekha_theke("argv0");
+  jodi malik_lekha_doirgho(&owned) != 5 { ferot 58; }
+  jodi malik_lekha_dekho(&owned).doirgho() != 5 { ferot 59; }
+  onirapod {
+    jodi poro8(malik_lekha_thikana(&owned), 0) != 97 { ferot 60; }
+    jodi poro8(malik_lekha_thikana(&owned), 5) != 0 { ferot 61; }
+  }
+  jodi malik_lekha_mukto(&bodlano owned) == mittha { ferot 62; }
+  jodi malik_lekha_doirgho(&owned) != 0 { ferot 63; }
+  dhoro upath: &lekha = "/tmp/tk11_bl.sock";
+  dhoro uu0: bul = unix_muchho(upath);
+  dhoro bodlano ul: unix_shrota = unix_shrota_notun();
+  jodi unix_shono(&bodlano ul, upath) == mittha { ferot 64; }
+  dhoro bodlano uc: unix_dhara = unix_dhara_notun();
+  jodi unix_jog(&bodlano uc, upath) == mittha { ferot 65; }
+  dhoro bodlano us: unix_dhara = unix_dhara_notun();
+  jodi unix_grohon(&ul, &bodlano us) == mittha { ferot 66; }
+  milao unix_pathao(&uc, "tk11") {
+    thik(v) => { jodi v != 4 { ferot 67; } },
+    bhul(e) => { ferot 68; }
+  }
+  jodi fd_pora_prostut(unix_dhara_fd(&us), 1000) != 1 { ferot 69; }
+  dhoro bodlano uout: nijlekha = nijlekha_notun();
+  dhoro uinit: songkhya = nijlekha_shuru(&bodlano uout);
+  milao unix_pao(&us, &bodlano uout, 16) {
+    thik(v) => { jodi v != 4 { ferot 70; } },
+    bhul(e) => { ferot 71; }
+  }
+  jodi nijlekha_doirgho(&uout) != 4 { ferot 72; }
+  dhoro ucf: bul = unix_dhara_bondho(&bodlano uc);
+  dhoro usf: bul = unix_dhara_bondho(&bodlano us);
+  dhoro ulf: bul = unix_shrota_bondho(&bodlano ul);
+  dhoro uu1: bul = unix_muchho(upath);
+  jodi shongket_atkao(10) == mittha { ferot 73; }
+  dhoro sfd: songkhya = shongket_fd(10);
+  jodi sfd < 0 { ferot 74; }
+  onirapod {
+    dhoro pid: songkhya = systemcall(39, 0, 0, 0);
+    dhoro kr: songkhya = systemcall(62, pid, 10, 0);
+    jodi kr != 0 { ferot 75; }
+  }
+  jodi fd_pora_prostut(sfd, 1000) != 1 { ferot 76; }
+  jodi shongket_poro(sfd) != 10 { ferot 77; }
+  jodi shongket_poro(sfd) != 0 - 11 { ferot 78; }
+  jodi shongket_bondho(sfd) == mittha { ferot 79; }
+  jodi shomoy_theme_ki() != 0 { ferot 80; }
+  jodi shomoy_thamao() != 1 { ferot 81; }
+  jodi shomoy_theme_ki() != 1 { ferot 82; }
+  dhoro v0: songkhya = ekhon_ms();
+  jodi shomoy_egao(50) != v0 + 50 { ferot 83; }
+  jodi ekhon_ms() != v0 + 50 { ferot 84; }
+  dhoro wall0: songkhya = deyal_ekhon_ms();
+  jodi chaliye_dao(slow()) != 9 { ferot 85; }
+  dhoro wall1: songkhya = deyal_ekhon_ms();
+  jodi wall1 - wall0 >= 50 { ferot 86; }
+  jodi ekhon_ms() < v0 + 100 { ferot 87; }
+  jodi shomoy_chalao() != 1 { ferot 88; }
+  jodi shomoy_egao(1) != 0 - 1 { ferot 89; }
+  dhoro bodlano el: tcp_shrota = tcp_shrota_notun();
+  jodi tcp_shono(&bodlano el, 0) == mittha { ferot 90; }
+  dhoro eport: songkhya = tcp_port_bl(&el);
+  jodi tcp_shrota_oborodhohin_bosao(&el, sotto) == mittha { ferot 91; }
+  dhoro bodlano ep: epol = epol_notun();
+  jodi epol_toiri(&bodlano ep) == mittha { ferot 92; }
+  jodi epol_nibondhon(&ep, tcp_shrota_fd(&el), 1, sotto) == mittha { ferot 93; }
+  jodi epol_opekkha(&bodlano ep, 0) != 0 { ferot 94; }
+  dhoro bodlano ec: tcp_dhara = tcp_dhara_notun();
+  jodi tcp_jog(&bodlano ec, 127, 0, 0, 1, eport) == mittha { ferot 95; }
+  jodi epol_opekkha(&bodlano ep, 1000) != 1 { ferot 96; }
+  jodi epol_prostut_fd(&ep) != tcp_shrota_fd(&el) { ferot 97; }
+  jodi (epol_prostut_ghotona(&ep) & 1) == 0 { ferot 98; }
+  jodi epol_opekkha(&bodlano ep, 0) != 0 { ferot 99; }
+  jodi epol_prostut_muchho(&ep, tcp_shrota_fd(&el), 1) == mittha { ferot 100; }
+  jodi epol_opekkha(&bodlano ep, 1000) != 1 { ferot 101; }
+  dhoro bodlano es1: tcp_dhara = tcp_dhara_notun();
+  milao tcp_chesta_grohon(&el, &bodlano es1) {
+    thik(v) => { jodi v != 1 { ferot 102; } },
+    bhul(e) => { ferot 103; }
+  }
+  dhoro epf: bul = epol_bondho(&bodlano ep);
+  dhoro ecf: bul = tcp_dhara_bondho(&bodlano ec);
+  dhoro esf: bul = tcp_dhara_bondho(&bodlano es1);
+  dhoro elf: bul = tcp_shrota_bondho(&bodlano el);
+  dhoro sa4: soket_thikana = soket_thikana_v4(127, 0, 0, 1, 8080);
+  jodi soket_thikana_poribar(&sa4) != 4 { ferot 105; }
+  jodi soket_thikana_port(&sa4) != 8080 { ferot 106; }
+  jodi soket_thikana_loopback_ki(&sa4) == mittha { ferot 107; }
+  dhoro sa8: soket_thikana = soket_thikana_v4(8, 8, 8, 8, 53);
+  jodi soket_thikana_loopback_ki(&sa8) == sotto { ferot 111; }
+  ferot 42;
+}
