@@ -29,6 +29,9 @@ pub enum Ty {
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
     Array(Box<Ty>),
+    /// `&[T]` / `&mut [T]` fat slice (element, mutable). Shared
+    /// slices are Copy like `&T`; `&mut [T]` moves like `&mut T`.
+    Slice(Box<Ty>, bool),
     Tuple(Vec<Ty>),
     Ref(Box<Ty>, bool),
     /// `&dyn Trait` / `&mut dyn Trait` (trait name, mutable).
@@ -56,6 +59,7 @@ impl Ty {
             Ty::Option(t) => format!("Option<{}>", t.show()),
             Ty::Result(a, b) => format!("Result<{}, {}>", a.show(), b.show()),
             Ty::Array(t) => format!("[{}]", t.show()),
+            Ty::Slice(t, m) => format!("&{}[{}]", if *m { "mut " } else { "" }, t.show()),
             Ty::Tuple(ts) => {
                 let inner: Vec<String> = ts.iter().map(|t| t.show()).collect();
                 format!("({})", inner.join(", "))
@@ -76,6 +80,7 @@ impl Ty {
             // (fn_code(f) then f(...) in cl_small).
             Ty::I64 | Ty::Bool | Ty::F64 | Ty::Char | Ty::Str | Ty::Unit | Ty::Fn => true,
             Ty::Ref(_, m) => !*m,
+            Ty::Slice(_, m) => !*m,
             Ty::Any => true,
             _ => false,
         }
@@ -113,6 +118,15 @@ impl Ty {
             (Ty::Option(a), Ty::Option(b)) => a.compatible(b),
             (Ty::Result(a, b), Ty::Result(c, d)) => a.compatible(c) && b.compatible(d),
             (Ty::Array(a), Ty::Array(b)) => a.compatible(b),
+            (Ty::Slice(a, _), Ty::Slice(b, _)) => a.compatible(b),
+            (Ty::Slice(a, _), Ty::Array(b)) => a.compatible(b),
+            (Ty::Array(a), Ty::Slice(b, _)) => a.compatible(b),
+            // HB4: tuple element types compare elementwise, so
+            // Option<(K, V)> / Option<(&K, &V)> match their
+            // concrete instantiations (generic params erased).
+            (Ty::Tuple(a), Ty::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.compatible(y))
+            }
             (Ty::Future(a), Ty::Future(b)) => a.compatible(b),
             (Ty::Task(a), Ty::Task(b)) => a.compatible(b),
             (Ty::Dyn(a, _), Ty::Dyn(b, _)) => a == b,
@@ -200,7 +214,7 @@ pub fn resolve(ty: &Type, aliases: &HashMap<String, Type>, depth: usize) -> Ty {
                 Ty::Ref(Box::new(resolve(t, aliases, depth + 1)), *m)
             }
         }
-        Type::Slice(t, _) => Ty::Array(Box::new(resolve(t, aliases, depth + 1))),
+        Type::Slice(t, m) => Ty::Slice(Box::new(resolve(t, aliases, depth + 1)), *m),
         Type::Array(t, _) => Ty::Array(Box::new(resolve(t, aliases, depth + 1))),
         Type::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| resolve(t, aliases, depth + 1)).collect()),
         Type::Fn(_, _) => Ty::Fn,
@@ -689,6 +703,7 @@ impl<'a> Checker<'a> {
                 Ty::Option(t) => Ty::Option(Box::new(strip(ck, *t))),
                 Ty::Result(a, b) => Ty::Result(Box::new(strip(ck, *a)), Box::new(strip(ck, *b))),
                 Ty::Array(t) => Ty::Array(Box::new(strip(ck, *t))),
+                Ty::Slice(t, m) => Ty::Slice(Box::new(strip(ck, *t)), m),
                 Ty::Tuple(ts) => Ty::Tuple(ts.into_iter().map(|t| strip(ck, t)).collect()),
                 Ty::Ref(t, m) => Ty::Ref(Box::new(strip(ck, *t)), m),
                 Ty::Future(t) => Ty::Future(Box::new(strip(ck, *t))),
@@ -1922,6 +1937,7 @@ impl<'a> Checker<'a> {
                 }
                 match base_ty {
                     Ty::Array(t) => *t,
+                    Ty::Slice(t, _) => *t,
                     Ty::Str | Ty::StringT => Ty::I64,
                     _ => Ty::Any,
                 }

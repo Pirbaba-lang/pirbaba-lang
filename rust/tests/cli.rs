@@ -1039,8 +1039,8 @@ impl<K, V> Entry<K, V> {
     return Entry { st: f(self.st) };
   }
 }
-struct Map<K, V> { st: i64, k: i64, v: i64 }
-impl<K, V> Map<K, V> {
+struct BagMap<K, V> { st: i64, k: i64, v: i64 }
+impl<K, V> BagMap<K, V> {
   fn get_key_value(&self, kk: &K, vv: &V) -> Option<(&K, &V)> {
     return Some((kk, vv));
   }
@@ -1062,7 +1062,7 @@ fn apply2(f: fn(&str, i64) -> bool, s: &str, n: i64) -> bool {
 }
 fn inc(x: i64) -> i64 { return x + 1; }
 fn main() -> i64 {
-  let mut m: Map<i64, i64> = Map { st: 0, k: 17, v: 10 };
+  let mut m: BagMap<i64, i64> = BagMap { st: 0, k: 17, v: 10 };
   let mut total: i64 = 0;
   let o: Option<(&i64, &i64)> = m.get_key_value(&m.k, &m.v);
   match o {
@@ -1106,8 +1106,8 @@ fn main() -> i64 {
     );
     let bad = "\
 struct Iter<K, V> { st: i64, idx: i64 }
-struct Map<K, V> { st: i64 }
-impl<K, V> Map<K, V> {
+struct BagMap<K, V> { st: i64 }
+impl<K, V> BagMap<K, V> {
   fn extend_iter(&mut self, it: Iter<K, V>) -> i64 { return it.idx; }
 }
 fn main() -> i64 { return 42; }
