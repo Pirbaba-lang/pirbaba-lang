@@ -2145,9 +2145,7 @@ mod tests {
                        if cfg!(all(target_os = \"linux\", any(target_env = \"gnu\", target_env = \"musl\"))) { return env_val() + 40; } return 1; }";
         let prog = parse_source(env_src).expect("parse target_env");
         assert_eq!(prog.fns.len(), 2);
-        assert!(
-            parse_source("fn main() -> i64 { return cfg!(target_env = \"plan9\"); }").is_err()
-        );
+        assert!(parse_source("fn main() -> i64 { return cfg!(target_env = \"plan9\"); }").is_err());
     }
 
     #[test]
