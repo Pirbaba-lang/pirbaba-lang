@@ -1,0 +1,3 @@
+// CL54: bul is a method name only; free kaj bul stays reserved.
+kaj bul() -> songkhya { ferot 42; }
+kaj mul() -> songkhya { ferot bul(); }

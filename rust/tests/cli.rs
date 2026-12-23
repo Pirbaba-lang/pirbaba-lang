@@ -185,6 +185,60 @@ fn check_trilingual() {
 }
 
 #[test]
+fn cl54_bool_string_method_names_trilingual() {
+    // CL54: bool/bul/বুল and string/nijlekha/নিজলেখা as method
+    // names (clap ValueParser::bool/string shape); free fn bool
+    // stays hard-reserved.
+    let dir = tmpdir("cl54");
+    let sources = [
+        "struct ValueParser { st: i64 }\n\
+         impl ValueParser {\n\
+         fn bool() -> i64 { return 10; }\n\
+         fn string() -> i64 { return 20; }\n\
+         fn total(&self) -> i64 { return ValueParser::bool() + ValueParser::string() + self.st; }\n\
+         }\n\
+         fn main() -> i64 { let p: ValueParser = ValueParser { st: 12 }; return p.total(); }\n",
+        "kathamo ValueParser { st: songkhya }\n\
+         bastobayon ValueParser {\n\
+         kaj bul() -> songkhya { ferot 10; }\n\
+         kaj nijlekha() -> songkhya { ferot 20; }\n\
+         kaj mot(&ami) -> songkhya { ferot ValueParser::bul() + ValueParser::nijlekha() + ami.st; }\n\
+         }\n\
+         kaj mul() -> songkhya { dhoro p: ValueParser = ValueParser { st: 12 }; ferot p.mot(); }\n",
+        "কাঠামো ValueParser { st: সংখ্যা }\n\
+         বাস্তবায়ন ValueParser {\n\
+         কাজ বুল() -> সংখ্যা { ফেরত 10; }\n\
+         কাজ নিজলেখা() -> সংখ্যা { ফেরত 20; }\n\
+         কাজ মোট(&আমি) -> সংখ্যা { ফেরত ValueParser::বুল() + ValueParser::নিজলেখা() + আমি.st; }\n\
+         }\n\
+         কাজ মূল() -> সংখ্যা { ধরো p: ValueParser = ValueParser { st: 12 }; ফেরত p.মোট(); }\n",
+    ];
+    for (n, src) in sources.iter().enumerate() {
+        let name = format!("cl54_{n}.prr");
+        std::fs::write(dir.join(&name), src).unwrap();
+        let out = run(&dir, &["run", &name]);
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "{name} stderr: {}",
+            stderr(&out)
+        );
+    }
+    std::fs::write(
+        dir.join("free.prr"),
+        "fn bool() -> i64 { return 42; }\nfn main() -> i64 { return bool(); }\n",
+    )
+    .unwrap();
+    let out = run(&dir, &["check", "free.prr"]);
+    assert_ne!(out.status.code(), Some(0), "free fn bool must reject");
+    assert!(
+        stderr(&out).contains("reserved word `bool`"),
+        "stderr: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn fmt_stdout_check_write() {
     let dir = tmpdir("fmt");
     let messy = "fn main() -> i64 {\nreturn 42;   \n}\n\n\nfn f() -> i64 { return 1; }\n";

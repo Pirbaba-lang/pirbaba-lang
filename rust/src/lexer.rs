@@ -204,7 +204,9 @@ pub fn canonical(word: &str) -> Option<&'static str> {
 /// `len`/`doirgho`/`দৈর্ঘ্য` is deliberately absent: LANGUAGE.md
 /// (R23) reserves it only as a field name; as a variable/parameter
 /// name it is ordinary (the product std uses it), and the parser
-/// rejects it in field position specifically.
+/// rejects it in field position specifically. `bool` is listed
+/// (binding/free-fn/field positions) but contextual as a method
+/// name (CL54, checker exemption in `validate_fn_shape`).
 pub fn is_reserved(word: &str) -> bool {
     matches!(
         word,

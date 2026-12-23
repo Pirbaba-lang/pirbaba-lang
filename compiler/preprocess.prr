@@ -3544,6 +3544,16 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
           let on2: i64 = pp_skip_ws(buf, end, e);
           if on2 < end { if load8(buf, on2) == 40 { rmod = 1; } }
         }
+        // CL54: bool/bul/বুল as a method name inside an impl/trait
+        // block (brace depth 1, prev word fn/kaj/কাজ) is contextual,
+        // like string/nijlekha/নিজলেখা (never reserved), so clap's
+        // ValueParser::bool() spelling works. Free-fn, binding and
+        // field positions stay hard-reserved.
+        if brace == 1 {
+          if pp_kw3(buf, pw, pwl, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 1 {
+            if pp_kw3(buf, i, len, str_ptr("bool"), str_ptr("bul"), str_ptr("বুল")) == 1 { rmod = 1; }
+          }
+        }
         if rmod == 0 { pp_reserved_die(g, buf, i, len); }
       }
     }

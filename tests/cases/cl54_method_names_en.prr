@@ -1,0 +1,33 @@
+// CL54: bool/string as method names (clap ValueParser::bool/string
+// shape). bool stays hard-reserved for free fn/binding/field
+// (tests/reject/cl54_free_bool_en.prr); the bool type still works.
+struct ValueParser { st: i64 }
+impl ValueParser {
+  fn bool() -> i64 { return 10; }
+  fn string() -> i64 { return 20; }
+  fn total(&self) -> i64 {
+    return ValueParser::bool() + ValueParser::string() + self.st;
+  }
+}
+trait Kinds {
+  fn bool(&self) -> i64;
+  fn string(&self) -> i64 { return self.bool() + 1; }
+}
+struct Other { st: i64 }
+impl Kinds for Other {
+  fn bool(&self) -> i64 { return self.st; }
+}
+fn main() -> i64 {
+  let p: ValueParser = ValueParser { st: 12 };
+  let o: Other = Other { st: 41 };
+  let mut total: i64 = 0;
+  if ValueParser::bool() == 10 { total = total + 1; }
+  if ValueParser::string() == 20 { total = total + 1; }
+  if p.total() == 42 { total = total + 1; }
+  if o.bool() == 41 { total = total + 1; }
+  if o.string() == 42 { total = total + 1; }
+  let flag: bool = true;
+  if flag { total = total + 1; }
+  if total == 6 { return 42; }
+  return total;
+}

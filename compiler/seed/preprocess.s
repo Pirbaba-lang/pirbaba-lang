@@ -3140,6 +3140,15 @@ pp_rc_bind_done:
 1:
     .endm
     PPRCCONS2 ok; PPRCCONS2 err
+    # CL54: bool/bul/বুল method name in impl/trait (brace 1, prev fn)
+    cmpq $1,pp_brace(%rip); jne pp_rc_mut_check
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
+    PPKW3 bool; test %rax,%rax; jz pp_rc_mut_check
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; call pp_prev_word
+    mov %rax,%r13; mov pp_pw_end(%rip),%r14; sub %r13,%r14
+    mov -8(%rbp),%rdi; mov %r13,%rsi; mov %r14,%rdx
+    PPKW3 fn; test %rax,%rax; jnz pp_rc_colon
+pp_rc_mut_check:
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
     PPKW3 mut; test %rax,%rax; jz pp_rc_die
     mov -8(%rbp),%rdi; mov -16(%rbp),%rsi; mov %r12,%rdx

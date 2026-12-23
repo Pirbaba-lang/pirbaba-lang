@@ -1,0 +1,33 @@
+// CL54: bul/nijlekha as method names (clap ValueParser shape).
+// bul stays hard-reserved for free kaj/binding/field
+// (tests/reject/cl54_free_bul_banglish.prr); bul type still works.
+kathamo ValueParser { st: songkhya }
+bastobayon ValueParser {
+  kaj bul() -> songkhya { ferot 10; }
+  kaj nijlekha() -> songkhya { ferot 20; }
+  kaj mot(&ami) -> songkhya {
+    ferot ValueParser::bul() + ValueParser::nijlekha() + ami.st;
+  }
+}
+gun Dhoron {
+  kaj bul(&ami) -> songkhya;
+  kaj nijlekha(&ami) -> songkhya { ferot ami.bul() + 1; }
+}
+kathamo Onno { st: songkhya }
+bastobayon Dhoron jonno Onno {
+  kaj bul(&ami) -> songkhya { ferot ami.st; }
+}
+kaj mul() -> songkhya {
+  dhoro p: ValueParser = ValueParser { st: 12 };
+  dhoro o: Onno = Onno { st: 41 };
+  dhoro bodlano mot: songkhya = 0;
+  jodi ValueParser::bul() == 10 { mot = mot + 1; }
+  jodi ValueParser::nijlekha() == 20 { mot = mot + 1; }
+  jodi p.mot() == 42 { mot = mot + 1; }
+  jodi o.bul() == 41 { mot = mot + 1; }
+  jodi o.nijlekha() == 42 { mot = mot + 1; }
+  dhoro flag: bul = sotto;
+  jodi flag { mot = mot + 1; }
+  jodi mot == 6 { ferot 42; }
+  ferot mot;
+}

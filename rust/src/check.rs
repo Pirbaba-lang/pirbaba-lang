@@ -1022,7 +1022,13 @@ impl<'a> Checker<'a> {
     }
 
     fn validate_fn_shape(&mut self, f: &FnDecl, kind: FnKind) {
-        if crate::lexer::is_reserved(&f.name) && f.name != "len" {
+        // CL54: `bool`/`bul`/`বুল` (canonical `bool`) is contextual
+        // as a method/trait-method name, like `string`/`nijlekha`/
+        // `নিজলেখা` (never reserved), so clap's
+        // `ValueParser::bool()` spelling works. Free functions,
+        // bindings and fields stay hard-reserved.
+        let method_bool = kind != FnKind::Free && f.name == "bool";
+        if crate::lexer::is_reserved(&f.name) && f.name != "len" && !method_bool {
             self.err(
                 f.line,
                 format!(
