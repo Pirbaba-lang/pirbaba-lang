@@ -1,0 +1,16 @@
+// LC22/LC23 subset cfg: evaluated for the subset target.
+// arm64+gnu main = 41, arm64+musl (--target-env musl) = 42.
+#[cfg(target_arch = "aarch64")]
+fn arch_val() -> i64 { return 40; }
+#[cfg(target_arch = "x86_64")]
+fn arch_val() -> i64 { return 1; }
+#[cfg(target_env = "gnu")]
+fn env_val() -> i64 { return 1; }
+#[cfg(target_env = "musl")]
+fn env_val() -> i64 { return 2; }
+#[cfg(target_os = "windows")]
+static winbuf: [u8; 64];
+fn main() -> i64 {
+  if cfg!(target_os = "linux") { return arch_val() + env_val(); }
+  return 1;
+}

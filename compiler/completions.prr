@@ -11,7 +11,7 @@ unsafe fn comp_commands() -> i64 {
   return str_ptr("build run test check fmt lint doc header miri lsp language-server add fetch publish update yank unyank inspect extract keygen search info owners version help completions banao chalao porikkha jachai sajao poramorsho noti shironam bhasha-server jog ano prokash halnagad batil batil_tolo dekho ber_koro chabi_banao khojo tottho malik shongskoron sahajjo puron বানাও চালাও পরীক্ষা যাচাই সাজাও পরামর্শ নথি শিরোনাম মিরি ভাষা-সার্ভার যোগ আনো প্রকাশ হালনাগাদ বাতিল বাতিল_তোলো দেখো বের_করো চাবি_বানাও খোঁজো তথ্য মালিক সংস্করণ সাহায্য পূরণ");
 }
 unsafe fn comp_flags() -> i64 {
-  return str_ptr("--target --target-lib --debug --no-cache --check --write --deny-warnings --format --link --obj --registry --prebuilt --prebuilt=auto --prebuilt=always --prebuilt=never --sign-key --sign-seed --verify-pubkey --token --user --add-owner --remove-owner --borrow-cert --help -h --version -V --lokkho --lokkho-lib --dibag --cache-chhara --jachai --lekho --bhandar --age_toiri --age_toiri=nije --age_toiri=shobshomoy --age_toiri=kokhono_na --shakkhor_chabi --shakkhor_bij --jachai_chabi --gopon_chinho --byaboharkari --malik_jog --malik_bad --লক্ষ্য --লক্ষ্য-লিব --ডিবাগ --ক্যাশ-ছাড়া --যাচাই --লেখো --ভাণ্ডার --আগে_তৈরি --স্বাক্ষর_চাবি --স্বাক্ষর_বীজ --যাচাই_চাবি --টোকেন --ব্যবহারকারী --মালিক_যোগ --মালিক_বাদ --ধার-স্বাক্ষর");
+  return str_ptr("--target --target-lib --target-env --debug --no-cache --check --write --deny-warnings --format --link --obj --registry --prebuilt --prebuilt=auto --prebuilt=always --prebuilt=never --sign-key --sign-seed --verify-pubkey --token --user --add-owner --remove-owner --borrow-cert --help -h --version -V --lokkho --lokkho-lib --lokkho-poribesh --dibag --cache-chhara --jachai --lekho --bhandar --age_toiri --age_toiri=nije --age_toiri=shobshomoy --age_toiri=kokhono_na --shakkhor_chabi --shakkhor_bij --jachai_chabi --gopon_chinho --byaboharkari --malik_jog --malik_bad --লক্ষ্য --লক্ষ্য-লিব --লক্ষ্য-পরিবেশ --ডিবাগ --ক্যাশ-ছাড়া --যাচাই --লেখো --ভাণ্ডার --আগে_তৈরি --স্বাক্ষর_চাবি --স্বাক্ষর_বীজ --যাচাই_চাবি --টোকেন --ব্যবহারকারী --মালিক_যোগ --মালিক_বাদ --ধার-স্বাক্ষর");
 }
 // build the script for shell (0 bash, 1 zsh, 2 fish) into dst; return len
 unsafe fn comp_script(shell: i64, dst: i64) -> i64 {
@@ -29,6 +29,8 @@ unsafe fn comp_script(shell: i64, dst: i64) -> i64 {
     let h: i64 = comp_put(dst, str_ptr("\"\n  case \"$prev\" in\n"));
     let i1: i64 = comp_put(dst, str_ptr("    --target|--lokkho|--লক্ষ্য|--target-lib|--lokkho-lib|--লক্ষ্য-লিব)\n"));
     let i2: i64 = comp_put(dst, str_ptr("      COMPREPLY=( $(compgen -W \"arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o\" -- \"$cur\") ); return ;;\n"));
+    let i2b: i64 = comp_put(dst, str_ptr("    --target-env|--lokkho-poribesh|--লক্ষ্য-পরিবেশ)\n"));
+    let i2c: i64 = comp_put(dst, str_ptr("      COMPREPLY=( $(compgen -W \"gnu musl\" -- \"$cur\") ); return ;;\n"));
     let i3: i64 = comp_put(dst, str_ptr("    completions|puron|পূরণ)\n"));
     let i4: i64 = comp_put(dst, str_ptr("      COMPREPLY=( $(compgen -W \"bash zsh fish install bosao বসাও\" -- \"$cur\") ); return ;;\n"));
     let i5: i64 = comp_put(dst, str_ptr("    install|bosao|বসাও)\n"));
@@ -49,6 +51,8 @@ unsafe fn comp_script(shell: i64, dst: i64) -> i64 {
     let f: i64 = comp_put(dst, str_ptr(")\n  case \"${words[CURRENT-1]}\" in\n"));
     let g1: i64 = comp_put(dst, str_ptr("    --target|--lokkho|--লক্ষ্য|--target-lib|--lokkho-lib|--লক্ষ্য-লিব)\n"));
     let g2: i64 = comp_put(dst, str_ptr("      compadd arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o; return ;;\n"));
+    let g2b: i64 = comp_put(dst, str_ptr("    --target-env|--lokkho-poribesh|--লক্ষ্য-পরিবেশ)\n"));
+    let g2c: i64 = comp_put(dst, str_ptr("      compadd gnu musl; return ;;\n"));
     let g3: i64 = comp_put(dst, str_ptr("    completions|puron|পূরণ)\n      compadd bash zsh fish install bosao বসাও; return ;;\n"));
     let g4: i64 = comp_put(dst, str_ptr("    install|bosao|বসাও)\n      compadd bash zsh fish all sob সব; return ;;\n"));
     let g5: i64 = comp_put(dst, str_ptr("    --format|--akriti|--আকৃতি)\n      compadd html markdown; return ;;\n  esac\n"));
@@ -62,6 +66,7 @@ unsafe fn comp_script(shell: i64, dst: i64) -> i64 {
     let d: i64 = comp_put(dst, str_ptr("\"\ncomplete -c pirbaba -f -n \"__fish_seen_subcommand_from completions puron পূরণ\" -a \"bash zsh fish install bosao বসাও\"\n"));
     let e: i64 = comp_put(dst, str_ptr("complete -c pirbaba -f -n \"__fish_seen_subcommand_from install bosao বসাও\" -a \"bash zsh fish all sob সব\"\n"));
     let f: i64 = comp_put(dst, str_ptr("complete -c pirbaba -f -l target -l lokkho -l লক্ষ্য -l target-lib -l lokkho-lib -l লক্ষ্য-লিব -r -a \"arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o\"\n"));
+    let f2: i64 = comp_put(dst, str_ptr("complete -c pirbaba -f -l target-env -l lokkho-poribesh -l লক্ষ্য-পরিবেশ -r -a \"gnu musl\"\n"));
     let g: i64 = comp_put(dst, str_ptr("complete -c pirbaba -f -l format -l akriti -l আকৃতি -r -a \"html markdown\"\n"));
     let h: i64 = comp_put(dst, str_ptr("complete -c pirbaba -f -l debug -l dibag -l ডিবাগ -l no-cache -l cache-chhara -l ক্যাশ-ছাড়া -l check -l jachai -l যাচাই -l write -l lekho -l লেখো -l obj -l help -l version\n"));
     let i1: i64 = comp_put(dst, str_ptr("complete -c pirbaba -l link -l registry -l bhandar -l ভাণ্ডার -l token -l user -l sign-key -l sign-seed -l verify-pubkey -r -F\n"));

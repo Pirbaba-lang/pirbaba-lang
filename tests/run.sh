@@ -338,6 +338,53 @@ else fail=$((fail+1)); echo "FAIL target trilingual CLI"; fi
 set +e; "$TMP/pirbaba" --target riscv examples/target_en.prr "$TMP/t.out" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok target unknown rejected"
 else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
+# LC22/LC23: cfg target_env gnu|musl + aarch64 spelling, native
+# --target-env selection (trilingual flag), subset cfg evaluated
+# for the arm64 target (gnu env_val=1, musl env_val=2 in asm).
+lc_env_ok=1
+for f in en banglish bn; do
+  "$TMP/pirbaba" build "tests/cases/lc_env_$f.prr" "$TMP/lc_env" --no-cache || lc_env_ok=0
+  set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+  "$TMP/pirbaba" build "tests/cases/lc_env_$f.prr" "$TMP/lc_env" --target-env musl || lc_env_ok=0
+  set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+  "$TMP/pirbaba" build --target arm64 "tests/target_cfg_$f.prr" "$TMP/lc_cfg.s" || lc_env_ok=0
+  grep -q 'ldr x0, =40' "$TMP/lc_cfg.s" || lc_env_ok=0
+  grep -q 'ldr x0, =1' "$TMP/lc_cfg.s" || lc_env_ok=0
+  "$TMP/pirbaba" build --target arm64 "tests/target_cfg_$f.prr" "$TMP/lc_cfg.s" --target-env musl || lc_env_ok=0
+  grep -q 'ldr x0, =2' "$TMP/lc_cfg.s" || lc_env_ok=0
+done
+"$TMP/pirbaba" build tests/cases/lc_env_banglish.prr "$TMP/lc_env" --lokkho-poribesh musl || lc_env_ok=0
+set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+"$TMP/pirbaba" build tests/cases/lc_env_bn.prr "$TMP/lc_env" --লক্ষ্য-পরিবেশ musl || lc_env_ok=0
+set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+set +e; "$TMP/pirbaba" build tests/cases/lc_env_en.prr "$TMP/lc_env" --target-env plan9 2>/dev/null; rc=$?; set -e
+[ "$rc" = 1 ] || lc_env_ok=0
+if [ "$lc_env_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC22/LC23 cfg target_env/aarch64 native+arm64 subset trilingual"
+else fail=$((fail+1)); echo "FAIL LC22/LC23 cfg target_env"; fi
+# LC24: public raw syscall + SYS_* consts, trilingual, stage1.
+lc_sys_ok=1
+for f in en banglish bn; do
+  "$TMP/pirbaba" build "tests/cases/lc_syscall_$f.prr" "$TMP/lc_sys" --no-cache || lc_sys_ok=0
+  set +e; "$TMP/lc_sys"; [ "$?" = 42 ] || lc_sys_ok=0; set -e
+done
+if [ "$lc_sys_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC24 raw syscall/SYS_* trilingual"
+else fail=$((fail+1)); echo "FAIL LC24 raw syscall"; fi
+# LC25: huge function names the variable cap (seed 240, stage1
+# 1000), not a bare syntax error. Generated, not committed.
+{ echo 'fn main() -> i64 {'
+  i=0; while [ $i -lt 1005 ]; do echo "  let v$i: i64 = $i;"; i=$((i+1)); done
+  echo '  return 42; }'; } > "$TMP/huge_fn.prr"
+lc_huge_ok=1
+set +e; "$TMP/pirbabac" "$TMP/huge_fn.prr" "$TMP/huge.s" 2>"$TMP/huge.err"; rc=$?; set -e
+[ "$rc" = 1 ] || lc_huge_ok=0
+grep -q 'at most 240 variables' "$TMP/huge.err" || lc_huge_ok=0
+set +e; "$TMP/pirbabac1" "$TMP/huge_fn.prr" "$TMP/huge.s" 2>"$TMP/huge.err"; rc=$?; set -e
+[ "$rc" = 1 ] || lc_huge_ok=0
+grep -q 'at most 1000 variables' "$TMP/huge.err" || lc_huge_ok=0
+grep -q '^BN: ' "$TMP/huge.err" || lc_huge_ok=0
+grep -q '^Banglish: ' "$TMP/huge.err" || lc_huge_ok=0
+if [ "$lc_huge_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC25 huge-fn cap named seed=240 stage1=1000"
+else fail=$((fail+1)); echo "FAIL LC25 huge-fn diagnostic"; cat "$TMP/huge.err"; fi
 
 # ---- Windows PE/COFF + macOS Mach-O (subset, header-verified) ----
 for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do

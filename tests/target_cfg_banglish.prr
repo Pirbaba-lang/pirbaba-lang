@@ -1,0 +1,15 @@
+// LC22/LC23 subset shorto: lokkho onujayi mulyayan.
+#[shorto(lokkho_sthapotto = "aarch64")]
+kaj arch_val() -> songkhya { ferot 40; }
+#[shorto(lokkho_sthapotto = "x86_64")]
+kaj arch_val() -> songkhya { ferot 1; }
+#[shorto(lokkho_poribesh = "gnu")]
+kaj env_val() -> songkhya { ferot 1; }
+#[shorto(lokkho_poribesh = "musl")]
+kaj env_val() -> songkhya { ferot 2; }
+#[shorto(lokkho_os = "windows")]
+sthitishil winbuf: [u8; 64];
+kaj mul() -> songkhya {
+  jodi shorto!(lokkho_os = "linux") { ferot arch_val() + env_val(); }
+  ferot 1;
+}

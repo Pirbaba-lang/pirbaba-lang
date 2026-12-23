@@ -1,0 +1,12 @@
+// LC23: shorto lokkho_poribesh gnu|musl + aarch64 banan.
+#[shorto(lokkho_poribesh = "gnu")]
+kaj env_val() -> songkhya { ferot 40; }
+#[shorto(lokkho_poribesh = "musl")]
+kaj env_val() -> songkhya { ferot 2; }
+kaj mul() -> songkhya {
+  jodi shorto!(lokkho_sthapotto = "aarch64") { ferot 1; }
+  jodi shorto!(lokkho_sthapotto = "arm64") { ferot 2; }
+  jodi shorto!(shob(lokkho_os = "linux", lokkho_poribesh = "musl")) { ferot env_val() + 40; }
+  jodi shorto!(lokkho_poribesh = "gnu") { ferot env_val() + 2; }
+  ferot 3;
+}

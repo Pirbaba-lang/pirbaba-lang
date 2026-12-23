@@ -1843,7 +1843,8 @@ pub fn expand_macro(name: &str) -> Option<Vec<Stmt>> {
 /// Evaluate a `cfg(cond)` / `cfg!(cond)` condition (LANGUAGE.md
 /// section 8b): `key`, `key = "value"`, `not(...)`, `all(...)`,
 /// `any(...)`. Keys: target_os (linux/windows/macos), target_arch
-/// (x86_64/arm64/wasm32), target_family (unix/windows);
+/// (x86_64/arm64/aarch64/wasm32), target_family (unix/windows),
+/// target_env (gnu/musl, LC23);
 /// debug_assertions/test/feature are always false in this slice.
 /// Unknown key/value is a compile error. The default target is
 /// the host this compiler runs on (linux/x86_64 in CI).
@@ -1908,7 +1909,7 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
                 }
                 Ok(false)
             }
-            "target_os" | "target_arch" | "target_family" => {
+            "target_os" | "target_arch" | "target_family" | "target_env" => {
                 if !at_sym(toks, *pos, "=") {
                     return Err(err(toks, *pos, format!("cfg `{name}` needs `= \"value\"`")));
                 }
@@ -1927,10 +1928,20 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
                         },
                     ),
                     "target_arch" => (
-                        &["x86_64", "arm64", "wasm32"],
+                        &["x86_64", "arm64", "aarch64", "wasm32"],
                         match std::env::consts::ARCH {
                             "aarch64" => "arm64",
                             other => other,
+                        },
+                    ),
+                    "target_env" => (
+                        &["gnu", "musl"],
+                        if cfg!(target_env = "musl") {
+                            "musl"
+                        } else if cfg!(target_env = "gnu") {
+                            "gnu"
+                        } else {
+                            ""
                         },
                     ),
                     _ => (
@@ -1945,6 +1956,8 @@ pub fn eval_cfg(toks: &[Token]) -> Result<bool, Diag> {
                         format!("unknown cfg value `{value}` for `{name}`"),
                     ));
                 }
+                // LC23: aarch64 and arm64 name the same arch.
+                let value = if value == "aarch64" { "arm64" } else { &value };
                 Ok(value == actual)
             }
             other => Err(err(toks, *pos, format!("unknown cfg key `{other}`"))),
@@ -2123,6 +2136,18 @@ mod tests {
         assert_eq!(prog.consts.len(), 1);
         assert!(parse_source("#[cfg(nope = \"x\")] fn f() -> i64 { return 1; }").is_err());
         assert!(parse_source("fn main() -> i64 { return cfg!(target_os = \"plan9\"); }").is_err());
+        // LC23: target_env gnu/musl + aarch64 spelling parse and
+        // evaluate (host is linux/gnu or linux/musl in CI, never
+        // aarch64 there, so both env branches are known values).
+        let env_src = "#[cfg(target_env = \"musl\")] fn env_val() -> i64 { return 1; } \
+                       #[cfg(target_env = \"gnu\")] fn env_val() -> i64 { return 2; } \
+                       fn main() -> i64 { if cfg!(target_arch = \"aarch64\") { return 1; } \
+                       if cfg!(all(target_os = \"linux\", any(target_env = \"gnu\", target_env = \"musl\"))) { return env_val() + 40; } return 1; }";
+        let prog = parse_source(env_src).expect("parse target_env");
+        assert_eq!(prog.fns.len(), 2);
+        assert!(
+            parse_source("fn main() -> i64 { return cfg!(target_env = \"plan9\"); }").is_err()
+        );
     }
 
     #[test]

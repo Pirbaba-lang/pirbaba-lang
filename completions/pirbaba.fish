@@ -3,6 +3,7 @@ complete -c pirbaba -f -n "__fish_use_subcommand" -a "build run test check fmt l
 complete -c pirbaba -f -n "__fish_seen_subcommand_from completions puron পূরণ" -a "bash zsh fish install bosao বসাও"
 complete -c pirbaba -f -n "__fish_seen_subcommand_from install bosao বসাও" -a "bash zsh fish all sob সব"
 complete -c pirbaba -f -l target -l lokkho -l লক্ষ্য -l target-lib -l lokkho-lib -l লক্ষ্য-লিব -r -a "arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o"
+complete -c pirbaba -f -l target-env -l lokkho-poribesh -l লক্ষ্য-পরিবেশ -r -a "gnu musl"
 complete -c pirbaba -f -l format -l akriti -l আকৃতি -r -a "html markdown"
 complete -c pirbaba -f -l debug -l dibag -l ডিবাগ -l no-cache -l cache-chhara -l ক্যাশ-ছাড়া -l check -l jachai -l যাচাই -l write -l lekho -l লেখো -l obj -l help -l version
 complete -c pirbaba -l link -l registry -l bhandar -l ভাণ্ডার -l token -l user -l sign-key -l sign-seed -l verify-pubkey -r -F

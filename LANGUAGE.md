@@ -74,7 +74,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | any | jekono | যেকোনো | | target_os | lokkho_os | লক্ষ্য_ওএস |
 | target_arch | lokkho_sthapotto | লক্ষ্য_স্থাপত্য | | target_family | lokkho_poribar | লক্ষ্য_পরিবার |
 | debug_assertions | truti_jachai | ত্রুটি_যাচাই | | test | porikkha | পরীক্ষা |
-| feature | baisishtya | বৈশিষ্ট্য | | | | |
+| feature | baisishtya | বৈশিষ্ট্য | | target_env | lokkho_poribesh | লক্ষ্য_পরিবেশ |
 | panic | panik | প্যানিক | | catch_unwind | panik_dhoro | প্যানিক_ধরো |
 | move | sorano | সরানো | | | | |
 
@@ -796,6 +796,20 @@ error. Builtins (all trilingual): `syscall`, `syscall6`, `load8`,
 `fence`, `runtime_cell`, `clone_thread`, `ref_addr`,
 `host_thread_syms`/`host_suta_chinno`/`হোস্ট_সুতা_চিহ্ন`
 (address of the runtime weak pthread symbol table, R35).
+**Raw syscalls are public (LC24):** `syscall(n, a, b, c)` and
+`syscall6(n, a, b, c, d, e, f)` (Banglish
+`systemcall`/`systemcall6`, Bangla `সিস্টেমকল`/`সিস্টেমকল৬`)
+are the supported way to reach Linux syscalls with no libc
+wrapper (`membarrier`, `io_uring_setup`/`enter`/`register`,
+`perf_event_open`, ...); do not declare them `extern "C"`.
+All arguments and the result are `i64` words. The result is the
+raw kernel return: a negative value is `-errno` and libc
+`errno` is not set. Syscall numbers are per-arch; select them
+with `cfg(target_arch = ...)` (§8b) or take them from the
+opt-in `use syscall;` std module (`SYS_getpid`,
+`SYS_membarrier`, `SYS_io_uring_setup`/`enter`/`register`,
+`SYS_perf_event_open`, plus Banglish/Bangla spellings), whose
+constants are cfg-gated per arch and absent on other targets.
 **Index semantics (R25, read this before touching raw memory):**
 `load64(base, i)` / `poro64` / `পড়ো৬৪` and `store64(base, i, v)` /
 `lekho64` / `লেখো৬৪` take a **word index**, not a byte offset:
@@ -1263,12 +1277,24 @@ diagnostics are trilingual 1:1:1 (§1 table).
  item; `cfg!(cond)` is a bool expression anywhere, including const
  context. Conditions: `key`, `key = "value"`, `not(...)`,
  `all(...)`, `any(...)`. Keys: `target_os`
- (linux/windows/macos), `target_arch` (x86_64/arm64/wasm32),
- `target_family` (unix/windows), `debug_assertions`, `test`,
+ (linux/windows/macos), `target_arch`
+ (x86_64/arm64/aarch64/wasm32; `aarch64` is the same arch as
+ `arm64`), `target_family` (unix/windows), `target_env`
+ (gnu/musl), `debug_assertions`, `test`,
  `feature = "..."` (the last three are always false in this
  slice). Unknown key/value is a compile error. cfg cannot gate
- `use`/`mod` (splice happens first). The stage1 target-subset
- backend (arm64/wasm/windows/macos) does not preprocess yet.
+ `use`/`mod` (splice happens first). `target_env` is selected
+ by `--target-env gnu|musl` (`--lokkho-poribesh`/
+ `--লক্ষ্য-পরিবেশ`, default `gnu`): it changes only compile-time
+ cfg selection, not the emitted ABI or linker, so a musl-selected
+ native build is still a glibc-linked x86-64 binary whose musl
+ cfg branches were chosen. On windows/macos/wasm subset targets
+ neither `gnu` nor `musl` matches. The stage1 target-subset
+ backend (arm64/wasm/windows/macos) runs a cfg-only pass over
+ the module-spliced source (top-level `#[cfg(...)]` item gating
+ and `cfg!(...)`, evaluated for that subset target and
+ `--target-env`); macros/consts/derive are not preprocessed
+ there and other attributes still get the subset diagnostic.
 - **Visibility**: `pub` before fn/struct/enum/trait/impl/const/
  macro/inline/async/unsafe/decl and struct fields is an explicit
  public marker (default visibility is already public; `pub use` /
@@ -1455,7 +1481,14 @@ checked at cleanup-generation point, not the panic point.
  comparison/logic/bitwise/shift, calls/recursion <= 8 args,
  trilingual keywords/digits; overflow/div0 trap. ARM64 emits asm
  text; Wasm emits a module exporting `main` (i64). No
- struct/enum/string/std/unsafe/borrow checking in the subset yet.
+ struct/enum/string/std/unsafe/borrow checking in the subset yet:
+ there is no full-language aarch64 backend or AAPCS64 FFI for
+ struct/string/std programs (LC22), and no released musl or
+ aarch64 compiler binary (LC23); cfg selection above is the
+ compile-time platform mechanism that exists today. Subset cfg
+ (`#[cfg(...)]`/`cfg!(...)`, §8b) is evaluated for the subset
+ target, including `target_arch = "aarch64"` and
+ `target_env` via `--target-env`.
 - Windows + macOS (same subset, <= 6 args): `--target
  windows` (alias `win64`/`pe`) emits a PE32+ x86-64 console
  executable importing kernel32 `ExitProcess`; `--target macos`

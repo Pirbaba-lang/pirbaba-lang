@@ -4,10 +4,12 @@ _pirbaba() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   local commands="build run test check fmt lint doc header miri lsp language-server add fetch publish update yank unyank inspect extract keygen search info owners version help completions banao chalao porikkha jachai sajao poramorsho noti shironam bhasha-server jog ano prokash halnagad batil batil_tolo dekho ber_koro chabi_banao khojo tottho malik shongskoron sahajjo puron বানাও চালাও পরীক্ষা যাচাই সাজাও পরামর্শ নথি শিরোনাম মিরি ভাষা-সার্ভার যোগ আনো প্রকাশ হালনাগাদ বাতিল বাতিল_তোলো দেখো বের_করো চাবি_বানাও খোঁজো তথ্য মালিক সংস্করণ সাহায্য পূরণ"
-  local flags="--target --target-lib --debug --no-cache --check --write --deny-warnings --format --link --obj --registry --prebuilt --prebuilt=auto --prebuilt=always --prebuilt=never --sign-key --sign-seed --verify-pubkey --token --user --add-owner --remove-owner --borrow-cert --help -h --version -V --lokkho --lokkho-lib --dibag --cache-chhara --jachai --lekho --bhandar --age_toiri --age_toiri=nije --age_toiri=shobshomoy --age_toiri=kokhono_na --shakkhor_chabi --shakkhor_bij --jachai_chabi --gopon_chinho --byaboharkari --malik_jog --malik_bad --লক্ষ্য --লক্ষ্য-লিব --ডিবাগ --ক্যাশ-ছাড়া --যাচাই --লেখো --ভাণ্ডার --আগে_তৈরি --স্বাক্ষর_চাবি --স্বাক্ষর_বীজ --যাচাই_চাবি --টোকেন --ব্যবহারকারী --মালিক_যোগ --মালিক_বাদ --ধার-স্বাক্ষর"
+  local flags="--target --target-lib --target-env --debug --no-cache --check --write --deny-warnings --format --link --obj --registry --prebuilt --prebuilt=auto --prebuilt=always --prebuilt=never --sign-key --sign-seed --verify-pubkey --token --user --add-owner --remove-owner --borrow-cert --help -h --version -V --lokkho --lokkho-lib --lokkho-poribesh --dibag --cache-chhara --jachai --lekho --bhandar --age_toiri --age_toiri=nije --age_toiri=shobshomoy --age_toiri=kokhono_na --shakkhor_chabi --shakkhor_bij --jachai_chabi --gopon_chinho --byaboharkari --malik_jog --malik_bad --লক্ষ্য --লক্ষ্য-লিব --লক্ষ্য-পরিবেশ --ডিবাগ --ক্যাশ-ছাড়া --যাচাই --লেখো --ভাণ্ডার --আগে_তৈরি --স্বাক্ষর_চাবি --স্বাক্ষর_বীজ --যাচাই_চাবি --টোকেন --ব্যবহারকারী --মালিক_যোগ --মালিক_বাদ --ধার-স্বাক্ষর"
   case "$prev" in
     --target|--lokkho|--লক্ষ্য|--target-lib|--lokkho-lib|--লক্ষ্য-লিব)
       COMPREPLY=( $(compgen -W "arm64 aarch64 wasm webassembly windows win64 pe macos darwin mach-o" -- "$cur") ); return ;;
+    --target-env|--lokkho-poribesh|--লক্ষ্য-পরিবেশ)
+      COMPREPLY=( $(compgen -W "gnu musl" -- "$cur") ); return ;;
     completions|puron|পূরণ)
       COMPREPLY=( $(compgen -W "bash zsh fish install bosao বসাও" -- "$cur") ); return ;;
     install|bosao|বসাও)

@@ -26,6 +26,62 @@ unsafe fn pp_init(g: i64, outbuf: i64) -> i64 {
   store64(st, 17, 0 - 1);
   return 0;
 }
+// LC23: --target-env gnu|musl (trilingual flag) selects the
+// cfg(target_env = ...) value for this build; default gnu (the
+// released x86-64 Linux binary links glibc). It changes only
+// compile-time cfg selection, not the emitted ABI or linker.
+// Returns 0 gnu, 1 musl, -1 missing/unknown value. Scans argv
+// up to `--`; last occurrence wins. Lives here (not cli.prr)
+// because pp_cfg_eval needs it and modules splice in order.
+unsafe fn pp_arg_eq(p: i64, q: i64) -> i64 {
+  let mut i: i64 = 0;
+  while load8(p, i) != 0 { if load8(p, i) != load8(q, i) { return 0; } i = i + 1; }
+  if load8(q, i) != 0 { return 0; }
+  return 1;
+}
+unsafe fn cli_is_target_env_flag(a: i64) -> i64 {
+  if pp_arg_eq(a, str_ptr("--target-env")) == 1 { return 1; }
+  if pp_arg_eq(a, str_ptr("--lokkho-poribesh")) == 1 { return 1; }
+  if pp_arg_eq(a, str_ptr("--লক্ষ্য-পরিবেশ")) == 1 { return 1; }
+  return 0;
+}
+unsafe fn cli_target_env() -> i64 {
+  let mut env: i64 = 0;
+  let mut i: i64 = 1;
+  let mut go: i64 = 1;
+  while go == 1 {
+    if i >= argc() { go = 0; }
+    if go == 1 {
+      if pp_arg_eq(arg(i), str_ptr("--")) == 1 { go = 0; }
+      if go == 1 {
+        if cli_is_target_env_flag(arg(i)) == 1 {
+          if i + 1 >= argc() { return 0 - 1; }
+          if pp_arg_eq(arg(i + 1), str_ptr("--")) == 1 { return 0 - 1; }
+          if pp_arg_eq(arg(i + 1), str_ptr("gnu")) == 1 { env = 0; }
+          if pp_arg_eq(arg(i + 1), str_ptr("musl")) == 1 { env = 1; }
+          if pp_arg_eq(arg(i + 1), str_ptr("gnu")) == 0 {
+            if pp_arg_eq(arg(i + 1), str_ptr("musl")) == 0 { return 0 - 1; }
+          }
+          i = i + 1;
+        }
+        i = i + 1;
+      }
+    }
+  }
+  return env;
+}
+unsafe fn cli_target_env_lang() -> i64 {
+  let mut lang: i64 = 0;
+  let mut i: i64 = 1;
+  while i < argc() {
+    if pp_arg_eq(arg(i), str_ptr("--")) == 1 { return lang; }
+    if pp_arg_eq(arg(i), str_ptr("--lokkho-poribesh")) == 1 { lang = 1; }
+    if pp_arg_eq(arg(i), str_ptr("--লক্ষ্য-পরিবেশ")) == 1 { lang = 2; }
+    if pp_arg_eq(arg(i), str_ptr("--target-env")) == 1 { lang = 0; }
+    i = i + 1;
+  }
+  return lang;
+}
 unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   let st: i64 = load64(g, 407);
   let buf: i64 = load64(st, 11);
@@ -678,6 +734,11 @@ unsafe fn pp_cfg_eval(g: i64, buf: i64, i0: i64, end: i64) -> i64 {
       if tgt == 1 { return 1; }
       return 0;
     }
+    // LC23: aarch64 is the same arch as arm64 (Rust spelling).
+    if mod_kw(buf, vs, ve - vs, str_ptr("aarch64")) == 1 {
+      if tgt == 1 { return 1; }
+      return 0;
+    }
     if mod_kw(buf, vs, ve - vs, str_ptr("wasm32")) == 1 {
       if tgt == 2 { return 1; }
       return 0;
@@ -693,6 +754,23 @@ unsafe fn pp_cfg_eval(g: i64, buf: i64, i0: i64, end: i64) -> i64 {
     }
     if mod_kw(buf, vs, ve - vs, str_ptr("windows")) == 1 {
       if tgt == 3 { return 1; }
+      return 0;
+    }
+    pp_die(g, 16);
+  }
+  // LC23: target_env gnu|musl, selected by --target-env
+  // (default gnu). On non-Linux subset targets neither matches:
+  // windows/macos/wasm have no gnu/musl env.
+  if pp_kw3(buf, s, e - s, str_ptr("target_env"), str_ptr("lokkho_poribesh"), str_ptr("লক্ষ্য_পরিবেশ")) == 1 {
+    if has_val == 0 { pp_die(g, 16); }
+    if mod_kw(buf, vs, ve - vs, str_ptr("gnu")) == 1 {
+      if tgt == 0 { if cli_target_env() == 0 { return 1; } }
+      if tgt == 1 { if cli_target_env() == 0 { return 1; } }
+      return 0;
+    }
+    if mod_kw(buf, vs, ve - vs, str_ptr("musl")) == 1 {
+      if tgt == 0 { if cli_target_env() == 1 { return 1; } }
+      if tgt == 1 { if cli_target_env() == 1 { return 1; } }
       return 0;
     }
     pp_die(g, 16);
@@ -2872,13 +2950,18 @@ unsafe fn pp_skip_item(g: i64, buf: i64, i0: i64, end: i64) -> i64 {
         return pp_balanced(g, buf, end, j, 123, 16);
       }
       // fn/struct/enum/trait/impl/const fn: first '{' then balanced
-      // fn/struct/enum/trait/impl/const fn: first { at paren depth 0
+      // fn/struct/enum/trait/impl/const fn: first { at paren depth 0.
+      // LC23: a ';' at depth 0 before any '{' ends a semicolon
+      // item (subset static buffer, type alias, extern decl).
       let mut j: i64 = e;
       let mut depth: i64 = 0;
       let mut found: i64 = 0;
       while j < end {
         if found == 0 {
           let c: i64 = load8(buf, j);
+          if c == 59 { if depth == 0 { return j + 1; } }
+          if c == 91 { depth = depth + 1; }
+          if c == 93 { depth = depth - 1; }
           if c == 34 {
             j = j + 1;
             let mut g2: i64 = 1;
