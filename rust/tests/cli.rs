@@ -605,11 +605,7 @@ fn target_flag_emits_all_four_targets() {
     // --target-lib: wasm/arm64 accept a library with no main
     // and export every function; windows/macos library shapes
     // are an honest diagnostic, never a fake executable.
-    std::fs::write(
-        dir.join("lib.prr"),
-        "fn answer() -> i64 { return 42; }\n",
-    )
-    .unwrap();
+    std::fs::write(dir.join("lib.prr"), "fn answer() -> i64 { return 42; }\n").unwrap();
     let out = run(&dir, &["build", "--target-lib", "wasm", "lib.prr"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let wasm = std::fs::read(dir.join("a.wasm")).unwrap();
@@ -750,7 +746,11 @@ fn registry_usage_and_honest_diagnostics() {
     // answer now, in all three spellings.
     let out = run(&dir, &["fetch"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stderr(&out).contains("pirbaba.toml not found"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("pirbaba.toml not found"),
+        "{}",
+        stderr(&out)
+    );
     std::fs::write(
         dir.join("pirbaba.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
@@ -805,11 +805,7 @@ fn registry_usage_and_honest_diagnostics() {
         &["publish", "--sign-seed", &seed, "--registry", "reg2"],
     );
     assert_eq!(out.status.code(), Some(1));
-    assert!(
-        stderr(&out).contains("Ed25519 signing"),
-        "{}",
-        stderr(&out)
-    );
+    assert!(stderr(&out).contains("Ed25519 signing"), "{}", stderr(&out));
     assert!(!dir.join("reg2").exists(), "refused before side effects");
     assert!(!stderr(&out).contains(&seed), "seed never echoed");
 }
@@ -831,9 +827,7 @@ fn lsp_serves_stdio_jsonrpc_trilingual() {
     input.extend(lsp_frame(
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///x.prr","text":"fn main() -> i64 { return missing; }"}}}"#,
     ));
-    input.extend(lsp_frame(
-        r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#,
-    ));
+    input.extend(lsp_frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#));
     input.extend(lsp_frame(r#"{"jsonrpc":"2.0","method":"exit"}"#));
     for args in [
         vec!["lsp"],
@@ -1029,7 +1023,11 @@ fn registry_local_end_to_end() {
         );
     }
     let out = run(&app, &["search", "zzz", "--registry", &reg_arg]);
-    assert!(stdout(&out).contains("no packages match: zzz"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("no packages match: zzz"),
+        "{}",
+        stdout(&out)
+    );
     let out = run(&app, &["info", "mathlib", "--registry", &reg_arg]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = stdout(&out);
@@ -1092,7 +1090,11 @@ fn registry_local_end_to_end() {
         &[("PIRBABA_SIGNING_KEY", "testkey")],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("added mathlib ^1.0.0"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("added mathlib ^1.0.0"),
+        "{}",
+        stdout(&out)
+    );
     assert!(app.join("vendor/mathlib/src/lib.prr").is_file());
     let lock = std::fs::read_to_string(app.join("pirbaba.lock")).unwrap();
     assert!(lock.contains("mathlib"), "{lock}");
@@ -1115,9 +1117,18 @@ fn registry_local_end_to_end() {
         ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("yanked mathlib 1.0.0"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("yanked mathlib 1.0.0"),
+        "{}",
+        stdout(&out)
+    );
     let out = run_env(&app, &["fetch"], &[("PIRBABA_SIGNING_KEY", "testkey")]);
-    assert_eq!(out.status.code(), Some(0), "locked yanked fetch: {}", stderr(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "locked yanked fetch: {}",
+        stderr(&out)
+    );
     let fresh = root.join("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
     std::fs::write(
@@ -1193,11 +1204,7 @@ fn registry_http_localhost_end_to_end() {
                 }
             }
             let request = String::from_utf8_lossy(&raw).to_string();
-            let path = request
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or("/")
-                .to_string();
+            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
             let body: Vec<u8> = match path.as_str() {
                 "/index/mathlib" => {
                     format!("1.0.0 0 {checksum} - math helpers\n").into_bytes()
@@ -1262,8 +1269,8 @@ fn registry_http_localhost_end_to_end() {
 #[test]
 fn registry_inspect_extract_prlib() {
     use pirbaba::registry::{
-        mangle_fn, pack_prlib, Checksum, PrlibSpec, PrlibSymbol, SymbolKind, Target,
-        PRLIB_ABI, PRLIB_RUNTIME, SHIPPED_COMPILER_VERSION,
+        mangle_fn, pack_prlib, Checksum, PrlibSpec, PrlibSymbol, SymbolKind, Target, PRLIB_ABI,
+        PRLIB_RUNTIME, SHIPPED_COMPILER_VERSION,
     };
     let dir = tmpdir("prlib-cli");
     let source_checksum = Checksum::of(b"foo source tree");

@@ -201,17 +201,13 @@ struct HttpTransport {
 }
 
 impl reg::Transport for HttpTransport {
-    fn execute(
-        &mut self,
-        request: &reg::HttpRequest,
-    ) -> reg::Result<reg::HttpResponse> {
-        let mut stream =
-            TcpStream::connect((self.host.as_str(), self.port)).map_err(|e| {
-                reg::RegistryError::Transport(format!(
-                    "cannot connect to registry {}:{}: {e}",
-                    self.host, self.port
-                ))
-            })?;
+    fn execute(&mut self, request: &reg::HttpRequest) -> reg::Result<reg::HttpResponse> {
+        let mut stream = TcpStream::connect((self.host.as_str(), self.port)).map_err(|e| {
+            reg::RegistryError::Transport(format!(
+                "cannot connect to registry {}:{}: {e}",
+                self.host, self.port
+            ))
+        })?;
         stream.write_all(&request.render_wire()).map_err(|e| {
             reg::RegistryError::Transport(format!("cannot send registry request: {e}"))
         })?;
@@ -219,9 +215,7 @@ impl reg::Transport for HttpTransport {
         let mut buf = [0u8; 16384];
         loop {
             let n = stream.read(&mut buf).map_err(|e| {
-                reg::RegistryError::Transport(format!(
-                    "cannot read registry response: {e}"
-                ))
+                reg::RegistryError::Transport(format!("cannot read registry response: {e}"))
             })?;
             if n == 0 {
                 break;
@@ -271,8 +265,8 @@ fn walk_publishable(root: &Path) -> R<Vec<(String, Vec<u8>)>> {
                 dir.display()
             ));
         }
-        let entries = std::fs::read_dir(dir)
-            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        let entries =
+            std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let mut names: Vec<(String, PathBuf, bool)> = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
@@ -304,8 +298,7 @@ fn walk_publishable(root: &Path) -> R<Vec<(String, Vec<u8>)>> {
             }
             if out.len() > 1024 {
                 return Err(
-                    "more than 1024 package files: recursive or stale vendor copy?"
-                        .to_string(),
+                    "more than 1024 package files: recursive or stale vendor copy?".to_string(),
                 );
             }
         }
@@ -432,8 +425,8 @@ fn owners_of(ctx: &Ctx, name: &str) -> R<Vec<String>> {
             None => Ok(Vec::new()),
         };
     }
-    let request = reg::plan_owners_get(&ctx.location, Some(&ctx.auth), name)
-        .map_err(|e| e.to_string())?;
+    let request =
+        reg::plan_owners_get(&ctx.location, Some(&ctx.auth), name).map_err(|e| e.to_string())?;
     let resp = http_execute(ctx, &request)?;
     if resp.status == 404 {
         return Ok(Vec::new());
@@ -479,9 +472,7 @@ fn local_meta(root: &Path, name: &str, version_raw: &str) -> reg::PackageMeta {
     meta
 }
 
-fn local_artifacts(
-    version_dir: &Path,
-) -> Vec<(reg::Target, Vec<u8>, Option<reg::Signature>)> {
+fn local_artifacts(version_dir: &Path) -> Vec<(reg::Target, Vec<u8>, Option<reg::Signature>)> {
     let mut out = Vec::new();
     for target in reg::Target::ALL {
         let path = version_dir.join(target.relpath());
@@ -538,8 +529,8 @@ fn package_data(ctx: &Ctx, name: &str, version_raw: &str) -> R<PackageData> {
         .map_err(|e| e.to_string())?;
     let resp = http_execute(ctx, &request)?;
     expect_ok(&resp, "files list fetch")?;
-    let list = reg::parse_files_list(&String::from_utf8_lossy(&resp.body))
-        .map_err(|e| e.to_string())?;
+    let list =
+        reg::parse_files_list(&String::from_utf8_lossy(&resp.body)).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     let mut artifacts = Vec::new();
     for rel in list {
@@ -665,12 +656,13 @@ fn cmd_info(ctx: &Ctx, name: &str) -> R<i32> {
         .as_ref()
         .and_then(|m| m.description.clone())
         .filter(|d| !d.is_empty())
-        .or_else(|| latest.map(|e| e.description.clone()).filter(|d| !d.is_empty()))
+        .or_else(|| {
+            latest
+                .map(|e| e.description.clone())
+                .filter(|d| !d.is_empty())
+        })
     {
-        println!(
-            "{} {desc}",
-            lang.msg("description:", "bornona:", "বর্ণনা:")
-        );
+        println!("{} {desc}", lang.msg("description:", "bornona:", "বর্ণনা:"));
     }
     if let Some(license) = meta.as_ref().and_then(|m| m.license.clone()) {
         println!("{} {license}", lang.msg("license:", "license:", "লাইসেন্স:"));
@@ -744,8 +736,8 @@ fn cmd_owners(ctx: &Ctx, req: &RegistryRequest, name: &str) -> R<i32> {
     )
     .map_err(|e| e.to_string())?;
     if ctx.local_root().is_some() {
-        let action = reg::plan_owners_local(&ctx.location, name, &next)
-            .map_err(|e| e.to_string())?;
+        let action =
+            reg::plan_owners_local(&ctx.location, name, &next).map_err(|e| e.to_string())?;
         execute_local_actions(&[action])?;
     } else {
         let request = reg::plan_owners_put(&ctx.location, Some(&ctx.auth), name, &next)
@@ -868,9 +860,7 @@ fn cmd_publish(ctx: &Ctx, req: &RegistryRequest) -> R<i32> {
         );
     }
     let (_text, manifest) = read_manifest()?;
-    let (name, version) = manifest
-        .validate_for_publish()
-        .map_err(|e| e.to_string())?;
+    let (name, version) = manifest.validate_for_publish().map_err(|e| e.to_string())?;
     let (name, version) = (name.to_string(), version.to_string());
     if !Path::new("src/lib.prr").is_file() {
         return Err("package has no src/lib.prr library entry".to_string());
@@ -878,8 +868,7 @@ fn cmd_publish(ctx: &Ctx, req: &RegistryRequest) -> R<i32> {
     let files = walk_publishable(Path::new("."))?;
     let checksum = reg::tree_checksum(&files).map_err(|e| e.to_string())?;
     let existing_owners = owners_of(ctx, &name)?;
-    reg::authorize_owner(&existing_owners, ctx.user.as_deref())
-        .map_err(|e| e.to_string())?;
+    reg::authorize_owner(&existing_owners, ctx.user.as_deref()).map_err(|e| e.to_string())?;
     let owners = if existing_owners.is_empty() {
         ctx.user.clone().into_iter().collect()
     } else {
@@ -1068,24 +1057,18 @@ fn write_tree(base: &Path, files: &[(String, Vec<u8>)]) -> R<()> {
     Ok(())
 }
 
-fn vendor_package(
-    name: &str,
-    files: &[(String, Vec<u8>)],
-    checksum: &reg::Checksum,
-) -> R<PathBuf> {
+fn vendor_package(name: &str, files: &[(String, Vec<u8>)], checksum: &reg::Checksum) -> R<PathBuf> {
     let base = Path::new("vendor").join(name);
     if base.exists() {
         std::fs::remove_dir_all(&base)
             .map_err(|e| format!("cannot replace {}: {e}", base.display()))?;
     }
-    std::fs::create_dir_all(&base)
-        .map_err(|e| format!("cannot create {}: {e}", base.display()))?;
+    std::fs::create_dir_all(&base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
     write_tree(&base, files)?;
     std::fs::write(base.join(".pirbaba-checksum"), format!("{checksum}\n"))
         .map_err(|e| format!("cannot write checksum stamp: {e}"))?;
     Ok(base)
 }
-
 
 /// Vendored copy that still matches its checksum stamp and
 /// the expected (lock/index) checksum: assembly's lenient
@@ -1180,12 +1163,9 @@ fn ensure(
             continue;
         }
         let path = dep.path.clone().unwrap_or_default();
-        let dep_manifest_text =
-            std::fs::read_to_string(Path::new(&path).join("pirbaba.toml")).map_err(|_| {
-                format!("path dependency not found: {} ({path})", dep.name)
-            })?;
-        let dep_manifest =
-            reg::Manifest::parse(&dep_manifest_text).map_err(|e| e.to_string())?;
+        let dep_manifest_text = std::fs::read_to_string(Path::new(&path).join("pirbaba.toml"))
+            .map_err(|_| format!("path dependency not found: {} ({path})", dep.name))?;
+        let dep_manifest = reg::Manifest::parse(&dep_manifest_text).map_err(|e| e.to_string())?;
         let version = dep_manifest
             .version
             .ok_or_else(|| format!("path dependency {} has no version", dep.name))?;
@@ -1312,8 +1292,7 @@ fn ensure(
                 .iter()
                 .find(|(rel, _)| rel == "pirbaba.toml")
                 .map(|(_, bytes)| {
-                    reg::Manifest::parse(&String::from_utf8_lossy(bytes))
-                        .map_err(|e| e.to_string())
+                    reg::Manifest::parse(&String::from_utf8_lossy(bytes)).map_err(|e| e.to_string())
                 })
                 .transpose()?
                 .ok_or_else(|| format!("dependency manifest missing: {name}"))?;
@@ -1388,10 +1367,16 @@ fn ensure(
         };
         let checksum = reg::tree_checksum(&data.files).map_err(|e| e.to_string())?;
         let expected = entry.checksum.or(data.meta.checksum).ok_or_else(|| {
-            format!("registry package has no checksum stamp: {name} {}", entry.version_raw)
+            format!(
+                "registry package has no checksum stamp: {name} {}",
+                entry.version_raw
+            )
         })?;
         if checksum != expected
-            || data.meta.checksum.is_some_and(|declared| declared != checksum)
+            || data
+                .meta
+                .checksum
+                .is_some_and(|declared| declared != checksum)
         {
             return Err(format!(
                 "checksum mismatch (tampered registry content?): {name} {}",
@@ -1413,14 +1398,8 @@ fn ensure(
                     "{}",
                     ctx.lang.msg(
                         &format!("note: unsigned package {name} {}", entry.version_raw),
-                        &format!(
-                            "note: shakkhor-chhara package {name} {}",
-                            entry.version_raw
-                        ),
-                        &format!(
-                            "নোট: স্বাক্ষর-ছাড়া প্যাকেজ {name} {}",
-                            entry.version_raw
-                        ),
+                        &format!("note: shakkhor-chhara package {name} {}", entry.version_raw),
+                        &format!("নোট: স্বাক্ষর-ছাড়া প্যাকেজ {name} {}", entry.version_raw),
                     )
                 );
             }
@@ -1477,9 +1456,8 @@ fn ensure(
                     reg::Selection::Prebuilt { prlib, .. } => {
                         let dest = base.join(target.relpath());
                         if let Some(parent) = dest.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| {
-                                format!("cannot create {}: {e}", parent.display())
-                            })?;
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
                         }
                         std::fs::write(&dest, bytes)
                             .map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
@@ -1543,8 +1521,7 @@ fn ensure(
                     names
                         .iter()
                         .filter_map(|n| {
-                            version_of(n, &selected, &path_packages)
-                                .map(|v| format!("{n} {v}"))
+                            version_of(n, &selected, &path_packages).map(|v| format!("{n} {v}"))
                         })
                         .collect()
                 })
@@ -1561,8 +1538,7 @@ fn ensure(
 }
 
 fn cmd_inspect(lang: Lang, file: &str) -> R<i32> {
-    let bytes =
-        std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
     let prlib = reg::parse_prlib(&bytes).map_err(|e| e.to_string())?;
     let meta = &prlib.meta;
     println!("name={}", meta.name);
@@ -1592,16 +1568,12 @@ fn cmd_inspect(lang: Lang, file: &str) -> R<i32> {
     let signature = std::fs::read_to_string(format!("{file}.signature"))
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "-".to_string());
-    println!(
-        "{}={signature}",
-        lang.msg("signature", "shakkhor", "স্বাক্ষর")
-    );
+    println!("{}={signature}", lang.msg("signature", "shakkhor", "স্বাক্ষর"));
     Ok(0)
 }
 
 fn cmd_extract(lang: Lang, file: &str, out: Option<&str>) -> R<i32> {
-    let bytes =
-        std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
     let prlib = reg::parse_prlib(&bytes).map_err(|e| e.to_string())?;
     let default_out = match prlib.meta.target {
         reg::Target::X86_64LinuxElf => "lib.o",
@@ -1611,8 +1583,7 @@ fn cmd_extract(lang: Lang, file: &str, out: Option<&str>) -> R<i32> {
         reg::Target::X86_64Macos => "lib.dylib",
     };
     let out = out.unwrap_or(default_out);
-    std::fs::write(out, prlib.obj())
-        .map_err(|e| format!("cannot write {out}: {e}"))?;
+    std::fs::write(out, prlib.obj()).map_err(|e| format!("cannot write {out}: {e}"))?;
     println!(
         "{}",
         lang.msg(
@@ -1647,77 +1618,74 @@ fn keygen_diagnostic(lang: Lang) -> i32 {
 
 pub fn dispatch_registry(req: &RegistryRequest) -> i32 {
     let lang = req.lang;
-    let result: R<i32> = (|| {
-        match req.command {
-            RegistryCommand::Inspect => {
-                let file = req
-                    .positionals
-                    .first()
-                    .ok_or_else(|| "inspect requires a .prlib file".to_string())?;
-                cmd_inspect(lang, file)
-            }
-            RegistryCommand::Extract => {
-                let file = req
-                    .positionals
-                    .first()
-                    .ok_or_else(|| "extract requires a .prlib file".to_string())?;
-                cmd_extract(lang, file, req.positionals.get(1).map(|s| s.as_str()))
-            }
-            RegistryCommand::Keygen => Ok(keygen_diagnostic(lang)),
-            command => {
-                let ctx = Ctx::from_request(req)?;
-                ctx.require_transport()?;
-                let positional = req.positionals.first().map(|s| s.as_str());
-                match command {
-                    RegistryCommand::Add => {
-                        let spec = positional
-                            .ok_or_else(|| "add requires a package name".to_string())?;
-                        cmd_add(&ctx, req, spec)
-                    }
-                    RegistryCommand::Fetch => {
-                        ensure(
-                            &ctx,
-                            false,
-                            req.prebuilt_policy.unwrap_or(CliPolicy::Auto),
-                            true,
-                            false,
-                        )?;
-                        Ok(0)
-                    }
-                    RegistryCommand::Update => {
-                        ensure(
-                            &ctx,
-                            true,
-                            req.prebuilt_policy.unwrap_or(CliPolicy::Auto),
-                            true,
-                            false,
-                        )?;
-                        Ok(0)
-                    }
-                    RegistryCommand::Publish => cmd_publish(&ctx, req),
-                    RegistryCommand::Yank | RegistryCommand::Unyank => {
-                        let spec = positional
-                            .ok_or_else(|| "yank requires name@version".to_string())?;
-                        cmd_yank(&ctx, spec, command == RegistryCommand::Yank)
-                    }
-                    RegistryCommand::Owners => {
-                        let name = positional
-                            .ok_or_else(|| "owners requires a package name".to_string())?;
-                        cmd_owners(&ctx, req, name)
-                    }
-                    RegistryCommand::Search => {
-                        let query = positional
-                            .ok_or_else(|| "search requires a query".to_string())?;
-                        cmd_search(&ctx, query)
-                    }
-                    RegistryCommand::Info => {
-                        let name = positional
-                            .ok_or_else(|| "info requires a package name".to_string())?;
-                        cmd_info(&ctx, name)
-                    }
-                    RegistryCommand::Inspect
-                    | RegistryCommand::Extract
-                    | RegistryCommand::Keygen => unreachable!("handled above"),
+    let result: R<i32> = (|| match req.command {
+        RegistryCommand::Inspect => {
+            let file = req
+                .positionals
+                .first()
+                .ok_or_else(|| "inspect requires a .prlib file".to_string())?;
+            cmd_inspect(lang, file)
+        }
+        RegistryCommand::Extract => {
+            let file = req
+                .positionals
+                .first()
+                .ok_or_else(|| "extract requires a .prlib file".to_string())?;
+            cmd_extract(lang, file, req.positionals.get(1).map(|s| s.as_str()))
+        }
+        RegistryCommand::Keygen => Ok(keygen_diagnostic(lang)),
+        command => {
+            let ctx = Ctx::from_request(req)?;
+            ctx.require_transport()?;
+            let positional = req.positionals.first().map(|s| s.as_str());
+            match command {
+                RegistryCommand::Add => {
+                    let spec =
+                        positional.ok_or_else(|| "add requires a package name".to_string())?;
+                    cmd_add(&ctx, req, spec)
+                }
+                RegistryCommand::Fetch => {
+                    ensure(
+                        &ctx,
+                        false,
+                        req.prebuilt_policy.unwrap_or(CliPolicy::Auto),
+                        true,
+                        false,
+                    )?;
+                    Ok(0)
+                }
+                RegistryCommand::Update => {
+                    ensure(
+                        &ctx,
+                        true,
+                        req.prebuilt_policy.unwrap_or(CliPolicy::Auto),
+                        true,
+                        false,
+                    )?;
+                    Ok(0)
+                }
+                RegistryCommand::Publish => cmd_publish(&ctx, req),
+                RegistryCommand::Yank | RegistryCommand::Unyank => {
+                    let spec =
+                        positional.ok_or_else(|| "yank requires name@version".to_string())?;
+                    cmd_yank(&ctx, spec, command == RegistryCommand::Yank)
+                }
+                RegistryCommand::Owners => {
+                    let name =
+                        positional.ok_or_else(|| "owners requires a package name".to_string())?;
+                    cmd_owners(&ctx, req, name)
+                }
+                RegistryCommand::Search => {
+                    let query = positional.ok_or_else(|| "search requires a query".to_string())?;
+                    cmd_search(&ctx, query)
+                }
+                RegistryCommand::Info => {
+                    let name =
+                        positional.ok_or_else(|| "info requires a package name".to_string())?;
+                    cmd_info(&ctx, name)
+                }
+                RegistryCommand::Inspect | RegistryCommand::Extract | RegistryCommand::Keygen => {
+                    unreachable!("handled above")
                 }
             }
         }
