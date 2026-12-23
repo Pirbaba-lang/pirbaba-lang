@@ -442,7 +442,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
   store64(fe, 48, 0 - 1);
   store64(g, 313, 0);
   store64(load64(g, 501), 910000, 0);
-  if isasync == 1 { if peek(g) == 60 { die_kind(g, 12); } }
+  if isasync == 1 { if peek(g) == 60 { die_kind(g, 32); } }
   if peek(g) == 60 {
     expect_c(g, 60);
     let mut ltgo: i64 = 1;
@@ -490,7 +490,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
       // pointed at the expanded decl line; the definition's
       // parse_fn rejects with kind 28 at the real parameter.
       if isasync == 1 {
-        if ptype > 2 { if ptype != 30 { die_kind(g, 12); } }
+        if ptype > 2 { if ptype != 30 { die_kind(g, 32); } }
       }
       words = words + 1;
       if ptype == 8 { words = words + 1; }
@@ -509,7 +509,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
     expect_c(g, 41);
   }
   if n > 12 { die_kind(g, 20); }
-  if isasync == 1 { if n > 3 { die_kind(g, 12); } }
+  if isasync == 1 { if n > 6 { die_kind(g, 32); } }
   store64(fe, 4, n);
   let mut rtype: i64 = 1;
   let mut raux: i64 = 0;
@@ -546,7 +546,7 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
   }
   lang_parse_where(g, 0 - 1);
   if isasync == 1 {
-    if rtype != 1 { if rtype != 2 { if rtype != 30 { die_kind(g, 12); } } }
+    if rtype != 1 { if rtype != 2 { if rtype != 30 { die_kind(g, 32); } } }
   }
   let mut risref: i64 = 0;
   if rtype == 4 { risref = 1; }

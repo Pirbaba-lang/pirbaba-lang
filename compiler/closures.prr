@@ -2572,7 +2572,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     store64(g, 0, off + ln);
     expect_c(g, 60);
     let at: i64 = parse_type(g);
-    if at != 1 { if at != 2 { if at != 30 { die_kind(g, 12); } } }
+    if at != 1 { if at != 2 { if at != 30 { die_kind(g, 31); } } }
     expect_c(g, 62);
     store64(g, 122, cl_fut_aux(g, 26, at));
     return 26;
@@ -2581,7 +2581,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     store64(g, 0, off + ln);
     expect_c(g, 60);
     let at: i64 = parse_type(g);
-    if at != 1 { if at != 2 { if at != 30 { die_kind(g, 12); } } }
+    if at != 1 { if at != 2 { if at != 30 { die_kind(g, 31); } } }
     expect_c(g, 62);
     store64(g, 122, cl_fut_aux(g, 27, at));
     return 27;

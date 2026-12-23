@@ -3165,8 +3165,8 @@ unsafe fn parse_fn(g: i64) -> i64 {
     if isasync == 0 { isasync = accept_kw(g, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")); }
     if accept_kw(g, str_ptr("fn"), str_ptr("kaj"), str_ptr("কাজ")) == 0 { die(g); }
     if isasync == 1 {
-      if isinline == 1 { die_kind(g, 12); }
-      if isunsafe == 1 { die_kind(g, 12); }
+      if isinline == 1 { die_kind(g, 32); }
+      if isunsafe == 1 { die_kind(g, 32); }
       if load64(g, 437) != 0 { die_kind(g, 12); }
       store64(g, 468, 1);
     }
@@ -3694,7 +3694,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
         }
       }
       if isasync == 1 {
-        if ptype != 1 { if ptype != 2 { if ptype != 30 { die_kind(g, 12); } } }
+        if ptype != 1 { if ptype != 2 { if ptype != 30 { die_kind(g, 32); } } }
       }
       words = words + 1;
       if ptype == 8 { words = words + 1; }
@@ -3702,7 +3702,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
       if ptype == 22 { words = words + 1; }
       if cl_is_newfat(ptype) == 1 { words = words + 1; }
       if words > 12 { store64(g, 0, poff); die_kind(g, 20); }
-      if isasync == 1 { if words > 6 { store64(g, 0, poff); die_kind(g, 12); } }
+      if isasync == 1 { if words > 6 { store64(g, 0, poff); die_kind(g, 32); } }
       let mut slot: i64 = 0;
       if ptype == 6 {
         if lang_cat(g, 6, paux) > 0 { slot = add_composite_var(g, poff, pln, ptype, paux, m); }
@@ -3854,7 +3854,7 @@ unsafe fn parse_fn(g: i64) -> i64 {
     }
   }
   if isasync == 1 {
-    if rtype != 1 { if rtype != 2 { if rtype != 30 { die_kind(g, 12); } } }
+    if rtype != 1 { if rtype != 2 { if rtype != 30 { die_kind(g, 32); } } }
   }
   // main: -> i64, or -> Option<i64> (Some v = exit v,
   // None = exit 101), or -> Result<i64, E> (Ok v = exit v,

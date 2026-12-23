@@ -182,6 +182,18 @@ die_overload:
     lea m_ovl_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_ovl_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_ovl_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_tk1:
+    lea m_tk1_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_tk1_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_tk1_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_tk3:
+    lea m_tk3_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_tk3_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_tk3_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_tk6:
+    lea m_tk6_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_tk6_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_tk6_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_type:
     lea m_typ_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_typ_bn(%rip),%rax; mov %rax,err_bn(%rip)
