@@ -16,9 +16,9 @@
 //! per the LSP default; lexer columns are character based, so
 //! conversion happens at this boundary (Bangla text included).
 //!
-//! Not yet wired into the CLI: `main.rs` is outside this seat, so
-//! `pirbaba lsp` still needs a one-line dispatch to
-//! [`run_stdio`]. See `rust/docs/LSP.md`.
+//! Wired into the CLI: `pirbaba lsp` (and its Banglish/Bangla
+//! spellings) dispatches here through `crate::cli_hooks`.
+//! See `rust/docs/LSP.md`.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};

@@ -11,7 +11,13 @@ codes, same trilingual command spellings.
 It performs **no I/O**. That split is deliberate: everything that can
 be decided from bytes alone is real and tested here; everything that
 touches a disk, a socket, DNS or TLS is modelled as data for the
-caller (the future CLI seat) to execute.
+caller to execute. The caller now exists: `rust/src/registry_cli.rs`
+(wired through `cli_hooks`) executes local-directory and plain-HTTP
+(localhost/dotted-IPv4) registries end to end — publish, add, fetch,
+update, yank/unyank, owners, search, info, inspect, extract, and the
+automatic resolve → verify → vendor → lock ensure before
+build/run/test/check. HTTPS transport, Ed25519 signing/keygen and
+`publish --prebuilt` remain honest diagnostics there (see below).
 
 ## What is real
 
@@ -83,14 +89,18 @@ caller (the future CLI seat) to execute.
 
 ## What is modelled, not implemented
 
-- **Transport**: no sockets, DNS or TLS here. `Transport` is a trait
-  the caller implements; a production implementation must do HTTPS
-  with certificate + hostname verification always on, no redirects,
-  and must never put the token in a URL/argv/log. Plain HTTP is
-  localhost/dotted-IPv4 only, matching the shipped client.
-- **Filesystem execution**: local plans and vendor/fetch staging
-  (`.pirbaba-http-cache/`, checksum stamps, re-vendoring) are the
-  caller's job. This core decides; it does not write.
+- **Transport**: no sockets, DNS or TLS in this core. The CLI layer
+  implements `Transport` over `TcpStream` for plain HTTP
+  (localhost/dotted-IPv4 only, matching the shipped client; chunked
+  responses are rejected, `Content-Length` required). **HTTPS is not
+  wired in the Rust compiler**: the crate is zero-dependency and has
+  no TLS stack, and certificate + hostname verification must not be
+  faked, so an `https://` registry (including the hosted one) is an
+  honest diagnostic there until a TLS stack lands. The token is
+  never put in a URL/argv/log, and plain-HTTP token use warns.
+- **Filesystem execution**: local plans, vendor/fetch staging,
+  checksum stamps and re-vendoring are executed by the CLI layer.
+  This core decides; it does not write.
 - **Hosted registry writes**: the hosted base
   `https://pirbaba-lang.github.io/pirbaba-registry` is static hosting.
   Reads are HTTPS GETs under that prefix and work through the model
@@ -98,13 +108,20 @@ caller (the future CLI seat) to execute.
   the endpoints, or a git push to the hosting repository. The request
   plans are correct for a server; they do not make static hosting
   writable.
-- **CLI wiring**: `add/fetch/publish/update/yank/unyank/owners/
-  search/info/inspect/extract/keygen` dispatch, help text, env/flag
-  plumbing and diagnostics are not in this seat. Location precedence
-  (flag > manifest > `PIRBABA_REGISTRY` > `.pirbaba-registry`) is
-  provided as a pure function; reading the environment is the
-  caller's.
+- **CLI wiring**: done in `registry_cli.rs` for local and plain-HTTP
+  registries, including env/flag plumbing (`PIRBABA_REGISTRY`,
+  `PIRBABA_SIGNING_KEY`, `PIRBABA_ED25519_PUBKEY`,
+  `PIRBABA_REGISTRY_TOKEN`, `PIRBABA_REGISTRY_USER`) and location
+  precedence (flag > manifest > env > `.pirbaba-registry`). Builds
+  compile the vendored source: `.prlib` artifacts are verified,
+  selected under `--prebuilt=<policy>`, copied into `vendor/` and
+  pinned in the lock, but native prebuilt linking is not wired.
 - **Ed25519 signing / keygen**: verify only, by design (above).
+  `keygen` and `--sign-seed`/`PIRBABA_ED25519_SEED` publishing are
+  honest diagnostics in the CLI, refused before any side effect;
+  HMAC-SHA256 signing is wired. `publish --prebuilt` and the
+  `name@version` prebuilt consumer build likewise refuse honestly:
+  the native IFACE/OBJ partitioner is not in this compiler yet.
 
 ## Deliberate divergences from the shipped compiler
 

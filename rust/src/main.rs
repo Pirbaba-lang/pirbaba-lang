@@ -5,8 +5,9 @@
 //! tooling.prr, miri.prr and completions.prr. Commands are
 //! build, run, test, check, fmt, lint, doc, header, miri and
 //! completions. Registry commands, lsp and the target flags
-//! dispatch through `pirbaba::cli_hooks` (other seats modules;
-//! honest diagnostic while absent). Also obj, borrow-cert and
+//! dispatch through `pirbaba::cli_hooks`, wired to the
+//! registry/lsp/targets cores (honest diagnostics remain for
+//! the pieces named in `cli_hooks.rs`). Also obj, borrow-cert and
 //! prebuilt flags, the section-aware pirbaba.toml manifest,
 //! the bare file form, plus Rust-only run-ir, ast, ir, ssa,
 //! compare, cert-verify, fuzz and parse-fuzz.
@@ -2879,7 +2880,7 @@ fn miri_cmd(args: &[String], lang: Lang) -> i32 {
     0
 }
 
-// ---- registry + lsp dispatch (other seats' modules)
+// ---- registry + lsp dispatch (cli_hooks)
 
 fn registry_command(word: &str) -> Option<(RegistryCommand, Lang)> {
     use RegistryCommand as R;

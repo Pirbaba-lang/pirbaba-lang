@@ -467,6 +467,55 @@ impl<'a> Checker<'a> {
             "type alias",
             prog.aliases.iter().map(|(n, _)| n.as_str()),
         );
+        self.check_std_collisions();
+    }
+
+    /// `use std;` + a user function whose name is a std
+    /// definition: in the assembly compiler `use std` splices
+    /// `std/*.prr` (e.g. `eprint_i64` from `std/io.prr`), so the
+    /// two definitions collide and it reports a generic syntax
+    /// error. The Rust compiler models std instead of splicing
+    /// it, so without this check the user definition silently
+    /// shadowed the std one. Name the collision instead.
+    /// Shadowable builtins (`arg`/`argc`/`load64`/..., see
+    /// `stdmodel::is_shadowable_builtin`) stay shadowable, a
+    /// definition without `use std` stays legal, and std's own
+    /// spliced definitions (`use io;` beside `use std;`) are
+    /// exempt — a user redefinition beside those is already a
+    /// duplicate-function error above.
+    fn check_std_collisions(&mut self) {
+        let prog = self.prog;
+        let uses_std = prog
+            .uses
+            .iter()
+            .any(|u| u.path.first().map(|p| p.as_str()) == Some("std"));
+        if !uses_std {
+            return;
+        }
+        for f in prog.fns.iter().filter(|f| f.body.is_some()) {
+            let Some(std_fn) = crate::stdmodel::lookup_std(&f.name) else {
+                continue;
+            };
+            if crate::stdmodel::is_shadowable_builtin(std_fn.name) {
+                continue;
+            }
+            if prog.spliced_std_fns.iter().any(|n| n == &f.name) {
+                continue;
+            }
+            let origin = crate::stdmodel::std_origin_module(std_fn.name)
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
+            self.errors.push(Diag::new(
+                f.line,
+                1,
+                format!(
+                    "std-collision: function `{}` collides with the std function \
+                     `{}`{origin} brought in by `use std`; rename your function \
+                     or drop `use std`",
+                    f.name, std_fn.name
+                ),
+            ));
+        }
     }
 
     /// Resolve a declared type, stripping namespace-alias prefixes
@@ -2340,6 +2389,64 @@ mod tests {
         assert!(!errors("use std; fn main() -> i64 { return vec_len(); }").is_empty());
         // Undocumented inventions are not accepted as std.
         assert!(!errors("use std; fn main() -> i64 { return vec_sort(0); }").is_empty());
+    }
+
+    #[test]
+    fn std_collision_named_and_builtins_shadowable() {
+        // The reported case: user `eprint_i64` under `use std`
+        // collides with std/io.prr. Named diagnostic, not the
+        // assembly compiler's generic syntax error and not a
+        // silent shadow.
+        let errs = errors(
+            "use std;\nfn eprint_i64(x: i64) -> i64 { return x + 1; }\n\
+             fn main() -> i64 { return eprint_i64(41); }",
+        );
+        assert!(
+            errs.iter().any(|e| e.msg.contains("std-collision")
+                && e.msg.contains("`eprint_i64`")
+                && e.msg.contains("std/io.prr")),
+            "{errs:?}"
+        );
+        // Banglish and Bangla spellings of the same std function
+        // collide the same way (1:1:1).
+        for src in [
+            "byabohar std;\nkaj bhul_songkhya_chhapao(x: songkhya) -> songkhya { ferot x; }\n\
+             kaj mul() -> songkhya { ferot 42; }",
+            "ব্যবহার std;\nকাজ ভুল_সংখ্যা_ছাপাও(x: সংখ্যা) -> সংখ্যা { ফেরত x; }\n\
+             কাজ মূল() -> সংখ্যা { ফেরত 42; }",
+            "use std::io;\nfn print_i64(x: i64) -> i64 { return x; }\n\
+             fn main() -> i64 { return 42; }",
+        ] {
+            let errs = errors(src);
+            assert!(
+                errs.iter().any(|e| e.msg.contains("std-collision")),
+                "{src}: {errs:?}"
+            );
+        }
+        // Without `use std` the same definition is legal and wins.
+        assert!(errors(
+            "fn eprint_i64(x: i64) -> i64 { return x + 1; }\n\
+             fn main() -> i64 { return eprint_i64(41); }"
+        )
+        .is_empty());
+        // Shadowable builtins stay shadowable under `use std`:
+        // arg/argc (and load64) are compiler builtins, not
+        // spliced std definitions.
+        assert!(errors(
+            "use std;\nfn arg(x: i64) -> i64 { return x + 1; }\n\
+             fn argc(x: i64) -> i64 { return x + 1; }\n\
+             fn main() -> i64 { return arg(41) + argc(0) - 1; }"
+        )
+        .is_empty());
+        let banglish = errors(
+            "byabohar std;\nkaj jukti(x: songkhya) -> songkhya { ferot x + 1; }\n\
+             kaj jukti_gona(x: songkhya) -> songkhya { ferot x + 1; }\n\
+             kaj mul() -> songkhya { ferot jukti(41); }",
+        );
+        assert!(
+            !banglish.iter().any(|e| e.msg.contains("std-collision")),
+            "{banglish:?}"
+        );
     }
 
     #[test]

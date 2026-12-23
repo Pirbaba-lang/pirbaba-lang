@@ -77,7 +77,13 @@ pub fn load_file(entry: &Path) -> Result<Program, Vec<Diag>> {
     if let Ok(canon) = std::fs::canonicalize(entry) {
         loader.visited.push(canon);
     }
-    loader.splice_source(&src, base_dir.as_deref(), &entry.display().to_string(), 0);
+    loader.splice_source(
+        &src,
+        base_dir.as_deref(),
+        &entry.display().to_string(),
+        0,
+        false,
+    );
     loader.finish()
 }
 
@@ -85,7 +91,7 @@ pub fn load_file(entry: &Path) -> Result<Program, Vec<Diag>> {
 /// imports cannot be resolved and are diagnosed (use `load_file`).
 pub fn load_source(src: &str, base_dir: Option<&Path>) -> Result<Program, Vec<Diag>> {
     let mut loader = Loader::new();
-    loader.splice_source(src, base_dir, "<source>", 0);
+    loader.splice_source(src, base_dir, "<source>", 0, false);
     loader.finish()
 }
 
@@ -132,7 +138,14 @@ impl Loader {
         }
     }
 
-    fn splice_source(&mut self, src: &str, dir: Option<&Path>, origin: &str, depth: usize) {
+    fn splice_source(
+        &mut self,
+        src: &str,
+        dir: Option<&Path>,
+        origin: &str,
+        depth: usize,
+        from_std: bool,
+    ) {
         let parsed = match crate::parser::parse_source_in_splice(src) {
             Ok(p) => p,
             Err(mut d) => {
@@ -141,12 +154,26 @@ impl Loader {
                 return;
             }
         };
-        self.splice_program(parsed, dir, depth);
+        self.splice_program(parsed, dir, depth, from_std);
     }
 
-    fn splice_program(&mut self, parsed: Program, dir: Option<&Path>, depth: usize) {
+    fn splice_program(
+        &mut self,
+        parsed: Program,
+        dir: Option<&Path>,
+        depth: usize,
+        from_std: bool,
+    ) {
         for use_decl in &parsed.uses {
             self.splice_use(use_decl, dir, depth);
+        }
+        if from_std {
+            // Remember which definitions are std's own, so the
+            // checker's `use std` collision diagnostic does not
+            // fire on them (see `Program::spliced_std_fns`).
+            self.prog
+                .spliced_std_fns
+                .extend(parsed.fns.iter().map(|f| f.name.clone()));
         }
         self.prog.fns.extend(parsed.fns);
         self.prog.structs.extend(parsed.structs);
@@ -158,6 +185,7 @@ impl Loader {
         self.prog.uses.extend(parsed.uses);
         self.prog.macros.extend(parsed.macros);
         self.prog.namespace_aliases.extend(parsed.namespace_aliases);
+        self.prog.spliced_std_fns.extend(parsed.spliced_std_fns);
     }
 
     fn splice_use(&mut self, use_decl: &UseDecl, dir: Option<&Path>, depth: usize) {
@@ -370,7 +398,18 @@ impl Loader {
             return;
         }
         let dir = file.parent().map(|p| p.to_path_buf());
-        self.splice_source(&src, dir.as_deref(), &file.display().to_string(), depth + 1);
+        // A file directly inside a `std/` tree that carries the
+        // `std.prr` marker is a product std module (`use io;`).
+        let from_std = dir.as_deref().is_some_and(|d| {
+            d.file_name().map(|n| n == "std").unwrap_or(false) && d.join("std.prr").is_file()
+        });
+        self.splice_source(
+            &src,
+            dir.as_deref(),
+            &file.display().to_string(),
+            depth + 1,
+            from_std,
+        );
     }
 }
 

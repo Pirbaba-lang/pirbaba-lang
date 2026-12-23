@@ -149,6 +149,13 @@ pub struct Program {
     /// (alias, module name). Spliced items keep their global names;
     /// `h::name` resolves to the global `name`, a bare `h` is an error.
     pub namespace_aliases: Vec<(String, String)>,
+    /// Function names that arrived by splicing a file from the
+    /// product std tree (`use io;` -> `std/io.prr`), as opposed to
+    /// being written in user code. The checker's std-collision
+    /// diagnostic (`use std;` + a user `fn eprint_i64`) must not
+    /// fire on the std definitions themselves when both spellings
+    /// of importing std are combined.
+    pub spliced_std_fns: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
