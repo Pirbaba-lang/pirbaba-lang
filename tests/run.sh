@@ -385,6 +385,16 @@ grep -q '^BN: ' "$TMP/huge.err" || lc_huge_ok=0
 grep -q '^Banglish: ' "$TMP/huge.err" || lc_huge_ok=0
 if [ "$lc_huge_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC25 huge-fn cap named seed=240 stage1=1000"
 else fail=$((fail+1)); echo "FAIL LC25 huge-fn diagnostic"; cat "$TMP/huge.err"; fi
+# LC27: 4-param fn value names the 3-parameter cap in both compilers.
+lc_fncap_ok=1
+for comp in pirbabac pirbabac1; do
+  set +e; "$TMP/$comp" tests/reject/fn_value_arity_en.prr "$TMP/fncap.s" 2>"$TMP/fncap.err"; rc=$?; set -e
+  [ "$rc" = 1 ] || lc_fncap_ok=0
+  grep -q "at most 3 parameters" "$TMP/fncap.err" || lc_fncap_ok=0
+  grep -q "^BN: " "$TMP/fncap.err" || lc_fncap_ok=0
+done
+if [ "$lc_fncap_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC27 fn-value arity cap named both compilers"
+else fail=$((fail+1)); echo "FAIL LC27 fn-value arity diagnostic"; cat "$TMP/fncap.err"; fi
 
 # ---- Windows PE/COFF + macOS Mach-O (subset, header-verified) ----
 for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do

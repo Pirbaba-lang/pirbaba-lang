@@ -4,6 +4,8 @@
 #include <stdbool.h>
 struct pirbaba_str { const char *ptr; int64_t len; };
 int64_t c_add(int64_t a, int64_t b) { return a + b; }
+/* LC26: call a Pirbaba-supplied address as a C function pointer. */
+int64_t c_apply2(int64_t (*f)(int64_t, int64_t), int64_t a, int64_t b) { return f(a, b); }
 int64_t c_strlen(const unsigned char *s) { int64_t n = 0; while (s[n]) n++; return n; }
 int64_t c_str_len(struct pirbaba_str s) { return s.len; }
 double c_fadd(double x, double y) { return x + y; }

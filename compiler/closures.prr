@@ -1080,7 +1080,7 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
       let paux: i64 = load64(g, 122);
       if cl_sig_kind_ok(g, pt) == 0 { die_kind(g, 12); }
       if cl_type_put2(g, pt, paux, 0, 0) == 0 { die_kind(g, 12); }
-      if n >= 3 { die_kind(g, 12); }
+      if n >= 3 { die_kind(g, 31); }
       store64(load64(g, 475), 4000 + n * 4, off);
       store64(load64(g, 475), 4000 + n * 4 + 1, ln);
       store64(load64(g, 475), 4000 + n * 4 + 2, pt);
@@ -1559,7 +1559,7 @@ unsafe fn cl_parse_fn_value(g: i64, off: i64, ln: i64, fidx: i64) -> i64 {
   if load64(fe, 46) == 1 { die_kind(g, 12); }
   if load64(fe, 32) == 1 { die_kind(g, 6); }
   let n: i64 = load64(fe, 4);
-  if n > 3 { die_kind(g, 12); }
+  if n > 3 { die_kind(g, 31); }
   let mut k: i64 = 0;
   while k < n {
     let pt: i64 = fn_pget(g, fe, k, 2);
@@ -2555,7 +2555,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
         if fnn == 1 { fp1 = pt; fp1a = load64(g, 122); }
         if fnn == 2 { fp2 = pt; fp2a = load64(g, 122); }
         fnn = fnn + 1;
-        if fnn > 3 { die_kind(g, 12); }
+        if fnn > 3 { die_kind(g, 31); }
         if accept_c(g, 44) == 1 { fgo = 1; }
       }
       expect_c(g, 41);

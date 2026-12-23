@@ -810,6 +810,18 @@ opt-in `use syscall;` std module (`SYS_getpid`,
 `SYS_membarrier`, `SYS_io_uring_setup`/`enter`/`register`,
 `SYS_perf_event_open`, plus Banglish/Bangla spellings), whose
 constants are cfg-gated per arch and absent on other targets.
+**Address of an extern import (LC26):** `fn_addr(name)` /
+`kaj_thikana(name)` / `কাজের_ঠিকানা(name)` also accepts an
+`extern "C"` import: the result is the address of the generated
+SysV trampoline for that import, which C can call directly as a
+function pointer of the declared signature (e.g. pass
+`fn_addr(alphasort)` as a `scandir` comparator; no Pirbaba shim
+needed). It is not the raw PLT/import slot, so pointer equality
+with the C symbol address is not guaranteed. **Fn-value arity
+(LC27):** fn values, closure literals and named fns used as
+values take at most 3 parameters; a 4th parameter is a named
+trilingual diagnostic (bundle extra arguments in a struct, or
+pass a raw `fn_addr` + `call_ptr4/5/6`).
 **Index semantics (R25, read this before touching raw memory):**
 `load64(base, i)` / `poro64` / `পড়ো৬৪` and `store64(base, i, v)` /
 `lekho64` / `লেখো৬৪` take a **word index**, not a byte offset:

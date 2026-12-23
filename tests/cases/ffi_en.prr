@@ -14,6 +14,7 @@ extern "C" {
   fn c_fsum7(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64) -> f64;
   fn c_mix7(a: i64, b: f64, c: i64, d: f64, e: i64, f: i64, g: i64) -> i64;
   fn c_pixels(x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, p: *mut i64) -> i64;
+  fn c_apply2(f: i64, a: i64, b: i64) -> i64;
 }
 pub extern "C" fn pir_add(a: i64, b: i64) -> i64 { return a + b; }
 pub extern "C" fn pir_fadd(x: f64, y: f64) -> f64 { return x + y; }
@@ -36,6 +37,7 @@ fn main() -> i64 {
     if c_mix7(1, 2.5, 3, 4.5, 5, 6, 20) != 42 { return 13; }
     let mut buf: i64 = 0;
     if c_pixels(1, 2, 3, 4, 16, 16, cast::<*mut i64>(ref_addr(&mut buf))) != 42 { return 14; }
+    if c_apply2(fn_addr(c_add), 20, 22) != 42 { return 15; }
   }
   return 42;
 }
