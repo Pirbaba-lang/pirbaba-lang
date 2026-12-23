@@ -217,7 +217,12 @@ fn cl54_bool_string_method_names_trilingual() {
         let name = format!("cl54_{n}.prr");
         std::fs::write(dir.join(&name), src).unwrap();
         let out = run(&dir, &["run", &name]);
-        assert_eq!(out.status.code(), Some(42), "{name} stderr: {}", stderr(&out));
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "{name} stderr: {}",
+            stderr(&out)
+        );
     }
     std::fs::write(
         dir.join("free.prr"),
