@@ -356,8 +356,10 @@ impl Loader {
     ) -> Option<(PathBuf, Option<String>)> {
         let dir = dir?;
         let rel: PathBuf = segments.iter().collect();
-        let mut roots: Vec<(PathBuf, Option<String>)> =
-            vec![(dir.to_path_buf(), None), (dir.join("std"), Some("std".into()))];
+        let mut roots: Vec<(PathBuf, Option<String>)> = vec![
+            (dir.to_path_buf(), None),
+            (dir.join("std"), Some("std".into())),
+        ];
         if let Some(root) = std_root(Some(dir)) {
             roots.push((root, Some("std".into())));
         }

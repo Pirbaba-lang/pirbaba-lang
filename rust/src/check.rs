@@ -956,9 +956,7 @@ impl<'a> Checker<'a> {
                 if *file != sd.origin_file {
                     self.err(
                         line,
-                        format!(
-                            "private field `{field}`: only the defining file may access it"
-                        ),
+                        format!("private field `{field}`: only the defining file may access it"),
                     );
                 }
             }
@@ -1506,8 +1504,7 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(n) = named {
                     if let Some(sd) = self.prog.structs.iter().find(|s| s.name == n).cloned() {
-                        if let Some((_, ft, vis)) = sd.fields.iter().find(|(f, _, _)| f == field)
-                        {
+                        if let Some((_, ft, vis)) = sd.fields.iter().find(|(f, _, _)| f == field) {
                             let (ft, vis) = (ft.clone(), *vis);
                             self.check_field_vis(&sd, field, vis, 0);
                             return self.resolve_ty(&ft);
