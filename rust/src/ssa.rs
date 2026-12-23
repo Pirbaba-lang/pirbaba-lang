@@ -10,7 +10,8 @@
 //! Cytron phi placement), runs its own optimization passes
 //! (constant folding/propagation, algebraic simplification,
 //! global value numbering, dead-code elimination, branch
-//! folding, single-block inlining, tail calls, strength
+//! folding, tree-recursion to sliding-window loops,
+//! single-block inlining, tail calls, strength
 //! reduction of multiply/divide/modulo by constants), allocates
 //! registers with a linear-scan allocator, and emits x86-64
 //! AT&T assembly. The GNU assembler (`as`) and linker (`ld`)
@@ -5345,6 +5346,539 @@ fn if_convert(f: &mut SFunction) -> bool {
         changed_any = true;
     }
     changed_any
+}
+
+/// Resolve an operand through copies and single-edge phis.
+fn resolve_copy_phi(
+    f: &SFunction,
+    defs: &HashMap<ValId, (BlockId, usize)>,
+    mut op: SOp,
+) -> Option<SOp> {
+    for _ in 0..16 {
+        let SOp::Val(v) = op else {
+            return Some(op);
+        };
+        let Some(&(bid, pos)) = defs.get(&v) else {
+            return Some(op);
+        };
+        match &f.block(bid).instrs[pos].kind {
+            SKind::Copy(a) => op = *a,
+            SKind::Phi(edges) if edges.len() == 1 => op = edges[0].1,
+            _ => return Some(op),
+        }
+    }
+    None
+}
+
+/// Map an operand of a recursive expression into the window
+/// loop: constants stay, the parameter becomes the loop index
+/// `k`, call results and earlier expression values come from
+/// `subst`. Anything else (a value defined outside the
+/// recursive block) rejects the transform.
+fn recurrence_operand(
+    f: &SFunction,
+    defs: &HashMap<ValId, (BlockId, usize)>,
+    op: SOp,
+    param: ValId,
+    k_phi: ValId,
+    subst: &HashMap<ValId, SOp>,
+) -> Option<SOp> {
+    match resolve_copy_phi(f, defs, op)? {
+        SOp::Const(c) => Some(SOp::Const(c)),
+        SOp::Val(v) if v == param => Some(SOp::Val(k_phi)),
+        SOp::Val(v) => subst.get(&v).copied(),
+    }
+}
+
+/// Tree-recursion to sliding-window (accumulator) transform.
+///
+/// A one-parameter function of the shape
+///
+/// ```text
+/// fn f(n) {
+///   if n < T { return base; } // base: n itself or a constant
+///   return E(f(n - s1), ..., f(n - sm), n);
+/// }
+/// ```
+///
+/// where `E` is a pure arithmetic expression (the recursive
+/// block's instructions), every step `si` is in `1..=8`, and
+/// at least one step is exactly 1, is rewritten to a bottom-up
+/// loop carrying the window `f(k-d) ..= f(k-1)` (`d` = largest
+/// step) in phis, evaluating the same expression `E` once per
+/// `k = T ..= n` with call results replaced by window values
+/// and `n` replaced by `k`. Exponential tree recursion (fib:
+/// `f(n-1) + f(n-2)`) becomes a linear loop; single-call
+/// recurrences (`n * fact(n-1)`) become loops too. This is a
+/// general recurrence transform, not a fib pattern: steps,
+/// threshold, base, coefficients and the combining expression
+/// are all read from the function.
+///
+/// Soundness, including checked-overflow traps: the step-1
+/// call makes the original recursion visit every node
+/// `k = T ..= n` (descending `n, n-1, ...`), and the loop
+/// evaluates exactly the same pure expression at exactly those
+/// nodes, in increasing order, on the same operand values
+/// (induction on `k`; the initial window is the trap-free
+/// base at `T-d ..= T-1`). If the loop traps, let `k` be the
+/// first trapping node: smaller nodes are trap-free, and the
+/// original evaluation either traps in an earlier
+/// subexpression on the way down the step-1 chain or reaches
+/// node `k` and traps in the same instruction. Conversely an
+/// original trap is an expression trap at some visited node
+/// (the base and the `n - si` argument subtractions cannot
+/// trap: `n >= T`, `|T| <= 4096`, `si <= 8`), so the loop
+/// traps at or before that node. Exit code and stdout
+/// therefore match; only the amount of recomputation (and
+/// stack depth) changes. Shapes outside the class -- no
+/// step-1 call (unvisited nodes could trap spuriously), a
+/// trapping or non-trivial base, side effects, other calls,
+/// values defined outside the recursive block -- are left
+/// untouched.
+fn recurrence_window_transform(functions: &mut [SFunction]) -> bool {
+    let mut changed_any = false;
+    for idx in 0..functions.len() {
+        {
+            let f = &functions[idx];
+            if f.name == "main" || f.params.len() != 1 || f.cell_slots > 0 {
+                continue;
+            }
+            let self_recursive = f.blocks.iter().flat_map(|b| b.instrs.iter()).any(|i| {
+                matches!(&i.kind, SKind::Call { func, .. } if *func == idx)
+            });
+            if !self_recursive {
+                continue;
+            }
+        }
+        // Canonicalise first (copies, phis, goto chains) so
+        // the matcher sees the shape the other passes see.
+        // Only candidate functions pay for this; the passes
+        // are the same sound ones optimize_function runs.
+        for _ in 0..8 {
+            let mut changed = false;
+            changed |= simplify(&mut functions[idx]);
+            changed |= gvn(&mut functions[idx]);
+            changed |= cleanup_cfg(&mut functions[idx]);
+            changed |= dce(&mut functions[idx]);
+            if !changed {
+                break;
+            }
+        }
+        if let Some(rewritten) = recurrence_window_function(&functions[idx], idx) {
+            functions[idx] = rewritten;
+            changed_any = true;
+        }
+    }
+    changed_any
+}
+
+fn recurrence_window_function(f: &SFunction, idx: usize) -> Option<SFunction> {
+    let param = *f.params.first()?;
+    if f.params.len() != 1 || f.cell_slots > 0 || f.blocks.len() > 6 {
+        return None;
+    }
+    let mut defs: HashMap<ValId, (BlockId, usize)> = HashMap::new();
+    for block in &f.blocks {
+        for (pos, instr) in block.instrs.iter().enumerate() {
+            if let Some(dest) = instr.dest {
+                defs.insert(dest, (block.id, pos));
+            }
+        }
+    }
+    // Entry: a single comparison of the parameter against a
+    // constant, branching to the base case or the recursion.
+    let entry = f.block(f.entry);
+    let STerm::Branch {
+        cond,
+        then_block,
+        else_block,
+    } = entry.term
+    else {
+        return None;
+    };
+    if then_block == else_block {
+        return None;
+    }
+    let SOp::Val(cond_val) = resolve_copy_phi(f, &defs, cond)? else {
+        return None;
+    };
+    let &(cond_bid, cond_pos) = defs.get(&cond_val)?;
+    if cond_bid != f.entry {
+        return None;
+    }
+    let SKind::Binary {
+        op: cmp_op,
+        lhs,
+        rhs,
+    } = &entry.instrs[cond_pos].kind
+    else {
+        return None;
+    };
+    if !is_comparison(cmp_op) {
+        return None;
+    }
+    if !entry.instrs.iter().all(|i| {
+        i.dest == Some(cond_val) || matches!(i.kind, SKind::Copy(_) | SKind::Phi(_))
+    }) {
+        return None;
+    }
+    let lhs = resolve_copy_phi(f, &defs, *lhs)?;
+    let rhs = resolve_copy_phi(f, &defs, *rhs)?;
+    // Normalise to `param rel c`.
+    let (rel, c) = match (lhs, rhs) {
+        (SOp::Val(v), SOp::Const(c)) if v == param => (*cmp_op, c),
+        (SOp::Const(c), SOp::Val(v)) if v == param => (
+            match *cmp_op {
+                "<" => ">",
+                "<=" => ">=",
+                ">" => "<",
+                ">=" => "<=",
+                other => other,
+            },
+            c,
+        ),
+        _ => return None,
+    };
+    // Base case is `param < threshold`; recursion above it.
+    let (threshold, base_is_then) = match rel {
+        "<" => (c, true),
+        "<=" => (c.checked_add(1)?, true),
+        ">=" => (c, false),
+        ">" => (c.checked_add(1)?, false),
+        _ => return None,
+    };
+    if !(-4096..=4096).contains(&threshold) {
+        return None;
+    }
+    let (base_start, rec_start) = if base_is_then {
+        (then_block, else_block)
+    } else {
+        (else_block, then_block)
+    };
+    // Follow goto chains of copy/phi-only blocks to the final
+    // base and recursive blocks.
+    let follow = |start: BlockId| -> Option<(Vec<BlockId>, BlockId)> {
+        let mut chain: Vec<BlockId> = Vec::new();
+        let mut cur = start;
+        loop {
+            if cur == f.entry || chain.contains(&cur) {
+                return None;
+            }
+            chain.push(cur);
+            let block = f.blocks.iter().find(|b| b.id == cur)?;
+            match block.term {
+                STerm::Goto(target) => {
+                    if !block
+                        .instrs
+                        .iter()
+                        .all(|i| matches!(i.kind, SKind::Copy(_) | SKind::Phi(_)))
+                    {
+                        return None;
+                    }
+                    cur = target;
+                }
+                _ => return Some((chain, cur)),
+            }
+        }
+    };
+    let (base_chain, base_final) = follow(base_start)?;
+    let (rec_chain, rec_final) = follow(rec_start)?;
+    // Every block must be accounted for exactly once.
+    let mut accounted: HashSet<BlockId> = HashSet::new();
+    accounted.insert(f.entry);
+    accounted.extend(base_chain.iter().copied());
+    accounted.extend(rec_chain.iter().copied());
+    if accounted.len() != 1 + base_chain.len() + rec_chain.len()
+        || accounted.len() != f.blocks.len()
+    {
+        return None;
+    }
+    // Base block: copy/phi only, returning the parameter or a
+    // constant (both trap-free, so the initial window values
+    // can be materialised without evaluating anything).
+    let base_block = f.block(base_final);
+    if !base_block
+        .instrs
+        .iter()
+        .all(|i| matches!(i.kind, SKind::Copy(_) | SKind::Phi(_)))
+    {
+        return None;
+    }
+    let STerm::Return(Some(base_ret)) = base_block.term else {
+        return None;
+    };
+    let base_op = resolve_copy_phi(f, &defs, base_ret)?;
+    match base_op {
+        SOp::Const(_) => {}
+        SOp::Val(v) if v == param => {}
+        _ => return None,
+    }
+    // Recursive block: self-calls at constant steps, plus a
+    // pure arithmetic expression over their results.
+    let rec_block = f.block(rec_final);
+    if rec_block.instrs.len() > 40 {
+        return None;
+    }
+    let STerm::Return(Some(rec_ret)) = rec_block.term else {
+        return None;
+    };
+    let mut call_steps: HashMap<ValId, i64> = HashMap::new();
+    let mut arg_defs: HashSet<ValId> = HashSet::new();
+    for instr in &rec_block.instrs {
+        let SKind::Call { func, args, .. } = &instr.kind else {
+            continue;
+        };
+        if *func != idx || args.len() != 1 {
+            return None;
+        }
+        let dest = instr.dest?;
+        let SOp::Val(arg_val) = resolve_copy_phi(f, &defs, args[0])? else {
+            return None;
+        };
+        let &(arg_bid, arg_pos) = defs.get(&arg_val)?;
+        // The argument subtraction must live on the recursive
+        // path (not in the entry, where it would also run --
+        // and could trap -- on the base path).
+        if !rec_chain.contains(&arg_bid) {
+            return None;
+        }
+        let SKind::Binary { op, lhs, rhs } = &f.block(arg_bid).instrs[arg_pos].kind else {
+            return None;
+        };
+        let lhs = resolve_copy_phi(f, &defs, *lhs)?;
+        let rhs = resolve_copy_phi(f, &defs, *rhs)?;
+        let step = match (*op, lhs, rhs) {
+            ("-" | "s-" | "w-", SOp::Val(v), SOp::Const(d)) if v == param => d,
+            ("+" | "s+" | "w+", SOp::Val(v), SOp::Const(d)) if v == param => d.checked_neg()?,
+            _ => return None,
+        };
+        if !(1..=8).contains(&step) {
+            return None;
+        }
+        arg_defs.insert(arg_val);
+        if call_steps.insert(dest, step).is_some() {
+            return None;
+        }
+    }
+    if call_steps.is_empty()
+        || call_steps.len() > 4
+        || !call_steps.values().any(|step| *step == 1)
+    {
+        return None;
+    }
+    let window_len = *call_steps.values().max()? as usize;
+    // Intermediate recursive blocks may only carry copies,
+    // phis and the argument subtractions themselves.
+    for &bid in &rec_chain[..rec_chain.len() - 1] {
+        if !f.block(bid).instrs.iter().all(|i| {
+            matches!(i.kind, SKind::Copy(_) | SKind::Phi(_))
+                || i.dest.map(|d| arg_defs.contains(&d)).unwrap_or(false)
+        }) {
+            return None;
+        }
+    }
+    // Argument subtractions used only as call arguments are
+    // dropped (they cannot trap on the recursive path, see
+    // the soundness note); ones the expression itself reads
+    // are cloned like any other instruction.
+    let mut used: HashSet<ValId> = HashSet::new();
+    for instr in &rec_block.instrs {
+        if matches!(instr.kind, SKind::Call { .. }) {
+            continue;
+        }
+        for op in instr.kind.operands() {
+            if let SOp::Val(v) = op {
+                used.insert(v);
+            }
+        }
+    }
+    if let SOp::Val(v) = rec_ret {
+        used.insert(v);
+    }
+    // Build the loop: index phi, window phis, cloned
+    // expression, exit test, latch.
+    let mut next_val = f.next_val;
+    let k_phi = next_val;
+    next_val += 1;
+    let mut window: Vec<ValId> = Vec::new();
+    for _ in 0..window_len {
+        window.push(next_val);
+        next_val += 1;
+    }
+    let mut subst: HashMap<ValId, SOp> = call_steps
+        .iter()
+        .map(|(dest, step)| (*dest, SOp::Val(window[window_len - *step as usize])))
+        .collect();
+    let mut cloned: Vec<SInstr> = Vec::new();
+    for instr in &rec_block.instrs {
+        if matches!(instr.kind, SKind::Call { .. }) {
+            continue;
+        }
+        let dest = instr.dest?;
+        if arg_defs.contains(&dest) && !used.contains(&dest) {
+            continue;
+        }
+        let kind = match &instr.kind {
+            SKind::Binary { op, lhs, rhs } => {
+                if !matches!(
+                    *op,
+                    "+" | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                        | "&"
+                        | "|"
+                        | "^"
+                        | "<<"
+                        | ">>"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | "<="
+                        | ">"
+                        | ">="
+                        | "w+"
+                        | "w-"
+                        | "w*"
+                        | "s+"
+                        | "s-"
+                        | "s*"
+                        | "w<<"
+                        | "w>>"
+                ) {
+                    return None;
+                }
+                SKind::Binary {
+                    op,
+                    lhs: recurrence_operand(f, &defs, *lhs, param, k_phi, &subst)?,
+                    rhs: recurrence_operand(f, &defs, *rhs, param, k_phi, &subst)?,
+                }
+            }
+            SKind::Unary { op, arg } => {
+                if !matches!(*op, "-" | "!" | "w-" | "s-" | "tzcnt" | "popcnt") {
+                    return None;
+                }
+                SKind::Unary {
+                    op,
+                    arg: recurrence_operand(f, &defs, *arg, param, k_phi, &subst)?,
+                }
+            }
+            SKind::Copy(a) => {
+                SKind::Copy(recurrence_operand(f, &defs, *a, param, k_phi, &subst)?)
+            }
+            SKind::CastBool(a) => {
+                SKind::CastBool(recurrence_operand(f, &defs, *a, param, k_phi, &subst)?)
+            }
+            SKind::Phi(edges) if edges.len() == 1 => {
+                SKind::Copy(recurrence_operand(f, &defs, edges[0].1, param, k_phi, &subst)?)
+            }
+            _ => return None,
+        };
+        let fresh = next_val;
+        next_val += 1;
+        subst.insert(dest, SOp::Val(fresh));
+        cloned.push(SInstr {
+            dest: Some(fresh),
+            kind,
+        });
+    }
+    let result_op = recurrence_operand(f, &defs, rec_ret, param, k_phi, &subst)?;
+    let cond_entry = next_val;
+    next_val += 1;
+    let cond_eq = next_val;
+    next_val += 1;
+    let k_next = next_val;
+    next_val += 1;
+    let mut loop_instrs: Vec<SInstr> = Vec::new();
+    loop_instrs.push(SInstr {
+        dest: Some(k_phi),
+        kind: SKind::Phi(vec![
+            (0, SOp::Const(threshold)),
+            (4, SOp::Val(k_next)),
+        ]),
+    });
+    for (i, &w) in window.iter().enumerate() {
+        let initial = match base_op {
+            SOp::Const(c) => SOp::Const(c),
+            _ => SOp::Const(threshold - window_len as i64 + i as i64),
+        };
+        let back = if i + 1 < window_len {
+            SOp::Val(window[i + 1])
+        } else {
+            result_op
+        };
+        loop_instrs.push(SInstr {
+            dest: Some(w),
+            kind: SKind::Phi(vec![(0, initial), (4, back)]),
+        });
+    }
+    loop_instrs.extend(cloned);
+    loop_instrs.push(SInstr {
+        dest: Some(cond_eq),
+        kind: SKind::Binary {
+            op: "==",
+            lhs: SOp::Val(k_phi),
+            rhs: SOp::Val(param),
+        },
+    });
+    Some(SFunction {
+        name: f.name.clone(),
+        params: f.params.clone(),
+        blocks: vec![
+            SBlock {
+                id: 0,
+                instrs: vec![SInstr {
+                    dest: Some(cond_entry),
+                    kind: SKind::Binary {
+                        op: "<",
+                        lhs: SOp::Val(param),
+                        rhs: SOp::Const(threshold),
+                    },
+                }],
+                term: STerm::Branch {
+                    cond: SOp::Val(cond_entry),
+                    then_block: 1,
+                    else_block: 2,
+                },
+            },
+            SBlock {
+                id: 1,
+                instrs: Vec::new(),
+                term: STerm::Return(Some(base_op)),
+            },
+            SBlock {
+                id: 2,
+                instrs: loop_instrs,
+                term: STerm::Branch {
+                    cond: SOp::Val(cond_eq),
+                    then_block: 3,
+                    else_block: 4,
+                },
+            },
+            SBlock {
+                id: 3,
+                instrs: Vec::new(),
+                term: STerm::Return(Some(result_op)),
+            },
+            SBlock {
+                id: 4,
+                instrs: vec![SInstr {
+                    dest: Some(k_next),
+                    kind: SKind::Binary {
+                        // k < n on this edge, so k + 1 <= n
+                        // cannot overflow.
+                        op: "s+",
+                        lhs: SOp::Val(k_phi),
+                        rhs: SOp::Const(1),
+                    },
+                }],
+                term: STerm::Goto(2),
+            },
+        ],
+        entry: 0,
+        cell_slots: 0,
+        next_val,
+    })
 }
 
 /// Inline small single-block callees at direct call sites.
@@ -11917,9 +12451,12 @@ fn build_ssa(module: &IrModule) -> Result<(Vec<SFunction>, Layouts), Vec<Diag>> 
     for func in &module.functions {
         functions.push(build_function(module, func, &layouts, &fn_index)?);
     }
-    // Inline, then optimize each function; inlining again
-    // after optimization exposes more small callees (and one
-    // more recursion level where the size caps allow).
+    // Tree recursion to sliding-window loops first, while
+    // the recursive shape is still intact; then inline, then
+    // optimize each function. Inlining again after
+    // optimization exposes more small callees (and one more
+    // recursion level where the size caps allow).
+    recurrence_window_transform(&mut functions);
     inline_small(&mut functions);
     inline_general(&mut functions);
     for f in &mut functions {
@@ -12199,32 +12736,40 @@ mod tests {
     }
 
     #[test]
-    fn fib_recursion_elides_sub_overflow_and_shrink_wraps_leaf() {
-        // Guard n >= 2 proves n-1/n-2 cannot overflow: they
-        // become lea arguments with no jo. The additions can
-        // overflow (fib(93)) and must keep their checks. The
-        // base case is shrink-wrapped into a frameless
-        // wrapper tail-jumping to the body.
+    fn fib_recursion_becomes_window_loop_and_keeps_overflow_trap() {
+        // The recurrence transform rewrites fib to a
+        // sliding-window loop: no self-call remains in the
+        // fib function, and the checked addition keeps its
+        // overflow trap (fib(93) must still exit 101).
         let src = "use std;\nfn fib(n: i64) -> i64 {\n  if n < 2 { return n; }\n  return fib(n - 1) + fib(n - 2);\n}\nfn main() -> i64 { let w: i64 = println_i64(fib(20)); return 0; }\n";
         let module = module_for(src);
-        let asm = emit_asm(&module).expect("asm");
-        assert!(asm.contains("lea -1(%"), "{asm}");
-        assert!(asm.contains("lea -2(%"), "{asm}");
-        // In the fib body exactly the two checked additions
-        // keep jo (the inlined level's and the outer one);
-        // no subtraction remains to guard. (main inlines its
-        // own fib tree and the runtime has its own checks,
-        // so scope the count to the body section.)
-        let body = asm
-            .split("# fn fib$body")
+        let pretty = pretty_ssa(&module).expect("ssa");
+        let fib_section = pretty
+            .split("fn @fib(")
             .nth(1)
-            .and_then(|rest| rest.split("# fn ").next())
+            .and_then(|rest| rest.split("\nfn @").next())
             .unwrap_or("");
-        assert_eq!(body.matches("jo .Lpr_trap_overflow").count(), 2, "{body}");
-        assert!(!body.contains("sub $"), "{body}");
-        assert!(asm.contains("jmp pr_fn_"), "tail jump to body: {asm}");
+        assert!(fib_section.contains("Phi"), "window phis: {pretty}");
+        assert!(
+            !fib_section.contains("Call"),
+            "no self-call left in fib: {pretty}"
+        );
+        let asm = emit_asm(&module).expect("asm");
+        assert!(asm.contains("jo .Lpr_trap_overflow"), "{asm}");
         let (exit, stdout) = run_native(src);
         assert_eq!((exit, stdout.as_str()), (0, "6765\n"));
+        // Large values the tree recursion could not finish
+        // in reasonable time, and the overflow trap at 93.
+        let big_ok = "use std;\nfn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nfn main() -> i64 { let w: i64 = println_i64(fib(90)); return 0; }\n";
+        let (exit, stdout) = run_native(big_ok);
+        assert_eq!((exit, stdout.as_str()), (0, "2805711729925101407\n"));
+        for n in [93, 1000] {
+            let trap_src = format!(
+                "fn fib(n: i64) -> i64 {{ if n < 2 {{ return n; }} return fib(n - 1) + fib(n - 2); }} fn main() -> i64 {{ return fib({n}) % 100; }}\n"
+            );
+            let (exit, _) = run_native(&trap_src);
+            assert_eq!(exit, 101, "fib({n}) must trap on overflow");
+        }
         // A checked addition that can overflow still traps.
         let big = "fn add2(x: i64) -> i64 { return x + x; } fn main() -> i64 { return add2(9223372036854775807); }\n";
         let (exit, _) = run_native(big);
@@ -12233,6 +12778,111 @@ mod tests {
         let neg = "fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); } fn main() -> i64 { return fib(0 - 5) + 47; }\n";
         let (exit, _) = run_native(neg);
         assert_eq!(exit, 42);
+    }
+
+    #[test]
+    fn recurrence_window_differential() {
+        // General recurrence shapes (not just fib): native
+        // stdout/exit must equal the interpreter, including
+        // overflow and division traps. Interpreter runs keep
+        // n small where the tree recursion is exponential.
+        let cases: &[(&str, &str)] = &[
+            (
+                "fib_le_threshold",
+                "fn f(n: i64) -> i64 { if n <= 1 { return n; } return f(n - 1) + f(n - 2); } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "fib_ge_threshold",
+                "fn f(n: i64) -> i64 { if n >= 2 { return f(n - 1) + f(n - 2); } return n; } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "fib_reversed_operands",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } return f(n - 2) + f(n - 1); } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "const_base",
+                "fn f(n: i64) -> i64 { if n < 2 { return 1; } return f(n - 1) + f(n - 2); } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "step_three",
+                "fn f(n: i64) -> i64 { if n < 3 { return n; } return f(n - 1) + f(n - 3); } fn main() -> i64 { return f(24) % 100; }\n",
+            ),
+            (
+                "subtractive_periodic",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } return f(n - 1) - f(n - 2); } fn main() -> i64 { return f(24) + 42; }\n",
+            ),
+            (
+                "coefficient_and_const",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } return 2 * f(n - 1) + f(n - 2) + 1; } fn main() -> i64 { return f(18) % 100; }\n",
+            ),
+            (
+                "param_in_expression",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } return f(n - 1) + f(n - 2) + n; } fn main() -> i64 { return f(18) % 100; }\n",
+            ),
+            (
+                "modulo_expression",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } return (f(n - 1) + f(n - 2)) % 1000003; } fn main() -> i64 { return f(24) % 100; }\n",
+            ),
+            (
+                "factorial_single_call",
+                "fn f(n: i64) -> i64 { if n <= 1 { return 1; } return n * f(n - 1); } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "factorial_overflow_trap",
+                "fn f(n: i64) -> i64 { if n <= 1 { return 1; } return n * f(n - 1); } fn main() -> i64 { return f(21) % 100; }\n",
+            ),
+            (
+                "multiply_overflow_trap",
+                "fn f(n: i64) -> i64 { if n < 2 { return 1000000000; } return f(n - 1) * f(n - 2); } fn main() -> i64 { return f(10) % 100; }\n",
+            ),
+            (
+                "division_by_zero_trap",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } return f(n - 1) / (f(n - 2) - 1); } fn main() -> i64 { return f(10); }\n",
+            ),
+            (
+                "large_threshold",
+                "fn f(n: i64) -> i64 { if n < 10 { return 1; } return f(n - 1) + f(n - 2); } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "negative_threshold",
+                "fn f(n: i64) -> i64 { if n <= 0 - 3 { return 5; } return f(n - 1) + f(n - 2); } fn main() -> i64 { return f(10) % 100; }\n",
+            ),
+            (
+                "let_bound_calls",
+                "fn f(n: i64) -> i64 { if n < 2 { return n; } let a: i64 = f(n - 1); let b: i64 = f(n - 2); return a + b; } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            // Shapes outside the transform class must stay
+            // correct (untransformed): no step-1 call, a
+            // non-trivial base, and a side-effecting body.
+            (
+                "no_step_one_not_transformed",
+                "fn f(n: i64) -> i64 { if n < 3 { return n; } return f(n - 2) + f(n - 3); } fn main() -> i64 { return f(20) % 100; }\n",
+            ),
+            (
+                "nontrivial_base_not_transformed",
+                "fn f(n: i64) -> i64 { if n < 2 { return n + 1; } return f(n - 1) + f(n - 2); } fn main() -> i64 { return f(18) % 100; }\n",
+            ),
+            (
+                "side_effect_not_transformed",
+                "use std;\nfn f(n: i64) -> i64 { if n < 2 { return n; } let w: i64 = println_i64(n); return f(n - 1) + f(n - 2); } fn main() -> i64 { return f(6); }\n",
+            ),
+        ];
+        for (name, src) in cases {
+            assert_differential(name, src);
+        }
+        // The step-3 shape really becomes a loop (window of
+        // three), proving the transform is not fib-specific.
+        let module = module_for(
+            "fn f(n: i64) -> i64 { if n < 3 { return n; } return f(n - 1) + f(n - 3); } fn main() -> i64 { return f(24) % 100; }\n",
+        );
+        let pretty = pretty_ssa(&module).expect("ssa");
+        let section = pretty
+            .split("fn @f(")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn @").next())
+            .unwrap_or("");
+        assert!(section.contains("Phi"), "window phis: {pretty}");
+        assert!(!section.contains("Call"), "no self-call left: {pretty}");
     }
 
     #[test]
