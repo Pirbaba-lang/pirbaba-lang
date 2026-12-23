@@ -2206,9 +2206,9 @@ if command -v cc >/dev/null 2>&1; then
   else fail=$((fail+1)); echo "FAIL ffi check"; fi
   # LC18: dependency manifest link flags propagate to consumer
   mkdir -p "$TMP/deplink/lib/src" "$TMP/deplink/app/src"
-  printf 'name = "mathlib"\nentry = "src/lib.prr"\nlink = "-lm"\n' > "$TMP/deplink/lib/pirbaba.toml"
+  printf '[package]\nname = "mathlib"\nversion = "0.1.0"\nentry = "src/lib.prr"\nlink = "-lm"\n' > "$TMP/deplink/lib/pirbaba.toml"
   printf 'extern "C" { fn sin(x: f64) -> f64; }\npub fn math_sin(x: f64) -> f64 { unsafe { return sin(x); } }\n' > "$TMP/deplink/lib/src/lib.prr"
-  printf 'name = "app"\nentry = "src/main.prr"\n[dependencies]\nmathlib = { path = "../lib" }\n' > "$TMP/deplink/app/pirbaba.toml"
+  printf '[package]\nname = "app"\nversion = "0.1.0"\nentry = "src/main.prr"\n[dependencies]\nmathlib = { path = "../lib" }\n' > "$TMP/deplink/app/pirbaba.toml"
   printf 'use mathlib;\nfn main() -> i64 { if math_sin(0.0) == 0.0 { return 42; } return 1; }\n' > "$TMP/deplink/app/src/main.prr"
   if (cd "$TMP/deplink/app" && "$TMP/pirbaba" build --no-cache >/dev/null 2>&1); then
     set +e; timeout 5 "$TMP/deplink/app/app"; rc=$?; set -e
