@@ -5435,22 +5435,18 @@ fn recurrence_operand(
 /// trapping or non-trivial base, side effects, other calls,
 /// values defined outside the recursive block -- are left
 /// untouched.
-fn recurrence_window_transform(functions: &mut [SFunction]) -> bool {
-    let mut changed_any = false;
-    for idx in 0..functions.len() {
-        {
-            let f = &functions[idx];
-            if f.name == "main" || f.params.len() != 1 || f.cell_slots > 0 {
-                continue;
-            }
-            let self_recursive = f
-                .blocks
-                .iter()
-                .flat_map(|b| b.instrs.iter())
-                .any(|i| matches!(&i.kind, SKind::Call { func, .. } if *func == idx));
-            if !self_recursive {
-                continue;
-            }
+fn recurrence_window_transform(functions: &mut [SFunction]) {
+    for (idx, function) in functions.iter_mut().enumerate() {
+        if function.name == "main" || function.params.len() != 1 || function.cell_slots > 0 {
+            continue;
+        }
+        let self_recursive = function
+            .blocks
+            .iter()
+            .flat_map(|b| b.instrs.iter())
+            .any(|i| matches!(&i.kind, SKind::Call { func, .. } if *func == idx));
+        if !self_recursive {
+            continue;
         }
         // Canonicalise first (copies, phis, goto chains) so
         // the matcher sees the shape the other passes see.
@@ -5458,20 +5454,18 @@ fn recurrence_window_transform(functions: &mut [SFunction]) -> bool {
         // are the same sound ones optimize_function runs.
         for _ in 0..8 {
             let mut changed = false;
-            changed |= simplify(&mut functions[idx]);
-            changed |= gvn(&mut functions[idx]);
-            changed |= cleanup_cfg(&mut functions[idx]);
-            changed |= dce(&mut functions[idx]);
+            changed |= simplify(function);
+            changed |= gvn(function);
+            changed |= cleanup_cfg(function);
+            changed |= dce(function);
             if !changed {
                 break;
             }
         }
-        if let Some(rewritten) = recurrence_window_function(&functions[idx], idx) {
-            functions[idx] = rewritten;
-            changed_any = true;
+        if let Some(rewritten) = recurrence_window_function(function, idx) {
+            *function = rewritten;
         }
     }
-    changed_any
 }
 
 fn recurrence_window_function(f: &SFunction, idx: usize) -> Option<SFunction> {
