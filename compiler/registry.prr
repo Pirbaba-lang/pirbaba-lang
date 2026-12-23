@@ -413,6 +413,9 @@ unsafe fn reg_sha_final(ctx: i64, out: i64) -> i64 {
   return 0;
 }
 // ---- package tree walk (getdents64) ----
+// LC28: build-output trees (target/, like vendor/dist/.git)
+// are skipped at any depth: a path dependency rooted at a
+// repo must not die on an unrelated cargo target/ tree.
 unsafe fn reg_skip_name(name: i64) -> i64 {
   if cli_eq(name, str_ptr(".")) == 1 { return 1; }
   if cli_eq(name, str_ptr("..")) == 1 { return 1; }
@@ -420,6 +423,7 @@ unsafe fn reg_skip_name(name: i64) -> i64 {
   if cli_eq(name, str_ptr("prebuilt")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".git")) == 1 { return 1; }
   if cli_eq(name, str_ptr("dist")) == 1 { return 1; }
+  if cli_eq(name, str_ptr("target")) == 1 { return 1; }
   if cli_eq(name, str_ptr("pirbaba.lock")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".pirbaba-checksum")) == 1 { return 1; }
   if cli_eq(name, str_ptr(".pirbaba-signature")) == 1 { return 1; }

@@ -769,6 +769,14 @@ if [ "$rc" = 1 ] && grep -q 'tree deeper than 8 levels' "$TMP/reg/deep.err" \
    && grep -q 'a/b/c/d/e/f/g/h/i' "$TMP/reg/deep.err"; then
   pass=$((pass+1)); echo "ok CL41 deep/recursive tree fetch diagnostic names reason+path"
 else fail=$((fail+1)); echo "FAIL CL41 deep diagnostic rc=$rc"; cat "$TMP/reg/deep.err"; fi
+# LC28: unrelated deep target/ build tree inside a path
+# dependency is skipped, fetch still succeeds.
+mkdir -p "$TMP/reg/bar/tools/oracle/target/aarch64-unknown-linux-musl/release/build/libc/out"
+printf "fn deep_x() -> i64 { return 1; }\n" > "$TMP/reg/bar/tools/oracle/target/aarch64-unknown-linux-musl/release/build/libc/out/deep.prr"
+if (cd "$TMP/reg/app3" && "$TMP/pirbaba" fetch >/dev/null); then
+  pass=$((pass+1)); echo "ok LC28 fetch skips unrelated deep target/ tree"
+else fail=$((fail+1)); echo "FAIL LC28 fetch deep target tree"; fi
+rm -rf "$TMP/reg/bar/tools"
 printf 'fn bar_value() -> i64 { return 2; }\n' > "$TMP/reg/bar/src/lib.prr"
 # CL44: thread stack guard page traps overflow (139) instead of
 # corrupting the control block or hanging.
