@@ -526,6 +526,65 @@ fn drop(&mut self) -> i64 {
 }
 }
 
+// TK11 signal streams via signalfd. signal_block(sig)
+// blocks the signal process-wide (rt_sigprocmask; the mask
+// is per-thread in the kernel, std applies it to the calling
+// thread — call it before spawning workers that must not
+// take the signal). signal_fd(sig) returns a nonblocking
+// signalfd (-errno on failure); signal_read(fd) returns the
+// pending signal number, -11 when none is pending (EAGAIN),
+// -errno otherwise. Poll the fd with fd_poll_readable.
+fn signal_mask(sig: i64) -> i64 {
+  if sig < 1 { return 0; }
+  if sig > 64 { return 0; }
+  let m: i64 = std_alloc(8);
+  if m == 0 { return 0; }
+  unsafe {
+    store64(m, 0, 1 << (sig - 1));
+  }
+  return m;
+}
+fn signal_block(sig: i64) -> bool {
+  let m: i64 = signal_mask(sig);
+  if m == 0 { return false; }
+  unsafe {
+    let rc: i64 = syscall6(14, 0, m, 0, 8, 0, 0);
+    let f: i64 = std_free(m);
+    if rc != 0 { return false; }
+    return true;
+  }
+}
+fn signal_fd(sig: i64) -> i64 {
+  let m: i64 = signal_mask(sig);
+  if m == 0 { return 0 - 22; }
+  unsafe {
+    let fd: i64 = syscall6(289, 0 - 1, m, 8, 2048 + 524288, 0, 0);
+    let f: i64 = std_free(m);
+    return fd;
+  }
+}
+fn signal_read(fd: i64) -> i64 {
+  if fd < 0 { return 0 - 9; }
+  let buf: i64 = std_alloc(128);
+  if buf == 0 { return 0 - 12; }
+  unsafe {
+    let mut n: i64 = syscall(0, fd, buf, 128);
+    while n == 0 - 4 { n = syscall(0, fd, buf, 128); }
+    if n < 0 { let f0: i64 = std_free(buf); return n; }
+    if n < 4 { let f1: i64 = std_free(buf); return 0 - 1; }
+    let signo: i64 = load8(buf, 0) + load8(buf, 1) * 256;
+    let f2: i64 = std_free(buf);
+    return signo;
+  }
+}
+fn signal_close(fd: i64) -> bool {
+  if fd < 0 { return false; }
+  unsafe {
+    if syscall(3, fd, 0, 0) != 0 { return false; }
+    return true;
+  }
+}
+
 // ---- Bangla ----
 কাঠামো সন্তান { গোপন পিড: সংখ্যা, গোপন আউট_ফড: সংখ্যা, গোপন ইন_ফড: সংখ্যা }
 কাজ সন্তান_নতুন() -> সন্তান { ফেরত সন্তান { পিড: 0, আউট_ফড: 0 - 1, ইন_ফড: 0 - 1 }; }
@@ -610,6 +669,11 @@ fn drop(&mut self) -> i64 {
 }
 }
 
+কাজ সংকেত_আটকাও(sig: সংখ্যা) -> বুল { ফেরত signal_block(sig); }
+কাজ সংকেত_এফডি(sig: সংখ্যা) -> সংখ্যা { ফেরত signal_fd(sig); }
+কাজ সংকেত_পড়ো(fd: সংখ্যা) -> সংখ্যা { ফেরত signal_read(fd); }
+কাজ সংকেত_বন্ধ(fd: সংখ্যা) -> বুল { ফেরত signal_close(fd); }
+
 // ---- Banglish ----
 kathamo shontan { gopon pid: songkhya, gopon aut_fd: songkhya, gopon in_fd: songkhya }
 kaj shontan_notun() -> shontan { ferot shontan { pid: 0, aut_fd: 0 - 1, in_fd: 0 - 1 }; }
@@ -693,3 +757,8 @@ kaj fele_dao(&bodlano ami) -> songkhya {
   }
 }
 }
+
+kaj shongket_atkao(sig: songkhya) -> bul { ferot signal_block(sig); }
+kaj shongket_fd(sig: songkhya) -> songkhya { ferot signal_fd(sig); }
+kaj shongket_poro(fd: songkhya) -> songkhya { ferot signal_read(fd); }
+kaj shongket_bondho(fd: songkhya) -> bul { ferot signal_close(fd); }

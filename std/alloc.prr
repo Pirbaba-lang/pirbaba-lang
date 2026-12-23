@@ -243,6 +243,44 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
   return out;
 }
 
+// TK12 lean owned string for handle cells (argv copies,
+// dir-entry names) without importing std string: OwnedStr
+// owns a NUL-terminated copy; owned_str_as_str is a TK10
+// view valid until owned_str_free. No Drop: free exactly
+// once, explicitly (handle-cell storage has no scope).
+struct OwnedStr { priv data: i64, priv size: i64 }
+fn owned_str_new() -> OwnedStr { return OwnedStr { data: 0, size: 0 }; }
+fn owned_str_from_bytes(ptr: i64, n: i64) -> OwnedStr {
+  if n < 0 { return OwnedStr { data: 0, size: 0 }; }
+  let buf: i64 = std_alloc(n + 1);
+  if buf == 0 { return OwnedStr { data: 0, size: 0 }; }
+  unsafe {
+    let mut i: i64 = 0;
+    while i < n {
+      let w: i64 = store8(buf, i, load8(ptr, i));
+      i = i + 1;
+    }
+    let z: i64 = store8(buf, n, 0);
+  }
+  return OwnedStr { data: buf, size: n };
+}
+fn owned_str_from_str(s: &str) -> OwnedStr {
+  unsafe { return owned_str_from_bytes(str_ptr(s), s.len()); }
+}
+fn owned_str_ptr(s: &OwnedStr) -> i64 { return s.data; }
+fn owned_str_len(s: &OwnedStr) -> i64 { return s.size; }
+fn owned_str_as_str(s: &OwnedStr) -> &str {
+  unsafe { return str_from_bytes(s.data, s.size); }
+}
+fn owned_str_free(s: &mut OwnedStr) -> bool {
+  if s.data == 0 { return false; }
+  let f: i64 = std_free(s.data);
+  s.data = 0;
+  s.size = 0;
+  if f != 0 { return false; }
+  return true;
+}
+
 // বরাদ্দ: থেকে আসল মুক্ত/পুনর্ব্যবহার। প্রতিটি ব্লকের আগে ১৬ বাইট
 // header: [rounded আকার, magic]। মুক্ত magic যাচাই করে (দুবার মুক্ত বা
 // বাইরের পয়েন্টার -1 ফেরত, নষ্ট হয় না), ব্লক শীর্ষে থাকলে brk কমায়,
@@ -412,6 +450,29 @@ fn std_extend(ptr: i64, oldbytes: i64, newbytes: i64) -> i64 {
     }
   }
   ফেরত out;
+}
+
+কাঠামো মালিক_লেখা { গোপন data: সংখ্যা, গোপন size: সংখ্যা }
+কাজ মালিক_লেখা_নতুন() -> মালিক_লেখা { ফেরত মালিক_লেখা { data: 0, size: 0 }; }
+কাজ মালিক_লেখা_বাইট_থেকে(ptr: সংখ্যা, n: সংখ্যা) -> মালিক_লেখা {
+  ধরো s: OwnedStr = owned_str_from_bytes(ptr, n);
+  ফেরত মালিক_লেখা { data: s.data, size: s.size };
+}
+কাজ মালিক_লেখা_লেখা_থেকে(s: &লেখা) -> মালিক_লেখা {
+  ধরো o: OwnedStr = owned_str_from_str(s);
+  ফেরত মালিক_লেখা { data: o.data, size: o.size };
+}
+কাজ মালিক_লেখা_ঠিকানা(s: &মালিক_লেখা) -> সংখ্যা { ফেরত s.data; }
+কাজ মালিক_লেখা_দৈর্ঘ্য(s: &মালিক_লেখা) -> সংখ্যা { ফেরত s.size; }
+কাজ মালিক_লেখা_দেখো(s: &মালিক_লেখা) -> &লেখা {
+  অনিরাপদ { ফেরত লেখা_বাইট_থেকে(s.data, s.size); }
+}
+কাজ মালিক_লেখা_মুক্ত(s: &বদলানো মালিক_লেখা) -> বুল {
+  ধরো বদলানো tmp: OwnedStr = OwnedStr { data: s.data, size: s.size };
+  ধরো r: বুল = owned_str_free(&বদলানো tmp);
+  s.data = tmp.data;
+  s.size = tmp.size;
+  ফেরত r;
 }
 
 // boraddo: theke ashol mukto/punorbyabohar. Proti block-er age
@@ -584,4 +645,27 @@ kaj boraddo_prosar(ptr: songkhya, oldbytes: songkhya, newbytes: songkhya) -> son
     }
   }
   ferot out;
+}
+
+kathamo malik_lekha { gopon data: songkhya, gopon size: songkhya }
+kaj malik_lekha_notun() -> malik_lekha { ferot malik_lekha { data: 0, size: 0 }; }
+kaj malik_lekha_bait_theke(ptr: songkhya, n: songkhya) -> malik_lekha {
+  dhoro s: OwnedStr = owned_str_from_bytes(ptr, n);
+  ferot malik_lekha { data: s.data, size: s.size };
+}
+kaj malik_lekha_lekha_theke(s: &lekha) -> malik_lekha {
+  dhoro o: OwnedStr = owned_str_from_str(s);
+  ferot malik_lekha { data: o.data, size: o.size };
+}
+kaj malik_lekha_thikana(s: &malik_lekha) -> songkhya { ferot s.data; }
+kaj malik_lekha_doirgho(s: &malik_lekha) -> songkhya { ferot s.size; }
+kaj malik_lekha_dekho(s: &malik_lekha) -> &lekha {
+  onirapod { ferot lekha_bait_theke(s.data, s.size); }
+}
+kaj malik_lekha_mukto(s: &bodlano malik_lekha) -> bul {
+  dhoro bodlano tmp: OwnedStr = OwnedStr { data: s.data, size: s.size };
+  dhoro r: bul = owned_str_free(&bodlano tmp);
+  s.data = tmp.data;
+  s.size = tmp.size;
+  ferot r;
 }
