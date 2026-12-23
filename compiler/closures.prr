@@ -48,6 +48,41 @@ unsafe fn cl_sig_kind_ok(g: i64, t: i64) -> i64 {
   if t == 8 { return 1; }
   return 0;
 }
+// HB15: a fn-type / closure return may also be Option/Result
+// with a one-word payload (tagged size 2: %rax payload, %rdx
+// tag, the ordinary register-pair ABI, so the indirect call
+// needs no sret temp). Larger tagged returns, struct/enum/
+// array/tuple/fn returns stay unsupported (kind 30 names the
+// limit instead of the generic closure error). Composite
+// fn-type parameters are the CL5 limit (kind 28), matching
+// ordinary parameters.
+unsafe fn cl_sig_ret_ok(g: i64, t: i64, aux: i64) -> i64 {
+  if t == 9 { if type_size(g, t, aux) <= 2 { return 1; } return 0; }
+  if t == 10 { if type_size(g, t, aux) <= 2 { return 1; } return 0; }
+  return cl_sig_kind_ok(g, t);
+}
+unsafe fn cl_sig_param_check(g: i64, t: i64) -> i64 {
+  if cl_sig_kind_ok(g, t) == 1 { return 0; }
+  if t == 6 { die_kind(g, 28); }
+  if t == 7 { die_kind(g, 28); }
+  if t == 9 { die_kind(g, 28); }
+  if t == 10 { die_kind(g, 28); }
+  die_kind(g, 12);
+  return 0;
+}
+unsafe fn cl_sig_ret_check(g: i64, t: i64, aux: i64) -> i64 {
+  if cl_sig_ret_ok(g, t, aux) == 1 { return 0; }
+  if t == 3 { die_kind(g, 30); }
+  if t == 6 { die_kind(g, 30); }
+  if t == 7 { die_kind(g, 30); }
+  if t == 9 { die_kind(g, 30); }
+  if t == 10 { die_kind(g, 30); }
+  if t == 25 { die_kind(g, 30); }
+  if t == 26 { die_kind(g, 30); }
+  if t == 27 { die_kind(g, 30); }
+  die_kind(g, 12);
+  return 0;
+}
 unsafe fn cl_sig_n(g: i64, aux: i64) -> i64 {
   return intern_arg_type(g, aux, 0);
 }
@@ -1078,7 +1113,7 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
       expect_c(g, 58);
       let pt: i64 = parse_type(g);
       let paux: i64 = load64(g, 122);
-      if cl_sig_kind_ok(g, pt) == 0 { die_kind(g, 12); }
+      let pc: i64 = cl_sig_param_check(g, pt);
       if cl_type_put2(g, pt, paux, 0, 0) == 0 { die_kind(g, 12); }
       if n >= 3 { die_kind(g, 12); }
       store64(load64(g, 475), 4000 + n * 4, off);
@@ -1094,7 +1129,7 @@ unsafe fn cl_parse_closure(g: i64, mv: i64) -> i64 {
   expect_c(g, 62);
   let rt: i64 = parse_type(g);
   let raux: i64 = load64(g, 122);
-  if cl_sig_kind_ok(g, rt) == 0 { die_kind(g, 12); }
+  let rc: i64 = cl_sig_ret_check(g, rt, raux);
   if cl_type_put2(g, rt, raux, 0, 0) == 0 { die_kind(g, 12); }
   expect_c(g, 123);
   let bstart: i64 = load64(g, 0);
@@ -1598,7 +1633,11 @@ unsafe fn cl_parse_fn_value(g: i64, off: i64, ln: i64, fidx: i64) -> i64 {
   if rt == 35 { rok = 1; }
   if rt == 36 { rok = 1; }
   if rt == 8 { rok = 1; }
-  if rok == 0 { die_kind(g, 12); }
+  // HB15: named fn returning Option/Result with a one-word
+  // payload coerces to the same fn type as a closure literal.
+  if rt == 9 { if type_size(g, rt, load64(fe, 34)) <= 2 { rok = 1; } }
+  if rt == 10 { if type_size(g, rt, load64(fe, 34)) <= 2 { rok = 1; } }
+  if rok == 0 { let rc: i64 = cl_sig_ret_check(g, rt, load64(fe, 34)); }
   let id: i64 = cl_gen_id(g);
   let start: i64 = load64(g, 436);
   tr_arena_puts(g, str_ptr("fn __pirbaba_wrap_"));
@@ -1665,7 +1704,8 @@ unsafe fn cl_indirect_call(g: i64, aux: i64, slot: i64, vidx: i64) -> i64 {
   store64(g, 0, load64(g, 0) + 1);
   store64(g, 27, 1);
   cl_push_vregs(g);
-  // fn-value return types are scalar/reference today, but keep the
+  // HB15 fn-value returns are scalar/reference or tagged
+  // Option/Result size 2 (register pair, no sret); keep the
   // sret convention wired so a composite sig cannot silently break.
   let mut sbase: i64 = 0 - 1;
   if sret_words(g, cl_sig_ret(g, aux), cl_sig_retaux(g, aux)) > 0 {
@@ -2550,7 +2590,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
       while fgo == 1 {
         fgo = 0;
         let pt: i64 = parse_type(g);
-        if cl_sig_kind_ok(g, pt) == 0 { die_kind(g, 12); }
+        let pc: i64 = cl_sig_param_check(g, pt);
         if fnn == 0 { fp0 = pt; fp0a = load64(g, 122); }
         if fnn == 1 { fp1 = pt; fp1a = load64(g, 122); }
         if fnn == 2 { fp2 = pt; fp2a = load64(g, 122); }
@@ -2563,7 +2603,7 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
     expect_c(g, 45);
     expect_c(g, 62);
     let frt: i64 = parse_type(g);
-    if cl_sig_kind_ok(g, frt) == 0 { die_kind(g, 12); }
+    let frc: i64 = cl_sig_ret_check(g, frt, load64(g, 122));
     store64(g, 513, fp0a); store64(g, 196, fp1a); store64(g, 197, fp2a); store64(g, 198, load64(g, 122));
     store64(g, 122, cl_sig_aux(g, fnn, fp0, fp1, fp2, frt));
     return 25;

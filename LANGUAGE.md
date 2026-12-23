@@ -451,7 +451,17 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  `kaj(&lekha) -> bul`, `কাজ(&লেখা) -> বুল`, stored in struct
  fields, passed as method parameters and called `f("ok")` /
  `self.f("ok")`; a named function or a capturing closure with
- an `&str` parameter coerces to the same type), closure literals
+ an `&str` parameter coerces to the same type; HB15: the return
+ may also be `Option<T>` / `bikolpo<T>` / `বিকল্প<T>` or
+ `Result<T, E>` / `folafol<T, E>` / `ফলাফল<T, E>` with a
+ one-word payload, e.g. `fn(i64, i64) -> Option<i64>`,
+ `kaj(songkhya, songkhya) -> bikolpo<songkhya>`,
+ `কাজ(সংখ্যা, সংখ্যা) -> বিকল্প<সংখ্যা>` as a method parameter,
+ closure literal, named-function value or struct field, called
+ and matched like an ordinary `Option`/`Result` return;
+ struct/enum/array/tuple/fn returns and larger tagged returns
+ are a located trilingual closure-return-limit (HB15) error,
+ and composite fn-type parameters are the CL5 limit), closure literals
  `|x: i64| -> i64 { ... }` and move closures
  `move |...| -> T { ... }` / `sorano |...| -> T { ... }` /
  `সরানো |...| -> T { ... }` capturing enclosing locals by copy,

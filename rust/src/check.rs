@@ -861,6 +861,122 @@ impl<'a> Checker<'a> {
         matches!(ty, Ty::I64 | Ty::Bool | Ty::F64 | Ty::Char)
     }
 
+    /// HB15/CL5 fn-signature limits, mirroring the seed and
+    /// self-hosted compilers: composite fn-type/closure
+    /// parameters are the CL5 limit; fn-type/closure returns may
+    /// be scalar, reference, `&str`, or `Option`/`Result` with a
+    /// one-word payload (tagged size 2). Struct/enum/array/
+    /// tuple/fn and larger tagged returns name the HB15 limit.
+    fn is_composite_param_ty(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Named(n, _) => {
+                matches!(n.as_str(), "Option" | "Result")
+                    || self.prog.structs.iter().any(|s| &s.name == n)
+                    || self.prog.enums.iter().any(|e| &e.name == n)
+            }
+            Type::Ref(inner, _) => {
+                matches!(&**inner, Type::Named(n, _) if n == "Option" || n == "Result")
+            }
+            _ => false,
+        }
+    }
+
+    /// Word size of a declared type when this checker can know
+    /// it (struct/enum layout from the program); `None` for
+    /// generic/associated/unknown names, which are not rejected.
+    fn type_words(&self, ty: &Type, depth: usize) -> Option<usize> {
+        if depth > 16 {
+            return None;
+        }
+        match ty {
+            Type::Named(n, args) => match n.as_str() {
+                "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize"
+                | "isize" | "f64" | "f32" | "bool" | "char" => Some(1),
+                "str" | "String" | "Vec" | "Map" | "Future" | "Task" => Some(2),
+                "Option" => args
+                    .first()
+                    .and_then(|a| self.type_words(a, depth + 1))
+                    .map(|w| w + 1),
+                "Result" => {
+                    let a = args
+                        .first()
+                        .and_then(|a| self.type_words(a, depth + 1))?;
+                    let b = args
+                        .get(1)
+                        .and_then(|a| self.type_words(a, depth + 1))?;
+                    Some(a.max(b) + 1)
+                }
+                _ => {
+                    if let Some(s) = self.prog.structs.iter().find(|s| &s.name == n) {
+                        let mut total = 0usize;
+                        for (_, ft, _) in &s.fields {
+                            total += self.type_words(ft, depth + 1)?;
+                        }
+                        Some(total.max(1))
+                    } else if let Some(e) = self.prog.enums.iter().find(|e| &e.name == n) {
+                        let mut payload = 0usize;
+                        for (_, pt) in &e.variants {
+                            if let Some(pt) = pt {
+                                payload = payload.max(self.type_words(pt, depth + 1)?);
+                            }
+                        }
+                        Some(payload + 1)
+                    } else {
+                        None
+                    }
+                }
+            },
+            Type::Ref(_, _) | Type::Ptr(_, _) | Type::Unit => Some(1),
+            Type::Slice(_, _) | Type::Fn(_, _) | Type::Dyn(_) => Some(2),
+            Type::Array(elem, Some(n)) => self
+                .type_words(elem, depth + 1)
+                .map(|w| w.saturating_mul((*n).max(0) as usize)),
+            Type::Array(_, None) | Type::Unknown => None,
+            Type::Tuple(ts) => {
+                let mut total = 0usize;
+                for t in ts {
+                    total += self.type_words(t, depth + 1)?;
+                }
+                Some(total.max(1))
+            }
+        }
+    }
+
+    fn check_fn_param(&mut self, ty: &Type, line: usize) {
+        if self.is_composite_param_ty(ty) {
+            self.err(
+                line,
+                format!(
+                    "composite parameter limit (CL5): fn type parameter {} is not yet supported; struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts",
+                    ty.name()
+                ),
+            );
+        }
+    }
+
+    fn check_fn_ret(&mut self, ty: &Type, line: usize) {
+        let bad = match ty {
+            Type::Named(n, _) if n == "Option" || n == "Result" => {
+                self.type_words(ty, 0).is_some_and(|w| w > 2)
+            }
+            Type::Named(n, _) => {
+                self.prog.structs.iter().any(|s| &s.name == n)
+                    || self.prog.enums.iter().any(|e| &e.name == n)
+            }
+            Type::Array(_, _) | Type::Tuple(_) | Type::Fn(_, _) | Type::Slice(_, _) => true,
+            _ => false,
+        };
+        if bad {
+            self.err(
+                line,
+                format!(
+                    "closure return limit (HB15): fn type and closure return {} is not yet supported; returns may be scalar, reference, &str, or Option/Result with a one-word payload; struct/enum/array/tuple/fn and larger Option/Result returns are not yet supported; return has/value parts or a &Struct",
+                    ty.name()
+                ),
+            );
+        }
+    }
+
     /// Validate a declared type: bare `dyn` is rejected, `&dyn` and
     /// `Future`/`Task` are allowed only in value position (parameter,
     /// let, return) — not in fields, payloads, generic arguments,
@@ -932,8 +1048,10 @@ impl<'a> Checker<'a> {
             }
             Type::Fn(ps, r) => {
                 for p in ps {
+                    self.check_fn_param(p, line);
                     self.validate_type(p, false, line, depth + 1);
                 }
+                self.check_fn_ret(r, line);
                 self.validate_type(r, false, line, depth + 1);
             }
             Type::Unit | Type::Unknown => {}
@@ -2283,8 +2401,10 @@ impl<'a> Checker<'a> {
                 self.in_async = false;
                 self.in_defer = false;
                 self.in_unsafe = false;
+                self.check_fn_ret(ret, 0);
                 self.push_scope();
                 for p in params {
+                    self.check_fn_param(&p.ty, 0);
                     self.validate_type(&p.ty, true, 0, 0);
                     let t = self.resolve_ty(&p.ty);
                     self.declare(&p.name, t, p.mutable, None);

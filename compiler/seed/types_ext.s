@@ -919,7 +919,7 @@ pt_fn_colon:
     add %rdx,pos(%rip); mov $58,%rdi; call expectc
 pt_fn_type:
     call parse_type
-    mov %rax,-72(%rbp); call sig_kind_ok; test %rax,%rax; jz die_type
+    mov %rax,-72(%rbp); call sig_param_check
     mov -64(%rbp),%rcx
     lea sig_in_kinds(%rip),%rax; mov -72(%rbp),%rdx; mov %rdx,(%rax,%rcx,8)
     lea sig_in_auxes(%rip),%rax; mov parsed_aux(%rip),%rdx; mov %rdx,(%rax,%rcx,8)
@@ -928,7 +928,7 @@ pt_fn_type:
 pt_fn_ret:
     mov $45,%rdi; call expectc; mov $62,%rdi; call expectc
     call parse_type
-    mov %rax,sig_in_ret(%rip); call sig_kind_ok; test %rax,%rax; jz die_type
+    mov %rax,sig_in_ret(%rip); mov parsed_aux(%rip),%rdi; call sig_ret_check
     mov parsed_aux(%rip),%rax; mov %rax,sig_in_retaux(%rip)
     mov -64(%rbp),%rax; mov %rax,sig_in_n(%rip)
     # zero unused kind/aux slots for a canonical intern key

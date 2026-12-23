@@ -1,0 +1,61 @@
+// HB15 (EN): fn(i64, i64) -> Option<i64> method parameter (the
+// hashbrown and_replace_entry_with shape), closure literal and
+// named fn as values, struct field, Result return.
+// Exit 42 = all checks pass.
+fn bump(k: i64, v: i64) -> Option<i64> {
+  if k == v { return None; }
+  return Some(v + 1);
+}
+struct E { val: i64 }
+impl E {
+  fn replace(&mut self, f: fn(i64, i64) -> Option<i64>) -> bool {
+    let r: Option<i64> = f(7, self.val);
+    let mut keep: bool = false;
+    match r {
+      Some(nv) => { self.val = nv; keep = true; }
+      None => { keep = false; }
+    }
+    return keep;
+  }
+}
+struct V { f: fn(i64) -> Result<i64, i64> }
+fn main() -> i64 {
+  let mut e: E = E { val: 40 };
+  if e.replace(|k: i64, v: i64| -> Option<i64> {
+    if k > v { return None; }
+    return Some(v + 1);
+  }) == false { return 1; }
+  if e.val != 41 { return 2; }
+  if e.replace(bump) == false { return 3; }
+  if e.val != 42 { return 4; }
+  let mut e2: E = E { val: 7 };
+  if e2.replace(bump) { return 5; }
+  if e2.val != 7 { return 6; }
+  let g: fn(i64, i64) -> Option<i64> = bump;
+  let r: Option<i64> = g(1, 41);
+  match r {
+    Some(v) => { if v != 42 { return 7; } }
+    None => { return 8; }
+  }
+  let h: fn(i64) -> Option<i64> = |x: i64| -> Option<i64> { return Some(x); };
+  let r2: Option<i64> = h(42);
+  match r2 {
+    Some(v) => { if v != 42 { return 9; } }
+    None => { return 10; }
+  }
+  let v: V = V { f: |x: i64| -> Result<i64, i64> {
+    if x < 0 { return Err(1); }
+    return Ok(x);
+  } };
+  let r3: Result<i64, i64> = v.f(42);
+  match r3 {
+    Ok(n) => { if n != 42 { return 11; } }
+    Err(e3) => { return 12; }
+  }
+  let r4: Result<i64, i64> = v.f(0 - 1);
+  match r4 {
+    Ok(n) => { return 13; }
+    Err(e3) => { if e3 != 1 { return 14; } }
+  }
+  return 42;
+}

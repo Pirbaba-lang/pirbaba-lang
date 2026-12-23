@@ -117,6 +117,22 @@ for comp in pirbabac pirbabac1; do
     pass=$((pass+1)); echo "ok pkg-private-diag $comp"
   else fail=$((fail+1)); echo "FAIL pkg-private $comp diagnostic"; cat "$TMP/err"; fi
 done
+# HB15: Option/Result closure return (one-word payload) is
+# supported (hb15_option_closure_* cases above); a composite
+# fn-type parameter names CL5 and a larger tagged closure
+# return names the HB15 limit, in both stages.
+for comp in pirbabac pirbabac1; do
+  if "$TMP/$comp" tests/reject/hb15_option_param.prr "$TMP/out.s" 2>"$TMP/err"; then
+    fail=$((fail+1)); echo "FAIL hb15-cl5 $comp compiled, expected reject"
+  elif grep -q 'composite parameter limit (CL5)' "$TMP/err" && grep -q '^BN: ' "$TMP/err" && grep -q '^Banglish: ' "$TMP/err"; then
+    pass=$((pass+1)); echo "ok hb15-cl5-diag $comp"
+  else fail=$((fail+1)); echo "FAIL hb15-cl5 $comp diagnostic"; cat "$TMP/err"; fi
+  if "$TMP/$comp" tests/reject/hb15_big_option_return.prr "$TMP/out.s" 2>"$TMP/err"; then
+    fail=$((fail+1)); echo "FAIL hb15-ret $comp compiled, expected reject"
+  elif grep -q '^EN: closure return limit (HB15)' "$TMP/err" && grep -q '^BN: বন্ধনী ফেরতের সীমা (HB15)' "$TMP/err" && grep -q '^Banglish: bondhoni feroter shima (HB15)' "$TMP/err"; then
+    pass=$((pass+1)); echo "ok hb15-ret-diag $comp"
+  else fail=$((fail+1)); echo "FAIL hb15-ret $comp diagnostic"; cat "$TMP/err"; fi
+done
 for f in examples/fib_en.prr examples/fib_bn.prr examples/fib_banglish.prr \
          tests/cases/builtin_en.prr tests/cases/builtin_bn.prr tests/cases/builtin_banglish.prr \
          tests/cases/string_en.prr tests/cases/inline.prr tests/cases/inline_bn.prr tests/cases/array.prr tests/cases/borrow.prr tests/cases/shadow.prr \

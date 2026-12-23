@@ -290,6 +290,10 @@ die_limit:
     lea m_limit_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_limit_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_limit_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_hb15:
+    lea m_hb15_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_hb15_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_hb15_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 wr2: # rsi cstr -> stderr
     xor %rdx,%rdx
 1:  cmpb $0,(%rsi,%rdx); je 2f; inc %rdx; jmp 1b
