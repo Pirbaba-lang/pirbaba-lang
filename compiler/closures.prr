@@ -2365,6 +2365,12 @@ unsafe fn parse_type_inner(g: i64) -> i64 {
       }
     }
     let inner: i64 = parse_type(g);
+    // HB3/CL5: &Option/&Result parse to placeholder kinds 61..64
+    // so the parameter check can reject them by name (kind 28) at
+    // the parameter, instead of a bare type mismatch here (which,
+    // in a generated decl segment, also pointed at the decl line).
+    if inner == 9 { store64(g, 307, ltoff); store64(g, 308, ltln); return 61 + m; }
+    if inner == 10 { store64(g, 307, ltoff); store64(g, 308, ltln); return 63 + m; }
     if inner != 1 { if inner != 2 { if inner != 30 { die_kind(g, 1); } } }
     store64(g, 307, ltoff);
     store64(g, 308, ltln);

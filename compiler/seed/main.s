@@ -180,6 +180,14 @@ die_type:
     lea m_typ_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_typ_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_typ_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_infer:
+    lea m_infer_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_infer_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_infer_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_cl5:
+    lea m_cl5_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_cl5_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_cl5_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_mut:
     lea m_mut_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_mut_bn(%rip),%rax; mov %rax,err_bn(%rip)

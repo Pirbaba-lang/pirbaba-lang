@@ -45,8 +45,8 @@ set -eu
 cd "$(dirname "$0")/.."
 ROOT=${G_SLOTS_ROOT:-.}
 
-# Registered literal slots, as contiguous ranges (449 slots).
-LITERAL_RANGES="0-114 115-118 120-145 150-203 209-210 220-222 242-258 260-261 272-280 296-297 300-419 424-511 513-519 600 700 703"
+# Registered literal slots, as contiguous ranges (454 slots).
+LITERAL_RANGES="0-114 115-118 120-145 150-203 209-210 220-222 242-258 260-261 272-280 296-299 300-419 424-511 513-519 600 700 703"
 # Registered indexed extents: base:end:literal-slots-inside-that-belong-to-it
 INDEXED="69:73:69,70,71,72,73
 155:157:155,156,157

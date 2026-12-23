@@ -663,6 +663,15 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     mov unsafe_depth(%rip),%rax; mov %rax,-264(%rbp)
     mov hint_kind(%rip),%rax; mov %rax,-272(%rbp)
     mov hint_aux(%rip),%rax; mov %rax,-280(%rbp)
+    # HB1: resolve the expected-type hint in the caller's subst
+    # context (e.g. Bag<K> inside generic bag_new<K> instantiated
+    # at i64) before callee subst slots replace it; label 20
+    # unifies the callee return pattern against it.
+    mov -8(%rbp),%rax; cmpq $0,280(%rax); je hb1_hint_done
+    cmpq $0,-272(%rbp); je hb1_hint_done
+    mov -272(%rbp),%rdi; mov -280(%rbp),%rsi; call subst_type
+    mov %rax,-272(%rbp); mov %rdx,-280(%rbp)
+hb1_hint_done:
     mov cur_sret_size(%rip),%rax; mov %rax,-288(%rbp)
     mov cur_sret_slot(%rip),%rax; mov %rax,-296(%rbp)
     mov gp_n(%rip),%rax; mov %rax,-304(%rbp)
@@ -837,9 +846,20 @@ idir_bare:
 115: mov $8,%rcx; xor %rdi,%rdi; call emit_store_typed
 20: mov pos(%rip),%rax; mov %rax,-48(%rbp)
     mov -8(%rbp),%rax; cmpq $0,280(%rax); je 201f
+    # HB1: return-position inference. Unify the return-type
+    # pattern with the expected type (let annotation / enclosing
+    # return type) to fill subst slots the arguments did not.
+    # Failure is ignored here: a conflicting argument inference
+    # is reported by the ordinary type check at the use site,
+    # and a still-empty slot dies die_infer below.
+    cmpq $0,-272(%rbp); je hb1_unify_done
+    mov -8(%rbp),%rax; mov 16(%rax),%rdi; mov 80(%rax),%rsi
+    mov -272(%rbp),%rdx; mov -280(%rbp),%rcx; call unify_type
+hb1_unify_done:
     xor %rbx,%rbx
 202: cmp subst_n(%rip),%rbx; jae 203f
     lea subst_kind(%rip),%rcx; mov (%rcx,%rbx,8),%rax
+    cmp $0,%rax; je die_infer
     cmp $1,%rax; je 204f; cmp $2,%rax; je 204f; cmp $8,%rax; je 204f
     cmp $28,%rax; je 204f; cmp $33,%rax; je 204f; cmp $13,%rax; je 204f
     cmp $36,%rax; je 204f; cmp $37,%rax; je 204f
@@ -2536,6 +2556,12 @@ m_ovl_bn: .asciz "পদ্ধতি ওভারলোড ভুল: হুব�
 m_ovl_bl: .asciz "poddhoti overload bhul: hubuhu mil nei, osposhto dak, othoba eki signature dubar (overload parameter type-e alada hoy)"
 m_typ_bn: .asciz "টাইপ মিলছে না"
 m_typ_bl: .asciz "type milche na"
+m_infer_en: .asciz "cannot infer generic type arguments from the arguments or the expected type; add turbofish, e.g. name::<i64>(...) or Type::<i64>::assoc(...)"
+m_infer_bn: .asciz "যুক্তি বা প্রত্যাশিত টাইপ থেকে জেনেরিক টাইপ যুক্তি অনুমান করা যাচ্ছে না; টার্বোফিশ যোগ করুন, যেমন name::<i64>(...) বা Type::<i64>::assoc(...)"
+m_infer_bl: .asciz "jukti ba prottashito type theke generic type jukti onuman kora jacche na; turbofish jog korun, jemon name::<i64>(...) ba Type::<i64>::assoc(...)"
+m_cl5_en: .asciz "composite parameter limit (CL5): struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts"
+m_cl5_bn: .asciz "যৌগিক প্যারামিটারের সীমা (CL5): কাঠামো/এনাম/বিকল্প/ফলাফল মান-হিসেবে প্যারামিটার ও &বিকল্প/&ফলাফল প্যারামিটার এখনো সমর্থিত নয়; &কাঠামো/&এনাম পাঠান, ডাকার জায়গায় মেলান, বা আছে/মান আলাদা করে পাঠান"
+m_cl5_bl: .asciz "jougik parameter-er shima (CL5): kathamo/enum/bikolpo/folafol man-hisebe parameter o &bikolpo/&folafol parameter ekhono somorthito noy; &kathamo/&enum pathan, dakar jaygay melao, ba ache/man alada kore pathan"
 m_mut_en: .asciz "cannot assign to immutable variable"
 m_mut_bn: .asciz "অপরিবর্তনীয় চলকে মান দেওয়া যাবে না"
 m_mut_bl: .asciz "oporibortoniyo choloke man deoya jabe na"

@@ -419,11 +419,11 @@ pfd_fn:
     mov $9,%rdi; call acceptkw
     call peekident; test %rdx,%rdx; jz die; add %rdx,pos(%rip)
     mov $58,%rdi; call expectc; push %rbx; call parse_type; pop %rbx
-    cmp $3,%rax; je die_type; cmp $8,%rax; je 31f
-    cmp $6,%rax; jne 30f
-    push %rax; push %rbx; mov $6,%rdi; mov parsed_aux(%rip),%rsi
-    call lang_cat; pop %rbx; test %rax,%rax; pop %rax; jz die_type; jmp 31f
-30: cmp $6,%rax; jb 31f; cmp $10,%rax; jbe die_type
+    cmp $3,%rax; je die_type
+    # HB3/CL5: do not reject composite parameters in a decl.
+    # Generated decls are prepended text, so dying here pointed
+    # at the expanded decl line; the definition's parse_fn
+    # rejects with die_cl5 at the real parameter.
 31: cmpq $0,fn_async_pending(%rip); je pfd_pw
     cmp $2,%rax; jbe pfd_pw; cmp $28,%rax; jne die_type
 pfd_pw:
@@ -615,11 +615,15 @@ pf_noasync:
     push %rbx; push %rax; push %rdx; add %rdx,pos(%rip)
     mov $58,%rdi; call expectc; call parse_type
     cmp $3,%rax; je die_type; cmp $8,%rax; je 31f
+    cmp $61,%rax; jb pf_param_chk0; cmp $64,%rax; jbe pf_cl5
+pf_param_chk0:
     cmp $6,%rax; jne pf_param_chk
     push %rax; mov $6,%rdi; mov parsed_aux(%rip),%rsi; call lang_cat
-    test %rax,%rax; pop %rax; jz die_type; jmp 31f
+    test %rax,%rax; pop %rax; jz pf_cl5; jmp 31f
 pf_param_chk:
-    cmp $6,%rax; jb 31f; cmp $10,%rax; jbe die_type
+    cmp $6,%rax; jb 31f; cmp $10,%rax; ja 31f
+pf_cl5: # HB3/CL5 named limit at the parameter name (8(%rsp))
+    mov 8(%rsp),%rax; mov %rax,pos(%rip); jmp die_cl5
 31: cmpq $0,fn_async_pending(%rip); je pf_pw
     cmp $2,%rax; jbe pf_pw; cmp $28,%rax; jne die_type
 pf_pw:
@@ -962,11 +966,16 @@ pgf_names_done:
     mov $58,%rdi; call expectc; push %rbx; call parse_type; pop %rbx
     cmp $3,%rax; je die_type; cmp $8,%rax; je 21f
     cmp $16,%rax; je 21f; cmp $17,%rax; je 21f
+    cmp $61,%rax; jb pgf_param_chk0; cmp $64,%rax; jbe pgf_cl5
+pgf_param_chk0:
     cmp $6,%rax; jne pgf_param_chk
     push %rax; push %rbx; mov $6,%rdi; mov parsed_aux(%rip),%rsi
-    call lang_cat; pop %rbx; test %rax,%rax; pop %rax; jz die_type; jmp 21f
+    call lang_cat; pop %rbx; test %rax,%rax; pop %rax; jz pgf_cl5; jmp 21f
 pgf_param_chk:
-    cmp $6,%rax; jb 21f; cmp $10,%rax; jbe die_type
+    cmp $6,%rax; jb 21f; cmp $10,%rax; ja 21f
+pgf_cl5: # HB3/CL5 named limit at the parameter name
+    lea param_name_ptrs(%rip),%rcx; mov (%rcx,%rbx,8),%rax
+    mov %rax,pos(%rip); jmp die_cl5
 21: call count_param_word
     lea param_types(%rip),%rcx; mov %rax,(%rcx,%rbx,8)
     lea param_auxs(%rip),%rcx; mov parsed_aux(%rip),%rax; mov %rax,(%rcx,%rbx,8)
