@@ -70,7 +70,7 @@ fn thread_entry(ctl: i64) -> i64 {
     store64(ctl, 7, syscall(186, 0, 0, 0));
     let f: i64 = load64(ctl, 2);
     let a: i64 = load64(ctl, 3);
-    let env: i64 = load64(ctl, 9);
+    let env: i64 = load64(ctl, 24);
     let mut r: i64 = 0;
     if env == 0 { r = call_ptr(f, a); }
     if env != 0 { r = call_ptr2(f, env, a); }
@@ -91,7 +91,7 @@ fn thread_entry_host(ctl: i64) -> i64 {
     store64(ctl, 7, syscall(186, 0, 0, 0));
     let f: i64 = load64(ctl, 2);
     let a: i64 = load64(ctl, 3);
-    let env: i64 = load64(ctl, 9);
+    let env: i64 = load64(ctl, 24);
     let mut r: i64 = 0;
     if env == 0 { r = call_ptr(f, a); }
     if env != 0 { r = call_ptr2(f, env, a); }
@@ -181,7 +181,7 @@ fn thread_spawn_ctl_raw(f: i64, env: i64, a: i64, bytes: i64) -> i64 {
     store64(ctl, 6, size);
     store64(ctl, 7, 0);
     store64(ctl, 8, 0);
-    store64(ctl, 9, env);
+    store64(ctl, 24, env);
     store64(ctl, 10, ctl + 80);
     store64(ctl, 11, 0);
     store64(ctl, 12, 0);
@@ -240,8 +240,8 @@ fn thread_spawn_raw(f: i64, a: i64) -> i64 {
   return thread_spawn_ctl_raw(f, 0, a, 1048576);
 }
 // TK6 fn-value worker: env is the closure environment word
-// (ctl word 9 during the run; cache-put overwrites it after
-// join). Capture Send-ness is the unsafe caller's duty.
+// (ctl word 24 during the run; word 9 is cache-next and
+// byte 72 is the pthread_t in the host path). Capture Send-ness is the unsafe caller's duty.
 fn thread_spawn_fn_raw(code: i64, env: i64, a: i64) -> i64 {
   return thread_spawn_ctl_raw(code, env, a, 1048576);
 }
