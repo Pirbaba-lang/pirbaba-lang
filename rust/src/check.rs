@@ -1839,13 +1839,23 @@ impl<'a> Checker<'a> {
                         // Calling a fn-typed field: `v.f(args)` where
                         // `f: fn(...) -> ...` is a field call, not a
                         // method (fn_slice case).
-                        let is_fn_field = self
+                        let is_fn_field = match self
                             .prog
                             .structs
                             .iter()
                             .find(|sd| sd.name == type_name)
-                            .and_then(|sd| sd.fields.iter().find(|(f, _)| f == name))
-                            .is_some_and(|(_, ft)| self.resolve_ty(ft) == Ty::Fn);
+                            .cloned()
+                        {
+                            Some(sd) => match sd.fields.iter().find(|(f, _, _)| f == name) {
+                                Some((_, ft, vis)) => {
+                                    let (ft, vis) = (ft.clone(), *vis);
+                                    self.check_field_vis(&sd, name, vis, 0);
+                                    self.resolve_ty(&ft) == Ty::Fn
+                                }
+                                None => false,
+                            },
+                            None => false,
+                        };
                         for a in args {
                             self.check_expr(a, true);
                         }
