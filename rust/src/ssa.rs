@@ -12753,7 +12753,7 @@ mod tests {
         // in reasonable time, and the overflow trap at 93.
         let big_ok = "use std;\nfn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nfn main() -> i64 { let w: i64 = println_i64(fib(90)); return 0; }\n";
         let (exit, stdout) = run_native(big_ok);
-        assert_eq!((exit, stdout.as_str()), (0, "2805711729925101407\n"));
+        assert_eq!((exit, stdout.as_str()), (0, "2880067194370816120\n"));
         for n in [93, 1000] {
             let trap_src = format!(
                 "fn fib(n: i64) -> i64 {{ if n < 2 {{ return n; }} return fib(n - 1) + fib(n - 2); }} fn main() -> i64 {{ return fib({n}) % 100; }}\n"
