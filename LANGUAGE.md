@@ -956,6 +956,25 @@ rows/table, 2,000 columns, 10,000 tables, 16 MiB per
 text/blob value, 1 MiB SQL. Float text is 15 significant
 digits, may differ from sqlite3 in last digits.
 
+Math (`std/math.prr`, in `use std;` or `use math;`, RT6):
+`math_pi`/`math_e`, `math_abs`/`math_floor`/`math_ceil`,
+`math_sqrt`, `math_exp`, `math_ln`, `math_log10`, `math_pow`,
+`math_sin`/`math_cos`/`math_tan`, `math_asin`/`math_acos`/
+`math_atan`, `math_fact` — Bangla `গণিত_পাই`/`গণিত_ই`/
+`গণিত_পরম`/`গণিত_মেঝে`/`গণিত_ছাদ`/`গণিত_বর্গমূল`/`গণিত_exp`/
+`গণিত_ln`/`গণিত_log10`/`গণিত_ঘাত`/`গণিত_sin`/`গণিত_cos`/
+`গণিত_tan`/`গণিত_asin`/`গণিত_acos`/`গণিত_atan`/`গণিত_fact`,
+Banglish `gonit_pai`/`gonit_e`/`gonit_porom`/`gonit_mojhe`/
+`gonit_chhad`/`gonit_borgomul`/`gonit_exp`/`gonit_ln`/
+`gonit_log10`/`gonit_ghat`/`gonit_sin`/`gonit_cos`/
+`gonit_tan`/`gonit_asin`/`gonit_acos`/`gonit_atan`/
+`gonit_fact`. There are no bare `sin`/`cos` names; the
+`math_*`/`গণিত_*`/`gonit_*` surface is the established one.
+Domain errors return NaN, no trap. Sin/cos use quadrant
+Cody-Waite range reduction (O(1), error < 1e-12 measured
+against libm values including |x| = 1e6; not correctly
+rounded, last ulp may differ from libm). Series-based
+exp/ln/atan are likewise near-ulp, not correctly rounded.
 Environment, terminal, processes (`std/env.prr`, `std/process.prr`,
 in `use std;`, Linux x86-64 only, 1:1:1): `env_get`/`পরিবেশ_নাও`/
 `poribesh_nao(name, &mut String) -> bool` (replaces out),
