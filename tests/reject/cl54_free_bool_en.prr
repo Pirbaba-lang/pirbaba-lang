@@ -1,0 +1,3 @@
+// CL54: bool is a method name only; free fn bool stays reserved.
+fn bool() -> i64 { return 42; }
+fn main() -> i64 { return bool(); }

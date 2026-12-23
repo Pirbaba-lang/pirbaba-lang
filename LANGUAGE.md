@@ -117,7 +117,15 @@ depth 0); `macro` as a function/variable name elsewhere is legal.
 Builtin names are likewise shadowable: a local, user function or
 generic template named `arg`/`jukti`/`যুক্তি`, `argc`/`jukti_gona`/
 `যুক্তিগণনা`, `load64`, ... wins at call sites; with no such
-definition the builtin is used. Identifiers merely *containing* a
+definition the builtin is used. One method-position exception
+(CL54): `bool`/`bul`/`বুল` may name a method or trait method
+inside an `impl`/`trait` block — `impl ValueParser { fn bool()
+-> i64 { ... } }`, called as `ValueParser::bool()` or
+`p.bool()` — like `string`/`nijlekha`/`নিজলেখা`, which was never
+reserved, so clap's exact `ValueParser::bool()` /
+`ValueParser::string()` spellings work in all three languages.
+`bool` stays hard-reserved as a free-function, variable,
+parameter and field name. Identifiers merely *containing* a
 keyword fragment (`st4pa_fn_code`, `kaj_code_x`) are always plain
 identifiers (R24).
 
