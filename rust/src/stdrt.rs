@@ -503,7 +503,6 @@ pub fn unicode_utf8_len(cp: i64) -> i64 {
     }
 }
 
-
 /// RT2 display width of one codepoint (std/unicode.prr
 /// `char_width` semantics): Wide/Fullwidth 2, marks/format/
 /// controls/invalid 0, else 1.
@@ -581,9 +580,7 @@ pub fn grapheme_next(bytes: &[u8], start: i64) -> i64 {
     let mut prev = cp0;
     while i < bytes.len() {
         let (cp, adv) = utf8_decode_at(bytes, i);
-        let join = is_extend(cp)
-            || prev == 8205
-            || (is_virama(prev) && unicode_is_alpha(cp));
+        let join = is_extend(cp) || prev == 8205 || (is_virama(prev) && unicode_is_alpha(cp));
         if !join {
             break;
         }
