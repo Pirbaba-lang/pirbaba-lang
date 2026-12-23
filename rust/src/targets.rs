@@ -29,9 +29,10 @@
 //! executes the emitted wasm bytes with a test-local interpreter
 //! for the emitted opcode subset (see `tests/targets.rs`); that
 //! is evidence about the bytes, not a run-verified claim, and it
-//! does not pass MIGRATION gate 7. The CLI `--target` flag is
-//! still diagnosed as unsupported in `main.rs`; this is a
-//! library API until that wiring is done by its owner.
+//! does not pass MIGRATION gate 7. The CLI `--target` /
+//! `--target-lib` flags dispatch here through
+//! `crate::cli_hooks` (PE32+/Mach-O library shapes are still
+//! an honest diagnostic there).
 //!
 //! Design: one validated scalar core. IR variable cells
 //! (`Alloc`/`Load`/`Store`) are accepted only when the cell

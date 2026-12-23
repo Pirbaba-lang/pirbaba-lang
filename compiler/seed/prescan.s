@@ -2444,7 +2444,7 @@ pa_noshadow:
     cmp $59,%rax; je do_builtin25; cmp $60,%rax; je do_builtin25
     cmp $61,%rax; je do_builtin25
     cmp $76,%rax; je do_builtin25; cmp $77,%rax; je do_builtin25
-    cmp $138,%rax; jb pa_no_lc4; cmp $140,%rax; jbe do_builtin25
+    cmp $140,%rax; jb pa_no_lc4; cmp $142,%rax; jbe do_builtin25
 pa_no_lc4:
     cmp $91,%rax; je do_simd_ctor; cmp $92,%rax; je do_simd_ctor
     cmp $114,%rax; je do_string_slice
@@ -2458,6 +2458,7 @@ pa_no_wrap:
     cmp $132,%rax; je do_popcnt
     cmp $133,%rax; je do_builtin
     cmp $134,%rax; je do_builtin
+    cmp $139,%rax; je do_builtin
     cmp $135,%rax; je do_spawn_sized
     cmp $136,%rax; je do_wrapping
     cmp $137,%rax; je do_wrapping

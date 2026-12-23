@@ -1,0 +1,11 @@
+// HB2: generic impl method and generic constructor struct
+// literal touch the priv field from the defining file; callers
+// in other files must not lose that origin through generic
+// instantiation.
+struct Bag<K> { priv st: i64, n: i64 }
+impl<K> Bag<K> {
+  fn new() -> Bag<K> { return Bag { st: 40, n: 1 }; }
+  fn get(&self) -> i64 { return self.st + self.n; }
+}
+fn bag_new<K>() -> Bag<K> { return Bag::new(); }
+fn bag_direct<K>() -> Bag<K> { return Bag { st: 41, n: 1 }; }

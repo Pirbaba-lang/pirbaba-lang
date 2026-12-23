@@ -1,0 +1,6 @@
+// CL53: consumer read of a package-private field must reject.
+use pkghandle;
+fn main() -> i64 {
+  let v: PkgHandle = pkg_handle_new(41);
+  return v.st + 1;
+}

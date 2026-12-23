@@ -141,7 +141,9 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   if kind == 17 { wr2(g, str_ptr("const error: non-const expression, type mismatch, overflow or duplicate const")); }
   if kind == 18 { wr2(g, str_ptr("visibility/use error: bad pub/priv placement or bad use rename")); }
   if kind == 19 { wr2(g, str_ptr("derive error: derive needs a non-generic struct with derivable fields")); }
-  if kind == 20 { wr2(g, str_ptr("preprocessor output too large")); }
+  if kind == 20 { wr2(g, str_ptr("preprocessor output too large: ")); wr2num(g, load64(st, 1)); wr2(g, str_ptr(" bytes (limit 16000000 bytes)")); }
+  if kind == 24 { wr2(g, str_ptr("preprocessor name/macro arena too large: ")); wr2num(g, load64(st, 8)); wr2(g, str_ptr(" bytes (limit 1048576 bytes)")); }
+  if kind == 25 { wr2(g, str_ptr("preprocessor limit exceeded")); }
   if kind == 21 {
     wr2(g, str_ptr("reserved word: '"));
     let w1: i64 = syscall(1, 2, buf + load64(st, 50), load64(st, 51));
@@ -164,7 +166,9 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   if kind == 17 { wr2(g, str_ptr("স্থির ভুল: অ-স্থির রাশি, টাইপ মিলছে না, উপচে পড়া অথবা দ্বৈত স্থির")); }
   if kind == 18 { wr2(g, str_ptr("দৃশ্যমানতা/ব্যবহার ভুল: খারাপ প্রকাশ্য/গোপন অবস্থান অথবা খারাপ নাম বদল")); }
   if kind == 19 { wr2(g, str_ptr("উদ্ভূত ভুল: উদ্ভূতের জন্য অ-জেনেরিক কাঠামো ও উদ্ভবযোগ্য ফিল্ড দরকার")); }
-  if kind == 20 { wr2(g, str_ptr("প্রিপ্রসেসর আউটপুট খুব বড়")); }
+  if kind == 20 { wr2(g, str_ptr("প্রিপ্রসেসর আউটপুট খুব বড়: ")); wr2num(g, load64(st, 1)); wr2(g, str_ptr(" বাইট (16000000 বাইটের বেশি)")); }
+  if kind == 24 { wr2(g, str_ptr("প্রিপ্রসেসর খুব বড়: ")); wr2num(g, load64(st, 8)); wr2(g, str_ptr(" বাইট (1048576 বাইটের বেশি)")); }
+  if kind == 25 { wr2(g, str_ptr("প্রিপ্রসেসর খুব বড়")); }
   if kind == 21 {
     wr2(g, str_ptr("সংরক্ষিত শব্দ: '"));
     let w2: i64 = syscall(1, 2, buf + load64(st, 50), load64(st, 51));
@@ -187,7 +191,9 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
   if kind == 17 { wr2(g, str_ptr("sthir bhul: o-sthir rashi, type milche na, upche pora othoba doito sthir")); }
   if kind == 18 { wr2(g, str_ptr("drishyomanota/byabohar bhul: kharap prokashyo/gopon obosthan othoba kharap nam bodol")); }
   if kind == 19 { wr2(g, str_ptr("udbhuto bhul: udbhuter jonno o-generic kathamo o udbhob-joggo field dorkar")); }
-  if kind == 20 { wr2(g, str_ptr("preprocessor output khub boro")); }
+  if kind == 20 { wr2(g, str_ptr("preprocessor output khub boro: ")); wr2num(g, load64(st, 1)); wr2(g, str_ptr(" byte (16000000 byte-er beshi)")); }
+  if kind == 24 { wr2(g, str_ptr("preprocessor khub boro: ")); wr2num(g, load64(st, 8)); wr2(g, str_ptr(" byte (1048576 byte-er beshi)")); }
+  if kind == 25 { wr2(g, str_ptr("preprocessor khub boro")); }
   if kind == 21 {
     wr2(g, str_ptr("reserved shobdo: '"));
     let w3: i64 = syscall(1, 2, buf + load64(st, 50), load64(st, 51));
@@ -210,7 +216,7 @@ unsafe fn pp_die(g: i64, kind: i64) -> i64 {
 }
 unsafe fn pp_out_c(g: i64, c: i64) -> i64 {
   let st: i64 = load64(g, 407);
-  if load64(st, 1) >= 3999990 { pp_die_cap(g, 8, load64(st, 1) + 1, 3999990); }
+  if load64(st, 1) >= 15999990 { pp_die_cap(g, 8, load64(st, 1) + 1, 15999990); }
   store8(load64(st, 0), load64(st, 1), c);
   store64(st, 1, load64(st, 1) + 1);
   return 0;
@@ -221,7 +227,7 @@ unsafe fn pp_out_n(g: i64, buf: i64, off: i64, len: i64) -> i64 {
   let mut pos: i64 = load64(st, 1);
   let mut i: i64 = 0;
   while i < len {
-    if pos >= 3999990 { store64(st, 1, pos); pp_die_cap(g, 8, pos + 1, 3999990); }
+    if pos >= 15999990 { store64(st, 1, pos); pp_die_cap(g, 8, pos + 1, 15999990); }
     store8(out, pos, load8(buf, off + i));
     pos = pos + 1;
     i = i + 1;
@@ -235,7 +241,7 @@ unsafe fn pp_out_s(g: i64, p: i64) -> i64 {
   let mut pos: i64 = load64(st, 1);
   let mut i: i64 = 0;
   while load8(p, i) != 0 {
-    if pos >= 3999990 { store64(st, 1, pos); pp_die_cap(g, 8, pos + 1, 3999990); }
+    if pos >= 15999990 { store64(st, 1, pos); pp_die_cap(g, 8, pos + 1, 15999990); }
     store8(out, pos, load8(p, i));
     pos = pos + 1;
     i = i + 1;
@@ -422,6 +428,7 @@ unsafe fn pp_is_any_kw(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("impl"), str_ptr("bastobayon"), str_ptr("বাস্তবায়ন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro"), str_ptr("makro"), str_ptr("ম্যাক্রো")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("cfg"), str_ptr("shorto"), str_ptr("শর্ত")) == 1 { return 1; }
@@ -2647,6 +2654,11 @@ unsafe fn pp_derive_struct(g: i64, buf: i64, s: i64, end: i64) -> i64 {
             fs = j;
             fe = pp_ident_end(buf, fend, fs);
           }
+          if pp_kw3(buf, fs, fe - fs, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 {
+            j = pp_skip_ws(buf, fend, fe);
+            fs = j;
+            fe = pp_ident_end(buf, fend, fs);
+          }
           if fe == fs { pp_die(g, 19); }
           j = pp_skip_ws(buf, fend, fe);
           if j >= fend { pp_die(g, 19); }
@@ -3244,7 +3256,7 @@ unsafe fn pp_scan_range(g: i64, buf: i64, start: i64, end: i64) -> i64 {
         if c == 41 { if load64(st, 52) > 0 { store64(st, 52, load64(st, 52) - 1); } }
         if c == 60 { store64(st, 43, load64(st, 43) + 1); }
         if c == 62 { if load64(st, 43) > 0 { store64(st, 43, load64(st, 43) - 1); } }
-        if load64(st, 1) >= 3999990 { pp_die_cap(g, 8, load64(st, 1) + 1, 3999990); }
+        if load64(st, 1) >= 15999990 { pp_die_cap(g, 8, load64(st, 1) + 1, 15999990); }
         store8(load64(st, 0), load64(st, 1), c);
         store64(st, 1, load64(st, 1) + 1);
         store64(st, 12, i + 1);
@@ -3784,6 +3796,7 @@ unsafe fn pp_is_reserved(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("async"), str_ptr("ekshathe"), str_ptr("একসাথে")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("macro_rules"), str_ptr("makro_niom"), str_ptr("ম্যাক্রো_নিয়ম")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("use"), str_ptr("byabohar"), str_ptr("ব্যবহার")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("mod"), str_ptr("module"), str_ptr("মডিউল")) == 1 { return 1; }
@@ -4173,6 +4186,7 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
               }
               if pp_kw3(buf, sj, se - sj, str_ptr("pub"), str_ptr("prokashyo"), str_ptr("প্রকাশ্য")) == 1 { pp_reserved_die(g, buf, i, len); }
               if pp_kw3(buf, sj, se - sj, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { pp_reserved_die(g, buf, i, len); }
+              if pp_kw3(buf, sj, se - sj, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { pp_reserved_die(g, buf, i, len); }
             }
           }
         }
@@ -4215,6 +4229,7 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
         }
       }
       if pp_kw3(buf, n1, n2 - n1, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { pp_die(g, 18); }
+      if pp_kw3(buf, n1, n2 - n1, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { pp_die(g, 18); }
     }
     if ok == 0 { pp_die(g, 18); }
     if brace == 0 { store64(st, 19, 1); }
@@ -4248,6 +4263,11 @@ unsafe fn pp_scan_ident(g: i64, buf: i64, i: i64, end: i64) -> i64 {
       }
       pp_die(g, 18);
     }
+  }
+  // CL53 priv_pkg is a field form only (field priv_pkg falls
+  // through verbatim); an item prefix is a visibility error.
+  if pp_kw3(buf, i, len, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 {
+    if brace == 0 { pp_die(g, 18); }
   }
   // CL1 type alias item (top level only; trait/impl associated
   // types are brace > 0 and pass through verbatim)

@@ -1508,7 +1508,10 @@ unsafe fn lk_glob_find(g: i64, ptr: i64, len: i64) -> i64 {
   return 0 - 1;
 }
 unsafe fn lk_glob_add(g: i64, ptr: i64, len: i64, sec: i64, off: i64, flags: i64) -> i64 {
-  let bind: i64 = flags % 4;
+  // bind 3 = undefined reloc ref (R35): keep a pending
+  // .weak/.globl bind instead of strengthening it to global;
+  // a fresh entry still becomes a global undefined.
+  let mut bind: i64 = flags % 4;
   let defined: i64 = flags / 4;
   let idx: i64 = lk_glob_find(g, ptr, len);
   if idx < 0 {
@@ -1518,6 +1521,7 @@ unsafe fn lk_glob_add(g: i64, ptr: i64, len: i64, sec: i64, off: i64, flags: i64
     store64(e, 1, len);
     store64(e, 2, sec);
     store64(e, 3, off);
+    if bind == 3 { bind = 1; }
     store64(e, 4, bind);
     store64(e, 5, defined);
     store64(e, 6, 0);
@@ -2282,7 +2286,7 @@ unsafe fn a_rel(g: i64, outpath: i64) -> i64 {
   let mut ui: i64 = 0;
   while ui < load64(g, 249) {
     let ue: i64 = load64(g, 248) + ui * 24;
-    let gi: i64 = lk_glob_add(g, load64(g, 150) + load64(ue, 0), load64(ue, 1), 0 - 1, 0, 1);
+    let gi: i64 = lk_glob_add(g, load64(g, 150) + load64(ue, 0), load64(ue, 1), 0 - 1, 0, 3);
     ui = ui + 1;
   }
   // strtab in namebuf, symtab built into extbuf after section data

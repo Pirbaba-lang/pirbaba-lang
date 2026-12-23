@@ -59,6 +59,7 @@ no null, bounds-checked, explicit `unsafe`); compile time fast as Go
 | f64 | doshomik64 | দশমিক৬৪ | | | | |
 | bool | bul | বুল | | use | byabohar | ব্যবহার |
 | priv | gopon | গোপন | | type | prokar | প্রকার |
+| priv_pkg | package_gopon | প্যাকেজ_গোপন | | | | |
 | const | sthir | স্থির | | | | |
 | str | lekha | লেখা | | inline | shorashori | সরাসরি |
 | Option | bikolpo | বিকল্প | | dyn | choloman | চলমান |
@@ -93,7 +94,7 @@ parameter, field, function or type name is a located trilingual
 compile error naming the word (`let let: i64 = 1;` never compiles).
 Hard-reserved includes `let`/`dhoro`/`ধরো`, `return`/`ferot`/`ফেরত`,
 `if`/`else`/`while`/`match`/`struct`/`impl`/`for`/`unsafe`/`const`/
-`static`/`pub`/`priv`/`async`/`break`/`continue`/`true`/`false`,
+`static`/`pub`/`priv`/`priv_pkg`/`async`/`break`/`continue`/`true`/`false`,
 the scalar type names (`i64`/`bool`/`f64`/`f32`/`char` and spellings),
 `Option`/`Result`/`Future`/`Task`, `Self`/`self`, `len`/`doirgho`/
 `দৈর্ঘ্য` as a field name, and the async/panic builtins
@@ -334,10 +335,34 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  and compound `out += 1` is not supported.
  A field marked `priv`/`gopon`/`গোপন` may be accessed (literal,
  read, write, borrow) only from the file that defines the struct;
- other files get a trilingual compile error. Inline/generic/
- closure/trait-default bodies keep their defining file's origin,
- so std inline accessors work from user code. File granularity,
- not module-tree privacy; no friend/`pub(crate)` form yet.
+ other files get a trilingual compile error. A field marked
+ `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন` (CL53) may be accessed
+ from any file in the defining **package**, and from no other
+ package; a consumer access is a trilingual compile error
+ ("package-private field: only the defining package may access
+ it"). This is the `pub(crate)`-style form for multi-module
+ libraries whose own modules must read a handle field that
+ consumers must not forge. Package identity follows the module
+ splice resolution that brought each file in: the entry file and
+ every file reached from it by local (sibling/nested) resolution
+ are one package; every file reached through a std search path is
+ the std package; every `vendor/<name>/` dependency is that named
+ package, and files spliced locally from inside a package inherit
+ it (including a prebuilt `vendor/<name>/prebuilt/iface.prr`).
+ So a library imported through `vendor/` keeps its
+ `priv_pkg` fields sealed from the consumer while its own modules
+ share them, and std `priv_pkg` fields are sealed from user code.
+ Inline/generic/closure/trait-default bodies keep their defining
+ file's origin (hence its package), so library/std inline
+ accessors work from consumer code. `priv_pkg` is a field form
+ only: `priv_pkg fn/struct/...` and `pub priv_pkg` are visibility
+ errors, as is a `priv_pkg` enum variant. Limits: identity is
+ splice-resolution based, not manifest based — files spliced by
+ local path count as the importer's package even if they live in
+ another project's tree, two vendor copies with the same package
+ name share one identity, and the entry file is always its own
+ package root. The stage1 target-subset backend does not check
+ field privacy (neither `priv` nor `priv_pkg`).
  Struct return by value (any size, sret pointer in `%r10`, unified
  both compilers; `main` may not return a struct; fallthrough
  zero-fills; internal ABI, not C ABI); composite parameters are
@@ -360,13 +385,25 @@ no rename is needed. Code renamed for 0.11.0 keeps working too.
  Enum/Option/Result by-value parameters are NOT yet supported
  (CL5 by-value composite design gate; pass `&Colour` or match
  in the caller) — a reference accepting them over-accepts.
+ `&Option<T>`/`&Result<T, E>` parameters are likewise not yet
+ supported. Both are rejected with a trilingual diagnostic
+ naming the CL5 limit at the parameter, in both compilers.
  `&str == &str` / `!=` compare contents (REF-6, both
  compilers); ordering comparisons on `&str` are not supported.
 - `Option<T>` / `Result<T, E>` built in, `?` early-return with
  return-type checking.
 - Generics: `fn id<T>(x: T) -> T`, generic struct/enum
- (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments
- and struct literals, turbofish `id::<i64>(42)` in all spellings.
+ (`Pair<T, U>`, `Maybe<T>`), monomorphized; inference from arguments,
+ struct literals, and the expected type in return position (the
+ `let` annotation or enclosing return type, e.g.
+ `let mut s: HashSet<i64> = hashset_new();` and
+ `let mut s: Bag<i64> = Bag::new();`, including an associated call
+ on a generic type inside a generic fn), turbofish `id::<i64>(42)`
+ in all spellings. When neither arguments nor the expected type
+ determine the type arguments, the diagnostic names the turbofish
+ remedy. Inline/generic bodies keep their defining file's origin,
+ so `priv` fields are accessible there through generic
+ instantiation from another file.
  Generic parameter in practice i64/bool or composite via reference.
 - Traits: `trait` with required + default methods, `impl Trait for T`
  and inherent `impl T`, `&self`/`&mut self`/by-value `self`
@@ -784,6 +821,8 @@ layout: there is no `repr(C)` narrow-field packing yet, so
 C structs with packed narrow fields (pollfd, sockaddr_in,
 stat) still need byte-buffer accessors; `size_of` proves
 the Pirbaba side only.
+`host_thread_syms`/`host_suta_chinno`/`হোস্ট_সুতা_চিহ্ন`
+(address of the runtime weak pthread symbol table, R35).
 **Index semantics (R25, read this before touching raw memory):**
 `load64(base, i)` / `poro64` / `পড়ো৬৪` and `store64(base, i, v)` /
 `lekho64` / `লেখো৬৪` take a **word index**, not a byte offset:
@@ -831,8 +870,8 @@ file IO returning `Result`, thread (§8). Owner fields are `priv`;
 construct via `vec_new::<T>()`, `map_new::<K, V>()`, `string_new()`,
 `box_new()`, `atomic_new()`, `mutex_new()`, `channel_new()`,
 `thread_empty()`, `tcp_listener_new()`, `tcp_stream_new()`, `udp_socket_new()`, `ipv4_new(a,b,c,d)`, `tls_client_new()` (all
-1:1:1; generic constructors need turbofish — return-type inference
-from the `let` annotation does not exist yet). Allocator:
+1:1:1; generic constructors infer their type arguments from the
+`let` annotation, turbofish still accepted). Allocator:
 16-byte header per block, `std_free` validates magic (double-free/
 foreign pointer returns -1), exact-size free bins for common rounded
 sizes (16..16384, cells 528..543, O(1) pop/push) plus free-list
@@ -1050,8 +1089,14 @@ control block or hanging (CL44; no diagnostic handler yet).
 `thread_local_set`/`সুতা_স্থানীয়_বসাও`/`suta_sthanio_bosao(slot, v)
 -> old` give 8 zero-initialized per-thread i64 slots (main thread
 included; process-global fallback under a foreign libc start).
-`std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex,
-1 MiB stack), Atomic (seq-cst intent on x86-64), futex Mutex,
+`std/thread.prr`: Thread join/detach/yield/sleep_ms (clone+futex
+under the own `_start`, 1 MiB stack; under a foreign libc start
+workers spawn as real pthreads via weak pthread symbols — R35:
+clone+SETTLS pointed worker FS at the control block, so libc TLS
+(malloc tcache/errno/canary) read garbage and concurrent
+`dl_call` into libc/PCRE2 segfaulted; pthread workers get a
+genuine libc TLS block and stack, sized by
+`thread_spawn_sized`), Atomic (seq-cst intent on x86-64), futex Mutex,
 bounded MPMC i64 Channel (blocks full/empty, close wakes both,
 drains then `None`). Allocator is spinlock-guarded. Limits: detach
 leaks, mutex owner-checked (non-owner unlock and owner relock
@@ -1264,7 +1309,8 @@ diagnostics are trilingual 1:1:1 (§1 table).
  `priv const fn`, derive structs) makes the item file-private:
  other files get unknown-name. `priv main`, `pub priv`, and
  misplaced `pub`/`priv` are compile errors. Field `priv` keeps
- its meaning.
+ its meaning; field `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন`
+ is package-private (§4) and has no item form.
 - **Const items**: `const NAME: i64|bool = expr;` (type optional)
  is evaluated at compile time and substituted as a literal after
  its definition. **Const fn**: `const fn f(params) -> i64|bool`
@@ -1508,7 +1554,10 @@ checked at cleanup-generation point, not the panic point.
  arguments, narrow returns not extended, wrong signature is
  UB like a bad C cast, `dl_close` invalidates its symbols
  and is explicit (no Drop). Wide signatures up to 8 words
- (e.g. libpcre2-8 compile/match) work through `dl_call6..8`;
+ (e.g. libpcre2-8 compile/match) work through `dl_call6..8`,
+ including concurrently from `thread_spawn` workers (R35:
+ foreign-start workers are real pthreads with genuine libc
+ TLS; regression `tests/cases/dl_thread_{en,bn,banglish}.prr`);
  beyond that, declare `extern "C"` functions and link
  directly (`--link -lpcre2-8`). Do not
  redeclare `extern "C" dlopen` etc. alongside `use dl;`.
@@ -1570,8 +1619,10 @@ checked at cleanup-generation point, not the panic point.
  reject). `mod`/`use` (all spellings) work in the subset: the
  native module splicer runs before the subset prescan, so
  sibling/nested/vendor files splice with dedup by dev+inode
- (cycles once, depth <= 16, expanded source <= 4 MiB, per-file
- <= 1 MiB; `use x as y;` alias renames are not applied in
+ (cycles once, depth <= 16, expanded and preprocessed source
+ <= 16,000,000 bytes, entry/per-file <= 8,000,000 bytes, each
+ cap diagnosed by name with file, size and limit; `use x as y;`
+ alias renames are not applied in
  subset targets). Examples: `tests/target_extern_{en,bn,banglish}.prr`,
  `tests/target_callptr_{en,bn,banglish}.prr`,
  `tests/target_plat_{en,bn,banglish,wasm}.prr`,
@@ -1615,7 +1666,7 @@ checked at cleanup-generation point, not the panic point.
  version, debug flag, output kind (ELF vs `.s`), entry path
  and bytes, every resolved `mod`/`use` dependency path and
  bytes recursively (same candidate search as module
- splicing; dep scan window 1 MiB per file), and
+ splicing; dep scan window 8,000,000 bytes per file), and
  `pirbaba.toml`/`pirbaba.lock` when present. A hit copies
  the stored output byte-identically (executable bit restored
  for ELF) and prints `cache: hit` (trilingual); a miss

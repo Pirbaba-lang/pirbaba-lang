@@ -1,0 +1,9 @@
+// CL53 same-package multi-module access (Banglish): exit 42.
+byabohar pkg_owner_banglish;
+byabohar pkg_peer_banglish;
+kaj mul() -> songkhya {
+  dhoro bodlano v: PakHandle = pak_handle_notun(39);
+  dhoro bodlano b: PakBox<songkhya> = pak_peer_banano();
+  b.man = 0;
+  ferot pak_peer_chhuye(&bodlano v) + pak_handle_gopon(&v) + pak_peer_box(&b);
+}

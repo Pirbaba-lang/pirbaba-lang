@@ -11,7 +11,8 @@
 //! - Deduplicated by canonical path; cycles splice each file once
 //!   (cycle-safe, as the product specifies — a cycle is detected
 //!   and cut, not an error). Depth <= 16, distinct files <= 256,
-//!   each spliced module <= 1 MiB (spec limits).
+//!   entry and each spliced module <= 8,000,000 bytes (CL52;
+//!   the product's expanded/preprocessed caps are 16,000,000).
 //! - `use std;` resolves to the modelled std surface
 //!   (`crate::stdmodel` + interpreter/IR/C runtime), not a splice
 //!   of the whole product tree: the product representations
@@ -39,10 +40,13 @@
 //!   resolves collisions by shadowing order (newest wins); the
 //!   reference is deliberately stricter here so collisions surface
 //!   as divergences to classify, not silent shadowing.
-//! - Diagnostics inside a spliced file carry that file's line; the
-//!   checker does not yet attach per-item file origins, so checker
-//!   errors after splicing name the entry file in the CLI prefix.
-//!   Parse and missing-module errors do name the module file.
+//! - Diagnostics inside a spliced file carry that file's line;
+//!   checker errors after splicing name the entry file in the CLI
+//!   prefix. Parse and missing-module errors do name the module
+//!   file. Per-item file/package origins are attached for field
+//!   privacy (CL53): local resolution inherits the importer's
+//!   package, std paths are the std package, and
+//!   `vendor/<name>/src/lib.prr` is that named package.
 
 use crate::ast::*;
 use crate::lexer::Diag;
@@ -50,7 +54,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_MODULE_DEPTH: usize = 16;
 const MAX_MODULE_FILES: usize = 256;
-const MAX_MODULE_BYTES: usize = 1024 * 1024;
+const MAX_MODULE_BYTES: usize = 8_000_000;
 
 struct Loader {
     prog: Program,
@@ -72,12 +76,31 @@ pub fn load_file(entry: &Path) -> Result<Program, Vec<Diag>> {
             )])
         }
     };
+    if src.len() > MAX_MODULE_BYTES {
+        return Err(vec![Diag::new(
+            1,
+            1,
+            format!(
+                "module too large: {} is {} bytes (limit {} bytes)",
+                entry.display(),
+                src.len(),
+                MAX_MODULE_BYTES
+            ),
+        )]);
+    }
     let base_dir = entry.parent().map(|p| p.to_path_buf());
     let mut loader = Loader::new();
     if let Ok(canon) = std::fs::canonicalize(entry) {
         loader.visited.push(canon);
     }
-    loader.splice_source(&src, base_dir.as_deref(), &entry.display().to_string(), 0);
+    loader.splice_source(
+        &src,
+        base_dir.as_deref(),
+        &entry.display().to_string(),
+        0,
+        false,
+        "",
+    );
     loader.finish()
 }
 
@@ -85,7 +108,7 @@ pub fn load_file(entry: &Path) -> Result<Program, Vec<Diag>> {
 /// imports cannot be resolved and are diagnosed (use `load_file`).
 pub fn load_source(src: &str, base_dir: Option<&Path>) -> Result<Program, Vec<Diag>> {
     let mut loader = Loader::new();
-    loader.splice_source(src, base_dir, "<source>", 0);
+    loader.splice_source(src, base_dir, "<source>", 0, false, "");
     loader.finish()
 }
 
@@ -106,6 +129,7 @@ impl Loader {
         for (from, to) in &renames {
             rename_in_program(&mut self.prog, from, to);
         }
+        expand_type_aliases(&mut self.prog);
         // An alias colliding with a declared item is an error.
         let item_names: Vec<String> = self
             .prog
@@ -132,7 +156,15 @@ impl Loader {
         }
     }
 
-    fn splice_source(&mut self, src: &str, dir: Option<&Path>, origin: &str, depth: usize) {
+    fn splice_source(
+        &mut self,
+        src: &str,
+        dir: Option<&Path>,
+        origin: &str,
+        depth: usize,
+        from_std: bool,
+        pkg: &str,
+    ) {
         let parsed = match crate::parser::parse_source_in_splice(src) {
             Ok(p) => p,
             Err(mut d) => {
@@ -141,12 +173,52 @@ impl Loader {
                 return;
             }
         };
-        self.splice_program(parsed, dir, depth);
+        self.splice_program(parsed, dir, depth, origin, from_std, pkg);
     }
 
-    fn splice_program(&mut self, parsed: Program, dir: Option<&Path>, depth: usize) {
+    fn splice_program(
+        &mut self,
+        mut parsed: Program,
+        dir: Option<&Path>,
+        depth: usize,
+        origin: &str,
+        from_std: bool,
+        pkg: &str,
+    ) {
+        // CL53: stamp splice origin (file + package) for field
+        // privacy. Package identity follows resolution, mirroring
+        // the product compilers: entry/local = "", std = "std",
+        // vendor/<name> = "vendor:<name>".
+        for f in &mut parsed.fns {
+            f.origin_file = origin.to_string();
+            f.origin_pkg = pkg.to_string();
+        }
+        for s in &mut parsed.structs {
+            s.origin_file = origin.to_string();
+            s.origin_pkg = pkg.to_string();
+        }
+        for im in &mut parsed.impls {
+            for m in &mut im.methods {
+                m.origin_file = origin.to_string();
+                m.origin_pkg = pkg.to_string();
+            }
+        }
+        for tr in &mut parsed.traits {
+            for m in &mut tr.methods {
+                m.origin_file = origin.to_string();
+                m.origin_pkg = pkg.to_string();
+            }
+        }
         for use_decl in &parsed.uses {
-            self.splice_use(use_decl, dir, depth);
+            self.splice_use(use_decl, dir, depth, pkg);
+        }
+        if from_std {
+            // Remember which definitions are std's own, so the
+            // checker's `use std` collision diagnostic does not
+            // fire on them (see `Program::spliced_std_fns`).
+            self.prog
+                .spliced_std_fns
+                .extend(parsed.fns.iter().map(|f| f.name.clone()));
         }
         self.prog.fns.extend(parsed.fns);
         self.prog.structs.extend(parsed.structs);
@@ -154,13 +226,15 @@ impl Loader {
         self.prog.traits.extend(parsed.traits);
         self.prog.impls.extend(parsed.impls);
         self.prog.consts.extend(parsed.consts);
+        self.prog.statics_mut.extend(parsed.statics_mut);
         self.prog.aliases.extend(parsed.aliases);
         self.prog.uses.extend(parsed.uses);
         self.prog.macros.extend(parsed.macros);
         self.prog.namespace_aliases.extend(parsed.namespace_aliases);
+        self.prog.spliced_std_fns.extend(parsed.spliced_std_fns);
     }
 
-    fn splice_use(&mut self, use_decl: &UseDecl, dir: Option<&Path>, depth: usize) {
+    fn splice_use(&mut self, use_decl: &UseDecl, dir: Option<&Path>, depth: usize, pkg: &str) {
         let path = &use_decl.path;
         if path.is_empty() {
             return;
@@ -203,8 +277,9 @@ impl Loader {
         }
         // Full path as a file first; with an alias (or a multi-segment
         // path) fall back to prefix file + item rename.
-        if let Some(file) = self.resolve_module(&segments, dir) {
-            self.splice_file(&file, use_decl.line, depth);
+        if let Some((file, file_pkg)) = self.resolve_module(&segments, dir) {
+            let file_pkg = file_pkg.as_deref().unwrap_or(pkg);
+            self.splice_file(&file, use_decl.line, depth, file_pkg);
             if let Some(alias) = &use_decl.alias {
                 let module = segments.last().cloned().unwrap_or_default();
                 self.bind_namespace_alias(alias, &module, use_decl.line);
@@ -217,8 +292,9 @@ impl Loader {
             if prefix[0] == "std" {
                 return;
             }
-            if let Some(file) = self.resolve_module(&prefix, dir) {
-                self.splice_file(&file, use_decl.line, depth);
+            if let Some((file, file_pkg)) = self.resolve_module(&prefix, dir) {
+                let file_pkg = file_pkg.as_deref().unwrap_or(pkg);
+                self.splice_file(&file, use_decl.line, depth, file_pkg);
                 if let Some(alias) = &use_decl.alias {
                     self.bind_rename(&item, alias, use_decl.line);
                 }
@@ -296,21 +372,32 @@ impl Loader {
         }
     }
 
-    fn resolve_module(&self, segments: &[String], dir: Option<&Path>) -> Option<PathBuf> {
+    /// Resolve a module path to a file plus its package override
+    /// (CL53): `None` inherits the importing file's package (local
+    /// resolution), `Some("std")` for std search paths, and
+    /// `Some("vendor:<name>")` for a fetched dependency.
+    fn resolve_module(
+        &self,
+        segments: &[String],
+        dir: Option<&Path>,
+    ) -> Option<(PathBuf, Option<String>)> {
         let dir = dir?;
         let rel: PathBuf = segments.iter().collect();
-        let mut roots: Vec<PathBuf> = vec![dir.to_path_buf(), dir.join("std")];
+        let mut roots: Vec<(PathBuf, Option<String>)> = vec![
+            (dir.to_path_buf(), None),
+            (dir.join("std"), Some("std".into())),
+        ];
         if let Some(root) = std_root(Some(dir)) {
-            roots.push(root);
+            roots.push((root, Some("std".into())));
         }
         if let Ok(cwd) = std::env::current_dir() {
-            roots.push(cwd.join("std"));
+            roots.push((cwd.join("std"), Some("std".into())));
         }
-        roots.push(dir.join("..").join("std"));
-        for root in &roots {
+        roots.push((dir.join("..").join("std"), Some("std".into())));
+        for (root, pkg) in &roots {
             let candidate = root.join(&rel).with_extension("prr");
             if candidate.is_file() {
-                return Some(candidate);
+                return Some((candidate, pkg.clone()));
             }
         }
         if segments.len() == 1 {
@@ -320,13 +407,13 @@ impl Loader {
                 .join("src")
                 .join("lib.prr");
             if candidate.is_file() {
-                return Some(candidate);
+                return Some((candidate, Some(format!("vendor:{}", segments[0]))));
             }
         }
         None
     }
 
-    fn splice_file(&mut self, file: &Path, line: usize, depth: usize) {
+    fn splice_file(&mut self, file: &Path, line: usize, depth: usize, pkg: &str) {
         if depth + 1 > MAX_MODULE_DEPTH {
             self.errors.push(Diag::new(
                 line,
@@ -365,12 +452,29 @@ impl Loader {
             self.errors.push(Diag::new(
                 line,
                 1,
-                format!("spliced module {} exceeds 1 MiB", file.display()),
+                format!(
+                    "module too large: {} is {} bytes (limit {} bytes)",
+                    file.display(),
+                    src.len(),
+                    MAX_MODULE_BYTES
+                ),
             ));
             return;
         }
         let dir = file.parent().map(|p| p.to_path_buf());
-        self.splice_source(&src, dir.as_deref(), &file.display().to_string(), depth + 1);
+        // A file directly inside a `std/` tree that carries the
+        // `std.prr` marker is a product std module (`use io;`).
+        let from_std = dir.as_deref().is_some_and(|d| {
+            d.file_name().map(|n| n == "std").unwrap_or(false) && d.join("std.prr").is_file()
+        });
+        self.splice_source(
+            &src,
+            dir.as_deref(),
+            &file.display().to_string(),
+            depth + 1,
+            from_std,
+            pkg,
+        );
     }
 }
 
@@ -417,6 +521,62 @@ pub fn std_root(dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Expand `type Alias = Target;` where Target is a declared
+/// struct/enum (or a scalar type name) by renaming Alias to
+/// Target throughout the spliced program, so struct literals,
+/// `impl Alias`, `Alias::assoc` and `Alias::Variant` resolve to
+/// the real declaration in checker/IR/interpreter alike
+/// (LANGUAGE.md CL1 type aliases). Aliases to composite types
+/// (`Option<T>`, `Vec<T>`, tuples, references) stay in
+/// `prog.aliases` for the checker's type resolution; they have
+/// no literal/impl position. A name that is also a declared
+/// item, a duplicate alias, or a self-alias is left alone for
+/// the checker to diagnose.
+fn expand_type_aliases(prog: &mut Program) {
+    const SCALARS: [&str; 16] = [
+        "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "usize", "isize", "bool", "f64",
+        "f32", "char", "str", "String",
+    ];
+    for _ in 0..=prog.aliases.len() {
+        let declared: Vec<String> = prog
+            .structs
+            .iter()
+            .map(|s| s.name.clone())
+            .chain(prog.enums.iter().map(|e| e.name.clone()))
+            .collect();
+        let item_names: Vec<String> = declared
+            .iter()
+            .cloned()
+            .chain(prog.fns.iter().map(|f| f.name.clone()))
+            .chain(prog.traits.iter().map(|t| t.name.clone()))
+            .chain(prog.consts.iter().map(|(n, _, _)| n.clone()))
+            .collect();
+        let mut expanded: Option<(String, String)> = None;
+        for (name, ty) in &prog.aliases {
+            if item_names.contains(name) {
+                continue;
+            }
+            if prog.aliases.iter().filter(|(n, _)| n == name).count() > 1 {
+                continue;
+            }
+            if let Type::Named(target, args) = ty {
+                if args.is_empty()
+                    && target != name
+                    && (declared.contains(target) || SCALARS.contains(&target.as_str()))
+                {
+                    expanded = Some((name.clone(), target.clone()));
+                    break;
+                }
+            }
+        }
+        let Some((from, to)) = expanded else {
+            break;
+        };
+        prog.aliases.retain(|(n, _)| n != &from);
+        rename_in_program(prog, &from, &to);
+    }
+}
+
 /// AST rename for `use helper::item as x;`: declaration and every
 /// reference. Method/field names and binding names are untouched.
 fn rename_in_program(prog: &mut Program, from: &str, to: &str) {
@@ -427,7 +587,7 @@ fn rename_in_program(prog: &mut Program, from: &str, to: &str) {
         if s.name == from {
             s.name = to.to_string();
         }
-        for (_, ty) in &mut s.fields {
+        for (_, ty, _) in &mut s.fields {
             rename_type(ty, from, to);
         }
     }
@@ -473,6 +633,11 @@ fn rename_in_program(prog: &mut Program, from: &str, to: &str) {
         }
         rename_type(ty, from, to);
         rename_expr(value, from, to);
+    }
+    for name in &mut prog.statics_mut {
+        if name == from {
+            *name = to.to_string();
+        }
     }
     for (name, ty) in &mut prog.aliases {
         if name == from {
@@ -845,6 +1010,158 @@ mod tests {
             errors.iter().any(|d| d.msg.contains("duplicate")),
             "{errors:?}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn type_alias_to_struct_and_enum_expands() {
+        let dir = temp_dir("alias");
+        write(
+            &dir,
+            "main.prr",
+            "struct Command { st: i64, n: i64 }\n\
+             type Adesh = Command;\n\
+             type Songkhya = i64;\n\
+             enum Kind { A(i64), B }\n\
+             type Dhoron = Kind;\n\
+             impl Adesh { fn new(st: i64, n: i64) -> Adesh { return Adesh { st: st, n: n }; } \
+               fn total(&self) -> i64 { return self.st * 10 + self.n; } }\n\
+             fn score(c: &Adesh) -> i64 { return c.st + c.n; }\n\
+             fn main() -> i64 { let a: Adesh = Adesh::new(4, 2); \
+               let k: Dhoron = Dhoron::A(0); \
+               let mut total: Songkhya = score(&a) + a.total(); \
+               match k { A(v) => { total = total + v; } B => { total = total + 100; } } \
+               if total == 48 { return 42; } return total; }\n",
+        );
+        let result = run_entry(&dir, "main.prr");
+        assert_eq!(result.exit_code, 42, "{:?}", result.trap);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn module_over_old_1mb_cap_splices_and_over_cap_names_size() {
+        // CL52: a >1,000,000-byte module (pirbaba-clap's lib.prr
+        // shape) must splice; past 8,000,000 the diagnostic names
+        // file, size and limit.
+        let dir = temp_dir("bigmod");
+        let pad = "// padding comment line to exceed module caps xxxxxxxxxx\n";
+        let mut big = String::from("fn big_answer() -> i64 { return 42; }\n");
+        while big.len() <= 1_100_000 {
+            big.push_str(pad);
+        }
+        write(&dir, "big.prr", &big);
+        write(
+            &dir,
+            "main.prr",
+            "mod big;\nfn main() -> i64 { return big_answer(); }\n",
+        );
+        assert_eq!(run_entry(&dir, "main.prr").exit_code, 42);
+        while big.len() <= MAX_MODULE_BYTES {
+            big.push_str(pad);
+        }
+        let size = big.len();
+        write(&dir, "big.prr", &big);
+        let errors = crate::check_file(&dir.join("main.prr")).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.msg.contains("module too large")
+                && d.msg.contains("big.prr")
+                && d.msg.contains(&size.to_string())
+                && d.msg.contains("8000000")),
+            "{errors:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn package_private_same_package_ok_consumer_rejected() {
+        // CL53: same-package peer files share priv_pkg fields in
+        // all three spellings; priv stays file-sealed.
+        let dir = temp_dir("pkgpriv");
+        write(
+            &dir,
+            "owner.prr",
+            "struct Handle { priv_pkg st: i64, priv secret: i64, open: i64 }\n\
+             struct PakHandle { package_gopon st: i64, open: i64 }\n\
+             struct BnHandle { প্যাকেজ_গোপন st: i64, open: i64 }\n\
+             fn handle_new(x: i64) -> Handle { return Handle { st: x, secret: 2, open: 0 }; }\n\
+             fn handle_secret(v: &Handle) -> i64 { return v.secret; }\n",
+        );
+        write(
+            &dir,
+            "peer.prr",
+            "use owner;\n\
+             fn peer_touch(v: &mut Handle) -> i64 { v.st = v.st + 1; return v.st; }\n\
+             fn peer_forge() -> PakHandle { return PakHandle { st: 0, open: 0 }; }\n\
+             fn peer_bn() -> BnHandle { return BnHandle { st: 0, open: 0 }; }\n",
+        );
+        write(
+            &dir,
+            "main.prr",
+            "use owner;\nuse peer;\n\
+             fn main() -> i64 { let mut v: Handle = handle_new(39); \
+             let p: PakHandle = peer_forge(); let b: BnHandle = peer_bn(); \
+             return peer_touch(&mut v) + handle_secret(&v) + p.st + b.st; }\n",
+        );
+        let result = run_entry(&dir, "main.prr");
+        assert_eq!(result.exit_code, 42, "{:?}", result.trap);
+        // priv is still file-sealed across same-package files.
+        write(
+            &dir,
+            "bad_priv.prr",
+            "use owner;\nfn main() -> i64 { let v: Handle = handle_new(1); return v.secret; }\n",
+        );
+        let errors = crate::check_file(&dir.join("bad_priv.prr")).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.msg.contains("private field")),
+            "{errors:?}"
+        );
+        // A vendor consumer may not read, write or forge priv_pkg.
+        let lib_dir = dir.join("vendor").join("pkghandle").join("src");
+        fs::create_dir_all(&lib_dir).unwrap();
+        write(
+            &lib_dir,
+            "lib.prr",
+            "struct PkgHandle { priv_pkg st: i64, open: i64 }\n\
+             use peer;\n\
+             fn pkg_handle_new(x: i64) -> PkgHandle { return PkgHandle { st: x, open: 0 }; }\n\
+             fn pkg_handle_bump(v: &mut PkgHandle) -> i64 { return pkg_peer_bump(v); }\n",
+        );
+        write(
+            &lib_dir,
+            "peer.prr",
+            "fn pkg_peer_bump(v: &mut PkgHandle) -> i64 { v.st = v.st + 1; return v.st; }\n",
+        );
+        write(
+            &dir,
+            "consumer.prr",
+            "use pkghandle;\nfn main() -> i64 { let mut v: PkgHandle = pkg_handle_new(41); \
+             let x: i64 = pkg_handle_bump(&mut v); return x; }\n",
+        );
+        let result = run_entry(&dir, "consumer.prr");
+        assert_eq!(result.exit_code, 42, "{:?}", result.trap);
+        for (name, src) in [
+            (
+                "bad_read.prr",
+                "use pkghandle;\nfn main() -> i64 { let v: PkgHandle = pkg_handle_new(1); return v.st; }\n",
+            ),
+            (
+                "bad_write.prr",
+                "use pkghandle;\nfn main() -> i64 { let mut v: PkgHandle = pkg_handle_new(1); v.st = 2; return v.open; }\n",
+            ),
+            (
+                "bad_forge.prr",
+                "use pkghandle;\nfn main() -> i64 { let v: PkgHandle = PkgHandle { st: 42, open: 0 }; return v.open; }\n",
+            ),
+        ] {
+            write(&dir, name, src);
+            let errors = crate::check_file(&dir.join(name)).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|d| d.msg.contains("package-private field")),
+                "{name}: {errors:?}"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

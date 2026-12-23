@@ -1,0 +1,5 @@
+// CL53: library-internal peer module (same package as lib.prr).
+fn pkg_peer_bump(v: &mut PkgHandle) -> i64 {
+  v.st = v.st + 1;
+  return v.st;
+}

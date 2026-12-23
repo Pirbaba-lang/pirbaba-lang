@@ -8,21 +8,15 @@ implemented in the module itself. No `unsafe`, no LLVM, no Python.
 ## Status / wiring
 
 The server core is complete and protocol-tested
-(`rust/tests/lsp.rs`), but it is **not yet dispatched from the
-CLI**: `rust/src/main.rs` was outside this seat's file ownership.
-Wiring is one match arm in `main.rs`:
-
-```rust
-"lsp" | "language-server" => {
-    std::process::exit(pirbaba::lsp::run_stdio().unwrap_or(1));
-}
-```
-
-(trilingual spellings `bhasha-server` / `ভাষা-সার্ভার` already exist
-in the completions table.) Until that lands, editors cannot launch
-it as `pirbaba lsp`; the library entry points are
-`pirbaba::lsp::run_stdio()`, `serve(reader, writer)` and the
-message-level `Server::handle_message`.
+(`rust/tests/lsp.rs`) and **wired into the CLI**: `pirbaba lsp`,
+`language-server`, `bhasha-server` and `ভাষা-সার্ভার` all dispatch
+through `cli_hooks::dispatch_lsp` to `run_stdio()` (extra
+arguments are ignored, matching the assembly dispatch; stdout is
+the protocol channel, transport failures report on stderr).
+CLI-level tests drive framed initialize/shutdown/exit through
+the real binary in all three spellings. The library entry points
+remain `pirbaba::lsp::run_stdio()`, `serve(reader, writer)` and
+the message-level `Server::handle_message`.
 
 This is the first slice of MIGRATION.md gate 6 ("LSP + editor
 support"). The gate also needs the VS Code extension checked
@@ -77,8 +71,8 @@ ids (number or string) echo back byte-identically.
 
 ## Limits (honest list)
 
-- Not wired into the CLI yet (see above); no VS Code extension
-  check recorded.
+- Wired into the CLI; still no VS Code extension check recorded
+  against the Rust binary.
 - Diagnostics use `check_source` with no file context: `use std`
   splices, but imports of sibling files cannot resolve from an
   unsaved buffer, so multi-file projects may show import

@@ -1,0 +1,5 @@
+// CL53: package-private field owner (English spelling).
+struct PkgHandle { priv_pkg st: i64, priv secret: i64, open: i64 }
+struct PkgBox<T> { priv_pkg value: T, open: i64 }
+fn pkg_handle_new(x: i64) -> PkgHandle { return PkgHandle { st: x, secret: 2, open: 0 }; }
+inline fn pkg_handle_secret(v: &PkgHandle) -> i64 { return v.secret; }

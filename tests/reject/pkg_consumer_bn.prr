@@ -1,0 +1,8 @@
+// CL53: consumer write of a package-private field must
+// reject (Bangla entry).
+ব্যবহার pkghandle;
+কাজ মূল() -> সংখ্যা {
+  ধরো বদলানো v: PkgHandle = pkg_handle_new(41);
+  v.st = 42;
+  ফেরত v.open;
+}

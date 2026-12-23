@@ -952,13 +952,10 @@ unsafe fn parse_decl_skip(g: i64) -> i64 {
       fn_pset(g, fe, n, 5, load64(g, 307));
       fn_pset(g, fe, n, 6, load64(g, 308));
       if ptype == 3 { die_kind(g, 1); }
-      if ptype >= 6 {
-        if ptype <= 10 {
-          if ptype != 8 {
-            if lang_cat(g, ptype, paux) == 0 { die_kind(g, 1); }
-          }
-        }
-      }
+      // HB3/CL5: do not reject composite parameters here. This decl
+      // is generated text prepended to the segment, so dying here
+      // pointed at the expanded decl line; the definition's
+      // parse_fn rejects with kind 28 at the real parameter.
       if isasync == 1 {
         if ptype > 2 { if ptype != 30 { die_kind(g, 12); } }
       }

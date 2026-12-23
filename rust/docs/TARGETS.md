@@ -4,9 +4,17 @@
 IR. This is the Rust-compiler counterpart of the assembly
 compiler's subset targets (`compiler/targets.prr`), narrowed to
 what the IR can prove scalar. It is a library API
-(`pirbaba::targets::emit`); the CLI `--target` flag is still
-diagnosed as unsupported in `main.rs` and wiring it is a
-separate slice.
+(`pirbaba::targets::emit`) and is wired into the CLI:
+`build --target arm64|wasm|windows|macos` (Banglish `--lokkho`,
+Bangla `--লক্ষ্য`), `check --target …` (validates, writes
+nothing), and `--target-lib` for wasm/arm64, whose emitters
+already export every function and accept a library with no
+`main`. `--target-lib windows|macos` is an honest diagnostic:
+the PE32+ DLL export directory and Mach-O dylib export trie are
+not in this emitter core, and an executable is never written
+under a library flag. Out-of-subset programs get the assembly
+subset refusal line in the CLI language plus the emitter's named
+reasons (the detailed reasons are still English only).
 
 ## Verification state (read this first)
 
@@ -129,8 +137,9 @@ the Win64 or SysV ABI and must not be called from outside.
    the module, `qemu-aarch64` (or cross `as`/`ld` + emulator)
    for ARM64, Windows and macOS runners for PE/Mach-O, with
    stdout/exit compared against the host build (gate 7).
-2. CLI wiring: `--target arm64|wasm|windows|macos` in
-   `main.rs`, trilingual diagnostics, artifact naming.
+2. PE32+ DLL / Mach-O dylib `--target-lib` shapes, and
+   translating the detailed subset diagnostics (the refusal
+   line is trilingual; the named reasons are English only).
 3. Widen the subset toward the assembly one (externs, string
    rodata, buffers, printing via imports/syscalls) one
    measured slice at a time, each with its own run proof.

@@ -1,0 +1,9 @@
+// CL53: same package, other file (Banglish).
+byabohar pkg_owner_banglish;
+kaj pak_peer_chhuye(v: &bodlano PakHandle) -> songkhya {
+  v.st = v.st + 1;
+  dhoro r: &songkhya = &v.st;
+  ferot *r;
+}
+kaj pak_peer_banano() -> PakBox<songkhya> { ferot PakBox { man: 0, khola: 0 }; }
+kaj pak_peer_box(b: &PakBox<songkhya>) -> songkhya { ferot b.man; }

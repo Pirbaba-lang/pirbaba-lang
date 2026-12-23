@@ -1081,7 +1081,15 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
         structs: prog
             .structs
             .iter()
-            .map(|st| (st.name.clone(), st.fields.clone()))
+            .map(|st| {
+                (
+                    st.name.clone(),
+                    st.fields
+                        .iter()
+                        .map(|(n, t, _)| (n.clone(), t.clone()))
+                        .collect(),
+                )
+            })
             .collect(),
         enums: prog
             .enums
@@ -1169,7 +1177,7 @@ pub fn lower(prog: &Program) -> Result<IrModule, Vec<Diag>> {
                     s.name.clone(),
                     s.fields
                         .iter()
-                        .map(|(n, t)| (n.clone(), IrType::from_ast(t)))
+                        .map(|(n, t, _)| (n.clone(), IrType::from_ast(t)))
                         .collect(),
                 )
             })
@@ -2636,9 +2644,15 @@ impl FnLower {
                     );
                 }
                 match name.as_str() {
-                    "Some" => return self.make_enum_call(ctx, "Option", "Some", args),
-                    "Ok" => return self.make_enum_call(ctx, "Result", "Ok", args),
-                    "Err" => return self.make_enum_call(ctx, "Result", "Err", args),
+                    "Some" if !ctx.info.fn_names.contains(name.as_str()) => {
+                        return self.make_enum_call(ctx, "Option", "Some", args)
+                    }
+                    "Ok" if !ctx.info.fn_names.contains(name.as_str()) => {
+                        return self.make_enum_call(ctx, "Result", "Ok", args)
+                    }
+                    "Err" if !ctx.info.fn_names.contains(name.as_str()) => {
+                        return self.make_enum_call(ctx, "Result", "Err", args)
+                    }
                     _ => {}
                 }
                 if ctx.info.fn_names.contains(name) {
@@ -4535,9 +4549,24 @@ impl<'m> Exec<'m> {
                 }
                 Ok(ir_option(found))
             }
-            _ => Err(format!(
-                "no method `{name}` on `{type_name}` (Phase 1 subset)"
-            )),
+            _ => {
+                // Fn-typed field call `v.f(args)` (fn_slice case).
+                let field_value = match deref(&recv) {
+                    IrValue::Struct(_, fields) => fields
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, c)| c.borrow().clone()),
+                    _ => None,
+                };
+                match field_value {
+                    Some(v @ (IrValue::FnRef(_) | IrValue::Closure { .. })) => {
+                        self.call_value_values(v, args)
+                    }
+                    _ => Err(format!(
+                        "no method `{name}` on `{type_name}` (Phase 1 subset)"
+                    )),
+                }
+            }
         }
     }
 

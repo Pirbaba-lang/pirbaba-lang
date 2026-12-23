@@ -1,0 +1,89 @@
+// R35: kormi sutagulo theke eksathe libc-te dl_dak. Bideshi
+// libc shurute clone+SETTLS kormir FS niyotron block-e boshato,
+// tai libc TLS (malloc tcache, errno) aborjona porto ar eksathe
+// malloc segfault korto (pirbaba-ripgrep -j4 -P). Sekhane kormi
+// asol pthread hote hobe: proti kormir alada __errno_location
+// ar 4x50000 malloc/free jachaisoho. tests/run.sh dl ongsho
+// --link -lc diye banay, dui compiler-ei.
+byabohar std;
+byabohar dl;
+kathamo bhagkora { malloc_sym: songkhya, free_sym: songkhya, errno_sym: songkhya, khobor: channel, kharap: paromanu }
+kaj kormi(s: &bhagkora) -> songkhya {
+  onirapod {
+    dhoro ep: songkhya = dl_dak0(s.errno_sym);
+    dhoro sent: bul = channel_pathao(&s.khobor, ep);
+    dhoro bodlano i: songkhya = 0;
+    jotokkhon i < 50000 {
+      dhoro n: songkhya = 16 + (i % 512);
+      dhoro p: songkhya = dl_dak1(s.malloc_sym, n);
+      jodi p == 0 { dhoro o: songkhya = paromanu_jog_nao(&s.kharap, 1); ferot 0 - 1; }
+      dhoro z: songkhya = lekho8(p, 0, 65);
+      dhoro z2: songkhya = lekho8(p, n - 1, 66);
+      jodi poro8(p, 0) != 65 { dhoro o: songkhya = paromanu_jog_nao(&s.kharap, 1); }
+      jodi poro8(p, n - 1) != 66 { dhoro o: songkhya = paromanu_jog_nao(&s.kharap, 1); }
+      dhoro f: songkhya = dl_dak1(s.free_sym, p);
+      i = i + 1;
+    }
+  }
+  ferot 0;
+}
+kaj mul() -> songkhya {
+  dhoro libc: songkhya = dl_kholo("libc.so.6");
+  jodi libc == 0 { ferot 1; }
+  dhoro m: songkhya = dl_chinno(libc, "malloc");
+  dhoro fr: songkhya = dl_chinno(libc, "free");
+  dhoro el: songkhya = dl_chinno(libc, "__errno_location");
+  jodi m == 0 { ferot 2; }
+  jodi fr == 0 { ferot 3; }
+  jodi el == 0 { ferot 4; }
+  dhoro bodlano main_ep: songkhya = 0;
+  onirapod { main_ep = dl_dak0(el); }
+  dhoro bodlano c: channel = channel_notun();
+  jodi channel_shuru(&bodlano c, 8) == mittha { ferot 5; }
+  dhoro bodlano bad: paromanu = paromanu_notun();
+  jodi paromanu_shuru(&bodlano bad, 0) == mittha { ferot 6; }
+  dhoro sh: bhagkora = bhagkora { malloc_sym: m, free_sym: fr, errno_sym: el, khobor: c, kharap: bad };
+  dhoro bodlano t1: suta = suta_moro(suta_chalu(kormi, &sh));
+  dhoro bodlano t2: suta = suta_moro(suta_chalu(kormi, &sh));
+  dhoro bodlano t3: suta = suta_moro(suta_chalu(kormi, &sh));
+  dhoro bodlano t4: suta = suta_moro(suta_chalu(kormi, &sh));
+  dhoro bodlano e0: songkhya = 0;
+  dhoro bodlano e1: songkhya = 0;
+  dhoro bodlano e2: songkhya = 0;
+  dhoro bodlano e3: songkhya = 0;
+  dhoro bodlano k: songkhya = 0;
+  jotokkhon k < 4 {
+    dhoro rv: bikolpo<songkhya> = channel_nao(&sh.khobor);
+    milao rv {
+      kichu(v) => {
+        jodi k == 0 { e0 = v; }
+        jodi k == 1 { e1 = v; }
+        jodi k == 2 { e2 = v; }
+        jodi k == 3 { e3 = v; }
+      },
+      nei => { ferot 7; }
+    }
+    k = k + 1;
+  }
+  dhoro r1: bikolpo<songkhya> = suta_jogdan(&bodlano t1);
+  dhoro r2: bikolpo<songkhya> = suta_jogdan(&bodlano t2);
+  dhoro r3: bikolpo<songkhya> = suta_jogdan(&bodlano t3);
+  dhoro r4: bikolpo<songkhya> = suta_jogdan(&bodlano t4);
+  milao r1 { kichu(v) => { jodi v != 0 { ferot 8; } }, nei => { ferot 9; } }
+  milao r2 { kichu(v) => { jodi v != 0 { ferot 10; } }, nei => { ferot 11; } }
+  milao r3 { kichu(v) => { jodi v != 0 { ferot 12; } }, nei => { ferot 13; } }
+  milao r4 { kichu(v) => { jodi v != 0 { ferot 14; } }, nei => { ferot 15; } }
+  jodi paromanu_nao(&sh.kharap) != 0 { ferot 16; }
+  jodi e0 == 0 { ferot 17; }
+  jodi e0 == e1 { ferot 18; }
+  jodi e0 == e2 { ferot 19; }
+  jodi e0 == e3 { ferot 20; }
+  jodi e1 == e2 { ferot 21; }
+  jodi e1 == e3 { ferot 22; }
+  jodi e2 == e3 { ferot 23; }
+  jodi e0 == main_ep { ferot 24; }
+  jodi e1 == main_ep { ferot 25; }
+  jodi e2 == main_ep { ferot 26; }
+  jodi e3 == main_ep { ferot 27; }
+  ferot 42;
+}

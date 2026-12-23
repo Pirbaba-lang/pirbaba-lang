@@ -75,6 +75,7 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "mod" | "module" | "মডিউল" => "mod",
         "use" | "byabohar" | "ব্যবহার" => "use",
         "priv" | "gopon" | "গোপন" => "priv",
+        "priv_pkg" | "package_gopon" | "প্যাকেজ_গোপন" => "priv_pkg",
         "type" | "prokar" | "প্রকার" => "type",
         "const" | "sthir" | "স্থির" => "const",
         "static" | "sthayi" | "স্থায়ী" => "static",
@@ -136,6 +137,23 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "PartialEq" | "AngshikSoman" | "আংশিকসমান" => "PartialEq",
         "Debug" | "Dibag" | "ডিবাগ" => "Debug",
         "panic" | "panik" | "প্যানিক" => "panic",
+        // cfg surface (LANGUAGE.md section 1 table / 8b)
+        "cfg" | "shorto" | "শর্ত" => "cfg",
+        "not" | "na" | "না" => "not",
+        "all" | "shob" | "সব" => "all",
+        "any" | "jekono" | "যেকোনো" => "any",
+        "target_os" | "lokkho_os" | "লক্ষ্য_ওএস" => "target_os",
+        "target_arch" | "lokkho_sthapotto" | "লক্ষ্য_স্থাপত্য" => {
+            "target_arch"
+        }
+        "target_family" | "lokkho_poribar" | "লক্ষ্য_পরিবার" => {
+            "target_family"
+        }
+        "debug_assertions" | "truti_jachai" | "ত্রুটি_যাচাই" => {
+            "debug_assertions"
+        }
+        "test" | "porikkha" | "পরীক্ষা" => "test",
+        "feature" | "baisishtya" | "বৈশিষ্ট্য" => "feature",
         // async surface (LANGUAGE.md section 8a table)
         "Future" | "Bhabishyat" | "ভবিষ্যৎ" => "Future",
         "Task" | "KajDol" | "কাজদল" => "Task",
@@ -190,6 +208,10 @@ pub fn canonical(word: &str) -> Option<&'static str> {
 }
 
 /// Hard-reserved canonical words: never usable as a binding name.
+/// `len`/`doirgho`/`দৈর্ঘ্য` is deliberately absent: LANGUAGE.md
+/// (R23) reserves it only as a field name; as a variable/parameter
+/// name it is ordinary (the product std uses it), and the parser
+/// rejects it in field position specifically.
 pub fn is_reserved(word: &str) -> bool {
     matches!(
         word,
@@ -207,6 +229,7 @@ pub fn is_reserved(word: &str) -> bool {
             | "static"
             | "pub"
             | "priv"
+            | "priv_pkg"
             | "async"
             | "break"
             | "continue"
@@ -230,7 +253,6 @@ pub fn is_reserved(word: &str) -> bool {
             | "Result"
             | "Self"
             | "self"
-            | "len"
             | "panic"
             // hard-reserved async names (LANGUAGE.md R23)
             | "Future"

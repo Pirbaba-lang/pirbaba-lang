@@ -116,9 +116,11 @@ decl unsafe fn decl_member_off(i: i64) -> i64;
 decl unsafe fn type_compat(g: i64, t: i64, aux: i64, et: i64, eaux: i64) -> i64;
 decl unsafe fn find_template(g: i64, off: i64, ln: i64) -> i64;
 decl unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64;
+decl unsafe fn infer_from_expected(g: i64, pt: i64, paux: i64, ht: i64, haux: i64) -> i64;
 decl unsafe fn emit_generic_instances(g: i64) -> i64;
 decl unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64;
 decl unsafe fn origin_at(g: i64, pos: i64) -> i64;
+decl unsafe fn pkg_of_file(g: i64, fid: i64) -> i64;
 decl unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64;
 decl unsafe fn parse_trait(g: i64) -> i64;
 decl unsafe fn parse_impl(g: i64) -> i64;
@@ -326,13 +328,27 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   let mut line: i64 = 1;
   let mut col: i64 = 1;
   let mut i: i64 = 0;
-  let pos: i64 = load64(g, 0);
+  let mut pos: i64 = load64(g, 0);
+  // HB2: a synthesized generic-impl/trait-default body lives in the
+  // arena (>= 4M) but was copied verbatim from the defining file
+  // starting at its signature '('. g298/g299 (orig/arena sig pos + 1,
+  // set by emit_generic_instances) map the arena offset back to the
+  // original source offset, so the diagnostic names the defining
+  // file:line:col with snippet instead of an expanded arena offset.
+  if pos >= 4000000 {
+    if load64(g, 299) > 0 {
+      if pos >= load64(g, 299) - 1 {
+        let mapped: i64 = load64(g, 298) - 1 + pos - (load64(g, 299) - 1);
+        if mapped < 4000000 { pos = mapped; }
+      }
+    }
+  }
   // R9: original file:line:col via splice segment table when the
   // position is in preprocessed source; generated arena positions
   // fall back to expanded line:col.
   let mut pfid: i64 = 0 - 1;
   let mut segstart: i64 = 0;
-  if pos < 4000000 {
+  if pos < 16000000 {
     if load64(g, 490) != 0 {
       let mut si2: i64 = 0;
       while si2 < load64(g, 491) {
@@ -351,7 +367,15 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
       }
     }
   }
+  if pfid < 0 {
+    if pos >= 4000000 {
+      // Unmapped arena position: still name the defining file
+      // (g493 arena origin) rather than a bare expanded offset.
+      if load64(g, 493) >= 0 { pfid = load64(g, 493); }
+    }
+  }
   i = segstart;
+  if pos >= 4000000 { i = pos; }
   while i < pos {
     if i < load64(g, 1) {
       let c: i64 = load8(load64(g, 2), i);
@@ -443,6 +467,9 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 24 { wr2(g, str_ptr("too many fields/variants: at most 32 per struct/enum")); }
   if kind == 26 { wr2(g, str_ptr("too many impls/methods: at most 512 impl blocks and 4096 impl methods including std; split the program or reduce generated impls")); }
   if kind == 25 { wr2(g, str_ptr("array too large: at most 8192 elements in an array type, literal or const-generic argument; split the table or load it from a file")); }
+  if kind == 27 { wr2(g, str_ptr("cannot infer generic type arguments from the arguments or the expected type; add turbofish, e.g. name::<i64>(...) or Type::<i64>::assoc(...)")); }
+  if kind == 28 { wr2(g, str_ptr("composite parameter limit (CL5): struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts")); }
+  if kind == 29 { wr2(g, str_ptr("package-private field: only the defining package may access it")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -471,6 +498,9 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 24 { wr2(g, str_ptr("অনেক বেশি ফিল্ড/ভ্যারিয়ান্ট: প্রতি কাঠামো/এনামে সর্বোচ্চ ৩২টি")); }
   if kind == 26 { wr2(g, str_ptr("অনেক বেশি ইমপ্ল/পদ্ধতি: std-সহ সর্বোচ্চ ৫১২টি ইমপ্ল ব্লক ও ৪০৯৬টি ইমপ্ল পদ্ধতি; প্রোগ্রাম ভাগ করুন বা তৈরি ইমপ্ল কমান")); }
   if kind == 25 { wr2(g, str_ptr("অ্যারে খুব বড়: অ্যারে টাইপ, লিটারাল বা ধ্রুব-জেনেরিক যুক্তিতে সর্বোচ্চ ৮১৯২টি উপাদান; টেবিল ভাগ করুন বা ফাইল থেকে পড়ুন")); }
+  if kind == 27 { wr2(g, str_ptr("যুক্তি বা প্রত্যাশিত টাইপ থেকে জেনেরিক টাইপ যুক্তি অনুমান করা যাচ্ছে না; টার্বোফিশ যোগ করুন, যেমন name::<i64>(...) বা Type::<i64>::assoc(...)")); }
+  if kind == 28 { wr2(g, str_ptr("যৌগিক প্যারামিটারের সীমা (CL5): কাঠামো/এনাম/বিকল্প/ফলাফল মান-হিসেবে প্যারামিটার ও &বিকল্প/&ফলাফল প্যারামিটার এখনো সমর্থিত নয়; &কাঠামো/&এনাম পাঠান, ডাকার জায়গায় মেলান, বা আছে/মান আলাদা করে পাঠান")); }
+  if kind == 29 { wr2(g, str_ptr("প্যাকেজ_গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া প্যাকেজই এটি ব্যবহার করতে পারে")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -499,6 +529,9 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 24 { wr2(g, str_ptr("onek beshi field/variant: proti kathamo/enum-e sorbochcho 32-ti")); }
   if kind == 26 { wr2(g, str_ptr("onek beshi impl/method: std-shoho sorbochcho 512-ti impl block o 4096-ti impl method; program bhag korun ba toiri impl koman")); }
   if kind == 25 { wr2(g, str_ptr("array khub boro: array type, literal ba const-generic juktite sorbochcho 8192-ti upadan; table bhag korun ba file theke porun")); }
+  if kind == 27 { wr2(g, str_ptr("jukti ba prottashito type theke generic type jukti onuman kora jacche na; turbofish jog korun, jemon name::<i64>(...) ba Type::<i64>::assoc(...)")); }
+  if kind == 28 { wr2(g, str_ptr("jougik parameter-er shima (CL5): kathamo/enum/bikolpo/folafol man-hisebe parameter o &bikolpo/&folafol parameter ekhono somorthito noy; &kathamo/&enum pathan, dakar jaygay melao, ba ache/man alada kore pathan")); }
+  if kind == 29 { wr2(g, str_ptr("package_gopon field: shudhu songya deoya package-i eti bebohar korte pare")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;

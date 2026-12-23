@@ -1,0 +1,8 @@
+// HB1: no annotation and no argument to infer from, so the
+// diagnostic must name the turbofish remedy.
+struct Bag<K> { st: i64, n: i64 }
+fn bag_new<K>() -> Bag<K> { return Bag { st: 40, n: 1 }; }
+fn main() -> i64 {
+  let mut a = bag_new();
+  return a.n;
+}

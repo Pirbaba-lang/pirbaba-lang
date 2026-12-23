@@ -1,0 +1,5 @@
+// HB3/CL5: &Option parameter is the same named limit.
+fn print_opt(o: &Option<i64>) -> i64 {
+  match o { Some(v) => { return v; } None => { return 0; } }
+}
+fn main() -> i64 { return 42; }

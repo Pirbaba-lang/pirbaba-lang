@@ -26,13 +26,15 @@ Why this exists — two bugs of exactly this class shipped:
 
 ## Layout facts that constrain allocation
 
-- `g` is the brk base. The input source buffer sits at `base+4096`,
-  i.e. word `g512`. **Slots `g512+` overlap the input buffer** and
-  are only safe because preprocessing switches `g2` (src) to the
-  expanded-source arena (`g400`) before parsing begins
-  (`compiler/main.prr`, `store64(g, 2, load64(g, 400))`). Anything
-  written to `g512+` before that switch corrupts the input. All
-  current `g512+` users run during/after parsing.
+- `g` is the brk base. Since CL52 the source buffers (entry file,
+  expanded source `g400`, per-depth module buffers `g404`,
+  preprocessed source) are `mmap`'d outside the brk layout, so
+  their caps (8,000,000 bytes per file, 16,000,000 expanded /
+  preprocessed) cannot overlap neighbouring tables. Before CL52
+  the input buffer sat at `base+4096` (word `g512`) and slots
+  `g512+` overlapped it; that hazard is gone, but `g512+` users
+  still all run during/after parsing — keep it that way unless
+  audited.
 - `g512` itself has no literal user (comments say "tables at g512",
   the actual slots are `g513..g519`). Treat it as reserved; do not
   allocate it without auditing that comment trail.
@@ -66,12 +68,12 @@ record fields, not separate allocations.
 
 ## Literal slots
 
-452 distinct literal slots are in use, in these ranges (owners are
+457 distinct literal slots are in use, in these ranges (owners are
 the module header comments; the check snapshots this exact set):
 
 ```
 0-114 115-118 120-145 150-203 209-210 220-222 242-258 260-261
-272-280 296-297 300-419 424-511 513-519 600 700 703
+272-283 296-299 300-419 424-511 513-519 600 700 703
 ```
 
 Rough bands by referencing modules (scan of `compiler/*.prr`):
@@ -83,7 +85,7 @@ Rough bands by referencing modules (scan of `compiler/*.prr`):
 | `g150..g203` | assembler, closures, codegen, decls, ffi, main, ownership, tooling, traits, types, types_ext |
 | `g209..g222` | assembler (operand-record fields) |
 | `g242..g261` | assembler, main (assembler/linker tables) |
-| `g272..g280` | assembler, decls, main, modules, preprocess |
+| `g272..g283` | assembler, decls, main, modules, preprocess |
 | `g296..g419` | borrow, closures, codegen, ffi, main, modules, optimize, ownership, preprocess, traits, types, types_ext |
 | `g424..g481` | assembler, borrow, closures, codegen, decls, main, ownership, traits, types_ext (`g481` = SY2 decl-mode flag) |
 | `g482..g511` | borrow, closures, codegen, decls, ffi, main, modules, optimize, preprocess, traits, types |
@@ -100,7 +102,7 @@ whose lifetimes do not overlap. The registry records that a slot is
 Accounting for indexed/operand extents, not just literal gaps:
 
 - Below `g512` (safe at any phase): `g119`,
-  `g146..g149`, `g232..g241`, `g259`, `g281..g295`, `g298..g299`,
+  `g146..g149`, `g232..g241`, `g259`, `g284..g295`,
   `g420..g423` (vacated by C8). (`g113`/`g114` = SY2 scanned
   segment start/end, `g481` = SY2 decl-mode flag.)
 - `g512`: reserved, see above.

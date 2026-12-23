@@ -2194,6 +2194,7 @@ unsafe fn type_has_param(g: i64, t: i64, aux: i64) -> i64 {
   return 0;
 }
 unsafe fn check_payload_type(g: i64, t: i64) -> i64 {
+  if t >= 61 { if t <= 64 { die_kind(g, 28); } }
   if t == 1 { return 0; }
   if t == 2 { return 0; }
   if t == 30 { return 0; }
