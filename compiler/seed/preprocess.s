@@ -750,11 +750,14 @@ pp_cfg_arch:
     lea pp_k_arm64(%rip),%rcx; call pp_kw; test %rax,%rax; jz 2f
     xor %eax,%eax; cmpq $1,pp_target(%rip); je pp_cfg_one; jmp pp_cfg_ret
 2:  mov -8(%rbp),%rdi; mov -48(%rbp),%rsi; mov -56(%rbp),%rdx; sub -48(%rbp),%rdx
+    lea pp_k_aarch64(%rip),%rcx; call pp_kw; test %rax,%rax; jz 3f
+    xor %eax,%eax; cmpq $1,pp_target(%rip); je pp_cfg_one; jmp pp_cfg_ret
+3:  mov -8(%rbp),%rdi; mov -48(%rbp),%rsi; mov -56(%rbp),%rdx; sub -48(%rbp),%rdx
     lea pp_k_wasm32(%rip),%rcx; call pp_kw; test %rax,%rax; jz pp_cfg_die
     xor %eax,%eax; cmpq $2,pp_target(%rip); je pp_cfg_one; jmp pp_cfg_ret
 pp_cfg_family:
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
-    PPKW3 target_family; test %rax,%rax; jz pp_cfg_dbg
+    PPKW3 target_family; test %rax,%rax; jz pp_cfg_env
     cmpq $0,-64(%rbp); je pp_cfg_die
     mov -8(%rbp),%rdi; mov -48(%rbp),%rsi; mov -56(%rbp),%rdx; sub -48(%rbp),%rdx
     lea pp_k_unix(%rip),%rcx; call pp_kw; test %rax,%rax; jz 1f
@@ -763,6 +766,17 @@ pp_cfg_family:
 1:  mov -8(%rbp),%rdi; mov -48(%rbp),%rsi; mov -56(%rbp),%rdx; sub -48(%rbp),%rdx
     lea pp_k_windows(%rip),%rcx; call pp_kw; test %rax,%rax; jz pp_cfg_die
     xor %eax,%eax; cmpq $3,pp_target(%rip); je pp_cfg_one; jmp pp_cfg_ret
+pp_cfg_env: # LC23 target_env: seed default gnu on Linux targets
+    mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
+    PPKW3 target_env; test %rax,%rax; jz pp_cfg_dbg
+    cmpq $0,-64(%rbp); je pp_cfg_die
+    mov -8(%rbp),%rdi; mov -48(%rbp),%rsi; mov -56(%rbp),%rdx; sub -48(%rbp),%rdx
+    lea pp_k_gnu(%rip),%rcx; call pp_kw; test %rax,%rax; jz 1f
+    xor %eax,%eax; cmpq $0,pp_target(%rip); je pp_cfg_one
+    cmpq $1,pp_target(%rip); je pp_cfg_one; jmp pp_cfg_ret
+1:  mov -8(%rbp),%rdi; mov -48(%rbp),%rsi; mov -56(%rbp),%rdx; sub -48(%rbp),%rdx
+    lea pp_k_musl(%rip),%rcx; call pp_kw; test %rax,%rax; jz pp_cfg_die
+    xor %eax,%eax; jmp pp_cfg_ret
 pp_cfg_dbg:
     mov -8(%rbp),%rdi; mov %rbx,%rsi; mov %r12,%rdx; sub %rbx,%rdx
     PPKW3 debug_assertions; test %rax,%rax; jz pp_cfg_test
@@ -4886,7 +4900,7 @@ pp_run_done:
 # vars: 256 entries x64B ptr,len,slot,type,mut,arrlen/target,borrow_shared,borrow_mut
 # types: 1 i64 2 bool 3 array 4 &i64 5 &mut i64
 addvar: # rax ptr rdx len, globals new_type/new_mut/new_arrlen -> rax slot
-    mov varcount(%rip),%rcx; cmp $240,%rcx; jae die
+    mov varcount(%rip),%rcx; cmp $240,%rcx; jae die_fnbig
     mov %rcx,lastvar(%rip)
     lea nonneg(%rip),%r8; movq $0,(%r8,%rcx,8)
     lea moved_flags(%rip),%r8; movq $0,(%r8,%rcx,8)

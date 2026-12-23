@@ -1,0 +1,52 @@
+// LC24: raw Linux syscall numbers for the public unsafe
+// syscall(n, a, b, c) / syscall6(n, a, b, c, d, e, f) builtins
+// (systemcall/systemcall6, সিস্টেমকল/সিস্টেমকল৬; LANGUAGE.md §5).
+// Opt-in: `use syscall;` -- not part of `use std;`.
+// Numbers are per-arch and selected by cfg(target_arch = ...);
+// on other targets the constants do not exist. The return value
+// is the raw kernel result: negative values are -errno, libc
+// errno is not set. Only the syscall-only calls pirbaba-libc
+// needed (no glibc wrapper symbol) plus getpid are listed;
+// add numbers here rather than hardcoding them in libraries.
+#[cfg(target_arch = "x86_64")]
+const SYS_getpid: i64 = 39;
+#[cfg(target_arch = "aarch64")]
+const SYS_getpid: i64 = 172;
+#[cfg(target_arch = "x86_64")]
+const SYS_perf_event_open: i64 = 298;
+#[cfg(target_arch = "aarch64")]
+const SYS_perf_event_open: i64 = 241;
+#[cfg(target_arch = "x86_64")]
+const SYS_membarrier: i64 = 324;
+#[cfg(target_arch = "aarch64")]
+const SYS_membarrier: i64 = 283;
+#[cfg(target_arch = "x86_64")]
+const SYS_io_uring_setup: i64 = 425;
+#[cfg(target_arch = "aarch64")]
+const SYS_io_uring_setup: i64 = 425;
+#[cfg(target_arch = "x86_64")]
+const SYS_io_uring_enter: i64 = 426;
+#[cfg(target_arch = "aarch64")]
+const SYS_io_uring_enter: i64 = 426;
+#[cfg(target_arch = "x86_64")]
+const SYS_io_uring_register: i64 = 427;
+#[cfg(target_arch = "aarch64")]
+const SYS_io_uring_register: i64 = 427;
+// Banglish spellings, same values.
+#[shorto(lokkho_sthapotto = "x86_64")]
+sthir SYS_pid_pao: songkhya = 39;
+#[shorto(lokkho_sthapotto = "aarch64")]
+sthir SYS_pid_pao: songkhya = 172;
+#[shorto(lokkho_sthapotto = "x86_64")]
+sthir SYS_smriti_badha: songkhya = 324;
+#[shorto(lokkho_sthapotto = "aarch64")]
+sthir SYS_smriti_badha: songkhya = 283;
+// Bangla spellings, same values.
+#[শর্ত(লক্ষ্য_স্থাপত্য = "x86_64")]
+স্থির SYS_পিড_পাও: সংখ্যা = ৩৯;
+#[শর্ত(লক্ষ্য_স্থাপত্য = "aarch64")]
+স্থির SYS_পিড_পাও: সংখ্যা = ১৭২;
+#[শর্ত(লক্ষ্য_স্থাপত্য = "x86_64")]
+স্থির SYS_স্মৃতি_বাধা: সংখ্যা = ৩২৪;
+#[শর্ত(লক্ষ্য_স্থাপত্য = "aarch64")]
+স্থির SYS_স্মৃতি_বাধা: সংখ্যা = ২৮৩;

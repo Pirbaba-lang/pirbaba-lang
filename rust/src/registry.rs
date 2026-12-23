@@ -2514,6 +2514,7 @@ pub fn is_skipped_name(name: &str) -> bool {
             | "prebuilt"
             | ".git"
             | "dist"
+            | "target"
             | "pirbaba.lock"
             | ".pirbaba-checksum"
             | ".pirbaba-signature"

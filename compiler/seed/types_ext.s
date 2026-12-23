@@ -903,7 +903,7 @@ pt_fn: # fn(P..)->R / kaj(..)->R, P,R i64|bool, 0..3 params
     mov $40,%rdi; call expectc
 pt_fn_loop:
     mov $41,%rdi; call acceptc; test %rax,%rax; jnz pt_fn_ret
-    cmpq $3,-64(%rbp); jae die_type
+    cmpq $3,-64(%rbp); jae die_fncap
     # optional param name: ident ':' (not '::')
     call peekident; test %rdx,%rdx; jz pt_fn_type
     lea (%rax,%rdx),%rcx

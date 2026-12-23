@@ -1,0 +1,4 @@
+fn main() -> i64 {
+  if cfg!(target_env = "plan9") { return 42; }
+  return 42;
+}

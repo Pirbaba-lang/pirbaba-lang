@@ -286,6 +286,14 @@ die_fields:
     lea m_fields_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_fields_bn(%rip),%rax; mov %rax,err_bn(%rip)
     lea m_fields_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_fnbig:
+    lea m_fnbig_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_fnbig_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_fnbig_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
+die_fncap:
+    lea m_fncap_en(%rip),%rax; mov %rax,err_en(%rip)
+    lea m_fncap_bn(%rip),%rax; mov %rax,err_bn(%rip)
+    lea m_fncap_bl(%rip),%rax; mov %rax,err_bl(%rip); jmp diag
 die_limit:
     lea m_limit_en(%rip),%rax; mov %rax,err_en(%rip)
     lea m_limit_bn(%rip),%rax; mov %rax,err_bn(%rip)

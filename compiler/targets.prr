@@ -2887,6 +2887,165 @@ unsafe fn be_win64_thunks(b: i64) -> i64 {
   }
   return 0;
 }
+// LC22/LC23: cfg preprocessing for the subset backends. The full
+// preprocessor cannot run here (subset `static NAME: [u8; N];`
+// buffers collide with native `static mut`, macros/consts are not
+// subset items), so this is a cfg-only textual pass over the
+// module-spliced source: top-level #[cfg(...)] includes/excludes
+// the following item and cfg!(...) becomes true/false, evaluated
+// for the actual subset target (arm64/wasm/windows/macos) and
+// --target-env. Strings and line comments are copied verbatim.
+// cfg cannot gate use/mod (splice already happened) and other
+// attributes still reach the subset parser's diagnostic.
+unsafe fn be_cfg_filter(b: i64, target: i64) -> i64 {
+  let inbuf: i64 = load64(b, 0);
+  let len: i64 = load64(b, 1);
+  let outbuf: i64 = syscall6(9, 0, 16000000, 3, 34, 0 - 1, 0);
+  if outbuf <= 0 { return 1; }
+  let st: i64 = load64(b, 407);
+  let mut cfgtgt: i64 = 1;
+  if target == 1 { cfgtgt = 2; }
+  if target == 2 { cfgtgt = 3; }
+  if target == 3 { cfgtgt = 4; }
+  store64(st, 30, cfgtgt);
+  store64(st, 10, 0);
+  store64(st, 21, 0);
+  store64(st, 11, inbuf);
+  let mut i: i64 = 0;
+  let mut olen: i64 = 0;
+  let mut depth: i64 = 0;
+  while i < len {
+    if olen >= 15999990 { be_die(b); }
+    let c: i64 = load8(inbuf, i);
+    let mut handled: i64 = 0;
+    if c == 47 {
+      if i + 1 < len {
+        if load8(inbuf, i + 1) == 47 {
+          handled = 1;
+          while i < len {
+            let d: i64 = load8(inbuf, i);
+            store8(outbuf, olen, d);
+            olen = olen + 1;
+            i = i + 1;
+            if d == 10 { i = len + i; }
+          }
+          if i > len { i = i - len; }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 34 {
+        handled = 1;
+        store8(outbuf, olen, c);
+        olen = olen + 1;
+        i = i + 1;
+        let mut go: i64 = 1;
+        while go == 1 {
+          if i >= len { go = 0; }
+          if go == 1 {
+            let d: i64 = load8(inbuf, i);
+            store8(outbuf, olen, d);
+            olen = olen + 1;
+            i = i + 1;
+            if d == 92 {
+              if i < len {
+                store8(outbuf, olen, load8(inbuf, i));
+                olen = olen + 1;
+                i = i + 1;
+              }
+            }
+            if d == 34 { go = 0; }
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 35 {
+        if depth == 0 {
+          let j: i64 = pp_skip_ws(inbuf, len, i + 1);
+          if j < len {
+            if load8(inbuf, j) == 91 {
+              let ns: i64 = pp_skip_ws(inbuf, len, j + 1);
+              let ne: i64 = pp_ident_end(inbuf, len, ns);
+              if pp_kw3(inbuf, ns, ne - ns, str_ptr("cfg"), str_ptr("shorto"), str_ptr("শর্ত")) == 1 {
+                let ps: i64 = pp_skip_ws(inbuf, len, ne);
+                if ps >= len { store64(st, 12, i); pp_die(b, 16); }
+                if load8(inbuf, ps) != 40 { store64(st, 12, i); pp_die(b, 16); }
+                let after: i64 = pp_balanced(b, inbuf, len, ps, 40, 16);
+                store64(st, 12, i);
+                let v: i64 = pp_cfg_eval(b, inbuf, ps + 1, after - 1);
+                if pp_skip_ws(inbuf, after - 1, load64(st, 35)) != after - 1 { pp_die(b, 16); }
+                let bs: i64 = pp_skip_ws(inbuf, len, after);
+                if bs >= len { pp_die(b, 16); }
+                if load8(inbuf, bs) != 93 { pp_die(b, 16); }
+                handled = 1;
+                if v == 1 { i = bs + 1; }
+                if v == 0 {
+                  let mut k: i64 = pp_skip_ws(inbuf, len, bs + 1);
+                  let mut ago: i64 = 1;
+                  while ago == 1 {
+                    ago = 0;
+                    if k < len {
+                      if load8(inbuf, k) == 35 {
+                        let bj: i64 = pp_skip_ws(inbuf, len, k + 1);
+                        if bj < len {
+                          if load8(inbuf, bj) == 91 {
+                            k = pp_skip_ws(inbuf, len, pp_balanced(b, inbuf, len, bj, 91, 16));
+                            ago = 1;
+                          }
+                        }
+                      }
+                    }
+                  }
+                  store64(st, 12, k);
+                  i = pp_skip_item(b, inbuf, k, len);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      let e: i64 = pp_ident_end(inbuf, len, i);
+      if e > i {
+        if pp_kw3(inbuf, i, e - i, str_ptr("cfg"), str_ptr("shorto"), str_ptr("শর্ত")) == 1 {
+          if e + 1 < len {
+            if load8(inbuf, e) == 33 {
+              if load8(inbuf, e + 1) == 40 {
+                let after: i64 = pp_balanced(b, inbuf, len, e + 1, 40, 16);
+                store64(st, 12, i);
+                let v: i64 = pp_cfg_eval(b, inbuf, e + 2, after - 1);
+                if pp_skip_ws(inbuf, after - 1, load64(st, 35)) != after - 1 { pp_die(b, 16); }
+                handled = 1;
+                let mut word: i64 = str_ptr("false");
+                if v == 1 { word = str_ptr("true"); }
+                let mut w: i64 = 0;
+                while load8(word, w) != 0 {
+                  store8(outbuf, olen, load8(word, w));
+                  olen = olen + 1;
+                  w = w + 1;
+                }
+                i = after;
+              }
+            }
+          }
+        }
+      }
+    }
+    if handled == 0 {
+      if c == 123 { depth = depth + 1; }
+      if c == 125 { depth = depth - 1; }
+      store8(outbuf, olen, c);
+      olen = olen + 1;
+      i = i + 1;
+    }
+  }
+  store64(b, 0, outbuf);
+  store64(b, 1, olen);
+  store8(outbuf, olen, 0);
+  return 0;
+}
 unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64) -> i64 {
   let base: i64 = syscall6(9, 0, 67108864, 3, 34, 0 - 1, 0);
   if base < 0 { return 1; }
@@ -2986,6 +3145,8 @@ unsafe fn be_compile(inpath: i64, outpath: i64, target: i64, lang: i64, lib: i64
   store64(b, 0, load64(b, 400));
   store64(b, 1, load64(b, 401));
   store8(load64(b, 0), load64(b, 1), 0);
+  let cfg_rc: i64 = be_cfg_filter(b, target);
+  if cfg_rc != 0 { return cfg_rc; }
   be_prescan(b);
   store64(b, 2, 0);
   if target == 0 {

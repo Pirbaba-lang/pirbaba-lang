@@ -1,0 +1,14 @@
+// LC23: cfg target_env gnu|musl + aarch64 arch spelling.
+// Default build is gnu (40 + 2); --target-env musl selects the
+// musl item (2 + 40). Both exit 42.
+#[cfg(target_env = "gnu")]
+fn env_val() -> i64 { return 40; }
+#[cfg(target_env = "musl")]
+fn env_val() -> i64 { return 2; }
+fn main() -> i64 {
+  if cfg!(target_arch = "aarch64") { return 1; }
+  if cfg!(target_arch = "arm64") { return 2; }
+  if cfg!(all(target_os = "linux", target_env = "musl")) { return env_val() + 40; }
+  if cfg!(target_env = "gnu") { return env_val() + 2; }
+  return 3;
+}

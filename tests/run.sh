@@ -338,6 +338,63 @@ else fail=$((fail+1)); echo "FAIL target trilingual CLI"; fi
 set +e; "$TMP/pirbaba" --target riscv examples/target_en.prr "$TMP/t.out" 2>/dev/null; rc=$?; set -e
 if [ "$rc" = 1 ]; then pass=$((pass+1)); echo "ok target unknown rejected"
 else fail=$((fail+1)); echo "FAIL target unknown rc=$rc"; fi
+# LC22/LC23: cfg target_env gnu|musl + aarch64 spelling, native
+# --target-env selection (trilingual flag), subset cfg evaluated
+# for the arm64 target (gnu env_val=1, musl env_val=2 in asm).
+lc_env_ok=1
+for f in en banglish bn; do
+  "$TMP/pirbaba" build "tests/cases/lc_env_$f.prr" "$TMP/lc_env" --no-cache || lc_env_ok=0
+  set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+  "$TMP/pirbaba" build "tests/cases/lc_env_$f.prr" "$TMP/lc_env" --target-env musl || lc_env_ok=0
+  set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+  "$TMP/pirbaba" build --target arm64 "tests/target_cfg_$f.prr" "$TMP/lc_cfg.s" || lc_env_ok=0
+  grep -q 'ldr x0, =40' "$TMP/lc_cfg.s" || lc_env_ok=0
+  grep -q 'ldr x0, =1' "$TMP/lc_cfg.s" || lc_env_ok=0
+  "$TMP/pirbaba" build --target arm64 "tests/target_cfg_$f.prr" "$TMP/lc_cfg.s" --target-env musl || lc_env_ok=0
+  grep -q 'ldr x0, =2' "$TMP/lc_cfg.s" || lc_env_ok=0
+done
+"$TMP/pirbaba" build tests/cases/lc_env_banglish.prr "$TMP/lc_env" --lokkho-poribesh musl || lc_env_ok=0
+set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+"$TMP/pirbaba" build tests/cases/lc_env_bn.prr "$TMP/lc_env" --লক্ষ্য-পরিবেশ musl || lc_env_ok=0
+set +e; "$TMP/lc_env"; [ "$?" = 42 ] || lc_env_ok=0; set -e
+set +e; "$TMP/pirbaba" build tests/cases/lc_env_en.prr "$TMP/lc_env" --target-env plan9 2>/dev/null; rc=$?; set -e
+[ "$rc" = 1 ] || lc_env_ok=0
+if [ "$lc_env_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC22/LC23 cfg target_env/aarch64 native+arm64 subset trilingual"
+else fail=$((fail+1)); echo "FAIL LC22/LC23 cfg target_env"; fi
+# LC24: public raw syscall + SYS_* consts, trilingual, stage1.
+lc_sys_ok=1
+for f in en banglish bn; do
+  "$TMP/pirbaba" build "tests/cases/lc_syscall_$f.prr" "$TMP/lc_sys" --no-cache || lc_sys_ok=0
+  set +e; "$TMP/lc_sys"; [ "$?" = 42 ] || lc_sys_ok=0; set -e
+done
+if [ "$lc_sys_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC24 raw syscall/SYS_* trilingual"
+else fail=$((fail+1)); echo "FAIL LC24 raw syscall"; fi
+# LC25: huge function names the variable cap (seed 240, stage1
+# 1000), not a bare syntax error. Generated, not committed.
+{ echo 'fn main() -> i64 {'
+  i=0; while [ $i -lt 1005 ]; do echo "  let v$i: i64 = $i;"; i=$((i+1)); done
+  echo '  return 42; }'; } > "$TMP/huge_fn.prr"
+lc_huge_ok=1
+set +e; "$TMP/pirbabac" "$TMP/huge_fn.prr" "$TMP/huge.s" 2>"$TMP/huge.err"; rc=$?; set -e
+[ "$rc" = 1 ] || lc_huge_ok=0
+grep -q 'at most 240 variables' "$TMP/huge.err" || lc_huge_ok=0
+set +e; "$TMP/pirbabac1" "$TMP/huge_fn.prr" "$TMP/huge.s" 2>"$TMP/huge.err"; rc=$?; set -e
+[ "$rc" = 1 ] || lc_huge_ok=0
+grep -q 'at most 1000 variables' "$TMP/huge.err" || lc_huge_ok=0
+grep -q '^BN: ' "$TMP/huge.err" || lc_huge_ok=0
+grep -q '^Banglish: ' "$TMP/huge.err" || lc_huge_ok=0
+if [ "$lc_huge_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC25 huge-fn cap named seed=240 stage1=1000"
+else fail=$((fail+1)); echo "FAIL LC25 huge-fn diagnostic"; cat "$TMP/huge.err"; fi
+# LC27: 4-param fn value names the 3-parameter cap in both compilers.
+lc_fncap_ok=1
+for comp in pirbabac pirbabac1; do
+  set +e; "$TMP/$comp" tests/reject/fn_value_arity_en.prr "$TMP/fncap.s" 2>"$TMP/fncap.err"; rc=$?; set -e
+  [ "$rc" = 1 ] || lc_fncap_ok=0
+  grep -q "at most 3 parameters" "$TMP/fncap.err" || lc_fncap_ok=0
+  grep -q "^BN: " "$TMP/fncap.err" || lc_fncap_ok=0
+done
+if [ "$lc_fncap_ok" = 1 ]; then pass=$((pass+1)); echo "ok LC27 fn-value arity cap named both compilers"
+else fail=$((fail+1)); echo "FAIL LC27 fn-value arity diagnostic"; cat "$TMP/fncap.err"; fi
 
 # ---- Windows PE/COFF + macOS Mach-O (subset, header-verified) ----
 for f in examples/target_en.prr examples/target_bn.prr examples/target_banglish.prr; do
@@ -712,6 +769,14 @@ if [ "$rc" = 1 ] && grep -q 'tree deeper than 8 levels' "$TMP/reg/deep.err" \
    && grep -q 'a/b/c/d/e/f/g/h/i' "$TMP/reg/deep.err"; then
   pass=$((pass+1)); echo "ok CL41 deep/recursive tree fetch diagnostic names reason+path"
 else fail=$((fail+1)); echo "FAIL CL41 deep diagnostic rc=$rc"; cat "$TMP/reg/deep.err"; fi
+# LC28: unrelated deep target/ build tree inside a path
+# dependency is skipped, fetch still succeeds.
+mkdir -p "$TMP/reg/bar/tools/oracle/target/aarch64-unknown-linux-musl/release/build/libc/out"
+printf "fn deep_x() -> i64 { return 1; }\n" > "$TMP/reg/bar/tools/oracle/target/aarch64-unknown-linux-musl/release/build/libc/out/deep.prr"
+if (cd "$TMP/reg/app3" && "$TMP/pirbaba" fetch >/dev/null); then
+  pass=$((pass+1)); echo "ok LC28 fetch skips unrelated deep target/ tree"
+else fail=$((fail+1)); echo "FAIL LC28 fetch deep target tree"; fi
+rm -rf "$TMP/reg/bar/tools"
 printf 'fn bar_value() -> i64 { return 2; }\n' > "$TMP/reg/bar/src/lib.prr"
 # CL44: thread stack guard page traps overflow (139) instead of
 # corrupting the control block or hanging.

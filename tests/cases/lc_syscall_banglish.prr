@@ -1,0 +1,13 @@
+// LC24: prokashyo raw systemcall + std SYS_* songkhya.
+byabohar syscall;
+kaj mul() -> songkhya {
+  onirapod {
+    dhoro pid: songkhya = systemcall(SYS_pid_pao, 0, 0, 0);
+    jodi pid <= 0 { ferot 1; }
+    dhoro pid6: songkhya = systemcall6(SYS_pid_pao, 0, 0, 0, 0, 0, 0);
+    jodi pid6 != pid { ferot 2; }
+    dhoro mask: songkhya = systemcall(SYS_smriti_badha, 0, 0, 0);
+    jodi mask < 0 { ferot 3; }
+  }
+  ferot 42;
+}

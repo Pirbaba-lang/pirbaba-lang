@@ -1413,7 +1413,7 @@ do_closure_literal:
     mov $124,%rdi; call expectc
     mov $124,%rdi; call acceptc; test %rax,%rax; jnz cl_ret_parse
 cl_param:
-    cmpq $3,cl_nparams(%rip); jae die_type
+    cmpq $3,cl_nparams(%rip); jae die_fncap
     call peekident; test %rdx,%rdx; jz die
     push %rax; push %rdx; call kwid; call kw_name_ok; test %rax,%rax; jnz die
     pop %rdx; pop %rax
@@ -1973,7 +1973,7 @@ fn_value: # rdi name ptr, rsi len -> fn fat value (named fn as value)
     imul $384,%rax; lea fns(%rip),%rcx; add %rcx,%rax; mov %rax,-24(%rbp)
     cmpq $0,280(%rax); jne die_type
     cmpq $0,272(%rax); jne die_unsafe
-    cmpq $3,24(%rax); ja die_type
+    cmpq $3,24(%rax); ja die_fncap
     mov 16(%rax),%rax; call sig_kind_ok; test %rax,%rax; jz die_type
     xor %rbx,%rbx
 1:  mov -24(%rbp),%rax; cmp 24(%rax),%rbx; jae 2f

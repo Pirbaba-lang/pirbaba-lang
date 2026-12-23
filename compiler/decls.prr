@@ -469,6 +469,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 27 { wr2(g, str_ptr("cannot infer generic type arguments from the arguments or the expected type; add turbofish, e.g. name::<i64>(...) or Type::<i64>::assoc(...)")); }
   if kind == 28 { wr2(g, str_ptr("composite parameter limit (CL5): struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts")); }
   if kind == 29 { wr2(g, str_ptr("package-private field: only the defining package may access it")); }
+  if kind == 30 { wr2(g, str_ptr("function too large: at most 1000 variables (parameters + locals) per function; split the function into smaller functions")); }
+  if kind == 31 { wr2(g, str_ptr("fn value takes at most 3 parameters; bundle extra arguments in a struct, or pass a raw address with fn_addr + call_ptr4/5/6")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("টাইপ মিলছে না")); }
@@ -500,6 +502,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 27 { wr2(g, str_ptr("যুক্তি বা প্রত্যাশিত টাইপ থেকে জেনেরিক টাইপ যুক্তি অনুমান করা যাচ্ছে না; টার্বোফিশ যোগ করুন, যেমন name::<i64>(...) বা Type::<i64>::assoc(...)")); }
   if kind == 28 { wr2(g, str_ptr("যৌগিক প্যারামিটারের সীমা (CL5): কাঠামো/এনাম/বিকল্প/ফলাফল মান-হিসেবে প্যারামিটার ও &বিকল্প/&ফলাফল প্যারামিটার এখনো সমর্থিত নয়; &কাঠামো/&এনাম পাঠান, ডাকার জায়গায় মেলান, বা আছে/মান আলাদা করে পাঠান")); }
   if kind == 29 { wr2(g, str_ptr("প্যাকেজ_গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া প্যাকেজই এটি ব্যবহার করতে পারে")); }
+  if kind == 30 { wr2(g, str_ptr("কাজ খুব বড়: প্রতি কাজে সর্বোচ্চ ১০০০টি চলক (প্যারামিটার + স্থানীয়); কাজটি ছোট ছোট কাজে ভাগ করুন")); }
+  if kind == 31 { wr2(g, str_ptr("কাজের মান সর্বোচ্চ ৩টি প্যারামিটার নেয়; অতিরিক্ত যুক্তি কাঠামোতে বাঁধুন, অথবা কাজের_ঠিকানা + ঠিকানা_ডাকো৪/৫/৬ দিয়ে কাঁচা ঠিকানা পাঠান")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("type milche na")); }
@@ -531,6 +535,8 @@ unsafe fn die_kind(g: i64, kind: i64) -> i64 {
   if kind == 27 { wr2(g, str_ptr("jukti ba prottashito type theke generic type jukti onuman kora jacche na; turbofish jog korun, jemon name::<i64>(...) ba Type::<i64>::assoc(...)")); }
   if kind == 28 { wr2(g, str_ptr("jougik parameter-er shima (CL5): kathamo/enum/bikolpo/folafol man-hisebe parameter o &bikolpo/&folafol parameter ekhono somorthito noy; &kathamo/&enum pathan, dakar jaygay melao, ba ache/man alada kore pathan")); }
   if kind == 29 { wr2(g, str_ptr("package_gopon field: shudhu songya deoya package-i eti bebohar korte pare")); }
+  if kind == 30 { wr2(g, str_ptr("kaj khub boro: proti kaje sorbochcho 1000-ti cholok (parameter + sthaniyo); kajti chhoto chhoto kaje bhag korun")); }
+  if kind == 31 { wr2(g, str_ptr("kajer man sorbochcho 3-ti parameter ney; otirikto jukti kathamote bandhun, othoba kaj_thikana + thikana_dako4/5/6 diye kancha thikana pathan")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;

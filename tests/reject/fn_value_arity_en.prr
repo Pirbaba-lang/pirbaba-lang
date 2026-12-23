@@ -1,0 +1,4 @@
+// LC27: fn values take at most 3 parameters; the diagnostic must
+// name the cap (run.sh greps it in both compilers).
+fn apply(f: fn(i64, i64, i64, i64) -> i64) -> i64 { return f(1, 2, 3, 4); }
+fn main() -> i64 { return 42; }

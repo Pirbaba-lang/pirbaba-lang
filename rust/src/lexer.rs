@@ -142,6 +142,7 @@ pub fn canonical(word: &str) -> Option<&'static str> {
         "target_family" | "lokkho_poribar" | "লক্ষ্য_পরিবার" => {
             "target_family"
         }
+        "target_env" | "lokkho_poribesh" | "লক্ষ্য_পরিবেশ" => "target_env",
         "debug_assertions" | "truti_jachai" | "ত্রুটি_যাচাই" => {
             "debug_assertions"
         }

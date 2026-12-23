@@ -1,0 +1,19 @@
+// LC24: public raw-syscall intrinsic + std SYS_* numbers.
+// membarrier(MEMBARRIER_CMD_QUERY=0) returns a mask >= 0;
+// getpid via syscall and syscall6 agree and are positive.
+use syscall;
+fn main() -> i64 {
+  unsafe {
+    let pid: i64 = syscall(SYS_getpid, 0, 0, 0);
+    if pid <= 0 { return 1; }
+    let pid6: i64 = syscall6(SYS_getpid, 0, 0, 0, 0, 0, 0);
+    if pid6 != pid { return 2; }
+    let mask: i64 = syscall(SYS_membarrier, 0, 0, 0);
+    if mask < 0 { return 3; }
+    if SYS_io_uring_setup != 425 { return 4; }
+    if SYS_io_uring_enter != 426 { return 5; }
+    if SYS_io_uring_register != 427 { return 6; }
+    if SYS_perf_event_open <= 0 { return 7; }
+  }
+  return 42;
+}
