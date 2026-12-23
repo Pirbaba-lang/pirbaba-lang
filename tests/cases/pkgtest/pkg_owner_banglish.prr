@@ -1,0 +1,5 @@
+// CL53: package-private field owner (Banglish spelling).
+kathamo PakHandle { package_gopon st: songkhya, gopon gopon_man: songkhya, khola: songkhya }
+kathamo PakBox<T> { package_gopon man: T, khola: songkhya }
+kaj pak_handle_notun(x: songkhya) -> PakHandle { ferot PakHandle { st: x, gopon_man: 2, khola: 0 }; }
+shorashori kaj pak_handle_gopon(v: &PakHandle) -> songkhya { ferot v.gopon_man; }

@@ -1,0 +1,24 @@
+// HB1: let annotation theke generic constructor-er type onuman
+// (free kaj o associated kaj), generic kajer bhitore generic
+// type-e associated dak, dui-parameter constructor onuman.
+// HB3 workaround: &enum parameter + milao ekhono chole.
+kathamo Thole<K> { gopon st: songkhya, n: songkhya }
+bastobayon<K> Thole<K> {
+  kaj notun() -> Thole<K> { ferot Thole { st: 39, n: 1 }; }
+  kaj nao(&ami) -> songkhya { ferot ami.st + ami.n; }
+}
+kaj thole_notun<K>() -> Thole<K> { ferot Thole::notun(); }
+kathamo JoraMap<K, V> { gopon st: songkhya, n: songkhya }
+kaj map_notun<K, V>() -> JoraMap<K, V> { ferot JoraMap { st: 1, n: 0 }; }
+enum Rong { Lal, Sobuj(songkhya) }
+kaj code(c: &Rong) -> songkhya {
+  milao c { Sobuj(v) => { ferot v; } Lal => { ferot 1; } }
+}
+kaj mul() -> songkhya {
+  dhoro bodlano a: Thole<songkhya> = thole_notun();
+  dhoro bodlano b: Thole<songkhya> = Thole::notun();
+  dhoro bodlano c: Thole<songkhya> = thole_notun::<songkhya>();
+  dhoro bodlano m: JoraMap<songkhya, bul> = map_notun();
+  dhoro col: Rong = Rong::Lal;
+  ferot a.nao() + b.nao() - 40 + c.n + m.n + code(&col);
+}

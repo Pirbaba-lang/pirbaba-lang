@@ -1,0 +1,7 @@
+byabohar hb_lib;
+kaj mul() -> songkhya {
+  dhoro bodlano a: Bag<songkhya> = bag_new();
+  dhoro bodlano b: Bag<songkhya> = Bag::new();
+  dhoro bodlano c: Bag<songkhya> = bag_direct::<songkhya>();
+  ferot a.get() + b.get() - 41 + c.n;
+}

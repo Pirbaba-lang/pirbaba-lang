@@ -63,6 +63,11 @@ unsafe fn find_member(g: i64, which: i64, idx: i64, off: i64, ln: i64) -> i64 {
           if packed % 4294967296 / bit % 2 == 1 {
             if origin_at(g, load64(g, 0)) != packed / 4294967296 % 65536 { die_kind(g, 14); }
           }
+          // CL53: word 208 is the package-private field mask; the
+          // defining file is packed bits 32..47 (as for priv above).
+          if load64(e, 208) / bit % 2 == 1 {
+            if pkg_of_file(g, origin_at(g, load64(g, 0))) != pkg_of_file(g, packed / 4294967296 % 65536) { die_kind(g, 29); }
+          }
         }
         store64(g, 127, load64(e, decl_member_off(i) + 2));
         store64(g, 172, load64(e, decl_member_off(i) + 3));
@@ -566,6 +571,7 @@ unsafe fn is_keyword_name(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("break"), str_ptr("thamo"), str_ptr("থামো")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("continue"), str_ptr("choluk"), str_ptr("চলুক")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("priv"), str_ptr("gopon"), str_ptr("গোপন")) == 1 { return 1; }
+  if kw_is(g, off, ln, str_ptr("priv_pkg"), str_ptr("package_gopon"), str_ptr("প্যাকেজ_গোপন")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("const"), str_ptr("sthir"), str_ptr("স্থির")) == 1 { return 1; }
   if kw_is(g, off, ln, str_ptr("move"), str_ptr("sorano"), str_ptr("সরানো")) == 1 { return 1; }
   if lang_scalar_kw(g, off, ln) > 0 { return 1; }

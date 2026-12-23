@@ -236,6 +236,9 @@ unsafe fn lsp_hover_text(w: i64, wl: i64) -> i64 {
   if lsp_word_eq(w, wl, str_ptr("priv")) == 1 { return str_ptr("**priv / gopon / গোপন** — private struct field: only the defining file may access it"); }
   if lsp_word_eq(w, wl, str_ptr("gopon")) == 1 { return str_ptr("**priv / gopon / গোপন** — gopon field: shudhu songya deoya file-i bebohar korte pare"); }
   if lsp_word_eq(w, wl, str_ptr("গোপন")) == 1 { return str_ptr("**priv / gopon / গোপন** — গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই ব্যবহার করতে পারে"); }
+  if lsp_word_eq(w, wl, str_ptr("priv_pkg")) == 1 { return str_ptr("**priv_pkg / package_gopon / প্যাকেজ_গোপন** — package-private struct field: only the defining package may access it"); }
+  if lsp_word_eq(w, wl, str_ptr("package_gopon")) == 1 { return str_ptr("**priv_pkg / package_gopon / প্যাকেজ_গোপন** — package_gopon field: shudhu songya deoya package-i bebohar korte pare"); }
+  if lsp_word_eq(w, wl, str_ptr("প্যাকেজ_গোপন")) == 1 { return str_ptr("**priv_pkg / package_gopon / প্যাকেজ_গোপন** — প্যাকেজ_গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া প্যাকেজই ব্যবহার করতে পারে"); }
   if lsp_word_eq(w, wl, str_ptr("main")) == 1 { return str_ptr("**main / mul / মূল** — entry point, returns i64 exit code"); }
   if lsp_word_eq(w, wl, str_ptr("mul")) == 1 { return str_ptr("**main / mul / মূল** — shurur jayga, exit code ferot"); }
   if lsp_word_eq(w, wl, str_ptr("মূল")) == 1 { return str_ptr("**main / mul / মূল** — শুরুর জায়গা, প্রস্থান কোড ফেরত"); }

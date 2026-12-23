@@ -1,0 +1,7 @@
+use hb_lib;
+fn main() -> i64 {
+  let mut a: Bag<i64> = bag_new();
+  let mut b: Bag<i64> = Bag::new();
+  let mut c: Bag<i64> = bag_direct::<i64>();
+  return a.get() + b.get() - 41 + c.n;
+}

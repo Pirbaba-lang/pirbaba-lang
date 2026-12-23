@@ -1584,8 +1584,8 @@ unsafe fn instantiate_fn(g: i64, tmpl: i64) -> i64 {
   let a0aux: i64 = load64(g, 193);
   let a1t: i64 = load64(g, 194);
   let a1aux: i64 = load64(g, 195);
-  if a0t == 0 { die_kind(g, 1); }
-  if load64(te, 4) >= 2 { if a1t == 0 { die_kind(g, 1); } }
+  if a0t == 0 { die_kind(g, 27); }
+  if load64(te, 4) >= 2 { if a1t == 0 { die_kind(g, 27); } }
   // Pin::get_mut analogue: std pin_get_mut requires Unpin.
   if kw_is(g, load64(te, 0), load64(te, 1), str_ptr("pin_get_mut"), str_ptr("pin_bodlano"), str_ptr("পিন_বদলানো")) == 1 {
     if lang_type_auto(g, a0t, a0aux, 3, 0) == 0 { die_kind(g, 17); }
@@ -2092,8 +2092,138 @@ unsafe fn generic_preinfer(g: i64, tmpl: i64) -> i64 {
   store64(g, 0, savepos + 1);
   return fidx;
 }
+// HB1: return-position inference. Unify a template return-type
+// pattern (13/14 placeholders, 15 pending generic instantiation,
+// nested Option/Result/array/fn) with the expected type hint
+// (g464/g465 at the call: let annotation, return type, argument or
+// field type) and fill still-empty generic slots g192..195. Only
+// fills; a conflicting argument inference wins and the ordinary
+// type check at the use site reports the mismatch.
+unsafe fn infer_slot_fill(g: i64, slot: i64, t: i64, aux: i64) -> i64 {
+  if t == 0 { return 0; }
+  if t == 13 { return 0; }
+  if t == 14 { return 0; }
+  if t == 15 { return 0; }
+  let mut a: i64 = aux;
+  if t <= 2 { a = 0; }
+  if slot == 0 {
+    if load64(g, 192) == 0 { store64(g, 192, t); store64(g, 193, a); }
+  }
+  if slot == 1 {
+    if load64(g, 194) == 0 { store64(g, 194, t); store64(g, 195, a); }
+  }
+  return 0;
+}
+unsafe fn infer_from_expected(g: i64, pt: i64, paux: i64, ht: i64, haux: i64) -> i64 {
+  if ht == 0 { return 0; }
+  if pt == 13 { return infer_slot_fill(g, 0, ht, haux); }
+  if pt == 14 { return infer_slot_fill(g, 1, ht, haux); }
+  if pt == 15 {
+    let pe: i64 = load64(g, 175) + paux * 64;
+    let which: i64 = load64(pe, 5);
+    if ht == 15 {
+      let he: i64 = load64(g, 175) + haux * 64;
+      if load64(he, 6) == load64(pe, 6) {
+        let r1: i64 = infer_from_expected(g, load64(pe, 1), load64(pe, 2), load64(he, 1), load64(he, 2));
+        let r2: i64 = infer_from_expected(g, load64(pe, 3), load64(pe, 4), load64(he, 3), load64(he, 4));
+      }
+      return 0;
+    }
+    if ht == 6 + which {
+      let de: i64 = decl_ptr(g, which, haux);
+      if load64(de, 52) == 2 {
+        if load64(de, 53) == load64(pe, 6) {
+          let r3: i64 = infer_from_expected(g, load64(pe, 1), load64(pe, 2), load64(de, 59), load64(de, 60));
+          let r4: i64 = infer_from_expected(g, load64(pe, 3), load64(pe, 4), load64(de, 61), load64(de, 62));
+        }
+      }
+    }
+    return 0;
+  }
+  if pt == 23 { if ht == 11 { return infer_from_expected(g, 15, paux, 6, haux); } return 0; }
+  if pt == 24 { if ht == 12 { return infer_from_expected(g, 15, paux, 6, haux); } return 0; }
+  if pt == 37 { if ht == 35 { return infer_from_expected(g, 15, paux, 7, haux); } return 0; }
+  if pt == 38 { if ht == 36 { return infer_from_expected(g, 15, paux, 7, haux); } return 0; }
+  if pt == 16 {
+    let mut ut: i64 = 0;
+    if ht == 4 { ut = 1; }
+    if ht == 5 { ut = 1; }
+    if ht == 28 { ut = 2; }
+    if ht == 29 { ut = 2; }
+    if ht == 31 { ut = 30; }
+    if ht == 32 { ut = 30; }
+    if ht == 11 { ut = 6; }
+    if ht == 12 { ut = 6; }
+    if ht == 35 { ut = 7; }
+    if ht == 36 { ut = 7; }
+    if ut != 0 { return infer_slot_fill(g, paux, ut, haux); }
+    return 0;
+  }
+  if pt == 17 {
+    let mut ut2: i64 = 0;
+    if ht == 5 { ut2 = 1; }
+    if ht == 29 { ut2 = 2; }
+    if ht == 32 { ut2 = 30; }
+    if ht == 12 { ut2 = 6; }
+    if ht == 36 { ut2 = 7; }
+    if ut2 != 0 { return infer_slot_fill(g, paux, ut2, haux); }
+    return 0;
+  }
+  if pt == 9 {
+    if ht == 9 {
+      return infer_from_expected(g, intern_arg_type(g, paux, 0), intern_arg_aux(g, paux, 0), intern_arg_type(g, haux, 0), intern_arg_aux(g, haux, 0));
+    }
+    return 0;
+  }
+  if pt == 10 {
+    if ht == 10 {
+      let r5: i64 = infer_from_expected(g, intern_arg_type(g, paux, 0), intern_arg_aux(g, paux, 0), intern_arg_type(g, haux, 0), intern_arg_aux(g, haux, 0));
+      let r6: i64 = infer_from_expected(g, intern_arg_type(g, paux, 1), intern_arg_aux(g, paux, 1), intern_arg_type(g, haux, 1), intern_arg_aux(g, haux, 1));
+    }
+    return 0;
+  }
+  if pt == 3 {
+    if ht == 3 {
+      return infer_from_expected(g, intern_arg_type(g, paux, 0), intern_arg_aux(g, paux, 0), intern_arg_type(g, haux, 0), intern_arg_aux(g, haux, 0));
+    }
+    return 0;
+  }
+  if pt == 25 {
+    if ht == 25 { return infer_fn_sig(g, paux, haux); }
+    return 0;
+  }
+  // Bare generic template name as return type (Bag, &Bag, Maybe):
+  // the expected instantiation's arguments fill slots in order.
+  let mut pwhich: i64 = 0 - 1;
+  if pt == 6 { pwhich = 0; }
+  if pt == 11 { pwhich = 0; }
+  if pt == 12 { pwhich = 0; }
+  if pt == 7 { pwhich = 1; }
+  if pt == 35 { pwhich = 1; }
+  if pt == 36 { pwhich = 1; }
+  if pwhich >= 0 {
+    if ht == pt {
+      let pde: i64 = decl_ptr(g, pwhich, paux);
+      if load64(pde, 52) == 1 {
+        let hde: i64 = decl_ptr(g, pwhich, haux);
+        if load64(hde, 52) == 2 {
+          if load64(hde, 53) == paux {
+            let r7: i64 = infer_slot_fill(g, 0, load64(hde, 59), load64(hde, 60));
+            let r8: i64 = infer_slot_fill(g, 1, load64(hde, 61), load64(hde, 62));
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
 unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
   let te: i64 = load64(g, 189) + tmpl * 512;
+  // HB1: expected-type hint at the call site (let annotation /
+  // return type / argument / field), captured before argument
+  // parsing overwrites g464/g465.
+  let hintt: i64 = load64(g, 464);
+  let hintaux: i64 = load64(g, 465);
   if load64(te, 5) == 1 {
     if load64(g, 64) == 0 { die_kind(g, 6); }
   }
@@ -2304,6 +2434,16 @@ unsafe fn parse_generic_call(g: i64, tmpl: i64, off: i64, ln: i64) -> i64 {
         }
       }
       i = i + 1;
+    }
+  }
+  if explicit == 0 {
+    // HB1: fill remaining slots from the expected return type.
+    let hb1r: i64 = infer_from_expected(g, load64(te, 11), load64(te, 12), hintt, hintaux);
+    if load64(te, 4) >= 1 {
+      if load64(g, 192) == 0 { store64(g, 0, off); die_kind(g, 27); }
+    }
+    if load64(te, 4) >= 2 {
+      if load64(g, 194) == 0 { store64(g, 0, off); die_kind(g, 27); }
     }
   }
   if load64(g, 192) == 21 { die_kind(g, 1); }
@@ -2553,7 +2693,7 @@ unsafe fn emit_generic_instances(g: i64) -> i64 {
     let te: i64 = load64(g, 189) + load64(fe, 41) * 512;
     let savepos: i64 = load64(g, 0);
     let savelen2: i64 = load64(g, 1);
-    if load64(te, 2) >= 4000000 { store64(g, 1, load64(g, 436)); }
+    if load64(te, 2) >= 16000000 { store64(g, 1, load64(g, 436)); }
     store64(g, 296, 1);
     store64(g, 297, fidx);
     store64(g, 177, load64(te, 4));
@@ -2586,7 +2726,26 @@ unsafe fn emit_generic_instances(g: i64) -> i64 {
       store64(g, 440, 0);
     }
     store64(g, 322, load64(fe, 41));
+    // HB2: the instance body keeps its defining file's origin.
+    // Template fields 61/62 = defining file id + 1 / original
+    // signature '(' pos + 1 (0 = unknown). Without this, a
+    // synthesized generic-impl body in the arena lost its origin
+    // and priv-field access in its own file was rejected at a
+    // garbage expanded offset.
+    let saveorigin: i64 = load64(g, 493);
+    let savemap0: i64 = load64(g, 298);
+    let savemap1: i64 = load64(g, 299);
+    if load64(te, 61) > 0 { store64(g, 493, load64(te, 61) - 1); }
+    if load64(te, 61) == 0 {
+      if load64(te, 2) < 4000000 { store64(g, 493, origin_at(g, load64(te, 2))); }
+    }
+    store64(g, 298, load64(te, 62));
+    if load64(te, 62) > 0 { store64(g, 299, load64(te, 2) + 1); }
+    if load64(te, 62) == 0 { store64(g, 299, 0); }
     parse_fn(g);
+    store64(g, 493, saveorigin);
+    store64(g, 298, savemap0);
+    store64(g, 299, savemap1);
     store64(g, 322, savetmpl);
     store64(g, 437, savectx);
     store64(g, 438, savectxaux);
@@ -3420,6 +3579,17 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
       if explicit == 0 { store64(g, 0, p2); }
     }
     if explicit == 0 {
+      // HB1: Bag::new() with an expected Bag<K> type (let
+      // annotation or enclosing generic fn return type) resolves
+      // on that instantiation, not the bare template.
+      if load64(decl_ptr(g, 0, csid), 52) == 1 {
+        if load64(g, 464) == 6 {
+          let hde: i64 = decl_ptr(g, 0, load64(g, 465));
+          if load64(hde, 52) == 2 {
+            if load64(hde, 53) == sid { csid = load64(g, 465); }
+          }
+        }
+      }
       if peek(g) == 58 {
         store64(g, 457, load64(g, 0));
         store64(g, 0, load64(g, 0) + 1);
@@ -3725,6 +3895,18 @@ unsafe fn parse_ident_atom_inner(g: i64) -> i64 {
         }
       }
       if explicit == 0 { store64(g, 0, p2); }
+    }
+    if explicit == 0 {
+      // HB1: Maybe::Nothing / Maybe::make() with an expected
+      // Maybe<K> type resolves on that instantiation.
+      if load64(decl_ptr(g, 1, ceid), 52) == 1 {
+        if load64(g, 464) == 7 {
+          let hde2: i64 = decl_ptr(g, 1, load64(g, 465));
+          if load64(hde2, 52) == 2 {
+            if load64(hde2, 53) == eid { ceid = load64(g, 465); }
+          }
+        }
+      }
     }
     if peek(g) == 58 {
       store64(g, 0, load64(g, 0) + 1);

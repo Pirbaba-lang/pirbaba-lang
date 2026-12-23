@@ -1,0 +1,10 @@
+// CL53: a different file in the same package may read, write,
+// borrow and literal-construct priv_pkg fields (incl. generic).
+use pkg_owner_en;
+fn pkg_peer_touch(v: &mut PkgHandle) -> i64 {
+  v.st = v.st + 1;
+  let r: &i64 = &v.st;
+  return *r;
+}
+fn pkg_peer_forge() -> PkgBox<i64> { return PkgBox { value: 0, open: 0 }; }
+fn pkg_peer_box(b: &PkgBox<i64>) -> i64 { return b.value; }

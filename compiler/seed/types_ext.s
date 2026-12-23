@@ -704,7 +704,17 @@ pt_ref_proj: # rax proj/resolved kind, -8 mut, parsed_aux set
     mov -56(%rbp),%rax; mov %rax,parsed_aux(%rip)
     cmpq $0,-8(%rbp); jne 141f; mov $31,%rax; leave; ret
 141: mov $32,%rax; leave; ret
-13: call parse_type; cmp $1,%rax; je 131f; cmp $28,%rax; je 133f; cmp $2,%rax; jne die_type
+13: call parse_type
+    # HB3/CL5: &Option/&Result parse to placeholder kinds 61..64
+    # so the parameter check rejects them by name (die_cl5) at
+    # the parameter instead of a bare type mismatch here.
+    cmp $9,%rax; jne 135f
+    cmpq $0,-8(%rbp); jne 136f; mov $61,%rax; leave; ret
+136: mov $62,%rax; leave; ret
+135: cmp $10,%rax; jne 137f
+    cmpq $0,-8(%rbp); jne 138f; mov $63,%rax; leave; ret
+138: mov $64,%rax; leave; ret
+137: cmp $1,%rax; je 131f; cmp $28,%rax; je 133f; cmp $2,%rax; jne die_type
     mov -40(%rbp),%rax; mov %rax,parsed_lt_ptr(%rip)
     mov -48(%rbp),%rax; mov %rax,parsed_lt_len(%rip)
     cmpq $0,-8(%rbp); jne 132f; mov $26,%rax; leave; ret
@@ -1207,7 +1217,13 @@ find_member: # rax decl entry, rsi name ptr, rdx len -> rax idx or -1
 72: test %rdx,%rcx; jz 73f
     shr $32,%rax; push %rax; mov pos(%rip),%rdi; call origin_at; pop %rcx; and $65535,%rcx
     cmp %rcx,%rax; jne die_priv
-73: pop %r8; pop %rdx
+73: # CL53 package-private mask at decl word 208 (byte 1664)
+    mov 1664(%r12),%rcx; test %rdx,%rcx; jz 74f
+    mov 456(%r12),%rax; shr $32,%rax; and $65535,%rax
+    mov %rax,%rdi; call pkg_of_file; push %rax
+    mov pos(%rip),%rdi; call origin_at; mov %rax,%rdi; call pkg_of_file
+    pop %rcx; cmp %rcx,%rax; jne die_priv_pkg
+74: pop %r8; pop %rdx
     mov %r12,%rdi; mov %rbx,%rsi; push %rbx; call member_info; pop %rbx
     mov %rbx,%rax; jmp 10f
 8:  inc %rbx; jmp 1b
@@ -1964,6 +1980,7 @@ parse_decl: # rdi 13 struct / 14 enum
     mov -24(%rbp),%rcx; mov %rcx,8(%rax); movq $0,16(%rax)
     movq $0,280(%rax); movq $-1,288(%rax); movq $0,296(%rax)
     movq $0,304(%rax); movq $0,312(%rax); movq $0,448(%rax)
+    movq $0,1664(%rax)
     movq $0,-48(%rbp); movq $0,-88(%rbp)
     mov $60,%rdi; call acceptc; test %rax,%rax; jz 21f
 20: call peekc; cmp $39,%rax; jne 201f
@@ -2026,7 +2043,9 @@ parse_decl: # rdi 13 struct / 14 enum
     cmp $32,%rbx; jae die_fields
     mov $73,%rdi; call acceptkw; mov %rax,-80(%rbp)
     test %rax,%rax; jz 31f; cmpq $13,-8(%rbp); jne die
-31: call peekident; test %rdx,%rdx; jz die
+31: mov $138,%rdi; call acceptkw; mov %rax,-96(%rbp)
+    test %rax,%rax; jz 32f; cmpq $13,-8(%rbp); jne die
+32: call peekident; test %rdx,%rdx; jz die
     mov %rax,-56(%rbp); mov %rdx,-64(%rbp)
     push %rbx; call kwid; pop %rbx; call kw_name_ok; test %rax,%rax; jnz die
     mov -64(%rbp),%rax; add %rax,pos(%rip)
@@ -2055,7 +2074,11 @@ parse_decl: # rdi 13 struct / 14 enum
     mov $1,%rax; mov %rbx,%rcx
 52: test %rcx,%rcx; jz 53f; shl $1,%rax; dec %rcx; jmp 52b
 53: mov -40(%rbp),%rcx; or %rax,456(%rcx)
-51: inc %rbx; mov -40(%rbp),%rax; mov %rbx,16(%rax)
+51: cmpq $0,-96(%rbp); je 54f
+    mov $1,%rax; mov %rbx,%rcx
+55: test %rcx,%rcx; jz 56f; shl $1,%rax; dec %rcx; jmp 55b
+56: mov -40(%rbp),%rcx; or %rax,1664(%rcx)
+54: inc %rbx; mov -40(%rbp),%rax; mov %rbx,16(%rax)
     mov $44,%rdi; call acceptc; jmp 3b
 9:  test %rbx,%rbx; jz die
     mov -72(%rbp),%rax; mov %rax,gp_n(%rip)

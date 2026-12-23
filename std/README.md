@@ -166,7 +166,11 @@ cannot race brk. Honest limits: i64 args can carry a forged
 pointer, struct fields are public/forgable, mutex unlock by
 non-owner unlock / owner relock return false (owner tid word;
 fields still forgable), no scoped threads/closures/generic
-channel payload, 1MiB stack per thread.
+channel payload, 1MiB stack per thread. Under a foreign libc
+start (extern/dl programs) workers spawn as real pthreads
+(weak pthread symbols) so concurrent dl_call into libc gets a
+genuine per-worker libc TLS (R35); own-_start programs keep
+clone+futex.
 
 Hot std functions are marked with the trilingual inline marker
 `inline` / `shorashori` / `সরাসরি` (both compilers; ineligible marked

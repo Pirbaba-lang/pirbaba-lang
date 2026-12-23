@@ -1,0 +1,7 @@
+// CL53 vendor library: its own modules share the pkghandle
+// package, consumers importing through vendor/ do not.
+struct PkgHandle { priv_pkg st: i64, open: i64 }
+struct PkgBox<T> { priv_pkg value: T, open: i64 }
+use peer;
+fn pkg_handle_new(x: i64) -> PkgHandle { return PkgHandle { st: x, open: 0 }; }
+fn pkg_handle_bump(v: &mut PkgHandle) -> i64 { return pkg_peer_bump(v); }

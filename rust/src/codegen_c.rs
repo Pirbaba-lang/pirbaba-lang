@@ -5223,6 +5223,20 @@ static PrValue pr_call_method(const char *name, PrValue recv_place,
     if (strcmp(type_name, "Vec") == 0 && strcmp(name, "pop") == 0) {
         return pr_std_vec_pop(recv_place);
     }
+    {
+        /* Fn-typed field call `v.f(args)` (fn_slice case). */
+        PrValue v = pr_deref(recv);
+        if (v.tag == PR_STRUCT) {
+            for (i = 0; i < v.u.st->n; i++) {
+                if (strcmp(v.u.st->fields[i], name) == 0) {
+                    PrValue fv = pr_deref(v.u.st->cells[i]->v);
+                    if (fv.tag == PR_FNREF || fv.tag == PR_CLOSURE) {
+                        return pr_call_value(fv, args, nargs);
+                    }
+                }
+            }
+        }
+    }
     pr_trapf("no method `%s` on `%s` (Phase 1 subset)", name, type_name);
     return pr_unit();
 }

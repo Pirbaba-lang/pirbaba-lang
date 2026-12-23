@@ -978,19 +978,23 @@ unsafe fn t_hash_dep_file(ctx: i64, path: i64, depth: i64) -> i64 {
   t_hash_s(ctx, str_ptr("file:"));
   t_hash_s(ctx, path);
   t_hash_s(ctx, str_ptr("\n"));
-  let buf: i64 = tool_state() + 8500000 + depth * 1048576;
+  // CL52: dep-scan window covers a whole module file (8000000),
+  // mmap'd per recursion level so nested mod/use directives past
+  // the old 1MiB window still enter the cache key.
+  let buf: i64 = syscall6(9, 0, 8000001, 3, 34, 0 - 1, 0);
+  if buf <= 0 { return 0 - 1; }
   let mut total: i64 = 0;
   let mut go: i64 = 1;
   while go == 1 {
-    if total >= 1048575 { go = 0; }
+    if total >= 8000000 { go = 0; }
     if go == 1 {
-      let got: i64 = syscall(0, fd, buf + total, 1048575 - total);
+      let got: i64 = syscall(0, fd, buf + total, 8000000 - total);
       if got <= 0 { go = 0; }
       if got > 0 { total = total + got; }
     }
   }
   let r: i64 = reg_sha_update(ctx, buf, total);
-  // stream any remainder beyond the 1MiB dep-scan window
+  // stream any remainder beyond the dep-scan window
   let chunk: i64 = t_scratch() + 500000;
   go = 1;
   while go == 1 {

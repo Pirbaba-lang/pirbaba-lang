@@ -457,7 +457,13 @@ unsafe fn main() -> i64 {
   let base: i64 = syscall(12, 0, 0, 0);
   let r: i64 = syscall(12, base + 160000000, 0, 0);
   let g: i64 = base;
-  store64(g, 2, base + 4096);
+  // CL52: source buffers are mmap'd, not carved from the fixed
+  // brk layout, so the caps (entry/module 8MB, expanded and
+  // preprocessed 16MB) cannot overlap neighbouring tables.
+  // Untouched pages cost no RSS; only the bytes read are resident.
+  let srcbuf: i64 = syscall6(9, 0, 8065536, 3, 34, 0 - 1, 0);
+  if srcbuf <= 0 { return 1; }
+  store64(g, 2, srcbuf);
   store64(g, 3, base + 31000000);
   store64(g, 9, base + 3149824);
   store64(g, 20, base + 124000000); // fn table 16384 x 512B (std fs+regex pushed past old 2048)
@@ -605,6 +611,12 @@ unsafe fn main() -> i64 {
   store64(g, 278, base + 48700000);
   store64(g, 279, base + 48840000);
   store64(g, 280, 0);
+  // CL53 package tables: fileid->pkg (256 words) + vendor names
+  store64(g, 281, base + 48400000);
+  store64(g, 282, 0);
+  store64(g, 283, 0);
+  let mut pkgi: i64 = 0;
+  while pkgi < 256 { store64(load64(g, 281), pkgi, 0); pkgi = pkgi + 1; }
   store64(g, 498, 0);
   store64(g, 499, 0);
   store64(g, 500, 0);
@@ -632,7 +644,7 @@ unsafe fn main() -> i64 {
   store64(g, 476, 0);
   store64(g, 477, 0);
   store64(g, 478, 0);
-  store64(g, 436, 4000000);
+  store64(g, 436, 16000000);
   store64(g, 437, 0);
   store64(g, 438, 0);
   store64(g, 439, 0 - 1);
@@ -651,26 +663,47 @@ unsafe fn main() -> i64 {
   store64(g, 355, 0);
   store64(g, 362, 0);
   store64(g, 363, 0);
-  store64(g, 400, base + 26000000);
+  let expbuf: i64 = syscall6(9, 0, 16000000, 3, 34, 0 - 1, 0);
+  if expbuf <= 0 { return 1; }
+  store64(g, 400, expbuf);
   store64(g, 401, 0);
   store64(g, 402, base + 46000000);
   store64(g, 403, 0);
-  store64(g, 404, base + 30000000);
+  // per-depth module buffers: 16 depths x 8000000 (CL52)
+  let modbufs: i64 = syscall6(9, 0, 128000000, 3, 34, 0 - 1, 0);
+  if modbufs <= 0 { return 1; }
+  store64(g, 404, modbufs);
   store64(g, 405, base + 46100000);
   store64(g, 406, base + 46300000);
   store64(g, 407, base + 62000000);
   store64(g, 408, 0);
-  pp_init(g, base + 58000000);
+  // preprocessed source 16000000 + synthesized-source arena
+  // 16000000..16500000 above it (g436)
+  let ppbuf: i64 = syscall6(9, 0, 16500000, 3, 34, 0 - 1, 0);
+  if ppbuf <= 0 { return 1; }
+  pp_init(g, ppbuf);
   let fd: i64 = syscall(2, inpath, 0, 0);
   if fd < 0 { return 1; }
-  // Assembler mode reads straight into the asm buffer (g3, room
-  // to the 58M preprocess arena): a big library's transformed asm
-  // (gui: 3.4MB) exceeds the 3MB source buffer cap, which used to
-  // fail publish --prebuilt silently at the assemble spawn.
+  // Assembler mode reads straight into the asm buffer (g3): a
+  // big library's transformed asm (gui: 3.4MB) exceeds the
+  // source cap, which used to fail publish --prebuilt silently
+  // at the assemble spawn. Source mode cap is 8000000 (CL52,
+  // same as one module file) with a named diagnostic.
   let is_asm: i64 = cli_suffix2(inpath, 115);
   let mut readbuf: i64 = load64(g, 2);
-  let mut readcap: i64 = 3000000;
+  let mut readcap: i64 = 8000000;
   if is_asm == 1 { readbuf = load64(g, 3); readcap = 16000000; }
+  if is_asm == 0 {
+    let stpre: i64 = syscall(5, fd, load64(g, 406), 0);
+    if stpre == 0 {
+      let fsize0: i64 = load64(load64(g, 406), 6);
+      if fsize0 > 8000000 {
+        let mut plen0: i64 = 0;
+        while load8(inpath, plen0) != 0 { plen0 = plen0 + 1; }
+        let d0: i64 = mod_die2(g, readbuf, 0, 2, inpath, plen0, fsize0, 8000000);
+      }
+    }
+  }
   let mut total: i64 = 0;
   let mut go: i64 = 1;
   while go == 1 {
@@ -678,7 +711,13 @@ unsafe fn main() -> i64 {
     if got < 0 { return 1; }
     if got == 0 { go = 0; }
     total = total + got;
-    if total > readcap { return 1; }
+    if total > readcap {
+      if is_asm == 1 { return 1; }
+      let mut plen1: i64 = 0;
+      while load8(inpath, plen1) != 0 { plen1 = plen1 + 1; }
+      let d1: i64 = mod_die2(g, readbuf, 0, 2, inpath, plen1, total, 8000000);
+      return 1;
+    }
   }
   store64(g, 1, total);
   if is_asm == 1 {
@@ -801,6 +840,25 @@ unsafe fn main() -> i64 {
   // duplicate-strong error; prebuilt objects drop their copy
   // and resolve to the consumer instance
   es(g, str_ptr(".section .bss\n.weak __argc\n.weak __argv\n.weak __runtime_cells\n__argc: .quad 0\n__argv: .quad 0\n__runtime_cells: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n__cl_ready_head: .quad 0\n__cl_ready_tail: .quad 0\n__cl_ready_len: .quad 0\n__cl_timer_head: .quad 0\n__cl_lock: .quad 0\n__pir_cleanup_head: .quad 0\n__pir_cleanup_lock: .quad 0\n__pir_handler_head: .quad 0\n__pir_handler_lock: .quad 0\n__pir_node_freelist: .quad 0\n__pir_node_cur: .quad 0\n__pir_node_end: .quad 0\n__pir_tls_on: .quad 0\n__pir_tls_main: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.quad 0\n.text\n.Ltrap101:\n mov $1,%rax\n mov $2,%rdi\n lea .Ltrapmsg(%rip),%rsi\n mov $357,%rdx\n syscall\n mov $101,%rdi\n mov $231,%rax\n syscall\n"));
+  // R35: pthread symbol table for host_thread_syms. Weak
+  // references only on foreign/obj routes (a libc may be
+  // linked; unresolved weak = 0 and std falls back to clone);
+  // own static route gets a zero table so the own assembler/
+  // linker never sees an undefined weak symbol.
+  // Section choice: .data on cc/.s routes (GNU as), .rodata on
+  // own-assembler routes (no .data section there; ET_REL gets
+  // R_X86_64_64 weak relocs in .rela.rodata).
+  if ffi_obj == 1 {
+    es(g, str_ptr(".section .rodata\n.weak pthread_create\n.weak pthread_attr_init\n.weak pthread_attr_setstacksize\n.weak pthread_attr_destroy\n__pir_pthread_syms: .quad pthread_create\n.quad pthread_attr_init\n.quad pthread_attr_setstacksize\n.quad pthread_attr_destroy\n.text\n"));
+  }
+  if ffi_obj == 0 {
+    if ffi_extern == 1 {
+      es(g, str_ptr(".section .data\n.weak pthread_create\n.weak pthread_attr_init\n.weak pthread_attr_setstacksize\n.weak pthread_attr_destroy\n__pir_pthread_syms: .quad pthread_create\n.quad pthread_attr_init\n.quad pthread_attr_setstacksize\n.quad pthread_attr_destroy\n.text\n"));
+    }
+    if ffi_extern == 0 {
+      es(g, str_ptr(".section .rodata\n__pir_pthread_syms: .quad 0\n.quad 0\n.quad 0\n.quad 0\n.text\n"));
+    }
+  }
   es(g, str_ptr("__pir_cl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_cleanup_lock(%rip)\n test %rax,%rax\n je .Lpncl1\n pause\n jmp __pir_cl_acq\n.Lpncl1:\n ret\n__pir_cl_rel:\n xor %eax,%eax\n mov %rax,__pir_cleanup_lock(%rip)\n ret\n__pir_hl_acq:\n mov $1,%rax\n lock xchg %rax,__pir_handler_lock(%rip)\n test %rax,%rax\n je .Lpnhl1\n pause\n jmp __pir_hl_acq\n.Lpnhl1:\n ret\n__pir_hl_rel:\n xor %eax,%eax\n mov %rax,__pir_handler_lock(%rip)\n ret\n__pir_gettid:\n cmpq $0,__pir_tls_on(%rip)\n je .Lpgt1\n.byte 100,72,139,4,37,8,0,0,0\n test %rax,%rax\n jne .Lpgt2\n mov $186,%rax\n syscall\n.byte 100,72,137,4,37,8,0,0,0\n.Lpgt2:\n ret\n.Lpgt1:\n mov $186,%rax\n syscall\n ret\n__pir_node_alloc:\n mov __pir_node_freelist(%rip),%rax\n test %rax,%rax\n je .Lpnna1\n mov (%rax),%rcx\n mov %rcx,__pir_node_freelist(%rip)\n ret\n.Lpnna1:\n mov __pir_node_cur(%rip),%rax\n mov __pir_node_end(%rip),%rcx\n cmp %rcx,%rax\n jae .Lpnna3\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n ret\n.Lpnna3:\n push %rbx\n xor %edi,%edi\n mov $16777216,%rsi\n mov $3,%rdx\n mov $34,%r10\n mov $-1,%r8\n xor %r9,%r9\n mov $9,%rax\n syscall\n cmp $0,%rax\n jl .Lpnna9\n mov %rax,%rbx\n lea 48(%rax),%rcx\n mov %rcx,__pir_node_cur(%rip)\n lea 16777216(%rax),%rcx\n mov %rcx,__pir_node_end(%rip)\n mov %rbx,%rax\n pop %rbx\n ret\n.Lpnna9:\n jmp .Ltrap101\n__pir_node_free:\n mov __pir_node_freelist(%rip),%rax\n mov %rax,(%rdi)\n mov %rdi,__pir_node_freelist(%rip)\n ret\n__pir_cleanup_push:\n push %rbx\n push %r12\n push %r13\n push %r14\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,%r14\n cmpq $0,__pir_tls_on(%rip)\n je .Lpnpg\n.byte 100,72,139,12,37,24,0,0,0\n test %rcx,%rcx\n je .Lpnpbump\n mov (%rcx),%rax\n.byte 100,72,137,4,37,24,0,0,0\n jmp .Lpnpfill\n.Lpnpbump:\n.byte 100,72,139,12,37,32,0,0,0\n.byte 100,72,139,4,37,40,0,0,0\n cmp %rax,%rcx\n jae .Lpnpmap\n lea 48(%rcx),%rax\n.byte 100,72,137,4,37,32,0,0,0\n jmp .Lpnpfill\n.Lpnpmap:\n xor %edi,%edi\n mov $16777216,%rsi\n mov $3,%rdx\n mov $34,%r10\n mov $-1,%r8\n xor %r9,%r9\n mov $9,%rax\n syscall\n cmp $0,%rax\n jl .Ltrap101\n mov %rax,%rbx\n lea 48(%rbx),%rax\n.byte 100,72,137,4,37,32,0,0,0\n lea 16777216(%rbx),%rax\n.byte 100,72,137,4,37,40,0,0,0\n mov %rbx,%rcx\n.Lpnpfill:\n.byte 100,72,139,4,37,8,0,0,0\n test %rax,%rax\n jne .Lpnptid\n push %rcx\n mov $186,%rax\n syscall\n pop %rcx\n.byte 100,72,137,4,37,8,0,0,0\n.Lpnptid:\n mov %rax,32(%rcx)\n mov %r12,8(%rcx)\n mov %r13,16(%rcx)\n mov %r14,24(%rcx)\n xor %eax,%eax\n test %r14,%r14\n je .Lpnpk1\n mov $1,%rax\n.Lpnpk1:\n mov %rax,40(%rcx)\n.byte 100,72,139,4,37,16,0,0,0\n mov %rax,(%rcx)\n.byte 100,72,137,12,37,16,0,0,0\n mov %rcx,%rax\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n.Lpnpg:\n call __pir_gettid\n mov %rax,%rbx\n call __pir_cl_acq\n push %rbx\n call __pir_node_alloc\n pop %rbx\n mov %rax,%rcx\n mov %rbx,32(%rcx)\n mov %r12,8(%rcx)\n mov %r13,16(%rcx)\n mov %r14,24(%rcx)\n xor %eax,%eax\n test %r14,%r14\n je .Lpnpush1\n mov $1,%rax\n.Lpnpush1:\n mov %rax,40(%rcx)\n mov __pir_cleanup_head(%rip),%rax\n mov %rax,(%rcx)\n mov %rcx,__pir_cleanup_head(%rip)\n mov %rcx,%rbx\n call __pir_cl_rel\n mov %rbx,%rax\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n__pir_cleanup_marker:\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n jmp __pir_cleanup_push\n__pir_cleanup_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n cmpq $0,__pir_tls_on(%rip)\n je .Lpnrmg\n.byte 100,72,139,4,37,16,0,0,0\n cmp %rbx,%rax\n je .Lpnrmhead\n.Lpnrmt:\n test %rax,%rax\n je .Lpnrmdone\n mov (%rax),%rcx\n cmp %rbx,%rcx\n je .Lpnrmunlink\n mov %rcx,%rax\n jmp .Lpnrmt\n.Lpnrmunlink:\n mov (%rbx),%rcx\n mov %rcx,(%rax)\n jmp .Lpnrmfree\n.Lpnrmhead:\n mov (%rbx),%rax\n.byte 100,72,137,4,37,16,0,0,0\n.Lpnrmfree:\n.byte 100,72,139,4,37,24,0,0,0\n mov %rax,(%rbx)\n.byte 100,72,137,28,37,24,0,0,0\n.Lpnrmdone:\n pop %r12\n pop %rbx\n ret\n.Lpnrmg:\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%r12\n.Lpnrm1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnrm9\n cmp %rbx,%rax\n je .Lpnrm2\n mov %rax,%r12\n jmp .Lpnrm1\n.Lpnrm2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n mov %rbx,%rdi\n call __pir_node_free\n.Lpnrm9:\n call __pir_cl_rel\n pop %r12\n pop %rbx\n ret\n__pir_handler_remove:\n push %rbx\n push %r12\n mov %rdi,%rbx\n call __pir_hl_acq\n lea __pir_handler_head(%rip),%r12\n.Lpnhr1:\n mov (%r12),%rax\n test %rax,%rax\n je .Lpnhr9\n cmp %rbx,%rax\n je .Lpnhr2\n mov %rax,%r12\n jmp .Lpnhr1\n.Lpnhr2:\n mov (%rbx),%rax\n mov %rax,(%r12)\n.Lpnhr9:\n call __pir_hl_rel\n pop %r12\n pop %rbx\n ret\n__pir_catch:\n push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n sub $160,%rsp\n lea 64(%rsp),%rbx\n mov %rdi,%r12\n mov %rsi,%r13\n mov %rdx,72(%rbx)\n lea 16(%rbp),%rax\n mov %rax,16(%rbx)\n mov (%rbp),%rax\n mov %rax,24(%rbx)\n mov -8(%rbp),%rax\n mov %rax,32(%rbx)\n mov -16(%rbp),%rax\n mov %rax,40(%rbx)\n mov -24(%rbp),%rax\n mov %rax,48(%rbx)\n mov -32(%rbp),%rax\n mov %rax,56(%rbx)\n mov -40(%rbp),%rax\n mov %rax,64(%rbx)\n movq $0,80(%rbx)\n call __pir_gettid\n mov %rax,8(%rbx)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n mov %rax,(%rbx)\n mov %rbx,__pir_handler_head(%rip)\n call __pir_hl_rel\n call __pir_cleanup_marker\n mov %rax,(%rsp)\n mov %r13,%rdi\n call *%r12\n mov %rax,%r12\n mov (%rsp),%rdi\n call __pir_cleanup_remove\n mov %rbx,%rdi\n call __pir_handler_remove\n mov %r12,%rax\n xor %edx,%edx\n add $160,%rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n pop %rbp\n ret\n__pir_panic_write:\n mov $1,%rax\n mov $2,%rdi\n syscall\n ret\n__pir_panic_print:\n push %rbx\n push %r12\n sub $64,%rsp\n mov %rdi,%rbx\n lea .Lpnmsg_en(%rip),%rsi\n mov $11,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bn(%rip),%rsi\n mov $28,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_bl(%rip),%rsi\n mov $18,%rdx\n call __pir_panic_write\n mov %rbx,%rdi\n call __pir_panic_num\n lea .Lpnmsg_nl(%rip),%rsi\n mov $1,%rdx\n call __pir_panic_write\n add $64,%rsp\n pop %r12\n pop %rbx\n ret\n__pir_panic_num:\n push %rbx\n sub $48,%rsp\n mov %rdi,%rax\n lea 48(%rsp),%rbx\n test %rax,%rax\n jns .Lpnn1\n neg %rax\n.Lpnn1:\n mov $10,%rcx\n.Lpnn2:\n xor %edx,%edx\n div %rcx\n add $48,%rdx\n dec %rbx\n mov %dl,(%rbx)\n test %rax,%rax\n jne .Lpnn2\n cmpq $0,%rdi\n jge .Lpnn3\n dec %rbx\n mov $45,%dl\n mov %dl,(%rbx)\n.Lpnn3:\n lea 48(%rsp),%rdx\n sub %rbx,%rdx\n mov %rbx,%rsi\n call __pir_panic_write\n add $48,%rsp\n pop %rbx\n ret\n__pir_panic:\n sub $128,%rsp\n mov %rdi,96(%rsp)\n call __pir_panic_print\n call __pir_gettid\n mov %rax,104(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rax\n.Lpnpf1:\n test %rax,%rax\n je .Lpnpf9\n mov 104(%rsp),%rcx\n cmp %rcx,8(%rax)\n je .Lpnpf2\n mov (%rax),%rax\n jmp .Lpnpf1\n.Lpnpf2:\n cmpq $0,80(%rax)\n jne .Lpnpabort\n movq $1,80(%rax)\n mov %rax,112(%rsp)\n call __pir_hl_rel\n jmp .Lpnpunwind\n.Lpnpf9:\n call __pir_hl_rel\n movq $0,(%rsp)\n mov 104(%rsp),%rax\n mov %rax,8(%rsp)\n movq $1,80(%rsp)\n movq $0,112(%rsp)\n call __pir_hl_acq\n mov __pir_handler_head(%rip),%rcx\n mov %rcx,(%rsp)\n mov %rsp,%rcx\n mov %rcx,__pir_handler_head(%rip)\n call __pir_hl_rel\n.Lpnpunwind:\n cmpq $0,__pir_tls_on(%rip)\n je .Lpnpu1\n.Lpnut1:\n.byte 100,72,139,4,37,16,0,0,0\n test %rax,%rax\n je .Lpnpudone2\n mov (%rax),%rcx\n.byte 100,72,137,12,37,16,0,0,0\n mov %rax,120(%rsp)\n cmpq $2,40(%rax)\n je .Lpnutmarker\n cmpq $0,8(%rax)\n je .Lpnutmarker\n cmpq $1,40(%rax)\n je .Lpnutdrop\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n jmp .Lpnutfree\n.Lpnutdrop:\n mov 120(%rsp),%rax\n mov 24(%rax),%rcx\n cmpq $0,(%rcx)\n je .Lpnutfree\n movq $0,(%rcx)\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n.Lpnutfree:\n mov 120(%rsp),%rdi\n.byte 100,72,139,4,37,24,0,0,0\n mov %rax,(%rdi)\n.byte 100,72,137,60,37,24,0,0,0\n jmp .Lpnut1\n.Lpnutmarker:\n mov 120(%rsp),%rdi\n.byte 100,72,139,4,37,24,0,0,0\n mov %rax,(%rdi)\n.byte 100,72,137,60,37,24,0,0,0\n cmpq $0,112(%rsp)\n je .Lpnut1\n jmp .Lpnpudone2\n.Lpnpu1:\n call __pir_cl_acq\n lea __pir_cleanup_head(%rip),%rcx\n.Lpnpu2:\n mov (%rcx),%rax\n test %rax,%rax\n je .Lpnpudone\n mov 104(%rsp),%rdx\n cmp %rdx,32(%rax)\n jne .Lpnpunext\n mov (%rax),%rdx\n mov %rdx,(%rcx)\n mov %rax,120(%rsp)\n call __pir_cl_rel\n mov 120(%rsp),%rax\n cmpq $2,40(%rax)\n je .Lpnpumarker\n cmpq $1,40(%rax)\n je .Lpnpudrop\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n jmp .Lpnpufree\n.Lpnpudrop:\n mov 120(%rsp),%rax\n mov 24(%rax),%rcx\n cmpq $0,(%rcx)\n je .Lpnpufree\n movq $0,(%rcx)\n mov 16(%rax),%rdi\n mov 8(%rax),%rax\n call *%rax\n.Lpnpufree:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n jmp .Lpnpu1\n.Lpnpunext:\n mov %rax,%rcx\n jmp .Lpnpu2\n.Lpnpumarker:\n call __pir_cl_acq\n mov 120(%rsp),%rdi\n call __pir_node_free\n call __pir_cl_rel\n cmpq $0,112(%rsp)\n je .Lpnpu1\n jmp .Lpnpudone2\n.Lpnpudone:\n call __pir_cl_rel\n.Lpnpudone2:\n cmpq $0,112(%rsp)\n je .Lpnpuexit\n mov 112(%rsp),%rdi\n call __pir_handler_remove\n mov 112(%rsp),%rcx\n mov 96(%rsp),%rax\n mov 72(%rcx),%r8\n mov 16(%rcx),%rdx\n mov 24(%rcx),%rbp\n mov 40(%rcx),%r12\n mov 48(%rcx),%r13\n mov 56(%rcx),%r14\n mov 64(%rcx),%r15\n mov 32(%rcx),%rbx\n mov %rdx,%rsp\n mov $1,%rdx\n jmp *%r8\n.Lpnpuexit:\n mov $101,%rdi\n mov $231,%rax\n syscall\n.Lpnpabort:\n call __pir_hl_rel\n mov $101,%rdi\n mov $231,%rax\n syscall\n.section .rodata\n.Lpnmsg_en:\n .byte 69,78,58,32,112,97,110,105,99,58,32\n.Lpnmsg_bn:\n .byte 10,66,78,58,32,224,166,170,224,167,141,224,166,175,224,166,190,224,166,168,224,166,191,224,166,149,58,32\n.Lpnmsg_bl:\n .byte 10,66,97,110,103,108,105,115,104,58,32,112,97,110,105,107,58,32\n.Lpnmsg_nl:\n .byte 10\n.Ltrapmsg:\n .byte 69,78,58,32,116,114,97,112,58,32,97,114,105,116,104,109,101,116,105,99,32,111,118,101,114,102,108,111,119,44,32,100,105,118,105,115,105,111,110,32,98,121,32,122,101,114,111,44,32,111,114,32,98,111,117,110,100,115,32,99,104,101,99,107,32,102,97,105,108,101,100,32,40,101,120,105,116,32,49,48,49,41,10,66,78,58,32,224,166,171,224,166,190,224,166,129,224,166,166,58,32,224,166,151,224,166,190,224,166,163,224,166,191,224,166,164,224,166,191,224,166,149,32,224,166,137,224,166,170,224,166,154,224,167,135,32,224,166,170,224,166,161,224,166,188,224,166,190,44,32,224,166,182,224,167,130,224,166,168,224,167,141,224,166,175,32,224,166,166,224,166,191,224,166,175,224,166,188,224,167,135,32,224,166,173,224,166,190,224,166,151,44,32,224,166,172,224,166,190,32,224,166,184,224,167,128,224,166,174,224,166,190,224,166,168,224,166,190,32,224,166,175,224,166,190,224,166,154,224,166,190,224,166,135,32,224,166,172,224,167,141,224,166,175,224,166,176,224,167,141,224,166,165,32,40,101,120,105,116,32,49,48,49,41,10,66,97,110,103,108,105,115,104,58,32,112,104,97,110,100,58,32,103,111,110,105,116,105,107,32,117,112,99,104,101,32,112,111,114,97,44,32,115,104,117,110,110,111,32,100,105,121,101,32,98,104,97,103,44,32,98,97,32,115,104,105,109,97,110,97,32,106,97,99,104,97,105,32,98,121,97,114,116,104,111,32,40,101,120,105,116,32,49,48,49,41,10\n.text\n"));
   go = 1;
   while go == 1 {

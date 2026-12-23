@@ -663,6 +663,15 @@ do_inline_call: # name ptr/len on stack, '(' consumed
     mov unsafe_depth(%rip),%rax; mov %rax,-264(%rbp)
     mov hint_kind(%rip),%rax; mov %rax,-272(%rbp)
     mov hint_aux(%rip),%rax; mov %rax,-280(%rbp)
+    # HB1: resolve the expected-type hint in the caller's subst
+    # context (e.g. Bag<K> inside generic bag_new<K> instantiated
+    # at i64) before callee subst slots replace it; label 20
+    # unifies the callee return pattern against it.
+    mov -8(%rbp),%rax; cmpq $0,280(%rax); je hb1_hint_done
+    cmpq $0,-272(%rbp); je hb1_hint_done
+    mov -272(%rbp),%rdi; mov -280(%rbp),%rsi; call subst_type
+    mov %rax,-272(%rbp); mov %rdx,-280(%rbp)
+hb1_hint_done:
     mov cur_sret_size(%rip),%rax; mov %rax,-288(%rbp)
     mov cur_sret_slot(%rip),%rax; mov %rax,-296(%rbp)
     mov gp_n(%rip),%rax; mov %rax,-304(%rbp)
@@ -837,9 +846,20 @@ idir_bare:
 115: mov $8,%rcx; xor %rdi,%rdi; call emit_store_typed
 20: mov pos(%rip),%rax; mov %rax,-48(%rbp)
     mov -8(%rbp),%rax; cmpq $0,280(%rax); je 201f
+    # HB1: return-position inference. Unify the return-type
+    # pattern with the expected type (let annotation / enclosing
+    # return type) to fill subst slots the arguments did not.
+    # Failure is ignored here: a conflicting argument inference
+    # is reported by the ordinary type check at the use site,
+    # and a still-empty slot dies die_infer below.
+    cmpq $0,-272(%rbp); je hb1_unify_done
+    mov -8(%rbp),%rax; mov 16(%rax),%rdi; mov 80(%rax),%rsi
+    mov -272(%rbp),%rdx; mov -280(%rbp),%rcx; call unify_type
+hb1_unify_done:
     xor %rbx,%rbx
 202: cmp subst_n(%rip),%rbx; jae 203f
     lea subst_kind(%rip),%rcx; mov (%rcx,%rbx,8),%rax
+    cmp $0,%rax; je die_infer
     cmp $1,%rax; je 204f; cmp $2,%rax; je 204f; cmp $8,%rax; je 204f
     cmp $28,%rax; je 204f; cmp $33,%rax; je 204f; cmp $13,%rax; je 204f
     cmp $36,%rax; je 204f; cmp $37,%rax; je 204f
@@ -1926,6 +1946,7 @@ do_builtin: # rax kw id 24..31, name ptr/len on stack
     cmpq $51,-8(%rbp); je bi_fnaddr
     cmpq $53,-8(%rbp); je bi_pause
     cmpq $134,-8(%rbp); je bi_tls
+    cmpq $139,-8(%rbp); je bi_hostsyms
     cmpq $54,-8(%rbp); je bi_fence
     cmpq $45,-8(%rbp); je bi_preserve
     cmpq $52,-8(%rbp); je bi_preserve
@@ -2351,6 +2372,9 @@ bi_fnword: # fn_code(f) / fn_env(f): fat fn value words
 bi_tls:
     mov $41,%rdi; call expectc
     lea s_bi_tls(%rip),%rsi; call emits; jmp 9f
+bi_hostsyms: # R35 host_thread_syms(): pthread sym table addr
+    mov $41,%rdi; call expectc
+    lea s_bi_hostsyms(%rip),%rsi; call emits; jmp 9f
 bi_pause:
     mov $41,%rdi; call expectc
     lea s_bi_pause(%rip),%rsi; call emits; jmp 9f
@@ -2536,6 +2560,12 @@ m_ovl_bn: .asciz "পদ্ধতি ওভারলোড ভুল: হুব�
 m_ovl_bl: .asciz "poddhoti overload bhul: hubuhu mil nei, osposhto dak, othoba eki signature dubar (overload parameter type-e alada hoy)"
 m_typ_bn: .asciz "টাইপ মিলছে না"
 m_typ_bl: .asciz "type milche na"
+m_infer_en: .asciz "cannot infer generic type arguments from the arguments or the expected type; add turbofish, e.g. name::<i64>(...) or Type::<i64>::assoc(...)"
+m_infer_bn: .asciz "যুক্তি বা প্রত্যাশিত টাইপ থেকে জেনেরিক টাইপ যুক্তি অনুমান করা যাচ্ছে না; টার্বোফিশ যোগ করুন, যেমন name::<i64>(...) বা Type::<i64>::assoc(...)"
+m_infer_bl: .asciz "jukti ba prottashito type theke generic type jukti onuman kora jacche na; turbofish jog korun, jemon name::<i64>(...) ba Type::<i64>::assoc(...)"
+m_cl5_en: .asciz "composite parameter limit (CL5): struct/enum/Option/Result by-value parameters and &Option/&Result parameters are not yet supported; pass &Struct/&Enum, match in the caller, or pass has/value parts"
+m_cl5_bn: .asciz "যৌগিক প্যারামিটারের সীমা (CL5): কাঠামো/এনাম/বিকল্প/ফলাফল মান-হিসেবে প্যারামিটার ও &বিকল্প/&ফলাফল প্যারামিটার এখনো সমর্থিত নয়; &কাঠামো/&এনাম পাঠান, ডাকার জায়গায় মেলান, বা আছে/মান আলাদা করে পাঠান"
+m_cl5_bl: .asciz "jougik parameter-er shima (CL5): kathamo/enum/bikolpo/folafol man-hisebe parameter o &bikolpo/&folafol parameter ekhono somorthito noy; &kathamo/&enum pathan, dakar jaygay melao, ba ache/man alada kore pathan"
 m_mut_en: .asciz "cannot assign to immutable variable"
 m_mut_bn: .asciz "অপরিবর্তনীয় চলকে মান দেওয়া যাবে না"
 m_mut_bl: .asciz "oporibortoniyo choloke man deoya jabe na"
@@ -2612,6 +2642,9 @@ m_loop_bl: .asciz "loop-er baire thamo/choluk bebohar kora jabe na"
 m_priv_en: .asciz "private field: only the defining file may access it"
 m_priv_bn: .asciz "গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া ফাইলই এটি ব্যবহার করতে পারে"
 m_priv_bl: .asciz "gopon field: shudhu songya deoya file-i eti bebohar korte pare"
+m_priv_pkg_en: .asciz "package-private field: only the defining package may access it"
+m_priv_pkg_bn: .asciz "প্যাকেজ_গোপন ফিল্ড: শুধু সংজ্ঞা দেওয়া প্যাকেজই এটি ব্যবহার করতে পারে"
+m_priv_pkg_bl: .asciz "package_gopon field: shudhu songya deoya package-i eti bebohar korte pare"
 m_drop_en: .asciz "Drop error: impl Drop needs a struct type, exact fn drop(&mut self) -> i64, no duplicate, no explicit drop call, no partial move"
 m_drop_bn: .asciz "ফেলেদাও ভুল: বাস্তবায়ন ফেলেদাও-তে কাঠামো টাইপ, ঠিক কাজ ফেলে_দাও(&বদলানো আমি) -> সংখ্যা, দ্বিতীয় বাস্তবায়ন নয়, সরাসরি ফেলে_দাও ডাকা নয়, আংশিক সরানো নয়"
 m_drop_bl: .asciz "FeleDao bhul: bastobayon FeleDao-te kathamo type, thik kaj fele_dao(&bodlano ami) -> songkhya, ditiyo bastobayon noy, sorasori fele_dao daka noy, angshik sorano noy"
@@ -2634,9 +2667,15 @@ m_pp_vis_bl: .asciz "drishyomanota/byabohar bhul: kharap prokashyo/gopon obostha
 m_pp_der_en: .asciz "derive error: derive needs a non-generic struct with derivable fields"
 m_pp_der_bn: .asciz "উদ্ভূত ভুল: উদ্ভূতের জন্য অ-জেনেরিক কাঠামো ও উদ্ভবযোগ্য ফিল্ড দরকার"
 m_pp_der_bl: .asciz "udbhuto bhul: udbhuter jonno o-generic kathamo o udbhob-joggo field dorkar"
-m_pp_big_en: .asciz "preprocessor output too large"
-m_pp_big_bn: .asciz "প্রিপ্রসেসর আউটপুট খুব বড়"
-m_pp_big_bl: .asciz "preprocessor output khub boro"
+m_pp_big_en1: .asciz "preprocessor output too large: "
+m_pp_big_bn1: .asciz "প্রিপ্রসেসর আউটপুট খুব বড়: "
+m_pp_big_bl1: .asciz "preprocessor output khub boro: "
+m_pp_arena_en1: .asciz "preprocessor name/macro arena too large: "
+m_pp_arena_bn1: .asciz "প্রিপ্রসেসর খুব বড়: "
+m_pp_arena_bl1: .asciz "preprocessor khub boro: "
+m_pp_lim_en: .asciz "preprocessor limit exceeded"
+m_pp_lim_bn: .asciz "প্রিপ্রসেসর খুব বড়"
+m_pp_lim_bl: .asciz "preprocessor khub boro"
 pp_s_intmin: .asciz "0-9223372036854775807-1"
 pp_s_privpre: .asciz "__priv"
 pp_s_inline_sp: .asciz "inline "
@@ -2703,6 +2742,7 @@ pp_k_\name\()_bn: .asciz "\bn"
     PPKWS const, "const", "sthir", "স্থির"
     PPKWS pub, "pub", "prokashyo", "প্রকাশ্য"
     PPKWS priv, "priv", "gopon", "গোপন"
+    PPKWS priv_pkg, "priv_pkg", "package_gopon", "প্যাকেজ_গোপন"
     PPKWS macro, "macro", "makro", "ম্যাক্রো"
     PPKWS macro_rules, "macro_rules", "makro_niom", "ম্যাক্রো_নিয়ম"
     PPKWS cfg, "cfg", "shorto", "শর্ত"

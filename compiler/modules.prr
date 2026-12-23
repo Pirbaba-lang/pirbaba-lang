@@ -16,7 +16,20 @@
 // (fetched deps; <dir>, cwd, <dir>/../../); <path> is the :: path as
 // directories, <name> its last segment, <dir> the importing file's
 // directory.
+// CL52 size caps (bytes): one module/entry file <= 8000000,
+// spliced expanded source <= 16000000, preprocessed source
+// <= 16000000 (synthesized-source arena above that offset).
+// Every cap diagnostic names the file (when known), the size
+// and the limit, trilingually; depth/count/segment caps are
+// separate kinds, not folded into "too large".
+// kind: 0 syntax, 1 not found, 2 file too large (path,size,limit),
+// 3 nested too deep (limit), 4 too many module files (limit),
+// 5 expanded source too large (path,size,limit),
+// 6 too many module segments (limit).
 unsafe fn mod_die(g: i64, buf: i64, off: i64, kind: i64) -> i64 {
+  return mod_die2(g, buf, off, kind, 0, 0, 0, 0);
+}
+unsafe fn mod_die2(g: i64, buf: i64, off: i64, kind: i64, path: i64, pathlen: i64, size: i64, limit: i64) -> i64 {
   let mut line: i64 = 1;
   let mut col: i64 = 1;
   let mut i: i64 = 0;
@@ -36,18 +49,91 @@ unsafe fn mod_die(g: i64, buf: i64, off: i64, kind: i64) -> i64 {
   wr2(g, str_ptr("\nEN: "));
   if kind == 0 { wr2(g, str_ptr("syntax error")); }
   if kind == 1 { wr2(g, str_ptr("module not found")); }
-  if kind == 2 { wr2(g, str_ptr("module too large or nested too deep")); }
+  if kind == 2 {
+    wr2(g, str_ptr("module too large: "));
+    if pathlen > 0 { let w: i64 = syscall(1, 2, path, pathlen); wr2(g, str_ptr(" is ")); }
+    wr2num(g, size);
+    wr2(g, str_ptr(" bytes (limit "));
+    wr2num(g, limit);
+    wr2(g, str_ptr(" bytes)"));
+  }
+  if kind == 3 { wr2(g, str_ptr("module nested too deep (limit ")); wr2num(g, limit); wr2(g, str_ptr(")")); }
+  if kind == 4 { wr2(g, str_ptr("too many module files (limit ")); wr2num(g, limit); wr2(g, str_ptr(")")); }
+  if kind == 5 {
+    wr2(g, str_ptr("expanded source too large: "));
+    if pathlen > 0 { let w: i64 = syscall(1, 2, path, pathlen); wr2(g, str_ptr(" brings it to ")); }
+    wr2num(g, size);
+    wr2(g, str_ptr(" bytes (limit "));
+    wr2num(g, limit);
+    wr2(g, str_ptr(" bytes)"));
+  }
+  if kind == 6 { wr2(g, str_ptr("too many module segments (limit ")); wr2num(g, limit); wr2(g, str_ptr(")")); }
+  if kind == 7 { wr2(g, str_ptr("module path too long (limit ")); wr2num(g, limit); wr2(g, str_ptr(" bytes)")); }
   wr2(g, str_ptr("\nBN: "));
   if kind == 0 { wr2(g, str_ptr("বাক্য গঠনে ভুল")); }
   if kind == 1 { wr2(g, str_ptr("মডিউল পাওয়া যায়নি")); }
-  if kind == 2 { wr2(g, str_ptr("মডিউল খুব বড় অথবা বেশি গভীরে বাসা বেঁধেছে")); }
+  if kind == 2 {
+    wr2(g, str_ptr("মডিউল খুব বড়: "));
+    if pathlen > 0 { let w: i64 = syscall(1, 2, path, pathlen); wr2(g, str_ptr(" ")); }
+    wr2num(g, size);
+    wr2(g, str_ptr(" বাইট ("));
+    wr2num(g, limit);
+    wr2(g, str_ptr(" বাইটের বেশি)"));
+  }
+  if kind == 3 { wr2(g, str_ptr("মডিউল বেশি গভীরে বাসা বেঁধেছে (")); wr2num(g, limit); wr2(g, str_ptr("-এর বেশি)")); }
+  if kind == 4 { wr2(g, str_ptr("মডিউল খুব বেশি (")); wr2num(g, limit); wr2(g, str_ptr("-এর বেশি)")); }
+  if kind == 5 {
+    wr2(g, str_ptr("মডিউল খুব বড়: "));
+    if pathlen > 0 { let w: i64 = syscall(1, 2, path, pathlen); wr2(g, str_ptr(" মিলিয়ে ")); }
+    wr2num(g, size);
+    wr2(g, str_ptr(" বাইট ("));
+    wr2num(g, limit);
+    wr2(g, str_ptr(" বাইটের বেশি)"));
+  }
+  if kind == 6 { wr2(g, str_ptr("মডিউল খুব বেশি (")); wr2num(g, limit); wr2(g, str_ptr("-এর বেশি)")); }
+  if kind == 7 { wr2(g, str_ptr("মডিউলের পথ খুব বড় (")); wr2num(g, limit); wr2(g, str_ptr(" বাইটের বেশি)")); }
   wr2(g, str_ptr("\nBanglish: "));
   if kind == 0 { wr2(g, str_ptr("bakko gothone bhul")); }
   if kind == 1 { wr2(g, str_ptr("module paoa jayni")); }
-  if kind == 2 { wr2(g, str_ptr("module khub boro othoba beshi gobhire basha bedheche")); }
+  if kind == 2 {
+    wr2(g, str_ptr("module khub boro: "));
+    if pathlen > 0 { let w: i64 = syscall(1, 2, path, pathlen); wr2(g, str_ptr(" ")); }
+    wr2num(g, size);
+    wr2(g, str_ptr(" byte ("));
+    wr2num(g, limit);
+    wr2(g, str_ptr(" byte-er beshi)"));
+  }
+  if kind == 3 { wr2(g, str_ptr("module beshi gobhire basha bedheche (")); wr2num(g, limit); wr2(g, str_ptr("-er beshi)")); }
+  if kind == 4 { wr2(g, str_ptr("module khub beshi (")); wr2num(g, limit); wr2(g, str_ptr("-er beshi)")); }
+  if kind == 5 {
+    wr2(g, str_ptr("module khub boro: "));
+    if pathlen > 0 { let w: i64 = syscall(1, 2, path, pathlen); wr2(g, str_ptr(" miliye ")); }
+    wr2num(g, size);
+    wr2(g, str_ptr(" byte ("));
+    wr2num(g, limit);
+    wr2(g, str_ptr(" byte-er beshi)"));
+  }
+  if kind == 6 { wr2(g, str_ptr("module khub beshi (")); wr2num(g, limit); wr2(g, str_ptr("-er beshi)")); }
+  if kind == 7 { wr2(g, str_ptr("module-er poth khub boro (")); wr2num(g, limit); wr2(g, str_ptr(" byte-er beshi)")); }
   wr2(g, str_ptr("\n"));
   let x: i64 = syscall(60, 1, 0, 0);
   return 0;
+}
+// Expanded-source cap: name the file being spliced (g492 file id
+// -> g279 path table) when known.
+unsafe fn mod_die_exp(g: i64, buf: i64, off: i64, size: i64) -> i64 {
+  let fid: i64 = load64(g, 492);
+  if load64(g, 279) != 0 {
+    if fid >= 0 {
+      if fid < 256 {
+        let plen: i64 = load64(load64(g, 279), fid * 2 + 1);
+        if plen > 0 {
+          return mod_die2(g, buf, off, 5, load64(g, 279) + 4096 + load64(load64(g, 279), fid * 2), plen, size, 16000000);
+        }
+      }
+    }
+  }
+  return mod_die2(g, buf, off, 5, 0, 0, size, 16000000);
 }
 unsafe fn mod_kw(buf: i64, off: i64, ln: i64, p: i64) -> i64 {
   if ln == 0 { if load8(p, 0) == 0 { return 1; } return 0; }
@@ -106,8 +192,55 @@ unsafe fn mod_skip(buf: i64, len: i64, mut i: i64) -> i64 {
 // origin_at(pos) = file id owning expanded-source offset pos, so
 // inline/generic re-parse of a callee body naturally checks against
 // the callee file, not the call site.
+// CL53 package-private fields (priv_pkg/package_gopon/প্যাকেজ_গোপন):
+// g281 fileid -> package id table (256 words; vendor name table
+// after it), g282 vendor package count, g283 vendor name arena len.
+// Package identity follows the splice resolution that brought a file
+// in: the entry file and every file reached by local (sibling/nested)
+// resolution are package 0; every file reached through a std search
+// path is package 1 (std is one package, however many entry points);
+// every vendor/<name> resolution is that named package (ids >= 2,
+// interned by name), and files spliced locally from inside a package
+// inherit it. So a multi-module library's own modules share a package
+// while a consumer that imported it through vendor/ (or std) does not.
+unsafe fn pkg_of_file(g: i64, fid: i64) -> i64 {
+  if load64(g, 281) == 0 { return 0; }
+  if fid < 0 { return 0 - 2; }
+  if fid >= 256 { return 0 - 2; }
+  return load64(load64(g, 281), fid);
+}
+unsafe fn pkg_intern_vendor(g: i64, name: i64, nlen: i64) -> i64 {
+  if load64(g, 281) == 0 { return 0; }
+  let tab: i64 = load64(g, 281) + 2048;
+  let arena: i64 = tab + 3072;
+  let mut i: i64 = 0;
+  while i < load64(g, 282) {
+    if load64(tab, i * 3 + 1) == nlen {
+      let mut ok: i64 = 1;
+      let mut j: i64 = 0;
+      while j < nlen {
+        if load8(arena, load64(tab, i * 3) + j) != load8(name, j) { ok = 0; }
+        j = j + 1;
+      }
+      if ok == 1 { return load64(tab, i * 3 + 2); }
+    }
+    i = i + 1;
+  }
+  if load64(g, 282) >= 128 { return 0 - 2; }
+  if load64(g, 283) + nlen > 8192 { return 0 - 2; }
+  let idx: i64 = load64(g, 282);
+  let off: i64 = load64(g, 283);
+  let mut k: i64 = 0;
+  while k < nlen { store8(arena, off + k, load8(name, k)); k = k + 1; }
+  store64(tab, idx * 3, off);
+  store64(tab, idx * 3 + 1, nlen);
+  store64(tab, idx * 3 + 2, idx + 2);
+  store64(g, 282, idx + 1);
+  store64(g, 283, off + nlen);
+  return idx + 2;
+}
 unsafe fn origin_at(g: i64, pos: i64) -> i64 {
-  if pos >= 4000000 { return load64(g, 493); }
+  if pos >= 16000000 { return load64(g, 493); }
   let mut i: i64 = 0;
   while i < load64(g, 491) {
     if pos >= load64(load64(g, 490), i * 3) {
@@ -140,10 +273,10 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   // beyond that is caught by the per-write bound in the loop
   // below (the old 2x reserve rejected ~2MiB single files and
   // still under-reserved pathological char-literal density).
-  if load64(g, 401) + (end - start) + 64 > 4000000 { mod_die(g, buf, start, 2); }
+  if load64(g, 401) + (end - start) + 64 > 16000000 { mod_die_exp(g, buf, start, load64(g, 401) + (end - start)); }
   let mut seg: i64 = 0 - 1;
   if end > start {
-    if load64(g, 491) >= 8192 { mod_die(g, buf, start, 2); }
+    if load64(g, 491) >= 8192 { mod_die2(g, buf, start, 6, 0, 0, 0, 8192); }
     seg = load64(g, 491);
     store64(load64(g, 490), seg * 3, load64(g, 401));
     store64(load64(g, 490), seg * 3 + 1, load64(g, 401) + (end - start));
@@ -175,7 +308,7 @@ unsafe fn mod_copy(g: i64, buf: i64, start: i64, end: i64) -> i64 {
   let mut instr: i64 = 0;
   let mut incomment: i64 = 0;
   while i < end {
-    if load64(g, 401) >= 3999900 { mod_die(g, buf, i, 2); }
+    if load64(g, 401) >= 15999900 { mod_die_exp(g, buf, i, load64(g, 401)); }
     let c: i64 = load8(buf, i);
     let mut handled: i64 = 0;
     if incomment == 1 {
@@ -567,21 +700,38 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
             let cl: i64 = syscall(3, fd, 0, 0);
             return 0;
           }
-          if load64(g, 403) >= 256 { mod_die(g, buf, off, 2); }
+          if load64(g, 403) >= 256 { mod_die2(g, buf, off, 4, 0, 0, 0, 256); }
           let fileid: i64 = load64(g, 403);
           let rpath2: i64 = mod_register_path(g, fileid, cand, n);
+          // CL53: package of the newly spliced file (see pkg_of_file).
+          if load64(g, 281) != 0 {
+            let mut pkg: i64 = pkg_of_file(g, load64(g, 492));
+            if which >= 1 { if which <= 8 { pkg = 1; } }
+            if which >= 9 { pkg = pkg_intern_vendor(g, seg + nameoff, seglen - nameoff); }
+            store64(load64(g, 281), fileid, pkg);
+          }
           store64(load64(g, 402), load64(g, 403) * 2, dev);
           store64(load64(g, 402), load64(g, 403) * 2 + 1, ino);
           store64(g, 403, load64(g, 403) + 1);
-          let mbuf: i64 = load64(g, 404) + depth * 1000000;
+          let fsize: i64 = load64(load64(g, 406), 6);
+          if fsize > 8000000 { mod_die2(g, buf, off, 2, cand, n, fsize, 8000000); }
+          let mbuf: i64 = load64(g, 404) + depth * 8000000;
           let mut total: i64 = 0;
           let mut go: i64 = 1;
           while go == 1 {
-            if total >= 1000000 { mod_die(g, buf, off, 2); }
-            let got: i64 = syscall(0, fd, mbuf + total, 1000000 - total);
-            if got < 0 { mod_die(g, buf, off, 1); }
-            if got == 0 { go = 0; }
-            total = total + got;
+            if total >= 8000000 {
+              // stat said <= cap but the file grew: probe one byte
+              let mut probe: i64 = 0;
+              let got2: i64 = syscall(0, fd, ref_addr(&probe), 1);
+              if got2 > 0 { mod_die2(g, buf, off, 2, cand, n, total + got2, 8000000); }
+              go = 0;
+            }
+            if go == 1 {
+              let got: i64 = syscall(0, fd, mbuf + total, 8000000 - total);
+              if got < 0 { mod_die(g, buf, off, 1); }
+              if got == 0 { go = 0; }
+              total = total + got;
+            }
           }
           let cl2: i64 = syscall(3, fd, 0, 0);
           let mut cdirlen: i64 = 0;
@@ -604,7 +754,7 @@ unsafe fn mod_splice(g: i64, seglen: i64, depth: i64) -> i64 {
   return 0;
 }
 unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i64) -> i64 {
-  if depth > 16 { mod_die(g, buf, 0, 2); }
+  if depth > 16 { mod_die2(g, buf, 0, 3, 0, 0, 0, 16); }
   let oldfile: i64 = load64(g, 492);
   store64(g, 492, load64(g, 494));
   let mut i: i64 = 0;
@@ -722,7 +872,7 @@ unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i
                 last_off = seglen;
                 last_len = i - sst;
                 seglen = mod_putn(seg, seglen, buf + sst, i - sst);
-                if seglen < 0 { mod_die(g, buf, st, 2); }
+                if seglen < 0 { mod_die2(g, buf, st, 7, 0, 0, 0, 4000); }
                 nseg = nseg + 1;
                 i = mod_skip(buf, len, i);
                 let mut sep: i64 = 0;
@@ -812,7 +962,7 @@ unsafe fn mod_expand(g: i64, buf: i64, len: i64, dir: i64, dirlen: i64, depth: i
                 pp_register_rename(g, load64(g, 492), buf, alias_s, alias_e - alias_s, 1);
               }
             }
-            if load64(g, 401) >= 4000000 { mod_die(g, buf, st, 2); }
+            if load64(g, 401) >= 16000000 { mod_die_exp(g, buf, st, load64(g, 401)); }
             store8(load64(g, 400), load64(g, 401), 10);
             store64(g, 401, load64(g, 401) + 1);
             copyfrom = i;

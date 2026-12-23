@@ -94,13 +94,32 @@ pub struct FnDecl {
     pub is_async: bool,
     pub is_inline: bool,
     pub line: usize,
+    /// Splice origin for field privacy (CL53): defining file and
+    /// package identity, stamped by the module loader. Empty when
+    /// parsed from bare source text (one implicit file/package).
+    pub origin_file: String,
+    pub origin_pkg: String,
+}
+
+/// Struct field visibility (LANGUAGE.md section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldVis {
+    Public,
+    /// `priv`/`gopon`/`গোপন`: defining file only.
+    Priv,
+    /// `priv_pkg`/`package_gopon`/`প্যাকেজ_গোপন` (CL53):
+    /// defining package only.
+    PrivPkg,
 }
 
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
     pub generics: Vec<String>,
-    pub fields: Vec<(String, Type)>,
+    pub fields: Vec<(String, Type, FieldVis)>,
+    /// Splice origin for field privacy; see `FnDecl::origin_file`.
+    pub origin_file: String,
+    pub origin_pkg: String,
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +161,11 @@ pub struct Program {
     pub traits: Vec<TraitDecl>,
     pub impls: Vec<ImplDecl>,
     pub consts: Vec<(String, Type, Expr)>,
+    /// Names declared `static mut` (subset of `consts`): mutable
+    /// globals, assignable/readable only inside `unsafe`
+    /// (LANGUAGE.md section 8b). Plain `const`/`static` names are
+    /// immutable and are not listed here.
+    pub statics_mut: Vec<String>,
     pub aliases: Vec<(String, Type)>,
     pub uses: Vec<UseDecl>,
     pub macros: Vec<String>,
@@ -149,6 +173,13 @@ pub struct Program {
     /// (alias, module name). Spliced items keep their global names;
     /// `h::name` resolves to the global `name`, a bare `h` is an error.
     pub namespace_aliases: Vec<(String, String)>,
+    /// Function names that arrived by splicing a file from the
+    /// product std tree (`use io;` -> `std/io.prr`), as opposed to
+    /// being written in user code. The checker's std-collision
+    /// diagnostic (`use std;` + a user `fn eprint_i64`) must not
+    /// fire on the std definitions themselves when both spellings
+    /// of importing std are combined.
+    pub spliced_std_fns: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -247,7 +278,7 @@ pub fn pretty(prog: &Program) -> String {
     }
     for s in &prog.structs {
         out.push_str(&format!("struct {} {{\n", s.name));
-        for (n, t) in &s.fields {
+        for (n, t, _) in &s.fields {
             out.push_str(&format!("    {n}: {},\n", t.name()));
         }
         out.push_str("}\n");

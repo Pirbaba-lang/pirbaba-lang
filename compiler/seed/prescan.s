@@ -2462,6 +2462,7 @@ pa_no_wrap:
     cmp $132,%rax; je do_popcnt
     cmp $133,%rax; je do_builtin
     cmp $134,%rax; je do_builtin
+    cmp $139,%rax; je do_builtin
     cmp $135,%rax; je do_spawn_sized
     cmp $136,%rax; je do_wrapping
     cmp $137,%rax; je do_wrapping

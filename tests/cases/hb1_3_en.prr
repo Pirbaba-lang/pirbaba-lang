@@ -1,0 +1,24 @@
+// HB1: generic constructor type inferred from the let annotation
+// (free fn and associated fn), associated call on a generic type
+// inside a generic fn, two-parameter constructor inference.
+// HB3 workaround shape: &Enum parameter + match still works.
+struct Bag<K> { priv st: i64, n: i64 }
+impl<K> Bag<K> {
+  fn new() -> Bag<K> { return Bag { st: 39, n: 1 }; }
+  fn get(&self) -> i64 { return self.st + self.n; }
+}
+fn bag_new<K>() -> Bag<K> { return Bag::new(); }
+struct PairMap<K, V> { priv st: i64, n: i64 }
+fn map_new<K, V>() -> PairMap<K, V> { return PairMap { st: 1, n: 0 }; }
+enum Colour { Red, Green(i64) }
+fn code(c: &Colour) -> i64 {
+  match c { Green(v) => { return v; } Red => { return 1; } }
+}
+fn main() -> i64 {
+  let mut a: Bag<i64> = bag_new();
+  let mut b: Bag<i64> = Bag::new();
+  let mut c: Bag<i64> = bag_new::<i64>();
+  let mut m: PairMap<i64, bool> = map_new();
+  let col: Colour = Colour::Red;
+  return a.get() + b.get() - 40 + c.n + m.n + code(&col);
+}
