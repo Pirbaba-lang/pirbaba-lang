@@ -2745,9 +2745,9 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("wrapping_shr"), str_ptr("morano_dane"), str_ptr("মোড়ানো_ডানে")) == 1 { return 85; }
   // LC4/LC9: size_of/offset_of (Pirbaba layout bytes),
   // symbol_addr (extern C symbol address via GOT).
-  if kw_is(g, off, ln, str_ptr("size_of"), str_ptr("prokar_akar"), str_ptr("প্রকার_আকার")) == 1 { return 86; }
-  if kw_is(g, off, ln, str_ptr("offset_of"), str_ptr("field_sorano"), str_ptr("ফিল্ড_সরানো")) == 1 { return 87; }
-  if kw_is(g, off, ln, str_ptr("symbol_addr"), str_ptr("chinho_thikana"), str_ptr("চিহ্ন_ঠিকানা")) == 1 { return 88; }
+  if kw_is(g, off, ln, str_ptr("size_of"), str_ptr("prokar_akar"), str_ptr("প্রকার_আকার")) == 1 { return 87; }
+  if kw_is(g, off, ln, str_ptr("offset_of"), str_ptr("field_sorano"), str_ptr("ফিল্ড_সরানো")) == 1 { return 88; }
+  if kw_is(g, off, ln, str_ptr("symbol_addr"), str_ptr("chinho_thikana"), str_ptr("চিহ্ন_ঠিকানা")) == 1 { return 89; }
   return 0;
 }
 // generated-only capture builtins (ids 46..50). Only the
@@ -3409,7 +3409,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id == 56 { return parse_async_cancel_builtin(g, id); }
   if id == 58 { return parse_fn_word_builtin(g, id); }
   if id == 59 { return parse_fn_word_builtin(g, id); }
-  if id == 86 {
+  if id == 87 {
     expect_c(g, 58);
     expect_c(g, 58);
     expect_c(g, 60);
@@ -3442,7 +3442,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     iv_expr_const(g, w);
     return 0;
   }
-  if id == 87 {
+  if id == 88 {
     expect_c(g, 58);
     expect_c(g, 58);
     expect_c(g, 60);
@@ -3468,7 +3468,7 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
     iv_expr_const(g, w);
     return 0;
   }
-  if id == 88 {
+  if id == 89 {
     if load64(g, 64) == 0 { die_kind(g, 6); }
     expect_c(g, 40);
     skip(g);
