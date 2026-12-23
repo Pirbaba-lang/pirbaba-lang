@@ -1307,6 +1307,24 @@ do_drop_in_place: # kw129 drop_in_place::<T>(ptr:i64)->i64 unsafe; name on stack
     mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
     call chk_invalidate; call clear_const
     leave; add $16,%rsp; ret
+do_str_from_bytes: # kw146 str_from_bytes(ptr, len) -> &str (TK10, unsafe); name on stack
+    cmpq $0,unsafe_depth(%rip); je die_unsafe
+    push %rbp; mov %rsp,%rbp; sub $80,%rsp
+    mov fdest(%rip),%rax; mov %rax,-48(%rbp)
+    movq $0,fdest(%rip); movq $0,fdest_done(%rip)
+    mov 8(%rbp),%rax; add %rax,pos(%rip)
+    mov $40,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    lea s_push(%rip),%rsi; call emits
+    mov $44,%rdi; call expectc; call parse_expr
+    cmpq $1,expr_type(%rip); jne die_type
+    mov $41,%rdi; call expectc
+    lea s_tk10_str_from_bytes_emit(%rip),%rsi; call emits
+    movq $8,expr_type(%rip); movq $0,expr_aux(%rip)
+    movq $-1,expr_target(%rip); movq $0,expr_origin(%rip)
+    movq $0,expr_pending(%rip); movq $-1,last_bare_idx(%rip)
+    mov -48(%rbp),%rax; mov %rax,fdest(%rip); movq $0,fdest_done(%rip)
+    call chk_invalidate; call clear_const; leave; add $16,%rsp; ret
 do_string_slice: # kw114 string_slice(&String) -> &str; name on stack
     push %rbp; mov %rsp,%rbp; sub $80,%rsp
     mov fdest(%rip),%rax; mov %rax,-48(%rbp)
@@ -2821,6 +2839,9 @@ pp_k_\name\()_bn: .asciz "\bn"
     PPKWS sleep_task, "sleep_task", "ghumo", "ঘুমো"
     PPKWS yield_task, "yield_task", "chharo", "ছাড়ো"
     PPKWS cancel_task, "cancel_task", "kaj_batil", "কাজ_বাতিল"
+    PPKWS task_is_finished, "task_is_finished", "kaj_shesh_ki", "কাজ_শেষ_কি"
+    PPKWS task_is_cancelled, "task_is_cancelled", "kaj_batil_ki", "কাজ_বাতিল_কি"
+    PPKWS str_from_bytes, "str_from_bytes", "lekha_bait_theke", "লেখা_বাইট_থেকে"
     PPKWS select2, "select2", "bachai2", "বাছাই২"
     PPKWS select3, "select3", "bachai3", "বাছাই৩"
     PPKWS select4, "select4", "bachai4", "বাছাই৪"

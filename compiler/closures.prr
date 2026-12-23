@@ -1909,7 +1909,7 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   es(g, str_ptr("__cl_ready_poll:\n mov (%rdi),%rax\n mov $1,%rdx\n ret\n"));
   es(g, str_ptr("__cl_yield_poll:\n cmpq $0,(%rdi)\n jne .Lcly1\n movq $1,(%rdi)\n mov %rsi,%rdi\n call __cl_wake\n xor %eax,%eax\n xor %edx,%edx\n ret\n"));
   es(g, str_ptr(".Lcly1:\n xor %eax,%eax\n mov $1,%rdx\n ret\n"));
-  es(g, str_ptr("__cl_now_ms:\n push %rbx\n sub $32,%rsp\n mov $1,%rdi\n mov %rsp,%rsi\n mov $228,%rax\n syscall\n mov (%rsp),%rbx\n imul $1000,%rbx\n mov 8(%rsp),%rax\n cqo\n mov $1000000,%rcx\n idiv %rcx\n add %rbx,%rax\n add $32,%rsp\n pop %rbx\n ret\n"));
+  es(g, str_ptr("__cl_now_ms:\n lea __runtime_cells(%rip),%rax\n cmpq $0,4360(%rax)\n je .Lclnow1\n mov 4368(%rax),%rax\n ret\n.Lclnow1:\n push %rbx\n sub $32,%rsp\n mov $1,%rdi\n mov %rsp,%rsi\n mov $228,%rax\n syscall\n mov (%rsp),%rbx\n imul $1000,%rbx\n mov 8(%rsp),%rax\n cqo\n mov $1000000,%rcx\n idiv %rcx\n add %rbx,%rax\n add $32,%rsp\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_sleep_poll:\n push %rbx\n push %r12\n mov %rdi,%rbx\n mov %rsi,%r12\n cmpq $0,(%rbx)\n jne .Lclsl1\n call __cl_now_ms\n add 8(%rbx),%rax\n mov %rax,(%rbx)\n"));
   es(g, str_ptr(".Lclsl1:\n call __cl_now_ms\n cmp (%rbx),%rax\n jge .Lclsl9\n mov %r12,16(%rbx)\n cmpq $0,32(%rbx)\n jne .Lclsl8\n call __cl_lock_acq\n cmpq $0,32(%rbx)\n jne .Lclsl7\n mov __cl_timer_head(%rip),%rax\n mov %rax,24(%rbx)\n mov %rbx,__cl_timer_head(%rip)\n movq $1,32(%rbx)\n"));
   es(g, str_ptr(".Lclsl7:\n call __cl_lock_rel\n"));
@@ -1933,18 +1933,18 @@ unsafe fn cl_emit_runtime(g: i64) -> i64 {
   es(g, str_ptr(".Lcles6:\n test %r13,%r13\n je .Lcles9\n mov 8(%r13),%r12\n mov (%r13),%rdi\n call __cl_wake\n mov %r12,%r13\n jmp .Lcles6\n"));
   es(g, str_ptr(".Lcles8:\n call __cl_lock_rel\n xor %eax,%eax\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
   es(g, str_ptr(".Lcles9:\n mov $1,%rax\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
-  es(g, str_ptr("__cl_timers_wake:\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n call __cl_now_ms\n mov %rax,%r12\n xor %r13,%r13\n mov $-1,%r14\n call __cl_lock_acq\n lea __cl_timer_head(%rip),%rbx\n"));
+  es(g, str_ptr("__cl_timers_wake_nb:\n xor %edi,%edi\n jmp .Lcltw0\n__cl_timers_wake:\n mov $1,%rdi\n.Lcltw0:\n push %rbx\n push %r12\n push %r13\n push %r14\n push %r15\n push %rbp\n mov %rdi,%rbp\n call __cl_now_ms\n mov %rax,%r12\n xor %r13,%r13\n mov $-1,%r14\n call __cl_lock_acq\n lea __cl_timer_head(%rip),%rbx\n"));
   es(g, str_ptr(".Lcltw1:\n mov (%rbx),%r15\n test %r15,%r15\n je .Lcltw5\n mov (%r15),%rax\n cmp %rax,%r12\n jge .Lcltw2\n cmp $-1,%r14\n je .Lcltw3\n cmp %rax,%r14\n jle .Lcltw4\n"));
   es(g, str_ptr(".Lcltw3:\n mov %rax,%r14\n"));
   es(g, str_ptr(".Lcltw4:\n lea 24(%r15),%rbx\n jmp .Lcltw1\n"));
   es(g, str_ptr(".Lcltw2:\n mov 24(%r15),%rax\n mov %rax,(%rbx)\n movq $0,32(%r15)\n mov %r13,24(%r15)\n mov %r15,%r13\n jmp .Lcltw1\n"));
   es(g, str_ptr(".Lcltw5:\n call __cl_lock_rel\n test %r13,%r13\n je .Lcltw6\n"));
   es(g, str_ptr(".Lcltw7:\n test %r13,%r13\n je .Lcltw9\n mov 24(%r13),%r15\n mov 16(%r13),%rdi\n call __cl_wake\n mov %r15,%r13\n jmp .Lcltw7\n"));
-  es(g, str_ptr(".Lcltw6:\n cmp $-1,%r14\n je .Lcltw8\n mov %r14,%rax\n sub %r12,%rax\n cmp $0,%rax\n jle .Lcltw9\n sub $32,%rsp\n cqo\n mov $1000,%rcx\n idiv %rcx\n mov %rax,(%rsp)\n mov %rdx,%rax\n imul $1000000,%rax\n mov %rax,8(%rsp)\n mov %rsp,%rdi\n mov $0,%rsi\n mov $35,%rax\n syscall\n add $32,%rsp\n"));
-  es(g, str_ptr(".Lcltw9:\n mov $1,%rax\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
-  es(g, str_ptr(".Lcltw8:\n xor %eax,%eax\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
+  es(g, str_ptr(".Lcltw6:\n test %rbp,%rbp\n je .Lcltw8\n cmp $-1,%r14\n je .Lcltw8\n lea __runtime_cells(%rip),%rax\n cmpq $0,4360(%rax)\n je .Lcltw61\n mov %r14,4368(%rax)\n jmp .Lcltw9\n.Lcltw61:\n mov %r14,%rax\n sub %r12,%rax\n cmp $0,%rax\n jle .Lcltw9\n sub $32,%rsp\n cqo\n mov $1000,%rcx\n idiv %rcx\n mov %rax,(%rsp)\n mov %rdx,%rax\n imul $1000000,%rax\n mov %rax,8(%rsp)\n mov %rsp,%rdi\n mov $0,%rsi\n mov $35,%rax\n syscall\n add $32,%rsp\n"));
+  es(g, str_ptr(".Lcltw9:\n mov $1,%rax\n pop %rbp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
+  es(g, str_ptr(".Lcltw8:\n xor %eax,%eax\n pop %rbp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_block_task:\n push %rbx\n mov %rdi,%rbx\n"));
-  es(g, str_ptr(".Lclbt1:\n cmpq $0,24(%rbx)\n jne .Lclbt9\n call __cl_exec_step\n test %rax,%rax\n jne .Lclbt1\n call __cl_timers_wake\n test %rax,%rax\n jne .Lclbt1\n jmp .Ltrap101\n"));
+  es(g, str_ptr(".Lclbt1:\n cmpq $0,24(%rbx)\n jne .Lclbt9\n cmpq $0,__cl_timer_head(%rip)\n je .Lclbt2\n call __cl_timers_wake_nb\n.Lclbt2:\n call __cl_exec_step\n test %rax,%rax\n jne .Lclbt1\n call __cl_timers_wake\n test %rax,%rax\n jne .Lclbt1\n jmp .Ltrap101\n"));
   es(g, str_ptr(".Lclbt9:\n mov 16(%rbx),%rax\n pop %rbx\n ret\n"));
   es(g, str_ptr("__cl_block_on:\n call __cl_spawn_task\n mov %rax,%rdi\n jmp __cl_block_task\n"));
   // deep cancel + N-way select poll: deep_cancel(code,
@@ -2704,6 +2704,9 @@ unsafe fn builtin_id(g: i64, off: i64, ln: i64) -> i64 {
   if kw_is(g, off, ln, str_ptr("panic"), str_ptr("panik"), str_ptr("প্যানিক")) == 1 { return 42; }
   if kw_is(g, off, ln, str_ptr("catch_unwind"), str_ptr("panik_dhoro"), str_ptr("প্যানিক_ধরো")) == 1 { return 43; }
   if kw_is(g, off, ln, str_ptr("cancel_task"), str_ptr("kaj_batil"), str_ptr("কাজ_বাতিল")) == 1 { return 44; }
+  if kw_is(g, off, ln, str_ptr("task_is_finished"), str_ptr("kaj_shesh_ki"), str_ptr("কাজ_শেষ_কি")) == 1 { return 90; }
+  if kw_is(g, off, ln, str_ptr("task_is_cancelled"), str_ptr("kaj_batil_ki"), str_ptr("কাজ_বাতিল_কি")) == 1 { return 91; }
+  if kw_is(g, off, ln, str_ptr("str_from_bytes"), str_ptr("lekha_bait_theke"), str_ptr("লেখা_বাইট_থেকে")) == 1 { return 92; }
   if kw_is(g, off, ln, str_ptr("select2"), str_ptr("bachai2"), str_ptr("বাছাই২")) == 1 { return 45; }
   if kw_is(g, off, ln, str_ptr("select3"), str_ptr("bachai3"), str_ptr("বাছাই৩")) == 1 { return 55; }
   if kw_is(g, off, ln, str_ptr("select4"), str_ptr("bachai4"), str_ptr("বাছাই৪")) == 1 { return 56; }
@@ -3152,7 +3155,19 @@ unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
     es(g, str_ptr(" call __cl_cancel_task\n"));
     emit_xmm_restore(g);
   }
-  if id >= 45 {
+  if id == 90 {
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 27 { die_kind(g, 1); }
+    expect_c(g, 41);
+    es(g, str_ptr(" xor %eax,%eax\n test %rdx,%rdx\n je .Ltki90\n cmpq $0,24(%rdx)\n je .Ltki90\n mov $1,%rax\n.Ltki90:\n"));
+  }
+  if id == 91 {
+    parse_expr(g, 0 - 2);
+    if load64(g, 63) != 27 { die_kind(g, 1); }
+    expect_c(g, 41);
+    es(g, str_ptr(" xor %eax,%eax\n test %rdx,%rdx\n je .Ltki91\n cmpq $2,24(%rdx)\n jne .Ltki91\n mov $1,%rax\n.Ltki91:\n"));
+  }
+  if id >= 45 { if id <= 56 {
     let mut narm: i64 = 2;
     if id == 55 { narm = 3; }
     if id == 56 { narm = 4; }
@@ -3188,7 +3203,7 @@ unsafe fn parse_async_cancel_builtin(g: i64, id: i64) -> i64 {
     es(g, str_ptr(",(%rax)\n movq $0,8(%rax)\n movq $0,16(%rax)\n mov %rax,%rdx\n lea __cl_select_poll(%rip),%rax\n"));
     rt = 26;
     raux = cl_fut_aux(g, 26, tval);
-  }
+  } }
   cl_pop_vregs(g);
   cl_release_borrows(g, cbsave, bmsave);
   chk_invalidate(g);
@@ -3255,6 +3270,25 @@ unsafe fn parse_byte64_builtin(g: i64, is_store: i64) -> i64 {
 // (rax=data, rdx=n). Borrow target propagates like vec_slice, so
 // the slice cannot outlive the String borrow. &mut String also
 // accepted (downgrades to shared &str).
+// TK10: str_from_bytes(ptr, len) -> &str, unsafe only.
+unsafe fn parse_str_from_bytes_builtin(g: i64) -> i64 {
+  if load64(g, 64) == 0 { die_kind(g, 6); }
+  expect_c(g, 40);
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 1 { die_kind(g, 1); }
+  es(g, str_ptr(" push %rax\n"));
+  expect_c(g, 44);
+  parse_expr(g, 0 - 2);
+  if load64(g, 63) != 1 { die_kind(g, 1); }
+  expect_c(g, 41);
+  es(g, str_ptr(" mov %rax,%rdx\n pop %rax\n"));
+  store64(g, 63, 8);
+  store64(g, 140, 0);
+  store64(g, 141, 0);
+  store64(g, 66, 0 - 1);
+  iv_expr_invalid(g);
+  return 0;
+}
 unsafe fn parse_string_slice_builtin(g: i64) -> i64 {
   expect_c(g, 40);
   parse_expr(g, 0 - 2);
@@ -3393,12 +3427,15 @@ unsafe fn parse_builtin_inner(g: i64, id: i64) -> i64 {
   if id >= 74 { if id <= 77 { return parse_wrapping_builtin(g, id); } }
   if id >= 84 { if id <= 85 { return parse_wrapping_builtin(g, id); } }
   if id == 63 { return parse_string_slice_builtin(g); }
+  if id == 92 { return parse_str_from_bytes_builtin(g); }
   if id == 61 { return parse_byte64_builtin(g, 0); }
   if id == 62 { return parse_byte64_builtin(g, 1); }
   if id >= 46 { if id <= 54 { return parse_cap_builtin(g, id); } }
   if id == 42 { return parse_panic_builtin(g); }
   if id == 43 { return parse_catch_builtin(g); }
   if id == 44 { return parse_async_cancel_builtin(g, id); }
+  if id == 90 { return parse_async_cancel_builtin(g, id); }
+  if id == 91 { return parse_async_cancel_builtin(g, id); }
   if id == 45 { return parse_async_cancel_builtin(g, id); }
   if id == 55 { return parse_async_cancel_builtin(g, id); }
   if id == 56 { return parse_async_cancel_builtin(g, id); }

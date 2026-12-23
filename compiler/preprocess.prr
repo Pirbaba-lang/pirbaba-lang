@@ -3256,6 +3256,9 @@ unsafe fn pp_is_reserved(buf: i64, off: i64, len: i64) -> i64 {
   if pp_kw3(buf, off, len, str_ptr("sleep_task"), str_ptr("ghumo"), str_ptr("ঘুমো")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("yield_task"), str_ptr("chharo"), str_ptr("ছাড়ো")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("cancel_task"), str_ptr("kaj_batil"), str_ptr("কাজ_বাতিল")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("task_is_finished"), str_ptr("kaj_shesh_ki"), str_ptr("কাজ_শেষ_কি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("task_is_cancelled"), str_ptr("kaj_batil_ki"), str_ptr("কাজ_বাতিল_কি")) == 1 { return 1; }
+  if pp_kw3(buf, off, len, str_ptr("str_from_bytes"), str_ptr("lekha_bait_theke"), str_ptr("লেখা_বাইট_থেকে")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("select2"), str_ptr("bachai2"), str_ptr("বাছাই২")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("select3"), str_ptr("bachai3"), str_ptr("বাছাই৩")) == 1 { return 1; }
   if pp_kw3(buf, off, len, str_ptr("select4"), str_ptr("bachai4"), str_ptr("বাছাই৪")) == 1 { return 1; }
